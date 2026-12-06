@@ -2820,6 +2820,197 @@ func f(t *testing.T) {
 	})
 }
 
+// TestPrivilegeVariablesFromEnv checks that a workflow's env: and $GITHUB_ENV
+// writes and a Dockerfile's ENV and ARG set a privilege variable for the run
+// blocks and stage instructions they reach.
+func TestPrivilegeVariablesFromEnv(t *testing.T) {
+	workflow := []struct{ name, src string }{
+		{"step-env-expansion", `name: x
+on: push
+jobs:
+  b:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          PRIV: sudo
+        run: |
+          $PRIV true
+`},
+		{"job-env-expression", `name: x
+on: push
+jobs:
+  b:
+    runs-on: ubuntu-24.04
+    env:
+      PRIV: sudo
+    steps:
+      - run: |
+          ${{ env.PRIV }} true
+`},
+		{"workflow-env", `name: x
+on: push
+env:
+  PRIV: sudo
+jobs:
+  b:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          $PRIV true
+`},
+		{"github-env-write", `name: x
+on: push
+jobs:
+  b:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "PRIV=sudo" >> "$GITHUB_ENV"
+      - run: |
+          $PRIV true
+`},
+		{"env-sudo", `name: x
+on: push
+jobs:
+  b:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          ${{ env.SUDO }} true
+`},
+	}
+	for _, tc := range workflow {
+		t.Run("reject/workflow-"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write(".github/workflows/x.yml", tc.src)
+			out, _ := f.report()
+			if !hasRule(out, "sudo") {
+				t.Fatalf("a privilege variable from env was not tracked:\n%s", out)
+			}
+		})
+	}
+
+	t.Run("reject/composite-action-step-env", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(".github/actions/x/action.yml", `name: x
+runs:
+  using: composite
+  steps:
+    - env:
+        PRIV: sudo
+      run: |
+        $PRIV true
+`)
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a composite action step's env was not tracked:\n%s", out)
+		}
+	})
+
+	dockerfile := []struct{ name, src string }{
+		{"env-run", "FROM debian\nENV PRIV=sudo\nRUN $PRIV true\n"},
+		{"env-cmd", "FROM debian\nENV PRIV=sudo\nCMD $PRIV true\n"},
+		{"arg", "FROM debian\nARG PRIV=sudo\nRUN $PRIV true\n"},
+		{"arg-inheritance", "ARG PRIV=sudo\nFROM debian\nARG PRIV\nRUN $PRIV true\n"},
+		{"env-from-other", "FROM debian\nENV OTHER=sudo\nENV PRIV=$OTHER\nRUN $PRIV true\n"},
+	}
+	for _, tc := range dockerfile {
+		t.Run("reject/dockerfile-"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/Dockerfile", tc.src)
+			out, _ := f.report()
+			if !hasRule(out, "sudo") {
+				t.Fatalf("a privilege variable from ENV or ARG was not tracked:\n%s", out)
+			}
+		})
+	}
+
+	t.Run("accept/other-job-env", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(".github/workflows/x.yml", `name: x
+on: push
+jobs:
+  a:
+    runs-on: ubuntu-24.04
+    env:
+      PRIV: sudo
+    steps:
+      - run: echo hi
+  b:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          $PRIV true
+`)
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("another job's env was applied to a run block:\n%s", out)
+		}
+	})
+	t.Run("accept/step-env-overrides", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(".github/workflows/x.yml", `name: x
+on: push
+env:
+  PRIV: sudo
+jobs:
+  b:
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          PRIV: echo
+        run: |
+          $PRIV true
+`)
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a step env did not override the workflow's privilege variable:\n%s", out)
+		}
+	})
+	t.Run("accept/env-in-name", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(".github/workflows/x.yml", `name: x
+on: push
+jobs:
+  b:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: probe ${{ env.PROBE }}
+        run: echo hi
+`)
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a name expression was read as a command:\n%s", out)
+		}
+	})
+	t.Run("accept/github-env-unprivileged", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(".github/workflows/x.yml", `name: x
+on: push
+jobs:
+  b:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          echo "E2E_RUN=$run" >> "$GITHUB_ENV"
+      - run: |
+          $E2E_RUN
+`)
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("an unprivileged GITHUB_ENV variable was reported:\n%s", out)
+		}
+	})
+	t.Run("accept/env-next-stage", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/Dockerfile", "FROM debian\nENV PRIV=sudo\nFROM debian\nRUN $PRIV true\n")
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("an ENV from an earlier stage was applied:\n%s", out)
+		}
+	})
+}
+
 // TestHelpPrintsUsageBeforeFlags runs the -h path and checks the usage
 // paragraph precedes the flag list.
 func TestHelpPrintsUsageBeforeFlags(t *testing.T) {

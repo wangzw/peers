@@ -3329,11 +3329,17 @@ func scanWorkflow(rel string, data []byte) ([]finding, []marker, error) {
 	}
 	lines := splitLines(data)
 	var findings []finding
-	for _, block := range runBlocks(&doc, lines) {
+	for _, block := range workflowRunBlocks(&doc, lines) {
 		priv := map[string]bool{}
-		for _, cmd := range tokenizeLines(block) {
+		for name := range block.env {
+			priv[name] = true
+		}
+		for _, cmd := range tokenizeLines(block.lines) {
 			cmdFindings := textFindings(rel, cmd)
 			if w, ok := privExpansionAtCommand(cmd, priv); ok {
+				cmdFindings = append(cmdFindings, finding{File: rel, Line: w.line, Class: 'R', Rule: "sudo", Text: w.text})
+			}
+			if w, ok := envExpressionAtCommand(cmd, priv); ok {
 				cmdFindings = append(cmdFindings, finding{File: rel, Line: w.line, Class: 'R', Rule: "sudo", Text: w.text})
 			}
 			shellRecordPrivAssignments(cmd, priv)
@@ -3566,35 +3572,200 @@ func nodeEnd(n *yaml.Node) int {
 	return end
 }
 
-// runBlocks returns the physical lines of every run: value. A block scalar's
-// content starts on the line after the run key; an inline scalar is checked on
-// its own line.
-func runBlocks(doc *yaml.Node, lines []string) [][]physicalLine {
-	var out [][]physicalLine
-	var walk func(n *yaml.Node)
-	walk = func(n *yaml.Node) {
-		if n.Kind == yaml.MappingNode {
-			for i := 0; i+1 < len(n.Content); i += 2 {
-				if n.Content[i].Value != "run" {
-					continue
-				}
-				value := n.Content[i+1]
-				if value.Kind != yaml.ScalarNode {
-					continue
-				}
-				if value.Style == yaml.LiteralStyle || value.Style == yaml.FoldedStyle {
-					out = append(out, blockLines(lines, n.Content[i], value))
-					continue
-				}
-				out = append(out, []physicalLine{{line: value.Line, text: value.Value}})
-			}
+// runBlock is one run: value with the privilege variables its env sets.
+type runBlock struct {
+	lines []physicalLine
+	env   map[string]bool
+}
+
+// workflowRunBlocks returns every run block with the privilege variables that
+// reach it: a workflow-, job- or step-level env: key whose value's first word
+// is a privilege program, and a NAME=<program> write an earlier step of the
+// same job made to $GITHUB_ENV.
+func workflowRunBlocks(doc *yaml.Node, lines []string) []runBlock {
+	var out []runBlock
+	root := doc
+	if root.Kind == yaml.DocumentNode && len(root.Content) > 0 {
+		root = root.Content[0]
+	}
+	if root.Kind != yaml.MappingNode {
+		return nil
+	}
+	global := map[string]bool{}
+	applyEnv(global, workflowEnv(root))
+	jobs := mappingValue(root, "jobs")
+	if jobs == nil || jobs.Kind != yaml.MappingNode {
+		// A composite action: each step's own env: joins the document's.
+		workflowActionRunBlocks(doc, lines, global, &out)
+		return out
+	}
+	for i := 0; i+1 < len(jobs.Content); i += 2 {
+		job := jobs.Content[i+1]
+		if job.Kind != yaml.MappingNode {
+			continue
 		}
-		for _, child := range n.Content {
-			walk(child)
+		jobEnv := copyEnv(global)
+		applyEnv(jobEnv, workflowEnv(job))
+		steps := mappingValue(job, "steps")
+		if steps == nil || steps.Kind != yaml.SequenceNode {
+			continue
+		}
+		for _, step := range steps.Content {
+			if step.Kind != yaml.MappingNode {
+				continue
+			}
+			stepEnv := copyEnv(jobEnv)
+			applyEnv(stepEnv, workflowEnv(step))
+			var key, value *yaml.Node
+			for k := 0; k+1 < len(step.Content); k += 2 {
+				if step.Content[k].Value == "run" {
+					key, value = step.Content[k], step.Content[k+1]
+					break
+				}
+			}
+			if value == nil || value.Kind != yaml.ScalarNode {
+				continue
+			}
+			var block []physicalLine
+			if value.Style == yaml.LiteralStyle || value.Style == yaml.FoldedStyle {
+				block = blockLines(lines, key, value)
+			} else {
+				block = []physicalLine{{line: value.Line, text: value.Value}}
+			}
+			out = append(out, runBlock{lines: block, env: stepEnv})
+			// A later step of the same job sees the writes to $GITHUB_ENV.
+			mergeEnv(jobEnv, githubEnvPrivileges(block))
 		}
 	}
-	walk(doc)
 	return out
+}
+
+// mappingValue returns the value of a mapping node's key.
+func mappingValue(n *yaml.Node, key string) *yaml.Node {
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// workflowEnv returns a mapping's env: key: each name with whether its value's
+// first word is a privilege program.
+func workflowEnv(n *yaml.Node) map[string]bool {
+	out := map[string]bool{}
+	env := mappingValue(n, "env")
+	if env == nil || env.Kind != yaml.MappingNode {
+		return out
+	}
+	for i := 0; i+1 < len(env.Content); i += 2 {
+		value := env.Content[i+1]
+		if value.Kind != yaml.ScalarNode {
+			continue
+		}
+		fields := strings.Fields(value.Value)
+		out[env.Content[i].Value] = len(fields) > 0 && sudoPrograms[baseName(fields[0])]
+	}
+	return out
+}
+
+// applyEnv applies a scope's env: a privileged value sets the name and any
+// other value clears it, so a step overrides the workflow's privilege variable.
+func applyEnv(dst, env map[string]bool) {
+	for name, privileged := range env {
+		if privileged {
+			dst[name] = true
+		} else {
+			delete(dst, name)
+		}
+	}
+}
+
+// workflowActionRunBlocks collects the run blocks of a composite action, where
+// each step's env: joins the document's.
+func workflowActionRunBlocks(n *yaml.Node, lines []string, env map[string]bool, out *[]runBlock) {
+	if n.Kind == yaml.MappingNode {
+		local := copyEnv(env)
+		applyEnv(local, workflowEnv(n))
+		var key, value *yaml.Node
+		for k := 0; k+1 < len(n.Content); k += 2 {
+			if n.Content[k].Value == "run" {
+				key, value = n.Content[k], n.Content[k+1]
+				break
+			}
+		}
+		if value != nil && value.Kind == yaml.ScalarNode {
+			var block []physicalLine
+			if value.Style == yaml.LiteralStyle || value.Style == yaml.FoldedStyle {
+				block = blockLines(lines, key, value)
+			} else {
+				block = []physicalLine{{line: value.Line, text: value.Value}}
+			}
+			*out = append(*out, runBlock{lines: block, env: copyEnv(local)})
+		}
+		for _, child := range n.Content {
+			workflowActionRunBlocks(child, lines, local, out)
+		}
+		return
+	}
+	for _, child := range n.Content {
+		workflowActionRunBlocks(child, lines, env, out)
+	}
+}
+
+func copyEnv(env map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(env))
+	for k, v := range env {
+		out[k] = v
+	}
+	return out
+}
+
+func mergeEnv(dst, src map[string]bool) {
+	for k := range src {
+		dst[k] = true
+	}
+}
+
+// githubEnvPattern matches NAME=value inside a run block.
+var githubEnvPattern = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_]*)=([^"'\s]+)`)
+
+// githubEnvPrivileges returns the variables a run block writes to $GITHUB_ENV
+// with a privilege program as the value, for the job's later steps.
+func githubEnvPrivileges(block []physicalLine) map[string]bool {
+	out := map[string]bool{}
+	for _, line := range block {
+		if !strings.Contains(line.text, "GITHUB_ENV") {
+			continue
+		}
+		for _, m := range githubEnvPattern.FindAllStringSubmatch(line.text, -1) {
+			fields := strings.Fields(m[2])
+			if len(fields) > 0 && sudoPrograms[baseName(fields[0])] {
+				out[m[1]] = true
+			}
+		}
+	}
+	return out
+}
+
+// envExpressionAtCommand reports a ${{ env.NAME }} at command position when
+// NAME is a privilege variable or SUDO or DOAS.
+func envExpressionAtCommand(cmd []word, priv map[string]bool) (word, bool) {
+	i := commandStart(cmd)
+	if i+2 >= len(cmd) || cmd[i].text != "${{" || cmd[i+2].text != "}}" {
+		return word{}, false
+	}
+	name, ok := strings.CutPrefix(cmd[i+1].text, "env.")
+	if !ok {
+		return word{}, false
+	}
+	if priv[name] || strings.EqualFold(name, "SUDO") || strings.EqualFold(name, "DOAS") {
+		return cmd[i], true
+	}
+	return word{}, false
 }
 
 func rawLine(lines []string, n int) string {
@@ -3811,6 +3982,9 @@ func scanDockerfile(rel string, data []byte) ([]finding, []marker, error) {
 	lines := splitLines(data)
 	var findings []finding
 	var finalUser *finding
+	priv := map[string]bool{}
+	globalPriv := map[string]bool{}
+	inStage := false
 	for _, ins := range dockerInstructions(lines) {
 		keyword := ins.keyword
 		parts := ins.parts
@@ -3830,6 +4004,19 @@ func scanDockerfile(rel string, data []byte) ([]finding, []marker, error) {
 			}
 		}
 		switch keyword {
+		case "FROM":
+			// A stage starts with an empty privilege map: an ENV or ARG of an
+			// earlier stage does not reach the next one.
+			inStage = true
+			priv = map[string]bool{}
+		case "ENV":
+			dockerPrivAssignments(parts, priv, globalPriv)
+		case "ARG":
+			if inStage {
+				dockerPrivAssignments(parts, priv, globalPriv)
+			} else {
+				dockerPrivAssignments(parts, globalPriv, globalPriv)
+			}
 		case "USER":
 			finalUser = nil
 			value := ""
@@ -3840,7 +4027,7 @@ func scanDockerfile(rel string, data []byte) ([]finding, []marker, error) {
 				finalUser = &finding{File: rel, Line: parts[0].line, Class: 'R', Rule: "dockerfile-user-root", Text: "USER " + value}
 			}
 		case "RUN", "CMD", "ENTRYPOINT", "SHELL", "HEALTHCHECK":
-			findings = append(findings, scanDockerCommand(rel, keyword, parts)...)
+			findings = append(findings, scanDockerCommand(rel, keyword, parts, priv)...)
 		}
 	}
 	if finalUser != nil {
@@ -3853,7 +4040,7 @@ func scanDockerfile(rel string, data []byte) ([]finding, []marker, error) {
 // ENTRYPOINT, SHELL and the command of HEALTHCHECK. The command is read in
 // shell form as RUN always was, and in exec form as one word list; an array
 // that is not valid JSON is read in shell form, as Docker runs it.
-func scanDockerCommand(rel, keyword string, parts []physicalLine) []finding {
+func scanDockerCommand(rel, keyword string, parts []physicalLine, stagePriv map[string]bool) []finding {
 	parts = stripInstruction(parts)
 	switch keyword {
 	case "RUN":
@@ -3873,7 +4060,7 @@ func scanDockerCommand(rel, keyword string, parts []physicalLine) []finding {
 		}
 	}
 	var findings []finding
-	priv := map[string]bool{}
+	priv := copyEnv(stagePriv)
 	for _, cmd := range tokenizeLines(parts) {
 		install := keyword == "RUN" && packageInstall(cmd)
 		for _, f := range textFindings(rel, cmd) {
@@ -3907,6 +4094,50 @@ func dockerExecWords(text string, line int) ([]word, bool) {
 		words[i] = word{text: f, line: line}
 	}
 	return words, true
+}
+
+// dockerPrivAssignments records the names an ENV or ARG instruction assigns a
+// privilege program to, for the later instructions of its stage. A valueless
+// ARG inherits a global ARG of its name, and a value that expands another
+// privilege variable takes its status.
+func dockerPrivAssignments(parts []physicalLine, priv, global map[string]bool) {
+	fields := strings.Fields(dockerInstructionText(stripInstruction(parts)))
+	for i := 0; i < len(fields); i++ {
+		name, value, ok := strings.Cut(fields[i], "=")
+		if ok {
+			if dockerPrivValue(value, priv, global) {
+				priv[name] = true
+			} else {
+				delete(priv, name)
+			}
+			continue
+		}
+		// The legacy form is ENV NAME value, and ARG NAME with no value
+		// inherits a global ARG of the same name.
+		if i+1 < len(fields) {
+			if dockerPrivValue(fields[i+1], priv, global) {
+				priv[name] = true
+			}
+			i++
+			continue
+		}
+		if global[name] {
+			priv[name] = true
+		}
+	}
+}
+
+// dockerPrivValue reports a value that names a privilege program, directly or
+// through another privilege variable.
+func dockerPrivValue(value string, priv, global map[string]bool) bool {
+	fields := strings.Fields(strings.Trim(value, `"'`))
+	if len(fields) == 0 {
+		return false
+	}
+	if name, ok := parameterName(fields[0]); ok {
+		return priv[name] || global[name]
+	}
+	return sudoPrograms[baseName(fields[0])]
 }
 
 // dockerExecFindings classifies an exec-form command as one word list.
