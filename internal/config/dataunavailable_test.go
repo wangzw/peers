@@ -23,10 +23,15 @@ func dataLoadCore(t *testing.T, home string) *core {
 func TestLoadClassifiesDataDirectoryFailure(t *testing.T) {
 	home := t.TempDir()
 	c := dataLoadCore(t, home)
-	if err := os.Chmod(home, 0o500); err != nil {
+	// A group- or world-accessible data directory is refused on its mode, a
+	// rule root meets too; only a merely unwritable home would be bypassed.
+	dataDir := filepath.Join(home, ".peers")
+	if err := os.Mkdir(dataDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(home, 0o700) })
+	if err := os.Chmod(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	err := c.load(ModeUser, "")
 	if !errors.Is(err, ErrDataUnavailable) {
@@ -129,13 +134,20 @@ func TestLoadReportsParseErrorBeforeDataUnavailable(t *testing.T) {
 func TestLoadCanBeRetriedAfterDataUnavailable(t *testing.T) {
 	home := t.TempDir()
 	c := dataLoadCore(t, home)
-	if err := os.Chmod(home, 0o500); err != nil {
+	// The same mode rule as above: an over-permissive data directory is
+	// refused whatever account runs the load, so the first attempt fails for
+	// root as it does for an unprivileged account.
+	dataDir := filepath.Join(home, ".peers")
+	if err := os.Mkdir(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dataDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.load(ModeUser, ""); !errors.Is(err, ErrDataUnavailable) {
 		t.Fatalf("first load error = %v, want ErrDataUnavailable", err)
 	}
-	if err := os.Chmod(home, 0o700); err != nil {
+	if err := os.Chmod(dataDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 

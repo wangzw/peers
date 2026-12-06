@@ -252,6 +252,9 @@ func TestSignalToTheProgramIsRelayed(t *testing.T) {
 // TestUnremovableDirectoryIsReported checks that a directory the child made
 // unremovable is named on stderr and turns a success into status 1.
 func TestUnremovableDirectoryIsReported(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory permissions, so a directory it cannot remove cannot be produced as root")
+	}
 	tmp := t.TempDir()
 	script := `mkdir "$D/sub"; : > "$D/sub/file"; chmod 0500 "$D"; exit 0`
 	_, stderr, code := runTool(t, map[string]string{"TMPDIR": tmp},
