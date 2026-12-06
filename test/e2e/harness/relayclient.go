@@ -104,6 +104,9 @@ type RelayClientAnswer struct {
 	At time.Time
 	// Status is the HTTP status of the answer read.
 	Status int
+	// Close reports whether the answer states that the connection closes
+	// after it.
+	Close bool
 	// Limit, Cause, CanonicalAddress and Detail are the refusal's fields.
 	Limit, Cause, CanonicalAddress, Detail string
 	// Header and Body are the answer's headers and body.
@@ -254,6 +257,7 @@ func (c *Cluster) RelayClientOpen(t testing.TB, node string, spec RelayClientLeg
 			RetryAfter:       time.Duration(res.Answer.RetryAfterMS) * time.Millisecond,
 			At:               res.Answer.At,
 			Status:           res.Answer.Status,
+			Close:            res.Answer.Close,
 			Limit:            res.Answer.Limit,
 			Cause:            res.Answer.Cause,
 			CanonicalAddress: res.Answer.CanonicalAddress,

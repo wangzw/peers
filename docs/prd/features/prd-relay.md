@@ -95,7 +95,7 @@ A relay MUST join two Brokers only when both have authenticated with a valid rel
 
 - **Acceptance**: A dialer with an invalid relay API key is refused with the reason "relay rejected the API key" (`REQ-relay-016`) and is joined to no Broker. A Broker with an invalid relay API key obtains no relay registration. A data connection that presents no relay token, an expired one or one already used is joined to nothing. In every case the relay forwards nothing.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/auth_test.go` `TestREQRelay008_InvalidKeyForwardsNothing`
+- **E2E test**: `test/e2e/relayreg/auth_test.go` `TestREQRelay008_InvalidKeyForwardsNothing`, `test/e2e/relayreg/dataplane_test.go` `TestREQRelay074_DataConnectionTokens`
 
 ### REQ-relay-009
 
@@ -606,8 +606,8 @@ A Broker MUST check every value a relay sends against a fixed form before it sho
 A relay MUST serve relay protocol version 2, an HTTP/1.1 API through which a Broker authenticates with its relay API key, registers, receives dial notifications, dials and accepts, and MUST offer no other HTTP version. A Broker MUST send every request to a relay over HTTPS, to the relay itself or to a gateway in front of it.
 
 - **Acceptance**: Run the relay once with `relay.tls` set to `off` behind a test gateway that terminates TLS, and once with `relay.tls` set to `self_signed` and no gateway. In both, two Brokers pair and exchange a message through the relay, and every byte recorded through the dial proxy between each Broker and the address of its relay entry belongs to TLS records: no HTTP request line, header or relay API key appears in plaintext. Against the relay in `self_signed` mode, a TLS client that offers ALPN `h2` and `http/1.1` negotiates `http/1.1`, and one that offers only `h2` completes no handshake.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/controlplane_test.go` `TestREQRelay069_ControlPlaneOverHTTPS`
 
 ### REQ-relay-070
 
@@ -622,8 +622,8 @@ A relay MUST answer a request under another protocol version's path with the pro
 A relay MUST refuse a request that carries an `Origin` header before it checks the request's credential, and close its connection, and MUST send `Cache-Control: no-store` and no CORS header on every response.
 
 - **Acceptance**: A test client sends `GET /v2/me` with a valid relay API key and an `Origin` header: the answer is a refusal, the connection is closed, and the relay counts no request against the key's relay user. Every response the test client receives in the acceptance of `REQ-relay-069` carries `Cache-Control: no-store` and no header beginning with `Access-Control-`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/controlplane_test.go` `TestREQRelay071_BrowserRequestsRefused`
 
 ### REQ-relay-072
 
@@ -638,16 +638,16 @@ A relay MUST end a relay registration that has received no keepalive for `relay.
 A relay registration and an idle relayed link MUST stay up through a gateway whose idle timeout on streamed responses and WebSocket connections is 30 seconds.
 
 - **Acceptance**: Behind a test gateway with a 30-second idle timeout, a registered Broker with no dial stays registered for 10 minutes without registering again, and a relayed link between two Brokers that exchange no message stays established for 10 minutes.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/dataplane_test.go` `TestREQRelay073_GatewayIdleTimeout`
 
 ### REQ-relay-074
 
 A relay MUST join a data connection to a relayed connection only when the data connection presents, as its first credential, a relay token the relay issued through its control plane for that dial and that side, within the token's lifetime and not used before. A relay token MUST be bound to the relay user and the relay API key that obtained it, to one dial and to its purpose, dial or accept, and MUST NOT be bound to a client address.
 
 - **Acceptance**: With a test client holding a valid key: a data connection presenting a relay token after `relay.token_lifetime` is refused as expired; presenting a token whose slot another data connection already took is refused as used; presenting a token with its purpose byte or dial id altered is refused as invalid; presenting a token obtained before a relay restart is refused as invalid. A token presented from a source address other than the one that obtained it, through the dial proxy, is accepted. In every refused case nothing is forwarded.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/dataplane_test.go` `TestREQRelay074_DataConnectionTokens`
 
 ### REQ-relay-075
 
@@ -662,8 +662,8 @@ A relay MUST state, in the dial notification, in its answer to a dial and in its
 A relay MUST carry each side of a relayed connection as a WebSocket connection to the same host and port as its control plane, with the relay token in the upgrade request's `Authorization` header and never in the URL, and MUST forward the two Brokers' end-to-end TLS bytes unchanged.
 
 - **Acceptance**: Through a test gateway that logs request lines and forwards WebSocket upgrades, two Brokers pair and exchange messages: the gateway's log has upgrade requests to `/v2/connect` whose request lines carry no relay token, and the bytes the relay reads from one side equal the bytes the other side receives.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/dataplane_test.go` `TestREQRelay076_WebSocketDataPlane`
 
 ### REQ-relay-077
 
@@ -678,8 +678,8 @@ A relay whose configuration sets `relay.tls` to `self_signed` MUST listen with H
 A relay whose configuration sets `relay.tls` to `off` MUST listen with plain HTTP, by default on the loopback interface, and, when its listen address is not a loopback address, MUST warn at every start, in its log and in its status, that the hop from the gateway must be the loopback interface or an encrypted network, naming `relay.listen`.
 
 - **Acceptance**: Start a relay with `relay.tls` set to `off` and `relay.listen` not set: it listens on `127.0.0.1:17444`, with no warning. Set `relay.listen` to `:17444` and restart: the log and `peers service status` with the parameter that selects the relay service carry the warning, naming `relay.listen`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/controlplane_test.go` `TestREQRelay079_PlainHTTPBehindGateway`
 
 ### REQ-relay-080
 

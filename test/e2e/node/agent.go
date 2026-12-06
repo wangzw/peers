@@ -1782,19 +1782,27 @@ func (a *Agent) ScanDialConn(id string, needles [][]byte) ([]bool, error) {
 
 // DialConnTLSRecords parses a recorded direction of a connection as TLS.
 func (a *Agent) DialConnTLSRecords(id, direction string) ([]TLSRecord, error) {
+	records, _, err := a.DialConnTLSRecordsWithBytes(id, direction)
+	return records, err
+}
+
+// DialConnTLSRecordsWithBytes is DialConnTLSRecords that also reports the
+// recorded byte count of that direction at the same moment.
+func (a *Agent) DialConnTLSRecordsWithBytes(id, direction string) ([]TLSRecord, int64, error) {
 	var records []TLSRecord
+	var recorded int64
 	err := Guard(func() {
 		p := a.dialProxyOrFatal()
 		var err error
-		records, err = p.TLSRecords(id, direction)
+		records, recorded, err = p.TLSRecordsWithBytes(id, direction)
 		if err != nil {
 			a.tb.Fatalf("%v", err)
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return records, nil
+	return records, recorded, nil
 }
 
 // StartForward starts a forwarder under id and returns its listen address.

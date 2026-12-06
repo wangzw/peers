@@ -757,11 +757,11 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		records, err := h.agent.DialConnTLSRecords(req.ID, req.Direction)
+		records, recorded, err := h.agent.DialConnTLSRecordsWithBytes(req.ID, req.Direction)
 		if err != nil {
 			return nil, err
 		}
-		return dialProxyTLSRecordsResult(records), nil
+		return dialProxyTLSRecordsResult(records, recorded), nil
 	case "/v1/forward/start":
 		req, err := decode[ForwardStartRequest](body)
 		if err != nil {
@@ -1372,6 +1372,7 @@ func relayClientOpenResult(result node.RelayClientOpenResult) RelayClientOpenRes
 			RetryAfterMS:     result.Answer.RetryAfter.Milliseconds(),
 			At:               result.Answer.At,
 			Status:           result.Answer.Status,
+			Close:            result.Answer.Close,
 			Limit:            result.Answer.Limit,
 			Cause:            result.Answer.Cause,
 			CanonicalAddress: result.Answer.CanonicalAddress,
@@ -1454,12 +1455,12 @@ func dialProxyConnsResult(conns []node.DialConn) DialProxyConnsResult {
 	return DialProxyConnsResult{Conns: out}
 }
 
-func dialProxyTLSRecordsResult(records []node.TLSRecord) DialProxyTLSRecordsResult {
+func dialProxyTLSRecordsResult(records []node.TLSRecord, recorded int64) DialProxyTLSRecordsResult {
 	out := make([]DialProxyTLSRecord, 0, len(records))
 	for _, record := range records {
 		out = append(out, DialProxyTLSRecord{Type: record.Type, Version: record.Version, Length: record.Length})
 	}
-	return DialProxyTLSRecordsResult{Records: out}
+	return DialProxyTLSRecordsResult{Records: out, Bytes: recorded}
 }
 
 // relayClientRequest maps a request leg's request to its node type, keeping nil

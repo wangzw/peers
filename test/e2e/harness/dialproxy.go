@@ -251,6 +251,13 @@ func (d *DialProxy) Scan(id string, needles [][]byte) []bool {
 // TLSRecords parses the recorded direction ("up" or "down") of connection id
 // into TLS records.
 func (d *DialProxy) TLSRecords(id, direction string) []TLSRecord {
+	records, _ := d.TLSRecordsWithBytes(id, direction)
+	return records
+}
+
+// TLSRecordsWithBytes is TLSRecords that also returns the recorded byte count
+// of the direction at the moment the records were parsed.
+func (d *DialProxy) TLSRecordsWithBytes(id, direction string) ([]TLSRecord, int64) {
 	d.t.Helper()
 	ctx, cancel := d.ctx()
 	defer cancel()
@@ -262,7 +269,7 @@ func (d *DialProxy) TLSRecords(id, direction string) []TLSRecord {
 	for _, record := range res.Records {
 		records = append(records, TLSRecord{Type: record.Type, Version: record.Version, Length: record.Length})
 	}
-	return records
+	return records, res.Bytes
 }
 
 func ctlMatch(match DialMatch) ctl.DialProxyMatch {

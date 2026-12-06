@@ -582,6 +582,19 @@ func TestDialProxyTLSRecords(t *testing.T) {
 		if len(records) == 0 {
 			t.Fatalf("TLSRecords(%q) returned no record", dir)
 		}
+		// The recorded byte count comes from the same snapshot as the records:
+		// it covers them and at most one partial record follows the last one.
+		_, recorded, err := p.TLSRecordsWithBytes(conns[0].ID, dir)
+		if err != nil {
+			t.Fatalf("TLSRecordsWithBytes(%q): %v", dir, err)
+		}
+		var covered int64
+		for _, record := range records {
+			covered += int64(5 + record.Length)
+		}
+		if recorded < covered || recorded-covered > 5+(1<<14) {
+			t.Fatalf("TLSRecordsWithBytes(%q) recorded %d bytes, %d covered by records", dir, recorded, covered)
+		}
 	}
 }
 

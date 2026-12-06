@@ -128,6 +128,9 @@ type RelayClientAnswer struct {
 	At time.Time
 	// Status is the HTTP status of the answer read.
 	Status int
+	// Close reports whether the answer states that the connection closes
+	// after it.
+	Close bool
 	// Limit, Cause, CanonicalAddress and Detail are the refusal's fields.
 	Limit, Cause, CanonicalAddress, Detail string
 	// Header is the answer's headers.
@@ -1589,6 +1592,7 @@ func relayClientAnswerFrom(resp *http.Response) (RelayClientAnswer, []byte, erro
 	answer := RelayClientAnswer{
 		Kind:   "answered",
 		Status: resp.StatusCode,
+		Close:  resp.Close,
 		At:     time.Now(),
 		Header: resp.Header,
 		Body:   body,

@@ -908,6 +908,10 @@ type DialProxyTLSRecord struct {
 type DialProxyTLSRecordsResult struct {
 	// Records are the records in order.
 	Records []DialProxyTLSRecord `json:"records"`
+	// Bytes is the number of recorded bytes in the direction at the moment the
+	// records were parsed, so a caller can tell a complete recording from one
+	// whose last record is still being written.
+	Bytes int64 `json:"bytes"`
 }
 
 // ForwardStartRequest starts a forwarder on a node under an id.
@@ -1105,6 +1109,9 @@ type RelayClientAnswer struct {
 	At time.Time `json:"at"`
 	// Status is the HTTP status of the answer read.
 	Status int `json:"status,omitempty"`
+	// Close reports whether the answer states that the connection closes
+	// after it.
+	Close bool `json:"close,omitempty"`
 	// Limit, Cause, CanonicalAddress and Detail are the refusal's fields.
 	Limit            string `json:"limit,omitempty"`
 	Cause            string `json:"cause,omitempty"`

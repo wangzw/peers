@@ -766,6 +766,14 @@ func (p *DialProxy) Scan(id string, needles [][]byte) []bool {
 // into TLS records. It fails for an unknown or unrecorded connection, and for a
 // recording that holds no complete record.
 func (p *DialProxy) TLSRecords(id, direction string) ([]TLSRecord, error) {
+	records, _, err := p.TLSRecordsWithBytes(id, direction)
+	return records, err
+}
+
+// TLSRecordsWithBytes is TLSRecords that also reports the number of bytes the
+// recording held in that direction at the same moment, so a caller can tell a
+// complete recording from one whose last record is still being written.
+func (p *DialProxy) TLSRecordsWithBytes(id, direction string) ([]TLSRecord, int64, error) {
 	var dir streamDir
 	switch direction {
 	case "up":
@@ -773,17 +781,21 @@ func (p *DialProxy) TLSRecords(id, direction string) ([]TLSRecord, error) {
 	case "down":
 		dir = dirDown
 	default:
-		return nil, fmt.Errorf("node: dial proxy: direction %q is not up or down", direction)
+		return nil, 0, fmt.Errorf("node: dial proxy: direction %q is not up or down", direction)
 	}
 	up, down, recording := p.recordedData(id)
 	if !recording {
-		return nil, fmt.Errorf("node: dial proxy: no recorded connection %q", id)
+		return nil, 0, fmt.Errorf("node: dial proxy: no recorded connection %q", id)
 	}
 	data := up
 	if dir == dirDown {
 		data = down
 	}
-	return parseTLSRecords(data)
+	records, err := parseTLSRecords(data)
+	if err != nil {
+		return nil, 0, err
+	}
+	return records, int64(len(data)), nil
 }
 
 func (p *DialProxy) recordedData(id string) (up, down []byte, recording bool) {
