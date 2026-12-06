@@ -383,6 +383,7 @@ func TestRunOwnerAndModeChecks(t *testing.T) {
 // TestRunStartErrors checks each start failure returns an error naming the item
 // or file at fault.
 func TestRunStartErrors(t *testing.T) {
+	stubRelayMemory(t)
 	t.Run("invalid address", func(t *testing.T) {
 		dir := t.TempDir()
 		usersPath := writeTestUsers(t, dir)
@@ -446,6 +447,7 @@ func TestRunStartErrors(t *testing.T) {
 // directory fails the run, names the file, logs startup_failed once, and
 // releases the listen address.
 func TestRunStatusWriteFailure(t *testing.T) {
+	stubRelayMemory(t)
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
@@ -1364,4 +1366,45 @@ func TestRunUsageStoreResetWarning(t *testing.T) {
 		t.Fatalf("warnings = %+v, want usage_reset", st.Warnings)
 	}
 	run.stop(t)
+}
+
+// TestMemoryCheckStartOrder checks that the check runs after the usage file is
+// loaded and before the listener is bound: a start that fails to bind has
+// already read the memory, and the unusable usage file was set aside by then.
+func TestMemoryCheckStartOrder(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := writeTestUsers(t, dir)
+	holder, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve an address: %v", err)
+	}
+	defer func() { _ = holder.Close() }()
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", holder.Addr().String(), ""))
+	paths := testPaths(dir, configPath, usersPath)
+	usageDataDir(t, paths.DataDir)
+	usageWrite(t, paths.DataDir, usageName, "not JSON\n")
+
+	var calls int
+	var sawSetAside bool
+	stub := &memoryStub{available: 1 << 30, source: "system"}
+	stub.onRead = func() {
+		calls++
+		sawSetAside = len(usageSetAsideFiles(t, paths.DataDir)) > 0
+	}
+	stubMemory(t, stub)
+	stubSoftLimit(t, &softLimitRecorder{})
+
+	err = Run(context.Background(), Options{Paths: paths})
+	if err == nil || !strings.Contains(err.Error(), "relay.listen") {
+		t.Fatalf("Run = %v, want a relay.listen error", err)
+	}
+	if calls != 1 {
+		t.Errorf("memory readings = %d, want 1 before the bind", calls)
+	}
+	if !sawSetAside {
+		t.Error("the memory check ran before the unusable usage file was set aside; the usage file must be loaded first")
+	}
+	if _, statErr := os.Stat(paths.StatusFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("a status record was written although the bind failed: %v", statErr)
+	}
 }

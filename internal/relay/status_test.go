@@ -64,7 +64,7 @@ func readStatusNoFail(path string) Status {
 var statusRecordKeys = []string{
 	"pid", "version", "level", "started_at", "updated_at", "listen", "address",
 	"tls", "protocol_versions", "users", "keys", "registrations",
-	"relayed_connections", "throttled_connections", "users_digest",
+	"relayed_connections", "throttled_connections", "users_digest", "memory",
 }
 
 // TestStatusRecordFields checks the first record's fields, mode, JSON keys and
@@ -241,10 +241,19 @@ func TestStatusRecordWritesZeroFields(t *testing.T) {
 		"obsolete_keys", "connections", "unauthenticated", "evictions",
 		"registrations", "pending_dials", "relayed_connections",
 		"max_relayed_connections", "throttled_connections",
-		"relay_throttled_connections", "bytes_forwarded", "warnings", "usage",
+		"relay_throttled_connections", "bytes_forwarded", "memory", "warnings", "usage",
 	} {
 		if _, ok := raw[key]; !ok {
 			t.Errorf("the record has no %q field although it writes every field at zero", key)
+		}
+	}
+	var memory map[string]json.RawMessage
+	if err := json.Unmarshal(raw["memory"], &memory); err != nil {
+		t.Fatalf("the memory field is not a JSON object: %v", err)
+	}
+	for _, member := range []string{"available", "source", "required", "share", "per_relayed_connection"} {
+		if _, ok := memory[member]; !ok {
+			t.Errorf("the memory object has no %q member", member)
 		}
 	}
 	for _, key := range []string{"self_signed_not_after", "users_watch_failed_since", "users_error", "config_error"} {
@@ -964,6 +973,22 @@ func TestReadStatusUsage(t *testing.T) {
 
 	if got := readStatus(t, writeStatusRecord(t, `{"pid":1}`)).Usage; len(got) != 0 {
 		t.Errorf("a record without usage reads %v, want no usage", got)
+	}
+}
+
+// TestReadStatusMemory checks that ReadStatus reads the memory object and that
+// a record without it reads as zero.
+func TestReadStatusMemory(t *testing.T) {
+	body := `{"pid":1,"memory":{"available":335544320,"source":"cgroup",` +
+		`"required":192937984,"share":50,"per_relayed_connection":245760}}`
+	st := readStatus(t, writeStatusRecord(t, body))
+	want := Memory{Available: 335544320, Source: "cgroup", Required: 192937984, Share: 50, PerRelayedConnection: 245760}
+	if st.Memory != want {
+		t.Errorf("memory = %+v, want %+v", st.Memory, want)
+	}
+
+	if got := readStatus(t, writeStatusRecord(t, `{"pid":1}`)).Memory; got != (Memory{}) {
+		t.Errorf("a record without memory reads %+v, want zero", got)
 	}
 }
 

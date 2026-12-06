@@ -40,6 +40,7 @@ func startupFailures(t *testing.T, buf *bytes.Buffer) []string {
 // lock, leaves the first serving, and that the lock can be taken again after
 // Run returns.
 func TestRunLockIsExclusive(t *testing.T) {
+	stubRelayMemory(t)
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
 	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
@@ -75,6 +76,7 @@ func TestRunLockIsExclusive(t *testing.T) {
 // TestRunLockPrecedesUsersFile checks that a held lock is reported before an
 // invalid users file is read.
 func TestRunLockPrecedesUsersFile(t *testing.T) {
+	stubRelayMemory(t)
 	dir := t.TempDir()
 	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 	paths := testPaths(dir, configPath, filepath.Join(dir, "invalid-users.yaml"))
@@ -100,6 +102,7 @@ func TestRunLockPrecedesUsersFile(t *testing.T) {
 // TestRunInvalidConfigDoesNotCreateLock checks that the configuration is read
 // before the lock file is created.
 func TestRunInvalidConfigDoesNotCreateLock(t *testing.T) {
+	stubRelayMemory(t)
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
 	configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.test:17444\"\n  bogus: 1\n")
@@ -175,6 +178,7 @@ func TestRunStartupFailureRecords(t *testing.T) {
 // one startup_failed record carries the returned error's text.
 func expectStartupFailure(t *testing.T, paths Paths) {
 	t.Helper()
+	stubRelayMemory(t)
 	var logs bytes.Buffer
 	err := Run(context.Background(), Options{Paths: paths, Logger: startFailureLog(t, &logs)})
 	if err == nil {

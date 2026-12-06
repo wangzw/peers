@@ -352,6 +352,9 @@ func (w *configWatcher) adopt(cfg Config, digest string) {
 	pending := pendingRestartKeys(w.prog.startCfg, cfg)
 	w.prog.cfg.Store(&cfg)
 	w.prog.setConfigState("", pending, cfg.obsolete)
+	if connectionCapsChanged(*old, cfg) {
+		w.prog.setMemory(memoryCheck(cfg, w.prog.mode, w.log))
+	}
 	w.adoptedDigest = digest
 	w.firstAdopt = false
 }
@@ -381,7 +384,7 @@ func pendingRestartKeys(start, now Config) []string {
 // connectionCapsChanged reports whether an adopted configuration changed one of
 // the caps the memory check covers.
 func connectionCapsChanged(old, now Config) bool {
-	return false
+	return old.maxRelayed != now.maxRelayed || old.maxConns != now.maxConns
 }
 
 // samePath reports whether a filesystem event name names path.
@@ -437,9 +440,13 @@ func (d *relayDebounce) stop() {
 }
 
 // warnings returns the program's own warnings, in the record's order, after the
-// engine's.
-func (p *program) warnings() []Warning {
+// engine's. memoryCaps is the memory_caps message from the check that produced
+// the record's memory object.
+func (p *program) warnings(memoryCaps string) []Warning {
 	var out []Warning
+	if memoryCaps != "" {
+		out = append(out, Warning{Code: "memory_caps", Message: memoryCaps})
+	}
 	if p.plainHTTPExposed {
 		out = append(out, Warning{Code: "plain_http_exposed", Message: plainHTTPExposedMessage(p.startCfg.Listen())})
 	}
@@ -473,8 +480,9 @@ func (p *program) usersWatchFailedWarning() (string, bool) {
 // syncWarningLines logs the program warnings that are logged through a relay:
 // warning line when raised and a relay: warning cleared line when cleared.
 func (p *program) syncWarningLines() {
+	_, memoryCaps := p.memoryStatus()
 	current := make(map[string]string)
-	for _, warning := range p.warnings() {
+	for _, warning := range p.warnings(memoryCaps) {
 		if warningLineCodes[warning.Code] {
 			current[warning.Code] = warning.Message
 		}
