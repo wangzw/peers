@@ -2705,6 +2705,8 @@ func TestSuiteMarkerRejected(t *testing.T) {
 		{"not-a-suite", workflowWithStep(" # rootreq:suite test/e2e/elsewhere "+testReq+" reason", `sudo -n "$BIN/system.test"`), "suite-marker-not-root-suite"},
 		{"not-listed-id", workflowWithStep(" # rootreq:suite test/e2e/darwinservice/system REQ-test-004 reason", suiteLaunch), "suite-marker-req-not-listed"},
 		{"allow-instead-of-suite", workflowWithStep(" # rootreq:allow "+testReq+" reason", suiteLaunch), "root-suite-launch"},
+		{"file-marker-bin", "# rootreq:file " + testReq + " " + testReason + "\n" + workflowWithStep("", `sudo -n "$BIN/system.test"`), "root-suite-launch"},
+		{"file-marker-literal", "# rootreq:file " + testReq + " " + testReason + "\n" + workflowWithStep("", `sudo -n ./test/e2e/darwinservice/system/system.test`), "root-suite-launch"},
 		{"no-launch", workflowWithStep(" "+validSuiteMarker, "echo hi"), "marker-unused"},
 	}
 	for _, tc := range tests {

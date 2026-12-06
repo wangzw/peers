@@ -4918,7 +4918,7 @@ func attributingMarkers(markers []marker, valid []bool, f finding, names map[str
 				line = append(line, i)
 			}
 		case 'F':
-			if m.File == f.File {
+			if m.covers(f) {
 				file = append(file, i)
 			}
 		case 'D':
