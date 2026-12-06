@@ -179,6 +179,7 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 	}
 	rec.phase = PhaseDialing
 	inGrace := !rec.graceUntil.IsZero() && now.Before(rec.graceUntil)
+	interruptedAt := rec.interruptedAt
 	l.mu.Unlock()
 
 	addrs, last := l.peers.Candidates(fp)
@@ -190,13 +191,29 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 		candidates = orderCandidates(addrs, last, local)
 	}
 
+	relayTried := false
+	relayAllTargetNotRegistered := true
+	relayAllRegisteredBefore := true
+
 	for _, addr := range candidates {
 		if ctx.Err() != nil {
 			return roundFailed
 		}
 
 		gen := l.dropGeneration(fp)
-		tc, id, target, ok := l.dialCandidate(ctx, rec, fp, addr)
+		tc, id, target, attempt, ok := l.dialCandidate(ctx, rec, fp, addr, interruptedAt)
+		if attempt.tried {
+			relayTried = true
+			// An attempt that got past TLS to the peer proves the target is
+			// registered there, so it clears "every relay said not registered"
+			// whatever fails afterwards.
+			if ok || attempt.failure.Reason != RelayFailTargetNotRegistered {
+				relayAllTargetNotRegistered = false
+			}
+			if !ok && !attempt.registeredBefore {
+				relayAllRegisteredBefore = false
+			}
+		}
 		if !ok {
 			continue
 		}
@@ -264,7 +281,10 @@ func (l *Link) dialRound(ctx context.Context, rec *record) dialOutcome {
 		// A canceled loop abandons the round: it records the failure to show in
 		// the state but posts no report.
 		if ctx.Err() == nil {
-			l.postFailure(fp, failureReportLocked(rec))
+			report := failureReportLocked(rec)
+			report.NotRegisteredOnly = relayTried && relayAllTargetNotRegistered &&
+				relayAllRegisteredBefore && !interruptedAt.IsZero()
+			l.postFailure(fp, report)
 		}
 	}
 	l.mu.Unlock()
@@ -276,35 +296,53 @@ func (l *Link) relayUsable(relay string) bool {
 	return l.relays != nil && l.relays.Usable(relay)
 }
 
+// relayAttempt records what one candidate attempt reported about a relay.
+type relayAttempt struct {
+	// tried reports that the round attempted a relay.
+	tried bool
+	// failure is the outcome recorded for that relay.
+	failure RelayFailure
+	// registeredBefore reports that the relay's registration began before the
+	// record's interruption time.
+	registeredBefore bool
+}
+
 // dialCandidate makes one attempt at addr and returns the TLS connection, the
 // peer identity and the gRPC target: the relay's canonical host:port for a
 // relayed attempt, addr for a direct one. A relay attempt records its outcome
-// in LastRelayFailure; a direct attempt or a skipped relay changes nothing.
-func (l *Link) dialCandidate(ctx context.Context, rec *record, fp Fingerprint, addr string) (*tls.Conn, peerIdentity, string, bool) {
+// in LastRelayFailure and reports it in the returned relayAttempt; a direct
+// attempt or a skipped relay changes nothing.
+func (l *Link) dialCandidate(ctx context.Context, rec *record, fp Fingerprint, addr string, interruptedAt time.Time) (*tls.Conn, peerIdentity, string, relayAttempt, bool) {
 	check := func(presented Fingerprint) bool { return presented == fp }
 
 	if !isRelayAddress(addr) {
 		tc, id, err := l.dialTLS(ctx, addr, check)
 		if err != nil {
-			return nil, peerIdentity{}, "", false
+			return nil, peerIdentity{}, "", relayAttempt{}, false
 		}
-		return tc, id, addr, true
+		return tc, id, addr, relayAttempt{}, true
 	}
 
 	relay, rendezvous, err := relayaddr.Parse(addr)
 	if err != nil {
-		return nil, peerIdentity{}, "", false
+		return nil, peerIdentity{}, "", relayAttempt{}, false
 	}
 	if l.relays == nil || !l.relays.Usable(relay) {
-		return nil, peerIdentity{}, "", false
+		return nil, peerIdentity{}, "", relayAttempt{}, false
 	}
 	tc, id, err := l.dialRelayTLS(ctx, relay, rendezvous, check)
 	if err != nil {
-		l.setLastRelayFailure(rec, relayAttemptFailure(relay, err))
-		return nil, peerIdentity{}, "", false
+		failure := relayAttemptFailure(relay, err)
+		l.setLastRelayFailure(rec, failure)
+		since := l.relays.RegisteredSince(relay)
+		return nil, peerIdentity{}, "", relayAttempt{
+			tried:            true,
+			failure:          failure,
+			registeredBefore: !since.IsZero() && since.Before(interruptedAt),
+		}, false
 	}
 	l.setLastRelayFailure(rec, RelayFailure{})
-	return tc, id, relay, true
+	return tc, id, relay, relayAttempt{tried: true}, true
 }
 
 // relayAttemptFailure maps a failed relay attempt to the outcome recorded in
@@ -317,10 +355,16 @@ func relayAttemptFailure(relay string, err error) RelayFailure {
 	var relayErr *relayclient.Error
 	if errors.As(err, &relayErr) {
 		switch relayErr.Reason {
+		case relayclient.TargetNotRegistered:
+			return RelayFailure{Reason: RelayFailTargetNotRegistered, Relay: relay}
 		case relayclient.UserLimit:
-			return RelayFailure{Reason: RelayFailUserLimit, Relay: relay}
+			return RelayFailure{Reason: RelayFailUserLimit, Relay: relay, Limit: relayErr.Limit, LimitValue: relayErr.LimitValue}
 		case relayclient.CannotJoin:
 			return RelayFailure{Reason: RelayFailCannotJoin, Relay: relay}
+		case relayclient.RelayFull:
+			return RelayFailure{Reason: RelayFailRelayFull, Relay: relay}
+		case relayclient.QuotaExhausted:
+			return RelayFailure{Reason: RelayFailQuotaExhausted, Relay: relay, Until: relayErr.ResetsAt}
 		}
 	}
 	return RelayFailure{}

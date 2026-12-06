@@ -188,6 +188,24 @@ func TestFakeRelaysUsableAndCounts(t *testing.T) {
 	}
 }
 
+// TestFakeRelaysRegisteredSince checks that RegisteredSince reports what
+// SetRegisteredSince set and the zero time otherwise.
+func TestFakeRelaysRegisteredSince(t *testing.T) {
+	relays := NewFakeRelays()
+	if got := relays.RegisteredSince(fakeRelayOne); !got.IsZero() {
+		t.Fatalf("RegisteredSince() = %v before any set, want the zero time", got)
+	}
+
+	since := time.Unix(1_700_000_000, 0)
+	relays.SetRegisteredSince(fakeRelayOne, since)
+	if got := relays.RegisteredSince(fakeRelayOne); !got.Equal(since) {
+		t.Fatalf("RegisteredSince() = %v, want %v", got, since)
+	}
+	if got := relays.RegisteredSince(fakeRelayTwo); !got.IsZero() {
+		t.Fatalf("RegisteredSince() = %v for an unset relay, want the zero time", got)
+	}
+}
+
 // TestRelayConnAddress checks that RelayConn replaces RemoteAddr with the
 // relay's address and leaves the connection usable.
 func TestRelayConnAddress(t *testing.T) {

@@ -25,6 +25,9 @@ type record struct {
 	// interrupted reports that the first wait after the interruption has not
 	// been computed yet; that wait is only an offset.
 	interrupted bool
+	// interruptedAt is when the dialer link was interrupted; zero before the
+	// first interruption since Start and once a link is established.
+	interruptedAt time.Time
 	// backoffStep counts the waits of the current doubling sequence outside a
 	// grace period.
 	backoffStep int
@@ -367,6 +370,7 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 		rec.lastRelayFailure = RelayFailure{}
 		rec.peerVersion = 0
 		rec.graceUntil = time.Time{}
+		rec.interruptedAt = time.Time{}
 		rec.interrupted = false
 		rec.backoffStep = 0
 		// A next dial left over from an earlier backoff would outlive the timer
@@ -394,6 +398,7 @@ func (l *Link) install(peer Fingerprint, role pairing.Role, c *conn, salt []byte
 // interruption of a dialer link; the caller must hold Link.mu.
 func (r *record) startReconnectGraceLocked(now time.Time, grace time.Duration) {
 	r.graceUntil = now.Add(grace)
+	r.interruptedAt = now
 	r.interrupted = true
 	r.backoffStep = 0
 }
@@ -431,9 +436,13 @@ func (l *Link) teardown(c *conn) {
 	}
 	rec.conn = nil
 	rec.salt = nil
+	relay := rec.relay
 	rec.relay = ""
 	rec.lastFailure = c.reason()
 	if rec.role == pairing.RoleDialer {
+		if relay != "" && c.id.relayClose != nil && c.id.relayClose.quotaExhausted() {
+			rec.lastRelayFailure = RelayFailure{Reason: RelayFailQuotaExhausted, Relay: relay}
+		}
 		rec.phase = PhaseBackoff
 		rec.startReconnectGraceLocked(now, grace)
 	} else {

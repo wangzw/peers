@@ -4,10 +4,45 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"net"
 	"strings"
+	"sync"
 
+	"github.com/wangzw/peers/internal/relayclient"
 	"github.com/wangzw/peers/relayaddr"
 )
+
+// relayQuotaCloseCode is the relay close code that reports a used-up traffic
+// quota.
+const relayQuotaCloseCode = 4003
+
+// relayConn wraps the connection RelayDialer.Dial returns and keeps the relay
+// close frame its reads report.
+type relayConn struct {
+	net.Conn
+	mu       sync.Mutex
+	closeErr *relayclient.CloseError
+}
+
+// Read passes the read through and remembers a relay close frame it reports.
+func (c *relayConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	var closeErr *relayclient.CloseError
+	if errors.As(err, &closeErr) {
+		c.mu.Lock()
+		c.closeErr = closeErr
+		c.mu.Unlock()
+	}
+	return n, err
+}
+
+// quotaExhausted reports whether the relay said this side's traffic quota is
+// used up.
+func (c *relayConn) quotaExhausted() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closeErr != nil && c.closeErr.Code == relayQuotaCloseCode
+}
 
 // isRelayAddress reports whether address begins with the relay scheme, compared
 // without case.
@@ -29,11 +64,17 @@ func (l *Link) dialRelayTLS(ctx context.Context, relay, id string, check identit
 	if err != nil {
 		return nil, peerIdentity{}, err
 	}
+	watched := &relayConn{Conn: raw}
 
 	handshakeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	if stop := l.clock.AfterFunc(l.settings.DialTimeout(), cancel); stop != nil {
 		defer stop()
 	}
-	return l.clientHandshake(handshakeCtx, raw, check)
+	tc, identity, err := l.clientHandshake(handshakeCtx, watched, check)
+	if err != nil {
+		return nil, peerIdentity{}, err
+	}
+	identity.relayClose = watched
+	return tc, identity, nil
 }
