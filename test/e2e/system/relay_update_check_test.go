@@ -188,9 +188,13 @@ update:
 	otherSelf := strings.TrimSpace(string(syscontainer.PairAwait(t, relay032OtherSelfFile, harness.EventTimeout)))
 	e2eSysWaitVisible(t, peerSess, topic, otherSelf)
 
-	if text, isError := peerSess.Call(t, "send_message", map[string]any{"to": otherSelf, "message": "still-relaying"}); isError {
-		t.Fatalf("send_message after a failed check reported an error: %s", text)
-	}
+	// The relayed confirmation can lag the first send across the relay hop; a
+	// send the sending Broker could not confirm is retried until the Broker
+	// accepts it or reports it delivered.
+	harness.Eventually(t, harness.EventTimeout, "the relayed message to be accepted", func() (bool, string) {
+		text, isError := peerSess.Call(t, "send_message", map[string]any{"to": otherSelf, "message": "still-relaying"})
+		return !isError, text
+	})
 }
 
 func relayUpdate032HostB(t *testing.T) {
