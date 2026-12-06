@@ -74,6 +74,16 @@ func hasBrokerStarted(p *brokerProc, pid int) bool {
 	return false
 }
 
+// skipSystemBrokerAsRoot skips a test that starts a Broker when the suite runs
+// as root: root runs the system Broker, which writes /etc/peers, /var/lib/peers
+// and /var/log/peers instead of the test's temporary paths.
+func skipSystemBrokerAsRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root runs the system Broker, which writes /etc/peers, /var/lib/peers and /var/log/peers instead of the test's temporary paths")
+	}
+}
+
 func startBrokerTerminal(t *testing.T, sb *sandbox, args ...string) *brokerProc {
 	t.Helper()
 
@@ -125,6 +135,7 @@ func startBrokerTerminalOnFreePort(t *testing.T, sb *sandbox, args ...string) (*
 // configured address and leaves the configuration file untouched.
 func TestBrokerListenFlagOverridesConfig(t *testing.T) {
 	t.Parallel()
+	skipSystemBrokerAsRoot(t)
 
 	sb := newSandbox(t)
 	configPort, _ := occupiedPort(t)
@@ -166,6 +177,7 @@ func TestBrokerListenFlagOverridesConfig(t *testing.T) {
 // first keeps serving.
 func TestBrokerSecondInstanceFailsWithAnotherListenAddress(t *testing.T) {
 	t.Parallel()
+	skipSystemBrokerAsRoot(t)
 
 	sb := newSandbox(t)
 	first, firstPort := startBrokerTerminalOnFreePort(t, sb)
@@ -203,6 +215,7 @@ func TestBrokerSecondInstanceFailsWithAnotherListenAddress(t *testing.T) {
 // the start instead of falling back to another one.
 func TestBrokerListenAddressUnavailable(t *testing.T) {
 	t.Parallel()
+	skipSystemBrokerAsRoot(t)
 
 	sb := newSandbox(t)
 	port, _ := occupiedPort(t)
@@ -222,6 +235,7 @@ func TestBrokerListenAddressUnavailable(t *testing.T) {
 // file fails the start with exitInvalidConfig.
 func TestBrokerInvalidConfig(t *testing.T) {
 	t.Parallel()
+	skipSystemBrokerAsRoot(t)
 
 	t.Run("malformed YAML", func(t *testing.T) {
 		t.Parallel()
@@ -263,6 +277,7 @@ func TestBrokerInvalidConfig(t *testing.T) {
 // stops cleanly on SIGTERM.
 func TestBrokerStartsInsideSession(t *testing.T) {
 	t.Parallel()
+	skipSystemBrokerAsRoot(t)
 
 	for _, tt := range []struct {
 		name string
@@ -313,6 +328,8 @@ func helloLocalSocket(t *testing.T, sock string) error {
 func TestBrokerUsesTestHome(t *testing.T) {
 	t.Parallel()
 
+	skipSystemBrokerAsRoot(t)
+
 	account, err := user.Current()
 	if err != nil {
 		t.Fatalf("find the developer account: %v", err)
@@ -358,6 +375,7 @@ func TestBrokerUsesTestHome(t *testing.T) {
 // directory fails the start with exitRuntimeDir.
 func TestBrokerRuntimeDirBadPermissions(t *testing.T) {
 	t.Parallel()
+	skipSystemBrokerAsRoot(t)
 
 	sb := newSandbox(t)
 	dir := sb.runtimeDir()
@@ -383,6 +401,7 @@ func TestBrokerRuntimeDirBadPermissions(t *testing.T) {
 // usage error.
 func TestBrokerInvalidListenValue(t *testing.T) {
 	t.Parallel()
+	skipSystemBrokerAsRoot(t)
 
 	sb := newSandbox(t)
 	p := startBrokerTerminal(t, sb, "--listen", "not-an-address")
@@ -401,6 +420,8 @@ func TestBrokerInvalidListenValue(t *testing.T) {
 // SIGINT.
 func TestBrokerShutsDownOnSIGINT(t *testing.T) {
 	t.Parallel()
+
+	skipSystemBrokerAsRoot(t)
 
 	sb := newSandbox(t)
 	p, _ := startBrokerTerminalOnFreePort(t, sb)
