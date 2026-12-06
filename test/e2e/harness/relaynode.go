@@ -2,6 +2,8 @@ package harness
 
 import (
 	"context"
+	"fmt"
+	"net"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -122,26 +125,94 @@ type RelayNode struct {
 // that does not start fails the test with its last failure line.
 func (c *Cluster) StartRelayNode(t testing.TB, nodeName string, spec RelayNodeSpec) *RelayNode {
 	t.Helper()
-	t.Fatalf("harness: relay nodes are not implemented yet")
-	return nil
+	mode := resolveRelayNodeMode(spec.Mode, relayModeOfTopology(c.topology))
+	if err := validateRelayNodeSpec(spec, mode); err != nil {
+		t.Fatalf("harness: node %s: %v", nodeName, err)
+	}
+	uid := c.nodeUID(t, nodeName)
+	home := c.Node(nodeName).AccountHome()
+	runtimeDir := runtimeDirFor(t, uid, spec.Env)
+	paths := relayNodePaths(home, runtimeDir)
+	nodeAddr := c.Addr(nodeName, "net")
+	address, listen, err := relayNodeAddrs(nodeAddr, mode, spec)
+	if err != nil {
+		t.Fatalf("harness: node %s: %v", nodeName, err)
+	}
+
+	r := &RelayNode{
+		cluster: c,
+		t:       t,
+		node:    nodeName,
+		mode:    mode,
+		paths:   paths,
+		spec:    spec,
+		listen:  listen,
+		address: address,
+	}
+	if _, missing, err := r.readFileMaybe(t, paths.UsersFile); err != nil {
+		t.Fatalf("harness: node %s: reading the relay users file: %v", nodeName, err)
+	} else if missing {
+		r.writeFile(t, paths.UsersFile, relayusers.Template(), 0o600)
+	}
+	r.writeConfig(t, spec.ConfigYAML)
+
+	start := c.StartRelayProc(t, nodeName, RelayProcSpec{
+		Env:        spec.Env,
+		StatusFile: paths.StatusFile,
+		Bound:      spec.Bound,
+	})
+	if !start.Running {
+		t.Fatalf("harness: node %s: the relay did not start: exit code %d: %s", nodeName, start.ExitCode, start.StderrLast)
+	}
+	r.pid = start.PID
+	r.awaitServing(t)
+
+	if mode == RelayModeGateway {
+		leaf := spec.Leaf
+		if leaf == nil {
+			issued, err := c.CA(t).Issue(node.LeafOptions{Hosts: relayGatewayHosts(nodeAddr, nodeName, address, spec.Hosts)})
+			if err != nil {
+				t.Fatalf("harness: node %s: issuing the gateway certificate: %v", nodeName, err)
+			}
+			leaf = &issued
+		}
+		r.gateway = c.StartTestGateway(t, nodeName, "relay", TestGatewaySpec{
+			Listen:   listen,
+			Upstream: relayGatewayUpstream,
+			Leaf:     leaf,
+		})
+	}
+	return r
 }
 
 // relayModeOfTopology returns the relay mode a topology runs its relay nodes
 // in: gateway unless the topology sets relayModeEnv, as TopoRelaySelfSigned
 // does.
 func relayModeOfTopology(topo Topology) RelayMode {
-	return ""
+	if mode := RelayMode(topo.env[relayModeEnv]); mode != "" {
+		return mode
+	}
+	return RelayModeGateway
 }
 
 // resolveRelayNodeMode returns the mode a relay node runs in: the spec's mode
 // when set, else the topology's, else gateway.
 func resolveRelayNodeMode(specMode, topoMode RelayMode) RelayMode {
-	return ""
+	if specMode != "" {
+		return specMode
+	}
+	if topoMode != "" {
+		return topoMode
+	}
+	return RelayModeGateway
 }
 
 // validateRelayNodeSpec rejects a spec the mode cannot honour. A leaf is the
 // gateway's certificate, so it has no place in self-signed mode.
 func validateRelayNodeSpec(spec RelayNodeSpec, mode RelayMode) error {
+	if mode == RelayModeSelfSigned && spec.Leaf != nil {
+		return fmt.Errorf("the spec sets Leaf, which is the gateway's certificate, but the relay runs in self-signed mode")
+	}
 	return nil
 }
 
@@ -149,12 +220,34 @@ func validateRelayNodeSpec(spec RelayNodeSpec, mode RelayMode) error {
 // gateway mode listen is the gateway's address and the relay itself listens on
 // relayGatewayUpstream; in self-signed mode listen is relay.listen.
 func relayNodeAddrs(nodeAddr string, mode RelayMode, spec RelayNodeSpec) (address, listen string, err error) {
-	return "", "", nil
+	listen = spec.Listen
+	if listen == "" {
+		if mode == RelayModeSelfSigned {
+			listen = ":" + relayNodeDefaultPort
+		} else {
+			listen = net.JoinHostPort(nodeAddr, relayNodeDefaultPort)
+		}
+	}
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return "", "", fmt.Errorf("listen %q is not host:port: %w", listen, err)
+	}
+	if port == "" {
+		return "", "", fmt.Errorf("listen %q names no port", listen)
+	}
+	address = spec.Address
+	if address == "" {
+		address = net.JoinHostPort(nodeAddr, port)
+	}
+	return address, listen, nil
 }
 
 // relayNodeConfigBase returns the configuration keys of the node's mode.
 func relayNodeConfigBase(mode RelayMode, address, listen string) string {
-	return ""
+	if mode == RelayModeSelfSigned {
+		return fmt.Sprintf("relay:\n  address: %q\n  tls: self_signed\n  listen: %q\n", address, listen)
+	}
+	return fmt.Sprintf("relay:\n  address: %q\n  tls: off\n  listen: %q\n  trusted_gateways: [\"127.0.0.1\"]\n", address, relayGatewayUpstream)
 }
 
 // relayNodeConfigYAML returns the relay's configuration file: the base keys of
@@ -166,12 +259,25 @@ func relayNodeConfigYAML(mode RelayMode, address, listen, configYAML string) str
 // relayGatewayHosts returns the names the gateway's leaf carries: the node's
 // address on net, its service name, the host of Address and the spec's Hosts.
 func relayGatewayHosts(nodeAddr, nodeName, address string, extra []string) []string {
-	return nil
+	host := address
+	if h, _, err := net.SplitHostPort(address); err == nil {
+		host = h
+	}
+	hosts := []string{nodeAddr, nodeName, host}
+	return append(hosts, extra...)
 }
 
 // relayNodePaths returns the user-level files of a relay on a node.
 func relayNodePaths(home, runtimeDir string) RelayNodePaths {
-	return RelayNodePaths{}
+	peers := filepath.Join(home, ".peers")
+	dataDir := filepath.Join(peers, "relay")
+	return RelayNodePaths{
+		ConfigFile: filepath.Join(peers, "relay.yaml"),
+		UsersFile:  filepath.Join(peers, "relay-users.yaml"),
+		DataDir:    dataDir,
+		UsageFile:  filepath.Join(dataDir, "usage.json"),
+		StatusFile: filepath.Join(runtimeDir, "relay-status.json"),
+	}
 }
 
 // Node returns the node the relay runs on.
@@ -201,7 +307,11 @@ func (r *RelayNode) Fingerprint() string {
 // Entry returns a Broker relay entry pointing at this relay. In self-signed
 // mode the entry trusts the relay's self-signed certificate.
 func (r *RelayNode) Entry(name, apiKey string, register bool) RelayEntry {
-	return RelayEntry{Name: name, Address: r.address, APIKey: apiKey, Register: register}
+	entry := RelayEntry{Name: name, Address: r.address, APIKey: apiKey, Register: register}
+	if r.mode == RelayModeSelfSigned {
+		entry.TrustSelfSigned = true
+	}
+	return entry
 }
 
 // AddUser creates a relay user with peers relay user add.
@@ -288,7 +398,16 @@ func waitKeyAdopted(t testing.TB, bound, poll time.Duration, probe func() RelayP
 // knows the key: GET /v2/me answers ok for a key the relay accepts and
 // key_unknown for one it does not, and any other answer proves nothing.
 func relayKeyAdopted(res RelayProbeResult) (bool, string) {
-	return false, ""
+	switch {
+	case res.HandshakeErr != "":
+		return false, res.HandshakeErr
+	case res.Answer == "ok":
+		return true, res.Answer
+	case res.Answer == "key_unknown":
+		return false, "the relay still does not know the key"
+	default:
+		return false, "the relay did not confirm the key: " + res.Answer
+	}
 }
 
 // Command runs peers relay <args> on the node as its account.
@@ -452,4 +571,3 @@ func runtimeDirFor(t testing.TB, uid int, env map[string]string) string {
 	}
 	return filepath.Join(root, strconv.Itoa(uid))
 }
-
