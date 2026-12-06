@@ -708,8 +708,8 @@ func TestRelayClientRequestAnswered(t *testing.T) {
 	agent := newRelayAgent(t)
 
 	answered, err := agent.RelayClientOpen(RelayClientOpenSpec{
-		Addr: relay.Addr(),
-		Kind: "request",
+		Addr:  relay.Addr(),
+		Kind:  "request",
 		Bound: 5 * time.Second,
 		Request: &RelayClientRequest{
 			Method: http.MethodGet,
@@ -728,8 +728,8 @@ func TestRelayClientRequestAnswered(t *testing.T) {
 
 	raw := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", relayproto.PathInfo, relay.Addr())
 	rawAnswer, err := agent.RelayClientOpen(RelayClientOpenSpec{
-		Addr: relay.Addr(),
-		Kind: "request",
+		Addr:  relay.Addr(),
+		Kind:  "request",
 		Bound: 5 * time.Second,
 		Request: &RelayClientRequest{
 			Raw: []byte(raw),
@@ -746,8 +746,8 @@ func TestRelayClientRequestAnswered(t *testing.T) {
 	}
 
 	refused, err := agent.RelayClientOpen(RelayClientOpenSpec{
-		Addr: relay.Addr(),
-		Kind: "request",
+		Addr:  relay.Addr(),
+		Kind:  "request",
 		Bound: 5 * time.Second,
 		Request: &RelayClientRequest{
 			Method: http.MethodGet,
@@ -974,5 +974,31 @@ func TestRelayClientDialsThroughAgentDialPath(t *testing.T) {
 	}
 	if !sawAgent {
 		t.Fatalf("node: the dial proxy recorded no agent attempt to %s", relay.Addr())
+	}
+}
+
+// TestRelayClientPumpWithoutJoinedDataConnection checks that pumping a leg that
+// never joined a data connection is an error, not a silent success.
+func TestRelayClientPumpWithoutJoinedDataConnection(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	agent := newRelayAgent(t)
+	if _, err := agent.RelayClientIdentity("pump"); err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity: "pump",
+		Addr:     relay.Addr(),
+		Kind:     "register",
+		APIKey:   relayClientTestAPIKey,
+		Bound:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the registration leg: %v", err)
+	}
+	if result.Answer.Kind != "registered" {
+		t.Fatalf("node: answer = %+v, want registered", result.Answer)
+	}
+	if err := agent.RelayClientPump(result.Leg, 50*time.Millisecond); err == nil {
+		t.Fatalf("node: RelayClientPump on a registration leg with no joined data connection returned no error")
 	}
 }
