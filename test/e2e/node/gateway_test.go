@@ -529,13 +529,12 @@ func TestGatewayInterimResponse(t *testing.T) {
 }
 
 func TestGatewayUnreachableUpstream(t *testing.T) {
-	// A listener whose port is closed refuses the gateway's dial.
-	closed, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("finding a closed port: %v", err)
-	}
-	addr := closed.Addr().String()
-	_ = closed.Close()
+	// Port 0 is never handed to a listening socket, so a dial to it always
+	// fails as an unreachable upstream. A port freed from a close cannot serve
+	// here: the kernel can hand a just-freed ephemeral port back to the
+	// gateway's own :0 listener, which would make the gateway its own upstream
+	// and skip the 502 path.
+	addr := "127.0.0.1:0"
 
 	ca, err := NewTestCA()
 	if err != nil {
