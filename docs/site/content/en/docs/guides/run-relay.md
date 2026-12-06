@@ -75,7 +75,7 @@ peers config relay change <name> --trust-self-signed
 
 ## Choose the port
 
-The relay listens on `:17444` with `relay.tls: self_signed` and on `127.0.0.1:17444` with `relay.tls: off`. Set `relay.listen` in the relay's configuration file to change the address; a change applies at the next start of the relay service. Port 443 included, so Brokers on a network that allows only outbound connections to port 443 can reach the relay. A user-level relay runs as an ordinary account, which on Linux cannot listen on a port below 1024 unless `net.ipv4.ip_unprivileged_port_start` is changed; a system-level relay runs as root, so a relay on port 443 is normally the system-level one.
+The relay listens on `:17444` with `relay.tls: self_signed` and on `127.0.0.1:17444` with `relay.tls: off`. Set `relay.listen` in the relay's configuration file to change the address; a change applies at the next start of the relay service. Port 443 included, so Brokers on a network that allows only outbound connections to port 443 can reach the relay. A user-level relay runs as an ordinary account, which on Linux cannot listen on a port below 1024 unless `net.ipv4.ip_unprivileged_port_start` is changed; the system-level relay runs as the relay account, which on Linux holds only the capability to bind ports below 1024, so a relay on port 443 is normally the system-level one.
 
 ## Create relay users and keys
 
@@ -93,7 +93,7 @@ The key is shown once, and the command's output says to set it as `relays.<name>
 
 `peers relay user list` shows the users with their state and key count. `peers relay user disable` and `peers relay user enable` turn a user's keys off and on, and `peers relay user remove` deletes the user and its keys. `peers relay key list` shows a user's keys, and `peers relay key revoke` marks one revoked; it stays listed as revoked. Every change applies at once, without a restart, and connections authenticated with a key that is no longer valid are closed at once. When the relay cannot watch the users and keys file, it reads it every 2 seconds, and `peers service status --relay` shows a `Warnings:` line saying that watching failed and why.
 
-`peers relay` acts on the level that follows from the account running it: as root it changes the system-level relay's users and keys file, and as any other account that account's user-level file. Every command names the level and the file it changed. Write permission on that file decides who may change it; there is no admin group for the relay. [Command line]({{< relref "/docs/reference/cli" >}}) lists every command and flag.
+`peers relay` acts on the level that follows from the account running it: root and the relay account act on the system-level relay's users and keys file, and only root can change it; any other account acts on its own user-level file. Every command names the level and the file it changed. Write permission on that file decides who may change it; there is no admin group for the relay. [Command line]({{< relref "/docs/reference/cli" >}}) lists every command and flag.
 
 ## Set limits
 

@@ -65,7 +65,7 @@ Keep one Broker per account. Starting a second Broker under the same account fai
 
 ## Run the relay as a service
 
-The relay is the second kind of peers service. Add `--relay` to a `peers service` command to act on the relay service of the same level instead of the Broker service; the level still comes from the account that runs the command, so `sudo` selects the system-level relay service exactly as it selects the system Broker. Installing the relay service takes no admin group: the relay's files belong to the account that runs the command, and at the system level to root.
+The relay is the second kind of peers service. Add `--relay` to a `peers service` command to act on the relay service of the same level instead of the Broker service; the level still comes from the account that runs the command, so `sudo` selects the system-level relay service exactly as it selects the system Broker. Installing the relay service creates no admin group: at user level the relay's files belong to the account that runs the command, and at system level they belong to root and the relay group `peers-relay`, with the relay running as the relay account.
 
 Install the relay service as the account that should own it:
 
@@ -73,7 +73,7 @@ Install the relay service as the account that should own it:
 peers service install --relay
 ```
 
-The command writes the unit or plist, generates the relay configuration and users files with mode `0600` and the relay data directory with mode `0700` when they do not exist, and checks that the listen address is free. The relay listens on port `17444` unless its configuration gives another address. [Files and paths]({{< relref "/docs/reference/files" >}}#service-definitions) lists the definition paths and the run log locations.
+The command writes the unit or plist, generates the relay configuration and users files with mode `0600` at user level and `0640` at system level, and the relay data directory with mode `0700` when they do not exist, and checks that the listen address is free. The relay listens on port `17444` unless its configuration gives another address. [Files and paths]({{< relref "/docs/reference/files" >}}#service-definitions) lists the definition paths and the run log locations.
 
 The relay service does not start until its configuration sets `relay.address`. While it does not, the install registers the service without starting it and prints:
 
@@ -88,7 +88,7 @@ Set `relay.address` in the configuration file and start the service. Start, stop
 peers service start --relay
 ```
 
-Add `sudo` for the system-level relay service. `peers service remove --relay` stops the relay and removes only its definition; the configuration and users files and the data directory stay.
+Add `sudo` for the system-level relay service. `peers service remove --relay` stops the relay and removes only its definition; the configuration and users files and the data directory stay. A foreground run of the system-level relay as root is refused and prints `a system-level relay runs as account peers-relay; start the service with sudo peers service start --relay, or run it in the foreground with sudo -u peers-relay peers service run --relay`.
 
 Run `peers service status --relay` to see the relay service of your level. The command reads the service manager and the relay's status record and never contacts a Broker:
 

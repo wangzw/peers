@@ -65,7 +65,7 @@ sudo /usr/local/bin/peers service install
 
 ## 把中继安装为服务
 
-中继是另一种 peers 服务。在 `peers service` 命令后加 `--relay`，命令作用于同一级别的中继服务，而不是 Broker 服务；级别仍由执行命令的账户决定，以 root 运行（包括 `sudo`）时作用于系统级中继服务，其他账户运行时作用于该账户的用户级中继服务。安装中继服务不创建管理组：中继的文件属于执行命令的账户，系统级属于 root。
+中继是另一种 peers 服务。在 `peers service` 命令后加 `--relay`，命令作用于同一级别的中继服务，而不是 Broker 服务；级别仍由执行命令的账户决定，以 root 运行（包括 `sudo`）时作用于系统级中继服务，其他账户运行时作用于该账户的用户级中继服务。安装中继服务不创建管理组：用户级安装时，中继的文件属于执行命令的账户；系统级安装时，它们属于 root 和中继组 `peers-relay`，中继以中继账户运行。
 
 用应当拥有中继服务的账户安装：
 
@@ -73,7 +73,7 @@ sudo /usr/local/bin/peers service install
 peers service install --relay
 ```
 
-命令写入单元文件或 plist，在文件不存在时生成中继的配置文件与用户文件（权限 `0600`），并以权限 `0700` 创建中继数据目录，然后检查监听地址是否空闲。中继默认监听端口 `17444`，配置里写了别的地址时以配置为准。[文件与路径]({{< relref "/docs/reference/files" >}}#服务定义)列出服务定义路径与运行日志位置。
+命令写入单元文件或 plist，在文件不存在时生成中继的配置文件与用户文件（用户级权限 `0600`，系统级 `0640`），并以权限 `0700` 创建中继数据目录，然后检查监听地址是否空闲。中继默认监听端口 `17444`，配置里写了别的地址时以配置为准。[文件与路径]({{< relref "/docs/reference/files" >}}#服务定义)列出服务定义路径与运行日志位置。
 
 中继的配置没有设置 `relay.address` 时，中继服务不会启动。安装只注册服务、不启动它，并打印：
 
@@ -88,7 +88,7 @@ Set relay.address there to the host:port Brokers use to reach this relay, then r
 peers service start --relay
 ```
 
-系统级中继服务加 `sudo`。`peers service remove --relay` 停止中继，只删除它的服务定义；配置文件、用户文件和数据目录都会保留。
+系统级中继服务加 `sudo`。`peers service remove --relay` 停止中继，只删除它的服务定义；配置文件、用户文件和数据目录都会保留。以 root 在前台运行系统级中继会被拒绝，并输出 `a system-level relay runs as account peers-relay; start the service with sudo peers service start --relay, or run it in the foreground with sudo -u peers-relay peers service run --relay`。
 
 运行 `peers service status --relay` 查看本级别的中继服务。这条命令读取服务管理器和中继的状态记录，不连接 Broker：
 
