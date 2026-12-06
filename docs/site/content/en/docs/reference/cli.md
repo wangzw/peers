@@ -722,7 +722,7 @@ The steps, in order:
 5. Saves a hard link to the binary beside it and the bytes and mode of every installed definition of the level.
 6. Downloads the archive and `checksums.txt`, verifies the archive, extracts the binary and runs its `--version`.
 7. Renames the new binary over the target.
-8. Runs `<target> internal post-update`, which rewrites every installed definition of the level in the new format; a definition of a stopped service is rewritten too, and the service stays stopped. A systemd drop-in is kept, and a plist's `EnvironmentVariables` is carried over. The step is limited to 30 seconds.
+8. Runs `<target> internal post-update`, which rewrites every installed definition of the level in the new format, the relay's only when the relay's configuration sets `relay.address`; a definition of a stopped service is rewritten too, and the service stays stopped. A systemd drop-in is kept, and a plist's `EnvironmentVariables` is carried over. The step is limited to 30 seconds.
 9. On Linux, checks that the service manager loaded every rewritten definition.
 10. Restarts every service that was running at the start, without waiting between them.
 11. Waits up to 60 seconds from the return of the last restart until each restarted service reports the new version.
@@ -743,7 +743,9 @@ The question is written to standard error, and `Release:` appears only when the 
 
 ### The relay service
 
-The command updates the relay service of the same level with the Broker service. It rewrites the level's relay definition in the new version's format, restarts a running relay service after the Broker service and waits for it to report the new version from its status record, and leaves a stopped relay service stopped; it runs the new version when next started. When a later step fails, the binary, every definition of the level and the restarted services are rolled back together, the relay service included. A level with no relay definition is updated as before.
+The command updates the relay service of the same level with the Broker service. When the relay's configuration sets `relay.address`, it rewrites the level's relay definition in the new version's format. It restarts a running relay service after the Broker service and waits for it to report the new version from its status record, and leaves a stopped relay service stopped; it runs the new version when next started. When a later step fails, the binary, every definition of the level and the restarted services are rolled back together, the relay service included. A level with no relay definition is updated as before.
+
+A relay of a release with relay protocol version 1 keeps its definition, runs the new version after the restart and serves nothing until `relay.address` is set, as [Upgrade a relay from protocol version 1]({{< relref "/docs/guides/run-relay" >}}#upgrade-a-relay-from-protocol-version-1) describes.
 
 An installed definition that starts another binary stops the command before any download. For the relay the error is `the <level>-level relay service starts <path>, not <binary>; run <path> update`.
 
@@ -849,4 +851,4 @@ A usage error exits with code 2; a failure to run the server exits with code 1.
 
 The binary also carries commands that `peers -h` does not list. They support the installation and are not for use; do not run them by hand.
 
-`peers internal post-update` is the step `peers update` runs in the new binary after it replaces itself. It takes no argument and acts on the level of the account that runs it. It rewrites every installed service definition of that level in the binary's format. It refuses `--system` and `--user`, alone or with a value attached by `=`, and ignores any other option written `--name=value`; a positional argument is a usage error. A usage error makes it exit with code 1, unlike every other command's code 2. A binary without the subcommand exits with code 2, which `peers update` reads as no post-update step.
+`peers internal post-update` is the step `peers update` runs in the new binary after it replaces itself. It takes no argument and acts on the level of the account that runs it. It rewrites every installed service definition of that level in the binary's format, the relay's only when the relay's configuration sets `relay.address`, and starts, stops, enables or disables no service. It refuses `--system` and `--user`, alone or with a value attached by `=`, and ignores any other option written `--name=value`; a positional argument is a usage error. A usage error makes it exit with code 1, unlike every other command's code 2. A binary without the subcommand exits with code 2, which `peers update` reads as no post-update step.
