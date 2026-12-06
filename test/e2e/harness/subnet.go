@@ -82,16 +82,41 @@ func dockerNetworkSubnets() ([]netip.Prefix, error) {
 		return nil, nil
 	}
 	inspected, err := dockerOutput(append([]string{"network", "inspect", "--format", dockerNetworkSubnetFormat}, ids...)...)
-	if err != nil {
-		return nil, fmt.Errorf("inspecting Docker networks: %w: %s", err, strings.TrimSpace(inspected))
+	if err == nil {
+		return parseNetworkSubnets(inspected), nil
 	}
+	// A network can be removed between the list and the inspect, which fails the
+	// whole inspect. Read them one by one then, skipping a network that is gone
+	// and failing on any other error.
+	return dockerNetworkSubnetsOneByOne(ids)
+}
+
+// parseNetworkSubnets returns the IPv4 subnets an inspect output names.
+func parseNetworkSubnets(out string) []netip.Prefix {
 	var prefixes []netip.Prefix
-	for _, field := range strings.Fields(inspected) {
+	for _, field := range strings.Fields(out) {
 		prefix, err := netip.ParsePrefix(field)
 		if err != nil || !prefix.Addr().Is4() {
 			continue
 		}
 		prefixes = append(prefixes, prefix.Masked())
+	}
+	return prefixes
+}
+
+// dockerNetworkSubnetsOneByOne reads each network's subnets on its own, so one
+// network removed since the listing does not fail the whole read.
+func dockerNetworkSubnetsOneByOne(ids []string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, id := range ids {
+		out, err := dockerOutput("network", "inspect", "--format", dockerNetworkSubnetFormat, id)
+		if err != nil {
+			if strings.Contains(strings.ToLower(out), "not found") {
+				continue
+			}
+			return nil, fmt.Errorf("inspecting Docker network %s: %w: %s", id, err, strings.TrimSpace(out))
+		}
+		prefixes = append(prefixes, parseNetworkSubnets(out)...)
 	}
 	return prefixes, nil
 }

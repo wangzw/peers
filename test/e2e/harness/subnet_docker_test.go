@@ -116,6 +116,40 @@ func TestReserveSubnetBlockSkipsExistingDockerNetwork(t *testing.T) {
 	}
 }
 
+// TestDockerNetworkSubnetsSkipsVanishedNetwork checks a network removed between
+// the listing and the inspect does not fail the read: the bulk inspect fails,
+// and the one-by-one fallback keeps the network that remains and skips the one
+// that is gone.
+func TestDockerNetworkSubnetsSkipsVanishedNetwork(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$1 $2" in
+"network ls") echo "goodid goneid" ;;
+"network inspect")
+  case " $* " in
+  *" goodid goneid "*) echo "network goneid not found" >&2; echo 198.18.0.0/28; exit 1 ;;
+  *" goneid "*) echo "network goneid not found" >&2; exit 1 ;;
+  *) echo 198.18.0.0/28 ;;
+  esac ;;
+*) exit 1 ;;
+esac
+`
+	path := filepath.Join(dir, "docker")
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatalf("writing the fake docker: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	got, err := dockerNetworkSubnets()
+	if err != nil {
+		t.Fatalf("dockerNetworkSubnets: %v", err)
+	}
+	want := netip.MustParsePrefix("198.18.0.0/28")
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("dockerNetworkSubnets = %v, want the surviving network's %s", got, want)
+	}
+}
+
 // TestReserveSubnetPrefixFailsWhenDockerNetworksUnreadable checks a reservation
 // fails with the read error rather than handing out a prefix blind.
 func TestReserveSubnetPrefixFailsWhenDockerNetworksUnreadable(t *testing.T) {
