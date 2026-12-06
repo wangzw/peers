@@ -6,6 +6,8 @@ A relay admits only [relay users](../glossary.md) its administrator creates, eac
 
 The relay checks the owner and mode of its configuration file and its users and keys file at start and before adopting a change, refusing a file that another account could have written (`REQ-relay-103`). Its only network interface is the relay protocol, which serves Brokers; it offers no administration over the network and no administration socket.
 
+The relay checks the owner and mode of its configuration file and its users and keys file at start and before adopting a change, refusing a file that another account could have written (`REQ-relay-103`). Its only network interface is the relay protocol, which serves Brokers; it offers no administration over the network and no administration socket.
+
 The relay is an internet-facing service whose users are people outside the host, while a system Broker's admin group ([ADR-admin-group](adr-admin-group.md)) is the set of local accounts that may manage that Broker. Issuing a relay API key grants use of the relay's bandwidth and connections to someone outside the host.
 
 ## Options Considered
