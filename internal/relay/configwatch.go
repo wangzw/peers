@@ -17,6 +17,16 @@ const (
 	// relayWatchDebounce is the quiet period after the last filesystem event
 	// for a file before it is reread, so a burst of writes causes one reload.
 	relayWatchDebounce = 100 * time.Millisecond
+
+	// configWatchDigestInterval is how often the configuration file's digest is
+	// compared with the adopted content while the watch works.
+	configWatchDigestInterval = time.Minute
+	// configWatchFailureInterval is how often the configuration file is read
+	// while its watch has failed.
+	configWatchFailureInterval = 2 * time.Second
+	// configWatchRetryInterval is how often setting the configuration watch up
+	// is retried.
+	configWatchRetryInterval = time.Minute
 )
 
 // relayTicker is the part of time.Ticker the watchers use; a test supplies a
@@ -30,6 +40,34 @@ type realRelayTicker struct{ t *time.Ticker }
 
 func (t realRelayTicker) C() <-chan time.Time { return t.t.C }
 func (t realRelayTicker) Stop()               { t.t.Stop() }
+
+// configFileWatcher is the part of fsnotify.Watcher the configuration watch
+// uses.
+type configFileWatcher interface {
+	Add(string) error
+	Close() error
+	Events() <-chan fsnotify.Event
+	Errors() <-chan error
+}
+
+// realConfigFileWatcher adapts fsnotify.Watcher to the watcher interface.
+type realConfigFileWatcher struct{ *fsnotify.Watcher }
+
+func (w realConfigFileWatcher) Events() <-chan fsnotify.Event { return w.Watcher.Events }
+func (w realConfigFileWatcher) Errors() <-chan error          { return w.Watcher.Errors }
+
+// The seams a test replaces to drive the configuration watch's clock and
+// watcher; production code never replaces them.
+var (
+	newConfigFileWatcher = func() (configFileWatcher, error) {
+		fsw, err := fsnotify.NewWatcher()
+		if err != nil {
+			return nil, err
+		}
+		return realConfigFileWatcher{fsw}, nil
+	}
+	newConfigWatchTicker = func(d time.Duration) relayTicker { return realRelayTicker{time.NewTicker(d)} }
+)
 
 // warningLineCodes are the program warnings logged through a relay: warning
 // line when raised and a relay: warning cleared line when cleared. The other
@@ -50,7 +88,7 @@ type configWatcher struct {
 	log   *slog.Logger
 	level *slog.LevelVar
 
-	fsw *fsnotify.Watcher
+	fsw configFileWatcher
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
@@ -74,7 +112,7 @@ func startConfigWatch(ctx context.Context, prog *program, paths Paths, log *slog
 		stopCh: make(chan struct{}),
 		done:   make(chan struct{}),
 	}
-	fsw, err := fsnotify.NewWatcher()
+	fsw, err := newConfigFileWatcher()
 	if err != nil {
 		log.Warn("relay: cannot create the file watcher; configuration changes will not be noticed", "error", err)
 	} else {
@@ -101,8 +139,8 @@ func (w *configWatcher) run() {
 	var events <-chan fsnotify.Event
 	var errs <-chan error
 	if w.fsw != nil {
-		events = w.fsw.Events
-		errs = w.fsw.Errors
+		events = w.fsw.Events()
+		errs = w.fsw.Errors()
 	}
 	deb := newRelayDebounce()
 	for {
