@@ -173,7 +173,8 @@ func TestUsersStatusExcludesRevokedKeys(t *testing.T) {
 }
 
 // TestStatusRecordUsersWatchFields checks that the users watch fields survive a
-// record write and that unset fields are absent from the JSON.
+// record write and that the conditional fields whose condition does not hold
+// are absent from the JSON.
 func TestStatusRecordUsersWatchFields(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "relay-status.json")
 	failedSince := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
@@ -210,10 +211,13 @@ func TestStatusRecordUsersWatchFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"users_watch_failed_since", "users_checked_at", "users_error"} {
+	for _, field := range []string{"users_watch_failed_since", "users_error"} {
 		if bytes.Contains(data, []byte(`"`+field+`"`)) {
-			t.Errorf("the record holds %q although it is unset: %s", field, data)
+			t.Errorf("the record holds the conditional field %q although its condition does not hold: %s", field, data)
 		}
+	}
+	if !bytes.Contains(data, []byte(`"users_checked_at"`)) {
+		t.Errorf("the record lacks users_checked_at, which it writes even at zero: %s", data)
 	}
 }
 
