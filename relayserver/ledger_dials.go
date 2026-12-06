@@ -141,9 +141,10 @@ func (l *ledger) dial(req dialReq) (*reservation, refusal) {
 	}, refusal{}
 }
 
-// splice checks the target user's relayed-connection limit and takes the
-// target's counts. It changes nothing for a released reservation; callers never
-// splice one.
+// splice takes the target's counts. A dial between different users is checked
+// against the target user's limit; a same-user dial takes the second count
+// reserved at its admission. It changes nothing for a released reservation;
+// callers never splice one.
 func (l *ledger) splice(r *reservation) refusal {
 	if r == nil || r.released || r.spliced {
 		return refusal{}

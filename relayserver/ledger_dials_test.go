@@ -292,6 +292,17 @@ func TestLedgerRelease(t *testing.T) {
 			t.Fatalf("relay counts = %+v after release, want none", got)
 		}
 	})
+	t.Run("unspliced self dial", func(t *testing.T) {
+		l, _ := ledgerDialsNew(map[string]Limits{"bob": {RelayedConnections: 2}})
+		r, ref := ledgerDial(l, dialReq{dialer: "bob", rendezvousID: "own", target: "bob"})
+		if !ref.ok() {
+			t.Fatalf("first self dial refused: %+v", ref)
+		}
+		ledgerRelease(l, r)
+		if _, ref = ledgerDial(l, dialReq{dialer: "bob", rendezvousID: "own2", target: "bob"}); !ref.ok() {
+			t.Fatalf("dial after releasing an unspliced self dial refused: %+v", ref)
+		}
+	})
 	t.Run("spliced in the window", func(t *testing.T) {
 		l, _ := ledgerDialsNew(map[string]Limits{})
 		r, ref := ledgerDial(l, dialReq{dialer: "alice", rendezvousID: "id", target: "bob"})
