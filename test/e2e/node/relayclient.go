@@ -1,8 +1,28 @@
 package node
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
+
+	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/relayws"
 )
 
 const (
@@ -13,8 +33,6 @@ const (
 	// relayClientChunk is the buffer a pump and a raw read use.
 	relayClientChunk = 32 << 10
 )
-
-var errRelayClientUnimplemented = errors.New("node: relay client: relay protocol version 2 is not implemented")
 
 // RelayClientRequest describes the one HTTP request a leg of kind "request"
 // sends.
@@ -137,45 +155,934 @@ type RelayClientStats struct {
 }
 
 type relayClientIdentity struct {
+	pub         ed25519.PublicKey
+	priv        ed25519.PrivateKey
 	fingerprint string
 }
 
-type relayClientLeg struct{}
+type relayClientLeg struct {
+	agent         *Agent
+	id            string
+	spec          RelayClientOpenSpec
+	identity      *relayClientIdentity
+	canonicalAddr string
+	rendezvousID  string
+	deadline      time.Time
 
-func (l *relayClientLeg) finish() {}
+	closeOne sync.Once
+	done     chan struct{}
+	first    chan RelayClientAnswer
+
+	mu             sync.Mutex
+	conn           net.Conn
+	ws             *relayws.Conn
+	answered       bool
+	registrationID string
+	events         []*RelayClientEvent
+	closedAt       time.Time
+	bytesWritten   int64
+	bytesRead      int64
+	firstWrite     time.Time
+	lastWrite      time.Time
+	firstRead      time.Time
+	lastRead       time.Time
+}
 
 // RelayClientIdentity creates or returns a named Ed25519 identity on the node
 // and returns the hexadecimal fingerprint of its public key.
 func (a *Agent) RelayClientIdentity(name string) (string, error) {
-	return "", errRelayClientUnimplemented
+	var fingerprint string
+	err := Guard(func() { fingerprint = a.relayClientIdentity(name).fingerprint })
+	if err != nil {
+		return "", err
+	}
+	return fingerprint, nil
+}
+
+func (a *Agent) relayClientIdentity(name string) *relayClientIdentity {
+	if name == "" {
+		a.tb.Fatalf("node: a relay client identity needs a name")
+	}
+	a.mu.Lock()
+	existing := a.relayClientIdentities[name]
+	a.mu.Unlock()
+	if existing != nil {
+		return existing
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		a.tb.Fatalf("node: generating a relay client identity: %v", err)
+	}
+	fp := relayproto.Fingerprint(pub)
+	identity := &relayClientIdentity{pub: pub, priv: priv, fingerprint: hex.EncodeToString(fp[:])}
+
+	a.mu.Lock()
+	if a.relayClientIdentities == nil {
+		a.mu.Unlock()
+		a.tb.Fatalf("node: the relay client is closed")
+	}
+	if existing := a.relayClientIdentities[name]; existing != nil {
+		a.mu.Unlock()
+		return existing
+	}
+	a.relayClientIdentities[name] = identity
+	a.mu.Unlock()
+	return identity
 }
 
 // RelayClientOpen opens one leg to a relay and reports its first answer.
 func (a *Agent) RelayClientOpen(spec RelayClientOpenSpec) (RelayClientOpenResult, error) {
-	return RelayClientOpenResult{}, errRelayClientUnimplemented
+	var result RelayClientOpenResult
+	err := Guard(func() { result = a.openRelayClientLeg(spec) })
+	if err != nil {
+		return RelayClientOpenResult{}, err
+	}
+	return result, nil
+}
+
+func (a *Agent) openRelayClientLeg(spec RelayClientOpenSpec) RelayClientOpenResult {
+	if spec.Addr == "" {
+		a.tb.Fatalf("node: a relay client leg needs an address")
+	}
+	switch spec.Kind {
+	case "none", "register", "dial", "accept", "request":
+	default:
+		a.tb.Fatalf("node: unknown relay client leg kind %q", spec.Kind)
+	}
+	if spec.Kind == "request" && spec.Request == nil {
+		a.tb.Fatalf("node: a request leg needs a request")
+	}
+	canonical, err := relayaddr.Canonical(spec.Addr)
+	if err != nil {
+		a.tb.Fatalf("node: relay address %q: %v", spec.Addr, err)
+	}
+
+	var identity *relayClientIdentity
+	rendezvousID := ""
+	if spec.Kind == "register" {
+		identity = a.relayClientIdentity(spec.Identity)
+		if spec.ClaimedID != "" {
+			rendezvousID = spec.ClaimedID
+		} else {
+			id, err := relayaddr.ID(canonical, relayproto.Fingerprint(identity.pub))
+			if err != nil {
+				a.tb.Fatalf("node: deriving the rendezvous id at %s: %v", canonical, err)
+			}
+			rendezvousID = id
+		}
+	}
+
+	bound := spec.Bound
+	if bound <= 0 {
+		bound = relayClientDefaultBound
+	}
+	deadline := time.Now().Add(bound)
+
+	leg := &relayClientLeg{
+		agent:         a,
+		spec:          spec,
+		identity:      identity,
+		canonicalAddr: canonical,
+		rendezvousID:  rendezvousID,
+		deadline:      deadline,
+		done:          make(chan struct{}),
+		first:         make(chan RelayClientAnswer, 1),
+	}
+	if !a.addRelayClientLeg(leg) {
+		a.tb.Fatalf("node: the relay client is closed")
+	}
+	go leg.serve()
+
+	result := RelayClientOpenResult{Leg: leg.id}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		result.Answer = RelayClientAnswer{Kind: "none", At: time.Now()}
+		leg.finish()
+		return result
+	}
+	timer := time.NewTimer(remaining)
+	defer timer.Stop()
+	select {
+	case answer := <-leg.first:
+		result.Answer = answer
+	case <-timer.C:
+		select {
+		case answer := <-leg.first:
+			result.Answer = answer
+		default:
+			result.Answer = RelayClientAnswer{Kind: "none", At: time.Now()}
+			leg.finish()
+		}
+	}
+	return result
 }
 
 // RelayClientEvents returns the events a leg received after its first answer
 // and reports whether it has closed.
 func (a *Agent) RelayClientEvents(leg string) (RelayClientEventsResult, error) {
-	return RelayClientEventsResult{}, errRelayClientUnimplemented
+	var result RelayClientEventsResult
+	err := Guard(func() { result = a.relayClientLeg(leg).eventsResult() })
+	if err != nil {
+		return RelayClientEventsResult{}, err
+	}
+	return result, nil
 }
 
 // RelayClientPump writes bytes at full speed on a joined leg for duration. A
 // non-positive duration writes nothing.
 func (a *Agent) RelayClientPump(leg string, duration time.Duration) error {
-	return errRelayClientUnimplemented
+	return Guard(func() { a.relayClientPump(leg, duration) })
+}
+
+func (a *Agent) relayClientPump(id string, duration time.Duration) {
+	target := a.relayClientLeg(id)
+	ws := target.dataConn()
+	if ws == nil {
+		a.tb.Fatalf("node: relay client leg %q has no joined data connection", id)
+	}
+	if duration <= 0 {
+		return
+	}
+	buffer := make([]byte, relayClientChunk)
+	deadline := time.Now().Add(duration)
+	for time.Now().Before(deadline) {
+		if err := ws.WriteBinary(buffer); err != nil {
+			return
+		}
+		target.recordWrite(len(buffer))
+	}
 }
 
 // RelayClientStats reports the bytes a leg wrote and read with their first and
 // last times.
 func (a *Agent) RelayClientStats(leg string) (RelayClientStats, error) {
-	return RelayClientStats{}, errRelayClientUnimplemented
+	var stats RelayClientStats
+	err := Guard(func() { stats = a.relayClientLeg(leg).stats() })
+	if err != nil {
+		return RelayClientStats{}, err
+	}
+	return stats, nil
 }
 
 // RelayClientClose sends close 1000 on a data connection and closes any other
 // connection. It is idempotent, and the leg stays readable until the agent
 // stops.
 func (a *Agent) RelayClientClose(leg string) error {
-	return errRelayClientUnimplemented
+	return Guard(func() {
+		target := a.relayClientLeg(leg)
+		if ws := target.dataConn(); ws != nil {
+			_ = ws.WriteClose(uint16(relayproto.CloseNormal), "")
+		}
+		target.finish()
+	})
+}
+
+func (a *Agent) addRelayClientLeg(leg *relayClientLeg) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.relayClientLegs == nil {
+		return false
+	}
+	a.relayClientLegSeq++
+	leg.id = "rc" + strconv.Itoa(a.relayClientLegSeq)
+	a.relayClientLegs[leg.id] = leg
+	return true
+}
+
+func (a *Agent) relayClientLeg(id string) *relayClientLeg {
+	a.mu.Lock()
+	leg := a.relayClientLegs[id]
+	a.mu.Unlock()
+	if leg == nil {
+		a.tb.Fatalf("node: unknown relay client leg %q", id)
+	}
+	return leg
+}
+
+func (l *relayClientLeg) serve() {
+	ctx, cancel := context.WithDeadline(context.Background(), l.deadline)
+	defer cancel()
+	switch l.spec.Kind {
+	case "none":
+		l.serveNone(ctx)
+	case "register":
+		l.serveRegister(ctx)
+	case "dial", "accept":
+		l.serveDial(ctx)
+	case "request":
+		l.serveRequest(ctx)
+	}
+}
+
+// relayClientDial opens a TLS connection to a relay, offering ALPN http/1.1
+// and trusting the certificate the relay presents.
+func (a *Agent) relayClientDial(ctx context.Context, addr string) (*tls.Conn, error) {
+	raw, err := a.dial(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	conn := tls.Client(raw, &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		NextProtos:         []string{"http/1.1"},
+		InsecureSkipVerify: true,
+	})
+	if err := conn.HandshakeContext(ctx); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (l *relayClientLeg) serveNone(ctx context.Context) {
+	conn, err := l.agent.relayClientDial(ctx, l.spec.Addr)
+	if err != nil {
+		l.deliver(noneOrClosed(err))
+		l.finish()
+		return
+	}
+	l.setConn(conn)
+	_ = conn.SetReadDeadline(l.deadline)
+	buffer := make([]byte, 256)
+	for {
+		if _, err := conn.Read(buffer); err != nil {
+			l.deliver(noneOrClosed(err))
+			l.finish()
+			return
+		}
+	}
+}
+
+// relayClientExchange is one request's connection and buffered reader.
+type relayClientExchange struct {
+	conn *tls.Conn
+	br   *bufio.Reader
+}
+
+func (l *relayClientLeg) exchange(ctx context.Context, addr, method, path, apiKey string, header http.Header, body []byte) (*relayClientExchange, *http.Response, error) {
+	conn, err := l.agent.relayClientDial(ctx, addr)
+	if err != nil {
+		return nil, nil, err
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	request := &http.Request{
+		Method:        method,
+		URL:           &url.URL{Scheme: "https", Host: addr, Path: path},
+		Host:          addr,
+		Header:        http.Header{},
+		Proto:         "HTTP/1.1",
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		ContentLength: int64(len(body)),
+	}
+	for name, values := range header {
+		for _, value := range values {
+			request.Header.Add(name, value)
+		}
+	}
+	if apiKey != "" {
+		request.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	if body != nil {
+		request.Body = io.NopCloser(bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+	}
+	if err := request.Write(conn); err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, request)
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	return &relayClientExchange{conn: conn, br: br}, resp, nil
+}
+
+func (l *relayClientLeg) serveRegister(ctx context.Context) {
+	x, resp, err := l.exchange(ctx, l.spec.Addr, http.MethodPost, relayproto.PathNonces, l.spec.APIKey, nil, nil)
+	if err != nil {
+		l.deliver(noneOrClosed(err))
+		l.finish()
+		return
+	}
+	if resp.StatusCode/100 != 2 {
+		l.finishWithAnswer(x, resp)
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	_ = x.conn.Close()
+	if err != nil {
+		l.deliver(RelayClientAnswer{Kind: "closed", At: time.Now()})
+		l.finish()
+		return
+	}
+	nonce, err := relayproto.DecodeNonce(body)
+	if err != nil {
+		l.deliver(RelayClientAnswer{Kind: "answered", Status: resp.StatusCode, At: time.Now()})
+		l.finish()
+		return
+	}
+	rawNonce, err := base64.RawURLEncoding.DecodeString(nonce.Nonce)
+	if err != nil {
+		l.deliver(RelayClientAnswer{Kind: "answered", Status: resp.StatusCode, At: time.Now()})
+		l.finish()
+		return
+	}
+	statement := relayproto.RegistrationStatement(rawNonce, l.canonicalAddr, l.rendezvousID)
+	registration := relayproto.RegistrationRequest{
+		PublicKey:    base64.RawURLEncoding.EncodeToString(l.identity.pub),
+		Address:      l.canonicalAddr,
+		RendezvousID: l.rendezvousID,
+		Nonce:        nonce.Nonce,
+		Signature:    base64.RawURLEncoding.EncodeToString(ed25519.Sign(l.identity.priv, statement)),
+	}
+	payload, err := json.Marshal(registration)
+	if err != nil {
+		l.deliver(RelayClientAnswer{Kind: "answered", Status: resp.StatusCode, At: time.Now()})
+		l.finish()
+		return
+	}
+	x, resp, err = l.exchange(ctx, l.spec.Addr, http.MethodPost, relayproto.PathRegistrations, l.spec.APIKey, nil, payload)
+	if err != nil {
+		l.deliver(noneOrClosed(err))
+		l.finish()
+		return
+	}
+	if resp.StatusCode/100 != 2 {
+		l.finishWithAnswer(x, resp)
+		return
+	}
+	l.setConn(x.conn)
+	l.readRegistrationStream(x.conn, resp)
+}
+
+func (l *relayClientLeg) readRegistrationStream(conn net.Conn, resp *http.Response) {
+	br := bufio.NewReader(resp.Body)
+	for {
+		name, data, err := relayClientReadEvent(br)
+		if err != nil {
+			l.deliver(RelayClientAnswer{Kind: "closed", At: time.Now()})
+			l.finish()
+			return
+		}
+		event, err := relayproto.DecodeEvent(name, data)
+		if errors.Is(err, relayproto.ErrUnknownEvent) {
+			continue
+		}
+		if err != nil {
+			l.recordEvent(&RelayClientEvent{Kind: "bad event", At: time.Now(), Reason: err.Error()})
+			continue
+		}
+		switch ev := event.(type) {
+		case relayproto.Registered:
+			l.setRegistrationID(ev.RegistrationID)
+			_ = conn.SetDeadline(time.Time{})
+			l.deliver(RelayClientAnswer{Kind: "registered", Status: http.StatusOK, At: time.Now()})
+			l.startKeepalive()
+		case relayproto.Heartbeat:
+			l.recordEvent(&RelayClientEvent{Kind: ev.EventName(), At: time.Now()})
+		case relayproto.Dial:
+			dial := &RelayClientEvent{Kind: ev.EventName(), At: time.Now(), DialID: ev.DialID, DialerTag: ev.DialerTag}
+			l.recordEvent(dial)
+			if l.spec.AutoAccept {
+				go l.autoAccept(dial, ev.DialID)
+			}
+		case relayproto.DialCancelled:
+			l.recordEvent(&RelayClientEvent{Kind: ev.EventName(), At: time.Now(), DialID: ev.DialID, Reason: ev.Reason})
+		case relayproto.DialRefused:
+			l.recordEvent(&RelayClientEvent{Kind: ev.EventName(), At: time.Now(), Limit: string(ev.Limit), DialerTag: ev.DialerTag})
+		case relayproto.Superseded:
+			l.recordEvent(&RelayClientEvent{Kind: ev.EventName(), At: time.Now()})
+		case relayproto.KeyInvalid:
+			l.recordEvent(&RelayClientEvent{Kind: ev.EventName(), At: time.Now(), Code: string(ev.Code)})
+		case relayproto.Closing:
+			l.recordEvent(&RelayClientEvent{Kind: ev.EventName(), At: time.Now(), Reason: ev.Reason})
+		}
+	}
+}
+
+// relayClientReadEvent reads one server-sent event and returns its name and
+// data.
+func relayClientReadEvent(br *bufio.Reader) (string, []byte, error) {
+	var name string
+	var data bytes.Buffer
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return "", nil, err
+		}
+		line = strings.TrimRight(line, "\r\n")
+		if line == "" {
+			if name != "" {
+				return name, data.Bytes(), nil
+			}
+			continue
+		}
+		if value, ok := strings.CutPrefix(line, "event:"); ok {
+			name = strings.TrimSpace(value)
+		}
+		if value, ok := strings.CutPrefix(line, "data:"); ok {
+			if data.Len() > 0 {
+				data.WriteByte('\n')
+			}
+			data.WriteString(strings.TrimSpace(value))
+		}
+	}
+}
+
+func (l *relayClientLeg) startKeepalive() {
+	if l.spec.Keepalive <= 0 {
+		return
+	}
+	go func() {
+		ticker := time.NewTicker(l.spec.Keepalive)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-l.done:
+				return
+			case <-ticker.C:
+				id := l.registrationIDValue()
+				if id == "" {
+					continue
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), relayClientWriteBound)
+				x, resp, err := l.exchange(ctx, l.spec.Addr, http.MethodPost, relayproto.PathRegistrations+"/"+id+"/keepalive", l.spec.APIKey, nil, nil)
+				cancel()
+				if err != nil {
+					continue
+				}
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+				_ = x.conn.Close()
+			}
+		}
+	}()
+}
+
+func (l *relayClientLeg) autoAccept(event *RelayClientEvent, dialID string) {
+	result, err := l.agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr:     l.spec.Addr,
+		Kind:     "accept",
+		APIKey:   l.spec.APIKey,
+		AcceptID: dialID,
+		Bound:    l.spec.Bound,
+	})
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err != nil {
+		event.AcceptErr = err.Error()
+		return
+	}
+	event.AcceptLeg = result.Leg
+	event.AcceptAt = result.Answer.At
+	if result.Answer.Kind != "joined" {
+		event.AcceptErr = "the accept leg answered " + result.Answer.Kind
+	}
+}
+
+func (l *relayClientLeg) serveDial(ctx context.Context) {
+	var (
+		x         *relayClientExchange
+		resp      *http.Response
+		err       error
+		token     string
+		endpoints []relayproto.Endpoint
+	)
+	if l.spec.Kind == "dial" {
+		payload, merr := json.Marshal(relayproto.DialRequest{RendezvousID: l.spec.DialID})
+		if merr != nil {
+			l.deliver(RelayClientAnswer{Kind: "answered", At: time.Now()})
+			l.finish()
+			return
+		}
+		x, resp, err = l.exchange(ctx, l.spec.Addr, http.MethodPost, relayproto.PathDials, l.spec.APIKey, nil, payload)
+		if err != nil {
+			l.deliver(noneOrClosed(err))
+			l.finish()
+			return
+		}
+		if resp.StatusCode/100 != 2 {
+			l.finishWithAnswer(x, resp)
+			return
+		}
+		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		_ = x.conn.Close()
+		if rerr != nil {
+			l.deliver(RelayClientAnswer{Kind: "closed", At: time.Now()})
+			l.finish()
+			return
+		}
+		decoded, derr := relayproto.DecodeDialResponse(body)
+		if derr != nil {
+			l.deliver(RelayClientAnswer{Kind: "answered", Status: resp.StatusCode, At: time.Now()})
+			l.finish()
+			return
+		}
+		token, endpoints = decoded.Token, decoded.Endpoints
+	} else {
+		x, resp, err = l.exchange(ctx, l.spec.Addr, http.MethodPost, relayproto.PathDials+"/"+l.spec.AcceptID+"/accept", l.spec.APIKey, nil, nil)
+		if err != nil {
+			l.deliver(noneOrClosed(err))
+			l.finish()
+			return
+		}
+		if resp.StatusCode/100 != 2 {
+			l.finishWithAnswer(x, resp)
+			return
+		}
+		body, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		_ = x.conn.Close()
+		if rerr != nil {
+			l.deliver(RelayClientAnswer{Kind: "closed", At: time.Now()})
+			l.finish()
+			return
+		}
+		decoded, derr := relayproto.DecodeAcceptResponse(body)
+		if derr != nil {
+			l.deliver(RelayClientAnswer{Kind: "answered", Status: resp.StatusCode, At: time.Now()})
+			l.finish()
+			return
+		}
+		token, endpoints = decoded.Token, decoded.Endpoints
+	}
+
+	var endpoint *relayproto.Endpoint
+	for i := range endpoints {
+		if endpoints[i].Protocol == relayproto.ProtocolWebSocket {
+			endpoint = &endpoints[i]
+			break
+		}
+	}
+	if endpoint == nil {
+		l.deliver(RelayClientAnswer{Kind: "answered", Status: resp.StatusCode, At: time.Now()})
+		l.finish()
+		return
+	}
+	endpointURL, uerr := url.Parse(endpoint.URL)
+	if uerr != nil || endpointURL.Host == "" || endpointURL.Scheme != "ws" && endpointURL.Scheme != "wss" {
+		l.deliver(RelayClientAnswer{Kind: "answered", Status: resp.StatusCode, At: time.Now()})
+		l.finish()
+		return
+	}
+	dataConn, derr := l.dialData(ctx, endpointURL)
+	if derr != nil {
+		l.deliver(noneOrClosed(derr))
+		l.finish()
+		return
+	}
+	ws, wsResp, werr := relayws.Client(ctx, dataConn, relayws.ClientRequest{
+		URL:         endpointURL,
+		Subprotocol: relayproto.Subprotocol,
+		Header:      http.Header{"Authorization": {"Bearer " + token}},
+	})
+	if werr != nil {
+		answer := RelayClientAnswer{Kind: "closed", At: time.Now()}
+		if wsResp != nil {
+			if refusal, ok := relayClientErrorAnswer(wsResp); ok {
+				answer = refusal
+			} else {
+				answer = RelayClientAnswer{Kind: "answered", Status: wsResp.StatusCode, At: time.Now()}
+			}
+		}
+		_ = dataConn.Close()
+		l.deliver(answer)
+		l.finish()
+		return
+	}
+	l.setDataConn(ws, dataConn)
+	l.deliver(RelayClientAnswer{Kind: "joined", Status: http.StatusSwitchingProtocols, At: time.Now()})
+	go l.readData()
+}
+
+func (l *relayClientLeg) dialData(ctx context.Context, endpoint *url.URL) (net.Conn, error) {
+	raw, err := l.agent.dial(ctx, "tcp", endpoint.Host)
+	if err != nil {
+		return nil, err
+	}
+	if endpoint.Scheme != "wss" {
+		return raw, nil
+	}
+	conn := tls.Client(raw, &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		NextProtos:         []string{"http/1.1"},
+		InsecureSkipVerify: true,
+	})
+	if err := conn.HandshakeContext(ctx); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+func (l *relayClientLeg) readData() {
+	ws := l.dataConn()
+	if ws == nil {
+		return
+	}
+	buffer := make([]byte, relayClientChunk)
+	for {
+		frame, err := ws.NextFrame(buffer)
+		if err != nil {
+			l.finish()
+			return
+		}
+		switch frame.Kind {
+		case relayws.FrameBinary:
+			l.recordRead(frame.N)
+		case relayws.FramePing:
+			_ = ws.WritePong(buffer[:frame.N])
+		case relayws.FrameClose:
+			l.finish()
+			return
+		}
+	}
+}
+
+func (l *relayClientLeg) serveRequest(ctx context.Context) {
+	conn, err := l.agent.relayClientDial(ctx, l.spec.Addr)
+	if err != nil {
+		l.deliver(noneOrClosed(err))
+		l.finish()
+		return
+	}
+	l.setConn(conn)
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	request := l.spec.Request
+	var parsed *http.Request
+	if len(request.Raw) > 0 {
+		if _, err := conn.Write(request.Raw); err != nil {
+			l.deliver(noneOrClosed(err))
+			l.finish()
+			return
+		}
+	} else {
+		path := request.Path
+		if path == "" {
+			path = "/"
+		}
+		parsed = &http.Request{
+			Method:        request.Method,
+			URL:           &url.URL{Scheme: "https", Host: l.spec.Addr, Path: path},
+			Host:          l.spec.Addr,
+			Header:        http.Header{},
+			Proto:         "HTTP/1.1",
+			ProtoMajor:    1,
+			ProtoMinor:    1,
+			ContentLength: int64(len(request.Body)),
+		}
+		for name, value := range request.Header {
+			parsed.Header.Set(name, value)
+		}
+		if request.Body != nil {
+			parsed.Body = io.NopCloser(bytes.NewReader(request.Body))
+			parsed.Header.Set("Content-Type", "application/json")
+		}
+		if err := parsed.Write(conn); err != nil {
+			l.deliver(noneOrClosed(err))
+			l.finish()
+			return
+		}
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, parsed)
+	if err != nil {
+		l.deliver(noneOrClosed(err))
+		l.finish()
+		return
+	}
+	if answer, ok := relayClientErrorAnswer(resp); ok {
+		l.deliver(answer)
+	} else {
+		l.deliver(RelayClientAnswer{Kind: "answered", Status: resp.StatusCode, At: time.Now()})
+	}
+	_ = conn.Close()
+	l.finish()
+}
+
+func (l *relayClientLeg) finishWithAnswer(x *relayClientExchange, resp *http.Response) {
+	if answer, ok := relayClientErrorAnswer(resp); ok {
+		l.deliver(answer)
+	} else {
+		l.deliver(RelayClientAnswer{Kind: "answered", Status: resp.StatusCode, At: time.Now()})
+	}
+	_ = x.conn.Close()
+	l.finish()
+}
+
+// relayClientErrorAnswer reads a relay error answer and returns it as a refused
+// answer. An answer that does not decode is not trusted as a refusal.
+func relayClientErrorAnswer(resp *http.Response) (RelayClientAnswer, bool) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+	if err != nil {
+		return RelayClientAnswer{}, false
+	}
+	decoded, err := relayproto.DecodeErrorBody(body)
+	if err != nil {
+		return RelayClientAnswer{}, false
+	}
+	answer := RelayClientAnswer{
+		Kind:             "refused",
+		Reason:           string(decoded.Error.Code),
+		Status:           resp.StatusCode,
+		Limit:            string(decoded.Error.Limit),
+		Cause:            decoded.Error.Cause,
+		CanonicalAddress: decoded.Error.CanonicalAddress,
+		At:               time.Now(),
+	}
+	if decoded.Error.RetryAfterMS != nil {
+		answer.RetryAfter = time.Duration(*decoded.Error.RetryAfterMS) * time.Millisecond
+	}
+	return answer, true
+}
+
+// noneOrClosed maps a failed connection to the answer it leaves: the bound
+// expiring is "none", and any other failure, the relay closing the connection
+// among them, is "closed".
+func noneOrClosed(err error) RelayClientAnswer {
+	kind := "closed"
+	var netErr net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout() {
+		kind = "none"
+	}
+	return RelayClientAnswer{Kind: kind, At: time.Now()}
+}
+
+func (l *relayClientLeg) setConn(conn net.Conn) {
+	l.mu.Lock()
+	l.conn = conn
+	closed := !l.closedAt.IsZero()
+	l.mu.Unlock()
+	if closed {
+		_ = conn.Close()
+	}
+}
+
+func (l *relayClientLeg) setDataConn(ws *relayws.Conn, conn net.Conn) {
+	l.mu.Lock()
+	l.ws = ws
+	l.conn = conn
+	closed := !l.closedAt.IsZero()
+	l.mu.Unlock()
+	if closed {
+		_ = conn.Close()
+	}
+}
+
+func (l *relayClientLeg) dataConn() *relayws.Conn {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ws
+}
+
+func (l *relayClientLeg) setRegistrationID(id string) {
+	l.mu.Lock()
+	l.registrationID = id
+	l.mu.Unlock()
+}
+
+func (l *relayClientLeg) registrationIDValue() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.registrationID
+}
+
+func (l *relayClientLeg) recordEvent(event *RelayClientEvent) {
+	l.mu.Lock()
+	l.events = append(l.events, event)
+	l.mu.Unlock()
+}
+
+func (l *relayClientLeg) deliver(answer RelayClientAnswer) {
+	l.mu.Lock()
+	if l.answered {
+		l.mu.Unlock()
+		return
+	}
+	l.answered = true
+	l.mu.Unlock()
+	select {
+	case l.first <- answer:
+	default:
+	}
+}
+
+func (l *relayClientLeg) finish() {
+	l.mu.Lock()
+	if l.closedAt.IsZero() {
+		l.closedAt = time.Now()
+	}
+	conn := l.conn
+	l.mu.Unlock()
+	l.closeOne.Do(func() {
+		close(l.done)
+		if conn != nil {
+			_ = conn.Close()
+		}
+	})
+}
+
+func (l *relayClientLeg) recordWrite(n int) {
+	now := time.Now()
+	l.mu.Lock()
+	if l.firstWrite.IsZero() {
+		l.firstWrite = now
+	}
+	l.lastWrite = now
+	l.bytesWritten += int64(n)
+	l.mu.Unlock()
+}
+
+func (l *relayClientLeg) recordRead(n int) {
+	now := time.Now()
+	l.mu.Lock()
+	if l.firstRead.IsZero() {
+		l.firstRead = now
+	}
+	l.lastRead = now
+	l.bytesRead += int64(n)
+	l.mu.Unlock()
+}
+
+func (l *relayClientLeg) stats() RelayClientStats {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return RelayClientStats{
+		BytesWritten: l.bytesWritten,
+		BytesRead:    l.bytesRead,
+		FirstWrite:   l.firstWrite,
+		LastWrite:    l.lastWrite,
+		FirstRead:    l.firstRead,
+		LastRead:     l.lastRead,
+	}
+}
+
+func (l *relayClientLeg) eventsResult() RelayClientEventsResult {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	events := make([]RelayClientEvent, 0, len(l.events))
+	for _, event := range l.events {
+		events = append(events, RelayClientEvent{
+			Kind:      event.Kind,
+			At:        event.At,
+			DialID:    event.DialID,
+			DialerTag: event.DialerTag,
+			Code:      event.Code,
+			Reason:    event.Reason,
+			Limit:     event.Limit,
+			AcceptLeg: event.AcceptLeg,
+			AcceptAt:  event.AcceptAt,
+			AcceptErr: event.AcceptErr,
+		})
+	}
+	return RelayClientEventsResult{
+		Events:   events,
+		Closed:   !l.closedAt.IsZero(),
+		ClosedAt: l.closedAt,
+	}
 }
