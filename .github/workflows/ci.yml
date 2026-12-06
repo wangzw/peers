@@ -243,15 +243,14 @@ jobs:
       - name: Clean up the user-level services
         if: always()
         run: |
+          # This job runs on a GitHub-hosted runner, which is discarded after
+          # it, so the test directories the tests created need no removal here.
           uid="$(id -u)"
           launchctl bootout "gui/$uid/io.github.wangzw.peers" 2>/dev/null || true
           rm -f "$HOME/Library/LaunchAgents/io.github.wangzw.peers.plist"
           launchctl bootout "gui/$uid/io.github.wangzw.peers.relay" 2>/dev/null || true
           rm -f "$HOME/Library/LaunchAgents/io.github.wangzw.peers.relay.plist"
           rm -f "$HOME/.peers/relay.yaml" "$HOME/.peers/relay-users.yaml"
-          rm -rf "$HOME/.peers/relay"
-          rm -rf "$HOME"/peers-darwin-e2e-* "$HOME/update-test" "$HOME/uninstall-test"
-          rm -rf "$RUNNER_TEMP/e2e-nosudo-bin" "$RUNNER_TEMP/e2e-nosudo-calls"
       - name: Clean up the system-level services  # rootreq:allow REQ-broker-config-096 the cleanup removes the LaunchDaemons and test accounts the system-level e2e created
         if: always()
         run: |
