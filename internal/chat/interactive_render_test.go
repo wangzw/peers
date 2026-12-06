@@ -195,12 +195,13 @@ func TestRenderFormatRuneEscaped(t *testing.T) {
 	}
 }
 
-// TestRenderZeroWidthRunBound checks that a long run of zero-width runes draws
-// only a bounded number per cell: a 1 MiB paste of marks after one base rune
-// writes at most four times its size, and the line keeps every rune.
-func TestRenderZeroWidthRunBound(t *testing.T) {
-	const size = 1 << 20
-	const readSize = 4096
+// zeroWidthRunCost feeds a paste of size bytes of combining marks after one
+// base rune in readSize-byte reads, checks that the line keeps every rune, and
+// returns the bytes the editor wrote while the paste was fed. The bytes written
+// exclude the setup before the paste.
+func zeroWidthRunCost(t *testing.T, size, readSize int) int {
+	t.Helper()
+
 	marks := strings.Repeat(string(rune(0x0301)), size/2)
 	paste := "\x1b[200~" + marks + "\x1b[201~"
 
@@ -211,6 +212,7 @@ func TestRenderZeroWidthRunBound(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	feedString(t, ed, "a")
+	writtenBefore := w.n
 	for off := 0; off < len(paste); off += readSize {
 		end := off + readSize
 		if end > len(paste) {
@@ -221,9 +223,26 @@ func TestRenderZeroWidthRunBound(t *testing.T) {
 	if got, want := len(ed.line), 1+len(marks); got != want {
 		t.Fatalf("the line holds %d bytes, want %d", got, want)
 	}
-	if written := w.n; written > 4*size {
-		t.Fatalf("the editor wrote %d bytes for a %d-byte run, want at most %d", written, size, 4*size)
+	return w.n - writtenBefore
+}
+
+// TestRenderZeroWidthRunBound checks, from the bytes the editor writes rather
+// than from wall-clock time, that a long run of zero-width runes draws only a
+// bounded number per cell. A redraw that drew the whole run would make the
+// bytes written grow with the square of the run, so the test feeds a run twice
+// as large and requires the bytes written to stay within three times.
+func TestRenderZeroWidthRunBound(t *testing.T) {
+	const readSize = 4096
+	const small, large = 32 << 10, 64 << 10
+
+	writtenSmall := zeroWidthRunCost(t, small, readSize)
+	writtenLarge := zeroWidthRunCost(t, large, readSize)
+	if writtenLarge > 3*writtenSmall {
+		t.Fatalf("doubling the run from %d to %d bytes multiplied the bytes written by %.2f (%d to %d), want at most 3x so the drawn run stays bounded",
+			small, large, float64(writtenLarge)/float64(writtenSmall), writtenSmall, writtenLarge)
 	}
+	t.Logf("zero-width run of %d bytes wrote %d bytes; of %d bytes wrote %d",
+		small, writtenSmall, large, writtenLarge)
 }
 
 // TestRenderTallBlockDrawsCursorRow checks that a block taller than the screen
