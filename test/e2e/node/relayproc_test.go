@@ -148,6 +148,49 @@ func TestRelayProcWaitsForOwnStatusPID(t *testing.T) {
 	stopRelayProc(t, agent)
 }
 
+// TestRelayProcHoldingRecordCountsAsReady checks that a relay that holds counts
+// as started. A holding relay opens no listener, so its status record names the
+// process's pid and carries no listen field; readiness is that pid alone, and
+// the record's listen field is what tells holding and serving apart.
+func TestRelayProcHoldingRecordCountsAsReady(t *testing.T) {
+	agent := newRelayAgent(t)
+	dir := t.TempDir()
+	env := relayStubEnv(dir, "ready")
+
+	result, err := agent.StartRelayProc(AgentRelayProcSpec{
+		Env:        env,
+		StatusFile: env["STUB_RELAY_STATUS"],
+		Bound:      5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("StartRelayProc: %v", err)
+	}
+	if !result.Running {
+		t.Fatalf("Running = false, want true for a record with no listen field (exit code %d, stderr %q)", result.ExitCode, result.StderrLast)
+	}
+
+	data, err := os.ReadFile(env["STUB_RELAY_STATUS"])
+	if err != nil {
+		t.Fatalf("reading the status record: %v", err)
+	}
+	var record map[string]json.RawMessage
+	if err := json.Unmarshal(data, &record); err != nil {
+		t.Fatalf("decoding the status record: %v", err)
+	}
+	if _, ok := record["listen"]; ok {
+		t.Fatalf("the holding stand-in wrote a listen field: %s", data)
+	}
+	var pid int
+	if err := json.Unmarshal(record["pid"], &pid); err != nil {
+		t.Fatalf("decoding the status pid: %v", err)
+	}
+	if pid != result.PID {
+		t.Fatalf("status pid = %d, want the process pid %d", pid, result.PID)
+	}
+
+	stopRelayProc(t, agent)
+}
+
 // TestRelayProcExitBeforeReady checks that a relay that exits before becoming
 // ready is reported with its exit code and last failure line instead of an
 // error.
