@@ -173,6 +173,11 @@ type relayClientLeg struct {
 	done     chan struct{}
 	first    chan RelayClientAnswer
 
+	// writeMu serializes data writes and the close frame, so a write left
+	// running in the background when a pump returns finishes before the leg's
+	// next writer starts.
+	writeMu sync.Mutex
+
 	mu             sync.Mutex
 	conn           net.Conn
 	ws             *relayws.Conn
@@ -329,8 +334,16 @@ func (a *Agent) RelayClientEvents(leg string) (RelayClientEventsResult, error) {
 	return result, nil
 }
 
+// relayClientPumpMargin bounds how long a pump waits past its duration for a
+// write to finish. A write still held back after the margin completes in the
+// leg's background, and the leg's next pump or close waits for it.
+const relayClientPumpMargin = 500 * time.Millisecond
+
 // RelayClientPump writes bytes at full speed on a joined leg for duration. A
-// non-positive duration writes nothing.
+// non-positive duration writes nothing. A write held back when the duration
+// ends finishes in the leg's background, so the pump returns within the
+// duration plus a short margin; the bytes of a write that had not finished by
+// then are not counted until it does.
 func (a *Agent) RelayClientPump(leg string, duration time.Duration) error {
 	return Guard(func() { a.relayClientPump(leg, duration) })
 }
@@ -346,11 +359,23 @@ func (a *Agent) relayClientPump(id string, duration time.Duration) {
 	}
 	buffer := make([]byte, relayClientChunk)
 	deadline := time.Now().Add(duration)
-	for time.Now().Before(deadline) {
-		if err := ws.WriteBinary(buffer); err != nil {
-			return
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		target.writeMu.Lock()
+		defer target.writeMu.Unlock()
+		for time.Now().Before(deadline) {
+			if err := ws.WriteBinary(buffer); err != nil {
+				return
+			}
+			target.recordWrite(len(buffer))
 		}
-		target.recordWrite(len(buffer))
+	}()
+	timer := time.NewTimer(duration + relayClientPumpMargin)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
 	}
 }
 
@@ -371,9 +396,13 @@ func (a *Agent) RelayClientStats(leg string) (RelayClientStats, error) {
 func (a *Agent) RelayClientClose(leg string) error {
 	return Guard(func() {
 		target := a.relayClientLeg(leg)
+		// Wait for a write left in the background by a pump before sending
+		// the close frame.
+		target.writeMu.Lock()
 		if ws := target.dataConn(); ws != nil {
 			_ = ws.WriteClose(uint16(relayproto.CloseNormal), "")
 		}
+		target.writeMu.Unlock()
 		target.finish()
 	})
 }
