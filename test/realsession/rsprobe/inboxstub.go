@@ -149,6 +149,13 @@ func serveInboxstub(logPath, ctlPath string) error {
 	if err := stub.bindControl(ctlPath); err != nil {
 		return err
 	}
+	// bindControl's net.Listen has returned, so the control socket is now
+	// listening and may accept a connection. The test half waits for this event,
+	// not the socket file, because bind creates the file shortly before listen
+	// starts accepting, and a dial in that gap is refused.
+	if err := log.emit("ctl_listen", map[string]any{"ctl": ctlPath}); err != nil {
+		return err
+	}
 	go stub.watchRecord()
 
 	server := mcp.NewServer(&mcp.Implementation{Name: "inboxstub", Version: "0"}, nil)
