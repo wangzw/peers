@@ -43,6 +43,9 @@ type ledger struct {
 type ledgerUser struct {
 	registrations      int
 	relayedConnections int
+	// selfReserved counts the second counts that admitted, unspliced dials to
+	// the user's own registrations have reserved.
+	selfReserved       int
 	controlConnections int
 	attempts           []time.Time
 	perKey             map[keyWindow][]time.Time
@@ -83,6 +86,7 @@ type reservation struct {
 	target        string
 	rendezvousID  string
 	dialerRelayed bool
+	selfReserved  bool
 	relayWide     bool
 	pending       bool
 	targetCount   bool

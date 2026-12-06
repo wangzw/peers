@@ -57,7 +57,7 @@ func (l *ledger) maybeDrop(user string, now time.Time) {
 	if st == nil {
 		return
 	}
-	if st.registrations > 0 || st.relayedConnections > 0 || st.controlConnections > 0 || st.charging > 0 {
+	if st.registrations > 0 || st.relayedConnections > 0 || st.selfReserved > 0 || st.controlConnections > 0 || st.charging > 0 {
 		return
 	}
 	ledgerPruneUser(st, now)
