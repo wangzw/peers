@@ -64,7 +64,7 @@ var allowed = map[string][]string{
 	"relayws":     nil,
 	"relayserver": {"relayproto", "relayaddr", "relayws"},
 	"relaypb":     nil,
-	"relay":       {"relaypb", "relayaddr", "update", "runlog", "procsig"},
+	"relay":       {"relayserver", "relaypb", "relayaddr", "update", "runlog", "procsig"},
 	"relayclient": {"relaypb", "config", "relayaddr", "netdial"},
 }
 
