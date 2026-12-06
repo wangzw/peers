@@ -22,7 +22,8 @@ const (
 )
 
 // probeInterval is how often a record refreshes GET /v2/me while not halted.
-const probeInterval = 5 * time.Minute
+// It is a variable so a test can shorten it.
+var probeInterval = 5 * time.Minute
 
 // logLimit tracks the Warn lines of one kind a record writes.
 type logLimit struct {
@@ -71,7 +72,12 @@ type record struct {
 	learnedCanonical  string
 	acceptsByTag      map[string]int
 	accepts           int
+	acceptContexts    int
 	pendingAccepts    map[string]*pendingAccept
+	stopping          bool
+	acceptWG          sync.WaitGroup
+	haltCh            chan struct{}
+	haltOnce          sync.Once
 	logLimits         map[string]*logLimit
 }
 
@@ -89,7 +95,7 @@ func (c *Client) newRecord(e config.RelayEntry, gen uint64) *record {
 		client:         c,
 		entry:          e,
 		gen:            gen,
-		http:           newHTTPClients(e, c.rootCAs, c.version),
+		http:           newHTTPClients(e, c.rootCAs, c.version, c.settings.DialTimeout()),
 		ctx:            ctx,
 		cancel:         cancel,
 		phase:          phaseProbe,
@@ -97,12 +103,42 @@ func (c *Client) newRecord(e config.RelayEntry, gen uint64) *record {
 		dialWaits:      map[string]dialWaitEntry{},
 		acceptsByTag:   map[string]int{},
 		pendingAccepts: map[string]*pendingAccept{},
+		haltCh:         make(chan struct{}),
 		logLimits:      map[string]*logLimit{},
 	}
 }
 
-// cancelRun cancels the record's loop and every stream it holds.
-func (r *record) cancelRun() { r.cancel() }
+// cancelRun cancels the record's loop and every stream it holds and closes the
+// idle connections of its HTTP clients.
+func (r *record) cancelRun() {
+	r.cancel()
+	r.http.stream.CloseIdleConnections()
+	r.http.request.CloseIdleConnections()
+}
+
+// shutdown stops the record and waits for its accept goroutines, so no callback
+// runs after it returns.
+func (r *record) shutdown() {
+	r.mu.Lock()
+	r.stopping = true
+	r.mu.Unlock()
+	r.cancelRun()
+	r.acceptWG.Wait()
+}
+
+// haltNow signals the live loop that the record halted.
+func (r *record) haltNow() { r.haltOnce.Do(func() { close(r.haltCh) }) }
+
+// boundedContext returns a context cancelled after d on the client's clock and
+// a function that stops the timer and releases the context.
+func (r *record) boundedContext(parent context.Context, d time.Duration) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	stop := r.client.clock.AfterFunc(d, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
 
 // run is the record's loop.
 func (r *record) run() {
@@ -240,6 +276,9 @@ func (r *record) waitAfter(err *Error, afterLoss bool) {
 	stated := time.Duration(0)
 	if err != nil {
 		stated = err.statedRaw
+		if stated == 0 && !err.ResetsAt.IsZero() {
+			stated = err.ResetsAt.Sub(now)
+		}
 	}
 	out := r.client.computeWait(waitInput{
 		Failures:  failures,
@@ -290,6 +329,7 @@ func (r *record) haltKey(err *Error) {
 	}
 	r.detail = detail
 	r.mu.Unlock()
+	r.haltNow()
 }
 
 // haltSuperseded stops the record after its registration was superseded.
@@ -305,6 +345,7 @@ func (r *record) haltSuperseded() {
 	}
 	r.detail = detail
 	r.mu.Unlock()
+	r.haltNow()
 }
 
 // setRegistrationStop stops registering because the relay's canonical address
@@ -317,6 +358,7 @@ func (r *record) setRegistrationStop(canonical string) {
 	r.phase = phaseHalted
 	r.detail = detail
 	r.mu.Unlock()
+	r.haltNow()
 }
 
 // status returns the record's exported status.
@@ -348,9 +390,24 @@ func (r *record) status() Status {
 	}
 	if r.facts != nil {
 		facts := *r.facts
+		facts.Usage = cloneMeUsage(r.facts.Usage)
 		st.Facts = &facts
 	}
 	return st
+}
+
+// cloneMeUsage returns a MeUsage that shares no pointer with in.
+func cloneMeUsage(in relayproto.MeUsage) relayproto.MeUsage {
+	out := in
+	if in.QuotaUsed != nil {
+		v := *in.QuotaUsed
+		out.QuotaUsed = &v
+	}
+	if in.QuotaResetsAt != nil {
+		v := *in.QuotaResetsAt
+		out.QuotaResetsAt = &v
+	}
+	return out
 }
 
 // offDetailLocked returns a registration-off record's detail: the stop, then a
@@ -386,6 +443,7 @@ func (r *record) stateLocked() State {
 // starts a probe, whose answer decides whether the key is refused.
 func (r *record) dataConnClosed(code int) {
 	if code != int(relayproto.CloseKeyInvalid) && code != int(relayproto.CloseQuotaExhausted) {
+		r.client.logger.Debug("relay closed the data connection", "relay", r.entry.Name, "code", code)
 		return
 	}
 	r.mu.Lock()
@@ -428,6 +486,14 @@ func (r *record) logWarn(kind, msg string) {
 		msg += " (" + itoa(suppressed) + " similar lines suppressed)"
 	}
 	r.client.logger.Warn(msg, "relay", r.entry.Name)
+}
+
+// logRelayMessage writes the relay's own error message at Debug, with the
+// validated code and the entry name; it never reaches a text.
+func (r *record) logRelayMessage(e *Error) {
+	if e != nil && e.message != "" {
+		r.client.logger.Debug("relay refusal", "relay", r.entry.Name, "code", e.Code, "message", e.message)
+	}
 }
 
 // itoa formats a non-negative int without importing strconv here.

@@ -18,6 +18,7 @@ func newStreamRecord(token uint64) *record {
 		entry:     config.RelayEntry{Name: "home", Address: "relay.test:443"},
 		phase:     phaseLive,
 		liveToken: token,
+		haltCh:    make(chan struct{}),
 		logLimits: map[string]*logLimit{},
 	}
 }

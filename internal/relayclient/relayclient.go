@@ -7,6 +7,7 @@ package relayclient
 
 import (
 	"crypto/x509"
+	"errors"
 	"log/slog"
 	"math/rand/v2"
 	"net"
@@ -212,6 +213,8 @@ type Error struct {
 	sentence string
 	// statedRaw is the wait the relay stated, uncapped, when it states one.
 	statedRaw time.Duration
+	// message is the relay's own error message, cut and cleaned for a Debug log.
+	message string
 	// noKeyEntry is the address of the entry that reaches Relay by another
 	// spelling, for the "no API key" text; empty otherwise.
 	noKeyEntry string
@@ -289,16 +292,24 @@ func (e *Error) text(label string) string {
 	}
 }
 
-// extra returns the fixed sentence a validated protocol value contributes, or
-// the cause's text when there is none.
+// extra returns the fixed sentence a validated protocol value contributes, or a
+// Broker sentence chosen by the reason. It never returns the text of an
+// arbitrary cause, so a relay's own bytes cannot reach an error text.
 func (e *Error) extra() string {
 	if e.sentence != "" {
 		return e.sentence
 	}
-	if e.Cause != nil {
-		return e.Cause.Error()
+	var field *relayproto.FieldError
+	if errors.As(e.Cause, &field) {
+		return field.Error()
 	}
-	return ""
+	if e.Cause == nil {
+		return ""
+	}
+	if e.Reason == CertificateUnverified {
+		return "the certificate could not be verified"
+	}
+	return "the connection to the relay failed"
 }
 
 // join joins the non-empty parts with ": ".

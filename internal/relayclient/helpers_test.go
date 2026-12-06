@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,4 +84,96 @@ func stateOf(c *Client) State {
 		return 0
 	}
 	return states[0].State
+}
+
+// fakeClock is a controllable Clock for tests.
+type fakeClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	timers []*fakeTimer
+	seq    uint64
+}
+
+type fakeTimer struct {
+	at      time.Time
+	seq     uint64
+	fn      func()
+	stopped bool
+}
+
+func newFakeClock() *fakeClock { return &fakeClock{now: time.Now()} }
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) AfterFunc(d time.Duration, fn func()) func() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if d < 0 {
+		d = 0
+	}
+	t := &fakeTimer{at: c.now.Add(d), fn: fn, seq: c.seq}
+	c.seq++
+	c.timers = append(c.timers, t)
+	return func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if t.stopped {
+			return false
+		}
+		t.stopped = true
+		return true
+	}
+}
+
+// Advance moves the clock forward and runs every timer now due.
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	var due []*fakeTimer
+	kept := c.timers[:0]
+	for _, t := range c.timers {
+		if !t.stopped && !t.at.After(c.now) {
+			due = append(due, t)
+			continue
+		}
+		kept = append(kept, t)
+	}
+	c.timers = kept
+	c.mu.Unlock()
+	for _, t := range due {
+		t.fn()
+	}
+}
+
+// newTestClientWithClock builds a Client against the relay with the given clock
+// and OnAccepted.
+func newTestClientWithClock(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, identity *relaytest.Identity, onAccepted func(net.Conn), clk Clock) *Client {
+	t.Helper()
+	if onAccepted == nil {
+		onAccepted = func(net.Conn) {}
+	}
+	settings := &fakeSettings{
+		relays: []config.RelayEntry{entry},
+		min:    40 * time.Millisecond,
+		max:    80 * time.Millisecond,
+		grace:  200 * time.Millisecond,
+		dial:   2 * time.Second,
+	}
+	c, err := New(Options{
+		Identity:   identity,
+		Settings:   settings,
+		OnAccepted: onAccepted,
+		RootCAs:    r.RootCAs(),
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Clock:      clk,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(c.Close)
+	return c
 }

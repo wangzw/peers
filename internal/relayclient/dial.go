@@ -169,6 +169,7 @@ func (r *record) learnCanonical(canonical string) {
 // refusal halts it, a stated wait sets the record's or the id's dial wait, and
 // a registration-off record shows the failure.
 func (r *record) applyDialFailure(id string, e *Error) {
+	r.logRelayMessage(e)
 	if e.Reason == KeyRejected {
 		r.haltKey(e)
 		return
