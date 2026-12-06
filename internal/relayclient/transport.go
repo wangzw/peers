@@ -27,6 +27,8 @@ const (
 	idleRequestConnections = 2
 	// defaultVersion is the version the User-Agent names when none is set.
 	defaultVersion = "dev"
+	// relayResponseHeaderTimeout bounds the wait for a response header block.
+	relayResponseHeaderTimeout = 15 * time.Second
 )
 
 // httpClients holds the two HTTP clients of one relay record: stream carries
@@ -38,8 +40,9 @@ type httpClients struct {
 
 // newHTTPClients builds the stream and request clients of one record. The
 // stream client holds one connection for the life of the registration stream;
-// the request client pools at most two idle connections for 30 seconds.
-func newHTTPClients(entry config.RelayEntry, roots *x509.CertPool, version string) *httpClients {
+// the request client pools at most two idle connections for 30 seconds. Every
+// connection runs its TLS handshake within dialTimeout.
+func newHTTPClients(entry config.RelayEntry, roots *x509.CertPool, version string, dialTimeout time.Duration) *httpClients {
 	tlsConfig := relayTLSConfig(entry, roots)
 	newClient := func(purpose netdial.Purpose, pooled bool) *http.Client {
 		transport := &http.Transport{
@@ -52,6 +55,8 @@ func newHTTPClients(entry config.RelayEntry, roots *x509.CertPool, version strin
 			TLSClientConfig:        tlsConfig.Clone(),
 			ForceAttemptHTTP2:      false,
 			MaxResponseHeaderBytes: relayHeadersLimit,
+			TLSHandshakeTimeout:    dialTimeout,
+			ResponseHeaderTimeout:  relayResponseHeaderTimeout,
 			DisableCompression:     true,
 		}
 		if pooled {
@@ -145,11 +150,19 @@ func openStream(ctx context.Context, client *http.Client, entry config.RelayEntr
 	return nil, failureFromAnswer(entry, resp.StatusCode, body, facts)
 }
 
-// requestError maps a failure of client.Do to an *Error, recognizing the
-// transport's own response-header bound.
+// requestError maps a failure of client.Do to an *Error. A response header
+// block over the bound is a protocol error naming the headers; an answer
+// net/http cannot parse is a protocol error naming the body, so the relay's own
+// bytes never reach a text; anything else is a transport failure.
 func requestError(entry config.RelayEntry, err error) *Error {
-	if strings.Contains(err.Error(), "server response headers exceeded") {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "server response headers exceeded"):
 		return protocolError(entry, "headers")
+	case strings.Contains(msg, "malformed HTTP status code"),
+		strings.Contains(msg, "malformed HTTP response"),
+		strings.Contains(msg, "malformed MIME header"):
+		return protocolError(entry, "body")
 	}
 	return transportError(entry, err)
 }

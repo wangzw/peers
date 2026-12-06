@@ -24,7 +24,7 @@ func TestErrorText(t *testing.T) {
 		{
 			name: "unreachable with cause",
 			err:  &Error{Reason: Unreachable, Name: entryName, Relay: relayAddr, Cause: errors.New("connection refused")},
-			want: "relay unreachable: " + relayText + ": connection refused",
+			want: "relay unreachable: " + relayText + ": the connection to the relay failed",
 		},
 		{
 			name: "unreachable with a protocol error",
@@ -44,7 +44,7 @@ func TestErrorText(t *testing.T) {
 		{
 			name: "certificate with a cause",
 			err:  &Error{Reason: CertificateUnverified, Name: entryName, Relay: relayAddr, Cause: errors.New("the certificate does not name this host")},
-			want: "relay certificate could not be verified: " + relayText + ": the certificate does not name this host",
+			want: "relay certificate could not be verified: " + relayText + ": the certificate could not be verified",
 		},
 		{
 			name: "certificate without a cause",

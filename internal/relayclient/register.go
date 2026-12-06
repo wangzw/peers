@@ -24,6 +24,13 @@ type liveResult struct {
 	lost bool
 }
 
+// The limits of P3 §3: a nonce within ten seconds, the registration headers and
+// its first event within fifteen seconds of sending.
+const (
+	nonceTimeout        = 10 * time.Second
+	registrationTimeout = 15 * time.Second
+)
+
 // registerAndStay makes one registration attempt and, when it succeeds, runs
 // the live loop until the registration is lost or the record halts.
 func (r *record) registerAndStay() liveResult {
@@ -31,43 +38,59 @@ func (r *record) registerAndStay() liveResult {
 	if err != nil {
 		return r.attemptFailure(err)
 	}
-	body, err := r.openRegistration(nonce)
+	streamCtx, streamCancel := context.WithCancel(r.ctx)
+	stopTimer := r.client.clock.AfterFunc(registrationTimeout, streamCancel)
+	body, err := r.openRegistration(streamCtx, nonce)
 	if err != nil && err.Code == string(relayproto.CodeNonceInvalid) {
 		// One new nonce and one repeat of the registration.
 		nonce, err = r.nonce()
 		if err != nil {
+			stopTimer()
+			streamCancel()
 			return r.attemptFailure(err)
 		}
-		body, err = r.openRegistration(nonce)
+		body, err = r.openRegistration(streamCtx, nonce)
 	}
 	if err != nil {
+		stopTimer()
+		streamCancel()
 		return r.attemptFailure(err)
 	}
 	sse := newSSEStream(body)
 	name, data, serr := sse.nextEvent()
+	stopTimer()
 	if serr != nil {
 		_ = body.Close()
+		timedOut := streamCtx.Err() != nil
+		streamCancel()
+		if timedOut {
+			return r.attemptFailure(&Error{Reason: Unreachable, Name: r.entry.Name,
+				Relay: r.entry.Address, sentence: "the relay did not answer the registration in time"})
+		}
 		return r.attemptFailure(protocolError(r.entry, "first event was not registered"))
 	}
 	if name != relayproto.EventRegistered {
 		_ = body.Close()
+		streamCancel()
 		return r.attemptFailure(protocolError(r.entry, "first event was not registered"))
 	}
 	ev, derr := relayproto.DecodeEvent(relayproto.EventRegistered, []byte(data))
 	if derr != nil {
 		_ = body.Close()
+		streamCancel()
 		return r.attemptFailure(protocolError(r.entry, fieldOf(derr)))
 	}
 	r.becomeLive(ev.(relayproto.Registered))
 	if r.client.onRegistered != nil {
 		r.client.onRegistered(r.entry.Address)
 	}
-	return r.live(body, sse)
+	return r.live(body, sse, streamCancel)
 }
 
 // attemptFailure maps an attempt failure: a key refusal or an address mismatch
 // halts the record; anything else is a plain failure.
 func (r *record) attemptFailure(err *Error) liveResult {
+	r.logRelayMessage(err)
 	if err.Reason == KeyRejected {
 		r.haltKey(err)
 		return liveResult{err: err}
@@ -79,14 +102,16 @@ func (r *record) attemptFailure(err *Error) liveResult {
 	return liveResult{err: err}
 }
 
-// nonce obtains one registration nonce.
+// nonce obtains one registration nonce, bounded by nonceTimeout.
 func (r *record) nonce() (string, *Error) {
-	req, err := http.NewRequest(http.MethodPost, "https://"+r.entry.Address+relayproto.PathNonces, http.NoBody)
+	ctx, release := r.boundedContext(r.ctx, nonceTimeout)
+	defer release()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+r.entry.Address+relayproto.PathNonces, http.NoBody)
 	if err != nil {
 		return "", protocolError(r.entry, "request")
 	}
 	req.Header.Set("Authorization", "Bearer "+r.entry.APIKey)
-	body, derr := doRequest(r.ctx, r.http.request, r.entry, r.factsSnapshot(), req)
+	body, derr := doRequest(ctx, r.http.request, r.entry, r.factsSnapshot(), req)
 	if derr != nil {
 		return "", asError(derr)
 	}
@@ -98,8 +123,9 @@ func (r *record) nonce() (string, *Error) {
 }
 
 // openRegistration posts the signed registration statement on the stream client
-// and returns the event-stream body of a 200 answer.
-func (r *record) openRegistration(nonce string) (io.ReadCloser, *Error) {
+// and returns the event-stream body of a 200 answer. ctx bounds the request and
+// stays the context of the live stream the body carries.
+func (r *record) openRegistration(ctx context.Context, nonce string) (io.ReadCloser, *Error) {
 	rendezvous, err := relayaddr.ID(r.entry.Address, r.client.identity.Fingerprint())
 	if err != nil {
 		return nil, protocolError(r.entry, "address")
@@ -122,7 +148,7 @@ func (r *record) openRegistration(nonce string) (io.ReadCloser, *Error) {
 	r.mu.Lock()
 	r.phase = phaseRegister
 	r.mu.Unlock()
-	req, err := http.NewRequestWithContext(r.ctx, http.MethodPost, "https://"+r.entry.Address+relayproto.PathRegistrations, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+r.entry.Address+relayproto.PathRegistrations, bytes.NewReader(body))
 	if err != nil {
 		return nil, protocolError(r.entry, "request")
 	}
@@ -183,8 +209,9 @@ func (r *record) becomeLive(reg relayproto.Registered) {
 	r.mu.Unlock()
 }
 
-// live runs the registration until it is lost or the record halts.
-func (r *record) live(body io.ReadCloser, sse *sseStream) liveResult {
+// live runs the registration until it is lost or the record halts. streamCancel
+// ends the request that carries the stream.
+func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.CancelFunc) liveResult {
 	r.mu.Lock()
 	heartbeat := r.heartbeat
 	token := r.liveToken
@@ -199,9 +226,49 @@ func (r *record) live(body io.ReadCloser, sse *sseStream) liveResult {
 	}()
 	stop := func() {
 		cancel()
+		streamCancel()
 		_ = body.Close()
 		wg.Wait()
 	}
+
+	// The periodic probe runs off the select loop, so a slow answer cannot stop
+	// keepalives or silence detection.
+	probeCh := make(chan struct{}, 1)
+	var probeMu sync.Mutex
+	probing := false
+	var scheduleProbe func()
+	launchProbe := func() {
+		probeMu.Lock()
+		if probing {
+			probeMu.Unlock()
+			return
+		}
+		probing = true
+		probeMu.Unlock()
+		go func() {
+			_ = r.probe()
+			probeMu.Lock()
+			probing = false
+			probeMu.Unlock()
+			if r.ctx.Err() == nil && !r.isHalted() {
+				scheduleProbe()
+			}
+		}()
+	}
+	scheduleProbe = func() {
+		d := r.timeUntilProbe()
+		if d <= 0 {
+			d = probeInterval
+		}
+		r.client.clock.AfterFunc(d, func() {
+			select {
+			case probeCh <- struct{}{}:
+			default:
+			}
+		})
+	}
+	scheduleProbe()
+
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
 	silent := 3 * heartbeat
@@ -210,18 +277,19 @@ func (r *record) live(body io.ReadCloser, sse *sseStream) liveResult {
 		case <-r.ctx.Done():
 			stop()
 			return liveResult{}
+		case <-r.haltCh:
+			stop()
+			return liveResult{}
 		case err := <-lost:
 			stop()
 			if err != nil && err.Stopped != NotStopped {
 				return liveResult{err: err}
 			}
 			return liveResult{err: err, lost: true}
+		case <-probeCh:
+			launchProbe()
 		case <-r.probeNow:
-			err := r.probe()
-			if r.isHalted() {
-				stop()
-				return liveResult{err: err}
-			}
+			launchProbe()
 		case <-ticker.C:
 			r.mu.Lock()
 			last := r.lastEvent

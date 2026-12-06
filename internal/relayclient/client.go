@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
@@ -38,6 +39,13 @@ type Client struct {
 	wg      sync.WaitGroup
 	started bool
 	closed  bool
+
+	closedFlag atomic.Bool
+	// deliveryMu guards an OnAccepted call against Close: Close takes the write
+	// lock and marks delivery closed before returning, so no delivery runs after
+	// it returns and one already under way finishes first.
+	deliveryMu     sync.RWMutex
+	deliveryClosed bool
 }
 
 // New constructs a client that has not started; it opens no connection. It
@@ -143,11 +151,13 @@ func (c *Client) startRecordLocked(rec *record) {
 }
 
 // Reconfigure replaces the records with the entries, keeping the record of an
-// unchanged entry. It does nothing after Close.
+// unchanged entry. It does nothing after Close. The replaced records are shut
+// down after the map mutex is released, since shutdown waits for their accepts
+// and a callback may reach the client.
 func (c *Client) Reconfigure(entries []config.RelayEntry) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.closed {
+		c.mu.Unlock()
 		return
 	}
 	previous := make(map[string]*record, len(c.records))
@@ -168,10 +178,24 @@ func (c *Client) Reconfigure(entries []config.RelayEntry) {
 			c.startRecordLocked(rec)
 		}
 	}
-	for _, rec := range previous {
-		rec.cancelRun()
-	}
 	c.records = next
+	c.mu.Unlock()
+	for _, rec := range previous {
+		rec.shutdown()
+	}
+}
+
+// deliverAccepted hands conn to OnAccepted unless the client has closed, in
+// which case the connection is closed and no callback runs. A delivery already
+// under way finishes before Close returns.
+func (c *Client) deliverAccepted(conn net.Conn) {
+	c.deliveryMu.RLock()
+	defer c.deliveryMu.RUnlock()
+	if c.deliveryClosed || c.closedFlag.Load() {
+		_ = conn.Close()
+		return
+	}
+	c.onAccepted(conn)
 }
 
 // Usable reports whether relay has an entry that is not stopped. It is false
@@ -235,7 +259,8 @@ func (c *Client) States() []Status {
 }
 
 // Close drops every record; it returns after the client's goroutines have
-// exited. Data connections already handed out are not closed.
+// exited and no OnAccepted call runs afterwards. Data connections already
+// handed out are not closed.
 func (c *Client) Close() {
 	c.mu.Lock()
 	if c.closed {
@@ -243,12 +268,17 @@ func (c *Client) Close() {
 		return
 	}
 	c.closed = true
+	c.closedFlag.Store(true)
 	c.cancel()
-	for _, rec := range c.records {
-		rec.cancelRun()
-	}
+	records := c.records
 	c.mu.Unlock()
+	for _, rec := range records {
+		rec.shutdown()
+	}
 	c.wg.Wait()
+	c.deliveryMu.Lock()
+	c.deliveryClosed = true
+	c.deliveryMu.Unlock()
 	c.mu.Lock()
 	c.records = nil
 	c.mu.Unlock()

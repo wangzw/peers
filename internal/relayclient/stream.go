@@ -99,6 +99,10 @@ func (r *record) readStream(ctx context.Context, sse *sseStream, token uint64, l
 		case relayproto.DialRefused:
 			r.setNotice(e.Limit)
 			r.logWarn("dial_refused", "relay "+r.entry.Name+": a dial to this Broker was refused because this relay user is at its "+limitName(string(e.Limit))+" limit")
+		case relayproto.Registered:
+			// Only the first event may be registered.
+			signalLost(lost, protocolError(r.entry, "registered"))
+			return
 		case relayproto.Superseded:
 			if !r.isCurrentStream(token) {
 				continue

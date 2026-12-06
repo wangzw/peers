@@ -3,9 +3,14 @@ package relayclient
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/wangzw/peers/relayproto"
 )
+
+// probeTimeout bounds one GET /v2/me, so a stalled answer cannot park the
+// record.
+const probeTimeout = 15 * time.Second
 
 // probe calls GET /v2/me, applies its answer and halts the record on a key
 // refusal. It returns the attempt failure, or nil when the answer was applied.
@@ -22,12 +27,14 @@ func (r *record) probe() *Error {
 
 // doProbe reads and applies one GET /v2/me answer.
 func (r *record) doProbe() *Error {
-	req, err := http.NewRequest(http.MethodGet, "https://"+r.entry.Address+relayproto.PathMe, nil)
+	ctx, release := r.boundedContext(r.ctx, probeTimeout)
+	defer release()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+r.entry.Address+relayproto.PathMe, nil)
 	if err != nil {
 		return protocolError(r.entry, "request")
 	}
 	req.Header.Set("Authorization", "Bearer "+r.entry.APIKey)
-	body, derr := doRequest(r.ctx, r.http.request, r.entry, r.factsSnapshot(), req)
+	body, derr := doRequest(ctx, r.http.request, r.entry, r.factsSnapshot(), req)
 	if derr != nil {
 		return asError(derr)
 	}
