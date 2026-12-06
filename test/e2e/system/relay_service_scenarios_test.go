@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -60,25 +61,25 @@ func TestREQRelay060_HoldingInServiceStatus(t *testing.T) {
 	env := relayInstallStartUserManager(t, account)
 	version := relayInstallVersion(t, account, env)
 
-	// No relay.address is set, so the relay holds at install.
+	// No relay.address is set, so install registers the relay disabled. A key a
+	// version 2 rule refuses, set beside the unset address, must not stop the
+	// holding relay once it is started, and must be named in the warning.
 	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
 	if installed.ExitCode != 0 {
 		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
+	setConfigValues(t, account, relayFilesFor(t, account).Config, map[string]any{"relay.max_connections": 100})
+	mustRun(t, account, env, syscontainer.PeersBinary(), "service", "start", "--relay")
 	waitRelayRunning(t, account, version)
-
-	// A key a version 2 rule refuses, set beside the unset address, must not
-	// stop the holding relay and must be named in the warning.
-	setRelayConfig(t, account, map[string]string{"relay.max_connections": "100"})
-	waitRelayWarnings(t, account, "relay.address", "relay.max_connections", "peers service install --relay")
+	waitRelayWarnings(t, account, "relay.address", "relay.max_connections", "relay.max_unauthenticated", "peers service install --relay")
 
 	status := relayScenarioStatus(t, account, env)
 	if status.ExitCode != 1 {
 		t.Fatalf("peers service status --relay while holding: exit %d, want 1\nstdout: %s\nstderr: %s",
 			status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 	}
-	for _, want := range []string{"relay.address", "relay.max_connections", "peers service install --relay"} {
+	for _, want := range []string{"relay.address", "relay.max_connections", "relay.max_unauthenticated", "peers service install --relay"} {
 		if !strings.Contains(status.Stdout, want) {
 			t.Errorf("holding status does not name %q:\n%s", want, status.Stdout)
 		}
@@ -155,10 +156,26 @@ func TestREQRelay104_RemovedKeysInServiceStatus(t *testing.T) {
 			status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 	}
 	for _, key := range []string{"relay.tls_cert_file", "relay.tls_key_file"} {
-		if !strings.Contains(status.Stdout, key) {
+		line := relayStatusLineContaining(status.Stdout, key)
+		if line == "" {
 			t.Errorf("status does not warn about the removed key %q:\n%s", key, status.Stdout)
+			continue
+		}
+		if !strings.Contains(line, "no longer used and ignored") {
+			t.Errorf("the warning for %q does not state that the key is no longer used and ignored: %q", key, line)
 		}
 	}
+}
+
+// relayStatusLineContaining returns the first line of a status output that
+// names marker, or "" when no line does.
+func relayStatusLineContaining(output, marker string) string {
+	for _, line := range strings.Split(output, "\n") {
+		if strings.Contains(line, marker) {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
 }
 
 // relayScenarioMemory returns the status record's memory per relayed connection.
@@ -179,14 +196,88 @@ func relayScenarioMemory(t *testing.T, account string) int64 {
 	return rec.Memory.PerRelayedConnection
 }
 
+// relayPageMemorySelfSigned reads the Run a relay pages and returns the bytes
+// per relayed connection they state in self_signed mode. It reads both the
+// English and the Chinese page and requires them to state the same figure, so
+// the test compares the relay's figure with what the documentation says rather
+// than with a constant of its own.
+func relayPageMemorySelfSigned(t *testing.T) int64 {
+	t.Helper()
+
+	pages := []struct {
+		path string
+		re   *regexp.Regexp
+	}{
+		{"../../../docs/site/content/en/docs/guides/run-relay.md",
+			regexp.MustCompile("([0-9]+) KiB with `relay\\.tls: self_signed`")},
+		{"../../../docs/site/content/zh/docs/guides/run-relay.md",
+			regexp.MustCompile("`relay\\.tls: self_signed` 时为 ([0-9]+) KiB")},
+	}
+	figure := int64(-1)
+	for _, page := range pages {
+		data, err := os.ReadFile(page.path)
+		if err != nil {
+			t.Fatalf("reading %s: %v", page.path, err)
+		}
+		match := page.re.FindStringSubmatch(string(data))
+		if match == nil {
+			t.Fatalf("%s states no self_signed memory figure per relayed connection", page.path)
+		}
+		kib, err := strconv.ParseInt(match[1], 10, 64)
+		if err != nil {
+			t.Fatalf("%s's self_signed memory figure %q is not a number: %v", page.path, match[1], err)
+		}
+		stated := kib << 10
+		if figure < 0 {
+			figure = stated
+		} else if stated != figure {
+			t.Fatalf("the Run a relay pages state different self_signed figures: %d and %d bytes", figure, stated)
+		}
+	}
+	return figure
+}
+
+// relayStatusMemoryBytes parses the memory per relayed connection from peers
+// service status --relay output.
+func relayStatusMemoryBytes(t *testing.T, output string) int64 {
+	t.Helper()
+
+	line := relayStatusLineContaining(output, "per relayed connection")
+	if line == "" {
+		t.Fatalf("the status output has no memory per relayed connection line:\n%s", output)
+	}
+	fields := strings.Fields(line)
+	for i := range fields {
+		if fields[i] == "per" && i >= 2 {
+			return relayRowBytes(t, fields, i-2, "memory per relayed connection in the status")
+		}
+	}
+	t.Fatalf("the status memory line has no figure before \"per relayed connection\": %q", line)
+	return 0
+}
+
+// relayStatusMemoryEnv names the environment entry the host passes with the
+// figure the Run a relay pages state, so the container compares against it.
+const relayStatusMemoryEnv = "PEERS_E2E_RELAY_MEMORY_PER_CONN"
+
 // TestREQRelay095_MemoryInServiceStatus checks that peers service status --relay
-// shows the status record's memory per relayed connection for the mode. The
-// transfer through one relayed connection and the Run a relay pages run in
-// relayreg.
+// shows the status record's memory per relayed connection and that the figure is
+// the one the Run a relay pages state in English and in Chinese for the mode.
+// The transfer through one relayed connection and the two forwarding buffers
+// run in relayreg and relayserver.
 func TestREQRelay095_MemoryInServiceStatus(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("peer"))
+		// The host reads the pages, which the container does not carry, and
+		// hands their figure to the run.
+		figure := relayPageMemorySelfSigned(t)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("peer"),
+			syscontainer.RunEnv(relayStatusMemoryEnv+"="+strconv.FormatInt(figure, 10)))
 		return
+	}
+
+	pageBytes, err := strconv.ParseInt(os.Getenv(relayStatusMemoryEnv), 10, 64)
+	if err != nil {
+		t.Fatalf("reading the Run a relay pages' figure from the host: %v", err)
 	}
 
 	const account = "peer"
@@ -205,16 +296,20 @@ func TestREQRelay095_MemoryInServiceStatus(t *testing.T) {
 	if perConn <= 0 {
 		t.Fatalf("the status record's memory per relayed connection = %d, want a positive figure", perConn)
 	}
+	if perConn != pageBytes {
+		t.Errorf("the status record's memory per relayed connection = %d, the Run a relay pages state %d", perConn, pageBytes)
+	}
 	status := relayScenarioStatus(t, account, env)
 	if status.ExitCode != 0 {
 		t.Fatalf("peers service status --relay: exit %d\nstdout: %s\nstderr: %s",
 			status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 	}
-	if !strings.Contains(status.Stdout, "per relayed connection") {
-		t.Errorf("status does not show the memory per relayed connection:\n%s", status.Stdout)
+	shown := relayStatusMemoryBytes(t, status.Stdout)
+	if shown != perConn {
+		t.Errorf("peers service status --relay shows %d bytes per relayed connection, the status record holds %d", shown, perConn)
 	}
-	if strings.Contains(status.Stdout, "0 B per relayed connection") {
-		t.Errorf("status shows zero memory per relayed connection:\n%s", status.Stdout)
+	if shown != pageBytes {
+		t.Errorf("peers service status --relay shows %d bytes per relayed connection, the Run a relay pages state %d", shown, pageBytes)
 	}
 }
 
@@ -286,6 +381,11 @@ const (
 	// before the SIGKILL; the relay saves its counters every minute, so two
 	// minutes guarantee a save of the bytes sent before it.
 	relayUsageQuietWindow = 2 * time.Minute
+
+	// relayListRoundingBytes is the most a one-decimal KiB figure in peers
+	// relay user list can fall below the byte count it shows: half of 0.1 KiB
+	// is 51 bytes, with a little margin.
+	relayListRoundingBytes int64 = 64
 )
 
 // relayUsageFixture is a user-level relay service as peer with two Brokers
@@ -453,6 +553,24 @@ func (f *relayUsageFixture) waitSenderUsage(t *testing.T, sent int64, connection
 	})
 }
 
+// senderBytesSent returns the sender's cumulative bytes sent in the relay's
+// status record.
+func (f *relayUsageFixture) senderBytesSent(t *testing.T) int64 {
+	t.Helper()
+
+	status, err := relayStatusRead(t, relayFilesFor(t, f.account).Status)
+	if err != nil {
+		t.Fatalf("reading the relay status record: %v", err)
+	}
+	for _, user := range status.Usage {
+		if user.User == relayUsageSender {
+			return user.BytesSent
+		}
+	}
+	t.Fatalf("the status record has no usage for the sender")
+	return 0
+}
+
 // waitRelayedConnection waits until the relay counts a live relayed connection,
 // which proves the pair's link re-established after a relay restart.
 func (f *relayUsageFixture) waitRelayedConnection(t *testing.T) {
@@ -566,30 +684,6 @@ func relayRowBytes(t *testing.T, fields []string, at int, what string) int64 {
 	return int64(value * factor)
 }
 
-// relaySavedUsage is the part of usage.json the restore test reads.
-type relaySavedUsage struct {
-	Users map[string]relaySavedUser `json:"users"`
-}
-
-// relaySavedUser is one relay user's persisted counters.
-type relaySavedUser struct {
-	BytesSent int64 `json:"bytes_sent"`
-}
-
-// readRelaySavedUsage reads the usage file at path; it reports the failure
-// instead of failing so a wait can retry.
-func readRelaySavedUsage(path string) (relaySavedUsage, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return relaySavedUsage{}, err
-	}
-	var saved relaySavedUsage
-	if err := json.Unmarshal(data, &saved); err != nil {
-		return relaySavedUsage{}, err
-	}
-	return saved, nil
-}
-
 // TestREQRelay097_UsageInServiceStatus checks that peers service status --relay
 // and peers relay user list show the bytes the sender's Broker sent through the
 // relay and its current relayed connection, and zeros for a relay user without
@@ -653,35 +747,47 @@ func TestREQRelay098_UsageSurvivesRestart(t *testing.T) {
 	sent := f.sendPayload(t, "relay-098-first-")
 	f.waitSenderUsage(t, sent, 1)
 
-	// An orderly stop saves the counters and the start loads them again.
+	// Read the counter before the orderly stop, so the bound after the restart
+	// comes from what the relay itself counted rather than from the payload
+	// sizes, which omit the handshake, topic and heartbeat bytes.
+	beforeStop := f.senderBytesSent(t)
+	if beforeStop < sent {
+		t.Fatalf("the status record shows %d bytes sent before the orderly stop, want at least %d", beforeStop, sent)
+	}
+
+	// An orderly stop saves the counters and the start loads them again. The
+	// status record carries the exact cumulative count; the user list prints it
+	// in one-decimal KiB, so its figure allows for that rounding.
 	f.stopRelay(t)
 	f.startRelay(t)
+	if got := f.senderBytesSent(t); got < beforeStop {
+		t.Errorf("the status record after an orderly restart shows %d bytes sent, want at least %d", got, beforeStop)
+	}
 	row := relayUsageRow(t, f.userList(t), relayUsageSender)
-	if got := relayRowBytes(t, row, 5, "sender SENT after an orderly restart"); got < sent {
+	if got := relayRowBytes(t, row, 5, "sender SENT after an orderly restart"); got+relayListRoundingBytes < beforeStop {
 		t.Errorf("the user list after an orderly restart shows %s sent, want at least %d bytes",
-			strings.Join(row[5:7], " "), sent)
+			strings.Join(row[5:7], " "), beforeStop)
 	}
 
 	f.waitRelayedConnection(t)
-	first := sent
-	more := f.sendPayload(t, "relay-098-second-")
-	total := first + more
+	// Send well over one payload in the second phase, so the bytes the
+	// SIGKILL can lose are far above the handshake bytes a reconnecting pair
+	// adds after the restart.
+	more := int64(0)
+	for i := 0; i < 4; i++ {
+		more += f.sendPayload(t, fmt.Sprintf("relay-098-second-%d-", i))
+	}
+	total := sent + more
 	f.waitSenderUsage(t, total, 1)
+	beforeKill := f.senderBytesSent(t)
+	if beforeKill < total {
+		t.Fatalf("the status record shows %d bytes sent before the quiet window, want at least %d", beforeKill, total)
+	}
 
-	// The quiet window spans a minute save, so the total is on disk before the
-	// SIGKILL and the kill can lose only a change made in the last minute.
+	// The quiet window spans a minute save, so a relay that saves every minute
+	// has the counter on disk before the SIGKILL; the kill can lose only a
+	// change made in the last minute.
 	time.Sleep(relayUsageQuietWindow)
-	harness.Eventually(t, time.Minute, "the usage file to hold the bytes sent before the quiet window", func() (bool, string) {
-		saved, err := readRelaySavedUsage(f.usagePath)
-		if err != nil {
-			return false, err.Error()
-		}
-		user, ok := saved.Users[relayUsageSender]
-		if !ok {
-			return false, "the usage file has no sender"
-		}
-		return user.BytesSent >= total, fmt.Sprintf("the usage file holds %d bytes sent", user.BytesSent)
-	})
 
 	killed, running := relayMainPID(t, f.account)
 	if !running {
@@ -696,11 +802,17 @@ func TestREQRelay098_UsageSurvivesRestart(t *testing.T) {
 		t.Logf("service start --relay after the SIGKILL exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	waitRelayRunning(t, f.account, f.version)
-	f.waitSenderUsage(t, total, 0)
+	// Wait only for the relay to describe the sender again, not for the bytes
+	// the SIGKILL may have lost, so the assertion below is what fails when the
+	// counter was never saved.
+	f.waitSenderUsage(t, sent, 0)
+	if got := f.senderBytesSent(t); got < beforeKill {
+		t.Errorf("the status record after the SIGKILL restart shows %d bytes sent, want at least the %d bytes the relay counted before the quiet window", got, beforeKill)
+	}
 	row = relayUsageRow(t, f.userList(t), relayUsageSender)
-	if got := relayRowBytes(t, row, 5, "sender SENT after the SIGKILL restart"); got < total {
-		t.Errorf("the user list after the SIGKILL restart shows %s sent, want at least %d bytes",
-			strings.Join(row[5:7], " "), total)
+	if got := relayRowBytes(t, row, 5, "sender SENT after the SIGKILL restart"); got+relayListRoundingBytes < beforeKill {
+		t.Errorf("the user list after the SIGKILL restart shows %s sent, want at least the %d bytes the relay counted before the quiet window",
+			strings.Join(row[5:7], " "), beforeKill)
 	}
 
 	// A damaged usage.json must continue from the backup and say so. The

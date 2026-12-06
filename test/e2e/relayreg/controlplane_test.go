@@ -5,7 +5,10 @@ package relayreg
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/wangzw/peers/test/e2e/harness"
@@ -341,20 +344,40 @@ func userUsage(t *testing.T, rn *harness.RelayNode, user string) harness.RelayUs
 	return usage
 }
 
-// TestREQRelay079_PlainHTTPBehindGateway checks that a relay with relay.tls off
-// listens on the loopback interface by default with no warning, and that a
-// listen address that is not loopback warns in the log and in the status record,
-// naming relay.listen.
+// TestREQRelay079_PlainHTTPBehindGateway checks that a relay with relay.tls
+// off and no relay.listen listens on the loopback default 127.0.0.1:17444 with
+// no warning, and that a listen address that is not loopback warns in the log
+// and in the status record, naming relay.listen.
 func TestREQRelay079_PlainHTTPBehindGateway(t *testing.T) {
-	rc := startRelayCluster(t, relayClusterSpec{
-		Brokers: 2,
-		Relays:  1,
-	})
-	rn := rc.relay(t, "relay1")
+	t.Parallel()
+	c := harness.Up(t, harness.TopoRelay(2, 1))
+	relayNode := c.Node("relay1")
+	paths := relayPaths(t, "relay1", relayNode, nil)
+	if res := relayNode.Exec(t, []string{"mkdir", "-p", filepath.Dir(paths.ConfigFile)}, nil); res.ExitCode != 0 {
+		t.Fatalf("creating the relay's directory: %s%s", res.Stdout, res.Stderr)
+	}
+	writeRelayUsers(t, relayNode, paths.UsersFile)
+	relayAddr := net.JoinHostPort(c.Addr("relay1", "net"), "17444")
+	stopRelay := func() {
+		c.SignalRelayProc(t, "relay1", syscall.SIGTERM)
+		c.WaitRelayProc(t, "relay1", 0)
+	}
+	defer stopRelay()
 
-	status, ok := rn.Status(t)
+	// The configuration sets relay.tls off and no relay.listen, so the relay
+	// must listen on the loopback default rather than on its node's address.
+	writeRelayConfig(t, relayNode.Exec, paths.ConfigFile,
+		"relay:\n  address: \""+relayAddr+"\"\n  tls: off\n")
+	if res := relayNode.Exec(t, []string{"grep", "-q", "listen:", paths.ConfigFile}, nil); res.ExitCode == 0 {
+		t.Fatalf("the configuration file on disk sets a listen key, so the default is not exercised")
+	}
+	start := c.StartRelayProc(t, "relay1", harness.RelayProcSpec{StatusFile: paths.StatusFile})
+	if !start.Running {
+		t.Fatalf("the relay did not start: exit code %d: %s", start.ExitCode, start.StderrLast)
+	}
+	status, ok := relayStatusFile(t, relayNode, paths.StatusFile)
 	if !ok {
-		t.Fatalf("the relay has no status record")
+		t.Fatalf("the relay wrote no status record")
 	}
 	if status.Listen != "127.0.0.1:17444" {
 		t.Errorf("with relay.listen unset the relay listens on %q, want 127.0.0.1:17444", status.Listen)
@@ -362,24 +385,27 @@ func TestREQRelay079_PlainHTTPBehindGateway(t *testing.T) {
 	if warningOf(status, "plain_http_exposed") != nil {
 		t.Errorf("the loopback listener raises the plain_http_exposed warning: %v", status.Warnings)
 	}
-	if logHasCode(t, rn, "plain_http_exposed") {
-		t.Errorf("the loopback listener logs the plain_http_exposed warning")
+	if c.TCPReachable(t, "hostA", relayAddr, 2*time.Second) {
+		t.Errorf("the default listener answers on the node's address %s, want the loopback interface only", relayAddr)
 	}
 
-	// The test gateway in front of the relay holds port 17444, so the
-	// non-loopback listen address uses another port; the relay's own listener
-	// is what the warning is about.
-	rn.WriteConfig(t, "relay:\n  listen: \":17445\"\n")
-	rn.Restart(t)
-	waitRelayServing(t, rn)
+	// A listen address that is not loopback must warn in the log and in the
+	// status record, naming relay.listen.
+	stopRelay()
+	writeRelayConfig(t, relayNode.Exec, paths.ConfigFile,
+		"relay:\n  address: \""+relayAddr+"\"\n  tls: off\n  listen: \":17445\"\n")
+	start = c.StartRelayProc(t, "relay1", harness.RelayProcSpec{StatusFile: paths.StatusFile})
+	if !start.Running {
+		t.Fatalf("the relay did not start on the non-loopback listen address: exit code %d: %s", start.ExitCode, start.StderrLast)
+	}
 	harness.Eventually(t, harness.EventTimeout, "the non-loopback listener to warn", func() (bool, string) {
-		status, ok := rn.Status(t)
+		status, ok := relayStatusFile(t, relayNode, paths.StatusFile)
 		if !ok {
 			return false, "no status record"
 		}
 		return warningOf(status, "plain_http_exposed") != nil, fmt.Sprintf("%v", status.Warnings)
 	})
-	status, _ = rn.Status(t)
+	status, _ = relayStatusFile(t, relayNode, paths.StatusFile)
 	warning := warningOf(status, "plain_http_exposed")
 	if warning == nil {
 		t.Fatalf("the status record carries no plain_http_exposed warning")
@@ -387,9 +413,34 @@ func TestREQRelay079_PlainHTTPBehindGateway(t *testing.T) {
 	if !strings.Contains(warning.Message, "relay.listen") {
 		t.Errorf("the status warning %q does not name relay.listen", warning.Message)
 	}
-	harness.Eventually(t, harness.EventTimeout, "the non-loopback listener's warning to reach the log", func() (bool, string) {
-		return logHasCode(t, rn, "plain_http_exposed"), "no warning line"
+	harness.Eventually(t, harness.EventTimeout, "the non-loopback listener's warning line to name relay.listen", func() (bool, string) {
+		return relayLogLineWithAll(string(c.RelayProcLog(t, "relay1")), "plain_http_exposed", "relay.listen") != "",
+			"no plain_http_exposed warning line naming relay.listen"
 	})
+}
+
+// writeRelayConfig writes config as the relay node's account, at mode 0600.
+func writeRelayConfig(t testing.TB, run execRunner, path, config string) {
+	t.Helper()
+	replaceFileAsAccount(t, run, path, []byte(config), 0o600)
+}
+
+// relayLogLineWithAll returns the first line of log that contains every marker,
+// or "" when no line does.
+func relayLogLineWithAll(log string, markers ...string) string {
+	for _, line := range strings.Split(log, "\n") {
+		matches := true
+		for _, marker := range markers {
+			if !strings.Contains(line, marker) {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return line
+		}
+	}
+	return ""
 }
 
 // warningOf returns the status record's warning with code, or nil.
@@ -400,10 +451,4 @@ func warningOf(status harness.RelayStatus, code string) *harness.RelayWarning {
 		}
 	}
 	return nil
-}
-
-// logHasCode reports whether the relay's log holds a warning with code.
-func logHasCode(t *testing.T, rn *harness.RelayNode, code string) bool {
-	t.Helper()
-	return strings.Contains(string(rn.Log(t)), code)
 }

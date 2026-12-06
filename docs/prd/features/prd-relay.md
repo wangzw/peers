@@ -519,7 +519,7 @@ A relay MUST use, for each relayed connection, a fixed amount of forwarding memo
 
 - **Acceptance**: Transfer 1 GiB through one relayed connection: the relay allocates two forwarding buffers for it over the whole transfer. The page Run a relay and `peers service status` with the parameter that selects the relay service state the same memory per relayed connection for the relay's mode.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay095_PerConnectionMemory`; `relayserver` `TestForwardPassesMessages` for the two forwarding buffers
+- **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay095_PerConnectionMemory`; `relayserver` `TestForwardPassesMessages` for the two forwarding buffers; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay095_MemoryInServiceStatus`
 
 ### REQ-relay-096
 
@@ -679,7 +679,7 @@ A relay whose configuration sets `relay.tls` to `off` MUST listen with plain HTT
 
 - **Acceptance**: Start a relay with `relay.tls` set to `off` and `relay.listen` not set: it listens on `127.0.0.1:17444`, with no warning. Set `relay.listen` to `:17444` and restart: the log and `peers service status` with the parameter that selects the relay service carry the warning, naming `relay.listen`.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/controlplane_test.go` `TestREQRelay079_PlainHTTPBehindGateway`
+- **E2E test**: `test/e2e/relayreg/controlplane_test.go` `TestREQRelay079_PlainHTTPBehindGateway`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay079_WarningInServiceStatus`
 
 ### REQ-relay-080
 
@@ -815,7 +815,7 @@ A relay whose configuration file sets `relay.tls_cert_file` or `relay.tls_key_fi
 
 - **Acceptance**: Add `relay.tls_cert_file` and `relay.tls_key_file` to a valid relay configuration file and start the relay: it starts, and its log and `peers service status` with the parameter that selects the relay service carry a warning for each key that names it and states that it is no longer used and ignored. Add an unknown key `relay.example`: the relay does not start, naming that key.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/start_test.go` `TestREQRelay104_RemovedKeysTolerated`
+- **E2E test**: `test/e2e/relayreg/start_test.go` `TestREQRelay104_RemovedKeysTolerated`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay104_RemovedKeysInServiceStatus`
 
 ## Data Requirements
 
