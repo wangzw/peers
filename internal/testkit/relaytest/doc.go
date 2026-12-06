@@ -1,6 +1,5 @@
-// Package relaytest provides a scriptable fake relay for tests. A Relay speaks
-// the relay protocol on a loopback port, answers registrations, dials and
-// accept legs or hands them to the test in manual mode, and offers fault
-// controls that make it refuse, stall or supersede. It never imports
-// internal/relayclient, so the relay client's own tests can use it.
+// Package relaytest provides a scriptable fake relay for tests. A Relay runs
+// the relayserver engine with in-memory users, limits and usage behind an HTTPS
+// server whose certificate comes from a test authority, and a scripting
+// middleware in front of the engine introduces the faults a test needs.
 package relaytest
