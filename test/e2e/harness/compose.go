@@ -48,7 +48,14 @@ const dialProxyComposeEnv = "E2E_DIAL_PROXY"
 // namespaces repeat pids, and Go names a counter file after the pid and the
 // nanosecond, so two such processes can pick the same temporary file name.
 // The directory is mode 0777 like hostDir so the container's account can write
-// it, and it inherits hostDir's default ACL. extraVolumes adds further
+// it, and it inherits hostDir's default ACL. The inherited access ACL leaves
+// the group class unwritable, because hostDir's default ACL carries no group
+// permission and the later chmod changes only the mask. That is enough for
+// every account that writes coverage: the named-user entry for the invoking
+// uid admits the container's peer account, which the images build with the
+// host's UID and GID, and root writes regardless of the permission bits. No
+// container account writes coverage with a different uid and the invoking
+// user's GID, so nothing relies on the group entry. extraVolumes adds further
 // host:container[:mode] volume entries to the named services.
 func CoverOverride(hostDir string, services []string, extraVolumes map[string][]string) ([]byte, error) {
 	type serviceOverride struct {

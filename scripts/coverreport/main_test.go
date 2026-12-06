@@ -700,6 +700,23 @@ func TestInputDirectoryErrors(t *testing.T) {
 			t.Fatalf("exit %d, stderr %q", code, stderr)
 		}
 	})
+	t.Run("symlink", func(t *testing.T) {
+		base := t.TempDir()
+		dir := filepath.Join(base, "real")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		copyFile(dir, metaFile)
+		copyFile(dir, counterFile)
+		link := filepath.Join(base, "link")
+		if err := os.Symlink(dir, link); err != nil {
+			t.Fatal(err)
+		}
+		code, _, stderr := runTool(t, "-i", link, "-root", fx.root)
+		if code != 2 || !strings.Contains(stderr, "symbolic link") {
+			t.Fatalf("exit %d, stderr %q", code, stderr)
+		}
+	})
 	t.Run("unreadable directory", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root can read a directory whose mode forbids it")
@@ -762,6 +779,36 @@ func copyCovdata(t *testing.T, dst, src string) {
 	}
 	if copied == 0 {
 		t.Fatalf("%s holds no covdata files", src)
+	}
+}
+
+// copyCovdataPrefix copies the files of the covdata directory src whose name
+// begins with prefix into dst, which it creates.
+func copyCovdataPrefix(t *testing.T, dst, src, prefix string) {
+	t.Helper()
+	if err := os.MkdirAll(dst, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", dst, err)
+	}
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		t.Fatalf("read %s: %v", src, err)
+	}
+	copied := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			t.Fatalf("read %s: %v", filepath.Join(src, e.Name()), err)
+		}
+		if err := os.WriteFile(filepath.Join(dst, e.Name()), data, 0o644); err != nil {
+			t.Fatalf("write %s: %v", filepath.Join(dst, e.Name()), err)
+		}
+		copied++
+	}
+	if copied == 0 {
+		t.Fatalf("%s holds no %s* file", src, prefix)
 	}
 }
 
@@ -844,6 +891,51 @@ func TestInputDirectoryNoCovdataBeneath(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "no covmeta") {
 		t.Errorf("stderr %q does not explain the missing covdata", stderr)
+	}
+}
+
+// TestInputDirectorySplitAcrossSiblings checks that an input is an error when
+// every covmeta file sits in one subdirectory and every covcounters file in
+// another: no directory beneath the input holds both, so there is nothing to
+// merge there.
+func TestInputDirectorySplitAcrossSiblings(t *testing.T) {
+	fx := buildFixture(t)
+	round := t.TempDir()
+	copyCovdataPrefix(t, filepath.Join(round, "a"), fx.inputs[0], "covmeta.")
+	copyCovdataPrefix(t, filepath.Join(round, "b"), fx.inputs[0], "covcounters.")
+
+	code, out, stderr := runTool(t, "-i", round, "-root", fx.root)
+	if code != 2 {
+		t.Fatalf("exit %d, want 2", code)
+	}
+	if out != "" {
+		t.Errorf("printed a table when no directory holds both kinds:\n%s", out)
+	}
+	if !strings.Contains(stderr, "no directory beneath it holds both") {
+		t.Errorf("stderr %q does not explain that no directory holds both kinds", stderr)
+	}
+}
+
+// TestInputDirectoryMetaOnlySubdirectory checks that an input whose root holds
+// complete covdata passes when a subdirectory holds only covmeta files, which
+// is what a container killed before it wrote counters leaves behind. CI names
+// each end-to-end shard directory as a whole for this case, so coverreport must
+// reach the service subdirectories itself without tripping on the incomplete
+// one.
+func TestInputDirectoryMetaOnlySubdirectory(t *testing.T) {
+	fx := buildFixture(t)
+	round := t.TempDir()
+	copyCovdata(t, round, fx.inputs[0])
+	copyCovdata(t, round, fx.inputs[1])
+	copyCovdataPrefix(t, filepath.Join(round, "service-1"), fx.inputs[1], "covmeta.")
+
+	code, got, stderr := runTool(t, "-i", round, "-root", fx.root)
+	if code != 0 {
+		t.Fatalf("round input: exit %d, stderr:\n%s", code, stderr)
+	}
+	_, want, _ := runTool(t, fx.args()...)
+	if want != got {
+		t.Fatalf("a meta-only subdirectory changed the report:\n--- flat ---\n%s\n--- round ---\n%s", want, got)
 	}
 }
 
