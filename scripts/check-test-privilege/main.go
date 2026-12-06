@@ -63,7 +63,12 @@ import (
 const (
 	allowMarker = "rootreq:allow"
 	fileMarker  = "rootreq:file"
+	suiteMarker = "rootreq:suite"
 	dirMarker   = ".rootreq"
+
+	// syscontainerImport is the package whose container-root runs stay free of
+	// the host root-suite guard.
+	syscontainerImport = "github.com/wangzw/peers/test/e2e/syscontainer"
 )
 
 // skipPaths are root-relative directories that are not project source.
@@ -342,6 +347,8 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 	}
 	var findings []finding
 	var markers []marker
+	goFiles := make(map[string][]string)
+	dirMarkerFiles := make(map[string]string)
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -366,7 +373,11 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 				return derr
 			}
 			markers = append(markers, ds...)
+			dirMarkerFiles[path.Dir(rel)] = rel
 			return nil
+		}
+		if strings.HasSuffix(rel, ".go") {
+			goFiles[path.Dir(rel)] = append(goFiles[path.Dir(rel)], rel)
 		}
 		if !inScope(rel) && !extensionless(rel) {
 			return nil
@@ -390,7 +401,13 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 		return 0, err
 	}
 
-	kept, markerFindings := applyMarkers(findings, markers, reqs)
+	suiteFindings, suites, err := analyzeSuites(root, goFiles, dirMarkerFiles, markers)
+	if err != nil {
+		return 0, err
+	}
+	findings = append(findings, suiteFindings...)
+
+	kept, markerFindings := applyMarkers(findings, markers, reqs, suites)
 	all := dedupe(append(kept, markerFindings...))
 	sortFindings(all)
 
@@ -2858,9 +2875,522 @@ func parseRequirements(text string, reqs map[string]bool) {
 	}
 }
 
+// parsedFile is one Go file of a directory, parsed for the host root-suite
+// analysis.
+type parsedFile struct {
+	rel     string
+	fset    *token.FileSet
+	file    *ast.File
+	isTest  bool
+	imports []string
+}
+
+// testMain is a package's TestMain declaration and the file that holds it.
+type testMain struct {
+	decl *ast.FuncDecl
+	file *parsedFile
+}
+
+// analyzeSuites classifies the host root suites, checks each suite's TestMain
+// guard, and reports a guarded TestMain in a directory without a .rootreq. It
+// returns the findings and a map from suite directory to the requirement ids
+// its .rootreq lists.
+func analyzeSuites(root string, goFiles map[string][]string, dirMarkerFiles map[string]string, markers []marker) ([]finding, map[string][]string, error) {
+	suites := make(map[string][]string)
+	var findings []finding
+	var modulePath string
+	moduleRead := false
+	readModule := func() (string, error) {
+		if moduleRead {
+			return modulePath, nil
+		}
+		moduleRead = true
+		data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+		if err != nil {
+			return "", fmt.Errorf("read go.mod: %w", err)
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) >= 2 && fields[0] == "module" {
+				modulePath = fields[1]
+				return modulePath, nil
+			}
+		}
+		return "", fmt.Errorf("go.mod under %s has no module line", root)
+	}
+
+	dirIDs := dirMarkerIDs(markers)
+	for dir, files := range goFiles {
+		markerFile, marked := dirMarkerFiles[dir]
+		if !marked {
+			if !hasTestFile(files) {
+				continue
+			}
+			parsed := parseDir(root, files)
+			if tm := findTestMain(parsed); tm != nil && isEuidGuardIf(firstStatement(tm)) {
+				findings = append(findings, finding{
+					File:  tm.file.rel,
+					Line:  tm.file.fset.Position(tm.decl.Body.List[0].Pos()).Line,
+					Class: ruleClass("root-suite-unmarked"),
+					Rule:  "root-suite-unmarked",
+					Text:  "TestMain begins with the euid guard but the directory has no .rootreq",
+				})
+			}
+			continue
+		}
+		mod, err := readModule()
+		if err != nil {
+			return nil, nil, err
+		}
+		if !hasTestFile(files) {
+			continue
+		}
+		parsed := parseDir(root, files)
+		importPath := path.Join(mod, dir)
+		if isContainerRoot(dir, importPath, parsed) {
+			continue
+		}
+		ids := dirIDs[dir]
+		suites[dir] = ids
+		findings = append(findings, checkSuiteGuard(importPath, parsed, ids, markerFile)...)
+	}
+	return findings, suites, nil
+}
+
+// hasTestFile reports whether the directory holds a _test.go file directly.
+func hasTestFile(files []string) bool {
+	for _, rel := range files {
+		if strings.HasSuffix(rel, "_test.go") {
+			return true
+		}
+	}
+	return false
+}
+
+// parseDir parses the Go files of one directory. A file that does not parse is
+// left out; the compile step reports it separately.
+func parseDir(root string, files []string) []parsedFile {
+	fset := token.NewFileSet()
+	out := make([]parsedFile, 0, len(files))
+	for _, rel := range files {
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			continue
+		}
+		file, err := parser.ParseFile(fset, rel, data, parser.ParseComments)
+		if err != nil {
+			continue
+		}
+		pf := parsedFile{rel: rel, fset: fset, file: file, isTest: strings.HasSuffix(rel, "_test.go")}
+		for _, spec := range file.Imports {
+			if p, uerr := strconv.Unquote(spec.Path.Value); uerr == nil {
+				pf.imports = append(pf.imports, p)
+			}
+		}
+		out = append(out, pf)
+	}
+	return out
+}
+
+// isContainerRoot reports a .rootreq directory whose package is the syscontainer
+// package or imports it: its root is a container's, not the host's.
+func isContainerRoot(dir, importPath string, files []parsedFile) bool {
+	if importPath == syscontainerImport || dir == "test/e2e/syscontainer" {
+		return true
+	}
+	for _, pf := range files {
+		for _, imp := range pf.imports {
+			if imp == syscontainerImport {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// findTestMain returns the package's TestMain declaration, from the package or
+// its external test package.
+func findTestMain(files []parsedFile) *testMain {
+	for i := range files {
+		pf := &files[i]
+		if !pf.isTest {
+			continue
+		}
+		for _, decl := range pf.file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if ok && fn.Recv == nil && fn.Name.Name == "TestMain" {
+				return &testMain{decl: fn, file: pf}
+			}
+		}
+	}
+	return nil
+}
+
+func firstStatement(tm *testMain) ast.Stmt {
+	if tm.decl.Body == nil || len(tm.decl.Body.List) == 0 {
+		return nil
+	}
+	return tm.decl.Body.List[0]
+}
+
+// isEuidGuardIf reports an if whose condition is exactly os.Geteuid() != 0.
+func isEuidGuardIf(stmt ast.Stmt) bool {
+	ifs, ok := stmt.(*ast.IfStmt)
+	return ok && isExactEuidCond(ifs.Cond)
+}
+
+func isExactEuidCond(e ast.Expr) bool {
+	bin, ok := e.(*ast.BinaryExpr)
+	if !ok || bin.Op != token.NEQ {
+		return false
+	}
+	call, ok := bin.X.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	if !ok || id.Name != "os" || sel.Sel.Name != "Geteuid" {
+		return false
+	}
+	return isZero(bin.Y)
+}
+
+// checkSuiteGuard checks a host root suite's TestMain guard and its init
+// functions.
+func checkSuiteGuard(importPath string, files []parsedFile, ids []string, markerFile string) []finding {
+	var out []finding
+	consts := packageConsts(files)
+	tm := findTestMain(files)
+	if tm == nil {
+		out = append(out, finding{
+			File: markerFile, Line: 1, Class: ruleClass("root-suite-guard"),
+			Rule: "root-suite-guard", Text: "the package has no TestMain guard",
+		})
+	} else if line, msg, ok := guardProblem(tm, importPath, ids, consts); !ok {
+		out = append(out, finding{
+			File: tm.file.rel, Line: line, Class: ruleClass("root-suite-guard"),
+			Rule: "root-suite-guard", Text: msg,
+		})
+	}
+	for i := range files {
+		pf := &files[i]
+		if line, ok := initFuncLine(pf); ok {
+			out = append(out, finding{
+				File: pf.rel, Line: line, Class: ruleClass("root-suite-guard"),
+				Rule: "root-suite-guard", Text: "the package declares func init()",
+			})
+		}
+	}
+	return out
+}
+
+// guardProblem checks the guard shape and its message, returning the first
+// deviation. ok is true when the guard is exactly the one D3 requires.
+func guardProblem(tm *testMain, importPath string, ids []string, consts map[string]string) (int, string, bool) {
+	fn := tm.decl
+	line := func(n ast.Node) int { return tm.file.fset.Position(n.Pos()).Line }
+	if fn.Body == nil || len(fn.Body.List) == 0 {
+		return line(fn), "TestMain's first statement is not the euid guard", false
+	}
+	guard, ok := fn.Body.List[0].(*ast.IfStmt)
+	if !ok {
+		return line(fn.Body.List[0]), "TestMain's first statement is not the euid guard", false
+	}
+	if guard.Init != nil {
+		return line(guard), "the euid guard has an init statement", false
+	}
+	if guard.Else != nil {
+		return line(guard), "the euid guard has an else branch", false
+	}
+	if !isExactEuidCond(guard.Cond) {
+		return line(guard), "the euid guard condition is not os.Geteuid() != 0", false
+	}
+	if !importsPlainOS(tm.file) {
+		return line(guard), "os is not imported under its own name", false
+	}
+	if len(guard.Body.List) != 2 {
+		return line(guard), "the euid guard body must be exactly two statements", false
+	}
+	printLine, message, ok := printProblem(tm.file, guard.Body.List[0], consts)
+	if !ok {
+		return printLine, message, false
+	}
+	if !isExitZero(guard.Body.List[1]) {
+		return line(guard.Body.List[1]), "the euid guard must end with os.Exit(0)", false
+	}
+	if msg, ok := messageProblem(message, importPath, ids); !ok {
+		return printLine, msg, false
+	}
+	return 0, "", true
+}
+
+// printProblem checks the skip-line statement and returns the constant string it
+// prints.
+func printProblem(pf *parsedFile, stmt ast.Stmt, consts map[string]string) (int, string, bool) {
+	line := pf.fset.Position(stmt.Pos()).Line
+	es, ok := stmt.(*ast.ExprStmt)
+	if !ok {
+		return line, "the euid guard must print the skip line with fmt.Println or fmt.Fprintln(os.Stdout, ...)", false
+	}
+	call, ok := es.X.(*ast.CallExpr)
+	if !ok {
+		return line, "the euid guard must print the skip line with fmt.Println or fmt.Fprintln(os.Stdout, ...)", false
+	}
+	arg, ok := skipLineArg(call)
+	if !ok {
+		return line, "the euid guard must print the skip line with fmt.Println or fmt.Fprintln(os.Stdout, ...)", false
+	}
+	message, ok := constString(arg, consts)
+	if !ok {
+		return line, "the skip line is not a constant string", false
+	}
+	return line, message, true
+}
+
+// skipLineArg returns the string argument of fmt.Println or
+// fmt.Fprintln(os.Stdout, ...).
+func skipLineArg(call *ast.CallExpr) (ast.Expr, bool) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil, false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	if !ok || id.Name != "fmt" {
+		return nil, false
+	}
+	switch sel.Sel.Name {
+	case "Println":
+		if len(call.Args) == 1 {
+			return call.Args[0], true
+		}
+	case "Fprintln":
+		if len(call.Args) == 2 && isStdout(call.Args[0]) {
+			return call.Args[1], true
+		}
+	}
+	return nil, false
+}
+
+func isStdout(e ast.Expr) bool {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Stdout" {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	return ok && id.Name == "os"
+}
+
+// isExitZero reports os.Exit(0).
+func isExitZero(stmt ast.Stmt) bool {
+	es, ok := stmt.(*ast.ExprStmt)
+	if !ok {
+		return false
+	}
+	call, ok := es.X.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	id, ok := sel.X.(*ast.Ident)
+	if !ok || id.Name != "os" || sel.Sel.Name != "Exit" {
+		return false
+	}
+	return len(call.Args) == 1 && isZero(call.Args[0])
+}
+
+// importsPlainOS reports whether the file imports os under its own name.
+func importsPlainOS(pf *parsedFile) bool {
+	for _, spec := range pf.file.Imports {
+		p, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || p != "os" {
+			continue
+		}
+		return spec.Name == nil || spec.Name.Name == "os"
+	}
+	return false
+}
+
+// constString resolves a constant string expression: a literal, a +
+// concatenation, a parenthesized expression, or a package constant defined that
+// way in any file of the directory.
+func constString(e ast.Expr, consts map[string]string) (string, bool) {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind == token.STRING {
+			v, err := strconv.Unquote(x.Value)
+			return v, err == nil
+		}
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			a, ok := constString(x.X, consts)
+			if !ok {
+				return "", false
+			}
+			b, ok := constString(x.Y, consts)
+			return a + b, ok
+		}
+	case *ast.ParenExpr:
+		return constString(x.X, consts)
+	case *ast.Ident:
+		v, ok := consts[x.Name]
+		return v, ok
+	}
+	return "", false
+}
+
+// literalConstString resolves a constant declaration's value, which must be a
+// literal or a concatenation of literals.
+func literalConstString(e ast.Expr) (string, bool) {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind == token.STRING {
+			v, err := strconv.Unquote(x.Value)
+			return v, err == nil
+		}
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			a, ok := literalConstString(x.X)
+			if !ok {
+				return "", false
+			}
+			b, ok := literalConstString(x.Y)
+			return a + b, ok
+		}
+	case *ast.ParenExpr:
+		return literalConstString(x.X)
+	}
+	return "", false
+}
+
+// packageConsts collects the package-level string constants of the directory.
+func packageConsts(files []parsedFile) map[string]string {
+	consts := make(map[string]string)
+	for _, pf := range files {
+		for _, decl := range pf.file.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok || len(vs.Values) == 0 {
+					continue
+				}
+				for i, name := range vs.Names {
+					idx := i
+					if idx >= len(vs.Values) {
+						idx = len(vs.Values) - 1
+					}
+					if v, ok := literalConstString(vs.Values[idx]); ok {
+						consts[name.Name] = v
+					}
+				}
+			}
+		}
+	}
+	return consts
+}
+
+// messageProblem checks the skip line's import path, ids and example command.
+func messageProblem(message, importPath string, ids []string) (string, bool) {
+	prefix := "skip: " + importPath + " needs root to exercise "
+	const suffix = "; start it as root, for example: "
+	if !strings.HasPrefix(message, prefix) {
+		return "the skip line does not name the directory's import path", false
+	}
+	rest := strings.TrimPrefix(message, prefix)
+	i := strings.Index(rest, suffix)
+	if i < 0 {
+		return "the skip line does not end with \"; start it as root, for example: <command>\"", false
+	}
+	if strings.TrimSpace(rest[i+len(suffix):]) == "" {
+		return "the skip line's example command is empty", false
+	}
+	if !sameIDs(parseIDList(rest[:i]), ids) {
+		return "the skip line does not list exactly the ids the .rootreq lists", false
+	}
+	return "", true
+}
+
+// parseIDList reads the ids of a skip line, separated by commas or spaces with
+// an optional and before the last.
+func parseIDList(s string) []string {
+	var out []string
+	for _, f := range strings.Fields(strings.ReplaceAll(s, ",", " ")) {
+		if f == "and" {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+// sameIDs reports whether got lists each id in want exactly once.
+func sameIDs(got, want []string) bool {
+	wantSet := make(map[string]bool)
+	for _, id := range want {
+		wantSet[id] = true
+	}
+	gotSet := make(map[string]bool)
+	for _, id := range got {
+		if !reqID.MatchString(id) || gotSet[id] {
+			return false
+		}
+		gotSet[id] = true
+	}
+	if len(gotSet) != len(wantSet) {
+		return false
+	}
+	for id := range wantSet {
+		if !gotSet[id] {
+			return false
+		}
+	}
+	return true
+}
+
+// initFuncLine returns the line of a func init() declaration.
+func initFuncLine(pf *parsedFile) (int, bool) {
+	for _, decl := range pf.file.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if ok && fn.Recv == nil && fn.Name.Name == "init" {
+			return pf.fset.Position(fn.Pos()).Line, true
+		}
+	}
+	return 0, false
+}
+
+// dirMarkerIDs collects the requirement ids each .rootreq directory lists.
+func dirMarkerIDs(markers []marker) map[string][]string {
+	out := make(map[string][]string)
+	for _, m := range markers {
+		if m.Kind != 'D' {
+			continue
+		}
+		seen := make(map[string]bool)
+		for _, id := range out[m.Dir] {
+			seen[id] = true
+		}
+		for _, id := range m.ReqIDs {
+			if !seen[id] {
+				out[m.Dir] = append(out[m.Dir], id)
+				seen[id] = true
+			}
+		}
+	}
+	return out
+}
+
 func ruleClass(rule string) byte {
 	switch {
-	case networkRules[rule]:
+	case networkRules[rule] || noExemptRules[rule]:
 		return 'N'
 	case validationRules[rule]:
 		return 'M'
