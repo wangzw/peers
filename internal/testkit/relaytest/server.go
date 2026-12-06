@@ -461,7 +461,8 @@ func (m *middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s := m.srv
 	s.record(r)
 	if s.opts.Manual {
-		rr := &RawRequest{req: r, w: w, done: make(chan struct{})}
+		rr := &RawRequest{req: r, w: w, done: make(chan struct{}), served: make(chan struct{})}
+		defer rr.finish()
 		select {
 		case s.manualCh <- rr:
 		case <-r.Context().Done():
@@ -898,23 +899,25 @@ func (w *streamWriter) injectEvent(name, data string) {
 }
 
 // injectEvent writes one event on an open registration stream, reporting
-// whether a stream was open.
+// whether a stream was open. It acts only when exactly one stream is open, so
+// it never picks an arbitrary stream when several are.
 func (s *relayServer) injectEvent(name string, data any) bool {
 	payload, err := json.Marshal(data)
 	if err != nil {
 		return false
 	}
 	s.mu.Lock()
-	var found *streamWriter
-	for sw := range s.streams {
-		found = sw
-		break
+	var only *streamWriter
+	if len(s.streams) == 1 {
+		for sw := range s.streams {
+			only = sw
+		}
 	}
 	s.mu.Unlock()
-	if found == nil {
+	if only == nil {
 		return false
 	}
-	found.injectEvent(name, string(payload))
+	only.injectEvent(name, string(payload))
 	return true
 }
 

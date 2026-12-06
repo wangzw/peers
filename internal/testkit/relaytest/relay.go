@@ -139,10 +139,12 @@ type Request struct {
 
 // RawRequest is one request handed to a test in manual mode.
 type RawRequest struct {
-	req  *http.Request
-	w    http.ResponseWriter
-	done chan struct{}
-	once sync.Once
+	req        *http.Request
+	w          http.ResponseWriter
+	done       chan struct{}
+	once       sync.Once
+	served     chan struct{}
+	servedOnce sync.Once
 }
 
 // Request returns the raw request.
@@ -155,6 +157,12 @@ func (r *RawRequest) Response() http.ResponseWriter { return r.w }
 func (r *RawRequest) Close() {
 	r.once.Do(func() { close(r.done) })
 }
+
+// Done returns a channel closed when the handler for the manual request has
+// returned, whether the test answered it, closed it or the request ended.
+func (r *RawRequest) Done() <-chan struct{} { return r.served }
+
+func (r *RawRequest) finish() { r.servedOnce.Do(func() { close(r.served) }) }
 
 // Relay is a fake relay listening on a loopback port. New registers its Close
 // with the test's cleanup.

@@ -59,6 +59,7 @@ func TestAcceptBudgetReleasedAfterHandoff(t *testing.T) {
 		t.Fatalf("derive the rendezvous id: %v", err)
 	}
 	release := r.HoldNextAcceptAnswer()
+	t.Cleanup(release)
 	dialer := dialerClient(t, r, "dialer")
 	go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id) }()
 	waitFor(t, 6*time.Second, "an accept request in flight", func() bool { return countSuffix(r, "POST", "/accept") > 0 })
@@ -68,6 +69,9 @@ func TestAcceptBudgetReleasedAfterHandoff(t *testing.T) {
 	release()
 	select {
 	case tc := <-held:
+		if got := tc.RemoteAddr().String(); !strings.HasPrefix(got, "relay://"+r.Addr()+"#") || got == "relay://"+r.Addr()+"#" {
+			t.Fatalf("accepted remote = %q, want a dialer tag after relay://%s#", got, r.Addr())
+		}
 		_ = tc.Close()
 	case <-time.After(6 * time.Second):
 		t.Fatal("OnAccepted was not called after the released accept")
@@ -94,6 +98,9 @@ func TestFiveDialOneTagDeclinesBusy(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		releases = append(releases, r.HoldNextAcceptAnswer())
 	}
+	for _, rl := range releases {
+		t.Cleanup(rl)
+	}
 	for i := 0; i < 4; i++ {
 		rec.onDial(usableDialEvent(t, r.Addr(), "held"+string(rune('a'+i)), "tag"))
 	}
@@ -119,8 +126,15 @@ func TestFiveDialOneTagDeclinesBusy(t *testing.T) {
 func TestDialCancelledThroughStreamCancelsHeldAccept(t *testing.T) {
 	r := relaytest.New(t, relaytest.Options{})
 	targetIdentity := relaytest.NewIdentity(t)
+	handed := make(chan struct{}, 1)
 	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
-		func(c net.Conn) { _ = c.Close() }, nil)
+		func(c net.Conn) {
+			_ = c.Close()
+			select {
+			case handed <- struct{}{}:
+			default:
+			}
+		}, nil)
 	startTarget(t, target)
 	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
 	if err != nil {
@@ -133,6 +147,7 @@ func TestDialCancelledThroughStreamCancelsHeldAccept(t *testing.T) {
 		return len(st) == 1 && st[0].Facts != nil
 	})
 	release := r.HoldNextAcceptAnswer()
+	t.Cleanup(release)
 	go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id) }()
 	waitFor(t, 5*time.Second, "the held accept request", func() bool { return countSuffix(r, "POST", "/accept") > 0 })
 	rec := target.find(r.Addr())
@@ -151,6 +166,14 @@ func TestDialCancelledThroughStreamCancelsHeldAccept(t *testing.T) {
 	if !r.CancelDial(dialID) {
 		t.Fatal("no open stream to inject dial_cancelled on")
 	}
+	// Wait for the client to process the event before releasing, so the accept's
+	// context is cancelled when its data connection would be opened.
+	waitFor(t, 3*time.Second, "the dial_cancelled event to cancel the held accept", func() bool {
+		rec.mu.Lock()
+		p := rec.pendingAccepts[dialID]
+		rec.mu.Unlock()
+		return p == nil || p.ctx.Err() != nil
+	})
 	// Release the answer: with the cancellation handled the accept ends without a
 	// data connection. Without the dial_cancelled handling the accept proceeds with
 	// the engine's real token and dials /v2/connect, which this test would see.
@@ -160,8 +183,14 @@ func TestDialCancelledThroughStreamCancelsHeldAccept(t *testing.T) {
 		defer rec.mu.Unlock()
 		return rec.accepts == 0 && len(rec.pendingAccepts) == 0
 	})
-	if got := countSuffix(r, "GET", "/v2/connect"); got != 0 {
-		t.Fatalf("a cancelled accept opened %d data connections", got)
+	// The target must not hand a connection to OnAccepted: with the cancellation
+	// handled its accept ends without one. The dialer opens its own data
+	// connection from the dial answer the engine still produced, so the check is
+	// on the target's delivery, not the relay's /v2/connect count.
+	select {
+	case <-handed:
+		t.Fatal("a cancelled accept handed a connection to OnAccepted")
+	case <-time.After(300 * time.Millisecond):
 	}
 }
 
@@ -189,6 +218,9 @@ func TestAcceptContextCancelledAfterHandoffs(t *testing.T) {
 	var releases []func()
 	for i := 0; i < n; i++ {
 		releases = append(releases, r.HoldNextAcceptAnswer())
+	}
+	for _, rl := range releases {
+		t.Cleanup(rl)
 	}
 	for i := 0; i < n; i++ {
 		go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id) }()
@@ -240,6 +272,9 @@ func TestSeventeenthAcceptDeclinesBusy(t *testing.T) {
 	var releases []func()
 	for i := 0; i < 16; i++ {
 		releases = append(releases, r.HoldNextAcceptAnswer())
+	}
+	for _, rl := range releases {
+		t.Cleanup(rl)
 	}
 	for tag := 0; tag < 4; tag++ {
 		for j := 0; j < 4; j++ {

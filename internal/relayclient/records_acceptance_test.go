@@ -176,7 +176,7 @@ func TestStreamLineOverLimit(t *testing.T) {
 	c.Start()
 	waitFor(t, 4*time.Second, "a protocol-error loss from the oversize line", func() bool {
 		st := c.States()
-		return len(st) == 1 && strings.Contains(st[0].Detail, "protocol error")
+		return len(st) == 1 && strings.Contains(st[0].Detail, "protocol error (line)")
 	})
 }
 
