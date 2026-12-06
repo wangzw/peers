@@ -371,14 +371,36 @@ e2e-darwin:
 	go test -v -tags e2e_darwin -count=1 -timeout $(E2E_TIMEOUT) -p 1 -parallel 1 ./test/e2e/darwinservice
 
 # The system-level macOS service end-to-end tests install root-owned files and
-# run the product as root, so they run on macOS only. They run serially because
-# the tests share the launchd label.
+# run the product as root, so they run on macOS only. The target builds the
+# suite and its fixtures as the invoking account and then runs the suite as
+# that account: the suite runs its tests only when started as root, and started
+# as an ordinary account it prints the command that starts it. The tests run
+# serially because they share the launchd label.
 e2e-darwin-system:
 	@if [ "$$(go env GOOS)" != darwin ]; then \
 		echo "e2e-darwin-system: requires macOS (go env GOOS is $$(go env GOOS))" >&2; \
 		exit 1; \
 	fi
-	go test -v -tags e2e_darwin -count=1 -timeout $(E2E_TIMEOUT) -p 1 -parallel 1 ./test/e2e/darwinservice/system
+	@dir='$(PEERS_E2E_DARWIN_BIN_DIR)'; \
+	if [ -z "$$dir" ]; then \
+		echo "e2e-darwin-system: PEERS_E2E_DARWIN_BIN_DIR is empty; set it to an absolute, existing, empty directory, for example one from mktemp -d" >&2; \
+		exit 2; \
+	fi; \
+	case "$$dir" in \
+		/*) ;; \
+		*) echo "e2e-darwin-system: PEERS_E2E_DARWIN_BIN_DIR=$$dir is not absolute; set it to an absolute, existing, empty directory" >&2; exit 2 ;; \
+	esac; \
+	if [ ! -d "$$dir" ]; then \
+		echo "e2e-darwin-system: PEERS_E2E_DARWIN_BIN_DIR=$$dir does not exist; create it with mktemp -d and pass its path" >&2; \
+		exit 2; \
+	fi; \
+	if [ -n "$$(ls -A "$$dir")" ]; then \
+		echo "e2e-darwin-system: PEERS_E2E_DARWIN_BIN_DIR=$$dir is not empty; create a fresh directory with mktemp -d and pass its path" >&2; \
+		exit 2; \
+	fi
+	go test -c -tags e2e_darwin -o '$(PEERS_E2E_DARWIN_BIN_DIR)/system.test' ./test/e2e/darwinservice/system
+	go run ./test/e2e/darwinservice/sysfixture/build -out '$(PEERS_E2E_DARWIN_BIN_DIR)'
+	PEERS_E2E_DARWIN_BIN_DIR='$(PEERS_E2E_DARWIN_BIN_DIR)' '$(PEERS_E2E_DARWIN_BIN_DIR)/system.test' -test.v -test.count=1 -test.timeout=$(E2E_TIMEOUT) -test.parallel=1
 
 # Document standards plus a render of every Mermaid diagram in the docs that
 # differ from origin/main. scripts/docs-check.sh owns the details, including
