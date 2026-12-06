@@ -210,6 +210,8 @@ type Error struct {
 	// sentence is the fixed text a validated protocol value contributes to
 	// Error; empty when Cause supplies the text instead.
 	sentence string
+	// statedRaw is the wait the relay stated, uncapped, when it states one.
+	statedRaw time.Duration
 	// noKeyEntry is the address of the entry that reaches Relay by another
 	// spelling, for the "no API key" text; empty otherwise.
 	noKeyEntry string

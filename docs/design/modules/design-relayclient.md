@@ -142,7 +142,7 @@ const (
 
 A connection that `Dial` returns or `OnAccepted` receives is the leg's TLS connection after `Joined`, carrying raw bytes. Its `RemoteAddr()` has `Network() == "relay"` and `String() == "relay://<canonical host:port>"`, without a rendezvous id; this is how `link` and `pairing` recognize a relayed connection and count each relay as one source (`REQ-broker-pairing-043`). Its deadlines and `Close` act on the leg.
 
-`link` uses the client through its own interface `link.RelayDialer`, which `*Client` satisfies with `Dial` and `Usable`; `pairing` uses `AnyRegistered` through a function `broker` installs. `broker` builds each relay's row of the Relays table and the `relays` item of `list_brokers` from `States`, and maps an `*Error` from a pairing to its relay failure error code with the message of `Error()`.
+`link` uses the client through its own interface `link.RelayDialer`, which `*Client` satisfies with `Dial`, `Usable` and `RegisteredSince`; `link` reads `RegisteredSince` to tell whether it already held a registration at a relay when a relayed dial was interrupted. `pairing` uses `AnyRegistered` through a function `broker` installs. `broker` builds each relay's row of the Relays table and the `relays` item of `list_brokers` from `States`, and maps an `*Error` from a pairing to its relay failure error code with the message of `Error()`, and wires `OnAccepted` to `link.AcceptRelayed` and `OnRegistered` to `link.KickRelay`.
 
 ## Dependencies
 
@@ -155,7 +155,7 @@ A connection that `Dial` returns or `OnAccepted` receives is the leg's TLS conne
 
 `relayclient` imports neither `link` nor `pairing`: the identity arrives through the `Identity` interface and joined accept legs leave through the `OnAccepted` callback, both wired by `broker`, so the dependency runs from `broker` and `link`'s interface down to `relayclient` and never back. It imports nothing of `relay` other than the protocol messages.
 
-`broker` constructs the client after `pairing` is open, wires `OnAccepted` to `link.AcceptRelayed`, gives it to `link` as its relay dialer, subscribes `Reconfigure` to relay entry changes, and starts it once `link` can accept connections. In a local-only degraded run, in which `link` does not listen, `broker` does not start it until the listen bind succeeds, so the Broker holds no relay registration and takes no relayed connection either; `Dial` does not depend on `Start`, so dials through a relay to peers for which the Broker is the dialer still work.
+`broker` constructs the client after `pairing` is open, wires `OnAccepted` to `link.AcceptRelayed`, wires `OnRegistered` to `link.KickRelay`, gives it to `link` as its relay dialer, subscribes `Reconfigure` to relay entry changes, and starts it once `link` can accept connections. In a local-only degraded run, in which `link` does not listen, `broker` does not start it until the listen bind succeeds, so the Broker holds no relay registration and takes no relayed connection either; `Dial` does not depend on `Start`, so dials through a relay to peers for which the Broker is the dialer still work.
 
 ## UML Diagrams
 
