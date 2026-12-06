@@ -1001,7 +1001,12 @@ func TestReconnectGraceChangeAppliesToTheNextInterruption(t *testing.T) {
 	acceptor := newDialHarness(t)
 	SetTestKnobs(dialer.l, TestKnobs{Offset: halfOffset})
 	dialer.settings.SetReconnect(time.Second, 8*time.Second)
-	proxy := linktest.NewProxy(t, serveAcceptor(t, acceptor))
+	// One acceptor listener serves both proxies: a listener opened after the
+	// first proxy closes can take over the port it freed, and the dialer's last
+	// connected address, still the first proxy's, would then reach the acceptor
+	// directly instead of through the second proxy.
+	target := serveAcceptor(t, acceptor)
+	proxy := linktest.NewProxy(t, target)
 	fp := acceptor.peers.Fingerprint()
 	dialer.peers.Add(fp, pairing.RoleDialer, "acceptor", proxy.Addr())
 	acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "dialer")
@@ -1027,10 +1032,13 @@ func TestReconnectGraceChangeAppliesToTheNextInterruption(t *testing.T) {
 		}
 	}
 
-	proxy2 := linktest.NewProxy(t, serveAcceptor(t, acceptor))
+	proxy2 := linktest.NewProxy(t, target)
 	dialer.peers.SetCandidates(fp, []string{proxy2.Addr()}, "")
 	advance()
 	waitFor(t, func() bool { return dialer.upCount(fp) >= 2 })
+	// The interruption below must be the one the test waits for: wait until
+	// proxy2 carries the second link before closing it.
+	proxy2.WaitAccepted(t, 1)
 
 	dialer.settings.SetReconnectGrace(time.Second)
 	proxy2.Close()
