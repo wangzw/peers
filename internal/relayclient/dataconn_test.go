@@ -1,0 +1,554 @@
+package relayclient
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/relayws"
+)
+
+// startDataServer starts a TLS server that accepts one WebSocket upgrade on
+// /v2/connect and hands the completed connection to handler.
+func startDataServer(t testing.TB, handler func(*relayws.Conn)) *relayTestServer {
+	t.Helper()
+	return startRelayServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != relayproto.PathConnect {
+			http.NotFound(w, r)
+			return
+		}
+		conn, err := relayws.Accept(w, r, relayws.ServerOptions{Subprotocol: relayproto.Subprotocol})
+		if err != nil {
+			http.Error(w, "not an upgrade", http.StatusBadRequest)
+			return
+		}
+		if err := conn.Complete(); err != nil {
+			return
+		}
+		if handler != nil {
+			handler(conn)
+		}
+		_ = conn.Close()
+	}))
+}
+
+// startRawDataServer starts a TLS server that answers the upgrade itself,
+// writing the 101 (with the subprotocol when withSubprotocol is set) and then
+// handing the raw connection to write, which may send frames no conforming
+// server can.
+func startRawDataServer(t testing.TB, withSubprotocol bool, write func(net.Conn)) *relayTestServer {
+	t.Helper()
+	return startRelayServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			return
+		}
+		nc, _, err := hijacker.Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = nc.Close() }()
+		var head strings.Builder
+		head.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n")
+		fmt.Fprintf(&head, "Sec-WebSocket-Accept: %s\r\n", websocketAcceptKey(r.Header.Get("Sec-WebSocket-Key")))
+		if withSubprotocol {
+			fmt.Fprintf(&head, "Sec-WebSocket-Protocol: %s\r\n", relayproto.Subprotocol)
+		}
+		head.WriteString("\r\n")
+		if _, err := io.WriteString(nc, head.String()); err != nil {
+			return
+		}
+		write(nc)
+	}))
+}
+
+// websocketAcceptKey computes the Sec-WebSocket-Accept value RFC 6455 defines.
+func websocketAcceptKey(key string) string {
+	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+// dialTestDataConn opens a data connection to the server and closes it when the
+// test ends.
+func dialTestDataConn(t testing.TB, srv *relayTestServer, tag string, onRelayClose func(int)) net.Conn {
+	t.Helper()
+	conn, err := dialDataConn(context.Background(), srv.entry(), "prt_test", tag, srv.roots, 5*time.Second, onRelayClose)
+	if err != nil {
+		t.Fatalf("dialDataConn: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
+}
+
+func TestDataConnWritesChunks(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), 70<<10)
+	type frameRecord struct {
+		kind relayws.FrameKind
+		n    int
+		data []byte
+	}
+	var mu sync.Mutex
+	var frames []frameRecord
+	done := make(chan struct{})
+	srv := startDataServer(t, func(conn *relayws.Conn) {
+		defer close(done)
+		buf := make([]byte, relayws.MaxMessage)
+		remaining := len(payload)
+		for remaining > 0 {
+			f, err := conn.NextFrame(buf)
+			if err != nil {
+				return
+			}
+			rec := frameRecord{kind: f.Kind, n: f.N}
+			if f.Kind == relayws.FrameBinary {
+				rec.data = append([]byte(nil), buf[:f.N]...)
+				remaining -= f.N
+			}
+			mu.Lock()
+			frames = append(frames, rec)
+			mu.Unlock()
+		}
+	})
+	conn := dialTestDataConn(t, srv, "", nil)
+	n, err := conn.Write(payload)
+	if err != nil {
+		t.Fatalf("Write: %v", err)
+	}
+	if n != len(payload) {
+		t.Fatalf("Write reported %d bytes, want %d", n, len(payload))
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server did not receive the messages")
+	}
+	mu.Lock()
+	got := append([]frameRecord(nil), frames...)
+	mu.Unlock()
+	if len(got) != 3 {
+		t.Fatalf("wrote %d messages, want 3", len(got))
+	}
+	var joined []byte
+	for _, f := range got {
+		if f.kind != relayws.FrameBinary {
+			t.Fatalf("message kind = %v, want binary", f.kind)
+		}
+		if f.n == 0 || f.n > relayws.MaxMessage {
+			t.Fatalf("message size = %d, want 1 to %d", f.n, relayws.MaxMessage)
+		}
+		joined = append(joined, f.data...)
+	}
+	if !bytes.Equal(joined, payload) {
+		t.Fatal("the messages do not carry the written bytes")
+	}
+}
+
+func TestDataConnReadsAcrossMessages(t *testing.T) {
+	first := bytes.Repeat([]byte("a"), 100)
+	second := bytes.Repeat([]byte("b"), 200)
+	srv := startDataServer(t, func(conn *relayws.Conn) {
+		_ = conn.WriteBinary(first)
+		_ = conn.WriteBinary(second)
+	})
+	conn := dialTestDataConn(t, srv, "", nil)
+	want := append(append([]byte(nil), first...), second...)
+	got := make([]byte, len(want))
+	for read := 0; read < len(got); {
+		size := 7
+		if size > len(got)-read {
+			size = len(got) - read
+		}
+		n, err := conn.Read(got[read : read+size])
+		if err != nil {
+			t.Fatalf("Read at %d: %v", read, err)
+		}
+		read += n
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatal("Read did not return the two messages across their boundary")
+	}
+}
+
+func TestDataConnReadsMaxMessageWhole(t *testing.T) {
+	payload := bytes.Repeat([]byte("z"), relayws.MaxMessage)
+	srv := startDataServer(t, func(conn *relayws.Conn) {
+		_ = conn.WriteBinary(payload)
+	})
+	conn := dialTestDataConn(t, srv, "", nil)
+	got := make([]byte, len(payload))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		t.Fatalf("ReadFull of a %d-byte message: %v (wraps io.ErrShortBuffer: %v)", len(payload), err, errors.Is(err, io.ErrShortBuffer))
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatal("Read did not return the whole message")
+	}
+}
+
+func TestDataConnAnswersPingAndIgnoresPong(t *testing.T) {
+	pong := make(chan []byte, 1)
+	srv := startDataServer(t, func(conn *relayws.Conn) {
+		_ = conn.WritePing([]byte("hi"))
+		_ = conn.WritePong([]byte("ignore"))
+		_ = conn.WriteBinary([]byte("payload"))
+		buf := make([]byte, 32)
+		for {
+			f, err := conn.NextFrame(buf)
+			if err != nil {
+				return
+			}
+			if f.Kind == relayws.FramePong {
+				pong <- append([]byte(nil), buf[:f.N]...)
+				return
+			}
+		}
+	})
+	conn := dialTestDataConn(t, srv, "", nil)
+	got := make([]byte, len("payload"))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if string(got) != "payload" {
+		t.Fatalf("Read = %q, want the binary payload", got)
+	}
+	select {
+	case p := <-pong:
+		if string(p) != "hi" {
+			t.Fatalf("Pong payload = %q, want hi", p)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the client sent no Pong")
+	}
+}
+
+func TestDataConnClosesOnFaults(t *testing.T) {
+	tests := []struct {
+		name     string
+		send     func(nc net.Conn)
+		wantCode int
+	}{
+		{"text message", func(nc net.Conn) { writeRawFrame(nc, 0x81, []byte("hello")) }, 1003},
+		{"oversize message", func(nc net.Conn) { writeRawOversize(nc, relayws.MaxMessage+1) }, 1009},
+		{"masked frame", func(nc net.Conn) { writeRawMaskedFrame(nc, 0x82, []byte("hi")) }, 1002},
+		{"reserved bit", func(nc net.Conn) { writeRawFrame(nc, 0x82|0x40, []byte("hi")) }, 1002},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			closed := make(chan int, 1)
+			srv := startRawDataServer(t, true, func(nc net.Conn) {
+				tt.send(nc)
+				code, err := readClientClose(nc)
+				if err != nil {
+					closed <- -1
+					return
+				}
+				closed <- code
+			})
+			conn := dialTestDataConn(t, srv, "", nil)
+			if _, err := conn.Read(make([]byte, 8)); err == nil {
+				t.Fatal("Read returned no error for the fault")
+			}
+			select {
+			case got := <-closed:
+				if got != tt.wantCode {
+					t.Fatalf("the client closed with %d, want %d", got, tt.wantCode)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("the client sent no close frame")
+			}
+		})
+	}
+}
+
+func TestDataConnRelayCloseReturnsCloseError(t *testing.T) {
+	tests := []struct {
+		code       uint16
+		reason     string
+		wantReason string
+	}{
+		{4001, "idle_timeout", "idle_timeout"},
+		{4999, "whatever", ""},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("code %d", tt.code), func(t *testing.T) {
+			srv := startDataServer(t, func(conn *relayws.Conn) {
+				_ = conn.WriteClose(tt.code, tt.reason)
+				buf := make([]byte, 32)
+				_, _ = conn.NextFrame(buf)
+			})
+			conn := dialTestDataConn(t, srv, "", nil)
+			_, err := conn.Read(make([]byte, 4))
+			var closeErr *CloseError
+			if !errors.As(err, &closeErr) {
+				t.Fatalf("Read error = %v, want *CloseError", err)
+			}
+			if closeErr.Code != int(tt.code) || closeErr.Reason != tt.wantReason {
+				t.Fatalf("CloseError = %+v, want code %d and reason %q", closeErr, tt.code, tt.wantReason)
+			}
+		})
+	}
+}
+
+func TestDataConnNon101MapsToReason(t *testing.T) {
+	srv := startRelayServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":{"code":"token_invalid"}}`)
+	}))
+	_, err := dialDataConn(context.Background(), srv.entry(), "prt_test", "", srv.roots, 5*time.Second, nil)
+	if err == nil {
+		t.Fatal("dialDataConn accepted a non-101 answer")
+	}
+	if !strings.Contains(err.Error(), "protocol error (token_invalid)") {
+		t.Fatalf("error = %q, want protocol error (token_invalid)", err)
+	}
+}
+
+func TestDataConnMapsDataPlaneRefusals(t *testing.T) {
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"token_invalid", 401, `{"error":{"code":"token_invalid"}}`, "protocol error (token_invalid)"},
+		{"token_expired", 401, `{"error":{"code":"token_expired"}}`, "the data connection started too late"},
+		{"token_used", 401, `{"error":{"code":"token_used"}}`, "the data connection was already taken"},
+		{"pair_timeout", 503, `{"error":{"code":"pair_timeout"}}`, "the other side did not connect"},
+		{"target busy", 503, `{"error":{"code":"target_unavailable","cause":"target_busy"}}`, "the target is at a limit of its relay user"},
+		{"target silent", 503, `{"error":{"code":"target_unavailable","cause":"no_answer"}}`, "the target did not answer"},
+		{"target declined", 503, `{"error":{"code":"target_unavailable","cause":"declined"}}`, "the target declined"},
+		{"relay stopping", 503, `{"error":{"code":"relay_stopping"}}`, "the relay is stopping"},
+		{"bad request", 400, `{"error":{"code":"bad_request"}}`, "protocol error (bad_request)"},
+		{"unsupported version", 404, `{"error":{"code":"unsupported_version","supported":[2]}}`, "does not speak relay protocol version 2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := startRelayServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			_, err := dialDataConn(context.Background(), srv.entry(), "prt_test", "", srv.roots, 5*time.Second, nil)
+			if err == nil {
+				t.Fatalf("dialDataConn accepted the %s refusal", tt.name)
+			}
+			if !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("error = %q, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestDataConn101WithoutSubprotocolIsProtocolError(t *testing.T) {
+	srv := startRawDataServer(t, false, func(nc net.Conn) {
+		_ = nc.SetReadDeadline(time.Now().Add(2 * time.Second))
+		_, _ = io.Copy(io.Discard, nc)
+	})
+	_, err := dialDataConn(context.Background(), srv.entry(), "prt_test", "", srv.roots, 5*time.Second, nil)
+	if err == nil {
+		t.Fatal("dialDataConn accepted a 101 without the subprotocol")
+	}
+	if !strings.Contains(err.Error(), "protocol error (handshake)") {
+		t.Fatalf("error = %q, want protocol error (handshake)", err)
+	}
+}
+
+func TestDataConnCertificateRefusedSendsNoRequest(t *testing.T) {
+	reached := make(chan struct{}, 1)
+	srv := startRelayServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reached <- struct{}{}
+	}))
+	other := newVerifyCA(t)
+	_, err := dialDataConn(context.Background(), srv.entry(), "prt_test", "", other.roots, 5*time.Second, nil)
+	var relayErr *Error
+	if !errors.As(err, &relayErr) {
+		t.Fatalf("dialDataConn error = %v, want *Error", err)
+	}
+	if relayErr.Reason != CertificateUnverified {
+		t.Fatalf("reason = %v, want CertificateUnverified", relayErr.Reason)
+	}
+	if !strings.HasPrefix(err.Error(), "relay certificate could not be verified") {
+		t.Fatalf("error = %q, want the certificate reason first", err)
+	}
+	select {
+	case <-reached:
+		t.Fatal("the relay received a request after the certificate was refused")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestDataConnRemoteAddr(t *testing.T) {
+	srv := startDataServer(t, nil)
+	conn := dialTestDataConn(t, srv, "", nil)
+	addr := conn.RemoteAddr()
+	if addr.Network() != "relay" {
+		t.Fatalf("RemoteAddr().Network() = %q, want relay", addr.Network())
+	}
+	if want := "relay://" + srv.addr; addr.String() != want {
+		t.Fatalf("RemoteAddr() = %q, want %q", addr, want)
+	}
+	if _, ok := conn.LocalAddr().(*net.TCPAddr); !ok {
+		t.Fatalf("LocalAddr() = %T, want *net.TCPAddr", conn.LocalAddr())
+	}
+	tagged := dialTestDataConn(t, srv, "abcdefghijklmnopqrstuv", nil)
+	if want := "relay://" + srv.addr + "#abcdefghijklmnopqrstuv"; tagged.RemoteAddr().String() != want {
+		t.Fatalf("tagged RemoteAddr() = %q, want %q", tagged.RemoteAddr(), want)
+	}
+}
+
+func TestDataConnCloseSends1000WithinOneSecond(t *testing.T) {
+	closed := make(chan int, 1)
+	srv := startDataServer(t, func(conn *relayws.Conn) {
+		buf := make([]byte, 32)
+		for {
+			f, err := conn.NextFrame(buf)
+			if err != nil {
+				closed <- -1
+				return
+			}
+			if f.Kind == relayws.FrameClose {
+				closed <- int(f.Code)
+				return
+			}
+		}
+	})
+	conn, err := dialDataConn(context.Background(), srv.entry(), "prt_test", "", srv.roots, 5*time.Second, nil)
+	if err != nil {
+		t.Fatalf("dialDataConn: %v", err)
+	}
+	start := time.Now()
+	if err := conn.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Fatalf("Close waited %v, want at most one second", waited)
+	}
+	select {
+	case got := <-closed:
+		if got != 1000 {
+			t.Fatalf("the client closed with %d, want 1000", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the client sent no close frame")
+	}
+}
+
+func TestDataConnRelayCloseCallsHook(t *testing.T) {
+	hooked := make(chan int, 1)
+	srv := startDataServer(t, func(conn *relayws.Conn) {
+		_ = conn.WriteClose(4002, "key_invalid")
+		buf := make([]byte, 32)
+		_, _ = conn.NextFrame(buf)
+	})
+	conn := dialTestDataConn(t, srv, "", func(code int) { hooked <- code })
+	_, _ = conn.Read(make([]byte, 1))
+	select {
+	case code := <-hooked:
+		if code != 4002 {
+			t.Fatalf("hook got code %d, want 4002", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the hook was not called")
+	}
+}
+
+func TestDataConnDeadlines(t *testing.T) {
+	srv := startDataServer(t, func(conn *relayws.Conn) {
+		buf := make([]byte, 32)
+		for {
+			if _, err := conn.NextFrame(buf); err != nil {
+				return
+			}
+		}
+	})
+	conn := dialTestDataConn(t, srv, "", nil)
+	if err := conn.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
+		t.Fatalf("SetReadDeadline: %v", err)
+	}
+	_, err := conn.Read(make([]byte, 4))
+	var netErr net.Error
+	if !errors.As(err, &netErr) || !netErr.Timeout() {
+		t.Fatalf("Read error = %v, want a timeout", err)
+	}
+}
+
+// writeRawFrame writes one unmasked frame with a short payload.
+func writeRawFrame(nc net.Conn, b0 byte, payload []byte) {
+	_, _ = nc.Write(append([]byte{b0, byte(len(payload))}, payload...))
+}
+
+// writeRawOversize writes a binary frame header announcing size bytes, which
+// exceeds the client's message bound, without the payload.
+func writeRawOversize(nc net.Conn, size int) {
+	header := []byte{0x82, 126, byte(size >> 8), byte(size)}
+	_, _ = nc.Write(header)
+}
+
+// writeRawMaskedFrame writes one masked frame, which a server must not send.
+func writeRawMaskedFrame(nc net.Conn, b0 byte, payload []byte) {
+	key := [4]byte{1, 2, 3, 4}
+	masked := make([]byte, len(payload))
+	for i := range payload {
+		masked[i] = payload[i] ^ key[i&3]
+	}
+	frame := []byte{b0, 0x80 | byte(len(payload)), key[0], key[1], key[2], key[3]}
+	_, _ = nc.Write(append(frame, masked...))
+}
+
+// readClientClose reads one close frame the client sent, unmasking it, and
+// returns its code.
+func readClientClose(nc net.Conn) (int, error) {
+	_ = nc.SetReadDeadline(time.Now().Add(2 * time.Second))
+	br := bufio.NewReader(nc)
+	var first [2]byte
+	if _, err := io.ReadFull(br, first[:]); err != nil {
+		return -1, err
+	}
+	if first[0]&0x0f != 0x8 {
+		return -1, fmt.Errorf("opcode %#x is not close", first[0]&0x0f)
+	}
+	masked := first[1]&0x80 != 0
+	length := int(first[1] & 0x7f)
+	if length == 126 {
+		var ext [2]byte
+		if _, err := io.ReadFull(br, ext[:]); err != nil {
+			return -1, err
+		}
+		length = int(binary.BigEndian.Uint16(ext[:]))
+	}
+	if length > 125 {
+		return -1, fmt.Errorf("close payload of %d bytes", length)
+	}
+	var key [4]byte
+	if masked {
+		if _, err := io.ReadFull(br, key[:]); err != nil {
+			return -1, err
+		}
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(br, payload); err != nil {
+		return -1, err
+	}
+	if masked {
+		for i := range payload {
+			payload[i] ^= key[i&3]
+		}
+	}
+	if len(payload) < 2 {
+		return 0, nil
+	}
+	return int(binary.BigEndian.Uint16(payload[:2])), nil
+}
