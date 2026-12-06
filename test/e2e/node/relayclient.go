@@ -128,8 +128,8 @@ type RelayClientAnswer struct {
 	At time.Time
 	// Status is the HTTP status of the answer read.
 	Status int
-	// Limit, Cause and CanonicalAddress are the refusal's fields.
-	Limit, Cause, CanonicalAddress string
+	// Limit, Cause, CanonicalAddress and Detail are the refusal's fields.
+	Limit, Cause, CanonicalAddress, Detail string
 	// Header is the answer's headers.
 	Header map[string][]string
 	// Body is the answer's body, up to 64 KiB.
@@ -1605,6 +1605,7 @@ func relayClientAnswerFrom(resp *http.Response) (RelayClientAnswer, []byte, erro
 	answer.Limit = string(decoded.Error.Limit)
 	answer.Cause = decoded.Error.Cause
 	answer.CanonicalAddress = decoded.Error.CanonicalAddress
+	answer.Detail = decoded.Error.Detail
 	if decoded.Error.RetryAfterMS != nil {
 		answer.RetryAfter = time.Duration(*decoded.Error.RetryAfterMS) * time.Millisecond
 	}
