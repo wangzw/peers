@@ -3,6 +3,7 @@ package ctl_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -143,8 +144,8 @@ func TestCtlRelayClientOperations(t *testing.T) {
 	kept := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
 		Addr: addr, Kind: "request", BoundMS: 5000,
 		Request: &ctl.RelayClientRequest{
-			Method: "GET", Path: "/v2/info",
-			Header:   map[string]string{"Origin": "https://example.test"},
+			Method: "GET", Path: "/v2/me",
+			Header:   map[string]string{"Authorization": "Bearer " + ctlKeyA},
 			KeepOpen: true,
 		},
 	})
@@ -246,6 +247,20 @@ func TestCtlRelayClientOperations(t *testing.T) {
 	if err := client.RelayClientSetKeepalive(ctx, ctl.RelayClientKeepaliveRequest{Leg: target.Leg, IntervalMS: 30}); err != nil {
 		t.Fatalf("RelayClientSetKeepalive: %v", err)
 	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		result, err := client.RelayClientStats(ctx, ctl.RelayClientStatsRequest{Leg: target.Leg})
+		if err != nil {
+			t.Fatalf("RelayClientStats: %v", err)
+		}
+		if result.Keepalives > 0 && result.LastKeepaliveStatus == http.StatusNoContent {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("keepalive stats = %+v, want accepted keepalives", result)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if err := client.RelayClientSetKeepalive(ctx, ctl.RelayClientKeepaliveRequest{Leg: target.Leg}); err != nil {
 		t.Fatalf("RelayClientSetKeepalive(stop): %v", err)
 	}
@@ -258,7 +273,7 @@ func TestCtlRelayClientOperations(t *testing.T) {
 
 	// A dial without the data connection reports its token; a connect leg joins
 	// with it, and a connect leg without it is refused.
-	targetID := strings.Repeat("u", relayaddr.IDLength)
+	targetID := strings.Repeat("c", relayaddr.IDLength)
 	openCtlRegister(t, client, addr, targetID)
 	noData := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
 		Addr: addr, Kind: "dial", APIKey: ctlKeyB, DialID: targetID, NoData: true, BoundMS: 5000,
@@ -281,7 +296,7 @@ func TestCtlRelayClientOperations(t *testing.T) {
 	}
 
 	// A decline leg answers a dial with its reason.
-	declineID := strings.Repeat("v", relayaddr.IDLength)
+	declineID := strings.Repeat("d", relayaddr.IDLength)
 	declinedTarget := openCtlRegisterWithoutAccept(t, client, addr, declineID)
 	type openResult struct {
 		opened ctl.RelayClientOpenResult

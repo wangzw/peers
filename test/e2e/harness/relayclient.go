@@ -93,8 +93,8 @@ type RelayClientLegSpec struct {
 
 // RelayClientAnswer is the first protocol answer read on a leg.
 type RelayClientAnswer struct {
-	// Kind is "registered", "joined", "answered", "refused", "closed" or
-	// "none".
+	// Kind is "registered", "joined", "dialed", "answered", "refused",
+	// "closed" or "none".
 	Kind string
 	// Reason is the error code of a "refused" answer.
 	Reason string

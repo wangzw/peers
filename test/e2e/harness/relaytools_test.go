@@ -611,8 +611,8 @@ func TestRelayToolsRelayClientOperations(t *testing.T) {
 	kept := c.RelayClientOpen(t, "router", RelayClientLegSpec{
 		Addr: f.Addr(), Kind: "request", Bound: 5 * time.Second,
 		Request: &RelayClientRequest{
-			Method: "GET", Path: relayproto.PathInfo,
-			Header:   map[string]string{"Origin": "https://example.test"},
+			Method: "GET", Path: relayproto.PathMe,
+			Header:   map[string]string{"Authorization": "Bearer " + relayToolsAPIKey},
 			KeepOpen: true,
 		},
 	})
@@ -675,11 +675,18 @@ func TestRelayToolsRelayClientOperations(t *testing.T) {
 	})
 	c.RelayClientWrite(t, "router", dial.Leg, []byte("x"))
 	c.RelayClientSetKeepalive(t, "router", target.Leg, 30*time.Millisecond)
+	relayToolsWait(t, "an answered keepalive", 5*time.Second, func() (bool, string) {
+		stats := c.RelayClientStats(t, "router", target.Leg)
+		if stats.Keepalives > 0 && stats.LastKeepaliveStatus == http.StatusNoContent {
+			return true, ""
+		}
+		return false, fmt.Sprintf("%d keepalives at status %d", stats.Keepalives, stats.LastKeepaliveStatus)
+	})
 	c.RelayClientSetKeepalive(t, "router", target.Leg, 0)
 	c.RelayClientFragment(t, "router", dial.Leg, [][]byte{[]byte("ab"), []byte("cd")})
 	c.RelayClientFragmentsEndless(t, "router", dial.Leg, 30*time.Millisecond)
 
-	targetID := relayToolsID("u")
+	targetID := relayToolsID("c")
 	relayToolsRegister(t, c, f, "tools", targetID, relayToolsAPIKey, true)
 	noData := c.RelayClientOpen(t, "router", RelayClientLegSpec{
 		Addr: f.Addr(), Kind: "dial", APIKey: relayToolsAPIKey, DialID: targetID, NoData: true, Bound: 5 * time.Second,
@@ -701,7 +708,7 @@ func TestRelayToolsRelayClientOperations(t *testing.T) {
 		t.Fatalf("connect answer = %+v, want joined", joined.Answer)
 	}
 
-	declineID := relayToolsID("v")
+	declineID := relayToolsID("d")
 	declined := c.RelayClientOpen(t, "router", RelayClientLegSpec{
 		Identity: "tools", Addr: f.Addr(), Kind: "register", APIKey: relayToolsAPIKey,
 		ClaimedID: declineID, Bound: 5 * time.Second,
