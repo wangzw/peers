@@ -2393,6 +2393,87 @@ func TestSubshellAndProcessSubstitution(t *testing.T) {
 	})
 }
 
+// TestDockerfileCommandForms checks every Dockerfile instruction that runs a
+// command, in shell form and in the exec (JSON) form.
+func TestDockerfileCommandForms(t *testing.T) {
+	reject := []struct{ name, line, rule string }{
+		{"cmd-exec", `CMD ["sudo", "x"]`, "sudo"},
+		{"cmd-shell", "CMD sudo x", "sudo"},
+		{"entrypoint-exec", `ENTRYPOINT ["gosu", "root", "x"]`, "sudo"},
+		{"run-exec", `RUN ["sudo", "x"]`, "sudo"},
+		{"run-mount-option", "RUN --mount=type=cache,target=/c sudo x", "sudo"},
+		{"healthcheck-option", "HEALTHCHECK --interval=5s CMD sudo x", "sudo"},
+		{"shell-exec", `SHELL ["sudo", "sh", "-c"]`, "sudo"},
+		{"onbuild-run", "ONBUILD RUN sudo x", "sudo"},
+		{"cmd-exec-sh-c", `CMD ["sh", "-c", "sudo x"]`, "sudo"},
+		{"run-exec-package", `RUN ["apt-get", "install", "-y", "tcpdump"]`, "dockerfile-network-package"},
+	}
+	for _, tc := range reject {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/Dockerfile", "FROM debian\n"+tc.line+"\n")
+			out, _ := f.report()
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing for %s:\n%s", tc.rule, tc.line, out)
+			}
+		})
+	}
+
+	accept := []struct{ name, line string }{
+		{"entrypoint-service", `ENTRYPOINT ["e2e-node", "serve", "--ctl", "/ctl/ctl.sock", "--home", "/home/peer"]`},
+		{"entrypoint-empty", `ENTRYPOINT []`},
+		{"cmd-init", `CMD ["/sbin/init"]`},
+		{"run-exec-sudo-package", `RUN ["apt-get", "install", "-y", "sudo"]`},
+		{"cmd-echo-data", `CMD ["echo", "sudo"]`},
+		{"healthcheck-none", "HEALTHCHECK NONE"},
+	}
+	for _, tc := range accept {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/Dockerfile", "FROM debian\n"+tc.line+"\n")
+			out, _ := f.report()
+			if hasRule(out, "sudo") || hasRule(out, "dockerfile-network-package") {
+				t.Fatalf("%s was reported for an instruction that runs no privilege or network command:\n%s", tc.line, out)
+			}
+		})
+	}
+
+	full := []struct{ name, src, rule string }{
+		{"option-continuation", "FROM debian\nRUN \\\n    --mount=type=cache,target=/c \\\n    sudo x\n", "sudo"},
+		{"healthcheck-option-continuation", "FROM debian\nHEALTHCHECK \\\n    --interval=5s \\\n    CMD sudo x\n", "sudo"},
+		// The line where the command starts keeps its continuation, so the
+		// arguments on the next line stay part of the command.
+		{"run-command-continuation", "FROM debian\nRUN --mount=type=cache,target=/var/cache/apt apt-get install -y \\\n    curl tcpdump\n", "dockerfile-network-package"},
+	}
+	for _, tc := range full {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/Dockerfile", tc.src)
+			out, _ := f.report()
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing for a continued instruction or an inherited value:\n%s", tc.rule, out)
+			}
+		})
+	}
+
+	// ONBUILD applies to a child image, so it changes neither the current
+	// image's final USER nor its ENV.
+	onbuild := []struct{ name, src string }{
+		{"onbuild-user", "FROM debian\nUSER peer\nONBUILD USER root\n"},
+		{"onbuild-env", "FROM debian\nONBUILD ENV PRIV=sudo\nRUN $PRIV true\n"},
+	}
+	for _, tc := range onbuild {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/Dockerfile", tc.src)
+			out, _ := f.report()
+			if hasRule(out, "sudo") || hasRule(out, "dockerfile-user-root") {
+				t.Fatalf("an ONBUILD instruction changed the current image:\n%s", out)
+			}
+		})
+	}
+}
+
 // TestHelpPrintsUsageBeforeFlags runs the -h path and checks the usage
 // paragraph precedes the flag list.
 func TestHelpPrintsUsageBeforeFlags(t *testing.T) {

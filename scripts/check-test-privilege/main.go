@@ -58,6 +58,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -3409,42 +3410,201 @@ func scanDockerfile(rel string, data []byte) ([]finding, []marker, error) {
 	var findings []finding
 	var finalUser *finding
 	for _, ins := range dockerInstructions(lines) {
-		switch ins.keyword {
+		keyword := ins.keyword
+		parts := ins.parts
+		onbuild := keyword == "ONBUILD"
+		if onbuild {
+			// ONBUILD runs its wrapped instruction in a child image, so only a
+			// command it runs is read; USER, ENV and ARG of the current image
+			// are left alone.
+			parts = stripInstruction(parts)
+			if fields := strings.Fields(parts[0].text); len(fields) > 0 {
+				keyword = strings.ToUpper(fields[0])
+			}
+			switch keyword {
+			case "RUN", "CMD", "ENTRYPOINT", "SHELL", "HEALTHCHECK":
+			default:
+				continue
+			}
+		}
+		switch keyword {
 		case "USER":
 			finalUser = nil
 			value := ""
-			if fields := strings.Fields(ins.parts[0].text); len(fields) > 1 {
+			if fields := strings.Fields(parts[0].text); len(fields) > 1 {
 				value = fields[1]
 			}
 			if composeUserRoot(value) {
-				finalUser = &finding{File: rel, Line: ins.parts[0].line, Class: 'R', Rule: "dockerfile-user-root", Text: "USER " + value}
+				finalUser = &finding{File: rel, Line: parts[0].line, Class: 'R', Rule: "dockerfile-user-root", Text: "USER " + value}
 			}
-		case "RUN":
-			parts := stripInstruction(ins.parts)
-			commands := tokenizeLines(parts)
-			priv := map[string]bool{}
-			for _, cmd := range commands {
-				install := packageInstall(cmd)
-				for _, f := range textFindings(rel, cmd) {
-					// A package name on an install line is data; the package
-					// rule reports it.
-					if install && f.Rule == "network-command" && networkPackages[f.Text] {
-						continue
-					}
-					findings = append(findings, f)
-				}
-				if w, ok := privExpansionAtCommand(cmd, priv); ok {
-					findings = append(findings, finding{File: rel, Line: w.line, Class: 'R', Rule: "sudo", Text: w.text})
-				}
-				shellRecordPrivAssignments(cmd, priv)
-				findings = append(findings, dockerPackages(rel, cmd)...)
-			}
+		case "RUN", "CMD", "ENTRYPOINT", "SHELL", "HEALTHCHECK":
+			findings = append(findings, scanDockerCommand(rel, keyword, parts)...)
 		}
 	}
 	if finalUser != nil {
 		findings = append(findings, *finalUser)
 	}
 	return findings, textMarkers(rel, lines), nil
+}
+
+// scanDockerCommand checks an instruction that runs a command: RUN, CMD,
+// ENTRYPOINT, SHELL and the command of HEALTHCHECK. The command is read in
+// shell form as RUN always was, and in exec form as one word list; an array
+// that is not valid JSON is read in shell form, as Docker runs it.
+func scanDockerCommand(rel, keyword string, parts []physicalLine) []finding {
+	parts = stripInstruction(parts)
+	switch keyword {
+	case "RUN":
+		parts = dropDockerOptions(parts, dockerRunOptionFlags)
+	case "HEALTHCHECK":
+		parts = dropDockerOptions(parts, healthcheckOptionFlags)
+		first, rest := splitFirstWord(parts)
+		if !strings.EqualFold(first, "CMD") {
+			return nil
+		}
+		parts = rest
+	}
+	text := dockerInstructionText(parts)
+	if strings.HasPrefix(text, "[") {
+		if words, ok := dockerExecWords(text, parts[0].line); ok {
+			return dockerExecFindings(rel, keyword, words)
+		}
+	}
+	var findings []finding
+	priv := map[string]bool{}
+	for _, cmd := range tokenizeLines(parts) {
+		install := keyword == "RUN" && packageInstall(cmd)
+		for _, f := range textFindings(rel, cmd) {
+			// A package name on an install line is data; the package rule
+			// reports it.
+			if install && f.Rule == "network-command" && networkPackages[f.Text] {
+				continue
+			}
+			findings = append(findings, f)
+		}
+		if w, ok := privExpansionAtCommand(cmd, priv); ok {
+			findings = append(findings, finding{File: rel, Line: w.line, Class: 'R', Rule: "sudo", Text: w.text})
+		}
+		shellRecordPrivAssignments(cmd, priv)
+		if keyword == "RUN" {
+			findings = append(findings, dockerPackages(rel, cmd)...)
+		}
+	}
+	return findings
+}
+
+// dockerExecWords reads an exec-form command, a JSON array of strings. It
+// reports whether text is such an array.
+func dockerExecWords(text string, line int) ([]word, bool) {
+	var fields []string
+	if err := json.Unmarshal([]byte(text), &fields); err != nil {
+		return nil, false
+	}
+	words := make([]word, len(fields))
+	for i, f := range fields {
+		words[i] = word{text: f, line: line}
+	}
+	return words, true
+}
+
+// dockerExecFindings classifies an exec-form command as one word list.
+func dockerExecFindings(rel, keyword string, words []word) []finding {
+	var findings []finding
+	if len(words) == 0 {
+		return nil
+	}
+	for _, h := range classify(words, cmdExec) {
+		findings = append(findings, finding{File: rel, Line: h.line, Class: ruleClass(h.rule), Rule: h.rule, Text: h.text})
+	}
+	if keyword == "RUN" {
+		findings = append(findings, dockerPackages(rel, words)...)
+	}
+	return findings
+}
+
+// dockerInstructionText joins an instruction's parts into one text, dropping a
+// continuation backslash.
+func dockerInstructionText(parts []physicalLine) string {
+	var b strings.Builder
+	for _, part := range parts {
+		body := strings.TrimRight(part.text, " \t\r")
+		body = strings.TrimSuffix(body, "\\")
+		b.WriteString(body)
+		b.WriteByte('\n')
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// dropDockerOptions drops the option words before an instruction's command,
+// across continuation lines. An option that takes a separate value consumes
+// the next word, whichever line it is on.
+func dropDockerOptions(parts []physicalLine, takesArg map[string]bool) []physicalLine {
+	out := make([]physicalLine, len(parts))
+	copy(out, parts)
+	dropping := true
+	needValue := false
+	for idx := 0; idx < len(out) && dropping; idx++ {
+		// The trailing \ of a continuation stays: once the command starts, its
+		// later lines are arguments, and the tokenizer joins them only through
+		// that backslash.
+		text := strings.TrimLeft(out[idx].text, " \t")
+		for {
+			trimmed := strings.TrimLeft(text, " \t")
+			fields := strings.Fields(trimmed)
+			if len(fields) == 0 {
+				text = ""
+				break
+			}
+			w := fields[0]
+			if needValue {
+				needValue = false
+				text = strings.TrimPrefix(trimmed, w)
+				continue
+			}
+			if w == "\\" {
+				// A continuation marker on its own line is no command word.
+				text = strings.TrimPrefix(trimmed, w)
+				continue
+			}
+			if !strings.HasPrefix(w, "-") || w == "-" {
+				text = trimmed
+				dropping = false
+				break
+			}
+			text = strings.TrimPrefix(trimmed, w)
+			if takesArg[w] && !strings.Contains(w, "=") {
+				needValue = true
+			}
+		}
+		out[idx].text = text
+	}
+	return out
+}
+
+// splitFirstWord removes the first word of an instruction and returns it with
+// the remaining parts.
+func splitFirstWord(parts []physicalLine) (string, []physicalLine) {
+	out := make([]physicalLine, len(parts))
+	copy(out, parts)
+	for i := range out {
+		fields := strings.Fields(out[i].text)
+		if len(fields) == 0 {
+			continue
+		}
+		first := fields[0]
+		out[i].text = strings.TrimSpace(strings.TrimPrefix(strings.TrimLeft(out[i].text, " \t"), first))
+		return first, out
+	}
+	return "", out
+}
+
+var dockerRunOptionFlags = map[string]bool{
+	"--mount": true, "--network": true, "--security": true, "--device": true,
+}
+
+var healthcheckOptionFlags = map[string]bool{
+	"--interval": true, "--timeout": true, "--start-period": true,
+	"--start-interval": true, "--retries": true,
 }
 
 type dockerInstruction struct {
