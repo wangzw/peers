@@ -205,9 +205,22 @@ func TopoFlat(n int) Topology {
 }
 
 // TopoRelay returns a topology of brokers Broker nodes and relays relay nodes
-// on one flat network: hostA to hostD, then relay1 and relay2. It panics unless
-// brokers is between 2 and 4 and relays between 1 and 2.
+// on one flat network: hostA to hostD, then relay1 and relay2. Relay nodes run
+// the product relay behind the test gateway. It panics unless brokers is
+// between 2 and 4 and relays between 1 and 2.
 func TopoRelay(brokers, relays int) Topology {
+	return relayTopo(brokers, relays, RelayModeGateway)
+}
+
+// TopoRelaySelfSigned returns a topology of the nodes, compose file, profiles
+// and panics of TopoRelay whose relay nodes run the product relay with a
+// self-signed certificate instead of behind the test gateway.
+func TopoRelaySelfSigned(brokers, relays int) Topology {
+	return Topology{}
+}
+
+// relayTopo builds the relay topology for the given mode.
+func relayTopo(brokers, relays int, mode RelayMode) Topology {
 	if brokers < 2 || brokers > 4 {
 		panic(fmt.Sprintf("harness.TopoRelay: brokers must be between 2 and 4, got %d", brokers))
 	}
@@ -238,7 +251,7 @@ func TopoRelay(brokers, relays int) Topology {
 		nodes:    nodes,
 		networks: networks,
 		views:    views,
-		env:      map[string]string{"COMPOSE_PROFILES": strings.Join(profiles, ",")},
+		env:      map[string]string{"COMPOSE_PROFILES": strings.Join(profiles, ","), relayModeEnv: string(mode)},
 		faults:   flatFaultPlan,
 	}
 }

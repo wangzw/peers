@@ -1,5 +1,7 @@
 # hostA, hostB and relay1 have no profile and always run; hostC, hostD and
-# relay2 start only when COMPOSE_PROFILES names their service.
+# relay2 start only when COMPOSE_PROFILES names their service. Relay nodes run
+# the product relay behind the test gateway or with a self-signed certificate,
+# as the harness starts them.
 services:
   hostA:
     image: ${E2E_IMAGE}
