@@ -329,6 +329,35 @@ func TestRelayServiceHooksReadStatus(t *testing.T) {
     {"code": "users_watch_failed", "message": "watching the users and keys file has failed since 2026-12-03T10:04:00Z: injected; the relay reads the file every 2 seconds"},
     {"code": "address_not_set", "message": "relay.address is not set"}
   ],
+  "bytes_forwarded": 1258291,
+  "memory": {
+    "available": 335544320,
+    "source": "cgroup",
+    "required": 192937984,
+    "share": 50,
+    "per_relayed_connection": 245760
+  },
+  "usage": [
+    {
+      "user": "alice",
+      "registrations": 1,
+      "relayed_connections": 2,
+      "control_connections": 3,
+      "bytes_sent": 2048,
+      "relayed_connections_opened": 4,
+      "throttled_ms": 1500,
+      "since": "2026-12-03T09:00:00Z"
+    },
+    {
+      "user": "bob",
+      "registrations": 0,
+      "relayed_connections": 0,
+      "control_connections": 0,
+      "bytes_sent": 0,
+      "relayed_connections_opened": 0,
+      "throttled_ms": 0
+    }
+  ],
   "unknown": "ignored"
 }`
 	if err := os.WriteFile(statusFile, []byte(record), 0o600); err != nil {
@@ -361,6 +390,27 @@ func TestRelayServiceHooksReadStatus(t *testing.T) {
 		MaxRelayedConnections:     512,
 		ThrottledConnections:      6,
 		RelayThrottledConnections: 10,
+		BytesForwarded:            1258291,
+		Memory: service.RelayMemory{
+			Available:            335544320,
+			Source:               "cgroup",
+			Required:             192937984,
+			Share:                50,
+			PerRelayedConnection: 245760,
+		},
+		Usage: []service.RelayUserUsage{
+			{
+				User:                     "alice",
+				Registrations:            1,
+				RelayedConnections:       2,
+				ControlConnections:       3,
+				BytesSent:                2048,
+				RelayedConnectionsOpened: 4,
+				Throttled:                1500 * time.Millisecond,
+				Since:                    time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC),
+			},
+			{User: "bob"},
+		},
 		Warnings: []service.RelayWarning{
 			{Code: "users_watch_failed", Message: "watching the users and keys file has failed since 2026-12-03T10:04:00Z: injected; the relay reads the file every 2 seconds"},
 			{Code: "address_not_set", Message: "relay.address is not set"},
@@ -372,5 +422,37 @@ func TestRelayServiceHooksReadStatus(t *testing.T) {
 
 	if _, err := opts.Relay.ReadStatus(filepath.Join(dir, "missing.json")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("ReadStatus(missing) error = %v, want one matching fs.ErrNotExist", err)
+	}
+}
+
+// TestRelayServiceHooksReadStatusWithoutUsageAndMemory checks that a record
+// without the bytes forwarded, memory and usage fields maps to zero values and
+// no usage.
+func TestRelayServiceHooksReadStatusWithoutUsageAndMemory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	withRelayOptionsEUID(t, 1000)
+	opts, err := relayServiceOptions(service.LevelUser)
+	if err != nil {
+		t.Fatalf("relayServiceOptions: %v", err)
+	}
+
+	dir := t.TempDir()
+	statusFile := filepath.Join(dir, "relay-status.json")
+	if err := os.WriteFile(statusFile, []byte(`{"pid": 4242, "version": "0.9.0"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := opts.Relay.ReadStatus(statusFile)
+	if err != nil {
+		t.Fatalf("ReadStatus: %v", err)
+	}
+	if got.BytesForwarded != 0 {
+		t.Errorf("BytesForwarded = %d, want 0", got.BytesForwarded)
+	}
+	if got.Memory != (service.RelayMemory{}) {
+		t.Errorf("Memory = %+v, want the zero value", got.Memory)
+	}
+	if got.Usage != nil {
+		t.Errorf("Usage = %+v, want nil", got.Usage)
 	}
 }

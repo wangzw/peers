@@ -45,8 +45,34 @@ func relayStatusRecord() service.RelayStatus {
 		MaxRelayedConnections:     512,
 		ThrottledConnections:      0,
 		RelayThrottledConnections: 0,
+		BytesForwarded:            1258291,
+		Memory: service.RelayMemory{
+			Available:            335544320,
+			Source:               "cgroup",
+			Required:             192937984,
+			Share:                50,
+			PerRelayedConnection: 245760,
+		},
+		Usage: []service.RelayUserUsage{
+			{
+				User:               "alice",
+				Registrations:      1,
+				RelayedConnections: 2,
+				ControlConnections: 3,
+				BytesSent:          2048,
+			},
+			{User: "bob"},
+		},
 	}
 }
+
+// relayUsageBlock is the Usage section every running case prints for the record
+// of relayStatusRecord.
+const relayUsageBlock = "\n" +
+	"Usage (2):\n" +
+	"  USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA\n" +
+	"  alice  1              2            2 KiB  -\n" +
+	"  bob    0              0            0 B    -\n"
 
 // TestRelayStatusMapsKindAndLevel checks that service status --relay reaches
 // DescribeRelay with the relay kind at the account's level.
@@ -103,7 +129,10 @@ func TestRelayStatusPrintsRelayRunning(t *testing.T) {
 		"  connections:  5 (1 unauthenticated; 0 evicted since start)\n" +
 		"  registrations: 4\n" +
 		"  pending dials: 0\n" +
-		"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n"
+		"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n" +
+		"  bytes forwarded: 1.2 MiB\n" +
+		"  memory:       240 KiB per relayed connection\n" +
+		relayUsageBlock
 	systemBlock := "Relay service, system level\n" +
 		"  state:        running (pid 4242)\n" +
 		"  version:      peers 0.8.0\n" +
@@ -115,7 +144,10 @@ func TestRelayStatusPrintsRelayRunning(t *testing.T) {
 		"  connections:  5 (1 unauthenticated; 0 evicted since start)\n" +
 		"  registrations: 4\n" +
 		"  pending dials: 0\n" +
-		"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n"
+		"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n" +
+		"  bytes forwarded: 1.2 MiB\n" +
+		"  memory:       240 KiB per relayed connection\n" +
+		relayUsageBlock
 
 	stale := relayStatusRecord()
 	stale.AvailableVersion = "0.9.0"
@@ -151,6 +183,9 @@ func TestRelayStatusPrintsRelayRunning(t *testing.T) {
 				"  registrations: 4\n" +
 				"  pending dials: 0\n" +
 				"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n" +
+				"  bytes forwarded: 1.2 MiB\n" +
+				"  memory:       240 KiB per relayed connection\n" +
+				relayUsageBlock +
 				"\n" +
 				"Update: 0.9.0 available (running 0.8.0); run peers update\n",
 			wantOut: exitOK,
@@ -231,7 +266,9 @@ func servingLines(address, tlsLine, pendingRestart string) string {
 		"  connections:  5 (1 unauthenticated; 0 evicted since start)\n" +
 		"  registrations: 4\n" +
 		"  pending dials: 0\n" +
-		"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n"
+		"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n" +
+		"  bytes forwarded: 1.2 MiB\n" +
+		"  memory:       240 KiB per relayed connection\n"
 	if pendingRestart != "" {
 		lines += "  pending restart: " + pendingRestart + "\n"
 	}
@@ -295,7 +332,7 @@ func TestRelayStatusPrintsServingFields(t *testing.T) {
 			tc.mutate(&record)
 			runRelayStatus(t,
 				service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record},
-				1000, exitOK, servingLines(tc.address, tc.tlsLine, tc.pendingRestart))
+				1000, exitOK, servingLines(tc.address, tc.tlsLine, tc.pendingRestart)+relayUsageBlock)
 		})
 	}
 }
@@ -311,7 +348,7 @@ func TestRelayStatusPrintsWarnings(t *testing.T) {
 		warnings []service.RelayWarning
 		want     string
 	}{
-		{name: "none", want: block},
+		{name: "none", want: block + relayUsageBlock},
 		{
 			name: "users watch failed",
 			warnings: []service.RelayWarning{
@@ -319,7 +356,8 @@ func TestRelayStatusPrintsWarnings(t *testing.T) {
 			},
 			want: block + "\n" +
 				"Warnings:\n" +
-				"  watching the users and keys file has failed since 2026-12-03T10:04:00Z: injected; the relay reads the file every 2 seconds\n",
+				"  watching the users and keys file has failed since 2026-12-03T10:04:00Z: injected; the relay reads the file every 2 seconds\n" +
+				relayUsageBlock,
 		},
 		{
 			name: "several in record order",
@@ -330,7 +368,8 @@ func TestRelayStatusPrintsWarnings(t *testing.T) {
 			want: block + "\n" +
 				"Warnings:\n" +
 				"  relay.address is set without TLS\n" +
-				"  relay.address is not set; the relay runs and serves nothing\n",
+				"  relay.address is not set; the relay runs and serves nothing\n" +
+				relayUsageBlock,
 		},
 	}
 	for _, tc := range cases {
@@ -426,14 +465,75 @@ func TestRelayStatusEscapesRecordText(t *testing.T) {
 		"  registrations: 4\n" +
 		"  pending dials: 0\n" +
 		"  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)\n" +
+		"  bytes forwarded: 1.2 MiB\n" +
+		"  memory:       240 KiB per relayed connection\n" +
 		"\n" +
 		"Warnings:\n" +
-		"  line break sep\n"
+		"  line break sep\n" +
+		relayUsageBlock
 	out := runRelayStatus(t,
 		service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record},
 		1000, exitOK, want)
 	if strings.Contains(out, "fingerprint") || strings.Contains(out, "certificate:") {
 		t.Errorf("the output names a certificate fingerprint:\n%s", out)
+	}
+}
+
+// TestRelayStatusPrintsUsageNone checks that a running relay whose record lists
+// no relay user prints "Usage: none" and no table.
+func TestRelayStatusPrintsUsageNone(t *testing.T) {
+	record := relayStatusRecord()
+	record.Usage = nil
+	setServiceSeams(t,
+		func(level service.Level) (service.Options, error) { return service.Options{Level: level}, nil },
+		nil, nil)
+	setDescribeRelaySeam(t, func(service.Options) (service.RelayView, error) {
+		return service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}, nil
+	})
+	a, stdout, stderr, stub := newDispatchApp("dev")
+	stub.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != exitOK {
+		t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if want := "\nUsage: none\n"; !strings.HasSuffix(stdout.String(), want) {
+		t.Fatalf("stdout = %q, want it to end with %q", stdout.String(), want)
+	}
+	if strings.Contains(stdout.String(), "USER") {
+		t.Fatalf("stdout = %q, want no usage table", stdout.String())
+	}
+}
+
+// TestRelayStatusEscapesUsageUserNames checks that a relay user name with
+// control characters is printed escaped on one line rather than taken from the
+// record verbatim.
+func TestRelayStatusEscapesUsageUserNames(t *testing.T) {
+	record := relayStatusRecord()
+	record.Usage = []service.RelayUserUsage{
+		{User: "a\x1b[31mb", Registrations: 1},
+		{User: "evil\nname", Registrations: 2},
+	}
+	setServiceSeams(t,
+		func(level service.Level) (service.Options, error) { return service.Options{Level: level}, nil },
+		nil, nil)
+	setDescribeRelaySeam(t, func(service.Options) (service.RelayView, error) {
+		return service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}, nil
+	})
+	a, stdout, stderr, stub := newDispatchApp("dev")
+	stub.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != exitOK {
+		t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), `a\x1b[31mb`) {
+		t.Fatalf("stdout = %q, want the control character shown as an escape", stdout.String())
+	}
+	if strings.ContainsRune(stdout.String(), 0x1b) {
+		t.Fatalf("stdout = %q, want no raw ESC byte", stdout.String())
+	}
+	if !strings.Contains(stdout.String(), "evil name") {
+		t.Fatalf("stdout = %q, want the line break shown as a space", stdout.String())
+	}
+	if got, want := strings.Count(stdout.String(), "\n"), 19; got != want {
+		t.Fatalf("stdout has %d lines, want %d: %q", got, want, stdout.String())
 	}
 }
 
