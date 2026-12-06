@@ -143,10 +143,13 @@ func rrWaitDetail(t *testing.T, session *harness.Session, host *harness.Node, al
 				continue
 			}
 			detail = broker.StatusDetail
-			if broker.Status == "connected" {
-				return false, "the peer is still connected"
+			if broker.Reachability != "reconnecting" && broker.Reachability != "unreachable" {
+				return false, "reachability is " + broker.Reachability
 			}
-			return strings.Contains(detail, phrase), "status_detail is " + detail
+			if !detailStartsWith(detail, phrase) {
+				return false, "status_detail is " + detail
+			}
+			return true, ""
 		}
 		return false, "the peer is not listed"
 	})
