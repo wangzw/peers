@@ -1,0 +1,65 @@
+//go:build e2e_darwin
+
+package system
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
+	"github.com/wangzw/peers/test/e2e/darwinservice/sysfixture"
+)
+
+// runAs starts name with args as acct. The child's environment is the test's
+// with HOME, USER and LOGNAME replaced, and its credential is the account's uid
+// and primary gid with the primary gid alone as groups: the system Broker reads
+// only the uid and gid of a caller, the helper resolves the account's groups
+// itself, and macOS refuses more than 16 groups in setgroups.
+func runAs(t *testing.T, acct sysfixture.Account, name string, args ...string) dsutil.Result {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Env = accountEnv(acct)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{
+		Uid:    uint32(acct.UID),
+		Gid:    uint32(acct.GID),
+		Groups: []uint32{uint32(acct.GID)},
+	}}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	res := dsutil.Result{Stdout: stdout.String(), Stderr: stderr.String()}
+	if err == nil {
+		return res
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("running %s %v as %s: %v", name, args, acct.Name, err)
+	}
+	res.ExitCode = exitErr.ExitCode()
+	return res
+}
+
+func accountEnv(acct sysfixture.Account) []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env)+3)
+	for _, entry := range env {
+		if name, _, ok := strings.Cut(entry, "="); ok {
+			switch name {
+			case "HOME", "USER", "LOGNAME":
+				continue
+			}
+		}
+		out = append(out, entry)
+	}
+	return append(out,
+		"HOME="+acct.Home,
+		"USER="+acct.Name,
+		"LOGNAME="+acct.Name,
+	)
+}

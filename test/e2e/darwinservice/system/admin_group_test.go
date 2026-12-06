@@ -3,9 +3,12 @@
 package system
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 )
 
 const (
@@ -17,34 +20,35 @@ const (
 // group whose member listing includes a nested group is refused by a system
 // installation that did not name the group, that the nested group is named among
 // the members, and that no configuration file is generated
-// (REQ-broker-config-043).
+// (REQ-broker-config-043). The installation is the system installation of
+// REQ-broker-config-096, so the test runs as root.
 func TestSystemInstallCountsNestedAdminGroupMember(t *testing.T) {
 	resetSystemService(t)
 	t.Cleanup(func() { resetSystemService(t) })
 
 	peersExisted := groupExists(t, "peers")
 	if !peersExisted {
-		mustSudo(t, "dseditgroup", "-o", "create", "peers")
+		mustRun(t, "dseditgroup", "-o", "create", "peers")
 	}
 	if groupExists(t, nestedGroupProbe) {
 		t.Fatalf("probe group %s already exists", nestedGroupProbe)
 	}
-	mustSudo(t, "dseditgroup", "-o", "create", nestedGroupProbe)
-	mustSudo(t, "dseditgroup", "-o", "edit", "-a", nestedGroupProbe, "-t", "group", "peers")
+	mustRun(t, "dseditgroup", "-o", "create", nestedGroupProbe)
+	mustRun(t, "dseditgroup", "-o", "edit", "-a", nestedGroupProbe, "-t", "group", "peers")
 	t.Cleanup(func() {
-		_ = sudo("dseditgroup", "-o", "edit", "-d", nestedGroupProbe, "-t", "group", "peers")
-		_ = sudo("dseditgroup", "-o", "delete", nestedGroupProbe)
+		ignoreRun("dseditgroup", "-o", "edit", "-d", nestedGroupProbe, "-t", "group", "peers")
+		ignoreRun("dseditgroup", "-o", "delete", nestedGroupProbe)
 		if !peersExisted {
-			_ = sudo("dseditgroup", "-o", "delete", "peers")
+			ignoreRun("dseditgroup", "-o", "delete", "peers")
 		}
 	})
 
 	preserveSystemFile(t, adminGroupRecordPath)
 	preserveSystemFile(t, systemConfigPath)
-	_ = sudo("rm", "-f", adminGroupRecordPath)
-	_ = sudo("rm", "-f", systemConfigPath)
+	_ = os.Remove(adminGroupRecordPath)
+	_ = os.Remove(systemConfigPath)
 
-	res := runSudo(t, installedBinary, "service", "install")
+	res := dsutil.Run(t, installedBinary, "service", "install")
 	if res.ExitCode == 0 {
 		t.Fatalf("service install succeeded although the peers group lists the nested group %s\nstdout: %s\nstderr: %s",
 			nestedGroupProbe, res.Stdout, res.Stderr)
@@ -55,12 +59,12 @@ func TestSystemInstallCountsNestedAdminGroupMember(t *testing.T) {
 			t.Errorf("the installation error does not mention %q:\n%s", want, combined)
 		}
 	}
-	if err := sudo("test", "-e", systemConfigPath); err == nil {
+	if _, err := os.Stat(systemConfigPath); err == nil {
 		t.Errorf("the failed installation generated %s", systemConfigPath)
 	}
 }
 
 func groupExists(t *testing.T, name string) bool {
 	t.Helper()
-	return exec.Command("sudo", "-n", "dscl", ".", "-read", "/Groups/"+name).Run() == nil
+	return exec.Command("dscl", ".", "-read", "/Groups/"+name).Run() == nil
 }

@@ -5,35 +5,38 @@ package system
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
+	"github.com/wangzw/peers/test/e2e/darwinservice/sysfixture"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
 const (
-	updateOldVersion = "0.1.0"
-	updateNewVersion = "0.1.2"
+	updateOldVersion = sysfixture.OldVersion
+	updateNewVersion = sysfixture.NewVersion
 
 	// updateNextEnvName is an environment entry only the next release's plist
 	// templates carry, so launchd reporting it proves the rewritten definition is
 	// the one loaded.
-	updateNextEnvName  = "PEERS_E2E_POST_UPDATE"
-	updateNextEnvValue = "next-format"
+	updateNextEnvName  = sysfixture.NextEnvName
+	updateNextEnvValue = sysfixture.NextEnvValue
 
 	// updateKeptEnvName is an environment entry the installed plist carries; the
 	// rewrite must keep it.
 	updateKeptEnvName  = "PEERS_E2E_USER_ENV"
 	updateKeptEnvValue = "kept"
+
+	// updateFailRewriteError is the error the failing next release returns after
+	// rewriting the service definition.
+	updateFailRewriteError = sysfixture.FailRewriteError
 
 	// updateRestartBound follows launchd's default 10-second ThrottleInterval
 	// plus the Broker's startup and readiness, matching restartBound.
@@ -43,8 +46,6 @@ const (
 	// post-update step and the service restart, so a stuck update fails with its
 	// output instead of hanging the test.
 	updateCommandBound = 180 * time.Second
-
-	updateFailRewriteError = "the next release rewrote the service definition and then failed: e2e"
 )
 
 // TestREQUpdate009_LaunchDaemonRewrittenAndRestarted checks that a system update
@@ -56,12 +57,12 @@ func TestREQUpdate009_LaunchDaemonRewrittenAndRestarted(t *testing.T) {
 	t.Cleanup(func() { resetSystemService(t) })
 	logSystemBrokerOnFailure(t)
 
-	old := harness.BuildBinaryVersion(t, updateOldVersion, "darwin", runtime.GOARCH, "peers_testenv")
+	old := fixturePath(t, sysfixture.OldRelease)
 	installRootBinary(t, old, installedBinary)
-	next := buildNextRelease(t, updateNewVersion)
+	next := fixturePath(t, sysfixture.NextRelease)
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 
-	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install"); res.ExitCode != 0 {
+	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
 		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	pid := waitForPID(t, "system", serviceStartBound)
@@ -70,7 +71,7 @@ func TestREQUpdate009_LaunchDaemonRewrittenAndRestarted(t *testing.T) {
 	addDaemonEnvironment(t, updateKeptEnvName, updateKeptEnvValue)
 	before := updateReadFile(t, daemonPlist)
 
-	res := runWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
+	res := runUpdate(t, updateCommandBound, fake)
 	combined := res.Stdout + res.Stderr
 	if res.ExitCode != 0 {
 		t.Fatalf("peers update --yes: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
@@ -116,18 +117,18 @@ func TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted(t *testing.T) {
 	t.Cleanup(func() { resetSystemService(t) })
 	logSystemBrokerOnFailure(t)
 
-	old := harness.BuildBinaryVersion(t, updateOldVersion, "darwin", runtime.GOARCH, "peers_testenv")
+	old := fixturePath(t, sysfixture.OldRelease)
 	installRootBinary(t, old, installedBinary)
-	next := buildNextRelease(t, updateNewVersion)
+	next := fixturePath(t, sysfixture.NextRelease)
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 
-	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install"); res.ExitCode != 0 {
+	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
 		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	pid := waitForPID(t, "system", serviceStartBound)
 	waitForSystemVersion(t, updateOldVersion)
 
-	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "stop"); res.ExitCode != 0 {
+	if res := dsutil.Run(t, installedBinary, "service", "stop"); res.ExitCode != 0 {
 		t.Fatalf("service stop as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForGone(t, "system", serviceStopBound)
@@ -137,7 +138,7 @@ func TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted(t *testing.T) {
 
 	before := updateReadFile(t, daemonPlist)
 
-	res := runWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
+	res := runUpdate(t, updateCommandBound, fake)
 	combined := res.Stdout + res.Stderr
 	if res.ExitCode != 0 {
 		t.Fatalf("peers update --yes: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
@@ -164,7 +165,7 @@ func TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted(t *testing.T) {
 		t.Errorf("the rewritten plist %s does not carry %q:\n%s", daemonPlist, updateNextEnvName, after)
 	}
 
-	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "start"); res.ExitCode != 0 {
+	if res := dsutil.Run(t, installedBinary, "service", "start"); res.ExitCode != 0 {
 		t.Fatalf("service start as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForPID(t, "system", serviceStartBound)
@@ -181,12 +182,12 @@ func TestREQUpdate011_FailedPostUpdateRestoresLaunchDaemon(t *testing.T) {
 	t.Cleanup(func() { resetSystemService(t) })
 	logSystemBrokerOnFailure(t)
 
-	old := harness.BuildBinaryVersion(t, updateOldVersion, "darwin", runtime.GOARCH, "peers_testenv")
+	old := fixturePath(t, sysfixture.OldRelease)
 	installRootBinary(t, old, installedBinary)
-	next := buildFailingNextRelease(t, updateNewVersion)
+	next := fixturePath(t, sysfixture.FailingNextRelease)
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 
-	if res := dsutil.Run(t, "sudo", "-n", installedBinary, "service", "install"); res.ExitCode != 0 {
+	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
 		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	pid := waitForPID(t, "system", serviceStartBound)
@@ -195,7 +196,7 @@ func TestREQUpdate011_FailedPostUpdateRestoresLaunchDaemon(t *testing.T) {
 	beforePlist := updateReadFile(t, daemonPlist)
 	beforeHash := updateFileHash(t, installedBinary)
 
-	res := runWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
+	res := runUpdate(t, updateCommandBound, fake)
 	combined := res.Stdout + res.Stderr
 	if res.ExitCode == 0 {
 		t.Fatalf("the update succeeded although the post-update step failed\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
@@ -236,9 +237,18 @@ func TestREQUpdate011_FailedPostUpdateRestoresLaunchDaemon(t *testing.T) {
 	}
 }
 
-func runWithin(t *testing.T, bound time.Duration, name string, args ...string) dsutil.Result {
+func fixturePath(t *testing.T, name string) string {
 	t.Helper()
-	return dsutil.RunWithin(t, bound, name, args...)
+	path, err := sysfixture.Path(name)
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	return path
+}
+
+func runUpdate(t *testing.T, bound time.Duration, fake *harness.FakeGitHub) dsutil.Result {
+	t.Helper()
+	return dsutil.RunWithinEnv(t, bound, []string{updateAPIEnv(fake)}, installedBinary, "update", "--yes")
 }
 
 func updateAPIEnv(fake *harness.FakeGitHub) string {
@@ -247,20 +257,14 @@ func updateAPIEnv(fake *harness.FakeGitHub) string {
 
 func installRootBinary(t *testing.T, src, dst string) {
 	t.Helper()
-	if err := sudo("install", "-o", "root", "-g", "wheel", "-m", "0755", src, dst); err != nil {
-		t.Fatalf("installing %s as %s: %v", src, dst, err)
-	}
+	mustRun(t, "install", "-o", "root", "-g", "wheel", "-m", "0755", src, dst)
 }
 
 func addDaemonEnvironment(t *testing.T, key, value string) {
 	t.Helper()
 	const plistBuddy = "/usr/libexec/PlistBuddy"
-	if err := sudo(plistBuddy, "-c", "Add :EnvironmentVariables dict", daemonPlist); err != nil {
-		t.Fatalf("adding EnvironmentVariables to %s: %v", daemonPlist, err)
-	}
-	if err := sudo(plistBuddy, "-c", "Add :EnvironmentVariables:"+key+" string "+value, daemonPlist); err != nil {
-		t.Fatalf("adding %s to %s: %v", key, daemonPlist, err)
-	}
+	mustRun(t, plistBuddy, "-c", "Add :EnvironmentVariables dict", daemonPlist)
+	mustRun(t, plistBuddy, "-c", "Add :EnvironmentVariables:"+key+" string "+value, daemonPlist)
 }
 
 func binaryVersion(t *testing.T, path string) string {
@@ -293,7 +297,7 @@ func logSystemBrokerOnFailure(t *testing.T) {
 		if !t.Failed() {
 			return
 		}
-		if data, err := exec.Command("sudo", "-n", "cat", "/var/log/peers/broker.log").Output(); err == nil {
+		if data, err := os.ReadFile("/var/log/peers/broker.log"); err == nil {
 			t.Logf("system Broker log:\n%s", data)
 		}
 	})
@@ -311,11 +315,7 @@ func waitForSystemVersion(t *testing.T, want string) {
 }
 
 func systemBrokerVersion() (string, error) {
-	binary, err := os.Executable()
-	if err != nil {
-		return "", fmt.Errorf("locating the test binary: %w", err)
-	}
-	cmd := exec.Command("sudo", "-n", "env", roleEnv+"="+systemUpdateStatusRole, binary)
+	cmd := exec.Command(e2eBinary, systemUpdateStatusRole)
 	out, err := cmd.Output()
 	if err != nil {
 		var exitErr *exec.ExitError
@@ -325,99 +325,6 @@ func systemBrokerVersion() (string, error) {
 		return "", fmt.Errorf("system-update-status: %w", err)
 	}
 	return strings.TrimSpace(string(out)), nil
-}
-
-type updateSourceEdit struct {
-	path        string
-	original    string
-	replacement string
-}
-
-// buildNextRelease builds version from this tree with plist templates that carry
-// updateNextEnvName, which only the next release writes.
-func buildNextRelease(t *testing.T, version string) string {
-	t.Helper()
-	return updateBuildOverlay(t, version,
-		updateSourceEdit{
-			path:        "internal/service/units.go",
-			original:    "\t<key>Umask</key>\n\t<integer>18</integer>\n",
-			replacement: "\t<key>Umask</key>\n\t<integer>18</integer>\n" + updatePlistEnvironmentBlock(updateNextEnvName, updateNextEnvValue),
-		},
-		updateSourceEdit{
-			path:        "internal/service/units.go",
-			original:    "\t<key>Umask</key>\n\t<integer>63</integer>\n\t<key>StandardOutPath</key>\n",
-			replacement: "\t<key>Umask</key>\n\t<integer>63</integer>\n" + updatePlistEnvironmentBlock(updateNextEnvName, updateNextEnvValue) + "\t<key>StandardOutPath</key>\n",
-		},
-	)
-}
-
-// buildFailingNextRelease builds version with the next release's daemon format
-// and a post-update step that rewrites the definition and then fails.
-func buildFailingNextRelease(t *testing.T, version string) string {
-	t.Helper()
-	return updateBuildOverlay(t, version,
-		updateSourceEdit{
-			path:        "internal/service/units.go",
-			original:    "\t<key>Umask</key>\n\t<integer>18</integer>\n",
-			replacement: "\t<key>Umask</key>\n\t<integer>18</integer>\n" + updatePlistEnvironmentBlock(updateNextEnvName, updateNextEnvValue),
-		},
-		updateSourceEdit{
-			path:        "internal/service/postupdate.go",
-			original:    "\treturn nil\n}\n\nfunc rollBackRewrite(",
-			replacement: "\treturn fmt.Errorf(\"" + updateFailRewriteError + "\")\n}\n\nfunc rollBackRewrite(",
-		},
-	)
-}
-
-func updatePlistEnvironmentBlock(name, value string) string {
-	return "\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>" + name + "</key>\n\t\t<string>" + value + "</string>\n\t</dict>\n"
-}
-
-// updateBuildOverlay builds version with the edited source files substituted for
-// this build only; each edit must match exactly once so a tree change fails the
-// build rather than producing an unmodified release.
-func updateBuildOverlay(t *testing.T, version string, edits ...updateSourceEdit) string {
-	t.Helper()
-	root := harness.ModuleRoot(t)
-	dir := t.TempDir()
-
-	modified := make(map[string][]byte, len(edits))
-	for _, edit := range edits {
-		source := filepath.Join(root, edit.path)
-		data, ok := modified[source]
-		if !ok {
-			var err error
-			data, err = os.ReadFile(source)
-			if err != nil {
-				t.Fatalf("reading %s: %v", source, err)
-			}
-		}
-		if got := strings.Count(string(data), edit.original); got != 1 {
-			t.Fatalf("%s has %d matches of the text the next-version build replaces, want exactly 1", source, got)
-		}
-		modified[source] = []byte(strings.Replace(string(data), edit.original, edit.replacement, 1))
-	}
-
-	replace := make(map[string]string, len(modified))
-	for source, data := range modified {
-		modifiedPath := filepath.Join(dir, filepath.Base(source))
-		if err := os.WriteFile(modifiedPath, data, 0o644); err != nil {
-			t.Fatalf("writing the overlaid %s: %v", source, err)
-		}
-		replace[source] = modifiedPath
-	}
-
-	overlayPath := filepath.Join(dir, "overlay.json")
-	overlay, err := json.Marshal(struct {
-		Replace map[string]string `json:"Replace"`
-	}{Replace: replace})
-	if err != nil {
-		t.Fatalf("encoding the build overlay: %v", err)
-	}
-	if err := os.WriteFile(overlayPath, overlay, 0o644); err != nil {
-		t.Fatalf("writing the build overlay: %v", err)
-	}
-	return harness.BuildBinaryVersionOverlay(t, version, "darwin", runtime.GOARCH, overlayPath)
 }
 
 func waitForLaunchdArguments(t *testing.T, domain string, want []string) {

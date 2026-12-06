@@ -1,26 +1,28 @@
 //go:build e2e_darwin
 
 // Package system exercises the system-level launchd installation on macOS. The
-// tests run as root where the requirements call for it: REQ-broker-config-096
-// (the system level runs as root), REQ-broker-config-089 (a system-level relay
-// service runs as root) and REQ-update-038 (peers update run as root updates the
-// system installation).
+// suite starts as root, because the requirements it checks say the system level
+// runs as root: REQ-broker-config-096 (the system level runs as root),
+// REQ-broker-config-089 (a system-level relay service runs as root),
+// REQ-update-038 (peers update run as root updates the system installation) and
+// REQ-broker-config-129 (the system Broker's access check runs as root). Steps
+// that must run as an ordinary account drop privileges to the account
+// PEERS_TEST_ACCOUNT names.
 package system
 
 import (
-	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/procsig"
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
-	"github.com/wangzw/peers/test/e2e/node"
+	"github.com/wangzw/peers/test/e2e/darwinservice/sysfixture"
 )
 
 const (
@@ -32,12 +34,15 @@ const (
 	systemSocketPath = "/var/run/peers/broker.sock"
 	systemConfigPath = "/etc/peers/config.yaml"
 
-	// roleEnv selects a helper role of the test binary; TestMain dispatches it
-	// before the build so a sudo re-execution does not build again.
-	roleEnv                = "PEERS_DARWIN_E2E_ROLE"
+	// Helper role names the suite passes to the installed sysrole program.
 	accessCheckRole        = "access-check-many-groups"
 	getConfigRole          = "get-config"
 	systemUpdateStatusRole = "system-update-status"
+
+	// rootSkipLine is the one line a non-root start prints before exiting 0.
+	// The example command uses placeholders, not the running account,
+	// directory or binary path.
+	rootSkipLine = "skip: github.com/wangzw/peers/test/e2e/darwinservice/system needs root to exercise REQ-broker-config-096, REQ-broker-config-089, REQ-update-038, REQ-broker-config-129; start it as root, for example: sudo env PEERS_TEST_ACCOUNT=<account> PEERS_E2E_DARWIN_BIN_DIR=<dir> <dir>/system.test -test.v"
 
 	// serviceStartBound covers launchd's RunAtLoad start after install, with
 	// room for a loaded runner.
@@ -51,118 +56,79 @@ const (
 	eventTimeout     = 30 * time.Second
 )
 
-// TestMain dispatches the helper roles, refuses service resets outside CI,
-// installs the root-owned test binaries and runs the tests.
+// TestMain refuses to run as anything but root, refuses service resets outside
+// CI, installs the root-owned fixtures and runs the tests.
 func TestMain(m *testing.M) {
+	if os.Geteuid() != 0 {
+		fmt.Println(rootSkipLine)
+		os.Exit(0)
+	}
 	if runtime.GOOS != "darwin" {
 		fmt.Fprintln(os.Stderr, "system: these tests run on macOS only")
 		os.Exit(1)
-	}
-	switch os.Getenv(roleEnv) {
-	case accessCheckRole:
-		os.Exit(runAccessCheckRole())
-	case getConfigRole:
-		os.Exit(runGetConfigRole())
-	case systemUpdateStatusRole:
-		os.Exit(runSystemUpdateStatusRole())
 	}
 	if os.Getenv("CI") == "" && os.Getenv("PEERS_E2E_ALLOW_SERVICE_RESET") != "1" {
 		fmt.Fprintln(os.Stderr, "system: refusing to uninstall a possibly real service outside CI; set PEERS_E2E_ALLOW_SERVICE_RESET=1 to allow it")
 		os.Exit(1)
 	}
-	if err := buildAndInstallBinary(); err != nil {
-		fmt.Fprintf(os.Stderr, "system: install the test binary: %v\n", err)
-		os.Exit(1)
-	}
-	if err := installE2EBinary(); err != nil {
-		fmt.Fprintf(os.Stderr, "system: install the e2e binary: %v\n", err)
+	if err := installFixtures(); err != nil {
+		fmt.Fprintf(os.Stderr, "system: %v\n", err)
 		os.Exit(1)
 	}
 	code := m.Run()
-	removeInstalledBinary()
+	removeInstalledBinaries()
 	os.Exit(code)
 }
 
-func runSystemUpdateStatusRole() int {
-	oracle, err := node.DialOracle(systemSocketPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "system-update-status: %v\n", err)
-		return 1
+func installFixtures() error {
+	for _, name := range []string{
+		sysfixture.Product,
+		sysfixture.RoleHelper,
+		sysfixture.OldRelease,
+		sysfixture.NextRelease,
+		sysfixture.FailingNextRelease,
+		sysfixture.RelayNextRelease,
+		sysfixture.RelayFailingNextRelease,
+	} {
+		if _, err := sysfixture.Path(name); err != nil {
+			return fmt.Errorf("the fixture %s: %w; run make e2e-darwin-system to build the suite's binaries", name, err)
+		}
 	}
-	defer func() { _ = oracle.Close() }()
-
-	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
-	defer cancel()
-	resp, err := oracle.UpdateStatus(ctx)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "system-update-status: %v\n", err)
-		return 1
+	if err := os.MkdirAll(filepath.Dir(installedBinary), 0o755); err != nil {
+		return fmt.Errorf("creating %s: %w", filepath.Dir(installedBinary), err)
 	}
-	fmt.Println(resp.GetCurrentVersion())
-	return 0
-}
-
-func buildAndInstallBinary() error {
-	root, err := repoRoot()
-	if err != nil {
-		return err
-	}
-	tmp, err := os.MkdirTemp("", "peers-darwin-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(tmp) }()
-
-	built := filepath.Join(tmp, "peers")
-	build := exec.Command("go", "build", "-o", built, "./cmd/peers")
-	build.Dir = root
-	build.Stdout = os.Stdout
-	build.Stderr = os.Stderr
-	if err := build.Run(); err != nil {
-		return fmt.Errorf("go build ./cmd/peers: %w", err)
-	}
-	if err := sudo("mkdir", "-p", filepath.Dir(installedBinary)); err != nil {
-		return err
-	}
-	return sudo("install", "-o", "root", "-g", "wheel", "-m", "0755", built, installedBinary)
-}
-
-func installE2EBinary() error {
-	exe, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	if err := sudo("mkdir", "-p", filepath.Dir(e2eBinary)); err != nil {
-		return err
-	}
-	return sudo("install", "-o", "root", "-g", "wheel", "-m", "0755", exe, e2eBinary)
-}
-
-func removeInstalledBinary() {
-	_ = sudo("rm", "-f", installedBinary)
-	_ = sudo("rm", "-f", e2eBinary)
-}
-
-func repoRoot() (string, error) {
-	_, file, _, ok := runtime.Caller(0)
-	if !ok {
-		return "", errors.New("cannot locate the source file")
-	}
-	return filepath.Clean(filepath.Join(filepath.Dir(file), "..", "..", "..", "..")), nil
-}
-
-func sudo(args ...string) error {
-	cmd := exec.Command("sudo", append([]string{"-n"}, args...)...)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("sudo %v: %w: %s", args, err, string(out))
+	for _, install := range []struct{ fixture, dest string }{
+		{sysfixture.Product, installedBinary},
+		{sysfixture.RoleHelper, e2eBinary},
+	} {
+		src, err := sysfixture.Path(install.fixture)
+		if err != nil {
+			return err
+		}
+		if err := installRoot(src, install.dest); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// systemQuery answers launchctl print for the system domain under sudo.
+func installRoot(src, dst string) error {
+	out, err := exec.Command("install", "-o", "root", "-g", "wheel", "-m", "0755", src, dst).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("installing %s as %s: %w: %s", src, dst, err, out)
+	}
+	return nil
+}
+
+func removeInstalledBinaries() {
+	_ = os.Remove(installedBinary)
+	_ = os.Remove(e2eBinary)
+}
+
+// systemQuery answers launchctl print for a domain; the suite runs as root, so
+// it queries the system domain directly.
 func systemQuery(domain, label string) (string, bool) {
-	out, err := exec.Command("sudo", "-n", "launchctl", "print", domain+"/"+label).CombinedOutput()
+	out, err := exec.Command("launchctl", "print", domain+"/"+label).CombinedOutput()
 	return string(out), err == nil
 }
 
@@ -192,20 +158,33 @@ func waitForGone(t *testing.T, domain string, bound time.Duration) {
 func killPID(t *testing.T, pid int) {
 	t.Helper()
 	// The process may have exited between sampling the pid and killing it.
-	if err := sudo("kill", "-9", strconv.Itoa(pid)); err != nil && dsutil.ProcessAlive(pid) {
+	if err := procsig.SendSignal(pid, syscall.SIGKILL); err != nil && dsutil.ProcessAlive(pid) {
 		t.Fatalf("killing pid %d: %v", pid, err)
 	}
 }
 
 func bootout(domain string) {
-	_ = sudo("launchctl", "bootout", domain+"/"+serviceLabel)
+	_ = exec.Command("launchctl", "bootout", domain+"/"+serviceLabel).Run()
 }
 
-// resetUserService removes the account's user-level service and plist, so a
-// test that checks the two levels sees no user installation.
-func resetUserService(t *testing.T) {
+// resetUserService removes acct's user-level service and plist, so a test that
+// checks the two levels sees no user installation.
+func resetUserService(t *testing.T, acct sysfixture.Account) {
 	t.Helper()
-	_ = exec.Command(installedBinary, "service", "remove").Run()
-	_ = exec.Command("launchctl", "bootout", fmt.Sprintf("gui/%d/%s", os.Getuid(), serviceLabel)).Run()
-	_ = os.Remove(filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist"))
+	_ = runAs(t, acct, installedBinary, "service", "remove")
+	_ = runAs(t, acct, "launchctl", "bootout", fmt.Sprintf("gui/%d/%s", acct.UID, serviceLabel))
+	_ = os.Remove(filepath.Join(acct.Home, "Library", "LaunchAgents", serviceLabel+".plist"))
+}
+
+// mustRun runs name with args and fails the test when it exits non-zero.
+func mustRun(t *testing.T, name string, args ...string) {
+	t.Helper()
+	if out, err := exec.Command(name, args...).CombinedOutput(); err != nil {
+		t.Fatalf("%s %v: %v: %s", name, args, err, out)
+	}
+}
+
+// ignoreRun runs name with args and discards its result.
+func ignoreRun(name string, args ...string) {
+	_ = exec.Command(name, args...).Run()
 }

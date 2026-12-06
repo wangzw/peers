@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
+	"github.com/wangzw/peers/test/e2e/darwinservice/sysfixture"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -29,8 +30,8 @@ const (
 	// relayNextEnvName is an environment entry only the next release's relay
 	// plist template carries; launchctl print reading it back is the proof that
 	// launchd loaded the rewritten plist.
-	relayNextEnvName  = "PEERS_E2E_RELAY_NEXT"
-	relayNextEnvValue = "next-format"
+	relayNextEnvName  = sysfixture.RelayNextEnvName
+	relayNextEnvValue = sysfixture.RelayNextEnvValue
 
 	relaySystemConfigPath = "/etc/peers/relay.yaml"
 	relaySystemUsersPath  = "/etc/peers/relay-users.yaml"
@@ -51,7 +52,7 @@ func relayStatusPath() string {
 }
 
 // TestRelayServiceLaunchDaemon checks the relay service at the system level
-// under sudo, where the daemon plist names UserName root.
+// under root, where the daemon plist names UserName root.
 func TestRelayServiceLaunchDaemon(t *testing.T) {
 	exerciseRelayService(t)
 }
@@ -137,7 +138,7 @@ func exerciseRelayService(t *testing.T) {
 	relayBeforeBroker := relayPID(domain)
 	assertRelayStatusRunning(t, level, relayBeforeBroker, version)
 
-	if res := runSudo(t, installedBinary, "service", "install"); res.ExitCode != 0 {
+	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
 		t.Fatalf("installing the %s-level Broker service: exit %d\nstdout: %s\nstderr: %s",
 			level, res.ExitCode, res.Stdout, res.Stderr)
 	}
@@ -229,7 +230,7 @@ func TestRelayUpdateLaunchd(t *testing.T) {
 		fingerprint := installRunningSystemRelay(t)
 		beforePID := relayPID("system")
 
-		next := buildRelayNextRelease(t, updateNewVersion, brokerDaemonMarkerEdit(), relayMarkerEdit())
+		next := fixturePath(t, sysfixture.RelayNextRelease)
 		fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 
 		res := runRelayUpdate(t, fake)
@@ -258,12 +259,12 @@ func TestRelayUpdateLaunchd(t *testing.T) {
 	t.Run("REQ-update-009: a stopped relay's plist is rewritten and not loaded", func(t *testing.T) {
 		installOldRelease(t)
 		fingerprint := installRunningSystemRelay(t)
-		if res := runSudo(t, installedBinary, "service", "stop", "--relay"); res.ExitCode != 0 {
+		if res := runRelayService(t, "service", "stop", "--relay"); res.ExitCode != 0 {
 			t.Fatalf("service stop --relay: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		waitForRelayGone(t, "system", serviceStopBound)
 
-		next := buildRelayNextRelease(t, updateNewVersion, brokerDaemonMarkerEdit(), relayMarkerEdit())
+		next := fixturePath(t, sysfixture.RelayNextRelease)
 		fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 
 		res := runRelayUpdate(t, fake)
@@ -287,7 +288,7 @@ func TestRelayUpdateLaunchd(t *testing.T) {
 			t.Errorf("the stopped relay runs with pid %d after the update", pid)
 		}
 
-		if started := runSudo(t, installedBinary, "service", "start", "--relay"); started.ExitCode != 0 {
+		if started := runRelayService(t, "service", "start", "--relay"); started.ExitCode != 0 {
 			t.Fatalf("service start --relay after the update: exit %d\nstdout: %s\nstderr: %s",
 				started.ExitCode, started.Stdout, started.Stderr)
 		}
@@ -301,7 +302,7 @@ func TestRelayUpdateLaunchd(t *testing.T) {
 		beforePID := relayPID("system")
 		beforePlist := readRelayFile(t, relayDaemonPlistPath)
 
-		next := buildRelayNextRelease(t, updateNewVersion, brokerDaemonMarkerEdit(), relayMarkerEdit(), postUpdateFailureEdit)
+		next := fixturePath(t, sysfixture.RelayFailingNextRelease)
 		fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 
 		res := runRelayUpdate(t, fake)
@@ -337,7 +338,7 @@ func TestRelayUpdateLaunchd(t *testing.T) {
 
 func runRelayService(t *testing.T, args ...string) dsutil.Result {
 	t.Helper()
-	return runSudo(t, installedBinary, args...)
+	return dsutil.Run(t, installedBinary, args...)
 }
 
 func relayServiceStatus(t *testing.T) dsutil.Result {
@@ -373,11 +374,12 @@ func installedPeersVersion(t *testing.T) string {
 // inherits another run's files.
 func resetRelayService(t *testing.T) {
 	t.Helper()
-	_ = sudo(installedBinary, "service", "remove", "--relay")
-	_ = sudo("launchctl", "bootout", "system/"+relayServiceLabel)
-	_ = sudo("rm", "-f", relayDaemonPlistPath)
-	_ = sudo("rm", "-f", relaySystemConfigPath, relaySystemUsersPath)
-	_ = sudo("rm", "-rf", "/var/lib/peers/relay")
+	_ = dsutil.Run(t, installedBinary, "service", "remove", "--relay")
+	_ = exec.Command("launchctl", "bootout", "system/"+relayServiceLabel).Run()
+	_ = os.Remove(relayDaemonPlistPath)
+	_ = os.Remove(relaySystemConfigPath)
+	_ = os.Remove(relaySystemUsersPath)
+	_ = os.RemoveAll("/var/lib/peers/relay")
 }
 
 func relayLaunchctlPrint(domain string) (string, bool) {
@@ -408,7 +410,7 @@ func waitForRelayGone(t *testing.T, domain string, bound time.Duration) {
 
 func relayDisabled(t *testing.T, domain string) bool {
 	t.Helper()
-	out, err := exec.Command("sudo", "-n", "launchctl", "print-disabled", "system").CombinedOutput()
+	out, err := exec.Command("launchctl", "print-disabled", "system").CombinedOutput()
 	if err != nil {
 		t.Fatalf("launchctl print-disabled %s: %v\n%s", domain, err, out)
 	}
@@ -445,23 +447,22 @@ func setRelayConfigCertificate(t *testing.T, certFile, keyFile string) {
 	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
 		t.Fatalf("writing %s: %v", tmp, err)
 	}
-	if err := sudo("install", "-o", "root", "-g", "wheel", "-m", "0600", tmp, path); err != nil {
-		t.Fatalf("installing %s: %v", path, err)
-	}
+	mustRun(t, "install", "-o", "root", "-g", "wheel", "-m", "0600", tmp, path)
 }
 
 func readRelayFile(t *testing.T, path string) []byte {
 	t.Helper()
-	out, err := exec.Command("sudo", "-n", "cat", path).Output()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("reading %s as root: %v", path, err)
 	}
-	return out
+	return data
 }
 
 func relayFileExists(t *testing.T, path string) bool {
 	t.Helper()
-	return sudo("test", "-e", path) == nil
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 func relayPlistArguments(t *testing.T, path string) []string {
@@ -483,7 +484,7 @@ type relayStatus struct {
 }
 
 func tryReadRelayStatus() (relayStatus, bool) {
-	data, err := exec.Command("sudo", "-n", "cat", relayStatusPath()).Output()
+	data, err := os.ReadFile(relayStatusPath())
 	if err != nil {
 		return relayStatus{}, false
 	}
@@ -538,7 +539,7 @@ func waitForRelayLaunchdEnvironment(t *testing.T, domain, name, want string) {
 
 func installOldRelease(t *testing.T) {
 	t.Helper()
-	old := harness.BuildBinaryVersion(t, updateOldVersion, "darwin", runtime.GOARCH, "peers_testenv")
+	old := fixturePath(t, sysfixture.OldRelease)
 	installRootBinary(t, old, installedBinary)
 }
 
@@ -551,11 +552,11 @@ func installRunningSystemRelay(t *testing.T) string {
 	// relay instead of leaving it installed and disabled. The configuration
 	// directory does not exist before the first system installation.
 	certFile, keyFile, fingerprint := writeRelayCertificate(t)
-	if err := sudo("mkdir", "-p", "/etc/peers"); err != nil {
+	if err := os.MkdirAll("/etc/peers", 0o755); err != nil {
 		t.Fatalf("creating /etc/peers: %v", err)
 	}
 	setRelayConfigCertificate(t, certFile, keyFile)
-	if res := runSudo(t, installedBinary, "service", "install", "--relay"); res.ExitCode != 0 {
+	if res := runRelayService(t, "service", "install", "--relay"); res.ExitCode != 0 {
 		t.Fatalf("service install --relay: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitRelayRunning(t, updateOldVersion, fingerprint)
@@ -564,102 +565,5 @@ func installRunningSystemRelay(t *testing.T) string {
 
 func runRelayUpdate(t *testing.T, fake *harness.FakeGitHub) dsutil.Result {
 	t.Helper()
-	return dsutil.RunWithin(t, updateCommandBound, "sudo", "-n", "env", updateAPIEnv(fake), installedBinary, "update", "--yes")
-}
-
-type relaySourceEdit struct {
-	path        string
-	original    string
-	replacement string
-}
-
-// buildRelayNextRelease builds version from the tree with the edits applied to
-// overlaid source copies. Edits naming the same file apply in order to one copy,
-// each still required to match exactly once.
-func buildRelayNextRelease(t *testing.T, version string, edits ...relaySourceEdit) string {
-	t.Helper()
-
-	root := harness.ModuleRoot(t)
-	dir := t.TempDir()
-	contents := make(map[string]string, len(edits))
-	for _, edit := range edits {
-		path := filepath.Join(root, edit.path)
-		content, ok := contents[path]
-		if !ok {
-			data, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatalf("reading %s: %v", path, err)
-			}
-			content = string(data)
-		}
-		if got := strings.Count(content, edit.original); got != 1 {
-			t.Fatalf("%s has %d matches of the text the next-version build replaces, want exactly 1", path, got)
-		}
-		contents[path] = strings.Replace(content, edit.original, edit.replacement, 1)
-	}
-
-	replace := make(map[string]string, len(contents))
-	index := 0
-	for path, content := range contents {
-		modifiedPath := filepath.Join(dir, fmt.Sprintf("%d-%s", index, filepath.Base(path)))
-		index++
-		if err := os.WriteFile(modifiedPath, []byte(content), 0o644); err != nil {
-			t.Fatalf("writing the overlaid %s: %v", path, err)
-		}
-		replace[path] = modifiedPath
-	}
-	overlayPath := filepath.Join(dir, "overlay.json")
-	overlay, err := json.Marshal(struct {
-		Replace map[string]string `json:"Replace"`
-	}{Replace: replace})
-	if err != nil {
-		t.Fatalf("encoding the build overlay: %v", err)
-	}
-	if err := os.WriteFile(overlayPath, overlay, 0o644); err != nil {
-		t.Fatalf("writing the build overlay: %v", err)
-	}
-	return harness.BuildBinaryVersionOverlay(t, version, "darwin", runtime.GOARCH, overlayPath)
-}
-
-// brokerDaemonMarkerEdit adds the Broker daemon's next-version environment
-// entry, as the batch-one update tests build their next release.
-func brokerDaemonMarkerEdit() relaySourceEdit {
-	original := "\t<key>Umask</key>\n\t<integer>18</integer>\n"
-	return relaySourceEdit{
-		path:     "internal/service/units.go",
-		original: original,
-		replacement: original +
-			"\t<key>EnvironmentVariables</key>\n\t<dict>\n" +
-			"\t\t<key>" + updateNextEnvName + "</key>\n" +
-			"\t\t<string>" + updateNextEnvValue + "</string>\n" +
-			"\t</dict>\n",
-	}
-}
-
-// relayMarkerEdit adds an environment entry only the next release's relay
-// daemon plist carries; the relay daemon's log path is unique to that template.
-func relayMarkerEdit() relaySourceEdit {
-	original := "\t<key>StandardErrorPath</key>\n\t<string>/var/log/peers/relay.log</string>\n"
-	return relaySourceEdit{
-		path:     "internal/service/units.go",
-		original: original,
-		replacement: original +
-			"\t<key>EnvironmentVariables</key>\n\t<dict>\n" +
-			"\t\t<key>" + relayNextEnvName + "</key>\n" +
-			"\t\t<string>" + relayNextEnvValue + "</string>\n" +
-			"\t</dict>\n",
-	}
-}
-
-// postUpdateFailureEdit makes the next release's hidden post-update command do
-// its rewrite and then fail, so the update has to roll back.
-var postUpdateFailureEdit = relaySourceEdit{
-	path: "cmd/peers/internal_cmd.go",
-	original: "\t\t\tRunE: func(cmd *cobra.Command, args []string) error {\n" +
-		"\t\t\t\treturn commandResult(a.postUpdateCmd(cmd.Context(), args))\n" +
-		"\t\t\t},\n",
-	replacement: "\t\t\tRunE: func(cmd *cobra.Command, args []string) error {\n" +
-		"\t\t\t\t_ = a.postUpdateCmd(cmd.Context(), args)\n" +
-		"\t\t\t\treturn fmt.Errorf(\"the next release's post-update step failed: e2e\")\n" +
-		"\t\t\t},\n",
+	return dsutil.RunWithinEnv(t, updateCommandBound, []string{updateAPIEnv(fake)}, installedBinary, "update", "--yes")
 }
