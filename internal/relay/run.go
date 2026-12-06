@@ -416,10 +416,16 @@ func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Lis
 	prog.listen = listener.Addr().String()
 
 	engineCfg := cfg.engineConfig(tlsConfig)
+	usage := newUsageStore(paths.DataDir, log, func() *relayusers.File {
+		if adopted := prog.users.Load(); adopted != nil {
+			return adopted
+		}
+		return users
+	})
 	srv, err := relayserver.New(engineCfg, relayserver.Deps{
 		Users:        newRelayUserSource(users),
 		Limits:       configLimitSource{cfg: &prog.cfg},
-		Usage:        nil,
+		Usage:        usage,
 		Events:       newConnLogSink(log),
 		DialerTagKey: tagKey,
 	})
