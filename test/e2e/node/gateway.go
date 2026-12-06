@@ -58,6 +58,11 @@ type GatewayConfig struct {
 	CertPEM, KeyPEM []byte
 	// Header is the forwarding header's name; empty means X-Forwarded-For.
 	Header string
+	// AfterResponse, when set, runs after the gateway has handed a client the
+	// whole answer and before it stops watching that client for a close. Tests
+	// use it to close the client at that point; the gateway behaves the same
+	// whether it is nil or not.
+	AfterResponse func()
 }
 
 // GatewayMatch selects open client connections for Gateway.Stall. An empty
@@ -92,6 +97,9 @@ type Gateway struct {
 	stalls       map[string][]*gatewayClient
 	stallSeq     int
 	requestLines []string
+	// afterResponse is the test seam AfterResponse supplies; it is nil unless
+	// a test sets it and is never changed once the gateway starts.
+	afterResponse func()
 }
 
 // StartGateway listens on cfg.Listen and forwards HTTP/1.1 requests to
@@ -121,12 +129,13 @@ func StartGateway(cfg GatewayConfig) (*Gateway, error) {
 		return nil, fmt.Errorf("node: gateway: Listen %q: %w", cfg.Listen, err)
 	}
 	g := &Gateway{
-		upstream: cfg.Upstream,
-		header:   header,
-		listener: listener,
-		done:     make(chan struct{}),
-		clients:  make(map[*gatewayClient]struct{}),
-		stalls:   make(map[string][]*gatewayClient),
+		upstream:      cfg.Upstream,
+		header:        header,
+		listener:      listener,
+		done:          make(chan struct{}),
+		clients:       make(map[*gatewayClient]struct{}),
+		stalls:        make(map[string][]*gatewayClient),
+		afterResponse: cfg.AfterResponse,
 	}
 	g.pool = newGatewayPool(g)
 	g.wg.Add(2)
@@ -325,6 +334,13 @@ func (g *Gateway) removeClient(c *gatewayClient) {
 	g.mu.Unlock()
 }
 
+// runAfterResponse runs the AfterResponse hook when a test set one.
+func (g *Gateway) runAfterResponse() {
+	if g.afterResponse != nil {
+		g.afterResponse()
+	}
+}
+
 func (g *Gateway) cutLoop() {
 	ticker := time.NewTicker(gatewayCutTick)
 	defer ticker.Stop()
@@ -414,7 +430,10 @@ type gatewayClient struct {
 	streamActive bool
 	upstream     *gatewayConn
 	busyPooled   *gatewayConn
-	pending      []byte
+	// busyDone reports that the whole answer of the current exchange has
+	// reached the client, so a later client close leaves busyPooled reusable.
+	busyDone bool
+	pending  []byte
 
 	watchMu   sync.Mutex
 	watchStop chan struct{}
@@ -489,6 +508,12 @@ func (c *gatewayClient) serve() {
 			c.stopClientWatch()
 			c.releaseUpstream(up, pooled, dedicated, false)
 			return
+		}
+		// The whole answer has reached the client; a test can pause here to
+		// close the client before the watcher is stopped. An upgraded
+		// connection already stopped the watcher inside forwardResponse.
+		if !upgrade {
+			c.gw.runAfterResponse()
 		}
 		c.stopClientWatch()
 		if upgrade && resp.StatusCode == http.StatusSwitchingProtocols {
@@ -721,6 +746,7 @@ func (c *gatewayClient) setBusyPooled(conn *gatewayConn) bool {
 		return false
 	}
 	c.busyPooled = conn
+	c.busyDone = false
 	return true
 }
 
@@ -730,6 +756,15 @@ func (c *gatewayClient) clearBusyPooled() *gatewayConn {
 	conn := c.busyPooled
 	c.busyPooled = nil
 	return conn
+}
+
+// markResponseDone records that the whole answer has reached the client. A
+// client close from then on leaves a busy pooled upstream connection reusable;
+// only a close during the exchange closes it.
+func (c *gatewayClient) markResponseDone() {
+	c.mu.Lock()
+	c.busyDone = true
+	c.mu.Unlock()
 }
 
 func (c *gatewayClient) releaseUpstream(up *gatewayConn, pooled, dedicated, reusable bool) {
@@ -798,13 +833,19 @@ func (c *gatewayClient) closeAll() {
 		up := c.upstream
 		c.upstream = nil
 		busy := c.busyPooled
-		c.busyPooled = nil
+		// A close after the whole answer reached the client leaves the busy
+		// pooled connection for the serve loop to return to the pool; only a
+		// connection busy with an unfinished exchange is closed here.
+		completed := c.busyDone
+		if !completed {
+			c.busyPooled = nil
+		}
 		c.mu.Unlock()
 		_ = c.conn.Close()
 		if up != nil {
 			_ = up.conn.Close()
 		}
-		if busy != nil {
+		if busy != nil && !completed {
 			c.gw.pool.release(busy, false)
 		}
 	})
@@ -901,11 +942,17 @@ func (c *gatewayClient) forwardResponse(req *http.Request, resp *http.Response, 
 	removeHopByHop(headers, upgradeAccepted)
 	chunked := headerHasToken(resp.TransferEncoding, "chunked")
 	hasBody := responseHasBody(resp, req.Method)
+	streamed := isStreamedResponse(resp)
 	if chunked && !upgradeAccepted {
 		headers.Set("Transfer-Encoding", "chunked")
 	}
 	if resp.Close && !upgradeAccepted {
 		headers.Set("Connection", "close")
+	}
+	// When the answer carries no body bytes, the header flush completes it, so
+	// mark it done before that flush; otherwise the body's final flush does.
+	if !hasBody || (!upgradeAccepted && !chunked && !streamed && resp.ContentLength == 0) {
+		c.markResponseDone()
 	}
 
 	w := bufio.NewWriter(c.conn)
@@ -928,12 +975,11 @@ func (c *gatewayClient) forwardResponse(req *http.Request, resp *http.Response, 
 		_ = resp.Body.Close()
 		return nil
 	}
-	streamed := isStreamedResponse(resp)
 	buffer := streamed && c.gw.bufferOn()
 	if streamed {
 		c.beginStream()
 	}
-	err := c.copyResponseBody(w, resp.Body, chunked, streamed, buffer)
+	err := c.copyResponseBody(w, resp.Body, resp.ContentLength, chunked, streamed, buffer)
 	if streamed {
 		c.endStream()
 	}
@@ -962,7 +1008,7 @@ func (c *gatewayClient) forwardInterim(resp *http.Response) error {
 	return resp.Body.Close()
 }
 
-func (c *gatewayClient) copyResponseBody(w *bufio.Writer, body io.Reader, chunked, streamed, buffer bool) error {
+func (c *gatewayClient) copyResponseBody(w *bufio.Writer, body io.Reader, contentLength int64, chunked, streamed, buffer bool) error {
 	var sink gatewayBodySink = &gatewayRawSink{w: w}
 	if chunked {
 		sink = &gatewayChunkSink{w: w}
@@ -971,6 +1017,7 @@ func (c *gatewayClient) copyResponseBody(w *bufio.Writer, body io.Reader, chunke
 		sink = &gatewayBufferSink{inner: sink}
 	}
 	buf := make([]byte, gatewayReadChunk)
+	remaining := contentLength
 	for {
 		if !c.gate.wait() {
 			return errGatewayClosed
@@ -980,11 +1027,20 @@ func (c *gatewayClient) copyResponseBody(w *bufio.Writer, body io.Reader, chunke
 			if !c.gate.wait() {
 				return errGatewayClosed
 			}
+			// A Content-Length body is whole once its last byte is written,
+			// which the client may see at this flush before the loop reads EOF;
+			// mark it done before that flush unless the buffer holds bytes back.
+			if !buffer && remaining >= 0 && int64(n) >= remaining {
+				c.markResponseDone()
+			}
 			if werr := sink.write(buf[:n]); werr != nil {
 				return werr
 			}
 			if werr := w.Flush(); werr != nil {
 				return werr
+			}
+			if remaining >= 0 {
+				remaining -= int64(n)
 			}
 			if streamed {
 				c.noteStreamBytes()
@@ -997,6 +1053,9 @@ func (c *gatewayClient) copyResponseBody(w *bufio.Writer, body io.Reader, chunke
 			return err
 		}
 	}
+	// Finishing completes a chunked answer or flushes the bytes a buffer held
+	// back, so mark it done before that flush too.
+	c.markResponseDone()
 	if ferr := sink.finish(); ferr != nil {
 		return ferr
 	}

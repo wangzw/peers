@@ -49,6 +49,13 @@ func gatewayTestStartUpstream(t *testing.T, handler http.HandlerFunc) *gatewayTe
 // the authority its leaf was issued from.
 func gatewayTestStart(t *testing.T, upstream, header string) (*Gateway, *TestCA) {
 	t.Helper()
+	return gatewayTestStartWithConfig(t, GatewayConfig{Upstream: upstream, Header: header})
+}
+
+// gatewayTestStartWithConfig issues a gateway leaf and starts a gateway from
+// cfg, filling in the listen address and certificate.
+func gatewayTestStartWithConfig(t *testing.T, cfg GatewayConfig) (*Gateway, *TestCA) {
+	t.Helper()
 	ca, err := NewTestCA()
 	if err != nil {
 		t.Fatalf("creating the test authority: %v", err)
@@ -57,13 +64,10 @@ func gatewayTestStart(t *testing.T, upstream, header string) (*Gateway, *TestCA)
 	if err != nil {
 		t.Fatalf("issuing the gateway certificate: %v", err)
 	}
-	gw, err := StartGateway(GatewayConfig{
-		Listen:   "127.0.0.1:0",
-		Upstream: upstream,
-		CertPEM:  leaf.CertPEM,
-		KeyPEM:   leaf.KeyPEM,
-		Header:   header,
-	})
+	cfg.Listen = "127.0.0.1:0"
+	cfg.CertPEM = leaf.CertPEM
+	cfg.KeyPEM = leaf.KeyPEM
+	gw, err := StartGateway(cfg)
 	if err != nil {
 		t.Fatalf("starting the gateway: %v", err)
 	}
@@ -1614,6 +1618,46 @@ func TestGatewayPoolKeepsIdleAfterClientClose(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if got := up.closed.Load(); got != 0 {
 		t.Fatalf("closing a client connection between requests closed %d pooled connection(s)", got)
+	}
+}
+
+func TestGatewayPoolKeepsIdleAfterClientCloseDuringHandoff(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	})
+	handedOff := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	gw, ca := gatewayTestStartWithConfig(t, GatewayConfig{
+		Upstream: up.Listener.Addr().String(),
+		// Hold the serve loop after it handed the answer to the client and
+		// before it stops the client watcher, so the close below lands in the
+		// window a spread-out close races into on a loaded runner.
+		AfterResponse: func() {
+			once.Do(func() {
+				close(handedOff)
+				<-release
+			})
+		},
+	})
+	gw.PoolUpstream(3)
+	cfg := gatewayTestClientConfig(t, ca)
+
+	conn, br := gatewayTestDial(t, gw.Addr(), cfg)
+	gatewayTestSend(t, conn, br, "GET", "/warm", "", nil)
+	select {
+	case <-handedOff:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the gateway did not hand the answer to its client")
+	}
+	_ = conn.Close()
+	// Let the close watcher see the close while the serve loop still holds at
+	// the handoff, with margin over its tick on a loaded runner.
+	time.Sleep(500 * time.Millisecond)
+	close(release)
+	time.Sleep(200 * time.Millisecond)
+	if got := up.closed.Load(); got != 0 {
+		t.Fatalf("closing a client connection during the handoff closed %d pooled connection(s)", got)
 	}
 }
 
