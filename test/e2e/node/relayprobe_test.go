@@ -465,6 +465,46 @@ func corruptRelayProbeLeaf(t *testing.T, leaf Leaf) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: parsed}
 }
 
+// TestRelayProbeWithoutASystemBundle checks a probe on a host with no system
+// bundle file, as macOS is: with the self-signed control it verifies a
+// self-signed relay, and without the control it reports the verification
+// failure as its handshake error instead of failing before the dial.
+func TestRelayProbeWithoutASystemBundle(t *testing.T) {
+	leaf, err := SelfSignedLeaf(LeafOptions{Hosts: []string{"127.0.0.1"}})
+	if err != nil {
+		t.Fatalf("node: SelfSignedLeaf: %v", err)
+	}
+	addr := startRelayProbeSelfSigned(t, leaf)
+	redirectRelayProbeRoots(t, "", "")
+
+	t.Run("self-signed control", func(t *testing.T) {
+		result, err := ProbeRelay(context.Background(), RelayProbeSpec{
+			Addr:            addr,
+			TrustSelfSigned: true,
+			Timeout:         5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("ProbeRelay: %v", err)
+		}
+		if result.HandshakeErr != "" {
+			t.Fatalf("handshake error: %s", result.HandshakeErr)
+		}
+	})
+
+	t.Run("without the control", func(t *testing.T) {
+		result, err := ProbeRelay(context.Background(), RelayProbeSpec{
+			Addr:    addr,
+			Timeout: 5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("ProbeRelay: %v", err)
+		}
+		if result.HandshakeErr == "" {
+			t.Fatal("a self-signed relay was verified without the self-signed control")
+		}
+	})
+}
+
 // TestRelayProbeNoALPN checks that NoALPN offers nothing and that the probe
 // otherwise offers http/1.1.
 func TestRelayProbeNoALPN(t *testing.T) {
