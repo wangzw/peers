@@ -198,8 +198,8 @@ A relay MUST store only a hash of each relay API key, never the key itself.
 A relay MUST limit, per relay user, the relay registrations it holds, its concurrent relayed connections, its control-plane connections (`REQ-relay-087`), its registration and dial attempts per minute, its dials to one rendezvous id per minute and the bytes per second it sends, each limit set in the relay's configuration.
 
 - **Acceptance**: For each limit, set a small value in the relay's configuration and exceed it with the keys of one relay user U; for the limits on relayed connections, attempts and dials to one rendezvous id, U's keys are used on the dialing side. Registrations beyond the limit are refused, and that Broker's relay state is registering with a detail naming the limit (`REQ-broker-discovery-022`). Relayed connections, attempts and dials to one rendezvous id beyond the limit are refused with "relay refused: this relay user exceeded a limit", naming the limit and its value (`REQ-relay-016`); dials to one rendezvous id are refused beyond the limit also when nothing is registered under it. Control-plane connections beyond the limit are refused as `REQ-relay-087` specifies. Bytes U's Broker sends beyond the bandwidth limit are slowed to it, and the relayed connection stays open. Another relay user V is unaffected in each case: Brokers holding V's keys register at the relay, and a dial from a Broker holding V's keys to a Broker registered under V's keys is joined.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/userlimits_test.go` `TestREQRelay024_RegistrationLimit`, `TestREQRelay024_RelayedConnectionLimit`, `TestREQRelay024_AttemptsPerMinute`, `TestREQRelay024_DialsPerTargetPerMinute`, `test/e2e/relayreg/admission_test.go` `TestREQRelay087_ControlConnectionsBounded`, `test/e2e/relayreg/bandwidth_test.go` `TestREQRelay066_BandwidthThrottlesAndStaysOpen`
 
 ### REQ-relay-025
 
@@ -214,8 +214,8 @@ A relay MUST bound, each by an item of its configuration, the time from acceptin
 A relay MUST limit the number of open connections and the number of unauthenticated connections it holds, each set in the relay's configuration. When the limit on unauthenticated connections is reached, the relay MUST admit a new connection rather than refuse it, by closing, among the unauthenticated connections it has held for at least one second, one at the least progressed stage, the one that has stayed longest at that stage; it MUST close the new connection only when every unauthenticated connection it holds was accepted less than one second earlier. As a secondary measure, it MUST limit the unauthenticated connections per source.
 
 - **Acceptance**: With `relay.max_connections` reached, a new connection is answered that the relay is full, or closed. Fill every unauthenticated slot with idle connections from many sources through the dial proxy: a Broker then registers and a dialer is joined to it, and the connections closed to make room for them are among the idle ones opened first; no connection is closed to make room within one second of being accepted. With one source above `relay.max_unauthenticated_per_source`, its next connection is closed at once while another source connects.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/connlimits_test.go` `TestREQRelay026_TotalConnections`, `TestREQRelay026_UnauthenticatedEviction`, `TestREQRelay026_UnauthenticatedPerSource`
 
 ### REQ-relay-027
 
@@ -414,8 +414,8 @@ When a relay's refusal of a dial for a limit states a time to wait, the dialer r
 A relay MUST let each per-user limit of `REQ-relay-024`, and the traffic quota and its period (`REQ-relay-099`), be set for a single relay user, in place of the value that applies to the other relay users.
 
 - **Acceptance**: In the relay's configuration set the limit on relay registrations to 2 and, for relay user U, to 1: a second registration under U's keys is refused while two registrations under relay user V's keys succeed. Repeat for each other per-user limit of `REQ-relay-024`: U is held to its own value and V to the value for the other relay users. Once the traffic quota is implemented, repeat for the quota.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/userlimits_test.go` `TestREQRelay054_PerUserOverride`
 
 ### REQ-relay-056
 
@@ -726,32 +726,32 @@ A deadline that belongs to one relay user's request or connection MUST NOT end a
 A dial whose two data connections the relay has not yet joined MUST count against the dialer's relay user's limit on relayed connections and against an allowance of 8 such dials from the dialer's relay user to registrations of any one other relay user, and MUST NOT count against the target's relay user's limit on relayed connections.
 
 - **Acceptance**: (a) V's limit on relayed connections is 32, so the dialer's share of it is 16, and U's limit is 16. A test client of U dials registrations of V's Broker 8 times and opens none of its data connections: U's ninth such dial is refused with "relay refused: this relay user exceeded a limit", naming the pending dials. After the pending dials end, U's dial to V's Broker is joined. (b) V's limit on relayed connections is 4. Test clients of two relay users, U1 and U2, each hold 2 pending dials to V's Broker and open none of their data connections: a dial from a Broker of a third relay user W to V's Broker is still joined.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/admission_test.go` `TestREQRelay085_PendingDialsChargedToDialer`
 
 ### REQ-relay-086
 
 The dials from one dialer's relay user to registrations of one other relay user whose two data connections the relay has not yet joined, together with that dialer's relay user's relayed connections to them during the first 20 seconds after the relay joins their two data connections, MUST NOT exceed half of that other relay user's limit on relayed connections, rounded down and at least 1. The relay MUST check this share when it receives a dial, and MUST refuse a dial beyond it with "relay refused: this relay user exceeded a limit", naming the share of one relay user's relayed connections and stating no value; it MUST NOT refuse the join of a dial's two data connections for the share. Dials to registrations of the dialer's own relay user MUST NOT count toward the share.
 
 - **Acceptance**: V's limit on relayed connections is 8 and U's is 32. A test client of U dials registrations of V's Broker four times and opens none of the data connections: its fifth dial is refused with "relay refused: this relay user exceeded a limit", naming the share and no value. After those dials end, the test client dials V's Broker four times, opens both data connections through to the join each time and then sends nothing: a fifth dial made while the four are joined is refused the same way, while a Broker of relay user W dials V's Broker and is joined. A test client of U dials a registration of U's own Broker six times within 20 seconds and opens both data connections each time: all six are joined. Six Brokers holding U's keys pair with V's Broker through the relay, four of them at once and the other two more than 20 seconds after the fourth join, each end-to-end handshake completing: all six relayed connections are joined and stay up.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/admission_test.go` `TestREQRelay086_DialerShareOfTargetLimit`
 
 ### REQ-relay-087
 
 A relay MUST limit, per relay user, the connections whose latest request authenticated with one of that user's relay API keys, to a limit set in its configuration, refusing a request beyond it with the name of that limit. A connection from an address in `relay.trusted_gateways` MUST count against that limit only while it carries an open registration stream or a request in flight, so that idle connections a gateway keeps for reuse are charged to no relay user. The relay MUST close the connection after every answer that refuses a credential or a permission (401, 403), names nothing the caller may act on (404), refuses for a rate or connection limit (429), or is given before the request authenticated, and MUST count an accept or decline of a dial that does not exist or is not the caller's as an attempt of the caller's relay user.
 
 - **Acceptance**: With `limits.control_connections` 4 for relay user U, a test client of U opens five connections, each sending one `GET /v2/me` and staying open: the fifth request is refused, naming the limit on control-plane connections, and its connection is closed, while the other four stay open. A keepalive for a registration id that does not exist is answered and its connection closed. Accepts of random dial ids beyond `limits.attempts_per_minute` within one minute are refused as attempts. A request with an unsupported method sent before any credential is answered and its connection closed. Behind a test gateway listed in `relay.trusted_gateways` that spreads requests over a pool of 20 upstream connections and keeps them open, a Broker of U with one registration and `limits.control_connections` 4 sends its keepalives over many of these connections for 5 minutes: no request is refused for the limit on control-plane connections. Throughout, a Broker of relay user V registers at the relay and is joined by a dialer of V.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/admission_test.go` `TestREQRelay087_ControlConnectionsBounded`
 
 ### REQ-relay-088
 
 While more than half of the relay's unauthenticated slots are in use, the relay MUST shorten the time it allows an unauthenticated connection to send its first complete request, linearly with occupancy, down to one fifth of `relay.handshake_timeout`, and at least one second, when every slot is in use.
 
 - **Acceptance**: With `relay.handshake_timeout` 10 seconds and `relay.max_unauthenticated` 100: with 40 idle connections held, a further idle connection is closed 10 seconds after it opened; with 100 held, every idle connection is closed within 2 seconds of the moment all slots filled.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/connlimits_test.go` `TestREQRelay088_DeadlinesShortenUnderPressure`
 
 ### REQ-relay-089
 
@@ -766,8 +766,8 @@ A relay MUST take the source of a connection from the header `relay.client_addre
 A relay MUST limit the relayed connections it carries in total, pending dials included, to `relay.max_relayed_connections`, and refuse a dial beyond it with the reason that the relay is full.
 
 - **Acceptance**: With `relay.max_relayed_connections` 2 and two relayed links up between Brokers of other relay users, a third pairing through the relay fails with "relay is full", naming no relay user, and both links stay up.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/admission_test.go` `TestREQRelay090_RelayFull`
 
 ### REQ-relay-091
 
@@ -790,16 +790,16 @@ Against its bandwidth limits, a relay MUST charge each message a relayed connect
 With no per-user limits in its configuration, a relay MUST allow each relay user at most 32 relayed connections, at most 1 MiB of bytes sent per second, at most 600 registration and dial attempts per minute and at most 120 dials per minute to one rendezvous id. These rates MUST admit the redials of a Broker that re-establishes links with several peers through the relay at `link.reconnect_min` while each peer is reconnecting.
 
 - **Acceptance**: With the default configuration, relay user U holds 32 relayed connections, reached without meeting the share of one target relay user's limit or the allowance of pending dials, by spreading the dials over several target relay users, or by completing the handshakes of dials to one target more than 20 seconds apart; the 33rd dial is refused, naming the limit and the value 32. A single transfer from a Broker of U proceeds at no more than 1 MiB/s. A test client of U dials one rendezvous id 121 times within one minute: the 121st dial is refused, naming the limit on dials to one rendezvous id and the value 120. A Broker of U is linked through the relay with three peers whose Brokers are registered there; stop the three peer Brokers, keep `link.reconnect_min` at `1s` and `link.reconnect_grace` at `2m`: during the grace period no dial of U's Broker is refused for a limit, and each peer Broker started again within it is linked again at the next redial.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/admission_test.go` `TestREQRelay093_DefaultLimits`
 
 ### REQ-relay-094
 
 A relayed connection whose dialer and target authenticated as the same relay user MUST count twice against that relay user's limit on relayed connections once its data connections are joined.
 
 - **Acceptance**: With relay user U's limit on relayed connections at 4, test clients of U dial a registration of U twice and both are joined; a third such dial is refused, naming the limit.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/admission_test.go` `TestREQRelay094_SelfDialCountsTwice`
 
 ### REQ-relay-103
 

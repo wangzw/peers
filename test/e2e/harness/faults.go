@@ -606,6 +606,18 @@ func (c *Cluster) ConnAlive(t testing.TB, node, id string) bool {
 	return res.Alive
 }
 
+// ConnClosed reports whether the connection OpenConn made has been closed by
+// its peer, without writing to it.
+func (c *Cluster) ConnClosed(t testing.TB, node, id string) bool {
+	t.Helper()
+	res, err := c.control(node).ConnClosed(context.Background(), ctl.ConnAliveRequest{ID: id})
+	if err != nil {
+		t.Fatalf("harness: node %s: checking whether connection %s closed: %v", node, id, err)
+		return false
+	}
+	return res.Closed
+}
+
 // WriteConn writes data on the connection OpenConn made.
 func (c *Cluster) WriteConn(t testing.TB, node, id string, data []byte) {
 	t.Helper()
