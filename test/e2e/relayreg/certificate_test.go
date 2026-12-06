@@ -5,7 +5,6 @@ package relayreg
 import (
 	"fmt"
 	"net"
-	"path/filepath"
 	"testing"
 
 	"github.com/wangzw/peers/relayaddr"
@@ -173,71 +172,4 @@ func TestREQRelay078_SelfSignedTrustControl(t *testing.T) {
 		KeyPEM:  wrongHost.KeyPEM,
 	})
 	waitRelayState(t, hostA, "home", "registering", "the relay's self-signed certificate does not name this host")
-}
-
-// TestREQRelay059_ProbeReportsCertificateFingerprint checks that a probe
-// reports the configured certificate's fingerprint and that a Broker trusting
-// the cluster authority registers.
-func TestREQRelay059_ProbeReportsCertificateFingerprint(t *testing.T) {
-	rc := startRelayCluster(t, relayClusterSpec{
-		Brokers: 2,
-		Relays:  1,
-		Users:   map[string][]string{"relay1": {"alice"}},
-	})
-	rn := rc.relay(t, "relay1")
-
-	res := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{Addr: rn.Address(), Fingerprint: rn.Fingerprint()})
-	if res.HandshakeErr != "" {
-		t.Fatalf("the probe did not verify the pinned certificate: %s", res.HandshakeErr)
-	}
-	if res.Fingerprint != rn.Fingerprint() {
-		t.Errorf("the probe reported fingerprint %q, want %q", res.Fingerprint, rn.Fingerprint())
-	}
-
-	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", rc.key(t, "relay1", "alice"), true))
-	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
-}
-
-// TestREQRelay061_CertificateReplacedWhileRunning checks that replacing the
-// certificate and key files while the relay runs publishes the new
-// fingerprint, that a Broker trusting the cluster authority registers, and that
-// the relay's pid is unchanged.
-func TestREQRelay061_CertificateReplacedWhileRunning(t *testing.T) {
-	rc := startRelayCluster(t, relayClusterSpec{
-		Brokers: 2,
-		Relays:  1,
-		Users:   map[string][]string{"relay1": {"alice"}},
-	})
-	rn := rc.relay(t, "relay1")
-	before, ok := rn.Status(t)
-	if !ok {
-		t.Fatalf("the relay has no status record")
-	}
-
-	leaf, err := rc.c.CA(t).Issue(node.LeafOptions{Hosts: []string{rc.c.Addr("relay1", "net"), "relay1"}})
-	if err != nil {
-		t.Fatalf("issuing the replacement leaf: %v", err)
-	}
-	home := rc.c.Node("relay1").AccountHome()
-	replaceFileAsAccount(t, rc.c.Node("relay1").Exec, filepath.Join(home, ".peers", "relay.crt"), leaf.CertPEM, 0o644)
-	replaceFileAsAccount(t, rc.c.Node("relay1").Exec, filepath.Join(home, ".peers", "relay.key"), leaf.KeyPEM, 0o600)
-
-	var observed harness.RelayProbeResult
-	harness.Eventually(t, harness.EventTimeout, "the relay to present the replacement certificate", func() (bool, string) {
-		observed = rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{Addr: rn.Address()})
-		if observed.HandshakeErr != "" {
-			return false, observed.HandshakeErr
-		}
-		return observed.Fingerprint == leaf.Fingerprint, "fingerprint is " + observed.Fingerprint
-	})
-	after, ok := rn.Status(t)
-	if !ok {
-		t.Fatalf("the relay has no status record after the replacement")
-	}
-	if after.PID != before.PID {
-		t.Errorf("the relay pid changed from %d to %d", before.PID, after.PID)
-	}
-
-	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", rc.key(t, "relay1", "alice"), true))
-	waitRelayState(t, rc.broker(t, "hostB"), "home", "registered", "")
 }

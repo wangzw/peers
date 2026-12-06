@@ -46,6 +46,11 @@ type relayClusterSpec struct {
 	// NoTrust skips trusting the cluster's test certificate authority on the
 	// Broker nodes.
 	NoTrust bool
+	// RelayMode runs the relay nodes in this mode; the zero value is the
+	// gateway. In self-signed mode a UserEntries entry defaults to not
+	// trusting the self-signed certificate, while a RelayNode.Entry defaults
+	// to trusting it.
+	RelayMode harness.RelayMode
 }
 
 // unissuedKey is a relay API key of the valid form that no relay issues, for a
@@ -78,7 +83,11 @@ type relayCluster struct {
 func startRelayCluster(t *testing.T, spec relayClusterSpec) *relayCluster {
 	t.Helper()
 	t.Parallel()
-	c := harness.Up(t, harness.TopoRelay(spec.Brokers, spec.Relays))
+	topology := harness.TopoRelay(spec.Brokers, spec.Relays)
+	if spec.RelayMode == harness.RelayModeSelfSigned {
+		topology = harness.TopoRelaySelfSigned(spec.Brokers, spec.Relays)
+	}
+	c := harness.Up(t, topology)
 
 	rc := &relayCluster{
 		c:       c,
