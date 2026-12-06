@@ -1,12 +1,14 @@
-# Tests change no network configuration, capture no packets and use root only where a requirement says so
+# Tests change no network configuration, capture no packets, assume neither sudo nor their account, and use root only where a requirement says so
 
 ## Context
 
-Tests in this project run on a developer's machine, on a CI runner, and inside containers that the end-to-end harness starts through docker compose. Fault, address-change and byte-recording scenarios are most easily built with network changes and packet capture: `iptables` and `ip6tables` rules refuse, drop or count packets and rewrite addresses; `ss -K` ends a connection; routes, interface addresses, links and `sysctl` values change; `tcpdump` captures packets. Setup steps reach for root through `sudo` or a root shell in a container where the product needs none. The network changes and packet captures are made inside containers, and the system containers run their tests as root and switch identity with `setpriv`. Outside containers, setup steps reach for root through `sudo` in `make test-root`, in macOS unit tests that re-execute themselves as root or edit the local directory service, in the launchd end-to-end tests, and in the real-session probes on a CI runner.
+Tests in this project run on a developer's machine under whatever account the developer uses, root included, on CI runners, and inside containers that the end-to-end harness starts through docker compose. Fault, address-change and byte-recording scenarios are most easily built with network changes and packet capture: `iptables` and `ip6tables` rules refuse, drop or count packets and rewrite addresses; `ss -K` ends a connection; routes, interface addresses, links and `sysctl` values change; `tcpdump` captures packets. Setup steps most easily reach for root through `sudo`, or through a root shell in a container, where the product needs none.
 
 These tools reach beyond the test that uses them. Changing network configuration needs `CAP_NET_ADMIN`, and on a developer's machine or CI runner the change outlives the run; a privileged system container's root reaches the host, whose cgroup tree the container mounts read-write. Packet capture needs `CAP_NET_RAW` and records traffic that is not the test's own. Root held for a purpose other than the product's own behaviour lets a test exercise paths no requirement describes.
 
-Some behaviour does need root, because the product requires it: a [system Broker](../glossary.md) and a system-level [relay](../glossary.md) service run as root, and the system Broker decides a caller's permission in a check process that runs as root. A test that needs a network change, or root the product itself does not need, depends on that privilege wherever it runs, a container included.
+A test that obtains root itself behaves differently from machine to machine. Where `sudo` asks for a password the test waits or fails; where sudo needs no password, as on GitHub-hosted runners, it acts as root although an ordinary account started the run; where sudo is missing it fails. A test that depends on not running as root, such as one that observes a permission denial, fails when the suite runs as root, and a test that picks its account from `SUDO_UID` or `SUDO_USER` depends on how it was started. Which account runs a test is decided by whoever starts it.
+
+Some behaviour does need root, because the product requires it: a [system Broker](../glossary.md) and a system-level [relay](../glossary.md) service run as root, and the system Broker decides a caller's permission in a check process that runs as root. Some product behaviour itself runs `sudo`: the install script and `peers uninstall` re-execute through sudo when an ordinary account asks for a system-level action. A test that needs a network change, or root the product itself does not need, depends on that privilege wherever it runs, a container included.
 
 ## Options Considered
 
@@ -28,9 +30,21 @@ Every run uses rootless Docker, or a virtual machine whose network and disk stat
 
 **Rejected**: both change where a network change or root takes effect, not whether a test depends on one, which Context rules out inside containers too.
 
-### Adopt rules that keep network configuration, packet capture and root out of every test
+### Let a test obtain root through sudo behind a requirement marker
 
-Every test, together with the harness helpers and the compose files, Dockerfiles and CI steps that run it, follows rules that forbid network changes and packet capture and confine root to behaviour a requirement says runs as root.
+A test that exercises behaviour a requirement says runs as root calls `sudo -n` itself, and a marker naming the requirement exempts the call.
+
+**Rejected**: whether such a test runs, fails or waits depends on the sudo configuration of the machine, not on who started the run. On a machine where sudo needs no password a run started by an ordinary account acts as root; on one where it does, the test fails instead of reporting that it did not run. Product paths that run sudo would also be exercised against the real machine's sudo.
+
+### Run the whole suite as root
+
+CI and developers run every test as root, so a test that needs root needs no escalation.
+
+**Rejected**: most behaviour under test is an ordinary account's, and a permission denial or an ownership check cannot be observed as root. Root would become the default of every test rather than a privilege confined to the behaviour a requirement describes. Running the ordinary suites a second time as root inside a container, beside their run as an ordinary account, is not this option: it leaves the ordinary account as the default and checks that a test needing no privilege passes under any account, root included, as Decision requires.
+
+### Keep network configuration and packet capture out of every test, and take root only from whoever starts it
+
+Every test, together with the harness helpers and the compose files, Dockerfiles and CI steps that run it, follows rules that forbid network changes and packet capture, never escalates privilege itself, and confines root to behaviour a requirement says runs as root.
 
 **Adopted**; see Decision.
 
@@ -40,20 +54,27 @@ Adopt the following rules, for every test of the project together with the harne
 
 - No test changes network configuration on the machine that runs it or inside a container, such as an `iptables`, `ip6tables`, `nft`, `tc` or `sysctl` change, a change through `ip route`, `ip addr` or `ip link`, or `ss -K`.
 - No test captures packets.
-- Root or `sudo` is used, on the machine that runs the test or inside a container, only to exercise behaviour that a requirement in the [requirements documentation](../prd/README.md) explicitly says runs as root, and every such use names that requirement. The test process of a system container, which runs as root and drops to the accounts the system Broker under test serves, counts as behaviour a requirement says runs as root.
+- A test assumes neither that sudo is available nor which account runs it. An ordinary test needs no privilege and passes under any account, root included; a test whose behaviour can only be observed from an unprivileged account skips with a stated reason when run as root; no test picks its account from how it was started.
+- No test, helper or harness code calls `sudo`, `su`, `doas`, `runuser`, `pkexec`, `setpriv`, `gosu`, `su-exec` or `nsenter`. A test that needs root on the machine that runs it runs only when a privileged account starts it from outside, and otherwise skips its whole package before any setup with one line that says how to start it; its steps that must run as an ordinary account drop privileges to an account the run names.
+- Root, started from outside or inside a container the test starts, is used only to exercise behaviour that a requirement in the [requirements documentation](../prd/README.md) explicitly says runs as root, and every such use names that requirement. Root inside a container the test starts is not privilege on the machine that runs the test. The test process of a system container, which runs as root and drops to the accounts the system Broker under test serves, counts as behaviour a requirement says runs as root.
+- Product behaviour that itself runs sudo is exercised inside a container the test starts, whose image installs sudo and its sudoers entries; a scenario in which an administrator ran a command through sudo starts the command as root in that container with the environment sudo would set.
 - Creating docker containers, and the networks docker creates for them from compose definitions, is allowed.
 - A scenario that relied on a network change is rebuilt with test tools, product injection points and mocks; a product injection point exists only in a test build and is absent from a release build.
 
-The rules are enforced by checks in `make lint`.
+The rules are enforced by checks in `make lint`, and a call of a sudo-family program has no exemption.
 
 ## Consequences
 
-An end-to-end scenario that needs a fault, recorded bytes or a given address view takes it from a test tool, a product injection point or a mock.
+An end-to-end scenario that needs a fault, recorded bytes or a given address view takes it from a test tool, a product injection point or a mock. Whoever starts a run decides its privilege: a run by an ordinary account skips the root suites and says how to start them, and a run started as root executes them.
 
 **Costs accepted:**
 
 - The container end-to-end tests do not cover the product's own dialing path; that path is covered by the local-host end-to-end tests and the unit tests.
-- The macOS system Broker tests keep root behind a requirement, because real launchd needs root and no container holds it.
+- The macOS system Broker tests keep root behind a requirement, because real launchd needs root and no container holds it; they run only where CI or a person starts them as root.
+- The macOS system Broker tests create and remove, as root, the local accounts and groups their requirement scenarios need, because macOS has no image to provide them; they do so only behind their refusal to run outside CI and remove them in their own cleanup.
+- A suite that needs root reports success with a skip line, not a failure, when an ordinary account starts it, so a CI job that loses its root start passes without running the suite.
+- Product paths that run sudo are covered only inside containers, through the image's sudo, not against a developer's or CI runner's sudo.
+- A test that observes a permission denial does not run when the suite runs as root.
 - A root test cannot be added before a requirement says the behaviour it exercises runs as root.
 
 ## Invalidation Conditions
