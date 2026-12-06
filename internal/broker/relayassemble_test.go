@@ -3,6 +3,8 @@ package broker
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base32"
 	"errors"
 	"io"
 	"log/slog"
@@ -99,6 +101,20 @@ type testAddr string
 
 func (testAddr) Network() string  { return "tcp" }
 func (a testAddr) String() string { return string(a) }
+
+// rendezvousID derives the id for a canonical relay address and fingerprint.
+// broker tests may not import relayaddr (the dependency graph forbids it), so
+// the wire format is computed here.
+func rendezvousID(address string, fp [32]byte) string {
+	h := sha256.New()
+	h.Write([]byte("peers relay rendezvous v1"))
+	h.Write([]byte{0})
+	h.Write([]byte(address))
+	h.Write([]byte{0})
+	h.Write(fp[:])
+	encoding := base32.NewEncoding("0123456789abcdefghjkmnpqrstvwxyz").WithPadding(base32.NoPadding)
+	return encoding.EncodeToString(h.Sum(nil)[:20])
+}
 
 func relayAssemblerFixture(t *testing.T) (*fakeConfig, *Deps, *syncBuffer, *Assembly) {
 	t.Helper()
@@ -469,18 +485,33 @@ func TestRelayAssemblerRegistersWithVersion(t *testing.T) {
 		opts.RootCAs = relay.RootCAs()
 		return relayclient.New(opts)
 	}
-	if _, err := a.Assemble(context.Background(), cfg, deps, asm); err != nil {
+	comps, err := a.Assemble(context.Background(), cfg, deps, asm)
+	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
-	client, ok := deps.Relays.(*relayclient.Client)
+	if len(comps) != 1 {
+		t.Fatalf("Assemble returned %d components, want 1", len(comps))
+	}
+	rc, ok := comps[0].(*relayComponent)
 	if !ok {
-		t.Fatalf("Deps.Relays is %T, want the constructed *relayclient.Client", deps.Relays)
+		t.Fatalf("component is %T, want *relayComponent", comps[0])
 	}
-	t.Cleanup(client.Close)
-	client.Start()
-
-	reqs := relay.WaitRequests(t, 1)
-	if got := reqs[0].Header.Get("User-Agent"); got != "peers/test-1" {
-		t.Fatalf("User-Agent = %q, want peers/test-1", got)
+	t.Cleanup(rc.Stop)
+	// Drive the component's own startup: it starts the client only once both
+	// AfterReady and the listen bound are reported.
+	if err := rc.AfterReady(context.Background()); err != nil {
+		t.Fatalf("AfterReady: %v", err)
 	}
+	rc.listenBound("127.0.0.1:0")
+	id := rendezvousID(relay.Addr(), a.identity.Fingerprint())
+	relay.WaitRegistered(t, id)
+	for _, req := range relay.Requests() {
+		if req.Method == "POST" && req.Path == "/v2/registrations" {
+			if got := req.Header.Get("User-Agent"); got != "peers/test-1" {
+				t.Fatalf("registration User-Agent = %q, want peers/test-1", got)
+			}
+			return
+		}
+	}
+	t.Fatal("no registration request reached the relay")
 }
