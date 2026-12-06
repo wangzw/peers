@@ -317,9 +317,15 @@ func expandInputDirs(inputs []string) ([]string, error) {
 	seen := make(map[string]bool)
 	var out []string
 	for _, input := range inputs {
-		st, err := os.Stat(input)
+		st, err := os.Lstat(input)
 		if err != nil {
 			return nil, fmt.Errorf("-i directory %s: %v", input, err)
+		}
+		// scanCovdata walks with WalkDir, which does not follow a symbolic link
+		// at the root, so a link would otherwise be reported as holding no
+		// covdata.
+		if st.Mode()&os.ModeSymlink != 0 {
+			return nil, fmt.Errorf("-i directory %s is a symbolic link; coverreport does not follow it, name the directory it points to", input)
 		}
 		if !st.IsDir() {
 			return nil, fmt.Errorf("-i path %s is not a directory", input)

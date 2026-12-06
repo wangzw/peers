@@ -393,8 +393,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 1
       # A single directory path publishes its contents at the artifact root,
-      # so the download leaves plain covdata under coverage-e2e-<shard> rather
-      # than a second e2e/ level.
+      # so the download leaves the host's covdata at coverage-e2e-<shard> and
+      # each container's counters in a service directory one level below it,
+      # rather than a second e2e/ level.
       - name: Upload the end-to-end coverage
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -423,11 +424,13 @@ jobs:
           cache: true
       # Download leaves one directory per artifact, named after it: coverage-test
       # holds unit/ and testenv/ below it once extracted, and each e2e shard's
-      # counters sit directly in coverage-e2e-<shard>. skip-decompress keeps the
-      # action's unzip path, which emits the DEP0005 Buffer() deprecation, out
-      # of the log; the report step extracts each archive itself. The report
-      # step derives its input list from these directories, so a shard added to
-      # the e2e matrix needs no change here.
+      # host counters sit directly in coverage-e2e-<shard> while its container
+      # counters sit in a service directory one level below that. skip-decompress
+      # keeps the action's unzip path, which emits the DEP0005 Buffer()
+      # deprecation, out of the log; the report step extracts each archive
+      # itself. The report step names the rounds and every shard directory, and
+      # coverreport recurses into each one, so a shard added to the e2e matrix
+      # needs no change here.
       - name: Download the coverage data
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -481,12 +484,6 @@ jobs:
               exit 1
             fi
           done
-          dirs="$(find "$cover" -mindepth 2 -maxdepth 3 -type f \
-            \( -name 'covmeta.*' -o -name 'covcounters.*' \) -printf '%h\n' | sort -u)"
-          if [ -z "$dirs" ]; then
-            echo "::error::no coverage data under $cover"
-            exit 1
-          fi
           for artifact in "$cover"/coverage-*/; do
             artifact="${artifact%/}"
             if [ -z "$(counters "$artifact")" ]; then
@@ -494,10 +491,24 @@ jobs:
               exit 1
             fi
           done
-          inputs=""
-          while IFS= read -r dir; do
-            inputs="${inputs:+$inputs }${dir#"$cover"/}"
-          done <<< "$dirs"
+          # Name each round and each shard directory as a whole and let
+          # coverreport recurse into the service directories. Naming the
+          # service directories here instead would reject a shard whose
+          # container was killed after writing covmeta but before writing
+          # covcounters, while make cover-check, which names the whole e2e
+          # tree, accepts the same layout.
+          inputs="coverage-test/unit coverage-test/testenv"
+          shards=0
+          for shard in "$cover"/coverage-e2e-*/; do
+            shard="${shard%/}"
+            [ -d "$shard" ] || continue
+            shards=$((shards + 1))
+            inputs="$inputs $(basename "$shard")"
+          done
+          if [ "$shards" -eq 0 ]; then
+            echo "::error::no coverage-e2e-<shard> directory under $cover"
+            exit 1
+          fi
           make cover-check \
             COVER_DIR="$cover" \
             COVER_FORMAT=markdown \
