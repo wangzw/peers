@@ -88,7 +88,7 @@ sudo peers update
 
 该级别的中继服务随 Broker 服务一起更新。当中继的配置设置了 `relay.address` 时，命令按新版本的格式重写该级别的中继服务定义。正在运行的中继服务在 Broker 服务之后重启，并且必须通过状态记录报出新版本，更新才算成功；已停止的中继服务保持停止，下次启动时运行新版本。后续步骤失败时，回滚会恢复中继服务定义，并再次重启它重启过的中继服务。该级别没有中继服务定义时，更新与以前完全相同。
 
-如果中继来自一个说中继协议版本 1 的发行版，也就是 v0.8.0 及更早的版本，更新照常完成，Broker 服务运行新发行版。中继服务被重启并运行新发行版，但不提供任何服务：它的配置没有设置 `relay.address`，新发行版的中继处于等待状态。新发行版在设置 `relay.address` 后会拒绝的键，例如低于 `relay.max_unauthenticated` 的 `relay.max_connections`，以及它会拒绝的配置文件的组或模式，都不会让中继停下，只会出现在同一条警告里。更新不停止、不禁用、也不迁移任何东西：中继的服务定义、配置文件、用户与密钥文件，连同它们的属主和模式，都保持原样；系统级也不会创建中继账户。中继在输出里的那一行仍是通常的 `Restarted the <level>-level relay service; it runs peers <latest>.`，随后 `[sudo ]peers service status --relay` 显示：
+如果中继来自一个说中继协议版本 1 的发行版，也就是 v0.8.0 及更早的版本，更新照常完成，Broker 服务运行新发行版。中继服务被重启并运行新发行版，但不提供任何服务：它的配置没有设置 `relay.address`，新发行版的中继处于等待状态。新发行版在设置 `relay.address` 后会拒绝的键，例如低于 `relay.max_unauthenticated` 的 `relay.max_connections`，不会让中继停下，只会出现在同一条警告里。版本 1 的中继留下的配置文件正是本版本在等待状态下接受的状态：用户级为账户所有、权限 `0600`，系统级为 root 所有、权限 `0600`；所以警告不为它写组或权限项，安装会把它交给中继服务所用的组与权限。更新不停止、不禁用、也不迁移任何东西：中继的服务定义、配置文件、用户与密钥文件，连同它们的属主和模式，都保持原样；系统级也不会创建中继账户。中继在输出里的那一行仍是通常的 `Restarted the <level>-level relay service; it runs peers <latest>.`，随后 `[sudo ]peers service status --relay` 显示：
 
 ```text
 Relay service, <level> level

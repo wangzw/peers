@@ -1685,6 +1685,112 @@ func TestRunHoldsAsRelayAccount(t *testing.T) {
 	})
 }
 
+// TestRunHoldsSystemAdoptedConfig checks the address_not_set warning of a
+// system-level relay holding without relay.address. The configuration file the
+// installation adopts, root's with mode 0600, and one that already satisfies
+// the full rule, root with the relay group and mode 0640, carry no group or
+// mode item. Another state names the file's owner, group and mode and the state
+// to reach before the installation, root's with mode 0600, and not the relay
+// group as one the operator must give the file.
+func TestRunHoldsSystemAdoptedConfig(t *testing.T) {
+	const relayUID, relayGID = 997, 998
+	previousEuid := geteuid
+	geteuid = func() int { return relayUID }
+	t.Cleanup(func() { geteuid = previousEuid })
+
+	// newHolding holds a system-level relay whose configuration file appears as
+	// root's with fileGID and mode.
+	newHolding := func(t *testing.T, mode os.FileMode, fileGID uint32, lookup func() (uint32, uint32, error)) (Paths, *holdingRun) {
+		t.Helper()
+		previousLookup := lookupRelayAccountRule
+		lookupRelayAccountRule = lookup
+		t.Cleanup(func() { lookupRelayAccountRule = previousLookup })
+		previousOwner := fileOwner
+		fileOwner = func(info os.FileInfo) (uint32, uint32, os.FileMode, error) {
+			uid, gid, mode, err := statOwner(info)
+			if info.Name() == "relay.yaml" {
+				return 0, fileGID, mode, err
+			}
+			return uid, gid, mode, err
+		}
+		t.Cleanup(func() { fileOwner = previousOwner })
+
+		dir := t.TempDir()
+		paths := Paths{
+			Level:      LevelSystem,
+			ConfigFile: filepath.Join(dir, "relay.yaml"),
+			UsersFile:  filepath.Join(dir, "relay-users.yaml"),
+			DataDir:    filepath.Join(dir, "data"),
+			LockFile:   filepath.Join(dir, "run", "relay.lock"),
+			StatusFile: filepath.Join(dir, "run", "relay-status.json"),
+		}
+		if err := os.MkdirAll(filepath.Dir(paths.LockFile), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(paths.ConfigFile, []byte("relay:\n  tls: off\n"), mode); err != nil {
+			t.Fatal(err)
+		}
+		// WriteFile applies the umask, so set the mode the case names.
+		chmod(t, paths.ConfigFile, mode)
+		return paths, startHoldingRun(t, Options{Paths: paths, Version: "0.9.0-test"}, paths.StatusFile)
+	}
+
+	readMessage := func(t *testing.T, paths Paths) string {
+		t.Helper()
+		st, err := ReadStatus(paths.StatusFile)
+		if err != nil {
+			t.Fatalf("ReadStatus: %v", err)
+		}
+		msg, ok := warningMessage(st.Warnings, "address_not_set")
+		if !ok {
+			t.Fatalf("warnings = %v, want address_not_set", st.Warnings)
+		}
+		return msg
+	}
+
+	noGroup := func() (uint32, uint32, error) { return 0, 0, errors.New("no relay group") }
+	withGroup := func() (uint32, uint32, error) { return relayUID, relayGID, nil }
+
+	t.Run("the installation's root 0600 file has no group or mode item", func(t *testing.T) {
+		paths, h := newHolding(t, 0o600, 1000, noGroup)
+		msg := readMessage(t, paths)
+		for _, want := range []string{paths.ConfigFile, "peers service install --relay"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("warning %q does not name %q", msg, want)
+			}
+		}
+		if strings.Contains(msg, "the group or mode of") || strings.Contains(msg, "chown") {
+			t.Errorf("warning %q names a group or mode item for a file the installation adopts", msg)
+		}
+		h.stop(t)
+	})
+
+	t.Run("a root file with the relay group and mode 0640 has no group or mode item", func(t *testing.T) {
+		paths, h := newHolding(t, 0o640, relayGID, withGroup)
+		msg := readMessage(t, paths)
+		if strings.Contains(msg, "the group or mode of") || strings.Contains(msg, "chown") {
+			t.Errorf("warning %q names a group or mode item for a file that satisfies the full rule", msg)
+		}
+		h.stop(t)
+	})
+
+	t.Run("another state names the reachable state, not a missing group", func(t *testing.T) {
+		paths, h := newHolding(t, 0o644, 1000, noGroup)
+		msg := readMessage(t, paths)
+		for _, want := range []string{paths.ConfigFile, "root:1000", "mode 0644", "owner root and mode 0600", "run chown root "} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("warning %q does not name %q", msg, want)
+			}
+		}
+		for _, forbidden := range []string{"chown root:peers-relay", "needs owner root, group peers-relay"} {
+			if strings.Contains(msg, forbidden) {
+				t.Errorf("warning %q names the missing relay group as the group to give the file", msg)
+			}
+		}
+		h.stop(t)
+	})
+}
+
 // TestEnsureRuntimeDirDarwinCreates0700 checks that the relay creates a missing
 // runtime directory on macOS with mode 0700.
 func TestEnsureRuntimeDirDarwinCreates0700(t *testing.T) {

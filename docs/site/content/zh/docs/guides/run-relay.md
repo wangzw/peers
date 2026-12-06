@@ -22,7 +22,7 @@ description: "运行一台中继，把两个无法直接到达的 Broker 连接�
 peers service install --relay
 ```
 
-用户级安装写入 `~/.peers/relay.yaml` 和 `~/.peers/relay-users.yaml`（属主为该账户，权限 `0600`），并创建 `~/.peers/relay/`（权限 `0700`）。系统级安装写入 `/etc/peers/relay.yaml` 和 `/etc/peers/relay-users.yaml`（属主为 root，属组为中继账户的组 `peers-relay`，权限 `0640`），并创建 `/var/lib/peers-relay/`（属主为中继账户，权限 `0700`）。安装会创建中继账户及其组 `peers-relay`（macOS 上为 `_peers-relay`），除非它们已经存在；已有账户只有在它的用户 id 不为 0、且中继组是它的主组时才会被复用，已有组只有在除该账户外没有其他成员时才会被复用。中继以该账户运行；在 Linux 上只拥有绑定 1024 以下端口的能力。系统级下用 `peers relay` 管理需要 `sudo`。不要向中继组添加成员，因为组内成员能读到中继的配置与密钥哈希。
+用户级安装写入 `~/.peers/relay.yaml` 和 `~/.peers/relay-users.yaml`（属主为该账户，权限 `0600`），并创建 `~/.peers/relay/`（权限 `0700`）。系统级安装写入 `/etc/peers/relay.yaml` 和 `/etc/peers/relay-users.yaml`（属主为 root，属组为中继账户的组 `peers-relay`，权限 `0640`），并创建 `/var/lib/peers-relay/`（属主为中继账户，权限 `0700`）。安装会创建中继账户及其组 `peers-relay`（macOS 上为 `_peers-relay`），除非它们已经存在；已有账户只有在它的用户 id 不为 0、且中继组是它的主组时才会被复用，已有组只有在除该账户外没有其他成员时才会被复用。中继以该账户运行；在 Linux 上只拥有绑定 1024 以下端口的能力。系统级下用 `peers relay` 管理需要 `sudo`。不要向中继组添加成员，因为组内成员能读到中继的配置与密钥哈希。系统级安装还会接管已存在、属主为 root 且权限为 `0600` 的配置文件与用户和密钥文件，例如从 v0.8.0 升级上来的中继留下的文件：安装把它交给中继组，权限设为 `0640`。
 
 中继的配置文件没有设置 `relay.address` 时，安装只注册服务，不会启动它，并在安装汇总的最后打印：
 
@@ -47,7 +47,7 @@ peers service start --relay
 relay.address is not set in /home/alice/.peers/relay.yaml, so the relay serves nothing: set it to the host:port Brokers use to reach this relay, update the Brokers that use this relay to this release, then run peers service install --relay
 ```
 
-状态记录里的 `warnings` 也有同一条警告。设置 `relay.address` 之后会被拒绝的其他键，或者到那时会被拒绝的配置文件组或权限，也会写进这条消息：前者写出该键，跨两个键的规则写出两个键，后者写出文件的组或权限，都写在命令之前。正是这个不设置地址也能运行的状态，让从旧版本升级上来的中继在配置改正之前不会停掉。
+状态记录里的 `warnings` 也有同一条警告。设置 `relay.address` 之后会被拒绝的其他键也会写进这条消息：写出该键，跨两个键的规则写出两个键，都写在命令之前。用户级下，文件权限不是 `0600` 时也会写出该文件。系统级下，属主为 root、权限为 `0600` 的文件（安装接管的状态），以及属主为 root、属组为中继组、权限为 `0640` 的文件，都不写组或权限项。其他状态才写出文件的属主、属组和权限以及应改成的状态：中继组已存在时是完整规则要求的属主 root、中继组和权限 `0640`；中继组尚不存在时是属主 root、权限 `0600`，安装随后会接管该文件，把它交给中继组、权限设为 `0640`。正是这个不设置地址也能运行的状态，让从旧版本升级上来的中继在配置改正之前不会停掉。
 
 ## 选择部署方式
 
@@ -257,7 +257,7 @@ v0.8.0 及更早版本的中继和 Broker 说的是中继协议版本 1，两者
 1. 把 `relay.address` 设为 Broker 用来访问中继的 `host:port`。
 2. 设置 `relay.tls`：没有网关时用 `self_signed`（默认），有网关时用 `off`，网关的地址写进 `relay.trusted_gateways`。
 3. 删除 `relay.tls_cert_file` 和 `relay.tls_key_file`。本版本的中继不使用它们；留着的话中继会忽略它们并给出一条警告。
-4. 改正警告点名的其他每一项，设置 `relay.address` 后中继会拒绝这些：其他每个键，例如低于 `relay.max_unauthenticated` 的 `relay.max_connections`，以及配置文件的组或模式，例如用户级要求 `0600` 而文件为 `0644`。
+4. 改正警告点名的每一项，设置 `relay.address` 后中继会拒绝这些：其他每个键，例如低于 `relay.max_unauthenticated` 的 `relay.max_connections`，以及用户级下权限不是 `0600` 的配置文件。系统级下，版本 1 留下的配置文件属主为 root、权限为 `0600`，本版本在等待状态下接受它，所以警告不为它写组或权限项；下一步的安装会把中继组和 `0640` 交给它。
 5. 运行 `[sudo ]peers service install --relay`。系统级会创建中继账户和组，把配置文件和用户与密钥文件交给中继组、模式设为 `0640`，创建 `/var/lib/peers-relay/`，并重写服务定义，让中继以中继账户运行，见[安装中继服务](#安装中继服务)。它重启中继，中继随后按版本 2 提供服务。
 6. 用 `[sudo ]peers service status --relay` 检查，输出里有 `address` 和 `tls`。
 
