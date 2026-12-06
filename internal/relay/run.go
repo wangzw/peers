@@ -3,20 +3,48 @@ package relay
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
-	"encoding/pem"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
-	"strings"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/internal/runlog"
+	"github.com/wangzw/peers/relayserver"
+)
+
+// shutdownTimeout bounds the engine's shutdown on stop. It is below the service
+// module's 20-second stop bound.
+const shutdownTimeout = 10 * time.Second
+
+// afterShutdown, when set by a package test, runs after the engine's Shutdown
+// returns and before the watchers stop and the status record is removed.
+// Production code never sets it.
+var afterShutdown func()
+
+// certificateCheckInterval is how often the relay checks its self-signed
+// certificate while running.
+const certificateCheckInterval = 24 * time.Hour
+
+// newCertificateTicker and certificateCheckNow are seams a test replaces to
+// fire the daily certificate check on command and choose the time it checks at;
+// production code never replaces them.
+var (
+	newCertificateTicker = func(d time.Duration) relayTicker { return realRelayTicker{time.NewTicker(d)} }
+	certificateCheckNow  = time.Now
 )
 
 // Options configures Run.
 type Options struct {
-	// Paths names the relay's configuration and users and keys files.
+	// Paths names the relay's configuration, users and keys, and data files.
 	Paths Paths
 	// Version is the version of peers this binary is.
 	Version string
@@ -24,66 +52,230 @@ type Options struct {
 	// to standard error through runlog, gated by the configuration's log.level.
 	Logger *slog.Logger
 
-	// onListen and onServer, when set by a package test, receive the bound
-	// address and the running server.
-	onListen func(addr string)
-	onServer func(s *server)
+	// onListen, onServer and onProgram, when set by a package test, receive the
+	// bound address, the running engine and the program.
+	onListen  func(addr string)
+	onServer  func(s *relayserver.Server)
+	onProgram func(p *program)
+}
+
+// program is the running relay program: the adopted configuration and users
+// file, the engine, and the state the status record reports.
+type program struct {
+	server *relayserver.Server
+	log    *slog.Logger
+
+	cfg      atomic.Pointer[Config]
+	startCfg Config
+	// startCfgDigest is the digest of the configuration content read at start.
+	startCfgDigest string
+	users          atomic.Pointer[relayusers.File]
+
+	configPath string
+	usersPath  string
+	listen     string
+	mode       relayserver.Mode
+
+	plainHTTPExposed bool
+
+	cert     atomic.Pointer[tls.Certificate]
+	notAfter atomic.Pointer[time.Time]
+
+	onConfigAdopted func(Config)
+
+	watchMu               sync.Mutex
+	usersWatch            string
+	usersWatchFailedSince time.Time
+	usersCheckedAt        time.Time
+	usersError            string
+
+	configMu       sync.Mutex
+	configError    string
+	pendingRestart []string
+	obsoleteKeys   []string
+
+	warnMu         sync.Mutex
+	loggedWarnings map[string]string
+
+	releaseLockFunc func()
+}
+
+// SetUsers adopts source in the engine.
+func (p *program) SetUsers(source relayserver.UserSource) func() { return p.server.SetUsers(source) }
+
+// setUsers records f as the adopted users and keys file.
+func (p *program) setUsers(f *relayusers.File) { p.users.Store(f) }
+
+// adoptedUsersDigest returns the digest of the adopted users and keys file.
+func (p *program) adoptedUsersDigest() string {
+	f := p.users.Load()
+	if f == nil {
+		return ""
+	}
+	return f.Digest
+}
+
+// usersStatus returns the user and key counts of the adopted users and keys
+// file and the file's digest. Every user counts, and so does every key that is
+// not revoked, disabled users' keys included.
+func (p *program) usersStatus() (users, keys int, digest string) {
+	f := p.users.Load()
+	if f == nil {
+		return 0, 0, ""
+	}
+	users = len(f.Users)
+	for _, u := range f.Users {
+		for _, k := range u.Keys {
+			if k.Revoked.IsZero() {
+				keys++
+			}
+		}
+	}
+	return users, keys, f.Digest
+}
+
+// setUsersWatchOK records that watching the users file works and clears the
+// failure time.
+func (p *program) setUsersWatchOK() {
+	p.watchMu.Lock()
+	p.usersWatch = "ok"
+	p.usersWatchFailedSince = time.Time{}
+	p.watchMu.Unlock()
+}
+
+// setUsersWatchFailed records that watching the users file failed, keeping the
+// time it first failed.
+func (p *program) setUsersWatchFailed(reason string, now time.Time) {
+	p.watchMu.Lock()
+	p.usersWatch = "failed: " + reason
+	if p.usersWatchFailedSince.IsZero() {
+		p.usersWatchFailedSince = now
+	}
+	p.watchMu.Unlock()
+}
+
+// setUsersCheckedAt records the last comparison of the users file's digest.
+func (p *program) setUsersCheckedAt(now time.Time) {
+	p.watchMu.Lock()
+	p.usersCheckedAt = now
+	p.watchMu.Unlock()
+}
+
+// setUsersError records why the users file on disk is not adopted, or clears it
+// when reason is empty.
+func (p *program) setUsersError(reason string) {
+	p.watchMu.Lock()
+	p.usersError = reason
+	p.watchMu.Unlock()
+}
+
+// usersWatchStatus returns the users watch state for the status record.
+func (p *program) usersWatchStatus() (watch string, failedSince, checkedAt time.Time, usersError string) {
+	p.watchMu.Lock()
+	defer p.watchMu.Unlock()
+	return p.usersWatch, p.usersWatchFailedSince, p.usersCheckedAt, p.usersError
+}
+
+// setConfigState records the configuration error, the keys that apply at the
+// next start and the obsolete keys the adopted file sets.
+func (p *program) setConfigState(configError string, pendingRestart, obsolete []string) {
+	p.configMu.Lock()
+	p.configError = configError
+	p.pendingRestart = pendingRestart
+	p.obsoleteKeys = obsolete
+	p.configMu.Unlock()
+}
+
+// configStatus returns the configuration state for the status record.
+func (p *program) configStatus() (configError string, pendingRestart, obsolete []string) {
+	p.configMu.Lock()
+	defer p.configMu.Unlock()
+	return p.configError, append([]string(nil), p.pendingRestart...), append([]string(nil), p.obsoleteKeys...)
+}
+
+// currentCert returns the certificate pair in use.
+func (p *program) currentCert() (*tls.Certificate, error) {
+	cert := p.cert.Load()
+	if cert == nil {
+		return nil, errors.New("relay: no certificate is loaded")
+	}
+	return cert, nil
+}
+
+// setCert replaces the certificate pair in use and its expiry.
+func (p *program) setCert(cert tls.Certificate, notAfter time.Time) {
+	p.cert.Store(&cert)
+	p.notAfter.Store(&notAfter)
+}
+
+// selfSignedNotAfter returns the expiry of the certificate in use.
+func (p *program) selfSignedNotAfter() *time.Time {
+	return p.notAfter.Load()
 }
 
 // Run runs the relay of the level opts.Paths describes until ctx ends. It
 // returns an error, without listening, when the configuration or the users and
-// keys file is invalid, the certificate or key cannot be used, or the listen
-// address cannot be bound.
+// keys file is invalid, a file or the data directory fails its owner and mode
+// check, or the listen address cannot be bound.
 func Run(ctx context.Context, opts Options) error {
-	level := new(slog.LevelVar)
-	level.Set(slog.LevelInfo)
-	log := runLogger(opts.Logger, level)
+	levelVar := new(slog.LevelVar)
+	levelVar.Set(slog.LevelInfo)
+	log := runLogger(opts.Logger, levelVar)
 
-	cfg, err := LoadConfig(opts.Paths.ConfigFile)
+	prog, listener, err := startProgram(opts, log, levelVar)
 	if err != nil {
 		return failStart(log, err)
 	}
-	level.Set(logLevelValue(cfg.logLevel))
-	cert, err := loadCertificatePair(cfg, opts.Paths.ConfigFile)
-	if err != nil {
-		return failStart(log, err)
-	}
-	lock, err := acquireRelayLock(opts.Paths.LockFile)
-	if err != nil {
-		return failStart(log, err)
-	}
-	defer lock.release()
-	users, err := relayusers.Load(opts.Paths.UsersFile)
-	if err != nil {
-		return failStart(log, usersFileError(opts.Paths.UsersFile, err))
+	defer func() { _ = listener.Close() }()
+	if opts.onProgram != nil {
+		opts.onProgram(prog)
 	}
 
-	srv := newServer(cfg, &cert, newKeyState(users.KeySet()), log)
-	srv.setUsers(users)
-	if err := srv.bind(ctx); err != nil {
-		return failStart(log, fmt.Errorf("relay.listen %s: %w", cfg.listen, err))
-	}
-	st, err := startStatus(ctx, srv, opts.Paths, opts.Version, log)
+	st, err := startStatus(ctx, prog, opts.Paths, opts.Version, log)
 	if err != nil {
-		srv.stopBound()
+		shutdownEngine(prog.server)
+		prog.releaseLock()
 		return failStart(log, err)
 	}
-	defer st.stop()
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- prog.server.Serve(listener) }()
+	// Serve starts once the first status record exists; the watchers and the
+	// version check follow. The version check starts before the configuration
+	// watch so the watch's goroutine never reads a callback field before it is
+	// set.
+	uw := startUsersWatch(ctx, prog, opts.Paths, log)
+	waitVersionCheck := startVersionCheck(ctx, prog, st, opts.Version, log)
+	w := startConfigWatch(ctx, prog, opts.Paths, log, levelVar)
+	certDone := startCertificateCheck(ctx, prog, opts.Paths, log)
+
 	if opts.onServer != nil {
-		opts.onServer(srv)
+		opts.onServer(prog.server)
 	}
 	if opts.onListen != nil {
-		opts.onListen(srv.addr())
+		opts.onListen(prog.listen)
 	}
-	waitVersionCheck := startVersionCheck(ctx, srv, st, opts.Version, log)
-	uw := startUsersWatch(ctx, srv, opts.Paths, log)
-	w := startConfigWatch(ctx, srv, opts.Paths, log, level)
-	srv.launch()
+
 	<-ctx.Done()
-	srv.wait()
+	stopCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	if err := prog.server.Shutdown(stopCtx); err != nil {
+		log.Warn("relay: shutdown did not finish", "error", err)
+	}
+	cancel()
+	if err := <-serveErr; err != nil && !errors.Is(err, http.ErrServerClosed) {
+		log.Warn("relay: serve ended", "error", err)
+	}
+	if afterShutdown != nil {
+		afterShutdown()
+	}
 	w.stop()
 	uw.stop()
+	certDone()
 	waitVersionCheck()
+	// The record stays through Shutdown and goes before the lock is released, so
+	// a reader that takes the lock never finds a record of a relay it started.
+	st.stop()
+	prog.releaseLock()
 	return nil
 }
 
@@ -94,49 +286,265 @@ func failStart(log *slog.Logger, err error) error {
 	return err
 }
 
-// loadCertificatePair loads and checks the certificate pair the configuration
-// names, naming the file at fault and the reason.
-func loadCertificatePair(cfg Config, configPath string) (tls.Certificate, error) {
-	if cfg.tlsCertFile == "" {
-		return tls.Certificate{}, fmt.Errorf("%s: relay.tls_cert_file is not set", configPath)
+// startProgram performs the start order up to binding the listener: configuration,
+// owner and mode checks, lock, users file, dialer tag key, certificate and bind.
+func startProgram(opts Options, log *slog.Logger, levelVar *slog.LevelVar) (*program, net.Listener, error) {
+	paths := opts.Paths
+	euid := os.Geteuid()
+	level := paths.Level
+	if euid == 0 {
+		level = LevelSystem
 	}
-	if cfg.tlsKeyFile == "" {
-		return tls.Certificate{}, fmt.Errorf("%s: relay.tls_key_file is not set", configPath)
-	}
-	certPEM, err := os.ReadFile(cfg.tlsCertFile)
+
+	cfg, err := loadConfigChecked(paths.ConfigFile, fileRuleFor(level, euid))
 	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("relay.tls_cert_file %s: %w", cfg.tlsCertFile, err)
+		return nil, nil, err
 	}
-	keyPEM, err := os.ReadFile(cfg.tlsKeyFile)
+	levelVar.Set(logLevelValue(cfg.logLevel))
+	if !cfg.AddressSet() {
+		return nil, nil, fmt.Errorf("relay.address is not set in %s; set it to the host:port Brokers use to reach this relay, then start the relay", paths.ConfigFile)
+	}
+
+	if err := checkPaths(level, euid, paths); err != nil {
+		return nil, nil, err
+	}
+
+	lock, err := acquireRelayLock(paths.LockFile)
 	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("relay.tls_key_file %s: %w", cfg.tlsKeyFile, err)
+		return nil, nil, err
 	}
-	if block, _ := pem.Decode(certPEM); block == nil {
-		return tls.Certificate{}, fmt.Errorf("relay.tls_cert_file %s: no PEM certificate found", cfg.tlsCertFile)
-	}
-	if block, _ := pem.Decode(keyPEM); block == nil {
-		return tls.Certificate{}, fmt.Errorf("relay.tls_key_file %s: no PEM private key found", cfg.tlsKeyFile)
-	}
-	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+
+	users, err := loadUsersChecked(paths.UsersFile, fileRuleFor(level, euid))
 	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("relay.tls_key_file %s does not match the certificate in %s: %w",
-			cfg.tlsKeyFile, cfg.tlsCertFile, err)
+		lock.release()
+		return nil, nil, usersFileError(paths.UsersFile, err)
 	}
-	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+
+	tagKey, err := loadOrCreateTagKey(paths.DataDir)
 	if err != nil {
-		return tls.Certificate{}, fmt.Errorf("relay.tls_cert_file %s: %w", cfg.tlsCertFile, err)
+		lock.release()
+		return nil, nil, err
 	}
-	pair.Leaf = leaf
-	return pair, nil
+
+	prog := &program{
+		log:            log,
+		configPath:     paths.ConfigFile,
+		usersPath:      paths.UsersFile,
+		mode:           cfg.tls,
+		startCfg:       cfg,
+		loggedWarnings: make(map[string]string),
+	}
+	prog.cfg.Store(&cfg)
+	prog.releaseLockFunc = lock.release
+
+	var tlsConfig *tls.Config
+	if cfg.tls == relayserver.ModeSelfSigned {
+		host := hostOf(cfg.address)
+		cert, notAfter, generated, err := loadOrCreateSelfSigned(paths.DataDir, host, time.Now())
+		if err != nil {
+			lock.release()
+			return nil, nil, err
+		}
+		prog.setCert(cert, notAfter)
+		if generated {
+			log.Info("relay: self-signed certificate generated", "not_after", notAfter.UTC().Format(time.RFC3339))
+		}
+		tlsConfig = &tls.Config{GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return prog.currentCert()
+		}}
+	}
+
+	prog.plainHTTPExposed = cfg.tls == relayserver.ModeOff && !isLoopbackListen(cfg.Listen())
+	prog.setConfigState("", nil, cfg.obsolete)
+
+	listener, err := net.Listen("tcp", cfg.Listen())
+	if err != nil {
+		lock.release()
+		return nil, nil, fmt.Errorf("relay.listen %s: %w", cfg.Listen(), err)
+	}
+	prog.listen = listener.Addr().String()
+
+	engineCfg := cfg.engineConfig(tlsConfig)
+	srv, err := relayserver.New(engineCfg, relayserver.Deps{
+		Users:        newRelayUserSource(users),
+		Limits:       configLimitSource{cfg: &prog.cfg},
+		Usage:        nil,
+		Events:       newConnLogSink(log),
+		DialerTagKey: tagKey,
+	})
+	if err != nil {
+		_ = listener.Close()
+		lock.release()
+		return nil, nil, err
+	}
+	prog.server = srv
+	adoptUsersFile(users, prog)
+	// The startup read counts as a comparison, so the first record already
+	// holds users_checked_at rather than writing it as null.
+	prog.setUsersCheckedAt(usersWatchNow())
+	return prog, listener, nil
 }
 
-// usersFileError prefixes err with the users file's path when the loader's
-// text does not name it.
-func usersFileError(path string, err error) error {
-	if strings.HasPrefix(err.Error(), path) {
+// releaseLockFunc releases the lock startProgram took.
+func (p *program) releaseLock() {
+	if p.releaseLockFunc != nil {
+		p.releaseLockFunc()
+		p.releaseLockFunc = nil
+	}
+}
+
+// checkPaths checks the group and mode of the configuration and users files and
+// the owner and mode of the data directory.
+func checkPaths(level Level, euid int, paths Paths) error {
+	for _, path := range []string{paths.ConfigFile, paths.UsersFile} {
+		f, err := openAndCheck(path, fileRuleFor(level, euid))
+		if err != nil {
+			return err
+		}
+		_ = f.Close()
+	}
+	if err := ensureDataDir(paths.DataDir); err != nil {
 		return err
 	}
-	return fmt.Errorf("%s: %w", path, err)
+	return checkDataDir(paths.DataDir, dirRuleFor(level, euid))
+}
+
+// ensureDataDir creates the data directory with mode 0700 when it is missing.
+func ensureDataDir(path string) error {
+	info, err := os.Stat(path)
+	if err == nil {
+		if info.IsDir() {
+			return nil
+		}
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		return fmt.Errorf("cannot create the data directory %s: %w", path, err)
+	}
+	if err := os.Chmod(path, 0o700); err != nil {
+		return fmt.Errorf("cannot set the mode of the data directory %s: %w", path, err)
+	}
+	return nil
+}
+
+// fileRuleFor returns the rule a relay file of the level must satisfy. System
+// level checks the owner only in this unit.
+func fileRuleFor(level Level, euid int) fileRule {
+	if level == LevelSystem {
+		return fileRule{Level: LevelSystem, UID: 0, User: "root", OwnerOnly: true}
+	}
+	return fileRule{Level: LevelUser, UID: uint32(euid), User: strconv.Itoa(euid)}
+}
+
+// dirRuleFor returns the rule the data directory of the level must satisfy.
+func dirRuleFor(level Level, euid int) dirRule {
+	if level == LevelSystem {
+		return dirRule{Level: LevelSystem, UID: 0, User: "root"}
+	}
+	return dirRule{Level: LevelUser, UID: uint32(euid), User: strconv.Itoa(euid)}
+}
+
+// loadConfigChecked opens path without following a symbolic link, checks it
+// against rule and decodes it.
+func loadConfigChecked(path string, rule fileRule) (Config, error) {
+	f, err := openAndCheck(path, rule)
+	if err != nil {
+		return Config{}, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxRelayConfigFileBytes+1))
+	if err != nil {
+		return Config{}, fmt.Errorf("cannot read the relay configuration %s: %w", path, err)
+	}
+	if len(data) > maxRelayConfigFileBytes {
+		return Config{}, fmt.Errorf("%s: the file is larger than 1 MiB", path)
+	}
+	return decodeRelayConfig(path, data)
+}
+
+// loadUsersChecked checks the users and keys file against rule and loads it
+// from the descriptor it checked, so the content adopted is the content whose
+// owner was checked.
+func loadUsersChecked(path string, rule fileRule) (*relayusers.File, error) {
+	f, err := openAndCheck(path, rule)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return relayusers.LoadReader(path, f)
+}
+
+// usersFileError returns err unchanged: the loader and the check name the path.
+func usersFileError(path string, err error) error {
+	return err
+}
+
+// shutdownEngine stops the engine before a status write failure.
+func shutdownEngine(s *relayserver.Server) {
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	_ = s.Shutdown(ctx)
+}
+
+// startCertificateCheck checks the self-signed certificate once a day and
+// presents a renewed pair on handshakes that start afterwards. Outside
+// self_signed mode it does nothing.
+func startCertificateCheck(ctx context.Context, prog *program, paths Paths, log *slog.Logger) func() {
+	if prog.mode != relayserver.ModeSelfSigned {
+		return func() {}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := newCertificateTicker(certificateCheckInterval)
+		defer ticker.Stop()
+		host := hostOf(prog.startCfg.address)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C():
+				cert, notAfter, generated, err := loadOrCreateSelfSigned(paths.DataDir, host, certificateCheckNow())
+				if err != nil {
+					log.Error("relay: cannot check the self-signed certificate", "path", filepath.Join(paths.DataDir, selfSignedDir), "error", err)
+					continue
+				}
+				// The generated line comes before the pair in use changes, so a
+				// reader that sees the new expiry finds its line.
+				if generated {
+					log.Info("relay: self-signed certificate generated", "not_after", notAfter.UTC().Format(time.RFC3339))
+				}
+				prog.setCert(cert, notAfter)
+			}
+		}
+	}()
+	return func() { <-done }
+}
+
+// hostOf returns the host part of a canonical host:port.
+func hostOf(hostport string) string {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return hostport
+	}
+	return host
+}
+
+// isLoopbackListen reports whether the host of a listen address is a loopback
+// address; an empty host means every local address and is not loopback.
+func isLoopbackListen(listen string) bool {
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil || host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // logLevelValue converts a validated configuration log level name to its slog

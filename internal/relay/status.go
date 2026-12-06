@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wangzw/peers/internal/relay/relayusers"
+	"github.com/wangzw/peers/relayserver"
 )
 
 const (
@@ -157,7 +157,8 @@ func statusFailedField(raw map[string]json.RawMessage) string {
 
 // statusWriter writes the status record file of a running relay.
 type statusWriter struct {
-	srv     *server
+	srv     *relayserver.Server
+	prog    *program
 	path    string
 	version string
 	level   string
@@ -179,9 +180,10 @@ type statusWriter struct {
 
 // startStatus writes the first status record once the listener is bound and
 // starts the writer. It returns an error when the first write fails.
-func startStatus(ctx context.Context, srv *server, paths Paths, version string, log *slog.Logger) (*statusWriter, error) {
+func startStatus(ctx context.Context, prog *program, paths Paths, version string, log *slog.Logger) (*statusWriter, error) {
 	w := &statusWriter{
-		srv:       srv,
+		srv:       prog.server,
+		prog:      prog,
 		path:      paths.StatusFile,
 		version:   version,
 		level:     levelName(paths.Level),
@@ -230,7 +232,6 @@ func (w *statusWriter) available() string {
 // every ten seconds, until the context or stop ends it.
 func (w *statusWriter) run(ctx context.Context) {
 	defer close(w.done)
-	defer w.remove()
 	ticker := w.ticker(statusInterval)
 	defer ticker.Stop()
 	for {
@@ -245,10 +246,13 @@ func (w *statusWriter) run(ctx context.Context) {
 	}
 }
 
-// stop ends the writer and waits until it has returned.
+// stop ends the writer, waits until it has returned, and removes the record.
+// The record stays while the relay shuts down and goes before the lock is
+// released.
 func (w *statusWriter) stop() {
 	w.stopOnce.Do(func() { close(w.stopCh) })
 	<-w.done
+	w.remove()
 }
 
 // maybeWrite writes the record when a field other than updated_at changed or
@@ -277,30 +281,58 @@ func (w *statusWriter) write(now time.Time) error {
 	return nil
 }
 
-// snapshot returns the record's fields at one moment.
+// snapshot returns the record's fields at one moment from the engine's
+// snapshot and the program's state.
 func (w *statusWriter) snapshot(now time.Time) Status {
-	users, keys, usersDigest := w.srv.usersStatus()
-	usersWatch, failedSince, checkedAt, usersError := w.srv.usersWatchStatus()
-	registrations, relayed, throttled := w.srv.statusCounts()
-	return Status{
-		PID:                   os.Getpid(),
-		Version:               w.version,
-		AvailableVersion:      w.available(),
-		Level:                 w.level,
-		StartedAt:             w.startedAt,
-		UpdatedAt:             now,
-		Listen:                w.srv.addr(),
-		Users:                 users,
-		Keys:                  keys,
-		UsersDigest:           usersDigest,
-		UsersWatch:            usersWatch,
-		UsersWatchFailedSince: timePtr(failedSince),
-		UsersCheckedAt:        timePtr(checkedAt),
-		UsersError:            usersError,
-		Registrations:         registrations,
-		RelayedConnections:    relayed,
-		ThrottledConnections:  throttled,
+	snap := w.srv.Snapshot()
+	users, keys, usersDigest := w.prog.usersStatus()
+	usersWatch, failedSince, checkedAt, usersError := w.prog.usersWatchStatus()
+	configError, pendingRestart, obsoleteKeys := w.prog.configStatus()
+
+	warnings := make([]Warning, 0, len(snap.Warnings)+4)
+	for _, warning := range snap.Warnings {
+		warnings = append(warnings, Warning{Code: warning.Code, Message: warning.Message})
 	}
+	warnings = append(warnings, w.prog.warnings()...)
+	w.prog.syncWarningLines()
+
+	st := Status{
+		PID:                       os.Getpid(),
+		Version:                   w.version,
+		AvailableVersion:          w.available(),
+		Level:                     w.level,
+		StartedAt:                 w.startedAt,
+		UpdatedAt:                 now,
+		Listen:                    w.prog.listen,
+		Address:                   w.prog.startCfg.address,
+		TLS:                       string(w.prog.mode),
+		ProtocolVersions:          []int{2},
+		Users:                     users,
+		Keys:                      keys,
+		UsersDigest:               usersDigest,
+		UsersWatch:                usersWatch,
+		UsersWatchFailedSince:     timePtr(failedSince),
+		UsersCheckedAt:            timePtr(checkedAt),
+		UsersError:                usersError,
+		ConfigError:               configError,
+		PendingRestart:            pendingRestart,
+		ObsoleteKeys:              obsoleteKeys,
+		Connections:               snap.Connections,
+		Unauthenticated:           snap.Unauthenticated,
+		Evictions:                 snap.Evictions,
+		Registrations:             snap.Registrations,
+		PendingDials:              snap.PendingDials,
+		RelayedConnections:        snap.RelayedConnections,
+		MaxRelayedConnections:     snap.MaxRelayedConnections,
+		ThrottledConnections:      snap.ThrottledConnections,
+		RelayThrottledConnections: snap.RelayThrottledConnections,
+		BytesForwarded:            snap.BytesForwarded,
+		Warnings:                  warnings,
+	}
+	if w.prog.mode == relayserver.ModeSelfSigned {
+		st.SelfSignedNotAfter = w.prog.selfSignedNotAfter()
+	}
+	return st
 }
 
 // remove deletes the record, ignoring a missing file.
@@ -329,9 +361,27 @@ func timePtr(t time.Time) *time.Time {
 	return &t
 }
 
+// fillZeroArrays replaces a nil slice with an empty one so that the record
+// writes every array field as an array even when it holds nothing.
+func (s *Status) fillZeroArrays() {
+	if s.ProtocolVersions == nil {
+		s.ProtocolVersions = []int{}
+	}
+	if s.PendingRestart == nil {
+		s.PendingRestart = []string{}
+	}
+	if s.ObsoleteKeys == nil {
+		s.ObsoleteKeys = []string{}
+	}
+	if s.Warnings == nil {
+		s.Warnings = []Warning{}
+	}
+}
+
 // writeStatusFile replaces path with st through a temporary file in the same
 // directory, fsynced and renamed.
 func writeStatusFile(path string, st Status) error {
+	st.fillZeroArrays()
 	data, err := json.Marshal(st)
 	if err != nil {
 		return err
@@ -359,87 +409,4 @@ func writeStatusFile(path string, st Status) error {
 		return err
 	}
 	return os.Rename(tmp, path)
-}
-
-// setUsers records the adopted users and keys file.
-func (s *server) setUsers(f *relayusers.File) {
-	s.users.Store(f)
-}
-
-// usersStatus returns the user and key counts of the adopted users and keys
-// file and the file's digest. Every user counts, and so does every key that is
-// not revoked, disabled users' keys included.
-func (s *server) usersStatus() (users, keys int, digest string) {
-	f := s.users.Load()
-	if f == nil {
-		return 0, 0, ""
-	}
-	users = len(f.Users)
-	for _, u := range f.Users {
-		for _, k := range u.Keys {
-			if k.Revoked.IsZero() {
-				keys++
-			}
-		}
-	}
-	return users, keys, f.Digest
-}
-
-// adoptedUsersDigest returns the digest of the adopted users and keys file.
-func (s *server) adoptedUsersDigest() string {
-	f := s.users.Load()
-	if f == nil {
-		return ""
-	}
-	return f.Digest
-}
-
-// setUsersWatchOK records that watching the users file works and clears the
-// failure time.
-func (s *server) setUsersWatchOK() {
-	s.watchMu.Lock()
-	s.usersWatch = "ok"
-	s.usersWatchFailedSince = time.Time{}
-	s.watchMu.Unlock()
-}
-
-// setUsersWatchFailed records that watching the users file failed, keeping the
-// time it first failed.
-func (s *server) setUsersWatchFailed(reason string, now time.Time) {
-	s.watchMu.Lock()
-	s.usersWatch = "failed: " + reason
-	if s.usersWatchFailedSince.IsZero() {
-		s.usersWatchFailedSince = now
-	}
-	s.watchMu.Unlock()
-}
-
-// setUsersCheckedAt records the last comparison of the file's digest.
-func (s *server) setUsersCheckedAt(now time.Time) {
-	s.watchMu.Lock()
-	s.usersCheckedAt = now
-	s.watchMu.Unlock()
-}
-
-// setUsersError records why the users file on disk is not adopted, or clears it
-// when reason is empty.
-func (s *server) setUsersError(reason string) {
-	s.watchMu.Lock()
-	s.usersError = reason
-	s.watchMu.Unlock()
-}
-
-// usersWatchStatus returns the users watch state for the status record.
-func (s *server) usersWatchStatus() (watch string, failedSince, checkedAt time.Time, usersError string) {
-	s.watchMu.Lock()
-	defer s.watchMu.Unlock()
-	return s.usersWatch, s.usersWatchFailedSince, s.usersCheckedAt, s.usersError
-}
-
-// statusCounts returns the registration, relayed-connection and currently
-// throttled counts in one critical section of the state mutex.
-func (s *server) statusCounts() (registrations, relayed, throttled int) {
-	s.keys.mu.Lock()
-	defer s.keys.mu.Unlock()
-	return len(s.registrations), len(s.relayed), s.limits.throttledWaiting
 }

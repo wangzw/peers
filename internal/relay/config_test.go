@@ -7,17 +7,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
-)
 
-func writeRelayConfig(t *testing.T, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "relay.yaml")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
+	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/relayserver"
+)
 
 func loadRelayConfig(t *testing.T, content string) Config {
 	t.Helper()
@@ -28,73 +21,83 @@ func loadRelayConfig(t *testing.T, content string) Config {
 	return cfg
 }
 
-func shortestDuration(d time.Duration) string {
-	s := d.String()
-	if strings.HasSuffix(s, "m0s") {
-		s = strings.TrimSuffix(s, "0s")
-	}
-	if strings.HasSuffix(s, "h0m") {
-		s = strings.TrimSuffix(s, "0m")
-	}
-	return s
-}
-
-// defaultText renders a configuration value the way the reference page shows
-// its default.
-func defaultText(t *testing.T, c Config, name string) string {
+// configValueText renders a configuration value the way the reference page
+// shows its default.
+func configValueText(t *testing.T, c Config, name string) string {
 	t.Helper()
 	switch name {
-	case "relay.listen":
-		return c.listen
+	case "relay.tls":
+		return string(c.tls)
+	case "relay.client_address_header":
+		return c.header
 	case "relay.max_connections":
-		return strconv.Itoa(c.maxConnections)
+		return strconv.Itoa(c.maxConns)
+	case "relay.max_unauthenticated":
+		return strconv.Itoa(c.maxUnauth)
 	case "relay.max_unauthenticated_per_source":
-		return strconv.Itoa(c.maxUnauthenticatedPerSource)
+		return strconv.Itoa(c.maxUnAuthPS)
+	case "relay.max_relayed_connections":
+		return strconv.Itoa(c.maxRelayed)
+	case "relay.bandwidth":
+		return strconv.FormatInt(c.bandwidth, 10)
 	case "relay.handshake_timeout":
-		return shortestDuration(c.handshakeTimeout)
+		return shortestDuration(c.handshake)
+	case "relay.heartbeat_interval":
+		return shortestDuration(c.heartbeat)
+	case "relay.registration_timeout":
+		return shortestDuration(c.registration)
+	case "relay.stream_write_timeout":
+		return shortestDuration(c.streamWrite)
+	case "relay.accept_timeout":
+		return shortestDuration(c.accept)
+	case "relay.token_lifetime":
+		return shortestDuration(c.tokenLifetime)
+	case "relay.pair_timeout":
+		return shortestDuration(c.pair)
 	case "relay.idle_timeout":
-		return shortestDuration(c.idleTimeout)
+		return shortestDuration(c.idle)
+	case "relay.usage_log_interval":
+		return shortestDuration(c.usageLog)
 	case "limits.registrations":
 		return strconv.Itoa(c.limits.registrations)
 	case "limits.relayed_connections":
 		return strconv.Itoa(c.limits.relayedConnections)
 	case "limits.attempts_per_minute":
 		return strconv.Itoa(c.limits.attemptsPerMinute)
+	case "limits.dials_per_target_per_minute":
+		return strconv.Itoa(c.limits.dialsPerTarget)
 	case "limits.bandwidth":
-		return strconv.Itoa(c.limits.bandwidth)
+		return strconv.FormatInt(c.limits.bandwidth, 10)
 	case "log.level":
 		return c.logLevel
 	case "update.check":
 		return strconv.FormatBool(c.updateCheck)
 	case "update.check_interval":
-		return shortestDuration(c.updateCheckInterval)
+		return shortestDuration(c.updateCheckPeriod)
 	}
 	t.Fatalf("no default text for key %s", name)
 	return ""
 }
 
-// checkDefaults asserts that cfg holds every default of design-relay's key
-// table, that no certificate is named and that Listen reports the default.
+// checkDefaults asserts that cfg holds every default of the key table and that
+// the file sets no address.
 func checkDefaults(t *testing.T, cfg Config) {
 	t.Helper()
 	for _, spec := range configKeyTable {
 		if spec.empty || spec.derived {
 			continue
 		}
-		if got := defaultText(t, cfg, spec.name); got != spec.def {
+		if got := configValueText(t, cfg, spec.name); got != spec.def {
 			t.Errorf("%s default = %q, want %q", spec.name, got, spec.def)
 		}
 	}
-	if cfg.CertificateNamed() {
-		t.Error("CertificateNamed = true, want false")
-	}
-	if got := cfg.Listen(); got != ":17444" {
-		t.Errorf("Listen = %q, want :17444", got)
+	if cfg.AddressSet() {
+		t.Error("AddressSet = true for a file with no relay.address, want false")
 	}
 }
 
 // TestConfigDefaults checks that an empty or comment-only file gives every
-// default of the key table.
+// default of the key table and reports no address.
 func TestConfigDefaults(t *testing.T) {
 	for name, content := range map[string]string{
 		"empty":         "",
@@ -104,15 +107,29 @@ func TestConfigDefaults(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			checkDefaults(t, loadRelayConfig(t, content))
+			if got := loadRelayConfig(t, content).Listen(); got != ":17444" {
+				t.Errorf("Listen = %q, want :17444", got)
+			}
 		})
 	}
 }
 
-// TestConfigListen checks that Listen returns the relay.listen value the file
-// sets.
+// TestConfigListen checks the mode-dependent default and that Listen returns the
+// value the file sets.
 func TestConfigListen(t *testing.T) {
+	t.Run("off default", func(t *testing.T) {
+		cfg := loadRelayConfig(t, "relay:\n  tls: off\n")
+		if got := cfg.Listen(); got != "127.0.0.1:17444" {
+			t.Errorf("Listen = %q, want 127.0.0.1:17444", got)
+		}
+	})
+	t.Run("self_signed default", func(t *testing.T) {
+		if got := loadRelayConfig(t, "relay:\n  tls: self_signed\n").Listen(); got != ":17444" {
+			t.Errorf("Listen = %q, want :17444", got)
+		}
+	})
 	for _, value := range []string{":17444", "127.0.0.1:0", "localhost:9000", "[::1]:17444", "0.0.0.0:17444"} {
-		t.Run(value, func(t *testing.T) {
+		t.Run("set "+value, func(t *testing.T) {
 			cfg := loadRelayConfig(t, "relay:\n  listen: \""+value+"\"\n")
 			if got := cfg.Listen(); got != value {
 				t.Errorf("Listen = %q, want %q", got, value)
@@ -121,9 +138,79 @@ func TestConfigListen(t *testing.T) {
 	}
 }
 
-// TestConfigBoundsAndTypes checks that every out-of-bound value and every
-// value of the wrong YAML type is refused, naming the path, key and line.
-func TestConfigBoundsAndTypes(t *testing.T) {
+// TestConfigEveryKeyLoads checks that a file holding every key of the table
+// loads, that it sets the canonical address and that it keeps the set listen
+// value.
+func TestConfigEveryKeyLoads(t *testing.T) {
+	content := `relay:
+  address: "Relay.Example.Test:443"
+  tls: off
+  listen: "127.0.0.1:0"
+  trusted_gateways: ["192.0.2.10", "10.0.0.0/8", "fd00::/8"]
+  client_address_header: X-Real-IP
+  max_connections: 4096
+  max_unauthenticated: 1024
+  max_unauthenticated_per_source: 8
+  max_relayed_connections: 256
+  bandwidth: 33554432
+  handshake_timeout: 20s
+  heartbeat_interval: 30s
+  registration_timeout: 90s
+  stream_write_timeout: 40s
+  accept_timeout: 20s
+  token_lifetime: 30s
+  pair_timeout: 15s
+  idle_timeout: 3m
+  usage_log_interval: 30m
+limits:
+  registrations: 32
+  relayed_connections: 16
+  control_connections: 128
+  attempts_per_minute: 300
+  dials_per_target_per_minute: 60
+  bandwidth: 524288
+user_limits:
+  alice:
+    registrations: 8
+    relayed_connections: 4
+    control_connections: 32
+    attempts_per_minute: 75
+    dials_per_target_per_minute: 15
+    bandwidth: 131072
+log:
+  level: debug
+update:
+  check: false
+  check_interval: 2h
+`
+	cfg := loadRelayConfig(t, content)
+	if !cfg.AddressSet() {
+		t.Error("AddressSet = false, want true")
+	}
+	canonical, err := relayaddr.Canonical("Relay.Example.Test:443")
+	if err != nil {
+		t.Fatalf("Canonical: %v", err)
+	}
+	if cfg.address != canonical {
+		t.Errorf("address = %q, want the canonical %q", cfg.address, canonical)
+	}
+	if got := cfg.Listen(); got != "127.0.0.1:0" {
+		t.Errorf("Listen = %q, want 127.0.0.1:0", got)
+	}
+	if cfg.tls != relayserver.ModeOff {
+		t.Errorf("tls = %q, want off", cfg.tls)
+	}
+	if len(cfg.trusted) != 3 {
+		t.Errorf("trusted gateways = %v, want 3", cfg.trusted)
+	}
+	if cfg.header != "X-Real-IP" {
+		t.Errorf("header = %q, want X-Real-IP", cfg.header)
+	}
+}
+
+// TestConfigValueRules checks that every out-of-bound value and every value of
+// the wrong YAML type is refused, naming the path, key and line.
+func TestConfigValueRules(t *testing.T) {
 	cases := []struct {
 		name    string
 		content string
@@ -131,23 +218,35 @@ func TestConfigBoundsAndTypes(t *testing.T) {
 		reason  string
 	}{
 		{"zero max_connections", "relay:\n  max_connections: 0\n", "relay.max_connections", "must be greater than 0"},
-		{"negative max_connections", "relay:\n  max_connections: -1\n", "relay.max_connections", "must be greater than 0"},
-		{"zero max_unauthenticated", "relay:\n  max_unauthenticated_per_source: 0\n", "relay.max_unauthenticated_per_source", "must be greater than 0"},
+		{"zero max_unauthenticated", "relay:\n  max_unauthenticated: 0\n", "relay.max_unauthenticated", "must be greater than 0"},
+		{"zero max_unauthenticated_per_source", "relay:\n  max_unauthenticated_per_source: 0\n", "relay.max_unauthenticated_per_source", "must be greater than 0"},
+		{"zero max_relayed_connections", "relay:\n  max_relayed_connections: 0\n", "relay.max_relayed_connections", "must be greater than 0"},
+		{"negative bandwidth", "relay:\n  bandwidth: -5\n", "relay.bandwidth", "must be greater than 0"},
 		{"zero registrations", "limits:\n  registrations: 0\n", "limits.registrations", "must be greater than 0"},
-		{"negative bandwidth", "limits:\n  bandwidth: -5\n", "limits.bandwidth", "must be greater than 0"},
+		{"zero control connections", "limits:\n  control_connections: 0\n", "limits.control_connections", "must be greater than 0"},
+		{"zero dials", "limits:\n  dials_per_target_per_minute: 0\n", "limits.dials_per_target_per_minute", "must be greater than 0"},
+		{"zero limits bandwidth", "limits:\n  bandwidth: -1\n", "limits.bandwidth", "must be greater than 0"},
 		{"zero handshake", "relay:\n  handshake_timeout: 0s\n", "relay.handshake_timeout", "must be greater than 0"},
-		{"zero idle", "relay:\n  idle_timeout: 0s\n", "relay.idle_timeout", "must be greater than 0"},
+		{"short heartbeat", "relay:\n  heartbeat_interval: 4s\n", "relay.heartbeat_interval", "must be at least 5s"},
+		{"long heartbeat", "relay:\n  heartbeat_interval: 61s\n", "relay.heartbeat_interval", "must be at most 1m"},
+		{"short usage interval", "relay:\n  usage_log_interval: 59s\n", "relay.usage_log_interval", "must be at least 1m"},
 		{"short check interval", "update:\n  check_interval: 59m\n", "update.check_interval", "must be at least 1h"},
-		{"relative certificate", "relay:\n  tls_cert_file: relay.crt\n", "relay.tls_cert_file", "must be an absolute path"},
-		{"relative key", "relay:\n  tls_key_file: relay.key\n", "relay.tls_key_file", "must be an absolute path"},
+		{"zero idle", "relay:\n  idle_timeout: 0s\n", "relay.idle_timeout", "must be greater than 0"},
+		{"invalid tls", "relay:\n  tls: maybe\n", "relay.tls", "must be self_signed or off"},
+		{"invalid address", "relay:\n  address: \"not-an-address\"\n", "relay.address", "missing port"},
 		{"port too large", "relay:\n  listen: \":65536\"\n", "relay.listen", "between 0 and 65535"},
+		{"invalid header", "relay:\n  client_address_header: \"bad header\"\n", "relay.client_address_header", "must be an HTTP header name"},
+		{"gateways not a list", "relay:\n  trusted_gateways: 192.0.2.10\n", "relay.trusted_gateways", "must be a YAML list"},
+		{"invalid gateway", "relay:\n  trusted_gateways: [\"nope\"]\n", "relay.trusted_gateways", "is not an IP address or prefix"},
 		{"quoted integer", "relay:\n  max_connections: \"10\"\n", "relay.max_connections", "must be a YAML integer"},
 		{"integer duration", "relay:\n  handshake_timeout: 10\n", "relay.handshake_timeout", "must be a YAML string holding a duration"},
 		{"invalid duration", "relay:\n  idle_timeout: soon\n", "relay.idle_timeout", "must be a duration"},
 		{"quoted boolean", "update:\n  check: \"true\"\n", "update.check", "must be a YAML boolean"},
 		{"invalid log level", "log:\n  level: verbose\n", "log.level", "must be one of debug, info, warn, error"},
 		{"empty listen", "relay:\n  listen: \"\"\n", "relay.listen", "missing value"},
-		{"null certificate", "relay:\n  tls_cert_file:\n", "relay.tls_cert_file", "missing value"},
+		{"relay.example", "relay:\n  example: 1\n", "relay.example", "unknown key"},
+		{"limits.quota", "limits:\n  quota: 1\n", "limits.quota", "unknown key"},
+		{"limits.quota_period", "limits:\n  quota_period: day\n", "limits.quota_period", "unknown key"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -165,6 +264,45 @@ func TestConfigBoundsAndTypes(t *testing.T) {
 			}
 			if !strings.Contains(msg, tc.reason) {
 				t.Errorf("error %q does not contain %q", msg, tc.reason)
+			}
+		})
+	}
+}
+
+// TestConfigCrossKeyRules checks that each rule spanning two keys refuses the
+// file naming both keys.
+func TestConfigCrossKeyRules(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		both    []string
+	}{
+		{
+			"max_unauthenticated over max_connections",
+			"relay:\n  max_connections: 10\n  max_unauthenticated: 20\n",
+			[]string{"relay.max_unauthenticated", "relay.max_connections"},
+		},
+		{
+			"registration below twice heartbeat",
+			"relay:\n  heartbeat_interval: 20s\n  registration_timeout: 30s\n",
+			[]string{"relay.registration_timeout", "relay.heartbeat_interval"},
+		},
+		{
+			"token below pair timeout",
+			"relay:\n  token_lifetime: 5s\n  pair_timeout: 10s\n",
+			[]string{"relay.token_lifetime", "relay.pair_timeout"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := LoadConfig(writeRelayConfig(t, tc.content))
+			if err == nil {
+				t.Fatalf("LoadConfig accepted %q", tc.content)
+			}
+			for _, key := range tc.both {
+				if !strings.Contains(err.Error(), key) {
+					t.Errorf("error %q does not name %q", err, key)
+				}
 			}
 		})
 	}
@@ -192,7 +330,6 @@ func TestConfigStructure(t *testing.T) {
 		{"non-mapping section", "relay: 3\n", "section must be a mapping"},
 		{"non-mapping top level", "- a\n", "top level must be a mapping"},
 		{"unknown section", "foo:\n  bar: 1\n", "unknown section"},
-		{"unknown key", "relay:\n  nope: 1\n", "relay.nope at line 2: unknown key"},
 		{"unknown user limit", "user_limits:\n  alice:\n    nope: 1\n", "user_limits.alice.nope at line 3: unknown key"},
 		{"invalid user name", "user_limits:\n  Alice:\n    registrations: 10\n", "user_limits.Alice at line 2: invalid relay user name"},
 		{"user limits not mapping", "user_limits:\n  alice: 3\n", "user_limits.alice at line 2: must be a mapping"},
@@ -238,27 +375,16 @@ func TestConfigMissingFile(t *testing.T) {
 	}
 }
 
-// TestConfigDirectoryNamesPathOnce checks that a directory, which opens but
-// cannot be read, is reported with its path once.
-func TestConfigDirectoryNamesPathOnce(t *testing.T) {
-	dir := t.TempDir()
-	_, err := LoadConfig(dir)
-	if err == nil {
-		t.Fatal("LoadConfig accepted a directory")
-	}
-	if got := strings.Count(err.Error(), dir); got != 1 {
-		t.Errorf("error %q names the path %d times, want 1", err, got)
-	}
-}
-
 // TestConfigUserLimits checks that a user_limits override replaces only the
-// limit it names and that other users keep the limits block.
+// limit it names, that control_connections stays derived when unset, and that
+// other users keep the limits block.
 func TestConfigUserLimits(t *testing.T) {
 	cfg := loadRelayConfig(t, `limits:
   registrations: 64
-  relayed_connections: 1024
-  attempts_per_minute: 120
-  bandwidth: 4194304
+  relayed_connections: 32
+  attempts_per_minute: 600
+  dials_per_target_per_minute: 120
+  bandwidth: 1048576
 user_limits:
   alice:
     registrations: 5
@@ -266,10 +392,10 @@ user_limits:
     bandwidth: 8192
   empty: {}
 `)
-	if got, want := cfg.limitsFor("alice"), (limitSet{registrations: 5, relayedConnections: 1024, attemptsPerMinute: 120, bandwidth: 4194304}); got != want {
+	if got, want := cfg.limitsFor("alice"), (limitSet{registrations: 5, relayedConnections: 32, attemptsPerMinute: 600, dialsPerTarget: 120, bandwidth: 1048576}); got != want {
 		t.Errorf("limitsFor(alice) = %+v, want %+v", got, want)
 	}
-	if got, want := cfg.limitsFor("bob"), (limitSet{registrations: 64, relayedConnections: 1024, attemptsPerMinute: 120, bandwidth: 8192}); got != want {
+	if got, want := cfg.limitsFor("bob"), (limitSet{registrations: 64, relayedConnections: 32, attemptsPerMinute: 600, dialsPerTarget: 120, bandwidth: 8192}); got != want {
 		t.Errorf("limitsFor(bob) = %+v, want %+v", got, want)
 	}
 	if got := cfg.limitsFor("empty"); got != cfg.limits {
@@ -278,25 +404,54 @@ user_limits:
 	if got := cfg.limitsFor("carol"); got != cfg.limits {
 		t.Errorf("limitsFor(carol) = %+v, want the limits block %+v", got, cfg.limits)
 	}
+	if cfg.limits.controlConnections != 0 {
+		t.Errorf("control_connections = %d, want 0 (derived by the engine)", cfg.limits.controlConnections)
+	}
+	if got := cfg.relayLimits("alice").ControlConnections; got != 0 {
+		t.Errorf("control connections for alice = %d, want 0 so the engine derives four times registrations", got)
+	}
 }
 
-// TestConfigTemplate checks that the installer's template loads to the
-// defaults and names every key of the table once.
+// TestConfigObsoleteKeys checks that the two obsolete keys load and are listed
+// for the warning, and that CertificateNamed still answers until the
+// installation item removes it.
+func TestConfigObsoleteKeys(t *testing.T) {
+	cfg := loadRelayConfig(t, "relay:\n  tls_cert_file: /etc/peers/relay.crt\n  tls_key_file: /etc/peers/relay.key\n")
+	if got := cfg.obsolete; len(got) != 2 || got[0] != "relay.tls_cert_file" || got[1] != "relay.tls_key_file" {
+		t.Errorf("obsolete = %v, want both keys in file order", got)
+	}
+	if !cfg.CertificateNamed() {
+		t.Error("CertificateNamed = false, want true while both obsolete keys are set")
+	}
+	msg := obsoleteKeysMessage(cfg.obsolete, "/p/relay.yaml")
+	if want := "no longer used and ignored: relay.tls_cert_file, relay.tls_key_file; remove them from /p/relay.yaml"; msg != want {
+		t.Errorf("obsoleteKeysMessage = %q, want %q", msg, want)
+	}
+}
+
+// TestConfigTemplate checks that the installer's template names every key of
+// the table once, holds no obsolete key and no quota key, loads with no
+// address, and does not mention port 443.
 func TestConfigTemplate(t *testing.T) {
-	template := ConfigTemplate()
-	cfg, err := LoadConfig(writeRelayConfig(t, string(template)))
+	template := string(ConfigTemplate())
+	cfg, err := LoadConfig(writeRelayConfig(t, template))
 	if err != nil {
 		t.Fatalf("ConfigTemplate does not load: %v", err)
 	}
 	checkDefaults(t, cfg)
 
-	counts := templateKeyCounts(string(template))
+	counts := templateKeyCounts(template)
 	for _, spec := range configKeyTable {
 		if got := counts[spec.name]; got != 1 {
 			t.Errorf("key %s is named %d times in the template, want 1", spec.name, got)
 		}
 	}
-	if strings.Contains(string(template), "443") {
+	for _, absent := range []string{"tls_cert_file", "tls_key_file", "quota"} {
+		if strings.Contains(template, absent) {
+			t.Errorf("the template holds %q", absent)
+		}
+	}
+	if strings.Contains(template, "443") {
 		t.Error("the template mentions port 443")
 	}
 }
@@ -335,4 +490,19 @@ func templateKeyCounts(template string) map[string]int {
 		}
 	}
 	return counts
+}
+
+// TestConfigGatewayParsing checks that a bare address becomes a full-length
+// prefix and a prefix is masked.
+func TestConfigGatewayParsing(t *testing.T) {
+	cfg := loadRelayConfig(t, "relay:\n  trusted_gateways: [\"192.0.2.10\", \"2001:db8::1\", \"10.1.2.0/16\"]\n")
+	want := []string{"192.0.2.10/32", "2001:db8::1/128", "10.1.0.0/16"}
+	if len(cfg.trusted) != len(want) {
+		t.Fatalf("trusted = %v, want %v", cfg.trusted, want)
+	}
+	for i, prefix := range cfg.trusted {
+		if prefix.String() != want[i] {
+			t.Errorf("trusted[%d] = %s, want %s", i, prefix, want[i])
+		}
+	}
 }

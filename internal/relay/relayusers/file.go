@@ -22,6 +22,9 @@ import (
 
 const crockford = "0123456789abcdefghjkmnpqrstvwxyz"
 
+// MaxFileBytes bounds the users and keys file Load and LoadReader read.
+const MaxFileBytes = 16 << 20
+
 // File is the content of a users and keys file.
 type File struct {
 	// Users holds the file's users in file order.
@@ -159,10 +162,25 @@ func Load(path string) (*File, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(f)
+	return LoadReader(path, f)
+}
+
+// LoadReader reads and validates the users and keys file content from r as the
+// file at path. It reads at most MaxFileBytes.
+func LoadReader(path string, r io.Reader) (*File, error) {
+	data, err := io.ReadAll(io.LimitReader(r, MaxFileBytes+1))
 	if err != nil {
 		return nil, err
 	}
+	if len(data) > MaxFileBytes {
+		return nil, &FileError{Path: path, Reason: "the file is too large"}
+	}
+	return LoadBytes(path, data)
+}
+
+// LoadBytes decodes and validates data as the users and keys file at path and
+// records its digest.
+func LoadBytes(path string, data []byte) (*File, error) {
 	_, file, err := decode(path, data)
 	if err != nil {
 		return nil, err

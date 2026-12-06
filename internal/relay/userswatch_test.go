@@ -1,16 +1,11 @@
 package relay
 
 import (
-	"bytes"
-	"context"
-	"crypto/tls"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
-	"net"
+	"io"
+	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,431 +14,134 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/internal/relay/relayusers"
+	"github.com/wangzw/peers/relayproto"
 )
 
-// usersRelay is one Run with a users file whose keys and ids the test knows.
-type usersRelay struct {
-	run       *startedRun
-	usersPath string
-	logs      *syncBuffer
-	aliceID   string
-	aliceKey  string
-	bobID     string
-	bobKey    string
-}
-
-// newUsersRelay starts a relay whose users file holds alice and bob, each with
-// one key. extra is appended to the configuration file.
-func newUsersRelay(t *testing.T, extra string) *usersRelay {
+// usersFileWith writes a users and keys file with alice and bob and returns its
+// path.
+func usersFileWith(t *testing.T, dir string, includeBob bool) string {
 	t.Helper()
-	dir := t.TempDir()
-	usersPath := filepath.Join(dir, "relay-users.yaml")
-	if err := os.WriteFile(usersPath, relayusers.Template(), 0o600); err != nil {
-		t.Fatalf("write users template: %v", err)
-	}
-	if _, err := relayusers.AddUser(usersPath, "alice", "", nil); err != nil {
-		t.Fatalf("add alice: %v", err)
-	}
-	aliceIssued, err := relayusers.IssueKey(usersPath, "alice", "", "")
-	if err != nil {
-		t.Fatalf("issue alice's key: %v", err)
-	}
-	aliceID, aliceKey := aliceIssued.ID, aliceIssued.Key
-	if _, err := relayusers.AddUser(usersPath, "bob", "", nil); err != nil {
-		t.Fatalf("add bob: %v", err)
-	}
-	bobIssued, err := relayusers.IssueKey(usersPath, "bob", "", "")
-	if err != nil {
-		t.Fatalf("issue bob's key: %v", err)
-	}
-	bobID, bobKey := bobIssued.ID, bobIssued.Key
-	_, certPath, keyPath := writeTestCertificate(t, dir)
-	configPath := filepath.Join(dir, "relay.yaml")
-	body := fmt.Sprintf("relay:\n  listen: \"127.0.0.1:0\"\n  tls_cert_file: %q\n  tls_key_file: %q\n%s",
-		certPath, keyPath, extra)
-	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
-		t.Fatalf("write configuration: %v", err)
-	}
-	logs := new(syncBuffer)
-	run := startTestRun(t, Options{
-		Paths:  testPaths(dir, configPath, usersPath),
-		Logger: slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
-	})
-	return &usersRelay{run: run, usersPath: usersPath, logs: logs, aliceID: aliceID, aliceKey: aliceKey, bobID: bobID, bobKey: bobKey}
-}
-
-// keySetHas reports whether the relay's current key set holds key.
-func keySetHas(s *server, key string) bool {
-	s.keys.mu.Lock()
-	defer s.keys.mu.Unlock()
-	owner, ok := s.keys.keys[keyHash(key)]
-	return ok && owner.State == relayusers.KeyValid
-}
-
-// decodedLines decodes the JSON lines in data without consuming the buffer.
-func decodedLines(data []byte) []map[string]any {
-	var lines []map[string]any
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.UseNumber()
-	for {
-		var line map[string]any
-		if err := dec.Decode(&line); err != nil {
-			return lines
-		}
-		lines = append(lines, line)
-	}
-}
-
-// countLines returns how many decoded lines carry msg and every want attribute.
-func countLines(lines []map[string]any, msg string, want map[string]string) int {
-	n := 0
-	for _, line := range lines {
-		if got, _ := line["msg"].(string); got != msg {
-			continue
-		}
-		match := true
-		for key, value := range want {
-			if got, _ := line[key].(string); got != value {
-				match = false
-				break
-			}
-		}
-		if match {
-			n++
-		}
-	}
-	return n
-}
-
-// TestUsersReloadRevokesKey checks that revoking a key closes a registration
-// leg, a pending dial and a relayed connection under it, each logged with
-// key_invalid, and that a later leg with it is refused.
-func TestUsersReloadRevokesKey(t *testing.T) {
-	u := newUsersRelay(t, "")
-
-	pubA, privA := testBrokerIdentity(t)
-	legA := dialTestClient(t, u.run.addr)
-	hello := testHello(relaypb.ProtocolVersion, u.aliceKey)
-	hello.Request = &relaypb.ClientHello_Register{Register: registrationFor(t, legA, u.run.addr, pubA, privA)}
-	legA.sendHello(hello)
-	expectRegistered(t, legA.readMessage())
-
-	pubB, privB := testBrokerIdentity(t)
-	legB, regB := registerTarget(t, u.run.addr, u.bobKey, pubB, privB)
-
-	// A pending dial under alice's key.
-	pending := sendDial(t, u.run.addr, u.aliceKey, regB.RendezvousId)
-	_ = readJoinOffer(t, legB)
-
-	// A relayed connection under alice's key.
-	dial := sendDial(t, u.run.addr, u.aliceKey, regB.RendezvousId)
-	joinID := readJoinOffer(t, legB)
-	accept := sendAccept(t, u.run.addr, u.bobKey, joinID)
-	if msg := accept.readMessage(); msg.GetJoined() == nil {
-		t.Fatalf("accept leg answer = %v, want Joined", msg)
-	}
-	if msg := dial.readMessage(); msg.GetJoined() == nil {
-		t.Fatalf("dial leg answer = %v, want Joined", msg)
-	}
-
-	if _, err := relayusers.RevokeKey(u.usersPath, u.aliceID); err != nil {
-		t.Fatalf("revoke key: %v", err)
-	}
-
-	legA.expectClosed()
-	pending.expectClosed()
-	dial.expectClosed()
-	accept.expectClosed()
-
-	waitFor(t, 5*time.Second, "the key_invalid log lines", func() bool {
-		lines := decodedLines([]byte(u.logs.String()))
-		return countLines(lines, "relay: connection closed", map[string]string{"kind": "registration", "close_reason": closeKeyInvalid}) == 1 &&
-			countLines(lines, "relay: connection closed", map[string]string{"kind": "refused", "close_reason": closeKeyInvalid}) == 1 &&
-			countLines(lines, "relay: connection closed", map[string]string{"kind": "relayed", "close_reason": closeKeyInvalid}) == 1
-	})
-
-	_, msg := registerWith(t, u.run.addr, u.aliceKey, pubA, privA)
-	expectRefused(t, msg, relaypb.RefuseReason_REFUSE_REASON_KEY_REJECTED)
-}
-
-// TestUsersReloadDisablesUser checks that disabling a user with two keys closes
-// both keys' legs and leaves another user's registration and relayed connection
-// open.
-func TestUsersReloadDisablesUser(t *testing.T) {
-	u := newUsersRelay(t, "log:\n  level: debug\n")
-
-	second, err := relayusers.IssueKey(u.usersPath, "alice", "", "")
-	if err != nil {
-		t.Fatalf("issue alice's second key: %v", err)
-	}
-	key2 := second.Key
-	waitFor(t, 5*time.Second, "alice's second key to be adopted", func() bool {
-		return keySetHas(u.run.srv, key2)
-	})
-
-	pub1, priv1 := testBrokerIdentity(t)
-	leg1, _ := registerTarget(t, u.run.addr, u.aliceKey, pub1, priv1)
-	pub2, priv2 := testBrokerIdentity(t)
-	leg2, _ := registerTarget(t, u.run.addr, key2, pub2, priv2)
-
-	// Bob's registration and a relayed connection between Bob's two legs.
-	pubB, privB := testBrokerIdentity(t)
-	legB, regB := registerTarget(t, u.run.addr, u.bobKey, pubB, privB)
-	dial := sendDial(t, u.run.addr, u.bobKey, regB.RendezvousId)
-	joinID := readJoinOffer(t, legB)
-	accept := sendAccept(t, u.run.addr, u.bobKey, joinID)
-	if msg := accept.readMessage(); msg.GetJoined() == nil {
-		t.Fatalf("accept leg answer = %v, want Joined", msg)
-	}
-	if msg := dial.readMessage(); msg.GetJoined() == nil {
-		t.Fatalf("dial leg answer = %v, want Joined", msg)
-	}
-
-	if _, _, err := relayusers.SetDisabled(u.usersPath, "alice", true); err != nil {
-		t.Fatalf("disable alice: %v", err)
-	}
-	leg1.expectClosed()
-	leg2.expectClosed()
-
-	payload := []byte("bob stays")
-	dial.writeBytes(payload)
-	if got := accept.readBytes(len(payload)); !bytes.Equal(got, payload) {
-		t.Errorf("bob's relayed connection read %q, want %q", got, payload)
-	}
-}
-
-// TestUsersReloadRevokesAcceptSide checks that a relayed connection whose
-// dialer's key stays valid but whose registered side's key is revoked closes.
-func TestUsersReloadRevokesAcceptSide(t *testing.T) {
-	u := newUsersRelay(t, "")
-
-	pubA, privA := testBrokerIdentity(t)
-	legA, regA := registerTarget(t, u.run.addr, u.aliceKey, pubA, privA)
-
-	dial := sendDial(t, u.run.addr, u.bobKey, regA.RendezvousId)
-	joinID := readJoinOffer(t, legA)
-	accept := sendAccept(t, u.run.addr, u.aliceKey, joinID)
-	if msg := accept.readMessage(); msg.GetJoined() == nil {
-		t.Fatalf("accept leg answer = %v, want Joined", msg)
-	}
-	if msg := dial.readMessage(); msg.GetJoined() == nil {
-		t.Fatalf("dial leg answer = %v, want Joined", msg)
-	}
-
-	if _, err := relayusers.RevokeKey(u.usersPath, u.aliceID); err != nil {
-		t.Fatalf("revoke key: %v", err)
-	}
-	dial.expectClosed()
-	accept.expectClosed()
-	waitFor(t, 5*time.Second, "the relayed key_invalid line", func() bool {
-		return countLines(decodedLines([]byte(u.logs.String())), "relay: connection closed",
-			map[string]string{"kind": "relayed", "close_reason": closeKeyInvalid}) == 1
-	})
-}
-
-// TestUsersReloadRejectsInvalidFile checks that an invalid file is not adopted
-// and the previous keys keep working.
-func TestUsersReloadRejectsInvalidFile(t *testing.T) {
-	u := newUsersRelay(t, "")
-	valid, err := os.ReadFile(u.usersPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cases := map[string]string{
-		"bad name":    "users:\n  Bad Name: {}\n",
-		"empty file":  "",
-		"unknown key": "users: hello\n",
-	}
-	for name, body := range cases {
-		t.Run(name, func(t *testing.T) {
-			before := len(decodedLines([]byte(u.logs.String())))
-			if err := os.WriteFile(u.usersPath, []byte(body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			waitFor(t, 5*time.Second, "the reload warning", func() bool {
-				return len(decodedLines([]byte(u.logs.String()))) > before &&
-					strings.Contains(u.logs.String(), "users and keys reload failed") &&
-					strings.Contains(u.logs.String(), u.usersPath)
-			})
-			keySetHasBefore := keySetHas(u.run.srv, u.aliceKey)
-			if !keySetHasBefore {
-				t.Fatal("the previous key set was lost")
-			}
-			pub, priv := testBrokerIdentity(t)
-			_, msg := registerWith(t, u.run.addr, u.aliceKey, pub, priv)
-			expectRegistered(t, msg)
-		})
-	}
-	if err := os.WriteFile(u.usersPath, valid, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// TestUsersReloadAdoptsRenamedFile checks that a file replaced by rename is
-// adopted.
-func TestUsersReloadAdoptsRenamedFile(t *testing.T) {
-	u := newUsersRelay(t, "log:\n  level: debug\n")
 	body := fmt.Sprintf(`users:
+  alice:
+    keys:
+      - id: %s
+        hash: "%s"
+`, aliceKeyID, relayusers.HashKey(aliceKey))
+	if includeBob {
+		body += fmt.Sprintf(`  bob:
+    keys:
+      - id: %s
+        hash: "%s"
+`, bobKeyID, relayusers.HashKey(bobKey))
+	}
+	return writeRelayFile(t, dir, "relay-users.yaml", body)
+}
+
+// TestUsersWatchAdoptsChange checks that a users file edit is adopted and the
+// new key authenticates.
+func TestUsersWatchAdoptsChange(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	run := startTestRun(t, Options{Paths: paths})
+	client := newV2Client(t, run.addr, "off")
+
+	initial := readStatus(t, paths.StatusFile).UsersDigest
+	if err := os.WriteFile(usersPath, []byte(fmt.Sprintf(`users:
+  alice:
+    keys:
+      - id: %s
+        hash: "%s"
   bob:
     keys:
       - id: %s
-        hash: %q
-`, u.bobID, relayusers.HashKey(u.bobKey))
-	tmp := filepath.Join(filepath.Dir(u.usersPath), "replacement.yaml")
-	if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
+        hash: "%s"
+`, aliceKeyID, relayusers.HashKey(aliceKey), bobKeyID, relayusers.HashKey(bobKey))), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(tmp, u.usersPath); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, 5*time.Second, "the renamed file to be adopted", func() bool {
-		return !keySetHas(u.run.srv, u.aliceKey) && keySetHas(u.run.srv, u.bobKey)
+	waitFor(t, 5*time.Second, "the relay to adopt the added user", func() bool {
+		status, _ := client.me(bobKey)
+		return status == 200
 	})
+	waitFor(t, 6*time.Second, "the new digest in the status record", func() bool {
+		return readStatusNoFail(paths.StatusFile).UsersDigest != initial
+	})
+	run.stop(t)
 }
 
-// TestUsersReloadAdoptsIssuedKey checks that a key issued with IssueKey
-// registers without a restart.
-func TestUsersReloadAdoptsIssuedKey(t *testing.T) {
-	u := newUsersRelay(t, "log:\n  level: debug\n")
-	issued, err := relayusers.IssueKey(u.usersPath, "bob", "", "")
-	if err != nil {
-		t.Fatalf("issue key: %v", err)
-	}
-	key := issued.Key
-	waitFor(t, 5*time.Second, "the issued key to be adopted", func() bool {
-		return keySetHas(u.run.srv, key)
-	})
-	pub, priv := testBrokerIdentity(t)
-	_, msg := registerWith(t, u.run.addr, key, pub, priv)
-	expectRegistered(t, msg)
-}
-
-// TestUsersWatchReadsOnStart checks that a change made after Run's first load
-// and before the watch is in place is adopted by the watch's first read.
-func TestUsersWatchReadsOnStart(t *testing.T) {
+// TestUsersWatchRejectsInvalidFile checks that an invalid edit sets users_error
+// and keeps the adopted content, and that restoring the file clears it.
+func TestUsersWatchRejectsInvalidFile(t *testing.T) {
 	dir := t.TempDir()
-	usersPath := filepath.Join(dir, "relay-users.yaml")
-	if err := os.WriteFile(usersPath, relayusers.Template(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := relayusers.AddUser(usersPath, "alice", "", nil); err != nil {
-		t.Fatal(err)
-	}
-	issued, err := relayusers.IssueKey(usersPath, "alice", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	id, key := issued.ID, issued.Key
-	f, err := relayusers.Load(usersPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert := testRelayCert(t)
-	srv := newServer(defaultConfig(), &cert, newKeyState(f.KeySet()), slog.New(slog.NewJSONHandler(new(bytes.Buffer), nil)))
-	srv.setUsers(f)
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	run := startTestRun(t, Options{Paths: paths})
+	client := newV2Client(t, run.addr, "off")
 
-	// Revoke the key after the first load and before the watch exists.
-	if _, err := relayusers.RevokeKey(usersPath, id); err != nil {
+	initial := readStatus(t, paths.StatusFile).UsersDigest
+	if err := os.WriteFile(usersPath, []byte("users: hello\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	uw := startUsersWatch(ctx, srv, Paths{UsersFile: usersPath}, slog.New(slog.NewJSONHandler(new(bytes.Buffer), nil)))
-	defer func() {
-		cancel()
-		uw.stop()
-	}()
-
-	if keySetHas(srv, key) {
-		t.Error("the revoked key still authenticates; the watch's first read was not adopted")
-	}
-}
-
-// TestUsersWatchIgnoresOtherFiles checks that events for another file in the
-// directory cause no read.
-func TestUsersWatchIgnoresOtherFiles(t *testing.T) {
-	u := newUsersRelay(t, "log:\n  level: debug\n")
-	waitFor(t, 5*time.Second, "the first reload line", func() bool {
-		return countLines(decodedLines([]byte(u.logs.String())), "relay: users and keys reloaded", nil) >= 1
+	waitFor(t, 5*time.Second, "users_error", func() bool {
+		return readStatusNoFail(paths.StatusFile).UsersError != ""
 	})
-	before := countLines(decodedLines([]byte(u.logs.String())), "relay: users and keys reloaded", nil)
-	other := filepath.Join(filepath.Dir(u.usersPath), "other.yaml")
-	if err := os.WriteFile(other, []byte("not: a users file\n"), 0o600); err != nil {
+	if got := readStatus(t, paths.StatusFile).UsersDigest; got != initial {
+		t.Errorf("users_digest after an invalid file = %q, want the previous %q", got, initial)
+	}
+	if status, _ := client.me(aliceKey); status != 200 {
+		t.Errorf("GET /v2/me = %d, want 200 while the previous file stays adopted", status)
+	}
+
+	if err := os.WriteFile(usersPath, []byte(fmt.Sprintf(`users:
+  alice:
+    keys:
+      - id: %s
+        hash: "%s"
+`, aliceKeyID, relayusers.HashKey(aliceKey))), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
-	after := countLines(decodedLines([]byte(u.logs.String())), "relay: users and keys reloaded", nil)
-	if after != before {
-		t.Errorf("a reload followed a change to another file (%d -> %d)", before, after)
-	}
-	if strings.Contains(u.logs.String(), "users and keys reload failed") {
-		t.Error("another file in the directory was read as the users file")
-	}
+	waitFor(t, 5*time.Second, "users_error to clear", func() bool {
+		return readStatusNoFail(paths.StatusFile).UsersError == ""
+	})
+	run.stop(t)
 }
 
-// TestUsersReloadRace checks that after a revocation is adopted no tracked
-// connection authenticated with the revoked key remains, while legs keep
-// authenticating.
-func TestUsersReloadRace(t *testing.T) {
-	u := newUsersRelay(t, "log:\n  level: debug\n")
-	withAlice := fmt.Sprintf("users:\n  alice:\n    keys:\n      - id: %s\n        hash: %q\n  bob:\n    keys:\n      - id: %s\n        hash: %q\n",
-		u.aliceID, relayusers.HashKey(u.aliceKey), u.bobID, relayusers.HashKey(u.bobKey))
-	withoutAlice := fmt.Sprintf("users:\n  bob:\n    keys:\n      - id: %s\n        hash: %q\n", u.bobID, relayusers.HashKey(u.bobKey))
+// TestUsersWatchRejectsModeChange checks that a users file whose mode the full
+// rule refuses is not adopted and sets users_error and users_not_adopted.
+func TestUsersWatchRejectsModeChange(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	run := startTestRun(t, Options{Paths: paths})
 
-	stop := make(chan struct{})
-	var wg sync.WaitGroup
-	addr := u.run.addr
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
-				}
-				tryRegisterIgnoringErrors(addr, u.aliceKey)
-			}
-		}()
+	initial := readStatus(t, paths.StatusFile).UsersDigest
+	if err := os.Chmod(usersPath, 0o664); err != nil {
+		t.Fatal(err)
 	}
-
-	hash := keyHash(u.aliceKey)
-	for round := 0; round < 5; round++ {
-		if err := os.WriteFile(u.usersPath, []byte(withoutAlice), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, 5*time.Second, "the revocation to be adopted", func() bool {
-			return !keySetHas(u.run.srv, u.aliceKey)
-		})
-		if tracked := trackedHashes(u.run.srv); tracked[hash] {
-			t.Errorf("round %d: a connection authenticated with the revoked key is still tracked", round)
-		}
-		if err := os.WriteFile(u.usersPath, []byte(withAlice), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		waitFor(t, 5*time.Second, "the key to be restored", func() bool {
-			return keySetHas(u.run.srv, u.aliceKey)
-		})
+	// Touch the file so the watch reports it.
+	if err := os.WriteFile(usersPath, []byte(fmt.Sprintf(`users:
+  alice:
+    keys:
+      - id: %s
+        hash: "%s"
+`, aliceKeyID, relayusers.HashKey(aliceKey))), 0o664); err != nil {
+		t.Fatal(err)
 	}
-	close(stop)
-	wg.Wait()
-}
-
-// trackedHashes returns the key hashes of every connection the key state
-// tracks, read under its mutex.
-func trackedHashes(s *server) map[[32]byte]bool {
-	s.keys.mu.Lock()
-	defer s.keys.mu.Unlock()
-	hashes := make(map[[32]byte]bool)
-	for _, e := range s.keys.conns {
-		for _, k := range e.keys {
-			hashes[k.hash] = true
-		}
+	waitFor(t, 5*time.Second, "users_error from the mode change", func() bool {
+		return readStatusNoFail(paths.StatusFile).UsersError != ""
+	})
+	st := readStatus(t, paths.StatusFile)
+	if st.UsersDigest != initial {
+		t.Errorf("users_digest = %q, want the previous %q", st.UsersDigest, initial)
 	}
-	return hashes
+	if !hasWarning(st.Warnings, "users_not_adopted") {
+		t.Errorf("warnings = %v, want users_not_adopted", st.Warnings)
+	}
+	run.stop(t)
 }
 
 // fakeUsersFileWatcher is a users file watcher a test drives directly.
@@ -462,16 +160,16 @@ func (f *fakeUsersFileWatcher) Close() error                  { return nil }
 func (f *fakeUsersFileWatcher) Events() <-chan fsnotify.Event { return f.events }
 func (f *fakeUsersFileWatcher) Errors() <-chan error          { return f.errs }
 
-// usersWatchSeams holds the tickers a watch test fires on command.
+// usersWatchSeams holds the tickers a users watch test fires on command.
 type usersWatchSeams struct {
 	digest  chan time.Time
 	failure chan time.Time
 	retry   chan time.Time
 }
 
-// setUsersWatchSeams installs the watcher factory, a fixed clock and fake
-// tickers for a test, restoring them afterwards.
-func setUsersWatchSeams(t *testing.T, factory func() (usersFileWatcher, error)) *usersWatchSeams {
+// installUsersWatchSeams installs the watcher factory, a fixed clock and fake
+// tickers for one test and restores them afterwards.
+func installUsersWatchSeams(t *testing.T, factory func() (usersFileWatcher, error)) *usersWatchSeams {
 	t.Helper()
 	oldFactory, oldTicker, oldNow := newUsersFileWatcher, newUsersWatchTicker, usersWatchNow
 	s := &usersWatchSeams{
@@ -501,204 +199,322 @@ func setUsersWatchSeams(t *testing.T, factory func() (usersFileWatcher, error)) 
 	return s
 }
 
-// writeUsersAndIssueKey creates a users file with alice and one key and returns
-// the path, the key and its id.
-func writeUsersAndIssueKey(t *testing.T) (path, key, id string) {
-	t.Helper()
+// TestUsersWatchReadsOnStart checks that a change made after Run's first load
+// and before the watch is in place is adopted by the watch's first read.
+func TestUsersWatchReadsOnStart(t *testing.T) {
 	dir := t.TempDir()
-	path = filepath.Join(dir, "relay-users.yaml")
-	if err := os.WriteFile(path, relayusers.Template(), 0o600); err != nil {
-		t.Fatal(err)
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	run := startTestRun(t, Options{
+		Paths: paths,
+		onProgram: func(*program) {
+			if err := os.WriteFile(usersPath, []byte("users: {}\n"), 0o600); err != nil {
+				t.Fatalf("rewrite the users file before the watch: %v", err)
+			}
+		},
+	})
+	client := newV2Client(t, run.addr, "off")
+	if status, _ := client.me(aliceKey); status != 401 {
+		t.Errorf("GET /v2/me with a key the file no longer holds = %d, want 401: the watch's first read was not adopted", status)
 	}
-	if _, err := relayusers.AddUser(path, "alice", "", nil); err != nil {
-		t.Fatal(err)
-	}
-	issued, err := relayusers.IssueKey(path, "alice", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return path, issued.Key, issued.ID
-}
-
-// startWatchedServer starts a users watch over path with a server that has
-// already adopted the file.
-func startWatchedServer(t *testing.T, path string, logs *syncBuffer) (*server, *usersWatcher, context.CancelFunc) {
-	t.Helper()
-	f, err := relayusers.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cert := testRelayCert(t)
-	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	srv := newServer(defaultConfig(), &cert, newKeyState(f.KeySet()), logger)
-	srv.setUsers(f)
-	ctx, cancel := context.WithCancel(context.Background())
-	uw := startUsersWatch(ctx, srv, Paths{UsersFile: path}, logger)
-	return srv, uw, cancel
+	run.stop(t)
 }
 
 // TestUsersWatchDigestCheckFindsChange checks that a change no event reports is
 // adopted at the next digest comparison and logged.
 func TestUsersWatchDigestCheckFindsChange(t *testing.T) {
-	path, key, id := writeUsersAndIssueKey(t)
-	logs := new(syncBuffer)
+	dir := t.TempDir()
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	var buf syncBuffer
 	fake := newFakeUsersFileWatcher()
-	seams := setUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
-	srv, uw, cancel := startWatchedServer(t, path, logs)
-	defer func() { cancel(); uw.stop() }()
+	seams := installUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(&buf)})
+	client := newV2Client(t, run.addr, "off")
 
-	if _, err := relayusers.RevokeKey(path, id); err != nil {
-		t.Fatalf("revoke: %v", err)
+	if err := os.WriteFile(usersPath, []byte("users: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	seams.digest <- time.Now()
 	waitFor(t, 5*time.Second, "the digest check to adopt the revocation", func() bool {
-		return !keySetHas(srv, key)
+		status, _ := client.me(aliceKey)
+		return status == 401
 	})
-	if !strings.Contains(logs.String(), "relay: users file change found by the digest check") {
-		t.Errorf("the digest check logged no warning:\n%s", logs.String())
+	if got := countLines(decodedLines([]byte(buf.String())), "relay: users file change found by the digest check", nil); got != 1 {
+		t.Errorf("digest-check warnings = %d, want 1:\n%s", got, buf.String())
 	}
+	run.stop(t)
 }
 
 // TestUsersWatchFailureFallsBack checks that a failed watch is reported, reads
 // the file every 2 seconds, and is restored on a later retry.
 func TestUsersWatchFailureFallsBack(t *testing.T) {
-	path, key, id := writeUsersAndIssueKey(t)
-	logs := new(syncBuffer)
+	dir := t.TempDir()
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	var buf syncBuffer
 	fake := newFakeUsersFileWatcher()
 	var fail atomic.Bool
 	fail.Store(true)
-	seams := setUsersWatchSeams(t, func() (usersFileWatcher, error) {
+	seams := installUsersWatchSeams(t, func() (usersFileWatcher, error) {
 		if fail.Load() {
 			return nil, errors.New("injected setup failure")
 		}
 		return fake, nil
 	})
-	srv, uw, cancel := startWatchedServer(t, path, logs)
-	defer func() { cancel(); uw.stop() }()
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(&buf)})
+	client := newV2Client(t, run.addr, "off")
 
 	waitFor(t, 5*time.Second, "the failed watch to be recorded", func() bool {
-		watch, since, _, _ := srv.usersWatchStatus()
-		return strings.HasPrefix(watch, "failed: ") && !since.IsZero()
+		return strings.HasPrefix(readStatusNoFail(paths.StatusFile).UsersWatch, "failed: ")
 	})
-	if !strings.Contains(logs.String(), "relay: users file watch failed; reading the file every 2 seconds") {
-		t.Errorf("the failed watch logged no warning:\n%s", logs.String())
-	}
-
-	if _, err := relayusers.RevokeKey(path, id); err != nil {
-		t.Fatalf("revoke: %v", err)
+	if err := os.WriteFile(usersPath, []byte("users: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	seams.failure <- time.Now()
 	waitFor(t, 5*time.Second, "the fallback reading to adopt the revocation", func() bool {
-		return !keySetHas(srv, key)
+		status, _ := client.me(aliceKey)
+		return status == 401
 	})
 
 	fail.Store(false)
 	seams.retry <- time.Now()
 	waitFor(t, 5*time.Second, "the watch to be restored", func() bool {
-		watch, since, _, _ := srv.usersWatchStatus()
-		return watch == "ok" && since.IsZero()
+		return readStatusNoFail(paths.StatusFile).UsersWatch == "ok"
 	})
-	if !strings.Contains(logs.String(), "relay: users file watch restored") {
-		t.Errorf("the restored watch logged no line:\n%s", logs.String())
+	if got := countLines(decodedLines([]byte(buf.String())), "relay: users file watch restored", nil); got != 1 {
+		t.Errorf("restored lines = %d, want 1:\n%s", got, buf.String())
 	}
+	run.stop(t)
+}
+
+// usersWatchAtLog is the users watch state read when a log line was written.
+type usersWatchAtLog struct {
+	marker string
+	watch  string
+}
+
+// usersStatusLogHook is a run-log sink that records the users watch state each
+// time a line containing one of its markers is written. A test uses it to check
+// that the line comes before the state change it reports, so a reader that sees
+// the state finds its line.
+type usersStatusLogHook struct {
+	markers []string
+
+	mu     sync.Mutex
+	buf    strings.Builder
+	prog   *program
+	atLine []usersWatchAtLog
+}
+
+// setProgram names the program the hook reads the users watch state from. It is
+// called once the program exists, before the watchers start.
+func (h *usersStatusLogHook) setProgram(p *program) {
+	h.mu.Lock()
+	h.prog = p
+	h.mu.Unlock()
+}
+
+func (h *usersStatusLogHook) Write(p []byte) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.prog != nil {
+		line := string(p)
+		for _, marker := range h.markers {
+			if strings.Contains(line, marker) {
+				watch, _, _, _ := h.prog.usersWatchStatus()
+				h.atLine = append(h.atLine, usersWatchAtLog{marker: marker, watch: watch})
+			}
+		}
+	}
+	return h.buf.Write(p)
+}
+
+func (h *usersStatusLogHook) states(marker string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var states []string
+	for _, at := range h.atLine {
+		if at.marker == marker {
+			states = append(states, at.watch)
+		}
+	}
+	return states
+}
+
+func (h *usersStatusLogHook) String() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.buf.String()
+}
+
+// TestUsersWatchLogsBeforeRecording checks that the failed and restored lines
+// are written before the users watch state they report changes, so a reader
+// that sees the state finds its line.
+func TestUsersWatchLogsBeforeRecording(t *testing.T) {
+	const (
+		failedLine   = "relay: users file watch failed"
+		restoredLine = "relay: users file watch restored"
+	)
+	dir := t.TempDir()
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	fake := newFakeUsersFileWatcher()
+	var fail atomic.Bool
+	fail.Store(true)
+	seams := installUsersWatchSeams(t, func() (usersFileWatcher, error) {
+		if fail.Load() {
+			return nil, errors.New("injected setup failure")
+		}
+		return fake, nil
+	})
+	hook := &usersStatusLogHook{markers: []string{failedLine, restoredLine}}
+	run := startTestRun(t, Options{
+		Paths:     paths,
+		Logger:    testRelayLog(hook),
+		onProgram: hook.setProgram,
+	})
+	waitFor(t, 5*time.Second, "the failed watch to be recorded", func() bool {
+		return strings.HasPrefix(readStatusNoFail(paths.StatusFile).UsersWatch, "failed: ")
+	})
+	if got := hook.states(failedLine); len(got) != 1 || strings.HasPrefix(got[0], "failed: ") {
+		t.Errorf("users watch at the failed line = %q, want one state that has not failed yet", got)
+	}
+
+	fail.Store(false)
+	seams.retry <- time.Now()
+	waitFor(t, 5*time.Second, "the watch to be restored", func() bool {
+		return readStatusNoFail(paths.StatusFile).UsersWatch == "ok"
+	})
+	if got := hook.states(restoredLine); len(got) != 1 || !strings.HasPrefix(got[0], "failed: ") {
+		t.Errorf("users watch at the restored line = %q, want one failed state", got)
+	}
+	run.stop(t)
 }
 
 // TestUsersWatchRuntimeErrorFallsBack checks that an error the watcher reports
 // while running fails the watch, and the next 2-second reading adopts a change.
 func TestUsersWatchRuntimeErrorFallsBack(t *testing.T) {
-	path, key, id := writeUsersAndIssueKey(t)
-	logs := new(syncBuffer)
+	dir := t.TempDir()
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
 	fake := newFakeUsersFileWatcher()
-	seams := setUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
-	srv, uw, cancel := startWatchedServer(t, path, logs)
-	defer func() { cancel(); uw.stop() }()
+	seams := installUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
+	run := startTestRun(t, Options{Paths: paths})
+	client := newV2Client(t, run.addr, "off")
 
 	go func() { fake.errs <- errors.New("injected runtime failure") }()
 	waitFor(t, 5*time.Second, "the runtime error to fail the watch", func() bool {
-		watch, since, _, _ := srv.usersWatchStatus()
-		return watch == "failed: injected runtime failure" && !since.IsZero()
+		return readStatusNoFail(paths.StatusFile).UsersWatch == "failed: injected runtime failure"
 	})
-	if !strings.Contains(logs.String(), "relay: users file watch failed; reading the file every 2 seconds") {
-		t.Errorf("the failed watch logged no warning:\n%s", logs.String())
-	}
-
-	if _, err := relayusers.RevokeKey(path, id); err != nil {
-		t.Fatalf("revoke: %v", err)
+	if err := os.WriteFile(usersPath, []byte("users: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	seams.failure <- time.Now()
 	waitFor(t, 5*time.Second, "the fallback reading to adopt the revocation", func() bool {
-		return !keySetHas(srv, key)
+		status, _ := client.me(aliceKey)
+		return status == 401
 	})
+	run.stop(t)
 }
 
 // TestUsersWatchAddFailureFallsBack checks that failing to add the directory
 // fails the watch with that reason.
 func TestUsersWatchAddFailureFallsBack(t *testing.T) {
-	path, _, _ := writeUsersAndIssueKey(t)
-	logs := new(syncBuffer)
+	dir := t.TempDir()
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
 	fake := newFakeUsersFileWatcher()
 	fake.addErr = errors.New("injected add failure")
-	setUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
-	srv, uw, cancel := startWatchedServer(t, path, logs)
-	defer func() { cancel(); uw.stop() }()
+	installUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
+	run := startTestRun(t, Options{Paths: paths})
 
 	waitFor(t, 5*time.Second, "the add error to fail the watch", func() bool {
-		watch, since, _, _ := srv.usersWatchStatus()
-		return watch == "failed: injected add failure" && !since.IsZero()
+		return readStatusNoFail(paths.StatusFile).UsersWatch == "failed: injected add failure"
 	})
+	run.stop(t)
 }
 
-// TestUsersWatchInvalidFileSetsError checks that an invalid file records
-// users_error and keeps the adopted content, and that a valid file clears it.
-func TestUsersWatchInvalidFileSetsError(t *testing.T) {
-	path, key, _ := writeUsersAndIssueKey(t)
-	logs := new(syncBuffer)
-	fake := newFakeUsersFileWatcher()
-	seams := setUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
-	srv, uw, cancel := startWatchedServer(t, path, logs)
-	defer func() { cancel(); uw.stop() }()
+// TestUsersWatchRevokeDuringRegistration checks that a registration stream
+// authenticated with a revoked key closes when the change is adopted, while
+// concurrent requests keep authenticating other keys.
+func TestUsersWatchRevokeDuringRegistration(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := usersFileWith(t, dir, true)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	run := startTestRun(t, Options{Paths: paths})
+	client := newV2Client(t, run.addr, "off")
 
-	if err := os.WriteFile(path, []byte("users: hello\n"), 0o600); err != nil {
+	pub, priv := testBrokerIdentity(t)
+	stream := client.register(aliceKey, pub, priv)
+	expectRegistered(t, stream)
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				meStatusQuiet(run.addr, bobKey)
+			}
+		}()
+	}
+
+	without := fmt.Sprintf("users:\n  bob:\n    keys:\n      - id: %s\n        hash: \"%s\"\n", bobKeyID, relayusers.HashKey(bobKey))
+	if err := os.WriteFile(usersPath, []byte(without), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	seams.digest <- time.Now()
-	waitFor(t, 5*time.Second, "users_error to be recorded", func() bool {
-		_, _, _, usersErr := srv.usersWatchStatus()
-		return strings.Contains(usersErr, path)
+	waitFor(t, 5*time.Second, "the revocation to be adopted", func() bool {
+		status, _ := client.me(aliceKey)
+		return status == 401
 	})
-	if !keySetHas(srv, key) {
-		t.Error("an invalid file dropped the adopted key")
-	}
 
-	body := fmt.Sprintf("users:\n  bob:\n    keys:\n      - id: 8k2m9x4q\n        hash: %q\n", relayusers.HashKey("prk_bob"))
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatal(err)
+	closed := make(chan struct{})
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			if _, err := stream.resp.Body.Read(buf); err != nil {
+				close(closed)
+				return
+			}
+		}
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Error("a registration authenticated with the revoked key stayed open")
 	}
-	seams.digest <- time.Now()
-	waitFor(t, 5*time.Second, "the valid file to be adopted and users_error cleared", func() bool {
-		_, _, _, usersErr := srv.usersWatchStatus()
-		return usersErr == "" && keySetHas(srv, "prk_bob")
-	})
+	close(stop)
+	wg.Wait()
+	run.stop(t)
 }
 
-// tryRegisterIgnoringErrors opens one leg, sends a registration and closes it,
-// ignoring every error so the race test can keep the relay under load.
-func tryRegisterIgnoringErrors(addr, key string) {
-	raw, err := net.DialTimeout("tcp", addr, time.Second)
+// meStatusQuiet returns GET /v2/me's status for key without failing the test,
+// so a goroutine under concurrent load can call it.
+func meStatusQuiet(addr, key string) int {
+	req, err := http.NewRequest(http.MethodGet, "http://"+addr+relayproto.PathMe, nil)
 	if err != nil {
-		return
+		return 0
 	}
-	conn := tls.Client(raw, testTLSConfig())
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
-	if err := conn.HandshakeContext(ctx); err != nil {
-		_ = raw.Close()
-		return
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		return 0
 	}
-	hello := testHello(relaypb.ProtocolVersion, key)
-	hello.Request = &relaypb.ClientHello_Register{Register: &relaypb.Register{}}
-	_ = relaypb.WriteFrame(conn, hello)
-	var msg relaypb.ServerMessage
-	_ = relaypb.ReadFrame(conn, &msg)
-	_ = conn.Close()
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
 }

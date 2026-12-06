@@ -2,7 +2,7 @@ package relay
 
 import (
 	"reflect"
-	"sync"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,24 +10,22 @@ import (
 	"github.com/wangzw/peers/relayserver"
 )
 
-const (
-	aliceKey    = "prk_alice-test-key"
-	bobKey      = "prk_bob-test-key"
-	carolKey    = "prk_carol-test-key"
-	strangerKey = "prk_stranger-test-key"
-	revokedKey  = "prk_revoked-test-key"
+// The test keys must have the form relayproto.ValidAPIKey accepts, because the
+// engine refuses a presented key of the wrong form before it hashes it.
+var (
+	aliceKey    = "prk_" + strings.Repeat("a", 52)
+	bobKey      = "prk_" + strings.Repeat("b", 52)
+	carolKey    = "prk_" + strings.Repeat("c", 52)
+	strangerKey = "prk_" + strings.Repeat("d", 52)
+	revokedKey  = "prk_" + strings.Repeat("e", 52)
+)
 
+const (
 	aliceKeyID   = "7k2m9x4q"
 	bobKeyID     = "8n3n0y5r"
 	carolKeyID   = "9p4p1z6s"
 	revokedKeyID = "6j1l8w3p"
 )
-
-// testKeyedConn stands for a relayed connection; its label keeps the pointers
-// distinct.
-type testKeyedConn struct {
-	label string
-}
 
 // testKeyFile returns a users file with a valid key, a revoked key, a disabled
 // user's key and another valid key.
@@ -45,12 +43,6 @@ func testKeyFile() *relayusers.File {
 // testRevokedTime returns the revocation time the test key file records.
 func testRevokedTime() time.Time {
 	return time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-}
-
-// newTestKeyServer returns a server over the test key set for tests that
-// authenticate legs directly.
-func newTestKeyServer() *server {
-	return &server{keys: newKeyState(testKeyFile().KeySet()), limits: newLimitState()}
 }
 
 // TestKeySetStates checks that KeySet holds every key with its state and that a
@@ -81,157 +73,6 @@ func TestKeySetStates(t *testing.T) {
 		}
 		if owner.State != tc.state {
 			t.Errorf("KeySet()[%q].State = %v, want %v", tc.key, owner.State, tc.state)
-		}
-	}
-}
-
-// TestKeySetAuthenticate checks that a key in the set resolves to its user and
-// key id and that the leg is returned by a later swap.
-func TestKeySetAuthenticate(t *testing.T) {
-	s := newTestKeyServer()
-	l := &leg{}
-
-	got, ok := s.authenticate(l, aliceKey)
-	if !ok {
-		t.Fatalf("authenticate(%q) did not resolve", aliceKey)
-	}
-	if want := keyHash(aliceKey); got.hash != want {
-		t.Errorf("hash = %x, want %x", got.hash, want)
-	}
-	if got.owner != validOwner("alice", aliceKeyID) {
-		t.Errorf("owner = %+v, want alice/%s", got.owner, aliceKeyID)
-	}
-	if l.key != got || !l.authenticated {
-		t.Errorf("leg = %+v, want it recorded with the resolved key", l)
-	}
-	invalid := s.keys.swapKeySet(map[[32]byte]relayusers.KeyOwner{})
-	if len(invalid) != 1 || invalid[0] != l {
-		t.Fatalf("swap returned %v, want only the authenticated leg", invalid)
-	}
-}
-
-// TestKeySetUnknownKey checks that an unknown key, a revoked key, a key of a
-// disabled user and a key of a user outside the set do not resolve.
-func TestKeySetUnknownKey(t *testing.T) {
-	s := newTestKeyServer()
-	for _, key := range []string{strangerKey, carolKey, revokedKey} {
-		if _, ok := s.authenticate(&leg{}, key); ok {
-			t.Errorf("authenticate(%q) resolved a key that is not valid", key)
-		}
-	}
-	if invalid := s.keys.swapKeySet(map[[32]byte]relayusers.KeyOwner{}); len(invalid) != 0 {
-		t.Errorf("swap returned %v, want nothing", invalid)
-	}
-
-	subset := &server{keys: newKeyState(map[[32]byte]relayusers.KeyOwner{
-		keyHash(aliceKey): validOwner("alice", aliceKeyID),
-	}), limits: newLimitState()}
-	if _, ok := subset.authenticate(&leg{}, bobKey); ok {
-		t.Errorf("authenticate(%q) resolved a key of a user outside the set", bobKey)
-	}
-}
-
-// TestKeySetSwap checks that a swap returns the legs whose key the new set
-// lacks or marks revoked and keeps those whose key is still valid.
-func TestKeySetSwap(t *testing.T) {
-	s := newTestKeyServer()
-	aliceLeg, bobLeg := &leg{}, &leg{}
-	if _, ok := s.authenticate(aliceLeg, aliceKey); !ok {
-		t.Fatal("alice's key did not resolve")
-	}
-	if _, ok := s.authenticate(bobLeg, bobKey); !ok {
-		t.Fatal("bob's key did not resolve")
-	}
-
-	next := map[[32]byte]relayusers.KeyOwner{
-		keyHash(bobKey):   validOwner("bob", bobKeyID),
-		keyHash(aliceKey): {User: "alice", KeyID: aliceKeyID, State: relayusers.KeyRevoked},
-	}
-	invalid := s.keys.swapKeySet(next)
-	if len(invalid) != 1 || invalid[0] != aliceLeg {
-		t.Fatalf("swap returned %v, want only the alice leg", invalid)
-	}
-	if invalid := s.keys.swapKeySet(next); len(invalid) != 0 {
-		t.Errorf("second swap returned %v, want nothing", invalid)
-	}
-}
-
-// TestKeySetTrackRelayed checks that a relayed connection is returned when
-// either of its two keys leaves the valid set and kept while both remain.
-func TestKeySetTrackRelayed(t *testing.T) {
-	file := testKeyFile()
-	st := newKeyState(file.KeySet())
-	relayed := &testKeyedConn{label: "relayed"}
-	dialer := keyedKey{hash: keyHash(aliceKey), owner: validOwner("alice", aliceKeyID)}
-	target := keyedKey{hash: keyHash(bobKey), owner: validOwner("bob", bobKeyID)}
-	st.mu.Lock()
-	st.addLocked(relayed, dialer, target)
-	st.mu.Unlock()
-
-	if invalid := st.swapKeySet(file.KeySet()); len(invalid) != 0 {
-		t.Fatalf("swap returned %v, want nothing while both keys hold", invalid)
-	}
-	next := map[[32]byte]relayusers.KeyOwner{target.hash: target.owner}
-	invalid := st.swapKeySet(next)
-	if len(invalid) != 1 || invalid[0] != relayed {
-		t.Fatalf("swap returned %v, want the relayed connection", invalid)
-	}
-}
-
-// TestKeySetForget checks that a connection forgotten before a swap is not
-// returned by it.
-func TestKeySetForget(t *testing.T) {
-	s := newTestKeyServer()
-	l := &leg{}
-	if _, ok := s.authenticate(l, aliceKey); !ok {
-		t.Fatal("alice's key did not resolve")
-	}
-	s.keys.forget(l)
-
-	if invalid := s.keys.swapKeySet(map[[32]byte]relayusers.KeyOwner{}); len(invalid) != 0 {
-		t.Errorf("swap returned %v after forget, want nothing", invalid)
-	}
-}
-
-// TestKeySetConcurrentSwap checks that a leg authenticating while the key set
-// is swapped either is returned by that swap or is refused by the new set.
-func TestKeySetConcurrentSwap(t *testing.T) {
-	old := testKeyFile().KeySet()
-	next := map[[32]byte]relayusers.KeyOwner{}
-	for i := 0; i < 200; i++ {
-		s := &server{keys: newKeyState(old), limits: newLimitState()}
-		l := &leg{}
-		var (
-			got     keyedKey
-			ok      bool
-			invalid []keyedConn
-		)
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			got, ok = s.authenticate(l, aliceKey)
-		}()
-		go func() {
-			defer wg.Done()
-			invalid = s.keys.swapKeySet(next)
-		}()
-		wg.Wait()
-
-		if ok {
-			if len(invalid) != 1 || invalid[0] != l {
-				t.Fatalf("iteration %d: leg authenticated but swap returned %v", i, invalid)
-			}
-			if got.owner.User != "alice" {
-				t.Fatalf("iteration %d: owner = %+v, want alice", i, got.owner)
-			}
-			continue
-		}
-		if len(invalid) != 0 {
-			t.Fatalf("iteration %d: leg refused but swap returned %v", i, invalid)
-		}
-		if got != (keyedKey{}) {
-			t.Fatalf("iteration %d: refused key returned %+v", i, got)
 		}
 	}
 }

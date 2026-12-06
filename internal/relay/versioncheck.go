@@ -28,12 +28,12 @@ var (
 // available_version from it. A configuration that turns update.check off
 // clears the result at once. The check ends when ctx does. The returned
 // function stops the pending checks and waits until a running one has returned.
-func startVersionCheck(ctx context.Context, srv *server, st *statusWriter, version string, log *slog.Logger) func() {
+func startVersionCheck(ctx context.Context, prog *program, st *statusWriter, version string, log *slog.Logger) func() {
 	runner := newVersionCheckRunner(updateCheckAfterFunc)
 	checker := update.NewChecker(update.CheckerOptions{
 		Version:   version,
-		Enabled:   func() bool { return srv.cfg.Load().updateCheck },
-		Interval:  func() time.Duration { return srv.cfg.Load().updateCheckInterval },
+		Enabled:   func() bool { return prog.cfg.Load().updateCheck },
+		Interval:  func() time.Duration { return prog.cfg.Load().updateCheckPeriod },
 		Lookup:    updateCheckLookup,
 		AfterFunc: relayUpdateAfterFunc(runner.after),
 		LookupFailed: func(err error) {
@@ -44,7 +44,7 @@ func startVersionCheck(ctx context.Context, srv *server, st *statusWriter, versi
 		version, _ := checker.Available()
 		return version
 	})
-	srv.onConfigAdopted = func(cfg Config) {
+	prog.onConfigAdopted = func(cfg Config) {
 		if !cfg.updateCheck {
 			checker.Clear()
 		}
