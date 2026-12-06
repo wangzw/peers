@@ -31,7 +31,7 @@ peers config relay add home --address relay.example.net:17444 --key-file -
 
 `<name>` 是本地标签，显示在 Relays 表和 `list_brokers` 里；`--address` 是中继的 `host:port`。`--key-file -` 从标准输入读取中继 API 密钥：标准输入是终端时，命令提示 `Relay API key: `，读取这一行时也不回显。没有任何选项直接接受密钥。也可以用 `--key-file <path>` 指定一个 0600 权限的文件；其他账户能读或能写的文件会被拒绝，并提示 `chmod 600`。`--register` 默认为 true；`--register=false` 添加时关闭注册，本 Broker 仍可通过该中继拨号，但不注册，也不发布中继地址。`--trust-self-signed` 接受自签名证书；证书由公共证书颁发机构签发的中继不要加这个选项。
 
-Broker 在运行时，命令会等它采纳改动并报告结果。添加成功输出 `The Broker adopted it; relay home is registered.`，退出码 0；关闭注册时输出 `The Broker adopted it; relay home is registration off.`。Broker 没有及时采纳，或注册失败时，命令以退出码 1 结束；条目留在文件里，原因见 `peers service status`。
+Broker 在运行时，命令会等它采纳改动并报告结果。添加成功输出 `The Broker adopted it; relay home is registered.`，退出码 0。关闭注册时等中继接受密钥：中继报告了该条目的中继用户时输出 `The Broker adopted it; relay home is registration off and the relay accepted its key.` 并退出 0；detail 说明失败时输出 `The Broker adopted it; relay home is registration off: <detail>.` 并退出 1。Broker 没有及时采纳，结果失败或仍未定时，命令以退出码 1 结束；条目留在文件里，原因见 `peers service status`。
 
 `peers config relay change home` 修改你给出的字段（`--address`、`--key-file`、`--register=<bool>`、`--trust-self-signed=<bool>`），`peers config relay remove home` 删除条目，`peers config relay list` 列出每个条目的地址、注册设置、自签名设置、密钥是否已设置以及中继状态。任何工具都不能修改中继条目，`peers config set` 也不能。
 
@@ -57,7 +57,7 @@ relays:
 
 ## 检查注册
 
-在需要通过中继被到达的一侧，确认 `register` 为 `true`，并等待中继状态（relay state）稳定。`peers service status` 的 Relays 表按配置顺序列出每个中继的 NAME、ADDRESS、STATE 和 DETAIL；`list_brokers` 的 `relays` 项用 `name`、`address`、`state` 和 `detail` 四个字段给出同样的信息。状态是以下四种之一：
+在需要通过中继被到达的一侧，确认 `register` 为 `true`，并等待中继状态（relay state）稳定。`peers service status` 的 Relays 表按配置顺序列出每个中继的 NAME、ADDRESS、STATE、USER、CONNECTIONS、SENT 和 DETAIL，其中中间三列分别是该条目密钥所属的中继用户、它的中继连接数与其上限，以及它已发出的字节数，都是中继最近一次报告的值；`list_brokers` 的 `relays` 项只给出 `name`、`address`、`state` 和 `detail`。状态是以下四种之一：
 
 - `registered`：Broker 在该中继上持有中继注册，拨号方可以经那里到达它。DETAIL 为空。
 - `registering`：已设为注册，但尚未持有注册，Broker 仍在尝试。DETAIL 给出最近一次失败，不含中继名称与地址，例如 `relay unreachable: <cause>`、`relay certificate could not be verified: <sentence>` 或 `relay refused: this relay user exceeded a limit: <limit> (<value>)`；等待期间它结尾是 `; next attempt at <time>`，中继要求等待时是 `; the relay asked to wait until <time>; next attempt at <time>`，中继要求的等待超过 10 分钟时再附 ` (the wait the relay asked for is capped at 10 minutes)`。第一次失败之前为空。

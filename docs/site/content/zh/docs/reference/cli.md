@@ -53,7 +53,7 @@ peers broker list [flags]
 
 `STATUS` 是 Broker 的发现状态，取 `connected`、`connectable` 或 `not_directly_reachable`。`PEER` 为 `yes` 表示已配对，为 `no` 表示只从名片得知；后者在 `DIRECTION` 与 `LINK` 两列显示 `-`，`STATUS` 来自它的名片，通常是 `connectable`。`LINK` 是对端的链路状态，取 `dialing`、`waiting`、`handshaking`、`established`、`backoff` 或 `rejected`。`PATH` 说明已建立的链路是直连还是经中继：`direct`、写明中继的 `relay <host:port>`，没有建立链路时写 `-`。
 
-`DETAIL` 给出对端没有连上的原因，Broker 没有原因时写 `-`。Broker 在七种情况下填写这一列：对端一侧已解除配对，`the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect`；双方角色不符，`both Brokers consider themselves the dialer for this pair; pair again to fix the roles`；链路协议版本不兼容，`link protocol version incompatible with this peer; upgrade the older Broker`，本方是接受方时后面还有 `: peer speaks link protocol version <N>`；本 Broker 因对端发送的状态帧超过入站上限而关闭的链路，`the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`；拨号方最近一次经中继的尝试连到了别的端点，`the endpoint reached through relay <host:port> is not the Broker the address names`；拨号方最近一次经中继的尝试因限额被拒，`relay <host:port> refused: this relay user exceeded a limit` 或 `relay <host:port> cannot join the connection at this time`；以及对外地址列表被拒绝的对端，`the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`。多种原因同时适用时，各段文字用 `; ` 连接。其余原因，例如连接不上、发送队列已满、连接中断、协议错误，`DETAIL` 写 `-`。
+`DETAIL` 给出对端没有连上的原因，Broker 没有原因时写 `-`。Broker 在八种情况下填写这一列：对端一侧已解除配对，`the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect`；双方角色不符，`both Brokers consider themselves the dialer for this pair; pair again to fix the roles`；链路协议版本不兼容，`link protocol version incompatible with this peer; upgrade the older Broker`，本方是接受方时后面还有 `: peer speaks link protocol version <N>`；本 Broker 因对端发送的状态帧超过入站上限而关闭的链路，`the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`；拨号方最近一次经中继的尝试连到了别的端点，`the endpoint reached through relay <host:port> is not the Broker the address names`；拨号方最近一次经中继的尝试在中继上没有找到对端的注册，`target not registered at the relay <host:port>`；拨号方最近一次经中继的尝试被中继拒绝，`relay <host:port> refused: this relay user exceeded a limit: <limit> (<value>)`，其中 `<limit>` 是本 Broker 中继用户的限额，中继没有报告限额值时省略 ` (<value>)`，或者是 `relay <host:port> is full` 或 `relay <host:port> cannot join the connection at this time`；以及对外地址列表被拒绝的对端，`the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`。多种原因同时适用时，各段文字用 `; ` 连接。其余原因，例如连接不上、发送队列已满、连接中断、协议错误，`DETAIL` 写 `-`。
 
 除 `-h`/`--help` 外没有选项。不需要权限，每个账户都能看到全部对端。用法错误以退出码 2 结束，其余失败以退出码 1 结束。Broker 以仅诊断降级运行时，命令不向标准输出写任何内容，以退出码 1 失败并输出 `peers broker list: the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix`。
 
@@ -176,9 +176,9 @@ peers config relay add <name> --address <host:port> --key-file <path> [flags]
 - `--register` 默认为 true；`--register=false` 添加时关闭注册。
 - `--trust-self-signed` 默认为 false；设置后接受 relay 的自签名证书。
 
-命令输出 `Added relay entry <name> (<address>) to the <level>-level Broker's configuration file <path>.`。没有 Broker 运行时，接着输出 `No Broker is running; the change applies when the Broker starts.`，以退出码 0 结束。否则最多等待 10 秒，等 Broker 报告新的配置摘要；条目设置为注册时，再最多等待 30 秒等注册结果，然后输出 `The Broker adopted it; relay <name> is registered.`、`The Broker adopted it; relay <name> is registration off.` 或 `The Broker adopted it; relay <name> is <state>: <detail>.` 之一。Broker 没有及时采纳时，输出 `the running Broker has not adopted the change within 10 seconds; its run log gives the reason`；30 秒后注册仍在进行时，输出 `relay <name> is still registering; peers service status shows the outcome`。命令不向 relay 发出请求。
+命令输出 `Added relay entry <name> (<address>) to the <level>-level Broker's configuration file <path>.`。没有 Broker 运行时，接着输出 `No Broker is running; the change applies when the Broker starts.`，以退出码 0 结束。否则最多等待 10 秒，等 Broker 报告新的配置摘要，再最多等待 30 秒等结果。条目设置为注册时，等到其状态为 `registered` 或 `registration failed`，或者其 detail 非空，然后输出 `The Broker adopted it; relay <name> is registered.` 或 `The Broker adopted it; relay <name> is <state>: <detail>.`。条目为 registration off 时，等到中继报告该条目的中继用户或者其 detail 非空，然后输出 `The Broker adopted it; relay <name> is registration off and the relay accepted its key.`，detail 非空时改为输出 `The Broker adopted it; relay <name> is registration off: <detail>.` 并以退出码 1 结束。Broker 没有及时采纳时，输出 `the running Broker has not adopted the change within 10 seconds; its run log gives the reason`；30 秒后结果仍未定时，条目设置为注册的输出 `relay <name> is still registering; peers service status shows the outcome`，条目为 registration off 的输出 `relay <name> has not yet confirmed its key; peers service status shows the outcome`。命令不向 relay 发出请求。
 
-需要配置文件的写权限，并保留文件的所有者、组与权限位：执行者既不是 root 也不是文件所有者时失败，指出所有者，不写任何内容。用法错误以退出码 2 结束。写入前的任何失败，以及注册失败或仍在等待，都以退出码 1 结束；改动留在文件里。
+需要配置文件的写权限，并保留文件的所有者、组与权限位：执行者既不是 root 也不是文件所有者时失败，指出所有者，不写任何内容。用法错误以退出码 2 结束。写入前的任何失败，以及结果失败或仍在等待，都以退出码 1 结束；条目为 registration off 时，只有中继接受了密钥才以退出码 0 结束，否则以 1 结束。改动留在文件里。
 
 ## peers config relay change
 
@@ -193,7 +193,7 @@ peers config relay change <name> [flags]
 - `--register`=<bool> 修改 Broker 是否对外声明该 relay。
 - `--trust-self-signed`=<bool> 修改 Broker 是否接受该 relay 的自签名证书。
 
-没有给出的字段保持原值。四项都不给时，只有当条目仍带有已停用的 `relays.<name>.fingerprint` 字段时才接受，并删除该字段；否则作为用法错误失败，输出 `peers config relay change needs at least one of --address, --key-file, --register and --trust-self-signed`。命令输出 `Changed relay entry <name> (<address>) in the <level>-level Broker's configuration file <path>.`，然后输出与 `add` 相同的采纳与结果行。条目名不存在时失败，并指出 `peers config relay add <name>`；密钥文件与权限规则与 `add` 相同。用法错误以退出码 2 结束；写入前的任何失败、注册失败或仍在等待，都以退出码 1 结束。
+没有给出的字段保持原值。四项都不给时，只有当条目仍带有已停用的 `relays.<name>.fingerprint` 字段时才接受，并删除该字段；否则作为用法错误失败，输出 `peers config relay change needs at least one of --address, --key-file, --register and --trust-self-signed`。命令输出 `Changed relay entry <name> (<address>) in the <level>-level Broker's configuration file <path>.`，然后输出与 `add` 相同的采纳与结果行。条目名不存在时失败，并指出 `peers config relay add <name>`；密钥文件与权限规则与 `add` 相同。用法错误以退出码 2 结束；写入前的任何失败、结果失败或仍在等待，都以退出码 1 结束；条目为 registration off 时，只有中继接受了密钥才以退出码 0 结束。
 
 ## peers config relay remove
 
@@ -366,7 +366,7 @@ Broker service, <level> level
 
 空一行之后是 Agents 一节：`Agents (<n>):` 与一张表，列为 `ADDRESS`、`ACCOUNT`、`STATUS`、`TOPICS` 与 `PREVIOUS NAME`；没有 Agent 时写 `Agents: none`。Broker 列出全部已登记的 Agent；没有配置文件读权限时，只列出调用方自己的 Agent。
 
-空一行之后是 Relays 一节：`Relays (<n>):` 与一张表，列为 `NAME`、`ADDRESS`、`STATE` 与 `DETAIL`；没有中继时写 `Relays: none`。这一节按配置顺序列出每个已配置的中继：`NAME` 是条目名，`ADDRESS` 是中继的 `host:port`，`STATE` 是其状态，写作 `registered`、`registering`、`registration failed` 或 `registration off`，`DETAIL` 是最近一次失败的原因，没有时写 `-`。表里不出现任何中继 API 密钥。凡是有权使用本 Broker 的账户，都能看到头部、状态行、中继与更新提示。
+空一行之后是 Relays 一节：`Relays (<n>):` 与一张表，列为 `NAME`、`ADDRESS`、`STATE`、`USER`、`CONNECTIONS`、`SENT` 与 `DETAIL`；没有中继时写 `Relays: none`。这一节按配置顺序列出每个已配置的中继：`NAME` 是条目名，`ADDRESS` 是中继的 `host:port`，`STATE` 是其状态，写作 `registered`、`registering`、`registration failed` 或 `registration off`，`USER` 是该条目密钥所属的中继用户，`CONNECTIONS` 是该中继用户已用的中继连接数与其上限之比，写作 `3/32`，`SENT` 是该中继用户经该中继发出的字节数，低于 1 KiB 时写作 `<n> B`，否则用二进制单位、保留一位小数，例如 `1.2 GiB`，`DETAIL` 是最近一次失败的原因，没有时写 `-`。`USER`、`CONNECTIONS` 与 `SENT` 都是中继最近一次报告的值，Broker 至少每 5 分钟向中继询问一次，中继尚未答复时写 `-`。表格下方、任何 `ignored:` 行之前，为最近一小时内拒绝过发往本 Broker 拨号的中继各写一行：`relay <name>: a dial to this Broker was refused at <time> because this relay user is at its <limit> limit`，`<time>` 按 RFC 3339 UTC 写出。表里不出现任何中继 API 密钥。凡是有权使用本 Broker 的账户，都能看到头部、状态行、中继与更新提示。
 
 有更新的正式发布版本时，空一行后再输出一行：
 

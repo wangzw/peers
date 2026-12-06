@@ -467,6 +467,14 @@ When run as root, `peers service install` with the parameter that selects the re
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_account_test.go` `TestRelayAccountCreatedAndPurged`, `TestRelayAccountReuseRefused`
 
+### REQ-broker-config-136
+
+For each relay entry whose relay answered the Broker, the Relays table of `peers service status` MUST show the relay user the entry's key belongs to, that user's relayed connections against its limit, and the bytes it has sent through the relay, as the relay last reported them, read from the relay at least every 5 minutes.
+
+- **Acceptance**: A Broker's entry R holds a key of relay user U with a limit of 32 relayed connections, and the Broker holds one relayed link through R over which it sent N bytes: within 5 minutes of the transfer the Relays table shows U, `1/32` relayed connections and at least N bytes sent. The `relays` item of `list_brokers` keeps its fields.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ### REQ-broker-config-049
 
 When installation, upgrade or uninstallation fails, the output MUST state the specific reason, and MUST NOT say only that it cannot connect or did not start.
