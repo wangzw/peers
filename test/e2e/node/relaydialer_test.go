@@ -263,25 +263,28 @@ func TestRelayDialerTrustsTheNodeTrustDir(t *testing.T) {
 	}
 }
 
-// TestRelayDialerHold keeps one connection spliced through the relay, closes it
-// on the target side and checks that the dialer replaces it.
+// TestRelayDialerHold keeps two connections spliced through the relay, closes
+// one on the target side and checks that the dialer replaces it while the other
+// stays open.
 func TestRelayDialerHold(t *testing.T) {
 	relay := relaytest.New(t, relaytest.Options{})
 	trustDir := writeRelayTrust(t, relay)
 	id, accepted := startRelayTestTarget(t, relay)
 	agent := newRelayDialerAgent(t, trustDir)
 
-	if err := agent.StartRelayDialer(RelayDialerSpec{Relay: relay.Addr(), APIKey: relayTestAPIKey(), ID: id, Mode: RelayDialerHold, Hold: 1}); err != nil {
+	if err := agent.StartRelayDialer(RelayDialerSpec{Relay: relay.Addr(), APIKey: relayTestAPIKey(), ID: id, Mode: RelayDialerHold, Hold: 2}); err != nil {
 		t.Fatalf("StartRelayDialer: %v", err)
 	}
 	first := acceptWithin(t, accepted)
-	dialerWaitOpen(t, agent, 1)
+	second := acceptWithin(t, accepted)
+	dialerWaitOpen(t, agent, 2)
 	if err := first.Close(); err != nil {
 		t.Fatalf("closing the first connection: %v", err)
 	}
-	second := acceptWithin(t, accepted)
-	dialerWaitOpen(t, agent, 1)
+	replacement := acceptWithin(t, accepted)
+	dialerWaitOpen(t, agent, 2)
 	_ = second.Close()
+	_ = replacement.Close()
 	if err := agent.StopRelayDialer(); err != nil {
 		t.Fatalf("StopRelayDialer: %v", err)
 	}
