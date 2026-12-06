@@ -77,11 +77,13 @@ const (
 )
 
 // usageUnusable names a file that was unusable, the reason and the name it was
-// set aside to.
+// set aside to. A failed set-aside leaves SetAside empty and records the rename
+// error in SetAsideErr.
 type usageUnusable struct {
-	Path     string
-	Reason   string
-	SetAside string
+	Path        string
+	Reason      string
+	SetAside    string
+	SetAsideErr string
 }
 
 // usageOrigin says where the loaded counters came from and which files were
@@ -172,8 +174,9 @@ func usageTimeText(t time.Time) string {
 	return t.UTC().Truncate(time.Second).Format(time.RFC3339)
 }
 
-// saveUsage writes u to <dir>/usage.json and keeps the previous complete save
-// as its backup.
+// saveUsage writes u to <dir>/usage.json and keeps the previous usable save as
+// its backup. A current file that does not decode is replaced without touching
+// the backup.
 func saveUsage(dir string, u usageFile) error {
 	path := filepath.Join(dir, usageName)
 	data, err := encodeUsage(u)
@@ -187,9 +190,11 @@ func saveUsage(dir string, u usageFile) error {
 		return err
 	}
 	if _, err := os.Lstat(path); err == nil {
-		if err := linkReplace(dir, usageBackupName, path); err != nil {
-			_ = os.Remove(tmp)
-			return err
+		if readUsageFile(path).usable() {
+			if err := linkReplace(dir, usageBackupName, path); err != nil {
+				_ = os.Remove(tmp)
+				return err
+			}
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		_ = os.Remove(tmp)
@@ -272,11 +277,7 @@ func loadUsage(dir string) (usageFile, usageOrigin, error) {
 	if backup.usable() {
 		origin := usageOrigin{Kind: usageRestored}
 		if current.existed {
-			unusable, err := setAsideUsage(current, stamp)
-			if err != nil {
-				return usageFile{}, usageOrigin{Kind: usageReset}, err
-			}
-			origin.Unusable = append(origin.Unusable, unusable)
+			origin.Unusable = append(origin.Unusable, setAsideUsage(current, stamp))
 		}
 		return backup.file, origin, nil
 	}
@@ -288,21 +289,25 @@ func loadUsage(dir string) (usageFile, usageOrigin, error) {
 		if !read.existed {
 			continue
 		}
-		unusable, err := setAsideUsage(read, stamp)
-		if err != nil {
-			return usageFile{}, usageOrigin{Kind: usageReset}, err
-		}
-		origin.Unusable = append(origin.Unusable, unusable)
+		origin.Unusable = append(origin.Unusable, setAsideUsage(read, stamp))
 	}
 	return usageFile{}, origin, nil
 }
 
+// renameUsageFile renames an unusable usage file aside. Tests replace it to
+// make the rename fail.
+var renameUsageFile = os.Rename
+
 // setAsideUsage renames read's unusable file aside under stamp and returns its
-// facts.
-func setAsideUsage(read usageRead, stamp string) (usageUnusable, error) {
+// facts. A failed rename is recorded in SetAsideErr and is not a load error: the
+// caller still knows what the files hold.
+func setAsideUsage(read usageRead, stamp string) usageUnusable {
 	target := read.path + ".unreadable-" + stamp
-	if err := os.Rename(read.path, target); err != nil {
-		return usageUnusable{}, fmt.Errorf("cannot set %s aside: %w", read.path, err)
+	unusable := usageUnusable{Path: read.path, Reason: read.reason}
+	if err := renameUsageFile(read.path, target); err != nil {
+		unusable.SetAsideErr = err.Error()
+		return unusable
 	}
-	return usageUnusable{Path: read.path, Reason: read.reason, SetAside: target}, nil
+	unusable.SetAside = target
+	return unusable
 }
