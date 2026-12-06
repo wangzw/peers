@@ -1088,3 +1088,313 @@ func TestStatusWriterUsageDropsUnadoptedUsers(t *testing.T) {
 		t.Errorf("usage[1] = %+v, want carol with zeros", st.Usage[1])
 	}
 }
+
+// assertUsageRefused checks that ReadUsage refuses path, naming the path and
+// condition and never quoting the file's content.
+func assertUsageRefused(t *testing.T, path, condition, content string) {
+	t.Helper()
+	_, err := ReadUsage(path)
+	assertUsageErrorRefused(t, path, err, condition, content)
+}
+
+// assertUsageErrorRefused checks a refusal error names the path and condition
+// and never quotes the file's content.
+func assertUsageErrorRefused(t *testing.T, path string, err error, condition, content string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("ReadUsage(%s) = nil error, want a refusal naming %q", path, condition)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, path) {
+		t.Errorf("the refusal does not name the path: %q", msg)
+	}
+	if !strings.Contains(msg, condition) {
+		t.Errorf("the refusal does not name %q: %q", condition, msg)
+	}
+	if content != "" && strings.Contains(msg, content) {
+		t.Errorf("the refusal quotes the file's content: %q", msg)
+	}
+}
+
+// TestReadUsage checks the reader of the saved usage file: it returns the
+// persisted counters and no held counts, reports a missing file as fs.ErrNotExist
+// and refuses a file that does not decode with its reason.
+func TestReadUsage(t *testing.T) {
+	t.Run("reads a saved usage file", func(t *testing.T) {
+		dir := t.TempDir()
+		usageSaveSnapshot(t, dir, usageExpectedSample())
+		got, err := ReadUsage(filepath.Join(dir, usageName))
+		if err != nil {
+			t.Fatalf("ReadUsage: %v", err)
+		}
+		if want := time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC); !got.SavedAt.Equal(want) {
+			t.Errorf("SavedAt = %v, want %v", got.SavedAt, want)
+		}
+		alice, ok := got.Users["alice"]
+		if !ok {
+			t.Fatalf("Users = %+v, want an alice entry", got.Users)
+		}
+		since := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
+		if alice.User != "alice" || alice.BytesSent != 123456789 ||
+			alice.RelayedConnectionsOpened != 37 || alice.Throttled != 5120*time.Millisecond ||
+			!alice.Since.Equal(since) || alice.QuotaUsed != 2345678 {
+			t.Errorf("alice = %+v, want the persisted counters", alice)
+		}
+		if alice.Registrations != 0 || alice.RelayedConnections != 0 || alice.ControlConnections != 0 {
+			t.Errorf("alice holds %d/%d/%d, want the held counts zero",
+				alice.Registrations, alice.RelayedConnections, alice.ControlConnections)
+		}
+	})
+
+	t.Run("missing file", func(t *testing.T) {
+		_, err := ReadUsage(filepath.Join(t.TempDir(), usageName))
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("ReadUsage(missing) = %v, want fs.ErrNotExist", err)
+		}
+	})
+
+	t.Run("does not parse", func(t *testing.T) {
+		dir := t.TempDir()
+		const secret = "usage-secret-content-5a1d"
+		usageWrite(t, dir, usageName, `{"format":1,"users":{"alice":{"bytes_sent":`+secret+`}}}`)
+		assertUsageRefused(t, filepath.Join(dir, usageName), "does not parse", secret)
+	})
+
+	t.Run("format other than 1", func(t *testing.T) {
+		dir := t.TempDir()
+		usageWrite(t, dir, usageName, `{"format":2}`)
+		assertUsageRefused(t, filepath.Join(dir, usageName), "format other than 1", "")
+	})
+
+	t.Run("negative counter", func(t *testing.T) {
+		dir := t.TempDir()
+		usageWrite(t, dir, usageName, `{"format":1,"users":{"alice":{"bytes_sent":-1}}}`)
+		assertUsageRefused(t, filepath.Join(dir, usageName), "negative counter", "")
+	})
+}
+
+// TestReadUsageRefusesUnsafeFiles checks that ReadUsage shares the status
+// record reader's checked open: it refuses a symbolic link, a FIFO, a file
+// owned by another account, one writable by group or others, and one over
+// 16 MiB.
+func TestReadUsageRefusesUnsafeFiles(t *testing.T) {
+	const secret = "usage-secret-content-8e3b"
+	good := `{"format":1,"saved_at":"2026-12-05T10:15:00Z","users":{"` + secret + `":{"bytes_sent":1}}}`
+
+	t.Run("symbolic link", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "target.json")
+		if err := os.WriteFile(target, []byte(good), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, usageName)
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		assertUsageRefused(t, link, "symbolic link", secret)
+	})
+
+	t.Run("fifo", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), usageName)
+		if err := syscall.Mkfifo(path, 0o600); err != nil {
+			t.Skipf("cannot create a FIFO: %v", err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := ReadUsage(path)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			assertUsageErrorRefused(t, path, err, "regular file", "")
+		case <-time.After(2 * time.Second):
+			t.Fatal("ReadUsage blocked on a FIFO instead of refusing it")
+		}
+	})
+
+	t.Run("owned by another account", func(t *testing.T) {
+		dir := t.TempDir()
+		usageWrite(t, dir, usageName, good)
+		previous := fileOwner
+		fileOwner = func(info os.FileInfo) (uint32, uint32, os.FileMode, error) {
+			uid, gid, mode, err := statOwner(info)
+			if err != nil {
+				return 0, 0, 0, err
+			}
+			return uid + 1, gid, mode, nil
+		}
+		t.Cleanup(func() { fileOwner = previous })
+		assertUsageRefused(t, filepath.Join(dir, usageName), "owned by", secret)
+	})
+
+	for _, tc := range []struct {
+		name string
+		mode os.FileMode
+	}{
+		{"writable by group", 0o660},
+		{"writable by others", 0o602},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			usageWrite(t, dir, usageName, good)
+			path := filepath.Join(dir, usageName)
+			if err := os.Chmod(path, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			assertUsageRefused(t, path, "write permission", secret)
+		})
+	}
+
+	t.Run("over 16 MiB", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, usageName)
+		f, err := os.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(16<<20 + 1); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		assertUsageRefused(t, path, "at most", "")
+	})
+}
+
+// TestUsageForListing checks where the user listing reads each relay user's
+// usage from: the status record of a live relay, the usage file when no relay
+// runs, and the reader's refusal when either cannot be read.
+func TestUsageForListing(t *testing.T) {
+	t.Run("live relay reads the status record", func(t *testing.T) {
+		dir := t.TempDir()
+		statusPath := filepath.Join(dir, "relay-status.json")
+		if err := writeStatusFile(statusPath, Status{PID: os.Getpid(), Usage: []UserUsage{
+			{User: "alice", Registrations: 2, RelayedConnections: 1, BytesSent: 4096},
+		}}); err != nil {
+			t.Fatalf("writeStatusFile: %v", err)
+		}
+		dataDir := filepath.Join(dir, "data")
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		usageSaveSnapshot(t, dataDir, relayserver.UsageSnapshot{
+			SavedAt: time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC),
+			Users:   map[string]relayserver.UserUsage{"bob": {BytesSent: 7}},
+		})
+
+		got := UsageForListing(Paths{StatusFile: statusPath, DataDir: dataDir})
+		if !got.Running || got.Unavailable != "" || !got.SavedAt.IsZero() || got.NoneSaved {
+			t.Fatalf("listing = %+v, want a running relay", got)
+		}
+		alice, ok := got.Users["alice"]
+		if !ok || alice.Registrations != 2 || alice.RelayedConnections != 1 || alice.BytesSent != 4096 {
+			t.Errorf("alice = %+v (present %t), want the record's counters", alice, ok)
+		}
+		if _, ok := got.Users["bob"]; ok {
+			t.Errorf("listing = %+v, want the usage file's bob left out while the relay runs", got.Users)
+		}
+	})
+
+	t.Run("dead relay reads the usage file", func(t *testing.T) {
+		dir := t.TempDir()
+		statusPath := filepath.Join(dir, "relay-status.json")
+		if err := writeStatusFile(statusPath, Status{PID: 0, Usage: []UserUsage{{User: "alice", Registrations: 9}}}); err != nil {
+			t.Fatalf("writeStatusFile: %v", err)
+		}
+		dataDir := filepath.Join(dir, "data")
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		savedAt := time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC)
+		usageSaveSnapshot(t, dataDir, relayserver.UsageSnapshot{
+			SavedAt: savedAt,
+			Users:   map[string]relayserver.UserUsage{"alice": {BytesSent: 245760}},
+		})
+
+		got := UsageForListing(Paths{StatusFile: statusPath, DataDir: dataDir})
+		if got.Running || got.Unavailable != "" || got.NoneSaved {
+			t.Fatalf("listing = %+v, want the usage file of a stopped relay", got)
+		}
+		if !got.SavedAt.Equal(savedAt) {
+			t.Errorf("SavedAt = %v, want %v", got.SavedAt, savedAt)
+		}
+		if alice := got.Users["alice"]; alice.BytesSent != 245760 {
+			t.Errorf("alice = %+v, want the usage file's counters, not the record's", alice)
+		}
+	})
+
+	t.Run("missing record reads the usage file", func(t *testing.T) {
+		dir := t.TempDir()
+		dataDir := filepath.Join(dir, "data")
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		usageSaveSnapshot(t, dataDir, relayserver.UsageSnapshot{
+			Users: map[string]relayserver.UserUsage{"alice": {BytesSent: 163840}},
+		})
+
+		got := UsageForListing(Paths{StatusFile: filepath.Join(dir, "absent.json"), DataDir: dataDir})
+		if got.Running || got.NoneSaved || got.Unavailable != "" {
+			t.Fatalf("listing = %+v, want the usage file", got)
+		}
+		if alice := got.Users["alice"]; alice.BytesSent != 163840 {
+			t.Errorf("alice = %+v, want the usage file's counters", alice)
+		}
+	})
+
+	t.Run("no usage saved", func(t *testing.T) {
+		dir := t.TempDir()
+		got := UsageForListing(Paths{StatusFile: filepath.Join(dir, "absent.json"), DataDir: filepath.Join(dir, "absent")})
+		if got.Running || !got.NoneSaved || got.Unavailable != "" || len(got.Users) != 0 {
+			t.Fatalf("listing = %+v, want NoneSaved", got)
+		}
+	})
+
+	t.Run("unreadable record does not fall back", func(t *testing.T) {
+		dir := t.TempDir()
+		statusPath := filepath.Join(dir, "relay-status.json")
+		if err := os.WriteFile(statusPath, []byte("not a record"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dataDir := filepath.Join(dir, "data")
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		usageSaveSnapshot(t, dataDir, relayserver.UsageSnapshot{
+			Users: map[string]relayserver.UserUsage{"alice": {BytesSent: 1}},
+		})
+
+		got := UsageForListing(Paths{StatusFile: statusPath, DataDir: dataDir})
+		if got.Unavailable == "" || !strings.Contains(got.Unavailable, statusPath) ||
+			!strings.Contains(got.Unavailable, "not a valid status record") {
+			t.Fatalf("listing = %+v, want the record's refusal", got)
+		}
+		if got.Running || len(got.Users) != 0 {
+			t.Errorf("listing = %+v, want no fallback to the usage file", got)
+		}
+	})
+
+	t.Run("unreadable usage file", func(t *testing.T) {
+		dir := t.TempDir()
+		dataDir := filepath.Join(dir, "data")
+		if err := os.MkdirAll(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		usageWrite(t, dataDir, usageName, "not JSON")
+
+		got := UsageForListing(Paths{StatusFile: filepath.Join(dir, "absent.json"), DataDir: dataDir})
+		path := filepath.Join(dataDir, usageName)
+		if got.Unavailable == "" || !strings.Contains(got.Unavailable, path) ||
+			!strings.Contains(got.Unavailable, "does not parse") {
+			t.Fatalf("listing = %+v, want the usage file's refusal", got)
+		}
+		if got.Running || got.NoneSaved || len(got.Users) != 0 {
+			t.Errorf("listing = %+v, want no users", got)
+		}
+	})
+}

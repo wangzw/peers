@@ -128,7 +128,8 @@ func (a *app) newRelayUserListCommand() *cobra.Command {
 		Short: "List relay users",
 		Args:  noPositionalArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
-			lvl, path, err := a.deps.relayUsersFile(a.deps.euid())
+			euid := a.deps.euid()
+			lvl, path, err := a.deps.relayUsersFile(euid)
 			if err != nil {
 				return err
 			}
@@ -136,8 +137,12 @@ func (a *app) newRelayUserListCommand() *cobra.Command {
 			if err != nil {
 				return relayReadError(lvl, path, err)
 			}
-			if _, err := fmt.Fprintf(a.stdout, "Relay users in the %s-level relay's users file %s:\n",
-				relayLevelName(lvl), path); err != nil {
+			paths, err := a.deps.relayPaths(euid)
+			if err != nil {
+				return err
+			}
+			listing := a.deps.relayUsage(paths)
+			if _, err := fmt.Fprintln(a.stdout, relayUserListFirstLine(lvl, path, listing)); err != nil {
 				return err
 			}
 			if len(users) == 0 {
@@ -151,11 +156,54 @@ func (a *app) newRelayUserListCommand() *cobra.Command {
 				if user.Disabled {
 					state = "disabled"
 				}
-				rows = append(rows, []string{user.Name, state, strconv.Itoa(user.Keys), relayCell(user.Note)})
+				registrations, connections, sent, quota := relayUsageCells(listing, user.Name)
+				rows = append(rows, []string{
+					user.Name, state, strconv.Itoa(user.Keys),
+					registrations, connections, sent, quota, relayCell(user.Note),
+				})
 			}
-			return writeRelayTable(a.stdout, []string{"NAME", "STATE", "KEYS", "NOTE"}, rows)
+			return writeRelayTable(a.stdout,
+				[]string{"NAME", "STATE", "KEYS", "REGISTRATIONS", "CONNECTIONS", "SENT", "QUOTA", "NOTE"}, rows)
 		},
 	}
+}
+
+// relayUserListFirstLine renders peers relay user list's first line, which
+// names where the usage columns came from.
+func relayUserListFirstLine(lvl relay.Level, path string, listing relay.UsageListing) string {
+	line := fmt.Sprintf("Relay users in the %s-level relay's users file %s", relayLevelName(lvl), path)
+	switch {
+	case listing.Unavailable != "":
+		return line + " (usage not shown: " + listing.Unavailable + "):"
+	case listing.Running:
+		return line + ":"
+	case listing.NoneSaved:
+		return line + " (the relay is not running; no usage saved yet):"
+	default:
+		return line + " (the relay is not running; usage as saved at " + listing.SavedAt.UTC().Format(time.RFC3339) + "):"
+	}
+}
+
+// relayUsageCells returns a relay user's REGISTRATIONS, CONNECTIONS, SENT and
+// QUOTA cells. While the relay runs they come from its status record; while it
+// does not, only the saved byte count is known. A user without a usage entry
+// shows "-" for every held count and "0 B" for SENT while the relay is not
+// running.
+func relayUsageCells(listing relay.UsageListing, user string) (registrations, connections, sent, quota string) {
+	if listing.Unavailable != "" {
+		return "-", "-", "-", "-"
+	}
+	u, ok := listing.Users[user]
+	if listing.Running {
+		if !ok {
+			return "-", "-", "-", "-"
+		}
+		return strconv.Itoa(u.Registrations), strconv.Itoa(u.RelayedConnections), relay.FormatBytes(u.BytesSent), "-"
+	}
+	if !ok {
+		return "-", "-", "0 B", "-"
+	}
+	return "-", "-", relay.FormatBytes(u.BytesSent), "-"
 }
 
 // newRelayUserDisableCommand builds `user disable` when disable is true and
