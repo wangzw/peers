@@ -69,6 +69,9 @@ type record struct {
 	dialWaitErr       *Error
 	dialWaits         map[string]dialWaitEntry
 	learnedCanonical  string
+	acceptsByTag      map[string]int
+	accepts           int
+	pendingAccepts    map[string]*pendingAccept
 	logLimits         map[string]*logLimit
 }
 
@@ -83,16 +86,18 @@ type dialWaitEntry struct {
 func (c *Client) newRecord(e config.RelayEntry, gen uint64) *record {
 	ctx, cancel := context.WithCancel(c.ctx)
 	return &record{
-		client:    c,
-		entry:     e,
-		gen:       gen,
-		http:      newHTTPClients(e, c.rootCAs, c.version),
-		ctx:       ctx,
-		cancel:    cancel,
-		phase:     phaseProbe,
-		probeNow:  make(chan struct{}, 1),
-		dialWaits: map[string]dialWaitEntry{},
-		logLimits: map[string]*logLimit{},
+		client:         c,
+		entry:          e,
+		gen:            gen,
+		http:           newHTTPClients(e, c.rootCAs, c.version),
+		ctx:            ctx,
+		cancel:         cancel,
+		phase:          phaseProbe,
+		probeNow:       make(chan struct{}, 1),
+		dialWaits:      map[string]dialWaitEntry{},
+		acceptsByTag:   map[string]int{},
+		pendingAccepts: map[string]*pendingAccept{},
+		logLimits:      map[string]*logLimit{},
 	}
 }
 

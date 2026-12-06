@@ -176,9 +176,8 @@ func TestDialRelayFullChangesNothing(t *testing.T) {
 }
 
 // TestDialTargetDeclined checks that a dial the target declines fails CannotJoin
-// with the decline cause. The no-usable-endpoint and other-host cases need a
-// 200 dial answer, which the engine sends only when the target accepts; they
-// move to the accepting item, which makes the target accept.
+// with the decline cause. The target declines unsupported_protocol when the dial
+// event offers no usable endpoint.
 func TestDialTargetDeclined(t *testing.T) {
 	r := relaytest.New(t, relaytest.Options{})
 	targetIdentity := relaytest.NewIdentity(t)
@@ -191,11 +190,48 @@ func TestDialTargetDeclined(t *testing.T) {
 	if err != nil {
 		t.Fatalf("derive the rendezvous id: %v", err)
 	}
+	r.SetDialEventEndpoints(relayproto.Endpoint{Protocol: "unknown", URL: "wss://" + r.Addr() + relayproto.PathConnect})
 	c := dialerClient(t, r, "dialer")
 	_, derr := c.Dial(context.Background(), r.Addr(), id)
 	e := asRelayError(t, derr)
 	if e.Reason != CannotJoin || !strings.Contains(e.Error(), "the target declined") {
 		t.Fatalf("error = %q, want the target-declined cause", e.Error())
+	}
+}
+
+// TestDialNoUsableAnswerEndpoint checks that a 200 dial answer with no usable
+// endpoint fails relay unreachable without opening a data connection.
+func TestDialNoUsableAnswerEndpoint(t *testing.T) {
+	cases := []struct {
+		name string
+		ep   func(addr string) relayproto.Endpoint
+	}{
+		{"unknown protocol", func(addr string) relayproto.Endpoint {
+			return relayproto.Endpoint{Protocol: "unknown", URL: "wss://" + addr + relayproto.PathConnect}
+		}},
+		{"another host", func(string) relayproto.Endpoint {
+			return relayproto.Endpoint{Protocol: relayproto.ProtocolWebSocket, URL: "wss://other.example.test:443" + relayproto.PathConnect}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := relaytest.New(t, relaytest.Options{})
+			targetIdentity := relaytest.NewIdentity(t)
+			target := newTestClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity, nil)
+			target.Start()
+			waitFor(t, 6*time.Second, "target registered", func() bool { return stateOf(target) == Registered })
+			id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
+			if err != nil {
+				t.Fatalf("derive the rendezvous id: %v", err)
+			}
+			c := dialerClient(t, r, "dialer")
+			r.SetDialAnswerEndpoints(tc.ep(r.Addr()))
+			_, derr := c.Dial(context.Background(), r.Addr(), id)
+			e := asRelayError(t, derr)
+			if e.Reason != Unreachable || !strings.Contains(e.Error(), "no supported data-plane protocol") {
+				t.Fatalf("error = %q, want the no-supported-protocol cause", e.Error())
+			}
+		})
 	}
 }
 
