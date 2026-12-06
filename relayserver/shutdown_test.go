@@ -319,7 +319,10 @@ func TestShutdownHandlerModeWaitsForSplicedConnection(t *testing.T) {
 }
 
 // TestShutdownContextExpiryClosesConnections checks that Shutdown force-closes
-// a relayed connection when its context has already ended.
+// what is still registered when its context has already ended. The engine ends
+// a spliced connection on its own stop path, so on some runs nothing is left
+// when Shutdown reaches its wait and it rightly returns nil; a held session
+// keeps the expired context in play so the wait always finds work.
 func TestShutdownContextExpiryClosesConnections(t *testing.T) {
 	env := newServeDialEnv(t)
 	regResp, reader, rid := env.register(t, 61)
@@ -335,6 +338,21 @@ func TestShutdownContextExpiryClosesConnections(t *testing.T) {
 		t.Fatalf("forwarded %q", got)
 	}
 
+	// Hold one long-lived session open until Shutdown force-closes it, so the
+	// wait cannot observe an empty tracker and return nil without looking at
+	// its context.
+	forceClosed := make(chan struct{})
+	var closeOnce sync.Once
+	var held uint64
+	var running bool
+	held, running = env.srv.sessions.enter(func() {
+		env.srv.sessions.leave(held)
+		closeOnce.Do(func() { close(forceClosed) })
+	})
+	if !running {
+		t.Fatal("could not hold a session open")
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	start := time.Now()
@@ -344,6 +362,11 @@ func TestShutdownContextExpiryClosesConnections(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("Shutdown took %v past its context", elapsed)
+	}
+	select {
+	case <-forceClosed:
+	default:
+		t.Fatal("Shutdown did not force-close the held session")
 	}
 	if got := env.srv.Snapshot().RelayedConnections; got != 0 {
 		t.Fatalf("RelayedConnections = %d after a forced Shutdown, want 0", got)
