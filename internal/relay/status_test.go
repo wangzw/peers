@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -17,6 +18,9 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
+	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/relayserver"
 )
 
 // statusTestClock installs a fake clock and ticker for a status test and
@@ -134,7 +138,7 @@ func TestStatusRecordFields(t *testing.T) {
 	if st.UsersDigest != wantDigest {
 		t.Errorf("users_digest = %q, want %q", st.UsersDigest, wantDigest)
 	}
-	for _, secret := range []string{"alice", "carol", aliceKeyID, carolKeyID, relayusers.HashKey(aliceKey)} {
+	for _, secret := range []string{aliceKeyID, carolKeyID, relayusers.HashKey(aliceKey)} {
 		if bytes.Contains(data, []byte(secret)) {
 			t.Errorf("the status record contains %q", secret)
 		}
@@ -237,7 +241,7 @@ func TestStatusRecordWritesZeroFields(t *testing.T) {
 		"obsolete_keys", "connections", "unauthenticated", "evictions",
 		"registrations", "pending_dials", "relayed_connections",
 		"max_relayed_connections", "throttled_connections",
-		"relay_throttled_connections", "bytes_forwarded", "warnings",
+		"relay_throttled_connections", "bytes_forwarded", "warnings", "usage",
 	} {
 		if _, ok := raw[key]; !ok {
 			t.Errorf("the record has no %q field although it writes every field at zero", key)
@@ -248,7 +252,7 @@ func TestStatusRecordWritesZeroFields(t *testing.T) {
 			t.Errorf("the record holds the conditional field %q although its condition does not hold", key)
 		}
 	}
-	for _, key := range []string{"protocol_versions", "pending_restart", "obsolete_keys", "warnings"} {
+	for _, key := range []string{"protocol_versions", "pending_restart", "obsolete_keys", "warnings", "usage"} {
 		if value, ok := raw[key]; ok && !bytes.HasPrefix(bytes.TrimSpace(value), []byte("[")) {
 			t.Errorf("field %q = %s, want a JSON array", key, value)
 		}
@@ -749,4 +753,313 @@ func TestReadV1SystemStatus(t *testing.T) {
 		_, err := ReadV1SystemStatus(path)
 		assertStatusErrorRefused(t, path, err, "write permission", secret)
 	})
+}
+
+// writeUsersFileCarolFirst writes the test users file with carol before alice,
+// so a record that kept the file's order would list them unsorted.
+func writeUsersFileCarolFirst(t *testing.T, dir string) string {
+	t.Helper()
+	body := fmt.Sprintf(`users:
+  carol:
+    disabled: true
+    keys:
+      - id: %s
+        hash: "%s"
+  alice:
+    keys:
+      - id: %s
+        hash: "%s"
+`, carolKeyID, relayusers.HashKey(carolKey), aliceKeyID, relayusers.HashKey(aliceKey))
+	return writeRelayFile(t, dir, "relay-users.yaml", body)
+}
+
+// assertUsageUsers checks that usage lists exactly the named users in order.
+func assertUsageUsers(t *testing.T, usage []UserUsage, want ...string) {
+	t.Helper()
+	got := make([]string, 0, len(usage))
+	for _, u := range usage {
+		got = append(got, u.User)
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("usage users = %v, want %v", got, want)
+	}
+}
+
+// TestStatusRecordUsage checks that the record lists every adopted relay user
+// sorted by name, with the engine's counters or zeros for a user without them.
+func TestStatusRecordUsage(t *testing.T) {
+	nanos, ticks := statusTestClock(t)
+	dir := t.TempDir()
+	usersPath := writeUsersFileCarolFirst(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(new(bytes.Buffer))})
+
+	first := readStatus(t, paths.StatusFile)
+	assertUsageUsers(t, first.Usage, "alice", "carol")
+	for _, u := range first.Usage {
+		if u.Registrations != 0 || u.RelayedConnections != 0 || u.ControlConnections != 0 ||
+			u.BytesSent != 0 || u.RelayedConnectionsOpened != 0 || u.Throttled != 0 || !u.Since.IsZero() {
+			t.Errorf("usage for %s = %+v before any traffic, want zeros", u.User, u)
+		}
+	}
+
+	client := newV2Client(t, run.addr, "off")
+	pub, priv := testBrokerIdentity(t)
+	expectRegistered(t, client.register(aliceKey, pub, priv))
+
+	nanos.Add(int64(time.Second))
+	ticks <- time.Unix(0, nanos.Load())
+	waitFor(t, 5*time.Second, "alice's registration in the usage", func() bool {
+		for _, u := range readStatusNoFail(paths.StatusFile).Usage {
+			if u.User == "alice" {
+				return u.Registrations == 1
+			}
+		}
+		return false
+	})
+
+	st := readStatus(t, paths.StatusFile)
+	assertUsageUsers(t, st.Usage, "alice", "carol")
+	for _, u := range st.Usage {
+		switch u.User {
+		case "alice":
+			if u.Registrations != 1 {
+				t.Errorf("alice usage = %+v, want one registration", u)
+			}
+		case "carol":
+			if u.Registrations != 0 || !u.Since.IsZero() {
+				t.Errorf("carol usage = %+v, want zeros", u)
+			}
+		}
+	}
+
+	data, err := os.ReadFile(paths.StatusFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendezvous, err := relayaddr.ID(testCanonical, relayproto.Fingerprint(pub))
+	if err != nil {
+		t.Fatalf("derive the rendezvous id: %v", err)
+	}
+	for _, secret := range []string{
+		aliceKey, aliceKeyID, carolKeyID,
+		relayusers.HashKey(aliceKey), relayusers.HashKey(carolKey), rendezvous,
+	} {
+		if bytes.Contains(data, []byte(secret)) {
+			t.Errorf("the status record contains %q", secret)
+		}
+	}
+	run.stop(t)
+}
+
+// TestStatusUsageRecordJSON checks the usage record's field names, JSON types
+// and the conditional fields it leaves out.
+func TestStatusUsageRecordJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relay-status.json")
+	since := time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC)
+	st := Status{PID: 1, Usage: []UserUsage{
+		{
+			User:                     "alice",
+			Registrations:            1,
+			RelayedConnections:       2,
+			ControlConnections:       3,
+			BytesSent:                163840,
+			RelayedConnectionsOpened: 4,
+			Throttled:                1500 * time.Millisecond,
+			Since:                    since,
+		},
+		{User: "carol"},
+	}}
+	if err := writeStatusFile(path, st); err != nil {
+		t.Fatalf("writeStatusFile: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("the record is not a JSON object: %v", err)
+	}
+	var usage []map[string]json.RawMessage
+	if err := json.Unmarshal(raw["usage"], &usage); err != nil {
+		t.Fatalf("usage is not an array of objects: %v", err)
+	}
+	if len(usage) != 2 {
+		t.Fatalf("usage holds %d records, want 2", len(usage))
+	}
+
+	alice := usage[0]
+	for _, key := range []string{
+		"user", "registrations", "relayed_connections", "control_connections",
+		"bytes_sent", "relayed_connections_opened", "throttled_ms", "since",
+	} {
+		if _, ok := alice[key]; !ok {
+			t.Errorf("the usage record has no %q field", key)
+		}
+	}
+	for _, key := range []string{"quota_used", "quota_resets_at"} {
+		if _, ok := alice[key]; ok {
+			t.Errorf("the usage record holds %q, which this release never sets", key)
+		}
+	}
+
+	var user string
+	if err := json.Unmarshal(alice["user"], &user); err != nil || user != "alice" {
+		t.Errorf("user = %q (%v), want alice", user, err)
+	}
+	for key, want := range map[string]int64{
+		"registrations": 1, "relayed_connections": 2, "control_connections": 3,
+		"bytes_sent": 163840, "relayed_connections_opened": 4, "throttled_ms": 1500,
+	} {
+		var got int64
+		if err := json.Unmarshal(alice[key], &got); err != nil {
+			t.Errorf("%s is not an integer: %v", key, err)
+		}
+		if got != want {
+			t.Errorf("%s = %d, want %d", key, got, want)
+		}
+	}
+	var sinceText string
+	if err := json.Unmarshal(alice["since"], &sinceText); err != nil {
+		t.Errorf("since is not a string: %v", err)
+	}
+	if sinceText != "2026-12-05T10:15:00Z" {
+		t.Errorf("since = %q, want 2026-12-05T10:15:00Z", sinceText)
+	}
+
+	carol := usage[1]
+	if _, ok := carol["since"]; ok {
+		t.Errorf("carol's usage holds since although the relay has not counted her")
+	}
+	for _, key := range []string{"quota_used", "quota_resets_at"} {
+		if _, ok := carol[key]; ok {
+			t.Errorf("carol's usage holds %q, which this release never sets", key)
+		}
+	}
+}
+
+// TestReadStatusUsage checks that ReadStatus reads the usage field and that a
+// record without it reads as no usage.
+func TestReadStatusUsage(t *testing.T) {
+	body := `{"pid":1,"usage":[{"user":"alice","registrations":1,` +
+		`"relayed_connections":2,"control_connections":3,"bytes_sent":163840,` +
+		`"relayed_connections_opened":4,"throttled_ms":1500,` +
+		`"since":"2026-12-05T10:15:00Z"}]}`
+	st := readStatus(t, writeStatusRecord(t, body))
+	if len(st.Usage) != 1 {
+		t.Fatalf("usage holds %d records, want 1", len(st.Usage))
+	}
+	u := st.Usage[0]
+	if u.User != "alice" || u.Registrations != 1 || u.RelayedConnections != 2 ||
+		u.ControlConnections != 3 || u.BytesSent != 163840 ||
+		u.RelayedConnectionsOpened != 4 || u.Throttled != 1500*time.Millisecond {
+		t.Errorf("usage record = %+v, want alice's counters", u)
+	}
+	if want := time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC); !u.Since.Equal(want) {
+		t.Errorf("since = %v, want %v", u.Since, want)
+	}
+
+	if got := readStatus(t, writeStatusRecord(t, `{"pid":1}`)).Usage; len(got) != 0 {
+		t.Errorf("a record without usage reads %v, want no usage", got)
+	}
+}
+
+// TestStatusUsageWriteCadence checks that only a held count of a usage record
+// counts as a change, while its byte and time counters alone do not.
+func TestStatusUsageWriteCadence(t *testing.T) {
+	base := Status{PID: 1, Usage: []UserUsage{{User: "alice", Registrations: 1, BytesSent: 100}}}
+	changedCounters := Status{PID: 1, Usage: []UserUsage{{
+		User: "alice", Registrations: 1, BytesSent: 200,
+		RelayedConnectionsOpened: 5, Throttled: time.Second,
+	}}}
+	if !base.sameExceptUpdated(changedCounters) {
+		t.Errorf("a change of bytes and time counters alone counts as a change, want no write")
+	}
+
+	for name, mutate := range map[string]func(*UserUsage){
+		"registrations":       func(u *UserUsage) { u.Registrations = 2 },
+		"relayed connections": func(u *UserUsage) { u.RelayedConnections = 1 },
+		"control connections": func(u *UserUsage) { u.ControlConnections = 1 },
+	} {
+		other := Status{PID: 1, Usage: []UserUsage{{User: "alice", Registrations: 1, BytesSent: 100}}}
+		mutate(&other.Usage[0])
+		if base.sameExceptUpdated(other) {
+			t.Errorf("a change of %s counts as no change, want a write", name)
+		}
+	}
+
+	added := Status{PID: 1, Usage: []UserUsage{
+		{User: "alice", Registrations: 1, BytesSent: 100},
+		{User: "carol"},
+	}}
+	if base.sameExceptUpdated(added) {
+		t.Errorf("a change of the listed users counts as no change, want a write")
+	}
+}
+
+// TestUsageRecordsScopeAndOrder checks that the usage listing holds every
+// adopted user in name order, fills zeros for a user the engine does not hold
+// and leaves out a user the adopted file does not name.
+func TestUsageRecordsScopeAndOrder(t *testing.T) {
+	file := &relayusers.File{Users: []relayusers.User{{Name: "carol"}, {Name: "alice"}}}
+	engine := []relayserver.UsageRecord{
+		{User: "alice", Registrations: 3, BytesSent: 163840},
+		{User: "zoe", BytesSent: 7},
+	}
+	got := usageRecords(file, engine)
+	if len(got) != 2 {
+		t.Fatalf("usage holds %d records, want 2 (zoe is not in the adopted file)", len(got))
+	}
+	if got[0].User != "alice" || got[0].Registrations != 3 || got[0].BytesSent != 163840 {
+		t.Errorf("usage[0] = %+v, want alice's engine counters", got[0])
+	}
+	if got[1].User != "carol" || got[1].Registrations != 0 || got[1].BytesSent != 0 {
+		t.Errorf("usage[1] = %+v, want carol with zeros", got[1])
+	}
+}
+
+// usageSnapshotStore is a UsageStore that loads one snapshot and drops saves.
+type usageSnapshotStore struct{ snapshot relayserver.UsageSnapshot }
+
+func (s usageSnapshotStore) Load() (relayserver.UsageSnapshot, error) { return s.snapshot, nil }
+func (s usageSnapshotStore) Save(relayserver.UsageSnapshot) error     { return nil }
+
+// TestStatusWriterUsageDropsUnadoptedUsers checks that the writer's record
+// leaves out an engine usage record for a user the adopted users file does not
+// name.
+func TestStatusWriterUsageDropsUnadoptedUsers(t *testing.T) {
+	file := &relayusers.File{Users: []relayusers.User{{Name: "carol"}, {Name: "alice"}}}
+	prog := &program{loggedWarnings: make(map[string]string)}
+	prog.setUsers(file)
+	store := usageSnapshotStore{snapshot: relayserver.UsageSnapshot{Users: map[string]relayserver.UserUsage{
+		"alice": {BytesSent: 163840},
+		"zoe":   {BytesSent: 7},
+	}}}
+	cfg := relayserver.DefaultConfig()
+	cfg.Address = testCanonical
+	cfg.Mode = relayserver.ModeOff
+	srv, err := relayserver.New(cfg, relayserver.Deps{
+		Users:        newRelayUserSource(file),
+		Limits:       configLimitSource{cfg: &prog.cfg},
+		Usage:        store,
+		DialerTagKey: [32]byte{1},
+	})
+	if err != nil {
+		t.Fatalf("relayserver.New: %v", err)
+	}
+	w := &statusWriter{srv: srv, prog: prog, version: "test", level: "user", log: testRelayLog(new(bytes.Buffer))}
+
+	st := w.snapshot(time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC))
+	if len(st.Usage) != 2 {
+		t.Fatalf("usage holds %d records, want 2 (zoe is not in the adopted file): %+v", len(st.Usage), st.Usage)
+	}
+	if st.Usage[0].User != "alice" || st.Usage[0].BytesSent != 163840 {
+		t.Errorf("usage[0] = %+v, want alice's engine counters", st.Usage[0])
+	}
+	if st.Usage[1].User != "carol" || st.Usage[1].BytesSent != 0 {
+		t.Errorf("usage[1] = %+v, want carol with zeros", st.Usage[1])
+	}
 }

@@ -9,10 +9,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/relayserver"
 )
 
@@ -65,6 +67,111 @@ type UserUsage struct {
 	// QuotaResetsAt is when the user's current quota period ends; set only for
 	// a user with a quota.
 	QuotaResetsAt time.Time
+}
+
+// userUsageJSON is the on-disk shape of one usage record.
+type userUsageJSON struct {
+	User                     string     `json:"user"`
+	Registrations            int        `json:"registrations"`
+	RelayedConnections       int        `json:"relayed_connections"`
+	ControlConnections       int        `json:"control_connections"`
+	BytesSent                int64      `json:"bytes_sent"`
+	RelayedConnectionsOpened int64      `json:"relayed_connections_opened"`
+	ThrottledMS              int64      `json:"throttled_ms"`
+	Since                    *time.Time `json:"since,omitempty"`
+	QuotaUsed                *int64     `json:"quota_used,omitempty"`
+	QuotaResetsAt            *time.Time `json:"quota_resets_at,omitempty"`
+}
+
+// MarshalJSON writes the usage record with the field names and types of the
+// status record; the throttle is integer milliseconds and since is absent
+// while the relay has not counted the user.
+func (u UserUsage) MarshalJSON() ([]byte, error) {
+	out := userUsageJSON{
+		User:                     u.User,
+		Registrations:            u.Registrations,
+		RelayedConnections:       u.RelayedConnections,
+		ControlConnections:       u.ControlConnections,
+		BytesSent:                u.BytesSent,
+		RelayedConnectionsOpened: u.RelayedConnectionsOpened,
+		ThrottledMS:              u.Throttled.Milliseconds(),
+	}
+	if !u.Since.IsZero() {
+		since := u.Since.UTC()
+		out.Since = &since
+	}
+	if u.QuotaUsed != 0 || !u.QuotaResetsAt.IsZero() {
+		used := u.QuotaUsed
+		out.QuotaUsed = &used
+		if !u.QuotaResetsAt.IsZero() {
+			resets := u.QuotaResetsAt.UTC()
+			out.QuotaResetsAt = &resets
+		}
+	}
+	return json.Marshal(out)
+}
+
+// UnmarshalJSON reads the usage record from the field names and types of the
+// status record.
+func (u *UserUsage) UnmarshalJSON(data []byte) error {
+	var in userUsageJSON
+	if err := json.Unmarshal(data, &in); err != nil {
+		return err
+	}
+	*u = UserUsage{
+		User:                     in.User,
+		Registrations:            in.Registrations,
+		RelayedConnections:       in.RelayedConnections,
+		ControlConnections:       in.ControlConnections,
+		BytesSent:                in.BytesSent,
+		RelayedConnectionsOpened: in.RelayedConnectionsOpened,
+		Throttled:                time.Duration(in.ThrottledMS) * time.Millisecond,
+	}
+	if in.Since != nil {
+		u.Since = *in.Since
+	}
+	if in.QuotaUsed != nil {
+		u.QuotaUsed = *in.QuotaUsed
+	}
+	if in.QuotaResetsAt != nil {
+		u.QuotaResetsAt = *in.QuotaResetsAt
+	}
+	return nil
+}
+
+// usageRecords returns one usage record per relay user the adopted users file
+// holds, sorted by name, taking the engine's counters for a user it holds and
+// zeros otherwise. A user the adopted file does not name is left out.
+func usageRecords(file *relayusers.File, engine []relayserver.UsageRecord) []UserUsage {
+	if file == nil {
+		return []UserUsage{}
+	}
+	held := make(map[string]relayserver.UsageRecord, len(engine))
+	for _, u := range engine {
+		held[u.User] = u
+	}
+	names := make([]string, 0, len(file.Users))
+	for _, u := range file.Users {
+		names = append(names, u.Name)
+	}
+	sort.Strings(names)
+	out := make([]UserUsage, 0, len(names))
+	for _, name := range names {
+		r := held[name]
+		out = append(out, UserUsage{
+			User:                     name,
+			Registrations:            r.Registrations,
+			RelayedConnections:       r.RelayedConnections,
+			ControlConnections:       r.ControlConnections,
+			BytesSent:                r.BytesSent,
+			RelayedConnectionsOpened: r.RelayedConnectionsOpened,
+			Throttled:                r.Throttled,
+			Since:                    r.Since,
+			QuotaUsed:                r.QuotaUsed,
+			QuotaResetsAt:            r.QuotaResetsAt,
+		})
+	}
+	return out
 }
 
 // Status is the relay's status record file. Readers ignore unknown fields. The
@@ -373,6 +480,7 @@ func (w *statusWriter) snapshot(now time.Time) Status {
 		RelayThrottledConnections: snap.RelayThrottledConnections,
 		BytesForwarded:            snap.BytesForwarded,
 		Warnings:                  warnings,
+		Usage:                     usageRecords(w.prog.users.Load(), snap.Usage),
 	}
 	if w.prog.mode == relayserver.ModeSelfSigned {
 		st.SelfSignedNotAfter = w.prog.selfSignedNotAfter()
@@ -389,13 +497,32 @@ func (w *statusWriter) remove() {
 
 // sameExceptUpdated reports whether every field but the times a record writes on
 // its own is equal. UsersCheckedAt changes with every comparison and must not by
-// itself cause a write.
+// itself cause a write. A usage record's byte and time counters are refreshed at
+// the ten-second writes, so only its held counts and the listed users count as a
+// change here.
 func (s Status) sameExceptUpdated(other Status) bool {
 	s.UpdatedAt = time.Time{}
 	other.UpdatedAt = time.Time{}
 	s.UsersCheckedAt = nil
 	other.UsersCheckedAt = nil
+	s.Usage = usageHeldCounts(s.Usage)
+	other.Usage = usageHeldCounts(other.Usage)
 	return reflect.DeepEqual(s, other)
+}
+
+// usageHeldCounts returns copies of in holding only the fields that make a
+// change of the record: the user and the counts it holds now.
+func usageHeldCounts(in []UserUsage) []UserUsage {
+	out := make([]UserUsage, len(in))
+	for i, u := range in {
+		out[i] = UserUsage{
+			User:               u.User,
+			Registrations:      u.Registrations,
+			RelayedConnections: u.RelayedConnections,
+			ControlConnections: u.ControlConnections,
+		}
+	}
+	return out
 }
 
 // timePtr returns a pointer to t, or nil when t is zero.
@@ -420,6 +547,9 @@ func (s *Status) fillZeroArrays() {
 	}
 	if s.Warnings == nil {
 		s.Warnings = []Warning{}
+	}
+	if s.Usage == nil {
+		s.Usage = []UserUsage{}
 	}
 }
 
