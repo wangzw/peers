@@ -2,142 +2,35 @@ package node
 
 import (
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
-	"errors"
+	"encoding/json"
 	"fmt"
-	"io"
-	"net"
+	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/relay/relaypb"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/relayws"
 )
 
-// relayClientStandIn is a relay that answers one registration and keeps the
-// leg open, or reads the registration and never answers.
-type relayClientStandIn struct {
-	addr        string
-	fingerprint string
-	verified    chan error
+// relayClientTestAPIKey is a well-formed relay API key the faulty relay
+// accepts.
+var relayClientTestAPIKey = relayproto.APIKeyPrefix + strings.Repeat("a", 52)
 
-	mu    sync.Mutex
-	conns []net.Conn
-}
-
-func startRelayClientStandIn(t *testing.T, silent bool) *relayClientStandIn {
+// startRelayClientTestRelay starts a faulty relay over HTTPS.
+func startRelayClientTestRelay(t *testing.T) *FaultyRelay {
 	t.Helper()
 	cert, err := NewSelfSignedCert()
 	if err != nil {
 		t.Fatalf("node: NewSelfSignedCert: %v", err)
 	}
-	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		NextProtos:   []string{relaypb.ALPN},
-	})
-	if err != nil {
-		t.Fatalf("node: listening for the relay client stand-in: %v", err)
-	}
-	standIn := &relayClientStandIn{
-		addr:        listener.Addr().String(),
-		fingerprint: SPKIFingerprint(cert.Leaf),
-		verified:    make(chan error, 4),
-	}
-	t.Cleanup(func() {
-		_ = listener.Close()
-		standIn.mu.Lock()
-		for _, conn := range standIn.conns {
-			_ = conn.Close()
-		}
-		standIn.mu.Unlock()
-	})
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			standIn.mu.Lock()
-			standIn.conns = append(standIn.conns, conn)
-			standIn.mu.Unlock()
-			go standIn.serve(conn, silent)
-		}
-	}()
-	return standIn
-}
-
-func (s *relayClientStandIn) serve(raw net.Conn, silent bool) {
-	conn, ok := raw.(*tls.Conn)
-	if !ok {
-		_ = raw.Close()
-		return
-	}
-	defer func() { _ = conn.Close() }()
-	if err := conn.Handshake(); err != nil {
-		return
-	}
-	hello := &relaypb.ClientHello{}
-	if err := relaypb.ReadFrame(conn, hello); err != nil {
-		return
-	}
-	if silent {
-		_, _ = io.Copy(io.Discard, conn)
-		return
-	}
-	if register := hello.GetRegister(); register != nil {
-		select {
-		case s.verified <- relayClientVerifyRegistration(conn, register):
-		default:
-		}
-	}
-	registered := &relaypb.ServerMessage{Message: &relaypb.ServerMessage_Registered{Registered: &relaypb.Registered{}}}
-	if err := relaypb.WriteFrame(conn, registered); err != nil {
-		return
-	}
-	for {
-		message := &relaypb.ClientMessage{}
-		if err := relaypb.ReadFrame(conn, message); err != nil {
-			return
-		}
-		if message.GetPing() != nil {
-			pong := &relaypb.ServerMessage{Message: &relaypb.ServerMessage_Pong{Pong: &relaypb.Pong{}}}
-			if err := relaypb.WriteFrame(conn, pong); err != nil {
-				return
-			}
-		}
-	}
-}
-
-func relayClientVerifyRegistration(conn *tls.Conn, register *relaypb.Register) error {
-	pub := ed25519.PublicKey(register.GetPublicKey())
-	if len(pub) != ed25519.PublicKeySize {
-		return fmt.Errorf("public key is %d bytes, want %d", len(pub), ed25519.PublicKeySize)
-	}
-	state := conn.ConnectionState()
-	exported, err := state.ExportKeyingMaterial(relaypb.ExporterLabel, nil, relaypb.ExporterLength)
-	if err != nil {
-		return fmt.Errorf("exporting the keying material: %w", err)
-	}
-	statement := relaypb.RegistrationStatement(exported, register.GetRelayAddress(), register.GetRendezvousId())
-	if !ed25519.Verify(pub, statement, register.GetSignature()) {
-		return errors.New("the registration statement does not verify")
-	}
-	fp, _, err := relayClientFingerprint(pub)
-	if err != nil {
-		return err
-	}
-	derived, err := relayaddr.ID(register.GetRelayAddress(), fp)
-	if err != nil {
-		return err
-	}
-	if derived != register.GetRendezvousId() {
-		return fmt.Errorf("rendezvous id %q does not match the derived id %q", register.GetRendezvousId(), derived)
-	}
-	return nil
+	return startFaultyRelayWith(t, FaultyRelaySpec{Cert: cert})
 }
 
 func relayClientRendezvousID(t *testing.T, fingerprint, relayAddr string) string {
@@ -159,6 +52,26 @@ func relayClientRendezvousID(t *testing.T, fingerprint, relayAddr string) string
 	return id
 }
 
+func waitRelayClientEvent(t *testing.T, agent *Agent, leg, kind string, timeout time.Duration) RelayClientEvent {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		events, err := agent.RelayClientEvents(leg)
+		if err != nil {
+			t.Fatalf("node: reading the leg's events: %v", err)
+		}
+		for _, event := range events.Events {
+			if event.Kind == kind {
+				return event
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("node: no %q event arrived: %+v", kind, events)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 func waitRelayClientAcceptLeg(t *testing.T, agent *Agent, leg string) RelayClientEvent {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
@@ -168,7 +81,7 @@ func waitRelayClientAcceptLeg(t *testing.T, agent *Agent, leg string) RelayClien
 			t.Fatalf("node: reading the registration leg's events: %v", err)
 		}
 		for _, event := range events.Events {
-			if event.Kind != "join_offer" {
+			if event.Kind != "dial" {
 				continue
 			}
 			if event.AcceptErr != "" {
@@ -179,7 +92,25 @@ func waitRelayClientAcceptLeg(t *testing.T, agent *Agent, leg string) RelayClien
 			}
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("node: no join offer was accepted: %+v", events)
+			t.Fatalf("node: no dial event was accepted: %+v", events)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func waitRelayClientClosed(t *testing.T, agent *Agent, leg string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		events, err := agent.RelayClientEvents(leg)
+		if err != nil {
+			t.Fatalf("node: reading the leg's events: %v", err)
+		}
+		if events.Closed && !events.ClosedAt.IsZero() {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("node: the leg did not close: %+v", events)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -209,24 +140,162 @@ func waitRelayClientCounts(t *testing.T, agent *Agent, first, second string) (Re
 	}
 }
 
-// TestRelayClientRegistrationVerifiesTheStatement checks that a registration is
-// answered Registered and carries a statement the relay verifies with the
-// identity's public key.
-func TestRelayClientRegistrationVerifiesTheStatement(t *testing.T) {
+// TestRelayClientIdentityFingerprints checks that a named identity keeps its
+// fingerprint and that another name has another.
+func TestRelayClientIdentityFingerprints(t *testing.T) {
 	agent := newRelayAgent(t)
-	standIn := startRelayClientStandIn(t, false)
+	first, err := agent.RelayClientIdentity("one")
+	if err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	if len(first) != 64 {
+		t.Fatalf("node: fingerprint %q is %d characters, want 64", first, len(first))
+	}
+	if raw, err := hex.DecodeString(first); err != nil || len(raw) != 32 {
+		t.Fatalf("node: fingerprint %q is not 32 hexadecimal bytes", first)
+	}
+	again, err := agent.RelayClientIdentity("one")
+	if err != nil {
+		t.Fatalf("node: reading the identity again: %v", err)
+	}
+	if again != first {
+		t.Errorf("node: the same identity reported %q then %q", first, again)
+	}
+	other, err := agent.RelayClientIdentity("two")
+	if err != nil {
+		t.Fatalf("node: creating the second identity: %v", err)
+	}
+	if other == first {
+		t.Errorf("node: two identities share the fingerprint %q", first)
+	}
+}
 
-	if _, err := agent.RelayClientIdentity("scripted"); err != nil {
+// relayClientStandInCheck records what a registration stand-in verified.
+type relayClientStandInCheck struct {
+	pub        ed25519.PublicKey
+	address    string
+	rendezvous string
+	err        error
+}
+
+// relayClientStandIn answers the nonce and registration endpoints and verifies
+// the registration statement with the identity's public key.
+type relayClientStandIn struct {
+	addr   string
+	nonce  []byte
+	checks chan relayClientStandInCheck
+}
+
+func startRelayClientStandIn(t *testing.T) *relayClientStandIn {
+	t.Helper()
+	cert, err := NewSelfSignedCert()
+	if err != nil {
+		t.Fatalf("node: NewSelfSignedCert: %v", err)
+	}
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"http/1.1"},
+	})
+	if err != nil {
+		t.Fatalf("node: listening for the registration stand-in: %v", err)
+	}
+	nonce := make([]byte, 32)
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatalf("node: generating the nonce: %v", err)
+	}
+	standIn := &relayClientStandIn{addr: listener.Addr().String(), nonce: nonce, checks: make(chan relayClientStandInCheck, 4)}
+	mux := http.NewServeMux()
+	mux.HandleFunc(relayproto.PathNonces, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(relayproto.NonceResponse{
+			Nonce:       base64.RawURLEncoding.EncodeToString(standIn.nonce),
+			ExpiresInMS: int64((30 * time.Second) / time.Millisecond),
+		})
+	})
+	mux.HandleFunc(relayproto.PathRegistrations, standIn.serveRegistration)
+	server := &http.Server{Handler: mux}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return standIn
+}
+
+func (s *relayClientStandIn) serveRegistration(w http.ResponseWriter, r *http.Request) {
+	var req relayproto.RegistrationRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	check := relayClientStandInCheck{address: req.Address, rendezvous: req.RendezvousID}
+	pub, err := base64.RawURLEncoding.DecodeString(req.PublicKey)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		check.err = fmt.Errorf("public key %q is not 32 base64url bytes", req.PublicKey)
+	} else {
+		check.pub = ed25519.PublicKey(pub)
+	}
+	nonce, err := base64.RawURLEncoding.DecodeString(req.Nonce)
+	if err != nil {
+		check.err = fmt.Errorf("nonce %q is not base64url: %w", req.Nonce, err)
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(req.Signature)
+	if err != nil {
+		check.err = fmt.Errorf("signature %q is not base64url: %w", req.Signature, err)
+	}
+	if check.err == nil {
+		if string(nonce) != string(s.nonce) {
+			check.err = fmt.Errorf("the registration used a nonce the stand-in did not issue")
+		} else if statement := relayproto.RegistrationStatement(nonce, req.Address, req.RendezvousID); !ed25519.Verify(check.pub, statement, signature) {
+			check.err = fmt.Errorf("the registration statement does not verify with the public key")
+		} else if derived, err := relayaddr.ID(req.Address, relayproto.Fingerprint(check.pub)); err != nil {
+			check.err = err
+		} else if derived != req.RendezvousID {
+			check.err = fmt.Errorf("rendezvous id %q is not the derived id %q", req.RendezvousID, derived)
+		}
+	}
+	s.checks <- check
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	registered := relayproto.Registered{
+		RegistrationID:        relayClientTestID(),
+		RendezvousID:          req.RendezvousID,
+		Address:               req.Address,
+		HeartbeatIntervalMS:   int64((15 * time.Second) / time.Millisecond),
+		RegistrationTimeoutMS: 45000,
+	}
+	payload, _ := json.Marshal(registered)
+	_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", relayproto.EventRegistered, payload)
+	_ = http.NewResponseController(w).Flush()
+	<-r.Context().Done()
+}
+
+func relayClientTestID() string {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		panic(err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// TestRelayClientRegistrationSignsStatement checks that a registration carries
+// a statement the relay verifies with the identity's public key, a nonce the
+// relay issued, and the canonical address and derived rendezvous id, and that
+// the identity's fingerprint is the one it reported.
+func TestRelayClientRegistrationSignsStatement(t *testing.T) {
+	standIn := startRelayClientStandIn(t)
+	agent := newRelayAgent(t)
+	fingerprint, err := agent.RelayClientIdentity("signer")
+	if err != nil {
 		t.Fatalf("node: creating the identity: %v", err)
 	}
 	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
-		Identity:     "scripted",
-		Addr:         standIn.addr,
-		Fingerprint:  standIn.fingerprint,
-		Kind:         "register",
-		APIKey:       "prk_test",
-		PingInterval: 50 * time.Millisecond,
-		Bound:        5 * time.Second,
+		Identity: "signer",
+		Addr:     standIn.addr,
+		Kind:     "register",
+		APIKey:   relayClientTestAPIKey,
+		Bound:    5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("node: opening the registration leg: %v", err)
@@ -234,61 +303,40 @@ func TestRelayClientRegistrationVerifiesTheStatement(t *testing.T) {
 	if result.Answer.Kind != "registered" {
 		t.Fatalf("node: answer = %+v, want registered", result.Answer)
 	}
-	if result.Fingerprint != standIn.fingerprint {
-		t.Errorf("node: presented fingerprint = %q, want %q", result.Fingerprint, standIn.fingerprint)
-	}
 	select {
-	case err := <-standIn.verified:
-		if err != nil {
-			t.Fatalf("node: the stand-in rejected the registration: %v", err)
+	case check := <-standIn.checks:
+		if check.err != nil {
+			t.Fatalf("node: the stand-in rejected the registration: %v", check.err)
+		}
+		fp := relayproto.Fingerprint(check.pub)
+		if got := hex.EncodeToString(fp[:]); got != fingerprint {
+			t.Errorf("node: identity fingerprint = %q, want the fingerprint of the registered key %q", fingerprint, got)
+		}
+		if check.address != standIn.addr {
+			t.Errorf("node: registered address = %q, want the canonical address %q", check.address, standIn.addr)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("node: the stand-in verified no registration")
-	}
-
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		events, err := agent.RelayClientEvents(result.Leg)
-		if err != nil {
-			t.Fatalf("node: reading the leg's events: %v", err)
-		}
-		if relayClientHasEvent(events.Events, "pong") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("node: no Pong event arrived: %+v", events)
-		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	if err := agent.RelayClientClose(result.Leg); err != nil {
 		t.Fatalf("node: closing the leg: %v", err)
 	}
 }
 
-func relayClientHasEvent(events []RelayClientEvent, kind string) bool {
-	for _, event := range events {
-		if event.Kind == kind {
-			return true
-		}
-	}
-	return false
-}
-
 // TestRelayClientClaimedIDIsSentAsGiven checks that a registration with a
 // claimed id sends that id unchanged.
 func TestRelayClientClaimedIDIsSentAsGiven(t *testing.T) {
-	relay := startTestFaultyRelay(t)
+	relay := startRelayClientTestRelay(t)
 	agent := newRelayAgent(t)
 	if _, err := agent.RelayClientIdentity("claimed"); err != nil {
 		t.Fatalf("node: creating the identity: %v", err)
 	}
 	claimed := strings.Repeat("q", relayaddr.IDLength)
-
 	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
 		Identity:  "claimed",
 		Addr:      relay.Addr(),
 		Kind:      "register",
-		APIKey:    "key",
+		APIKey:    relayClientTestAPIKey,
 		ClaimedID: claimed,
 		Bound:     5 * time.Second,
 	})
@@ -298,52 +346,149 @@ func TestRelayClientClaimedIDIsSentAsGiven(t *testing.T) {
 	if result.Answer.Kind != "registered" {
 		t.Fatalf("node: answer = %+v, want registered", result.Answer)
 	}
-	legs := relay.Legs()
-	if len(legs) != 1 {
-		t.Fatalf("node: the relay accepted %d legs, want 1", len(legs))
+	var seen string
+	for _, leg := range relay.Legs() {
+		if leg.Kind == "registrations" {
+			seen = leg.RendezvousID
+		}
 	}
-	if legs[0].RendezvousID != claimed {
-		t.Errorf("node: relay saw rendezvous id %q, want %q", legs[0].RendezvousID, claimed)
+	if seen != claimed {
+		t.Errorf("node: relay saw rendezvous id %q, want the claimed %q", seen, claimed)
 	}
 }
 
-// TestRelayClientRefusedReportsReasonAndRetry checks that a refusal reports its
-// reason and retry_after_ms.
-func TestRelayClientRefusedReportsReasonAndRetry(t *testing.T) {
-	relay := startTestFaultyRelay(t)
-	if err := relay.Refuse("register", relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT, 30*time.Second); err != nil {
-		t.Fatalf("node: setting the refusal: %v", err)
-	}
+// TestRelayClientEventHeartbeat checks that the registration stream's
+// heartbeats are recorded.
+func TestRelayClientEventHeartbeat(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
 	agent := newRelayAgent(t)
-	if _, err := agent.RelayClientIdentity("limited"); err != nil {
+	if _, err := agent.RelayClientIdentity("heartbeat"); err != nil {
 		t.Fatalf("node: creating the identity: %v", err)
 	}
-
 	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
-		Identity: "limited",
+		Identity: "heartbeat",
 		Addr:     relay.Addr(),
 		Kind:     "register",
-		APIKey:   "key",
+		APIKey:   relayClientTestAPIKey,
 		Bound:    5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("node: opening the registration leg: %v", err)
 	}
-	if result.Answer.Kind != "refused" {
-		t.Fatalf("node: answer = %+v, want refused", result.Answer)
+	if result.Answer.Kind != "registered" {
+		t.Fatalf("node: answer = %+v, want registered", result.Answer)
 	}
-	if want := relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT.String(); result.Answer.Reason != want {
-		t.Errorf("node: reason = %q, want %q", result.Answer.Reason, want)
+	event := waitRelayClientEvent(t, agent, result.Leg, "heartbeat", 20*time.Second)
+	if event.At.IsZero() {
+		t.Error("node: the heartbeat carries no time")
 	}
-	if result.Answer.RetryAfter != 30*time.Second {
-		t.Errorf("node: retry after = %s, want 30s", result.Answer.RetryAfter)
+}
+
+// TestRelayClientEventSuperseded checks that a superseded registration records
+// the event and its closure.
+func TestRelayClientEventSuperseded(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	agent := newRelayAgent(t)
+	fingerprint, err := agent.RelayClientIdentity("first")
+	if err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	id := relayClientRendezvousID(t, fingerprint, relay.Addr())
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity: "first",
+		Addr:     relay.Addr(),
+		Kind:     "register",
+		APIKey:   relayClientTestAPIKey,
+		Bound:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the registration leg: %v", err)
+	}
+	if result.Answer.Kind != "registered" {
+		t.Fatalf("node: answer = %+v, want registered", result.Answer)
+	}
+	if !relay.Supersede(id) {
+		t.Fatal("node: the relay had no registration to supersede")
+	}
+	waitRelayClientEvent(t, agent, result.Leg, "superseded", 5*time.Second)
+	waitRelayClientClosed(t, agent, result.Leg)
+}
+
+// TestRelayClientEventKeyInvalid checks that a registration whose key is
+// invalidated records the key_invalid code and its closure.
+func TestRelayClientEventKeyInvalid(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	agent := newRelayAgent(t)
+	if _, err := agent.RelayClientIdentity("revoked"); err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity: "revoked",
+		Addr:     relay.Addr(),
+		Kind:     "register",
+		APIKey:   relayClientTestAPIKey,
+		Bound:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the registration leg: %v", err)
+	}
+	if result.Answer.Kind != "registered" {
+		t.Fatalf("node: answer = %+v, want registered", result.Answer)
+	}
+	if !relay.InvalidateKey(relayClientTestAPIKey, relayproto.CodeKeyRevoked) {
+		t.Fatal("node: the relay never saw the key")
+	}
+	event := waitRelayClientEvent(t, agent, result.Leg, "key_invalid", 5*time.Second)
+	if event.Code != string(relayproto.CodeKeyRevoked) {
+		t.Errorf("node: key_invalid code = %q, want %q", event.Code, relayproto.CodeKeyRevoked)
+	}
+	waitRelayClientClosed(t, agent, result.Leg)
+}
+
+// TestRelayClientKeepalive checks that a registered leg sends keepalives at the
+// interval it was given.
+func TestRelayClientKeepalive(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	agent := newRelayAgent(t)
+	if _, err := agent.RelayClientIdentity("kept"); err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity:  "kept",
+		Addr:      relay.Addr(),
+		Kind:      "register",
+		APIKey:    relayClientTestAPIKey,
+		Keepalive: 40 * time.Millisecond,
+		Bound:     5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the registration leg: %v", err)
+	}
+	if result.Answer.Kind != "registered" {
+		t.Fatalf("node: answer = %+v, want registered", result.Answer)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var kept int
+		for _, leg := range relay.Legs() {
+			if leg.Kind == "keepalive" && leg.Answer == "204" {
+				kept++
+			}
+		}
+		if kept > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("node: no keepalive reached the relay: %+v", relay.Legs())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
 // TestRelayClientAutoAcceptJoinsAndPumps checks that an automatically answered
-// JoinOffer joins a pair and that bytes pumped on each leg arrive on the other.
+// dial event joins a pair, carries its ids, and forwards bytes both ways.
 func TestRelayClientAutoAcceptJoinsAndPumps(t *testing.T) {
-	relay := startTestFaultyRelay(t)
+	relay := startRelayClientTestRelay(t)
 	agent := newRelayAgent(t)
 	fingerprint, err := agent.RelayClientIdentity("target")
 	if err != nil {
@@ -355,7 +500,7 @@ func TestRelayClientAutoAcceptJoinsAndPumps(t *testing.T) {
 		Identity:   "target",
 		Addr:       relay.Addr(),
 		Kind:       "register",
-		APIKey:     "key",
+		APIKey:     relayClientTestAPIKey,
 		AutoAccept: true,
 		Bound:      5 * time.Second,
 	})
@@ -365,11 +510,10 @@ func TestRelayClientAutoAcceptJoinsAndPumps(t *testing.T) {
 	if registration.Answer.Kind != "registered" {
 		t.Fatalf("node: registration answer = %+v, want registered", registration.Answer)
 	}
-
 	dial, err := agent.RelayClientOpen(RelayClientOpenSpec{
 		Addr:   relay.Addr(),
 		Kind:   "dial",
-		APIKey: "key",
+		APIKey: relayClientTestAPIKey,
 		DialID: targetID,
 		Bound:  5 * time.Second,
 	})
@@ -380,7 +524,9 @@ func TestRelayClientAutoAcceptJoinsAndPumps(t *testing.T) {
 		t.Fatalf("node: dial answer = %+v, want joined", dial.Answer)
 	}
 	offer := waitRelayClientAcceptLeg(t, agent, registration.Leg)
-
+	if offer.DialID == "" || offer.DialerTag == "" {
+		t.Errorf("node: dial event = %+v, want a dial id and a dialer tag", offer)
+	}
 	if err := agent.RelayClientPump(dial.Leg, 50*time.Millisecond); err != nil {
 		t.Fatalf("node: pumping the dial leg: %v", err)
 	}
@@ -393,131 +539,440 @@ func TestRelayClientAutoAcceptJoinsAndPumps(t *testing.T) {
 	}
 }
 
-// TestRelayClientSupersededAndCloseAreEvents checks that Superseded and the
-// closing of the leg appear in its events with their times.
-func TestRelayClientSupersededAndCloseAreEvents(t *testing.T) {
-	relay := startTestFaultyRelay(t)
+// TestRelayClientAcceptJoins checks that the accept kind answers a dial by its
+// id and joins the pair.
+func TestRelayClientAcceptJoins(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
 	agent := newRelayAgent(t)
-	fingerprint, err := agent.RelayClientIdentity("first")
+	fingerprint, err := agent.RelayClientIdentity("explicit")
 	if err != nil {
 		t.Fatalf("node: creating the identity: %v", err)
 	}
-	id := relayClientRendezvousID(t, fingerprint, relay.Addr())
-
-	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
-		Identity: "first",
+	targetID := relayClientRendezvousID(t, fingerprint, relay.Addr())
+	registration, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity: "explicit",
 		Addr:     relay.Addr(),
 		Kind:     "register",
-		APIKey:   "key",
+		APIKey:   relayClientTestAPIKey,
 		Bound:    5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("node: opening the registration leg: %v", err)
 	}
-	if result.Answer.Kind != "registered" {
-		t.Fatalf("node: answer = %+v, want registered", result.Answer)
-	}
-	if !relay.Supersede(id) {
-		t.Fatal("node: the relay had no registration to supersede")
+	if registration.Answer.Kind != "registered" {
+		t.Fatalf("node: registration answer = %+v, want registered", registration.Answer)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		events, err := agent.RelayClientEvents(result.Leg)
-		if err != nil {
-			t.Fatalf("node: reading the leg's events: %v", err)
+	type openResult struct {
+		result RelayClientOpenResult
+		err    error
+	}
+	dialed := make(chan openResult, 1)
+	go func() {
+		result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+			Addr:   relay.Addr(),
+			Kind:   "dial",
+			APIKey: relayClientTestAPIKey,
+			DialID: targetID,
+			Bound:  5 * time.Second,
+		})
+		dialed <- openResult{result: result, err: err}
+	}()
+	event := waitRelayClientEvent(t, agent, registration.Leg, "dial", 5*time.Second)
+	accept, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr:     relay.Addr(),
+		Kind:     "accept",
+		APIKey:   relayClientTestAPIKey,
+		AcceptID: event.DialID,
+		Bound:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the accept leg: %v", err)
+	}
+	if accept.Answer.Kind != "joined" {
+		t.Fatalf("node: accept answer = %+v, want joined", accept.Answer)
+	}
+	select {
+	case dial := <-dialed:
+		if dial.err != nil {
+			t.Fatalf("node: opening the dial leg: %v", dial.err)
 		}
-		var superseded bool
-		for _, event := range events.Events {
-			if event.Kind == "superseded" && !event.At.IsZero() {
-				superseded = true
-			}
+		if dial.result.Answer.Kind != "joined" {
+			t.Fatalf("node: dial answer = %+v, want joined", dial.result.Answer)
 		}
-		if superseded && events.Closed && !events.ClosedAt.IsZero() {
-			return
+		if err := agent.RelayClientPump(dial.result.Leg, 40*time.Millisecond); err != nil {
+			t.Fatalf("node: pumping the dial leg: %v", err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("node: no superseded and closing events: %+v", events)
-		}
-		time.Sleep(10 * time.Millisecond)
+	case <-time.After(5 * time.Second):
+		t.Fatal("node: the dial leg did not join")
+	}
+	if err := agent.RelayClientPump(accept.Leg, 40*time.Millisecond); err != nil {
+		t.Fatalf("node: pumping the accept leg: %v", err)
 	}
 }
 
-// TestRelayClientUnansweredRegistrationReportsNone checks that a relay that
-// accepts the connection and never answers yields "none" within the bound.
-func TestRelayClientUnansweredRegistrationReportsNone(t *testing.T) {
+// TestRelayClientRefusedReportsFields checks that an error answer to a request
+// reports its code, retry wait, limit and status.
+func TestRelayClientRefusedReportsFields(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	if err := relay.Refuse("registrations", FaultyRefusal{
+		Code:       string(relayproto.CodeUserLimit),
+		Limit:      string(relayproto.LimitRegistrations),
+		RetryAfter: 30 * time.Second,
+	}); err != nil {
+		t.Fatalf("node: setting the refusal: %v", err)
+	}
 	agent := newRelayAgent(t)
-	standIn := startRelayClientStandIn(t, true)
-	if _, err := agent.RelayClientIdentity("silent"); err != nil {
+	if _, err := agent.RelayClientIdentity("limited"); err != nil {
 		t.Fatalf("node: creating the identity: %v", err)
 	}
-
 	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
-		Identity: "silent",
-		Addr:     standIn.addr,
+		Identity: "limited",
+		Addr:     relay.Addr(),
 		Kind:     "register",
-		APIKey:   "key",
-		Bound:    300 * time.Millisecond,
+		APIKey:   relayClientTestAPIKey,
+		Bound:    5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("node: opening the registration leg: %v", err)
 	}
-	if result.Answer.Kind != "none" {
-		t.Fatalf("node: answer = %+v, want none", result.Answer)
+	if result.Answer.Kind != "refused" {
+		t.Fatalf("node: answer = %+v, want refused", result.Answer)
 	}
-	if result.Answer.At.IsZero() {
-		t.Error("node: the none answer carries no time")
+	if result.Answer.Reason != string(relayproto.CodeUserLimit) {
+		t.Errorf("node: reason = %q, want %q", result.Answer.Reason, relayproto.CodeUserLimit)
+	}
+	if result.Answer.RetryAfter != 30*time.Second {
+		t.Errorf("node: retry after = %s, want 30s", result.Answer.RetryAfter)
+	}
+	if result.Answer.Limit != string(relayproto.LimitRegistrations) {
+		t.Errorf("node: limit = %q, want %q", result.Answer.Limit, relayproto.LimitRegistrations)
+	}
+	if want := relayproto.CodeUserLimit.Status(); result.Answer.Status != want {
+		t.Errorf("node: status = %d, want %d", result.Answer.Status, want)
 	}
 }
 
-// TestRelayClientDialIsBoundedAndReportsNone checks that a dial to an address
-// that never answers is cut at the bound and reported as none.
-func TestRelayClientDialIsBoundedAndReportsNone(t *testing.T) {
+// TestRelayClientUpgradeRefused checks that an error answer to the data
+// connection's upgrade is reported as refused with its status.
+func TestRelayClientUpgradeRefused(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	if err := relay.Refuse("connect", FaultyRefusal{Code: string(relayproto.CodeTokenInvalid)}); err != nil {
+		t.Fatalf("node: setting the refusal: %v", err)
+	}
 	agent := newRelayAgent(t)
-	started := time.Now()
-	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
-		Addr:  "192.0.2.1:9",
-		Kind:  "none",
-		Bound: 2 * time.Second,
+	fingerprint, err := agent.RelayClientIdentity("upgrade")
+	if err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	targetID := relayClientRendezvousID(t, fingerprint, relay.Addr())
+	registration, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity:   "upgrade",
+		Addr:       relay.Addr(),
+		Kind:       "register",
+		APIKey:     relayClientTestAPIKey,
+		AutoAccept: true,
+		Bound:      5 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("node: opening a leg to an unreachable address: %v", err)
+		t.Fatalf("node: opening the registration leg: %v", err)
 	}
-	if result.Answer.Kind != "none" {
-		t.Fatalf("node: answer = %+v, want none", result.Answer)
+	if registration.Answer.Kind != "registered" {
+		t.Fatalf("node: registration answer = %+v, want registered", registration.Answer)
 	}
-	if elapsed := time.Since(started); elapsed > 4*time.Second {
-		t.Errorf("node: the dial returned after %s, want a bounded none", elapsed)
+	dial, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr:   relay.Addr(),
+		Kind:   "dial",
+		APIKey: relayClientTestAPIKey,
+		DialID: targetID,
+		Bound:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the dial leg: %v", err)
+	}
+	if dial.Answer.Kind != "refused" {
+		t.Fatalf("node: answer = %+v, want refused", dial.Answer)
+	}
+	if dial.Answer.Reason != string(relayproto.CodeTokenInvalid) {
+		t.Errorf("node: reason = %q, want %q", dial.Answer.Reason, relayproto.CodeTokenInvalid)
+	}
+	if want := relayproto.CodeTokenInvalid.Status(); dial.Answer.Status != want {
+		t.Errorf("node: status = %d, want %d", dial.Answer.Status, want)
 	}
 }
 
-// TestRelayClientTLSHandshakeFailureReportsNone checks that a failed TLS
-// handshake is reported as none, separately from a relay that never answers.
-func TestRelayClientTLSHandshakeFailureReportsNone(t *testing.T) {
+// TestRelayClientRequestAnswered checks that the request kind sends the request
+// it is given, raw included, and reports the status of the answer.
+func TestRelayClientRequestAnswered(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
 	agent := newRelayAgent(t)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+
+	answered, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr: relay.Addr(),
+		Kind: "request",
+		Bound: 5 * time.Second,
+		Request: &RelayClientRequest{
+			Method: http.MethodGet,
+			Path:   relayproto.PathInfo,
+		},
+	})
 	if err != nil {
-		t.Fatalf("node: listening for the handshake failure: %v", err)
+		t.Fatalf("node: sending the info request: %v", err)
 	}
-	t.Cleanup(func() { _ = listener.Close() })
-	go func() {
-		conn, err := listener.Accept()
+	if answered.Answer.Kind != "answered" {
+		t.Fatalf("node: answer = %+v, want answered", answered.Answer)
+	}
+	if answered.Answer.Status != http.StatusOK {
+		t.Errorf("node: status = %d, want %d", answered.Answer.Status, http.StatusOK)
+	}
+
+	raw := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", relayproto.PathInfo, relay.Addr())
+	rawAnswer, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr: relay.Addr(),
+		Kind: "request",
+		Bound: 5 * time.Second,
+		Request: &RelayClientRequest{
+			Raw: []byte(raw),
+		},
+	})
+	if err != nil {
+		t.Fatalf("node: sending the raw request: %v", err)
+	}
+	if rawAnswer.Answer.Kind != "answered" {
+		t.Fatalf("node: raw answer = %+v, want answered", rawAnswer.Answer)
+	}
+	if rawAnswer.Answer.Status != http.StatusOK {
+		t.Errorf("node: raw status = %d, want %d", rawAnswer.Answer.Status, http.StatusOK)
+	}
+
+	refused, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr: relay.Addr(),
+		Kind: "request",
+		Bound: 5 * time.Second,
+		Request: &RelayClientRequest{
+			Method: http.MethodGet,
+			Path:   relayproto.PathMe,
+		},
+	})
+	if err != nil {
+		t.Fatalf("node: sending the me request: %v", err)
+	}
+	if refused.Answer.Kind != "refused" {
+		t.Fatalf("node: answer = %+v, want refused", refused.Answer)
+	}
+	if refused.Answer.Reason != string(relayproto.CodeKeyMissing) {
+		t.Errorf("node: reason = %q, want %q", refused.Answer.Reason, relayproto.CodeKeyMissing)
+	}
+}
+
+// TestRelayClientNone checks the leg that sends nothing: the relay closing it
+// is reported as closed, and the bound expiring as none.
+func TestRelayClientNone(t *testing.T) {
+	t.Run("closed at accept", func(t *testing.T) {
+		relay := startRelayClientTestRelay(t)
+		relay.CloseAtAccept(true)
+		agent := newRelayAgent(t)
+		result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+			Addr:  relay.Addr(),
+			Kind:  "none",
+			Bound: 2 * time.Second,
+		})
 		if err != nil {
+			t.Fatalf("node: opening the leg: %v", err)
+		}
+		if result.Answer.Kind != "closed" {
+			t.Fatalf("node: answer = %+v, want closed", result.Answer)
+		}
+	})
+	t.Run("bound", func(t *testing.T) {
+		relay := startRelayClientTestRelay(t)
+		agent := newRelayAgent(t)
+		started := time.Now()
+		result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+			Addr:  relay.Addr(),
+			Kind:  "none",
+			Bound: 300 * time.Millisecond,
+		})
+		if err != nil {
+			t.Fatalf("node: opening the leg: %v", err)
+		}
+		if result.Answer.Kind != "none" {
+			t.Fatalf("node: answer = %+v, want none", result.Answer)
+		}
+		if result.Answer.At.IsZero() {
+			t.Error("node: the none answer carries no time")
+		}
+		if elapsed := time.Since(started); elapsed < 250*time.Millisecond || elapsed > 3*time.Second {
+			t.Errorf("node: the none answer came after %s, want about the bound", elapsed)
+		}
+	})
+}
+
+// relayClientDataStandIn answers a dial and a WebSocket data connection, so the
+// test can read the frames the client sends on it.
+type relayClientDataStandIn struct {
+	addr   string
+	frames chan relayws.Frame
+}
+
+func startRelayClientDataStandIn(t *testing.T, ping bool) *relayClientDataStandIn {
+	t.Helper()
+	cert, err := NewSelfSignedCert()
+	if err != nil {
+		t.Fatalf("node: NewSelfSignedCert: %v", err)
+	}
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"http/1.1"},
+	})
+	if err != nil {
+		t.Fatalf("node: listening for the data stand-in: %v", err)
+	}
+	addr := listener.Addr().String()
+	standIn := &relayClientDataStandIn{addr: addr, frames: make(chan relayws.Frame, 16)}
+	token := relayproto.TokenPrefix + strings.Repeat("A", 78)
+	dialID := relayClientTestID()
+	mux := http.NewServeMux()
+	mux.HandleFunc(relayproto.PathDials, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(relayproto.DialResponse{
+			DialID:      dialID,
+			Token:       token,
+			ExpiresInMS: int64((15 * time.Second) / time.Millisecond),
+			Endpoints:   []relayproto.Endpoint{{Protocol: relayproto.ProtocolWebSocket, URL: "wss://" + addr + relayproto.PathConnect}},
+			Address:     addr,
+		})
+	})
+	mux.HandleFunc(relayproto.PathConnect, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := relayws.Accept(w, r, relayws.ServerOptions{Subprotocol: relayproto.Subprotocol})
+		if err != nil {
+			http.Error(w, "handshake", http.StatusBadRequest)
 			return
 		}
-		_, _ = conn.Write([]byte("this is not a TLS record"))
-		_ = conn.Close()
-	}()
+		if err := conn.Complete(); err != nil {
+			return
+		}
+		if ping {
+			_ = conn.WritePing([]byte("probe"))
+		}
+		buf := make([]byte, relayws.MaxMessage)
+		for {
+			frame, err := conn.NextFrame(buf)
+			if err != nil {
+				_ = conn.Close()
+				return
+			}
+			standIn.frames <- frame
+			if frame.Kind == relayws.FrameClose {
+				_ = conn.Close()
+				return
+			}
+		}
+	})
+	server := &http.Server{Handler: mux}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return standIn
+}
 
+func (s *relayClientDataStandIn) waitFrame(t *testing.T, kind relayws.FrameKind) relayws.Frame {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case frame := <-s.frames:
+			if frame.Kind == kind {
+				return frame
+			}
+		case <-deadline:
+			t.Fatalf("node: no frame of kind %d reached the stand-in", kind)
+		}
+	}
+}
+
+// TestRelayClientCloseSendsNormalClosure checks that closing a joined leg sends
+// close 1000.
+func TestRelayClientCloseSendsNormalClosure(t *testing.T) {
+	standIn := startRelayClientDataStandIn(t, false)
+	agent := newRelayAgent(t)
 	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
-		Addr:  listener.Addr().String(),
-		Kind:  "none",
-		Bound: 2 * time.Second,
+		Addr:   standIn.addr,
+		Kind:   "dial",
+		APIKey: relayClientTestAPIKey,
+		DialID: strings.Repeat("a", relayaddr.IDLength),
+		Bound:  5 * time.Second,
 	})
 	if err != nil {
-		t.Fatalf("node: opening a leg to a broken TLS peer: %v", err)
+		t.Fatalf("node: opening the dial leg: %v", err)
 	}
-	if result.Answer.Kind != "none" {
-		t.Fatalf("node: answer = %+v, want none, a TLS failure is not an answer", result.Answer)
+	if result.Answer.Kind != "joined" {
+		t.Fatalf("node: answer = %+v, want joined", result.Answer)
+	}
+	if err := agent.RelayClientClose(result.Leg); err != nil {
+		t.Fatalf("node: closing the leg: %v", err)
+	}
+	frame := standIn.waitFrame(t, relayws.FrameClose)
+	if frame.Code != uint16(relayproto.CloseNormal) {
+		t.Errorf("node: close code = %d, want %d", frame.Code, relayproto.CloseNormal)
+	}
+}
+
+// TestRelayClientAnswersPings checks that a joined leg answers Pings with
+// Pongs.
+func TestRelayClientAnswersPings(t *testing.T) {
+	standIn := startRelayClientDataStandIn(t, true)
+	agent := newRelayAgent(t)
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr:   standIn.addr,
+		Kind:   "dial",
+		APIKey: relayClientTestAPIKey,
+		DialID: strings.Repeat("a", relayaddr.IDLength),
+		Bound:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the dial leg: %v", err)
+	}
+	if result.Answer.Kind != "joined" {
+		t.Fatalf("node: answer = %+v, want joined", result.Answer)
+	}
+	standIn.waitFrame(t, relayws.FramePong)
+}
+
+// TestRelayClientDialsThroughAgentDialPath checks that the scripted client
+// dials through the agent's dial path, which the dial proxy records.
+func TestRelayClientDialsThroughAgentDialPath(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	socket := socktest.Path(t, "dial.sock")
+	proxy, err := StartDialProxy(socket)
+	if err != nil {
+		t.Fatalf("node: StartDialProxy: %v", err)
+	}
+	t.Cleanup(func() { _ = proxy.Close() })
+	tb := NewTB("relay-client-dial", t.TempDir())
+	agent := NewAgent(tb, BaseEnv{Home: t.TempDir(), Extra: map[string]string{DialProxyEnv: socket}}, "", t.TempDir())
+	t.Cleanup(func() { _ = agent.Close() })
+	if rule := proxy.AddRule(DialRule{Targets: []string{relay.Addr()}, Action: "refuse"}); rule == "" {
+		t.Fatal("node: AddRule refused the refuse action")
+	}
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr:  relay.Addr(),
+		Kind:  "none",
+		Bound: time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the leg: %v", err)
+	}
+	if result.Answer.Kind == "registered" || result.Answer.Kind == "joined" {
+		t.Fatalf("node: answer = %+v, want the refused dial reported as closed or none", result.Answer)
+	}
+	var sawAgent bool
+	for _, conn := range proxy.Conns(relay.Addr(), true, true) {
+		if conn.Origin == "agent" {
+			sawAgent = true
+		}
+	}
+	if !sawAgent {
+		t.Fatalf("node: the dial proxy recorded no agent attempt to %s", relay.Addr())
 	}
 }
