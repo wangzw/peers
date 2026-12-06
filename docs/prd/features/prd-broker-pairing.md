@@ -357,8 +357,8 @@ A dialer MUST keep as candidates for re-establishing the link with a peer every 
 
 When the local Broker holds no relay API key for the relay a relay address names, pairing initiated with that relay address MUST fail, with neither side storing the other's identity, and state the reason of `REQ-relay-016` that there is no API key for the relay named in the address.
 
-- **Acceptance**: C holds no relay API key for relay R and initiates pairing with A's relay address at R and a valid one-time pairing key A generated: the pairing fails with the reason that there is no API key for the relay named in the address, and neither A's nor C's result of listing peers contains the other.
-- **Status**: Implemented
+- **Acceptance**: C holds no relay API key for relay R and initiates pairing with A's relay address at R and a valid one-time pairing key A generated: the pairing fails with the reason that there is no API key for the relay named in the address, and neither A's nor C's result of listing peers contains the other. In addition, C holds a relay API key for R in an entry whose address names R as `203.0.113.9:443`, while A's relay address names R as `relay.example.test:443`, R's canonical address: the pairing fails with the reason that there is no API key for the relay named in the address, and the result states that the entry reaches this relay as `203.0.113.9:443`, that the relay names itself `relay.example.test:443`, and that the addresses must match.
+- **Status**: Not implemented
 - **E2E test**: `test/e2e/relay_pair_failures_test.go` `TestRelayPairingFailureReasons`
 
 ### REQ-broker-pairing-048
