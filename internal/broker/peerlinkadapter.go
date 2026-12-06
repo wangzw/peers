@@ -15,6 +15,8 @@ type peerLink interface {
 	Drop(fp pairing.Fingerprint)
 	Kick(fp pairing.Fingerprint)
 	State(fp pairing.Fingerprint) link.LinkState
+	Subscribe(onUp func(peer pairing.Fingerprint, salt []byte), onDown func(peer pairing.Fingerprint))
+	OnFailure(f func(peer pairing.Fingerprint, r link.FailureReport))
 }
 
 type peerLinkAdapter struct{ l peerLink }
@@ -33,6 +35,21 @@ func (a peerLinkAdapter) Kick(fp pairing.Fingerprint) {
 
 func (a peerLinkAdapter) Status(fp pairing.Fingerprint) PeerLinkStatus {
 	return peerLinkStatus(a.l.State(fp))
+}
+
+func (a peerLinkAdapter) Subscribe(onUp func(peer peerID, salt []byte), onDown func(peer peerID)) {
+	a.l.Subscribe(onUp, onDown)
+}
+
+// OnFailure forwards a link failure report in the broker's own vocabulary.
+func (a peerLinkAdapter) OnFailure(f func(peer peerID, r PeerFailureReport)) {
+	a.l.OnFailure(func(peer pairing.Fingerprint, r link.FailureReport) {
+		f(peer, PeerFailureReport{
+			Failure:           mapLinkFailure(r.LastFailure),
+			RelayFailure:      mapRelayFailure(r.LastRelayFailure),
+			NotRegisteredOnly: r.NotRegisteredOnly,
+		})
+	})
 }
 
 func mapLinkPhase(ph link.Phase) LinkPhase {
@@ -111,6 +128,7 @@ func peerLinkStatus(st link.LinkState) PeerLinkStatus {
 
 var (
 	_ PeerLinks         = peerLinkAdapter{}
+	_ reachabilityLink  = peerLinkAdapter{}
 	_ transportTarget   = peerLinkAdapter{}
 	_ LinkRunner        = (*link.Link)(nil)
 	_ pairing.Transport = (*link.Link)(nil)

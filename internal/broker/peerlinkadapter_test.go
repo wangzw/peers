@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/internal/pairing"
 )
 
 // TestMapLinkPhase checks the mapping from every link phase, including an
@@ -192,5 +193,53 @@ func TestPeerLinkStatusVersionDetail(t *testing.T) {
 				t.Fatalf("peerLinkStatus(%+v) = %+v, want %+v", tt.in, got, tt.want)
 			}
 		})
+	}
+}
+
+// onFailureRecorder is a peerLink that keeps the failure callback the adapter
+// registers, so a test can feed it a link.FailureReport.
+type onFailureRecorder struct {
+	peerLinkRecorder
+	raw func(pairing.Fingerprint, link.FailureReport)
+}
+
+func (r *onFailureRecorder) OnFailure(f func(peer pairing.Fingerprint, report link.FailureReport)) {
+	r.raw = f
+}
+
+// TestPeerLinkAdapterOnFailureMapsReports checks that the adapter translates a
+// link failure report into the broker's own vocabulary, keeping the relay
+// failure and the not-registered flag.
+func TestPeerLinkAdapterOnFailureMapsReports(t *testing.T) {
+	rec := &onFailureRecorder{}
+	a := peerLinkAdapter{l: rec}
+
+	var gotPeer peerID
+	var gotReport PeerFailureReport
+	a.OnFailure(func(peer peerID, report PeerFailureReport) {
+		gotPeer = peer
+		gotReport = report
+	})
+	if rec.raw == nil {
+		t.Fatal("the adapter did not register a failure callback")
+	}
+
+	peer := pairing.Fingerprint{7}
+	rec.raw(peer, link.FailureReport{
+		LastFailure:       link.FailVersionIncompatible,
+		LastRelayFailure:  link.RelayFailure{Reason: link.RelayFailUserLimit, Relay: "relay.example:17444"},
+		NotRegisteredOnly: true,
+	})
+
+	if gotPeer != peer {
+		t.Fatalf("peer = %x, want %x", gotPeer, peer)
+	}
+	want := PeerFailureReport{
+		Failure:           FailureVersionIncompatible,
+		RelayFailure:      RelayFailure{Reason: RelayFailureUserLimit, Relay: "relay.example:17444"},
+		NotRegisteredOnly: true,
+	}
+	if gotReport != want {
+		t.Fatalf("report = %+v, want %+v", gotReport, want)
 	}
 }

@@ -47,7 +47,7 @@ func (a topicAssembler) Assemble(_ context.Context, _ ConfigSource, deps *Deps, 
 	if err != nil {
 		return nil, err
 	}
-	r := topic.New(asm.Link, topic.Options{Logger: deps.Logger, Self: self})
+	r := topic.New(asm.Link, topic.Options{Logger: deps.Logger, Self: self, RetainOnDown: true})
 	deps.Topics = NewTopicTable(r)
 	return nil, nil
 }
