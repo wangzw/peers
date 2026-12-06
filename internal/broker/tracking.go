@@ -19,6 +19,7 @@ func (b *Broker) applyAgentStateLocked(a *agent, name, status string) {
 	nameChanged := name != oldName
 	statusChanged := status != a.status
 	oldAddress := a.lastAddress
+	oldUnique := a.lastUniqueAddress
 
 	if nameChanged {
 		a.prevName = oldName
@@ -37,20 +38,25 @@ func (b *Broker) applyAgentStateLocked(a *agent, name, status string) {
 		a.status = status
 	}
 
+	// recomputeRefsLocked updates the topic table and queues agent_changed
+	// together when a's rendered identity changes, and the roster it sends
+	// already carries the new name, previous name and status. A rename changes
+	// the unique address, which carries the whole name, so it always counts as
+	// a push; a second notification would arrive after the event and read as a
+	// later change.
+	recomputePushed := false
 	if nameChanged {
-		// A rename can move either name between accounts, changing refs, pins
-		// and the need for a ref for this agent and for every other agent
-		// carrying either name; recomputeRefsLocked updates and pushes them.
 		b.recomputeRefsLocked()
+		recomputePushed = a.lastAddress != oldAddress || a.lastUniqueAddress != oldUnique
 	}
-	if nameChanged || statusChanged {
-		// The topic table must see the new name, the previous name and the
-		// status even when no ref changed.
-		b.deps.Topics.AgentChanged(a.id, b.memberLocked(a, a.ref, a.refPinned))
-		// A rename whose rendered address is unchanged still moves the previous
-		// name, so announce it here.
-		if nameChanged && a.lastAddress == oldAddress {
+	if !recomputePushed {
+		if nameChanged {
+			// A rename recomputeRefsLocked did not push still moves the previous
+			// name, so announce it here.
+			b.deps.Topics.AgentChanged(a.id, b.memberLocked(a, a.ref, a.refPinned))
 			b.pushAgentChangedLocked(a)
+		} else if statusChanged {
+			b.deps.Topics.AgentChanged(a.id, b.memberLocked(a, a.ref, a.refPinned))
 		}
 	}
 }
