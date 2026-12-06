@@ -2474,6 +2474,119 @@ func TestDockerfileCommandForms(t *testing.T) {
 	}
 }
 
+// TestShellScriptOperands checks that a shell's -c operand is found after the
+// options that take a value, and that the operand is read from constants and
+// literal locals as well as from a literal.
+func TestShellScriptOperands(t *testing.T) {
+	shell := []struct{ name, rel, src string }{
+		{"bash-o-pipefail-make", "Makefile", "e2e:\n\tbash -o pipefail -c 'sudo true'\n"},
+		{"bash-norc", "test/e2e/case/s.sh", "bash --norc -c 'sudo true'\n"},
+		{"bash-O-extglob", "test/e2e/case/s.sh", "bash -O extglob -c 'sudo true'\n"},
+		{"bash-eo-pipefail", "test/e2e/case/s.sh", "bash -eo pipefail -c 'sudo true'\n"},
+		{"script-echo", "test/e2e/case/s.sh", "script --echo never -c 'sudo true' /dev/null\n"},
+	}
+	for _, tc := range shell {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write(tc.rel, tc.src)
+			out, _ := f.report()
+			if !hasRule(out, "sudo") {
+				t.Fatalf("the -c operand was not read:\n%s", out)
+			}
+		})
+	}
+
+	const otherFile = "package e2e\n\nconst sharedScript = \"sudo true\"\n"
+	goCases := []struct {
+		name  string
+		files map[string]string
+	}{
+		{"exec-option", map[string]string{"test/e2e/case/g_test.go": goFixture("\t_ = exec.Command(\"bash\", \"-o\", \"pipefail\", \"-c\", \"sudo true\")")}},
+		{"local-const", map[string]string{"test/e2e/case/g_test.go": goFixture("\tconst script = \"set -e\\nsudo true\"\n\t_ = exec.Command(\"sh\", \"-c\", script)")}},
+		{"package-const-other-file", map[string]string{
+			"test/e2e/case/a_test.go": otherFile,
+			"test/e2e/case/g_test.go": goFixture("\t_ = exec.Command(\"sh\", \"-c\", sharedScript)"),
+		}},
+		{"literal-local", map[string]string{"test/e2e/case/g_test.go": goFixture("\tscript := \"set -e; sudo true\"\n\t_ = []string{\"sh\", \"-c\", script}")}},
+		// A function literal's parameter named like the local does not hide the
+		// value assigned to the local before it.
+		{"later-param-shadow", map[string]string{"test/e2e/case/g_test.go": goFixture("\tscript := fmt.Sprintf(\"sudo %s\", bin)\n\t_ = exec.Command(\"sh\", \"-c\", script)\n\trun := func(script string) {}\n\trun(\"x\")")}},
+		{"zsh-const", map[string]string{"test/e2e/case/g_test.go": "package e2e\n\nimport \"os/exec\"\n\nconst zscript = \"sudo true\"\n\nfunc f() { _ = exec.Command(\"zsh\", \"-c\", zscript) }\n"}},
+		{"go-O-option", map[string]string{"test/e2e/case/g_test.go": goFixture("\t_ = exec.Command(\"bash\", \"-O\", \"extglob\", \"-c\", \"sudo true\")")}},
+		{"go-eo-cluster", map[string]string{"test/e2e/case/g_test.go": goFixture("\t_ = exec.Command(\"bash\", \"-eo\", \"pipefail\", \"-c\", \"sudo true\")")}},
+		// A closure captured from the enclosing function still holds its value,
+		// even when the enclosing function rewrites the script in a branch.
+		{"closure-script", map[string]string{"test/e2e/case/g_test.go": goFixture("\tscript := fmt.Sprintf(\"sudo %s\", bin)\n\tt.Run(\"x\", func(t *testing.T) {\n\t\t_ = exec.Command(\"sh\", \"-c\", script)\n\t})")}},
+		{"closure-script-branch", map[string]string{"test/e2e/case/g_test.go": goFixture("\tscript := \"sudo true\"\n\tt.Run(\"x\", func(t *testing.T) {\n\t\tif len(bin) > 0 {\n\t\t\tscript = \"true\"\n\t\t}\n\t\t_ = exec.Command(\"sh\", \"-c\", script)\n\t})")}},
+		// The second value's first word is not a privilege program, so only a
+		// reader that reads every value assigned to the local finds the command.
+		{"second-value", map[string]string{"test/e2e/case/g_test.go": goFixture("\tscript := \"true\"\n\tif len(\"x\") > 0 {\n\t\tscript = \"echo x; sudo true\"\n\t}\n\t_ = exec.Command(\"sh\", \"-c\", script)")}},
+	}
+	for _, tc := range goCases {
+		t.Run("reject/go-"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			for rel, src := range tc.files {
+				f.write(rel, src)
+			}
+			out, _ := f.report()
+			if !hasRule(out, "sudo") {
+				t.Fatalf("the -c operand held by a constant or local was not read:\n%s", out)
+			}
+		})
+	}
+
+	// A local assigned a privilege program in a branch is already reported
+	// through the variable rule, so this form passes on the parent too.
+	t.Run("kept/branch-local", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/g_test.go", goFixture("\tscript := \"true\"\n\tif len(\"x\") > 0 {\n\t\tscript = \"sudo true\"\n\t}\n\t_ = exec.Command(\"sh\", \"-c\", script)"))
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a branch-assigned local operand was not reported:\n%s", out)
+		}
+	})
+
+	t.Run("accept/make-pipeline", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("Makefile", "e2e:\n\tbash -o pipefail -c 'go test ./... | tee out'\n")
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a Makefile pipeline was reported:\n%s", out)
+		}
+	})
+	t.Run("accept/bash-norc", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/s.sh", "bash --norc -c 'true'\n")
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a shell running true was reported:\n%s", out)
+		}
+	})
+	t.Run("accept/message-constant", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/m_test.go", `package e2e
+
+import (
+	"strings"
+	"testing"
+)
+
+const hint = "sudo peers uninstall"
+
+func f(out string, t *testing.T) {
+	if strings.Contains(out, hint) {
+		t.Log("x")
+	}
+	t.Errorf("%s", hint)
+}
+`)
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a message constant was read as a command:\n%s", out)
+		}
+	})
+}
+
 // TestHelpPrintsUsageBeforeFlags runs the -h path and checks the usage
 // paragraph precedes the flag list.
 func TestHelpPrintsUsageBeforeFlags(t *testing.T) {

@@ -454,7 +454,7 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 				}
 			}
 		}
-		fsFindings, fsMarkers, serr := scanFile(rel, data, reqs)
+		fsFindings, fsMarkers, serr := scanFile(rel, data, reqs, packageConsts[path.Dir(rel)])
 		if serr != nil {
 			return serr
 		}
@@ -666,10 +666,10 @@ func skipPath(rel string) bool {
 }
 
 // scanFile dispatches one file to the scanner for its kind.
-func scanFile(rel string, data []byte, reqs map[string]bool) ([]finding, []marker, error) {
+func scanFile(rel string, data []byte, reqs map[string]bool, consts map[string]string) ([]finding, []marker, error) {
 	switch {
 	case strings.HasSuffix(rel, ".go"):
-		return scanGo(rel, data, reqs)
+		return scanGo(rel, data, reqs, consts)
 	case isWorkflow(rel):
 		return scanWorkflow(rel, data)
 	case isDockerfile(path.Base(rel)):
@@ -1042,13 +1042,13 @@ func isGluedUserFlag(word string) bool {
 
 // scanGo checks one Go file. The AST keeps data literals such as a fake sudo
 // path or an expected output string from counting as an execution.
-func scanGo(rel string, data []byte, reqs map[string]bool) ([]finding, []marker, error) {
+func scanGo(rel string, data []byte, reqs map[string]bool, consts map[string]string) ([]finding, []marker, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, rel, data, parser.ParseComments)
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse %s: %w", rel, err)
 	}
-	s := &goScanner{fset: fset, file: rel, reqs: reqs}
+	s := &goScanner{fset: fset, file: rel, reqs: reqs, consts: consts}
 	for _, spec := range file.Imports {
 		importPath, uerr := strconv.Unquote(spec.Path.Value)
 		if uerr != nil {
@@ -1167,6 +1167,7 @@ type goScanner struct {
 	file     string
 	aliases  map[string]bool
 	reqs     map[string]bool
+	consts   map[string]string
 	findings []finding
 	markers  []marker
 }
@@ -1332,13 +1333,6 @@ func (s *goScanner) checkStringSliceTable(lit *ast.CompositeLit) {
 		for _, h := range classify(words, cmdExec) {
 			s.addLine(h.line, h.rule, h.text)
 		}
-	}
-}
-
-// addTextCommand classifies one shell command and records its findings.
-func (s *goScanner) addTextCommand(cmd []word) {
-	for _, h := range classify(cmd, cmdText) {
-		s.addLine(h.line, h.rule, h.text)
 	}
 }
 
@@ -1568,27 +1562,31 @@ func (s *goScanner) checkScripts(words []word) {
 		if base := baseName(words[i].text); !shellCommandPrograms[base] {
 			continue
 		}
-		for j := i + 1; j < len(words); j++ {
-			w := words[j].text
-			if strings.HasPrefix(w, "-") {
-				if strings.Contains(w, "c") && j+1 < len(words) {
-					priv := map[string]bool{}
-					for _, cmd := range tokenize(words[j+1].text, constantLine(words[j+1].line)) {
-						for _, h := range classify(cmd, cmdText) {
-							s.addLine(h.line, h.rule, h.text)
-						}
-						if pw, ok := privExpansionAtCommand(cmd, priv); ok {
-							s.addLine(pw.line, "sudo", pw.text)
-						}
-						shellRecordPrivAssignments(cmd, priv)
-					}
-					return
-				}
-				continue
-			}
-			break
+		operand, ok := shellScriptOperand(words, i)
+		if !ok {
+			continue
 		}
+		for _, h := range scriptTextHits(operand.text, operand.line) {
+			s.addLine(h.line, h.rule, h.text)
+		}
+		return
 	}
+}
+
+// scriptTextHits classifies a shell script's text, carrying the map of
+// variables an earlier command in the same text assigned a privilege program
+// to.
+func scriptTextHits(text string, line int) []hit {
+	var hits []hit
+	priv := map[string]bool{}
+	for _, cmd := range tokenize(text, constantLine(line)) {
+		hits = append(hits, classify(cmd, cmdText)...)
+		if pw, ok := privExpansionAtCommand(cmd, priv); ok {
+			hits = append(hits, hit{rule: "sudo", text: pw.text, line: pw.line})
+		}
+		shellRecordPrivAssignments(cmd, priv)
+	}
+	return hits
 }
 
 func constantLine(line int) []int {
@@ -1695,30 +1693,117 @@ func classifyShellScript(words []word, add func(word, string, string)) {
 	if len(words) == 0 {
 		return
 	}
-	base := baseName(words[0].text)
-	if !shellCommandPrograms[base] {
+	if !shellCommandPrograms[baseName(words[0].text)] {
 		return
 	}
-	for j := 1; j < len(words); j++ {
-		w := words[j].text
-		if strings.HasPrefix(w, "-") {
-			if strings.Contains(w, "c") && j+1 < len(words) {
-				priv := map[string]bool{}
-				for _, cmd := range tokenize(words[j+1].text, constantLine(words[j+1].line)) {
-					for _, h := range classify(cmd, cmdText) {
-						add(word{text: h.text, line: h.line}, h.rule, h.text)
-					}
-					if pw, ok := privExpansionAtCommand(cmd, priv); ok {
-						add(pw, "sudo", pw.text)
-					}
-					shellRecordPrivAssignments(cmd, priv)
-				}
-				return
+	operand, ok := shellScriptOperand(words, 0)
+	if !ok {
+		return
+	}
+	for _, h := range scriptTextHits(operand.text, operand.line) {
+		add(word{text: h.text, line: h.line}, h.rule, h.text)
+	}
+}
+
+// shellScriptOperand returns the -c operand of the shell program at words[prog].
+// For sh, bash, dash, zsh and ksh, -o, +o, -O, +O, --rcfile and --init-file
+// consume their value, any other long option is never the c option, and a
+// short cluster holding c is. For script, -c, --command and --command=value
+// give the operand, and the options that take a value consume it. su and
+// runuser keep the earlier reading: any dash word holding c carries the
+// operand.
+func shellScriptOperand(words []word, prog int) (word, bool) {
+	base := baseName(words[prog].text)
+	j := prog + 1
+	switch base {
+	case "su", "runuser":
+		for j < len(words) {
+			w := words[j].text
+			if !strings.HasPrefix(w, "-") {
+				return word{}, false
 			}
-			continue
+			if strings.Contains(w, "c") && j+1 < len(words) {
+				return words[j+1], true
+			}
+			j++
 		}
-		return
+		return word{}, false
+	case "script":
+		for j < len(words) {
+			w := words[j].text
+			if !strings.HasPrefix(w, "-") {
+				return word{}, false
+			}
+			if v, ok := strings.CutPrefix(w, "--command="); ok {
+				return word{text: v, line: words[j].line}, true
+			}
+			if w == "-c" || w == "--command" {
+				if j+1 < len(words) {
+					return words[j+1], true
+				}
+				return word{}, false
+			}
+			name, glued := w, false
+			if eq := strings.IndexByte(w, '='); eq > 0 {
+				name, glued = w[:eq], true
+			}
+			if !strings.HasPrefix(name, "--") && strings.Contains(strings.TrimPrefix(name, "-"), "c") {
+				if j+1 < len(words) {
+					return words[j+1], true
+				}
+				return word{}, false
+			}
+			if scriptOptionFlags[name] {
+				if glued {
+					j++
+				} else {
+					j += 2
+				}
+				continue
+			}
+			j++
+		}
+		return word{}, false
+	default:
+		for j < len(words) {
+			w := words[j].text
+			if !strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "+") {
+				return word{}, false
+			}
+			if w == "-o" || w == "+o" || w == "-O" || w == "+O" || w == "--rcfile" || w == "--init-file" {
+				j += 2
+				continue
+			}
+			if strings.HasPrefix(w, "--") {
+				j++
+				continue
+			}
+			if strings.HasPrefix(w, "+") {
+				j++
+				continue
+			}
+			cluster := strings.TrimPrefix(w, "-")
+			if strings.Contains(cluster, "c") {
+				if j+1 < len(words) {
+					return words[j+1], true
+				}
+				return word{}, false
+			}
+			if strings.HasSuffix(cluster, "o") || strings.HasSuffix(cluster, "O") {
+				j += 2
+				continue
+			}
+			j++
+		}
+		return word{}, false
 	}
+}
+
+// scriptOptionFlags are script(1)'s options that take a value.
+var scriptOptionFlags = map[string]bool{
+	"-E": true, "--echo": true, "-O": true, "--log-out": true,
+	"-I": true, "--log-in": true, "-B": true, "--log-io": true,
+	"-T": true, "--log-timing": true, "-m": true, "--logging-format": true,
 }
 
 // classifyFindOperands classifies the command after find's -exec, -execdir or
@@ -2759,24 +2844,21 @@ func (s *goScanner) checkVariableCall(call *ast.CallExpr, vars map[string]string
 // checkVariableScriptExprs reports a privilege-program variable used as the
 // operand of a shell's -c option in an argument or []string literal.
 func (s *goScanner) checkVariableScriptExprs(exprs []ast.Expr, vars map[string]string) {
-	for i := 0; i+1 < len(exprs); i++ {
+	for i := range exprs {
 		prog, ok := stringValue(exprs[i])
 		if !ok || !shellCommandPrograms[baseName(prog)] {
 			continue
 		}
-		for j := i + 1; j+1 < len(exprs); j++ {
-			flag, ok := stringValue(exprs[j])
-			if !ok || !strings.HasPrefix(flag, "-") {
-				break
-			}
-			if strings.Contains(flag, "c") {
-				if id, ok := exprs[j+1].(*ast.Ident); ok {
-					if word, ok := vars[id.Name]; ok {
-						s.addLine(s.fset.Position(id.Pos()).Line, "sudo", word)
-					}
-				}
-				break
-			}
+		operand, glued, _, ok := s.scriptOperandExpr(exprs, i)
+		if !ok || glued != "" || operand < 0 {
+			continue
+		}
+		id, ok := exprs[operand].(*ast.Ident)
+		if !ok {
+			continue
+		}
+		if word, ok := vars[id.Name]; ok {
+			s.addLine(s.fset.Position(id.Pos()).Line, "sudo", word)
 		}
 	}
 }
@@ -2807,104 +2889,262 @@ func sudoFirstWord(e ast.Expr) (string, bool) {
 // same function. A format string used as a message names no command.
 func (s *goScanner) checkSprintfScripts(file *ast.File) {
 	ast.Inspect(file, func(n ast.Node) bool {
-		var body *ast.BlockStmt
 		switch fn := n.(type) {
 		case *ast.FuncDecl:
-			body = fn.Body
+			if fn.Body != nil {
+				locals, localConsts := s.scriptLocals(fn.Body)
+				s.checkFunctionScripts(fn.Body, locals, localConsts)
+			}
 		case *ast.FuncLit:
-			body = fn.Body
-		default:
-			return true
-		}
-		if body != nil {
-			s.checkFunctionScripts(body)
+			if fn.Body != nil {
+				locals, localConsts := s.scriptLocals(fn.Body)
+				s.checkFunctionScripts(fn.Body, locals, localConsts)
+			}
 		}
 		return true
 	})
 }
 
-func (s *goScanner) checkFunctionScripts(body *ast.BlockStmt) {
-	formats := make(map[string]ast.Expr)
-	ast.Inspect(body, func(n ast.Node) bool {
-		as, ok := n.(*ast.AssignStmt)
-		if !ok || len(as.Lhs) != 1 || len(as.Rhs) != 1 {
-			return true
-		}
-		id, ok := as.Lhs[0].(*ast.Ident)
-		if !ok {
-			return true
-		}
-		if call, ok := as.Rhs[0].(*ast.CallExpr); ok && callName(call.Fun) == "Sprintf" && len(call.Args) > 0 {
-			formats[id.Name] = call.Args[0]
-		}
-		return true
-	})
-	if len(formats) == 0 {
-		return
-	}
-	ast.Inspect(body, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		args := call.Args
-		for i := 0; i+1 < len(args); i++ {
-			if !isShellLiteral(args[i]) {
+// checkFunctionScripts reads a shell's -c operand in a call or []string
+// literal as shell text. The operand may be a string literal, a concatenation,
+// a Sprintf format, a constant of the package or a local of the function, every
+// string value assigned to it being read.
+func (s *goScanner) checkFunctionScripts(body *ast.BlockStmt, locals map[string][]ast.Expr, localConsts map[string]string) {
+	read := func(exprs []ast.Expr) {
+		for i := range exprs {
+			prog, ok := stringValue(exprs[i])
+			if !ok || !shellCommandPrograms[baseName(prog)] {
 				continue
 			}
-			for j := i + 1; j+1 < len(args); j++ {
-				flag, ok := stringValue(args[j])
-				if !ok {
-					break
-				}
-				if strings.HasPrefix(flag, "-") && strings.Contains(flag, "c") {
-					s.classifyScriptExpr(args[j+1], formats)
-					break
-				}
+			operand, glued, line, ok := s.scriptOperandExpr(exprs, i)
+			if !ok {
+				continue
 			}
+			if operand < 0 {
+				s.addScriptText(glued, line)
+				continue
+			}
+			for _, v := range s.scriptValues(exprs[operand], locals, localConsts, map[string]bool{}) {
+				s.addScriptText(v.text, v.line)
+			}
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			read(x.Args)
+		case *ast.CompositeLit:
+			read(x.Elts)
 		}
 		return true
 	})
 }
 
-// classifyScriptExpr classifies a shell script expression: a Sprintf call, a
-// local variable that holds one, or a string literal.
-func (s *goScanner) classifyScriptExpr(e ast.Expr, formats map[string]ast.Expr) {
-	switch x := e.(type) {
-	case *ast.ParenExpr:
-		s.classifyScriptExpr(x.X, formats)
-		return
-	case *ast.CallExpr:
-		if callName(x.Fun) == "Sprintf" && len(x.Args) > 0 {
-			e = x.Args[0]
-		}
-	case *ast.Ident:
-		if format, ok := formats[x.Name]; ok {
-			e = format
-		}
-	}
-	lit, ok := e.(*ast.BasicLit)
-	if !ok || lit.Kind != token.STRING {
-		return
-	}
-	text, err := strconv.Unquote(lit.Value)
-	if err != nil {
-		return
-	}
-	for _, cmd := range tokenize(text, constantLine(s.fset.Position(lit.Pos()).Line)) {
-		s.addTextCommand(cmd)
+// addScriptText classifies a shell script's text.
+func (s *goScanner) addScriptText(text string, line int) {
+	for _, h := range scriptTextHits(text, line) {
+		s.addLine(h.line, h.rule, h.text)
 	}
 }
 
-// isShellLiteral reports whether an expression is a program name that runs a -c
-// operand as a shell command through script(1): sh, bash or script.
-func isShellLiteral(e ast.Expr) bool {
-	v, ok := stringValue(e)
-	if !ok {
-		return false
+// scriptLocals returns every string value assignment to a local of the
+// function and its local string constants.
+func (s *goScanner) scriptLocals(body *ast.BlockStmt) (map[string][]ast.Expr, map[string]string) {
+	locals := map[string][]ast.Expr{}
+	consts := map[string]string{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if len(x.Lhs) != len(x.Rhs) {
+				return true
+			}
+			for i, lhs := range x.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok {
+					locals[id.Name] = append(locals[id.Name], x.Rhs[i])
+				}
+			}
+		case *ast.DeclStmt:
+			gen, ok := x.Decl.(*ast.GenDecl)
+			if !ok {
+				return true
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok || len(vs.Names) != len(vs.Values) {
+					continue
+				}
+				for i, name := range vs.Names {
+					switch gen.Tok {
+					case token.CONST:
+						if v, ok := resolveStringValue(vs.Values[i], s.consts); ok {
+							consts[name.Name] = v
+						}
+					case token.VAR:
+						locals[name.Name] = append(locals[name.Name], vs.Values[i])
+					}
+				}
+			}
+		}
+		return true
+	})
+	return locals, consts
+}
+
+// scriptValue is one shell text a script operand expression can hold, with the
+// source line it comes from.
+type scriptValue struct {
+	text string
+	line int
+}
+
+// scriptOpaqueWord stands for a concatenation part the checker cannot resolve,
+// so two resolvable parts around it stay separate words.
+const scriptOpaqueWord = "\x00opaque\x00"
+
+// scriptValues reads a script operand expression.
+func (s *goScanner) scriptValues(e ast.Expr, locals map[string][]ast.Expr, localConsts map[string]string, seen map[string]bool) []scriptValue {
+	line := s.fset.Position(e.Pos()).Line
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind == token.STRING {
+			if v, err := strconv.Unquote(x.Value); err == nil {
+				return []scriptValue{{text: v, line: line}}
+			}
+		}
+	case *ast.ParenExpr:
+		return s.scriptValues(x.X, locals, localConsts, seen)
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			left := s.scriptValues(x.X, locals, localConsts, seen)
+			right := s.scriptValues(x.Y, locals, localConsts, seen)
+			if len(left) == 0 {
+				left = []scriptValue{{text: scriptOpaqueWord, line: line}}
+			}
+			if len(right) == 0 {
+				right = []scriptValue{{text: scriptOpaqueWord, line: line}}
+			}
+			var out []scriptValue
+			for _, l := range left {
+				for _, r := range right {
+					out = append(out, scriptValue{text: l.text + r.text, line: l.line})
+				}
+			}
+			return out
+		}
+	case *ast.CallExpr:
+		if callName(x.Fun) == "Sprintf" && len(x.Args) > 0 {
+			return s.scriptValues(x.Args[0], locals, localConsts, seen)
+		}
+	case *ast.Ident:
+		// A local of the function shadows a constant of its name, and the
+		// function's own values shadow a package constant.
+		if seen[x.Name] {
+			return nil
+		}
+		values, ok := locals[x.Name]
+		if !ok {
+			if v, ok := localConsts[x.Name]; ok {
+				return []scriptValue{{text: v, line: line}}
+			}
+			if v, ok := s.consts[x.Name]; ok {
+				return []scriptValue{{text: v, line: line}}
+			}
+			return nil
+		}
+		seen[x.Name] = true
+		var out []scriptValue
+		for _, value := range values {
+			out = append(out, s.scriptValues(value, locals, localConsts, seen)...)
+		}
+		delete(seen, x.Name)
+		return out
 	}
-	base := baseName(v)
-	return base == "sh" || base == "bash" || base == "script"
+	return nil
+}
+
+// scriptOperandExpr returns the index of a shell program's -c operand among
+// exprs. A glued --command=value gives its text instead, with index -1.
+func (s *goScanner) scriptOperandExpr(exprs []ast.Expr, prog int) (int, string, int, bool) {
+	progName, _ := stringValue(exprs[prog])
+	base := baseName(progName)
+	line := func(k int) int { return s.fset.Position(exprs[k].Pos()).Line }
+	j := prog + 1
+	switch base {
+	case "su", "runuser":
+		for j < len(exprs) {
+			w, ok := stringValue(exprs[j])
+			if !ok || !strings.HasPrefix(w, "-") {
+				return -1, "", 0, false
+			}
+			if strings.Contains(w, "c") && j+1 < len(exprs) {
+				return j + 1, "", 0, true
+			}
+			j++
+		}
+	case "script":
+		for j < len(exprs) {
+			w, ok := stringValue(exprs[j])
+			if !ok || !strings.HasPrefix(w, "-") {
+				return -1, "", 0, false
+			}
+			if v, ok := strings.CutPrefix(w, "--command="); ok {
+				return -1, v, line(j), true
+			}
+			if w == "-c" || w == "--command" {
+				if j+1 < len(exprs) {
+					return j + 1, "", 0, true
+				}
+				return -1, "", 0, false
+			}
+			name, glued := w, false
+			if eq := strings.IndexByte(w, '='); eq > 0 {
+				name, glued = w[:eq], true
+			}
+			if !strings.HasPrefix(name, "--") && strings.Contains(strings.TrimPrefix(name, "-"), "c") {
+				if j+1 < len(exprs) {
+					return j + 1, "", 0, true
+				}
+				return -1, "", 0, false
+			}
+			if scriptOptionFlags[name] {
+				if glued {
+					j++
+				} else {
+					j += 2
+				}
+				continue
+			}
+			j++
+		}
+	default:
+		for j < len(exprs) {
+			w, ok := stringValue(exprs[j])
+			if !ok || (!strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "+")) {
+				return -1, "", 0, false
+			}
+			if w == "-o" || w == "+o" || w == "-O" || w == "+O" || w == "--rcfile" || w == "--init-file" {
+				j += 2
+				continue
+			}
+			if strings.HasPrefix(w, "--") || strings.HasPrefix(w, "+") {
+				j++
+				continue
+			}
+			cluster := strings.TrimPrefix(w, "-")
+			if strings.Contains(cluster, "c") {
+				if j+1 < len(exprs) {
+					return j + 1, "", 0, true
+				}
+				return -1, "", 0, false
+			}
+			if strings.HasSuffix(cluster, "o") || strings.HasSuffix(cluster, "O") {
+				j += 2
+				continue
+			}
+			j++
+		}
+	}
+	return -1, "", 0, false
 }
 
 func stringValue(e ast.Expr) (string, bool) {
