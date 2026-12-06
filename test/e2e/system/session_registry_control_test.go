@@ -48,9 +48,14 @@ func TestREQ088AssertConfigOpen(t *testing.T) {
 	})
 
 	t.Run("a successful openat split over two lines satisfies the control", func(t *testing.T) {
+		// strace aligns the result column, padding the gap between the call's
+		// closing parenthesis and the equals sign of a resumed line, and prints
+		// another thread's line of a different pid between the two halves.
 		trace := writeTrace(t,
-			`1234 openat(AT_FDCWD, "/etc/peers/config.yaml", O_RDONLY|O_CLOEXEC <unfinished ...>`,
-			`1234 <... openat resumed>) = 4 <0.000120>`)
+			`20    openat(AT_FDCWD, "/etc/peers/config.yaml", O_RDONLY|O_CLOEXEC) = -1 ENOENT (No such file or directory)`,
+			`20    openat(AT_FDCWD, "/etc/peers/config.yaml", O_RDONLY|O_CLOEXEC <unfinished ...>`,
+			`21    newfstatat(AT_FDCWD, "/etc/passwd", {st_mode=S_IFREG|0644, st_size=1919, ...}, 0) = 0`,
+			`20    <... openat resumed>)            = 4`)
 		got := &req088RecordTB{}
 		req088AssertConfigOpen(got, trace, config)
 		if got.failed {
@@ -69,8 +74,8 @@ func TestREQ088AssertConfigOpen(t *testing.T) {
 
 	t.Run("a split open that fails does not satisfy the control", func(t *testing.T) {
 		trace := writeTrace(t,
-			`1234 openat(AT_FDCWD, "/etc/peers/config.yaml", O_RDONLY|O_CLOEXEC <unfinished ...>`,
-			`1234 <... openat resumed>) = -1 ENOENT (No such file or directory)`)
+			`20    openat(AT_FDCWD, "/etc/peers/config.yaml", O_RDONLY|O_CLOEXEC <unfinished ...>`,
+			`20    <... openat resumed>)            = -1 ENOENT (No such file or directory)`)
 		got := &req088RecordTB{}
 		req088AssertConfigOpen(got, trace, config)
 		if !got.failed {
@@ -78,12 +83,22 @@ func TestREQ088AssertConfigOpen(t *testing.T) {
 		}
 	})
 
+	t.Run("an unfinished open that never resumes does not satisfy the control", func(t *testing.T) {
+		trace := writeTrace(t,
+			`20    openat(AT_FDCWD, "/etc/peers/config.yaml", O_RDONLY|O_CLOEXEC <unfinished ...>`)
+		got := &req088RecordTB{}
+		req088AssertConfigOpen(got, trace, config)
+		if !got.failed {
+			t.Fatal("an unfinished open that never resumed satisfied the control")
+		}
+	})
+
 	t.Run("a later split success for another file does not complete a failed config open", func(t *testing.T) {
 		trace := writeTrace(t,
-			`1234 openat(AT_FDCWD, "/etc/peers/config.yaml", O_RDONLY|O_CLOEXEC <unfinished ...>`,
-			`1234 <... openat resumed>) = -1 ENOENT (No such file or directory)`,
-			`1234 openat(AT_FDCWD, "/etc/peers/other.yaml", O_RDONLY|O_CLOEXEC <unfinished ...>`,
-			`1234 <... openat resumed>) = 4 <0.000120>`)
+			`20    openat(AT_FDCWD, "/etc/peers/config.yaml", O_RDONLY|O_CLOEXEC <unfinished ...>`,
+			`20    <... openat resumed>)            = -1 ENOENT (No such file or directory)`,
+			`20    openat(AT_FDCWD, "/etc/peers/other.yaml", O_RDONLY|O_CLOEXEC <unfinished ...>`,
+			`20    <... openat resumed>)            = 4`)
 		got := &req088RecordTB{}
 		req088AssertConfigOpen(got, trace, config)
 		if !got.failed {
