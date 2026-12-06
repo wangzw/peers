@@ -752,8 +752,8 @@ When the relay configuration makes the relay items of the advertised address lis
 `peers service install` MUST install the relay service when given the parameter that selects the relay service, and the Broker service otherwise.
 
 - **Acceptance**: On a host with no peers service installed and a relay configuration file that sets `relay.address`, run `peers service install` with the parameter that selects the relay service: the relay service runs and accepts relay registrations from Brokers, and no Broker service is installed. On another such host, run `peers service install` without the parameter: the Broker service is installed and running, and no relay service is installed.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel`
 
 ### REQ-broker-config-081
 
@@ -768,8 +768,8 @@ When the relay configuration makes the relay items of the advertised address lis
 The Broker service and the relay service MUST be installable, controllable and removable on one host independently of each other.
 
 - **Acceptance**: On a host with only the relay service installed, its configuration setting `relay.address`, the relay service runs and accepts relay registrations, and `peers service status` without the parameter that selects the relay service states that no Broker service is installed. On a host with both services installed, stopping or restarting either service, or removing it with `peers service remove` with the parameter that selects the relay service (relay service) or without it (Broker service), leaves the other running with the same process id and with its service definition unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_control_test.go` `TestRelayServiceControl`, `TestRelayServiceAlone`
 
 ### REQ-broker-config-083
 
@@ -1048,8 +1048,8 @@ Reading configuration in the terminal MUST cover the relay list, the direct prob
 When the relay's configuration does not set `relay.address`, `peers service install` with the parameter that selects the relay service MUST install the relay service without starting it, and state which configuration item to set and the command that starts the relay service.
 
 - **Acceptance**: As an ordinary account, and on another host with sudo, run `peers service install` with the parameter that selects the relay service while the relay's configuration does not set `relay.address`: the service manager knows the relay service, no relay process runs, and the output names `relay.address` and the `peers service start` command with the parameter that selects the relay service. Set `relay.address` and run that command: the relay service runs and accepts relay registrations from Brokers.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallWithoutCertificate`
 
 ### REQ-broker-config-124
 
