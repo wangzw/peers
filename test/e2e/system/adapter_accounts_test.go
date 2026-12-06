@@ -18,68 +18,104 @@ import (
 // TestREQAgentMessaging059_AdapterRefusedByOtherAccountsUserBroker checks that a
 // test adapter under another account is refused by an account's user Broker,
 // both while the runtime directory hides the socket and once the socket is
-// reachable.
+// reachable. It runs as peer on role A, which owns the Broker and checks its
+// state, and as other on role B, which runs the adapter.
 func TestREQAgentMessaging059_AdapterRefusedByOtherAccountsUserBroker(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
+		syscontainer.RunAccountPair(t, syscontainer.Plain, e2ePairOptions,
+			syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")),
+			syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("other")))
 		return
 	}
+	switch syscontainer.PairRole() {
+	case syscontainer.RoleA:
+		aa059HostA(t)
+	case syscontainer.RoleB:
+		aa059HostB(t)
+	default:
+		t.Fatalf("the pair test runs in a pair container as role A or B")
+	}
+}
+
+const (
+	aa059ReadyFile        = "aa-059-broker-ready"
+	aa059FSAdapterDone    = "aa-059-fs-adapter-done"
+	aa059CredOpen         = "aa-059-cred-open"
+	aa059CredAdapterDone  = "aa-059-cred-adapter-done"
+	aa059AdapterBound     = harness.EventTimeout
+	aa059IntruderStableID = "aa-059"
+)
+
+// aa059HostA owns the peer user Broker. It opens the socket directory to the
+// other account between the two layers, after other's filesystem-layer adapter
+// was refused, and checks the Broker's state and log.
+func aa059HostA(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
 
 	broker := syscontainer.StartUserBroker(t, "peer")
 	socket := syscontainer.UserSocketPath(t, "peer")
-
 	owner := syscontainer.NewSession(t, "peer", "owner")
 	e2eSysSelfAddress(t, owner)
+	syscontainer.PairWrite(t, aa059ReadyFile, []byte("ready\n"))
 
-	t.Run("REQ-agent-messaging-059 filesystem layer", func(t *testing.T) {
-		adapter := syscontainer.StartTestAdapter(t, "other", socket, false)
-		agent := adapter.Open(t, harness.AdapterAgentSpec{Name: "intruder", StableID: "aa-059-fs"})
+	syscontainer.PairAwait(t, aa059FSAdapterDone, aa059AdapterBound)
+	aaRequireOnlyOwner(t, "peer", false, "intruder")
 
-		aaWaitAdapterReason(t, agent, "")
-		aaRequireUnregistered(t, agent)
-		aaRequireOnlyOwner(t, "peer", false, "intruder")
+	dir := filepath.Dir(socket)
+	dirInfo, err := os.Stat(dir)
+	if err != nil {
+		t.Fatalf("stat %s: %v", dir, err)
+	}
+	sockInfo, err := os.Stat(socket)
+	if err != nil {
+		t.Fatalf("stat %s: %v", socket, err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(dir, dirInfo.Mode().Perm())
+		_ = os.Chmod(socket, sockInfo.Mode().Perm())
 	})
+	if err := os.Chmod(dir, 0o711); err != nil {
+		t.Fatalf("opening %s to the other account: %v", dir, err)
+	}
+	if err := os.Chmod(socket, 0o666); err != nil {
+		t.Fatalf("opening %s to the other account: %v", socket, err)
+	}
+	syscontainer.PairWrite(t, aa059CredOpen, []byte("open\n"))
 
-	t.Run("REQ-agent-messaging-059 credential layer", func(t *testing.T) {
-		dir := filepath.Dir(socket)
-		dirInfo, err := os.Stat(dir)
-		if err != nil {
-			t.Fatalf("stat %s: %v", dir, err)
-		}
-		sockInfo, err := os.Stat(socket)
-		if err != nil {
-			t.Fatalf("stat %s: %v", socket, err)
-		}
-		t.Cleanup(func() {
-			_ = os.Chmod(dir, dirInfo.Mode().Perm())
-			_ = os.Chmod(socket, sockInfo.Mode().Perm())
-		})
-		if err := os.Chmod(dir, 0o711); err != nil {
-			t.Fatalf("opening %s to the other account: %v", dir, err)
-		}
-		if err := os.Chmod(socket, 0o666); err != nil {
-			t.Fatalf("opening %s to the other account: %v", socket, err)
-		}
+	syscontainer.PairAwait(t, aa059CredAdapterDone, aa059AdapterBound)
+	aaRequireOnlyOwner(t, "peer", false, "intruder")
 
-		adapter := syscontainer.StartTestAdapter(t, "other", socket, false)
-		agent := adapter.Open(t, harness.AdapterAgentSpec{Name: "intruder", StableID: "aa-059-cred"})
+	// The client's own peer check refuses the dial, so prove the connection
+	// still reached the Broker and the Broker rejected it: read the log after
+	// the process stopped, when its captured output is complete.
+	broker.Stop(t)
+	if other := int(syscontainer.AccountUID(t, "other")); !aaLogRecord(broker.Stderr.Bytes(), "local_connection_rejected", other) {
+		t.Fatalf("the peer Broker log has no local_connection_rejected record carrying other's uid %d:\n%s", other, broker.Stderr.String())
+	}
+}
 
-		state := aaWaitAdapterReason(t, agent, "not this account")
-		if state.Unavailable == "" {
-			t.Fatalf("the reachable socket's refusal is not an Unavailable reason: %+v", state)
-		}
-		aaRequireUnregistered(t, agent)
-		aaRequireOnlyOwner(t, "peer", false, "intruder")
+// aa059HostB runs the other account's test adapter in each layer.
+func aa059HostB(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
 
-		// The client's own peer check refuses the dial, so prove the
-		// connection still reached the Broker and the Broker rejected it: read
-		// the log after the process stopped, when its captured output is
-		// complete.
-		broker.Stop(t)
-		if other := int(syscontainer.AccountUID(t, "other")); !aaLogRecord(broker.Stderr.Bytes(), "local_connection_rejected", other) {
-			t.Fatalf("the peer Broker log has no local_connection_rejected record carrying other's uid %d:\n%s", other, broker.Stderr.String())
-		}
-	})
+	socket := syscontainer.UserSocketPath(t, "peer")
+	syscontainer.PairAwait(t, aa059ReadyFile, aa059AdapterBound)
+
+	adapter := syscontainer.StartTestAdapter(t, "other", socket, false)
+	agent := adapter.Open(t, harness.AdapterAgentSpec{Name: "intruder", StableID: aa059IntruderStableID + "-fs"})
+	aaWaitAdapterReason(t, agent, "")
+	aaRequireUnregistered(t, agent)
+	syscontainer.PairWrite(t, aa059FSAdapterDone, []byte("fs\n"))
+
+	syscontainer.PairAwait(t, aa059CredOpen, aa059AdapterBound)
+	adapter = syscontainer.StartTestAdapter(t, "other", socket, false)
+	agent = adapter.Open(t, harness.AdapterAgentSpec{Name: "intruder", StableID: aa059IntruderStableID + "-cred"})
+	state := aaWaitAdapterReason(t, agent, "not this account")
+	if state.Unavailable == "" {
+		t.Fatalf("the reachable socket's refusal is not an Unavailable reason: %+v", state)
+	}
+	aaRequireUnregistered(t, agent)
+	syscontainer.PairWrite(t, aa059CredAdapterDone, []byte("cred\n"))
 }
 
 // TestREQAgentMessaging075_AdapterNameOwnershipOnSystemBroker checks that on a

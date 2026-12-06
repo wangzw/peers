@@ -87,7 +87,9 @@ func TestREQHumanChannel014_ListsSessionsOfTheAccount(t *testing.T) {
 func TestREQHumanChannel022_RecordReadableOnlyByTheOwner(t *testing.T) {
 	if !syscontainer.InContainer() {
 		t.Parallel()
-		syscontainer.RunPairTest(t, e2ePairOptions, syscontainer.AsRoot("REQ-broker-config-118"))
+		syscontainer.RunPairTest(t, e2ePairOptions,
+			syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsRoot("REQ-broker-config-118")),
+			syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("peer")))
 		return
 	}
 

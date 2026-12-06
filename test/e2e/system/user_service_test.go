@@ -45,14 +45,40 @@ type brokerEntry struct {
 	Status string `json:"status"`
 }
 
+const (
+	user015OtherReadyFile  = "user-015-other-ready"
+	user015PeerClosedFile  = "user-015-peer-closed"
+	user015OtherClosedFile = "user-015-other-closed"
+	user015DoneFile        = "user-015-done"
+	user015Bound           = harness.EventTimeout
+)
+
 // TestREQBrokerConfig015_UserServiceStartsAtLoginAndRestoresLink checks that an
 // installed user service starts the Broker and restores its paired link across
-// a user manager restart, without a session.
+// a user manager restart, without a session. It runs as peer on role A, which
+// owns the installed service, and as other on role B, which runs the paired
+// Broker.
 func TestREQBrokerConfig015_UserServiceStartsAtLoginAndRestoresLink(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+		syscontainer.RunAccountPair(t, syscontainer.Systemd, e2ePairOptions,
+			syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")),
+			syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("other")))
 		return
 	}
+	switch syscontainer.PairRole() {
+	case syscontainer.RoleA:
+		user015HostA(t)
+	case syscontainer.RoleB:
+		user015HostB(t)
+	default:
+		t.Fatalf("the pair test runs in a pair container as role A or B")
+	}
+}
+
+// user015HostA installs peer's user service, pairs it with other's Broker, and
+// checks the link survives a user manager restart.
+func user015HostA(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
 
 	peerUID := syscontainer.AccountUID(t, "peer")
 	uid := strconv.FormatUint(uint64(peerUID), 10)
@@ -64,9 +90,6 @@ func TestREQBrokerConfig015_UserServiceStartsAtLoginAndRestoresLink(t *testing.T
 
 	writeAccountFile(t, "peer", "/home/peer/.peers/config.yaml",
 		"broker:\n  listen: \":17445\"\nlink:\n  reconnect_min: 1s\n  reconnect_max: 2s\n")
-
-	otherBroker := syscontainer.StartUserBroker(t, "other", "--listen", ":17444")
-	t.Logf("the paired Broker runs as other with pid %d", otherBroker.PID)
 
 	waitUserManager(t, peerUID)
 	restartUserManager(t, peerUID, "peer")
@@ -101,11 +124,9 @@ func TestREQBrokerConfig015_UserServiceStartsAtLoginAndRestoresLink(t *testing.T
 		t.Fatalf("MainPID = %d, but the peer Broker process is %d", beforePID, got)
 	}
 
-	otherSession := syscontainer.NewSession(t, "other", "b1")
+	key := strings.TrimSpace(string(syscontainer.PairAwait(t, user015OtherReadyFile, user015Bound)))
 	peerSession := syscontainer.NewSession(t, "peer", "a1")
-	waitRegistered(t, otherSession)
 	waitRegistered(t, peerSession)
-	key := createPairingKey(t, otherSession)
 	alias := connectBroker(t, peerSession, "127.0.0.1:17444", key)
 	oracleExe := copyTestBinary(t)
 	harness.Eventually(t, userServiceRecoveryBound, "the pair's link to "+alias+" before the restart", func() (bool, string) {
@@ -117,7 +138,8 @@ func TestREQBrokerConfig015_UserServiceStartsAtLoginAndRestoresLink(t *testing.T
 	})
 
 	closeSession(t, peerSession)
-	closeSession(t, otherSession)
+	syscontainer.PairWrite(t, user015PeerClosedFile, []byte("closed\n"))
+	syscontainer.PairAwait(t, user015OtherClosedFile, user015Bound)
 	syscontainer.WaitFor(t, "the sessions' MCP server processes to exit", func() bool {
 		return len(syscontainer.Pids("peers", "mcp")) == 0
 	})
@@ -143,6 +165,27 @@ func TestREQBrokerConfig015_UserServiceStartsAtLoginAndRestoresLink(t *testing.T
 	if got := solePeerBroker(t, peerUID); got != afterPID {
 		t.Fatalf("MainPID = %d after the restart, but the peer Broker process is %d", afterPID, got)
 	}
+	syscontainer.PairWrite(t, user015DoneFile, []byte("done\n"))
+}
+
+// user015HostB runs other's user Broker and supplies the pairing key peer dials.
+func user015HostB(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
+
+	otherBroker := syscontainer.StartUserBroker(t, "other", "--listen", ":17444")
+	t.Logf("the paired Broker runs as other with pid %d", otherBroker.PID)
+
+	otherSession := syscontainer.NewSession(t, "other", "b1")
+	waitRegistered(t, otherSession)
+	key := createPairingKey(t, otherSession)
+	syscontainer.PairWrite(t, user015OtherReadyFile, []byte(key+"\n"))
+
+	syscontainer.PairAwait(t, user015PeerClosedFile, user015Bound)
+	closeSession(t, otherSession)
+	syscontainer.PairWrite(t, user015OtherClosedFile, []byte("closed\n"))
+
+	// Hold the paired Broker until peer finished its restart check.
+	syscontainer.PairAwait(t, user015DoneFile, user015Bound)
 }
 
 func assertUserUnitEnabled(t *testing.T, userEnv []string) {

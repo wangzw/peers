@@ -20,55 +20,55 @@ const (
 	runtimeFallbackPeersBinary = "/usr/local/bin/peers"
 	runtimeFallbackListen      = ":17446"
 	runtimeFallbackStartBound  = 20 * time.Second
+	// runtimeFallbackTakenFile and runtimeFallbackDoneFile coordinate the two
+	// accounts: other takes the preferred path first, and keeps it until peer's
+	// scenario has finished.
+	runtimeFallbackTakenFile = "runtime-fallback-taken"
+	runtimeFallbackDoneFile  = "runtime-fallback-done"
 )
 
 // TestRuntimeDirectoryFallbackWhenAnotherAccountTakesThePreferredPath checks that
 // a user Broker whose preferred runtime directory belongs to another account
-// uses the per-account fallback and still serves a session.
+// uses the per-account fallback and still serves a session. It runs as peer on
+// role A, which runs the Broker, and as other on role B, which owns the taken
+// directory.
 func TestRuntimeDirectoryFallbackWhenAnotherAccountTakesThePreferredPath(t *testing.T) {
 	if !syscontainer.InContainer() {
 		t.Cleanup(func() { harness.CleanResidue(t.Logf) })
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+		syscontainer.RunAccountPair(t, syscontainer.Systemd, e2ePairOptions,
+			syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")),
+			syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("other")))
 		return
 	}
+	switch syscontainer.PairRole() {
+	case syscontainer.RoleA:
+		runtimeFallbackHostA(t)
+	case syscontainer.RoleB:
+		runtimeFallbackHostB(t)
+	default:
+		t.Fatalf("the pair test runs in a pair container as role A or B")
+	}
+}
 
-	peerUID, peerGID := accountIDs(t, "peer")
-	otherUID, otherGID := accountIDs(t, "other")
+// runtimeFallbackHostA runs peer's Broker against a preferred directory other
+// took, so the Broker falls back to /run/user/<uid>.
+func runtimeFallbackHostA(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
+
+	peerUID, _ := accountIDs(t, "peer")
 	uid := strconv.Itoa(peerUID)
 
 	preferred := "/tmp/peers-" + uid
-	fallbackBase := "/run/user/" + uid
-	fallbackDir := filepath.Join(fallbackBase, "peers")
+	fallbackDir := filepath.Join("/run/user/"+uid, "peers")
 	socket := filepath.Join(fallbackDir, "broker.sock")
-
-	// The fallback base exists only with a logind session and is accepted only when
-	// this account owns it with no group or other access.
-	if err := os.MkdirAll(fallbackBase, 0o700); err != nil {
-		t.Fatalf("creating %s: %v", fallbackBase, err)
-	}
-	if err := os.Chown(fallbackBase, peerUID, peerGID); err != nil {
-		t.Fatalf("chown %s: %v", fallbackBase, err)
-	}
-	if err := os.Chmod(fallbackBase, 0o700); err != nil {
-		t.Fatalf("chmod %s: %v", fallbackBase, err)
-	}
 	t.Cleanup(func() { _ = os.RemoveAll(fallbackDir) })
 
-	// other takes the preferred path before peer's Broker starts; a plain directory
-	// is detected as taken only by its owner.
-	if err := os.RemoveAll(preferred); err != nil {
-		t.Fatalf("removing %s: %v", preferred, err)
-	}
-	if err := os.Mkdir(preferred, 0o700); err != nil {
-		t.Fatalf("creating %s: %v", preferred, err)
-	}
-	if err := os.Chown(preferred, otherUID, otherGID); err != nil {
-		t.Fatalf("chown %s: %v", preferred, err)
-	}
-	if err := os.Chmod(preferred, 0o700); err != nil {
-		t.Fatalf("chmod %s: %v", preferred, err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(preferred) })
+	// The fallback base comes from linger: a logind session creates
+	// /run/user/<uid> owned by the account with mode 0700.
+	waitUserManager(t, uint32(peerUID))
+
+	// other takes the preferred path before peer's Broker starts.
+	syscontainer.PairAwait(t, runtimeFallbackTakenFile, runtimeFallbackStartBound)
 
 	stderr := &lockedBuffer{}
 	startRuntimeFallbackBroker(t, stderr, socket)
@@ -78,11 +78,12 @@ func TestRuntimeDirectoryFallbackWhenAnotherAccountTakesThePreferredPath(t *test
 			t.Errorf("the taken directory %s contains %s, want nothing of peer's Broker", preferred, name)
 		}
 	}
+	otherUID, _ := accountIDs(t, "other")
 	info, err := os.Lstat(preferred)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != int(otherUID) {
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != otherUID {
 		t.Errorf("%s is no longer owned by other", preferred)
 	}
 
@@ -94,6 +95,34 @@ func TestRuntimeDirectoryFallbackWhenAnotherAccountTakesThePreferredPath(t *test
 
 	session := syscontainer.NewSession(t, "peer", "fallback")
 	waitRegistered(t, session)
+
+	syscontainer.PairWrite(t, runtimeFallbackDoneFile, []byte("done\n"))
+}
+
+// runtimeFallbackHostB takes peer's preferred runtime directory and holds it
+// until peer's scenario finished.
+func runtimeFallbackHostB(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
+
+	otherUID, otherGID := accountIDs(t, "other")
+	peerUID, _ := accountIDs(t, "peer")
+	preferred := "/tmp/peers-" + strconv.Itoa(peerUID)
+
+	// other takes the preferred path; a plain directory is detected as taken
+	// only by its owner.
+	if err := os.Mkdir(preferred, 0o700); err != nil {
+		t.Fatalf("creating %s: %v", preferred, err)
+	}
+	if err := os.Chown(preferred, otherUID, otherGID); err != nil {
+		t.Fatalf("chown %s: %v", preferred, err)
+	}
+	if err := os.Chmod(preferred, 0o700); err != nil {
+		t.Fatalf("chmod %s: %v", preferred, err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(preferred) })
+
+	syscontainer.PairWrite(t, runtimeFallbackTakenFile, []byte("taken\n"))
+	syscontainer.PairAwait(t, runtimeFallbackDoneFile, runtimeFallbackStartBound)
 }
 
 func accountIDs(t *testing.T, account string) (int, int) {

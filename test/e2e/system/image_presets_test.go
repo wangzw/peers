@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/syscontainer"
 )
 
@@ -20,28 +21,59 @@ const (
 	imageClaudeState = "/var/lib/peers-claude-state"
 	// imageCoverSudoers is the drop-in that keeps GOCOVERDIR across sudo.
 	imageCoverSudoers = "/etc/sudoers.d/e2e-cover"
-	imageCoverLine    = `Defaults env_keep += "GOCOVERDIR"`
+	// imageSudoers is the drop-in that gives diruser passwordless sudo with the
+	// secure_path a root command reproduces.
+	imageSudoers = "/etc/sudoers.d/e2e-sudo"
 	// imageUserManagerRestart is the drop-in that makes a killed user manager
 	// come back, so a test can simulate a login without root.
 	imageUserManagerRestart     = "/etc/systemd/system/user@.service.d/restart.conf"
 	imageUserManagerRestartBody = "[Service]\nRestart=always\nRestartSec=1s"
+	// imageLingerDir holds one file per account whose user manager linger
+	// starts at boot.
+	imageLingerDir = "/var/lib/systemd/linger"
+	// imageShared is the mount point of the pair-shared volume.
+	imageShared = "/shared"
+	// imageAddedFile and imageRemovedFile coordinate the two accounts' halves of
+	// the one shared claude registration.
+	imageAddedFile   = "image-presets-added"
+	imageRemovedFile = "image-presets-removed"
 )
 
-// TestHarnessSystemImagePresets checks that the system image carries the
-// linger files that start the three accounts' user managers at boot, the fake
-// claude with its world-writable state directory, the coverage sudoers
-// drop-in, and the drop-in that restarts a killed user manager. It runs in the
-// systemd container and runs no command as root: it reads files and runs
-// account commands through syscontainer.Command.
+// TestHarnessSystemImagePresets checks that the system image carries the linger
+// files, the fake claude with its world-writable state directory, the sudoers
+// drop-ins (by owner and mode; the content is checked by visudo at build time),
+// the user-manager restart drop-in, the accounts and groups a scenario needs,
+// and the world-writable /shared directory. It runs as peer on role A and as
+// other on role B and runs no command as root.
 func TestHarnessSystemImagePresets(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+		syscontainer.RunAccountPair(t, syscontainer.Systemd, e2ePairOptions,
+			syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")),
+			syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("other")))
 		return
 	}
+	switch syscontainer.PairRole() {
+	case syscontainer.RoleA:
+		imagePresetsHostA(t)
+	case syscontainer.RoleB:
+		imagePresetsHostB(t)
+	default:
+		t.Fatalf("the pair test runs in a pair container as role A or B")
+	}
+}
+
+// imagePresetsHostA checks the presets either account can read and drives the
+// one shared claude registration: it adds it as peer, then lets other read and
+// remove it.
+func imagePresetsHostA(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
 
 	t.Run("linger starts the user managers", func(t *testing.T) {
 		for _, account := range []string{"peer", "other", "diruser"} {
-			waitUserManager(t, syscontainer.AccountUID(t, account))
+			uid, gid, mode := fileOwnerAndMode(t, imageLingerDir+"/"+account)
+			if uid != 0 || gid != 0 || mode != 0o644 {
+				t.Errorf("%s/%s owner uid=%d gid=%d mode=%#o, want root:root 0644", imageLingerDir, account, uid, gid, mode)
+			}
 		}
 	})
 
@@ -56,16 +88,11 @@ func TestHarnessSystemImagePresets(t *testing.T) {
 	})
 
 	t.Run("claude keeps one registration per host", func(t *testing.T) {
-		get := func(account string) syscontainer.Result {
-			return runWithEnv(t, account, nil, imageClaudeLink, "mcp", "get", "peer")
-		}
-
-		if res := get("peer"); res.ExitCode != 1 ||
+		if res := runWithEnv(t, "peer", nil, imageClaudeLink, "mcp", "get", "peer"); res.ExitCode != 1 ||
 			!strings.Contains(res.Stderr, "No MCP server found with name: peer") {
 			t.Fatalf("mcp get peer on a fresh state: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-
 		add := runWithEnv(t, "peer", nil, imageClaudeLink,
 			"mcp", "add", "--scope", "user", "peer", "--",
 			"/usr/local/bin/peers", "mcp", "--agent-type", "claude-code")
@@ -74,28 +101,11 @@ func TestHarnessSystemImagePresets(t *testing.T) {
 				add.ExitCode, strings.TrimSpace(add.Stdout), strings.TrimSpace(add.Stderr))
 		}
 
-		got := get("other")
-		if got.ExitCode != 0 {
-			t.Fatalf("mcp get peer as other after peer added it: exit %d\nstdout: %s\nstderr: %s",
-				got.ExitCode, strings.TrimSpace(got.Stdout), strings.TrimSpace(got.Stderr))
-		}
-		for _, want := range []string{
-			"peer:",
-			"Scope: user",
-			"Command: /usr/local/bin/peers",
-			"Args: mcp --agent-type claude-code",
-		} {
-			if !strings.Contains(got.Stdout, want) {
-				t.Errorf("mcp get peer as other does not contain %q:\n%s", want, got.Stdout)
-			}
-		}
+		// Let other read and remove the registration peer added.
+		syscontainer.PairWrite(t, imageAddedFile, []byte("added\n"))
+		syscontainer.PairAwait(t, imageRemovedFile, harness.EventTimeout)
 
-		remove := runWithEnv(t, "other", nil, imageClaudeLink, "mcp", "remove", "-s", "user", "peer")
-		if remove.ExitCode != 0 {
-			t.Fatalf("mcp remove as other: exit %d\nstdout: %s\nstderr: %s",
-				remove.ExitCode, strings.TrimSpace(remove.Stdout), strings.TrimSpace(remove.Stderr))
-		}
-		if res := get("peer"); res.ExitCode != 1 {
+		if res := runWithEnv(t, "peer", nil, imageClaudeLink, "mcp", "get", "peer"); res.ExitCode != 1 {
 			t.Fatalf("mcp get peer after other removed it: exit %d, want 1\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
@@ -133,7 +143,9 @@ func TestHarnessSystemImagePresets(t *testing.T) {
 			{imageClaudeBinary, 0, 0, 0o755},
 			{imageClaudeState, 0, 0, 0o777},
 			{imageCoverSudoers, 0, 0, 0o440},
+			{imageSudoers, 0, 0, 0o440},
 			{imageUserManagerRestart, 0, 0, 0o644},
+			{imageShared, 0, 0, 0o777},
 		} {
 			uid, gid, mode := fileOwnerAndMode(t, want.path)
 			if uid != want.uid || gid != want.gid || mode != want.mode {
@@ -142,6 +154,15 @@ func TestHarnessSystemImagePresets(t *testing.T) {
 			}
 		}
 
+		shared, err := os.Stat(imageShared)
+		if err != nil {
+			t.Fatalf("stat %s: %v", imageShared, err)
+		}
+		if shared.Mode()&os.ModeSticky == 0 {
+			t.Errorf("%s has no sticky bit, want the world-writable directory sticky", imageShared)
+		}
+		// The state directory is world-writable without the sticky bit so one
+		// account can replace what another wrote.
 		state, err := os.Stat(imageClaudeState)
 		if err != nil {
 			t.Fatalf("stat %s: %v", imageClaudeState, err)
@@ -158,14 +179,6 @@ func TestHarnessSystemImagePresets(t *testing.T) {
 			t.Errorf("%s points at %q, want %q", imageClaudeLink, link, imageClaudeBinary)
 		}
 
-		data, err := os.ReadFile(imageCoverSudoers)
-		if err != nil {
-			t.Fatalf("reading %s: %v", imageCoverSudoers, err)
-		}
-		if got := strings.TrimSuffix(string(data), "\n"); got != imageCoverLine {
-			t.Errorf("%s content = %q, want %q", imageCoverSudoers, got, imageCoverLine)
-		}
-
 		restart, err := os.ReadFile(imageUserManagerRestart)
 		if err != nil {
 			t.Fatalf("reading %s: %v", imageUserManagerRestart, err)
@@ -174,6 +187,52 @@ func TestHarnessSystemImagePresets(t *testing.T) {
 			t.Errorf("%s content = %q, want %q", imageUserManagerRestart, got, imageUserManagerRestartBody)
 		}
 	})
+
+	t.Run("the scenarios' accounts and groups come from the image", func(t *testing.T) {
+		admins := runCommandAs(t, "peer", "getent", "group", "peers-admins")
+		if admins.ExitCode != 0 || !strings.Contains(admins.Stdout, "adminmember") {
+			t.Errorf("peers-admins does not list adminmember: exit %d\n%s", admins.ExitCode, admins.Stdout)
+		}
+		alice := runCommandAs(t, "peer", "getent", "passwd", "alice")
+		if alice.ExitCode != 0 || !strings.Contains(alice.Stdout, "/home/alice") {
+			t.Errorf("the image has no alice account with /home/alice: exit %d\n%s", alice.ExitCode, alice.Stdout)
+		}
+		journal := runCommandAs(t, "peer", "getent", "group", "systemd-journal")
+		if journal.ExitCode != 0 || !strings.Contains(journal.Stdout, "e2elog") {
+			t.Errorf("systemd-journal does not list e2elog: exit %d\n%s", journal.ExitCode, journal.Stdout)
+		}
+	})
+}
+
+// imagePresetsHostB checks that other sees the registration peer added and
+// removes it, so the one shared state directory serves both accounts.
+func imagePresetsHostB(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
+
+	syscontainer.PairAwait(t, imageAddedFile, harness.EventTimeout)
+
+	got := runWithEnv(t, "other", nil, imageClaudeLink, "mcp", "get", "peer")
+	if got.ExitCode != 0 {
+		t.Fatalf("mcp get peer as other after peer added it: exit %d\nstdout: %s\nstderr: %s",
+			got.ExitCode, strings.TrimSpace(got.Stdout), strings.TrimSpace(got.Stderr))
+	}
+	for _, want := range []string{
+		"peer:",
+		"Scope: user",
+		"Command: /usr/local/bin/peers",
+		"Args: mcp --agent-type claude-code",
+	} {
+		if !strings.Contains(got.Stdout, want) {
+			t.Errorf("mcp get peer as other does not contain %q:\n%s", want, got.Stdout)
+		}
+	}
+
+	remove := runWithEnv(t, "other", nil, imageClaudeLink, "mcp", "remove", "-s", "user", "peer")
+	if remove.ExitCode != 0 {
+		t.Fatalf("mcp remove as other: exit %d\nstdout: %s\nstderr: %s",
+			remove.ExitCode, strings.TrimSpace(remove.Stdout), strings.TrimSpace(remove.Stderr))
+	}
+	syscontainer.PairWrite(t, imageRemovedFile, []byte("removed\n"))
 }
 
 // readImageClaudeRecords returns the fake claude's records, one per call.

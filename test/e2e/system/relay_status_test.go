@@ -37,17 +37,38 @@ type relayStatusRelay struct {
 	stop  func()
 }
 
+// relay072InfoFile carries the relay address and key from role A to role B.
+const relay072InfoFile = "relay-072-info"
+
 // TestREQBrokerConfig072_RelayEntriesInStatus checks that two relay entries,
 // one registered and one unreachable, appear under their names with their
 // states in the status output and in the Relays table, and that reading the
-// configuration shows the entries with the API key only as set.
+// configuration shows the entries with the API key only as set. It runs as peer
+// on role A, which owns the relay and its Broker, and as other on role B, which
+// runs its own Broker against the relay.
 func TestREQBrokerConfig072_RelayEntriesInStatus(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
+		syscontainer.RunAccountPair(t, syscontainer.Plain, e2ePairOptions,
+			syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")),
+			syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("other")))
 		return
 	}
+	switch syscontainer.PairRole() {
+	case syscontainer.RoleA:
+		relayStatus072HostA(t)
+	case syscontainer.RoleB:
+		relayStatus072HostB(t)
+	default:
+		t.Fatalf("the pair test runs in a pair container as role A or B")
+	}
+}
+
+func relayStatus072HostA(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
 
 	r := relayStatusStartRelay(t, "")
+	syscontainer.PairWrite(t, relay072InfoFile, []byte(r.addr+"\n"+r.key+"\n"))
+
 	dead := relayStatusDeadAddr(t)
 	listen := relayStatusFreePort(t)
 	config := fmt.Sprintf(`broker:
@@ -105,7 +126,12 @@ update:
 	if strings.Contains(text, r.key) {
 		t.Errorf("get_config returned the relay API key")
 	}
+}
 
+func relayStatus072HostB(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
+
+	dead := relayStatusDeadAddr(t)
 	// A configuration whose relay entry names an ill-formed API key makes the
 	// Broker refuse to start, and the error names the key without its value.
 	const badKey = "not-a-relay-api-key"
@@ -128,6 +154,12 @@ update:
 		t.Errorf("the refusal = %q, want it to name relays.badkey.api_key and not the key", output)
 	}
 
+	info := strings.Split(strings.TrimRight(string(syscontainer.PairAwait(t, relay072InfoFile, harness.EventTimeout)), "\n"), "\n")
+	if len(info) != 2 || info[0] == "" || info[1] == "" {
+		t.Fatalf("the relay info is %q, want an address line and a key line", info)
+	}
+	relayAddr, relayKey := info[0], info[1]
+
 	// A configuration that still sets fingerprint starts, logs the warning and
 	// lists the ignored key in the status output.
 	fingerprintConfig := fmt.Sprintf(`broker:
@@ -141,7 +173,7 @@ relays:
     register: true
 update:
   check: false
-`, relayStatusFreePort(t), r.addr, r.key)
+`, relayStatusFreePort(t), relayAddr, relayKey)
 	writeAccountFile(t, "other", otherConfigPath, fingerprintConfig)
 	other := syscontainer.StartUserBroker(t, "other")
 	otherSession := syscontainer.NewSession(t, "other", "relay-status-072-fingerprint")
@@ -193,14 +225,39 @@ func relayStatusRunBounded(t *testing.T, account string, bound time.Duration, ar
 	}
 }
 
+// relay109InfoFile carries the relay address, key and other account's key;
+// relay109PairFile carries the pairing address and key; relay109CardFile
+// carries other's card for the pair.
+const (
+	relay109InfoFile = "relay-109-info"
+	relay109PairFile = "relay-109-pair"
+	relay109CardFile = "relay-109-card"
+)
+
 // TestREQBrokerConfig109_RelayHalf checks that the status output of a Broker
 // registered at a relay shows the same alias, fingerprint and advertised
-// addresses, relay item included, as its peer's list_brokers result.
+// addresses, relay item included, as its peer's list_brokers result. It runs as
+// peer on role A, which owns the relay, and as other on role B, which runs the
+// paired Broker.
 func TestREQBrokerConfig109_RelayHalf(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
+		syscontainer.RunAccountPair(t, syscontainer.Plain, e2ePairOptions,
+			syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")),
+			syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("other")))
 		return
 	}
+	switch syscontainer.PairRole() {
+	case syscontainer.RoleA:
+		relayStatus109HostA(t)
+	case syscontainer.RoleB:
+		relayStatus109HostB(t)
+	default:
+		t.Fatalf("the pair test runs in a pair container as role A or B")
+	}
+}
+
+func relayStatus109HostA(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
 
 	r := relayStatusStartRelay(t, "")
 	otherKey := relayStatusIssueKey(t, "alice")
@@ -216,28 +273,13 @@ relays:
 update:
   check: false
 `, r.addr, r.key)
-	otherConfig := fmt.Sprintf(`broker:
-  listen: ""
-relays:
-  home:
-    address: %q
-    api_key: %q
-    trust_self_signed: true
-    register: true
-update:
-  check: false
-`, r.addr, otherKey)
 	writeAccountFile(t, "peer", "/home/peer/.peers/config.yaml", peerConfig)
-	writeAccountFile(t, "other", "/home/other/.peers/config.yaml", otherConfig)
+	syscontainer.PairWrite(t, relay109InfoFile, []byte(r.addr+"\n"+r.key+"\n"+otherKey+"\n"))
 	syscontainer.StartUserBroker(t, "peer")
-	syscontainer.StartUserBroker(t, "other")
 
 	peerSess := syscontainer.NewSession(t, "peer", "relay-status-109-peer")
-	otherSess := syscontainer.NewSession(t, "other", "relay-status-109-other")
 	relayStatusWaitRelayStates(t, peerSess, map[string]string{"home": "registered"})
-	relayStatusWaitRelayStates(t, otherSess, map[string]string{"home": "registered"})
 	e2eSysWaitRegistered(t, peerSess)
-	e2eSysWaitRegistered(t, otherSess)
 
 	// Pair the two Brokers through the relay; the peer Broker has no direct
 	// address to show.
@@ -250,10 +292,12 @@ update:
 		t.Fatalf("decoding create_pairing_key: %v", err)
 	}
 	relayAddr := relayStatusAddressIn(t, pair.Addresses, r.addr)
-	if connected, isError := otherSess.Call(t, "connect_broker", map[string]any{"address": relayAddr, "key": pair.Key}); isError {
-		t.Fatalf("connect_broker through the relay: %s", connected)
+	syscontainer.PairWrite(t, relay109PairFile, []byte(relayAddr+"\n"+pair.Key+"\n"))
+
+	var card mcpserver.BrokerOut
+	if err := json.Unmarshal(syscontainer.PairAwait(t, relay109CardFile, harness.EventTimeout), &card); err != nil {
+		t.Fatalf("decoding other's card: %v", err)
 	}
-	alias := relayStatusWaitPeer(t, otherSess)
 
 	// The peer Broker's own status output.
 	status := syscontainer.RunAs(t, "peer", nil, "service", "status")
@@ -264,7 +308,6 @@ update:
 	shownFingerprint := relayStatusHeaderValue(t, status.Stdout, "  fingerprint:  ")
 	shownAddresses := relayStatusHeaderValue(t, status.Stdout, "  addresses:    ")
 
-	card := relayStatusCard(t, otherSess, alias)
 	if card.Alias != shownAlias {
 		t.Errorf("the status alias %q differs from the peer's card %q", shownAlias, card.Alias)
 	}
@@ -285,6 +328,48 @@ update:
 	if !strings.Contains(shownAddresses, "relay relay://"+r.addr+"/") {
 		t.Errorf("the status addresses %q hold no relay address at %s", shownAddresses, r.addr)
 	}
+}
+
+func relayStatus109HostB(t *testing.T) {
+	defer syscontainer.PairGuard(t)()
+
+	info := strings.Split(strings.TrimRight(string(syscontainer.PairAwait(t, relay109InfoFile, harness.EventTimeout)), "\n"), "\n")
+	if len(info) != 3 || info[0] == "" || info[2] == "" {
+		t.Fatalf("the relay info is %q, want an address line, a key line and other's key line", info)
+	}
+	relayAddr, otherKey := info[0], info[2]
+	otherConfig := fmt.Sprintf(`broker:
+  listen: ""
+relays:
+  home:
+    address: %q
+    api_key: %q
+    trust_self_signed: true
+    register: true
+update:
+  check: false
+`, relayAddr, otherKey)
+	writeAccountFile(t, "other", "/home/other/.peers/config.yaml", otherConfig)
+	syscontainer.StartUserBroker(t, "other")
+
+	otherSess := syscontainer.NewSession(t, "other", "relay-status-109-other")
+	relayStatusWaitRelayStates(t, otherSess, map[string]string{"home": "registered"})
+	e2eSysWaitRegistered(t, otherSess)
+
+	pairing := strings.Split(strings.TrimRight(string(syscontainer.PairAwait(t, relay109PairFile, harness.EventTimeout)), "\n"), "\n")
+	if len(pairing) != 2 || pairing[0] == "" || pairing[1] == "" {
+		t.Fatalf("the pairing info is %q, want an address line and a key line", pairing)
+	}
+	if connected, isError := otherSess.Call(t, "connect_broker", map[string]any{"address": pairing[0], "key": pairing[1]}); isError {
+		t.Fatalf("connect_broker through the relay: %s", connected)
+	}
+	alias := relayStatusWaitPeer(t, otherSess)
+	card := relayStatusCard(t, otherSess, alias)
+	data, err := json.Marshal(card)
+	if err != nil {
+		t.Fatalf("encoding other's card: %v", err)
+	}
+	syscontainer.PairWrite(t, relay109CardFile, data)
 }
 
 // TestREQBrokerDiscovery034_SystemBrokerRelays checks that the system Broker's
