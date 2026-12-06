@@ -19,6 +19,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/relayproto"
 )
 
 // connectHandlerDone signals once the Connect handler has returned; a client
@@ -272,6 +273,59 @@ func TestConnectReportsFailedLink(t *testing.T) {
 				t.Fatalf("timers created = %d, want the failed link to end the wait at once (%d)", got, before)
 			}
 		})
+	}
+}
+
+// TestConnectQuotaResetFromFacts checks that Connect fills a used-up quota's
+// reset time from the relay's latest facts before it reports the status detail.
+func TestConnectQuotaResetFromFacts(t *testing.T) {
+	peer := connectSuccessPeer()
+	resets := time.Unix(1_700_003_600, 0).UTC()
+	links := &fakePeerLinks{statusFn: func(pairing.Fingerprint) PeerLinkStatus {
+		return PeerLinkStatus{
+			Phase:        LinkBackoff,
+			RelayFailure: RelayFailure{Reason: RelayFailureQuotaExhausted, Relay: "relay.example:17444"},
+		}
+	}}
+	tb := newTestBroker(t, func(d *Deps) {
+		withPeers(&fakePairing{connectFn: connectFunc(peer, "hostA", nil)}, links)(d)
+		d.Relays = &fakeRelayStates{states: []relayclient.Status{{
+			Address: "relay.example:17444",
+			Facts:   &relayclient.RelayFacts{Usage: relayproto.MeUsage{QuotaResetsAt: &resets}},
+		}}}
+	})
+	base := tb.clock.createdTimers()
+	basePending := tb.clock.pendingTimers()
+
+	type result struct {
+		resp *localpb.ConnectResponse
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+		defer cancel()
+		resp, err := tb.client.Connect(ctx, &localpb.ConnectRequest{Address: "hostA(192.0.2.10:17443)", Key: "K"})
+		done <- result{resp: resp, err: err}
+	}()
+
+	waitForTimers(t, tb.clock, base+2)
+	tb.clock.Advance(16 * time.Second)
+
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("Connect: %v, want the committed pairing without an error", r.err)
+		}
+		want := "relay relay.example:17444 refused: this relay user's traffic quota is used up until " + resets.Format(time.RFC3339)
+		if got := r.resp.GetStatusDetail(); got != want {
+			t.Fatalf("StatusDetail = %q, want %q", got, want)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("Connect did not return after the wait limit passed")
+	}
+	if got := tb.clock.pendingTimers(); got != basePending {
+		t.Fatalf("pending timers = %d, want %d after the wait", got, basePending)
 	}
 }
 

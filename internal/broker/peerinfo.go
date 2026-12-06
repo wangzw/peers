@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -103,8 +104,25 @@ func relayFailureText(f RelayFailure) string {
 	switch f.Reason {
 	case RelayFailureWrongEndpoint:
 		return fmt.Sprintf("the endpoint reached through relay %s is not the Broker the address names", f.Relay)
+	case RelayFailureTargetNotRegistered:
+		return fmt.Sprintf("target not registered at the relay %s", f.Relay)
+	case RelayFailureRelayFull:
+		return fmt.Sprintf("relay %s is full", f.Relay)
+	case RelayFailureQuotaExhausted:
+		text := fmt.Sprintf("relay %s refused: this relay user's traffic quota is used up", f.Relay)
+		if !f.Until.IsZero() {
+			text += " until " + f.Until.UTC().Format(time.RFC3339)
+		}
+		return text
 	case RelayFailureUserLimit:
-		return fmt.Sprintf("relay %s refused: this relay user exceeded a limit", f.Relay)
+		text := fmt.Sprintf("relay %s refused: this relay user exceeded a limit", f.Relay)
+		if f.Limit != "" {
+			text += ": " + f.Limit
+			if f.LimitValue != 0 {
+				text += fmt.Sprintf(" (%d)", f.LimitValue)
+			}
+		}
+		return text
 	case RelayFailureCannotJoin:
 		return fmt.Sprintf("relay %s cannot join the connection at this time", f.Relay)
 	default:
@@ -115,6 +133,21 @@ func relayFailureText(f RelayFailure) string {
 // addressListRefusedDetail is the detail of a peer whose latest advertised
 // address list was refused.
 const addressListRefusedDetail = "the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted"
+
+// relayFailureWithFacts fills a used-up quota's reset time from the relay's
+// latest facts when the failure itself carries none.
+func relayFailureWithFacts(f RelayFailure, relays RelayStates) RelayFailure {
+	if f.Reason != RelayFailureQuotaExhausted || !f.Until.IsZero() || relays == nil {
+		return f
+	}
+	for _, s := range relays.States() {
+		if s.Address == f.Relay && s.Facts != nil && s.Facts.Usage.QuotaResetsAt != nil {
+			f.Until = *s.Facts.Usage.QuotaResetsAt
+			break
+		}
+	}
+	return f
+}
 
 // peerStatusTexts returns the detail texts of a peer's link status, in the order
 // the detail lists them: the failure, the relay failure, then the refused
@@ -280,6 +313,7 @@ type peerView struct {
 	l       PeerLinks
 	reach   peerReachability
 	catalog func() BrokerCatalog
+	relays  RelayStates
 }
 
 func (v peerView) infos() []*localpb.BrokerInfo {
@@ -299,12 +333,14 @@ func (v peerView) infos() []*localpb.BrokerInfo {
 			dirAddrs = catalog.CardAddresses(peer.Fingerprint)
 			usable = catalog.UsableAddress
 		}
+		st := v.l.Status(peer.Fingerprint)
+		st.RelayFailure = relayFailureWithFacts(st.RelayFailure, v.relays)
 		var rec Reachability
 		var reachOK bool
 		if v.reach != nil {
 			rec, reachOK = v.reach.Reachability(peer.Fingerprint)
 		}
-		out = append(out, peerBrokerInfo(peer, v.l.Status(peer.Fingerprint), dirAddrs, usable, rec, reachOK))
+		out = append(out, peerBrokerInfo(peer, st, dirAddrs, usable, rec, reachOK))
 	}
 	sortBrokerInfos(out)
 	return out

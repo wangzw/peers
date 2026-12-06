@@ -157,6 +157,7 @@ func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*loc
 	}
 	statusDetail := noLinkRecordDetail
 	if st.Phase != LinkNone {
+		st.RelayFailure = relayFailureWithFacts(st.RelayFailure, b.deps.Relays)
 		var rec Reachability
 		var reachOK bool
 		if b.deps.Reachability != nil {
