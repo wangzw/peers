@@ -295,8 +295,7 @@ func TestRelayModeFromTopologyAndSpec(t *testing.T) {
 }
 
 // TestHarnessImportsNoRelayEngine checks that the harness reads the relay's
-// files by format and imports no package of the relay engine; relayusers and,
-// until the last version 1 user leaves, relaypb stay.
+// files by format and imports no package of the relay engine; relayusers stays.
 func TestHarnessImportsNoRelayEngine(t *testing.T) {
 	names, err := filepath.Glob("*.go")
 	if err != nil {

@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/ctl"
 	e2enode "github.com/wangzw/peers/test/e2e/node"
@@ -172,13 +171,6 @@ func (f *FaultyRelay) JoinTo(t testing.TB, dialID, targetID string) {
 func (f *FaultyRelay) Tamper(t testing.TB, offset int64) {
 	t.Helper()
 	f.control(t, ctl.FaultyRelayControlRequest{Op: "tamper", Offset: offset})
-}
-
-// Refuse answers every later leg of kind with reason and closes it. It is the
-// retained version 1 control, which relay protocol version 2 no longer has.
-func (f *FaultyRelay) Refuse(t testing.TB, kind string, reason relaypb.RefuseReason, retryAfter time.Duration) {
-	t.Helper()
-	t.Fatalf("harness: Refuse is a relay protocol version 1 facility")
 }
 
 // RefuseEndpoint answers every later request to endpoint with r. An empty Code

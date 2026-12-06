@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -556,32 +555,6 @@ func relayToolsFailure(t *testing.T, r *relayToolsRecorder, fn func()) string {
 		fn()
 	}()
 	return r.take()
-}
-
-// TestRelayToolsRetainedVersion1Declarations checks that each retained version
-// 1 declaration fails the test with its message.
-func TestRelayToolsRetainedVersion1Declarations(t *testing.T) {
-	cases := []struct {
-		name string
-		fn   func(r *relayToolsRecorder)
-		want string
-	}{
-		{
-			name: "FaultyRelay.Refuse",
-			fn: func(r *relayToolsRecorder) {
-				(&FaultyRelay{}).Refuse(r, "dial", relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT, 0)
-			},
-			want: "harness: Refuse is a relay protocol version 1 facility",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			r := &relayToolsRecorder{TB: t}
-			if got := relayToolsFailure(t, r, func() { tc.fn(r) }); got != tc.want {
-				t.Errorf("failure message = %q, want %q", got, tc.want)
-			}
-		})
-	}
 }
 
 // TestRelayToolsRelayClientOperations drives the scripted relay client
