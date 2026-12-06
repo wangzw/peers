@@ -521,11 +521,7 @@ func TestRelayProbeMe(t *testing.T) {
 	})
 
 	t.Run("error answer", func(t *testing.T) {
-		relay, err := StartFaultyRelay(FaultyRelaySpec{Listen: "127.0.0.1:0"})
-		if err != nil {
-			t.Fatalf("node: StartFaultyRelay: %v", err)
-		}
-		t.Cleanup(func() { _ = relay.Close() })
+		relay, caPEM, _ := startRelayProbeCAWithRelay(t)
 		if err := relay.Refuse("me", FaultyRefusal{Code: "rate_limited", RetryAfter: 3 * time.Second}); err != nil {
 			t.Fatalf("node: Refuse: %v", err)
 		}
