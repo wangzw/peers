@@ -58,6 +58,7 @@ type record struct {
 	capped            bool
 	detail            string
 	registrationID    string
+	liveToken         uint64
 	heartbeat         time.Duration
 	registeredAt      time.Time
 	lastEvent         time.Time
