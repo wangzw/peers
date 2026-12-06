@@ -136,6 +136,30 @@ func TestRelayCannotRead(t *testing.T) {
 	for i, marker := range markers {
 		needles[i] = []byte(marker.value)
 	}
+
+	// Record what the gateway forwards to the relay, which carries the relay
+	// control plane in plaintext, and check no marker appears in it.
+	gw := relay.Gateway()
+	if gw == nil {
+		t.Fatal("the relay runs without a test gateway, so the gateway-to-relay hop cannot be recorded")
+	}
+	upstreamNeedles := []string{"/v2/"}
+	for _, marker := range markers {
+		upstreamNeedles = append(upstreamNeedles, marker.value)
+	}
+	upstreamBytes, upstreamFound := gw.UpstreamWebSocketScan(t, upstreamNeedles)
+	if upstreamBytes < int64(len(rdcMessage)) {
+		t.Fatalf("the gateway wrote %d bytes to the relay, below the %d-byte message, so the gateway-to-relay hop was not recorded", upstreamBytes, len(rdcMessage))
+	}
+	if !upstreamFound[0] {
+		t.Fatal("the gateway-to-relay recording holds no plaintext control-plane marker")
+	}
+	for i, marker := range markers {
+		if upstreamFound[i+1] {
+			t.Fatalf("the gateway-to-relay recording holds %s %q", marker.name, marker.value)
+		}
+	}
+
 	for _, name := range []string{"hostA", "hostB"} {
 		proxy := proxies[name]
 		for _, conn := range recordings[name] {

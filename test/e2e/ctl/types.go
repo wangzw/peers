@@ -1428,6 +1428,27 @@ type GatewayStartRequest struct {
 	Header string `json:"header,omitempty"`
 }
 
+// GatewayUpstreamRequest asks a test gateway to scan what it wrote to its
+// upstream for markers.
+type GatewayUpstreamRequest struct {
+	// ID names the gateway.
+	ID string `json:"id"`
+	// Needles are the markers to look for.
+	Needles []string `json:"needles"`
+	// WebSockets also decodes the payload of every WebSocket frame before
+	// searching.
+	WebSockets bool `json:"web_sockets,omitempty"`
+}
+
+// GatewayUpstreamResult is the bytes a test gateway wrote to its upstream and,
+// for each needle, whether the recorded prefix holds it.
+type GatewayUpstreamResult struct {
+	// Bytes is the total the gateway wrote to its upstream connections.
+	Bytes int64 `json:"bytes"`
+	// Found reports, in request order, whether each needle was recorded.
+	Found []bool `json:"found"`
+}
+
 // GatewayStartResult reports the gateway's listen address.
 type GatewayStartResult struct {
 	// Addr is the address the gateway listens on.

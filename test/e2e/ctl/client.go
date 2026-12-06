@@ -666,6 +666,14 @@ func (c *Client) GatewayRequests(ctx context.Context, req GatewayIDRequest) (Gat
 	return out, err
 }
 
+// GatewayUpstream scans the bytes a test gateway wrote to its upstream for
+// markers.
+func (c *Client) GatewayUpstream(ctx context.Context, req GatewayUpstreamRequest) (GatewayUpstreamResult, error) {
+	var out GatewayUpstreamResult
+	err := c.do(ctx, "/v1/gateway/upstream", req, &out)
+	return out, err
+}
+
 // GatewayBuffer switches stream buffering on a test gateway.
 func (c *Client) GatewayBuffer(ctx context.Context, req GatewayBufferRequest) error {
 	return c.do(ctx, "/v1/gateway/buffer", req, nil)

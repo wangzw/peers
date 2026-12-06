@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -100,6 +101,11 @@ type Gateway struct {
 	// upstreamLocals is the local address of every upstream connection the
 	// gateway has dialed, in dial order.
 	upstreamLocals []string
+	// recMu guards recBuf and recTotal, the bytes the gateway wrote to its
+	// upstream connections and the recorded prefix of them.
+	recMu    sync.Mutex
+	recBuf   []byte
+	recTotal int64
 	// afterResponse is the test seam AfterResponse supplies; it is nil unless
 	// a test sets it and is never changed once the gateway starts.
 	afterResponse func()
@@ -293,6 +299,130 @@ func (g *Gateway) UpstreamLocalAddrs() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return append([]string(nil), g.upstreamLocals...)
+}
+
+// gatewayRecordLimit bounds the recorded upstream prefix, matching the dial
+// proxy's per-connection recording bound.
+const gatewayRecordLimit = 1 << 20
+
+// recordingConn records the bytes the gateway writes to one upstream
+// connection, so a test can scan what the gateway forwarded to the relay.
+type recordingConn struct {
+	net.Conn
+	gw *Gateway
+}
+
+func (c *recordingConn) Write(p []byte) (int, error) {
+	n, err := c.Conn.Write(p)
+	if n > 0 {
+		c.gw.recordUpstream(p[:n])
+	}
+	return n, err
+}
+
+func (g *Gateway) recordUpstream(p []byte) {
+	g.recMu.Lock()
+	defer g.recMu.Unlock()
+	g.recTotal += int64(len(p))
+	if len(g.recBuf) >= gatewayRecordLimit {
+		return
+	}
+	if room := gatewayRecordLimit - len(g.recBuf); len(p) > room {
+		p = p[:room]
+	}
+	g.recBuf = append(g.recBuf, p...)
+}
+
+// UpstreamBytes returns the number of bytes the gateway has written to its
+// upstream connections.
+func (g *Gateway) UpstreamBytes() int64 {
+	g.recMu.Lock()
+	defer g.recMu.Unlock()
+	return g.recTotal
+}
+
+// ScanUpstream reports, for each needle, whether the recorded upstream prefix
+// holds it.
+func (g *Gateway) ScanUpstream(needles [][]byte) []bool {
+	g.recMu.Lock()
+	buf := append([]byte(nil), g.recBuf...)
+	g.recMu.Unlock()
+	found := make([]bool, len(needles))
+	for i, needle := range needles {
+		found[i] = bytes.Contains(buf, needle)
+	}
+	return found
+}
+
+// ScanUpstreamWebSocket reports, for each needle, whether the recorded
+// upstream prefix holds it either in its raw bytes or in the payload of a
+// WebSocket frame. A client frame is masked only by XOR, so a relay can read
+// its payload; scanning the decoded payload shows what the relay could read.
+func (g *Gateway) ScanUpstreamWebSocket(needles [][]byte) []bool {
+	g.recMu.Lock()
+	buf := append([]byte(nil), g.recBuf...)
+	g.recMu.Unlock()
+	found := g.ScanUpstreamInto(buf, needles)
+	scanWebSocketPayloads(buf, needles, found)
+	return found
+}
+
+// ScanUpstreamInto reports the raw-byte matches of needles in buf.
+func (g *Gateway) ScanUpstreamInto(buf []byte, needles [][]byte) []bool {
+	found := make([]bool, len(needles))
+	for i, needle := range needles {
+		found[i] = bytes.Contains(buf, needle)
+	}
+	return found
+}
+
+// scanWebSocketPayloads unmask every plausible WebSocket frame in data and
+// sets found for the needles its payload holds.
+func scanWebSocketPayloads(data []byte, needles [][]byte, found []bool) {
+	for i := 0; i+2 <= len(data); i++ {
+		opcode := data[i] & 0x0f
+		switch opcode {
+		case 0x0, 0x1, 0x2, 0x8, 0x9, 0xa:
+		default:
+			continue
+		}
+		if data[i+1]&0x80 == 0 {
+			continue
+		}
+		length := int(data[i+1] & 0x7f)
+		at := i + 2
+		switch length {
+		case 126:
+			if at+2 > len(data) {
+				continue
+			}
+			length = int(binary.BigEndian.Uint16(data[at:]))
+			at += 2
+		case 127:
+			if at+8 > len(data) {
+				continue
+			}
+			long := binary.BigEndian.Uint64(data[at:])
+			if long > uint64(len(data)) {
+				continue
+			}
+			length = int(long)
+			at += 8
+		}
+		if length == 0 || length > len(data)-at-4 {
+			continue
+		}
+		mask := data[at : at+4]
+		payload := make([]byte, length)
+		for j := 0; j < length; j++ {
+			payload[j] = data[at+4+j] ^ mask[j%4]
+		}
+		for n, needle := range needles {
+			if !found[n] && bytes.Contains(payload, needle) {
+				found[n] = true
+			}
+		}
+	}
 }
 
 func (g *Gateway) clientSnapshotLocked() []*gatewayClient {
@@ -1304,7 +1434,7 @@ func (g *Gateway) dialUpstream() (*gatewayConn, error) {
 	g.mu.Lock()
 	g.upstreamLocals = append(g.upstreamLocals, conn.LocalAddr().String())
 	g.mu.Unlock()
-	return newGatewayConn(conn), nil
+	return newGatewayConn(&recordingConn{Conn: conn, gw: g}), nil
 }
 
 // gatewayPool keeps up to size upstream connections open and hands them to
