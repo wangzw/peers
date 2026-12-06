@@ -346,16 +346,6 @@ func waitRead(t *testing.T, c *harness.Cluster, node, leg string, want []byte) {
 	})
 }
 
-// tokenByte returns byte index of the token's decoded body.
-func tokenByte(t *testing.T, token string, index int) byte {
-	t.Helper()
-	body := tokenBody(t, token)
-	if index < 0 || index >= len(body) {
-		t.Fatalf("the token body has %d bytes, index %d is out of range", len(body), index)
-	}
-	return body[index]
-}
-
 // alterTokenByte returns token with its body's byte index replaced by value.
 func alterTokenByte(t *testing.T, token string, index int, value byte) string {
 	t.Helper()
