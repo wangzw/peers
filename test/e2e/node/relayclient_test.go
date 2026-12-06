@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -920,6 +921,7 @@ type relayClientDataStandIn struct {
 	frames chan relayws.Frame
 	mu     sync.Mutex
 	auths  []string
+	conn   *relayws.Conn
 }
 
 func startRelayClientDataStandIn(t *testing.T, ping bool) *relayClientDataStandIn {
@@ -975,6 +977,9 @@ func startRelayClientDataStandInWith(t *testing.T, options relayClientStandInOpt
 		if err := conn.Complete(); err != nil {
 			return
 		}
+		standIn.mu.Lock()
+		standIn.conn = conn
+		standIn.mu.Unlock()
 		if options.Ping {
 			_ = conn.WritePing([]byte("probe"))
 		}
@@ -1047,6 +1052,37 @@ func (s *relayClientDataStandIn) lastAuth() string {
 		return ""
 	}
 	return s.auths[len(s.auths)-1]
+}
+
+// sendPing writes one Ping on the latest data connection.
+func (s *relayClientDataStandIn) sendPing(t *testing.T, payload []byte) {
+	t.Helper()
+	s.mu.Lock()
+	conn := s.conn
+	s.mu.Unlock()
+	if conn == nil {
+		t.Fatal("node: the data stand-in holds no connection")
+	}
+	if err := conn.WritePing(payload); err != nil {
+		t.Fatalf("node: writing a Ping from the stand-in: %v", err)
+	}
+}
+
+// sawFrame reports whether a frame of the wanted kind reached the stand-in
+// within window, discarding every frame it read on the way.
+func (s *relayClientDataStandIn) sawFrame(t *testing.T, kind relayws.FrameKind, window time.Duration) bool {
+	t.Helper()
+	deadline := time.After(window)
+	for {
+		select {
+		case frame := <-s.frames:
+			if frame.Kind == kind {
+				return true
+			}
+		case <-deadline:
+			return false
+		}
+	}
 }
 
 // TestRelayClientCloseSendsNormalClosure checks that closing a joined leg sends
@@ -1837,6 +1873,229 @@ func TestRelayClientKeepaliveStops(t *testing.T) {
 	}
 }
 
+// TestRelayClientKeepaliveReportsStats checks that a registered leg counts the
+// keepalives the relay answered and reports the latest status.
+func TestRelayClientKeepaliveReportsStats(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	agent := newRelayAgent(t)
+	if _, err := agent.RelayClientIdentity("counted"); err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity:  "counted",
+		Addr:      relay.Addr(),
+		Kind:      "register",
+		APIKey:    relayClientTestAPIKey,
+		Keepalive: 20 * time.Millisecond,
+		Bound:     5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the registration leg: %v", err)
+	}
+	if result.Answer.Kind != "registered" {
+		t.Fatalf("node: answer = %+v, want registered", result.Answer)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		stats, err := agent.RelayClientStats(result.Leg)
+		if err != nil {
+			t.Fatalf("node: reading the leg's stats: %v", err)
+		}
+		if stats.Keepalives >= 2 && stats.LastKeepaliveStatus == http.StatusNoContent {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("node: keepalive stats = %+v, want answered keepalives with status %d", stats, http.StatusNoContent)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestRelayClientDataOperationsNeedDataConnection checks that the data-plane
+// operations report an error on a leg without a data connection, and that a
+// write after the relay closed the data connection reports one too.
+func TestRelayClientDataOperationsNeedDataConnection(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	agent := newRelayAgent(t)
+	if _, err := agent.RelayClientIdentity("nodata"); err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	registration, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity: "nodata",
+		Addr:     relay.Addr(),
+		Kind:     "register",
+		APIKey:   relayClientTestAPIKey,
+		Bound:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the registration leg: %v", err)
+	}
+	if registration.Answer.Kind != "registered" {
+		t.Fatalf("node: registration answer = %+v, want registered", registration.Answer)
+	}
+	leg := registration.Leg
+	if err := agent.RelayClientWrite(leg, []byte("x")); err == nil {
+		t.Error("node: writing on a leg without a data connection reported no error")
+	}
+	if err := agent.RelayClientFlood(leg, 1, 20*time.Millisecond); err == nil {
+		t.Error("node: flooding on a leg without a data connection reported no error")
+	}
+	if err := agent.RelayClientPing(leg, 0, 1); err == nil {
+		t.Error("node: pinging on a leg without a data connection reported no error")
+	}
+	if err := agent.RelayClientFragment(leg, [][]byte{[]byte("ab")}); err == nil {
+		t.Error("node: fragmenting on a leg without a data connection reported no error")
+	}
+	if err := agent.RelayClientFragmentsEndless(leg, 20*time.Millisecond); err == nil {
+		t.Error("node: sending endless fragments on a leg without a data connection reported no error")
+	}
+
+	standIn := startRelayClientDataStandInWith(t, relayClientStandInOptions{CloseAfter: 1})
+	dial, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr:   standIn.addr,
+		Kind:   "dial",
+		APIKey: relayClientTestAPIKey,
+		DialID: strings.Repeat("a", relayaddr.IDLength),
+		Bound:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the dial leg: %v", err)
+	}
+	if dial.Answer.Kind != "joined" {
+		t.Fatalf("node: dial answer = %+v, want joined", dial.Answer)
+	}
+	if err := agent.RelayClientWrite(dial.Leg, []byte("x")); err != nil {
+		t.Fatalf("node: writing on the joined leg: %v", err)
+	}
+	waitRelayClientClosed(t, agent, dial.Leg)
+	if err := agent.RelayClientWrite(dial.Leg, []byte("y")); err == nil {
+		t.Error("node: writing after the relay closed the data connection reported no error")
+	}
+}
+
+// TestRelayClientDialBodyReadErrorIsClosed checks that a dial whose success
+// answer breaks off after its headers is reported as closed.
+func TestRelayClientDialBodyReadErrorIsClosed(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+		_ = conn.Close()
+	}))
+	t.Cleanup(server.Close)
+	addr := strings.TrimPrefix(server.URL, "https://")
+	agent := newRelayAgent(t)
+
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr:   addr,
+		Kind:   "dial",
+		APIKey: relayClientTestAPIKey,
+		DialID: strings.Repeat("a", relayaddr.IDLength),
+		Bound:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the dial leg: %v", err)
+	}
+	if result.Answer.Kind != "closed" {
+		t.Errorf("node: answer = %+v, want closed when the answer body breaks off", result.Answer)
+	}
+}
+
+// TestRelayClientRejectsMalformedOpen checks that an open that cannot work
+// fails the test instead of reporting an answer with status zero.
+func TestRelayClientRejectsMalformedOpen(t *testing.T) {
+	cases := []struct {
+		name string
+		spec RelayClientOpenSpec
+	}{
+		{"empty replay", RelayClientOpenSpec{Addr: "127.0.0.1:1", Kind: "replay", Bound: time.Second}},
+		{"invalid endpoint", RelayClientOpenSpec{Addr: "127.0.0.1:1", Kind: "connect", EndpointURL: "://bad", Bound: time.Second}},
+		{"accept without a dial id", RelayClientOpenSpec{Addr: "127.0.0.1:1", Kind: "accept", Bound: time.Second}},
+		{"decline without a dial id", RelayClientOpenSpec{Addr: "127.0.0.1:1", Kind: "decline", Bound: time.Second}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			agent := newRelayAgent(t)
+			result, err := agent.RelayClientOpen(tc.spec)
+			if err == nil {
+				t.Fatalf("node: opening %+v reported no error, answer %+v", tc.spec, result.Answer)
+			}
+		})
+	}
+}
+
+// TestRelayClientKeepOpenSeesClose checks that a request leg kept open after
+// its answer reports the connection's closure.
+func TestRelayClientKeepOpenSeesClose(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+		_ = conn.Close()
+	}))
+	t.Cleanup(server.Close)
+	addr := strings.TrimPrefix(server.URL, "https://")
+	agent := newRelayAgent(t)
+
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr:  addr,
+		Kind:  "request",
+		Bound: 5 * time.Second,
+		Request: &RelayClientRequest{
+			Method:   http.MethodGet,
+			Path:     "/v2/info",
+			KeepOpen: true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("node: opening the request leg: %v", err)
+	}
+	if result.Answer.Kind != "answered" || result.Answer.Status != http.StatusOK {
+		t.Fatalf("node: answer = %+v, want answered 200", result.Answer)
+	}
+	waitRelayClientClosed(t, agent, result.Leg)
+}
+
+// TestRelayClientFragmentsEndlessPausesPongs checks that the automatic Pong is
+// paused while a hand-written fragmented message is being written, so the two
+// writers never interleave, and resumes afterwards.
+func TestRelayClientFragmentsEndlessPausesPongs(t *testing.T) {
+	standIn := startRelayClientDataStandInWith(t, relayClientStandInOptions{CloseAfter: 1 << 30})
+	agent := newRelayAgent(t)
+	opened, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr:   standIn.addr,
+		Kind:   "dial",
+		APIKey: relayClientTestAPIKey,
+		DialID: strings.Repeat("c", relayaddr.IDLength),
+		Bound:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the dial leg: %v", err)
+	}
+	if opened.Answer.Kind != "joined" {
+		t.Fatalf("node: answer = %+v, want joined", opened.Answer)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- agent.RelayClientFragmentsEndless(opened.Leg, 500*time.Millisecond) }()
+	time.Sleep(100 * time.Millisecond)
+	standIn.sendPing(t, []byte("probe"))
+	if standIn.sawFrame(t, relayws.FramePong, 200*time.Millisecond) {
+		t.Error("node: a Pong answer interleaved with the endless fragments")
+	}
+	if err := <-done; err != nil {
+		t.Fatalf("node: sending endless fragments: %v", err)
+	}
+	standIn.sendPing(t, []byte("probe"))
+	if !standIn.sawFrame(t, relayws.FramePong, 3*time.Second) {
+		t.Error("node: a Pong answer did not resume after the endless fragments")
+	}
+}
+
 // TestRelayClientSendTransfersSetBytes checks that a send moves exactly the
 // bytes it is given in messages of the size it is given.
 func TestRelayClientSendTransfersSetBytes(t *testing.T) {
@@ -1919,6 +2178,9 @@ func TestRelayClientDataFrames(t *testing.T) {
 	if opened.Answer.Kind != "joined" {
 		t.Fatalf("node: answer = %+v, want joined", opened.Answer)
 	}
+	if auth := standIn.lastAuth(); !strings.HasPrefix(auth, "Bearer "+relayproto.TokenPrefix) {
+		t.Errorf("node: the data connection presented %q, want the dial's token", auth)
+	}
 	if err := agent.RelayClientWrite(opened.Leg, nil); err != nil {
 		t.Fatalf("node: writing an empty message: %v", err)
 	}
@@ -1947,8 +2209,8 @@ func TestRelayClientDataFrames(t *testing.T) {
 	if err := agent.RelayClientFragment(opened.Leg, [][]byte{[]byte("ab"), []byte("cd")}); err != nil {
 		t.Fatalf("node: sending a fragmented message: %v", err)
 	}
-	first := standIn.nextFrame(t)
-	second := standIn.nextFrame(t)
+	first := standIn.waitFrame(t, relayws.FrameBinary)
+	second := standIn.waitFrame(t, relayws.FrameContinuation)
 	if first.Kind != relayws.FrameBinary || first.Fin || first.N != 2 {
 		t.Errorf("node: the first fragment = %+v, want a non-final binary frame of 2 bytes", first)
 	}
@@ -1957,6 +2219,47 @@ func TestRelayClientDataFrames(t *testing.T) {
 	}
 	if err := agent.RelayClientPump(opened.Leg, 10*time.Millisecond); err != nil {
 		t.Fatalf("node: pumping after the fragments: %v", err)
+	}
+}
+
+// TestRelayClientRegistrationAfterFragments checks that a relay still answers a
+// new registration after a relayed pair carried fragments.
+func TestRelayClientRegistrationAfterFragments(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	agent := newRelayAgent(t)
+	fingerprint, err := agent.RelayClientIdentity("after")
+	if err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	targetID := relayClientRendezvousID(t, fingerprint, relay.Addr())
+	registration, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity: "after", Addr: relay.Addr(), Kind: "register",
+		APIKey: relayClientTestAPIKey, AutoAccept: true, Bound: 5 * time.Second,
+	})
+	if err != nil || registration.Answer.Kind != "registered" {
+		t.Fatalf("node: registration answer = %+v, err %v, want registered", registration.Answer, err)
+	}
+	dial, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr: relay.Addr(), Kind: "dial", APIKey: relayClientTestAPIKey, DialID: targetID, Bound: 5 * time.Second,
+	})
+	if err != nil || dial.Answer.Kind != "joined" {
+		t.Fatalf("node: dial answer = %+v, err %v, want joined", dial.Answer, err)
+	}
+	if err := agent.RelayClientFragment(dial.Leg, [][]byte{[]byte("ab"), []byte("cd")}); err != nil {
+		t.Fatalf("node: fragmenting: %v", err)
+	}
+	if err := agent.RelayClientFragmentsEndless(dial.Leg, 20*time.Millisecond); err != nil {
+		t.Fatalf("node: sending endless fragments: %v", err)
+	}
+	after, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity: "after", Addr: relay.Addr(), Kind: "register",
+		APIKey: relayClientTestAPIKey, ClaimedID: strings.Repeat("z", relayaddr.IDLength), Bound: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the later registration: %v", err)
+	}
+	if after.Answer.Kind != "registered" {
+		t.Fatalf("node: the later registration answered %+v, want registered", after.Answer)
 	}
 }
 
@@ -1995,5 +2298,105 @@ func TestRelayClientEndlessFragmentsReportClose(t *testing.T) {
 			t.Fatalf("node: the leg reported closed %v with code %d, want closed with %d", events.Closed, events.CloseCode, relayproto.CloseMessageTooBig)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestRelayClientRegisteredAnswerCarriesHeaderAndBody checks that the registered
+// answer keeps the registration response's headers and the body of the
+// registered event, which names the registration id.
+func TestRelayClientRegisteredAnswerCarriesHeaderAndBody(t *testing.T) {
+	standIn := startRelayClientStandIn(t)
+	agent := newRelayAgent(t)
+	if _, err := agent.RelayClientIdentity("registered"); err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity: "registered",
+		Addr:     standIn.addr,
+		Kind:     "register",
+		APIKey:   relayClientTestAPIKey,
+		Bound:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the registration leg: %v", err)
+	}
+	defer func() { _ = agent.RelayClientClose(result.Leg) }()
+	if result.Answer.Kind != "registered" {
+		t.Fatalf("node: answer = %+v, want registered", result.Answer)
+	}
+	if len(result.Answer.Header) == 0 {
+		t.Error("node: the registered answer carries no header")
+	}
+	if len(result.Answer.Body) == 0 {
+		t.Fatal("node: the registered answer carries no body")
+	}
+	event, err := relayproto.DecodeEvent(relayproto.EventRegistered, result.Answer.Body)
+	if err != nil {
+		t.Fatalf("node: decoding the registered answer body: %v", err)
+	}
+	registered, ok := event.(relayproto.Registered)
+	if !ok {
+		t.Fatalf("node: the registered answer body decoded to %T, want relayproto.Registered", event)
+	}
+	if registered.RegistrationID == "" {
+		t.Error("node: the registered answer body names no registration id")
+	}
+}
+
+// TestRelayClientJoinedAnswerCarriesHeader checks that the joined answer keeps
+// the WebSocket upgrade response's headers.
+func TestRelayClientJoinedAnswerCarriesHeader(t *testing.T) {
+	standIn := startRelayClientDataStandIn(t, false)
+	agent := newRelayAgent(t)
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr:   standIn.addr,
+		Kind:   "dial",
+		APIKey: relayClientTestAPIKey,
+		DialID: strings.Repeat("a", relayaddr.IDLength),
+		Bound:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the dial leg: %v", err)
+	}
+	defer func() { _ = agent.RelayClientClose(result.Leg) }()
+	if result.Answer.Kind != "joined" {
+		t.Fatalf("node: answer = %+v, want joined", result.Answer)
+	}
+	if len(result.Answer.Header) == 0 {
+		t.Error("node: the joined answer carries no header")
+	}
+}
+
+// TestRelayClientFloodReportsWriteFailureOnOpenLeg checks that a flood whose
+// write fails while the leg is still open reports the failure, rather than
+// treating every write error as a peer close.
+func TestRelayClientFloodReportsWriteFailureOnOpenLeg(t *testing.T) {
+	standIn := startRelayClientDataStandInWith(t, relayClientStandInOptions{CloseAfter: 1 << 30})
+	agent := newRelayAgent(t)
+	opened, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr:   standIn.addr,
+		Kind:   "dial",
+		APIKey: relayClientTestAPIKey,
+		DialID: strings.Repeat("a", relayaddr.IDLength),
+		Bound:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the dial leg: %v", err)
+	}
+	defer func() { _ = agent.RelayClientClose(opened.Leg) }()
+	if opened.Answer.Kind != "joined" {
+		t.Fatalf("node: answer = %+v, want joined", opened.Answer)
+	}
+	ws := agent.relayClientLeg(opened.Leg).dataConn()
+	if ws == nil {
+		t.Fatal("node: the joined leg holds no data connection")
+	}
+	// A write deadline already past fails the next write while the read side
+	// stays open, so the leg is not closed when the flood stops.
+	if err := ws.SetWriteDeadline(time.Now().Add(-time.Second)); err != nil {
+		t.Fatalf("node: setting the write deadline: %v", err)
+	}
+	if err := agent.RelayClientFlood(opened.Leg, 1, 2*time.Second); err == nil {
+		t.Fatal("node: a flood whose writes failed on an open leg reported no error")
 	}
 }
