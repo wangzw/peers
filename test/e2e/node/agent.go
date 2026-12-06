@@ -1964,6 +1964,31 @@ func (a *Agent) GatewayRequests(id string) ([]string, error) {
 	return lines, nil
 }
 
+// GatewayUpstream returns the bytes the test gateway named id wrote to its
+// upstream and, for each needle, whether the recording holds it; webSockets
+// also decodes the payload of every WebSocket frame before searching.
+func (a *Agent) GatewayUpstream(id string, needles []string, webSockets bool) (int64, []bool, error) {
+	var total int64
+	var found []bool
+	err := Guard(func() {
+		gw := a.gateway(id)
+		total = gw.UpstreamBytes()
+		bs := make([][]byte, len(needles))
+		for i, n := range needles {
+			bs[i] = []byte(n)
+		}
+		if webSockets {
+			found = gw.ScanUpstreamWebSocket(bs)
+			return
+		}
+		found = gw.ScanUpstream(bs)
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return total, found, nil
+}
+
 // GatewayBuffer switches stream buffering on the test gateway named id.
 func (a *Agent) GatewayBuffer(id string, on bool) error {
 	return Guard(func() { a.gateway(id).BufferStreams(on) })

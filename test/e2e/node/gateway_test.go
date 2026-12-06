@@ -594,6 +594,56 @@ func TestGatewayRequestLines(t *testing.T) {
 	}
 }
 
+func TestGatewayRecordsUpstream(t *testing.T) {
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	conn, br := gatewayTestDial(t, gw.Addr(), gatewayTestClientConfig(t, ca))
+
+	gatewayTestSend(t, conn, br, "POST", "/v2/registrations", "", map[string]string{"X-Marker": "plaintext-marker"})
+
+	if got := gw.UpstreamBytes(); got <= 0 {
+		t.Fatalf("UpstreamBytes = %d, want the bytes written to the upstream", got)
+	}
+	found := gw.ScanUpstream([][]byte{
+		[]byte("POST /v2/registrations HTTP/1.1"),
+		[]byte("plaintext-marker"),
+		[]byte("absent-marker"),
+	})
+	want := []bool{true, true, false}
+	for i := range want {
+		if found[i] != want[i] {
+			t.Fatalf("ScanUpstream[%d] = %v, want %v", i, found[i], want[i])
+		}
+	}
+}
+
+// TestGatewayScanUpstreamWebSocket checks that a masked client frame's payload
+// is unreadable in the raw recording but found once the frame is decoded.
+func TestGatewayScanUpstreamWebSocket(t *testing.T) {
+	payload := []byte("relay-read-body-marker")
+	mask := []byte{0x11, 0x22, 0x33, 0x44}
+	frame := []byte{0x82, 0x80 | byte(len(payload))}
+	frame = append(frame, mask...)
+	for i, b := range payload {
+		frame = append(frame, b^mask[i%4])
+	}
+	gw := &Gateway{}
+	gw.recordUpstream(frame)
+
+	if found := gw.ScanUpstream([][]byte{payload}); found[0] {
+		t.Fatalf("the raw recording holds the masked frame's payload")
+	}
+	found := gw.ScanUpstreamWebSocket([][]byte{payload, []byte("absent-marker")})
+	if !found[0] {
+		t.Errorf("the decoded frame payload was not found")
+	}
+	if found[1] {
+		t.Errorf("the decoded frame payload holds an absent marker")
+	}
+}
+
 func TestGatewayRequestLinesBound(t *testing.T) {
 	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "ok")
