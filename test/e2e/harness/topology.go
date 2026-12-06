@@ -200,7 +200,10 @@ func TopoFlat(n int) Topology {
 		networks: networks,
 		views:    views,
 		env:      map[string]string{"COMPOSE_PROFILES": strconv.Itoa(n)},
-		faults:   flatFaultPlan,
+		envFunc: func(t *testing.T) map[string]string {
+			return map[string]string{"FLAT_NET_SUBNET": allocPrivateSubnet(t)}
+		},
+		faults: flatFaultPlan,
 	}
 }
 
@@ -239,7 +242,10 @@ func TopoRelay(brokers, relays int) Topology {
 		networks: networks,
 		views:    views,
 		env:      map[string]string{"COMPOSE_PROFILES": strings.Join(profiles, ",")},
-		faults:   flatFaultPlan,
+		envFunc: func(t *testing.T) map[string]string {
+			return map[string]string{"RELAY_NET_SUBNET": allocPrivateSubnet(t)}
+		},
+		faults: flatFaultPlan,
 	}
 }
 
@@ -256,8 +262,10 @@ var TopoFlatV6 = Topology{
 	},
 	envFunc: func(t *testing.T) map[string]string {
 		return map[string]string{
-			"V6_NET":  randomULA(1),
-			"V6_VIRT": randomULA(2),
+			"FLATV6_NET_SUBNET":  allocPrivateSubnet(t),
+			"FLATV6_VIRT_SUBNET": allocPrivateSubnet(t),
+			"V6_NET":             randomULA(1),
+			"V6_VIRT":            randomULA(2),
 		}
 	},
 }

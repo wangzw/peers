@@ -14,14 +14,24 @@ import (
 	"testing"
 )
 
-// The routed topologies pin every IPv4 subnet inside 198.18.0.0/15. Docker's
-// default bridge (172.17.0.0/16) and allocation pool (172.16.0.0/12,
+// The harness pins every IPv4 subnet of a topology to one of two pools.
+//
+// The routed topologies (nat, mitm, portfwd and the system containers) stand
+// for a host reached through a public network, so they use 198.18.0.0/15:
+// Docker's default bridge (172.17.0.0/16) and allocation pool (172.16.0.0/12,
 // 192.168.0.0/16) avoid it, and this host's k8s networks (10.12.72.0/24,
-// 10.244.0.0/16, 172.17.0.0/16, 10.96.0.0/12) must never be captured by a bridge
-// route.
+// 10.244.0.0/16, 172.17.0.0/16, 10.96.0.0/12) must never be captured by a
+// bridge route.
+//
+// The private topologies (flat, relay, single and flatv6's IPv4 networks) stand
+// for a host on a private network, so they use 10.213.0.0/16. The product
+// treats 198.18.0.0/15 as globally routable, because netip's private ranges do
+// not cover it, and a host whose address is not private gets the checks of a
+// public one, such as the card check of "peers broker connect". 10.213.0.0/16
+// is private and avoids the same networks as the routed pool.
 const (
-	// routedSubnetSkip reserves the first eight /24s for the compose files' defaults, so a manual "docker compose up" never takes a block the allocator hands out.
-	routedSubnetSkip   = 8
+	// routedSubnetSkip reserves the first sixteen /24s for the compose files' defaults, so a manual "docker compose up" never takes a block the allocator hands out.
+	routedSubnetSkip   = 16
 	routedSubnetStride = 3
 	routedSubnetCount  = 512
 	// routedSubnetLimit stops the routed allocator before the last 32 /24s, which are reserved for the system container network.
@@ -29,6 +39,15 @@ const (
 	// subnetStateDir holds one file per reserved subnet, away from the runtime roots so the residue scan does not mistake it for a root.
 	subnetStateDir = "/tmp/.ape2e-subnets"
 	subnetLockName = ".lock"
+)
+
+const (
+	// privateSubnetSkip reserves the first sixteen /24s of 10.213.0.0/16 for the compose files' defaults.
+	privateSubnetSkip = 16
+	// privateSubnetCount is the number of /24s in 10.213.0.0/16.
+	privateSubnetCount = 256
+	// privateSubnetLimit stops the private allocator before the last 32 /24s, which are left free for a manual run to extend into.
+	privateSubnetLimit = privateSubnetCount - 32
 )
 
 const (
@@ -70,6 +89,29 @@ func allocRoutedSubnets(t *testing.T) [3]string {
 	}
 	t.Cleanup(func() { defaultSubnetStore.releaseBlock(indices, o) })
 	return [3]string{routedSubnet(indices[0]), routedSubnet(indices[1]), routedSubnet(indices[2])}
+}
+
+// privateSubnetPrefixes returns every /24 the private-topology allocator can
+// hand out.
+func privateSubnetPrefixes() []netip.Prefix {
+	out := make([]netip.Prefix, 0, privateSubnetLimit-privateSubnetSkip)
+	for index := privateSubnetSkip; index < privateSubnetLimit; index++ {
+		out = append(out, privateSubnetPrefix(index))
+	}
+	return out
+}
+
+// allocPrivateSubnet reserves one /24 in 10.213.0.0/16 for this test and
+// returns it as a CIDR. It shares the cross-process reservation with the routed
+// allocator, so a project of any private topology running at the same time
+// takes a different block.
+func allocPrivateSubnet(t *testing.T) string {
+	t.Helper()
+	prefix, err := ReserveSubnetPrefix(t, privateSubnetPrefixes())
+	if err != nil {
+		t.Fatalf("harness: reserving a private subnet: %v", err)
+	}
+	return prefix.String()
 }
 
 // ReserveSubnetIndex reserves one /24 index in [first, last] for the current
@@ -369,6 +411,13 @@ func routedSubnet(index int) string {
 func routedSubnetPrefix(index int) netip.Prefix {
 	return netip.PrefixFrom(
 		netip.AddrFrom4([4]byte{198, byte(18 + index/256), byte(index % 256), 0}),
+		24,
+	)
+}
+
+func privateSubnetPrefix(index int) netip.Prefix {
+	return netip.PrefixFrom(
+		netip.AddrFrom4([4]byte{10, 213, byte(index), 0}),
 		24,
 	)
 }

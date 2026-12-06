@@ -16,6 +16,12 @@ import (
 // avoids both Docker's default pools and this host's k8s networks.
 var routedRange = netip.MustParsePrefix("198.18.0.0/15")
 
+// privateRange is the range the topologies that stand for a private network
+// may use. The product treats 198.18.0.0/15 as globally routable, because it is
+// outside netip's private ranges, so a private topology on it would turn on
+// checks a private address skips.
+var privateRange = netip.MustParsePrefix("10.213.0.0/16")
+
 // TestRoutedSubnetBlocks checks that consecutive allocations are disjoint /24s inside 198.18.0.0/15, with two blocks taken before either cleanup runs.
 func TestRoutedSubnetBlocks(t *testing.T) {
 	seen := map[string]bool{}
