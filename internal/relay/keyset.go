@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
+	"github.com/wangzw/peers/relayserver"
 )
 
 // keyedKey is one relay key a connection authenticated with: the SHA-256 of the
@@ -99,3 +100,42 @@ func (e keyedEntry) allValid(next map[[32]byte]relayusers.KeyOwner) bool {
 	}
 	return true
 }
+
+// relayUserSource is the engine's UserSource over one users and keys file: the
+// state of every key the file holds and every relay user it names.
+type relayUserSource struct {
+	keys  map[[32]byte]relayserver.KeyInfo
+	users map[string]struct{}
+}
+
+// newRelayUserSource returns the engine's user source for f.
+func newRelayUserSource(f *relayusers.File) *relayUserSource {
+	return &relayUserSource{}
+}
+
+// Lookup returns the key with the given SHA-256 hash and its state. A key the
+// file does not hold is not found.
+func (s *relayUserSource) Lookup(hash [32]byte) (relayserver.KeyInfo, bool) {
+	return relayserver.KeyInfo{}, false
+}
+
+// HasUser reports whether the file names user, whatever the state of its keys.
+func (s *relayUserSource) HasUser(user string) bool {
+	return false
+}
+
+// usersAdopter is what adopting a users and keys file needs from the relay
+// program: the engine's SetUsers and the program's record of the adopted file.
+type usersAdopter interface {
+	// SetUsers adopts source in the engine and returns the function that ends
+	// what depends on a key the source no longer holds.
+	SetUsers(source relayserver.UserSource) (finish func())
+	// setUsers records f as the adopted users and keys file, whose digest the
+	// status writer reports.
+	setUsers(f *relayusers.File)
+}
+
+// adoptUsersFile adopts f as the engine's user source: SetUsers, then the
+// record of f, then finish. The record must follow SetUsers so the status
+// record never names a digest the engine does not authenticate against.
+func adoptUsersFile(f *relayusers.File, adopter usersAdopter) {}

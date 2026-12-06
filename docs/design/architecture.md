@@ -134,8 +134,8 @@ graph TD
     relayclient --> relayaddr
     relayclient --> netdial
     relayserver
-    relay --> relayserver
     relay --> relaypb
+    relay --> relayserver
     relay --> relayaddr
     relay --> update
     relay --> runlog
