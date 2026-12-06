@@ -32,19 +32,8 @@ func relayServiceHooks(home string) service.RelayHooks {
 		},
 		ConfigTemplate: relay.ConfigTemplate,
 		UsersTemplate:  relayusers.Template,
-		CertificateNamed: func(configFile string) (bool, error) {
-			config, err := relay.LoadConfig(configFile)
-			if err != nil {
-				return false, err
-			}
-			return config.CertificateNamed(), nil
-		},
 		AddressSet: func(configFile string) (bool, error) {
-			config, err := relay.LoadConfig(configFile)
-			if err != nil {
-				return false, err
-			}
-			return config.AddressSet(), nil
+			return relay.AddressSetInFile(configFile)
 		},
 		Listen: func(configFile string) (string, error) {
 			config, err := relay.LoadConfig(configFile)

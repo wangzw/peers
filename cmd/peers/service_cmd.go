@@ -314,8 +314,8 @@ func (a *app) printRelayInstalled(result service.Result, opts service.Options) {
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service remove --relay\n", "remove:", sudo)
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers uninstall\n", "uninstall:", sudo)
 	if result.Disabled {
-		_, _ = fmt.Fprintf(a.stdout, "The relay service was not started: %s names no certificate file and key file.\n", result.ConfigPath)
-		_, _ = fmt.Fprintf(a.stdout, "Set relay.tls_cert_file and relay.tls_key_file there, then run %speers service start --relay.\n", sudo)
+		_, _ = fmt.Fprintf(a.stdout, "The relay service was not started: %s does not set relay.address.\n", result.ConfigPath)
+		_, _ = fmt.Fprintf(a.stdout, "Set relay.address there to the host:port Brokers use to reach this relay, then run %speers service start --relay.\n", sudo)
 	}
 }
 

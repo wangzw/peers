@@ -569,6 +569,31 @@ func TestConfigWatchCompareLogsNotAdoptedBeforeRecording(t *testing.T) {
 	}
 }
 
+// TestConfigWatchEventThenComparisonLogsNotAdoptedOnce checks that a watch
+// event that cannot adopt the file and the digest comparison that reads the
+// same failure write the not-adopted line once, not once per path.
+func TestConfigWatchEventThenComparisonLogsNotAdoptedOnce(t *testing.T) {
+	seams := installConfigWatchSeams(t)
+	watcher := newQuietConfigWatcher()
+	seams.setWatcher(func() (configFileWatcher, error) { return watcher, nil })
+	run, configPath, paths, buf := startConfigWatchRelay(t, seams)
+
+	if err := os.WriteFile(configPath, []byte("relay:\n  address: \""+testCanonical+"\"\n  bogus: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	watcher.events <- fsnotify.Event{Name: configPath, Op: fsnotify.Write}
+	waitFor(t, 5*time.Second, "config_error to be set by the watch event", func() bool {
+		return readStatusNoFail(paths.StatusFile).ConfigError != ""
+	})
+
+	seams.digest <- time.Now()
+	time.Sleep(200 * time.Millisecond)
+	if got := countLines(decodedLines([]byte(buf.String())), "relay: configuration file not adopted", map[string]string{"file": configPath}); got != 1 {
+		t.Errorf("not-adopted lines = %d, want 1:\n%s", got, buf.String())
+	}
+	run.stop(t)
+}
+
 // TestConfigWatchRejectsModeChange checks that a configuration file whose mode
 // the full rule refuses is not adopted while the relay runs: the change stays
 // out, config_error names the mode, and the not-adopted line is written.

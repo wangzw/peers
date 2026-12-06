@@ -413,19 +413,57 @@ user_limits:
 }
 
 // TestConfigObsoleteKeys checks that the two obsolete keys load and are listed
-// for the warning, and that CertificateNamed still answers until the
-// installation item removes it.
+// for the warning.
 func TestConfigObsoleteKeys(t *testing.T) {
 	cfg := loadRelayConfig(t, "relay:\n  tls_cert_file: /etc/peers/relay.crt\n  tls_key_file: /etc/peers/relay.key\n")
 	if got := cfg.obsolete; len(got) != 2 || got[0] != "relay.tls_cert_file" || got[1] != "relay.tls_key_file" {
 		t.Errorf("obsolete = %v, want both keys in file order", got)
 	}
-	if !cfg.CertificateNamed() {
-		t.Error("CertificateNamed = false, want true while both obsolete keys are set")
-	}
 	msg := obsoleteKeysMessage(cfg.obsolete, "/p/relay.yaml")
 	if want := "no longer used and ignored: relay.tls_cert_file, relay.tls_key_file; remove them from /p/relay.yaml"; msg != want {
 		t.Errorf("obsoleteKeysMessage = %q, want %q", msg, want)
+	}
+}
+
+// TestAddressSetInFile checks that the parse-only query reports whether a file
+// sets relay.address whatever the validation of its other keys, and refuses
+// only a file it cannot read or that does not parse.
+func TestAddressSetInFile(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		set  bool
+		err  bool
+	}{
+		{name: "set", body: "relay:\n  address: relay.example.test:17444\n", set: true},
+		{name: "unset", body: "relay:\n  tls: off\n"},
+		{name: "empty", body: ""},
+		{name: "set to a value the rules refuse", body: "relay:\n  address: not an address\n", set: true},
+		{name: "unset with an unknown key", body: "relay:\n  example: 1\n"},
+		{name: "unset with a cross-key error", body: "relay:\n  max_connections: 1\n"},
+		{name: "alias", body: "relay: &r\n  tls: off\nlimits: *r\n", err: true},
+		{name: "two documents", body: "relay:\n  tls: off\n---\nrelay:\n  tls: off\n", err: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeRelayConfig(t, tc.body)
+			set, err := AddressSetInFile(path)
+			if tc.err {
+				if err == nil {
+					t.Fatalf("AddressSetInFile = %v, nil error, want an error", set)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("AddressSetInFile: %v", err)
+			}
+			if set != tc.set {
+				t.Errorf("AddressSetInFile = %v, want %v", set, tc.set)
+			}
+		})
+	}
+	if _, err := AddressSetInFile(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
+		t.Error("AddressSetInFile(missing) = nil error, want the read error")
 	}
 }
 

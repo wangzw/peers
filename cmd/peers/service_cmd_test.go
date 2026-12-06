@@ -1030,7 +1030,7 @@ func TestServiceInstallRelayPrintsTheSummary(t *testing.T) {
 				"  uninstall:   sudo peers uninstall\n",
 		},
 		{
-			name: "user installed without a certificate",
+			name: "user installed without relay.address",
 			result: service.Result{
 				Binary:     "/home/alice/.local/bin/peers",
 				ConfigPath: "/home/alice/.peers/relay.yaml",
@@ -1050,11 +1050,11 @@ func TestServiceInstallRelayPrintsTheSummary(t *testing.T) {
 				"  restart:     peers service restart --relay\n" +
 				"  remove:      peers service remove --relay\n" +
 				"  uninstall:   peers uninstall\n" +
-				"The relay service was not started: /home/alice/.peers/relay.yaml names no certificate file and key file.\n" +
-				"Set relay.tls_cert_file and relay.tls_key_file there, then run peers service start --relay.\n",
+				"The relay service was not started: /home/alice/.peers/relay.yaml does not set relay.address.\n" +
+				"Set relay.address there to the host:port Brokers use to reach this relay, then run peers service start --relay.\n",
 		},
 		{
-			name:   "system installed without a certificate",
+			name:   "system installed without relay.address",
 			system: true,
 			result: service.Result{
 				Binary:     "/usr/local/bin/peers",
@@ -1075,8 +1075,8 @@ func TestServiceInstallRelayPrintsTheSummary(t *testing.T) {
 				"  restart:     sudo peers service restart --relay\n" +
 				"  remove:      sudo peers service remove --relay\n" +
 				"  uninstall:   sudo peers uninstall\n" +
-				"The relay service was not started: /etc/peers/relay.yaml names no certificate file and key file.\n" +
-				"Set relay.tls_cert_file and relay.tls_key_file there, then run sudo peers service start --relay.\n",
+				"The relay service was not started: /etc/peers/relay.yaml does not set relay.address.\n" +
+				"Set relay.address there to the host:port Brokers use to reach this relay, then run sudo peers service start --relay.\n",
 		},
 	}
 	for _, tc := range cases {

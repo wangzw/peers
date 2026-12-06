@@ -101,7 +101,7 @@ type Result struct {
 	ConfigNew  bool   // this run created the configuration file
 	UsersPath  string // Install with KindRelay: the users and keys file
 	UsersNew   bool   // this run created the users and keys file
-	Disabled   bool   // Install with KindRelay: installed without starting because no certificate is named
+	Disabled   bool   // Install with KindRelay: installed without starting because relay.address is not set
 	AdminGroup string // system: group delegated administration; empty for the user installation
 	// AdminGroupCreated reports that this run created the administration group.
 	AdminGroupCreated bool

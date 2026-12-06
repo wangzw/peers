@@ -456,19 +456,20 @@ func TestUsersWatchRevokeDuringRegistration(t *testing.T) {
 	stream := client.register(aliceKey, pub, priv)
 	expectRegistered(t, stream)
 
-	stop := make(chan struct{})
+	// Each goroutine makes a bounded number of requests so the per-key rate
+	// limit (64+10 a minute) is not reached; 48 requests paced over 240ms keep
+	// bob's key authenticating while the revocation is adopted.
 	var wg sync.WaitGroup
+	var notOK atomic.Int64
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for {
-				select {
-				case <-stop:
-					return
-				default:
+			for j := 0; j < 12; j++ {
+				if status := meStatusQuiet(run.addr, bobKey); status != http.StatusOK {
+					notOK.Add(1)
 				}
-				meStatusQuiet(run.addr, bobKey)
+				time.Sleep(20 * time.Millisecond)
 			}
 		}()
 	}
@@ -497,8 +498,10 @@ func TestUsersWatchRevokeDuringRegistration(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("a registration authenticated with the revoked key stayed open")
 	}
-	close(stop)
 	wg.Wait()
+	if n := notOK.Load(); n != 0 {
+		t.Errorf("%d GET /v2/me requests with bob's key did not return 200 while alice's key was revoked: bob stays in the file", n)
+	}
 	run.stop(t)
 }
 
