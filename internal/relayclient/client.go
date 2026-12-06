@@ -234,15 +234,6 @@ func (c *Client) States() []Status {
 	return states
 }
 
-// Dial opens a connection to the rendezvous id through the relay.
-func (c *Client) Dial(ctx context.Context, relay, id string) (net.Conn, error) {
-	e := &Error{Reason: Unreachable, Relay: relay}
-	if record := c.find(relay); record != nil {
-		e.Name = record.entry.Name
-	}
-	return nil, e
-}
-
 // Close drops every record; it returns after the client's goroutines have
 // exited. Data connections already handed out are not closed.
 func (c *Client) Close() {
