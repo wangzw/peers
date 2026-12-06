@@ -6,15 +6,25 @@ import (
 	"time"
 )
 
-// RelayHooks supplies the relay module's paths, templates, certificate check,
-// listen address and status reader.
+// RelayHooks supplies the relay module's paths, templates, address check,
+// listen address and status readers.
 type RelayHooks struct {
 	Paths            func(euid int) RelayPaths                    // the relay files of an account
 	ConfigTemplate   func() []byte                                // the relay configuration template
 	UsersTemplate    func() []byte                                // the relay users and keys template
 	CertificateNamed func(configFile string) (bool, error)        // whether the configuration names a certificate and key
+	AddressSet       func(configFile string) (bool, error)        // whether the configuration file sets relay.address; an error only when it cannot be read or does not parse
 	Listen           func(configFile string) (string, error)      // the effective relay.listen, ":17444" when unset
 	ReadStatus       func(statusFile string) (RelayStatus, error) // reads a relay status record; a missing record returns an error satisfying errors.Is(err, fs.ErrNotExist)
+	V1StatusFiles    func(level Level) []V1StatusFile             // the status records a relay of protocol version 1, or one holding under a version 1 definition, writes at the level
+}
+
+// V1StatusFile is a status record path a relay of relay protocol version 1, or
+// a relay holding under a version 1 definition, writes at a level, and the
+// reader of the record at it.
+type V1StatusFile struct {
+	Path string                                 // the record's path
+	Read func(path string) (RelayStatus, error) // reads the record at path with that path's owner rule; a missing record returns an error satisfying errors.Is(err, fs.ErrNotExist)
 }
 
 // relayStatusHooksError names the first relay hook a status read needs and does
