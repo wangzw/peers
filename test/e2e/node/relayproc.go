@@ -26,15 +26,18 @@ type RelayProcSpec struct {
 	Env []string
 	// LogPath receives standard output and standard error, appended.
 	LogPath string
-	// StatusFile is the status record whose pid proves the relay bound its
-	// listener. It is required.
+	// StatusFile is the status record whose pid proves the relay is ready. A
+	// relay that holds, which has no relay.address and so opens no listener,
+	// writes the record without a listen field and is ready too; the record's
+	// listen field tells holding and serving apart. It is required.
 	StatusFile string
 }
 
 // RelayProcStart reports how StartRelayProc ended.
 type RelayProcStart struct {
 	// Running reports whether the relay wrote a status record naming its own
-	// pid before the bound expired.
+	// pid before the bound expired. A holding relay counts as running: it
+	// writes the record without opening a listener.
 	Running bool
 	// PID is the relay process ID.
 	PID int
