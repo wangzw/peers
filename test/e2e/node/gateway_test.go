@@ -2214,3 +2214,80 @@ func TestGatewayPoolClientCloseEndsDedicatedUpgrade(t *testing.T) {
 		}
 	}
 }
+
+// TestGatewayDropsUntil checks the DropUntil rule: a request of the dropped
+// class is closed without an answer and never reaches the upstream until a
+// request whose method and path equal the ending pair is recorded. A keepalive
+// that only shares the ending pair's prefix does not end the rule.
+func TestGatewayDropsUntil(t *testing.T) {
+	type hit struct{ method, path string }
+	hits := make(chan hit, 4)
+	up := gatewayTestStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		hits <- hit{method: r.Method, path: r.URL.Path}
+		_, _ = io.WriteString(w, "ok")
+	})
+	gw, ca := gatewayTestStart(t, up.Listener.Addr().String(), "")
+	client := gatewayTestClientConfig(t, ca)
+
+	gw.DropUntil("POST", "/v2/dials", "POST", "/v2/registrations")
+
+	// A registered Broker's keepalive shares the ending request's prefix but is
+	// not that request, so it is forwarded and does not end the rule.
+	conn, br := gatewayTestDial(t, gw.Addr(), client)
+	if _, body := gatewayTestSend(t, conn, br, "POST", "/v2/registrations/x/keepalive", "", map[string]string{"Content-Length": "0"}); body != "ok" {
+		t.Fatalf("the keepalive answer = %q, want ok", body)
+	}
+	select {
+	case h := <-hits:
+		if h.method != "POST" || h.path != "/v2/registrations/x/keepalive" {
+			t.Fatalf("the upstream saw %s %s, want POST /v2/registrations/x/keepalive", h.method, h.path)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the keepalive did not reach the upstream")
+	}
+
+	// A dial after the keepalive is still dropped: the keepalive did not end the
+	// rule. The connection is closed with no answer and the upstream never sees
+	// it.
+	conn, br = gatewayTestDial(t, gw.Addr(), client)
+	if _, err := io.WriteString(conn, "POST /v2/dials HTTP/1.1\r\nHost: upstream.test\r\nContent-Length: 0\r\n\r\n"); err != nil {
+		t.Fatalf("writing the dial to drop: %v", err)
+	}
+	if _, err := http.ReadResponse(br, &http.Request{Method: "POST"}); err == nil {
+		t.Fatal("a dial after the keepalive got an answer; the keepalive ended the rule")
+	}
+	select {
+	case h := <-hits:
+		t.Fatalf("the dropped dial reached the upstream: %s %s", h.method, h.path)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// The exact registration reaches the upstream and is answered, ending the
+	// rule.
+	conn, br = gatewayTestDial(t, gw.Addr(), client)
+	if _, body := gatewayTestSend(t, conn, br, "POST", "/v2/registrations", "", map[string]string{"Content-Length": "0"}); body != "ok" {
+		t.Fatalf("the registration answer = %q, want ok", body)
+	}
+	select {
+	case h := <-hits:
+		if h.method != "POST" || h.path != "/v2/registrations" {
+			t.Fatalf("the upstream saw %s %s, want POST /v2/registrations", h.method, h.path)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the registration did not reach the upstream")
+	}
+
+	// A dial after the registration is forwarded and answered.
+	conn, br = gatewayTestDial(t, gw.Addr(), client)
+	if _, body := gatewayTestSend(t, conn, br, "POST", "/v2/dials", "", map[string]string{"Content-Length": "0"}); body != "ok" {
+		t.Fatalf("the dial answer after the registration = %q, want ok", body)
+	}
+	select {
+	case h := <-hits:
+		if h.method != "POST" || h.path != "/v2/dials" {
+			t.Fatalf("the upstream saw %s %s, want POST /v2/dials", h.method, h.path)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the dial after the registration did not reach the upstream")
+	}
+}

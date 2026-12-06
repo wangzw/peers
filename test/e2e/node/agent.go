@@ -2026,6 +2026,18 @@ func (a *Agent) GatewayUnstall(id, stall string) error {
 	return Guard(func() { a.gateway(id).Unstall(stall) })
 }
 
+// GatewayDrop installs a rule on the test gateway named id that drops requests
+// matching dropMethod and dropPath until a request matching untilMethod and
+// untilPath is recorded.
+func (a *Agent) GatewayDrop(id, dropMethod, dropPath, untilMethod, untilPath string) error {
+	return Guard(func() { a.gateway(id).DropUntil(dropMethod, dropPath, untilMethod, untilPath) })
+}
+
+// GatewayClearDrop removes the drop rule of the test gateway named id.
+func (a *Agent) GatewayClearDrop(id string) error {
+	return Guard(func() { a.gateway(id).ClearDrop() })
+}
+
 // GatewayForge switches the forged forwarding header on the test gateway named
 // id.
 func (a *Agent) GatewayForge(id, value string) error {

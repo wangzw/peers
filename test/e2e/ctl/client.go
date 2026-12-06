@@ -703,6 +703,17 @@ func (c *Client) GatewayUnstall(ctx context.Context, req GatewayUnstallRequest) 
 	return c.do(ctx, "/v1/gateway/unstall", req, nil)
 }
 
+// GatewayDrop installs a rule that drops matching requests until a request of
+// another class is recorded.
+func (c *Client) GatewayDrop(ctx context.Context, req GatewayDropRequest) error {
+	return c.do(ctx, "/v1/gateway/drop", req, nil)
+}
+
+// GatewayClearDrop removes a test gateway's drop rule.
+func (c *Client) GatewayClearDrop(ctx context.Context, req GatewayIDRequest) error {
+	return c.do(ctx, "/v1/gateway/clear_drop", req, nil)
+}
+
 // GatewayForge sets the forged forwarding header on a test gateway.
 func (c *Client) GatewayForge(ctx context.Context, req GatewayForgeRequest) error {
 	return c.do(ctx, "/v1/gateway/forge", req, nil)

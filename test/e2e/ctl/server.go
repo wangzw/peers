@@ -1237,6 +1237,26 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return struct{}{}, nil
 
+	case "/v1/gateway/drop":
+		req, err := decode[GatewayDropRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.GatewayDrop(req.ID, req.DropMethod, req.DropPath, req.UntilMethod, req.UntilPath); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/gateway/clear_drop":
+		req, err := decode[GatewayIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.GatewayClearDrop(req.ID); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
 	case "/v1/gateway/forge":
 		req, err := decode[GatewayForgeRequest](body)
 		if err != nil {

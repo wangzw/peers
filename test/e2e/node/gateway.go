@@ -258,6 +258,36 @@ func (g *Gateway) Unstall(id string) {
 	}
 }
 
+// gatewayDropRule names a request to drop and the request that ends the drop,
+// each by method and exact path. The rule drops every matching request recorded
+// after DropUntil installed it, closing the connection without an answer, until
+// a request matching until is recorded; the test of a request's class and the
+// record happen together under the gateway's lock, so no request between the
+// two is let through.
+type gatewayDropRule struct {
+	dropMethod, dropPath   string
+	untilMethod, untilPath string
+	ended                  bool
+}
+
+// DropUntil drops every request whose method and path equal the first pair
+// until a request whose method and path equal the second pair is recorded after
+// this call. A dropped request's connection is closed without an answer. A
+// later call replaces the rule; ClearDrop removes it.
+func (g *Gateway) DropUntil(dropMethod, dropPath, untilMethod, untilPath string) {
+	g.mu.Lock()
+	g.drop = &gatewayDropRule{dropMethod: dropMethod, dropPath: dropPath, untilMethod: untilMethod, untilPath: untilPath}
+	g.mu.Unlock()
+}
+
+// ClearDrop removes the DropUntil rule; a later request is neither dropped nor
+// counted as the rule's end.
+func (g *Gateway) ClearDrop() {
+	g.mu.Lock()
+	g.drop = nil
+	g.mu.Unlock()
+}
+
 // ForgeHeader makes every request forwarded after the call carry value in the
 // forwarding header. An empty value turns it off.
 func (g *Gateway) ForgeHeader(value string) {
@@ -563,9 +593,14 @@ func (g *Gateway) checkCuts(now time.Time) {
 	}
 }
 
-func (g *Gateway) recordRequest(req *http.Request) {
+// recordRequest appends the request line and reports whether a DropUntil rule
+// drops this request. The append and the rule's test share the lock, so the
+// recorded order is the order the rule sees and no request slips between the
+// drop and the request that ends it.
+func (g *Gateway) recordRequest(req *http.Request) (drop bool) {
 	line := req.Method + " " + req.RequestURI + " " + req.Proto
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	g.requestLines = append(g.requestLines, line)
 	if len(g.requestLines) > gatewayRequestLinesMax {
 		g.requestLines = g.requestLines[1:]
@@ -644,8 +679,11 @@ func (c *gatewayClient) serve() {
 		}
 		// Record the request as it arrives even while the connection is
 		// stalled, so RequestLines keeps arrival order and a later match can
-		// select it.
-		c.gw.recordRequest(req)
+		// select it. A DropUntil rule drops it here, closing the connection
+		// without an answer.
+		if c.gw.recordRequest(req) {
+			return
+		}
 		c.setLastPath(req.URL.Path)
 		// A connection stalled while idle holds here, before it takes an
 		// upstream connection, so the stall stays on this connection and a

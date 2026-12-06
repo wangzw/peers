@@ -1526,6 +1526,21 @@ type GatewayUnstallRequest struct {
 	Stall string `json:"stall"`
 }
 
+// GatewayDropRequest installs a rule that drops matching requests until a
+// request of another class is recorded.
+type GatewayDropRequest struct {
+	// ID names the gateway.
+	ID string `json:"id"`
+	// DropMethod and DropPath name the requests to drop; the method and path
+	// must match exactly.
+	DropMethod string `json:"drop_method"`
+	DropPath   string `json:"drop_path"`
+	// UntilMethod and UntilPath name the request that ends the drop; the method
+	// and path must match exactly.
+	UntilMethod string `json:"until_method"`
+	UntilPath   string `json:"until_path"`
+}
+
 // GatewayForgeRequest sets the forged forwarding header.
 type GatewayForgeRequest struct {
 	// ID names the gateway.
