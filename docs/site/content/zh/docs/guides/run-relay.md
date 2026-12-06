@@ -115,15 +115,23 @@ peers relay user add alice --issue-key
 Relay service, <level> level
   state:        running (pid <pid>)
   version:      peers <version>
+  address:      <address>
+  tls:          self_signed (self-signed certificate valid until <RFC 3339 UTC>)
   listen:       <listen address>
-  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
   started:      <RFC 3339 UTC>
   users:        <n> (<k> API keys)
+  connections:  <n> (<u> unauthenticated; <e> evicted since start)
   registrations: <n>
-  relayed connections: <n> (<m> held to a bandwidth limit)
+  pending dials: <n>
+  relayed connections: <n> of <max> (<t> waiting for bandwidth, <r> of them for the relay-wide limit)
+
+Warnings:
+  <message>
 ```
 
-`certificate:` 一行给出中继所出示证书的指纹。`state` 在服务管理器报告的进程与状态记录一致时为 `running (pid <pid>)`，状态记录尚未出现时为 `starting`，该级别的服务已停止或未启用时为 `not running; start it with ... peers service start --relay`。这个级别没有中继服务时，命令会直接说明。
+`tls` 是部署模式：`self_signed` 后面给出中继生成的证书有效期截止时间，放在网关后面时为 `off`。`connections` 给出打开的 TCP 连接数、其中尚未认证的连接数，以及启动以来被逐出的连接数。`relayed connections` 给出当前正在转发的中继连接数及其上限 `relay.max_relayed_connections`，以及有多少条在等待带宽。`pending restart` 列出改动后将在下次启动时生效的键。`Warnings:` 逐行列出中继提出的每条警告。
+
+配置里没有设置 `relay.address` 时，中继运行但不提供任何服务：`state` 显示 `running (pid <pid>), not serving`，一条警告指出该键、中继一旦设置该键就会拒绝的其他键，以及应当运行的命令，命令以退出码 1 结束。状态记录存在但读不出来时，`state` 显示 `running (pid <pid>); its status record cannot be read: <reason>`，给出记录的路径和失败的情形，命令以退出码 1 结束。服务管理器报告的进程与状态记录一致时，`state` 为 `running (pid <pid>)`；记录尚未出现时为 `starting`；该级别的服务已停止或未启用时为 `not running; start it with ... peers service start --relay`。这个级别没有中继服务时，命令会直接说明。
 
 中继为每条中继连接在关闭时写一行 `relay: relayed connection closed`，写明两侧的中继用户与密钥 id、拨号 id、会合标识、客户端地址、双方各自发送的字节数、持续时间、等待带宽的时间和关闭原因。从未进入转发的拨号写 `relay: dial failed`，目标拒绝时带上拒绝原因；结束的注册写 `relay: registration closed`；已知中继用户被拒的请求写 `relay: request refused`，每个中继用户每分钟最多十条，其余在这一分钟结束时汇总为 `relay: request refusals suppressed`。有流量的中继用户按 `relay.usage_log_interval` 各写一行 `relay: usage`，整台中继写一行 `relay: relay usage`。日志里不会出现中继 API 密钥、中继令牌、nonce，也不会出现中继连接承载的任何内容。
 

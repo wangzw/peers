@@ -96,12 +96,15 @@ Run `peers service status --relay` to see the relay service of your level. The c
 Relay service, user level
   state:        running (pid 4242)
   version:      peers <version>
+  address:      relay.example.com:17444
+  tls:          self_signed (self-signed certificate valid until <RFC 3339 UTC>)
   listen:       :17444
-  certificate:  <fingerprint> (expires <RFC 3339 UTC>)
   started:      <RFC 3339 UTC>
   users:        3 (4 API keys)
+  connections:  5 (1 unauthenticated; 0 evicted since start)
   registrations: 2
-  relayed connections: 1 (0 held to a bandwidth limit)
+  pending dials: 0
+  relayed connections: 1 of 512 (0 waiting for bandwidth, 0 of them for the relay-wide limit)
 ```
 
-When the service manager runs the relay but it has not written its status record yet, `state` reads `starting`; when the relay is stopped or disabled, it reads `not running; start it with peers service start --relay`. The command exits 0 while the relay is running or starting and 1 otherwise, and with no relay service installed at the level it prints `No relay service is installed at the user level; install one with peers service install --relay.` [Command line]({{< relref "/docs/reference/cli" >}}#peers-service-status) gives every state and exit code.
+When the service manager runs the relay but it has not written its status record yet, `state` reads `starting`; when the configuration does not set `relay.address`, the relay runs and serves nothing, `state` reads `running (pid <pid>), not serving`, and the command exits 1; when the relay is stopped or disabled, it reads `not running; start it with peers service start --relay`. The command exits 0 while the relay is running or starting and 1 otherwise, and with no relay service installed at the level it prints `No relay service is installed at the user level; install one with peers service install --relay.` [Command line]({{< relref "/docs/reference/cli" >}}#peers-service-status) gives every state and exit code.
