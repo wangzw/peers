@@ -122,8 +122,8 @@ func (w *usersWatcher) fail(cause error) {
 		_ = w.fsw.Close()
 		w.fsw = nil
 	}
-	w.srv.setUsersWatchFailed(cause.Error(), usersWatchNow())
 	w.log.Warn("relay: users file watch failed; reading the file every 2 seconds", "error", cause)
+	w.srv.setUsersWatchFailed(cause.Error(), usersWatchNow())
 }
 
 // retry tries to restore the watch and reports whether it works again.
@@ -132,8 +132,8 @@ func (w *usersWatcher) retry() bool {
 		w.srv.setUsersWatchFailed(err.Error(), usersWatchNow())
 		return false
 	}
-	w.srv.setUsersWatchOK()
 	w.log.Info("relay: users file watch restored")
+	w.srv.setUsersWatchOK()
 	return true
 }
 
