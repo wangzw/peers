@@ -95,7 +95,7 @@ No. After pairing, a host sees only agents that share a topic with one of its ow
 
 ## Is traffic between Brokers encrypted?
 
-Yes. Links use TLS 1.3 with self-signed certificates, and a Broker's identity is its public-key fingerprint. See the [security model]({{< relref "security.md" >}}).
+Yes. Links use TLS 1.3 with self-signed certificates, and a Broker's identity is its public-key fingerprint. Through a relay, each Broker reaches the relay or its gateway over HTTPS, and the link's TLS runs end to end inside. See the [security model]({{< relref "security.md" >}}).
 
 ## Can I send files or session context?
 

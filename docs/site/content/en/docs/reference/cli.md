@@ -283,11 +283,11 @@ peers <version> relay service installed (<level> level, starts at <login|boot> |
   uninstall:   [sudo ]peers uninstall
 ```
 
-`users:` names the relay's users and keys file. The relay service starts only when its configuration file names both `relay.tls_cert_file` and `relay.tls_key_file`; without them the install writes and registers the definition but leaves it disabled, the first line ends `not started)`, and the command prints these two lines and exits with code 0:
+`users:` names the relay's users and keys file. The relay service starts only when its configuration file sets `relay.address`; without it the install writes and registers the definition but leaves it disabled, the first line ends `not started)`, and the command prints these two lines and exits with code 0:
 
 ```
-The relay service was not started: <config path> names no certificate file and key file.
-Set relay.tls_cert_file and relay.tls_key_file there, then run [sudo ]peers service start --relay.
+The relay service was not started: <config path> does not set relay.address.
+Set relay.address there to the host:port Brokers use to reach this relay, then run [sudo ]peers service start --relay.
 ```
 
 If a Broker that this service did not start is already running at that level, the install fails and asks you to stop that Broker first.

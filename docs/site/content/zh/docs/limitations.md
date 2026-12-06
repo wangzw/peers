@@ -9,6 +9,8 @@ description: "peers 只发送纯文本消息，不为未运行的会话保留消
 - **发送文件或共享会话上下文。** 消息只传纯文本。见[Agent]({{< relref "concepts/agents.md" >}})。
 - **为没有运行的会话保留消息。** 消息不排队、不存储、不重投：只有发送时正在运行的会话才能收到，要不要再发由发送方 Agent 决定。见[链路]({{< relref "concepts/links.md" >}})。
 - **串联多个中继（relay）。** 一个连接只经过一个中继，中继不会串联。
+- **经 HTTP 代理访问中继。** Broker 直接连接中继，不使用环境变量指定的代理。
+- **混用中继协议版本。** 中继与使用它的 Broker 必须使用同一个中继协议版本；这个版本只提供版本 2。
 - **在原生 Windows 上运行。** peers 运行在 macOS 与 Linux 上，支持 amd64 与 arm64。见[安全模型]({{< relref "security.md" >}})。
 - **与其他 A2A agent 对话。** Broker 之间的消息使用 A2A 的 Message 格式，但 peers 不处理 A2A 的任务、流式传输与回调，所以不能与外部 A2A agent 交换消息。
 - **覆盖每一个 Claude Code 会话。** 没有绑定 inbox socket 的会话、Claude Code 没有为其保留会话注册表记录的会话（包括从另一个会话的命令行启动的交互式会话），以及名字不可用的会话，都不能成为 Agent。见[Agent]({{< relref "concepts/agents.md" >}})与[安全模型]({{< relref "security.md" >}})。

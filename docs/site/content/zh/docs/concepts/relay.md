@@ -8,7 +8,7 @@ description: "中继是一个单独部署的服务，在两个无法直接连接
 
 ## 谁运行它
 
-中继由管理员运行在两个 Broker 都能到达的主机上。中继是一个独立的 peers 服务，与 Broker 服务分开，由同一个 `peers` 二进制运行，像 Broker 服务一样装在系统级或用户级，用 `peers service install --relay` 以及其余 `peers service … --relay` 命令操作。
+中继由管理员运行在两个 Broker 都能到达的主机上。中继是一个独立的 peers 服务，与 Broker 服务分开，由同一个 `peers` 二进制运行，像 Broker 服务一样装在系统级或用户级，用 `peers service install --relay` 以及其余 `peers service … --relay` 命令操作。它位于终止 TLS 的网关之后，或者使用自己生成的自签名证书；只有在配置设置了 `relay.address` 时才提供服务，没有这个地址时它照常运行、不提供任何服务，并说明该设置什么。
 
 中继用户与中继 API 密钥在中继主机上用 `peers relay user …` 与 `peers relay key …` 管理。密钥在签发时只显示一次。停用一个用户或吊销一把密钥，会立即结束它的注册与连接。
 
@@ -20,8 +20,10 @@ Broker 在配置文件里列出它使用的中继。每个条目有地址、只�
 
 拨号方先尝试对端的直接地址，失败后才使用中继；链路断开后的 `link.reconnect_grace`（默认 2 分钟）内，拨号方先试链路上次使用的地址，所以经中继的链路直接经中继恢复，不必先等直接地址超时。链路经中继期间，拨号方每隔 `link.direct_probe_interval`（默认 5 分钟，`0` 表示关闭）探测直接路径，探测成功就把链路切回直接连接。配对仍然在两个 Broker 之间进行，必要时经中继转送。
 
+中继链路的字节经两条 WebSocket 数据连接传输，每条 Broker 各开一条，中继把它们对接起来并原样转发，不读其中的内容。链路的 TLS 端到端跑在这两条连接里面。
+
 ## 信任
 
-链路的 TLS 在两个 Broker 之间端到端运行，拨号方在出示自己的证书之前，先按会合标识或配对时保存的对端指纹核对另一端的证书。所以中继读不到、改不了，也无法冒充任何一方。中继能看到哪些身份注册、哪些会合标识被拨号、连接何时建立与关闭、转送了多少字节。完整说明见[安全模型]({{< relref "/docs/security" >}}#中继)。
+链路的 TLS 在两个 Broker 之间端到端运行，拨号方在出示自己的证书之前，先按会合标识或配对时保存的对端指纹核对另一端的证书。所以中继读不到、改不了，也无法冒充任何一方。中继前面的网关和中继一样不可信：它能看到中继控制面的明文请求，也读不到链路的 TLS。中继能看到哪些身份注册、哪些会合标识被拨号、连接何时建立与关闭、转送了多少字节。完整说明见[安全模型]({{< relref "/docs/security" >}}#中继)。
 
 [运行中继]({{< relref "/docs/guides/run-relay" >}})讲管理员如何提供一台中继，[通过中继配对两台主机]({{< relref "/docs/guides/pair-through-relay" >}})讲两个 Broker 如何经中继配对。[中继配置键]({{< relref "/docs/reference/relay-configuration" >}})列出中继自己的键；Broker 一侧的中继条目见[配置键]({{< relref "/docs/reference/configuration" >}})。中继所承载的连接与信任，见[链路]({{< relref "/docs/concepts/links" >}})和[配对]({{< relref "/docs/concepts/pairing" >}})。

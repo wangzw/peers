@@ -69,10 +69,13 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | 配置文件 | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | 运行用户级中继的账户，系统级为 root；`0600`。 |
 | 用户与密钥文件 | `~/.peers/relay-users.yaml` | `/etc/peers/relay-users.yaml` | 同配置文件。 |
 | 数据目录 | `~/.peers/relay/` | `/var/lib/peers/relay/` | 同配置文件；`0700`。 |
+| 生成的证书 | `<data dir>/tls/cert.pem` | `<data dir>/tls/cert.pem` | 中继的账户；`0600`；仅 `self_signed` 模式。 |
+| 生成的私钥 | `<data dir>/tls/key.pem` | `<data dir>/tls/key.pem` | 中继的账户；`0600`；仅 `self_signed` 模式。 |
+| 拨号方标签密钥 | `<data dir>/dialer-tag.key` | `<data dir>/dialer-tag.key` | 中继的账户；`0600`；32 字节。 |
 | 锁文件 | `<runtime dir>/relay.lock` | `/run/peers/relay.lock`（macOS 上为 `/var/run/peers/relay.lock`） | 服务的账户；`0600`。 |
 | 状态记录文件 | `<runtime dir>/relay-status.json` | `/run/peers/relay-status.json`（macOS 上为 `/var/run/peers/relay-status.json`） | 服务的账户；`0600`。 |
 
-`<runtime dir>` 是 Broker 为账户解析出的运行时目录：`/tmp/peers-<uid>`，或上文的后备目录。中继不创建管理组，也没有管理组能访问它的文件。数据目录属于这个服务自己，不存放中继需要的文件；`peers uninstall --purge` 会连同数据一起删除它。
+`<runtime dir>` 是 Broker 为账户解析出的运行时目录：`/tmp/peers-<uid>`，或上文的后备目录。中继不创建管理组，也没有管理组能访问它的文件。数据目录属于这个服务自己：它存放中继在 `self_signed` 模式下生成的证书与私钥，以及中继计算拨号方标签所用的密钥；`peers uninstall --purge` 会连同数据一起删除它。删除 `dialer-tag.key` 后中继会算出不同的拨号方标签，目标 Broker 会把每个拨号方都当成新的，直到它获知新的标签。
 
 锁文件保证同一级别只有一个中继运行；运行中的中继持有它，退出时把它留在原处。
 
@@ -88,19 +91,30 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `level` | `user` 或 `system`。 |
 | `started_at`、`updated_at` | 进程启动的时间；写入这条记录的时间。 |
 | `listen` | 绑定的监听地址。 |
-| `certificate_fingerprint` | 当前出示证书的指纹，按[中继配置键]({{< relref "docs/reference/relay-configuration" >}}#证书指纹)的定义计算。 |
-| `certificate_not_after` | 证书的到期时间。 |
+| `address` | 生效的规范 `relay.address`。 |
+| `tls` | `off` 或 `self_signed`。 |
+| `self_signed_not_after` | 当前使用证书的到期时间；仅在 `self_signed` 模式下出现。 |
+| `protocol_versions` | `[2]`。 |
 | `users`、`keys` | 采用的用户与密钥文件中的中继用户数，以及未撤销的中继 API 密钥数。 |
 | `users_digest` | 采用的中继用户与密钥文件的摘要：`sha256:` 加该文件字节的小写十六进制 SHA-256。 |
 | `users_watch` | `ok`，或中继无法监视用户与密钥文件、改为每 2 秒读取时的 `failed: <reason>`。 |
 | `users_watch_failed_since` | 监视用户与密钥文件失败的起始时间；仅在失败期间出现。 |
 | `users_checked_at` | 最近一次比较用户与密钥文件摘要的时间。 |
 | `users_error` | 磁盘上的用户与密钥文件为何没有被采用；被采用时不出现。 |
+| `config_error` | 磁盘上的配置文件为何没有被采用；被采用时不出现。 |
+| `pending_restart` | 改动后的取值在下次启动才生效的键。 |
+| `obsolete_keys` | 采用的配置文件设置的不再使用的键；没有时为空。 |
+| `connections`、`unauthenticated`、`evictions` | 打开的连接数、未认证连接数、为腾出位置而驱逐的连接数。 |
 | `registrations` | 持有的中继注册数。 |
+| `pending_dials` | 等待目标应答的拨号数。 |
 | `relayed_connections` | 已加入并打开的中继连接数。 |
-| `throttled_connections` | 当前等待带宽的中继连接数。 |
+| `max_relayed_connections` | 生效的中继连接总数上限。 |
+| `throttled_connections` | 当前等待某个中继用户带宽的中继连接数。 |
+| `relay_throttled_connections` | 当前等待整台中继带宽的中继连接数。 |
+| `bytes_forwarded` | 进程启动以来转发的载荷字节数。 |
+| `warnings` | 每条警告的 `code` 与 `message`，先是引擎的，后是程序的。 |
 
-记录不含用户名、密钥、密钥 ID 或 rendezvous ID，时间都是 UTC。每次写入先在同目录写临时文件，同步后改名覆盖记录，所以读者不会读到半条记录。中继在除 `updated_at` 以外的字段变化时重写记录，每秒至多一次，并且至少每 10 秒写一次；`updated_at` 超过 30 秒未更新的记录已过期。
+记录不含用户名、密钥、密钥 ID、令牌、rendezvous ID 或指纹，时间都是 UTC。提供服务的中继在绑定监听地址后写入记录；没有 `relay.address` 的中继在取得锁之后写入，以 root 持守时写在 `/run/peers/relay-status.json`（macOS 上为 `/var/run/peers/relay-status.json`）。每次写入先在同目录写临时文件，同步后改名覆盖记录，所以读者不会读到半条记录。中继在除 `updated_at` 以外的字段变化时重写记录，每秒至多一次，并且至少每 10 秒写一次；`updated_at` 超过 30 秒未更新的记录已过期。
 
 ## 服务定义
 
