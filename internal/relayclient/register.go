@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"io"
 	"net/http"
 	"sync"
@@ -158,23 +157,14 @@ func (r *record) openRegistration(ctx context.Context, nonce string) (io.ReadClo
 	req.Header.Set("Authorization", "Bearer "+r.entry.APIKey)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	resp, derr := r.http.stream.Do(req)
+	streamBody, derr := openStream(ctx, r.http.stream, r.entry, r.factsSnapshot(), req)
 	if derr != nil {
-		return nil, requestError(r.entry, derr)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		defer func() { _ = resp.Body.Close() }()
-		refBody, readErr := io.ReadAll(io.LimitReader(resp.Body, relayBodyLimit+1))
-		if readErr != nil {
-			return nil, transportError(r.entry, readErr)
+		if e, ok := derr.(*Error); ok {
+			return nil, e
 		}
-		return nil, failureFromAnswer(r.entry, resp.StatusCode, refBody, r.factsSnapshot())
+		return nil, asError(derr)
 	}
-	if ct := resp.Header.Get("Content-Type"); !hasEventStreamType(ct) {
-		_ = resp.Body.Close()
-		return nil, protocolError(r.entry, "first event was not registered")
-	}
-	return resp.Body, nil
+	return streamBody, nil
 }
 
 // hasEventStreamType reports whether ct is text/event-stream.
@@ -282,6 +272,32 @@ func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.C
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
 	silent := 3 * heartbeat
+	silenceCh := make(chan struct{}, 1)
+	var silenceStop func() bool
+	resetSilence := func() {
+		r.mu.Lock()
+		last := r.lastEvent
+		r.mu.Unlock()
+		d := silent - r.client.clock.Now().Sub(last)
+		if d < 0 {
+			d = 0
+		}
+		if silenceStop != nil {
+			silenceStop()
+		}
+		silenceStop = r.client.clock.AfterFunc(d, func() {
+			select {
+			case silenceCh <- struct{}{}:
+			default:
+			}
+		})
+	}
+	resetSilence()
+	defer func() {
+		if silenceStop != nil {
+			silenceStop()
+		}
+	}()
 	for {
 		select {
 		case <-r.ctx.Done():
@@ -300,14 +316,19 @@ func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.C
 			launchProbe()
 		case <-r.probeNow:
 			launchProbe()
-		case <-ticker.C:
+		case <-r.eventCh:
+			resetSilence()
+		case <-silenceCh:
 			r.mu.Lock()
 			last := r.lastEvent
 			r.mu.Unlock()
-			if r.client.clock.Now().Sub(last) >= silent {
-				stop()
-				return liveResult{err: lostRegistrationError(r.entry), lost: true}
+			if r.client.clock.Now().Sub(last) < silent {
+				resetSilence()
+				continue
 			}
+			stop()
+			return liveResult{err: lostRegistrationError(r.entry), lost: true}
+		case <-ticker.C:
 			if kerr := r.keepalive(liveCtx, heartbeat); kerr != nil {
 				r.logRelayMessage(kerr)
 				switch {
@@ -347,5 +368,5 @@ func (r *record) keepalive(ctx context.Context, limit time.Duration) *Error {
 // reports.
 func lostRegistrationError(entry config.RelayEntry) *Error {
 	return &Error{Reason: Unreachable, Name: entry.Name, Relay: entry.Address,
-		Cause: errors.New("no event arrived on the registration stream")}
+		sentence: "no event arrived on the registration stream"}
 }
