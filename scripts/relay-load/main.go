@@ -319,6 +319,7 @@ func newLoadClient(idx int, entry config.RelayEntry) (*loadClient, error) {
 		Settings:   clientSettings{entry: entry},
 		OnAccepted: func(conn net.Conn) { _ = conn.Close() },
 		Clock:      clock,
+		Version:    "relay-load",
 	})
 	if err != nil {
 		return nil, err
