@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/relay/relaypb"
+	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -65,6 +65,18 @@ func TestRelayRelinkLimits(t *testing.T) {
 	for _, name := range []string{"hostA", "hostB"} {
 		c.TrustCA(t, name, ca.CertPEM())
 	}
+	// The value the Broker names for the dialer's own limit is the one this
+	// relay's GET /v2/me reports, so the test reads it from the same answer.
+	me := c.ProbeRelay(t, "hostB", harness.RelayProbe{
+		Addr:       faulty.Addr(),
+		RootCAsPEM: ca.CertPEM(),
+		KeyOnly:    true,
+		APIKey:     relayKeyOf("b"),
+		Timeout:    10 * time.Second,
+	})
+	if me.Answer != "ok" {
+		t.Fatalf("the scripted relay answers GET /v2/me with %q, want ok", me.Answer)
+	}
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	// A does not listen, so B's only candidate is A's relay address and each
@@ -89,42 +101,90 @@ func TestRelayRelinkLimits(t *testing.T) {
 	rweWaitConnected(t, hostA, "hostB.peer")
 	rweWaitConnected(t, hostB, "hostA.peer")
 
-	// REQ-relay-052 and REQ-broker-discovery-028, dialer's relay user at a limit.
-	faulty.Refuse(t, "dial", relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT, 0)
+	// REQ-relay-052 and REQ-broker-discovery-028, the dialer's relay user at a
+	// limit: the detail names the limit and the value GET /v2/me reported.
+	rrRefuseDials(t, faulty, harness.FaultyRefusal{
+		Code:  string(relayproto.CodeUserLimit),
+		Limit: string(relayproto.LimitRelayedConnections),
+	})
 	since := time.Now()
 	c.ResetConn(t, "hostB", rstOneConn(t, c, "hostB", faulty.Addr()))
-	rrWaitDetail(t, opB, hostB, "hostA.peer", "refused: this relay user exceeded a limit")
+	detail := rrWaitDetail(t, opB, hostB, "hostA.peer", "refused: this relay user exceeded a limit")
 	rrWaitNotConnected(t, opB, hostB, "hostA.peer")
+	ownLimit := fmt.Sprintf("relayed connections (%d)", me.Limits.RelayedConnections)
+	rrAssertDetailNames(t, "the dialer's own limit", detail, ownLimit)
+	// The value is part of the peer's status detail in both outputs.
+	rweWaitBrokerListDetail(t, hostB, "hostA.peer", ownLimit)
 	rrAssertBackoff(t, faulty, idA, since)
 
-	faulty.Refuse(t, "dial", relaypb.RefuseReason_REFUSE_REASON_UNSPECIFIED, 0)
+	rrRefuseDials(t, faulty, harness.FaultyRefusal{})
 	rweWaitConnected(t, hostA, "hostB.peer")
 	rweWaitConnected(t, hostB, "hostA.peer")
 
 	// REQ-broker-discovery-028, the target's relay user at a limit: the relay
 	// cannot join, and the detail names neither relay user nor the limit.
-	faulty.Refuse(t, "dial", relaypb.RefuseReason_REFUSE_REASON_UNAVAILABLE, 0)
+	rrRefuseDials(t, faulty, harness.FaultyRefusal{
+		Code:  string(relayproto.CodeTargetUnavailable),
+		Cause: relayproto.CauseTargetBusy,
+	})
 	c.ResetConn(t, "hostB", rstOneConn(t, c, "hostB", faulty.Addr()))
-	detail := rrWaitDetail(t, opB, hostB, "hostA.peer", "cannot join the connection at this time")
+	detail = rrWaitDetail(t, opB, hostB, "hostA.peer", "cannot join the connection at this time")
 	rrWaitNotConnected(t, opB, hostB, "hostA.peer")
-	for _, forbidden := range []string{"alice", "bob", "relayed_connections", "user_limits"} {
+	for _, forbidden := range append([]string{"alice", "bob", "relayed_connections", "user_limits"}, rplCannotJoinLimitNames...) {
 		if strings.Contains(detail, forbidden) {
 			t.Fatalf("the target-side refusal %q names %q", detail, forbidden)
 		}
 	}
 
-	faulty.Refuse(t, "dial", relaypb.RefuseReason_REFUSE_REASON_UNSPECIFIED, 0)
+	rrRefuseDials(t, faulty, harness.FaultyRefusal{})
+	rweWaitConnected(t, hostA, "hostB.peer")
+
+	// REQ-relay-052 and REQ-broker-discovery-028, the relay at its relay-wide
+	// relayed-connection limit: the detail names the relay's address and says it
+	// is full, and the dialer keeps trying.
+	rrRefuseDials(t, faulty, harness.FaultyRefusal{
+		Code:  string(relayproto.CodeRelayFull),
+		Limit: string(relayproto.LimitMaxRelayedConnections),
+	})
+	since = time.Now()
+	c.ResetConn(t, "hostB", rstOneConn(t, c, "hostB", faulty.Addr()))
+	rrWaitDetail(t, opB, hostB, "hostA.peer", "relay "+faulty.Addr()+" is full")
+	rrWaitNotConnected(t, opB, hostB, "hostA.peer")
+	rrAssertBackoff(t, faulty, idA, since)
+
+	rrRefuseDials(t, faulty, harness.FaultyRefusal{})
 	rweWaitConnected(t, hostA, "hostB.peer")
 
 	// REQ-relay-053: a stated wait longer than link.reconnect_max is honoured.
 	// Four seconds exceeds the three-second reconnect_max this test sets.
 	const retryAfter = 4 * time.Second
-	faulty.Refuse(t, "dial", relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT, retryAfter)
+	rrRefuseDials(t, faulty, harness.FaultyRefusal{
+		Code:       string(relayproto.CodeUserLimit),
+		Limit:      string(relayproto.LimitRelayedConnections),
+		RetryAfter: retryAfter,
+	})
 	since = time.Now()
 	c.ResetConn(t, "hostB", rstOneConn(t, c, "hostB", faulty.Addr()))
 	rrAssertRetryAfter(t, faulty, idA, since, retryAfter)
-	faulty.Refuse(t, "dial", relaypb.RefuseReason_REFUSE_REASON_UNSPECIFIED, 0)
+	rrRefuseDials(t, faulty, harness.FaultyRefusal{})
 	rweWaitConnected(t, hostA, "hostB.peer")
+}
+
+// rrRefuseDials makes the faulty relay refuse every later dial with r; an empty
+// refusal removes the rule.
+func rrRefuseDials(t *testing.T, faulty *harness.FaultyRelay, r harness.FaultyRefusal) {
+	t.Helper()
+	faulty.RefuseEndpoint(t, "dials", r)
+}
+
+// rrAssertDetailNames checks that the peer detail names each want phrase.
+func rrAssertDetailNames(t *testing.T, name, detail string, want ...string) {
+	t.Helper()
+	for _, phrase := range want {
+		if !strings.Contains(detail, phrase) {
+			t.Fatalf("%s: the detail %q does not state %q", name, detail, phrase)
+		}
+	}
 }
 
 // rrWaitDetail waits until the session's list_brokers result and peers broker

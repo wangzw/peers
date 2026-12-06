@@ -8,12 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"fmt"
+	"net"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -23,6 +25,12 @@ const (
 	// rpfWaitedKeyLength is the length of a well-formed relay API key the relay
 	// never issued, so it is refused for its value rather than its shape.
 	rpfUnissuedKeyLength = 52
+	// rpfSpelledAddress is the canonical address of the scripted relay the
+	// address-spelling case pairs with, reached under another spelling by the
+	// dialer's entry.
+	rpfSpelledAddress = "relay2:39995"
+	rpfRevokedAddr    = "39993"
+	rpfDisabledAddr   = "39994"
 )
 
 // TestRelayPairingFailureReasons checks the failure reasons a pairing through a
@@ -54,6 +62,24 @@ func TestRelayPairingFailureReasons(t *testing.T) {
 	}
 	c.TrustCA(t, "hostA", secondCA.CertPEM())
 
+	// The key-revoked and user-disabled causes and the address spelling come
+	// from scripted relays; the real relay's own refusals are proven by the
+	// relay-side registration tests.
+	revoked := rpfScriptedRelay(t, c, "hostC", rpfRevokedAddr)
+	revoked.RefuseEndpoint(t, "all", harness.FaultyRefusal{Code: string(relayproto.CodeKeyRevoked)})
+	disabled := rpfScriptedRelay(t, c, "hostD", rpfDisabledAddr)
+	disabled.RefuseEndpoint(t, "all", harness.FaultyRefusal{Code: string(relayproto.CodeUserDisabled)})
+	spelledLeaf, err := clusterCA.Issue(node.LeafOptions{Hosts: []string{c.Addr("relay2", "net"), "relay2"}})
+	if err != nil {
+		t.Fatalf("issuing the scripted relay certificate: %v", err)
+	}
+	spelled := c.StartFaultyRelay(t, "relay2", harness.FaultyRelaySpec{
+		Listen:  net.JoinHostPort(c.Addr("relay2", "net"), "39995"),
+		Address: rpfSpelledAddress,
+		CertPEM: spelledLeaf.CertPEM,
+		KeyPEM:  spelledLeaf.KeyPEM,
+	})
+
 	relay1.AddUser(t, "alice")
 	keyA1, _ := relay1.IssueKey(t, "alice")
 	relay1.AddUser(t, "bob")
@@ -64,9 +90,14 @@ func TestRelayPairingFailureReasons(t *testing.T) {
 	rpfWaitKeys(t, relay2, 1)
 
 	hostA, hostB, hostC, hostD := c.Node("hostA"), c.Node("hostB"), c.Node("hostC"), c.Node("hostD")
+	spelledKey := relayKeyOf("a")
+	spelledDialerKey := relayKeyOf("c")
+	revokedKey := relayKeyOf("d")
+	disabledKey := relayKeyOf("e")
 	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rpfRelayName, Address: relay1.Address(), APIKey: keyA1, Register: true},
 		harness.RelayEntry{Name: "r2", Address: relay2.Address(), APIKey: keyA2, Register: true},
+		harness.RelayEntry{Name: "spelled", Address: rpfSpelledAddress, APIKey: spelledKey, Register: true},
 	)))
 	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rpfRelayName, Address: relay1.Address(), APIKey: keyB1, Register: false},
@@ -74,10 +105,24 @@ func TestRelayPairingFailureReasons(t *testing.T) {
 	)))
 	rpfStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rpfRelayName, Address: relay1.Address(), APIKey: rpfUnissuedKey("b"), Register: false},
+		harness.RelayEntry{Name: "revoked", Address: revoked.Addr(), APIKey: revokedKey, Register: false},
+		// Registration is on so the relay's canonical address, which differs from
+		// this entry's spelling, leaves the observable address-mismatch state the
+		// test waits for. Dials continue through the entry.
+		harness.RelayEntry{Name: "spelled-ip", Address: net.JoinHostPort(c.Addr("relay2", "net"), "39995"), APIKey: spelledDialerKey, Register: true},
 	)))
-	rpfStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers))
+	rpfStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "disabled", Address: disabled.Addr(), APIKey: disabledKey, Register: false},
+	)))
 	rpfWaitRegistered(t, relay1, 1)
 	rpfWaitRegistered(t, relay2, 1)
+	rweWaitRegistered(t, spelled, rsRendezvousID(t, rpfSpelledAddress, rpfIdentityFingerprint(t, hostA)))
+	rpfWaitProbe(t, revoked, "")
+	rpfWaitProbe(t, disabled, "")
+	// Wait for the Broker to record the relay's canonical address, not merely
+	// for the relay to answer the probe: the address-mismatch state appears only
+	// once the probe's address has reached the entry.
+	rpfWaitRelayState(t, hostC, "spelled-ip", rsRegistrationFail, rpfSpelledAddress)
 
 	opA := rpfOperator(t, hostA)
 	defer opA.End(t)
@@ -96,28 +141,46 @@ func TestRelayPairingFailureReasons(t *testing.T) {
 		undo := c.Block(t, "hostB", c.Addr("relay1", "net"))
 		defer undo()
 		cases = append(cases, rpfCheck(t, "relay unreachable", hostB, opB, address, key.Key,
-			"relay unreachable", "relay_failed"))
+			"relay_failed", "relay unreachable", "relay unreachable"))
 	})
 
 	t.Run("REQ-relay-016 relay certificate could not be verified", func(t *testing.T) {
 		key := rpfCreateKey(t, opA)
 		address := rpfAddressAt(t, key, relay2.Address())
 		cases = append(cases, rpfCheck(t, "relay certificate could not be verified", hostB, opB, address, key.Key,
-			"relay certificate could not be verified", "relay_failed"))
+			"relay_failed", "relay certificate could not be verified", "relay certificate could not be verified"))
 	})
 
-	t.Run("REQ-relay-016 relay rejected the API key", func(t *testing.T) {
+	t.Run("REQ-relay-016 relay does not know the key", func(t *testing.T) {
 		key := rpfCreateKey(t, opA)
 		address := rpfAddressAt(t, key, relay1.Address())
-		cases = append(cases, rpfCheck(t, "relay rejected the API key", hostC, opC, address, key.Key,
-			"relay rejected the API key", "relay_failed"))
+		cases = append(cases, rpfCheck(t, "relay does not know the key", hostC, opC, address, key.Key,
+			"relay_failed", "the relay does not know this key",
+			"relay rejected the API key", "the relay does not know this key"))
+	})
+
+	t.Run("REQ-relay-016 the key was revoked", func(t *testing.T) {
+		key := rpfCreateKey(t, opA)
+		address := relayaddr.Format(revoked.Addr(), rsRendezvousID(t, revoked.Addr(), rpfIdentityFingerprint(t, hostA)))
+		cases = append(cases, rpfCheck(t, "the key was revoked", hostC, opC, address, key.Key,
+			"relay_failed", "the key was revoked",
+			"relay rejected the API key", "the key was revoked"))
+	})
+
+	t.Run("REQ-relay-016 the relay user of the key is disabled", func(t *testing.T) {
+		key := rpfCreateKey(t, opA)
+		address := relayaddr.Format(disabled.Addr(), rsRendezvousID(t, disabled.Addr(), rpfIdentityFingerprint(t, hostA)))
+		cases = append(cases, rpfCheck(t, "the relay user of the key is disabled", hostD, opD, address, key.Key,
+			"relay_failed", "the relay user of this key is disabled",
+			"relay rejected the API key", "the relay user of this key is disabled"))
 	})
 
 	t.Run("REQ-broker-pairing-046 no API key for the relay", func(t *testing.T) {
 		key := rpfCreateKey(t, opA)
 		address := rpfAddressAt(t, key, relay1.Address())
 		got := rpfCheck(t, "no API key for the relay", hostD, opD, address, key.Key,
-			"no API key for the relay named in the address", "relay_failed")
+			"relay_failed", "add one with peers config relay add",
+			"no API key for the relay named in the address", "add one with peers config relay add")
 		cases = append(cases, got)
 		if aFingerprint, dFingerprint := rpfIdentityFingerprint(t, hostA), rpfIdentityFingerprint(t, hostD); aFingerprint != "" && dFingerprint != "" {
 			if rpfLists(t, hostA, dFingerprint) {
@@ -125,6 +188,23 @@ func TestRelayPairingFailureReasons(t *testing.T) {
 			}
 			if rpfLists(t, hostD, aFingerprint) {
 				t.Fatalf("D lists A after a pairing that failed for want of a relay key")
+			}
+		}
+	})
+
+	t.Run("REQ-broker-pairing-046 an entry reaches the relay by another spelling", func(t *testing.T) {
+		key := rpfCreateKey(t, opA)
+		address := rpfAddressAt(t, key, rpfSpelledAddress)
+		entryAddress := net.JoinHostPort(c.Addr("relay2", "net"), "39995")
+		cases = append(cases, rpfCheck(t, "an entry reaches the relay by another spelling", hostC, opC, address, key.Key,
+			"relay_failed", "addresses must match",
+			"no API key for the relay named in the address", rpfSpelledAddress, entryAddress, "addresses must match"))
+		if aFingerprint, cFingerprint := rpfIdentityFingerprint(t, hostA), rpfIdentityFingerprint(t, hostC); aFingerprint != "" && cFingerprint != "" {
+			if rpfLists(t, hostA, cFingerprint) {
+				t.Fatalf("A lists C after a pairing that failed for another address spelling")
+			}
+			if rpfLists(t, hostC, aFingerprint) {
+				t.Fatalf("C lists A after a pairing that failed for another address spelling")
 			}
 		}
 	})
@@ -142,7 +222,7 @@ func TestRelayPairingFailureReasons(t *testing.T) {
 		syns := c.DialCounter(t, "relay1", relay2.Address())
 		before := syns()
 		cases = append(cases, rpfCheck(t, "target not registered at the relay", hostB, opB, address, key.Key,
-			"target not registered at the relay", "relay_failed"))
+			"relay_failed", "target not registered at the relay", "target not registered at the relay"))
 		if after := syns(); after != before {
 			t.Fatalf("relay1 opened %d TCP connections towards relay2 while refusing an id it does not hold; want none", after-before)
 		}
@@ -151,7 +231,8 @@ func TestRelayPairingFailureReasons(t *testing.T) {
 	t.Run("REQ-broker-pairing-011 wrong pairing key is not a relay failure", func(t *testing.T) {
 		key := rpfCreateKey(t, opA)
 		address := rpfAddressAt(t, key, relay1.Address())
-		got := rpfCheck(t, "wrong pairing key", hostB, opB, address, "definitely-not-the-key", "invalid", "pairing_rejected")
+		got := rpfCheck(t, "wrong pairing key", hostB, opB, address, "definitely-not-the-key",
+			"pairing_rejected", "invalid", "invalid")
 		cases = append(cases, got)
 		aFingerprint, bFingerprint := rpfIdentityFingerprint(t, hostA), rpfIdentityFingerprint(t, hostB)
 		if rpfLists(t, hostA, bFingerprint) {
@@ -165,17 +246,18 @@ func TestRelayPairingFailureReasons(t *testing.T) {
 	rpfDistinguishable(t, cases)
 }
 
-// rpfCase is one reported reason and the phrase it must carry.
+// rpfCase is one reported reason, the phrase that tells it from the others, and
+// the tool result text.
 type rpfCase struct {
-	name string
-	want string
-	tool string
+	name     string
+	distinct string
+	tool     string
 }
 
 // rpfCheck runs one case through connect_broker and through peers broker
-// connect, requiring code and want in both results, and returns the tool
-// result text for the pairwise comparison.
-func rpfCheck(t *testing.T, name string, host *harness.Node, session *harness.Session, address, key, want, code string) rpfCase {
+// connect, requiring code and every phrase in both results, and returns the
+// tool result text for the pairwise comparison.
+func rpfCheck(t *testing.T, name string, host *harness.Node, session *harness.Session, address, key, code, distinct string, phrases ...string) rpfCase {
 	t.Helper()
 
 	tool := session.Call(t, "connect_broker", map[string]any{"address": address, "key": key})
@@ -183,8 +265,10 @@ func rpfCheck(t *testing.T, name string, host *harness.Node, session *harness.Se
 		t.Fatalf("%s: connect_broker succeeded: %s", name, tool.Text)
 	}
 	tool.MustCode(t, code)
-	if !strings.Contains(tool.Text, want) {
-		t.Fatalf("%s: the tool result %q does not state %q", name, tool.Text, want)
+	for _, phrase := range phrases {
+		if !strings.Contains(tool.Text, phrase) {
+			t.Fatalf("%s: the tool result %q does not state %q", name, tool.Text, phrase)
+		}
 	}
 
 	res := host.Exec(t, []string{"/usr/local/bin/peers", "broker", "connect", address, "--key", key}, nil)
@@ -195,13 +279,16 @@ func rpfCheck(t *testing.T, name string, host *harness.Node, session *harness.Se
 	if !strings.Contains(combined, code) {
 		t.Fatalf("%s: peers broker connect printed %q, want the code %q", name, combined, code)
 	}
-	if !strings.Contains(combined, want) {
-		t.Fatalf("%s: peers broker connect printed %q, want it to state %q", name, combined, want)
+	for _, phrase := range phrases {
+		if !strings.Contains(combined, phrase) {
+			t.Fatalf("%s: peers broker connect printed %q, want it to state %q", name, combined, phrase)
+		}
 	}
-	return rpfCase{name: name, want: want, tool: tool.Text}
+	return rpfCase{name: name, distinct: distinct, tool: tool.Text}
 }
 
-// rpfDistinguishable checks that no case's text carries another case's reason.
+// rpfDistinguishable checks that no case's text carries another case's
+// distinguishing phrase.
 func rpfDistinguishable(t *testing.T, cases []rpfCase) {
 	t.Helper()
 	for i := range cases {
@@ -209,8 +296,8 @@ func rpfDistinguishable(t *testing.T, cases []rpfCase) {
 			if i == j {
 				continue
 			}
-			if strings.Contains(cases[i].tool, cases[j].want) {
-				t.Errorf("%s: the reason %q also reads as %s", cases[i].name, cases[i].want, cases[j].name)
+			if strings.Contains(cases[i].tool, cases[j].distinct) {
+				t.Errorf("%s: the text also reads as %s (%q)", cases[i].name, cases[j].name, cases[j].distinct)
 			}
 		}
 	}
@@ -218,6 +305,57 @@ func rpfDistinguishable(t *testing.T, cases []rpfCase) {
 
 func rpfUnissuedKey(letter string) string {
 	return "prk_" + strings.Repeat(letter, rpfUnissuedKeyLength)
+}
+
+// rpfScriptedRelay starts a scripted relay on nodeName at port, presenting a
+// cluster certificate for the node's address so a Broker verifies it.
+func rpfScriptedRelay(t *testing.T, c *harness.Cluster, nodeName, port string) *harness.FaultyRelay {
+	t.Helper()
+	leaf, err := c.CA(t).Issue(node.LeafOptions{Hosts: []string{c.Addr(nodeName, "net")}})
+	if err != nil {
+		t.Fatalf("issuing the scripted relay certificate on %s: %v", nodeName, err)
+	}
+	return c.StartFaultyRelay(t, nodeName, harness.FaultyRelaySpec{
+		Listen:  net.JoinHostPort(c.Addr(nodeName, "net"), port),
+		CertPEM: leaf.CertPEM,
+		KeyPEM:  leaf.KeyPEM,
+	})
+}
+
+// rpfWaitProbe waits until the scripted relay has answered a GET /v2/me, so
+// the Broker has learned what that relay states before the case dials through
+// it. A non-empty apiKey also requires that the probe presented it; a refused
+// probe records no key.
+func rpfWaitProbe(t *testing.T, faulty *harness.FaultyRelay, apiKey string) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "the Broker probes the scripted relay", func() (bool, string) {
+		for _, leg := range faulty.Legs(t) {
+			if leg.Kind == "me" && (apiKey == "" || leg.APIKey == apiKey) {
+				return true, ""
+			}
+		}
+		return false, "no me request"
+	})
+}
+
+// rpfWaitRelayState waits until peers service status shows the relay entry name
+// at state with a detail containing detail.
+func rpfWaitRelayState(t *testing.T, host *harness.Node, name, state, detail string) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "peers service status shows relay "+name+" as "+state, func() (bool, string) {
+		relays, err := rsStatusRelays(t, host)
+		if err != nil {
+			return false, err.Error()
+		}
+		got, ok := relays[name]
+		if !ok {
+			return false, "the relay is not in the Relays table"
+		}
+		if got.State != state || !strings.Contains(got.Detail, detail) {
+			return false, fmt.Sprintf("state is %q (%s)", got.State, got.Detail)
+		}
+		return true, ""
+	})
 }
 
 func rpfStartBroker(t *testing.T, host *harness.Node, config string) {
