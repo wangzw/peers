@@ -275,7 +275,7 @@ func ReleaseImage(tb testing.TB, tag string) string {
 		releaseByImage[image] = tag
 		return image
 	}
-	peersBinary := releaseBinaryLocked(tb, tag)
+	peersBinary := releaseBinaryLocked(tb, tag, "linux")
 	e2eNode := BuildPackage(tb, "./test/e2e/cmd/e2e-node", "linux", runtime.GOARCH)
 	image, err := buildImage(peersBinary, e2eNode)
 	if err != nil {
@@ -287,18 +287,25 @@ func ReleaseImage(tb testing.TB, tag string) string {
 	return image
 }
 
-// ReleaseBinary builds cmd/peers from tag with the peers_testenv tag, the same
-// way ReleaseImage does, and returns the binary's path. The path is recorded
-// with the release, so NewLocalHost with it starts sessions as that release.
+// ReleaseBinary builds cmd/peers from tag with the peers_testenv tag for the
+// running platform, and returns the binary's path. The path is recorded with
+// the release, so NewLocalHost with it starts sessions as that release.
 func ReleaseBinary(tb testing.TB, tag string) string {
+	tb.Helper()
+	return ReleaseBinaryFor(tb, tag, runtime.GOOS)
+}
+
+// ReleaseBinaryFor is ReleaseBinary for the platform goos, for a test that
+// stages the binary into a container of another platform.
+func ReleaseBinaryFor(tb testing.TB, tag, goos string) string {
 	tb.Helper()
 	releaseMu.Lock()
 	defer releaseMu.Unlock()
-	return releaseBinaryLocked(tb, tag)
+	return releaseBinaryLocked(tb, tag, goos)
 }
 
-// releaseBinaryLocked builds the release binary with releaseMu held.
-func releaseBinaryLocked(tb testing.TB, tag string) string {
+// releaseBinaryLocked builds the release binary for goos with releaseMu held.
+func releaseBinaryLocked(tb testing.TB, tag, goos string) string {
 	tb.Helper()
 
 	root := ModuleRoot(tb)
@@ -322,7 +329,7 @@ func releaseBinaryLocked(tb testing.TB, tag string) string {
 	build.Dir = src
 	build.Env = append(os.Environ(),
 		"CGO_ENABLED=0",
-		"GOOS=linux",
+		"GOOS="+goos,
 		"GOARCH="+runtime.GOARCH,
 	)
 	if out, err := build.CombinedOutput(); err != nil {

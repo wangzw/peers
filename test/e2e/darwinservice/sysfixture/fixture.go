@@ -131,8 +131,8 @@ var fixtures = []fixtureSpec{
 		brokerDaemonMarkerEdit,
 		{
 			path:        "internal/service/postupdate.go",
-			original:    "\treturn nil\n}\n\nfunc rollBackRewrite(",
-			replacement: "\treturn fmt.Errorf(\"" + FailRewriteError + "\")\n}\n\nfunc rollBackRewrite(",
+			original:    "func RewriteDefinitions(opts Options) error {\n",
+			replacement: "func RewriteDefinitions(opts Options) error {\n\treturn fmt.Errorf(\"" + FailRewriteError + "\")\n",
 		},
 	}},
 	{name: RelayNextRelease, pkg: "./cmd/peers", version: NewVersion, edits: []sourceEdit{brokerDaemonMarkerEdit, relayMarkerEdit}},
