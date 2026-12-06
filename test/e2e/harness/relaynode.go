@@ -297,13 +297,6 @@ func (r *RelayNode) Address() string { return r.address }
 // self-signed mode.
 func (r *RelayNode) Gateway() *TestGateway { return r.gateway }
 
-// Fingerprint is a relay protocol version 1 facility: version 2 pins no
-// certificate, so calling it fails the test.
-func (r *RelayNode) Fingerprint() string {
-	r.t.Fatalf("harness: RelayNode.Fingerprint is a relay protocol version 1 facility")
-	return ""
-}
-
 // Entry returns a Broker relay entry pointing at this relay. In self-signed
 // mode the entry trusts the relay's self-signed certificate.
 func (r *RelayNode) Entry(name, apiKey string, register bool) RelayEntry {

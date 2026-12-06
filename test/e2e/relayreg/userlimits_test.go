@@ -376,7 +376,7 @@ func waitRelayAdopted(t *testing.T, rn *harness.RelayNode, users, keys int) {
 func openScriptedRegistration(t *testing.T, c *harness.Cluster, node string, rn *harness.RelayNode, name, key string) harness.RelayClientLeg {
 	t.Helper()
 	return c.RelayClientOpen(t, node, harness.RelayClientLegSpec{
-		Identity: name, Addr: rn.Address(), Fingerprint: rn.Fingerprint(), Kind: "register",
+		Identity: name, Addr: rn.Address(), Kind: "register",
 		APIKey: key, AutoAccept: true, Bound: harness.EventTimeout,
 	})
 }
@@ -386,7 +386,7 @@ func openScriptedRegistration(t *testing.T, c *harness.Cluster, node string, rn 
 func dialScripted(t *testing.T, c *harness.Cluster, node string, rn *harness.RelayNode, key, id string) harness.RelayClientLeg {
 	t.Helper()
 	return c.RelayClientOpen(t, node, harness.RelayClientLegSpec{
-		Addr: rn.Address(), Fingerprint: rn.Fingerprint(), Kind: "dial", APIKey: key,
+		Addr: rn.Address(), Kind: "dial", APIKey: key,
 		DialID: id, Bound: harness.EventTimeout,
 	})
 }
@@ -453,7 +453,7 @@ func openScriptedRegisteredLeg(t *testing.T, c *harness.Cluster, node string, rn
 	var leg harness.RelayClientLeg
 	harness.Eventually(t, harness.EventTimeout, "the scripted registration to be accepted", func() (bool, string) {
 		leg = c.RelayClientOpen(t, node, harness.RelayClientLegSpec{
-			Identity: name, Addr: rn.Address(), Fingerprint: rn.Fingerprint(),
+			Identity: name, Addr: rn.Address(),
 			Kind: "register", APIKey: key, AutoAccept: true, Bound: harness.EventTimeout,
 		})
 		return leg.Answer.Kind == "registered", leg.Answer.Kind + " " + leg.Answer.Reason
@@ -465,7 +465,7 @@ func openScriptedRegisteredLeg(t *testing.T, c *harness.Cluster, node string, rn
 func openScriptedDial(t *testing.T, c *harness.Cluster, node string, rn *harness.RelayNode, key, id string) string {
 	t.Helper()
 	leg := c.RelayClientOpen(t, node, harness.RelayClientLegSpec{
-		Addr: rn.Address(), Fingerprint: rn.Fingerprint(), Kind: "dial", APIKey: key,
+		Addr: rn.Address(), Kind: "dial", APIKey: key,
 		DialID: id, Bound: harness.EventTimeout,
 	})
 	if leg.Answer.Kind != "joined" {

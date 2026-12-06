@@ -41,9 +41,6 @@ type RelayClientLegSpec struct {
 	Identity string
 	// Addr is the relay's host:port.
 	Addr string
-	// Fingerprint is the relay protocol version 1 certificate pin. Version 2
-	// pins no certificate, so setting it fails the test.
-	Fingerprint string
 	// Kind is "register", "dial", "accept", "decline", "connect", "nonce",
 	// "replay", "request" or "none".
 	Kind string
@@ -214,9 +211,6 @@ func (c *Cluster) RelayClientIdentity(t testing.TB, node, name string) string {
 // RelayClientOpen opens one leg on node and returns its first answer.
 func (c *Cluster) RelayClientOpen(t testing.TB, node string, spec RelayClientLegSpec) RelayClientLeg {
 	t.Helper()
-	if spec.Fingerprint != "" {
-		t.Fatalf("harness: RelayClientLegSpec.Fingerprint is a relay protocol version 1 facility")
-	}
 	bound := spec.Bound
 	if bound <= 0 {
 		bound = 15 * time.Second
