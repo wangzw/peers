@@ -374,8 +374,7 @@ func installedPeersVersion(t *testing.T) string {
 // inherits another run's files.
 func resetRelayService(t *testing.T) {
 	t.Helper()
-	// A previous test may have run peers uninstall, which removes the
-	// installed binary, so a failure to start it is expected and ignored.
+	// A failure to start the installed binary must not fail the cleanup.
 	ignoreRun(installedBinary, "service", "remove", "--relay")
 	_ = exec.Command("launchctl", "bootout", "system/"+relayServiceLabel).Run()
 	_ = os.Remove(relayDaemonPlistPath)

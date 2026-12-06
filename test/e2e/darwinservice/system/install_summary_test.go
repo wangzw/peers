@@ -138,7 +138,7 @@ func assertDegradedOutput(t *testing.T, stderr, reason string) {
 func breakAuditPath(t *testing.T, path string) {
 	t.Helper()
 
-	if err := os.Remove(path); err != nil {
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 		t.Fatalf("removing %s: %v", path, err)
 	}
 	if err := os.Mkdir(path, 0o755); err != nil {
