@@ -712,6 +712,17 @@ func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 	startTraced(t, "root", []string{"service", "run"}, "/tmp/s")
 }`},
+		// A local whose address is taken, whose element is assigned, or whose
+		// element a copy fills can hold any value by the time it is used.
+		{"address-of-unrelated", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	account := "diruser"
+	var out map[string]any
+	_ = json.Unmarshal(b, &out)
+	var buf []byte
+	_ = (&buf)
+	syscontainer.RunAs(t, account, nil, "sh", "./install.sh", "--system")
+}`},
 	}
 	for _, tc := range accept {
 		t.Run("accept/"+tc.name, func(t *testing.T) {
@@ -880,6 +891,71 @@ func TestX(t *testing.T) {
 		{"runid-args-not-program", `func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 	runID(t, "root", "service", "install")
+}`},
+		{"pointer-write", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	account := "diruser"
+	p := &account
+	*p = "peer"
+	syscontainer.RunAs(t, account, nil, "sh", "./install.sh", "--system")
+}`},
+		{"address-helper", `func setAccount(p *string) {
+	*p = "peer"
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	account := "diruser"
+	setAccount(&account)
+	syscontainer.RunAs(t, account, nil, "sh", "./install.sh", "--system")
+}`},
+		{"element-assign", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	argv := []string{"sh", "./install.sh", "--system"}
+	argv[2] = "--user"
+	syscontainer.RunAs(t, "diruser", nil, argv...)
+}`},
+		{"copy-into-element", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	argv := []string{"sh", "./install.sh", "--system"}
+	copy(argv[2:], []string{"--user"})
+	syscontainer.RunAs(t, "diruser", nil, argv...)
+}`},
+		{"pointer-in-func-literal", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	account := "diruser"
+	p := &account
+	func() { *p = "peer" }()
+	syscontainer.RunAs(t, account, nil, "sh", "./install.sh", "--system")
+}`},
+		{"parameter-pointer", `func runAs(t *testing.T, account string, verbs ...string) {
+	p := &account
+	*p = "peer"
+	syscontainer.RunAs(t, account, nil, verbs...)
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	runAs(t, "root", "service", "install")
+}`},
+		{"pointer-write-in-func-literal", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	account := "diruser"
+	func() { p := &account; *p = "peer" }()
+	syscontainer.RunAs(t, account, nil, "sh", "./install.sh", "--system")
+}`},
+		// The script -c operand is bound once and then rewritten through a
+		// pointer, so the helper no longer builds the install command.
+		{"script-operand-pointer", `func runInstallScript(t *testing.T, name string, args ...string) {
+	inner := name + " " + strings.Join(args, " ") + " </dev/null"
+	p := &inner
+	*p = "true"
+	syscontainer.RunAs(t, "root", nil, "script", "-q", "-e", "-c", inner, "/dev/null")
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	runInstallScript(t, "sh", "install.sh")
 }`},
 	}
 	for _, tc := range reject {
@@ -2142,6 +2218,9 @@ func guardFunctionLocals(pkg *guardPackage, fn *ast.FuncDecl, bindings guardBind
 		}
 	}
 	guardMarkShadowed(fn.Body, outer, markAssigned)
+	// A local read through a pointer or an element can hold any value, so it
+	// stays unresolved even when its own assignment is the first value.
+	guardMarkMutatedThrough(fn.Body, markAssigned)
 	values := map[string]string{}
 	lists := map[string][]string{}
 	for name := range counts {
@@ -2182,6 +2261,60 @@ func guardFunctionLocals(pkg *guardPackage, fn *ast.FuncDecl, bindings guardBind
 		}
 	}
 	return values, lists, reassignedParam
+}
+
+// guardMarkMutatedThrough marks each name whose address is taken, whose element
+// is assigned or updated, or that is the destination of copy, at any depth,
+// function literals included.
+func guardMarkMutatedThrough(body *ast.BlockStmt, mark func(string)) {
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.UnaryExpr:
+			if x.Op == token.AND {
+				if id, ok := unwrapParens(x.X).(*ast.Ident); ok {
+					mark(id.Name)
+				}
+			}
+		case *ast.AssignStmt:
+			for _, lhs := range x.Lhs {
+				guardMarkElement(lhs, mark)
+			}
+		case *ast.IncDecStmt:
+			guardMarkElement(x.X, mark)
+		case *ast.CallExpr:
+			if rootGuardCallName(x.Fun) == "copy" && len(x.Args) > 0 {
+				if id, ok := guardBaseIdent(x.Args[0]); ok {
+					mark(id.Name)
+				}
+			}
+		}
+		return true
+	})
+}
+
+// guardMarkElement marks the base name of an indexed assignment target.
+func guardMarkElement(e ast.Expr, mark func(string)) {
+	idx, ok := unwrapParens(e).(*ast.IndexExpr)
+	if !ok {
+		return
+	}
+	if id, ok := guardBaseIdent(idx.X); ok {
+		mark(id.Name)
+	}
+}
+
+// guardBaseIdent returns the name an identifier, element or slice expression
+// is rooted at.
+func guardBaseIdent(e ast.Expr) (*ast.Ident, bool) {
+	switch x := unwrapParens(e).(type) {
+	case *ast.Ident:
+		return x, true
+	case *ast.IndexExpr:
+		return guardBaseIdent(x.X)
+	case *ast.SliceExpr:
+		return guardBaseIdent(x.X)
+	}
+	return nil, false
 }
 
 // guardMarkShadowed marks each outer name that a function literal declares,
@@ -2580,6 +2713,15 @@ func guardScriptJoinOperand(fn *ast.FuncDecl, operand ast.Expr, pkg *guardPackag
 // takes it as a parameter, because that shadows the outer binding the guard
 // follows by name.
 func guardSingleAssignment(body *ast.BlockStmt, name string) (ast.Expr, bool) {
+	mutated := false
+	guardMarkMutatedThrough(body, func(n string) {
+		if n == name {
+			mutated = true
+		}
+	})
+	if mutated {
+		return nil, false
+	}
 	var value ast.Expr
 	count := 0
 	record := func(lhs []ast.Expr, rhs []ast.Expr) {
