@@ -68,6 +68,7 @@ func TestServiceControlNotInstalled(t *testing.T) {
 		if reason != "" {
 			t.Skip(reason)
 		}
+		t.Logf("dropping privileges to %s (uid %d, gid %d)", acct.Name, acct.UID, acct.GID)
 		resetUserService(t, acct)
 		t.Cleanup(func() { resetUserService(t, acct) })
 
