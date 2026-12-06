@@ -1620,9 +1620,13 @@ func TestInstallScriptNoPathHintWhenPrefixIsOnPath(t *testing.T) {
 
 func TestInstallScriptClaudeMissing(t *testing.T) {
 	f := newFixture(t)
-	// Without the fake bin directory there is no claude on PATH. The real
-	// install still runs from the system directories.
-	stdout, stderr, code := f.run(map[string]string{"PATH": systemPath})
+	// The fake bin directory has every command except claude, so no claude is
+	// on the search path. The fake id reports a non-root uid and the explicit
+	// level keeps the real uid and the terminal out of the choice.
+	stdout, stderr, code := f.run(map[string]string{
+		"PATH":        f.pathWithout(t, "claude"),
+		"FAKE_ID_UID": "1000",
+	}, "--user")
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
