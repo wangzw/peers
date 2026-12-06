@@ -487,7 +487,7 @@ When this Broker's registration at a relay is established again after it was los
 
 - **Acceptance**: A and B are registered at relay R, B is A's dialer, the direct path between them drops packets, so attempts on it time out, and the link is relayed through R. Set `link.reconnect_grace` to 10 seconds on B and keep the other settings at their defaults. Cut B's path to R, keeping A registered, until B's waits for A exceed 30 seconds, then restore it: within 2 seconds of B being registered at R again, an attempt of B to A reaches R, and the link is established within 5 seconds of B's registration, with no user action.
 - **Status**: Not implemented
-- **E2E test**: None yet; the tests arrive with the unit that implements it. `link` starts these attempts when it is told that a registration is established again; the relay client does not yet tell it.
+- **E2E test**: None yet.
 
 ### REQ-broker-pairing-064
 

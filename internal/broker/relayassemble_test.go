@@ -64,6 +64,18 @@ func (unusedRelayDialer) Usable(string) bool { return false }
 
 func (unusedRelayDialer) RegisteredSince(string) time.Time { return time.Time{} }
 
+// usableRelayDialer reports every relay usable and fails the dial, so a relay
+// candidate reaches backoff without leaving the process.
+type usableRelayDialer struct{ err error }
+
+func (d usableRelayDialer) Dial(context.Context, string, string) (net.Conn, error) {
+	return nil, d.err
+}
+
+func (usableRelayDialer) Usable(string) bool { return true }
+
+func (usableRelayDialer) RegisteredSince(string) time.Time { return time.Time{} }
+
 // acceptedConn blocks on Read until it is closed, so a connection handed to
 // link stays open instead of failing its first frame. read closes on the first
 // Read, which link's TLS handshake performs, so a test can tell that OnAccepted
@@ -516,4 +528,68 @@ func TestRelayAssemblerRegistersWithVersion(t *testing.T) {
 		}
 	}
 	t.Fatal("no registration request reached the relay")
+}
+
+// TestRelayAssemblerOnRegisteredKicksRelay checks that the assembler gives the
+// relay client an OnRegistered bound to the link's KickRelay: called with a
+// relay's canonical address, it ends after the kick's offset the backoff of a
+// dialer record whose candidates include a relay address at that relay, so the
+// peer behind the relay redials as soon as this Broker's registration returns.
+func TestRelayAssemblerOnRegisteredKicksRelay(t *testing.T) {
+	const relay = "relay.example.net:17444"
+
+	cfg := newFakeConfig(t.TempDir())
+	logs := &syncBuffer{}
+	deps := &Deps{Config: cfg, Logger: runlog.NewLogger(logs, &slog.LevelVar{})}
+	peers := linktest.NewFakePeers(t)
+	clock := linktest.NewFakeClock(time.Unix(1_700_000_000, 0))
+	lk, err := link.New(link.Options{
+		Peers:    peers,
+		Settings: linktest.NewFakeSettings(""),
+		Clock:    clock,
+		Relays:   usableRelayDialer{err: errors.New("no relay dial in this test")},
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("link.New: %v", err)
+	}
+	t.Cleanup(lk.Close)
+
+	peer := linktest.NewFakePeers(t).Fingerprint()
+	peers.Add(peer, pairing.RoleDialer, "peer", "relay://"+relay+"/pqrpzczc2krd3gh73cck5dq0gn0vhrbb")
+	lk.Start()
+
+	waitForReg(t, "the record's backoff", func() bool {
+		return lk.State(peer).Phase == link.PhaseBackoff
+	})
+	before := lk.State(peer)
+
+	asm := &Assembly{
+		Pairing:     new(pairing.Pairing),
+		Link:        lk,
+		relayDialer: &lateRelayDialer{},
+	}
+	a := newRelayAssembler()
+	a.identity = fakeRelayIdentity{fp: [32]byte{1}}
+	var got relayclient.Options
+	a.newClient = func(opts relayclient.Options) (*relayclient.Client, error) {
+		got = opts
+		return relayclient.New(opts)
+	}
+	if _, err := a.Assemble(context.Background(), cfg, deps, asm); err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	if got.OnRegistered == nil {
+		t.Fatal("Options.OnRegistered is nil")
+	}
+
+	got.OnRegistered(relay)
+	// Every kick offset is below link.reconnect_min/2, so advancing half the
+	// minimum fires the kick of any matching record.
+	clock.Advance(500 * time.Millisecond)
+
+	waitForReg(t, "the kicked record's new backoff", func() bool {
+		st := lk.State(peer)
+		return st.Phase == link.PhaseBackoff && st.NextDial.After(before.NextDial)
+	})
 }
