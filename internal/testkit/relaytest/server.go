@@ -563,6 +563,11 @@ func (s *relayServer) serveStream(w http.ResponseWriter, r *http.Request, sc *sc
 	}
 	s.mu.Unlock()
 	defer func() {
+		// Mark the stream dead under its lock before the handler returns, so an
+		// in-flight injection finishes before net/http finishes the response.
+		sw.mu.Lock()
+		sw.dead = true
+		sw.mu.Unlock()
 		s.mu.Lock()
 		delete(s.streams, sw)
 		if rendezvous != "" {
@@ -679,6 +684,11 @@ func (s *relayServer) record(r *http.Request) {
 	if query.Has("token") {
 		query.Set("token", "[redacted]")
 	}
+	var reqBody []byte
+	if r.Body != nil {
+		reqBody, _ = io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		r.Body = io.NopCloser(bytes.NewReader(reqBody))
+	}
 	s.mu.Lock()
 	s.requests = append(s.requests, Request{
 		Method:   r.Method,
@@ -687,6 +697,7 @@ func (s *relayServer) record(r *http.Request) {
 		Header:   header,
 		HasKey:   r.Header.Get("Authorization") != "" && !hasToken,
 		HasToken: hasToken,
+		Body:     reqBody,
 	})
 	s.mu.Unlock()
 }
@@ -872,6 +883,39 @@ func (w *streamWriter) inject(name, data string) {
 	w.writeBlock(name, data)
 	w.flush()
 	w.dead = true
+}
+
+// injectEvent writes one event on the stream without closing it, through the
+// same rewriting paths as an engine-written event.
+func (w *streamWriter) injectEvent(name, data string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.dead {
+		return
+	}
+	w.emit("event: " + name + "\ndata: " + data + "\n\n")
+	w.flush()
+}
+
+// injectEvent writes one event on an open registration stream, reporting
+// whether a stream was open.
+func (s *relayServer) injectEvent(name string, data any) bool {
+	payload, err := json.Marshal(data)
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	var found *streamWriter
+	for sw := range s.streams {
+		found = sw
+		break
+	}
+	s.mu.Unlock()
+	if found == nil {
+		return false
+	}
+	found.injectEvent(name, string(payload))
+	return true
 }
 
 // parseSSEBlock returns the event name and data of an SSE block.
