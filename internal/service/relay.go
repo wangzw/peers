@@ -67,21 +67,38 @@ type RelayPaths struct {
 
 // RelayStatus is the subset of the relay's status record this package reads.
 type RelayStatus struct {
-	PID                    int       // the relay's process id
-	Version                string    // the running version
-	AvailableVersion       string    // a newer version the relay knows of; empty when none
-	Listen                 string    // the bound address
-	StartedAt              time.Time // when the process started
-	UpdatedAt              time.Time // when the record was last written
-	CertificateNotAfter    time.Time // when the certificate expires
-	CertificateFingerprint string    // the certificate fingerprint
-	Users                  int       // relay users
-	Keys                   int       // relay API keys that are not revoked
-	UsersWatch             string    // "ok", or "failed: <reason>" while watching the users and keys file fails
-	UsersWatchFailedSince  time.Time // when watching the users and keys file failed
-	Registrations          int       // registrations
-	RelayedConnections     int       // connections relayed
-	ThrottledConnections   int       // connections held to a bandwidth limit
+	PID                       int            // the relay's process id
+	Version                   string         // the running version
+	AvailableVersion          string         // a newer version the relay knows of; empty when none
+	StartedAt                 time.Time      // when the process started
+	UpdatedAt                 time.Time      // when the record was last written
+	Listen                    string         // the bound address; empty when the relay holds
+	Address                   string         // the address clients connect to; empty when relay.address is unset
+	TLS                       string         // the deployment mode: "self_signed" or "off"
+	SelfSignedNotAfter        time.Time      // when the generated self-signed certificate expires; zero in off mode
+	PendingRestart            []string       // changed keys that take effect at the next start
+	Users                     int            // relay users
+	Keys                      int            // relay API keys that are not revoked
+	Connections               int            // open TCP connections
+	Unauthenticated           int            // open connections that have not authenticated
+	Evictions                 int            // connections evicted since start
+	Registrations             int            // registrations
+	PendingDials              int            // dials waiting to be relayed
+	RelayedConnections        int            // connections relayed
+	MaxRelayedConnections     int            // the relay-wide limit on relayed connections
+	ThrottledConnections      int            // connections held to a bandwidth limit
+	RelayThrottledConnections int            // relayed connections held to the relay-wide limit
+	Warnings                  []RelayWarning // warnings the relay raises
+	CertificateNotAfter       time.Time      // when the certificate expires
+	CertificateFingerprint    string         // the certificate fingerprint
+	UsersWatch                string         // "ok", or "failed: <reason>" while watching the users and keys file fails
+	UsersWatchFailedSince     time.Time      // when watching the users and keys file failed
+}
+
+// RelayWarning is one warning the relay raises in its status record.
+type RelayWarning struct {
+	Code    string // the warning code
+	Message string // the warning message
 }
 
 // RelayCondition is the state of the relay service at one level.
@@ -95,16 +112,24 @@ const (
 	// RelayStarting means the service manager runs the relay and no status
 	// record describes it yet.
 	RelayStarting
-	// RelayRunning means a status record describes the running relay.
+	// RelayRunning means a status record describes the running relay and it
+	// serves.
 	RelayRunning
+	// RelayHolding means a status record describes the running relay but its
+	// listen is empty: the relay holds, runs and serves nothing.
+	RelayHolding
+	// RelayRecordUnreadable means the service manager runs the relay, no record
+	// describes it, and a record exists but its reader refused it.
+	RelayRecordUnreadable
 )
 
 // RelayView is what DescribeRelay reports about the relay service at one level.
 type RelayView struct {
 	Condition RelayCondition // the state of the slot
-	PID       int            // RelayStarting and RelayRunning: the main process id
-	Record    RelayStatus    // RelayRunning only
-	Stale     bool           // RelayRunning: Record.UpdatedAt more than 30 seconds before Options.Now()
+	PID       int            // RelayStarting, RelayRunning, RelayHolding and RelayRecordUnreadable: the main process id
+	Record    RelayStatus    // RelayRunning and RelayHolding only
+	Stale     bool           // RelayRunning and RelayHolding: Record.UpdatedAt more than 30 seconds before Options.Now()
+	ReadError error          // RelayRecordUnreadable only: the reader's error
 }
 
 // DescribeRelay reports the relay service and its status record at opts' level.
