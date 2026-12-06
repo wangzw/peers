@@ -188,7 +188,7 @@ func newRelayServer(t testing.TB, opts Options) *relayServer {
 // startAt binds addr and serves the engine on it.
 func (s *relayServer) startAt(t testing.TB, addr string) {
 	t.Helper()
-	ln, err := net.Listen("tcp", addr)
+	ln, err := listenAt(addr)
 	if err != nil {
 		t.Fatalf("relaytest: listen on %s: %v", addr, err)
 	}
@@ -257,6 +257,31 @@ func (s *relayServer) stopHTTP() {
 		cancel()
 	}
 	s.closeStreams()
+	// Close the listener explicitly so a restart on the same address cannot race
+	// a listener Shutdown has not yet released.
+	s.mu.Lock()
+	ln := s.ln
+	s.ln = nil
+	s.mu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+}
+
+// listenAt binds addr, retrying briefly so a restart rebinding a just-freed
+// address does not fail on the transient "address already in use".
+func listenAt(addr string) (net.Listener, error) {
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		ln, err := net.Listen("tcp", addr)
+		if err == nil {
+			return ln, nil
+		}
+		if time.Now().After(deadline) {
+			return nil, err
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // close stops the server and releases its port.
@@ -442,7 +467,10 @@ func (m *middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		}
-		<-rr.done
+		select {
+		case <-rr.done:
+		case <-r.Context().Done():
+		}
 		return
 	}
 	tpl := routeTemplate(r)
