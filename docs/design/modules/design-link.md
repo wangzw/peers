@@ -251,9 +251,11 @@ type Options struct {
 }
 
 // RelayDialer is the link's narrow interface to the relay client; *relayclient.Client
-// satisfies it. Dial returns the outer connection to the relay after the relay joined it
-// to the target; RemoteAddr of that connection has network "relay" and string
-// "relay://<host:port>". Usable reports whether a dial through relay may be attempted now.
+// satisfies it. Dial returns the data connection through the relay after the relay
+// spliced it with the target's; its RemoteAddr has network "relay" and string
+// "relay://<host:port>". A relayed connection AcceptRelayed receives has the remote
+// address "relay://<host:port>#<dialer tag>". Usable reports whether a dial through
+// relay may be attempted now.
 type RelayDialer interface {
     Dial(ctx context.Context, relay, rendezvousID string) (net.Conn, error)
     Usable(relay string) bool
@@ -370,7 +372,7 @@ stateDiagram-v2
 
 Both diagrams omit `Drop`: calling it in any state closes the connection and deletes this link record. After the pairing handshake succeeds, the connection carrying the handshake enters handshaking directly; when the same pair of Brokers pairs again, the existing link record is rebuilt by the new roles, see "A New Connection from the Same Peer".
 
-The diagram below is one attempt at a relay candidate during a dialer's round. The relay client reaches the relay and has it join the dial to the Broker registered under the rendezvous id; `link` then runs its own TLS handshake over that connection and checks the presented certificate before presenting its own. The relay sees only the outer connection and the bytes of the inner TLS session.
+The diagram below is one attempt at a relay candidate during a dialer's round. The relay client asks the relay to dial the Broker registered under the rendezvous id and, once the target has accepted the dial notification, opens its data connection; `link` then runs its own TLS handshake over that connection and checks the presented certificate before presenting its own. The relay sees only the outer connection and the bytes of the inner TLS session.
 
 ```mermaid
 sequenceDiagram
@@ -381,10 +383,12 @@ sequenceDiagram
     L->>C: Usable(relay)
     C-->>L: true
     L->>C: Dial(relay, rendezvous id)
-    C->>R: outer TLS, API key, dial request
-    R-->>A: join offer on A's registration
-    A->>R: accept connection
-    R-->>C: joined
+    C->>R: POST /v2/dials, rendezvous id
+    R-->>A: dial notification on A's registration stream
+    A->>R: accept, then its data connection
+    R-->>C: 200 with the relay token
+    C->>R: data connection, WebSocket upgrade with the token
+    R-->>C: 101 once both data connections are spliced
     C-->>L: net.Conn through the relay
     L->>A: inner TLS 1.3 ClientHello
     A-->>L: server certificate
