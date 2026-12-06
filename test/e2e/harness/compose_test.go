@@ -2,6 +2,7 @@ package harness
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -48,10 +49,12 @@ func TestComposeServices(t *testing.T) {
 	}
 }
 
-// TestCoverOverride checks that the generated override mounts the coverage
-// directory in every service and adds the extra volumes of extraVolumes.
+// TestCoverOverride checks that every service mounts a coverage directory of
+// its own created beneath the round directory, that the directory is writable
+// by group and other as the round directory is, that two calls for one service
+// get different directories, and that the extra volumes follow.
 func TestCoverOverride(t *testing.T) {
-	const hostDir = "/host/cover"
+	hostDir := t.TempDir()
 	const extraMount = "/host/conf:/etc/conf:ro"
 	data, err := CoverOverride(hostDir, []string{"hostA", "hostB"},
 		map[string][]string{"hostB": {extraMount}})
@@ -71,6 +74,7 @@ func TestCoverOverride(t *testing.T) {
 	if len(doc.Services) != 2 {
 		t.Fatalf("override declares %d services, want 2", len(doc.Services))
 	}
+	mounts := map[string]string{}
 	for _, name := range []string{"hostA", "hostB"} {
 		service, ok := doc.Services[name]
 		if !ok {
@@ -81,13 +85,60 @@ func TestCoverOverride(t *testing.T) {
 				t.Errorf("service %s: %s = %q, want %q", name, variable, got, CoverMountPath)
 			}
 		}
-		wantVolumes := []string{hostDir + ":" + CoverMountPath}
+		if len(service.Volumes) == 0 {
+			t.Fatalf("service %s mounts no volume", name)
+		}
+		first := service.Volumes[0]
+		source, ok := strings.CutSuffix(first, ":"+CoverMountPath)
+		if !ok {
+			t.Fatalf("service %s: first volume %q does not mount %s", name, first, CoverMountPath)
+		}
+		if filepath.Dir(source) != hostDir {
+			t.Errorf("service %s: mount source %q is not directly beneath %q", name, source, hostDir)
+		}
+		st, err := os.Stat(source)
+		if err != nil {
+			t.Errorf("service %s: mount source %q: %v", name, source, err)
+		} else if mode := st.Mode().Perm(); mode != 0o777 {
+			t.Errorf("service %s: mount source %q mode = %04o, want 0777", name, source, mode)
+		}
+		mounts[name] = source
 		if name == "hostB" {
-			wantVolumes = append(wantVolumes, extraMount)
+			want := []string{first, extraMount}
+			if !slices.Equal(service.Volumes, want) {
+				t.Errorf("service hostB volumes = %v, want %v", service.Volumes, want)
+			}
+		} else if len(service.Volumes) != 1 {
+			t.Errorf("service hostA volumes = %v, want exactly the coverage mount", service.Volumes)
 		}
-		if !slices.Equal(service.Volumes, wantVolumes) {
-			t.Errorf("service %s: volumes = %v, want %v", name, service.Volumes, wantVolumes)
-		}
+	}
+	if mounts["hostA"] == mounts["hostB"] {
+		t.Errorf("services hostA and hostB share the mount source %q", mounts["hostA"])
+	}
+
+	// One call per project means a service repeats across calls; each call must
+	// get a directory of its own, or two projects would share a directory.
+	data2, err := CoverOverride(hostDir, []string{"hostA"}, nil)
+	if err != nil {
+		t.Fatalf("CoverOverride second call: %v", err)
+	}
+	var doc2 struct {
+		Services map[string]struct {
+			Volumes []string `yaml:"volumes"`
+		} `yaml:"services"`
+	}
+	if err := yaml.Unmarshal(data2, &doc2); err != nil {
+		t.Fatalf("parsing the second override %q: %v", data2, err)
+	}
+	if len(doc2.Services["hostA"].Volumes) == 0 {
+		t.Fatal("second call mounts no volume for hostA")
+	}
+	second, _ := strings.CutSuffix(doc2.Services["hostA"].Volumes[0], ":"+CoverMountPath)
+	if second == mounts["hostA"] {
+		t.Errorf("two calls for hostA returned the same mount source %q", second)
+	}
+	if filepath.Dir(second) != hostDir {
+		t.Errorf("second call: mount source %q is not directly beneath %q", second, hostDir)
 	}
 }
 
