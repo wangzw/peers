@@ -388,6 +388,7 @@ func serveLinkServerOverConn(srv linkpb.LinkServer, conn net.Conn) {
 		ClientAuth:   tls.RequireAnyClientCert,
 		NextProtos:   []string{"h2"},
 	}}))
+	defer server.Stop()
 	linkpb.RegisterLinkServer(server, srv)
 	_ = server.Serve(newSingleConnListener(conn))
 }
