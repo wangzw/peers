@@ -94,6 +94,7 @@ graph TD
     broker --> link
     broker --> pairing
     broker --> relayclient
+    broker --> relayproto
     broker --> envelope
     broker --> update
     broker --> runlog

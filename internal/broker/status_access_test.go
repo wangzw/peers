@@ -5,12 +5,14 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/relayproto"
 )
 
 func statusAccessAgents(t *testing.T, tb *testBroker) (mine, other AgentID) {
@@ -131,7 +133,21 @@ func TestStatusConfigDigestNeedsReadAccess(t *testing.T) {
 // permission gets the same relays as one with it.
 func TestStatusRelaysWithoutReadAccess(t *testing.T) {
 	states := []relayclient.Status{
-		{Name: "primary", Address: "relay.example.net:17444", State: relayclient.Registered},
+		{
+			Name:        "primary",
+			Address:     "relay.example.net:17444",
+			State:       relayclient.Registered,
+			NextAttempt: time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC),
+			Notice:      "a dial to this Broker was refused",
+			Facts: &relayclient.RelayFacts{
+				User:  "alice",
+				KeyID: "k1",
+				Limits: relayproto.MeLimits{
+					RelayedConnections: 32,
+				},
+				Usage: relayproto.MeUsage{RelayedConnections: 1},
+			},
+		},
 		{Name: "backup", Address: "relay2.example.net:17444", State: relayclient.Registering, Detail: "waiting for the relay"},
 	}
 	fake := &fakeRelayStates{states: states}
