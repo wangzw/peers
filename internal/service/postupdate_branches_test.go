@@ -474,6 +474,7 @@ func TestRewriteDefinitionsRestoresTheFirstDefinitionWhenTheSecondFails(t *testi
 		}
 		return nil, nil
 	}
+	opts.Relay = relayRewriteHooks(opts.Level, opts.Home, opts.GOOS, func(string) (bool, error) { return true, nil }, nil)
 	brokerPath := filepath.Join("/home/alice/.config/systemd/user", UnitName)
 	relayPath := filepath.Join("/home/alice/.config/systemd/user", RelayUnitName)
 	brokerFS := writeRootedFile(t, opts, brokerPath, "old broker\n", 0o640)
