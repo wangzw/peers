@@ -86,6 +86,7 @@ func newUpdateTestEnvAt(t *testing.T, dir string) *updateTestEnv {
 				ReadStatus: func(string) (service.RelayStatus, error) {
 					return service.RelayStatus{PID: os.Getpid(), Version: "v0.2.0"}, nil
 				},
+				V1StatusFiles: func(service.Level) []service.V1StatusFile { return nil },
 			},
 		}, nil
 	}

@@ -22,6 +22,23 @@ func relayRecordReader(record RelayStatus, err error) func(string) (RelayStatus,
 	return func(string) (RelayStatus, error) { return record, err }
 }
 
+// noV1StatusFiles is the version 1 status files hook of a level without any.
+func noV1StatusFiles(Level) []V1StatusFile { return nil }
+
+// v1StatusFile returns a version 1 status file whose reader records the path it
+// is given and returns record and err.
+func v1StatusFile(path string, record RelayStatus, err error, asked *string) V1StatusFile {
+	return V1StatusFile{
+		Path: path,
+		Read: func(given string) (RelayStatus, error) {
+			if asked != nil {
+				*asked = given
+			}
+			return record, err
+		},
+	}
+}
+
 func exitedPID(t *testing.T) int {
 	t.Helper()
 	cmd := exec.Command("sh", "-c", "exit 0")
@@ -92,7 +109,8 @@ func TestRelayReady(t *testing.T) {
 			opts.Kind = KindRelay
 			var gotPath string
 			opts.Relay = RelayHooks{
-				Paths: relayPathsForTest,
+				Paths:         relayPathsForTest,
+				V1StatusFiles: noV1StatusFiles,
 				ReadStatus: func(path string) (RelayStatus, error) {
 					gotPath = path
 					if tc.readErr != nil {
@@ -128,19 +146,44 @@ func TestRelayReady(t *testing.T) {
 	}
 }
 
-// TestDescribeRelayNilHooks checks that describing a running relay without its
-// status hooks is an error naming the hook, not a panic.
+// TestDescribeRelayNilHooks checks that describing a running relay without a
+// status hook is an error naming the hook, not a panic, in the order the hooks
+// are needed.
 func TestDescribeRelayNilHooks(t *testing.T) {
-	opts := linuxRelayOptions(t, false, strconv.Itoa(os.Getpid()))
-	writeInstalledUnit(t, opts)
-	opts.Relay = RelayHooks{}
-
-	_, err := DescribeRelay(opts)
-	if err == nil {
-		t.Fatal("DescribeRelay succeeded without the relay hooks")
+	cases := []struct {
+		name  string
+		hooks RelayHooks
+		want  string
+	}{
+		{name: "no hooks", want: "the Paths relay hook is not set"},
+		{
+			name:  "no status reader",
+			hooks: RelayHooks{Paths: relayPathsForTest},
+			want:  "the ReadStatus relay hook is not set",
+		},
+		{
+			name: "no version 1 files",
+			hooks: RelayHooks{
+				Paths:      relayPathsForTest,
+				ReadStatus: relayRecordReader(RelayStatus{}, fs.ErrNotExist),
+			},
+			want: "the V1StatusFiles relay hook is not set",
+		},
 	}
-	if !strings.Contains(err.Error(), "Paths") {
-		t.Errorf("error = %q, want it to name the Paths hook", err)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := linuxRelayOptions(t, false, strconv.Itoa(os.Getpid()))
+			writeInstalledUnit(t, opts)
+			opts.Relay = tc.hooks
+
+			_, err := DescribeRelay(opts)
+			if err == nil {
+				t.Fatalf("DescribeRelay succeeded without the %q hook", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want it to contain %q", err, tc.want)
+			}
+		})
 	}
 }
 
@@ -163,8 +206,9 @@ func linuxRelayOptions(t *testing.T, system bool, mainPID string) Options {
 		return nil, errors.New("unit is not enabled")
 	}
 	opts.Relay = RelayHooks{
-		Paths:      relayPathsForTest,
-		ReadStatus: relayRecordReader(RelayStatus{}, fs.ErrNotExist),
+		Paths:         relayPathsForTest,
+		ReadStatus:    relayRecordReader(RelayStatus{}, fs.ErrNotExist),
+		V1StatusFiles: noV1StatusFiles,
 	}
 	return opts
 }
@@ -365,8 +409,9 @@ func describeDarwinRelayOptions(t *testing.T, system bool) (Options, *darwinFake
 	fake := &darwinFake{t: t, label: RelayLabel, unloadedAt: -1}
 	opts.Run = fake.run
 	opts.Relay = RelayHooks{
-		Paths:      relayPathsForTest,
-		ReadStatus: relayRecordReader(RelayStatus{}, fs.ErrNotExist),
+		Paths:         relayPathsForTest,
+		ReadStatus:    relayRecordReader(RelayStatus{}, fs.ErrNotExist),
+		V1StatusFiles: noV1StatusFiles,
 	}
 	return opts, fake
 }
@@ -547,6 +592,155 @@ func TestDescribeRelayHoldingAndUnreadable(t *testing.T) {
 		}
 		if view.ReadError == nil || !strings.Contains(view.ReadError.Error(), "permission denied") {
 			t.Errorf("ReadError = %v, want the reader's refusal", view.ReadError)
+		}
+	})
+}
+
+// TestDescribeRelayFindsAVersion1Record checks the level's record lookup: a
+// record at a version 1 path describes the relay when the level's path has
+// none, the level's record wins over the version 1 one, a path named twice is
+// read once (also when the repeated name is the level's own path), and a
+// refused version 1 record is the unreadable condition.
+func TestDescribeRelayFindsAVersion1Record(t *testing.T) {
+	livePID := os.Getpid()
+	holding := relayStatusRecord(t, livePID)
+	holding.Listen = ""
+	serving := relayStatusRecord(t, livePID)
+	const v1Path = "/run/peers/v1-relay-status.json"
+
+	t.Run("holding record at a version 1 path", func(t *testing.T) {
+		opts := linuxRelayOptions(t, false, strconv.Itoa(livePID))
+		writeInstalledUnit(t, opts)
+		opts.Now = func() time.Time { return holding.UpdatedAt.Add(5 * time.Second) }
+		var asked string
+		opts.Relay.V1StatusFiles = func(Level) []V1StatusFile {
+			return []V1StatusFile{v1StatusFile(v1Path, holding, nil, &asked)}
+		}
+
+		view, err := DescribeRelay(opts)
+		if err != nil {
+			t.Fatalf("DescribeRelay: %v", err)
+		}
+		if view.Condition != RelayHolding || view.PID != livePID {
+			t.Fatalf("view = %+v, want RelayHolding at pid %d", view, livePID)
+		}
+		if !reflect.DeepEqual(view.Record, holding) {
+			t.Errorf("Record = %+v, want %+v", view.Record, holding)
+		}
+		if want := rooted(opts, v1Path); asked != want {
+			t.Errorf("version 1 record read = %q, want %q", asked, want)
+		}
+	})
+
+	t.Run("level record wins", func(t *testing.T) {
+		opts := linuxRelayOptions(t, false, strconv.Itoa(livePID))
+		writeInstalledUnit(t, opts)
+		opts.Now = func() time.Time { return serving.UpdatedAt.Add(5 * time.Second) }
+		opts.Relay.ReadStatus = relayRecordReader(serving, nil)
+		v1Reads := 0
+		opts.Relay.V1StatusFiles = func(Level) []V1StatusFile {
+			return []V1StatusFile{{
+				Path: v1Path,
+				Read: func(string) (RelayStatus, error) {
+					v1Reads++
+					return holding, nil
+				},
+			}}
+		}
+
+		view, err := DescribeRelay(opts)
+		if err != nil {
+			t.Fatalf("DescribeRelay: %v", err)
+		}
+		if view.Condition != RelayRunning {
+			t.Fatalf("Condition = %v, want RelayRunning", view.Condition)
+		}
+		if v1Reads != 0 {
+			t.Errorf("version 1 record read %d times, want none once the level's record describes the relay", v1Reads)
+		}
+	})
+
+	t.Run("a path named twice is read once", func(t *testing.T) {
+		opts := linuxRelayOptions(t, false, strconv.Itoa(livePID))
+		writeInstalledUnit(t, opts)
+		v1Reads := 0
+		// The first read names another process, so the lookup would move on to
+		// the second, equal path were it not read only once.
+		opts.Relay.V1StatusFiles = func(Level) []V1StatusFile {
+			return []V1StatusFile{
+				{
+					Path: v1Path,
+					Read: func(string) (RelayStatus, error) {
+						v1Reads++
+						return RelayStatus{PID: livePID + 1}, nil
+					},
+				},
+				{
+					Path: v1Path,
+					Read: func(string) (RelayStatus, error) {
+						v1Reads++
+						return holding, nil
+					},
+				},
+			}
+		}
+
+		view, err := DescribeRelay(opts)
+		if err != nil {
+			t.Fatalf("DescribeRelay: %v", err)
+		}
+		if v1Reads != 1 {
+			t.Errorf("version 1 record read %d times, want once", v1Reads)
+		}
+		if view.Condition != RelayStarting {
+			t.Errorf("Condition = %v, want RelayStarting from the only read", view.Condition)
+		}
+	})
+
+	t.Run("refused version 1 record", func(t *testing.T) {
+		opts := linuxRelayOptions(t, false, strconv.Itoa(livePID))
+		writeInstalledUnit(t, opts)
+		refused := &fs.PathError{Op: "open", Path: v1Path, Err: fs.ErrPermission}
+		opts.Relay.V1StatusFiles = func(Level) []V1StatusFile {
+			return []V1StatusFile{v1StatusFile(v1Path, RelayStatus{}, refused, nil)}
+		}
+
+		view, err := DescribeRelay(opts)
+		if err != nil {
+			t.Fatalf("DescribeRelay: %v", err)
+		}
+		if view.Condition != RelayRecordUnreadable || view.PID != livePID {
+			t.Fatalf("view = %+v, want RelayRecordUnreadable at pid %d", view, livePID)
+		}
+		if view.ReadError == nil || !strings.Contains(view.ReadError.Error(), "permission denied") {
+			t.Errorf("ReadError = %v, want the reader's refusal", view.ReadError)
+		}
+	})
+
+	t.Run("a version 1 path equal to the level path is read once", func(t *testing.T) {
+		opts := linuxRelayOptions(t, false, strconv.Itoa(livePID))
+		writeInstalledUnit(t, opts)
+		paths := opts.Relay.Paths(opts.EUID)
+		v1Reads := 0
+		opts.Relay.V1StatusFiles = func(Level) []V1StatusFile {
+			return []V1StatusFile{{
+				Path: paths.StatusFile,
+				Read: func(string) (RelayStatus, error) {
+					v1Reads++
+					return holding, nil
+				},
+			}}
+		}
+
+		view, err := DescribeRelay(opts)
+		if err != nil {
+			t.Fatalf("DescribeRelay: %v", err)
+		}
+		if v1Reads != 0 {
+			t.Errorf("version 1 record read %d times, want none for a path equal to the level's", v1Reads)
+		}
+		if view.Condition != RelayStarting {
+			t.Errorf("Condition = %v, want RelayStarting from the unread level path", view.Condition)
 		}
 	})
 }
