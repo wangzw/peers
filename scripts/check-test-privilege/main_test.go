@@ -3037,3 +3037,382 @@ func TestMain(m *testing.M) {
 		}
 	})
 }
+
+// TestRootUserForms checks that every root user value is judged with
+// composeUserRoot, in shell text, Go adjacent literals and Go single literals.
+func TestRootUserForms(t *testing.T) {
+	shell := []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"u-colon", "docker exec -u 0:0 c id", true},
+		{"user-colon", "docker exec --user 0:0 c id", true},
+		{"user-eq-root", "docker exec --user=root:root c id", true},
+		{"u-root-colon", "docker exec -u root:root c id", true},
+		{"u-glued-zero", "docker exec -u0 c id", true},
+		{"u-glued-root", "docker exec -uroot c id", true},
+		{"u-peer", "docker exec -u peer c id", false},
+		{"u-1000", "docker exec -u 1000:1000 c id", false},
+		{"sort-u", "sort -u file", false},
+	}
+	for _, tc := range shell {
+		t.Run("sh/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/u.sh", tc.line+"\n")
+			out, _ := f.report()
+			if hasRule(out, "root-user-flag") != tc.want {
+				t.Fatalf("root-user-flag = %v, want %v:\n%s", hasRule(out, "root-user-flag"), tc.want, out)
+			}
+		})
+	}
+	goCases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"adjacent-colon", `_ = exec.Command("docker", "exec", "-u", "0:0", "c", "id")`, true},
+		{"adjacent-user", `_ = exec.Command("docker", "exec", "--user", "0:0", "c", "id")`, true},
+		{"single-eq", `_ = exec.Command("docker", "exec", "--user=root:root", "c", "id")`, true},
+		{"single-glued", `_ = exec.Command("docker", "exec", "-u0", "c", "id")`, true},
+		{"single-glued-root", `_ = exec.Command("docker", "exec", "-uroot", "c", "id")`, true},
+		{"adjacent-peer", `_ = exec.Command("docker", "exec", "-u", "peer", "c", "id")`, false},
+		{"adjacent-1000", `_ = exec.Command("docker", "exec", "--user", "1000:1000", "c", "id")`, false},
+	}
+	for _, tc := range goCases {
+		t.Run("go/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/u_test.go", goFixture("\t"+tc.body))
+			out, _ := f.report()
+			if hasRule(out, "root-user-flag") != tc.want {
+				t.Fatalf("root-user-flag = %v, want %v:\n%s", hasRule(out, "root-user-flag"), tc.want, out)
+			}
+		})
+	}
+}
+
+// TestSudoAfterProgram checks that a sudo-family program reached after another
+// program that runs its operand is reported, while a word that only names data
+// is not.
+func TestSudoAfterProgram(t *testing.T) {
+	shell := []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"setsid", "setsid sudo true", true},
+		{"stdbuf", "stdbuf -oL sudo true", true},
+		{"find-exec", "find . -exec sudo true {} ';'", true},
+		{"grep", "grep sudo f", false},
+		{"echo", "echo sudo", false},
+	}
+	for _, tc := range shell {
+		t.Run("sh/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/s.sh", tc.line+"\n")
+			out, _ := f.report()
+			if hasRule(out, "sudo") != tc.want {
+				t.Fatalf("sudo = %v, want %v:\n%s", hasRule(out, "sudo"), tc.want, out)
+			}
+		})
+	}
+	goCases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"env", `_ = exec.Command("env", "sudo", "true")`, true},
+		{"timeout-table", `_ = []string{"timeout", "5", "sudo", "true"}`, true},
+		{"setsid-table", `_ = []string{"setsid", "sudo", "true"}`, true},
+		{"find-table", `_ = []string{"find", ".", "-exec", "sudo", "true", "{}", ";"}`, true},
+		// A sudo-family word at any position of a Go call's argument list with
+		// another word after it is a finding, as origin/main reports it.
+		{"run-install-script", `_ = runInstallScriptAs(t, "peer", nil, "/", "sudo", "-n", "x")`, true},
+		{"runas-after-account", `_ = syscontainer.RunAs(t, "peer", nil, "sudo", "true")`, true},
+		{"ssh-sudo", `_ = exec.Command("ssh", "h", "sudo", "x")`, true},
+		{"docker-compose-exec-sudo", `_ = exec.Command("docker", "compose", "-f", "f.yaml", "exec", "svc", "sudo", "x")`, true},
+		{"grep", `_ = exec.Command("grep", "sudo", "f")`, true},
+		{"apt-get", `_ = exec.Command("apt-get", "install", "sudo")`, true},
+		// A word that only names data stays accepted in a []string table.
+		{"grep-table", `_ = []string{"grep", "sudo", "f"}`, false},
+		{"apt-get-table", `_ = []string{"apt-get", "install", "sudo"}`, false},
+		// A sudo-prefixed message in a struct table is data, not a command.
+		{"sudo-u-message-table", `_ = []struct{ want string }{{want: "sudo -u bob failed"}}`, false},
+	}
+	for _, tc := range goCases {
+		t.Run("go/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/s_test.go", goFixture("\t"+tc.body))
+			out, _ := f.report()
+			if hasRule(out, "sudo") != tc.want {
+				t.Fatalf("sudo = %v, want %v:\n%s", hasRule(out, "sudo"), tc.want, out)
+			}
+		})
+	}
+	t.Run("dockerfile-package", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/Dockerfile", "FROM debian\nRUN apt-get install -y sudo\n")
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a package named sudo was reported:\n%s", out)
+		}
+	})
+}
+
+// TestSudoInVariable checks that a local variable holding a privilege program
+// is reported only where it runs a command, and that a sudo-prefixed message is
+// data.
+func TestSudoInVariable(t *testing.T) {
+	goCases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"command-arg", "\tname := \"sudo\"\n\t_ = exec.Command(name, \"true\")", true},
+		{"var-decl", "\tvar name = \"sudo\"\n\t_ = exec.Command(name, \"true\")", true},
+		{"script-c", "\tinner := \"sudo \" + \"true\"\n\t_ = exec.Command(\"script\", \"-c\", inner)", true},
+		{"sh-c", "\tinner := \"sudo \" + \"true\"\n\t_ = exec.Command(\"sh\", \"-c\", inner)", true},
+		{"table-sh-c", "\tinner := \"sudo \" + \"true\"\n\t_ = []string{\"sh\", \"-c\", inner}", true},
+		// A variable assigned a privilege program inside a sh -c operand is a
+		// command, as it is in a script file.
+		{"go-sh-c-variable", "\t_ = exec.Command(\"sh\", \"-c\", \"PRIV=sudo; $PRIV true\")", true},
+		// script -qec runs its operand as a shell too, so a Sprintf that builds
+		// the operand is classified like a sh -c script.
+		{"script-qec-sprintf", "\tinner := fmt.Sprintf(\"sudo %s\", \"true\")\n\t_ = exec.Command(\"script\", \"-qec\", inner, \"/dev/null\")", true},
+	}
+	for _, tc := range goCases {
+		t.Run("go/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/v_test.go", goFixture(tc.body))
+			out, _ := f.report()
+			if hasRule(out, "sudo") != tc.want {
+				t.Fatalf("sudo = %v, want %v:\n%s", hasRule(out, "sudo"), tc.want, out)
+			}
+		})
+	}
+
+	t.Run("go/message-data", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/msg_test.go", `package e2e
+
+import (
+	"strings"
+	"testing"
+)
+
+func f(t *testing.T) {
+	msg := "sudo " + "true"
+	if strings.HasSuffix("x", msg) {
+		t.Log("x")
+	}
+	t.Errorf("%s", "sudo -u bob true")
+}
+`)
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a sudo-prefixed message was reported:\n%s", out)
+		}
+	})
+
+	shell := []struct {
+		name string
+		src  string
+		want bool
+	}{
+		{"assigned-upper", "SUDO=sudo\n$SUDO true\n", true},
+		{"expansion-upper", "${SUDO} true\n", true},
+		{"assigned-var", "PRIV=sudo\n$PRIV true\n", true},
+		{"message-arg", "msg=\"sudo true\"\necho \"$msg\"\n", false},
+	}
+	for _, tc := range shell {
+		t.Run("sh/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/v.sh", tc.src)
+			out, _ := f.report()
+			if hasRule(out, "sudo") != tc.want {
+				t.Fatalf("sudo = %v, want %v:\n%s", hasRule(out, "sudo"), tc.want, out)
+			}
+		})
+	}
+
+	t.Run("workflow-variable", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(".github/workflows/x.yml", `name: x
+on: [push]
+jobs:
+  b:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          PRIV=sudo
+          $PRIV true
+`)
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a workflow run block that expands PRIV=sudo was not reported:\n%s", out)
+		}
+	})
+
+	t.Run("dockerfile-variable", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/Dockerfile", "FROM debian\nRUN PRIV=sudo; $PRIV true\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a Dockerfile RUN that expands PRIV=sudo was not reported:\n%s", out)
+		}
+	})
+
+	t.Run("compose-variable", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/compose.yaml", "services:\n  s:\n    image: x\n    command: \"PRIV=sudo; $PRIV true\"\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a compose command that expands PRIV=sudo was not reported:\n%s", out)
+		}
+	})
+
+	// Compose interpolates a single $ itself and gives the shell a $$ as one
+	// literal $, so a privilege program spelled either way still runs.
+	composeEscapes := []struct {
+		name string
+		src  string
+	}{
+		{"double-dollar-program", "services:\n  s:\n    image: x\n    command: \"$$SUDO true\"\n"},
+		{"double-dollar-variable", "services:\n  s:\n    image: x\n    command: \"PRIV=sudo; $$PRIV true\"\n"},
+		{"double-dollar-shell-sequence", "services:\n  s:\n    image: x\n    command: [\"sh\", \"-c\", \"PRIV=sudo; $$PRIV true\"]\n"},
+	}
+	for _, tc := range composeEscapes {
+		t.Run("compose/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/compose.yaml", tc.src)
+			out, _ := f.report()
+			if !hasRule(out, "sudo") {
+				t.Fatalf("a compose command that escapes the dollar of a privilege program was not reported:\n%s", out)
+			}
+		})
+	}
+
+	makeCases := []struct {
+		name string
+		src  string
+	}{
+		// make collapses $$ to one $ before the shell runs the recipe.
+		{"double-dollar", "all:\n\t$$SUDO true\n"},
+		{"assigned-double", "all:\n\tSUDO=sudo; $$SUDO true\n"},
+		// A make variable assigned a privilege program is the program it runs.
+		{"make-var", "SUDO ?= sudo\nall:\n\t$(SUDO) true\n"},
+		{"assigned-other", "all:\n\tPRIV=sudo\n\t$$PRIV true\n"},
+	}
+	for _, tc := range makeCases {
+		t.Run("make/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("build/rules.mk", tc.src)
+			out, _ := f.report()
+			if !hasRule(out, "sudo") {
+				t.Fatalf("a make recipe that runs sudo through a variable was not reported:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestExecDefaultUser checks that an exec naming no account is a finding,
+// unless the account is given or the target is a compose service that runs as
+// an ordinary account.
+func TestExecDefaultUser(t *testing.T) {
+	shell := []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"docker-exec", "docker exec c id", true},
+		{"docker-container-exec", "docker container exec c id", true},
+		{"compose-exec", "docker compose -f f.yaml exec -T svc id", true},
+		{"with-u", "docker exec -u peer c id", false},
+		{"with-user-eq", "docker exec --user=peer c id", false},
+	}
+	for _, tc := range shell {
+		t.Run("sh/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/e.sh", tc.line+"\n")
+			out, _ := f.report()
+			if hasRule(out, "exec-default-user") != tc.want {
+				t.Fatalf("exec-default-user = %v, want %v:\n%s", hasRule(out, "exec-default-user"), tc.want, out)
+			}
+		})
+	}
+	goCases := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"composeArgs", `_ = composeArgs("exec", "-T", service, "id")`, true},
+		{"run", `_ = run("exec", id, "systemctl")`, true},
+		{"append", `_ = append(args, "exec", "-T")`, false},
+		{"with-u", `_ = composeArgs("exec", "-T", "-u", "peer", service, "id")`, false},
+		// A docker exec the Go call runs reaches the same default-user judgment
+		// as a shell exec, whether the word list starts with docker or the call
+		// forwards its arguments after a non-string one.
+		{"command-docker-exec", `_ = exec.Command("docker", "exec", "c", "id")`, true},
+		{"commandcontext-compose-exec", `_ = exec.CommandContext(ctx, "docker", "compose", "-f", "f.yaml", "exec", "-T", "svc", "id")`, true},
+		{"compose-helper", `_ = h.compose(t, "exec", "svc", "id")`, true},
+		{"command-docker-exec-with-u", `_ = exec.Command("docker", "exec", "-u", "peer", "c", "id")`, false},
+	}
+	for _, tc := range goCases {
+		t.Run("go/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/e_test.go", goFixture("\t"+tc.body))
+			out, _ := f.report()
+			if hasRule(out, "exec-default-user") != tc.want {
+				t.Fatalf("exec-default-user = %v, want %v:\n%s", hasRule(out, "exec-default-user"), tc.want, out)
+			}
+		})
+	}
+
+	t.Run("compose-service-nonroot", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/svc.yaml", "services:\n  hosta:\n    image: x\n    user: \"1000:1000\"\n")
+		f.write("test/e2e/case/e_test.go", goFixture("\t_ = composeArgs(\"exec\", \"-T\", \"hosta\", \"id\")"))
+		out, _ := f.report()
+		if hasRule(out, "exec-default-user") {
+			t.Fatalf("an exec into a non-root service was reported:\n%s", out)
+		}
+	})
+	t.Run("image-only-service", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/svc.yaml", "services:\n  imageonly:\n    image: y\n")
+		f.write("test/e2e/case/e_test.go", goFixture("\t_ = composeArgs(\"exec\", \"-T\", \"imageonly\", \"id\")"))
+		out, _ := f.report()
+		if !hasRule(out, "exec-default-user") {
+			t.Fatalf("an exec into an image-only service was not reported:\n%s", out)
+		}
+	})
+	t.Run("compose-interpolated-user", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/svc.yaml", "services:\n  interp:\n    image: x\n    user: \"${RUN_AS}\"\n")
+		f.write("test/e2e/case/e_test.go", goFixture("\t_ = composeArgs(\"exec\", \"-T\", \"interp\", \"id\")"))
+		out, _ := f.report()
+		if !hasRule(out, "exec-default-user") {
+			t.Fatalf("an exec into a service whose user identity is unreadable was not reported:\n%s", out)
+		}
+	})
+	t.Run("compose-service-merge", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/a.yaml", "services:\n  svc:\n    image: x\n    user: \"1000:1000\"\n")
+		f.write("test/e2e/compose/b.yaml", "services:\n  svc:\n    image: y\n")
+		f.write("test/e2e/case/e_test.go", goFixture("\t_ = composeArgs(\"exec\", \"-T\", \"svc\", \"id\")"))
+		out, _ := f.report()
+		if !hasRule(out, "exec-default-user") {
+			t.Fatalf("a service whose other definition is root was counted non-root:\n%s", out)
+		}
+	})
+	t.Run("compose-build-nonroot-user", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/c.yaml", "services:\n  built:\n    build:\n      context: .\n      dockerfile: Dockerfile.built\n")
+		f.write("test/e2e/compose/Dockerfile.built", "FROM debian\nUSER peer\n")
+		f.write("test/e2e/case/e_test.go", goFixture("\t_ = composeArgs(\"exec\", \"-T\", \"built\", \"id\")"))
+		out, _ := f.report()
+		if hasRule(out, "exec-default-user") {
+			t.Fatalf("an exec into a build service whose image ends as an ordinary account was reported:\n%s", out)
+		}
+	})
+}

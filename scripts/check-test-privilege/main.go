@@ -91,6 +91,11 @@ var skipPaths = []string{
 	"node_modules", "docs", "scripts/check-test-privilege",
 }
 
+// execServices records, for every compose service the check scans, whether it
+// runs as an ordinary account. run sets it before scanning so an exec into a
+// known service can be judged.
+var execServices map[string]bool
+
 // networkPrograms are commands that change network configuration or capture
 // packets. They are class N: no marker exempts them.
 var networkPrograms = map[string]bool{
@@ -194,6 +199,12 @@ var shellKeywords = map[string]bool{
 var shellWrappers = map[string]bool{
 	"env": true, "command": true, "exec": true, "nohup": true, "nice": true, "time": true,
 	"xargs": true,
+}
+
+// shellCommandPrograms run their -c operand as a shell command.
+var shellCommandPrograms = map[string]bool{
+	"sh": true, "bash": true, "dash": true, "zsh": true, "ksh": true,
+	"su": true, "runuser": true, "script": true,
 }
 
 // sudoPrograms raise privilege like sudo. A call position or a command word
@@ -363,6 +374,7 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	execServices = collectExecServices(root)
 	var findings []finding
 	var markers []marker
 	goFiles := make(map[string][]string)
@@ -596,6 +608,317 @@ func isCompose(rel string) bool {
 	return strings.Contains(rel, "compose/")
 }
 
+// composeArgFlags are the docker compose global options that take a value.
+var composeArgFlags = map[string]bool{
+	"-f": true, "--file": true, "-p": true, "--project-name": true,
+	"--profile": true, "--env-file": true, "--project-directory": true,
+	"--ansi": true, "--parallel": true,
+}
+
+// collectExecServices maps every compose service in the tree to whether it runs
+// as an ordinary account: it has a non-root user:, or no user and a build whose
+// Dockerfile ends with a non-root USER. An image service without a user is
+// unknown and counts as root. A name in more than one file is non-root only when
+// every definition is.
+func collectExecServices(root string) map[string]bool {
+	services := map[string]bool{}
+	seen := map[string]bool{}
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, relErr := filepath.Rel(root, p)
+		if relErr != nil {
+			return relErr
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel == "." {
+				return nil
+			}
+			if skipPath(rel) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		base := path.Base(rel)
+		if !isCompose(rel) && !strings.HasSuffix(base, ".yaml") && !strings.HasSuffix(base, ".yml") {
+			return nil
+		}
+		data, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return nil
+		}
+		if !isCompose(rel) && !yamlHasServices(data) {
+			return nil
+		}
+		collectComposeServices(services, seen, root, rel, data)
+		return nil
+	})
+	return services
+}
+
+func collectComposeServices(out, seen map[string]bool, root, rel string, data []byte) {
+	var doc yaml.Node
+	if yaml.Unmarshal(data, &doc) != nil {
+		return
+	}
+	services := composeServicesNode(&doc)
+	if services == nil {
+		return
+	}
+	for i := 0; i+1 < len(services.Content); i += 2 {
+		name := services.Content[i].Value
+		svc := services.Content[i+1]
+		if svc.Kind != yaml.MappingNode {
+			continue
+		}
+		nonRoot := serviceRunsNonRoot(root, rel, svc)
+		if seen[name] {
+			out[name] = out[name] && nonRoot
+		} else {
+			out[name] = nonRoot
+			seen[name] = true
+		}
+	}
+}
+
+func composeServicesNode(doc *yaml.Node) *yaml.Node {
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return nil
+	}
+	top := doc.Content[0]
+	for i := 0; i+1 < len(top.Content); i += 2 {
+		if top.Content[i].Value == "services" && top.Content[i+1].Kind == yaml.MappingNode {
+			return top.Content[i+1]
+		}
+	}
+	return nil
+}
+
+func serviceRunsNonRoot(root, rel string, svc *yaml.Node) bool {
+	var user string
+	haveUser := false
+	var build *yaml.Node
+	for i := 0; i+1 < len(svc.Content); i += 2 {
+		key, value := svc.Content[i], svc.Content[i+1]
+		switch key.Value {
+		case "user":
+			user, haveUser = value.Value, true
+		case "build":
+			build = value
+		}
+	}
+	if haveUser {
+		if !composeUserReadable(user) {
+			// An interpolated or otherwise unreadable identity could name root,
+			// so it is not counted non-root.
+			return false
+		}
+		return !composeUserRoot(user)
+	}
+	if build != nil {
+		return buildDockerfileNonRoot(root, rel, build)
+	}
+	return false
+}
+
+func buildDockerfileNonRoot(root, rel string, build *yaml.Node) bool {
+	context := "."
+	dockerfile := "Dockerfile"
+	switch build.Kind {
+	case yaml.ScalarNode:
+		context = build.Value
+	case yaml.MappingNode:
+		for i := 0; i+1 < len(build.Content); i += 2 {
+			switch build.Content[i].Value {
+			case "context":
+				context = build.Content[i+1].Value
+			case "dockerfile":
+				dockerfile = build.Content[i+1].Value
+			}
+		}
+	}
+	dir := filepath.Dir(filepath.Join(root, filepath.FromSlash(rel)))
+	data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(context), filepath.FromSlash(dockerfile)))
+	if err != nil {
+		return false
+	}
+	return finalUserNonRoot(data)
+}
+
+func finalUserNonRoot(data []byte) bool {
+	final := ""
+	for _, ins := range dockerInstructions(splitLines(data)) {
+		if ins.keyword != "USER" {
+			continue
+		}
+		fields := strings.Fields(ins.parts[0].text)
+		if len(fields) > 1 {
+			final = fields[1]
+		} else {
+			final = ""
+		}
+	}
+	return final != "" && composeUserReadable(final) && !composeUserRoot(final)
+}
+
+// composeUserReadable reports whether a user value names an identity the check
+// can read. A value with a make or compose interpolation, such as ${RUN_AS},
+// can name root, so it is not counted as an ordinary account.
+func composeUserReadable(value string) bool {
+	return !strings.ContainsAny(value, "${")
+}
+
+// execServiceNonRoot reports whether name names a compose service every
+// definition of which runs as an ordinary account.
+func execServiceNonRoot(name string) bool {
+	if name == "" {
+		return false
+	}
+	nonRoot, ok := execServices[name]
+	return ok && nonRoot
+}
+
+// shellExecDefaultUser finds a docker exec whose target runs as no named
+// account. It scans from the command position so a docker word that is an
+// argument is not read as a program.
+func shellExecDefaultUser(words []word) (word, bool, bool) {
+	i := dockerAtExecution(words)
+	if i >= len(words) || baseName(words[i].text) != "docker" {
+		return word{}, false, false
+	}
+	return dockerExecTarget(words, i)
+}
+
+// dockerAtExecution returns the first program word, skipping the wrappers,
+// assignments and keywords before it, without consuming docker's own exec.
+func dockerAtExecution(words []word) int {
+	i := 0
+	for i < len(words) {
+		w := words[i].text
+		name := baseName(w)
+		switch {
+		case w == "" || isAssignment(w) || shellKeywords[name]:
+			i++
+		case sudoPrograms[name]:
+			i++
+			i = skipOptions(words, i, sudoArgFlags)
+		case name == "timeout":
+			i++
+			i = skipOptions(words, i, timeoutArgFlags)
+			if i < len(words) && !strings.HasPrefix(words[i].text, "-") {
+				i++
+			}
+		case name == "setsid":
+			i++
+			i = skipOptions(words, i, setsidArgFlags)
+		case name == "stdbuf":
+			i++
+			i = skipOptions(words, i, stdbufArgFlags)
+		case shellWrappers[name]:
+			i++
+			i = skipOptions(words, i, wrapperArgFlags)
+		case name == "nsenter":
+			i++
+			i = skipOptions(words, i, nsenterArgFlags)
+		case name == "ip" && i+2 < len(words) && words[i+1].text == "netns" && words[i+2].text == "exec":
+			i += 3
+			if i < len(words) {
+				i++
+			}
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+// dockerExecTarget parses docker [container] [compose [global options]] exec
+// and returns the target word, whether an account was named, and whether a
+// target was found.
+func dockerExecTarget(words []word, start int) (word, bool, bool) {
+	j := start + 1
+	if j < len(words) && words[j].text == "container" {
+		j++
+	}
+	if j < len(words) && words[j].text == "compose" {
+		j++
+		for j < len(words) && words[j].text != "exec" {
+			if strings.HasPrefix(words[j].text, "-") {
+				if composeArgFlags[words[j].text] && j+1 < len(words) {
+					j += 2
+				} else {
+					j++
+				}
+				continue
+			}
+			return word{}, false, false
+		}
+	}
+	if j >= len(words) || words[j].text != "exec" {
+		return word{}, false, false
+	}
+	return execTargetAfter(words, j+1)
+}
+
+// goExecDefaultUser reads a Go command word list that runs an exec: one whose
+// first string word is exec, or one that begins with docker [container]
+// [compose] exec. A leading non-string argument, such as the context of
+// CommandContext or the testing handle of a compose helper, occupies a word
+// with empty text and is skipped.
+func goExecDefaultUser(words []word) (word, bool, bool) {
+	i := 0
+	for i < len(words) && words[i].text == "" {
+		i++
+	}
+	if i >= len(words) {
+		return word{}, false, false
+	}
+	switch words[i].text {
+	case "exec":
+		return execTargetAfter(words, i+1)
+	case "docker":
+		return dockerExecTarget(words, i)
+	}
+	return word{}, false, false
+}
+
+// execTargetAfter reads the options of an exec, returning the target word,
+// whether a -u or --user account was named, and whether a target was found.
+func execTargetAfter(words []word, k int) (word, bool, bool) {
+	hasUser := false
+	for k < len(words) {
+		text := words[k].text
+		switch {
+		case text == "-u" || text == "--user":
+			hasUser = true
+			k += 2
+			continue
+		case strings.HasPrefix(text, "--user=") || isGluedUserFlag(text):
+			hasUser = true
+			k++
+			continue
+		case strings.HasPrefix(text, "-"):
+			if (dockerArgFlags[text] || composeArgFlags[text]) && k+1 < len(words) {
+				k += 2
+			} else {
+				k++
+			}
+			continue
+		default:
+			return words[k], hasUser, true
+		}
+	}
+	return word{}, hasUser, false
+}
+
+// isGluedUserFlag reports a -uVALUE word.
+func isGluedUserFlag(word string) bool {
+	_, ok := gluedUserValue(word)
+	return ok
+}
+
 // scanGo checks one Go file. The AST keeps data literals such as a fake sudo
 // path or an expected output string from counting as an execution.
 func scanGo(rel string, data []byte, reqs map[string]bool) ([]finding, []marker, error) {
@@ -655,6 +978,7 @@ func scanGo(rel string, data []byte, reqs map[string]bool) ([]finding, []marker,
 		return true
 	})
 	s.checkTestMainGuards(file)
+	s.checkVariableSudos(file)
 	s.checkSprintfScripts(file)
 	s.markers = goMarkers(fset, rel, file, splitLines(data))
 	return s.findings, s.markers, nil
@@ -781,7 +1105,11 @@ func (s *goScanner) scanFlagLiterals(file *ast.File) {
 			s.add(lit.Pos(), "sysctl-flag", "--sysctl")
 		case strings.HasPrefix(value, "--cap-add="):
 			s.addCapability(s.fset.Position(lit.Pos()).Line, strings.TrimPrefix(value, "--cap-add="))
-		case value == "--user=root" || value == "--user=0":
+		case strings.HasPrefix(value, "--user="):
+			if composeUserRoot(strings.TrimPrefix(value, "--user=")) {
+				s.add(lit.Pos(), "root-user-flag", value)
+			}
+		case isRootGluedUser(value):
 			s.add(lit.Pos(), "root-user-flag", value)
 		}
 		return true
@@ -817,7 +1145,7 @@ func (s *goScanner) scanAdjacentFlags(file *ast.File) {
 				s.addCapability(line, next)
 			case flag == "--network" && next == "host":
 				s.addLine(line, "network-mode-host", "--network host")
-			case (flag == "-u" || flag == "--user") && (next == "root" || next == "0"):
+			case (flag == "-u" || flag == "--user") && composeUserRoot(next):
 				s.addLine(line, "root-user-flag", flag+" "+next)
 			}
 		}
@@ -861,6 +1189,7 @@ func (s *goScanner) checkStringSlice(lit *ast.CompositeLit) {
 	if len(words) == 0 {
 		return
 	}
+	s.checkGoExecDefaultUser(words)
 	for _, h := range classify(words, cmdExec) {
 		s.addLine(h.line, h.rule, h.text)
 	}
@@ -878,6 +1207,7 @@ func (s *goScanner) checkStringSliceTable(lit *ast.CompositeLit) {
 		if len(words) == 0 {
 			continue
 		}
+		s.checkGoExecDefaultUser(words)
 		for _, h := range classify(words, cmdExec) {
 			s.addLine(h.line, h.rule, h.text)
 		}
@@ -936,8 +1266,21 @@ func (s *goScanner) checkCall(call *ast.CallExpr) {
 	if isSubtestRegistration(call) || isDataCall(call) {
 		return
 	}
+	if name != "append" {
+		s.checkGoExecDefaultUser(words)
+	}
 	s.checkCommandWords(words, execCallNames[name], call.Ellipsis.IsValid())
 	s.checkScripts(words)
+}
+
+// checkGoExecDefaultUser reports a Go exec word list that names no account and
+// targets no known non-root compose service.
+func (s *goScanner) checkGoExecDefaultUser(words []word) {
+	target, hasUser, found := goExecDefaultUser(words)
+	if !found || hasUser || execServiceNonRoot(target.text) {
+		return
+	}
+	s.addLine(target.line, "exec-default-user", "exec without -u")
 }
 
 // isSubtestRegistration reports a call with exactly two arguments, a string
@@ -985,13 +1328,25 @@ func isDataCall(call *ast.CallExpr) bool {
 // when another argument follows, or as an exec call's last argument. A
 // standalone route counts in execution position with a mutating verb after it.
 func (s *goScanner) checkCommandWords(words []word, callIsExec, variadic bool) {
+	// A sudo-family program counts where it runs a command. The walk finds one
+	// reached after a wrapper; in a Go call's argument list it also counts at
+	// any position with another word after it, as origin/main reports it, so a
+	// sudo after an account such as RunAs(t, "peer", nil, "sudo", "true") is
+	// found. A duplicate from both rules collapses in dedupe.
+	for _, w := range sudoAtExecution(words, callIsExec) {
+		s.addLine(w.line, "sudo", baseName(w.text))
+	}
+	for i, w := range words {
+		name := baseName(w.text)
+		if sudoPrograms[name] && (i+1 < len(words) || callIsExec || variadic) {
+			s.addLine(w.line, "sudo", name)
+		}
+	}
 	start := commandStart(words)
 	for i, w := range words {
 		name := baseName(w.text)
 		follows := i+1 < len(words) || variadic
 		switch {
-		case sudoPrograms[name] && (follows || callIsExec):
-			s.addLine(w.line, "sudo", name)
 		case name == "ip":
 			if sub, ok := ipMutation(words[i+1:]); ok {
 				s.addLine(w.line, "ip-network-change", sub)
@@ -1089,17 +1444,22 @@ func (s *goScanner) checkWords(words []word, mode position) {
 // forbidden command inside /bin/sh -c or sh -ec is found.
 func (s *goScanner) checkScripts(words []word) {
 	for i := range len(words) {
-		if base := baseName(words[i].text); base != "sh" && base != "bash" {
+		if base := baseName(words[i].text); !shellCommandPrograms[base] {
 			continue
 		}
 		for j := i + 1; j < len(words); j++ {
 			w := words[j].text
 			if strings.HasPrefix(w, "-") {
 				if strings.Contains(w, "c") && j+1 < len(words) {
+					priv := map[string]bool{}
 					for _, cmd := range tokenize(words[j+1].text, constantLine(words[j+1].line)) {
 						for _, h := range classify(cmd, cmdText) {
 							s.addLine(h.line, h.rule, h.text)
 						}
+						if pw, ok := privExpansionAtCommand(cmd, priv); ok {
+							s.addLine(pw.line, "sudo", pw.text)
+						}
+						shellRecordPrivAssignments(cmd, priv)
 					}
 					return
 				}
@@ -1171,6 +1531,9 @@ func classify(words []word, mode position) []hit {
 			add(words[j], "sudo", name)
 		}
 	}
+	if target, hasUser, found := shellExecDefaultUser(words); found && !hasUser && !execServiceNonRoot(target.text) {
+		add(target, "exec-default-user", "exec without -u")
+	}
 	if i < len(words) {
 		prog := words[i]
 		name := baseName(prog.text)
@@ -1194,6 +1557,12 @@ func classify(words []word, mode position) []hit {
 				}
 			}
 		}
+		if privilegeExpansion(prog.text) {
+			add(prog, "sudo", prog.text)
+		}
+		if name == "find" {
+			classifyFindOperands(words[i:], mode, add)
+		}
 		classifyShellScript(words[i:], add)
 	}
 	classifyFlags(words, add)
@@ -1206,17 +1575,22 @@ func classifyShellScript(words []word, add func(word, string, string)) {
 		return
 	}
 	base := baseName(words[0].text)
-	if base != "sh" && base != "bash" {
+	if !shellCommandPrograms[base] {
 		return
 	}
 	for j := 1; j < len(words); j++ {
 		w := words[j].text
 		if strings.HasPrefix(w, "-") {
 			if strings.Contains(w, "c") && j+1 < len(words) {
+				priv := map[string]bool{}
 				for _, cmd := range tokenize(words[j+1].text, constantLine(words[j+1].line)) {
 					for _, h := range classify(cmd, cmdText) {
 						add(word{text: h.text, line: h.line}, h.rule, h.text)
 					}
+					if pw, ok := privExpansionAtCommand(cmd, priv); ok {
+						add(pw, "sudo", pw.text)
+					}
+					shellRecordPrivAssignments(cmd, priv)
 				}
 				return
 			}
@@ -1224,6 +1598,56 @@ func classifyShellScript(words []word, add func(word, string, string)) {
 		}
 		return
 	}
+}
+
+// classifyFindOperands classifies the command after find's -exec, -execdir or
+// -ok.
+func classifyFindOperands(words []word, mode position, add func(word, string, string)) {
+	for j := 1; j < len(words); j++ {
+		switch words[j].text {
+		case "-exec", "-execdir", "-ok":
+			for _, h := range classify(words[j+1:], mode) {
+				add(word{text: h.text, line: h.line}, h.rule, h.text)
+			}
+		}
+	}
+}
+
+// privilegeExpansion reports a parameter expansion at command position whose
+// variable is SUDO or DOAS, any case.
+func privilegeExpansion(word string) bool {
+	name, ok := parameterName(word)
+	if !ok {
+		return false
+	}
+	switch strings.ToUpper(name) {
+	case "SUDO", "DOAS":
+		return true
+	}
+	return false
+}
+
+// parameterName returns the variable a $NAME or ${NAME} word expands.
+func parameterName(word string) (string, bool) {
+	if !strings.HasPrefix(word, "$") {
+		return "", false
+	}
+	rest := word[1:]
+	if strings.HasPrefix(rest, "{") && strings.HasSuffix(rest, "}") {
+		rest = rest[1 : len(rest)-1]
+	}
+	if rest == "" {
+		return "", false
+	}
+	for i, r := range rest {
+		switch {
+		case r == '_' || r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z':
+		case i > 0 && r >= '0' && r <= '9':
+		default:
+			return "", false
+		}
+	}
+	return rest, true
 }
 
 // classifyFlags reports container flags wherever they appear in a command.
@@ -1243,10 +1667,13 @@ func classifyFlags(words []word, add func(word, string, string)) {
 		case strings.HasPrefix(w.text, "--cap-add="):
 			name := strings.TrimPrefix(w.text, "--cap-add=")
 			add(w, capRule(name), name)
-		case w.text == "--user=root" || w.text == "--user=0":
+		case strings.HasPrefix(w.text, "--user="):
+			if composeUserRoot(strings.TrimPrefix(w.text, "--user=")) {
+				add(w, "root-user-flag", w.text)
+			}
+		case isRootGluedUser(w.text):
 			add(w, "root-user-flag", w.text)
-		case (w.text == "-u" || w.text == "--user") && j+1 < len(words) &&
-			(words[j+1].text == "root" || words[j+1].text == "0"):
+		case (w.text == "-u" || w.text == "--user") && j+1 < len(words) && composeUserRoot(words[j+1].text):
 			add(w, "root-user-flag", w.text+" "+words[j+1].text)
 		}
 		if strings.Contains(w.text, "/proc/sys/net") && writtenAt(words, j) {
@@ -1322,6 +1749,12 @@ func commandStart(words []word) int {
 			if i < len(words) && !strings.HasPrefix(words[i].text, "-") {
 				i++
 			}
+		case name == "setsid":
+			i++
+			i = skipOptions(words, i, setsidArgFlags)
+		case name == "stdbuf":
+			i++
+			i = skipOptions(words, i, stdbufArgFlags)
 		case shellWrappers[name]:
 			i++
 			i = skipOptions(words, i, wrapperArgFlags)
@@ -1339,6 +1772,70 @@ func commandStart(words []word) int {
 		}
 	}
 	return i
+}
+
+// sudoAtExecution returns the sudo-family program words that run a command,
+// walking past the programs that run their operand. A sudo word needs a word
+// after it, or an exec call, to be a command rather than a data argument.
+func sudoAtExecution(words []word, callIsExec bool) []word {
+	var out []word
+	i := 0
+	for i < len(words) {
+		w := words[i]
+		name := baseName(w.text)
+		switch {
+		case w.text == "" || isAssignment(w.text) || shellKeywords[name]:
+			i++
+		case sudoPrograms[name]:
+			if i+1 < len(words) || callIsExec {
+				out = append(out, w)
+			}
+			i++
+			i = skipOptions(words, i, sudoArgFlags)
+		case name == "timeout":
+			i++
+			i = skipOptions(words, i, timeoutArgFlags)
+			if i < len(words) && !strings.HasPrefix(words[i].text, "-") {
+				i++
+			}
+		case name == "setsid":
+			i++
+			i = skipOptions(words, i, setsidArgFlags)
+		case name == "stdbuf":
+			i++
+			i = skipOptions(words, i, stdbufArgFlags)
+		case shellWrappers[name]:
+			i++
+			i = skipOptions(words, i, wrapperArgFlags)
+		case name == "nsenter":
+			i++
+			i = skipOptions(words, i, nsenterArgFlags)
+		case name == "docker":
+			i = skipDockerExec(words, i)
+		case name == "ip" && i+2 < len(words) && words[i+1].text == "netns" && words[i+2].text == "exec":
+			i += 3
+			if i < len(words) {
+				i++
+			}
+		case name == "find":
+			return append(out, findSudos(words[i+1:], callIsExec)...)
+		default:
+			return out
+		}
+	}
+	return out
+}
+
+// findSudos returns the sudo-family words after find's -exec, -execdir or -ok.
+func findSudos(words []word, callIsExec bool) []word {
+	var out []word
+	for j := 0; j < len(words); j++ {
+		switch words[j].text {
+		case "-exec", "-execdir", "-ok":
+			out = append(out, sudoAtExecution(words[j+1:], callIsExec)...)
+		}
+	}
+	return out
 }
 
 // skipOptions skips a run of flags, consuming the next word for a flag that
@@ -1393,6 +1890,15 @@ var setprivArgFlags = map[string]bool{
 	"--reuid": true, "--regid": true, "--ruid": true, "--rgid": true,
 	"--groups": true, "--inh-caps": true, "--ambient-caps": true,
 	"--bounding-set": true, "--selinux-label": true, "--apparmor-profile": true,
+}
+
+// setsid takes no option with a separate value.
+var setsidArgFlags = map[string]bool{}
+
+// stdbuf's -i, -o and -e take a size or mode.
+var stdbufArgFlags = map[string]bool{
+	"-i": true, "--input": true, "-o": true, "--output": true,
+	"-e": true, "--error": true,
 }
 
 var wrapperArgFlags = map[string]bool{
@@ -2043,6 +2549,138 @@ func unquote(lit *ast.BasicLit) string {
 	return value
 }
 
+// checkVariableSudos reports a local string variable that holds a privilege
+// program where it runs a command: as an argument of an exec call, or as the
+// script operand of a -c option. Anywhere else the value is data.
+func (s *goScanner) checkVariableSudos(file *ast.File) {
+	ast.Inspect(file, func(n ast.Node) bool {
+		var body *ast.BlockStmt
+		switch fn := n.(type) {
+		case *ast.FuncDecl:
+			body = fn.Body
+		case *ast.FuncLit:
+			body = fn.Body
+		default:
+			return true
+		}
+		if body != nil {
+			s.checkFunctionVariableSudos(body)
+		}
+		return true
+	})
+}
+
+func (s *goScanner) checkFunctionVariableSudos(body *ast.BlockStmt) {
+	vars := map[string]string{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			if len(x.Lhs) != 1 || len(x.Rhs) != 1 {
+				return true
+			}
+			id, ok := x.Lhs[0].(*ast.Ident)
+			if !ok {
+				return true
+			}
+			if word, ok := sudoFirstWord(x.Rhs[0]); ok {
+				vars[id.Name] = word
+			}
+		case *ast.DeclStmt:
+			gen, ok := x.Decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				return true
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok || len(vs.Names) != 1 || len(vs.Values) != 1 {
+					continue
+				}
+				if word, ok := sudoFirstWord(vs.Values[0]); ok {
+					vars[vs.Names[0].Name] = word
+				}
+			}
+		}
+		return true
+	})
+	if len(vars) == 0 {
+		return
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.CallExpr:
+			s.checkVariableCall(x, vars)
+		case *ast.CompositeLit:
+			s.checkVariableScriptExprs(x.Elts, vars)
+		}
+		return true
+	})
+}
+
+// checkVariableCall reports a privilege-program variable passed to an exec call
+// and, for any call, as a -c script operand.
+func (s *goScanner) checkVariableCall(call *ast.CallExpr, vars map[string]string) {
+	name := callName(call.Fun)
+	if name == "append" {
+		return
+	}
+	if execCallNames[name] {
+		for _, arg := range call.Args {
+			if id, ok := arg.(*ast.Ident); ok {
+				if word, ok := vars[id.Name]; ok {
+					s.addLine(s.fset.Position(id.Pos()).Line, "sudo", word)
+				}
+			}
+		}
+	}
+	s.checkVariableScriptExprs(call.Args, vars)
+}
+
+// checkVariableScriptExprs reports a privilege-program variable used as the
+// operand of a shell's -c option in an argument or []string literal.
+func (s *goScanner) checkVariableScriptExprs(exprs []ast.Expr, vars map[string]string) {
+	for i := 0; i+1 < len(exprs); i++ {
+		prog, ok := stringValue(exprs[i])
+		if !ok || !shellCommandPrograms[baseName(prog)] {
+			continue
+		}
+		for j := i + 1; j+1 < len(exprs); j++ {
+			flag, ok := stringValue(exprs[j])
+			if !ok || !strings.HasPrefix(flag, "-") {
+				break
+			}
+			if strings.Contains(flag, "c") {
+				if id, ok := exprs[j+1].(*ast.Ident); ok {
+					if word, ok := vars[id.Name]; ok {
+						s.addLine(s.fset.Position(id.Pos()).Line, "sudo", word)
+					}
+				}
+				break
+			}
+		}
+	}
+}
+
+// sudoFirstWord returns the first word of a string literal, or of a
+// concatenation that starts with one, when that word is a privilege program.
+func sudoFirstWord(e ast.Expr) (string, bool) {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind == token.STRING {
+			fields := strings.Fields(unquote(x))
+			if len(fields) > 0 && sudoPrograms[baseName(fields[0])] {
+				return baseName(fields[0]), true
+			}
+		}
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			return sudoFirstWord(x.X)
+		}
+	case *ast.ParenExpr:
+		return sudoFirstWord(x.X)
+	}
+	return "", false
+}
+
 // checkSprintfScripts classifies a Sprintf format string only when its result
 // reaches a sh or bash -c argument, directly or through a local variable of the
 // same function. A format string used as a message names no command.
@@ -2137,14 +2775,15 @@ func (s *goScanner) classifyScriptExpr(e ast.Expr, formats map[string]ast.Expr) 
 	}
 }
 
-// isShellLiteral reports whether an expression is a sh or bash program name.
+// isShellLiteral reports whether an expression is a program name that runs a -c
+// operand as a shell command through script(1): sh, bash or script.
 func isShellLiteral(e ast.Expr) bool {
 	v, ok := stringValue(e)
 	if !ok {
 		return false
 	}
 	base := baseName(v)
-	return base == "sh" || base == "bash"
+	return base == "sh" || base == "bash" || base == "script"
 }
 
 func stringValue(e ast.Expr) (string, bool) {
@@ -2168,8 +2807,13 @@ func scanWorkflow(rel string, data []byte) ([]finding, []marker, error) {
 	lines := splitLines(data)
 	var findings []finding
 	for _, block := range runBlocks(&doc, lines) {
+		priv := map[string]bool{}
 		for _, cmd := range tokenizeLines(block) {
 			cmdFindings := textFindings(rel, cmd)
+			if w, ok := privExpansionAtCommand(cmd, priv); ok {
+				cmdFindings = append(cmdFindings, finding{File: rel, Line: w.line, Class: 'R', Rule: "sudo", Text: w.text})
+			}
+			shellRecordPrivAssignments(cmd, priv)
 			if base, ok := acceptedLaunch(cmd); ok {
 				// The launch replaces only the sudo finding of the command; a
 				// network change or a container flag on the same line stays a
@@ -2551,20 +3195,18 @@ func scanCompose(rel string, data []byte) ([]finding, []marker, error) {
 
 // composeCommand classifies a command, entrypoint or healthcheck test value.
 // A scalar is tokenized as a shell line; a sequence is one argv, with a CMD or
-// CMD-SHELL prefix that names the healthcheck form removed.
+// CMD-SHELL prefix that names the healthcheck form removed. Compose interpolates
+// a single $ itself and hands the shell a $$ as one literal $, so the text is
+// folded the way the shell receives it before it is read.
 func composeCommand(rel string, value *yaml.Node) []finding {
 	switch value.Kind {
 	case yaml.ScalarNode:
-		var out []finding
-		for _, cmd := range tokenize(value.Value, constantLine(value.Line)) {
-			out = append(out, textFindings(rel, cmd)...)
-		}
-		return out
+		return shellTextFindings(rel, tokenize(foldComposeDollars(value.Value), constantLine(value.Line)))
 	case yaml.SequenceNode:
 		var words []word
 		for _, item := range value.Content {
 			if item.Kind == yaml.ScalarNode {
-				words = append(words, word{text: item.Value, line: item.Line})
+				words = append(words, word{text: foldComposeDollars(item.Value), line: item.Line})
 			}
 		}
 		if len(words) == 0 {
@@ -2572,13 +3214,11 @@ func composeCommand(rel string, value *yaml.Node) []finding {
 		}
 		switch words[0].text {
 		case "CMD-SHELL":
-			var out []finding
+			var cmds [][]word
 			for _, w := range words[1:] {
-				for _, cmd := range tokenize(w.text, constantLine(w.line)) {
-					out = append(out, textFindings(rel, cmd)...)
-				}
+				cmds = append(cmds, tokenize(w.text, constantLine(w.line))...)
 			}
-			return out
+			return shellTextFindings(rel, cmds)
 		case "CMD":
 			words = words[1:]
 		}
@@ -2589,6 +3229,11 @@ func composeCommand(rel string, value *yaml.Node) []finding {
 		return out
 	}
 	return nil
+}
+
+// foldComposeDollars turns a $$ into the one literal $ compose hands the shell.
+func foldComposeDollars(value string) string {
+	return strings.ReplaceAll(value, "$$", "$")
 }
 
 // composeCapabilities calls fn for every capability in a cap_add value, which
@@ -2619,6 +3264,20 @@ func composeUserRoot(value string) bool {
 	return false
 }
 
+// isRootGluedUser reports a glued root user value such as -u0 or -uroot.
+func isRootGluedUser(word string) bool {
+	value, ok := gluedUserValue(word)
+	return ok && composeUserRoot(value)
+}
+
+// gluedUserValue returns the value a -uVALUE or -u=VALUE word carries.
+func gluedUserValue(word string) (string, bool) {
+	if !strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "--") || len(word) <= 2 {
+		return "", false
+	}
+	return strings.TrimPrefix(word[2:], "="), true
+}
+
 // scanDockerfile checks the image's final USER and a package install of a
 // capture or network tool. Only the last USER instruction decides the identity
 // the image runs as; a build that switches to root and back leaves the image
@@ -2643,6 +3302,7 @@ func scanDockerfile(rel string, data []byte) ([]finding, []marker, error) {
 		case "RUN":
 			parts := stripInstruction(ins.parts)
 			commands := tokenizeLines(parts)
+			priv := map[string]bool{}
 			for _, cmd := range commands {
 				install := packageInstall(cmd)
 				for _, f := range textFindings(rel, cmd) {
@@ -2653,6 +3313,10 @@ func scanDockerfile(rel string, data []byte) ([]finding, []marker, error) {
 					}
 					findings = append(findings, f)
 				}
+				if w, ok := privExpansionAtCommand(cmd, priv); ok {
+					findings = append(findings, finding{File: rel, Line: w.line, Class: 'R', Rule: "sudo", Text: w.text})
+				}
+				shellRecordPrivAssignments(cmd, priv)
 				findings = append(findings, dockerPackages(rel, cmd)...)
 			}
 		}
@@ -2780,6 +3444,7 @@ func containsWord(words []word, want string) bool {
 // targets. A message printed by echo is not a command the policy covers.
 func scanMakefile(rel string, data []byte) ([]finding, []marker, error) {
 	lines := splitLines(data)
+	vars := makefilePrivVars(data)
 	allTargets := strings.HasPrefix(rel, "test/")
 	var findings []finding
 	var parts []physicalLine
@@ -2789,9 +3454,11 @@ func scanMakefile(rel string, data []byte) ([]finding, []marker, error) {
 		if len(parts) == 0 {
 			return
 		}
-		for _, cmd := range tokenizeLines(parts) {
-			findings = append(findings, textFindings(rel, cmd)...)
+		expanded := make([]physicalLine, len(parts))
+		for i, part := range parts {
+			expanded[i] = physicalLine{line: part.line, text: expandMakeRecipe(part.text, vars)}
 		}
+		findings = append(findings, shellTextFindings(rel, tokenizeLines(expanded))...)
 		parts = nil
 	}
 	for i, line := range lines {
@@ -2814,6 +3481,42 @@ func scanMakefile(rel string, data []byte) ([]finding, []marker, error) {
 	return findings, textMarkers(rel, lines), nil
 }
 
+// makeVarAssign matches a make variable assignment outside a recipe: the name,
+// the assignment operator and the value.
+var makeVarAssign = regexp.MustCompile(`^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*(:::=|::=|:=|\?=|\+=|=)[ \t]*(.*)$`)
+
+// makefilePrivVars returns the make variables a file assigns a privilege
+// program to, such as SUDO ?= sudo, so a recipe that expands $(SUDO) at command
+// position is read as the program it runs.
+func makefilePrivVars(data []byte) map[string]string {
+	out := map[string]string{}
+	for _, line := range splitLines(data) {
+		if strings.HasPrefix(line, "\t") {
+			continue
+		}
+		m := makeVarAssign.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		fields := strings.Fields(m[3])
+		if len(fields) > 0 && sudoPrograms[baseName(fields[0])] {
+			out[m[1]] = baseName(fields[0])
+		}
+	}
+	return out
+}
+
+// expandMakeRecipe turns a recipe line into the shell text make hands it: a
+// $(NAME) or ${NAME} of a privilege variable becomes its program, and a $$ that
+// make collapses to one $ becomes that one $, so $$SUDO reads as $SUDO.
+func expandMakeRecipe(line string, vars map[string]string) string {
+	for name, value := range vars {
+		line = strings.ReplaceAll(line, "$("+name+")", value)
+		line = strings.ReplaceAll(line, "${"+name+"}", value)
+	}
+	return strings.ReplaceAll(line, "$$", "$")
+}
+
 // scanShell checks a shell script.
 func scanShell(rel string, data []byte) ([]finding, []marker, error) {
 	lines := splitLines(data)
@@ -2821,11 +3524,56 @@ func scanShell(rel string, data []byte) ([]finding, []marker, error) {
 	for i, line := range lines {
 		parts[i] = physicalLine{line: i + 1, text: line}
 	}
-	var findings []finding
-	for _, cmd := range tokenizeLines(parts) {
-		findings = append(findings, textFindings(rel, cmd)...)
-	}
+	findings := shellTextFindings(rel, tokenizeLines(parts))
 	return findings, textMarkers(rel, lines), nil
+}
+
+// shellTextFindings classifies tokenized shell commands, carrying the map of
+// variables an earlier command in the same text assigned a privilege program to,
+// so `PRIV=sudo; $PRIV true` is reported wherever shell text is scanned.
+func shellTextFindings(rel string, cmds [][]word) []finding {
+	var findings []finding
+	priv := map[string]bool{}
+	for _, cmd := range cmds {
+		findings = append(findings, textFindings(rel, cmd)...)
+		if w, ok := privExpansionAtCommand(cmd, priv); ok {
+			findings = append(findings, finding{File: rel, Line: w.line, Class: 'R', Rule: "sudo", Text: w.text})
+		}
+		shellRecordPrivAssignments(cmd, priv)
+	}
+	return findings
+}
+
+// privExpansionAtCommand returns the command word when it expands a variable
+// that an earlier assignment in the same file set to a privilege program.
+func privExpansionAtCommand(cmd []word, priv map[string]bool) (word, bool) {
+	i := commandStart(cmd)
+	if i >= len(cmd) {
+		return word{}, false
+	}
+	name, ok := parameterName(cmd[i].text)
+	if !ok || !priv[name] {
+		return word{}, false
+	}
+	return cmd[i], true
+}
+
+// shellRecordPrivAssignments records a variable a command assigns a privilege
+// program to, such as PRIV=sudo.
+func shellRecordPrivAssignments(cmd []word, priv map[string]bool) {
+	for _, w := range cmd {
+		if !isAssignment(w.text) {
+			continue
+		}
+		eq := strings.IndexByte(w.text, '=')
+		if eq <= 0 {
+			continue
+		}
+		fields := strings.Fields(w.text[eq+1:])
+		if len(fields) > 0 && sudoPrograms[baseName(fields[0])] {
+			priv[w.text[:eq]] = true
+		}
+	}
 }
 
 func textFindings(rel string, cmd []word) []finding {
