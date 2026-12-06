@@ -176,7 +176,12 @@ func TestTopicAssemblerRetainsRosterOnDown(t *testing.T) {
 		return len(deps.Topics.RemoteMembers(remoteFP)) > 0
 	})
 
-	ours.Close()
+	// Close the peer's link, not ours: Close stops the local notifier, which
+	// discards every event it has not delivered yet, so a down event posted
+	// while ours shuts down arrives only when the notifier happens to win the
+	// race. The peer closing ends the connection while ours keeps running, so
+	// the down callback is delivered before this test waits for it.
+	remote.Close()
 	select {
 	case <-down:
 	case <-time.After(eventTimeout):
