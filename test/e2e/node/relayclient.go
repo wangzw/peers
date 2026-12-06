@@ -49,6 +49,9 @@ type RelayClientRequest struct {
 	// Raw, when set, is written as is instead of a request, for what no HTTP
 	// client would send.
 	Raw []byte
+	// KeepOpen keeps the connection open after the answer instead of closing
+	// it; RelayClientClose closes it.
+	KeepOpen bool
 }
 
 // RelayClientOpenSpec describes one leg the scripted relay client opens.
@@ -58,18 +61,42 @@ type RelayClientOpenSpec struct {
 	Identity string
 	// Addr is the relay's canonical address.
 	Addr string
-	// Kind is "register", "dial", "accept", "request" or "none".
+	// Kind is "register", "dial", "accept", "decline", "connect", "nonce",
+	// "replay", "request" or "none".
 	Kind string
 	// APIKey is the relay API key presented by the leg's requests; empty
 	// presents none.
 	APIKey string
+	// ALPN lists the protocols the leg offers in TLS; empty offers http/1.1.
+	ALPN []string
 	// ClaimedID is the rendezvous id a Register claims instead of the one
 	// derived from the identity; empty derives it.
 	ClaimedID string
 	// DialID is the rendezvous id a Dial names.
 	DialID string
-	// AcceptID is the dial id an Accept answers.
+	// AcceptID is the dial id an Accept or Decline answers.
 	AcceptID string
+	// DeclineReason is the reason a Decline states; empty states busy.
+	DeclineReason string
+	// NoData stops a Dial after its token answer without opening the data
+	// connection; the answer kind is "dialed".
+	NoData bool
+	// PublicKey is the public key a Register presents instead of the
+	// identity's, as raw bytes; empty presents the identity's. The leg signs
+	// with the identity it names.
+	PublicKey []byte
+	// Nonce is the nonce a Register presents instead of one it obtains, as
+	// base64url; empty obtains one.
+	Nonce string
+	// RecordRegistration asks a Register to record the registration request
+	// it sends.
+	RecordRegistration bool
+	// Replay is a registration request body a Replay leg posts as given.
+	Replay []byte
+	// EndpointURL is the data-plane endpoint a Connect leg opens.
+	EndpointURL string
+	// Token is the relay token a Connect leg presents; empty presents none.
+	Token string
 	// AutoAccept answers every dial event on a registration leg with an accept
 	// leg.
 	AutoAccept bool
@@ -101,6 +128,18 @@ type RelayClientAnswer struct {
 	Status int
 	// Limit, Cause and CanonicalAddress are the refusal's fields.
 	Limit, Cause, CanonicalAddress string
+	// Header is the answer's headers.
+	Header map[string][]string
+	// Body is the answer's body, up to 64 KiB.
+	Body []byte
+	// Token is the relay token a Dial or Accept answer granted.
+	Token string
+	// Endpoints are the data-plane endpoints a Dial or Accept answer offered.
+	Endpoints []relayproto.Endpoint
+	// DialID is the dial id a Dial answer stated.
+	DialID string
+	// Nonce is the nonce a Nonce leg obtained.
+	Nonce string
 }
 
 // RelayClientOpenResult reports one opened leg.
@@ -150,6 +189,18 @@ type RelayClientEventsResult struct {
 	Closed bool
 	// ClosedAt is when the leg closed; zero while it is open.
 	ClosedAt time.Time
+	// CloseCode and CloseReason are the close a data connection received; zero
+	// and empty while it has received none.
+	CloseCode   uint16
+	CloseReason string
+}
+
+// RelayClientSecrets reports every relay token and nonce a leg received.
+type RelayClientSecrets struct {
+	// Tokens are the relay tokens, in the order they were granted.
+	Tokens []string
+	// Nonces are the nonces, in the order they were obtained.
+	Nonces []string
 }
 
 // RelayClientStats reports the bytes a leg wrote and read with the first and
@@ -163,6 +214,11 @@ type RelayClientStats struct {
 	FirstWrite, LastWrite time.Time
 	// FirstRead and LastRead bound the reads; zero when none happened.
 	FirstRead, LastRead time.Time
+	// Keepalives is the number of keepalives the relay answered.
+	Keepalives int
+	// LastKeepaliveStatus is the status of the latest keepalive answer; zero
+	// while none was answered.
+	LastKeepaliveStatus int
 }
 
 type relayClientIdentity struct {
@@ -202,6 +258,16 @@ type relayClientLeg struct {
 	lastWrite      time.Time
 	firstRead      time.Time
 	lastRead       time.Time
+	tokens         []string
+	nonces         []string
+	registration   []byte
+	pongs          int
+	closeCode      uint16
+	closeReason    string
+	keepaliveStop  chan struct{}
+
+	keepalives          int
+	lastKeepaliveStatus int
 }
 
 // RelayClientIdentity creates or returns a named Ed25519 identity on the node
@@ -262,9 +328,13 @@ func (a *Agent) openRelayClientLeg(spec RelayClientOpenSpec) RelayClientOpenResu
 		a.tb.Fatalf("node: a relay client leg needs an address")
 	}
 	switch spec.Kind {
-	case "none", "register", "dial", "accept", "request":
+	case "none", "register", "dial", "accept", "decline", "connect", "nonce", "replay", "request":
 	default:
 		a.tb.Fatalf("node: unknown relay client leg kind %q", spec.Kind)
+	}
+	switch spec.Kind {
+	case "decline", "connect", "nonce", "replay":
+		a.tb.Fatalf("node: the scripted relay client %s leg is not implemented", spec.Kind)
 	}
 	if spec.Kind == "request" && spec.Request == nil {
 		a.tb.Fatalf("node: a request leg needs a request")
@@ -398,6 +468,73 @@ func (a *Agent) relayClientPump(id string, duration time.Duration) bool {
 	case <-timer.C:
 		return true
 	}
+}
+
+// RelayClientSetKeepalive starts, changes or stops the keepalives of a
+// registered leg. A non-positive interval stops them.
+func (a *Agent) RelayClientSetKeepalive(leg string, interval time.Duration) error {
+	return relayClientNotImplemented("RelayClientSetKeepalive")
+}
+
+// RelayClientSecrets reports every relay token and nonce a leg received.
+func (a *Agent) RelayClientSecrets(leg string) (RelayClientSecrets, error) {
+	return RelayClientSecrets{}, relayClientNotImplemented("RelayClientSecrets")
+}
+
+// RelayClientRegistration returns the registration request body a registering
+// leg recorded.
+func (a *Agent) RelayClientRegistration(leg string) ([]byte, error) {
+	return nil, relayClientNotImplemented("RelayClientRegistration")
+}
+
+// RelayClientWrite sends one binary message on a joined leg. The payload may be
+// empty.
+func (a *Agent) RelayClientWrite(leg string, payload []byte) error {
+	return relayClientNotImplemented("RelayClientWrite")
+}
+
+// RelayClientSend transfers exactly total bytes on a joined leg in binary
+// messages of frameSize bytes each, the last one shorter; frameSize zero uses
+// 32 KiB. It returns the bytes it wrote.
+func (a *Agent) RelayClientSend(leg string, total int64, frameSize int) (int64, error) {
+	return 0, relayClientNotImplemented("RelayClientSend")
+}
+
+// RelayClientFlood sends binary messages of payloadSize bytes as fast as the
+// leg allows for duration.
+func (a *Agent) RelayClientFlood(leg string, payloadSize int, duration time.Duration) error {
+	return relayClientNotImplemented("RelayClientFlood")
+}
+
+// RelayClientPing sends count Pings on a joined leg, spaced by interval.
+func (a *Agent) RelayClientPing(leg string, interval time.Duration, count int) error {
+	return relayClientNotImplemented("RelayClientPing")
+}
+
+// RelayClientPongs reports how many Pongs a joined leg received.
+func (a *Agent) RelayClientPongs(leg string) (int, error) {
+	return 0, relayClientNotImplemented("RelayClientPongs")
+}
+
+// RelayClientFragment sends one binary message in parts fragments on a joined
+// leg: the first as a binary frame that is not final and each later one as a
+// continuation, the last one final. Empty parts are allowed. No other write may
+// run on the leg while it is called.
+func (a *Agent) RelayClientFragment(leg string, parts [][]byte) error {
+	return relayClientNotImplemented("RelayClientFragment")
+}
+
+// RelayClientFragmentsEndless sends empty continuation frames that never end
+// the message for duration, on a joined leg, until the relay closes the
+// connection. No other write may run on the leg while it is called.
+func (a *Agent) RelayClientFragmentsEndless(leg string, duration time.Duration) error {
+	return relayClientNotImplemented("RelayClientFragmentsEndless")
+}
+
+// relayClientNotImplemented names the scripted relay client operation that has
+// no behaviour yet.
+func relayClientNotImplemented(name string) error {
+	return errors.New("node: the scripted relay client operation " + name + " is not implemented")
 }
 
 // RelayClientStats reports the bytes a leg wrote and read with their first and
@@ -1118,12 +1255,14 @@ func (l *relayClientLeg) stats() RelayClientStats {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return RelayClientStats{
-		BytesWritten: l.bytesWritten,
-		BytesRead:    l.bytesRead,
-		FirstWrite:   l.firstWrite,
-		LastWrite:    l.lastWrite,
-		FirstRead:    l.firstRead,
-		LastRead:     l.lastRead,
+		BytesWritten:        l.bytesWritten,
+		BytesRead:           l.bytesRead,
+		FirstWrite:          l.firstWrite,
+		LastWrite:           l.lastWrite,
+		FirstRead:           l.firstRead,
+		LastRead:            l.lastRead,
+		Keepalives:          l.keepalives,
+		LastKeepaliveStatus: l.lastKeepaliveStatus,
 	}
 }
 

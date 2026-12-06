@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/ctl"
 )
 
@@ -27,6 +28,9 @@ type RelayClientRequest struct {
 	// Raw, when set, is written as is instead of a request, for what no HTTP
 	// client would send.
 	Raw []byte
+	// KeepOpen keeps the connection open after the answer instead of closing
+	// it.
+	KeepOpen bool
 }
 
 // RelayClientLegSpec describes one leg for the scripted relay client on a node
@@ -40,18 +44,41 @@ type RelayClientLegSpec struct {
 	// Fingerprint is the relay protocol version 1 certificate pin. Version 2
 	// pins no certificate, so setting it fails the test.
 	Fingerprint string
-	// Kind is "register", "dial", "accept", "request" or "none".
+	// Kind is "register", "dial", "accept", "decline", "connect", "nonce",
+	// "replay", "request" or "none".
 	Kind string
 	// APIKey is the relay API key presented by the leg's requests; empty
 	// presents none.
 	APIKey string
+	// ALPN lists the protocols the leg offers in TLS; empty offers http/1.1.
+	ALPN []string
 	// ClaimedID is the rendezvous id a Register claims instead of the one
 	// derived from the identity; empty derives it.
 	ClaimedID string
 	// DialID is the rendezvous id a Dial names.
 	DialID string
-	// AcceptID is the dial id an Accept answers.
+	// AcceptID is the dial id an Accept or Decline answers.
 	AcceptID string
+	// DeclineReason is the reason a Decline states; empty states busy.
+	DeclineReason string
+	// NoData stops a Dial after its token answer without opening the data
+	// connection.
+	NoData bool
+	// PublicKey is the public key a Register presents instead of the
+	// identity's, raw bytes.
+	PublicKey []byte
+	// Nonce is the nonce a Register presents instead of one it obtains,
+	// base64url.
+	Nonce string
+	// RecordRegistration asks a Register to record the registration request
+	// it sends.
+	RecordRegistration bool
+	// Replay is a registration request body a Replay leg posts as given.
+	Replay []byte
+	// EndpointURL is the data-plane endpoint a Connect leg opens.
+	EndpointURL string
+	// Token is the relay token a Connect leg presents.
+	Token string
 	// AutoAccept answers every dial event on a registration leg with an accept
 	// leg.
 	AutoAccept bool
@@ -79,6 +106,17 @@ type RelayClientAnswer struct {
 	Status int
 	// Limit, Cause and CanonicalAddress are the refusal's fields.
 	Limit, Cause, CanonicalAddress string
+	// Header and Body are the answer's headers and body.
+	Header map[string][]string
+	Body   []byte
+	// Token is the relay token a Dial or Accept answer granted.
+	Token string
+	// Endpoints are the data-plane endpoints a Dial or Accept answer offered.
+	Endpoints []relayproto.Endpoint
+	// DialID is the dial id a Dial answer stated.
+	DialID string
+	// Nonce is the nonce a Nonce leg obtained.
+	Nonce string
 }
 
 // RelayClientLeg reports one opened leg.
@@ -122,6 +160,17 @@ type RelayClientEvents struct {
 	Closed bool
 	// ClosedAt is when the leg closed.
 	ClosedAt time.Time
+	// CloseCode and CloseReason are the close a data connection received.
+	CloseCode   uint16
+	CloseReason string
+}
+
+// RelayClientSecrets reports every relay token and nonce a leg received.
+type RelayClientSecrets struct {
+	// Tokens are the relay tokens, in the order they were granted.
+	Tokens []string
+	// Nonces are the nonces, in the order they were obtained.
+	Nonces []string
 }
 
 // RelayClientPumpSpec describes one pump of a joined leg.
@@ -140,6 +189,11 @@ type RelayClientStats struct {
 	FirstWrite, LastWrite time.Time
 	// FirstRead and LastRead bound the reads.
 	FirstRead, LastRead time.Time
+	// Keepalives is the number of keepalives the relay answered, and
+	// LastKeepaliveStatus is the status of the latest one, zero while none was
+	// answered.
+	Keepalives          int
+	LastKeepaliveStatus int
 }
 
 // RelayClientIdentity creates or returns a named identity on node and returns
@@ -167,17 +221,26 @@ func (c *Cluster) RelayClientOpen(t testing.TB, node string, spec RelayClientLeg
 	ctx, cancel := context.WithTimeout(context.Background(), bound+relayClientAnswerMargin)
 	defer cancel()
 	res, err := c.control(node).RelayClientOpen(ctx, ctl.RelayClientOpenRequest{
-		Identity:    spec.Identity,
-		Addr:        spec.Addr,
-		Kind:        spec.Kind,
-		APIKey:      spec.APIKey,
-		ClaimedID:   spec.ClaimedID,
-		DialID:      spec.DialID,
-		AcceptID:    spec.AcceptID,
-		AutoAccept:  spec.AutoAccept,
-		KeepaliveMS: spec.Keepalive.Milliseconds(),
-		BoundMS:     spec.Bound.Milliseconds(),
-		Request:     relayClientRequest(spec.Request),
+		Identity:           spec.Identity,
+		Addr:               spec.Addr,
+		Kind:               spec.Kind,
+		APIKey:             spec.APIKey,
+		ALPN:               spec.ALPN,
+		ClaimedID:          spec.ClaimedID,
+		DialID:             spec.DialID,
+		AcceptID:           spec.AcceptID,
+		DeclineReason:      spec.DeclineReason,
+		NoData:             spec.NoData,
+		PublicKey:          spec.PublicKey,
+		Nonce:              spec.Nonce,
+		RecordRegistration: spec.RecordRegistration,
+		Replay:             spec.Replay,
+		EndpointURL:        spec.EndpointURL,
+		Token:              spec.Token,
+		AutoAccept:         spec.AutoAccept,
+		KeepaliveMS:        spec.Keepalive.Milliseconds(),
+		BoundMS:            spec.Bound.Milliseconds(),
+		Request:            relayClientRequest(spec.Request),
 	})
 	if err != nil {
 		t.Fatalf("harness: node %s: opening relay client leg to %s: %v", node, spec.Addr, err)
@@ -194,6 +257,12 @@ func (c *Cluster) RelayClientOpen(t testing.TB, node string, spec RelayClientLeg
 			Limit:            res.Answer.Limit,
 			Cause:            res.Answer.Cause,
 			CanonicalAddress: res.Answer.CanonicalAddress,
+			Header:           res.Answer.Header,
+			Body:             res.Answer.Body,
+			Token:            res.Answer.Token,
+			Endpoints:        res.Answer.Endpoints,
+			DialID:           res.Answer.DialID,
+			Nonce:            res.Answer.Nonce,
 		},
 	}
 }
@@ -221,7 +290,13 @@ func (c *Cluster) RelayClientEvents(t testing.TB, node, leg string) RelayClientE
 			AcceptErr: event.AcceptErr,
 		})
 	}
-	return RelayClientEvents{Events: events, Closed: res.Closed, ClosedAt: res.ClosedAt}
+	return RelayClientEvents{
+		Events:      events,
+		Closed:      res.Closed,
+		ClosedAt:    res.ClosedAt,
+		CloseCode:   res.CloseCode,
+		CloseReason: res.CloseReason,
+	}
 }
 
 // RelayClientPump writes bytes on a joined leg for spec.Duration.
@@ -246,12 +321,14 @@ func (c *Cluster) RelayClientStats(t testing.TB, node, leg string) RelayClientSt
 		return RelayClientStats{}
 	}
 	return RelayClientStats{
-		BytesWritten: res.BytesWritten,
-		BytesRead:    res.BytesRead,
-		FirstWrite:   res.FirstWrite,
-		LastWrite:    res.LastWrite,
-		FirstRead:    res.FirstRead,
-		LastRead:     res.LastRead,
+		BytesWritten:        res.BytesWritten,
+		BytesRead:           res.BytesRead,
+		FirstWrite:          res.FirstWrite,
+		LastWrite:           res.LastWrite,
+		FirstRead:           res.FirstRead,
+		LastRead:            res.LastRead,
+		Keepalives:          res.Keepalives,
+		LastKeepaliveStatus: res.LastKeepaliveStatus,
 	}
 }
 
@@ -263,16 +340,138 @@ func (c *Cluster) RelayClientClose(t testing.TB, node, leg string) {
 	}
 }
 
+// RelayClientSetKeepalive starts, changes or stops a leg's keepalives; a
+// non-positive interval stops them.
+func (c *Cluster) RelayClientSetKeepalive(t testing.TB, node, leg string, interval time.Duration) {
+	t.Helper()
+	if err := c.control(node).RelayClientSetKeepalive(context.Background(), ctl.RelayClientKeepaliveRequest{
+		Leg:        leg,
+		IntervalMS: interval.Milliseconds(),
+	}); err != nil {
+		t.Fatalf("harness: node %s: setting relay client leg %s keepalive: %v", node, leg, err)
+	}
+}
+
+// RelayClientSecrets reports every relay token and nonce a leg received.
+func (c *Cluster) RelayClientSecrets(t testing.TB, node, leg string) RelayClientSecrets {
+	t.Helper()
+	res, err := c.control(node).RelayClientSecrets(context.Background(), ctl.RelayClientSecretsRequest{Leg: leg})
+	if err != nil {
+		t.Fatalf("harness: node %s: reading relay client leg %s secrets: %v", node, leg, err)
+		return RelayClientSecrets{}
+	}
+	return RelayClientSecrets{Tokens: res.Tokens, Nonces: res.Nonces}
+}
+
+// RelayClientRegistration returns the registration request body a registering
+// leg recorded.
+func (c *Cluster) RelayClientRegistration(t testing.TB, node, leg string) []byte {
+	t.Helper()
+	res, err := c.control(node).RelayClientRegistration(context.Background(), ctl.RelayClientRegistrationRequest{Leg: leg})
+	if err != nil {
+		t.Fatalf("harness: node %s: reading relay client leg %s registration: %v", node, leg, err)
+		return nil
+	}
+	return res.Data
+}
+
+// RelayClientWrite sends one binary message on a joined leg.
+func (c *Cluster) RelayClientWrite(t testing.TB, node, leg string, payload []byte) {
+	t.Helper()
+	if err := c.control(node).RelayClientWrite(context.Background(), ctl.RelayClientWriteRequest{Leg: leg, Payload: payload}); err != nil {
+		t.Fatalf("harness: node %s: writing on relay client leg %s: %v", node, leg, err)
+	}
+}
+
+// RelayClientSend transfers exactly total bytes on a joined leg in messages of
+// frameSize bytes each and returns the bytes written.
+func (c *Cluster) RelayClientSend(t testing.TB, node, leg string, total int64, frameSize int) int64 {
+	t.Helper()
+	res, err := c.control(node).RelayClientSend(context.Background(), ctl.RelayClientSendRequest{
+		Leg:       leg,
+		Total:     total,
+		FrameSize: frameSize,
+	})
+	if err != nil {
+		t.Fatalf("harness: node %s: sending %d bytes on relay client leg %s: %v", node, total, leg, err)
+		return 0
+	}
+	return res.Written
+}
+
+// RelayClientFlood sends messages of payloadSize bytes as fast as the leg
+// allows for duration.
+func (c *Cluster) RelayClientFlood(t testing.TB, node, leg string, payloadSize int, duration time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), duration+relayClientAnswerMargin)
+	defer cancel()
+	if err := c.control(node).RelayClientFlood(ctx, ctl.RelayClientFloodRequest{
+		Leg:         leg,
+		PayloadSize: payloadSize,
+		DurationMS:  duration.Milliseconds(),
+	}); err != nil {
+		t.Fatalf("harness: node %s: flooding relay client leg %s: %v", node, leg, err)
+	}
+}
+
+// RelayClientPing sends count Pings on a joined leg, spaced by interval.
+func (c *Cluster) RelayClientPing(t testing.TB, node, leg string, interval time.Duration, count int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), interval*time.Duration(count)+relayClientAnswerMargin)
+	defer cancel()
+	if err := c.control(node).RelayClientPing(ctx, ctl.RelayClientPingRequest{
+		Leg:        leg,
+		IntervalMS: interval.Milliseconds(),
+		Count:      count,
+	}); err != nil {
+		t.Fatalf("harness: node %s: pinging relay client leg %s: %v", node, leg, err)
+	}
+}
+
+// RelayClientPongs reports how many Pongs a joined leg received.
+func (c *Cluster) RelayClientPongs(t testing.TB, node, leg string) int {
+	t.Helper()
+	res, err := c.control(node).RelayClientPongs(context.Background(), ctl.RelayClientPongsRequest{Leg: leg})
+	if err != nil {
+		t.Fatalf("harness: node %s: reading relay client leg %s pongs: %v", node, leg, err)
+		return 0
+	}
+	return res.Count
+}
+
+// RelayClientFragment sends one message in parts fragments on a joined leg.
+func (c *Cluster) RelayClientFragment(t testing.TB, node, leg string, parts [][]byte) {
+	t.Helper()
+	if err := c.control(node).RelayClientFragment(context.Background(), ctl.RelayClientFragmentRequest{Leg: leg, Parts: parts}); err != nil {
+		t.Fatalf("harness: node %s: fragmenting on relay client leg %s: %v", node, leg, err)
+	}
+}
+
+// RelayClientFragmentsEndless sends empty continuation frames that never end
+// the message for duration on a joined leg.
+func (c *Cluster) RelayClientFragmentsEndless(t testing.TB, node, leg string, duration time.Duration) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), duration+relayClientAnswerMargin)
+	defer cancel()
+	if err := c.control(node).RelayClientFragmentsEndless(ctx, ctl.RelayClientFragmentsEndlessRequest{
+		Leg:        leg,
+		DurationMS: duration.Milliseconds(),
+	}); err != nil {
+		t.Fatalf("harness: node %s: sending endless fragments on relay client leg %s: %v", node, leg, err)
+	}
+}
+
 // relayClientRequest converts a harness request to the control type.
 func relayClientRequest(request *RelayClientRequest) *ctl.RelayClientRequest {
 	if request == nil {
 		return nil
 	}
 	return &ctl.RelayClientRequest{
-		Method: request.Method,
-		Path:   request.Path,
-		Header: request.Header,
-		Body:   request.Body,
-		Raw:    request.Raw,
+		Method:   request.Method,
+		Path:     request.Path,
+		Header:   request.Header,
+		Body:     request.Body,
+		Raw:      request.Raw,
+		KeepOpen: request.KeepOpen,
 	}
 }

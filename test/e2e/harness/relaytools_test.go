@@ -601,3 +601,157 @@ func TestRelayToolsRetainedVersion1Declarations(t *testing.T) {
 		})
 	}
 }
+
+// TestRelayToolsRelayClientOperations drives the scripted relay client
+// operations the relay scenarios need through the harness.
+func TestRelayToolsRelayClientOperations(t *testing.T) {
+	c, _ := newForwardCluster(t)
+	f := relayToolsStartHTTPS(t, c)
+
+	kept := c.RelayClientOpen(t, "router", RelayClientLegSpec{
+		Addr: f.Addr(), Kind: "request", Bound: 5 * time.Second,
+		Request: &RelayClientRequest{
+			Method: "GET", Path: relayproto.PathInfo,
+			Header:   map[string]string{"Origin": "https://example.test"},
+			KeepOpen: true,
+		},
+	})
+	if kept.Answer.Kind != "answered" || kept.Answer.Status != 200 {
+		t.Fatalf("request answer = %+v, want answered 200", kept.Answer)
+	}
+	if got := kept.Answer.Header["Cache-Control"]; len(got) == 0 || got[0] != "no-store" {
+		t.Errorf("answer header Cache-Control = %v, want [no-store]", got)
+	}
+	if len(kept.Answer.Body) == 0 {
+		t.Error("the request answer carried no body")
+	}
+	if c.RelayClientEvents(t, "router", kept.Leg).Closed {
+		t.Error("the kept request leg closed")
+	}
+	c.RelayClientClose(t, "router", kept.Leg)
+
+	nonce := c.RelayClientOpen(t, "router", RelayClientLegSpec{
+		Addr: f.Addr(), Kind: "nonce", APIKey: relayToolsAPIKey, Bound: 5 * time.Second,
+	})
+	if nonce.Answer.Kind != "answered" || nonce.Answer.Status != 201 || nonce.Answer.Nonce == "" {
+		t.Fatalf("nonce answer = %+v, want answered 201 with a nonce", nonce.Answer)
+	}
+	if secrets := c.RelayClientSecrets(t, "router", nonce.Leg); len(secrets.Nonces) != 1 || secrets.Nonces[0] != nonce.Answer.Nonce {
+		t.Errorf("secrets nonces = %v, want the reported nonce %q", secrets.Nonces, nonce.Answer.Nonce)
+	}
+
+	c.RelayClientIdentity(t, "router", "given")
+	registration := c.RelayClientOpen(t, "router", RelayClientLegSpec{
+		Identity: "given", Addr: f.Addr(), Kind: "register", APIKey: relayToolsAPIKey,
+		ClaimedID: relayToolsID("g"), PublicKey: make([]byte, 32), Nonce: nonce.Answer.Nonce,
+		RecordRegistration: true, Bound: 5 * time.Second,
+	})
+	if registration.Answer.Kind != "registered" {
+		t.Fatalf("registration answer = %+v, want registered", registration.Answer)
+	}
+	recorded := c.RelayClientRegistration(t, "router", registration.Leg)
+	if len(recorded) == 0 {
+		t.Fatal("the registration leg recorded no request")
+	}
+	replayed := c.RelayClientOpen(t, "router", RelayClientLegSpec{
+		Addr: f.Addr(), Kind: "replay", APIKey: relayToolsAPIKey, Replay: recorded, Bound: 5 * time.Second,
+	})
+	if replayed.Answer.Kind != "registered" {
+		t.Fatalf("replay answer = %+v, want registered", replayed.Answer)
+	}
+
+	target := relayToolsRegister(t, c, f, "tools", relayToolsID("t"), relayToolsAPIKey, true)
+	dial := relayToolsDial(t, c, f, relayToolsID("t"))
+	if written := c.RelayClientSend(t, "router", dial.Leg, 100, 10); written != 100 {
+		t.Errorf("RelayClientSend wrote %d bytes, want 100", written)
+	}
+	c.RelayClientFlood(t, "router", dial.Leg, 1, 30*time.Millisecond)
+	c.RelayClientPing(t, "router", dial.Leg, 10*time.Millisecond, 3)
+	relayToolsWait(t, "the Pongs of three Pings", 5*time.Second, func() (bool, string) {
+		if pongs := c.RelayClientPongs(t, "router", dial.Leg); pongs < 3 {
+			return false, fmt.Sprintf("%d Pongs", pongs)
+		}
+		return true, ""
+	})
+	c.RelayClientWrite(t, "router", dial.Leg, []byte("x"))
+	c.RelayClientSetKeepalive(t, "router", target.Leg, 30*time.Millisecond)
+	c.RelayClientSetKeepalive(t, "router", target.Leg, 0)
+	c.RelayClientFragment(t, "router", dial.Leg, [][]byte{[]byte("ab"), []byte("cd")})
+	c.RelayClientFragmentsEndless(t, "router", dial.Leg, 30*time.Millisecond)
+
+	targetID := relayToolsID("u")
+	relayToolsRegister(t, c, f, "tools", targetID, relayToolsAPIKey, true)
+	noData := c.RelayClientOpen(t, "router", RelayClientLegSpec{
+		Addr: f.Addr(), Kind: "dial", APIKey: relayToolsAPIKey, DialID: targetID, NoData: true, Bound: 5 * time.Second,
+	})
+	if noData.Answer.Kind != "dialed" || noData.Answer.Token == "" || len(noData.Answer.Endpoints) == 0 {
+		t.Fatalf("no-data dial answer = %+v, want dialed with a token and endpoints", noData.Answer)
+	}
+	endpoint := noData.Answer.Endpoints[0].URL
+	missing := c.RelayClientOpen(t, "router", RelayClientLegSpec{
+		Addr: f.Addr(), Kind: "connect", EndpointURL: endpoint, Bound: 5 * time.Second,
+	})
+	if missing.Answer.Kind != "refused" {
+		t.Errorf("a connect leg without a token answered %+v, want refused", missing.Answer)
+	}
+	joined := c.RelayClientOpen(t, "router", RelayClientLegSpec{
+		Addr: f.Addr(), Kind: "connect", EndpointURL: endpoint, Token: noData.Answer.Token, Bound: 5 * time.Second,
+	})
+	if joined.Answer.Kind != "joined" {
+		t.Fatalf("connect answer = %+v, want joined", joined.Answer)
+	}
+
+	declineID := relayToolsID("v")
+	declined := c.RelayClientOpen(t, "router", RelayClientLegSpec{
+		Identity: "tools", Addr: f.Addr(), Kind: "register", APIKey: relayToolsAPIKey,
+		ClaimedID: declineID, Bound: 5 * time.Second,
+	})
+	if declined.Answer.Kind != "registered" {
+		t.Fatalf("decline target registration answer = %+v, want registered", declined.Answer)
+	}
+	dialed := make(chan RelayClientLeg, 1)
+	go func() {
+		rec := &relayToolsRecorder{TB: t}
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				if _, ok := recovered.(relayToolsFatal); !ok {
+					panic(recovered)
+				}
+			}
+		}()
+		dialed <- c.RelayClientOpen(rec, "router", RelayClientLegSpec{
+			Addr: f.Addr(), Kind: "dial", APIKey: relayToolsAPIKey, DialID: declineID, Bound: 10 * time.Second,
+		})
+	}()
+	event := relayToolsWaitEvent(t, c, declined.Leg, "dial")
+	answer := c.RelayClientOpen(t, "router", RelayClientLegSpec{
+		Addr: f.Addr(), Kind: "decline", APIKey: relayToolsAPIKey, AcceptID: event.DialID, DeclineReason: "busy", Bound: 5 * time.Second,
+	})
+	if answer.Answer.Kind != "answered" || answer.Answer.Status != 204 {
+		t.Fatalf("decline answer = %+v, want answered 204", answer.Answer)
+	}
+	select {
+	case result := <-dialed:
+		if result.Answer.Kind != "refused" || result.Answer.Cause != "declined" {
+			t.Errorf("dial answer = %+v, want refused with cause declined", result.Answer)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the dial leg did not answer the decline")
+	}
+}
+
+// relayToolsWaitEvent waits for the first event of the wanted kind on a leg.
+func relayToolsWaitEvent(t *testing.T, c *Cluster, leg, kind string) RelayClientEvent {
+	t.Helper()
+	var event RelayClientEvent
+	relayToolsWait(t, "the "+kind+" event", 5*time.Second, func() (bool, string) {
+		for _, candidate := range c.RelayClientEvents(t, "router", leg).Events {
+			if candidate.Kind == kind {
+				event = candidate
+				return true, ""
+			}
+		}
+		return false, "no " + kind + " event"
+	})
+	return event
+}

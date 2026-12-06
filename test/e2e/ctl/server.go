@@ -866,17 +866,26 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			return nil, err
 		}
 		result, err := h.agent.RelayClientOpen(node.RelayClientOpenSpec{
-			Identity:   req.Identity,
-			Addr:       req.Addr,
-			Kind:       req.Kind,
-			APIKey:     req.APIKey,
-			ClaimedID:  req.ClaimedID,
-			DialID:     req.DialID,
-			AcceptID:   req.AcceptID,
-			AutoAccept: req.AutoAccept,
-			Keepalive:  time.Duration(req.KeepaliveMS) * time.Millisecond,
-			Bound:      time.Duration(req.BoundMS) * time.Millisecond,
-			Request:    relayClientRequest(req.Request),
+			Identity:           req.Identity,
+			Addr:               req.Addr,
+			Kind:               req.Kind,
+			APIKey:             req.APIKey,
+			ALPN:               req.ALPN,
+			ClaimedID:          req.ClaimedID,
+			DialID:             req.DialID,
+			AcceptID:           req.AcceptID,
+			DeclineReason:      req.DeclineReason,
+			NoData:             req.NoData,
+			PublicKey:          req.PublicKey,
+			Nonce:              req.Nonce,
+			RecordRegistration: req.RecordRegistration,
+			Replay:             req.Replay,
+			EndpointURL:        req.EndpointURL,
+			Token:              req.Token,
+			AutoAccept:         req.AutoAccept,
+			Keepalive:          time.Duration(req.KeepaliveMS) * time.Millisecond,
+			Bound:              time.Duration(req.BoundMS) * time.Millisecond,
+			Request:            relayClientRequest(req.Request),
 		})
 		if err != nil {
 			return nil, err
@@ -921,6 +930,110 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			return nil, err
 		}
 		if err := h.agent.RelayClientClose(req.Leg); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/relayclient/keepalive":
+		req, err := decode[RelayClientKeepaliveRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.RelayClientSetKeepalive(req.Leg, time.Duration(req.IntervalMS)*time.Millisecond); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/relayclient/secrets":
+		req, err := decode[RelayClientSecretsRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		secrets, err := h.agent.RelayClientSecrets(req.Leg)
+		if err != nil {
+			return nil, err
+		}
+		return RelayClientSecretsResult{Tokens: secrets.Tokens, Nonces: secrets.Nonces}, nil
+
+	case "/v1/relayclient/registration":
+		req, err := decode[RelayClientRegistrationRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		data, err := h.agent.RelayClientRegistration(req.Leg)
+		if err != nil {
+			return nil, err
+		}
+		return RelayClientRegistrationResult{Data: data}, nil
+
+	case "/v1/relayclient/write":
+		req, err := decode[RelayClientWriteRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.RelayClientWrite(req.Leg, req.Payload); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/relayclient/send":
+		req, err := decode[RelayClientSendRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		written, err := h.agent.RelayClientSend(req.Leg, req.Total, req.FrameSize)
+		if err != nil {
+			return nil, err
+		}
+		return RelayClientSendResult{Written: written}, nil
+
+	case "/v1/relayclient/flood":
+		req, err := decode[RelayClientFloodRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.RelayClientFlood(req.Leg, req.PayloadSize, time.Duration(req.DurationMS)*time.Millisecond); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/relayclient/ping":
+		req, err := decode[RelayClientPingRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.RelayClientPing(req.Leg, time.Duration(req.IntervalMS)*time.Millisecond, req.Count); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/relayclient/pongs":
+		req, err := decode[RelayClientPongsRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		count, err := h.agent.RelayClientPongs(req.Leg)
+		if err != nil {
+			return nil, err
+		}
+		return RelayClientPongsResult{Count: count}, nil
+
+	case "/v1/relayclient/fragment":
+		req, err := decode[RelayClientFragmentRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.RelayClientFragment(req.Leg, req.Parts); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/relayclient/fragments_endless":
+		req, err := decode[RelayClientFragmentsEndlessRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.RelayClientFragmentsEndless(req.Leg, time.Duration(req.DurationMS)*time.Millisecond); err != nil {
 			return nil, err
 		}
 		return struct{}{}, nil
@@ -1260,6 +1373,12 @@ func relayClientOpenResult(result node.RelayClientOpenResult) RelayClientOpenRes
 			Limit:            result.Answer.Limit,
 			Cause:            result.Answer.Cause,
 			CanonicalAddress: result.Answer.CanonicalAddress,
+			Header:           result.Answer.Header,
+			Body:             result.Answer.Body,
+			Token:            result.Answer.Token,
+			Endpoints:        result.Answer.Endpoints,
+			DialID:           result.Answer.DialID,
+			Nonce:            result.Answer.Nonce,
 		},
 	}
 }
@@ -1281,20 +1400,24 @@ func relayClientEventsResult(result node.RelayClientEventsResult) RelayClientEve
 		})
 	}
 	return RelayClientEventsResult{
-		Events:   events,
-		Closed:   result.Closed,
-		ClosedAt: result.ClosedAt,
+		Events:      events,
+		Closed:      result.Closed,
+		ClosedAt:    result.ClosedAt,
+		CloseCode:   result.CloseCode,
+		CloseReason: result.CloseReason,
 	}
 }
 
 func relayClientStatsResult(stats node.RelayClientStats) RelayClientStatsResult {
 	return RelayClientStatsResult{
-		BytesWritten: stats.BytesWritten,
-		BytesRead:    stats.BytesRead,
-		FirstWrite:   stats.FirstWrite,
-		LastWrite:    stats.LastWrite,
-		FirstRead:    stats.FirstRead,
-		LastRead:     stats.LastRead,
+		BytesWritten:        stats.BytesWritten,
+		BytesRead:           stats.BytesRead,
+		FirstWrite:          stats.FirstWrite,
+		LastWrite:           stats.LastWrite,
+		FirstRead:           stats.FirstRead,
+		LastRead:            stats.LastRead,
+		Keepalives:          stats.Keepalives,
+		LastKeepaliveStatus: stats.LastKeepaliveStatus,
 	}
 }
 
@@ -1343,11 +1466,12 @@ func relayClientRequest(request *RelayClientRequest) *node.RelayClientRequest {
 		return nil
 	}
 	return &node.RelayClientRequest{
-		Method: request.Method,
-		Path:   request.Path,
-		Header: request.Header,
-		Body:   request.Body,
-		Raw:    request.Raw,
+		Method:   request.Method,
+		Path:     request.Path,
+		Header:   request.Header,
+		Body:     request.Body,
+		Raw:      request.Raw,
+		KeepOpen: request.KeepOpen,
 	}
 }
 
