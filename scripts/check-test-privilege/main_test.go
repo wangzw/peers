@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -121,6 +122,7 @@ func withMarker(content, form string, hashComment bool) (string, bool) {
 func writeDirMarker(f *fixture, rel string) {
 	dir := path.Dir(rel)
 	f.write(path.Join(dir, ".rootreq"), testReq+" "+testReason+"\n")
+	f.write("go.mod", "module github.com/wangzw/peers\n\ngo 1.24\n")
 }
 
 var markerForms = []string{"none", "line", "file", "dir"}
@@ -312,10 +314,6 @@ type rootCase struct {
 
 func rootCases() []rootCase {
 	return []rootCase{
-		{
-			name: "sudo", rel: "test/e2e/case/root_test.go", rule: "sudo",
-			body: "@@MARKER@@\n\t_ = exec.Command(\"sudo\", \"true\")",
-		},
 		{
 			name: "root-call", rel: "test/e2e/case/root_test.go", rule: "root-call",
 			body: "@@MARKER@@\n\tc.Root(t, \"hostA\", \"ls\")",
@@ -534,20 +532,20 @@ jobs:
       - name: system tests # rootreq:allow REQ-test-001 reason
         run: |
           echo hi
-          sudo apt-get install -y acl
+          docker exec -u root n true
 `
 	f := newFixture(t)
 	f.write(".github/workflows/ci.yml", withMarker)
 	out, _ := f.report()
-	if hasRule(out, "sudo") {
+	if hasRule(out, "root-user-flag") {
 		t.Fatalf("the step marker did not cover the run block:\n%s", out)
 	}
 
 	f = newFixture(t)
 	f.write(".github/workflows/ci.yml", strings.Replace(withMarker, " # rootreq:allow REQ-test-001 reason", "", 1))
 	out, _ = f.report()
-	if !hasRule(out, "sudo") {
-		t.Fatalf("sudo missing without a step marker:\n%s", out)
+	if !hasRule(out, "root-user-flag") {
+		t.Fatalf("root-user-flag missing without a step marker:\n%s", out)
 	}
 
 	const leaking = `name: t
@@ -558,12 +556,12 @@ jobs:
     steps:
       - name: first # rootreq:allow REQ-test-001 reason
         run: echo ok
-      - run: sudo true
+      - run: docker exec -u root n true
 `
 	f = newFixture(t)
 	f.write(".github/workflows/ci.yml", leaking)
 	out, _ = f.report()
-	if !hasRule(out, "sudo") {
+	if !hasRule(out, "root-user-flag") {
 		t.Fatalf("a marker leaked into the next step:\n%s", out)
 	}
 
@@ -573,12 +571,12 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - run: sudo true # rootreq:allow REQ-test-001 reason
+      - run: docker exec -u root n true # rootreq:allow REQ-test-001 reason
 `
 	f = newFixture(t)
 	f.write(".github/workflows/ci.yml", inline)
 	out, _ = f.report()
-	if hasRule(out, "sudo") {
+	if hasRule(out, "root-user-flag") {
 		t.Fatalf("an inline run marker did not cover its line:\n%s", out)
 	}
 }
@@ -615,6 +613,7 @@ func TestReportExitsZero(t *testing.T) {
 func TestDirMarkerStale(t *testing.T) {
 	f := newFixture(t)
 	f.write("test/e2e/clean/.rootreq", testReq+" "+testReason+"\n")
+	f.write("go.mod", "module github.com/wangzw/peers\n")
 	f.write("test/e2e/clean/clean_test.go", "package e2e\n\nfunc ok() {}\n")
 	out, _ := f.report()
 	if !hasRule(out, "marker-unused") {
@@ -736,6 +735,9 @@ func TestGoAnyPosition(t *testing.T) {
 			out, _ := f.report()
 			if !hasRule(out, tc.rule) {
 				t.Fatalf("%s missing:\n%s", tc.rule, out)
+			}
+			if strings.Contains(tc.body, "nsenter") && !hasRule(out, "sudo") {
+				t.Fatalf("the nsenter prefix was not also a sudo finding:\n%s", out)
 			}
 		})
 	}
@@ -927,38 +929,39 @@ func TestMarkerEdges(t *testing.T) {
 	t.Run("prd-relative-to-root", func(t *testing.T) {
 		f := newFixture(t)
 		f.write("docs/prd/features/prd.md", testPRD)
-		f.write("test/e2e/case/root_test.go", goFixture("//rootreq:allow "+testReq+" "+testReason+"\n\t_ = exec.Command(\"sudo\", \"true\")"))
+		f.write("test/e2e/case/root_test.go", goFixture("//rootreq:allow "+testReq+" "+testReason+"\n\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
 		var buf bytes.Buffer
 		if _, err := run(f.root, "docs/prd/features", true, &buf); err != nil {
 			t.Fatalf("run: %v", err)
 		}
-		if hasRule(buf.String(), "marker-unknown-req") || hasRule(buf.String(), "sudo") {
+		if hasRule(buf.String(), "marker-unknown-req") || hasRule(buf.String(), "root-user-flag") {
 			t.Fatalf("relative -prd did not resolve:\n%s", buf.String())
 		}
 	})
 	t.Run("tail-marker-covers-own-line", func(t *testing.T) {
 		f := newFixture(t)
-		f.write("test/e2e/case/root_test.go", goFixture("\tx := 1 //rootreq:allow "+testReq+" "+testReason+"\n\t_ = exec.Command(\"sudo\", \"true\")"))
+		f.write("test/e2e/case/root_test.go", goFixture("\tx := 1 //rootreq:allow "+testReq+" "+testReason+"\n\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
 		out, _ := f.report()
-		if !hasRule(out, "sudo") {
+		if !hasRule(out, "root-user-flag") {
 			t.Fatalf("a tail marker exempted the next line:\n%s", out)
 		}
 	})
 	t.Run("standalone-marker-covers-next-line", func(t *testing.T) {
 		f := newFixture(t)
-		f.write("test/e2e/case/root_test.go", goFixture("//rootreq:allow "+testReq+" "+testReason+"\n\t_ = exec.Command(\"sudo\", \"true\")"))
+		f.write("test/e2e/case/root_test.go", goFixture("//rootreq:allow "+testReq+" "+testReason+"\n\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
 		out, _ := f.report()
-		if hasRule(out, "sudo") {
+		if hasRule(out, "root-user-flag") {
 			t.Fatalf("a standalone marker did not exempt the next line:\n%s", out)
 		}
 	})
 	t.Run("dir-marker-subdir-not-sibling", func(t *testing.T) {
 		f := newFixture(t)
 		f.write("test/e2e/system/.rootreq", testReq+" "+testReason+"\n")
-		f.write("test/e2e/system/a_test.go", goFixture("\t_ = exec.Command(\"sudo\", \"true\")"))
-		f.write("test/e2e/systemx/b_test.go", goFixture("\t_ = exec.Command(\"sudo\", \"true\")"))
+		f.write("go.mod", "module github.com/wangzw/peers\n")
+		f.write("test/e2e/system/a_test.go", goFixture("\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
+		f.write("test/e2e/systemx/b_test.go", goFixture("\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
 		out, _ := f.report()
-		lines := ruleLines(out, "sudo")
+		lines := ruleLines(out, "root-user-flag")
 		if len(lines) != 1 || !strings.Contains(lines[0], "systemx/b_test.go") {
 			t.Fatalf("directory reach = %q, want only the sibling:\n%s", lines, out)
 		}
@@ -1505,9 +1508,9 @@ func TestReportExitCode(t *testing.T) {
 func TestDirMarkerSubdirectory(t *testing.T) {
 	f := newFixture(t)
 	f.write("test/e2e/system/.rootreq", testReq+" "+testReason+"\n")
-	f.write("test/e2e/system/sub/x_test.go", goFixture("\t_ = exec.Command(\"sudo\", \"true\")"))
+	f.write("test/e2e/system/sub/x_test.go", goFixture("\t_ = exec.Command(\"docker\", \"exec\", \"-u\", \"root\", \"n\", \"true\")"))
 	out, _ := f.report()
-	if hasRule(out, "sudo") {
+	if hasRule(out, "root-user-flag") {
 		t.Fatalf("a directory marker did not cover its subdirectory:\n%s", out)
 	}
 }
@@ -1552,17 +1555,17 @@ func TestRootUserFlagAdjacency(t *testing.T) {
 func TestFileMarkerFirstBlock(t *testing.T) {
 	t.Run("first-block", func(t *testing.T) {
 		f := newFixture(t)
-		f.write("test/e2e/case/first.sh", "# rootreq:file "+testReq+" "+testReason+"\nsudo true\n")
+		f.write("test/e2e/case/first.sh", "# rootreq:file "+testReq+" "+testReason+"\ndocker exec -u root n true\n")
 		out, _ := f.report()
-		if hasRule(out, "sudo") {
+		if hasRule(out, "root-user-flag") {
 			t.Fatalf("a first-block file marker did not exempt:\n%s", out)
 		}
 	})
 	t.Run("second-block-ignored", func(t *testing.T) {
 		f := newFixture(t)
-		f.write("test/e2e/case/second.sh", "# a header\n\n# rootreq:file "+testReq+" "+testReason+"\nsudo true\n")
+		f.write("test/e2e/case/second.sh", "# a header\n\n# rootreq:file "+testReq+" "+testReason+"\ndocker exec -u root n true\n")
 		out, _ := f.report()
-		if !hasRule(out, "sudo") {
+		if !hasRule(out, "root-user-flag") {
 			t.Fatalf("a second-block file marker exempted:\n%s", out)
 		}
 	})
@@ -1656,20 +1659,20 @@ jobs:
       - name: system tests
         run: | # rootreq:allow REQ-test-001 reason
           echo hi
-          sudo true
+          docker exec -u root n true
 `
 	f := newFixture(t)
 	f.write(".github/workflows/ci.yml", marked)
 	out, _ := f.report()
-	if hasRule(out, "sudo") {
+	if hasRule(out, "root-user-flag") {
 		t.Fatalf("the run-line marker did not cover the second block line:\n%s", out)
 	}
 
 	f = newFixture(t)
 	f.write(".github/workflows/ci.yml", strings.Replace(marked, " # rootreq:allow REQ-test-001 reason", "", 1))
 	out, _ = f.report()
-	if !hasRule(out, "sudo") {
-		t.Fatalf("sudo missing without the run-line marker:\n%s", out)
+	if !hasRule(out, "root-user-flag") {
+		t.Fatalf("root-user-flag missing without the run-line marker:\n%s", out)
 	}
 }
 
@@ -1963,3 +1966,210 @@ func TestSoleProgramArgument(t *testing.T) {
 		})
 	}
 }
+
+// TestSudoFamilyBanned checks that every sudo-family program is a finding in a
+// shell script and a Go exec call, and that no marker form exempts it.
+func TestSudoFamilyBanned(t *testing.T) {
+	cases := []struct{ name, sh, goBody string }{
+		{"sudo", "sudo true", `exec.Command("sudo", "true")`},
+		{"su", "su -c true", `exec.Command("su", "-c", "true")`},
+		{"doas", "doas true", `exec.Command("doas", "true")`},
+		{"runuser", "runuser peer -c true", `exec.Command("runuser", "peer", "-c", "true")`},
+		{"pkexec", "pkexec true", `exec.Command("pkexec", "true")`},
+		{"setpriv", "setpriv --reuid 0 true", `exec.Command("setpriv", "--reuid", "0", "true")`},
+		{"gosu", "gosu root true", `exec.Command("gosu", "root", "true")`},
+		{"su-exec", "su-exec root true", `exec.Command("su-exec", "root", "true")`},
+		{"nsenter", "nsenter -t 1 true", `exec.Command("nsenter", "-t", "1", "true")`},
+	}
+	for _, tc := range cases {
+		for _, form := range markerForms {
+			t.Run(tc.name+"/go/"+form, func(t *testing.T) {
+				f := newFixture(t)
+				rel := "test/e2e/case/family_test.go"
+				content, dirMarker := withMarker(goFixture("@@MARKER@@\n\t_ = "+tc.goBody), form, false)
+				f.write(rel, content)
+				if dirMarker {
+					writeDirMarker(f, rel)
+				}
+				out, _ := f.report()
+				if !hasRule(out, "sudo") {
+					t.Fatalf("sudo missing for %s with %s marker:\n%s", tc.name, form, out)
+				}
+				if form != "none" && !hasRule(out, "marker-unused") {
+					t.Fatalf("a %s marker covering only %s was not reported unused:\n%s", form, tc.name, out)
+				}
+			})
+			t.Run(tc.name+"/sh/"+form, func(t *testing.T) {
+				f := newFixture(t)
+				rel := "test/e2e/case/family.sh"
+				content, dirMarker := withMarker("@@MARKER@@\n"+tc.sh+"\n", form, true)
+				f.write(rel, content)
+				if dirMarker {
+					writeDirMarker(f, rel)
+				}
+				out, _ := f.report()
+				if !hasRule(out, "sudo") {
+					t.Fatalf("sudo missing for %s with %s marker:\n%s", tc.name, form, out)
+				}
+				if form != "none" && !hasRule(out, "marker-unused") {
+					t.Fatalf("a %s marker covering only %s was not reported unused:\n%s", form, tc.name, out)
+				}
+			})
+		}
+	}
+}
+
+// TestSudoFamilySkipsToNextProgram checks that the program after each newly
+// recognised sudo-family program is still classified. Each shell row uses a
+// program that counts only in execution position, so it fails unless the prefix
+// is skipped.
+func TestSudoFamilySkipsToNextProgram(t *testing.T) {
+	cases := []struct{ name, sh, goBody, rule string }{
+		{"pkexec", "pkexec --user root tc qdisc add dev eth0 root netem", `exec.Command("pkexec", "--user", "root", "route", "add", "default", "gw", "1.2.3.4")`, "network-command"},
+		{"nsenter", "nsenter -t 1 tc qdisc add dev eth0 root netem", `exec.Command("nsenter", "-t", "1", "route", "add", "default", "gw", "1.2.3.4")`, "network-command"},
+		{"gosu", "gosu root tc qdisc add dev eth0 root netem", `exec.Command("gosu", "root", "route", "add", "default", "gw", "1.2.3.4")`, "network-command"},
+		{"su-exec", "su-exec root route add default gw 1.2.3.4", `exec.Command("su-exec", "root", "route", "add", "default", "gw", "1.2.3.4")`, "network-command"},
+		{"setpriv", "setpriv --reuid 0 --regid 0 tc qdisc add dev eth0 root netem", `exec.Command("setpriv", "--reuid", "0", "--regid", "0", "route", "add", "default", "gw", "1.2.3.4")`, "network-command"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name+"/sh", func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/next.sh", tc.sh+"\n")
+			out, _ := f.report()
+			if !hasRule(out, "sudo") || !hasRule(out, tc.rule) {
+				t.Fatalf("sudo=%v %s=%v for %q:\n%s", hasRule(out, "sudo"), tc.rule, hasRule(out, tc.rule), tc.sh, out)
+			}
+		})
+		t.Run(tc.name+"/go", func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/next_test.go", goFixture("\t_ = "+tc.goBody))
+			out, _ := f.report()
+			if !hasRule(out, "sudo") || !hasRule(out, tc.rule) {
+				t.Fatalf("sudo=%v %s=%v for %q:\n%s", hasRule(out, "sudo"), tc.rule, hasRule(out, tc.rule), tc.goBody, out)
+			}
+		})
+	}
+}
+
+// TestSudoFamilyStepMarkerForm checks that a workflow step marker does not
+// exempt a sudo-family call.
+func TestSudoFamilyStepMarkerForm(t *testing.T) {
+	wf := "name: t\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: tests # rootreq:allow " + testReq + " " + testReason + "\n        run: |\n          su -c true\n"
+	f := newFixture(t)
+	f.write(".github/workflows/ci.yml", wf)
+	out, _ := f.report()
+	if !hasRule(out, "sudo") {
+		t.Fatalf("a step marker exempted a sudo-family call:\n%s", out)
+	}
+	if !hasRule(out, "marker-unused") {
+		t.Fatalf("the step marker was not reported unused:\n%s", out)
+	}
+}
+
+// TestSudoAsDataAccepted checks the forms that name sudo as data rather than
+// running it.
+func TestSudoAsDataAccepted(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/data.sh", `#!/bin/sh
+cat > "$bin/sudo" <<'EOF'
+#!/bin/sh
+exec "$@"
+EOF
+echo "sudo apt-get install -y acl"
+printf '%s\n' "sudo"
+`)
+	f.write("test/e2e/case/data_test.go", goFixture(`	_ = filepath.Join(dir, "sudo")
+	_ = strings.Contains(msg, "sudo")
+	_ = fmt.Sprintf("sudo %s", name)
+	_ = `+"`"+`sudo true`+"`"+`
+	if got == "sudo" {
+		t.Log(got)
+	}`))
+	out, _ := f.report()
+	if hasRule(out, "sudo") {
+		t.Fatalf("sudo as data was reported:\n%s", out)
+	}
+}
+
+// TestFinalLineStatesSudoBan checks the whole last line of a failing run.
+func TestFinalLineStatesSudoBan(t *testing.T) {
+	f := newFixture(t)
+	f.write("test/e2e/case/root_test.go", goFixture("\t_ = exec.Command(\"sudo\", \"true\")"))
+	out, _ := f.check()
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	want := "check-test-privilege: 1 finding(s); a network change, a packet capture or a call of sudo, su, doas, runuser, pkexec, setpriv, gosu, su-exec or nsenter has no exemption: a suite that needs root is started as root from outside and skips when it is not (CLAUDE.md, \"Tests\"). Any other root use needs //rootreq:allow REQ-<id> <reason> (or rootreq:file / .rootreq) citing a requirement whose statement says root. Run with -report to list findings without failing."
+	if got := lines[len(lines)-1]; got != want {
+		t.Fatalf("final line = %q\nwant %q", got, want)
+	}
+}
+
+// TestSudoFamilyInEveryFileKind checks every sudo-family program in each file
+// kind the checker scans.
+func TestSudoFamilyInEveryFileKind(t *testing.T) {
+	programs := []struct{ name, word string }{
+		{"sudo", "sudo true"},
+		{"su", "su true"},
+		{"doas", "doas true"},
+		{"runuser", "runuser true"},
+		{"pkexec", "pkexec true"},
+		{"setpriv", "setpriv true"},
+		{"gosu", "gosu root true"},
+		{"su-exec", "su-exec root true"},
+		{"nsenter", "nsenter true"},
+	}
+	kinds := []struct{ name, rel, content string }{
+		{"shell", "test/e2e/case/kind.sh", "@@WORD@@\n"},
+		{"makefile", "Makefile", "e2e:\n\t@@WORD@@\n"},
+		{"go-sh-c", "test/e2e/case/kind_test.go", goFixture("\t_ = exec.Command(\"sh\", \"-c\", \"@@WORD@@\")")},
+		{"workflow-run", ".github/workflows/ci.yml", "name: t\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n          @@WORD@@\n"},
+		{"workflow-shell", ".github/workflows/ci.yml", "name: t\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n        shell: @@WORD@@ {0}\n"},
+		{"workflow-options", ".github/workflows/ci.yml", "name: t\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    container:\n      image: x\n      options: @@WORD@@\n    steps:\n      - run: echo hi\n"},
+		{"compose-command", "test/e2e/compose/x.yaml", "services:\n  a:\n    image: x\n    command: @@WORD@@\n"},
+		{"compose-entrypoint", "test/e2e/compose/x.yaml", "services:\n  a:\n    image: x\n    entrypoint: @@WORD@@\n"},
+		{"dockerfile", "test/e2e/case/Dockerfile", "FROM scratch\nRUN @@WORD@@\n"},
+	}
+	for _, program := range programs {
+		for _, kind := range kinds {
+			t.Run(program.name+"/"+kind.name, func(t *testing.T) {
+				f := newFixture(t)
+				content := strings.ReplaceAll(kind.content, "@@WORD@@", program.word)
+				f.write(kind.rel, content)
+				out, _ := f.report()
+				if !hasRule(out, "sudo") {
+					t.Fatalf("%s is not a sudo finding in %s:\n%s", program.word, kind.name, out)
+				}
+			})
+		}
+	}
+}
+
+// TestHelpPrintsUsageBeforeFlags runs the -h path and checks the usage
+// paragraph precedes the flag list.
+func TestHelpPrintsUsageBeforeFlags(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "check-test-privilege")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	var stderr bytes.Buffer
+	cmd := exec.Command(bin, "-h")
+	cmd.Stderr = &stderr
+	_ = cmd.Run()
+	out := stderr.String()
+	usage := strings.Index(out, "check-test-privilege scans")
+	flags := strings.Index(out, "-prd")
+	if usage < 0 || flags < 0 || usage > flags {
+		t.Fatalf("usage does not precede the flag list:\n%s", out)
+	}
+}
+
+// TestUsageParagraph checks the paragraph -h prints before the flags.
+func TestUsageParagraph(t *testing.T) {
+	var buf bytes.Buffer
+	printUsage(&buf)
+	for _, want := range []string{"captures no packets", "assumes neither sudo nor the", "account that runs it", "no network configuration", "host root suite", "os.Geteuid()", "rootreq:suite"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Fatalf("usage paragraph does not mention %q:\n%s", want, buf.String())
+		}
+	}
+}
+

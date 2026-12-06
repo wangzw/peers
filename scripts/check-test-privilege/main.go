@@ -1,12 +1,22 @@
 // Command check-test-privilege enforces the test isolation policy: a test
-// changes no network configuration, captures no packets, and uses root or sudo
-// only to exercise behaviour a requirement says runs as root.
+// changes no network configuration, captures no packets, assumes neither sudo
+// nor the account that runs it, and uses root only to exercise behaviour a
+// requirement says runs as root.
 //
 // The policy is recorded in docs/adr/adr-tests-change-no-host-state.md. A
-// network change or a packet capture has no exemption: iptables, nft, tc,
-// sysctl, tcpdump, a mutating ip subcommand, ss -K, a compose sysctls, cap_add
-// or routed gateway, and a Dockerfile that installs a capture tool are always
-// findings. A root use is exempt only by a marker naming the requirement that
+// network change, a packet capture or a call of a sudo-family program (sudo,
+// su, doas, runuser, pkexec, setpriv, gosu, su-exec or nsenter) has no
+// exemption: iptables, nft, tc, sysctl, tcpdump, a mutating ip subcommand,
+// ss -K, a compose sysctls, cap_add or routed gateway, and a Dockerfile that
+// installs a capture tool are always findings, and so is every sudo-family
+// call. A host root suite is a Go test package that needs root on the machine
+// that runs it and neither is nor imports test/e2e/syscontainer: it is marked
+// by a .rootreq in its directory, its TestMain begins with an os.Geteuid() != 0
+// guard that prints one skip line and exits 0, and the package declares no init
+// function. The one accepted sudo is a CI
+// workflow step that starts such a suite's compiled test binary as root under a
+// rootreq:suite marker naming the suite and requirements its .rootreq lists.
+// Any other root use is exempt only by a marker naming the requirement that
 // describes the behaviour, and that requirement's statement must say root.
 //
 // The marker forms are:
@@ -16,15 +26,18 @@
 //	//rootreq:file REQ-<id> <reason>     the file's first comment block
 //	# rootreq:file REQ-<id> <reason>     the same in a non-Go file
 //	<dir>/.rootreq                       the directory and its subdirectories
+//	# rootreq:suite <dir> REQ-<id> <reason>   a workflow step's run binary
 //
 // A marker may name several requirement ids. An id must be a ### REQ- heading
 // under -prd, the statement before its - **Acceptance** line must contain the
 // word root, and the reason must not be empty. A marker that exempts nothing
 // fails, so an exemption left behind after the use is removed is reported.
 //
-// In a workflow a marker on a step's - name: or run: line covers the whole
-// step; elsewhere a line marker covers its own line and the next one. The step
-// range comes from the yaml.v3 node line numbers, not from indentation.
+// In a workflow a rootreq:suite marker on a step's - name: or run: line, or on
+// the line directly above either, covers the whole step; a rootreq:allow marker
+// covers the whole step on its start, name or run line. Elsewhere a line marker
+// covers its own line and the next one. The step range comes from the yaml.v3
+// node line numbers, not from indentation.
 //
 // The checker reads only the tree. -report lists every finding with per-rule
 // counts and exits 0, so it can calibrate the rules before a tree passes.
@@ -125,6 +138,17 @@ var validationRules = map[string]bool{
 	"asroot-nonliteral":   true,
 }
 
+// noExemptRules are the non-network findings a marker never exempts: a
+// sudo-family call and the host root-suite rules.
+var noExemptRules = map[string]bool{
+	"sudo":                        true,
+	"root-suite-guard":            true,
+	"root-suite-unmarked":         true,
+	"suite-marker-misplaced":      true,
+	"suite-marker-not-root-suite": true,
+	"suite-marker-req-not-listed": true,
+}
+
 // rootSyscalls are the syscall/unix selectors that change identity or enter
 // another namespace.
 var rootSyscalls = map[string]bool{
@@ -157,9 +181,11 @@ var shellWrappers = map[string]bool{
 }
 
 // sudoPrograms raise privilege like sudo. A call position or a command word
-// that names one is a root use.
+// that names one is a finding no marker exempts.
 var sudoPrograms = map[string]bool{
-	"sudo": true, "su": true, "runuser": true, "doas": true,
+	"sudo": true, "su": true, "doas": true, "runuser": true,
+	"pkexec": true, "setpriv": true, "gosu": true, "su-exec": true,
+	"nsenter": true,
 }
 
 // shortNetworkPrograms count only in execution position in a shell. In a Go
@@ -261,10 +287,33 @@ const (
 	cmdText
 )
 
+// usageText is the paragraph -h prints before the flags. It repeats the three
+// rules the package comment states: no network change or packet capture, no
+// sudo-family call, and root only where a requirement says so.
+const usageText = `check-test-privilege scans test code, harness code, test compose files,
+Dockerfiles, the root Makefile's test targets and CI workflows: a test changes
+no network configuration, captures no packets, assumes neither sudo nor the
+account that runs it, and never calls sudo, su, doas, runuser, pkexec, setpriv,
+gosu, su-exec or nsenter. A host root suite, a Go test package with a .rootreq
+that neither is nor imports test/e2e/syscontainer, must open TestMain with the
+os.Geteuid() guard; a CI step may start its compiled binary as root under a
+rootreq:suite marker. Any other root use needs rootreq:allow, rootreq:file or a
+.rootreq naming a requirement whose statement says root.
+`
+
+// printUsage writes the usage paragraph.
+func printUsage(w io.Writer) {
+	_, _ = io.WriteString(w, usageText)
+}
+
 func main() {
 	root := flag.String("root", ".", "directory to scan from")
 	prd := flag.String("prd", filepath.Join("docs", "prd", "features"), "directory holding the requirement documents")
 	report := flag.Bool("report", false, "list every finding with per-rule counts and exit 0")
+	flag.Usage = func() {
+		printUsage(os.Stderr)
+		flag.PrintDefaults()
+	}
 	flag.Parse()
 	n, err := run(*root, *prd, *report, os.Stderr)
 	if err != nil {
@@ -370,7 +419,7 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 	if len(all) == 0 {
 		return 0, nil
 	}
-	printf(out, "check-test-privilege: %d finding(s); a network change or packet capture has no exemption, and a root use needs //rootreq:allow REQ-<id> <reason> (or rootreq:file / .rootreq) citing a requirement whose statement says root. Run with -report to list findings without failing.\n", len(all))
+	printf(out, "check-test-privilege: %d finding(s); a network change, a packet capture or a call of sudo, su, doas, runuser, pkexec, setpriv, gosu, su-exec or nsenter has no exemption: a suite that needs root is started as root from outside and skips when it is not (CLAUDE.md, \"Tests\"). Any other root use needs //rootreq:allow REQ-<id> <reason> (or rootreq:file / .rootreq) citing a requirement whose statement says root. Run with -report to list findings without failing.\n", len(all))
 	return len(all), nil
 }
 
@@ -1194,6 +1243,21 @@ func commandStart(words []word) int {
 			i++
 		case isAssignment(w):
 			i++
+		case name == "nsenter":
+			i++
+			i = skipOptions(words, i, nsenterArgFlags)
+		case name == "gosu" || name == "su-exec":
+			i++
+			i = skipOptions(words, i, wrapperArgFlags)
+			if i < len(words) && !strings.HasPrefix(words[i].text, "-") {
+				i++ // the account gosu or su-exec runs the command as
+			}
+		case name == "pkexec":
+			i++
+			i = skipOptions(words, i, pkexecArgFlags)
+		case name == "setpriv":
+			i++
+			i = skipOptions(words, i, setprivArgFlags)
 		case sudoPrograms[name]:
 			i++
 			i = skipOptions(words, i, sudoArgFlags)
@@ -1208,9 +1272,6 @@ func commandStart(words []word) int {
 			i = skipOptions(words, i, wrapperArgFlags)
 		case name == "docker":
 			i = skipDockerExec(words, i)
-		case name == "nsenter":
-			i++
-			i = skipOptions(words, i, nsenterArgFlags)
 		case name == "ip" && i+2 < len(words) && words[i+1].text == "netns" && words[i+2].text == "exec":
 			i += 3
 			if i < len(words) {
@@ -1267,6 +1328,16 @@ var sudoArgFlags = map[string]bool{
 
 var timeoutArgFlags = map[string]bool{
 	"-s": true, "--signal": true, "-k": true, "--kill-after": true,
+}
+
+var pkexecArgFlags = map[string]bool{
+	"--user": true, "-u": true,
+}
+
+var setprivArgFlags = map[string]bool{
+	"--reuid": true, "--regid": true, "--ruid": true, "--rgid": true,
+	"--groups": true, "--inh-caps": true, "--ambient-caps": true,
+	"--bounding-set": true, "--selinux-label": true, "--apparmor-profile": true,
 }
 
 var wrapperArgFlags = map[string]bool{
