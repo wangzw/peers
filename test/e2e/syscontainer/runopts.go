@@ -61,11 +61,14 @@ type RunOption func(*runConfig)
 // the inner test starts, the hostname the container carries, and the per-role
 // options a pair run applies to each role.
 type runConfig struct {
-	account         string
-	asUser          bool
-	asRoot          string
-	rootSet         bool
-	extraEnv        []string
+	account  string
+	asUser   bool
+	asRoot   string
+	rootSet  bool
+	extraEnv []string
+	// noRelayAccount selects the system image built without the relay account
+	// and group, for the tests that exercise creating them.
+	noRelayAccount  bool
 	waitTarget      string
 	waitLogsService string
 	hostname        string
@@ -212,6 +215,16 @@ func WaitTCP(target, logsService string) RunOption {
 	return func(c *runConfig) {
 		c.waitTarget = target
 		c.waitLogsService = logsService
+	}
+}
+
+// WithoutRelayAccount runs the test in the system image built without the relay
+// account and group, so a test exercises creating them. The default image
+// carries them for the scenarios that need a system relay but do not test
+// creating it.
+func WithoutRelayAccount() RunOption {
+	return func(c *runConfig) {
+		c.noRelayAccount = true
 	}
 }
 

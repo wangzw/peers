@@ -243,18 +243,27 @@ func installRelayUninstallBinary(t *testing.T, account string) string {
 }
 
 // installRunningRelayForUninstall installs the relay service at account's
-// level, points it at a certificate under its data directory, starts it, waits
-// until it runs the binary's version and returns the certificate fingerprint.
+// level, sets its address and TLS mode, starts it, waits until it runs the
+// binary's version and returns the certificate fingerprint.
 // items sets further relay configuration keys, such as relay.listen.
 func installRunningRelayForUninstall(t *testing.T, account string, env []string, items map[string]string) string {
 	t.Helper()
 
-	files := relayFilesFor(t, account)
 	mustRun(t, account, env, relayUninstallBinaryFor(account), "service", "install", "--relay")
-	certFile, keyFile, fingerprint := writeRelayCertificate(t, account, files.DataDir)
+	address := relayInstallDefaultAddress
+	if listen := items["relay.listen"]; listen != "" {
+		// A listen address such as ":17445" leaves the host empty, which
+		// relay.address refuses; the address Brokers use gets the loopback
+		// host.
+		if strings.HasPrefix(listen, ":") {
+			address = "127.0.0.1" + listen
+		} else {
+			address = listen
+		}
+	}
 	keys := map[string]string{
-		"relay.tls_cert_file": certFile,
-		"relay.tls_key_file":  keyFile,
+		"relay.address": address,
+		"relay.tls":     "self_signed",
 	}
 	for key, value := range items {
 		keys[key] = value
@@ -262,7 +271,8 @@ func installRunningRelayForUninstall(t *testing.T, account string, env []string,
 	setRelayConfig(t, account, keys)
 	mustRun(t, account, env, relayUninstallBinaryFor(account), "service", "start", "--relay")
 	waitRelayRunning(t, account, uninstallBinaryVersion(t, account))
-	return fingerprint
+	status, _ := readRelayStatus(t, account)
+	return status.CertificateFingerprint
 }
 
 // uninstallBinaryVersion returns the version peers reports without its name,
