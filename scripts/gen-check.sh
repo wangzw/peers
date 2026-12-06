@@ -2,8 +2,10 @@
 # Verify that the generated protobuf code committed under internal/ is exactly
 # what `buf generate` produces from the .proto files.
 #
-# Generation goes to a fresh temporary directory, so the working tree is never
-# modified and uncommitted handwritten Go changes cannot affect the result.
+# Generation goes to the empty directory GEN_CHECK_DIR names, which
+# `make gen-check` creates under scripts/tempdir-run, so the working tree is
+# never modified and uncommitted handwritten Go changes cannot affect the
+# result. This script deletes nothing and must run with that directory set.
 # The plugins named in buf.gen.yaml are built from the tool directives in
 # go.mod, and the template handed to buf is derived from buf.gen.yaml itself,
 # so that file stays the only list of generation plugins.
@@ -19,8 +21,16 @@ set -euo pipefail
 script_dir="$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(dirname "$script_dir")"
 
-tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+: "${GEN_CHECK_DIR:?gen-check needs GEN_CHECK_DIR; run it through 'make gen-check'}"
+if [ ! -d "$GEN_CHECK_DIR" ]; then
+	printf '%s\n' "gen-check: GEN_CHECK_DIR ($GEN_CHECK_DIR) is not an existing directory; run it through 'make gen-check'" >&2
+	exit 2
+fi
+if [ -n "$(ls -A "$GEN_CHECK_DIR")" ]; then
+	printf '%s\n' "gen-check: GEN_CHECK_DIR ($GEN_CHECK_DIR) is not empty; run it through 'make gen-check'" >&2
+	exit 2
+fi
+tmp="$GEN_CHECK_DIR"
 
 # buf.gen.yaml is the only list of generation plugins. Build each "go tool"
 # plugin it names, once, into a private directory, then hand buf a copy of the

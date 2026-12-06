@@ -117,10 +117,11 @@ gen:
 
 # Regenerate the artifacts and fail when the working tree does not already
 # contain exactly that output. scripts/gen-check.sh owns the comparison: it
-# generates into a temporary directory and diffs the result against the
-# committed code, so uncommitted hand-written Go files do not affect it.
+# generates into the empty GEN_CHECK_DIR directory scripts/tempdir-run creates
+# and diffs the result against the committed code, so uncommitted hand-written
+# Go files do not affect it. The script deletes nothing.
 gen-check:
-	bash scripts/gen-check.sh
+	go run ./scripts/tempdir-run -env GEN_CHECK_DIR -- bash scripts/gen-check.sh
 
 # Format, static analysis, shell script lint, module tidiness and the module
 # dependency-direction check.

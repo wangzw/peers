@@ -31,7 +31,14 @@ fi
 
 if [ "$check" -eq 1 ]; then
 	tmp="$(mktemp -d)"
-	trap 'rm -rf "$tmp"' EXIT
+	cleanup() {
+		if [ -d "${tmp:?}/man" ]; then
+			rm -f "${tmp:?}/man"/*.1
+			rmdir "${tmp:?}/man" || true
+		fi
+		rmdir "${tmp:?}" || true
+	}
+	trap cleanup EXIT
 	target="$tmp/man"
 else
 	target="$man_dir"
