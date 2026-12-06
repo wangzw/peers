@@ -65,7 +65,7 @@ var allowed = map[string][]string{
 	"relayserver": {"relayproto", "relayaddr", "relayws"},
 	"relaypb":     nil,
 	"relay":       {"relayproto", "relayserver", "relayaddr", "accountdb", "update", "runlog", "procsig"},
-	"relayclient": {"relayproto", "config", "relayaddr", "netdial"},
+	"relayclient": {"relayproto", "relayws", "config", "relayaddr", "netdial"},
 }
 
 // packageInfo holds the imports of one package as reported by go list.

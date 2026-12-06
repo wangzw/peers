@@ -133,6 +133,7 @@ graph TD
     relayclient --> config
     relayclient --> relayaddr
     relayclient --> netdial
+    relayclient --> relayws
     relayserver
     relay --> relayproto
     relay --> relayserver
