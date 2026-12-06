@@ -107,6 +107,26 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  test-root:
+    name: test (linux, root)
+    runs-on: ubuntu-24.04
+    # make test-as-root runs the unit and testenv suites in a fresh container,
+    # so its Go build cache is cold. The cold-cache run took 337 s measured in
+    # the container; with one stalled action download (282 s as measured) the
+    # sum is 619 s, and the image pull and module download fit inside the
+    # 1200 s a 20-minute limit allows.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.27"
+          cache: true
+      - name: Run the tests as root
+        run: make test-as-root JOBS=4
+
   docs-check:
     name: documentation
     runs-on: ubuntu-24.04

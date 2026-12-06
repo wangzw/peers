@@ -115,7 +115,7 @@ RELEASE_NOTES_VERSION ?= v0.8.0
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint test e2e e2e-darwin e2e-darwin-system cover-report cover-check docs-check check site site-check release-check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint test test-as-root e2e e2e-darwin e2e-darwin-system cover-report cover-check docs-check check site site-check release-check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -280,6 +280,32 @@ test:
 	else \
 		echo "skipping the kqueue backend tests: GOOS is not darwin"; \
 	fi
+
+# Runs the unit and testenv rounds of make test as root inside a container, to
+# show that a test needing no privilege passes whichever account runs it
+# (CLAUDE.md, "Tests"). It collects no coverage and needs a working Docker
+# daemon, and it is not part of make check. The container holds no added
+# capability, drops NET_RAW, has no network and mounts the source, the git
+# common directory and the module cache read-only, so it writes nothing on the
+# host. The image is golang:1.27-bookworm, pinned by digest.
+TEST_AS_ROOT_IMAGE ?= golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34
+TEST_AS_ROOT_GIT_COMMON = $(abspath $(shell $(GIT) rev-parse --git-common-dir))
+TEST_AS_ROOT_MODCACHE = $(shell go env GOMODCACHE)
+
+test-as-root:
+	@if [ -n "$(COVER_DIR)" ]; then echo "test-as-root: collects no coverage; unset COVER_DIR (got '$(COVER_DIR)')" >&2; exit 2; fi
+	go mod download
+	docker run --rm --init --user root --cap-drop NET_RAW --network none \
+		-e GOPROXY=off -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
+		-e GOMODCACHE=$(TEST_AS_ROOT_MODCACHE) \
+		-e GIT_CONFIG_COUNT=2 \
+		-e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=$(CURDIR) \
+		-e GIT_CONFIG_KEY_1=safe.directory -e GIT_CONFIG_VALUE_1=$(TEST_AS_ROOT_GIT_COMMON) \
+		-v $(CURDIR):$(CURDIR):ro \
+		-v $(TEST_AS_ROOT_GIT_COMMON):$(TEST_AS_ROOT_GIT_COMMON):ro \
+		-v $(TEST_AS_ROOT_MODCACHE):$(TEST_AS_ROOT_MODCACHE):ro \
+		$(TEST_AS_ROOT_IMAGE) \
+		make -C $(CURDIR) test JOBS=$(JOBS) COVER_DIR=
 
 # The e2e run cleans up after itself even when go test is killed or times out.
 # The cleanup is TestMain's: a no-test run removes the projects, networks,
