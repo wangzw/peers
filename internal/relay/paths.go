@@ -41,6 +41,35 @@ type Paths struct {
 // runtime directory; production code never replaces it.
 var goos = runtime.GOOS
 
+// v1SystemDirOverride, when a test sets it, replaces the runtime directory a
+// relay of relay protocol version 1 used. Production code never sets it.
+var v1SystemDirOverride string
+
+// v1SystemDir returns the runtime directory a relay of relay protocol version 1
+// used, and one holding as root writes at. It is separate from PathsFor so that
+// the system paths a relay account uses do not move the version 1 ones.
+func v1SystemDir() string {
+	if v1SystemDirOverride != "" {
+		return v1SystemDirOverride
+	}
+	if goos == "darwin" {
+		return "/var/run/peers"
+	}
+	return "/run/peers"
+}
+
+// v1SystemLockFile returns the lock path a relay of relay protocol version 1
+// used, and one holding as root uses.
+func v1SystemLockFile() string {
+	return filepath.Join(v1SystemDir(), "relay.lock")
+}
+
+// V1SystemStatusFile returns the status record path a relay of relay protocol
+// version 1, or a relay holding as root, writes at the system level.
+func V1SystemStatusFile() string {
+	return ""
+}
+
 // PathsFor returns the files of the relay service at the level the effective
 // uid selects: system for root, otherwise the account's user level. The user
 // level places the configuration file, users and keys file and data directory

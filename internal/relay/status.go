@@ -119,6 +119,14 @@ func ReadStatus(path string) (Status, error) {
 	return st, nil
 }
 
+// ReadV1SystemStatus reads the status record at path with the checks of
+// ReadStatus, requiring the record to be owned by root because a relay holding
+// as root, or a relay of relay protocol version 1 at the system level, writes
+// it.
+func ReadV1SystemStatus(path string) (Status, error) {
+	return Status{}, fmt.Errorf("relay: reading the version 1 system status record at %s is not implemented", path)
+}
+
 // statusDecodeError returns the refusal of a record that does not decode. A
 // field that fails names itself and never quotes its value, because a failed
 // time or number would put the file's content into the error text.
