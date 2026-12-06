@@ -24,7 +24,7 @@ A link is a gRPC bidirectional stream carried over TLS, one stream between two B
 
 ## Consequences
 
-Frames have typed definitions, and adding a frame type does not affect existing frames. Flow control, keepalive probes and connection reuse do not have to be implemented in-house. The local interface also uses gRPC, so links and the local interface share one remote call mechanism. A link needs only a byte stream under it, so the same stream runs unchanged over a connection a relay joins; the relay protocol that sets such a connection up is a small framed protocol of its own, and the relay copies the link's bytes without parsing them ([ADR-relay-one-connection-per-leg](adr-relay-one-connection-per-leg.md)).
+Frames have typed definitions, and adding a frame type does not affect existing frames. Flow control, keepalive probes and connection reuse do not have to be implemented in-house. The local interface also uses gRPC, so links and the local interface share one remote call mechanism. A link needs only a byte stream under it, so the same stream runs unchanged over a data connection a relay joins; the relay's control plane is HTTP/1.1 and its data plane is negotiated per connection, and the relay copies the link's bytes without parsing them ([ADR-relay-http-control-plane](adr-relay-http-control-plane.md)).
 
 **Costs accepted:**
 

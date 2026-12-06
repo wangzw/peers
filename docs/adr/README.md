@@ -61,8 +61,12 @@ This directory records the architecture decisions in force in peers whose reason
 | Decision |
 |---|
 | [Connect unreachable Brokers through an untrusted relay that splices bytes](adr-connection-layer-relay.md) |
+| [Give the relay an HTTP control plane with a registration event stream and a negotiated data plane](adr-relay-http-control-plane.md) |
+| [Authenticate Brokers by a bearer relay API key and data connections by one-time relay tokens](adr-relay-bearer-key-and-tokens.md) |
+| [Admit unauthenticated connections by eviction and bound authenticated ones per relay user](adr-relay-admission-by-eviction.md) |
+| [Bound relayed connections and bandwidth per relay user and relay-wide, and charge bytes to the sender](adr-relay-limits-and-metering.md) |
+| [Implement the relay server as an importable engine with points of extension](adr-relay-importable-engine.md) |
 | [Verify a relay's certificate as an HTTPS client does, with an explicit per-relay control for a self-signed certificate](adr-relay-tls-at-gateway.md) |
-| [Carry each relayed connection on its own pair of connections to the relay](adr-relay-one-connection-per-leg.md) |
 | [Administer relay users and keys through a file on the relay host](adr-relay-users-file.md) |
 | [Store a relay API key as a plain SHA-256 hash of a 256-bit random key](adr-relay-api-key-plain-hash.md) |
 
@@ -130,3 +134,9 @@ This directory records the architecture decisions in force in peers whose reason
 | Decision |
 |---|
 | [A recursive deletion names only fixed literal absolute paths](adr-recursive-deletion-names-fixed-paths.md) |
+
+## Superseded
+
+| Decision |
+|---|
+| [Carry each relayed connection on its own pair of connections to the relay](adr-relay-one-connection-per-leg.md) |

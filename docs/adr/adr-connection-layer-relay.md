@@ -56,7 +56,7 @@ A Broker that neither listens nor is reachable can pair and keep links through a
 
 - A relay sees metadata: which identities register, which rendezvous ids are dialed by which relay user from which address, when, and how many bytes flow. A relay address in a public card reveals which relay a Broker uses.
 - A relay can refuse, delay or cut connections and can make a Broker stop using it by claiming a rejected key or a supersession; it denies service through itself and nothing more.
-- A relayed link depends on a third host that someone must run, with a certificate the user supplies, and whose restart drops every registration and relayed connection on it until the Brokers recover by retrying.
+- A relayed link depends on a third host that someone must run; the relay either runs behind a gateway that terminates the outer TLS or generates its own self-signed certificate, and its restart drops every registration and relayed connection on it until the Brokers recover by retrying.
 - Both Brokers must hold a relay API key for the same relay, written with the same `host:port`, and be of a release that supports relays.
 - Relayed traffic passes through one more host and is bounded by the relay's per-user bandwidth limits.
 
