@@ -6,6 +6,10 @@ A [relay](../glossary.md) carries [relayed connections](../glossary.md) for many
 
 The two ends of a relayed connection belong to two relay users, sometimes the same one. Every payload byte has one sender. A target's relay user pays for connections it is asked to carry before it has accepted anything, and a dialer can hold a target's capacity with dials whose data connections never arrive. The relay is untrusted and the two Brokers cannot see its meters, so a limit can only slow or refuse, and the slowing must keep the connection open.
 
+A relay bounds the relayed connections and the bandwidth a relay user and the relay as a whole may use, and charges every byte to the relay user that sent it. Each relayed connection holds a fixed amount of memory for as long as it is open, independent of the bytes it carries: two forwarding buffers of 32 KiB, one per direction, allocated once and pooled, the HTTP buffers kept after the upgrade, TLS record buffers in `self_signed` mode, two goroutine stacks and the connection's records. The connection caps are configured without knowing whether the host can hold them, and an operator selecting them needs to see what they cost.
+
+An operator also needs to see what each relay user consumed, across restarts: the bytes sent, the relayed connections opened, the time throttled and since when the relay counts the user (`REQ-relay-097`, `REQ-relay-098`). A per-user traffic quota over a calendar period is designed (`REQ-relay-099`), and its configuration keys must not be accepted while nothing enforces them.
+
 ## Options Considered
 
 ### Charge every byte to both relay users, as version 1 did
@@ -44,15 +48,67 @@ A dialer's pending dials to one target relay user, together with its connections
 
 **Adopted** — see Decision.
 
+### Refuse to start when the connection caps exceed the memory available
+
+The relay would read the memory available to it and refuse a configuration whose caps need more.
+
+**Rejected**: the relay must start and serve; the available memory may be misread, and the operator may know the host better than the reading. A refusal turns a wrong cap into an outage.
+
+### Lower the connection caps automatically
+
+The relay would reduce `relay.max_relayed_connections` or `relay.max_connections` to fit the memory available.
+
+**Rejected**: the relay never changes a configured value, and a cap it silently lowered would stop matching the configuration the operator reads.
+
+### Warn in the log and in the status
+
+The relay compares the memory its caps need with the memory available at start and when a cap changes, names a key and a value that would fit, and blocks nothing.
+
+**Adopted** — see Decision.
+
+### Keep usage counters in memory only
+
+The counters of each relay user would live with the rest of the relay's state and end with the process.
+
+**Rejected**: every restart would lose what each relay user consumed, and a crash of a long-running relay would lose the whole history (`REQ-relay-098`).
+
+### Persist usage in a file with a backup
+
+The relay saves its counters to a file every minute and at an orderly stop, and keeps the previous save as a backup.
+
+**Adopted** — see Decision.
+
+### Persist usage in an embedded database
+
+The counters would live in a database file beside the relay's data.
+
+**Rejected**: it adds a dependency for a small set of counters and makes the saved state unreadable without the database's tooling.
+
+### Accept the quota keys and enforce nothing
+
+The configuration would accept `limits.quota` and the other quota keys, and the relay would ignore them.
+
+**Rejected**: a key that is accepted but does nothing would mislead the operator into believing a quota is enforced.
+
+### Refuse the quota keys until the quota is implemented
+
+A file setting a quota key is invalid, naming the key and the reason.
+
+**Adopted** — see Decision.
+
 ## Decision
 
 Adopt per-user and relay-wide limits on relayed connections and bandwidth, and charge every payload byte to the relay user of the side that sent it. Each relay user is bounded by `limits.relayed_connections`, `limits.bandwidth`, `limits.registrations`, `limits.attempts_per_minute` and `limits.dials_per_target_per_minute`, each overridable for one relay user; the relay as a whole is bounded by `relay.max_relayed_connections` and `relay.bandwidth`. A byte counts against the sending side's relay user only, and against the relay-wide total; a side over its limit, or every side at the relay-wide limit, is slowed and its connection stays open. A message costs at least 512 bytes against a bandwidth limit, and a data connection that sends an empty message, a fragmented message or too many control frames is closed as a protocol error.
 
 A dial counts against the dialer's relay user from the request, and the target's relay user from the splice. A dialer may hold at most 8 pending dials to registrations of one other relay user, and its pending dials to that user together with its connections to them in their first 20 seconds may not exceed half of the target's relayed-connection limit, rounded down and at least 1; the share is checked when the dial request arrives, and the join is never refused for it. A relayed connection whose two ends are the same relay user counts twice against that user's limit (`REQ-relay-066`, `REQ-relay-085`, `REQ-relay-086`, `REQ-relay-091`, `REQ-relay-092`, `REQ-relay-093`, `REQ-relay-094`).
 
+Adopt a fixed memory per connection, a check of the connection caps against the memory available, usage counters persisted in the usage file with its backup, and refused traffic quota keys: each relayed connection holds a fixed amount of memory, one 32 KiB forwarding buffer per direction allocated once and pooled, the HTTP buffers kept after the upgrade, TLS record buffers in `self_signed` mode, two goroutine stacks and its records; the engine states 160 KiB per relayed connection in `off` mode and 240 KiB in `self_signed` mode, and 32 KiB and 64 KiB per other connection, and a benchmark of 1000 relayed connections holds them. At start and when an adopted configuration changes a cap, the relay compares the memory its caps need with the memory available to it and warns, naming the key to lower and a value, when they need more than half; it never refuses a start. Under a cgroup limit without `GOMEMLIMIT` it sets the Go soft memory limit to 90% of the limit. Usage counters per relay user persist in the usage file with the previous save kept as a backup, saved every minute and at stop; a damaged file is set aside and counting continues from the backup, from zero only when both are unreadable. A per-user traffic quota per calendar period is designed; until it is implemented its keys are refused, nothing is refused or closed for a quota, and its counters are kept from the start.
+
 ## Consequences
 
 The relay stays within the memory and bandwidth its configuration promises, and one relay user cannot consume another's capacity beyond a known share. A sender pays for what it sends, a target pays for a connection only once it is joined, and a connection over a rate limit is slowed rather than ended. The numbers an operator sets are the numbers the relay enforces.
+
+The 50% share leaves room for kernel socket buffers and garbage-collector growth, and the warning blocks nothing. The users file stays free of counters. The status record carries relay user names and is readable only by the relay's account and root; commands read the record and the usage file with `O_NOFOLLOW` and owner, mode and size checks and never quote them. A key that is accepted but does nothing would mislead, so the quota's keys are refused, and shipping the quota needs no migration of the usage file.
 
 **Costs accepted:**
 
@@ -61,3 +117,9 @@ The relay stays within the memory and bandwidth its configuration promises, and 
 - A target's relay user pays for the first bytes of a handshake it did not ask for.
 - The relay states no figure for the share in a refusal, so a refused dialer knows the share was reached but not its value.
 - The relay-wide caps bound what a host must hold; an operator who sets them above the host's memory gets a relay that fails under load rather than a refusal to start.
+- A stated figure that a test does not hold would drift, so the engine's benchmark guards it and the status states the figure for the running mode.
+- A crash loses at most a minute of counts, and one damaged file does not reset a quota.
+
+## Invalidation Conditions
+
+The stated figures rest on the engine's benchmark: a measurement of a relayed connection's heap above the figure for its mode would show the figure and the check wrong. The 50% share rests on the kernel socket buffers and garbage-collector growth staying within the other half; a relay whose caps within the share still runs out of memory would show the share wrong.

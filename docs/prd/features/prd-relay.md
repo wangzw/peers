@@ -513,6 +513,46 @@ A Broker MUST refuse a relay's self-signed certificate unless the relay entry's 
 - **Status**: Not implemented
 - **E2E test**: `test/e2e/relayreg/certificate_test.go` `TestREQRelay078_SelfSignedTrustControl` checks the refusal, the control turned on, a new self-signed certificate and one naming another host against a relay that is given its certificates; the case of a relay that generates its own certificate arrives with the end-to-end tests of relay protocol version 2.
 
+### REQ-relay-095
+
+A relay MUST use, for each relayed connection, a fixed amount of forwarding memory, one buffer per direction allocated once when forwarding starts, independent of the bytes the connection carries. The relay's documentation and its status MUST state the memory one relayed connection takes.
+
+- **Acceptance**: Transfer 1 GiB through one relayed connection: the relay allocates two forwarding buffers for it over the whole transfer. The page Run a relay and `peers service status` with the parameter that selects the relay service state the same memory per relayed connection for the relay's mode.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-096
+
+At start and whenever its connection caps change, a relay MUST compare the memory its caps allow with the memory available to it: the limit of its control group when one is set, the host's physical memory otherwise. The memory the caps allow is `relay.max_relayed_connections` times the memory its documentation states per relayed connection, plus the connections `relay.max_connections` leaves beside two per relayed connection times the memory stated per other connection. When the caps allow more than half of the available memory, the relay MUST warn in its log and in its status, naming the item whose term is the larger and a value of it that brings the total within half.
+
+- **Acceptance**: With the memory available to the relay set to 128 MiB through the `peers_testenv` injection point, start a relay with `relay.max_relayed_connections` 4096: the log and the status carry the warning, naming `relay.max_relayed_connections` and a value. Set it to that value in the configuration file: the warning leaves the status without a restart.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-097
+
+A relay MUST show, for each relay user, the bytes it has sent through the relay since the relay user was created and its current relayed connections, in `peers service status` with the parameter that selects the relay service and in `peers relay user list`, and MUST write one usage line per relay user with traffic to its log every `relay.usage_log_interval`.
+
+- **Acceptance**: A Broker of relay user U sends N payload bytes over a relayed link: both outputs show for U at least N bytes sent and one relayed connection, and for relay user V without traffic zero and zero. Within one `relay.usage_log_interval` the log has a line for U giving the bytes sent in the interval, the cumulative bytes and the current relayed connections, and no line for V. With no relay running, `peers relay user list` shows the cumulative bytes and no current connections.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-098
+
+A relay MUST keep each relay user's cumulative bytes sent across restarts, losing at most the counts of the last minute when it does not stop normally.
+
+- **Acceptance**: After U's Broker sends N bytes, stop the relay with `peers service stop` and start it: `peers relay user list` shows at least N for U. Send M more bytes, wait two minutes without traffic, and kill the relay process with SIGKILL: after a start, U shows at least N + M.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-099
+
+A relay MUST let its configuration set a traffic quota, for every relay user and for a single relay user: the bytes a relay user may send through the relay in one period of a day, a week or a month, each period ending at 00:00 UTC (weeks on Monday, months on the first), a quota of 0 meaning none. While a relay user's quota for the current period is used up, the relay MUST refuse its dials, stating that its traffic quota is used up and when the period ends, MUST refuse dials to its registrations as a limit of the target's relay user, and MUST close its relayed connections. When the period ends, the count starts from zero.
+
+- **Acceptance**: Set `limits.quota` to 10 MiB and `limits.quota_period` to `day` for relay user U. U's Broker sends 10 MiB over a relayed link: the link closes, and a new pairing from U's Broker fails with "relay refused: this relay user's traffic quota is used up", stating the next 00:00 UTC; a pairing from relay user V's Broker to U's Broker fails with "relay cannot join the connection at this time"; links of V with relay user W stay up. Advance the relay's clock past 00:00 UTC through the `peers_testenv` injection point: U's Broker pairs again. With `limits.quota` 0, U is not limited.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ### REQ-relay-101
 
 Besides watching its users and keys file, a relay MUST compare that file's digest with the content it adopted at least once a minute and adopt a changed file. While watching the file fails, the relay MUST read the file often enough that a change is adopted within the bound of `REQ-relay-039`, and MUST show in its status that watching the file failed and why.
