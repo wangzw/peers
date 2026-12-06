@@ -571,6 +571,47 @@ func TestDeadlineOneFifthAtFull(t *testing.T) {
 	}
 }
 
+// TestDeadlineKeptAtFullAfterBatchCloses checks that a connection held when
+// every slot filled keeps the full-occupancy allowance after the sweep closes
+// the older connections and the occupancy drops again.
+func TestDeadlineKeptAtFullAfterBatchCloses(t *testing.T) {
+	now, advance := fixedClock(time.Unix(1000, 0))
+	cfg := slaConfig()
+	cfg.maxUnauthenticated = 10
+	a := newAdmission(cfg, now)
+
+	early := acceptIdle(t, a, 5)
+	advance(100 * time.Millisecond)
+	late := acceptIdle(t, a, 5)
+
+	// At full occupancy the early connections are past their one-fifth
+	// allowance and the late ones are not yet, so the sweep closes one batch
+	// and the occupancy falls to half.
+	advance(1950 * time.Millisecond)
+	a.sweep(a.now())
+	for i, c := range early {
+		if got := c.closeCount(); got != 1 {
+			t.Fatalf("early connection %d closed %d times at the full deadline, want 1", i, got)
+		}
+	}
+	for i, c := range late {
+		if got := c.closeCount(); got != 0 {
+			t.Fatalf("late connection %d closed %d times before its full deadline", i, got)
+		}
+	}
+
+	// Past its own full-occupancy deadline, a late connection is still closed
+	// although the occupancy is now at half and the current allowance is the
+	// base deadline.
+	advance(100 * time.Millisecond)
+	a.sweep(a.now())
+	for i, c := range late {
+		if got := c.closeCount(); got != 1 {
+			t.Fatalf("late connection %d closed %d times after its full deadline, want 1: the allowance grew back when the occupancy dropped", i, got)
+		}
+	}
+}
+
 // TestDeadlineFloor checks that the deadline never falls below one second.
 func TestDeadlineFloor(t *testing.T) {
 	now, advance := fixedClock(time.Unix(1000, 0))

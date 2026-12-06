@@ -97,11 +97,16 @@ const (
 // tracked is one connection admission decides on, from its accept until it
 // closes.
 type tracked struct {
-	conn       net.Conn
-	id         string
-	peer       netip.Addr
-	accepted   time.Time
-	base       time.Duration
+	conn     net.Conn
+	id       string
+	peer     netip.Addr
+	accepted time.Time
+	base     time.Duration
+	// deadline is the shortest allowance this connection has been subject to
+	// since it was accepted; zero until the first sweep that sees it. Once the
+	// relay has been full, a connection keeps the short allowance even after
+	// the closures that made room lower the occupancy again.
+	deadline   time.Duration
 	level      level
 	levelSince time.Time
 	levelIndex int
@@ -317,7 +322,11 @@ func (a *admission) sweep(now time.Time) {
 		if t.auth || t.recorded || (!t.relayFull && !t.inSlot) {
 			continue
 		}
-		if now.Sub(t.accepted) <= a.effectiveDeadlineLocked(t.base, occupied) {
+		deadline := a.effectiveDeadlineLocked(t.base, occupied)
+		if t.deadline == 0 || deadline < t.deadline {
+			t.deadline = deadline
+		}
+		if now.Sub(t.accepted) <= t.deadline {
 			continue
 		}
 		reason := reasonDeadline
