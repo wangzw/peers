@@ -104,8 +104,10 @@ type Options struct {
 // spliced it with the target's; its RemoteAddr has network "relay" and string
 // "relay://<host:port>". A relayed connection AcceptRelayed receives has the remote
 // address "relay://<host:port>#<dialer tag>". Usable reports whether a dial through
-// relay may be attempted now.
+// relay may be attempted now. RegisteredSince reports when this Broker's current
+// registration at relay began; zero when it holds no live registration there.
 type RelayDialer interface {
 	Dial(ctx context.Context, relay, rendezvousID string) (net.Conn, error)
 	Usable(relay string) bool
+	RegisteredSince(relay string) time.Time
 }

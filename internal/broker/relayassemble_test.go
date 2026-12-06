@@ -62,6 +62,8 @@ func (unusedRelayDialer) Dial(context.Context, string, string) (net.Conn, error)
 
 func (unusedRelayDialer) Usable(string) bool { return false }
 
+func (unusedRelayDialer) RegisteredSince(string) time.Time { return time.Time{} }
+
 // acceptedConn blocks on Read until it is closed, so a connection handed to
 // link stays open instead of failing its first frame. read closes on the first
 // Read, which link's TLS handshake performs, so a test can tell that OnAccepted

@@ -69,6 +69,8 @@ func (d *fakeRelayDialer) Dial(ctx context.Context, relay, id string) (net.Conn,
 
 func (d *fakeRelayDialer) Usable(string) bool { return true }
 
+func (d *fakeRelayDialer) RegisteredSince(string) time.Time { return time.Time{} }
+
 func (d *fakeRelayDialer) lastConn() *relayedConn {
 	d.mu.Lock()
 	defer d.mu.Unlock()

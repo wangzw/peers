@@ -196,15 +196,21 @@ const (
 // peer's status detail reports; RelayFailNone for every other outcome.
 type RelayFailReason uint8
 const (
-    RelayFailNone          RelayFailReason = iota
-    RelayFailWrongEndpoint // the endpoint reached through the relay is not the peer
-    RelayFailUserLimit     // the relay refused: this side's relay user exceeded a limit
-    RelayFailCannotJoin    // the relay cannot join the connection at this time
+    RelayFailNone                RelayFailReason = iota
+    RelayFailWrongEndpoint       // the endpoint reached through the relay is not the peer
+    RelayFailUserLimit           // the relay refused: this side's relay user exceeded a limit
+    RelayFailCannotJoin          // the relay cannot join the connection at this time
+    RelayFailTargetNotRegistered // the relay states that the target is not registered there
+    RelayFailRelayFull           // the relay is full
+    RelayFailQuotaExhausted      // this side's relay user's traffic quota is used up
 )
 
 type RelayFailure struct {
-    Reason RelayFailReason
-    Relay  string // the relay's canonical host:port; empty with RelayFailNone
+    Reason     RelayFailReason
+    Relay      string    // the relay's canonical host:port; empty with RelayFailNone
+    Limit      string    // the Broker's name for the limit; RelayFailUserLimit only
+    LimitValue int64     // the limit's value; 0 when the relay has not reported it
+    Until      time.Time // when a used-up quota resets; zero when unknown
 }
 
 type FailureReport struct {
@@ -255,10 +261,12 @@ type Options struct {
 // spliced it with the target's; its RemoteAddr has network "relay" and string
 // "relay://<host:port>". A relayed connection AcceptRelayed receives has the remote
 // address "relay://<host:port>#<dialer tag>". Usable reports whether a dial through
-// relay may be attempted now.
+// relay may be attempted now. RegisteredSince reports when this Broker's current
+// registration at relay began; zero when it holds no live registration there.
 type RelayDialer interface {
     Dial(ctx context.Context, relay, rendezvousID string) (net.Conn, error)
     Usable(relay string) bool
+    RegisteredSince(relay string) time.Time
 }
 
 // Peers is the link's narrow interface to pairing; *pairing.Pairing satisfies it.
