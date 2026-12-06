@@ -82,6 +82,9 @@ type RelayProbeResult struct {
 	LeafSelfSigned bool
 	// LeafNotAfter is the end of the leaf's validity period.
 	LeafNotAfter time.Time
+	// LeafSHA256 is the hex SHA-256 of the leaf's DER encoding, the identifier
+	// that tells two certificates apart.
+	LeafSHA256 string
 	// LeafHosts are the names the leaf carries: its DNS names and then its IP
 	// addresses.
 	LeafHosts []string
@@ -142,6 +145,8 @@ func probeRelay(ctx context.Context, spec RelayProbeSpec, trustDir string, dial 
 		result.LeafSelfSigned = relayProbeLeafSelfSigned(leaf)
 		result.LeafNotAfter = leaf.NotAfter
 		result.LeafHosts = relayProbeLeafHosts(leaf)
+		sum := sha256.Sum256(leaf.Raw)
+		result.LeafSHA256 = hex.EncodeToString(sum[:])
 	}
 	if err := relayProbeAsk(ctx, conn, spec, &result); err != nil {
 		return RelayProbeResult{}, err

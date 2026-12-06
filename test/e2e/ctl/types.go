@@ -613,6 +613,8 @@ type RelayProbeResult struct {
 	LeafSelfSigned bool `json:"leaf_self_signed,omitempty"`
 	// LeafNotAfter is the end of the leaf's validity period.
 	LeafNotAfter time.Time `json:"leaf_not_after,omitempty"`
+	// LeafSHA256 is the hex SHA-256 of the leaf's DER encoding.
+	LeafSHA256 string `json:"leaf_sha256,omitempty"`
 	// LeafHosts are the names the leaf carries.
 	LeafHosts []string `json:"leaf_hosts,omitempty"`
 	// Answer is "ok" for a 2xx answer, the error code of an error answer,

@@ -62,6 +62,9 @@ type RelayProbeResult struct {
 	LeafSelfSigned bool
 	// LeafNotAfter is the end of the leaf's validity period.
 	LeafNotAfter time.Time
+	// LeafSHA256 is the hex SHA-256 of the leaf's DER encoding, the identifier
+	// that tells two certificates apart.
+	LeafSHA256 string
 	// LeafHosts are the names the leaf carries.
 	LeafHosts []string
 	// Answer is "ok" for a 2xx answer, the error code of an error answer,
@@ -115,6 +118,7 @@ func (c *Cluster) ProbeRelay(t testing.TB, node string, p RelayProbe) RelayProbe
 		ALPN:           res.ALPN,
 		LeafSelfSigned: res.LeafSelfSigned,
 		LeafNotAfter:   res.LeafNotAfter,
+		LeafSHA256:     res.LeafSHA256,
 		LeafHosts:      res.LeafHosts,
 		Answer:         res.Answer,
 		Status:         res.Status,

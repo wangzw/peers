@@ -5,9 +5,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
 	"math/big"
 	"net"
@@ -524,6 +526,29 @@ func TestRelayProbeNoALPN(t *testing.T) {
 	}
 	if result.ALPN != "" {
 		t.Errorf("ALPN = %q, want none", result.ALPN)
+	}
+}
+
+// TestRelayProbeReportsLeafSHA256 checks that the probe reports the SHA-256 of
+// the certificate the relay actually served, so a test can tell whether a
+// restart kept the same certificate or changed it.
+func TestRelayProbeReportsLeafSHA256(t *testing.T) {
+	addr, caPEM, leaf := startRelayProbeCA(t)
+
+	result, err := ProbeRelay(context.Background(), RelayProbeSpec{
+		Addr:       addr,
+		RootCAsPEM: caPEM,
+		Timeout:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("ProbeRelay: %v", err)
+	}
+	if result.HandshakeErr != "" {
+		t.Fatalf("handshake error: %s", result.HandshakeErr)
+	}
+	sum := sha256.Sum256(leaf.Raw)
+	if want := hex.EncodeToString(sum[:]); result.LeafSHA256 != want {
+		t.Errorf("leaf SHA-256 = %q, want %q", result.LeafSHA256, want)
 	}
 }
 
