@@ -58,6 +58,7 @@ import (
 	"flag"
 	"fmt"
 	"go/ast"
+	"go/build/constraint"
 	"go/parser"
 	"go/token"
 	"io"
@@ -259,6 +260,7 @@ var (
 	reqToken   = regexp.MustCompile(`\bREQ-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*-[0-9]{3,}\b`)
 	kFlag      = regexp.MustCompile(`^-[A-Za-z]*K[A-Za-z]*$`)
 	targetLine = regexp.MustCompile(`^([A-Za-z0-9_.-]+):`)
+	scriptRef  = regexp.MustCompile(`(?:\./)?scripts/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*`)
 )
 
 // finding is one violation. Class N findings have no exemption; class R
@@ -375,13 +377,14 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 		return 0, err
 	}
 	execServices = collectExecServices(root)
+	extra := makefileScriptPaths(root)
+	packageConsts := collectPackageStringConsts(root)
 	var findings []finding
 	var markers []marker
 	goFiles := make(map[string][]string)
 	dirMarkerFiles := make(map[string]string)
 	named := map[string]map[string]bool{}
 	guardNamed := map[string]map[string]bool{}
-	packageConsts := collectPackageStringConsts(root)
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -412,14 +415,14 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 		if strings.HasSuffix(rel, ".go") {
 			goFiles[path.Dir(rel)] = append(goFiles[path.Dir(rel)], rel)
 		}
-		if !inScope(rel) && !extensionless(rel) {
+		if !inScope(rel) && !extensionless(rel) && !extra[rel] && !isGoOutsideTestAndTestkit(rel) {
 			return nil
 		}
 		data, rerr := os.ReadFile(p)
 		if rerr != nil {
 			return fmt.Errorf("read %s: %w", rel, rerr)
 		}
-		if !inScope(rel) && !isShebang(data) {
+		if !inScope(rel) && !extra[rel] && !isShebang(data) && !testenvOnlyGoFile(rel, data) {
 			return nil
 		}
 		named[rel] = namedRequirements(data)
@@ -494,12 +497,18 @@ func printf(out io.Writer, format string, args ...any) {
 }
 
 // inScope reports whether rel is a file the policy covers: a Go test file
-// anywhere, any Go file under test/ or internal/testkit/, and the test-side
-// shell, compose, Dockerfile, Makefile and CI files.
+// anywhere, a Go file compiled only under peers_testenv, any Go file under
+// test/ or internal/testkit/, and the test-side shell, compose, Dockerfile,
+// Makefile and CI files. A .mk file is scanned like a Makefile, a .bash file
+// and a Containerfile under test/ like a shell and a Dockerfile, and a
+// testdata/ directory, a .py file and a .txtar file are left alone.
 func inScope(rel string) bool {
+	if hasPathSegment(rel, "testdata") {
+		return false
+	}
 	base := path.Base(rel)
 	switch {
-	case rel == "Makefile":
+	case rel == "Makefile" || strings.HasSuffix(rel, ".mk"):
 		return true
 	case strings.HasPrefix(rel, ".github/workflows/"):
 		return strings.HasSuffix(base, ".yml") || strings.HasSuffix(base, ".yaml")
@@ -508,6 +517,7 @@ func inScope(rel string) bool {
 	case strings.HasPrefix(rel, "test/"):
 		return strings.HasSuffix(base, ".go") ||
 			strings.HasSuffix(base, ".sh") ||
+			strings.HasSuffix(base, ".bash") ||
 			strings.HasSuffix(base, ".yaml") ||
 			strings.HasSuffix(base, ".yml") ||
 			isDockerfile(base) ||
@@ -518,6 +528,98 @@ func inScope(rel string) bool {
 		return true
 	}
 	return false
+}
+
+// hasPathSegment reports whether rel has seg as a path segment.
+func hasPathSegment(rel, seg string) bool {
+	for _, part := range strings.Split(rel, "/") {
+		if part == seg {
+			return true
+		}
+	}
+	return false
+}
+
+// isGoOutsideTestAndTestkit reports whether rel is a Go file whose build
+// constraint decides whether it is scanned: outside test/ and internal/testkit/,
+// where a Go file is scanned only when it needs peers_testenv.
+func isGoOutsideTestAndTestkit(rel string) bool {
+	if !strings.HasSuffix(rel, ".go") {
+		return false
+	}
+	return !strings.HasPrefix(rel, "test/") && !strings.HasPrefix(rel, "internal/testkit/")
+}
+
+// testenvOnlyGoFile reports a Go file outside test/ and internal/testkit/ whose
+// //go:build expression is false when peers_testenv is false for every
+// assignment of true and false to the other tags it names, the files compiled
+// only under the test hook. The !peers_testenv release files stay out, and so
+// does a file limited by another tag, such as //go:build !linux.
+func testenvOnlyGoFile(rel string, data []byte) bool {
+	if !isGoOutsideTestAndTestkit(rel) || hasPathSegment(rel, "testdata") {
+		return false
+	}
+	expr := buildConstraintExpr(data)
+	if expr == nil {
+		return false
+	}
+	var tags []string
+	for tag := range constraintTags(expr) {
+		if tag != "peers_testenv" {
+			tags = append(tags, tag)
+		}
+	}
+	for mask := 0; mask < 1<<len(tags); mask++ {
+		value := make(map[string]bool, len(tags))
+		for i, tag := range tags {
+			value[tag] = mask&(1<<i) != 0
+		}
+		if expr.Eval(func(tag string) bool {
+			if tag == "peers_testenv" {
+				return false
+			}
+			return value[tag]
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// constraintTags returns every tag the expression names.
+func constraintTags(expr constraint.Expr) map[string]bool {
+	out := map[string]bool{}
+	var walk func(e constraint.Expr)
+	walk = func(e constraint.Expr) {
+		switch x := e.(type) {
+		case *constraint.TagExpr:
+			out[x.Tag] = true
+		case *constraint.NotExpr:
+			walk(x.X)
+		case *constraint.AndExpr:
+			walk(x.X)
+			walk(x.Y)
+		case *constraint.OrExpr:
+			walk(x.X)
+			walk(x.Y)
+		}
+	}
+	walk(expr)
+	return out
+}
+
+// buildConstraintExpr returns the file's //go:build or // +build expression.
+func buildConstraintExpr(data []byte) constraint.Expr {
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "//go:build") && !strings.HasPrefix(trimmed, "// +build") {
+			continue
+		}
+		if expr, err := constraint.Parse(trimmed); err == nil {
+			return expr
+		}
+	}
+	return nil
 }
 
 // extensionless reports a file under test/ with no extension, which may be a
@@ -555,7 +657,7 @@ func scanFile(rel string, data []byte, reqs map[string]bool) ([]finding, []marke
 		return scanWorkflow(rel, data)
 	case isDockerfile(path.Base(rel)):
 		return scanDockerfile(rel, data)
-	case path.Base(rel) == "Makefile":
+	case path.Base(rel) == "Makefile" || strings.HasSuffix(rel, ".mk"):
 		return scanMakefile(rel, data)
 	case strings.HasSuffix(rel, ".yaml") || strings.HasSuffix(rel, ".yml"):
 		if isCompose(rel) || yamlHasServices(data) {
@@ -567,9 +669,11 @@ func scanFile(rel string, data []byte, reqs map[string]bool) ([]finding, []marke
 	}
 }
 
-// isDockerfile reports a Dockerfile by its name or its .Dockerfile suffix.
+// isDockerfile reports a Dockerfile or Containerfile by its name or its
+// .Dockerfile suffix.
 func isDockerfile(base string) bool {
-	return strings.HasPrefix(base, "Dockerfile") || strings.HasSuffix(base, ".Dockerfile")
+	return strings.HasPrefix(base, "Dockerfile") || strings.HasPrefix(base, "Containerfile") ||
+		strings.HasSuffix(base, ".Dockerfile")
 }
 
 // yamlHasServices reports whether a YAML document has a top-level services key.
@@ -3442,10 +3546,84 @@ func containsWord(words []word, want string) bool {
 // scanMakefile checks the recipe lines of a Makefile. A Makefile under test/
 // has every target scanned; the root Makefile has only its test and e2e
 // targets. A message printed by echo is not a command the policy covers.
+// makefileScriptPaths returns the files a root Makefile test or e2e target
+// runs: the non-test Go files under each ./scripts/<dir> named on a recipe line
+// and each scripts/<file>.sh named there. A reference in a comment or on a
+// non-test target does not count.
+func makefileScriptPaths(root string) map[string]bool {
+	out := map[string]bool{}
+	data, err := os.ReadFile(filepath.Join(root, "Makefile"))
+	if err != nil {
+		return out
+	}
+	for _, ref := range makefileTestScriptRefs(string(data)) {
+		rel := strings.TrimPrefix(ref, "./")
+		if skipPath(rel) || hasPathSegment(rel, "testdata") {
+			continue
+		}
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		info, statErr := os.Stat(full)
+		if statErr != nil {
+			continue
+		}
+		if !info.IsDir() {
+			out[rel] = true
+			continue
+		}
+		_ = filepath.WalkDir(full, func(p string, d fs.DirEntry, werr error) error {
+			if werr != nil || d.IsDir() {
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), ".go") || strings.HasSuffix(d.Name(), "_test.go") {
+				return nil
+			}
+			sub, rerr := filepath.Rel(root, p)
+			if rerr != nil {
+				return nil
+			}
+			sub = filepath.ToSlash(sub)
+			if !skipPath(sub) {
+				out[sub] = true
+			}
+			return nil
+		})
+	}
+	return out
+}
+
+// makefileTestScriptRefs returns the scripts/ paths named on the recipe lines of
+// a test or e2e target, skipping a comment line.
+func makefileTestScriptRefs(text string) []string {
+	var refs []string
+	scanning := false
+	continued := false
+	for _, line := range splitLines([]byte(text)) {
+		if m := targetLine.FindStringSubmatch(line); m != nil {
+			name := m[1]
+			scanning = strings.HasPrefix(name, "test") || strings.HasPrefix(name, "e2e")
+			continued = false
+			continue
+		}
+		if !scanning {
+			continue
+		}
+		if !strings.HasPrefix(line, "\t") && !continued {
+			continue
+		}
+		body := strings.TrimPrefix(line, "\t")
+		continued = strings.HasSuffix(strings.TrimRight(line, " \t"), "\\")
+		if strings.HasPrefix(strings.TrimSpace(body), "#") {
+			continue
+		}
+		refs = append(refs, scriptRef.FindAllString(body, -1)...)
+	}
+	return refs
+}
+
 func scanMakefile(rel string, data []byte) ([]finding, []marker, error) {
 	lines := splitLines(data)
 	vars := makefilePrivVars(data)
-	allTargets := strings.HasPrefix(rel, "test/")
+	allTargets := strings.HasPrefix(rel, "test/") || strings.HasSuffix(rel, ".mk")
 	var findings []finding
 	var parts []physicalLine
 	scanning := false

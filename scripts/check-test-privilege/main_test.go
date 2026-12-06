@@ -3416,3 +3416,98 @@ func TestExecDefaultUser(t *testing.T) {
 		}
 	})
 }
+
+// TestScanScope covers the files the scan reaches beyond test code.
+func TestScanScope(t *testing.T) {
+	t.Run("testenv-build-tag", func(t *testing.T) {
+		cases := []struct {
+			name string
+			tag  string
+			want bool
+		}{
+			{"plain", "//go:build peers_testenv", true},
+			{"and-linux", "//go:build peers_testenv && linux", true},
+			{"negated", "//go:build !peers_testenv", false},
+			{"other-tag", "//go:build linux", false},
+			{"or-linux", "//go:build peers_testenv || linux", false},
+			{"negated-other", "//go:build !linux", false},
+			{"negated-darwin", "//go:build !darwin", false},
+			{"and-not-windows", "//go:build peers_testenv && !windows", true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				f := newFixture(t)
+				f.write("internal/x/hooks.go", tc.tag+"\n\npackage x\n\nimport \"os/exec\"\n\nfunc f() { _ = exec.Command(\"sudo\", \"true\") }\n")
+				out, _ := f.report()
+				if hasRule(out, "sudo") != tc.want {
+					t.Fatalf("sudo = %v, want %v:\n%s", hasRule(out, "sudo"), tc.want, out)
+				}
+			})
+		}
+	})
+
+	t.Run("make-include", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("build/flags.mk", "all:\n\tsudo true\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a .mk recipe was not scanned:\n%s", out)
+		}
+	})
+
+	t.Run("make-only-form", func(t *testing.T) {
+		// $$SUDO is make text a shell scanner cannot read; only a make recipe
+		// scan collapses it to $SUDO.
+		f := newFixture(t)
+		f.write("build/flags.mk", "all:\n\t$$SUDO true\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a .mk recipe was not scanned as a make recipe:\n%s", out)
+		}
+	})
+
+	t.Run("bash-and-containerfile", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/x.bash", "sudo true\n")
+		f.write("test/e2e/case/Containerfile", "FROM scratch\nUSER root\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") || !hasRule(out, "dockerfile-user-root") {
+			t.Fatalf("a .bash or Containerfile under test was not scanned:\n%s", out)
+		}
+	})
+
+	t.Run("makefile-scripts", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("Makefile", "lint:\n\t./scripts/qux\n\ncustom:\n\t./scripts/qux2\n\ntest:\n\tgo run ./scripts/foo\n\tbash scripts/bar.sh\n\t# go run ./scripts/baz\n")
+		f.write("scripts/foo/main.go", "package main\n\nimport \"os/exec\"\n\nfunc main() { _ = exec.Command(\"sudo\", \"true\") }\n")
+		f.write("scripts/bar.sh", "sudo true\n")
+		f.write("scripts/baz/main.go", "package main\n\nimport \"os/exec\"\n\nfunc main() { _ = exec.Command(\"sudo\", \"true\") }\n")
+		f.write("scripts/qux2/main.go", "package main\n\nimport \"os/exec\"\n\nfunc main() { _ = exec.Command(\"sudo\", \"true\") }\n")
+		out, _ := f.report()
+		lines := ruleLines(out, "sudo")
+		if len(lines) != 2 {
+			t.Fatalf("sudo = %q, want only scripts/foo and scripts/bar:\n%s", lines, out)
+		}
+	})
+
+	t.Run("stays-out", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/data/fixture.py", "sudo true\n")
+		f.write("test/e2e/data/notes.txtar", "sudo true\n")
+		f.write("test/e2e/testdata/x.sh", "sudo true\n")
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a .py, .txtar or testdata file was scanned:\n%s", out)
+		}
+	})
+
+	t.Run("testdata-testenv-stays-out", func(t *testing.T) {
+		// A testenv-only Go file under testdata/ is still a testdata file.
+		f := newFixture(t)
+		f.write("internal/x/testdata/hooks.go", "//go:build peers_testenv\n\npackage x\n\nimport \"os/exec\"\n\nfunc f() { _ = exec.Command(\"sudo\", \"true\") }\n")
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a testenv file under testdata was scanned:\n%s", out)
+		}
+	})
+}
