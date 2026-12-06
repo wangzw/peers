@@ -5,9 +5,11 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"net/http"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/syscontainer"
@@ -207,5 +209,56 @@ func TestREQRelay095_MemoryInServiceStatus(t *testing.T) {
 	}
 	if strings.Contains(status.Stdout, "0 B per relayed connection") {
 		t.Errorf("status shows zero memory per relayed connection:\n%s", status.Stdout)
+	}
+}
+
+// TestREQRelay089_UntrustedForwardingInServiceStatus checks that a forwarding
+// header from a peer outside relay.trusted_gateways makes peers service status
+// --relay state that the header was not trusted. The per-source counting runs
+// in relayreg (TestREQRelay089_TrustedGatewaySource).
+func TestREQRelay089_UntrustedForwardingInServiceStatus(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("peer"))
+		return
+	}
+
+	const account = "peer"
+	env := relayInstallStartUserManager(t, account)
+	version := relayInstallVersion(t, account, env)
+
+	setRelayConfig(t, account, map[string]string{
+		"relay.address": "127.0.0.1:17444",
+		"relay.tls":     "off",
+		"relay.listen":  "127.0.0.1:17444",
+	})
+	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+	if installed.ExitCode != 0 {
+		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
+	}
+	waitRelayRunning(t, account, version)
+
+	// A control-plane request carrying a forwarding header from a peer that is
+	// not a trusted gateway must be counted as untrusted.
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:17444/v2/info", nil)
+	if err != nil {
+		t.Fatalf("building the forwarded request: %v", err)
+	}
+	req.Header.Set("X-Forwarded-For", "198.51.100.7")
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("sending a forwarded request to the relay: %v", err)
+	}
+	_ = resp.Body.Close()
+
+	waitRelayWarnings(t, account, "outside relay.trusted_gateways")
+	status := relayScenarioStatus(t, account, env)
+	if status.ExitCode != 0 {
+		t.Fatalf("peers service status --relay: exit %d\nstdout: %s\nstderr: %s",
+			status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
+	}
+	if !strings.Contains(status.Stdout, "outside relay.trusted_gateways") {
+		t.Errorf("status does not warn about the untrusted forwarding header:\n%s", status.Stdout)
 	}
 }
