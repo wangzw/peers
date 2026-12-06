@@ -36,6 +36,10 @@ func TestUninstallPurgesTheAccountDatabaseHome(t *testing.T) {
 		serviceBinary: func(service.Options) (string, bool, error) { return "", false, nil },
 		uninstallSvc:  func(service.Options) (service.Result, error) { return service.Result{}, nil },
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+		// The test asserts the real purge on the temporary directories it sets
+		// up, so the production function is named rather than left to fall
+		// through to a default.
+		purgeData:     service.PurgeData,
 		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
 		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
 		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },

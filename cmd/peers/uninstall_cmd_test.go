@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -32,7 +34,15 @@ type uninstallSeams struct {
 	sudo            func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error
 }
 
-func withUninstallSeams(t *testing.T, s uninstallSeams) {
+// uninstallTestReporter is the part of *testing.T withUninstallSeams uses, so
+// a test can pass a recorder and check what an unset seam reports.
+type uninstallTestReporter interface {
+	Helper()
+	Cleanup(func())
+	Errorf(format string, args ...any)
+}
+
+func withUninstallSeams(t uninstallTestReporter, s uninstallSeams) {
 	t.Helper()
 	previous := uninstallSeams{
 		options:         uninstallOptionsFn,
@@ -71,6 +81,11 @@ func withUninstallSeams(t *testing.T, s uninstallSeams) {
 		uninstallSudoFn = previous.sudo
 	})
 
+	seamError := func(name string) error {
+		t.Errorf("uninstall test seam %q is unset: the command reached a production default that runs an external program or changes state outside the test's temporary directory", name)
+		return errors.New("uninstall test seam " + name + " is unset")
+	}
+
 	if s.options != nil {
 		uninstallOptionsFn = s.options
 	}
@@ -79,24 +94,45 @@ func withUninstallSeams(t *testing.T, s uninstallSeams) {
 	}
 	if s.uninstallSvc != nil {
 		uninstallServiceFn = s.uninstallSvc
+	} else {
+		uninstallServiceFn = func(service.Options) (service.Result, error) {
+			return service.Result{}, seamError("uninstallSvc")
+		}
 	}
 	if s.serviceBinary != nil {
 		uninstallServiceBinaryFn = s.serviceBinary
 	}
 	if s.removeRuntime != nil {
 		uninstallRemoveRuntimeDirFn = s.removeRuntime
+	} else {
+		uninstallRemoveRuntimeDirFn = func(service.Options) ([]string, error) {
+			return nil, seamError("removeRuntime")
+		}
 	}
 	if s.purgeData != nil {
 		uninstallPurgeDataFn = s.purgeData
+	} else {
+		uninstallPurgeDataFn = func(service.Options) ([]string, error) {
+			return nil, seamError("purgeData")
+		}
 	}
 	if s.otherAccounts != nil {
 		uninstallOtherAccountsFn = s.otherAccounts
 	}
 	if s.removeMCP != nil {
 		uninstallMCPFn = s.removeMCP
+	} else {
+		uninstallMCPFn = func(string, []string) (string, error) {
+			return "", seamError("removeMCP")
+		}
 	}
 	if s.mcpLookup != nil {
 		uninstallMCPLookupFn = s.mcpLookup
+	} else {
+		uninstallMCPLookupFn = func(string) mcpRegistration {
+			_ = seamError("mcpLookup")
+			return mcpRegistration{outcome: "uninstall test seam mcpLookup is unset"}
+		}
 	}
 	if s.executable != nil {
 		uninstallExecutableFn = s.executable
@@ -106,6 +142,10 @@ func withUninstallSeams(t *testing.T, s uninstallSeams) {
 	}
 	if s.getenv != nil {
 		uninstallGetenvFn = s.getenv
+	} else {
+		// getenv reads only SUDO_USER, so an empty answer keeps a test from
+		// reading the real environment the test process happens to have.
+		uninstallGetenvFn = func(string) string { return "" }
 	}
 	if s.fileOwner != nil {
 		uninstallFileOwnerFn = s.fileOwner
@@ -118,6 +158,10 @@ func withUninstallSeams(t *testing.T, s uninstallSeams) {
 	}
 	if s.sudo != nil {
 		uninstallSudoFn = s.sudo
+	} else {
+		uninstallSudoFn = func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error {
+			return seamError("sudo")
+		}
 	}
 }
 
@@ -144,6 +188,103 @@ func uninstallOptions(root string, level service.Level, euid int) service.Option
 		Home:  "/home/alice",
 		Exe:   "/usr/local/bin/peers",
 		Root:  root,
+	}
+}
+
+// seamRecordingReporter records what withUninstallSeams' stubs report.
+type seamRecordingReporter struct {
+	cleanups []func()
+	errors   []string
+}
+
+func (r *seamRecordingReporter) Helper()          {}
+func (r *seamRecordingReporter) Cleanup(f func()) { r.cleanups = append(r.cleanups, f) }
+func (r *seamRecordingReporter) Errorf(format string, args ...any) {
+	r.errors = append(r.errors, fmt.Sprintf(format, args...))
+}
+
+// TestUninstallSeamDefaultsIgnoreSudoUser checks that a seam block that sets
+// none of the risky seams does not read the real SUDO_USER. The production
+// defaults fail it.
+func TestUninstallSeamDefaultsIgnoreSudoUser(t *testing.T) {
+	t.Setenv("SUDO_USER", "alice")
+	withUninstallSeams(t, uninstallSeams{})
+	if got := uninstallGetenvFn("SUDO_USER"); got != "" {
+		t.Fatalf("uninstallGetenvFn(\"SUDO_USER\") = %q, want the empty default: the block read the real sudo environment", got)
+	}
+}
+
+// TestUninstallSeamDefaultsFailWithTheSeamName checks that each seam whose
+// production default runs an external program or changes state reports the
+// seam when a block leaves it unset. It compares each seam with the production
+// function before calling it, so a regression that leaves a seam at its
+// production default fails here without running a real sudo or claude.
+func TestUninstallSeamDefaultsFailWithTheSeamName(t *testing.T) {
+	production := struct {
+		uninstallSvc, removeRuntime, purgeData, removeMCP, mcpLookup, sudo uintptr
+	}{
+		uninstallSvc:  reflect.ValueOf(uninstallServiceFn).Pointer(),
+		removeRuntime: reflect.ValueOf(uninstallRemoveRuntimeDirFn).Pointer(),
+		purgeData:     reflect.ValueOf(uninstallPurgeDataFn).Pointer(),
+		removeMCP:     reflect.ValueOf(uninstallMCPFn).Pointer(),
+		mcpLookup:     reflect.ValueOf(uninstallMCPLookupFn).Pointer(),
+		sudo:          reflect.ValueOf(uninstallSudoFn).Pointer(),
+	}
+
+	rec := &seamRecordingReporter{}
+	withUninstallSeams(rec, uninstallSeams{})
+	defer func() {
+		for _, cleanup := range rec.cleanups {
+			cleanup()
+		}
+	}()
+
+	cases := []struct {
+		name string
+		prod uintptr
+		stub uintptr
+		call func()
+	}{
+		{"uninstallSvc", production.uninstallSvc, reflect.ValueOf(uninstallServiceFn).Pointer(), func() {
+			_, _ = uninstallServiceFn(service.Options{})
+		}},
+		{"removeRuntime", production.removeRuntime, reflect.ValueOf(uninstallRemoveRuntimeDirFn).Pointer(), func() {
+			_, _ = uninstallRemoveRuntimeDirFn(service.Options{})
+		}},
+		{"purgeData", production.purgeData, reflect.ValueOf(uninstallPurgeDataFn).Pointer(), func() {
+			_, _ = uninstallPurgeDataFn(service.Options{})
+		}},
+		{"removeMCP", production.removeMCP, reflect.ValueOf(uninstallMCPFn).Pointer(), func() {
+			_, _ = uninstallMCPFn("", nil)
+		}},
+		{"mcpLookup", production.mcpLookup, reflect.ValueOf(uninstallMCPLookupFn).Pointer(), func() {
+			_ = uninstallMCPLookupFn("")
+		}},
+		{"sudo", production.sudo, reflect.ValueOf(uninstallSudoFn).Pointer(), func() {
+			_ = uninstallSudoFn(context.Background(), "peers", nil, nil, io.Discard, io.Discard)
+		}},
+	}
+	for _, c := range cases {
+		if c.stub == c.prod {
+			// Calling the production function would run a real sudo or claude;
+			// report the missing stub and never call it.
+			t.Errorf("withUninstallSeams left the %s seam at its production function; it must install a stub", c.name)
+			continue
+		}
+		c.call()
+	}
+
+	for _, name := range []string{"uninstallSvc", "removeRuntime", "purgeData", "removeMCP", "mcpLookup", "sudo"} {
+		found := false
+		for _, reported := range rec.errors {
+			if strings.Contains(reported, name) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("the unset %s seam did not report itself; reports: %q", name, rec.errors)
+		}
 	}
 }
 
