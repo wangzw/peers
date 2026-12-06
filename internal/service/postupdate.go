@@ -128,12 +128,13 @@ func (e *RestoreError) Error() string {
 	}
 }
 
-// RewriteDefinitions rewrites every definition installed at opts' level in
-// this binary's format, naming opts.Exe. It keeps a definition's mode, carries
-// over a plist's EnvironmentVariables, and creates nothing for a kind with no
-// definition file. On Linux it then runs daemon-reload; on macOS it runs no
-// launchctl command. Any failure restores every file already rewritten, reloads
-// again on Linux, and returns the first failure with any restore failure
+// RewriteDefinitions rewrites the definitions installed at opts' level in this
+// binary's format, naming opts.Exe: the Broker's, and the relay's only while
+// the level's relay configuration sets relay.address. It keeps a definition's
+// mode, carries over a plist's EnvironmentVariables, and creates nothing for a
+// kind with no definition file. On Linux it then runs daemon-reload; on macOS it
+// runs no launchctl command. Any failure restores every file already rewritten,
+// reloads again on Linux, and returns the first failure with any restore failure
 // appended.
 func RewriteDefinitions(opts Options) error {
 	if err := checkPlatform(opts, "rewrite the service definition"); err != nil {
@@ -153,6 +154,15 @@ func RewriteDefinitions(opts Options) error {
 		if !unit.exists {
 			continue
 		}
+		if slot.kind == KindRelay {
+			rewrite, err := rewriteRelayAllowed(opts)
+			if err != nil {
+				return rollBackRewrite(opts, rewritten, err)
+			}
+			if !rewrite {
+				continue
+			}
+		}
 		content, err := renderDefinition(opts, slot.kind, slot.path)
 		if err != nil {
 			return rollBackRewrite(opts, rewritten, err)
@@ -170,6 +180,24 @@ func RewriteDefinitions(opts Options) error {
 		}
 	}
 	return nil
+}
+
+// rewriteRelayAllowed reports whether the post-update step may rewrite the
+// level's relay definition. It may only while the level's relay configuration
+// sets relay.address, which it asks through the relay hook AddressSet with the
+// level's configuration file. It needs the Paths and AddressSet hooks. A
+// configuration that cannot be read or does not parse is reported as false with
+// no error, so the step leaves the relay's definition as it is.
+func rewriteRelayAllowed(opts Options) (bool, error) {
+	if err := opts.Relay.rewriteHooksError(); err != nil {
+		return false, err
+	}
+	configFile := opts.Relay.Paths(opts.EUID).ConfigFile
+	set, err := opts.Relay.AddressSet(rooted(opts, configFile))
+	if err != nil {
+		return false, nil
+	}
+	return set, nil
 }
 
 func rollBackRewrite(opts Options, rewritten []savedDefinition, cause error) error {

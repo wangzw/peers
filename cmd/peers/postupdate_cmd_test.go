@@ -268,6 +268,63 @@ func TestPostUpdateCmdReportsFailure(t *testing.T) {
 	}
 }
 
+// TestPostUpdateCmdBindsRelayHooks checks that the step hands the rewrite
+// options whose relay hooks are bound: at the system level without a home
+// directory, and at the user level with the account's home.
+func TestPostUpdateCmdBindsRelayHooks(t *testing.T) {
+	cases := []struct {
+		name       string
+		euid       int
+		home       string
+		wantConfig string
+	}{
+		{
+			name:       "system without a home",
+			euid:       0,
+			home:       "",
+			wantConfig: "/etc/peers/relay.yaml",
+		},
+		{
+			name:       "user with the account home",
+			euid:       501,
+			home:       "/Users/alice",
+			wantConfig: "/Users/alice/.peers/relay.yaml",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", tc.home)
+			var got service.Options
+			setPostUpdateSeams(t,
+				func() int { return tc.euid },
+				func(level service.Level) (service.Options, error) {
+					return service.Options{Level: level, EUID: tc.euid, Home: tc.home, Exe: "/usr/local/bin/peers"}, nil
+				},
+				func(opts service.Options) error {
+					got = opts
+					return nil
+				},
+			)
+
+			a, stdout, stderr, _ := newDispatchApp("dev")
+			if code := a.run(context.Background(), []string{"internal", "post-update"}); code != exitOK {
+				t.Fatalf("run(internal post-update) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Errorf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
+			}
+			hooks := got.Relay
+			if hooks.Paths == nil || hooks.AddressSet == nil || hooks.ConfigTemplate == nil ||
+				hooks.UsersTemplate == nil || hooks.Listen == nil || hooks.ReadStatus == nil || hooks.V1StatusFiles == nil {
+				t.Fatalf("relay hooks = %+v, want every hook bound", hooks)
+			}
+			if cfg := hooks.Paths(got.EUID).ConfigFile; cfg != tc.wantConfig {
+				t.Errorf("relay configuration file = %q, want %q", cfg, tc.wantConfig)
+			}
+		})
+	}
+}
+
 // TestPostUpdateCmdReportsOptionFailure checks that failing to build the options
 // exits 1 without running the rewrite.
 func TestPostUpdateCmdReportsOptionFailure(t *testing.T) {
