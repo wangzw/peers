@@ -90,10 +90,6 @@ type RelayStatus struct {
 	ThrottledConnections      int            // connections held to a bandwidth limit
 	RelayThrottledConnections int            // relayed connections held to the relay-wide limit
 	Warnings                  []RelayWarning // warnings the relay raises
-	CertificateNotAfter       time.Time      // when the certificate expires
-	CertificateFingerprint    string         // the certificate fingerprint
-	UsersWatch                string         // "ok", or "failed: <reason>" while watching the users and keys file fails
-	UsersWatchFailedSince     time.Time      // when watching the users and keys file failed
 }
 
 // RelayWarning is one warning the relay raises in its status record.

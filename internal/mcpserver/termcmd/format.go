@@ -503,6 +503,14 @@ func formatAddresses(addresses []*localpb.AdvertisedAddress) string {
 	return strings.Join(parts, ", ")
 }
 
+// SanitizeText renders text the Broker supplies so it occupies one terminal
+// line, with the rule reference/cli.md states: a tab, a line break, a line
+// separator or a paragraph separator becomes a space, and any other control or
+// Unicode format character is shown as an escape by its code point.
+func SanitizeText(s string) string {
+	return sanitizeText(s)
+}
+
 func sanitizeText(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))

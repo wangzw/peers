@@ -350,7 +350,6 @@ func TestRelayServiceHooksReadStatus(t *testing.T) {
 		PendingRestart:            []string{"relay.tls", "relay.listen"},
 		StartedAt:                 time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
 		UpdatedAt:                 time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC),
-		CertificateNotAfter:       time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC),
 		Users:                     2,
 		Keys:                      3,
 		Connections:               7,

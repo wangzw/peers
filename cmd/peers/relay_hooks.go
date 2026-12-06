@@ -121,8 +121,5 @@ func relayStatusForService(status relay.Status) service.RelayStatus {
 		ThrottledConnections:      status.ThrottledConnections,
 		RelayThrottledConnections: status.RelayThrottledConnections,
 		Warnings:                  warnings,
-		CertificateNotAfter:       derefTime(status.SelfSignedNotAfter),
-		UsersWatch:                status.UsersWatch,
-		UsersWatchFailedSince:     derefTime(status.UsersWatchFailedSince),
 	}
 }
