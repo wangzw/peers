@@ -535,15 +535,15 @@ A relay MUST show, for each relay user, the bytes it has sent through the relay 
 
 - **Acceptance**: A Broker of relay user U sends N payload bytes over a relayed link: both outputs show for U at least N bytes sent and one relayed connection, and for relay user V without traffic zero and zero. Within one `relay.usage_log_interval` the log has a line for U giving the bytes sent in the interval, the cumulative bytes and the current relayed connections, and no line for V. With no relay running, `peers relay user list` shows the cumulative bytes and no current connections.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay097_UsageVisible`
+- **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay097_UsageVisible`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay097_UsageInServiceStatus`
 
 ### REQ-relay-098
 
 A relay MUST keep each relay user's cumulative bytes sent across restarts, losing at most the counts of the last minute when it does not stop normally.
 
 - **Acceptance**: After U's Broker sends N bytes, stop the relay with `peers service stop` and start it: `peers relay user list` shows at least N for U. Send M more bytes, wait two minutes without traffic, and kill the relay process with SIGKILL: after a start, U shows at least N + M.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay098_UsageSurvivesRestart`
 
 ### REQ-relay-099
 
