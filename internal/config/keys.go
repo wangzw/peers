@@ -286,7 +286,7 @@ var keyTable = map[string]*keySpec{
 	},
 	"link.reconnect_grace": {
 		Name: "link.reconnect_grace", Kind: keyDuration,
-		Doc:     "How long after a link goes down the dialer redials every link.reconnect_min, trying the address of the last link first; after it the backoff grows up to link.reconnect_max.",
+		Doc:     "How long a peer whose link went down stays reconnecting: its agents stay listed and addressable, a send to it waits for the link within send.request_timeout, and the dialer redials every link.reconnect_min. During it, the dialer tries the address of the last link first; after the period the backoff grows up to link.reconnect_max. After the period, a send to the peer fails at once until a link is established again.",
 		Default: durationValue(2 * time.Minute), Validate: positiveDuration(),
 	},
 	"link.keepalive_interval": {
