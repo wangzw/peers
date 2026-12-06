@@ -15,8 +15,7 @@
 // the generated protobuf packages live in such subdirectories. The exceptions
 // are nodes of their own: localpb and deliverpb under internal/broker, because
 // mcpserver may only reach the local interface and deliverpb itself depends on
-// localpb, and relaypb under internal/relay, because packages outside the relay
-// import its generated messages without importing the relay.
+// localpb.
 package main
 
 import (
@@ -63,7 +62,6 @@ var allowed = map[string][]string{
 	"relayproto":  {"relayaddr"},
 	"relayws":     nil,
 	"relayserver": {"relayproto", "relayaddr", "relayws"},
-	"relaypb":     nil,
 	"relay":       {"relayproto", "relayserver", "relayaddr", "accountdb", "update", "runlog", "procsig"},
 	"relayclient": {"relayproto", "relayws", "config", "relayaddr", "netdial"},
 }
@@ -299,9 +297,6 @@ func nodeOf(importPath string) (string, bool) {
 			case "deliverpb":
 				return "deliverpb", true
 			}
-		}
-		if parts[1] == "relay" && len(parts) >= 3 && parts[2] == "relaypb" {
-			return "relaypb", true
 		}
 		return parts[1], true
 	case "cmd":
