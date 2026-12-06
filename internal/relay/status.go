@@ -456,12 +456,13 @@ func (w *statusWriter) snapshot(now time.Time) Status {
 	users, keys, usersDigest := w.prog.usersStatus()
 	usersWatch, failedSince, checkedAt, usersError := w.prog.usersWatchStatus()
 	configError, pendingRestart, obsoleteKeys := w.prog.configStatus()
+	memory, memoryCaps := w.prog.memoryStatus()
 
 	warnings := make([]Warning, 0, len(snap.Warnings)+4)
 	for _, warning := range snap.Warnings {
 		warnings = append(warnings, Warning{Code: warning.Code, Message: warning.Message})
 	}
-	warnings = append(warnings, w.prog.warnings()...)
+	warnings = append(warnings, w.prog.warnings(memoryCaps)...)
 	w.prog.syncWarningLines()
 
 	st := Status{
@@ -495,7 +496,7 @@ func (w *statusWriter) snapshot(now time.Time) Status {
 		ThrottledConnections:      snap.ThrottledConnections,
 		RelayThrottledConnections: snap.RelayThrottledConnections,
 		BytesForwarded:            snap.BytesForwarded,
-		Memory:                    w.prog.memoryStatus(),
+		Memory:                    memory,
 		Warnings:                  warnings,
 		Usage:                     usageRecords(w.prog.users.Load(), snap.Usage),
 	}

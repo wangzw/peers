@@ -108,6 +108,7 @@ type startedRun struct {
 // startTestRun starts Run and returns its address.
 func startTestRun(t *testing.T, opts Options) *startedRun {
 	t.Helper()
+	stubRelayMemory(t)
 	addrCh := make(chan string, 1)
 	opts.onListen = func(addr string) { addrCh <- addr }
 	ctx, cancel := context.WithCancel(context.Background())

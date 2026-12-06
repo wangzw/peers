@@ -14,6 +14,39 @@ import (
 	"github.com/wangzw/peers/relayserver"
 )
 
+// TestConnectionCapsChanged checks that only a change of one of the two caps
+// covered by the memory check asks for a recomputation.
+func TestConnectionCapsChanged(t *testing.T) {
+	base := defaultConfig()
+
+	t.Run("no change", func(t *testing.T) {
+		if connectionCapsChanged(base, base) {
+			t.Error("connectionCapsChanged = true, want false")
+		}
+	})
+	t.Run("max connections", func(t *testing.T) {
+		next := base
+		next.maxConns = base.maxConns + 1
+		if !connectionCapsChanged(base, next) {
+			t.Error("connectionCapsChanged = false after a change of relay.max_connections")
+		}
+	})
+	t.Run("max relayed connections", func(t *testing.T) {
+		next := base
+		next.maxRelayed = base.maxRelayed + 1
+		if !connectionCapsChanged(base, next) {
+			t.Error("connectionCapsChanged = false after a change of relay.max_relayed_connections")
+		}
+	})
+	t.Run("another key", func(t *testing.T) {
+		next := base
+		next.limits.registrations++
+		if connectionCapsChanged(base, next) {
+			t.Error("connectionCapsChanged = true after a change of another key")
+		}
+	})
+}
+
 // TestChangedNextStartKeys checks that the next-start keys are reported only
 // when their effective value changes.
 func TestChangedNextStartKeys(t *testing.T) {
@@ -77,7 +110,7 @@ func TestProgramWarningsOrder(t *testing.T) {
 	p.setUsersError("/p/users.yaml: line 1: bad")
 	p.setUsersWatchFailed("injected", testRevokedTime())
 
-	warnings := p.warnings()
+	warnings := p.warnings("")
 	wantCodes := []string{"plain_http_exposed", "obsolete_keys", "config_not_adopted", "users_not_adopted", "users_watch_failed"}
 	if len(warnings) != len(wantCodes) {
 		t.Fatalf("warnings = %v, want %v", warnings, wantCodes)
@@ -625,6 +658,111 @@ func TestConfigWatchRejectsModeChange(t *testing.T) {
 	}
 	if got := countLines(decodedLines([]byte(buf.String())), "relay: configuration file not adopted", map[string]string{"file": configPath}); got != 1 {
 		t.Errorf("not-adopted lines = %d, want 1:\n%s", got, buf.String())
+	}
+	run.stop(t)
+}
+
+// TestMemoryCheckReload checks the recomputation when an adopted configuration
+// changes a cap: the warning leaves the record, a reload changing no cap does
+// not recompute, and a later cap change reads the memory again and warns with
+// the new values.
+func TestMemoryCheckReload(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "")
+	stub := &memoryStub{available: 320 * mib, source: "cgroup"}
+	stubMemory(t, stub)
+	stubSoftLimit(t, &softLimitRecorder{})
+
+	dir := t.TempDir()
+	usersPath := writeTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", memoryRelayConfig(512))
+	paths := testPaths(dir, configPath, usersPath)
+	logs := new(syncBuffer)
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(logs)})
+
+	waitFor(t, 5*time.Second, "the memory check at start", func() bool {
+		st := readStatusNoFail(paths.StatusFile)
+		return st.Memory.Required == 184*mib && hasWarning(st.Warnings, "memory_caps")
+	})
+	if got := countLines(decodedLines([]byte(logs.String())), "relay: configured caps may exceed memory", nil); got != 1 {
+		t.Fatalf("Warn lines = %d, want 1 at start:\n%s", got, logs.String())
+	}
+
+	// Lowering the cap to the suggested value clears the warning.
+	if err := os.WriteFile(configPath, []byte(memoryRelayConfig(292)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "memory_caps to be cleared", func() bool {
+		st := readStatusNoFail(paths.StatusFile)
+		return st.Memory.Required == 167706624 && !hasWarning(st.Warnings, "memory_caps")
+	})
+	if got := countLines(decodedLines([]byte(logs.String())), "relay: configured caps may exceed memory", nil); got != 1 {
+		t.Errorf("Warn lines after lowering the cap = %d, want 1 (no line when the warning clears):\n%s", got, logs.String())
+	}
+	if got := countLines(decodedLines([]byte(logs.String())), "relay: warning", map[string]string{"code": "memory_caps"}); got != 0 {
+		t.Errorf("relay: warning lines for memory_caps = %d, want none (a clearing writes no line):\n%s", got, logs.String())
+	}
+	if got := countLines(decodedLines([]byte(logs.String())), "relay: warning cleared", map[string]string{"code": "memory_caps"}); got != 0 {
+		t.Errorf("relay: warning cleared lines for memory_caps = %d, want none:\n%s", got, logs.String())
+	}
+
+	// A reload that changes no cap does not recompute.
+	body := memoryRelayConfig(292) + "limits:\n  registrations: 7\n"
+	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	client := newV2Client(t, run.addr, "self_signed")
+	waitFor(t, 5*time.Second, "the limits reload", func() bool {
+		status, me := client.me(aliceKey)
+		return status == 200 && me.Limits.Registrations == 7
+	})
+	if got := stub.calls.Load(); got != 2 {
+		t.Fatalf("memory readings = %d, want 2 (the start and the cap change)", got)
+	}
+
+	// A later cap change reads the memory again and warns with the new value.
+	stub.set(300 * mib)
+	if err := os.WriteFile(configPath, []byte(memoryRelayConfig(512)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "memory_caps to return", func() bool {
+		st := readStatusNoFail(paths.StatusFile)
+		return st.Memory.Available == 300*mib && hasWarning(st.Warnings, "memory_caps")
+	})
+	if got := stub.calls.Load(); got != 3 {
+		t.Fatalf("memory readings = %d, want 3 (the start, the cap change and the cap rising again)", got)
+	}
+	st := readStatus(t, paths.StatusFile)
+	warning := usageWarning(st.Warnings, "memory_caps")
+	if warning == nil || !strings.Contains(warning.Message, "the 300 MiB available to the relay") {
+		t.Errorf("memory_caps = %+v, want it to name the 300 MiB read again", warning)
+	}
+	if got := countLines(decodedLines([]byte(logs.String())), "relay: configured caps may exceed memory", nil); got != 2 {
+		t.Errorf("Warn lines after the cap rose again = %d, want 2:\n%s", got, logs.String())
+	}
+	run.stop(t)
+}
+
+// TestMemoryRecordCarriesConnectionCaps checks that the engine's connection_caps
+// warning reaches the record.
+func TestMemoryRecordCarriesConnectionCaps(t *testing.T) {
+	t.Setenv("GOMEMLIMIT", "")
+	stub := &memoryStub{available: 4 << 30, source: "system"}
+	stubMemory(t, stub)
+	stubSoftLimit(t, &softLimitRecorder{})
+
+	dir := t.TempDir()
+	usersPath := writeTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", memoryRelayConfig(1024))
+	paths := testPaths(dir, configPath, usersPath)
+	run := startTestRun(t, Options{Paths: paths})
+
+	waitFor(t, 5*time.Second, "connection_caps in the record", func() bool {
+		st := readStatusNoFail(paths.StatusFile)
+		return hasWarning(st.Warnings, "connection_caps")
+	})
+	st := readStatus(t, paths.StatusFile)
+	if hasWarning(st.Warnings, "memory_caps") {
+		t.Errorf("memory_caps = %v, want none with 4 GiB available", st.Warnings)
 	}
 	run.stop(t)
 }

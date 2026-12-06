@@ -210,19 +210,13 @@ func (p *program) setMemory(m Memory, caps string) {
 	p.memoryMu.Unlock()
 }
 
-// memoryStatus returns the memory object for the status record.
-func (p *program) memoryStatus() Memory {
+// memoryStatus returns the memory object and the memory_caps message for the
+// status record, read under one lock so a record never takes the two from
+// different checks.
+func (p *program) memoryStatus() (Memory, string) {
 	p.memoryMu.Lock()
 	defer p.memoryMu.Unlock()
-	return p.memory
-}
-
-// memoryCapsNote returns the memory_caps message while the check finds the caps
-// above the share.
-func (p *program) memoryCapsNote() (string, bool) {
-	p.memoryMu.Lock()
-	defer p.memoryMu.Unlock()
-	return p.memoryCaps, p.memoryCaps != ""
+	return p.memory, p.memoryCaps
 }
 
 // currentCert returns the certificate pair in use.
@@ -436,13 +430,6 @@ func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Lis
 
 	prog.plainHTTPExposed = cfg.tls == relayserver.ModeOff && !isLoopbackListen(cfg.Listen())
 
-	listener, err := net.Listen("tcp", cfg.Listen())
-	if err != nil {
-		lock.release()
-		return nil, nil, fmt.Errorf("relay.listen %s: %w", cfg.Listen(), err)
-	}
-	prog.listen = listener.Addr().String()
-
 	engineCfg := cfg.engineConfig(tlsConfig)
 	usage := newUsageStore(paths.DataDir, log, func() *relayusers.File {
 		if adopted := prog.users.Load(); adopted != nil {
@@ -458,11 +445,22 @@ func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Lis
 		DialerTagKey: tagKey,
 	})
 	if err != nil {
-		_ = listener.Close()
 		lock.release()
 		return nil, nil, err
 	}
 	prog.server = srv
+
+	// The check runs after the engine loaded the usage file and before the
+	// listener is bound.
+	prog.setMemory(memoryCheck(cfg, cfg.tls, log))
+
+	listener, err := net.Listen("tcp", cfg.Listen())
+	if err != nil {
+		lock.release()
+		return nil, nil, fmt.Errorf("relay.listen %s: %w", cfg.Listen(), err)
+	}
+	prog.listen = listener.Addr().String()
+
 	adoptUsersFile(users, prog)
 	// The startup read counts as a comparison, so the first record already
 	// holds users_checked_at rather than writing it as null.
