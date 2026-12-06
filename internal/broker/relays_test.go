@@ -3,9 +3,14 @@ package broker
 import (
 	"context"
 	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/relayproto"
 )
 
 // fakeRelayStates is a RelayStates returning a fixed list and counting calls.
@@ -75,6 +80,168 @@ func TestStatusAndListBrokersRelays(t *testing.T) {
 		}
 		if got := status.GetRelays(); len(got) != 1 || got[0].GetState() != localpb.RelayState_RELAY_STATE_UNSPECIFIED {
 			t.Fatalf("relays = %v, want one UNSPECIFIED entry", got)
+		}
+	})
+
+	t.Run("no relay client", func(t *testing.T) {
+		plain := newTestBroker(t)
+		status, err := plain.b.Status(context.Background(), &localpb.StatusRequest{})
+		if err != nil {
+			t.Fatalf("Status: %v", err)
+		}
+		if got := status.GetRelays(); len(got) != 0 {
+			t.Errorf("Status relays = %v, want none", got)
+		}
+		list, err := plain.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+		if err != nil {
+			t.Fatalf("ListBrokers: %v", err)
+		}
+		if got := list.GetRelays(); len(got) != 0 {
+			t.Errorf("ListBrokers relays = %v, want none", got)
+		}
+	})
+}
+
+// TestStatusCarriesRelayFacts checks that Status carries each relay's waits,
+// notice and relay user with its limits, usage and read time, and that the
+// quota members appear only when the relay imposes a quota. ListBrokers keeps
+// name, address, state and detail only.
+func TestStatusCarriesRelayFacts(t *testing.T) {
+	next := time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)
+	asked := next.Add(5 * time.Minute)
+	dialWait := next.Add(-time.Minute)
+	asOf := time.Date(2026, 12, 6, 9, 59, 0, 0, time.UTC)
+	resetsAt := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	quotaUsed := int64(1234)
+
+	states := []relayclient.Status{
+		{
+			Name:          "primary",
+			Address:       "relay.example.net:17444",
+			State:         relayclient.Registered,
+			NextAttempt:   next,
+			RelayAsked:    asked,
+			DialWaitUntil: dialWait,
+			Notice:        "a dial to this Broker was refused at 2026-12-06T09:00:00Z because this relay user is at its relayed connections limit",
+			Facts: &relayclient.RelayFacts{
+				Canonical: "relay.example.net:17444",
+				User:      "alice",
+				KeyID:     "k1",
+				Limits: relayproto.MeLimits{
+					Registrations:           1,
+					RelayedConnections:      32,
+					ControlConnections:      2,
+					AttemptsPerMinute:       10,
+					DialsPerTargetPerMinute: 3,
+					Bandwidth:               1048576,
+					Quota:                   1 << 30,
+					QuotaPeriod:             "month",
+				},
+				Usage: relayproto.MeUsage{
+					Registrations:      1,
+					RelayedConnections: 3,
+					ControlConnections: 1,
+					BytesSent:          2048,
+					QuotaUsed:          &quotaUsed,
+					QuotaResetsAt:      &resetsAt,
+				},
+				AsOf: asOf,
+			},
+		},
+		{Name: "spare", Address: "relay3.example.net:17444", State: relayclient.RegistrationOff},
+	}
+	fake := &fakeRelayStates{states: states}
+	tb := newTestBroker(t, func(d *Deps) { d.Relays = fake })
+
+	status, err := tb.b.Status(context.Background(), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	wantFirst := &localpb.RelayInfo{
+		Name:             "primary",
+		Address:          "relay.example.net:17444",
+		State:            localpb.RelayState_RELAY_STATE_REGISTERED,
+		WaitingUntil:     timestamppb.New(next),
+		RelayAskedUntil:  timestamppb.New(asked),
+		DialWaitingUntil: timestamppb.New(dialWait),
+		Notice:           states[0].Notice,
+		RelayUser: &localpb.RelayUser{
+			Name:  "alice",
+			KeyId: "k1",
+			Limits: &localpb.RelayLimits{
+				Registrations:           1,
+				RelayedConnections:      32,
+				ControlConnections:      2,
+				AttemptsPerMinute:       10,
+				DialsPerTargetPerMinute: 3,
+				Bandwidth:               1048576,
+				Quota:                   1 << 30,
+				QuotaPeriod:             "month",
+			},
+			Usage: &localpb.RelayUsage{
+				Registrations:      1,
+				RelayedConnections: 3,
+				ControlConnections: 1,
+				BytesSent:          2048,
+				QuotaUsed:          quotaUsed,
+				QuotaResetsAt:      timestamppb.New(resetsAt),
+			},
+			AsOf: timestamppb.New(asOf),
+		},
+	}
+	if got := status.GetRelays(); len(got) != 2 || !proto.Equal(got[0], wantFirst) {
+		t.Fatalf("Status relays = %v, want first %v", got, wantFirst)
+	}
+	wantSecond := &localpb.RelayInfo{Name: "spare", Address: "relay3.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTRATION_OFF}
+	if !proto.Equal(status.GetRelays()[1], wantSecond) {
+		t.Fatalf("Status relay without facts = %v, want %v", status.GetRelays()[1], wantSecond)
+	}
+
+	list, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	wantList := []*localpb.RelayInfo{
+		{Name: "primary", Address: "relay.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERED},
+		{Name: "spare", Address: "relay3.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTRATION_OFF},
+	}
+	if got := list.GetRelays(); len(got) != len(wantList) {
+		t.Fatalf("ListBrokers relays = %v, want %d entries", got, len(wantList))
+	}
+	for i, want := range wantList {
+		if !proto.Equal(list.GetRelays()[i], want) {
+			t.Errorf("ListBrokers relay %d = %v, want %v", i, list.GetRelays()[i], want)
+		}
+	}
+
+	t.Run("quota members need a quota", func(t *testing.T) {
+		fake.states = []relayclient.Status{{
+			Name:    "free",
+			Address: "relay.example.net:17444",
+			State:   relayclient.Registered,
+			Facts: &relayclient.RelayFacts{
+				User:  "alice",
+				KeyID: "k1",
+				Limits: relayproto.MeLimits{
+					RelayedConnections: 32,
+				},
+				Usage: relayproto.MeUsage{
+					BytesSent:     10,
+					QuotaUsed:     &quotaUsed,
+					QuotaResetsAt: &resetsAt,
+				},
+			},
+		}}
+		status, err := tb.b.Status(context.Background(), &localpb.StatusRequest{})
+		if err != nil {
+			t.Fatalf("Status: %v", err)
+		}
+		user := status.GetRelays()[0].GetRelayUser()
+		if user == nil {
+			t.Fatal("relay_user is unset, want the relay user")
+		}
+		if user.GetUsage().GetQuotaUsed() != 0 || user.GetUsage().GetQuotaResetsAt() != nil {
+			t.Fatalf("quota members = (%d, %v), want unset without a quota", user.GetUsage().GetQuotaUsed(), user.GetUsage().GetQuotaResetsAt())
 		}
 	})
 
