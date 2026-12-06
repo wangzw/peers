@@ -35,7 +35,7 @@ func TestDialQuotaExhaustedSetsWaitUntilResetsAt(t *testing.T) {
 		if got := countRequests(r, "POST", "/v2/dials"); got != before {
 			t.Fatalf("a dial request was sent during the quota wait")
 		}
-		if st := c.States()[0]; st.DialWaitUntil.IsZero() || st.DialWaitUntil.After(resets.Add(2*time.Second)) {
+		if st := c.States()[0]; st.DialWaitUntil.IsZero() || st.DialWaitUntil.After(resets.Add(2*time.Second)) || st.DialWaitUntil.Before(resets.Add(-2*time.Second)) {
 			t.Fatalf("DialWaitUntil = %v, want about %v", st.DialWaitUntil, resets)
 		}
 	})
@@ -145,6 +145,7 @@ func TestDialCancelledWhileInFlight(t *testing.T) {
 	r := relaytest.New(t, relaytest.Options{})
 	c := dialerClient(t, r, "dialer")
 	release := r.HoldNextDialAnswer()
+	t.Cleanup(release)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)

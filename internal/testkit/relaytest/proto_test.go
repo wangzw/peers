@@ -251,8 +251,8 @@ func hostOf(hostport string) string {
 func splice(t *testing.T, dialer, target *protoPeer) (*relayws.Conn, *relayws.Conn, relayproto.DialResponse) {
 	t.Helper()
 	ch := dialer.dialAsync(target.rendezvous)
-	name, data := target.nextEvent()
-	if name != relayproto.EventDial {
+	name, data, ok := target.eventWithin(5 * time.Second)
+	if !ok || name != relayproto.EventDial {
 		t.Fatalf("target event = %q, want dial", name)
 	}
 	var ev relayproto.Dial
