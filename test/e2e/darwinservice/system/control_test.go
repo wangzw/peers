@@ -115,7 +115,9 @@ func assertUnloaded(t *testing.T, domain string) {
 
 func resetSystemService(t *testing.T) {
 	t.Helper()
-	_ = dsutil.Run(t, installedBinary, "service", "remove")
+	// A previous test may have run peers uninstall, which removes the
+	// installed binary, so a failure to start it is expected and ignored.
+	ignoreRun(installedBinary, "service", "remove")
 	bootout("system")
 	_ = os.Remove(daemonPlist)
 }
