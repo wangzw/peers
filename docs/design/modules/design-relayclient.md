@@ -164,7 +164,7 @@ type CloseError struct {
 
 A connection that `Dial` returns or `OnAccepted` receives is a data connection handed out as a `net.Conn` whose bytes are the payload of the WebSocket binary messages. Its `RemoteAddr()` is an `Addr`: `Network()` is `relay`, and `String()` is `relay://<host:port>` for a dialed connection and `relay://<host:port>#<dialer tag>` for an accepted one (`REQ-broker-pairing-043`). The `#` keeps an accepted connection's remote address apart from a relay address, which never contains one. A close frame from the relay makes `Read` return a `*CloseError` with the code and, when it is the protocol's reason for that code, the reason string.
 
-`link` uses the client through its interface `link.RelayDialer`, which `*Client` satisfies with `Dial` and `Usable`; the client's `RegisteredSince` feeds the peer-reachability rule that reads when a registration began. `pairing` uses `AnyRegistered` through a function `broker` installs. `broker` builds each relay's row of the Relays table and the `relays` item of `list_brokers` from `States`, maps an `*Error` from a pairing to its relay failure reason with the message of `Error()`, and wires `OnAccepted` to `link.AcceptRelayed`.
+`link` uses the client through its interface `link.RelayDialer`, which `*Client` satisfies with `Dial`, `Usable` and `RegisteredSince`; `link` reads `RegisteredSince` to tell whether it already held a registration at a relay when a relayed dial was interrupted. `pairing` uses `AnyRegistered` through a function `broker` installs. `broker` builds each relay's row of the Relays table and the `relays` item of `list_brokers` from `States`, maps an `*Error` from a pairing to its relay failure reason with the message of `Error()`, and wires `OnAccepted` to `link.AcceptRelayed` and `OnRegistered` to `link.KickRelay`.
 
 ## Dependencies
 
@@ -178,7 +178,7 @@ A connection that `Dial` returns or `OnAccepted` receives is a data connection h
 
 `relayclient` imports neither `link` nor `pairing`: the identity arrives through the `Identity` interface and accepted data connections leave through the `OnAccepted` callback, both wired by `broker`, so the dependency runs from `broker` and `link`'s interface down to `relayclient` and never back. It imports nothing of `relay`: it speaks relay protocol version 2 through `relayproto` and `relayws`.
 
-`broker` constructs the client after `pairing` is open, gives it the version this process reports, wires `OnAccepted` to `link.AcceptRelayed`, gives it to `link` as its relay dialer, subscribes `Reconfigure` to relay entry changes, and starts it once `link` can accept connections. In a local-only degraded run, in which `link` does not listen, `broker` does not start it, so the Broker holds no relay registration and takes no dialed connection either; `Dial` does not depend on `Start`, so dials through a relay to peers for which the Broker is the dialer still work.
+`broker` constructs the client after `pairing` is open, gives it the version this process reports, wires `OnAccepted` to `link.AcceptRelayed`, wires `OnRegistered` to `link.KickRelay`, gives it to `link` as its relay dialer, subscribes `Reconfigure` to relay entry changes, and starts it once `link` can accept connections. In a local-only degraded run, in which `link` does not listen, `broker` does not start it, so the Broker holds no relay registration and takes no dialed connection either; `Dial` does not depend on `Start`, so dials through a relay to peers for which the Broker is the dialer still work.
 
 ## UML Diagrams
 
