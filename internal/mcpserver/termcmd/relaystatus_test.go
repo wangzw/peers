@@ -24,7 +24,7 @@ func TestReadRelayStatusMapsAndCleans(t *testing.T) {
 			return &localpb.StatusResponse{
 				ConfigDigest: "sha256:abc",
 				Relays: []*localpb.RelayInfo{
-					{Name: "home\n", Address: "relay.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERED, Detail: "tab\there"},
+					{Name: "home\n", Address: "relay.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERED, Detail: "tab\there", RelayUser: &localpb.RelayUser{Name: "alice\n"}},
 					{Name: "backup", Address: "backup.example.net:17446", State: localpb.RelayState_RELAY_STATE_REGISTRATION_FAILED, Detail: ""},
 				},
 			}, nil
@@ -42,11 +42,11 @@ func TestReadRelayStatusMapsAndCleans(t *testing.T) {
 		t.Fatalf("relays = %+v, want two", st.Relays)
 	}
 	first := st.Relays[0]
-	if first.Name != "home " || first.Address != "relay.example.net:17444" || first.State != "registered" || first.Detail != "tab here" {
-		t.Errorf("first relay = %+v, want cleaned values", first)
+	if first.Name != "home " || first.Address != "relay.example.net:17444" || first.State != "registered" || first.Detail != "tab here" || first.User != "alice " {
+		t.Errorf("first relay = %+v, want cleaned values and the cleaned relay user", first)
 	}
-	if second := st.Relays[1]; second.State != "registration failed" || second.Detail != "" {
-		t.Errorf("second relay = %+v", second)
+	if second := st.Relays[1]; second.State != "registration failed" || second.Detail != "" || second.User != "" {
+		t.Errorf("second relay = %+v, want an empty user", second)
 	}
 }
 
