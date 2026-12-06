@@ -10,6 +10,9 @@ import (
 
 var errLocked = errors.New("chat session lock is held by another process")
 
+// errLockBusy reports run.lock still held shared after Resume waited for it.
+var errLockBusy = errors.New("another process is still listing the session; try again")
+
 type fileLock struct {
 	file *os.File
 }

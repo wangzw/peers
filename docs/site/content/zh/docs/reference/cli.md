@@ -520,7 +520,7 @@ peers chat resume <name-or-id> [flags]
 
 - `--json` 在终端上使用行模式，规则同 `new`。
 
-参数匹配不到任何会话时失败，文本为 `this account has no chat session named or identified "<name-or-id>"`；会话正由另一个进程运行时失败，文本为 `chat session "<name>" (<id>) is running in another process`。恢复被拒绝时不注册 agent。
+参数匹配不到任何会话时失败，文本为 `this account has no chat session named or identified "<name-or-id>"`；会话正由另一个进程运行时失败，文本为 `chat session "<name>" (<id>) is running in another process`。等待一秒后另一个进程仍在列出该会话时，恢复失败，文本为 `cannot resume chat session "<name>": another process is still listing the session; try again`。恢复被拒绝时不注册 agent。
 
 ## peers chat list
 

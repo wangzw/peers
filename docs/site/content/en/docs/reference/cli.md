@@ -520,7 +520,7 @@ Runs an existing chat session. The argument is compared with the identifiers of 
 
 - `--json` uses line mode on a terminal, as for `new`.
 
-An argument that matches no session fails with `this account has no chat session named or identified "<name-or-id>"`, and a session another process runs fails with `chat session "<name>" (<id>) is running in another process`; a refused resumption registers no agent.
+An argument that matches no session fails with `this account has no chat session named or identified "<name-or-id>"`, and a session another process runs fails with `chat session "<name>" (<id>) is running in another process`. A session another process is still listing after a one-second wait fails with `cannot resume chat session "<name>": another process is still listing the session; try again`. A refused resumption registers no agent.
 
 ## peers chat list
 
