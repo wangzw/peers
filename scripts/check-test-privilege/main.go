@@ -733,7 +733,7 @@ func isCompose(rel string) bool {
 var composeArgFlags = map[string]bool{
 	"-f": true, "--file": true, "-p": true, "--project-name": true,
 	"--profile": true, "--env-file": true, "--project-directory": true,
-	"--ansi": true, "--parallel": true,
+	"--ansi": true, "--parallel": true, "--progress": true,
 }
 
 // collectExecServices maps every compose service in the tree to whether it runs
@@ -955,39 +955,47 @@ func dockerAtExecution(words []word) int {
 	return i
 }
 
-// dockerExecTarget parses docker [container] [compose [global options]] exec
-// and returns the target word, whether an account was named, and whether a
-// target was found.
+// dockerExecTarget parses docker [global options] [container]
+// [compose [global options]] exec [options] and returns the target word,
+// whether an account was named, and whether a target was found.
 func dockerExecTarget(words []word, start int) (word, bool, bool) {
-	j := start + 1
+	_, target, hasUser, found := dockerExecWalk(words, start)
+	return target, hasUser, found
+}
+
+// dockerExecWalk walks docker [global options] [container] [compose [global
+// options]] exec [options] <target> from the docker word at start. It returns
+// the index just past the target.
+func dockerExecWalk(words []word, start int) (int, word, bool, bool) {
+	j := skipOptions(words, start+1, dockerGlobalArgFlags)
 	if j < len(words) && words[j].text == "container" {
 		j++
 	}
 	if j < len(words) && words[j].text == "compose" {
 		j++
 		for j < len(words) && words[j].text != "exec" {
-			if strings.HasPrefix(words[j].text, "-") {
-				if composeArgFlags[words[j].text] && j+1 < len(words) {
-					j += 2
-				} else {
-					j++
-				}
-				continue
+			if !strings.HasPrefix(words[j].text, "-") {
+				return 0, word{}, false, false
 			}
-			return word{}, false, false
+			if composeArgFlags[words[j].text] && j+1 < len(words) {
+				j += 2
+			} else {
+				j++
+			}
 		}
 	}
 	if j >= len(words) || words[j].text != "exec" {
-		return word{}, false, false
+		return 0, word{}, false, false
 	}
-	return execTargetAfter(words, j+1)
+	end, target, hasUser, found := execTargetAt(words, j+1)
+	return end, target, hasUser, found
 }
 
 // goExecDefaultUser reads a Go command word list that runs an exec: one whose
-// first string word is exec, or one that begins with docker [container]
-// [compose] exec. A leading non-string argument, such as the context of
-// CommandContext or the testing handle of a compose helper, occupies a word
-// with empty text and is skipped.
+// first string word is exec, or one that reaches docker [container] [compose]
+// exec past the wrappers dockerAtExecution walks. A leading non-string
+// argument, such as the context of CommandContext or the testing handle of a
+// compose helper, occupies a word with empty text and is skipped.
 func goExecDefaultUser(words []word) (word, bool, bool) {
 	i := 0
 	for i < len(words) && words[i].text == "" {
@@ -996,11 +1004,11 @@ func goExecDefaultUser(words []word) (word, bool, bool) {
 	if i >= len(words) {
 		return word{}, false, false
 	}
-	switch words[i].text {
-	case "exec":
+	if j := dockerAtExecution(words); j < len(words) && baseName(words[j].text) == "docker" {
+		return dockerExecTarget(words, j)
+	}
+	if words[i].text == "exec" {
 		return execTargetAfter(words, i+1)
-	case "docker":
-		return dockerExecTarget(words, i)
 	}
 	return word{}, false, false
 }
@@ -1008,6 +1016,13 @@ func goExecDefaultUser(words []word) (word, bool, bool) {
 // execTargetAfter reads the options of an exec, returning the target word,
 // whether a -u or --user account was named, and whether a target was found.
 func execTargetAfter(words []word, k int) (word, bool, bool) {
+	_, target, hasUser, found := execTargetAt(words, k)
+	return target, hasUser, found
+}
+
+// execTargetAt reads the options of an exec from k and returns the index just
+// past the target.
+func execTargetAt(words []word, k int) (int, word, bool, bool) {
 	hasUser := false
 	for k < len(words) {
 		text := words[k].text
@@ -1028,10 +1043,10 @@ func execTargetAfter(words []word, k int) (word, bool, bool) {
 			}
 			continue
 		default:
-			return words[k], hasUser, true
+			return k + 1, words[k], hasUser, true
 		}
 	}
-	return word{}, hasUser, false
+	return k, word{}, hasUser, false
 }
 
 // isGluedUserFlag reports a -uVALUE word.
@@ -2057,24 +2072,14 @@ func skipOptions(words []word, i int, takesArg map[string]bool) int {
 	return i
 }
 
-// skipDockerExec skips docker [compose] exec [options] <container>.
+// skipDockerExec skips docker [global options] [container]
+// [compose [global options]] exec [options] <container>, so the command the
+// exec runs follows at the returned index.
 func skipDockerExec(words []word, i int) int {
-	i++
-	if i < len(words) && words[i].text == "container" {
-		i++
+	if end, _, _, found := dockerExecWalk(words, i); found {
+		return end
 	}
-	if i < len(words) && words[i].text == "compose" && i+1 < len(words) && words[i+1].text == "exec" {
-		i += 2
-	} else if i < len(words) && words[i].text == "exec" {
-		i++
-	} else {
-		return i
-	}
-	i = skipOptions(words, i, dockerArgFlags)
-	if i < len(words) {
-		i++
-	}
-	return i
+	return i + 1
 }
 
 var sudoArgFlags = map[string]bool{
@@ -2122,6 +2127,13 @@ var nsenterArgFlags = map[string]bool{
 var dockerArgFlags = map[string]bool{
 	"-u": true, "--user": true, "-e": true, "--env": true, "-w": true,
 	"--workdir": true, "--cap-add": true, "--network": true, "--sysctl": true,
+	"--env-file": true, "--detach-keys": true,
+}
+
+// dockerGlobalArgFlags are docker's global options that take a value.
+var dockerGlobalArgFlags = map[string]bool{
+	"-H": true, "--host": true, "-c": true, "--context": true,
+	"--config": true, "-l": true, "--log-level": true,
 }
 
 func isAssignment(w string) bool {

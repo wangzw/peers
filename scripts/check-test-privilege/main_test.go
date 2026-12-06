@@ -2587,6 +2587,90 @@ func f(out string, t *testing.T) {
 	})
 }
 
+// TestDockerGlobalOptionsAndWrappers checks that the walk past docker's and
+// compose's global options reaches the container command, and that a wrapper
+// before docker does not hide an exec without -u.
+func TestDockerGlobalOptionsAndWrappers(t *testing.T) {
+	reject := []struct{ name, rel, src, rule string }{
+		{"compose-file", "test/e2e/case/d.sh", "docker compose -f f.yaml exec -u peer svc sudo true\n", "sudo"},
+		{"compose-file-workflow", ".github/workflows/x.yml", "name: x\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n          docker compose -f f.yaml exec -u peer svc sudo true\n", "sudo"},
+		{"compose-progress", "test/e2e/case/d.sh", "docker compose --progress plain exec -u peer svc sudo true\n", "sudo"},
+		{"exec-env-file", "test/e2e/case/d.sh", "docker exec --env-file f -u peer c sudo x\n", "sudo"},
+		{"docker-context", "test/e2e/case/d.sh", "docker --context x exec -u peer c sudo x\n", "sudo"},
+	}
+	for _, tc := range reject {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write(tc.rel, tc.src)
+			out, _ := f.report()
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s missing after a docker or compose global option:\n%s", tc.rule, out)
+			}
+		})
+	}
+
+	t.Run("reject/go-string-slice", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/d_test.go", goFixture("\t_ = []string{\"docker\", \"compose\", \"-f\", \"f.yaml\", \"exec\", \"-u\", \"peer\", \"svc\", \"sudo\", \"true\"}"))
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a []string command after a compose global option was not read:\n%s", out)
+		}
+	})
+	t.Run("reject/exec-default-user-timeout-wrapper", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/d_test.go", goFixture("\t_ = exec.Command(\"timeout\", \"30\", \"docker\", \"exec\", \"c\", \"id\")"))
+		out, _ := f.report()
+		if !hasRule(out, "exec-default-user") {
+			t.Fatalf("an exec without -u behind a wrapper was not reported:\n%s", out)
+		}
+	})
+	// A []string literal already reaches the exec through classify's
+	// shell-exec walk, so this form passes on the parent too.
+	t.Run("kept/exec-default-user-env-wrapper", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/d_test.go", goFixture("\t_ = []string{\"env\", \"A=1\", \"docker\", \"exec\", \"c\", \"id\"}"))
+		out, _ := f.report()
+		if !hasRule(out, "exec-default-user") {
+			t.Fatalf("an exec without -u behind a wrapper was not reported:\n%s", out)
+		}
+	})
+
+	t.Run("accept/probe-exec", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/svc.yaml", "services:\n  hosta:\n    image: x\n    user: \"1000:1000\"\n")
+		f.write("test/e2e/case/d.sh", "docker compose -f \"$RS_COMPOSE\" exec -T hosta test -S x\n")
+		out, _ := f.report()
+		if hasRule(out, "sudo") || hasRule(out, "exec-default-user") {
+			t.Fatalf("an exec into a non-root service was reported:\n%s", out)
+		}
+	})
+	t.Run("accept/compose-up", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/d.sh", "docker compose -f f.yaml up -d\n")
+		out, _ := f.report()
+		if hasRule(out, "sudo") || hasRule(out, "exec-default-user") {
+			t.Fatalf("a compose up was reported:\n%s", out)
+		}
+	})
+	t.Run("accept/exec-with-u-behind-timeout", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/d_test.go", goFixture("\t_ = exec.Command(\"timeout\", \"30\", \"docker\", \"exec\", \"-u\", \"peer\", \"c\", \"id\")"))
+		out, _ := f.report()
+		if hasRule(out, "exec-default-user") {
+			t.Fatalf("an exec with -u behind a wrapper was reported:\n%s", out)
+		}
+	})
+	t.Run("accept/echo-data", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/d_test.go", goFixture("\t_ = []string{\"timeout\", \"5\", \"echo\", \"docker\", \"exec\"}"))
+		out, _ := f.report()
+		if hasRule(out, "exec-default-user") {
+			t.Fatalf("docker exec printed as data was reported:\n%s", out)
+		}
+	})
+}
+
 // TestHelpPrintsUsageBeforeFlags runs the -h path and checks the usage
 // paragraph precedes the flag list.
 func TestHelpPrintsUsageBeforeFlags(t *testing.T) {
