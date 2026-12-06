@@ -88,12 +88,12 @@ func relayOptions(t *testing.T, level Level, goos string) Options {
 	}
 	paths := relayPathsAt(level, opts.Home)
 	opts.Relay = RelayHooks{
-		Paths:            func(int) RelayPaths { return paths },
-		ConfigTemplate:   func() []byte { return []byte(relayConfigTemplate) },
-		UsersTemplate:    func() []byte { return []byte(relayUsersTemplate) },
-		CertificateNamed: func(string) (bool, error) { return true, nil },
-		Listen:           func(string) (string, error) { return ":17444", nil },
-		ReadStatus:       func(string) (RelayStatus, error) { return RelayStatus{}, errors.New("not used") },
+		Paths:          func(int) RelayPaths { return paths },
+		ConfigTemplate: func() []byte { return []byte(relayConfigTemplate) },
+		UsersTemplate:  func() []byte { return []byte(relayUsersTemplate) },
+		AddressSet:     func(string) (bool, error) { return true, nil },
+		Listen:         func(string) (string, error) { return ":17444", nil },
+		ReadStatus:     func(string) (RelayStatus, error) { return RelayStatus{}, errors.New("not used") },
 	}
 	return opts
 }
@@ -191,7 +191,7 @@ func TestInstallRelayLinux(t *testing.T) {
 				t.Errorf("UsersPath = %q, UsersNew = %v", res.UsersPath, res.UsersNew)
 			}
 			if res.Disabled {
-				t.Error("Disabled = true, want false when a certificate is named")
+				t.Error("Disabled = true, want false when relay.address is set")
 			}
 			if res.Binary != opts.Exe {
 				t.Errorf("Binary = %q, want %q", res.Binary, opts.Exe)
@@ -277,7 +277,7 @@ func TestInstallRelayDarwin(t *testing.T) {
 				t.Errorf("commands = %q, want %q", cmds, wantCmds)
 			}
 			if res.Disabled {
-				t.Error("Disabled = true, want false when a certificate is named")
+				t.Error("Disabled = true, want false when relay.address is set")
 			}
 			if !res.ConfigNew || !res.UsersNew {
 				t.Errorf("ConfigNew = %v, UsersNew = %v, want both true", res.ConfigNew, res.UsersNew)
@@ -326,13 +326,13 @@ func TestInstallRelayKeepsExistingFiles(t *testing.T) {
 	}
 }
 
-// TestInstallRelayWithoutCertificate checks that the relay is installed and
-// left disabled, with no readiness wait, when the configuration names no
-// certificate.
-func TestInstallRelayWithoutCertificate(t *testing.T) {
+// TestInstallRelayWithoutAddress checks that the relay is installed and left
+// disabled, with no readiness wait, when the configuration does not set
+// relay.address.
+func TestInstallRelayWithoutAddress(t *testing.T) {
 	t.Run("linux enabled", func(t *testing.T) {
 		opts := relayOptions(t, LevelUser, "linux")
-		opts.Relay.CertificateNamed = func(string) (bool, error) { return false, nil }
+		opts.Relay.AddressSet = func(string) (bool, error) { return false, nil }
 		var cmds []string
 		opts.Run = func(name string, args ...string) ([]byte, error) {
 			cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
@@ -364,7 +364,7 @@ func TestInstallRelayWithoutCertificate(t *testing.T) {
 
 	t.Run("linux stopped", func(t *testing.T) {
 		opts := relayOptions(t, LevelUser, "linux")
-		opts.Relay.CertificateNamed = func(string) (bool, error) { return false, nil }
+		opts.Relay.AddressSet = func(string) (bool, error) { return false, nil }
 		var cmds []string
 		opts.Run = func(name string, args ...string) ([]byte, error) {
 			cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
@@ -394,7 +394,7 @@ func TestInstallRelayWithoutCertificate(t *testing.T) {
 
 	t.Run("darwin loaded", func(t *testing.T) {
 		opts := relayOptions(t, LevelUser, "darwin")
-		opts.Relay.CertificateNamed = func(string) (bool, error) { return false, nil }
+		opts.Relay.AddressSet = func(string) (bool, error) { return false, nil }
 		labelTarget := "gui/501/" + RelayLabel
 		loaded := true
 		var cmds []string
@@ -432,7 +432,7 @@ func TestInstallRelayWithoutCertificate(t *testing.T) {
 		}
 		for _, cmd := range cmds {
 			if strings.Contains(cmd, "bootstrap") {
-				t.Errorf("commands = %q, want no bootstrap without a certificate", cmds)
+				t.Errorf("commands = %q, want no bootstrap without relay.address", cmds)
 			}
 		}
 		if !res.Disabled || readyCalls != 0 {
@@ -443,7 +443,7 @@ func TestInstallRelayWithoutCertificate(t *testing.T) {
 
 	t.Run("darwin not loaded", func(t *testing.T) {
 		opts := relayOptions(t, LevelUser, "darwin")
-		opts.Relay.CertificateNamed = func(string) (bool, error) { return false, nil }
+		opts.Relay.AddressSet = func(string) (bool, error) { return false, nil }
 		labelTarget := "gui/501/" + RelayLabel
 		var cmds []string
 		opts.Run = func(name string, args ...string) ([]byte, error) {
@@ -477,7 +477,7 @@ func TestInstallRelayWithoutCertificate(t *testing.T) {
 
 	t.Run("linux system", func(t *testing.T) {
 		opts := relayOptions(t, LevelSystem, "linux")
-		opts.Relay.CertificateNamed = func(string) (bool, error) { return false, nil }
+		opts.Relay.AddressSet = func(string) (bool, error) { return false, nil }
 		var cmds []string
 		opts.Run = func(name string, args ...string) ([]byte, error) {
 			cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
@@ -505,22 +505,48 @@ func TestInstallRelayWithoutCertificate(t *testing.T) {
 	})
 }
 
-// TestInstallRelayCertificateOrListenError checks that a failing certificate or
-// listen hook fails the installation before any definition is written.
-func TestInstallRelayCertificateOrListenError(t *testing.T) {
+// TestInstallRelayWithoutAddressSkipsTheListenCheck checks that an
+// installation that will not start neither reads relay.listen nor probes its
+// address, so a reinstall over a file the version 2 rules refuse still
+// registers the relay disabled.
+func TestInstallRelayWithoutAddressSkipsTheListenCheck(t *testing.T) {
+	opts := relayOptions(t, LevelUser, "linux")
+	opts.Relay.AddressSet = func(string) (bool, error) { return false, nil }
+	opts.Relay.Listen = func(string) (string, error) { return "", errors.New("relay.listen is invalid") }
+	opts.ListenProbe = func(string) error {
+		t.Error("the listen address was probed although the relay will not start")
+		return nil
+	}
+	opts.Run = func(string, ...string) ([]byte, error) { return nil, nil }
+	readyCalls := 0
+	opts.Ready = readyCounter(t, &readyCalls)
+
+	res, err := Install(opts)
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if !res.Disabled || readyCalls != 0 {
+		t.Errorf("Disabled = %v, Ready calls = %d, want true and 0", res.Disabled, readyCalls)
+	}
+	assertRelayDefinition(t, opts, res)
+}
+
+// TestInstallRelayAddressOrListenError checks that a failing address or listen
+// hook fails the installation before any definition is written.
+func TestInstallRelayAddressOrListenError(t *testing.T) {
 	cases := []struct {
 		name string
 		hook func(*Options)
 		want string
 	}{
 		{
-			name: "certificate",
+			name: "address",
 			hook: func(opts *Options) {
-				opts.Relay.CertificateNamed = func(string) (bool, error) {
-					return false, errors.New("bad certificate section")
+				opts.Relay.AddressSet = func(string) (bool, error) {
+					return false, errors.New("bad relay.address section")
 				}
 			},
-			want: "bad certificate section",
+			want: "bad relay.address section",
 		},
 		{
 			name: "listen",
@@ -569,6 +595,29 @@ func TestInstallRelayCertificateOrListenError(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestInstallRelayMissingAddressHook checks that an installation without the
+// AddressSet hook names it and writes no definition.
+func TestInstallRelayMissingAddressHook(t *testing.T) {
+	opts := relayOptions(t, LevelUser, "linux")
+	opts.Relay.AddressSet = nil
+	opts.Run = func(string, ...string) ([]byte, error) { return nil, nil }
+
+	_, err := Install(opts)
+	if err == nil {
+		t.Fatal("Install succeeded although the AddressSet hook is missing")
+	}
+	if want := "cannot read relay.address: the AddressSet relay hook is not set"; err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
+	}
+	unit, unitErr := unitPath(opts)
+	if unitErr != nil {
+		t.Fatal(unitErr)
+	}
+	if _, statErr := os.Stat(rooted(opts, unit)); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("definition %s exists after the hook was missing: %v", unit, statErr)
 	}
 }
 
@@ -896,9 +945,9 @@ func TestInstallRelayDoesNotUseAdminGroup(t *testing.T) {
 	}
 }
 
-// TestInstallRelayDarwinRemovesTheNewPlistWhenDisablingFails checks that a
-// no-certificate installation that fails to disable the relay deletes the plist
-// this run created.
+// TestInstallRelayDarwinRemovesTheNewPlistWhenDisablingFails checks that an
+// installation without relay.address that fails to disable the relay deletes
+// the plist this run created.
 func TestInstallRelayDarwinRemovesTheNewPlistWhenDisablingFails(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -911,7 +960,7 @@ func TestInstallRelayDarwinRemovesTheNewPlistWhenDisablingFails(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := relayOptions(t, LevelUser, "darwin")
-			opts.Relay.CertificateNamed = func(string) (bool, error) { return false, nil }
+			opts.Relay.AddressSet = func(string) (bool, error) { return false, nil }
 			loaded := true
 			opts.Run = func(name string, args ...string) ([]byte, error) {
 				switch {

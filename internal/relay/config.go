@@ -53,11 +53,8 @@ type Config struct {
 	updateCheck       bool
 	updateCheckPeriod time.Duration
 
-	// Obsolete keys, kept to answer CertificateNamed until the installation
-	// item removes it. Their values are ignored.
-	tlsCertFile string
-	tlsKeyFile  string
-	obsolete    []string
+	// The obsolete keys the file sets, in file order; their values are ignored.
+	obsolete []string
 
 	keyLines map[string]int
 }
@@ -201,6 +198,24 @@ func LoadConfig(path string) (Config, error) {
 	return decodeRelayConfig(path, data)
 }
 
+// AddressSetInFile reports whether the configuration file at path parses and
+// sets relay.address, whatever the validation of its other keys. A file that
+// cannot be read or does not parse is an error. Installation asks this because
+// a relay holds, serving nothing, exactly when its file parses without
+// relay.address.
+func AddressSetInFile(path string) (bool, error) {
+	data, err := readRelayConfigFile(path)
+	if err != nil {
+		return false, err
+	}
+	root, err := parseRelayConfig(data)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", path, err)
+	}
+	cfg, _ := decodeRelayConfigCollecting(path, root)
+	return cfg.AddressSet(), nil
+}
+
 // decodeRelayConfig parses and validates data as the configuration file at
 // path.
 func decodeRelayConfig(path string, data []byte) (Config, error) {
@@ -306,7 +321,7 @@ func (c *Config) applySectionCollecting(key, node *yaml.Node, errs *[]configErro
 		leaf := node.Content[i]
 		full := key.Value + "." + leaf.Value
 		if obsoleteKeys[full] {
-			c.markObsolete(full, node.Content[i+1])
+			c.markObsolete(full)
 			continue
 		}
 		spec, ok := configKeySpecs[full]
@@ -403,13 +418,6 @@ func relayConfigPathError(path string, err error) error {
 		return fmt.Errorf("%s: %w", path, pathErr.Err)
 	}
 	return fmt.Errorf("%s: %w", path, err)
-}
-
-// CertificateNamed reports whether both relay.tls_cert_file and
-// relay.tls_key_file are set. Both are obsolete keys whose values are ignored;
-// the installation item removes this method.
-func (c Config) CertificateNamed() bool {
-	return c.tlsCertFile != "" && c.tlsKeyFile != ""
 }
 
 // AddressSet reports whether the configuration file sets relay.address.
@@ -634,7 +642,7 @@ func (c *Config) applySection(key, node *yaml.Node) error {
 		leaf := node.Content[i]
 		full := key.Value + "." + leaf.Value
 		if obsoleteKeys[full] {
-			c.markObsolete(full, node.Content[i+1])
+			c.markObsolete(full)
 			continue
 		}
 		spec, ok := configKeySpecs[full]
@@ -649,18 +657,9 @@ func (c *Config) applySection(key, node *yaml.Node) error {
 	return nil
 }
 
-// markObsolete records an obsolete key and, when the value is a string, keeps
-// it for CertificateNamed. The value is otherwise ignored.
-func (c *Config) markObsolete(name string, node *yaml.Node) {
+// markObsolete records an obsolete key; its value is ignored.
+func (c *Config) markObsolete(name string) {
 	c.obsolete = append(c.obsolete, name)
-	if node.Kind == yaml.ScalarNode && node.Tag == "!!str" {
-		switch name {
-		case "relay.tls_cert_file":
-			c.tlsCertFile = node.Value
-		case "relay.tls_key_file":
-			c.tlsKeyFile = node.Value
-		}
-	}
 }
 
 func (c *Config) applyUserLimits(key, node *yaml.Node) error {

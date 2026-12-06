@@ -589,8 +589,8 @@ func relayInstallAssertInstalledNotStarted(t *testing.T, account string, files r
 	if account == "root" {
 		sudo = "sudo "
 	}
-	want := "The relay service was not started: " + files.Config + " names no certificate file and key file.\n" +
-		"Set relay.tls_cert_file and relay.tls_key_file there, then run " + sudo + "peers service start --relay.\n"
+	want := "The relay service was not started: " + files.Config + " does not set relay.address.\n" +
+		"Set relay.address there to the host:port Brokers use to reach this relay, then run " + sudo + "peers service start --relay.\n"
 	if !strings.HasSuffix(stdout, want) {
 		t.Errorf("the install output does not end with %q:\n%s", want, stdout)
 	}

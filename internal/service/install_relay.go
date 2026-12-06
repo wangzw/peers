@@ -23,13 +23,18 @@ func installRelay(opts Options, domain string, installStart time.Time) (Result, 
 		return res, err
 	}
 
-	named, err := relayCertificateNamed(opts, paths.ConfigFile)
+	addressSet, err := relayAddressSet(opts, paths.ConfigFile)
 	if err != nil {
 		return res, err
 	}
-	addr, err := relayListenAddress(opts, paths.ConfigFile)
-	if err != nil {
-		return res, err
+	// A relay installed without relay.address serves nothing, so its listen
+	// address is neither read nor probed: a file the version 2 rules refuse
+	// would otherwise fail a reinstall that registers the relay disabled.
+	addr := ""
+	if addressSet {
+		if addr, err = relayListenAddress(opts, paths.ConfigFile); err != nil {
+			return res, err
+		}
 	}
 
 	unit := ""
@@ -74,7 +79,7 @@ func installRelay(opts Options, domain string, installStart time.Time) (Result, 
 		res.UnitPath = path
 	}
 
-	if !named {
+	if !addressSet {
 		return finishRelayDisabled(opts, domain, check, &res, plistExisted, unit)
 	}
 
@@ -177,15 +182,15 @@ func relayConfigFilePath(opts Options) string {
 	return opts.Relay.Paths(opts.EUID).ConfigFile
 }
 
-func relayCertificateNamed(opts Options, path string) (bool, error) {
-	if opts.Relay.CertificateNamed == nil {
-		return false, errors.New("cannot read the certificate settings: the CertificateNamed relay hook is not set")
+func relayAddressSet(opts Options, path string) (bool, error) {
+	if opts.Relay.AddressSet == nil {
+		return false, errors.New("cannot read relay.address: the AddressSet relay hook is not set")
 	}
-	named, err := opts.Relay.CertificateNamed(rooted(opts, path))
+	set, err := opts.Relay.AddressSet(rooted(opts, path))
 	if err != nil {
-		return false, fmt.Errorf("cannot read the certificate settings of %s: %w", path, err)
+		return false, fmt.Errorf("cannot read relay.address from %s: %w", path, err)
 	}
-	return named, nil
+	return set, nil
 }
 
 func relayListenAddress(opts Options, path string) (string, error) {
