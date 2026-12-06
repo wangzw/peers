@@ -391,6 +391,7 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 	execServices = collectExecServices(root)
 	extra := makefileScriptPaths(root)
 	packageConsts := collectPackageStringConsts(root)
+	packagePrivilege := collectPackagePrivilegeVars(root)
 	var findings []finding
 	var markers []marker
 	goFiles := make(map[string][]string)
@@ -454,7 +455,7 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 				}
 			}
 		}
-		fsFindings, fsMarkers, serr := scanFile(rel, data, reqs, packageConsts[path.Dir(rel)])
+		fsFindings, fsMarkers, serr := scanFile(rel, data, reqs, packageConsts[path.Dir(rel)], packagePrivilege[path.Dir(rel)])
 		if serr != nil {
 			return serr
 		}
@@ -666,10 +667,10 @@ func skipPath(rel string) bool {
 }
 
 // scanFile dispatches one file to the scanner for its kind.
-func scanFile(rel string, data []byte, reqs map[string]bool, consts map[string]string) ([]finding, []marker, error) {
+func scanFile(rel string, data []byte, reqs map[string]bool, consts map[string]string, privVars map[string]sudoVar) ([]finding, []marker, error) {
 	switch {
 	case strings.HasSuffix(rel, ".go"):
-		return scanGo(rel, data, reqs, consts)
+		return scanGo(rel, data, reqs, consts, privVars)
 	case isWorkflow(rel):
 		return scanWorkflow(rel, data)
 	case isDockerfile(path.Base(rel)):
@@ -1057,13 +1058,13 @@ func isGluedUserFlag(word string) bool {
 
 // scanGo checks one Go file. The AST keeps data literals such as a fake sudo
 // path or an expected output string from counting as an execution.
-func scanGo(rel string, data []byte, reqs map[string]bool, consts map[string]string) ([]finding, []marker, error) {
+func scanGo(rel string, data []byte, reqs map[string]bool, consts map[string]string, privVars map[string]sudoVar) ([]finding, []marker, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, rel, data, parser.ParseComments)
 	if err != nil {
 		return nil, nil, fmt.Errorf("parse %s: %w", rel, err)
 	}
-	s := &goScanner{fset: fset, file: rel, reqs: reqs, consts: consts}
+	s := &goScanner{fset: fset, file: rel, reqs: reqs, consts: consts, privVars: privVars}
 	for _, spec := range file.Imports {
 		importPath, uerr := strconv.Unquote(spec.Path.Value)
 		if uerr != nil {
@@ -1183,6 +1184,7 @@ type goScanner struct {
 	aliases  map[string]bool
 	reqs     map[string]bool
 	consts   map[string]string
+	privVars map[string]sudoVar
 	findings []finding
 	markers  []marker
 }
@@ -1411,6 +1413,16 @@ func (s *goScanner) checkGoExecDefaultUser(words []word) {
 		return
 	}
 	s.addLine(target.line, "exec-default-user", "exec without -u")
+}
+
+// isSubtestLike reports the two-argument Run(name, func) shape that registers a
+// subtest, whose name is data. A Run call with more arguments runs a command.
+func isSubtestLike(call *ast.CallExpr) bool {
+	if callName(call.Fun) != "Run" || len(call.Args) != 2 {
+		return false
+	}
+	_, ok := call.Args[1].(*ast.FuncLit)
+	return ok
 }
 
 // isSubtestRegistration reports a call with exactly two arguments, a string
@@ -2512,6 +2524,68 @@ func collectPackageStringConsts(root string) map[string]map[string]string {
 	return out
 }
 
+// collectPackagePrivilegeVars maps a directory to the package-level variables
+// and constants that name a privilege program, so one declared in another file
+// is found wherever its literal would be.
+func collectPackagePrivilegeVars(root string) map[string]map[string]sudoVar {
+	out := map[string]map[string]sudoVar{}
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, relErr := filepath.Rel(root, p)
+		if relErr != nil {
+			return relErr
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel == "." {
+				return nil
+			}
+			if skipPath(rel) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".go") {
+			return nil
+		}
+		data, readErr := os.ReadFile(p)
+		if readErr != nil {
+			return nil
+		}
+		file, perr := parser.ParseFile(token.NewFileSet(), rel, data, 0)
+		if perr != nil {
+			return nil
+		}
+		dir := path.Dir(rel)
+		vars := out[dir]
+		if vars == nil {
+			vars = map[string]sudoVar{}
+			out[dir] = vars
+		}
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || (gen.Tok != token.VAR && gen.Tok != token.CONST) {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok || len(vs.Names) != len(vs.Values) {
+					continue
+				}
+				for i, name := range vs.Names {
+					if v, ok := sudoFirstWord(vs.Values[i]); ok {
+						vars[name.Name] = v
+					}
+				}
+			}
+		}
+		return nil
+	})
+	return out
+}
+
 // testMainGuardMessageIDs returns the requirement ids the D3 guard of a
 // TestMain names in its skip message, resolving a constant the way the message
 // is written: a literal, a concatenation or a package-level constant.
@@ -2772,50 +2846,64 @@ func unquote(lit *ast.BasicLit) string {
 // script operand of a -c option. Anywhere else the value is data.
 func (s *goScanner) checkVariableSudos(file *ast.File) {
 	ast.Inspect(file, func(n ast.Node) bool {
-		var body *ast.BlockStmt
 		switch fn := n.(type) {
 		case *ast.FuncDecl:
-			body = fn.Body
+			if fn.Body != nil {
+				s.checkFunctionVariableSudos(fn.Body, s.privVars)
+			}
 		case *ast.FuncLit:
-			body = fn.Body
-		default:
-			return true
-		}
-		if body != nil {
-			s.checkFunctionVariableSudos(body)
+			if fn.Body != nil {
+				s.checkFunctionVariableSudos(fn.Body, s.privVars)
+			}
 		}
 		return true
 	})
 }
 
-func (s *goScanner) checkFunctionVariableSudos(body *ast.BlockStmt) {
-	vars := map[string]string{}
+// checkFunctionVariableSudos reads the variables assigned anywhere in body,
+// function literals included, and reports each use. A name keeps the last
+// privilege value assigned to it in the function.
+func (s *goScanner) checkFunctionVariableSudos(body *ast.BlockStmt, inherited map[string]sudoVar) {
+	if body == nil {
+		return
+	}
+	vars := map[string]sudoVar{}
+	for name, v := range inherited {
+		vars[name] = v
+	}
+	record := func(lhs []ast.Expr, rhs []ast.Expr) {
+		if len(lhs) != len(rhs) {
+			return
+		}
+		for i, l := range lhs {
+			id, ok := l.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			if v, ok := sudoFirstWord(rhs[i]); ok {
+				vars[id.Name] = v
+			}
+		}
+	}
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.AssignStmt:
-			if len(x.Lhs) != 1 || len(x.Rhs) != 1 {
-				return true
-			}
-			id, ok := x.Lhs[0].(*ast.Ident)
-			if !ok {
-				return true
-			}
-			if word, ok := sudoFirstWord(x.Rhs[0]); ok {
-				vars[id.Name] = word
-			}
+			record(x.Lhs, x.Rhs)
 		case *ast.DeclStmt:
 			gen, ok := x.Decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.VAR {
+			if !ok || (gen.Tok != token.VAR && gen.Tok != token.CONST) {
 				return true
 			}
 			for _, spec := range gen.Specs {
 				vs, ok := spec.(*ast.ValueSpec)
-				if !ok || len(vs.Names) != 1 || len(vs.Values) != 1 {
+				if !ok {
 					continue
 				}
-				if word, ok := sudoFirstWord(vs.Values[0]); ok {
-					vars[vs.Names[0].Name] = word
+				lhs := make([]ast.Expr, len(vs.Names))
+				for i, name := range vs.Names {
+					lhs[i] = name
 				}
+				record(lhs, vs.Values)
 			}
 		}
 		return true
@@ -2829,33 +2917,82 @@ func (s *goScanner) checkFunctionVariableSudos(body *ast.BlockStmt) {
 			s.checkVariableCall(x, vars)
 		case *ast.CompositeLit:
 			s.checkVariableScriptExprs(x.Elts, vars)
+			s.checkVariableCommand(x, vars)
 		}
 		return true
 	})
 }
 
-// checkVariableCall reports a privilege-program variable passed to an exec call
-// and, for any call, as a -c script operand.
-func (s *goScanner) checkVariableCall(call *ast.CallExpr, vars map[string]string) {
+// checkVariableCall reports a privilege-program variable passed to an exec call,
+// used as a -c script operand, and, for any call other than one whose string
+// arguments are data, at a position followed by another argument, as the
+// any-position rule reports the literal in its place.
+func (s *goScanner) checkVariableCall(call *ast.CallExpr, vars map[string]sudoVar) {
 	name := callName(call.Fun)
 	if name == "append" {
 		return
 	}
-	if execCallNames[name] {
+	if execCallNames[name] && !isSubtestLike(call) {
 		for _, arg := range call.Args {
 			if id, ok := arg.(*ast.Ident); ok {
-				if word, ok := vars[id.Name]; ok {
-					s.addLine(s.fset.Position(id.Pos()).Line, "sudo", word)
+				if v, ok := vars[id.Name]; ok {
+					s.addLine(s.fset.Position(id.Pos()).Line, "sudo", v.word)
 				}
+			}
+		}
+	}
+	if !isDataCall(call) && !isSubtestLike(call) {
+		for i, arg := range call.Args {
+			id, ok := arg.(*ast.Ident)
+			if !ok || i+1 >= len(call.Args) {
+				continue
+			}
+			if v, ok := vars[id.Name]; ok && v.exact {
+				s.addLine(s.fset.Position(id.Pos()).Line, "sudo", v.word)
 			}
 		}
 	}
 	s.checkVariableScriptExprs(call.Args, vars)
 }
 
+// checkVariableCommand reports a privilege-program variable at command
+// position of a []string literal.
+func (s *goScanner) checkVariableCommand(lit *ast.CompositeLit, vars map[string]sudoVar) {
+	if !isStringSlice(lit) {
+		return
+	}
+	words := make([]word, len(lit.Elts))
+	for i, el := range lit.Elts {
+		if kv, ok := el.(*ast.KeyValueExpr); ok {
+			el = kv.Value
+		}
+		// An identifier occupies one word, so commandStart keeps it at its
+		// position instead of skipping past it as an unresolvable text.
+		words[i] = word{text: scriptOpaqueWord, line: s.fset.Position(el.Pos()).Line}
+		if lit, ok := el.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			words[i].text = unquote(lit)
+		}
+	}
+	i := commandStart(words)
+	if i >= len(lit.Elts) {
+		return
+	}
+	el := lit.Elts[i]
+	if kv, ok := el.(*ast.KeyValueExpr); ok {
+		el = kv.Value
+	}
+	id, ok := el.(*ast.Ident)
+	if !ok {
+		return
+	}
+	if v, ok := vars[id.Name]; ok {
+		s.addLine(s.fset.Position(id.Pos()).Line, "sudo", v.word)
+	}
+}
+
 // checkVariableScriptExprs reports a privilege-program variable used as the
 // operand of a shell's -c option in an argument or []string literal.
-func (s *goScanner) checkVariableScriptExprs(exprs []ast.Expr, vars map[string]string) {
+func (s *goScanner) checkVariableScriptExprs(exprs []ast.Expr, vars map[string]sudoVar) {
 	for i := range exprs {
 		prog, ok := stringValue(exprs[i])
 		if !ok || !shellCommandPrograms[baseName(prog)] {
@@ -2869,31 +3006,44 @@ func (s *goScanner) checkVariableScriptExprs(exprs []ast.Expr, vars map[string]s
 		if !ok {
 			continue
 		}
-		if word, ok := vars[id.Name]; ok {
-			s.addLine(s.fset.Position(id.Pos()).Line, "sudo", word)
+		if v, ok := vars[id.Name]; ok {
+			s.addLine(s.fset.Position(id.Pos()).Line, "sudo", v.word)
 		}
 	}
 }
 
+// sudoVar is a variable or constant whose value names a privilege program.
+// exact says its whole value is that one word, so the variable runs the
+// program wherever a literal word would.
+type sudoVar struct {
+	word  string
+	exact bool
+}
+
 // sudoFirstWord returns the first word of a string literal, or of a
 // concatenation that starts with one, when that word is a privilege program.
-func sudoFirstWord(e ast.Expr) (string, bool) {
+func sudoFirstWord(e ast.Expr) (sudoVar, bool) {
 	switch x := e.(type) {
 	case *ast.BasicLit:
 		if x.Kind == token.STRING {
-			fields := strings.Fields(unquote(x))
+			text := unquote(x)
+			fields := strings.Fields(text)
 			if len(fields) > 0 && sudoPrograms[baseName(fields[0])] {
-				return baseName(fields[0]), true
+				// The value is exactly one word only when the literal is that
+				// word with no other text around it.
+				return sudoVar{word: baseName(fields[0]), exact: len(fields) == 1 && fields[0] == text}, true
 			}
 		}
 	case *ast.BinaryExpr:
 		if x.Op == token.ADD {
-			return sudoFirstWord(x.X)
+			v, ok := sudoFirstWord(x.X)
+			v.exact = false
+			return v, ok
 		}
 	case *ast.ParenExpr:
 		return sudoFirstWord(x.X)
 	}
-	return "", false
+	return sudoVar{}, false
 }
 
 // checkSprintfScripts classifies a Sprintf format string only when its result

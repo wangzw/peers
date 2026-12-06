@@ -2671,6 +2671,155 @@ func TestDockerGlobalOptionsAndWrappers(t *testing.T) {
 	})
 }
 
+// TestSudoVariableForms checks that a Go variable holding a privilege program
+// is reported wherever its literal would be: a multiple assignment, a
+// constant, a package-level declaration, a []string command and any call's
+// argument followed by another.
+func TestSudoVariableForms(t *testing.T) {
+	reject := []struct {
+		name  string
+		files map[string]string
+	}{
+		{"multiple-assignment", map[string]string{"test/e2e/case/v_test.go": goFixture("\tname, arg := \"sudo\", \"true\"\n\t_ = exec.Command(name, arg)")}},
+		{"package-var", map[string]string{"test/e2e/case/v_test.go": "package e2e\n\nimport \"os/exec\"\n\nvar sudoBin = \"sudo\"\n\nfunc f() { _ = exec.Command(sudoBin, \"true\") }\n"}},
+		{"package-const-other-file", map[string]string{
+			"test/e2e/case/a_test.go": "package e2e\n\nconst sudoBin = \"sudo\"\n",
+			"test/e2e/case/v_test.go": goFixture("\t_ = exec.Command(sudoBin, \"true\")"),
+		}},
+		{"local-const", map[string]string{"test/e2e/case/v_test.go": goFixture("\tconst bin = \"sudo\"\n\t_ = exec.Command(bin, \"true\")")}},
+		{"string-slice-command", map[string]string{"test/e2e/case/v_test.go": goFixture("\tname := \"sudo\"\n\t_ = []string{name, \"-n\", \"x\"}")}},
+		{"call-any-position", map[string]string{"test/e2e/case/v_test.go": goFixture("\tname := \"sudo\"\n\trunInstallScriptAs(t, \"peer\", nil, \"/\", name, \"-n\", \"x\")")}},
+		// A later function literal's parameter name, and a later declaration of
+		// the name, keep the privilege value assigned before them.
+		{"later-literal-param", map[string]string{"test/e2e/case/v_test.go": goFixture("\tname := \"sudo\"\n\t_ = exec.Command(name, \"true\")\n\teach := func(name string) {}\n\teach(\"x\")")}},
+		{"later-branch-decl", map[string]string{"test/e2e/case/v_test.go": goFixture("\tname := \"sudo\"\n\t_ = exec.Command(name, \"true\")\n\tif ok {\n\t\tname := \"env\"\n\t\t_ = name\n\t}")}},
+		// A closure captured from the enclosing function still holds its value,
+		// even when the enclosing function rewrites the name in a branch.
+		{"closure-capture", map[string]string{"test/e2e/case/v_test.go": goFixture("\tname := \"sudo\"\n\tt.Run(\"x\", func(t *testing.T) {\n\t\t_ = exec.Command(name, \"true\")\n\t})")}},
+		{"closure-capture-branch", map[string]string{"test/e2e/case/v_test.go": goFixture("\tname := \"sudo\"\n\tt.Run(\"x\", func(t *testing.T) {\n\t\tif len(bin) > 0 {\n\t\t\tname = \"env\"\n\t\t}\n\t\t_ = exec.Command(name, \"true\")\n\t})")}},
+		// A Run call with another argument is a command runner, not a subtest
+		// registration.
+		{"three-argument-run", map[string]string{"test/e2e/case/v_test.go": goFixture("\tname := \"sudo\"\n\tc.Run(name, \"true\", func() {})")}},
+	}
+	for _, tc := range reject {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			for rel, src := range tc.files {
+				f.write(rel, src)
+			}
+			out, _ := f.report()
+			if !hasRule(out, "sudo") {
+				t.Fatalf("a privilege-program variable was not reported:\n%s", out)
+			}
+		})
+	}
+
+	accept := []struct{ name, src string }{
+		{"sprintf-message", `package e2e
+
+import (
+	"fmt"
+	"testing"
+)
+
+func f(t *testing.T, install string) {
+	install = "sudo " + install
+	t.Log(fmt.Sprintf("install with %s", install))
+}
+`},
+		{"errorf-message", `package e2e
+
+import "testing"
+
+func f(t *testing.T, out string) {
+	want := "sudo peers uninstall"
+	t.Errorf("%q not in %q", want, out)
+}
+`},
+		{"logf-last-argument", goFixture("\tname := \"sudo\"\n\tt.Logf(\"running %s\", name)")},
+		// A concatenation is not a value that is exactly one privilege word,
+		// and neither is a literal with surrounding whitespace.
+		{"concatenated-sudo-value", `package e2e
+
+import "testing"
+
+func note(t *testing.T, a, b string) {}
+
+func f(t *testing.T, install string) {
+	install = "sudo " + install
+	note(t, install, "x")
+}
+`},
+		{"trailing-space-value", `package e2e
+
+import "testing"
+
+func note(t *testing.T, a, b string) {}
+
+func f(t *testing.T) {
+	sudoWord := "sudo "
+	note(t, sudoWord, "x")
+}
+`},
+		// A subtest's name is data, and a data call's arguments are data.
+		{"subtest-name", `package e2e
+
+import "testing"
+
+func f(t *testing.T) {
+	name := "sudo"
+	t.Run(name, func(t *testing.T) {})
+}
+`},
+		{"strings-data-call", `package e2e
+
+import (
+	"strings"
+	"testing"
+)
+
+func f(t *testing.T) {
+	name := "sudo"
+	if strings.HasPrefix(name, "sudo") {
+		t.Log("x")
+	}
+}
+`},
+		{"path-join", `package e2e
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func f(t *testing.T) {
+	name := "sudo"
+	_ = filepath.Join("dir", name)
+}
+`},
+	}
+	for _, tc := range accept {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/v_test.go", tc.src)
+			out, _ := f.report()
+			if hasRule(out, "sudo") {
+				t.Fatalf("a privilege-program variable used as data was reported:\n%s", out)
+			}
+		})
+	}
+
+	// A function declaration without a body has no scope to read.
+	t.Run("accept/bodyless-function", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/case/v_test.go", "package e2e\n\nfunc f()\n")
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a function declaration without a body was reported:\n%s", out)
+		}
+	})
+}
+
 // TestHelpPrintsUsageBeforeFlags runs the -h path and checks the usage
 // paragraph precedes the flag list.
 func TestHelpPrintsUsageBeforeFlags(t *testing.T) {
