@@ -272,6 +272,9 @@ func TestRepeatedAliases(t *testing.T) {
 
 		aOp = raOperator(t, aNode, underTestPath)
 		a1 := raAgent(t, aNode, "a1", underTestPath)
+		// The restarted Broker must receive c1's roster entry from C before it
+		// can list c1; the established link does not imply it has arrived.
+		alWaitAgentSuffix(t, a1, "c1", "@hostB", harness.ListAgentsWaitBound)
 		out, state := vrListAgents(t, a1)
 		if state != "" {
 			t.Fatalf("list_agents on the Broker under test: %s", state)
@@ -294,6 +297,9 @@ func TestRepeatedAliases(t *testing.T) {
 		raWaitPeerAliases(t, aNode, []string{"hostB", "hostB-2"}, raRelinkBound)
 
 		a1 = raAgent(t, aNode, "a1", "")
+		// A 0.6.3 Broker reports the link established before the peer's roster
+		// has been replicated, so the send waits until A lists c1.
+		alWaitAgentSuffix(t, a1, "c1", "@hostB-2", harness.ListAgentsWaitBound)
 		marker = vrMark("to-063-")
 		a1.Call(t, "send_message", map[string]any{"to": "c1@hostB-2", "message": marker}).MustOK(t)
 		if body := vrEnvelopeBody(t, c1.WaitFrame(t, raWaitBound).Content); body != marker {
