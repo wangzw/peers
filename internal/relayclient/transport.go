@@ -140,6 +140,10 @@ func openStream(ctx context.Context, client *http.Client, entry config.RelayEntr
 		return nil, requestError(entry, err)
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode <= 299 {
+		if ct := resp.Header.Get("Content-Type"); !hasEventStreamType(ct) {
+			_ = resp.Body.Close()
+			return nil, protocolError(entry, "first event was not registered")
+		}
 		return resp.Body, nil
 	}
 	defer func() { _ = resp.Body.Close() }()

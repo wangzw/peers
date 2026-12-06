@@ -42,6 +42,9 @@ type record struct {
 	cancel context.CancelFunc
 	// probeNow wakes the live loop to probe after a 4002 or 4003 close.
 	probeNow chan struct{}
+	// eventCh signals the live loop that an event arrived, to restart the
+	// silence deadline.
+	eventCh chan struct{}
 
 	mu                sync.Mutex
 	phase             phase
@@ -100,6 +103,7 @@ func (c *Client) newRecord(e config.RelayEntry, gen uint64) *record {
 		cancel:         cancel,
 		phase:          phaseProbe,
 		probeNow:       make(chan struct{}, 1),
+		eventCh:        make(chan struct{}, 1),
 		dialWaits:      map[string]dialWaitEntry{},
 		acceptsByTag:   map[string]int{},
 		pendingAccepts: map[string]*pendingAccept{},

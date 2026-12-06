@@ -314,8 +314,24 @@ func TestAddressMismatchFromRegistration(t *testing.T) {
 	})
 }
 
-// TestKeyInvalidOnStreamHalts checks that a key_invalid event on the current
-// stream halts the record with the code's cause.
+// TestSilenceDetectedAtThreeHeartbeats checks that a registration with no event
+// is lost when three heartbeat intervals pass, not up to four: the fake clock
+// advances just past three intervals and the loss follows at once.
+func TestSilenceDetectedAtThreeHeartbeats(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
+		HeartbeatInterval:   5 * time.Second,
+		RegistrationTimeout: 60 * time.Second,
+	}})
+	clk := newFakeClock()
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+	c := newTestClientWithClock(t, r, entry, relaytest.NewIdentity(t), nil, clk)
+	registerOnce(t, c)
+	clk.Advance(16 * time.Second)
+	waitFor(t, 1500*time.Millisecond, "the registration loss at three heartbeats", func() bool {
+		return stateOf(c) != Registered
+	})
+}
+
 func TestKeyInvalidOnStreamHalts(t *testing.T) {
 	r := relaytest.New(t, relaytest.Options{})
 	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}

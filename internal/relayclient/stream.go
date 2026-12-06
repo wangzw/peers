@@ -86,6 +86,10 @@ func (r *record) readStream(ctx context.Context, sse *sseStream, token uint64, l
 		r.mu.Lock()
 		r.lastEvent = r.client.clock.Now()
 		r.mu.Unlock()
+		select {
+		case r.eventCh <- struct{}{}:
+		default:
+		}
 		switch e := ev.(type) {
 		case relayproto.Heartbeat:
 		case relayproto.Dial:
@@ -148,7 +152,7 @@ func streamReadError(entry config.RelayEntry, err error) *Error {
 		return protocolError(entry, "line")
 	}
 	if errors.Is(err, io.EOF) {
-		return &Error{Reason: Unreachable, Name: entry.Name, Relay: entry.Address, Cause: errors.New("the registration stream closed")}
+		return &Error{Reason: Unreachable, Name: entry.Name, Relay: entry.Address, sentence: "the registration stream closed"}
 	}
 	return transportError(entry, err)
 }
