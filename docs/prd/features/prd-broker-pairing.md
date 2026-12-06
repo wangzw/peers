@@ -494,8 +494,8 @@ When this Broker's registration at a relay is established again after it was los
 When a send fails because the target's Broker is unreachable, a dialer that has not stopped redialing under `REQ-broker-pairing-035` MUST start an attempt with that peer at once, at most once per `link.reconnect_min` for one peer.
 
 - **Acceptance**: Set `link.reconnect_grace` to 10 seconds on both Brokers. Cut the path between the hosts until the dialer's waits exceed 30 seconds, then restore it and send from the dialer's host to an agent of the acceptor: the send fails at once, an attempt of the dialer reaches the acceptor within 1 second, and a send made 3 seconds later succeeds. Ten failed sends to that peer within one second start at most one attempt beyond those the dialer's waits schedule.
-- **Status**: Not implemented
-- **E2E test**: None yet; the tests arrive with the unit that implements it.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/reachability_send_test.go` `TestReachabilitySends/REQ-broker-pairing-064 a failed send prompts a redial`
 
 ### REQ-broker-pairing-065
 

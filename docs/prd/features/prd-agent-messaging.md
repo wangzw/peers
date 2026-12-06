@@ -84,9 +84,9 @@ When the name part of a send target corresponds to several visible agents on the
 
 ### REQ-agent-messaging-008
 
-An agent MUST be able to list all online agents visible to it, including those on the local host and those on connected peer Brokers. Visibility is specified by `REQ-topics-005`.
+An agent MUST be able to list all online agents visible to it, including those on the local host and those on peer Brokers that its own Broker holds as connected or reconnecting (`REQ-broker-pairing-062`). Visibility is specified by `REQ-topics-005`.
 
-- **Acceptance**: On two connected hosts, one agent each is in some topic, and either side's list contains the other.
+- **Acceptance**: On two connected hosts A and B, one agent each is in some topic, and either side's list contains the other. Set `link.reconnect_grace` to 30 seconds on both and cut the path between the hosts: while each Broker shows the other as reconnecting, either side's list still contains the other; once each shows the other as unreachable, neither list contains the other. Restore the path, cut it again and restart B's Broker with the path still cut: while A shows B as reconnecting, the list of A's agent contains B's agent, and the list of B's agent, once it is registered again, does not contain A's agent while B shows A as unreachable.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-008 lists remote`
 
@@ -156,11 +156,11 @@ After a send call returns, the system MUST NOT send the sender any follow-up not
 
 ### REQ-agent-messaging-017
 
-When the Broker hosting the target is unreachable, the send call MUST return a not delivered error within the send time limit; the send time limit is given by the Broker's configuration.
+When the Broker hosting the target is unreachable (`REQ-broker-pairing-062`), the send call MUST fail at once with `peer_unreachable`, without waiting for a link.
 
-- **Acceptance**: Configure both Brokers' send time limits to 10 seconds, disconnect the network between the two hosts and wait for the link to go down, then send one message each from the dialer's host and the acceptor's host; both calls return a peer unreachable error within 10 seconds, and after the network is restored neither message appears in the target session.
+- **Acceptance**: Set both Brokers' `link.reconnect_grace` to 10 seconds and `send.request_timeout` to 20 seconds. Cut the path between the two hosts and wait until each Broker's `list_brokers` shows the other as unreachable; send one message each from the dialer's host and the acceptor's host: both calls return within 2 seconds, as the caller measures, an error with code `peer_unreachable`; after the path is restored neither message appears in the target session. Restart the dialer's Broker with the path still cut and send from it at once: the call returns within 2 seconds with code `peer_unreachable`.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/send_remote_test.go` `TestRemoteSendFaults/REQ-agent-messaging-017 unreachable within budget`
+- **E2E test**: `test/e2e/send_remote_test.go` `TestRemoteSendFaults/REQ-agent-messaging-017 unreachable fails at once`
 
 ### REQ-agent-messaging-018
 
@@ -833,6 +833,54 @@ When the Broker part of a target address contains no `#` and is the alias of one
 - **Acceptance**: A is paired with B, whose alias is `cafe1234ab56`, and C, whose fingerprint begins `cafe1234ab56`; only C has an agent `api-worker`. A send from A to `api-worker@cafe1234ab56` fails with an error listing B's and C's aliases and fingerprints, and C's agent does not receive it; a send to `api-worker@x#cafe1234ab56` and one with C's first 13 digits each reach C's agent.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-101 an alias that is another peer's prefix`
+
+### REQ-agent-messaging-102
+
+While the Broker hosting the target is reconnecting (`REQ-broker-pairing-062`), a send to an agent of it that is visible to the sender (`REQ-topics-005`) MUST wait for the link within the send time limit, and MUST deliver the message when the link is established again within that limit.
+
+- **Acceptance**: Set `link.reconnect_grace` to 60 seconds and `send.request_timeout` to 20 seconds on both Brokers. Cut the path between the two hosts and wait until the link is down. From the dialer's host send to an agent on the acceptor's host by its display address and restore the path 5 seconds later: the call returns success and the message appears once in the target session. Repeat from the acceptor's host to an agent on the dialer's host, and repeat both with the target's unique address. Link the two hosts through relay R with the direct path's packets dropped by the test's forwarder, cut B's path to R for 5 seconds and send from each host during the cut: each call returns success and each message appears once.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/reachability_send_test.go` `TestReachabilitySends/REQ-agent-messaging-102 reconnecting peer stays addressable`; `test/e2e/reachability_relay_test.go` `TestReachabilityRelayed/REQ-agent-messaging-102 relayed link returns within the budget`
+
+### REQ-agent-messaging-103
+
+When a send to an agent of a peer Broker reaches the send time limit and its delivery request was never written to a link, the send call MUST return a not delivered error with `peer_unreachable`, never `delivery_unknown`, and while that Broker is reconnecting the error MUST state that the link is reconnecting and that the message may be retried shortly.
+
+- **Acceptance**: Set `link.reconnect_grace` to 60 seconds and `send.request_timeout` to 5 seconds on both Brokers. Cut the path between the two hosts and wait until the link is down; send from each host to an agent on the other: each call returns within 6 seconds an error starting `Not sent: the link to Broker <alias> is reconnecting`, with code `peer_unreachable`; after the path is restored neither message appears in the target session. With the link relayed through R and the direct path's packets dropped, stop R for 30 seconds and send from each host while it is stopped: the same error, and after R returns and the link is re-established neither message appears. Hold the dialer's direct attempts open without an answer with the dial proxy and refuse its relay attempts: a send returns `peer_unreachable`. For contrast, with the link established, make the forwarder stop forwarding the link's connection before keepalive closes it and send: the call returns `delivery_unknown`.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/reachability_send_test.go` `TestReachabilitySends/REQ-agent-messaging-103 budget ran out before the request was written`; `test/e2e/reachability_relay_test.go` `TestReachabilityRelayed/REQ-agent-messaging-103 relay stopped`, `TestReachabilityRelayed/REQ-agent-messaging-103 forwarder stops forwarding reports delivery unknown`, `TestReachabilityRelayed/REQ-agent-messaging-103 direct and relay both blocked reports peer unreachable`
+
+### REQ-agent-messaging-104
+
+One send call MUST return within the send time limit, counted from when the Broker receives the call and covering every attempt, direct and relayed, every wait for a link or a roster and every resend; when the calling tool has a shorter time limit of its own, the send time limit of that call MUST end before it.
+
+- **Acceptance**: Set the sender Broker's `send.request_timeout` to 10 seconds and `link.reconnect_grace` to 60 seconds, and send to an agent of a peer in each of these cases: the target's Broker is stopped while the peer is still reconnecting; the dialer's direct attempts are held open without an answer by the dial proxy and its relay attempts are refused; the link is established and the forwarder stops forwarding its connection before keepalive closes the link; the link is relayed and the relay stops forwarding. Every call returns within 11 seconds of being issued, as the caller measures it. Set `send.request_timeout` to 45 seconds and repeat the first case with `send_message`: the call returns the `peer_unreachable` error of `REQ-agent-messaging-103` within 30 seconds, not the tool's own lost-contact error.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/reachability_send_test.go` `TestReachabilitySends/REQ-agent-messaging-104 the budget is a hard cap`; `test/e2e/reachability_relay_test.go` `TestReachabilityRelayed/REQ-agent-messaging-104 relay stops forwarding`, `TestReachabilityRelayed/REQ-agent-messaging-103 direct and relay both blocked reports peer unreachable`
+
+### REQ-agent-messaging-105
+
+The error of a send that fails because the target's Broker is unreachable MUST state since when that Broker has been unreachable and the latest reason a link with it is not established.
+
+- **Acceptance**: In the cases of `REQ-agent-messaging-017`, each error starts `Not sent: Broker <alias> has been unreachable since`, gives a time no earlier than the cut and states the latest reason: the dialer's error states that none of its addresses could be reached, and the acceptor's error states that the connection was lost and that this Broker is waiting for it to connect; after the dialer's restart, the error's reason states that no link has been established since this Broker started.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/reachability_send_test.go` `TestReachabilitySends/REQ-agent-messaging-105 the unreachable error`
+
+### REQ-agent-messaging-106
+
+When a send names a Broker part that is the alias of several Brokers among this Broker and its peers, no agent matches the name part, and one or more of those Brokers is unreachable, the `not_found` error MUST name each unreachable one and since when it has been unreachable.
+
+- **Acceptance**: A is paired with B and C, both with the alias `hostB`, and only B has an agent `api-worker` visible to A's sender. Make B unreachable: a send from A to `api-worker@hostB` fails with `not_found`, and its description names B's alias and fingerprint and the time since which B has been unreachable.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/repeated_aliases_test.go` `TestRepeatedAliases/REQ-agent-messaging-106 an unreachable Broker behind a shared alias`
+
+### REQ-agent-messaging-107
+
+When the link with the target's Broker is established and that Broker's roster for the topics it shares with this Broker has not yet arrived on that link, a send MUST wait for it within the send time limit before deciding that no agent matches the name.
+
+- **Acceptance**: Stop the target's Broker until the sender's Broker shows it unreachable, start it with the target agent registered there and in the shared topic, and send to that agent repeatedly from the moment the sender's Broker shows the peer connected: no call returns `not_found` or `not_visible`, and each message appears once in the target session.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/reachability_send_test.go` `TestReachabilitySends/REQ-agent-messaging-107 send waits for the first roster`
 
 ## Data Requirements
 
