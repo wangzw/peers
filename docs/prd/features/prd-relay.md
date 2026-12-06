@@ -486,8 +486,8 @@ Every `peers relay` command that changes relay users or relay API keys MUST stat
 Every payload byte a relayed connection carries MUST be charged to the relay user of the side that sent it, and only to that relay user: it counts against that user's bandwidth limit, its traffic quota and its usage. The relay MUST slow a side whose relay user is over its bandwidth limit and keep the connection open: while a side waits for bandwidth, that wait MUST NOT count toward any time limit after which the relay closes the connection.
 
 - **Acceptance**: Broker B, holding a key of relay user U, dials Broker A, registered under a key of relay user V. With U's bandwidth limit at 256 KiB/s and V's at 1 MiB/s, a transfer from B to A is slowed to U's limit and a transfer from A to B is not slowed below V's limit. With another relayed connection of V's already sending at V's whole bandwidth, a transfer from B to A is not slowed below U's limit. After B sends N payload bytes and A sends M, U's cumulative bytes sent have grown by N and V's by M. With U's bandwidth limit at 512 bytes per second, a test client of U sends one message of 32 KiB: it is forwarded in full after about 64 seconds, and the data connection is not closed during the wait. In each case the relayed connection stays open.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/bandwidth_test.go` `TestREQRelay066_BandwidthThrottlesAndStaysOpen`, `TestREQRelay066_LongWaitKeepsConnection`; `relayserver` `TestLedgerBandwidthMinimumCost`, `TestLedgerBandwidthSumsWaits` and `TestLedgerBandwidthFullThenEmpty` for the shared and relay-wide buckets
 
 ### REQ-relay-067
 
@@ -518,24 +518,24 @@ A Broker MUST refuse a relay's self-signed certificate unless the relay entry's 
 A relay MUST use, for each relayed connection, a fixed amount of forwarding memory, one buffer per direction allocated once when forwarding starts, independent of the bytes the connection carries. The relay's documentation and its status MUST state the memory one relayed connection takes.
 
 - **Acceptance**: Transfer 1 GiB through one relayed connection: the relay allocates two forwarding buffers for it over the whole transfer. The page Run a relay and `peers service status` with the parameter that selects the relay service state the same memory per relayed connection for the relay's mode.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay095_PerConnectionMemory`; `relayserver` `TestForwardPassesMessages` for the two forwarding buffers
 
 ### REQ-relay-096
 
 At start and whenever its connection caps change, a relay MUST compare the memory its caps allow with the memory available to it: the limit of its control group when one is set, the host's physical memory otherwise. The memory the caps allow is `relay.max_relayed_connections` times the memory its documentation states per relayed connection, plus the connections `relay.max_connections` leaves beside two per relayed connection times the memory stated per other connection. When the caps allow more than half of the available memory, the relay MUST warn in its log and in its status, naming the item whose term is the larger and a value of it that brings the total within half.
 
 - **Acceptance**: With the memory available to the relay set to 128 MiB through the `peers_testenv` injection point, start a relay with `relay.max_relayed_connections` 4096: the log and the status carry the warning, naming `relay.max_relayed_connections` and a value. Set it to that value in the configuration file: the warning leaves the status without a restart.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay096_StartupMemoryCheck`
 
 ### REQ-relay-097
 
 A relay MUST show, for each relay user, the bytes it has sent through the relay since the relay user was created and its current relayed connections, in `peers service status` with the parameter that selects the relay service and in `peers relay user list`, and MUST write one usage line per relay user with traffic to its log every `relay.usage_log_interval`.
 
 - **Acceptance**: A Broker of relay user U sends N payload bytes over a relayed link: both outputs show for U at least N bytes sent and one relayed connection, and for relay user V without traffic zero and zero. Within one `relay.usage_log_interval` the log has a line for U giving the bytes sent in the interval, the cumulative bytes and the current relayed connections, and no line for V. With no relay running, `peers relay user list` shows the cumulative bytes and no current connections.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay097_UsageVisible`
 
 ### REQ-relay-098
 
@@ -774,16 +774,16 @@ A relay MUST limit the relayed connections it carries in total, pending dials in
 A relay MUST limit the bytes per second it forwards in total to `relay.bandwidth`, slowing every relayed connection when the total is reached and closing none.
 
 - **Acceptance**: With `relay.bandwidth` 1 MiB/s and every relay user's bandwidth limit above it, two relayed connections of different relay users transfer at once: their combined rate does not exceed 1 MiB/s over any 10-second window, each receives a share, and both stay open.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/bandwidth_test.go` `TestREQRelay091_RelayWideBandwidth`
 
 ### REQ-relay-092
 
 Against its bandwidth limits, a relay MUST charge each message a relayed connection carries at least 512 bytes, MUST close a data connection that sends a message with no payload, and MUST answer at most one WebSocket ping per data connection per second. It MUST close, as a protocol error, a data connection that sends a fragmented message, and one that sends more than 2 control frames per second beyond the ping it answers. Usage and the traffic quota MUST count payload bytes only.
 
 - **Acceptance**: With relay user U's bandwidth limit at 64 KiB/s, a test client of U sends one-byte messages as fast as it can for 10 seconds: at most 1408 of them are forwarded (ten seconds at 128 messages per second, and the one second's worth the bucket holds), and U's cumulative bytes sent grow by the number forwarded. A test client sends a binary message with no payload: its data connection is closed with a protocol error. A test client sends one ping per second for a minute: it receives a pong for each, and its data connection stays open. A test client sends 100 pings within one second: it receives at most one pong for them, and its data connection is closed with a protocol error. A test client sends a message in two fragments, and another sends a message of empty fragments that never ends: each data connection is closed with a protocol error, and nothing of either message is forwarded.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/bandwidth_test.go` `TestREQRelay092_BandwidthMinimumCost`; `relayserver` `TestLedgerBandwidthMinimumCost`
 
 ### REQ-relay-093
 

@@ -300,3 +300,21 @@ func logHasCode(t *testing.T, rn *harness.RelayNode, code string) bool {
 	t.Helper()
 	return strings.Contains(string(rn.Log(t)), code)
 }
+
+// relayLogLineWithAll returns the first line of log that contains every marker,
+// or "" when no line does.
+func relayLogLineWithAll(log string, markers ...string) string {
+	for _, line := range strings.Split(log, "\n") {
+		matches := true
+		for _, marker := range markers {
+			if !strings.Contains(line, marker) {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return line
+		}
+	}
+	return ""
+}
