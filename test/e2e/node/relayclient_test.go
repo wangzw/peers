@@ -1035,8 +1035,10 @@ func startRelayClientStallingStandIn(t *testing.T, stopAfter int64) *relayClient
 		t.Fatalf("node: NewSelfSignedCert: %v", err)
 	}
 	// A small receive buffer on the listening socket, which the accepted
-	// sockets inherit, keeps the sender's buffers small: once the stand-in
-	// stops reading, the client's writes block within the pump's duration.
+	// sockets inherit, together with the small send buffer the test sets on
+	// the client's data connection keeps the buffers between the two sides to a
+	// few kilobytes: once the stand-in stops reading, the client's writes
+	// block after a few writes.
 	listenConfig := net.ListenConfig{Control: func(_, _ string, rc syscall.RawConn) error {
 		var serr error
 		if err := rc.Control(func(fd uintptr) {
@@ -1124,11 +1126,15 @@ func TestRelayClientPumpReturnsWithinItsDurationWhileWriteBlocked(t *testing.T) 
 	standIn := startRelayClientStallingStandIn(t, 2)
 	agent := newRelayAgent(t)
 	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
-		Addr:   standIn.addr,
-		Kind:   "dial",
-		APIKey: relayClientTestAPIKey,
-		DialID: strings.Repeat("a", relayaddr.IDLength),
-		Bound:  5 * time.Second,
+		Addr: standIn.addr,
+		Kind: "dial",
+		// A send buffer this small, with the stand-in's small receive buffer,
+		// makes the third write block once the stand-in stops reading, whatever
+		// the machine's speed.
+		DataSendBuffer: 4 << 10,
+		APIKey:         relayClientTestAPIKey,
+		DialID:         strings.Repeat("a", relayaddr.IDLength),
+		Bound:          5 * time.Second,
 	})
 	if err != nil {
 		t.Fatalf("node: opening the dial leg: %v", err)
