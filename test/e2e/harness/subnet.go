@@ -61,6 +61,51 @@ var (
 	defaultSubnetStore = subnetStore{dir: subnetStateDir}
 )
 
+// ExistingSubnetPrefixes returns the IPv4 subnets of the networks Docker
+// already has, so the allocator skips a prefix that overlaps one; a network a
+// stopped run left behind keeps its prefix out of use. It is a variable so a
+// test can supply a fake list. A failure to list the networks fails the
+// reservation rather than handing out a prefix blind.
+var ExistingSubnetPrefixes = dockerNetworkSubnets
+
+// dockerNetworkSubnetFormat renders each network's IPAM subnets on one line.
+const dockerNetworkSubnetFormat = "{{range .IPAM.Config}}{{.Subnet}} {{end}}"
+
+// dockerNetworkSubnets reads the IPv4 subnets Docker's networks use.
+func dockerNetworkSubnets() ([]netip.Prefix, error) {
+	out, err := dockerOutput("network", "ls", "--format", "{{.ID}}")
+	if err != nil {
+		return nil, fmt.Errorf("listing Docker networks: %w: %s", err, strings.TrimSpace(out))
+	}
+	ids := strings.Fields(out)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	inspected, err := dockerOutput(append([]string{"network", "inspect", "--format", dockerNetworkSubnetFormat}, ids...)...)
+	if err != nil {
+		return nil, fmt.Errorf("inspecting Docker networks: %w: %s", err, strings.TrimSpace(inspected))
+	}
+	var prefixes []netip.Prefix
+	for _, field := range strings.Fields(inspected) {
+		prefix, err := netip.ParsePrefix(field)
+		if err != nil || !prefix.Addr().Is4() {
+			continue
+		}
+		prefixes = append(prefixes, prefix.Masked())
+	}
+	return prefixes, nil
+}
+
+// overlapsExisting reports whether p overlaps any prefix a Docker network uses.
+func overlapsExisting(p netip.Prefix, existing []netip.Prefix) bool {
+	for _, e := range existing {
+		if e.Overlaps(p) {
+			return true
+		}
+	}
+	return false
+}
+
 // subnetStore is the reservation directory one allocator family uses; it is a value so a test can point it at a temporary directory.
 type subnetStore struct {
 	dir string
@@ -82,13 +127,24 @@ func RoutedSubnetPrefixes() []netip.Prefix {
 // owner is gone is reclaimed, so a killed run does not block the next one.
 func allocRoutedSubnets(t *testing.T) [3]string {
 	t.Helper()
+	subnets, release := reserveRoutedBlock(t)
+	t.Cleanup(release)
+	return subnets
+}
+
+// reserveRoutedBlock reserves three consecutive /24s and returns them with the
+// function that releases the block, without registering a test cleanup; a
+// caller that must release the block only after removing its network registers
+// that function itself.
+func reserveRoutedBlock(t *testing.T) ([3]string, func()) {
+	t.Helper()
 	o := currentOwner()
 	indices, err := defaultSubnetStore.reserveBlock(o)
 	if err != nil {
 		t.Fatalf("harness: reserving routed subnets: %v", err)
 	}
-	t.Cleanup(func() { defaultSubnetStore.releaseBlock(indices, o) })
-	return [3]string{routedSubnet(indices[0]), routedSubnet(indices[1]), routedSubnet(indices[2])}
+	return [3]string{routedSubnet(indices[0]), routedSubnet(indices[1]), routedSubnet(indices[2])},
+		func() { defaultSubnetStore.releaseBlock(indices, o) }
 }
 
 // privateSubnetPrefixes returns every /24 the private-topology allocator can
@@ -101,17 +157,16 @@ func privateSubnetPrefixes() []netip.Prefix {
 	return out
 }
 
-// allocPrivateSubnet reserves one /24 in 10.213.0.0/16 for this test and
-// returns it as a CIDR. It shares the cross-process reservation with the routed
-// allocator, so a project of any private topology running at the same time
-// takes a different block.
-func allocPrivateSubnet(t *testing.T) string {
+// reservePrivateSubnet reserves one /24 in 10.213.0.0/16 and returns it with
+// the function that releases it, without registering a test cleanup.
+func reservePrivateSubnet(t *testing.T) (string, func()) {
 	t.Helper()
-	prefix, err := ReserveSubnetPrefix(t, privateSubnetPrefixes())
+	o := currentOwner()
+	prefix, err := defaultSubnetStore.reservePrefix(o, privateSubnetPrefixes())
 	if err != nil {
 		t.Fatalf("harness: reserving a private subnet: %v", err)
 	}
-	return prefix.String()
+	return prefix.String(), func() { defaultSubnetStore.releasePrefix(prefix, o) }
 }
 
 // ReserveSubnetIndex reserves one /24 index in [first, last] for the current
@@ -140,13 +195,25 @@ func ReserveSubnetIndex(t testing.TB, first, last int) (int, error) {
 // names the pool range, each holder and how to clear the reservations.
 func ReserveSubnetPrefix(t testing.TB, pool []netip.Prefix) (netip.Prefix, error) {
 	t.Helper()
-	o := currentOwner()
-	prefix, err := defaultSubnetStore.reservePrefix(o, pool)
+	prefix, release, err := ReserveSubnetPrefixFunc(pool)
 	if err != nil {
 		return netip.Prefix{}, err
 	}
-	t.Cleanup(func() { defaultSubnetStore.releasePrefix(prefix, o) })
+	t.Cleanup(release)
 	return prefix, nil
+}
+
+// ReserveSubnetPrefixFunc reserves one prefix from pool for the current test
+// process and returns it with the function that releases it, without
+// registering a test cleanup. A caller that must release a prefix only after
+// removing its network registers that function itself.
+func ReserveSubnetPrefixFunc(pool []netip.Prefix) (netip.Prefix, func(), error) {
+	o := currentOwner()
+	prefix, err := defaultSubnetStore.reservePrefix(o, pool)
+	if err != nil {
+		return netip.Prefix{}, nil, err
+	}
+	return prefix, func() { defaultSubnetStore.releasePrefix(prefix, o) }, nil
 }
 
 func (s subnetStore) reserveIndex(o owner, first, last int) (int, error) {
@@ -163,8 +230,15 @@ func (s subnetStore) reserveIndex(o owner, first, last int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	existing, err := ExistingSubnetPrefixes()
+	if err != nil {
+		return 0, fmt.Errorf("reading Docker networks: %w", err)
+	}
 	for index := first; index <= last; index++ {
 		if reserved.routed[index] {
+			continue
+		}
+		if overlapsExisting(routedSubnetPrefix(index), existing) {
 			continue
 		}
 		if err := os.WriteFile(s.routedPath(index), []byte(o.String()), 0o600); err != nil {
@@ -189,8 +263,17 @@ func (s subnetStore) reserveBlock(o owner) ([3]int, error) {
 	if err != nil {
 		return [3]int{}, err
 	}
+	existing, err := ExistingSubnetPrefixes()
+	if err != nil {
+		return [3]int{}, fmt.Errorf("reading Docker networks: %w", err)
+	}
 	for index := routedSubnetSkip; index+2 < routedSubnetLimit; index += routedSubnetStride {
 		if reserved.routed[index] || reserved.routed[index+1] || reserved.routed[index+2] {
+			continue
+		}
+		if overlapsExisting(routedSubnetPrefix(index), existing) ||
+			overlapsExisting(routedSubnetPrefix(index+1), existing) ||
+			overlapsExisting(routedSubnetPrefix(index+2), existing) {
 			continue
 		}
 		for i := index; i < index+3; i++ {
@@ -220,9 +303,16 @@ func (s subnetStore) reservePrefix(o owner, pool []netip.Prefix) (netip.Prefix, 
 	if err != nil {
 		return netip.Prefix{}, err
 	}
+	existing, err := ExistingSubnetPrefixes()
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("reading Docker networks: %w", err)
+	}
 	for _, candidate := range pool {
 		prefix := candidate.Masked()
 		if _, taken := reserved.prefixes[prefix.String()]; taken {
+			continue
+		}
+		if overlapsExisting(prefix, existing) {
 			continue
 		}
 		if err := os.WriteFile(s.prefixPath(prefix), []byte(o.String()), 0o600); err != nil {

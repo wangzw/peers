@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -354,7 +355,7 @@ func Run(t *testing.T, svc Service, opts ...RunOption) {
 		args := c.runArgs(runKindRun, svc, cfg, nil, argv)
 		out, err = c.command(args...).CombinedOutput()
 	case Systemd:
-		if out, err = c.command(c.composeArgs("up", "-d", string(Systemd))...).CombinedOutput(); err != nil {
+		if out, err = c.composeUp(t, "up", "-d", string(Systemd)); err != nil {
 			t.Fatalf("syscontainer: starting systemd in %s: %v\n%s", c.project, err, strings.TrimSpace(string(out)))
 		}
 		c.waitSystemd(string(Systemd))
@@ -418,15 +419,18 @@ func newTestContainer(t *testing.T, hostname string, service Service, extraEnv .
 		t.Fatalf("syscontainer: writing the hostname override: %v", err)
 	}
 
-	// Allocate the subnet before registering down: t.Cleanup runs in reverse,
-	// so the network is removed before its slot is handed to another project.
-	subnet := allocSystemSubnet(t)
+	// Register the subnet release right after reserving it, before
+	// writeSystemCoverage, which may Fatalf; t.Cleanup runs in reverse, so down,
+	// registered later, removes the network before the slot is handed to another
+	// project, and a fatal in the coverage setup does not leak the reservation.
+	subnet, release := reserveSystemSubnet(t)
+	t.Cleanup(release)
 	project := projectName(t.Name())
 	owner := ownerLabelValue()
 	env := []string{
 		"PEERS_E2E_SYSTEM_IMAGE=" + image,
 		"PEERS_E2E_BIN=" + filepath.Dir(testBinary),
-		"PEERS_E2E_SYSTEM_SUBNET=" + subnet,
+		systemSubnetEnv + "=" + subnet.String(),
 		ownerEnv + "=" + owner,
 	}
 	env = append(env, extraEnv...)
@@ -448,6 +452,7 @@ func newTestContainer(t *testing.T, hostname string, service Service, extraEnv .
 		// docker CLI environment, which is this build of env.
 		forward: forward,
 	}
+	t.Cleanup(c.releaseSubnets)
 	t.Cleanup(c.down)
 	return c
 }
@@ -545,8 +550,7 @@ func RunPairTest(t *testing.T, opts PairOptions, runOpts ...RunOption) {
 	}
 
 	c := newTestContainer(t, "", "", cfg.extraEnv...)
-	up := c.command(c.composeArgs("up", "-d", string(pairHostA), string(pairHostB))...)
-	if out, err := up.CombinedOutput(); err != nil {
+	if out, err := c.composeUp(t, "up", "-d", string(pairHostA), string(pairHostB)); err != nil {
 		t.Fatalf("syscontainer: starting the pair in %s: %v\n%s", c.project, err, strings.TrimSpace(string(out)))
 	}
 	c.waitSystemd(string(pairHostA))
@@ -641,8 +645,7 @@ func RunAccountPair(t *testing.T, svc Service, opts PairOptions, runOpts ...RunO
 	}
 
 	c := newTestContainer(t, cfg.hostname, svc, cfg.extraEnv...)
-	up := c.command(c.composeArgs("up", "-d", string(svc))...)
-	if out, err := up.CombinedOutput(); err != nil {
+	if out, err := c.composeUp(t, "up", "-d", string(svc)); err != nil {
 		t.Fatalf("syscontainer: starting %s in %s: %v\n%s", svc, c.project, err, strings.TrimSpace(string(out)))
 	}
 	if svc == Systemd {
@@ -730,6 +733,8 @@ type container struct {
 	composeFiles []string
 	env          []string
 	forward      []string
+	// releases frees every subnet this project reserved; they run after down.
+	releases []func()
 }
 
 func (c *container) command(args ...string) *exec.Cmd {
@@ -753,6 +758,34 @@ func (c *container) composeArgs(args ...string) []string {
 		argv = append(argv, "-f", file)
 	}
 	return append(argv, args...)
+}
+
+// composeUp starts the project with a compose up command and retries on a
+// subnet overlap as the harness topologies do: it reserves another subnet and
+// tries again, up to harness.ComposeUpAttempts attempts.
+func (c *container) composeUp(t *testing.T, up ...string) ([]byte, error) {
+	return retryComposeUpRenewingSubnet(harness.ComposeUpAttempts,
+		&c.env, &c.forward,
+		func() ([]byte, error) {
+			return c.command(c.composeArgs(up...)...).CombinedOutput()
+		},
+		func() {
+			_, _ = c.command(c.composeArgs("down", "-v", "--remove-orphans", "--timeout", "1")...).CombinedOutput()
+		},
+		func() netip.Prefix {
+			subnet, release := reserveSystemSubnet(t)
+			c.releases = append(c.releases, release)
+			return subnet
+		},
+	)
+}
+
+// releaseSubnets frees every subnet this project reserved. It runs after down,
+// so the network is removed before a subnet is handed to another project.
+func (c *container) releaseSubnets() {
+	for _, release := range c.releases {
+		release()
+	}
 }
 
 func (c *container) exitDiagnostic(err error) string {

@@ -48,14 +48,23 @@ func systemSubnetPrefix(index, offset int) netip.Prefix {
 
 // allocSystemSubnet reserves one subnet for one compose project through the
 // harness allocator, which locks the shared state directory and records the
-// owner, and returns it as a CIDR. The range is disjoint from the routed
-// allocator's, so parallel projects and suites never overlap.
-func allocSystemSubnet(t *testing.T) string {
+// owner, and returns it. The range is disjoint from the routed allocator's, so
+// parallel projects and suites never overlap.
+func allocSystemSubnet(t *testing.T) netip.Prefix {
 	t.Helper()
+	prefix, release := reserveSystemSubnet(t)
+	t.Cleanup(release)
+	return prefix
+}
 
-	prefix, err := harness.ReserveSubnetPrefix(t, systemSubnetPrefixes())
+// reserveSystemSubnet reserves one subnet and returns it with the function that
+// releases it, without registering a test cleanup; a container releases it after
+// removing its network.
+func reserveSystemSubnet(t *testing.T) (netip.Prefix, func()) {
+	t.Helper()
+	prefix, release, err := harness.ReserveSubnetPrefixFunc(systemSubnetPrefixes())
 	if err != nil {
 		t.Fatalf("syscontainer: reserving a system network subnet: %v", err)
 	}
-	return prefix.String()
+	return prefix, release
 }

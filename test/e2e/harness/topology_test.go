@@ -24,6 +24,7 @@ var privateRange = netip.MustParsePrefix("10.213.0.0/16")
 
 // TestRoutedSubnetBlocks checks that consecutive allocations are disjoint /24s inside 198.18.0.0/15, with two blocks taken before either cleanup runs.
 func TestRoutedSubnetBlocks(t *testing.T) {
+	withoutDockerNetworks(t)
 	seen := map[string]bool{}
 	for _, block := range [][3]string{allocRoutedSubnets(t), allocRoutedSubnets(t)} {
 		for _, cidr := range block {

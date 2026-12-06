@@ -64,8 +64,8 @@ var TopoNAT = Topology{
 	file:     "nat.yaml",
 	nodes:    []string{"hostA", "router", "hostB"},
 	networks: map[string]string{"hostA": "wan", "router": "wan", "hostB": "lanb"},
-	envFunc: func(t *testing.T) map[string]string {
-		subnets := allocRoutedSubnets(t)
+	envFunc: func(t *testing.T, c *Cluster) map[string]string {
+		subnets := c.allocRoutedSubnets(t)
 		return map[string]string{
 			"NAT_WAN_SUBNET":   subnets[0],
 			"NAT_LANB_SUBNET":  subnets[1],
@@ -93,8 +93,8 @@ var TopoMITM = Topology{
 	file:     "mitm.yaml",
 	nodes:    []string{"hostA", "router", "hostB"},
 	networks: map[string]string{"hostA": "wan", "router": "wan", "hostB": "lanb"},
-	envFunc: func(t *testing.T) map[string]string {
-		subnets := allocRoutedSubnets(t)
+	envFunc: func(t *testing.T, c *Cluster) map[string]string {
+		subnets := c.allocRoutedSubnets(t)
 		return map[string]string{
 			"MITM_WAN_SUBNET":   subnets[0],
 			"MITM_LANB_SUBNET":  subnets[1],
@@ -114,8 +114,8 @@ var TopoPortForward = Topology{
 	file:     "portfwd.yaml",
 	nodes:    []string{"hostA", "router", "hostB"},
 	networks: map[string]string{"hostA": "lana", "router": "lana", "hostB": "wan"},
-	envFunc: func(t *testing.T) map[string]string {
-		subnets := allocRoutedSubnets(t)
+	envFunc: func(t *testing.T, c *Cluster) map[string]string {
+		subnets := c.allocRoutedSubnets(t)
 		return map[string]string{
 			"PORTFWD_LANA_SUBNET": subnets[0],
 			"PORTFWD_WAN_SUBNET":  subnets[1],
@@ -200,8 +200,8 @@ func TopoFlat(n int) Topology {
 		networks: networks,
 		views:    views,
 		env:      map[string]string{"COMPOSE_PROFILES": strconv.Itoa(n)},
-		envFunc: func(t *testing.T) map[string]string {
-			return map[string]string{"FLAT_NET_SUBNET": allocPrivateSubnet(t)}
+		envFunc: func(t *testing.T, c *Cluster) map[string]string {
+			return map[string]string{"FLAT_NET_SUBNET": c.allocPrivateSubnet(t)}
 		},
 		faults: flatFaultPlan,
 	}
@@ -242,8 +242,8 @@ func TopoRelay(brokers, relays int) Topology {
 		networks: networks,
 		views:    views,
 		env:      map[string]string{"COMPOSE_PROFILES": strings.Join(profiles, ",")},
-		envFunc: func(t *testing.T) map[string]string {
-			return map[string]string{"RELAY_NET_SUBNET": allocPrivateSubnet(t)}
+		envFunc: func(t *testing.T, c *Cluster) map[string]string {
+			return map[string]string{"RELAY_NET_SUBNET": c.allocPrivateSubnet(t)}
 		},
 		faults: flatFaultPlan,
 	}
@@ -260,10 +260,10 @@ var TopoFlatV6 = Topology{
 		"hostA": {Default4: "net"},
 		"hostB": {Default4: "net"},
 	},
-	envFunc: func(t *testing.T) map[string]string {
+	envFunc: func(t *testing.T, c *Cluster) map[string]string {
 		return map[string]string{
-			"FLATV6_NET_SUBNET":  allocPrivateSubnet(t),
-			"FLATV6_VIRT_SUBNET": allocPrivateSubnet(t),
+			"FLATV6_NET_SUBNET":  c.allocPrivateSubnet(t),
+			"FLATV6_VIRT_SUBNET": c.allocPrivateSubnet(t),
 			"V6_NET":             randomULA(1),
 			"V6_VIRT":            randomULA(2),
 		}

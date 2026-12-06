@@ -21,9 +21,20 @@ func testSubnetPrefixes(blocks int) []netip.Prefix {
 	return out
 }
 
+// withoutDockerNetworks replaces Docker's existing networks with an empty list
+// for the test, so an allocator test that does not exercise the Docker check
+// needs no Docker.
+func withoutDockerNetworks(t *testing.T) {
+	t.Helper()
+	old := ExistingSubnetPrefixes
+	ExistingSubnetPrefixes = func() ([]netip.Prefix, error) { return nil, nil }
+	t.Cleanup(func() { ExistingSubnetPrefixes = old })
+}
+
 // TestReserveSubnetPrefixExhaustion checks that a full pool hands out no subnet
 // and reports the exhaustion with the pool range and holders.
 func TestReserveSubnetPrefixExhaustion(t *testing.T) {
+	withoutDockerNetworks(t)
 	store := subnetStore{dir: t.TempDir()}
 	pool := testSubnetPrefixes(1)
 	o := currentOwner()
@@ -57,6 +68,7 @@ func TestReserveSubnetPrefixExhaustion(t *testing.T) {
 // is gone is removed and handed to the next caller, while a live owner's
 // reservation is kept.
 func TestReserveSubnetPrefixReclaimsDeadOwner(t *testing.T) {
+	withoutDockerNetworks(t)
 	store := subnetStore{dir: t.TempDir()}
 	pool := testSubnetPrefixes(1)
 	live := currentOwner()
@@ -92,6 +104,7 @@ func TestReserveSubnetPrefixReclaimsDeadOwner(t *testing.T) {
 // TestReserveSubnetPrefixConcurrent requires concurrent reservations from one
 // process to stay distinct and to exhaust the pool exactly.
 func TestReserveSubnetPrefixConcurrent(t *testing.T) {
+	withoutDockerNetworks(t)
 	store := subnetStore{dir: t.TempDir()}
 	pool := testSubnetPrefixes(4)
 	o := currentOwner()

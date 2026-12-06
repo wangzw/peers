@@ -22,7 +22,7 @@ const subnetChildEnv = "PEERS_E2E_SUBNET_CHILD"
 func TestAllocSystemSubnetCrossProcess(t *testing.T) {
 	if os.Getenv(subnetChildEnv) == "1" {
 		subnet := allocSystemSubnet(t)
-		fmt.Printf("SUBNET %s\n", subnet)
+		fmt.Printf("SUBNET %s\n", subnet.String())
 		// Hold the reservation until the parent closes stdin, so the two
 		// reservations overlap for exactly as long as the parent needs.
 		_, _ = io.Copy(io.Discard, os.Stdin)

@@ -144,6 +144,7 @@ func composeSubnetDefaultPrefix(value string) (netip.Prefix, bool) {
 // private network takes 10.213.0.0/16; one that stands for a routed public
 // network takes 198.18.0.0/15.
 func TestTopologySubnetsAreReserved(t *testing.T) {
+	withoutDockerNetworks(t)
 	cases := []struct {
 		file      string
 		topo      Topology
@@ -176,6 +177,7 @@ func TestTopologySubnetsAreReserved(t *testing.T) {
 			}
 
 			c := &Cluster{t: t, image: "peers-e2e:test"}
+			t.Cleanup(c.releaseSubnets)
 			seen := map[string]string{}
 			for attempt := 1; attempt <= 2; attempt++ {
 				env := environmentByName(c.buildEnv(t, tc.topo))

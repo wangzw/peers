@@ -445,6 +445,32 @@ func TestBuildEnvCarriesDialProxy(t *testing.T) {
 	}
 }
 
+// fakeCleanupRegistrar records the functions a caller registers with Cleanup,
+// in registration order.
+type fakeCleanupRegistrar struct {
+	funcs []func()
+}
+
+func (f *fakeCleanupRegistrar) Cleanup(fn func()) { f.funcs = append(f.funcs, fn) }
+
+// TestProjectTeardownOrder checks the project cleanup is registered after the
+// subnet release, so under LIFO it collects the failure artifacts and removes
+// the network before the release frees the subnets.
+func TestProjectTeardownOrder(t *testing.T) {
+	var order []string
+	reg := &fakeCleanupRegistrar{}
+	registerProjectTeardown(reg,
+		func() { order = append(order, "artifacts", "down") },
+		func() { order = append(order, "release") },
+	)
+	for i := len(reg.funcs) - 1; i >= 0; i-- {
+		reg.funcs[i]()
+	}
+	if got := strings.Join(order, ","); got != "artifacts,down,release" {
+		t.Fatalf("teardown ran %q, want the cleanup before the release", got)
+	}
+}
+
 // TestHostImageOverrideClearsDialProxyForRelease checks that only a release
 // image starts without the dial proxy.
 func TestHostImageOverrideClearsDialProxyForRelease(t *testing.T) {

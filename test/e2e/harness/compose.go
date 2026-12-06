@@ -27,6 +27,11 @@ import (
 // agentSocketBound is the fallback for the wait for a node agent's control socket after compose up returns; no product timer governs a test-only process, so it reuses EventTimeout.
 const agentSocketBound = EventTimeout
 
+// ComposeUpAttempts is how many times a compose project is started when its
+// subnet overlaps a network Docker already has; each retry takes a fresh
+// subnet. The system containers' compose up shares this count.
+const ComposeUpAttempts = 8
+
 // CoverMountPath is where the coverage directory named by CoverageDirEnv is
 // mounted inside a container.
 const CoverMountPath = "/e2e-cover"
@@ -98,7 +103,7 @@ type Topology struct {
 	// envFunc adds compose variables computed for this project; it runs on every
 	// Up, so values that must differ per project are not shared between two
 	// concurrent projects in one test process.
-	envFunc func(t *testing.T) map[string]string
+	envFunc func(t *testing.T, c *Cluster) map[string]string
 	// faults builds the dial-target plan the topology registers with Cut; nil
 	// when the topology cannot be cut.
 	faults func(addr func(node, network string) string) faultPlan
@@ -131,8 +136,8 @@ var TopoSingle = Topology{
 	nodes:    []string{"hostA"},
 	networks: map[string]string{"hostA": "net"},
 	views:    map[string]NetView{"hostA": {}},
-	envFunc: func(t *testing.T) map[string]string {
-		return map[string]string{"SINGLE_NET_SUBNET": allocPrivateSubnet(t)}
+	envFunc: func(t *testing.T, c *Cluster) map[string]string {
+		return map[string]string{"SINGLE_NET_SUBNET": c.allocPrivateSubnet(t)}
 	},
 }
 
@@ -160,11 +165,15 @@ type Cluster struct {
 	// image is an older release.
 	hookless map[string]bool
 	netViews map[string]NetView
+	// releases free the subnet blocks and prefixes this project reserved; they
+	// run after the network is removed.
+	releases []func()
 	// down is true once Down has begun, so a forwarder's cleanup stops calling
 	// into a project that is already being torn down.
 	down bool
 
-	downOnce sync.Once
+	downOnce    sync.Once
+	cleanupOnce sync.Once
 }
 
 // Up starts the compose project described by topo and returns it once every
@@ -248,14 +257,14 @@ func Up(t *testing.T, topo Topology) *Cluster {
 	}
 
 	// Register the teardown after the temporary directories so it runs before
-	// their cleanup removes the mounted directories.
-	t.Cleanup(c.cleanup)
+	// their cleanup removes the mounted directories, and before the up attempts
+	// so a failed attempt still collects its artifacts and removes its network.
+	registerProjectTeardown(t, c.cleanup, c.releaseSubnets)
 
 	// A block reserved for this project can still overlap a network an older run
 	// left behind; each attempt asks envFunc for a fresh block, and a failed
 	// block stays reserved until the test ends so the next attempt cannot pick it
 	// again.
-	const upAttempts = 8
 	var out []byte
 	for attempt := 1; ; attempt++ {
 		c.env = c.buildEnv(t, topo)
@@ -265,10 +274,14 @@ func Up(t *testing.T, topo Topology) *Cluster {
 		if err == nil {
 			break
 		}
-		if attempt < upAttempts && subnetOverlap(out) {
+		if attempt < ComposeUpAttempts && SubnetOverlap(out) {
 			_, _ = c.composeCommand("down", "-v", "--remove-orphans", "--timeout", "1").CombinedOutput()
 			continue
 		}
+		// Mark the test failed before tearing down, so the cleanup collects the
+		// artifacts while the network still exists.
+		t.Fail()
+		c.cleanup()
 		t.Fatalf("harness: starting compose project %s: %v\n%s", project, err, strings.TrimSpace(string(out)))
 	}
 
@@ -316,7 +329,7 @@ func (c *Cluster) buildEnv(t *testing.T, topo Topology) []string {
 		env = append(env, name+"="+value)
 	}
 	if topo.envFunc != nil {
-		for name, value := range topo.envFunc(t) {
+		for name, value := range topo.envFunc(t, c) {
 			env = append(env, name+"="+value)
 		}
 	}
@@ -325,7 +338,9 @@ func (c *Cluster) buildEnv(t *testing.T, topo Topology) []string {
 	return append(os.Environ(), env...)
 }
 
-func subnetOverlap(out []byte) bool {
+// SubnetOverlap reports whether out is a compose error caused by a subnet that
+// overlaps a network Docker already has.
+func SubnetOverlap(out []byte) bool {
 	return strings.Contains(strings.ToLower(string(out)), "overlap")
 }
 
@@ -656,7 +671,50 @@ func (c *Cluster) containerID(node string) string {
 	return id
 }
 
+// cleanupRegistrar is the part of testing.TB the project teardown needs, so a
+// test can check the order the teardown runs in.
+type cleanupRegistrar interface {
+	Cleanup(func())
+}
+
+// registerProjectTeardown registers the subnet release before the project
+// cleanup, so LIFO runs the cleanup first: it collects the failure artifacts and
+// removes the network, and the release frees the subnets after that.
+func registerProjectTeardown(r cleanupRegistrar, cleanup, release func()) {
+	r.Cleanup(release)
+	r.Cleanup(cleanup)
+}
+
+// allocRoutedSubnets reserves a routed block for this project and keeps its
+// release until the project teardown.
+func (c *Cluster) allocRoutedSubnets(t *testing.T) [3]string {
+	subnets, release := reserveRoutedBlock(t)
+	c.releases = append(c.releases, release)
+	return subnets
+}
+
+// allocPrivateSubnet reserves a private subnet for this project and keeps its
+// release until the project teardown.
+func (c *Cluster) allocPrivateSubnet(t *testing.T) string {
+	subnet, release := reservePrivateSubnet(t)
+	c.releases = append(c.releases, release)
+	return subnet
+}
+
+// releaseSubnets frees every subnet this project reserved. It runs after the
+// cleanup, so the network is removed before a subnet is handed to another
+// project.
+func (c *Cluster) releaseSubnets() {
+	for _, release := range c.releases {
+		release()
+	}
+}
+
 func (c *Cluster) cleanup() {
+	c.cleanupOnce.Do(c.teardown)
+}
+
+func (c *Cluster) teardown() {
 	faultPlanMu.Lock()
 	delete(faultPlans, c)
 	delete(activeBlocks, c)
