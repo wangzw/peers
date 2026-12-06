@@ -70,34 +70,59 @@ type RelayPaths struct {
 
 // RelayStatus is the subset of the relay's status record this package reads.
 type RelayStatus struct {
-	PID                       int            // the relay's process id
-	Version                   string         // the running version
-	AvailableVersion          string         // a newer version the relay knows of; empty when none
-	StartedAt                 time.Time      // when the process started
-	UpdatedAt                 time.Time      // when the record was last written
-	Listen                    string         // the bound address; empty when the relay holds
-	Address                   string         // the address clients connect to; empty when relay.address is unset
-	TLS                       string         // the deployment mode: "self_signed" or "off"
-	SelfSignedNotAfter        time.Time      // when the generated self-signed certificate expires; zero in off mode
-	PendingRestart            []string       // changed keys that take effect at the next start
-	Users                     int            // relay users
-	Keys                      int            // relay API keys that are not revoked
-	Connections               int            // open TCP connections
-	Unauthenticated           int            // open connections that have not authenticated
-	Evictions                 int            // connections evicted since start
-	Registrations             int            // registrations
-	PendingDials              int            // dials waiting to be relayed
-	RelayedConnections        int            // connections relayed
-	MaxRelayedConnections     int            // the relay-wide limit on relayed connections
-	ThrottledConnections      int            // connections held to a bandwidth limit
-	RelayThrottledConnections int            // relayed connections held to the relay-wide limit
-	Warnings                  []RelayWarning // warnings the relay raises
+	PID                       int              // the relay's process id
+	Version                   string           // the running version
+	AvailableVersion          string           // a newer version the relay knows of; empty when none
+	StartedAt                 time.Time        // when the process started
+	UpdatedAt                 time.Time        // when the record was last written
+	Listen                    string           // the bound address; empty when the relay holds
+	Address                   string           // the address clients connect to; empty when relay.address is unset
+	TLS                       string           // the deployment mode: "self_signed" or "off"
+	SelfSignedNotAfter        time.Time        // when the generated self-signed certificate expires; zero in off mode
+	PendingRestart            []string         // changed keys that take effect at the next start
+	Users                     int              // relay users
+	Keys                      int              // relay API keys that are not revoked
+	Connections               int              // open TCP connections
+	Unauthenticated           int              // open connections that have not authenticated
+	Evictions                 int              // connections evicted since start
+	Registrations             int              // registrations
+	PendingDials              int              // dials waiting to be relayed
+	RelayedConnections        int              // connections relayed
+	MaxRelayedConnections     int              // the relay-wide limit on relayed connections
+	ThrottledConnections      int              // connections held to a bandwidth limit
+	RelayThrottledConnections int              // relayed connections held to the relay-wide limit
+	BytesForwarded            int64            // payload bytes the relay forwarded
+	Memory                    RelayMemory      // the memory the connection caps need and the memory available
+	Usage                     []RelayUserUsage // one record per relay user, in the record's order
+	Warnings                  []RelayWarning   // warnings the relay raises
 }
 
 // RelayWarning is one warning the relay raises in its status record.
 type RelayWarning struct {
 	Code    string // the warning code
 	Message string // the warning message
+}
+
+// RelayMemory is the memory object of the relay's status record: the memory the
+// connection caps need and the memory available to the relay.
+type RelayMemory struct {
+	Available            int64  // bytes available to the relay; 0 when unknown
+	Source               string // where Available came from: cgroup, system or unknown
+	Required             int64  // bytes the connection caps need
+	Share                int    // percentage of Available the caps may need
+	PerRelayedConnection int64  // bytes one relayed connection holds
+}
+
+// RelayUserUsage is one relay user's usage in the relay's status record.
+type RelayUserUsage struct {
+	User                     string        // the relay user's name
+	Registrations            int           // registrations the user holds
+	RelayedConnections       int           // relayed connections the user holds
+	ControlConnections       int           // control-plane connections the user holds
+	BytesSent                int64         // cumulative payload bytes the user sent
+	RelayedConnectionsOpened int64         // cumulative relayed connections the user opened
+	Throttled                time.Duration // time the user's sides waited for bandwidth
+	Since                    time.Time     // when the relay began counting the user; zero while it has not
 }
 
 // RelayCondition is the state of the relay service at one level.
