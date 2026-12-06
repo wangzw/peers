@@ -248,6 +248,23 @@ The answer is one JSON object whose `protocol_versions` is `[2]`. A relay that d
 
 Run `peers service stop --relay`, `peers service restart --relay` and `peers service remove --relay`, with `sudo` at system level. `remove` stops and unregisters the service and deletes only its definition; the configuration, users and keys, data and logs stay. A restart, including the one `peers update` performs, drops every relay registration and relayed connection and every relay token on the relay; Brokers register again and re-establish their links on their own, so no Broker needs to be told.
 
+## Upgrade a relay from protocol version 1
+
+Relays and Brokers of v0.8.0 and earlier speak relay protocol version 1, and neither can use a relay or a Broker of this release. Running `peers update` on such a relay host completes the update: the Broker service runs the new release, and the relay service keeps running without serving, because its configuration does not set `relay.address`. Its log and `[sudo ]peers service status --relay` carry the warning that [Set the relay's address](#set-the-relays-address) quotes, naming any other item the relay would refuse once the address is set.
+
+To make the relay serve relay protocol version 2, in this order:
+
+1. Set `relay.address` to the `host:port` that Brokers use to reach the relay.
+2. Set `relay.tls`: `self_signed` (the default) without a gateway, or `off` behind one, whose addresses go in `relay.trusted_gateways`.
+3. Delete `relay.tls_cert_file` and `relay.tls_key_file`. This release's relay does not use them, and while they remain it ignores them with a warning.
+4. Correct everything else the warning names, which the relay refuses once `relay.address` is set: every other key, such as a `relay.max_connections` below `relay.max_unauthenticated`, and the group or mode of the configuration file, such as mode `0644` at user level where `0600` is required.
+5. Run `[sudo ]peers service install --relay`. At system level it creates the relay account and group, gives the configuration file and the users and keys file the relay group and mode `0640`, creates `/var/lib/peers-relay/`, and rewrites the service definition so that the relay runs as the relay account, as [Install the relay service](#install-the-relay-service) describes. It restarts the relay, which then serves version 2.
+6. Check with `[sudo ]peers service status --relay`, which shows `address` and `tls`.
+
+Every Broker that uses the relay also updates to this release. For a relay in `self_signed` mode, each Broker confirms the relay's certificate with `peers config relay change <name> --trust-self-signed`.
+
+The directory `/var/lib/peers/relay/` that the earlier relay used holds no file this release's relay uses; it stays until `peers uninstall --purge` removes it.
+
 ## Update and uninstall
 
 To update `peers` and the relay service, see [Update `peers`]({{< relref "update.md" >}}). To remove the installation and choose whether to keep its data, see [Uninstall `peers`]({{< relref "uninstall.md" >}}).

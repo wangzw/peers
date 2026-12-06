@@ -43,7 +43,7 @@ peers update
 
 整个更新由命令在自己的进程里完成。它先在任何下载之前拒绝以下情形：二进制不是正式发布版本；执行者不是 root，而二进制正是系统级服务定义启动的文件；已安装的某个定义启动的是另一个二进制；目标目录不接受新建文件；macOS 上当前会话无法重启正在运行的用户级服务；该级别的更新锁被占用。然后它查询最新的正式发布版本，在改动任何东西之前询问；回答 `y` 或 `yes` 才会继续，其他回答会取消更新，什么都不改。已经是最新版本时，命令输出 `peers {{< release >}} is up to date`，直接退出，不做任何改动。
 
-你确认之后，命令在旧二进制旁保存一个硬链接，并保存该级别每个已安装定义的字节与权限模式。它下载适用于本平台与架构的发布包，与 `checksums.txt` 比对，再运行新二进制确认它报出的版本符合预期。然后它替换二进制，并运行新二进制里隐藏的 post-update 步骤，由这一步把该级别的每个已安装定义按新格式重写。systemd 的 drop-in 与 macOS plist 里的 `EnvironmentVariables` 都保留。已停止服务的定义也会重写，服务仍然停止：下次启动它时才运行新版本。Linux 上，命令随后检查服务管理器已加载重写后的定义。最后它重启开始时正在运行的每个服务，并最多等 60 秒，让每个服务报出新版本。确认的提问写到标准错误。
+你确认之后，命令在旧二进制旁保存一个硬链接，并保存该级别每个已安装定义的字节与权限模式。它下载适用于本平台与架构的发布包，与 `checksums.txt` 比对，再运行新二进制确认它报出的版本符合预期。然后它替换二进制，并运行新二进制里隐藏的 post-update 步骤，由这一步把该级别的每个已安装定义按新格式重写，中继服务的定义只在它的配置设置了 `relay.address` 时才重写。systemd 的 drop-in 与 macOS plist 里的 `EnvironmentVariables` 都保留。已停止服务的定义也会重写，服务仍然停止：下次启动它时才运行新版本。Linux 上，命令随后检查服务管理器已加载重写后的定义。最后它重启开始时正在运行的每个服务，并最多等 60 秒，让每个服务报出新版本。确认的提问写到标准错误。
 
 如果服务定义是更早的版本写下的，启动命令里会带一个级别参数，而本版本的 `service run` 不接受它，因此这些定义启动失败。这样的安装要重跑安装脚本，系统级安装用 `sudo`，而不是运行 `peers update`：脚本会装上本版本并重写这些定义。手工替换二进制不行。本版本之前做出的 MCP 注册也不带 `--agent-type`，脚本会保留它，所以先用 `claude mcp remove -s user peer` 删除，再执行一次脚本，然后用 `/mcp` 重新连接服务。步骤见[从发布包安装]({{< relref "install.md" >}}#从发布包安装)。
 
@@ -86,7 +86,22 @@ sudo peers update
 
 ### 更新中继服务
 
-该级别的中继服务随 Broker 服务一起更新。命令按新版本的格式重写该级别的中继服务定义。正在运行的中继服务在 Broker 服务之后重启，并且必须通过状态记录报出新版本，更新才算成功；已停止的中继服务保持停止，下次启动时运行新版本。后续步骤失败时，回滚会恢复中继服务定义，并再次重启它重启过的中继服务。该级别没有中继服务定义时，更新与以前完全相同。
+该级别的中继服务随 Broker 服务一起更新。当中继的配置设置了 `relay.address` 时，命令按新版本的格式重写该级别的中继服务定义。正在运行的中继服务在 Broker 服务之后重启，并且必须通过状态记录报出新版本，更新才算成功；已停止的中继服务保持停止，下次启动时运行新版本。后续步骤失败时，回滚会恢复中继服务定义，并再次重启它重启过的中继服务。该级别没有中继服务定义时，更新与以前完全相同。
+
+如果中继来自一个说中继协议版本 1 的发行版，也就是 v0.8.0 及更早的版本，更新照常完成，Broker 服务运行新发行版。中继服务被重启并运行新发行版，但不提供任何服务：它的配置没有设置 `relay.address`，新发行版的中继处于等待状态。新发行版在设置 `relay.address` 后会拒绝的键，例如低于 `relay.max_unauthenticated` 的 `relay.max_connections`，以及它会拒绝的配置文件的组或模式，都不会让中继停下，只会出现在同一条警告里。更新不停止、不禁用、也不迁移任何东西：中继的服务定义、配置文件、用户与密钥文件，连同它们的属主和模式，都保持原样；系统级也不会创建中继账户。中继在输出里的那一行仍是通常的 `Restarted the <level>-level relay service; it runs peers <latest>.`，随后 `[sudo ]peers service status --relay` 显示：
+
+```text
+Relay service, <level> level
+  state:        running (pid <pid>), not serving
+  version:      peers <latest>
+  started:      <RFC 3339 UTC>
+
+Warnings:
+  relay.address is not set in <relay configuration file>, so the relay serves nothing: set it to the host:port Brokers use to reach this relay, update the Brokers that use this relay to this release, then run [sudo ]peers service install --relay
+  no longer used and ignored: relay.tls_cert_file, relay.tls_key_file; remove them from <relay configuration file>
+```
+
+要让中继提供版本 2 的服务，按[从协议版本 1 升级中继]({{< relref "run-relay.md" >}}#从协议版本-1-升级中继)操作。
 
 已安装的中继服务定义启动的是另一个二进制时，命令在任何下载之前拒绝执行，错误为 `the <level>-level relay service starts <path>, not <binary>; run <path> update`。
 

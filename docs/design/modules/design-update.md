@@ -15,7 +15,7 @@ The procedure acts on exactly one level, the level of the account that runs it: 
 - Look up the latest official release of `wangzw/peers` on GitHub and compare versions, excluding prereleases, drafts and non-release builds (`REQ-update-001`, `REQ-update-012`).
 - Run the version check periodically inside the Broker and inside the relay, keeping the available version in memory for the hint; a failed check affects nothing else (`REQ-update-001`, `REQ-update-012`, `REQ-update-032` through `REQ-update-034`).
 - Compose the update hint shown by `peers service status`, `peers service status --relay` and a session's first tool result (`REQ-update-002`, `REQ-update-003`, `REQ-update-013`).
-- Run `peers update [--yes]` in the command's own process: refuse a non-release build, refuse the system-level installation unless run as root and a binary the account cannot write, all before any download; show both versions and ask; download, verify and stage the release; replace the binary; have the new binary rewrite every definition of the level; restart the services of the level that were running; wait up to 60 seconds until each reports the new version (`REQ-update-004` through `REQ-update-006`, `REQ-update-009`, `REQ-update-014`, `REQ-update-028` through `REQ-update-031`, `REQ-update-035`, `REQ-update-038`, `REQ-update-039`).
+- Run `peers update [--yes]` in the command's own process: refuse a non-release build, refuse the system-level installation unless run as root and a binary the account cannot write, all before any download; show both versions and ask; download, verify and stage the release; replace the binary; have the new binary rewrite the definitions of the level, a relay's only while its configuration sets `relay.address`; restart the services of the level that were running; wait up to 60 seconds until each reports the new version (`REQ-update-004` through `REQ-update-006`, `REQ-update-009`, `REQ-update-014`, `REQ-update-028` through `REQ-update-031`, `REQ-update-035`, `REQ-update-038`, `REQ-update-039`, `REQ-update-042`).
 - Restore the old binary and the old definitions and bring the services that were running back on the old version when any step after the replacement fails, and report a failed rollback with the actual state (`REQ-update-011`, `REQ-update-036`, `REQ-update-037`, `REQ-update-040`, `REQ-update-041`).
 - Allow one update of a level at a time.
 
@@ -215,6 +215,23 @@ A Linux host has a system installation of peers 0.7.0 at `/usr/local/bin/peers`:
 
 Had the relay service been running and failed to start at step 7, the rollback would rename the link back over the target (0.7.0 on disk), write both saved units back and run `daemon-reload` (0.7.0 format), restart the Broker service and the relay service, which were both restarted at step 7, and wait until both report 0.7.0, then exit 1 with `Rolled back to peers 0.7.0: …`. Services of `alice`'s user level running `/usr/local/bin/peers` keep their process ids and their 0.7.0 code throughout.
 
+A second example is an update over a relay of relay protocol version 1. A Linux host has a system installation of peers 0.8.0 at `/usr/local/bin/peers`: the Broker service runs and the relay service runs, the relay as root under its version 1 definition, with the status record at `/run/peers/relay-status.json` and a configuration that does not set `relay.address`. Root runs `sudo peers update`, which 0.8.0's updater drives, and confirms.
+
+| Step | Event | Binary on disk | Definitions | Services |
+|---|---|---|---|---|
+| 1 | Inventory, identity, lock; latest is 0.9.0; confirmed | 0.8.0 | 0.8.0 format | Broker 0.8.0, relay 0.8.0 |
+| 2 | Save the backup link and both units | 0.8.0 | 0.8.0 format | Unchanged |
+| 3 | Download, verify, test-run 0.9.0 beside the target | 0.8.0 | 0.8.0 format | Unchanged |
+| 4 | Rename the staged file over `/usr/local/bin/peers` | 0.9.0 | 0.8.0 format | Both still run 0.8.0 code |
+| 5 | `internal post-update` of 0.9.0 rewrites `peers.service` and leaves `peers-relay.service` as it is, because `/etc/peers/relay.yaml` sets no `relay.address` | 0.9.0 | Broker 0.9.0 format, relay 0.8.0 format | Unchanged |
+| 6 | The step creates no account and no file; `/etc/peers/relay.yaml`, `/etc/peers/relay-users.yaml` (root, `0600`) and `/var/lib/peers/relay/` stay as they are; `daemon-reload` | 0.9.0 | Unchanged | Unchanged |
+| 7 | Loaded check: the relay unit is unchanged and loaded | 0.9.0 | Unchanged | Unchanged |
+| 8 | Restart both services | 0.9.0 | Unchanged | Broker 0.9.0; relay 0.9.0 under its version 1 definition |
+| 9 | The Broker reports 0.9.0. The relay holds without serving and writes `/run/peers/relay-status.json` with its process id, 0.9.0 and the warning that names `relay.address` and the commands; 0.8.0's updater reads that record and accepts it | 0.9.0 | Unchanged | Unchanged |
+| 10 | Remove the link; report both services restarted | 0.9.0 | Unchanged | Broker 0.9.0, relay 0.9.0 holding |
+
+`sudo peers service status --relay` then shows that the relay runs without serving and why. The operator sets `relay.address` and the other version 2 keys, and runs `sudo peers service install --relay`, which creates the relay account and group, gives the configuration file and the users and keys file the relay group and mode `0640`, creates `/var/lib/peers-relay/`, rewrites the definition to run the relay as the relay account and restarts it. The relay then serves version 2 and writes `/run/peers-relay/relay-status.json`; a later `sudo peers update` rewrites the relay's definition as it rewrites the Broker's.
+
 ### Steps
 
 | # | Step | On failure |
@@ -230,7 +247,7 @@ Had the relay service been running and failed to start at step 7, the rollback w
 | 9 | Run `<target> internal post-update`, at most 30 seconds; exit status 2 means no step unless its standard error carries a Go runtime panic, which is a failure | Rollback |
 | 10 | Linux: `service.DefinitionsLoaded` | Rollback |
 | 11 | Restart each service that was running at step 2, the Broker service before the relay service, without waiting for readiness between them (Linux `systemctl restart`, macOS `bootout`, unload wait, `enable`, `bootstrap`). A stopped service is not started (`REQ-update-030`) | Rollback |
-| 12 | Wait: one 60-second deadline from the return of the last restart. Poll every 250 milliseconds. The Broker service reports when its level's local socket answers from the main process id and `Status.current_version` is the new version, which a Broker in diagnostics only also answers. The probe reads `Status` without a preceding `Hello`, so a restarted Broker whose local protocol version differs from the running binary's still answers. The relay service reports when its status record's `pid` is the main process id, that process is alive and `version` is the new version. A report of another version, an exit of the service, or the deadline fails the update | Rollback |
+| 12 | Wait: one 60-second deadline from the return of the last restart. Poll every 250 milliseconds. The Broker service reports when its level's local socket answers from the main process id and `Status.current_version` is the new version, which a Broker in diagnostics only also answers. The probe reads `Status` without a preceding `Hello`, so a restarted Broker whose local protocol version differs from the running binary's still answers. The relay service reports when its status record's `pid` is the main process id, that process is alive and `version` is the new version. The record is read at the level's path and, when that names no live process, at each path where a relay holding under a version 1 definition writes it, with the owner rule of that path (the relay hook `V1StatusFiles`), so an update over a relay that still holds completes too. A report of another version, an exit of the service, or the deadline fails the update | Rollback |
 | 13 | Remove the backup link; print the result | — |
 
 The 60-second wait limit is a constant, not a configuration item (`REQ-update-035`); a binary built with the `peers_testenv` build tag reads `PEERS_TEST_UPDATE_WAIT` to shorten it, and a release build does not contain that code. The 60 seconds cover launchd's 10-second throttle, a service manager's restart delay and a service's startup up to the point where it answers with its version.
@@ -288,5 +305,6 @@ One update of a level runs at a time: the lock is an exclusive `flock` on the le
 | Write permission check before any download | Implemented | `internal/update/run.go` (the identity step) |
 | Root required for the system level | Implemented | `internal/update/run.go` (the identity step) |
 | Update performed by the command's process at one level, rewriting every definition, restarting the running services and waiting 60 seconds | Implemented | `internal/update/run.go` `Run`, `internal/service/relayreport.go` |
+| Update over a relay of a release with relay protocol version 1: the relay's definition kept while `relay.address` is unset, the report of a holding relay read at its version 1 path | Implemented | `internal/service/postupdate.go` `RewriteDefinitions`, `internal/service/relayreport.go` `ReadRelayReport` |
 | Rollback of binary and definitions after any later failure | Implemented | `internal/update/run.go` `Run` |
 | Rollback failure report, signals, update lock | Implemented | `internal/update/run.go` `Run` |

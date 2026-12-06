@@ -248,6 +248,23 @@ curl --insecure https://<host>:<port>/v2/info
 
 运行 `peers service stop --relay`、`peers service restart --relay` 和 `peers service remove --relay`，系统级服务加 `sudo`。`remove` 停止并注销服务，只删除服务定义；配置、用户与密钥、数据和日志都会保留。重启（包括 `peers update` 执行的那次重启）会断开这台中继上的全部中继注册、中继连接和中继令牌；Broker 会自行重新注册、重新建立链路，无需任何人通知它们。
 
+## 从协议版本 1 升级中继
+
+v0.8.0 及更早版本的中继和 Broker 说的是中继协议版本 1，两者都不能使用本版本的中继或 Broker。在这样的中继主机上运行 `peers update`，更新照常完成：Broker 服务运行新发行版，中继服务继续运行但不提供任何服务，因为它的配置没有设置 `relay.address`。它的日志和 `[sudo ]peers service status --relay` 会带上[设置中继地址](#设置中继地址)引用的那条警告，并点名设置地址后中继会拒绝的其他事项。
+
+要让中继按中继协议版本 2 提供服务，按以下顺序操作：
+
+1. 把 `relay.address` 设为 Broker 用来访问中继的 `host:port`。
+2. 设置 `relay.tls`：没有网关时用 `self_signed`（默认），有网关时用 `off`，网关的地址写进 `relay.trusted_gateways`。
+3. 删除 `relay.tls_cert_file` 和 `relay.tls_key_file`。本版本的中继不使用它们；留着的话中继会忽略它们并给出一条警告。
+4. 改正警告点名的其他每一项，设置 `relay.address` 后中继会拒绝这些：其他每个键，例如低于 `relay.max_unauthenticated` 的 `relay.max_connections`，以及配置文件的组或模式，例如用户级要求 `0600` 而文件为 `0644`。
+5. 运行 `[sudo ]peers service install --relay`。系统级会创建中继账户和组，把配置文件和用户与密钥文件交给中继组、模式设为 `0640`，创建 `/var/lib/peers-relay/`，并重写服务定义，让中继以中继账户运行，见[安装中继服务](#安装中继服务)。它重启中继，中继随后按版本 2 提供服务。
+6. 用 `[sudo ]peers service status --relay` 检查，输出里有 `address` 和 `tls`。
+
+使用这个中继的每个 Broker 也要更新到本发行版。中继用 `self_signed` 模式时，每个 Broker 用 `peers config relay change <name> --trust-self-signed` 确认中继的证书。
+
+较早版本的中继用过的目录 `/var/lib/peers/relay/` 里，没有本版本中继使用的文件；它一直保留，直到 `peers uninstall --purge` 删除它。
+
 ## 更新与卸载
 
 更新 `peers` 与中继服务，见[更新 peers]({{< relref "update.md" >}})。卸载整个安装并选择是否保留数据，见[卸载 peers]({{< relref "uninstall.md" >}})。
