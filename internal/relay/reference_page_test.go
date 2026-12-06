@@ -62,14 +62,14 @@ func TestReferencePageRelayConfigurationFixtures(t *testing.T) {
 				return setRelayConfigurationDefault(t, src, "relay.max_connections", "`20000`")
 			},
 			key:  "relay.max_connections",
-			want: func(refpage.Vocabulary) string { return "10000" },
+			want: func(refpage.Vocabulary) string { return "2048" },
 		},
 		{
 			name: "empty word replaced by a code span",
 			plant: func(t *testing.T, src []byte) []byte {
-				return setRelayConfigurationDefault(t, src, "relay.tls_cert_file", "`none`")
+				return setRelayConfigurationDefault(t, src, "relay.address", "`none`")
 			},
-			key:  "relay.tls_cert_file",
+			key:  "relay.address",
 			want: func(words refpage.Vocabulary) string { return words.Empty },
 		},
 		{

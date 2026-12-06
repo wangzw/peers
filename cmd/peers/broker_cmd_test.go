@@ -287,12 +287,12 @@ func TestRelayRejectsBrokerFlags(t *testing.T) {
 // TestRelayExitCodes checks that a runRelay error exits 1 with its message and
 // nil exits 0.
 func TestRelayExitCodes(t *testing.T) {
-	stub := &stubDeps{relayErr: errors.New("relay.tls_cert_file is not set")}
+	stub := &stubDeps{relayErr: errors.New("relay.address is not set")}
 	a, _, stderr := newBrokerCmdApp(stub)
 	if code := runServiceRun(a, "--relay"); code != exitFailure {
 		t.Fatalf("service run --relay returned %d, want %d", code, exitFailure)
 	}
-	if !strings.Contains(stderr.String(), "relay.tls_cert_file is not set") {
+	if !strings.Contains(stderr.String(), "relay.address is not set") {
 		t.Errorf("stderr = %q, want the relay error", stderr.String())
 	}
 

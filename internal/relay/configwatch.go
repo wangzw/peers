@@ -1,11 +1,12 @@
 package relay
 
 import (
-	"bytes"
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,14 +17,10 @@ const (
 	// relayWatchDebounce is the quiet period after the last filesystem event
 	// for a file before it is reread, so a burst of writes causes one reload.
 	relayWatchDebounce = 100 * time.Millisecond
-	// certificateCompareInterval is how often the certificate files' contents
-	// are compared, which catches a symbolic link retargeted in another
-	// directory.
-	certificateCompareInterval = time.Minute
 )
 
-// relayTicker is the part of time.Ticker the certificate comparison uses; a
-// test supplies a fake ticker to fire a comparison on command.
+// relayTicker is the part of time.Ticker the watchers use; a test supplies a
+// fake ticker to fire a tick on command.
 type relayTicker interface {
 	C() <-chan time.Time
 	Stop()
@@ -34,65 +31,59 @@ type realRelayTicker struct{ t *time.Ticker }
 func (t realRelayTicker) C() <-chan time.Time { return t.t.C }
 func (t realRelayTicker) Stop()               { t.t.Stop() }
 
-// newCertificateTicker builds the certificate comparison ticker; tests replace
-// it. Production code never replaces it.
-var newCertificateTicker = func(d time.Duration) relayTicker {
-	return realRelayTicker{time.NewTicker(d)}
+// warningLineCodes are the program warnings logged through a relay: warning
+// line when raised and a relay: warning cleared line when cleared. The other
+// program warnings are logged through their own lines.
+var warningLineCodes = map[string]bool{
+	"plain_http_exposed": true,
+	"users_watch_failed": true,
 }
 
-// certContents is the content of the two certificate files at one moment.
-type certContents struct {
-	cert []byte
-	key  []byte
-}
-
-func (c certContents) equal(other certContents) bool {
-	return bytes.Equal(c.cert, other.cert) && bytes.Equal(c.key, other.key)
-}
-
-// configWatcher applies changes to the relay's configuration file and
-// certificate files to the running relay.
+// configWatcher applies changes to the relay's configuration file to the
+// running relay: a valid change is adopted at once, an invalid one is logged
+// and changes nothing.
 type configWatcher struct {
 	ctx   context.Context
-	srv   *server
+	prog  *program
 	paths Paths
+	rule  fileRule
 	log   *slog.Logger
 	level *slog.LevelVar
 
-	fsw       *fsnotify.Watcher
-	dirs      map[string]int
-	certPaths [2]string
-	lastCert  certContents
+	fsw *fsnotify.Watcher
 
 	stopCh   chan struct{}
 	stopOnce sync.Once
 	done     chan struct{}
 }
 
-// startConfigWatch puts the watches in place, reads the files once, and starts
-// serving changes until ctx ends or stop is called.
-func startConfigWatch(ctx context.Context, s *server, paths Paths, log *slog.Logger, level *slog.LevelVar) *configWatcher {
+// startConfigWatch puts the watch in place, reads the file once, and serves
+// changes until ctx ends or stop is called.
+func startConfigWatch(ctx context.Context, prog *program, paths Paths, log *slog.Logger, level *slog.LevelVar) *configWatcher {
+	levelName := paths.Level
+	if os.Geteuid() == 0 {
+		levelName = LevelSystem
+	}
 	w := &configWatcher{
 		ctx:    ctx,
-		srv:    s,
+		prog:   prog,
 		paths:  paths,
+		rule:   fileRuleFor(levelName, os.Geteuid()),
 		log:    log,
 		level:  level,
-		dirs:   make(map[string]int),
 		stopCh: make(chan struct{}),
 		done:   make(chan struct{}),
 	}
 	fsw, err := fsnotify.NewWatcher()
 	if err != nil {
-		log.Warn("relay: cannot create the file watcher; file changes will not be noticed", "error", err)
+		log.Warn("relay: cannot create the file watcher; configuration changes will not be noticed", "error", err)
 	} else {
 		w.fsw = fsw
+		if err := fsw.Add(filepath.Dir(paths.ConfigFile)); err != nil {
+			log.Warn("relay: cannot watch the configuration directory", "dir", filepath.Dir(paths.ConfigFile), "error", err)
+		}
 	}
-	w.watchDir(filepath.Dir(paths.ConfigFile))
 	w.applyConfig()
-	cfg := *s.cfg.Load()
-	w.watchCertificates(cfg)
-	w.reloadCertificate(cfg)
 	go w.run()
 	return w
 }
@@ -113,20 +104,15 @@ func (w *configWatcher) run() {
 		events = w.fsw.Events
 		errs = w.fsw.Errors
 	}
-	cfgDeb := newRelayDebounce()
-	certDeb := newRelayDebounce()
-	ticker := newCertificateTicker(certificateCompareInterval)
-	defer ticker.Stop()
+	deb := newRelayDebounce()
 	for {
 		select {
 		case <-w.ctx.Done():
-			cfgDeb.stop()
-			certDeb.stop()
+			deb.stop()
 			w.close()
 			return
 		case <-w.stopCh:
-			cfgDeb.stop()
-			certDeb.stop()
+			deb.stop()
 			w.close()
 			return
 		case ev, ok := <-events:
@@ -134,18 +120,15 @@ func (w *configWatcher) run() {
 				events = nil
 				continue
 			}
-			w.handleEvent(ev, cfgDeb, certDeb)
-		case <-cfgDeb.c:
-			cfgDeb.fired()
-			w.applyConfig()
-		case <-certDeb.c:
-			certDeb.fired()
-			w.reloadCertificate(*w.srv.cfg.Load())
-		case <-ticker.C():
-			cfg := *w.srv.cfg.Load()
-			if now := readCertContents(cfg); !now.equal(w.lastCert) {
-				w.reloadCertificate(cfg)
+			if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
+				continue
 			}
+			if samePath(ev.Name, w.paths.ConfigFile) {
+				deb.arm()
+			}
+		case <-deb.c:
+			deb.fired()
+			w.applyConfig()
 		case err, ok := <-errs:
 			if !ok {
 				errs = nil
@@ -162,130 +145,62 @@ func (w *configWatcher) close() {
 	}
 }
 
-// handleEvent arms the debounce of the file an event concerns. Events for any
-// other file in a watched directory cause no read and no log line.
-func (w *configWatcher) handleEvent(ev fsnotify.Event, cfgDeb, certDeb *relayDebounce) {
-	if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
-		return
-	}
-	if samePath(ev.Name, w.paths.ConfigFile) {
-		cfgDeb.arm()
-		return
-	}
-	cfg := w.srv.cfg.Load()
-	if samePath(ev.Name, cfg.tlsCertFile) || samePath(ev.Name, cfg.tlsKeyFile) {
-		certDeb.arm()
-	}
-}
-
 // applyConfig rereads the configuration file and applies a valid one; an
 // invalid one is logged and changes nothing.
 func (w *configWatcher) applyConfig() {
-	path := w.paths.ConfigFile
-	cfg, err := LoadConfig(path)
+	cfg, err := loadConfigChecked(w.paths.ConfigFile, w.rule)
 	if err != nil {
-		w.log.Warn("relay: configuration reload failed; keeping the previous configuration", "path", path, "error", err)
+		w.prog.setConfigError(err.Error())
+		w.log.Error("relay: configuration file not adopted", "file", w.paths.ConfigFile, "error", err)
 		return
 	}
-	old := w.srv.cfg.Load()
+	old := w.prog.cfg.Load()
+
+	engineCfg := cfg.engineConfig(nil)
+	engineCfg.Address = w.prog.startCfg.address
+	engineCfg.Mode = w.prog.startCfg.tls
+	if err := w.prog.server.Reconfigure(engineCfg); err != nil {
+		w.log.Error("relay: configuration file not adopted", "file", w.paths.ConfigFile, "error", err)
+		return
+	}
+
 	if cfg.logLevel != old.logLevel {
 		w.level.Set(logLevelValue(cfg.logLevel))
 	}
-	if cfg.listen != old.listen {
-		w.log.Info("relay: relay.listen changed; it takes effect at the next start of the relay service",
-			"path", path, "old", old.listen, "listen", cfg.listen)
+	if w.prog.onConfigAdopted != nil {
+		w.prog.onConfigAdopted(cfg)
 	}
-	w.srv.cfg.Store(&cfg)
-	if w.srv.onConfigAdopted != nil {
-		w.srv.onConfigAdopted(cfg)
+
+	for _, key := range changedNextStartKeys(*old, cfg) {
+		w.log.Info("relay: configuration change applies at the next start", "key", key, "file", w.paths.ConfigFile)
 	}
-	if cfg.tlsCertFile != old.tlsCertFile || cfg.tlsKeyFile != old.tlsKeyFile {
-		w.watchCertificates(cfg)
-		w.reloadCertificate(cfg)
-	}
-	w.log.Debug("relay: configuration reloaded", "path", path)
+	pending := pendingRestartKeys(w.prog.startCfg, cfg)
+	w.prog.cfg.Store(&cfg)
+	w.prog.setConfigState("", pending, cfg.obsolete)
+	logObsoleteKeys(cfg.obsolete, w.paths.ConfigFile, w.log)
+	w.log.Debug("relay: configuration reloaded", "file", w.paths.ConfigFile)
 }
 
-// reloadCertificate loads the pair the configuration names and presents it on
-// every handshake that starts afterwards.
-func (w *configWatcher) reloadCertificate(cfg Config) {
-	w.lastCert = readCertContents(cfg)
-	pair, err := loadCertificatePair(cfg, w.paths.ConfigFile)
-	if err != nil {
-		w.log.Warn("relay: certificate reload failed; keeping the previous certificate", "error", err)
-		return
+// changedNextStartKeys returns the next-start keys whose effective value differs
+// between old and now, in the status record's order.
+func changedNextStartKeys(old, now Config) []string {
+	var keys []string
+	if old.addressSet != now.addressSet || old.address != now.address {
+		keys = append(keys, "relay.address")
 	}
-	w.srv.cert.Store(&pair)
-	w.log.Debug("relay: certificate reloaded", "certificate", cfg.tlsCertFile, "key", cfg.tlsKeyFile)
+	if old.tls != now.tls {
+		keys = append(keys, "relay.tls")
+	}
+	if old.Listen() != now.Listen() {
+		keys = append(keys, "relay.listen")
+	}
+	return keys
 }
 
-// watchCertificates moves the watches to the directories of the certificate
-// files the configuration names now.
-func (w *configWatcher) watchCertificates(cfg Config) {
-	next := [2]string{cfg.tlsCertFile, cfg.tlsKeyFile}
-	for _, p := range w.certPaths {
-		if p != "" && !hasPath(next, p) {
-			w.unwatchDir(filepath.Dir(p))
-		}
-	}
-	for _, p := range next {
-		if p != "" && !hasPath(w.certPaths, p) {
-			w.watchDir(filepath.Dir(p))
-		}
-	}
-	w.certPaths = next
-}
-
-// watchDir adds a directory watch, keeping one per directory across the
-// configuration and the certificate files.
-func (w *configWatcher) watchDir(dir string) {
-	if w.fsw == nil || dir == "" {
-		return
-	}
-	if w.dirs[dir] > 0 {
-		w.dirs[dir]++
-		return
-	}
-	if err := w.fsw.Add(dir); err != nil {
-		w.log.Warn("relay: cannot watch a directory for file changes", "dir", dir, "error", err)
-		return
-	}
-	w.dirs[dir] = 1
-}
-
-// unwatchDir releases one directory watch and removes it when no file needs
-// it.
-func (w *configWatcher) unwatchDir(dir string) {
-	if w.fsw == nil || dir == "" {
-		return
-	}
-	switch w.dirs[dir] {
-	case 0:
-		return
-	case 1:
-		_ = w.fsw.Remove(dir)
-		delete(w.dirs, dir)
-	default:
-		w.dirs[dir]--
-	}
-}
-
-// readCertContents reads the two certificate files, ignoring read errors: a
-// missing file shows as less content and is handled by the reload.
-func readCertContents(cfg Config) certContents {
-	cert, _ := os.ReadFile(cfg.tlsCertFile)
-	key, _ := os.ReadFile(cfg.tlsKeyFile)
-	return certContents{cert: cert, key: key}
-}
-
-// hasPath reports whether paths holds p.
-func hasPath(paths [2]string, p string) bool {
-	for _, q := range paths {
-		if q == p {
-			return true
-		}
-	}
-	return false
+// pendingRestartKeys returns the next-start keys that differ from the values in
+// force, so they take effect only at the next start.
+func pendingRestartKeys(start, now Config) []string {
+	return changedNextStartKeys(start, now)
 }
 
 // samePath reports whether a filesystem event name names path.
@@ -301,7 +216,10 @@ func samePath(name, path string) bool {
 		return false
 	}
 	b, err := filepath.Abs(path)
-	return err == nil && a == b
+	if err != nil {
+		return false
+	}
+	return a == b
 }
 
 // relayDebounce is one file's quiet-period timer.
@@ -334,5 +252,102 @@ func (d *relayDebounce) fired() { d.c = nil }
 func (d *relayDebounce) stop() {
 	if d.timer != nil {
 		d.timer.Stop()
+	}
+}
+
+// warnings returns the program's own warnings, in the record's order, after the
+// engine's.
+func (p *program) warnings() []Warning {
+	var out []Warning
+	if p.plainHTTPExposed {
+		out = append(out, Warning{Code: "plain_http_exposed", Message: plainHTTPExposedMessage(p.startCfg.Listen())})
+	}
+	if cfg := p.cfg.Load(); cfg != nil && len(cfg.obsolete) > 0 {
+		out = append(out, Warning{Code: "obsolete_keys", Message: obsoleteKeysMessage(cfg.obsolete, p.configPath)})
+	}
+	if configError, _, _ := p.configStatus(); configError != "" {
+		out = append(out, Warning{Code: "config_not_adopted", Message: configError + "; the relay keeps the configuration it adopted before"})
+	}
+	if _, _, _, usersError := p.usersWatchStatus(); usersError != "" {
+		out = append(out, Warning{Code: "users_not_adopted", Message: usersError + "; the relay keeps the users and keys file it adopted before"})
+	}
+	if message, ok := p.usersWatchFailedWarning(); ok {
+		out = append(out, Warning{Code: "users_watch_failed", Message: message})
+	}
+	return out
+}
+
+// usersWatchFailedWarning returns the users_watch_failed message while the
+// users file watch has failed.
+func (p *program) usersWatchFailedWarning() (string, bool) {
+	watch, since, _, _ := p.usersWatchStatus()
+	reason, ok := strings.CutPrefix(watch, "failed: ")
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("watching the users and keys file has failed since %s: %s; the relay reads the file every 2 seconds",
+		since.UTC().Format(time.RFC3339), reason), true
+}
+
+// syncWarningLines logs the program warnings that are logged through a relay:
+// warning line when raised and a relay: warning cleared line when cleared.
+func (p *program) syncWarningLines() {
+	current := make(map[string]string)
+	for _, warning := range p.warnings() {
+		if warningLineCodes[warning.Code] {
+			current[warning.Code] = warning.Message
+		}
+	}
+	p.warnMu.Lock()
+	var raised []Warning
+	var cleared []string
+	for code, message := range current {
+		if _, ok := p.loggedWarnings[code]; !ok {
+			raised = append(raised, Warning{Code: code, Message: message})
+		}
+		p.loggedWarnings[code] = message
+	}
+	for code := range p.loggedWarnings {
+		if _, ok := current[code]; !ok {
+			cleared = append(cleared, code)
+			delete(p.loggedWarnings, code)
+		}
+	}
+	p.warnMu.Unlock()
+	for _, warning := range raised {
+		p.raiseWarningLine(warning)
+	}
+	for _, code := range cleared {
+		p.log.Info("relay: warning cleared", "code", code)
+	}
+}
+
+// raiseWarningLine logs one raised program warning.
+func (p *program) raiseWarningLine(warning Warning) {
+	p.log.Warn("relay: warning", "code", warning.Code, "message", warning.Message)
+}
+
+// setConfigError records the reason the configuration file on disk is not
+// adopted, keeping the previous pending-restart and obsolete-key lists.
+func (p *program) setConfigError(reason string) {
+	p.configMu.Lock()
+	p.configError = reason
+	p.configMu.Unlock()
+}
+
+// plainHTTPExposedMessage returns the plain_http_exposed warning's text.
+func plainHTTPExposedMessage(listen string) string {
+	return fmt.Sprintf("relay.tls is off and relay.listen %s is not a loopback address: the hop from the gateway must be the loopback interface or a network that encrypts it", listen)
+}
+
+// obsoleteKeysMessage returns the obsolete_keys warning's text.
+func obsoleteKeysMessage(keys []string, path string) string {
+	return fmt.Sprintf("no longer used and ignored: %s; remove them from %s", strings.Join(keys, ", "), path)
+}
+
+// logObsoleteKeys logs one Warn line per obsolete key the file sets.
+func logObsoleteKeys(keys []string, path string, log *slog.Logger) {
+	for _, key := range keys {
+		log.Warn("relay: configuration key no longer used and ignored", "key", key, "file", path)
 	}
 }

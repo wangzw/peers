@@ -57,8 +57,9 @@ var (
 // watch has failed.
 type usersWatcher struct {
 	ctx   context.Context
-	srv   *server
+	prog  *program
 	paths Paths
+	rule  fileRule
 	log   *slog.Logger
 
 	mode   string // PEERS_TEST_RELAY_USERS_WATCH, read once at start
@@ -72,11 +73,17 @@ type usersWatcher struct {
 
 // startUsersWatch puts the watch in place, reads the file once as a reload
 // would, and serves changes until the context ends or stop is called.
-func startUsersWatch(ctx context.Context, srv *server, paths Paths, log *slog.Logger) *usersWatcher {
+func startUsersWatch(ctx context.Context, prog *program, paths Paths, log *slog.Logger) *usersWatcher {
+	level := paths.Level
+	euid := geteuid()
+	if euid == 0 {
+		level = LevelSystem
+	}
 	w := &usersWatcher{
 		ctx:    ctx,
-		srv:    srv,
+		prog:   prog,
 		paths:  paths,
+		rule:   fileRuleFor(level, euid),
 		log:    log,
 		mode:   usersWatchInjection(),
 		stopCh: make(chan struct{}),
@@ -85,7 +92,7 @@ func startUsersWatch(ctx context.Context, srv *server, paths Paths, log *slog.Lo
 	if err := w.setUp(); err != nil {
 		w.fail(err)
 	} else {
-		srv.setUsersWatchOK()
+		prog.setUsersWatchOK()
 	}
 	// Read once after the watch is in place, so a change between Run's first
 	// load and the watch is not lost.
@@ -123,17 +130,17 @@ func (w *usersWatcher) fail(cause error) {
 		w.fsw = nil
 	}
 	w.log.Warn("relay: users file watch failed; reading the file every 2 seconds", "error", cause)
-	w.srv.setUsersWatchFailed(cause.Error(), usersWatchNow())
+	w.prog.setUsersWatchFailed(cause.Error(), usersWatchNow())
 }
 
 // retry tries to restore the watch and reports whether it works again.
 func (w *usersWatcher) retry() bool {
 	if err := w.setUp(); err != nil {
-		w.srv.setUsersWatchFailed(err.Error(), usersWatchNow())
+		w.prog.setUsersWatchFailed(err.Error(), usersWatchNow())
 		return false
 	}
 	w.log.Info("relay: users file watch restored")
-	w.srv.setUsersWatchOK()
+	w.prog.setUsersWatchOK()
 	return true
 }
 
@@ -224,14 +231,14 @@ func (w *usersWatcher) close() {
 // adopted one. A read or validation failure is recorded as users_error and
 // changes nothing.
 func (w *usersWatcher) compare() {
-	w.srv.setUsersCheckedAt(usersWatchNow())
-	f, err := relayusers.Load(w.paths.UsersFile)
+	w.prog.setUsersCheckedAt(usersWatchNow())
+	f, err := loadUsersChecked(w.paths.UsersFile, w.rule)
 	if err != nil {
-		w.srv.setUsersError(err.Error())
+		w.prog.setUsersError(err.Error())
 		return
 	}
-	if f.Digest == w.srv.adoptedUsersDigest() {
-		w.srv.setUsersError("")
+	if f.Digest == w.prog.adoptedUsersDigest() {
+		w.prog.setUsersError("")
 		return
 	}
 	w.log.Warn("relay: users file change found by the digest check", "path", w.paths.UsersFile)
@@ -242,12 +249,12 @@ func (w *usersWatcher) compare() {
 // connection authenticated with a key it no longer holds. An invalid file is
 // logged with its path and reason and changes nothing.
 func (w *usersWatcher) reload() {
-	w.srv.setUsersCheckedAt(usersWatchNow())
-	f, err := relayusers.Load(w.paths.UsersFile)
+	w.prog.setUsersCheckedAt(usersWatchNow())
+	f, err := loadUsersChecked(w.paths.UsersFile, w.rule)
 	if err != nil {
-		w.log.Warn("relay: users and keys reload failed; keeping the previous file",
+		w.log.Error("relay: users and keys file not adopted; keeping the previous file",
 			"path", w.paths.UsersFile, "error", err)
-		w.srv.setUsersError(err.Error())
+		w.prog.setUsersError(err.Error())
 		return
 	}
 	w.adopt(f)
@@ -256,7 +263,6 @@ func (w *usersWatcher) reload() {
 
 // adopt installs a valid file and clears users_error.
 func (w *usersWatcher) adopt(f *relayusers.File) {
-	w.srv.replaceKeySet(f.KeySet())
-	w.srv.setUsers(f)
-	w.srv.setUsersError("")
+	adoptUsersFile(f, w.prog)
+	w.prog.setUsersError("")
 }

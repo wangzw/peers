@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/internal/runlog"
 )
 
@@ -42,9 +41,8 @@ func startupFailures(t *testing.T, buf *bytes.Buffer) []string {
 // Run returns.
 func TestRunLockIsExclusive(t *testing.T) {
 	dir := t.TempDir()
-	_, certPath, keyPath := writeTestCertificate(t, dir)
 	usersPath := writeTestUsers(t, dir)
-	configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 	paths := testPaths(dir, configPath, usersPath)
 
 	var firstLog bytes.Buffer
@@ -60,12 +58,10 @@ func TestRunLockIsExclusive(t *testing.T) {
 		t.Fatalf("startup_failed records = %v, want exactly %q", failures, err.Error())
 	}
 
-	pub, priv := testBrokerIdentity(t)
-	leg := dialTestClient(t, run.addr)
-	hello := testHello(relaypb.ProtocolVersion, aliceKey)
-	hello.Request = &relaypb.ClientHello_Register{Register: registrationFor(t, leg, run.addr, pub, priv)}
-	leg.sendHello(hello)
-	expectRegistered(t, leg.readMessage())
+	client := newV2Client(t, run.addr, "off")
+	if info := client.info(); len(info.Versions) != 1 || info.Versions[0] != 2 {
+		t.Errorf("the first relay stopped serving: protocol_versions %v", info.Versions)
+	}
 
 	run.stop(t)
 
@@ -80,8 +76,7 @@ func TestRunLockIsExclusive(t *testing.T) {
 // invalid users file is read.
 func TestRunLockPrecedesUsersFile(t *testing.T) {
 	dir := t.TempDir()
-	_, certPath, keyPath := writeTestCertificate(t, dir)
-	configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 	paths := testPaths(dir, configPath, filepath.Join(dir, "invalid-users.yaml"))
 	if err := os.WriteFile(paths.UsersFile, []byte("users: hello\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -107,10 +102,7 @@ func TestRunLockPrecedesUsersFile(t *testing.T) {
 func TestRunInvalidConfigDoesNotCreateLock(t *testing.T) {
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
-	configPath := filepath.Join(dir, "invalid.yaml")
-	if err := os.WriteFile(configPath, []byte("bogus: 1\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	configPath := writeRelayFile(t, dir, "relay.yaml", "bogus: 1\n")
 	paths := testPaths(dir, configPath, usersPath)
 
 	var logs bytes.Buffer
@@ -130,56 +122,28 @@ func TestRunStartupFailureRecords(t *testing.T) {
 	t.Run("invalid configuration", func(t *testing.T) {
 		dir := t.TempDir()
 		usersPath := writeTestUsers(t, dir)
-		configPath := filepath.Join(dir, "invalid.yaml")
-		if err := os.WriteFile(configPath, []byte("bogus: 1\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		configPath := writeRelayFile(t, dir, "relay.yaml", "bogus: 1\n")
 		expectStartupFailure(t, testPaths(dir, configPath, usersPath))
 	})
 
-	t.Run("certificate not named", func(t *testing.T) {
+	t.Run("address not set", func(t *testing.T) {
 		dir := t.TempDir()
 		usersPath := writeTestUsers(t, dir)
-		configPath := filepath.Join(dir, "no-cert.yaml")
-		if err := os.WriteFile(configPath, []byte("relay:\n  listen: \"127.0.0.1:0\"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		expectStartupFailure(t, testPaths(dir, configPath, usersPath))
-	})
-
-	t.Run("certificate file missing", func(t *testing.T) {
-		dir := t.TempDir()
-		usersPath := writeTestUsers(t, dir)
-		_, _, keyPath := writeTestCertificate(t, dir)
-		configPath := writeTestConfig(t, dir, "127.0.0.1:0", filepath.Join(dir, "nope.crt"), keyPath)
-		expectStartupFailure(t, testPaths(dir, configPath, usersPath))
-	})
-
-	t.Run("key does not match", func(t *testing.T) {
-		dir := t.TempDir()
-		usersPath := writeTestUsers(t, dir)
-		_, certPath, _ := writeTestCertificate(t, dir)
-		_, _, otherKey := writeTestCertificate(t, t.TempDir())
-		configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, otherKey)
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls: off\n")
 		expectStartupFailure(t, testPaths(dir, configPath, usersPath))
 	})
 
 	t.Run("invalid users file", func(t *testing.T) {
 		dir := t.TempDir()
-		_, certPath, keyPath := writeTestCertificate(t, dir)
-		configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
-		usersPath := filepath.Join(dir, "bad-users.yaml")
-		if err := os.WriteFile(usersPath, []byte("users: hello\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+		usersPath := writeRelayFile(t, dir, "relay-users.yaml", "users: hello\n")
 		expectStartupFailure(t, testPaths(dir, configPath, usersPath))
 	})
 
 	t.Run("lock held", func(t *testing.T) {
 		dir := t.TempDir()
-		_, certPath, keyPath := writeTestCertificate(t, dir)
 		usersPath := writeTestUsers(t, dir)
-		configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
+		configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 		paths := testPaths(dir, configPath, usersPath)
 		held, err := acquireRelayLock(paths.LockFile)
 		if err != nil {
@@ -191,22 +155,20 @@ func TestRunStartupFailureRecords(t *testing.T) {
 
 	t.Run("address in use", func(t *testing.T) {
 		dir := t.TempDir()
-		_, certPath, keyPath := writeTestCertificate(t, dir)
 		usersPath := writeTestUsers(t, dir)
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer func() { _ = listener.Close() }()
-		configPath := writeTestConfig(t, dir, listener.Addr().String(), certPath, keyPath)
+		configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", listener.Addr().String(), ""))
 		expectStartupFailure(t, testPaths(dir, configPath, usersPath))
 	})
 
 	t.Run("successful start writes none", func(t *testing.T) {
 		dir := t.TempDir()
-		_, certPath, keyPath := writeTestCertificate(t, dir)
 		usersPath := writeTestUsers(t, dir)
-		configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
+		configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 		var logs bytes.Buffer
 		run := startTestRun(t, Options{Paths: testPaths(dir, configPath, usersPath), Logger: startFailureLog(t, &logs)})
 		run.stop(t)

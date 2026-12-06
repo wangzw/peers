@@ -492,9 +492,8 @@ func TestWaitAdoptedEmptyDigestNeverMatches(t *testing.T) {
 // reported adopted, and that the relay's key set holds it at that moment.
 func TestWaitAdoptedRealRelay(t *testing.T) {
 	dir := t.TempDir()
-	_, certPath, keyPath := writeTestCertificate(t, dir)
 	usersPath := writeTestUsers(t, dir)
-	configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 	paths := testPaths(dir, configPath, usersPath)
 
 	run := startTestRun(t, Options{Paths: paths})
@@ -517,7 +516,7 @@ func TestWaitAdoptedRealRelay(t *testing.T) {
 	if res.Adoption != Adopted || res.PID != os.Getpid() {
 		t.Errorf("result = %+v, want Adopted with pid %d", res, os.Getpid())
 	}
-	if !keySetHas(run.srv, issued.Key) {
-		t.Error("the relay reported adopting the file but its key set does not hold the key")
+	if status, _ := newV2Client(t, run.addr, "off").me(issued.Key); status != 200 {
+		t.Error("the relay reported adopting the file but the issued key does not authenticate")
 	}
 }
