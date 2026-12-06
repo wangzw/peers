@@ -49,13 +49,18 @@ The relay is used by Brokers through the engine; by `cmd/peers`, through `Run` a
 
 Called by `cmd/peers` for `peers service run --relay`. `cmd/peers` also hands `Account`, `PathsFor`, `ConfigTemplate`, `relayusers.Template`, the address check and the status readers to the service module, which does not import `relay`, for installation, readiness and `peers service status --relay`.
 
+At the system level the relay runs as the relay account. Its configuration and users and keys files belong to root with the relay group and mode 0640, its data directory to the relay account with the relay group and mode 0700, and its status record to the relay account. A run as root with `relay.address` set refuses to serve with `a system-level relay runs as account <account>; start the service with sudo peers service start --relay, or run it in the foreground with sudo -u <account> peers service run --relay`; a run as root without it holds, checking the configuration file's owner only, and its `address_not_set` warning names the group and mode the full rule requires. On macOS the relay creates its runtime directory under the data directory with mode 0700 when missing; on Linux the service manager creates it, and a missing one fails the start naming the path. A status record at the system path must belong to the relay account, and one at the user path to the account reading it.
+
 ```go
 // Run runs the relay of the level opts.Paths describes until ctx ends. A
 // configuration without relay.address holds: it takes the lock, writes a status
-// record, binds nothing and serves nothing. Otherwise Run returns an error,
-// without listening, when the configuration or the users and keys file is
-// invalid, a file or the data directory fails its owner and mode check, or the
-// listen address cannot be bound.
+// record, binds nothing and serves nothing, and checks only the configuration
+// file's owner, root at the system level and the running account at the user
+// level. A run as root with relay.address set refuses to serve and names the
+// service command and the foreground command as the relay account. Otherwise Run
+// returns an error, without listening, when the configuration or the users and
+// keys file fails the level's owner, group and mode rule, the data directory
+// fails its rule, or the listen address cannot be bound.
 func Run(ctx context.Context, opts Options) error
 
 type Options struct {
@@ -159,13 +164,13 @@ The relay's files are apart from every file of the Broker service (`REQ-broker-c
 
 | File | User level | System level | Owner and mode |
 |---|---|---|---|
-| configuration file | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | the account, or root at system level; 0600 (`REQ-relay-103`) |
+| configuration file | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | the account at user level, 0600; root with the relay group at system level, 0640 (`REQ-relay-103`) |
 | users and keys file | `~/.peers/relay-users.yaml` | `/etc/peers/relay-users.yaml` | as the configuration file |
-| data directory | `~/.peers/relay/` | `/var/lib/peers-relay/` | the account, or root at system level; 0700 |
+| data directory | `~/.peers/relay/` | `/var/lib/peers-relay/` | the account at user level; the relay account with the relay group at system level; 0700 |
 | lock file | `<runtime dir>/relay.lock` | `/run/peers-relay/relay.lock` (`/var/lib/peers-relay/run/relay.lock` on macOS) | the service's account; 0600 |
 | status record file | `<runtime dir>/relay-status.json` | `/run/peers-relay/relay-status.json` (`/var/lib/peers-relay/run/relay-status.json` on macOS) | the service's account; 0600 |
 
-`<runtime dir>` is the account's runtime directory as the Broker resolves it (`/tmp/peers-<uid>` or its fallback). The data directory holds the files the relay generates: `<data dir>/tls/key.pem` and `<data dir>/tls/cert.pem`, mode 0600, in `self_signed` mode only, and `<data dir>/dialer-tag.key`, 32 bytes, mode 0600; removing the last changes every dialer tag. It also holds the usage file and its backup; the directory is the service's own, removed with its data by `peers uninstall --purge`. A relay that holds as root uses the version 1 system lock and status paths, `/run/peers/relay.lock` and `/run/peers/relay-status.json` on Linux and their `/var/run` counterparts on macOS, defined apart from `PathsFor` so that a later system-level path change does not move them. A system-level relay runs as root (`REQ-broker-config-089`), so the certificate and key files it names may be root's alone; a user-level relay reads them as its account.
+`<runtime dir>` is the account's runtime directory as the Broker resolves it (`/tmp/peers-<uid>` or its fallback). The data directory holds the files the relay generates: `<data dir>/tls/key.pem` and `<data dir>/tls/cert.pem`, mode 0600, in `self_signed` mode only, and `<data dir>/dialer-tag.key`, 32 bytes, mode 0600; removing the last changes every dialer tag. It also holds the usage file and its backup; the directory is the service's own, removed with its data by `peers uninstall --purge`. A relay that holds as root uses the version 1 system lock and status paths, `/run/peers/relay.lock` and `/run/peers/relay-status.json` on Linux and their `/var/run` counterparts on macOS, defined apart from `PathsFor` so that a later system-level path change does not move them; a relay holding as the relay account uses its configured paths. A system-level relay runs as the relay account (`REQ-broker-config-089`), so a certificate and key it names must be readable by that account; a user-level relay reads them as its account.
 
 #### Usage File
 
@@ -177,7 +182,7 @@ At start the relay loads `usage.json` and, only when that file is missing, unrea
 
 A file check accepts only a regular file, opened without following a symbolic link, owned by the required account and, where the rule sets them, with the required group and mode. An owner and mode check also refuses a file whose access control list grants more, and a file without the attribute passes that part. On macOS only root may read the `com.apple.system.Security` attribute: a process that is not root passes the access control list part when that read fails with `EPERM` or `EACCES`, and its owner, group and mode checks still decide. An attribute of non-zero size fails at any level. When the process is root, as on Linux, a read that fails with any other error fails the check and is reported with the path and the error.
 
-At the user level the configuration file and the users and keys file are owned by the running account and grant group and others no permission (mode 0600); the data directory is owned by it and grants group and others no permission (mode 0700). At the system level the required owner of every file the relay reads is root; this unit checks only that owner, and a later unit (#244) adds the group and mode rule of a serving relay in the relay itself, and the holding state applies no group or mode rule until `relay.address` is set. A missing data directory is created with mode 0700 by the account running the relay, then checked. While the relay holds, only the owner of the configuration file is checked, and the group and mode rule applies once `relay.address` is set (`REQ-relay-060`, `REQ-relay-103`).
+At the user level the configuration file and the users and keys file are owned by the running account and grant group and others no permission (mode 0600); the data directory is owned by it and grants group and others no permission (mode 0700). At the system level the configuration and users and keys files must be owned by root with the relay account's group and mode 0640, and the data directory by the relay account with the relay group and mode 0700 (`REQ-relay-062`, `REQ-relay-103`). A missing data directory is created with mode 0700 by the account running the relay, then checked. While the relay holds, only the owner of the configuration file is checked (root at the system level), and the group and mode rule applies once `relay.address` is set (`REQ-relay-060`, `REQ-relay-103`).
 
 ### Configuration File
 
@@ -260,7 +265,7 @@ A file that does not parse or validate (no `users` mapping, a bad name, a duplic
 
 ### `peers relay`
 
-Each command edits the users and keys file of one level and talks to no process: run as root it acts on the system-level file, run as any other account on that account's user-level file (`REQ-relay-064`). No command takes a level parameter. The commands appear in the `Relay:` help group. The running relay picks the change up by watching the file.
+Each command edits the users and keys file of one level and talks to no process: run as root or as the relay account it acts on the system-level file, which only root can change; run as any other account on that account's user-level file (`REQ-relay-064`). No command takes a level parameter. The commands appear in the `Relay:` help group. The running relay picks the change up by watching the file.
 
 `key issue`, `key revoke`, `user disable`, `user enable`, `user remove` and `user add --issue-key` also read the level's status record file and wait until the running relay has adopted the written content, so the change is in effect when the command returns (`REQ-relay-039`). The wait ends as adopted when `users_digest` equals the written digest, or equals the digest of the users file on disk while that file holds the change: an issued key's hash present and not revoked, a revoked key id marked revoked or absent, a user present and disabled or enabled, a user absent, or a new user and its key present. A missing record, a record whose pid is no longer alive, or a record that carries the warning `address_not_set` ends it as no relay running. The wait is bounded by 10 seconds; when it is not confirmed, the command's context ends, or the status record cannot be read, the lines before the adoption line still go to standard output and the command exits 1 with the failure text below, using `the relay did not adopt the file: <users_error>` as the reason when the record carries `users_error`. A confirmed wait prints one more line: that the running relay adopted the change and what holds now, or that no relay runs and the change takes effect when one starts. `key issue` and `user add --issue-key` are the only commands whose output contains a key, and standard error never holds one.
 
@@ -359,7 +364,7 @@ It carries no key, key id, key hash, token, rendezvous id or fingerprint; relay 
 
 The `warnings` list carries four codes of these fields. `memory_caps` carries the memory check's message (Memory Check). `connection_caps` says `relay.max_relayed_connections and relay.max_unauthenticated may together exceed relay.max_connections: relayed connections may be refused relay_full with limit max_connections before relay.max_relayed_connections is reached`. `usage_restored` says `usage counters continued from the backup saved at <saved_at>: the saved usage could not be read (<reason>)`, and `usage_reset` says `usage counters restarted from zero: the saved usage could not be loaded (<reason>)`.
 
-`ReadStatus` opens the record without following a symbolic link, accepts only a regular file owned by the account running the command, granting group and others no write permission and no larger than 16 MiB, then decodes it; unknown fields are ignored and missing ones read as zero. A missing file returns an error for which `errors.Is(err, fs.ErrNotExist)` holds. A refused check or a decode failure returns an error naming the path and the condition and never quoting the content. `ReadV1SystemStatus` reads a record at the version 1 system path with the same checks, except that the required owner is root whatever account runs the command, because a relay holding as root writes it.
+`ReadStatus` opens the record without following a symbolic link, accepts only a regular file owned by the account running the command, or by the relay account for a record at the system path, granting group and others no write permission and no larger than 16 MiB, then decodes it; unknown fields are ignored and missing ones read as zero. A missing file returns an error for which `errors.Is(err, fs.ErrNotExist)` holds. A refused check or a decode failure returns an error naming the path and the condition and never quoting the content. `ReadV1SystemStatus` reads a record at the version 1 system path with the same checks, except that the required owner is root whatever account runs the command, because a relay holding as root writes it.
 
 The fields the record shares with the version 1 record keep their names and JSON types (`pid`, `version`, `available_version`, `level`, `started_at`, `updated_at`, `listen`, `users`, `keys`, `users_digest`, `registrations`, `relayed_connections`, `throttled_connections`), so a version 1 reader decodes a version 2 record.
 

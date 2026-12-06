@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/wangzw/peers/internal/accountdb"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/relayserver"
@@ -79,6 +80,9 @@ type program struct {
 	usersPath  string
 	listen     string
 	mode       relayserver.Mode
+	// fileRule is the rule a serving relay checks its configuration and users
+	// files against, and which the watchers recheck them with.
+	fileRule fileRule
 
 	plainHTTPExposed bool
 
@@ -254,6 +258,11 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		return failStart(log, err)
 	}
+	// A system-level relay serves as the relay account, never as root; only a
+	// relay that holds without relay.address may run as root.
+	if !sc.hold && geteuid() == 0 {
+		return failStart(log, rootRefusal())
+	}
 	if sc.hold {
 		return runHolding(ctx, opts, sc, log)
 	}
@@ -379,8 +388,22 @@ func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Lis
 	euid := geteuid()
 	level := levelFor(paths, euid)
 
-	if err := checkPaths(level, euid, paths); err != nil {
+	fileRule := fileRuleFor(level, euid)
+	dirRule := dirRuleFor(level, euid)
+	if level == LevelSystem {
+		systemFile, systemDir, err := systemRelayRules()
+		if err != nil {
+			return nil, nil, err
+		}
+		fileRule, dirRule = systemFile, systemDir
+	}
+	if err := checkPaths(fileRule, dirRule, paths); err != nil {
 		return nil, nil, err
+	}
+	if level == LevelSystem {
+		if err := ensureRuntimeDir(paths); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	lock, err := acquireRelayLock(paths.LockFile)
@@ -388,7 +411,7 @@ func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Lis
 		return nil, nil, err
 	}
 
-	users, err := loadUsersChecked(paths.UsersFile, fileRuleFor(level, euid))
+	users, err := loadUsersChecked(paths.UsersFile, fileRule)
 	if err != nil {
 		lock.release()
 		return nil, nil, usersFileError(paths.UsersFile, err)
@@ -406,6 +429,7 @@ func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Lis
 		usersPath:      paths.UsersFile,
 		mode:           cfg.tls,
 		startCfg:       cfg,
+		fileRule:       fileRule,
 		loggedWarnings: make(map[string]string),
 	}
 	prog.cfg.Store(&cfg)
@@ -477,7 +501,10 @@ func runHolding(ctx context.Context, opts Options, sc startConfig, log *slog.Log
 	level := levelFor(paths, euid)
 
 	lockPath, statusPath := paths.LockFile, paths.StatusFile
-	if level == LevelSystem {
+	// Only a hold as effective user id 0 writes the version 1 system paths. A
+	// relay account is the system level too, but it holds under the configured
+	// paths the installation gave it.
+	if euid == 0 {
 		lockPath, statusPath = v1SystemLockFile(), V1SystemStatusFile()
 	}
 	lock, err := acquireRelayLock(lockPath)
@@ -516,6 +543,8 @@ func holdingWarnings(sc startConfig, paths Paths, level Level, euid int) []Warni
 		} else {
 			_ = f.Close()
 		}
+	} else {
+		groupMode = systemHoldingGroupMode(paths.ConfigFile)
 	}
 	warnings := []Warning{{
 		Code:    "address_not_set",
@@ -566,11 +595,11 @@ func (p *program) releaseLock() {
 	}
 }
 
-// checkPaths checks the group and mode of the configuration and users files and
-// the owner and mode of the data directory.
-func checkPaths(level Level, euid int, paths Paths) error {
+// checkPaths checks the configuration and users files and the data directory
+// against the rules of the level.
+func checkPaths(fileRule fileRule, dirRule dirRule, paths Paths) error {
 	for _, path := range []string{paths.ConfigFile, paths.UsersFile} {
-		f, err := openAndCheck(path, fileRuleFor(level, euid))
+		f, err := openAndCheck(path, fileRule)
 		if err != nil {
 			return err
 		}
@@ -579,7 +608,95 @@ func checkPaths(level Level, euid int, paths Paths) error {
 	if err := ensureDataDir(paths.DataDir); err != nil {
 		return err
 	}
-	return checkDataDir(paths.DataDir, dirRuleFor(level, euid))
+	return checkDataDir(paths.DataDir, dirRule)
+}
+
+// ensureRuntimeDir creates the system-level runtime directory on macOS, which
+// keeps it under the data directory because the system clears /var/run at boot.
+// On Linux the service manager creates it, and a missing one fails the start.
+func ensureRuntimeDir(paths Paths) error {
+	if goos != "darwin" {
+		return nil
+	}
+	dir := filepath.Dir(paths.LockFile)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("cannot create the relay runtime directory %s: %w", dir, err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("cannot set the mode of the relay runtime directory %s: %w", dir, err)
+	}
+	return nil
+}
+
+// fileRuleFor returns the owner-only rule a relay that holds checks its files
+// against, and the rule a user-level relay uses. A serving system-level relay
+// uses systemRelayRules.
+func fileRuleFor(level Level, euid int) fileRule {
+	if level == LevelSystem {
+		return fileRule{Level: LevelSystem, UID: 0, User: "root", OwnerOnly: true}
+	}
+	return fileRule{Level: LevelUser, UID: uint32(euid), User: strconv.Itoa(euid)}
+}
+
+// dirRuleFor returns the rule the data directory of the level must satisfy.
+func dirRuleFor(level Level, euid int) dirRule {
+	if level == LevelSystem {
+		return dirRule{Level: LevelSystem, UID: 0, User: "root"}
+	}
+	return dirRule{Level: LevelUser, UID: uint32(euid), User: strconv.Itoa(euid)}
+}
+
+// lookupRelayAccountRule returns the relay account's user id and its group's
+// group id. Tests replace it.
+var lookupRelayAccountRule = func() (uid, gid uint32, err error) {
+	user, group := Account()
+	u, err := accountdb.LookupName(user)
+	if err != nil {
+		return 0, 0, fmt.Errorf("cannot look up the relay account %q: %w", user, err)
+	}
+	gid, err = accountdb.LookupGroup(group)
+	if err != nil {
+		return 0, 0, fmt.Errorf("cannot look up the relay group %q: %w", group, err)
+	}
+	return u.UID, gid, nil
+}
+
+// systemRelayRules returns the rules a serving system-level relay applies: its
+// two files owned by root with the relay group and mode 0640, and its data
+// directory owned by the relay account with the relay group and mode 0700.
+func systemRelayRules() (fileRule, dirRule, error) {
+	uid, gid, err := lookupRelayAccountRule()
+	if err != nil {
+		return fileRule{}, dirRule{}, err
+	}
+	user, group := Account()
+	return fileRule{Level: LevelSystem, UID: 0, User: "root", GID: gid, Group: group, HasGroup: true},
+		dirRule{Level: LevelSystem, UID: uid, User: user, GID: gid, Group: group, HasGroup: true}, nil
+}
+
+// systemHoldingGroupMode reports what the full system-level rule would refuse
+// in the configuration file a relay holds under, naming the relay group and
+// mode it needs once relay.address is set. A missing relay account or group
+// still names the group, so the warning says what to create.
+func systemHoldingGroupMode(configPath string) string {
+	_, gid, err := lookupRelayAccountRule()
+	if err != nil {
+		gid = ^uint32(0)
+	}
+	_, group := Account()
+	rule := fileRule{Level: LevelSystem, UID: 0, User: "root", GID: gid, Group: group, HasGroup: true}
+	f, err := openAndCheck(configPath, rule)
+	if err != nil {
+		return err.Error()
+	}
+	_ = f.Close()
+	return ""
+}
+
+// rootRefusal returns the refusal of a serving run as root.
+func rootRefusal() error {
+	user, _ := Account()
+	return fmt.Errorf("a system-level relay runs as account %s; start the service with sudo peers service start --relay, or run it in the foreground with sudo -u %s peers service run --relay", user, user)
 }
 
 // ensureDataDir creates the data directory with mode 0700 when it is missing.
@@ -601,23 +718,6 @@ func ensureDataDir(path string) error {
 		return fmt.Errorf("cannot set the mode of the data directory %s: %w", path, err)
 	}
 	return nil
-}
-
-// fileRuleFor returns the rule a relay file of the level must satisfy. System
-// level checks the owner only in this unit.
-func fileRuleFor(level Level, euid int) fileRule {
-	if level == LevelSystem {
-		return fileRule{Level: LevelSystem, UID: 0, User: "root", OwnerOnly: true}
-	}
-	return fileRule{Level: LevelUser, UID: uint32(euid), User: strconv.Itoa(euid)}
-}
-
-// dirRuleFor returns the rule the data directory of the level must satisfy.
-func dirRuleFor(level Level, euid int) dirRule {
-	if level == LevelSystem {
-		return dirRule{Level: LevelSystem, UID: 0, User: "root"}
-	}
-	return dirRule{Level: LevelUser, UID: uint32(euid), User: strconv.Itoa(euid)}
 }
 
 // loadUsersChecked checks the users and keys file against rule and loads it

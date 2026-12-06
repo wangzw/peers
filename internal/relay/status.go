@@ -266,12 +266,65 @@ type Status struct {
 // never quotes the file's content. A missing file returns an error for which
 // errors.Is(err, fs.ErrNotExist) holds. Unknown fields are ignored.
 func ReadStatus(path string) (Status, error) {
-	return readStatusOwnedBy(path, uint32(os.Geteuid()), false)
+	owner, ownerText, err := statusRecordOwner(path)
+	if err != nil {
+		return Status{}, err
+	}
+	return readStatusOwnedBy(path, owner, ownerText)
+}
+
+// statusRecordOwner returns the account a status record at path must belong to:
+// the relay account for a system-level record, because the relay writes it as
+// that account, and the account reading it otherwise. Tests replace it.
+var statusRecordOwner = func(path string) (uint32, string, error) {
+	if isSystemStatusPath(path) {
+		uid, _, err := lookupRelayAccountRule()
+		if err != nil {
+			return 0, "", err
+		}
+		user, _ := Account()
+		return uid, "the relay account " + user, nil
+	}
+	euid := uint32(os.Geteuid())
+	return euid, fmt.Sprintf("the account reading it (%d)", euid), nil
+}
+
+// isSystemStatusPath reports whether path is a serving system-level relay's
+// status record.
+func isSystemStatusPath(path string) bool {
+	dir := "/run/peers-relay"
+	if goos == "darwin" {
+		dir = "/var/lib/peers-relay/run"
+	}
+	return path == filepath.Join(dir, "relay-status.json")
+}
+
+// usageRecordOwner returns the account a usage record at path must belong to:
+// the relay account for a record in the system-level relay's data directory,
+// because the relay writes it as that account, and the account reading it
+// otherwise. Tests replace it.
+var usageRecordOwner = func(path string) (uint32, string, error) {
+	if isSystemRelayDataPath(path) {
+		uid, _, err := lookupRelayAccountRule()
+		if err != nil {
+			return 0, "", err
+		}
+		user, _ := Account()
+		return uid, "the relay account " + user, nil
+	}
+	euid := uint32(os.Geteuid())
+	return euid, fmt.Sprintf("the account reading it (%d)", euid), nil
+}
+
+// isSystemRelayDataPath reports whether path lies in a serving system-level
+// relay's data directory.
+func isSystemRelayDataPath(path string) bool {
+	return strings.HasPrefix(filepath.Clean(path), "/var/lib/peers-relay/")
 }
 
 // readStatusOwnedBy opens and decodes the record at path, requiring a regular
-// file owned by owner. ownerIsRoot names the owner as root in a refusal.
-func readStatusOwnedBy(path string, owner uint32, ownerIsRoot bool) (Status, error) {
+// file owned by owner. ownerText names the required owner in a refusal.
+func readStatusOwnedBy(path string, owner uint32, ownerText string) (Status, error) {
 	f, info, err := openOwned(path, owner, func(problem openProblem, info os.FileInfo, uid uint32) error {
 		switch problem {
 		case openSymlinkRefused:
@@ -279,10 +332,7 @@ func readStatusOwnedBy(path string, owner uint32, ownerIsRoot bool) (Status, err
 		case openNotRegularRefused:
 			return fmt.Errorf("%s is not a regular file; the status record must be a regular file", path)
 		default:
-			if ownerIsRoot {
-				return fmt.Errorf("%s is owned by user %d, not by root; the status record must be owned by root", path, uid)
-			}
-			return fmt.Errorf("%s is owned by user %d, not by the account reading it (%d); the status record must be owned by the account that reads it", path, uid, owner)
+			return fmt.Errorf("%s is owned by user %d, not by %s; the status record must be owned by %s", path, uid, ownerText, ownerText)
 		}
 	})
 	if err != nil {
@@ -314,17 +364,20 @@ func readStatusOwnedBy(path string, owner uint32, ownerIsRoot bool) (Status, err
 // as root, or a relay of relay protocol version 1 at the system level, writes
 // it.
 func ReadV1SystemStatus(path string) (Status, error) {
-	return readStatusOwnedBy(path, 0, true)
+	return readStatusOwnedBy(path, 0, "root")
 }
 
 // readCheckedFile reads a relay record file at path with the checks the status
 // record and the usage file share: no symbolic link is followed, the file is a
-// regular file owned by the account reading it, granting group and others no
-// write permission and no larger than maxSize. kind names the file in a
-// refusal, which never quotes the content. A missing file returns an error for
-// which errors.Is(err, fs.ErrNotExist) holds.
+// regular file of the required owner, granting group and others no write
+// permission and no larger than maxSize. kind names the file in a refusal,
+// which never quotes the content. A missing file returns an error for which
+// errors.Is(err, fs.ErrNotExist) holds.
 func readCheckedFile(path, kind string, maxSize int64) ([]byte, error) {
-	owner := uint32(os.Geteuid())
+	owner, ownerText, err := usageRecordOwner(path)
+	if err != nil {
+		return nil, err
+	}
 	f, info, err := openOwned(path, owner, func(problem openProblem, info os.FileInfo, uid uint32) error {
 		switch problem {
 		case openSymlinkRefused:
@@ -332,7 +385,7 @@ func readCheckedFile(path, kind string, maxSize int64) ([]byte, error) {
 		case openNotRegularRefused:
 			return fmt.Errorf("%s is not a regular file; the %s must be a regular file", path, kind)
 		default:
-			return fmt.Errorf("%s is owned by user %d, not by the account reading it (%d); the %s must be owned by the account that reads it", path, uid, owner, kind)
+			return fmt.Errorf("%s is owned by user %d, not by %s; the %s must be owned by %s", path, uid, ownerText, kind, ownerText)
 		}
 	})
 	if err != nil {
@@ -357,11 +410,11 @@ func readCheckedFile(path, kind string, maxSize int64) ([]byte, error) {
 
 // ReadUsage reads the usage file at path. It opens the file without following
 // a symbolic link and accepts only a regular file owned by the account running
-// the command, granting group and others no write permission and no larger than
-// 16 MiB; a refusal names the path and the condition and never quotes the
-// file's content. A missing file returns an error for which
-// errors.Is(err, fs.ErrNotExist) holds. The counters are the persisted ones,
-// with the held counts zero.
+// the command, or by the relay account for a file in the system data directory,
+// granting group and others no write permission and no larger than 16 MiB; a
+// refusal names the path and the condition and never quotes the file's content.
+// A missing file returns an error for which errors.Is(err, fs.ErrNotExist)
+// holds. The counters are the persisted ones, with the held counts zero.
 func ReadUsage(path string) (SavedUsage, error) {
 	data, err := readCheckedFile(path, "usage file", usageMaxSize)
 	if err != nil {
