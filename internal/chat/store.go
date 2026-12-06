@@ -442,25 +442,37 @@ func removeLeftovers(chatDir string) {
 	}
 }
 
-// lockRun takes a session's run.lock exclusively for Resume, retrying briefly
-// because a List probe holds the same lock shared for the moment of its probe
-// while a running session holds it exclusively for its whole life.
+// lockRun takes a session's run.lock exclusively for Resume. A running
+// session holds the lock exclusively and a List probe holds it shared for the
+// moment of its probe. When the exclusive attempt finds the lock held, a
+// shared attempt tells the two apart: it succeeds while only a probe holds the
+// lock, so Resume keeps retrying until the probe releases it, and it fails
+// while a program holds the session, which Resume reports as running.
 func lockRun(dir string) (*fileLock, error) {
-	const attempts = 5
 	const pause = 10 * time.Millisecond
-	var err error
-	for i := 0; i < attempts; i++ {
-		var lock *fileLock
-		lock, err = tryLockRun(dir)
+	deadline := time.Now().Add(lockWait)
+	for {
+		lock, err := tryLockRun(dir)
 		if err == nil || !errors.Is(err, errLocked) {
 			return lock, err
 		}
-		if i < attempts-1 {
-			time.Sleep(pause)
+		probe, probeErr := trySharedRun(dir)
+		if errors.Is(probeErr, errLocked) {
+			return nil, errLocked
 		}
+		if probeErr != nil {
+			return nil, probeErr
+		}
+		_ = probe.release()
+		if time.Now().After(deadline) {
+			return nil, errLockBusy
+		}
+		time.Sleep(pause)
 	}
-	return nil, err
 }
+
+// lockWait bounds how long Resume waits for a List probe to release run.lock.
+var lockWait = time.Second
 
 // probeHold, when set, pauses a List probe between taking run.lock and
 // releasing it, so a test can run another operation against a session that is

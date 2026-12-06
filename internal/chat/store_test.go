@@ -758,6 +758,83 @@ func TestDeleteDuringListProbe(t *testing.T) {
 	}
 }
 
+// TestResumeDuringListProbe checks that Resume succeeds while a List probe
+// holds run.lock shared. The probe is paused through probeHold long enough
+// that Resume cannot take the lock exclusively until the probe releases it, so
+// Resume must wait for the probe instead of reporting the session as running.
+func TestResumeDuringListProbe(t *testing.T) {
+	s := openTestStore(t)
+	r := mustCreate(t, s, "alice", nil)
+	closeRunning(t, r)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	probeHold = func(string) {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+	defer func() { probeHold = nil }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.List()
+	}()
+
+	<-entered
+	hold := time.AfterFunc(200*time.Millisecond, func() { close(release) })
+	defer hold.Stop()
+
+	resumed, err := s.Resume("alice")
+	<-done
+	if err != nil {
+		t.Fatalf("Resume during a List probe = %v, want success", err)
+	}
+	closeRunning(t, resumed)
+}
+
+// TestResumeLockBusy checks that a List probe holding run.lock for the whole
+// wait makes Resume fail with a storage error, not report the session as
+// running.
+func TestResumeLockBusy(t *testing.T) {
+	s := openTestStore(t)
+	r := mustCreate(t, s, "alice", nil)
+	closeRunning(t, r)
+
+	oldWait := lockWait
+	lockWait = 50 * time.Millisecond
+	defer func() { lockWait = oldWait }()
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	probeHold = func(string) {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+	defer func() { probeHold = nil }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.List()
+	}()
+
+	<-entered
+	_, err := s.Resume("alice")
+	close(release)
+	<-done
+	want := `cannot resume chat session "alice": another process is still listing the session; try again`
+	if err == nil || !errors.Is(err, errLockBusy) || err.Error() != want {
+		t.Fatalf("Resume while a List probe holds run.lock for the whole wait = %v, want %q", err, want)
+	}
+}
+
 // TestResumeConcurrentList checks that Resume never reports a session that no
 // program holds as running while List probes it.
 func TestResumeConcurrentList(t *testing.T) {
