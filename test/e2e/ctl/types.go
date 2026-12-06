@@ -588,6 +588,9 @@ type RelayProbeRequest struct {
 	TrustSelfSigned bool `json:"trust_self_signed,omitempty"`
 	// NoALPN offers no ALPN protocol.
 	NoALPN bool `json:"no_alpn,omitempty"`
+	// ALPN lists the protocols the probe offers, in preference order; empty
+	// offers http/1.1. NoALPN overrides it.
+	ALPN []string `json:"alpn,omitempty"`
 	// APIKey authenticates the request the probe sends; empty sends GET
 	// /v2/info, a key with no DialID sends GET /v2/me.
 	APIKey string `json:"api_key,omitempty"`

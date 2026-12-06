@@ -563,6 +563,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			RootCAsPEM:      req.RootCAsPEM,
 			TrustSelfSigned: req.TrustSelfSigned,
 			NoALPN:          req.NoALPN,
+			ALPN:            req.ALPN,
 			APIKey:          req.APIKey,
 			DialID:          req.DialID,
 			Timeout:         time.Duration(req.TimeoutMS) * time.Millisecond,

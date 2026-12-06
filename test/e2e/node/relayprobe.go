@@ -54,8 +54,12 @@ type RelayProbeSpec struct {
 	// signature by its own key, is within its validity period and names
 	// ServerName or the host of Addr. The chain is verified first.
 	TrustSelfSigned bool
-	// NoALPN offers no ALPN protocol; otherwise the probe offers http/1.1.
+	// NoALPN offers no ALPN protocol; otherwise the probe offers ALPN, or
+	// http/1.1 when ALPN is empty.
 	NoALPN bool
+	// ALPN lists the protocols the probe offers, in preference order; empty
+	// offers http/1.1. NoALPN overrides it.
+	ALPN []string
 	// APIKey authenticates the request the probe sends. Empty sends GET
 	// /v2/info; a key with no DialID sends GET /v2/me instead.
 	APIKey string
@@ -151,7 +155,11 @@ func probeRelay(ctx context.Context, spec RelayProbeSpec, trustDir string, dial 
 func relayProbeTLSConfig(spec RelayProbeSpec, trustDir string) (*tls.Config, error) {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13}
 	if !spec.NoALPN {
-		cfg.NextProtos = []string{"http/1.1"}
+		if len(spec.ALPN) > 0 {
+			cfg.NextProtos = append([]string(nil), spec.ALPN...)
+		} else {
+			cfg.NextProtos = []string{"http/1.1"}
+		}
 	}
 	serverName := spec.ServerName
 	if serverName == "" {

@@ -527,6 +527,48 @@ func TestRelayProbeNoALPN(t *testing.T) {
 	}
 }
 
+// TestRelayProbeOffersChosenALPN checks that ALPN offers the listed protocols in
+// order and reports the protocol the relay actually negotiated.
+func TestRelayProbeOffersChosenALPN(t *testing.T) {
+	addr, caPEM, _ := startRelayProbeCA(t)
+
+	t.Run("a shared protocol", func(t *testing.T) {
+		result, err := ProbeRelay(context.Background(), RelayProbeSpec{
+			Addr:       addr,
+			RootCAsPEM: caPEM,
+			ALPN:       []string{"h2", "http/1.1"},
+			Timeout:    5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("ProbeRelay: %v", err)
+		}
+		if result.HandshakeErr != "" {
+			t.Fatalf("handshake error: %s", result.HandshakeErr)
+		}
+		if result.ALPN != "http/1.1" {
+			t.Errorf("ALPN = %q, want http/1.1 (the relay's protocol)", result.ALPN)
+		}
+	})
+
+	t.Run("no shared protocol", func(t *testing.T) {
+		result, err := ProbeRelay(context.Background(), RelayProbeSpec{
+			Addr:       addr,
+			RootCAsPEM: caPEM,
+			ALPN:       []string{"h2"},
+			Timeout:    5 * time.Second,
+		})
+		if err != nil {
+			t.Fatalf("ProbeRelay: %v", err)
+		}
+		if result.HandshakeErr == "" && result.ALPN == "h2" {
+			t.Errorf("the relay negotiated h2, which it does not offer (ALPN %q)", result.ALPN)
+		}
+		if result.ALPN != "" && result.ALPN != "http/1.1" {
+			t.Errorf("ALPN = %q, want none or http/1.1", result.ALPN)
+		}
+	})
+}
+
 // TestRelayProbeMe checks that a key without a dial sends GET /v2/me and
 // reports the relay user, key id and address, and that an error answer reports
 // its code, status and retry advice.
