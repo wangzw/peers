@@ -173,13 +173,17 @@ func (c *dataConn) Write(p []byte) (int, error) {
 }
 
 // Close sends a close frame with 1000, waits at most one second for the relay's
-// close frame or the end of the connection, and closes TCP.
+// close frame or the end of the connection, and closes TCP. It sets the TCP
+// deadlines first, so a concurrent Write blocked on a relay that stopped
+// reading fails and releases the write lock.
 func (c *dataConn) Close() error {
 	c.closeOnce.Do(func() {
+		deadline := time.Now().Add(time.Second)
+		_ = c.tcp.SetWriteDeadline(deadline)
+		_ = c.tcp.SetReadDeadline(deadline)
 		_ = c.ws.WriteClose(uint16(relayproto.CloseNormal), "")
 		// The deadline ends a pending Read and the drain below within one
 		// second, whether or not the relay answers.
-		_ = c.tcp.SetReadDeadline(time.Now().Add(time.Second))
 		c.readMu.Lock()
 		for {
 			frame, err := c.ws.NextFrame(c.readBuf)

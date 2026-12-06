@@ -73,6 +73,7 @@ func refusalError(entry config.RelayEntry, obj relayproto.ErrorObject, facts *Re
 		Code:       string(obj.Code),
 		RetryAfter: retryWait(obj),
 		statedRaw:  rawStatedWait(obj),
+		message:    logMessage(obj.Message),
 	}
 	if facts != nil && facts.Canonical != "" && facts.Canonical != entry.Address {
 		e.Canonical = facts.Canonical
@@ -96,6 +97,9 @@ func refusalError(entry config.RelayEntry, obj relayproto.ErrorObject, facts *Re
 		if obj.ResetsAt != nil {
 			e.ResetsAt = *obj.ResetsAt
 		}
+	case relayproto.CodeRateLimited:
+		e.Reason = Unreachable
+		e.sentence = "the relay is rate limiting this key"
 	case relayproto.CodeRelayFull:
 		e.Reason = RelayFull
 	case relayproto.CodeTargetNotRegistered:

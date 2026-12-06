@@ -31,13 +31,16 @@ type pendingAccept struct {
 // full or no endpoint is usable, and otherwise accepts it and hands the data
 // connection over.
 func (r *record) onDial(ev relayproto.Dial) {
+	if r.isHalted() || r.isStopping() {
+		return
+	}
 	if r.acceptBudgetFull(ev.DialerTag) {
-		r.handleAcceptFailure(r.decline(ev.DialID, relayproto.DeclineBusy))
+		go func() { r.handleAcceptFailure(r.decline(ev.DialID, relayproto.DeclineBusy)) }()
 		return
 	}
 	if _, ok := usableEndpoint(ev.Endpoints, r.entry.Address); !ok {
 		r.logWarn("dial_unsupported", "relay "+r.entry.Name+": declined a dial because no supported data-plane protocol is offered")
-		r.handleAcceptFailure(r.decline(ev.DialID, relayproto.DeclineUnsupportedProtocol))
+		go func() { r.handleAcceptFailure(r.decline(ev.DialID, relayproto.DeclineUnsupportedProtocol)) }()
 		return
 	}
 	ctx, ok := r.reserveAccept(ev)
@@ -45,7 +48,17 @@ func (r *record) onDial(ev relayproto.Dial) {
 		r.handleAcceptFailure(r.decline(ev.DialID, relayproto.DeclineBusy))
 		return
 	}
-	go r.acceptDial(ctx, ev)
+	go func() {
+		defer r.acceptWG.Done()
+		r.acceptDial(ctx, ev)
+	}()
+}
+
+// isStopping reports whether the record is shutting down.
+func (r *record) isStopping() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.stopping
 }
 
 // acceptBudgetFull reports whether a dial with the tag is over a budget.
@@ -56,17 +69,25 @@ func (r *record) acceptBudgetFull(tag string) bool {
 }
 
 // reserveAccept counts one accept in flight and returns its context, or reports
-// that a budget filled in the meantime.
+// that a budget filled in the meantime or the id is already pending.
 func (r *record) reserveAccept(ev relayproto.Dial) (context.Context, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.stopping {
+		return nil, false
+	}
+	if _, dup := r.pendingAccepts[ev.DialID]; dup {
+		return nil, false
+	}
 	if r.accepts >= acceptsPerRecord || r.acceptsByTag[ev.DialerTag] >= acceptsPerTag {
 		return nil, false
 	}
 	ctx, cancel := context.WithCancel(r.ctx)
 	r.accepts++
 	r.acceptsByTag[ev.DialerTag]++
+	r.acceptContexts++
 	r.pendingAccepts[ev.DialID] = &pendingAccept{cancel: cancel}
+	r.acceptWG.Add(1)
 	return ctx, true
 }
 
@@ -88,11 +109,12 @@ func (r *record) acceptDial(ctx context.Context, ev relayproto.Dial) {
 	}
 	select {
 	case <-ctx.Done():
+		// A dial_cancelled before the handoff drops the connection.
 		_ = conn.Close()
 		return
 	default:
 	}
-	r.client.onAccepted(conn)
+	r.client.deliverAccepted(conn)
 }
 
 // accept posts the accept request and decodes its answer.
@@ -140,11 +162,13 @@ func (r *record) decline(id string, reason relayproto.DeclineReason) *Error {
 	return nil
 }
 
-// releaseAccept gives back one accept's budget and forgets it.
+// releaseAccept gives back one accept's budget, cancels its context and
+// forgets it.
 func (r *record) releaseAccept(ev relayproto.Dial) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, ok := r.pendingAccepts[ev.DialID]; !ok {
+	p := r.pendingAccepts[ev.DialID]
+	if p == nil {
+		r.mu.Unlock()
 		return
 	}
 	delete(r.pendingAccepts, ev.DialID)
@@ -156,6 +180,11 @@ func (r *record) releaseAccept(ev relayproto.Dial) {
 	} else {
 		r.acceptsByTag[ev.DialerTag] = n - 1
 	}
+	if r.acceptContexts > 0 {
+		r.acceptContexts--
+	}
+	r.mu.Unlock()
+	p.cancel()
 }
 
 // cancelAccept cancels an accept that has not yet opened its data connection.
@@ -174,6 +203,7 @@ func (r *record) handleAcceptFailure(err *Error) {
 	if err == nil {
 		return
 	}
+	r.logRelayMessage(err)
 	if err.Reason == KeyRejected {
 		r.haltKey(err)
 		return

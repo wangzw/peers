@@ -90,7 +90,7 @@ func runPurposeChild(t *testing.T) {
 		t.Fatal("the test authority PEM holds no certificate")
 	}
 	entry := config.RelayEntry{Name: "relay", Address: address}
-	clients := newHTTPClients(entry, roots, "purpose-test")
+	clients := newHTTPClients(entry, roots, "purpose-test", 5*time.Second)
 
 	req, err := http.NewRequest(http.MethodGet, "https://"+address+relayproto.PathMe, nil)
 	if err != nil {

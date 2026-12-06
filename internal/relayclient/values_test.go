@@ -195,7 +195,7 @@ func TestRefusalCodes(t *testing.T) {
 			code:       "rate_limited",
 			obj:        map[string]any{"code": "rate_limited", "retry_after_ms": 2000},
 			wantReason: Unreachable,
-			wantText:   "relay unreachable: relay home (" + testRelay + "): protocol error (rate_limited)",
+			wantText:   "relay unreachable: relay home (" + testRelay + "): the relay is rate limiting this key",
 		},
 		{
 			code:       "unsupported_version",
@@ -465,12 +465,12 @@ func TestFailureDetail(t *testing.T) {
 		{
 			name: "unreachable",
 			err:  &Error{Reason: Unreachable, Name: "home", Relay: testRelay, Cause: errors.New("connection refused")},
-			want: "relay unreachable: connection refused",
+			want: "relay unreachable: the connection to the relay failed",
 		},
 		{
 			name: "certificate",
 			err:  &Error{Reason: CertificateUnverified, Name: "home", Relay: testRelay, Cause: errors.New("the certificate does not name this host")},
-			want: "relay certificate could not be verified: the certificate does not name this host",
+			want: "relay certificate could not be verified: the certificate could not be verified",
 		},
 		{
 			name: "key revoked",
@@ -562,7 +562,7 @@ func TestRegistrationOffDetails(t *testing.T) {
 		t.Errorf("dialWaitDetail() = %q, want %q", got, want)
 	}
 	dialErr := &Error{Reason: Unreachable, Name: "home", Relay: testRelay, Cause: errors.New("connection refused")}
-	if got, want := dialFailureDetail(dialErr), "the latest dial through this relay failed: relay unreachable: relay home ("+testRelay+"): connection refused"; got != want {
+	if got, want := dialFailureDetail(dialErr), "the latest dial through this relay failed: relay unreachable: relay home ("+testRelay+"): the connection to the relay failed"; got != want {
 		t.Errorf("dialFailureDetail() = %q, want %q", got, want)
 	}
 	stopped := &Error{Stopped: StoppedKeyRejected, Name: "home", Relay: testRelay, KeyRefusal: KeyRevoked}

@@ -307,6 +307,21 @@ func (r *Relay) HoldNextDialAnswer() func() {
 	return func() { once.Do(func() { close(release) }) }
 }
 
+// HoldNextAcceptAnswer holds the answer to the next accept until the returned
+// function is called.
+func (r *Relay) HoldNextAcceptAnswer() func() {
+	release := make(chan struct{})
+	r.srv.pushScript(tplAccept, &script{holdDialAnswer: release})
+	var once sync.Once
+	return func() { once.Do(func() { close(release) }) }
+}
+
+// StallNextRegistration answers the next registration with a 200 event stream
+// that sends no event and holds the stream open until the client ends it.
+func (r *Relay) StallNextRegistration() {
+	r.srv.pushScript(tplRegistrations, &script{stallStream: true})
+}
+
 // DropNextDialEvent delivers the next dial's answer but sends no dial
 // notification to the target.
 func (r *Relay) DropNextDialEvent() {

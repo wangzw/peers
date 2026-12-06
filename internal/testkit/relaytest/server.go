@@ -500,6 +500,16 @@ func (s *relayServer) serveScripted(w http.ResponseWriter, r *http.Request, sc *
 // the request body to learn the rendezvous id, so Registered and Supersede can
 // find the stream.
 func (s *relayServer) serveStream(w http.ResponseWriter, r *http.Request, sc *script, engine http.Handler) {
+	if sc != nil && sc.stallStream {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		<-r.Context().Done()
+		return
+	}
 	if sc != nil && sc.refuse != nil {
 		writeErrorBody(w, *sc.refuse)
 		return
@@ -694,6 +704,7 @@ type script struct {
 	wrongAnswer     map[string]any
 	wrongEvent      map[string]fieldValue
 	oversizeLine    int
+	stallStream     bool
 	holdDialAnswer  <-chan struct{}
 }
 
