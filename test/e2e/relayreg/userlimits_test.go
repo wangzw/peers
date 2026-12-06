@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/mcpserver"
-	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
@@ -37,7 +36,7 @@ func TestREQRelay024_RegistrationLimit(t *testing.T) {
 	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", first, true))
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", second, true))
-	waitRelayState(t, rc.broker(t, "hostB"), "home", "registering", "limit exceeded")
+	waitRelayState(t, rc.broker(t, "hostB"), "home", "registering", "relay refused: this relay user exceeded a limit")
 
 	// V is unaffected: two Brokers holding its keys register, and a dial
 	// between them is joined.
@@ -70,8 +69,11 @@ func TestREQRelay024_RelayedConnectionLimit(t *testing.T) {
 	aliceKey, _ := rn.IssueKey(t, "alice")
 	bobKey, _ := rn.IssueKey(t, "bob")
 
-	// One scripted relayed connection holds alice's single slot.
-	dialID := openScriptedRegistered(t, rc.c, "hostA", rn, "limit24target", aliceKey)
+	// One scripted relayed connection holds alice's single slot. Its target
+	// authenticates as bob: a connection whose two sides are one relay user
+	// counts twice against that user's limit (REQ-relay-094), so a self-dial
+	// could not be held under a limit of one.
+	dialID := openScriptedRegistered(t, rc.c, "hostA", rn, "limit24target", bobKey)
 	openScriptedDial(t, rc.c, "hostA", rn, aliceKey, dialID)
 
 	for _, node := range []string{"hostA", "hostB"} {
@@ -150,16 +152,16 @@ func TestREQRelay024_AttemptsPerMinute(t *testing.T) {
 			Addr: rn.Address(), APIKey: aliceKey, DialID: aliceID, Timeout: harness.EventTimeout,
 		})
 		switch probe.Answer {
-		case "joined":
+		case "ok":
 			admitted++
-		case relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT.String():
+		case "user_limit":
 			wait := probe.RetryAfter
 			if wait <= 0 {
 				wait = time.Second
 			}
 			time.Sleep(wait)
 		default:
-			t.Fatalf("an alice probe answered %q, want joined or a USER_LIMIT refusal", probe.Answer)
+			t.Fatalf("an alice probe answered %q, want ok or a user_limit refusal", probe.Answer)
 		}
 	}
 
@@ -207,7 +209,7 @@ user_limits:
 		setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", uFirst, true))
 		waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 		setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", uSecond, true))
-		waitRelayState(t, rc.broker(t, "hostB"), "home", "registering", "limit exceeded")
+		waitRelayState(t, rc.broker(t, "hostB"), "home", "registering", "relay refused: this relay user exceeded a limit")
 
 		if leg := openScriptedRegistration(t, rc.c, "hostA", rn, "vregone", vFirst); leg.Answer.Kind != "registered" {
 			t.Fatalf("V's first registration answered %q (%s), want registered", leg.Answer.Kind, leg.Answer.Reason)
@@ -216,7 +218,7 @@ user_limits:
 			t.Fatalf("V's second registration answered %q (%s), want registered", leg.Answer.Kind, leg.Answer.Reason)
 		}
 		leg := openScriptedRegistration(t, rc.c, "hostA", rn, "vregthree", vFirst)
-		if leg.Answer.Kind != "refused" || leg.Answer.Reason != relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT.String() {
+		if leg.Answer.Kind != "refused" || leg.Answer.Reason != "user_limit" {
 			t.Errorf("V's third registration answered %q (%s), want the global limit's refusal", leg.Answer.Kind, leg.Answer.Reason)
 		}
 	})
@@ -225,34 +227,45 @@ user_limits:
 		rc := startRelayCluster(t, relayClusterSpec{
 			Brokers: 2,
 			Relays:  1,
+			// The target user's own value keeps the per-target share (half of
+			// it) above V's two joined dials, so they test V's global limit
+			// rather than that share.
 			RelayConfig: map[string]string{"relay1": `limits:
   relayed_connections: 2
 user_limits:
   urel:
     relayed_connections: 1
+  wtgt:
+    relayed_connections: 8
 `},
 		})
 		rn := rc.relay(t, "relay1")
 		rn.AddUser(t, "urel")
 		rn.AddUser(t, "vrel")
+		rn.AddUser(t, "wtgt")
 		uKey, _ := rn.IssueKey(t, "urel")
 		vKey, _ := rn.IssueKey(t, "vrel")
-		waitRelayAdopted(t, rn, 2, 2)
+		wKey, _ := rn.IssueKey(t, "wtgt")
+		waitRelayAdopted(t, rn, 3, 3)
 
+		// Both dials target a third relay user, so the target side charges
+		// neither U nor V: a connection whose two sides are one relay user
+		// counts twice against that user's limit (REQ-relay-094), and a target
+		// of U or V would take a count from the side whose limit is under test.
 		uID := scriptedRendezvousID(t, rc.c, "hostA", "ureltarget", rn)
-		if leg := openScriptedRegistration(t, rc.c, "hostA", rn, "ureltarget", uKey); leg.Answer.Kind != "registered" {
+		if leg := openScriptedRegistration(t, rc.c, "hostA", rn, "ureltarget", wKey); leg.Answer.Kind != "registered" {
 			t.Fatalf("U's target registration answered %q (%s), want registered", leg.Answer.Kind, leg.Answer.Reason)
 		}
 		if leg := dialScripted(t, rc.c, "hostA", rn, uKey, uID); leg.Answer.Kind != "joined" {
 			t.Fatalf("U's first dial answered %q (%s), want joined", leg.Answer.Kind, leg.Answer.Reason)
 		}
 		leg := dialScripted(t, rc.c, "hostA", rn, uKey, uID)
-		if leg.Answer.Kind != "refused" || leg.Answer.Reason != relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT.String() {
+		if leg.Answer.Kind != "refused" || leg.Answer.Reason != "user_limit" {
 			t.Errorf("U's second dial answered %q (%s), want its own limit's refusal", leg.Answer.Kind, leg.Answer.Reason)
 		}
 
 		vID := scriptedRendezvousID(t, rc.c, "hostA", "vreltarget", rn)
-		if leg := openScriptedRegistration(t, rc.c, "hostA", rn, "vreltarget", vKey); leg.Answer.Kind != "registered" {
+		if leg := openScriptedRegistration(t, rc.c, "hostA", rn, "vreltarget", wKey); leg.Answer.Kind != "registered" {
 			t.Fatalf("V's target registration answered %q (%s), want registered", leg.Answer.Kind, leg.Answer.Reason)
 		}
 		for i := 1; i <= 2; i++ {
@@ -261,7 +274,7 @@ user_limits:
 			}
 		}
 		leg = dialScripted(t, rc.c, "hostA", rn, vKey, vID)
-		if leg.Answer.Kind != "refused" || leg.Answer.Reason != relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT.String() {
+		if leg.Answer.Kind != "refused" || leg.Answer.Reason != "user_limit" {
 			t.Errorf("V's third dial answered %q (%s), want the global limit's refusal", leg.Answer.Kind, leg.Answer.Reason)
 		}
 	})
@@ -288,7 +301,7 @@ user_limits:
 			t.Fatalf("U's first attempt answered %q (%s), want registered", leg.Answer.Kind, leg.Answer.Reason)
 		}
 		leg := openScriptedRegistration(t, rc.c, "hostA", rn, "uatttwo", uKey)
-		if leg.Answer.Kind != "refused" || leg.Answer.Reason != relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT.String() {
+		if leg.Answer.Kind != "refused" || leg.Answer.Reason != "user_limit" {
 			t.Errorf("U's second attempt answered %q (%s), want its own limit's refusal", leg.Answer.Kind, leg.Answer.Reason)
 		}
 
@@ -298,7 +311,7 @@ user_limits:
 			}
 		}
 		leg = openScriptedRegistration(t, rc.c, "hostA", rn, "vattthree", vKey)
-		if leg.Answer.Kind != "refused" || leg.Answer.Reason != relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT.String() {
+		if leg.Answer.Kind != "refused" || leg.Answer.Reason != "user_limit" {
 			t.Errorf("V's third attempt answered %q (%s), want the global limit's refusal", leg.Answer.Kind, leg.Answer.Reason)
 		}
 	})
@@ -417,7 +430,7 @@ func joinAcceptLeg(t *testing.T, c *harness.Cluster, node, regLeg string) string
 	harness.Eventually(t, harness.EventTimeout, "the join offer to be answered", func() (bool, string) {
 		events := c.RelayClientEvents(t, node, regLeg)
 		for _, event := range events.Events {
-			if event.Kind == "join_offer" && event.AcceptLeg != "" && event.AcceptErr == "" {
+			if event.Kind == "dial" && event.AcceptLeg != "" && event.AcceptErr == "" {
 				accept = event.AcceptLeg
 				return true, ""
 			}
