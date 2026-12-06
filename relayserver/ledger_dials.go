@@ -79,7 +79,12 @@ func (l *ledger) dial(req dialReq) (*reservation, refusal) {
 
 	dialer := l.user(req.dialer)
 	dl := l.limitsFor(req.dialer)
-	if dialer.relayedConnections >= dl.RelayedConnections {
+	held := dialer.relayedConnections
+	if req.target == req.dialer {
+		// The splice takes a second count of a same-user dial, so both must fit.
+		held++
+	}
+	if held >= dl.RelayedConnections {
 		return nil, refusal{limit: limitRelayedConnections}
 	}
 

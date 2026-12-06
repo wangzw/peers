@@ -345,6 +345,189 @@ func TestSpliceRefusalTargetBusy(t *testing.T) {
 	}
 }
 
+// selfDialAdmissionWait bounds how long a test waits for a same-user dial to be
+// refused at the request before taking the relay to have admitted it.
+const selfDialAdmissionWait = 2 * time.Second
+
+// acceptSelfDial accepts the dial the registration just received and returns
+// its two data tokens and the admitted dial's answer.
+func acceptSelfDial(t *testing.T, ts *httptest.Server, reader *bufio.Reader, key string, dialCh <-chan dialCall) (string, string, dialCall) {
+	t.Helper()
+	data := readSSEEvent(t, reader, relayproto.EventDial)
+	event, err := relayproto.DecodeEvent(relayproto.EventDial, data)
+	if err != nil {
+		t.Fatalf("decode dial: %v", err)
+	}
+	notification := event.(relayproto.Dial)
+
+	req, err := http.NewRequest(http.MethodPost, ts.URL+relayproto.PathDials+"/"+notification.DialID+"/accept", nil)
+	if err != nil {
+		t.Fatalf("new accept request: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("accept request: %v", err)
+	}
+	acceptBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("accept status = %d: %s", resp.StatusCode, acceptBody)
+	}
+	accept, err := relayproto.DecodeAcceptResponse(acceptBody)
+	if err != nil {
+		t.Fatalf("decode accept: %v", err)
+	}
+
+	call := <-dialCh
+	if call.err != nil {
+		t.Fatalf("dial request: %v", call.err)
+	}
+	if call.status != http.StatusOK {
+		t.Fatalf("dial status = %d: %s", call.status, call.body)
+	}
+	dialResp, err := relayproto.DecodeDialResponse(call.body)
+	if err != nil {
+		t.Fatalf("decode dial response: %v", err)
+	}
+	return dialResp.Token, accept.Token, call
+}
+
+// joinSelfDial dials a registration of the same relay user, joins both data
+// connections and returns them open, so their counts stay held.
+func joinSelfDial(t *testing.T, ts *httptest.Server, reader *bufio.Reader, key, rid string) (*relayws.Conn, *relayws.Conn) {
+	t.Helper()
+	dialCh := startDialPerforming(context.Background(), ts, key, rid)
+	dialerToken, targetToken, _ := acceptSelfDial(t, ts, reader, key, dialCh)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	results := make(chan dataResult, 2)
+	go func() { results <- openDataConn(ctx, ts, dialerToken) }()
+	go func() { results <- openDataConn(ctx, ts, targetToken) }()
+	first, second := <-results, <-results
+	if first.err != nil {
+		t.Fatalf("first data connection: %v", first.err)
+	}
+	if second.err != nil {
+		t.Fatalf("second data connection: %v", second.err)
+	}
+	return first.conn, second.conn
+}
+
+// selfDialOutcome starts a dial to a registration of the same relay user. When
+// the relay refuses the dial at the request it returns that answer. Otherwise
+// it accepts the dial and opens both data connections, returning the join's
+// refusal, so a test can report what the dialer saw in its place.
+func selfDialOutcome(t *testing.T, ts *httptest.Server, reader *bufio.Reader, key, rid string) (dialCall, *relayproto.ErrorObject) {
+	t.Helper()
+	dialCh := startDialPerforming(context.Background(), ts, key, rid)
+	select {
+	case call := <-dialCh:
+		return call, nil
+	case <-time.After(selfDialAdmissionWait):
+	}
+
+	dialerToken, targetToken, call := acceptSelfDial(t, ts, reader, key, dialCh)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	results := make(chan dataResult, 2)
+	go func() { results <- openDataConn(ctx, ts, dialerToken) }()
+	go func() { results <- openDataConn(ctx, ts, targetToken) }()
+	var join relayproto.ErrorObject
+	for i := 0; i < 2; i++ {
+		result := <-results
+		if result.err == nil {
+			_ = result.conn.Close()
+			t.Fatal("a data connection joined a dial that was expected to be refused")
+		}
+		if result.resp == nil {
+			t.Fatalf("data connection %d: %v", i+1, result.err)
+		}
+		join = errorOf(t, result.resp).Error
+	}
+	return call, &join
+}
+
+// wantSelfDialRefused checks that a same-user dial was refused at the request
+// with 429 user_limit naming relayed_connections, or reports the join refusal
+// the relay gave instead.
+func wantSelfDialRefused(t *testing.T, call dialCall, join *relayproto.ErrorObject) {
+	t.Helper()
+	if join != nil {
+		t.Fatalf("the dial was admitted and its join refused with %q cause %q, want the dial refused 429 user_limit naming relayed_connections", join.Code, join.Cause)
+	}
+	if call.err != nil {
+		t.Fatalf("dial request: %v", call.err)
+	}
+	if call.status != http.StatusTooManyRequests {
+		t.Fatalf("dial status = %d, want 429: %s", call.status, call.body)
+	}
+	body, err := relayproto.DecodeErrorBody(call.body)
+	if err != nil {
+		t.Fatalf("decode dial error %q: %v", call.body, err)
+	}
+	if body.Error.Code != relayproto.CodeUserLimit || body.Error.Limit != relayproto.LimitRelayedConnections {
+		t.Fatalf("dial refusal = code %q limit %q, want user_limit naming relayed_connections", body.Error.Code, body.Error.Limit)
+	}
+}
+
+// TestSelfDialBeyondTheLimit checks REQ-relay-094 and REQ-relay-024: a dial
+// whose dialer and target are the same relay user is refused at the request,
+// naming the limit on relayed connections, when joining it would put the user
+// past that limit counting both sides.
+func TestSelfDialBeyondTheLimit(t *testing.T) {
+	t.Run("limit one", func(t *testing.T) {
+		srv, ts, _, _, _ := newDialServer(t)
+		defer ts.Close()
+		limits := newUserLimits()
+		limits.set("bob", Limits{RelayedConnections: 1})
+		srv.ledger.setLimits(limits)
+		target := newRegFixture(t, srv.config().Address, 90)
+		resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
+		defer func() { _ = resp.Body.Close() }()
+		readSSEEvent(t, reader, relayproto.EventRegistered)
+
+		call, join := selfDialOutcome(t, ts, reader, bobKey, target.rid)
+		wantSelfDialRefused(t, call, join)
+	})
+	t.Run("one slot left", func(t *testing.T) {
+		srv, ts, _, _, _ := newDialServer(t)
+		defer ts.Close()
+		limits := newUserLimits()
+		limits.set("bob", Limits{RelayedConnections: 3})
+		srv.ledger.setLimits(limits)
+		target := newRegFixture(t, srv.config().Address, 91)
+		resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
+		defer func() { _ = resp.Body.Close() }()
+		readSSEEvent(t, reader, relayproto.EventRegistered)
+		first, second := joinSelfDial(t, ts, reader, bobKey, target.rid)
+		defer func() { _ = first.Close() }()
+		defer func() { _ = second.Close() }()
+
+		call, join := selfDialOutcome(t, ts, reader, bobKey, target.rid)
+		wantSelfDialRefused(t, call, join)
+	})
+	t.Run("REQ-relay-094 acceptance", func(t *testing.T) {
+		srv, ts, _, _, _ := newDialServer(t)
+		defer ts.Close()
+		limits := newUserLimits()
+		limits.set("bob", Limits{RelayedConnections: 4})
+		srv.ledger.setLimits(limits)
+		target := newRegFixture(t, srv.config().Address, 92)
+		resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
+		defer func() { _ = resp.Body.Close() }()
+		readSSEEvent(t, reader, relayproto.EventRegistered)
+		for i := 0; i < 2; i++ {
+			first, second := joinSelfDial(t, ts, reader, bobKey, target.rid)
+			defer func() { _ = first.Close() }()
+			defer func() { _ = second.Close() }()
+		}
+
+		call, join := selfDialOutcome(t, ts, reader, bobKey, target.rid)
+		wantSelfDialRefused(t, call, join)
+	})
+}
+
 // TestRelayedConnectionClosedCountsDialerBytes checks that a relayed connection
 // reports the bytes the dialer sent in RelayedConnectionClosed.
 func TestRelayedConnectionClosedCountsDialerBytes(t *testing.T) {

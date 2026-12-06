@@ -512,7 +512,9 @@ func TestLedgerShareNotCheckedAtSplice(t *testing.T) {
 // TestLedgerSelfDialShare checks that a dial to the user's own registration
 // does not count towards the target share.
 func TestLedgerSelfDialShare(t *testing.T) {
-	l, _ := ledgerDialsNew(map[string]Limits{"bob": {RelayedConnections: 2}})
+	// The limit leaves room for two pending self dials counting both sides,
+	// while the share stays one.
+	l, _ := ledgerDialsNew(map[string]Limits{"bob": {RelayedConnections: 3}})
 	if _, ref := ledgerDial(l, dialReq{dialer: "bob", rendezvousID: "own", target: "bob"}); !ref.ok() {
 		t.Fatalf("first self dial refused: %+v", ref)
 	}
