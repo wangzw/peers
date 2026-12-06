@@ -510,17 +510,22 @@ func TestLedgerShareNotCheckedAtSplice(t *testing.T) {
 }
 
 // TestLedgerSelfDialShare checks that a dial to the user's own registration
-// does not count towards the target share.
+// leaves no place in the target share.
 func TestLedgerSelfDialShare(t *testing.T) {
-	// The limit leaves room for two pending self dials counting both sides,
-	// while the share stays one.
-	l, _ := ledgerDialsNew(map[string]Limits{"bob": {RelayedConnections: 3}})
-	if _, ref := ledgerDial(l, dialReq{dialer: "bob", rendezvousID: "own", target: "bob"}); !ref.ok() {
-		t.Fatalf("first self dial refused: %+v", ref)
+	l, _ := ledgerDialsNew(map[string]Limits{"bob": {RelayedConnections: 4}})
+	r, ref := ledgerDial(l, dialReq{dialer: "bob", rendezvousID: "own", target: "bob"})
+	if !ref.ok() {
+		t.Fatalf("self dial refused: %+v", ref)
 	}
-	if _, ref := ledgerDial(l, dialReq{dialer: "bob", rendezvousID: "own2", target: "bob"}); !ref.ok() {
-		t.Fatalf("second self dial refused: %+v", ref)
+	if ref = ledgerSplice(l, r); !ref.ok() {
+		t.Fatalf("self splice refused: %+v", ref)
 	}
+	ledgerDo(l, func() {
+		tw := l.users["bob"].targetWindows["bob"]
+		if tw != nil && len(tw.windows) != 0 {
+			t.Fatalf("a spliced self dial left %d share windows, want none", len(tw.windows))
+		}
+	})
 }
 
 // TestLedgerShareRounding checks the target share at half the limit, rounded

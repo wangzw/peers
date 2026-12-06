@@ -79,12 +79,13 @@ func (l *ledger) dial(req dialReq) (*reservation, refusal) {
 
 	dialer := l.user(req.dialer)
 	dl := l.limitsFor(req.dialer)
-	held := dialer.relayedConnections
+	need := 1
 	if req.target == req.dialer {
-		// The splice takes a second count of a same-user dial, so both must fit.
-		held++
+		// The splice takes a second count; reserve it now so no other dial
+		// takes the room.
+		need = 2
 	}
-	if held >= dl.RelayedConnections {
+	if dialer.relayedConnections+dialer.selfReserved+need > dl.RelayedConnections {
 		return nil, refusal{limit: limitRelayedConnections}
 	}
 
@@ -116,12 +117,15 @@ func (l *ledger) dial(req dialReq) (*reservation, refusal) {
 	}
 
 	target := l.user(req.target)
-	if target.relayedConnections >= l.limitsFor(req.target).RelayedConnections {
+	if target.relayedConnections+target.selfReserved >= l.limitsFor(req.target).RelayedConnections {
 		l.maybeDrop(req.target, now)
 		return nil, refusal{limit: limitRelayedConnections, target: true}
 	}
 
 	dialer.relayedConnections++
+	if req.target == req.dialer {
+		dialer.selfReserved++
+	}
 	l.relayedConnections++
 	l.pendingDials++
 	tw.pending++
@@ -131,6 +135,7 @@ func (l *ledger) dial(req dialReq) (*reservation, refusal) {
 		target:        req.target,
 		rendezvousID:  req.rendezvousID,
 		dialerRelayed: true,
+		selfReserved:  req.target == req.dialer,
 		relayWide:     true,
 		pending:       true,
 	}, refusal{}
@@ -145,11 +150,23 @@ func (l *ledger) splice(r *reservation) refusal {
 	}
 	now := l.clock.Now()
 	l.sweep(now)
-	if l.user(r.target).relayedConnections >= l.limitsFor(r.target).RelayedConnections {
-		return refusal{limit: limitRelayedConnections, target: true}
+	target := l.user(r.target)
+	if r.target == r.dialer {
+		// Admission reserved this second count.
+		target.relayedConnections++
+		if r.selfReserved {
+			if target.selfReserved > 0 {
+				target.selfReserved--
+			}
+			r.selfReserved = false
+		}
+	} else {
+		if target.relayedConnections+target.selfReserved >= l.limitsFor(r.target).RelayedConnections {
+			return refusal{limit: limitRelayedConnections, target: true}
+		}
+		target.relayedConnections++
 	}
 
-	l.user(r.target).relayedConnections++
 	r.targetCount = true
 	r.spliced = true
 	r.shareEnd = now.Add(handshakeWindow)
@@ -185,9 +202,15 @@ func (l *ledger) release(r *reservation) {
 	r.released = true
 
 	if r.dialerRelayed {
-		if st := l.users[r.dialer]; st != nil && st.relayedConnections > 0 {
-			st.relayedConnections--
+		if st := l.users[r.dialer]; st != nil {
+			if st.relayedConnections > 0 {
+				st.relayedConnections--
+			}
+			if r.selfReserved && st.selfReserved > 0 {
+				st.selfReserved--
+			}
 		}
+		r.selfReserved = false
 		r.dialerRelayed = false
 	}
 	if r.targetCount {

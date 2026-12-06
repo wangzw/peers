@@ -440,7 +440,7 @@ The per-target dial-rate windows are kept per relay user as a map from rendezvou
 
 When the dialer's relay user and the target registration's relay user are the same, the dial counts once against that user from its creation and once more from the splice, and once against `relay.max_relayed_connections`. It does not count towards the target share. Each byte is charged once, to that user, because each byte has one sending side.
 
-A dial to the user's own registration is admitted only when the user has room for both of its counts: when its creation count and its splice count together would exceed `limits.relayed_connections`, the relay refuses the dial at the request with 429 `user_limit` and `relayed_connections`, rather than refusing the splice with `target_unavailable`.
+A dial to the user's own registration reserves both of its counts against the user's limit on relayed connections when it is admitted: the limit must have room for the two counts and for the second count of every other admitted, unspliced same-user dial. Other dials see the reservations, so the splice takes the reserved second count without a limit check and an admitted same-user dial is never refused at the splice for this limit. The relay's usage counts the connection once from its creation and twice after the splice. A dial that would not fit both counts is refused at the request with 429 `user_limit` and `relayed_connections`, rather than refused at the splice with `target_unavailable`.
 
 #### Reservations and the handshake window
 
