@@ -169,37 +169,52 @@ func TestAcceptHandsOffConnection(t *testing.T) {
 	}
 }
 
-// TestAcceptBudgetDeclinesBusy checks that a full budget declines busy without
-// reserving an accept.
+// TestAcceptBudgetDeclinesBusy checks each budget half on its own: the next
+// dial is declined busy with that reason, without reserving an accept.
 func TestAcceptBudgetDeclinesBusy(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
-	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, relaytest.NewIdentity(t), nil, nil)
-	startTarget(t, target)
-	rec := target.find(r.Addr())
-	if rec == nil {
-		t.Fatal("no record for the target")
+	cases := []struct {
+		name     string
+		accepts  int
+		tagCount int
+	}{
+		{"per dialer tag", acceptsPerTag, acceptsPerTag},
+		{"per record", acceptsPerRecord, 0},
 	}
-	rec.mu.Lock()
-	rec.accepts = acceptsPerRecord
-	rec.acceptsByTag["tag"] = acceptsPerTag
-	rec.mu.Unlock()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := relaytest.New(t, relaytest.Options{})
+			target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, relaytest.NewIdentity(t), nil, nil)
+			startTarget(t, target)
+			rec := target.find(r.Addr())
+			if rec == nil {
+				t.Fatal("no record for the target")
+			}
+			rec.mu.Lock()
+			rec.accepts = tc.accepts
+			if tc.tagCount > 0 {
+				rec.acceptsByTag["tag"] = tc.tagCount
+			}
+			rec.mu.Unlock()
 
-	before := countSuffix(r, "POST", "/decline")
-	rec.onDial(usableDialEvent(t, r.Addr(), "dl", "tag"))
-	waitFor(t, 3*time.Second, "a busy decline", func() bool { return countSuffix(r, "POST", "/decline") > before })
-
-	rec.mu.Lock()
-	pending := len(rec.pendingAccepts)
-	accepts := rec.accepts
-	rec.mu.Unlock()
-	if pending != 0 {
-		t.Errorf("pendingAccepts = %d, want 0 on a busy decline", pending)
-	}
-	if accepts != acceptsPerRecord {
-		t.Errorf("accepts = %d, want the unchanged %d", accepts, acceptsPerRecord)
-	}
-	if got := countSuffix(r, "POST", "/accept"); got != 0 {
-		t.Errorf("accept requests = %d, want 0", got)
+			rec.onDial(usableDialEvent(t, r.Addr(), "dl", "tag"))
+			waitFor(t, 3*time.Second, "a busy decline", func() bool { return len(declineReasons(r)) > 0 })
+			if reasons := declineReasons(r); len(reasons) != 1 || reasons[0] != relayproto.DeclineBusy {
+				t.Fatalf("decline reasons = %v, want [busy]", reasons)
+			}
+			if got := countSuffix(r, "POST", "/accept"); got != 0 {
+				t.Errorf("accept requests = %d, want 0", got)
+			}
+			rec.mu.Lock()
+			pending := len(rec.pendingAccepts)
+			accepts := rec.accepts
+			rec.mu.Unlock()
+			if pending != 0 {
+				t.Errorf("pendingAccepts = %d, want 0 on a busy decline", pending)
+			}
+			if accepts != tc.accepts {
+				t.Errorf("accepts = %d, want the unchanged %d", accepts, tc.accepts)
+			}
+		})
 	}
 }
 

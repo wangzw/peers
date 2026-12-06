@@ -133,6 +133,8 @@ type Request struct {
 	HasKey bool
 	// HasToken reports whether the request carried a data-plane token.
 	HasToken bool
+	// Body is the request body, at most 64 KiB.
+	Body []byte
 }
 
 // RawRequest is one request handed to a test in manual mode.
@@ -352,6 +354,21 @@ func (r *Relay) SetDialEventEndpoints(endpoints ...relayproto.Endpoint) {
 // Supersede sends a superseded event on the registration for the rendezvous id
 // and closes it, reporting whether a registration existed.
 func (r *Relay) Supersede(id string) bool { return r.srv.supersede(id) }
+
+// InjectEvent writes one event with data on an open registration stream,
+// reporting whether a stream was open.
+func (r *Relay) InjectEvent(name string, data any) bool {
+	return r.srv.injectEvent(name, data)
+}
+
+// CancelDial sends a dial_cancelled event for the dial on an open registration
+// stream, reporting whether a stream was open.
+func (r *Relay) CancelDial(id string) bool {
+	return r.srv.injectEvent(relayproto.EventDialCancelled, relayproto.DialCancelled{
+		DialID: id,
+		Reason: relayproto.ReasonDialerGone,
+	})
+}
 
 // SetUsers replaces the relay users, their keys and their limits. It adopts the
 // new set through the engine, so counters of a removed user are dropped.
