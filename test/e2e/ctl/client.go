@@ -529,6 +529,80 @@ func (c *Client) RelayClientClose(ctx context.Context, req RelayClientCloseReque
 	return c.do(ctx, "/v1/relayclient/close", req, nil)
 }
 
+// RelayClientSetKeepalive starts, changes or stops a leg's keepalives.
+func (c *Client) RelayClientSetKeepalive(ctx context.Context, req RelayClientKeepaliveRequest) error {
+	return c.do(ctx, "/v1/relayclient/keepalive", req, nil)
+}
+
+// RelayClientSecrets reports the relay tokens and nonces a leg received.
+func (c *Client) RelayClientSecrets(ctx context.Context, req RelayClientSecretsRequest) (RelayClientSecretsResult, error) {
+	var out RelayClientSecretsResult
+	err := c.do(ctx, "/v1/relayclient/secrets", req, &out)
+	return out, err
+}
+
+// RelayClientRegistration returns the registration request body a leg
+// recorded.
+func (c *Client) RelayClientRegistration(ctx context.Context, req RelayClientRegistrationRequest) (RelayClientRegistrationResult, error) {
+	var out RelayClientRegistrationResult
+	err := c.do(ctx, "/v1/relayclient/registration", req, &out)
+	return out, err
+}
+
+// RelayClientWrite sends one binary message on a joined leg.
+func (c *Client) RelayClientWrite(ctx context.Context, req RelayClientWriteRequest) error {
+	return c.do(ctx, "/v1/relayclient/write", req, nil)
+}
+
+// RelayClientSend transfers a set number of bytes on a joined leg in one
+// request, bounded by the client's default timeout. A transfer too large for
+// that bound is sent in several calls, each with its own total.
+func (c *Client) RelayClientSend(ctx context.Context, req RelayClientSendRequest) (RelayClientSendResult, error) {
+	var out RelayClientSendResult
+	err := c.do(ctx, "/v1/relayclient/send", req, &out)
+	return out, err
+}
+
+// RelayClientFlood writes messages on a joined leg for the request's duration;
+// the request timeout gets callTimeoutSlack beyond that duration.
+func (c *Client) RelayClientFlood(ctx context.Context, req RelayClientFloodRequest) error {
+	if req.DurationMS > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.DurationMS)*time.Millisecond+callTimeoutSlack)
+		defer cancel()
+	}
+	return c.do(ctx, "/v1/relayclient/flood", req, nil)
+}
+
+// RelayClientPing sends Pings on a joined leg.
+func (c *Client) RelayClientPing(ctx context.Context, req RelayClientPingRequest) error {
+	return c.do(ctx, "/v1/relayclient/ping", req, nil)
+}
+
+// RelayClientPongs reports how many Pongs a leg received.
+func (c *Client) RelayClientPongs(ctx context.Context, req RelayClientPongsRequest) (RelayClientPongsResult, error) {
+	var out RelayClientPongsResult
+	err := c.do(ctx, "/v1/relayclient/pongs", req, &out)
+	return out, err
+}
+
+// RelayClientFragment sends one message in fragments on a joined leg.
+func (c *Client) RelayClientFragment(ctx context.Context, req RelayClientFragmentRequest) error {
+	return c.do(ctx, "/v1/relayclient/fragment", req, nil)
+}
+
+// RelayClientFragmentsEndless sends empty continuation frames on a joined leg
+// for the request's duration; the request timeout gets callTimeoutSlack beyond
+// that duration.
+func (c *Client) RelayClientFragmentsEndless(ctx context.Context, req RelayClientFragmentsEndlessRequest) error {
+	if req.DurationMS > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.DurationMS)*time.Millisecond+callTimeoutSlack)
+		defer cancel()
+	}
+	return c.do(ctx, "/v1/relayclient/fragments_endless", req, nil)
+}
+
 // Exec runs a one-off command as the node account.
 func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) {
 	var out ExecResult

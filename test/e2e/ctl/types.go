@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
@@ -1028,6 +1029,9 @@ type RelayClientRequest struct {
 	Body []byte `json:"body,omitempty"`
 	// Raw, when set, is written as is instead of a request.
 	Raw []byte `json:"raw,omitempty"`
+	// KeepOpen keeps the connection open after the answer instead of closing
+	// it.
+	KeepOpen bool `json:"keep_open,omitempty"`
 }
 
 // RelayClientOpenRequest opens one leg from the node to a relay.
@@ -1036,18 +1040,41 @@ type RelayClientOpenRequest struct {
 	Identity string `json:"identity,omitempty"`
 	// Addr is the relay's host:port.
 	Addr string `json:"addr"`
-	// Kind is "register", "dial", "accept", "request" or "none".
+	// Kind is "register", "dial", "accept", "decline", "connect", "nonce",
+	// "replay", "request" or "none".
 	Kind string `json:"kind"`
 	// APIKey is the relay API key presented by the leg's requests; empty
 	// presents none.
 	APIKey string `json:"api_key,omitempty"`
+	// ALPN lists the protocols the leg offers in TLS; empty offers http/1.1.
+	ALPN []string `json:"alpn,omitempty"`
 	// ClaimedID is the rendezvous id a Register claims instead of the derived
 	// one.
 	ClaimedID string `json:"claimed_id,omitempty"`
 	// DialID is the rendezvous id a Dial names.
 	DialID string `json:"dial_id,omitempty"`
-	// AcceptID is the dial id an Accept answers.
+	// AcceptID is the dial id an Accept or Decline answers.
 	AcceptID string `json:"accept_id,omitempty"`
+	// DeclineReason is the reason a Decline states; empty states busy.
+	DeclineReason string `json:"decline_reason,omitempty"`
+	// NoData stops a Dial after its token answer without opening the data
+	// connection.
+	NoData bool `json:"no_data,omitempty"`
+	// PublicKey is the public key a Register presents instead of the
+	// identity's, raw bytes.
+	PublicKey []byte `json:"public_key,omitempty"`
+	// Nonce is the nonce a Register presents instead of one it obtains,
+	// base64url.
+	Nonce string `json:"nonce,omitempty"`
+	// RecordRegistration asks a Register to record the registration request
+	// it sends.
+	RecordRegistration bool `json:"record_registration,omitempty"`
+	// Replay is a registration request body a Replay leg posts as given.
+	Replay []byte `json:"replay,omitempty"`
+	// EndpointURL is the data-plane endpoint a Connect leg opens.
+	EndpointURL string `json:"endpoint_url,omitempty"`
+	// Token is the relay token a Connect leg presents.
+	Token string `json:"token,omitempty"`
 	// AutoAccept answers every dial event on a registration leg with an accept
 	// leg.
 	AutoAccept bool `json:"auto_accept,omitempty"`
@@ -1077,6 +1104,17 @@ type RelayClientAnswer struct {
 	Limit            string `json:"limit,omitempty"`
 	Cause            string `json:"cause,omitempty"`
 	CanonicalAddress string `json:"canonical_address,omitempty"`
+	// Header and Body are the answer's headers and body.
+	Header map[string][]string `json:"header,omitempty"`
+	Body   []byte              `json:"body,omitempty"`
+	// Token is the relay token a Dial or Accept answer granted.
+	Token string `json:"token,omitempty"`
+	// Endpoints are the data-plane endpoints a Dial or Accept answer offered.
+	Endpoints []relayproto.Endpoint `json:"endpoints,omitempty"`
+	// DialID is the dial id a Dial answer stated.
+	DialID string `json:"dial_id,omitempty"`
+	// Nonce is the nonce a Nonce leg obtained.
+	Nonce string `json:"nonce,omitempty"`
 }
 
 // RelayClientOpenResult reports one opened leg.
@@ -1127,6 +1165,9 @@ type RelayClientEventsResult struct {
 	Closed bool `json:"closed"`
 	// ClosedAt is when the leg closed.
 	ClosedAt time.Time `json:"closed_at,omitempty"`
+	// CloseCode and CloseReason are the close a data connection received.
+	CloseCode   uint16 `json:"close_code,omitempty"`
+	CloseReason string `json:"close_reason,omitempty"`
 }
 
 // RelayClientPumpRequest writes bytes on a joined leg for a duration.
@@ -1156,12 +1197,126 @@ type RelayClientStatsResult struct {
 	// FirstRead and LastRead bound the reads.
 	FirstRead time.Time `json:"first_read,omitempty"`
 	LastRead  time.Time `json:"last_read,omitempty"`
+	// Keepalives is the number of keepalives the relay answered.
+	Keepalives int `json:"keepalives"`
+	// LastKeepaliveStatus is the status of the latest keepalive answer; zero
+	// while none was answered.
+	LastKeepaliveStatus int `json:"last_keepalive_status,omitempty"`
 }
 
 // RelayClientCloseRequest closes a leg.
 type RelayClientCloseRequest struct {
 	// Leg is the leg identifier.
 	Leg string `json:"leg"`
+}
+
+// RelayClientKeepaliveRequest starts, changes or stops a leg's keepalives.
+type RelayClientKeepaliveRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+	// IntervalMS is the keepalive interval; zero or less stops the keepalives.
+	IntervalMS int64 `json:"interval_ms,omitempty"`
+}
+
+// RelayClientSecretsRequest names a leg.
+type RelayClientSecretsRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+}
+
+// RelayClientSecretsResult reports every relay token and nonce a leg received.
+type RelayClientSecretsResult struct {
+	// Tokens are the relay tokens, in the order they were granted.
+	Tokens []string `json:"tokens,omitempty"`
+	// Nonces are the nonces, in the order they were obtained.
+	Nonces []string `json:"nonces,omitempty"`
+}
+
+// RelayClientRegistrationRequest names a registering leg.
+type RelayClientRegistrationRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+}
+
+// RelayClientRegistrationResult holds the registration request body a leg
+// recorded.
+type RelayClientRegistrationResult struct {
+	// Data is the recorded request body.
+	Data []byte `json:"data,omitempty"`
+}
+
+// RelayClientWriteRequest sends one binary message on a joined leg.
+type RelayClientWriteRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+	// Payload is the message payload; empty sends an empty message.
+	Payload []byte `json:"payload,omitempty"`
+}
+
+// RelayClientSendRequest transfers a set number of bytes on a joined leg.
+type RelayClientSendRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+	// Total is the number of bytes to transfer.
+	Total int64 `json:"total"`
+	// FrameSize is the payload size of each message; zero uses 32 KiB.
+	FrameSize int `json:"frame_size,omitempty"`
+}
+
+// RelayClientSendResult reports what a send wrote.
+type RelayClientSendResult struct {
+	// Written is the number of bytes written.
+	Written int64 `json:"written"`
+}
+
+// RelayClientFloodRequest sends messages as fast as the leg allows for a
+// duration.
+type RelayClientFloodRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+	// PayloadSize is the payload size of each message.
+	PayloadSize int `json:"payload_size"`
+	// DurationMS is how long to write.
+	DurationMS int64 `json:"duration_ms,omitempty"`
+}
+
+// RelayClientPingRequest sends Pings on a joined leg.
+type RelayClientPingRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+	// IntervalMS spaces the Pings.
+	IntervalMS int64 `json:"interval_ms,omitempty"`
+	// Count is the number of Pings to send.
+	Count int `json:"count"`
+}
+
+// RelayClientPongsRequest names a joined leg.
+type RelayClientPongsRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+}
+
+// RelayClientPongsResult reports how many Pongs a leg received.
+type RelayClientPongsResult struct {
+	// Count is the number of Pongs.
+	Count int `json:"count"`
+}
+
+// RelayClientFragmentRequest sends one message in fragments on a joined leg.
+type RelayClientFragmentRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+	// Parts are the fragments' payloads, in order.
+	Parts [][]byte `json:"parts"`
+}
+
+// RelayClientFragmentsEndlessRequest sends empty continuation frames for a
+// duration.
+type RelayClientFragmentsEndlessRequest struct {
+	// Leg is the leg identifier.
+	Leg string `json:"leg"`
+	// DurationMS is how long to write.
+	DurationMS int64 `json:"duration_ms,omitempty"`
 }
 
 // ExecRequest runs a one-off command as the node account.
