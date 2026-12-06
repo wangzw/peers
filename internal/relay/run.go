@@ -5,7 +5,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -587,24 +586,6 @@ func dirRuleFor(level Level, euid int) dirRule {
 		return dirRule{Level: LevelSystem, UID: 0, User: "root"}
 	}
 	return dirRule{Level: LevelUser, UID: uint32(euid), User: strconv.Itoa(euid)}
-}
-
-// loadConfigChecked opens path without following a symbolic link, checks it
-// against rule and decodes it.
-func loadConfigChecked(path string, rule fileRule) (Config, error) {
-	f, err := openAndCheck(path, rule)
-	if err != nil {
-		return Config{}, err
-	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxRelayConfigFileBytes+1))
-	if err != nil {
-		return Config{}, fmt.Errorf("cannot read the relay configuration %s: %w", path, err)
-	}
-	if len(data) > maxRelayConfigFileBytes {
-		return Config{}, fmt.Errorf("%s: the file is larger than 1 MiB", path)
-	}
-	return decodeRelayConfig(path, data)
 }
 
 // loadUsersChecked checks the users and keys file against rule and loads it
