@@ -312,8 +312,19 @@ func rweWaitNotConnected(t *testing.T, host *harness.Node, alias string) {
 	})
 }
 
+// detailStartsWith reports whether the first text of detail, the part before
+// the first "; ", contains phrase. A status detail whose reason comes first
+// puts the reachability reason there.
+func detailStartsWith(detail, phrase string) bool {
+	if at := strings.Index(detail, "; "); at >= 0 {
+		detail = detail[:at]
+	}
+	return strings.Contains(detail, phrase)
+}
+
 // rweWaitDetail waits until the session's list_brokers result states want in
-// alias's status_detail and reports alias as not connected.
+// alias's status_detail, reports alias as reconnecting or unreachable, and
+// starts the detail with the reason that carries want.
 func rweWaitDetail(t *testing.T, session *harness.Session, alias, want string) {
 	t.Helper()
 	harness.EventuallyPoll(t, harness.EventTimeout, "list_brokers states the wrong endpoint for "+alias, func(deadline time.Time) (bool, string) {
@@ -325,10 +336,13 @@ func rweWaitDetail(t *testing.T, session *harness.Session, alias, want string) {
 			if broker.Alias != alias {
 				continue
 			}
-			if broker.Status == "connected" {
-				return false, "the peer is still connected"
+			if broker.Reachability != "reconnecting" && broker.Reachability != "unreachable" {
+				return false, "reachability is " + broker.Reachability
 			}
-			return strings.Contains(broker.StatusDetail, want), "status_detail is " + broker.StatusDetail
+			if !detailStartsWith(broker.StatusDetail, want) {
+				return false, "status_detail is " + broker.StatusDetail
+			}
+			return true, ""
 		}
 		return false, "the peer is not listed"
 	})
@@ -370,15 +384,22 @@ func rweWaitBrokerListDetail(t *testing.T, host *harness.Node, alias, want strin
 		if !ok {
 			return false, "the output is not a table"
 		}
+		reachAt := sdColumnIndex(header, "REACHABILITY")
 		detailAt := sdColumnIndex(header, "DETAIL")
-		if detailAt < 0 {
-			return false, fmt.Sprintf("the table has no DETAIL column: %v", header)
+		if reachAt < 0 || detailAt < 0 {
+			return false, fmt.Sprintf("the table has no REACHABILITY or DETAIL column: %v", header)
 		}
 		row := sdRowByAlias(header, rows, alias)
 		if row == nil {
 			return false, "no row for " + alias
 		}
-		return strings.Contains(row[detailAt], want), "DETAIL is " + row[detailAt]
+		if row[reachAt] != "reconnecting" && row[reachAt] != "unreachable" {
+			return false, "REACHABILITY is " + row[reachAt]
+		}
+		if !detailStartsWith(row[detailAt], want) {
+			return false, "DETAIL is " + row[detailAt]
+		}
+		return true, ""
 	})
 }
 

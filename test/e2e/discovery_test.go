@@ -545,6 +545,14 @@ func TestDiscoveryCardReachesWholeNetwork(t *testing.T) {
 		if len(addrs) != 1 || addrs[0].GetKind() != "direct" || addrs[0].GetAddr() != a.addr {
 			return fmt.Sprintf("addresses are %v, want [{direct %s}]", addrs, a.addr)
 		}
+		if !peer {
+			if broker.GetReachability() != localpb.PeerReachability_PEER_REACHABILITY_UNSPECIFIED {
+				return fmt.Sprintf("reachability is %v, want it unset for a non-peer", broker.GetReachability())
+			}
+			if broker.GetReachabilitySince() != nil {
+				return fmt.Sprintf("reachability_since is %v, want it unset for a non-peer", broker.GetReachabilitySince())
+			}
+		}
 		return ""
 	}
 	discWaitBroker(t, b, fpA, discBound(1), func(broker *localpb.BrokerInfo) string {
@@ -553,6 +561,58 @@ func TestDiscoveryCardReachesWholeNetwork(t *testing.T) {
 	for _, holder := range []*discNode{c, d} {
 		discWaitBroker(t, holder, fpA, discBound(3), func(broker *localpb.BrokerInfo) string {
 			return checkCard(broker, false, localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE)
+		})
+	}
+	// REQ-broker-discovery-037: a non-peer shows "-" under REACHABILITY and SINCE.
+	for _, holder := range []*discNode{c, d} {
+		header, rows := sdBrokerList(t, holder)
+		reachAt := sdColumnIndex(header, "REACHABILITY")
+		sinceAt := sdColumnIndex(header, "SINCE")
+		if reachAt < 0 || sinceAt < 0 {
+			t.Fatalf("%s: the broker list has no REACHABILITY or SINCE column: %v", holder.name, header)
+		}
+		row := sdRowByAlias(header, rows, a.alias)
+		if row == nil {
+			t.Fatalf("%s: peers broker list has no row for %s", holder.name, a.alias)
+		}
+		if row[reachAt] != "-" || row[sinceAt] != "-" {
+			t.Fatalf("%s: %s shows REACHABILITY %q and SINCE %q, want - and - for a non-peer",
+				holder.name, a.alias, row[reachAt], row[sinceAt])
+		}
+	}
+	// REQ-broker-discovery-035: the list_brokers tool result carries neither
+	// field for a non-peer.
+	for _, holder := range []*discNode{c, d} {
+		op := discOperator(t, holder)
+		defer op.End(t)
+		harness.EventuallyPoll(t, harness.EventTimeout, "list_brokers shows "+a.alias+" as a non-peer with no reachability", func(deadline time.Time) (bool, string) {
+			r, err := op.PollCall(t, deadline, "list_brokers", nil)
+			if err != nil {
+				return false, err.Error()
+			}
+			if r.IsError {
+				return false, r.Text
+			}
+			out, err := harness.Decode[mcpserver.ListBrokersOut](string(r.Structured))
+			if err != nil {
+				return false, "decoding list_brokers: " + err.Error()
+			}
+			for _, broker := range out.Brokers {
+				if broker.Alias != a.alias {
+					continue
+				}
+				if broker.IsPeer {
+					return false, "A is listed as a peer"
+				}
+				if broker.Reachability != "" {
+					return false, "reachability is " + broker.Reachability
+				}
+				if broker.ReachabilitySince != "" {
+					return false, "reachability_since is " + broker.ReachabilitySince
+				}
+				return true, ""
+			}
+			return false, a.alias + " is not listed"
 		})
 	}
 
