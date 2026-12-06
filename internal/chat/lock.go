@@ -15,14 +15,23 @@ type fileLock struct {
 }
 
 func lockIndex(chatDir string) (*fileLock, error) {
-	return acquireLock(filepath.Join(chatDir, "index.lock"), false)
+	return acquireLock(filepath.Join(chatDir, "index.lock"), unix.LOCK_EX, false)
 }
 
+// tryLockRun takes the session's run.lock exclusively, non-blocking, to become
+// the session's holder.
 func tryLockRun(sessionDir string) (*fileLock, error) {
-	return acquireLock(filepath.Join(sessionDir, "run.lock"), true)
+	return acquireLock(filepath.Join(sessionDir, "run.lock"), unix.LOCK_EX, true)
 }
 
-func acquireLock(path string, nonBlocking bool) (*fileLock, error) {
+// trySharedRun takes the session's run.lock shared, non-blocking. It succeeds
+// unless a running session holds the lock exclusively, so it tells a reader
+// apart from a holder.
+func trySharedRun(sessionDir string) (*fileLock, error) {
+	return acquireLock(filepath.Join(sessionDir, "run.lock"), unix.LOCK_SH, true)
+}
+
+func acquireLock(path string, typ int, nonBlocking bool) (*fileLock, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, err
@@ -32,7 +41,7 @@ func acquireLock(path string, nonBlocking bool) (*fileLock, error) {
 		_ = f.Close()
 		return nil, err
 	}
-	how := unix.LOCK_EX
+	how := typ
 	if nonBlocking {
 		how |= unix.LOCK_NB
 	}

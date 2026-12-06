@@ -720,6 +720,44 @@ func TestCreateConcurrentList(t *testing.T) {
 	}
 }
 
+// TestDeleteDuringListProbe checks that a session no program holds can be
+// deleted while List is inside its probe, holding run.lock. The probe is
+// paused through probeHold so that Delete runs against a session a List call
+// is looking at.
+func TestDeleteDuringListProbe(t *testing.T) {
+	s := openTestStore(t)
+	r := mustCreate(t, s, "alice", nil)
+	closeRunning(t, r)
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	probeHold = func(string) {
+		once.Do(func() {
+			close(entered)
+			<-release
+		})
+	}
+	defer func() { probeHold = nil }()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.List()
+	}()
+
+	<-entered
+	err := s.Delete("alice")
+	close(release)
+	<-done
+	if err != nil {
+		t.Fatalf("Delete during a List probe = %v, want success", err)
+	}
+	if got := countSessionDirs(t, s.dir); got != 0 {
+		t.Fatalf("the chat directory holds %d sessions after Delete, want 0", got)
+	}
+}
+
 // TestResumeConcurrentList checks that Resume never reports a session that no
 // program holds as running while List probes it.
 func TestResumeConcurrentList(t *testing.T) {

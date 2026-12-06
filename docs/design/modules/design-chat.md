@@ -256,7 +256,7 @@ The chat directory is `~/.peers/chat/` in the home directory of the account the 
 | `~/.peers/chat/<id>/` | 0700 | One chat session; `<id>` is its identifier |
 | `<id>/session.json` | 0600 | The session file |
 | `<id>/messages.jsonl` | 0600 | The message record, created with the first record line |
-| `<id>/run.lock` | 0600 | Empty; locked by the program running the session, and by `rename` and `delete` while they act |
+| `<id>/run.lock` | 0600 | Empty; taken exclusively by the program running the session, and shared by `rename`, `delete` and the `list` probe while they act |
 | `~/.peers/chat/.creating-<id>/`, `.deleting-<id>/` | 0700 | A session being created or deleted; never listed, and removed by the next `new` or `delete` when a crash left one behind |
 
 Before reading or writing, `chat` checks the chat directory and the session directory it acts on: each must be a directory, not a symbolic link, owned by the account, and grant the group and others no permission. A check that fails stops the command with the reason; `chat` does not change an existing directory's mode. Nothing outside the chat directory carries a message text: the program writes no log file, and its standard error carries no message text.
@@ -371,7 +371,7 @@ A send calls `Send` with the session agent's `agent_id`, waits at most 30 second
 
 ### Renaming and Deleting
 
-Both lock `index.lock`, resolve the argument, and lock the session's `run.lock` without waiting; a held lock fails the command stating that the session is running, and nothing changes.
+Both lock `index.lock`, resolve the argument, and take the session's `run.lock` shared without waiting; a program running the session is the only exclusive holder, so when the lock is held the command fails stating that the session is running, and nothing changes.
 
 - `rename`: check the new name for compliance and against every other session's name, then rewrite `session.json` with the new name. The identifier is unchanged, so the next run registers the same agent identity under the new name (`REQ-human-channel-017`).
 - `delete`: rename `<id>/` to `.deleting-<id>/` and remove it. Once the rename is done the session is gone from listing and resolution; a crash during the removal leaves a `.deleting-` directory that the next `new` or `delete` removes (`REQ-human-channel-018`).
@@ -380,7 +380,7 @@ Both unlock `run.lock` and `index.lock` at the end.
 
 ### Listing
 
-`list` reads every session directory without locking `index.lock`, since each `session.json` is replaced by `rename` and is always whole. A session is reported running when its `run.lock` cannot be locked without waiting; the probe releases the lock at once. `resume`, `rename` and `delete` retry taking the lock five times 10 ms apart before reporting the session as running, because `list` holds it only for the moment of its probe. A session whose `session.json` cannot be read is reported on standard error as `cannot read chat session <id>: <error>`, or with the directory or newer-format text, and left out of the table; the command still exits 0.
+`list` reads every session directory without locking `index.lock`, since each `session.json` is replaced by `rename` and is always whole. A session is reported running when its `run.lock` cannot be taken shared without waiting, which happens only while a program holds it exclusively; the probe releases the lock at once. `rename` and `delete` also take the lock shared, so a concurrent probe never makes them report the session as running, and only `resume`, which must hold the lock exclusively for the session's whole run, retries taking it five times 10 ms apart before reporting the session as running, because `list` holds the same lock shared only for the moment of its probe. A session whose `session.json` cannot be read is reported on standard error as `cannot read chat session <id>: <error>`, or with the directory or newer-format text, and left out of the table; the command still exits 0.
 
 ### Removal by Uninstallation
 
@@ -408,7 +408,7 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 
 ## Concurrency and Transaction Boundaries
 
-- One process per session: `run.lock` is locked with `flock` (exclusive, not waiting) by the running program for its whole run, and by `rename` and `delete` while they act. The lock belongs to the open file and is released when the process exits, however it exits, so a killed program never leaves a session marked running.
+- One process per session: `run.lock` is locked with `flock` (not waiting) by the running program exclusively for its whole run, and shared by `rename`, `delete` and the `list` probe while they act. The lock belongs to the open file and is released when the process exits, however it exits, so a killed program never leaves a session marked running.
 - One account's commands are serialized only where names are involved: `index.lock` is locked (exclusive, waiting) while `new` checks the name and creates the directory, while `resume`, `rename` and `delete` resolve the argument, and while `rename` and `delete` act. It is never held while a session runs, so many sessions of one account run at once, each its own agent; together they count against the account's agent limit, `broker.max_agents_per_account`.
 - Lock order is `index.lock` before `run.lock`, everywhere, and `resume` takes `run.lock` before releasing `index.lock`. A `delete` therefore either finds the session running and fails, or completes before a concurrent `resume` resolves the argument, which then finds no session.
 - Within the running program, the session's files have one writer: output and record appends go through one serialized writer, so an arriving message never interleaves with a result or another message, and `session.json` rewrites are serialized. Deliveries are dispatched concurrently by the runtime and wait on that writer; input operations run one at a time.
@@ -420,7 +420,7 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 |---|---|---|
 | `peers chat` command tree and help group | Implemented | `cmd/peers/chat_cmd.go` (`newChatCommand`), `cmd/peers/wire.go` (`realDeps`), `internal/chat/entry.go` (`New`, `Resume`) |
 | Session store: layout, permissions check, session file and atomic rewrite | Implemented | `internal/chat/dir.go` (`checkDir`, `prepareChatDir`), `internal/chat/session.go` (`writeSessionFile`, `readSessionFile`) |
-| `index.lock` and `run.lock` | Implemented | `internal/chat/lock.go` (`lockIndex`, `tryLockRun`) |
+| `index.lock` and `run.lock` | Implemented | `internal/chat/lock.go` (`lockIndex`, `tryLockRun`, `trySharedRun`) |
 | Creating, resolving, renaming, deleting and listing sessions | Implemented | `internal/chat/store.go` (`Store`), `internal/chat/manage.go` (`List`, `Rename`, `Delete`), `internal/chat/entry.go` (`New`, `Resume`) |
 | Running a session as one agent through the adapter runtime | Implemented | `internal/chat/runner.go` (`session.start`, `session.State`, `session.Deliver`, `session.onComplete`, `session.onMembership`, `session.onDropped`, `session.reopen`) and `internal/chat/operations.go` (`session.runOperation`) |
 | Default topic at creation, membership storage and restoration | Implemented | `internal/chat/entry.go` (`New`), `internal/chat/store.go` (`Store.Create`), `cmd/peers/chat_cmd.go` (`newChatNewCommand`), `internal/chat/runner.go` (`session.onComplete`, `session.onMembership`), `internal/chat/running.go` (`Running.SaveTopics`) |
