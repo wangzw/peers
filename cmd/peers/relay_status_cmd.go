@@ -2,10 +2,12 @@ package main
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/service"
 )
 
@@ -65,6 +67,8 @@ func (a *app) printRelayServiceStatus(view service.RelayView, level service.Leve
 			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "registrations:", fmt.Sprintf("%d", record.Registrations))
 			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "pending dials:", fmt.Sprintf("%d", record.PendingDials))
 			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "relayed connections:", fmt.Sprintf("%d of %d (%d waiting for bandwidth, %d of them for the relay-wide limit)", record.RelayedConnections, record.MaxRelayedConnections, record.ThrottledConnections, record.RelayThrottledConnections))
+			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "bytes forwarded:", relay.FormatBytes(record.BytesForwarded))
+			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "memory:", fmt.Sprintf("%s per relayed connection", relay.FormatBytes(record.Memory.PerRelayedConnection)))
 			if len(record.PendingRestart) > 0 {
 				keys := make([]string, len(record.PendingRestart))
 				for i, key := range record.PendingRestart {
@@ -74,6 +78,9 @@ func (a *app) printRelayServiceStatus(view service.RelayView, level service.Leve
 			}
 		}
 		a.printRelayWarnings(record.Warnings)
+		if view.Condition == service.RelayRunning {
+			a.printRelayUsage(record.Usage)
+		}
 		if record.AvailableVersion != "" {
 			_, _ = fmt.Fprintln(a.stdout)
 			_, _ = fmt.Fprintf(a.stdout, "Update: %s available (running %s); run %speers update\n", escapeRelayText(record.AvailableVersion), escapeRelayText(record.Version), sudoPrefix(level))
@@ -101,6 +108,28 @@ func (a *app) printRelayWarnings(warnings []service.RelayWarning) {
 	for _, warning := range warnings {
 		_, _ = fmt.Fprintf(a.stdout, "  %s\n", escapeRelayText(warning.Message))
 	}
+}
+
+// printRelayUsage prints the Usage section: one row per relay user in the
+// record's order, or "Usage: none" when the record lists no relay user.
+func (a *app) printRelayUsage(usage []service.RelayUserUsage) {
+	_, _ = fmt.Fprintln(a.stdout)
+	if len(usage) == 0 {
+		_, _ = fmt.Fprintln(a.stdout, "Usage: none")
+		return
+	}
+	_, _ = fmt.Fprintf(a.stdout, "Usage (%d):\n", len(usage))
+	rows := make([][]string, len(usage))
+	for i, u := range usage {
+		rows[i] = []string{
+			escapeRelayText(u.User),
+			strconv.Itoa(u.Registrations),
+			strconv.Itoa(u.RelayedConnections),
+			relay.FormatBytes(u.BytesSent),
+			"-",
+		}
+	}
+	_ = writeRelayTable(a.stdout, []string{"USER", "REGISTRATIONS", "CONNECTIONS", "SENT", "QUOTA"}, rows)
 }
 
 // relayTLSLine renders the tls line: the deployment mode, with the validity of

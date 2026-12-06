@@ -120,6 +120,44 @@ func relayStatusForService(status relay.Status) service.RelayStatus {
 		MaxRelayedConnections:     status.MaxRelayedConnections,
 		ThrottledConnections:      status.ThrottledConnections,
 		RelayThrottledConnections: status.RelayThrottledConnections,
+		BytesForwarded:            status.BytesForwarded,
+		Memory:                    relayMemoryForService(status.Memory),
+		Usage:                     relayUsageForService(status.Usage),
 		Warnings:                  warnings,
 	}
+}
+
+// relayMemoryForService copies the relay status record's memory object into the
+// service package's own type.
+func relayMemoryForService(m relay.Memory) service.RelayMemory {
+	return service.RelayMemory{
+		Available:            m.Available,
+		Source:               m.Source,
+		Required:             m.Required,
+		Share:                m.Share,
+		PerRelayedConnection: m.PerRelayedConnection,
+	}
+}
+
+// relayUsageForService copies the relay status record's usage records into the
+// service package's own type, keeping the record's order. A record without
+// usage maps to nil.
+func relayUsageForService(usage []relay.UserUsage) []service.RelayUserUsage {
+	if usage == nil {
+		return nil
+	}
+	out := make([]service.RelayUserUsage, len(usage))
+	for i, u := range usage {
+		out[i] = service.RelayUserUsage{
+			User:                     u.User,
+			Registrations:            u.Registrations,
+			RelayedConnections:       u.RelayedConnections,
+			ControlConnections:       u.ControlConnections,
+			BytesSent:                u.BytesSent,
+			RelayedConnectionsOpened: u.RelayedConnectionsOpened,
+			Throttled:                u.Throttled,
+			Since:                    u.Since,
+		}
+	}
+	return out
 }
