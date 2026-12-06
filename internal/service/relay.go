@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"time"
 )
 
@@ -168,10 +169,22 @@ func DescribeRelay(opts Options) (RelayView, error) {
 	}
 	view := RelayView{Condition: RelayStarting, PID: pid}
 	record, _, err := readRelayStatus(opts)
-	if err != nil || !relayRecordDescribes(record, pid) {
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return view, nil
+		}
+		view.Condition = RelayRecordUnreadable
+		view.ReadError = err
 		return view, nil
 	}
-	view.Condition = RelayRunning
+	if !relayRecordDescribes(record, pid) {
+		return view, nil
+	}
+	if record.Listen == "" {
+		view.Condition = RelayHolding
+	} else {
+		view.Condition = RelayRunning
+	}
 	view.Record = record
 	view.Stale = record.UpdatedAt.Before(nowOf(opts).Add(-relayStaleAfter))
 	return view, nil

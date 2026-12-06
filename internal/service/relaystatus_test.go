@@ -489,6 +489,68 @@ func TestDescribeRelayDarwin(t *testing.T) {
 	})
 }
 
+// TestDescribeRelayHoldingAndUnreadable checks the holding and unreadable-record
+// conditions, both read from the level's path.
+func TestDescribeRelayHoldingAndUnreadable(t *testing.T) {
+	livePID := os.Getpid()
+	holding := relayStatusRecord(t, livePID)
+	holding.Listen = ""
+
+	t.Run("holding", func(t *testing.T) {
+		opts := linuxRelayOptions(t, false, strconv.Itoa(livePID))
+		writeInstalledUnit(t, opts)
+		opts.Now = func() time.Time { return holding.UpdatedAt.Add(5 * time.Second) }
+		opts.Relay.ReadStatus = relayRecordReader(holding, nil)
+		view, err := DescribeRelay(opts)
+		if err != nil {
+			t.Fatalf("DescribeRelay: %v", err)
+		}
+		if view.Condition != RelayHolding || view.PID != livePID {
+			t.Fatalf("view = %+v, want RelayHolding at pid %d", view, livePID)
+		}
+		if !reflect.DeepEqual(view.Record, holding) {
+			t.Errorf("Record = %+v, want %+v", view.Record, holding)
+		}
+		if view.Stale {
+			t.Errorf("Stale = true for a holding record updated 5 seconds ago")
+		}
+	})
+
+	t.Run("holding and stale", func(t *testing.T) {
+		opts := linuxRelayOptions(t, false, strconv.Itoa(livePID))
+		writeInstalledUnit(t, opts)
+		opts.Now = func() time.Time { return holding.UpdatedAt.Add(31 * time.Second) }
+		opts.Relay.ReadStatus = relayRecordReader(holding, nil)
+		view, err := DescribeRelay(opts)
+		if err != nil {
+			t.Fatalf("DescribeRelay: %v", err)
+		}
+		if view.Condition != RelayHolding {
+			t.Fatalf("Condition = %v, want RelayHolding", view.Condition)
+		}
+		if !view.Stale {
+			t.Errorf("Stale = false for a holding record 31 seconds old")
+		}
+	})
+
+	t.Run("unreadable record", func(t *testing.T) {
+		opts := linuxRelayOptions(t, false, strconv.Itoa(livePID))
+		writeInstalledUnit(t, opts)
+		refused := &fs.PathError{Op: "open", Path: "/run/peers/relay-status.json", Err: fs.ErrPermission}
+		opts.Relay.ReadStatus = relayRecordReader(RelayStatus{}, refused)
+		view, err := DescribeRelay(opts)
+		if err != nil {
+			t.Fatalf("DescribeRelay: %v", err)
+		}
+		if view.Condition != RelayRecordUnreadable || view.PID != livePID {
+			t.Fatalf("view = %+v, want RelayRecordUnreadable at pid %d", view, livePID)
+		}
+		if view.ReadError == nil || !strings.Contains(view.ReadError.Error(), "permission denied") {
+			t.Errorf("ReadError = %v, want the reader's refusal", view.ReadError)
+		}
+	})
+}
+
 func relayStatusRecord(t *testing.T, pid int) RelayStatus {
 	t.Helper()
 	return RelayStatus{
