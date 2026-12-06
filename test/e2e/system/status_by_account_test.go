@@ -99,16 +99,16 @@ func TestServiceStatusByAccount(t *testing.T) {
 	t.Run("REQ-broker-config-099", func(t *testing.T) {
 		permGrantAdmins(t, "0660")
 
-		if res := syscontainer.RunAs(t, "other", nil, "service", "offline"); res.ExitCode != 0 {
-			t.Fatalf("service offline as other: exit %d\nstdout: %s\nstderr: %s",
+		if res := syscontainer.RunAs(t, "adminmember", nil, "service", "offline"); res.ExitCode != 0 {
+			t.Fatalf("service offline as adminmember: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, res.Stdout, res.Stderr)
 		} else if want := "The system-level Broker is now offline.\n"; res.Stdout != want {
-			t.Errorf("service offline as other printed %q, want %q", res.Stdout, want)
+			t.Errorf("service offline as adminmember printed %q, want %q", res.Stdout, want)
 		}
-		statusByAccountRequireOffline(t, "other", true)
+		statusByAccountRequireOffline(t, "adminmember", true)
 		statusByAccountRequireOffline(t, "peer", false)
-		statusByAccountRunOfflineCommand(t, "other")
-		statusByAccountRequireOffline(t, "other", false)
+		statusByAccountRunOfflineCommand(t, "adminmember")
+		statusByAccountRequireOffline(t, "adminmember", false)
 
 		if res := syscontainer.RunAs(t, "peer", nil, "service", "offline"); res.ExitCode != 0 {
 			t.Fatalf("service offline as peer: exit %d\nstdout: %s\nstderr: %s",
@@ -117,7 +117,7 @@ func TestServiceStatusByAccount(t *testing.T) {
 			t.Errorf("service offline as peer printed %q, want %q", res.Stdout, want)
 		}
 		statusByAccountRequireOffline(t, "peer", true)
-		statusByAccountRequireOffline(t, "other", false)
+		statusByAccountRequireOffline(t, "adminmember", false)
 		statusByAccountRunOfflineCommand(t, "peer")
 		statusByAccountRequireOffline(t, "peer", false)
 
@@ -135,7 +135,7 @@ func TestServiceStatusByAccount(t *testing.T) {
 		// Each Broker records its own changes; a distinct alias per Broker keeps
 		// the audit logs apart.
 		for _, tc := range []struct{ account, alias string }{
-			{"other", "sysaudit"},
+			{"adminmember", "sysaudit"},
 			{"peer", "peeraudit"},
 		} {
 			res := syscontainer.RunAs(t, tc.account, nil, "config", "set", "broker.alias", tc.alias)
@@ -145,7 +145,7 @@ func TestServiceStatusByAccount(t *testing.T) {
 			}
 		}
 		for _, tc := range []struct{ account, want, unwanted string }{
-			{"other", "sysaudit", "peeraudit"},
+			{"adminmember", "sysaudit", "peeraudit"},
 			{"root", "sysaudit", "peeraudit"},
 			{"peer", "peeraudit", "sysaudit"},
 		} {

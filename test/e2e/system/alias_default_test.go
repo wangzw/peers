@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -31,15 +30,12 @@ const (
 // that label, a dot and the account name.
 func TestREQBrokerPairing002_DefaultAliasHostAndAccount(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"),
+			syscontainer.RunHostname(aliasSysHostname))
 		return
 	}
 
-	if err := syscall.Sethostname([]byte(aliasSysHostname)); err != nil {
-		t.Fatalf("setting the hostname to %q: %v", aliasSysHostname, err)
-	}
-
-	mustRun(t, "root", nil, "useradd", "--create-home", "--shell", "/bin/sh", "alice")
+	// The container carries aliasSysHostname, and alice is an image account.
 
 	// The configuration file must exist for the root session's writes to be
 	// permitted.

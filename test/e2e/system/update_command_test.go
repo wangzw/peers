@@ -31,8 +31,7 @@ func TestREQUpdate028_NonRootRefusedOnSystemInstallation(t *testing.T) {
 
 	// The acceptance gives the caller membership in the admin group and write
 	// permission on the Broker's configuration file, so the refusal cannot be a
-	// generic permission failure.
-	selfUpdateRunRoot(t, "usermod", "-aG", selfUpdateAdminGroup, installAccount)
+	// generic permission failure. adminmember is an image member of the group.
 	selfUpdateRunRoot(t, "chgrp", selfUpdateAdminGroup, selfUpdateConfigPath)
 	selfUpdateRunRoot(t, "chmod", "0660", selfUpdateConfigPath)
 
@@ -44,11 +43,11 @@ func TestREQUpdate028_NonRootRefusedOnSystemInstallation(t *testing.T) {
 		t.Fatalf("systemctl did not report the system Broker's MainPID before the refusal")
 	}
 
-	res := syscontainer.RunAs(t, installAccount, selfUpdateAPIEnv(commandFake), "update", "--yes")
+	res := syscontainer.RunAs(t, "adminmember", selfUpdateAPIEnv(commandFake), "update", "--yes")
 	combined := res.Stdout + res.Stderr
 	if res.ExitCode != 1 {
-		t.Fatalf("peers update --yes as %s exited %d, want 1\nstdout:\n%s\nstderr:\n%s",
-			installAccount, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers update --yes as adminmember exited %d, want 1\nstdout:\n%s\nstderr:\n%s",
+			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	want := "the system-level installation is updated as root; run sudo peers update"
 	if !strings.Contains(combined, want) {

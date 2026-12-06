@@ -92,7 +92,7 @@ func TestREQBrokerConfig021_WriteNeedsConfigWritePermission(t *testing.T) {
 
 	peer := syscontainer.NewSession(t, "peer", "peeragent")
 	permWaitRegistered(t, peer)
-	other := syscontainer.NewSession(t, "other", "otheragent")
+	other := syscontainer.NewSession(t, "adminmember", "otheragent")
 	permWaitConnected(t, other)
 	root := syscontainer.NewSession(t, "root", "admin")
 	permWaitConnected(t, root)
@@ -121,7 +121,7 @@ func TestREQBrokerConfig021_WriteNeedsConfigWritePermission(t *testing.T) {
 	}
 
 	for _, command := range []string{"offline", "online"} {
-		res := syscontainer.RunAs(t, "other", nil, "service", command)
+		res := syscontainer.RunAs(t, "adminmember", nil, "service", command)
 		if res.ExitCode == 0 {
 			t.Errorf("peers %s as other without write permission succeeded: %s", command, res.Stdout)
 			continue
@@ -267,7 +267,7 @@ func TestREQBrokerConfig022_ReadNeedsConfigReadPermission(t *testing.T) {
 
 	syscontainer.StartSystemBroker(t, "broker:\n  alias: sys\n")
 
-	other := syscontainer.NewSession(t, "other", "otheragent")
+	other := syscontainer.NewSession(t, "adminmember", "otheragent")
 	permWaitConnected(t, other)
 
 	text, isError := other.Call(t, "get_config", map[string]any{})
@@ -432,9 +432,9 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 	})
 
 	permGrantAdmins(t, "0640")
-	harness.Eventually(t, harness.EventTimeout, "other's status to list both agents and broker list the disconnected peer", func() (bool, string) {
-		status := syscontainer.RunAs(t, "other", nil, "service", "status")
-		list := syscontainer.RunAs(t, "other", nil, "broker", "list")
+	harness.Eventually(t, harness.EventTimeout, "the member's status to list both agents and broker list the disconnected peer", func() (bool, string) {
+		status := syscontainer.RunAs(t, "adminmember", nil, "service", "status")
+		list := syscontainer.RunAs(t, "adminmember", nil, "broker", "list")
 		if status.ExitCode != 0 {
 			return false, status.Stderr
 		}
@@ -508,9 +508,9 @@ func TestREQBrokerConfig009_AuditNeedsReadPermissionOnSystemBroker(t *testing.T)
 
 	permGrantAdmins(t, "0640")
 
-	res := syscontainer.RunAs(t, "other", nil, "service", "audit")
+	res := syscontainer.RunAs(t, "adminmember", nil, "service", "audit")
 	if res.ExitCode != 0 {
-		t.Fatalf("peers service audit as other exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		t.Fatalf("peers service audit as adminmember exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	lines := permNonEmptyLines(res.Stdout)
 	if len(lines) != len(events) {
@@ -709,7 +709,6 @@ func permGrantAdmins(t *testing.T, mode string) {
 	t.Helper()
 	permRunRoot(t, "chgrp", "peers-admins", permConfigPath)
 	permRunRoot(t, "chmod", mode, permConfigPath)
-	permRunRoot(t, "usermod", "-aG", "peers-admins", "other")
 }
 
 func permRunRoot(t *testing.T, argv ...string) {

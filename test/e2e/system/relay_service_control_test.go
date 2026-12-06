@@ -290,7 +290,6 @@ func TestRelayServiceBothLevels(t *testing.T) {
 
 	t.Run("REQ-broker-config-088", func(t *testing.T) {
 		userEnv := relayUserEnv(t, relayControlUserAccount)
-		relayUpdateAllowSudo(t, relayControlUserAccount)
 
 		// The ordinary account's commands act on its user-level relay and leave
 		// the system-level relay alone.
@@ -342,7 +341,7 @@ func TestRelayServiceBothLevels(t *testing.T) {
 			}
 		}
 		systemCommand := func(args ...string) syscontainer.Result {
-			return runWithEnv(t, relayControlUserAccount, nil, "sudo", append([]string{"-n", releaseBinary}, args...)...)
+			return runWithEnv(t, "root", syscontainer.SudoEnv(t, relayControlUserAccount), releaseBinary, args...)
 		}
 
 		systemStopped := systemCommand("service", "stop", "--relay")
@@ -677,11 +676,12 @@ func relayControlStartUserManager(t *testing.T) {
 }
 
 // relayControlPeersVersion returns the version exe reports without the "peers "
-// prefix.
+// prefix, running it as the ordinary account so a root run and a pair run both
+// reach it.
 func relayControlPeersVersion(t *testing.T, exe string) string {
 	t.Helper()
 
-	res := mustRun(t, "root", nil, exe, "--version")
+	res := mustRun(t, relayControlUserAccount, nil, exe, "--version")
 	return strings.TrimPrefix(strings.TrimSpace(res.Stdout), "peers ")
 }
 

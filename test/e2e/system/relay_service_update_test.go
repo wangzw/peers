@@ -236,7 +236,8 @@ func TestRelayUpdateRootRequired(t *testing.T) {
 	fake := relayUpdateFake(t, relayUpdateSystemMarkerArtifact, relayUpdateSystemMarkerChecksums)
 	relayUpdatePrepareSystem(t, false)
 
-	mustRun(t, "root", nil, "usermod", "-aG", selfUpdateAdminGroup, installAccount)
+	// adminmember is an image member of the admin group, so the refusal is not a
+	// generic permission failure.
 	mustRun(t, "root", nil, "chgrp", selfUpdateAdminGroup, selfUpdateConfigPath)
 	mustRun(t, "root", nil, "chmod", "0660", selfUpdateConfigPath)
 
@@ -249,11 +250,11 @@ func TestRelayUpdateRootRequired(t *testing.T) {
 	}
 	downloadsBefore := fake.Downloads()
 
-	res := syscontainer.RunAs(t, installAccount, selfUpdateAPIEnv(fake), "update", "--yes")
+	res := syscontainer.RunAs(t, "adminmember", selfUpdateAPIEnv(fake), "update", "--yes")
 	combined := res.Stdout + res.Stderr
 	if res.ExitCode == 0 {
-		t.Fatalf("peers update --yes as %s succeeded against a system-level installation\nstdout:\n%s\nstderr:\n%s",
-			installAccount, res.Stdout, res.Stderr)
+		t.Fatalf("peers update --yes as adminmember succeeded against a system-level installation\nstdout:\n%s\nstderr:\n%s",
+			res.Stdout, res.Stderr)
 	}
 	if !strings.Contains(combined, "sudo peers update") {
 		t.Errorf("the refusal does not say to run sudo peers update:\n%s", combined)
@@ -282,11 +283,10 @@ func TestRelayUpdateRootRequired(t *testing.T) {
 	relayUpdateWaitBroker(t, "root", relayUpdateOldVersion)
 	waitRelayRunning(t, "root", relayUpdateOldVersion)
 
-	relayUpdateAllowSudo(t, installAccount)
-	sudo := selfUpdateRunSudo(t, installAccount, fake.URL(), "update", "--yes")
-	relayUpdateAssertSuccess(t, sudo)
+	updated := selfUpdateRunSudo(t, installAccount, fake.URL(), "update", "--yes")
+	relayUpdateAssertSuccess(t, updated)
 	if got := updateBinaryVersion(t, selfUpdateBinary); got != "peers "+relayUpdateNewVersion {
-		t.Fatalf("the binary reports %q after sudo, want %q", got, "peers "+relayUpdateNewVersion)
+		t.Fatalf("the binary reports %q after the root update, want %q", got, "peers "+relayUpdateNewVersion)
 	}
 	relayUpdateWaitBroker(t, "root", relayUpdateNewVersion)
 	waitRelayRunning(t, "root", relayUpdateNewVersion)
@@ -730,24 +730,6 @@ func relayUpdateWaitBroker(t *testing.T, account, version string) {
 		return
 	}
 	selfUpdateWaitUserBrokerVersion(t, account, version)
-}
-
-// relayUpdateAllowSudo gives account passwordless sudo, as the suite's other
-// helpers that run sudo as an ordinary account do.
-func relayUpdateAllowSudo(t *testing.T, account string) {
-	t.Helper()
-
-	const path = "/etc/sudoers.d/peers-relay-e2e"
-	entry := account + " ALL=(ALL) NOPASSWD: ALL\nDefaults:" + account + " !requiretty\n"
-	if err := os.WriteFile(path, []byte(entry), 0o440); err != nil {
-		t.Fatalf("writing %s: %v", path, err)
-	}
-	if err := os.Chmod(path, 0o440); err != nil {
-		t.Fatalf("chmod %s: %v", path, err)
-	}
-	if res := runWithEnv(t, "root", nil, "visudo", "-cf", path); res.ExitCode != 0 {
-		t.Fatalf("visudo -cf %s: exit %d\n%s", path, res.ExitCode, strings.TrimSpace(res.Stderr))
-	}
 }
 
 // relayUpdateWriteDropIn writes content to a drop-in of the unit path at

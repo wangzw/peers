@@ -41,14 +41,13 @@ const (
 func TestREQBrokerConfig043_SystemInstallAdminGroup(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-043"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
 	installFakeClaude(t)
 	prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
-	configureInstallSudo(t)
 	agSeedGroup(t)
 
 	t.Run("the level and group questions share one terminal", func(t *testing.T) {
@@ -342,7 +341,7 @@ func TestREQBrokerConfig043_SystemInstallAdminGroup(t *testing.T) {
 // configuration file.
 func TestREQBrokerConfig043_ExistingAdminGroupNeedsConfirmation(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-043"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
 		return
 	}
 
@@ -517,15 +516,16 @@ func agAskedToJoin(output string) bool {
 func agRunInstall(t *testing.T, answer string, tty bool, args ...string) syscontainer.Result {
 	t.Helper()
 
-	name := "sudo"
-	argv := append([]string{"-n", "sh", "./install.sh", "--system"}, args...)
+	env := syscontainer.SudoEnv(t, installAccount)
+	name := "sh"
+	argv := append([]string{"./install.sh", "--system"}, args...)
 	if tty {
-		inner := "sudo " + strings.Join(append([]string{"-n", "sh", "./install.sh", "--system"}, args...), " ")
+		inner := shellCommand(append([]string{"sh", "./install.sh", "--system"}, args...)...)
 		name = "script"
 		argv = []string{"-q", "-e", "-c", inner, "/dev/null"}
 	}
 
-	cmd := syscontainer.Command(installAccount, installUserEnv(), name, argv...)
+	cmd := syscontainer.Command("root", env, name, argv...)
 	if !tty {
 		// Detach from any controlling terminal so the script neither prompts nor
 		// reads the answer from stdin.
@@ -546,7 +546,7 @@ func agRunInstall(t *testing.T, answer string, tty bool, args ...string) syscont
 	}
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
-		t.Fatalf("running %s %s as %s: %v", name, strings.Join(argv, " "), installAccount, err)
+		t.Fatalf("running %s %s as root for %s: %v", name, strings.Join(argv, " "), installAccount, err)
 	}
 	res.ExitCode = exitErr.ExitCode()
 	return res

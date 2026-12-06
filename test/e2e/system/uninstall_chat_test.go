@@ -442,21 +442,22 @@ func TestUninstallREQBrokerConfig127(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-127: --purge --yes purges before the sudo rerun", func(t *testing.T) {
-		peerUID := syscontainer.AccountUID(t, "peer")
-		env := uninstallUserEnv(peerUID)
+		// diruser is the account the image gives sudo, so it can purge its own
+		// data and then rerun through sudo to remove the system installation.
+		diruserUID := syscontainer.AccountUID(t, installAccount)
+		env := uninstallUserEnv(diruserUID)
 		installUninstallBinary(t, releaseBinary, uninstallSystemCopy, 0, 0)
 		installUninstallFakeClaude(t, releaseBinary)
 		installUninstallSystemService(t, uninstallSystemCopy)
-		configureUninstallSudo(t)
 
-		id := createChatSession(t, "peer", "alice")
+		id := createChatSession(t, installAccount, "alice")
 
-		res := runWithEnv(t, "peer", env, releaseBinary, "uninstall", "--purge", "--yes")
+		res := runWithEnv(t, installAccount, env, releaseBinary, "uninstall", "--purge", "--yes")
 		if res.ExitCode != 0 {
-			t.Fatalf("uninstall --purge --yes as peer: exit %d\nstdout: %s\nstderr: %s",
-				res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("uninstall --purge --yes as %s: exit %d\nstdout: %s\nstderr: %s",
+				installAccount, res.ExitCode, res.Stdout, res.Stderr)
 		}
-		requireMissing(t, uninstallUserDataDir)
+		requireMissing(t, filepath.Join(installHome, ".peers"))
 		requireMissing(t, uninstallSystemUnit)
 		requireNoSessionFiles(t, id)
 	})
