@@ -674,14 +674,20 @@ func systemRelayRules() (fileRule, dirRule, error) {
 		dirRule{Level: LevelSystem, UID: uid, User: user, GID: gid, Group: group, HasGroup: true}, nil
 }
 
-// systemHoldingGroupMode reports what the full system-level rule would refuse
-// in the configuration file a relay holds under, naming the relay group and
-// mode it needs once relay.address is set. A missing relay account or group
-// still names the group, so the warning says what to create.
+// systemHoldingGroupMode reports what a system-level relay holding without
+// relay.address would have to correct in its configuration file before its
+// installation. The file the installation adopts, root's with mode 0600, and
+// one that already satisfies the full system-level rule, root with the relay
+// group and mode 0640, need no correction. Any other state is reported with
+// the file's owner, group and mode and the state to reach before the
+// installation.
 func systemHoldingGroupMode(configPath string) string {
+	if isRoot0600(configPath) {
+		return ""
+	}
 	_, gid, err := lookupRelayAccountRule()
 	if err != nil {
-		gid = ^uint32(0)
+		return systemHoldingAdoptText(configPath)
 	}
 	_, group := Account()
 	rule := fileRule{Level: LevelSystem, UID: 0, User: "root", GID: gid, Group: group, HasGroup: true}
@@ -691,6 +697,45 @@ func systemHoldingGroupMode(configPath string) string {
 	}
 	_ = f.Close()
 	return ""
+}
+
+// errNotRoot0600 refuses a file that is not a regular file root owns.
+var errNotRoot0600 = errors.New("not a regular file owned by root")
+
+// isRoot0600 reports whether path is a regular file that root owns with mode
+// 0600, the state the system-level installation adopts for a relay file.
+func isRoot0600(path string) bool {
+	f, info, err := openOwned(path, 0, func(openProblem, os.FileInfo, uint32) error {
+		return errNotRoot0600
+	})
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	_, _, mode, err := fileOwner(info)
+	return err == nil && mode.Perm() == 0o600
+}
+
+// systemHoldingAdoptText reports a system-level configuration file in neither
+// state the holding check accepts, naming the file's owner, group and mode and
+// the state the operator can reach before the installation. It names the relay
+// group only as what the installation creates and gives the file.
+func systemHoldingAdoptText(path string) string {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err.Error()
+	}
+	uid, gid, mode, err := fileOwner(info)
+	if err != nil {
+		return err.Error()
+	}
+	owner := strconv.FormatUint(uint64(uid), 10)
+	if uid == 0 {
+		owner = "root"
+	}
+	_, group := Account()
+	return fmt.Sprintf("%s is owned by %s:%d with mode %s; the system-level relay needs owner root and mode 0600 before the installation, which creates the relay group %s and gives the file that group and mode 0640: run chown root %s && chmod 0600 %s",
+		path, owner, gid, modeText(mode), group, path, path)
 }
 
 // rootRefusal returns the refusal of a serving run as root.
