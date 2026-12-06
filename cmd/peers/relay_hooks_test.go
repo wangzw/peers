@@ -265,7 +265,14 @@ func TestRelayServiceHooksV1StatusFiles(t *testing.T) {
 	if asked != path {
 		t.Errorf("Read asked the reader for %q, want %q", asked, path)
 	}
-	if want := (service.RelayStatus{PID: 4242, Version: "0.9.0"}); !reflect.DeepEqual(got, want) {
+	want := service.RelayStatus{
+		PID:     4242,
+		Version: "0.9.0",
+		Warnings: []service.RelayWarning{
+			{Code: "address_not_set", Message: "relay.address is not set"},
+		},
+	}
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Read = %+v, want %+v", got, want)
 	}
 
@@ -303,15 +310,25 @@ func TestRelayServiceHooksReadStatus(t *testing.T) {
   "started_at": "2026-12-03T10:00:00Z",
   "updated_at": "2026-12-03T10:05:00Z",
   "listen": ":17444",
-  "certificate_fingerprint": "sha256:4c1d",
+  "address": "relay.example.com:17444",
+  "tls": "self_signed",
   "self_signed_not_after": "2027-03-03T00:00:00Z",
+  "pending_restart": ["relay.tls", "relay.listen"],
   "users": 2,
   "keys": 3,
-  "users_watch": "failed: injected",
-  "users_watch_failed_since": "2026-12-03T10:04:00Z",
+  "connections": 7,
+  "unauthenticated": 1,
+  "evictions": 8,
   "registrations": 4,
+  "pending_dials": 9,
   "relayed_connections": 5,
+  "max_relayed_connections": 512,
   "throttled_connections": 6,
+  "relay_throttled_connections": 10,
+  "warnings": [
+    {"code": "users_watch_failed", "message": "watching the users and keys file has failed since 2026-12-03T10:04:00Z: injected; the relay reads the file every 2 seconds"},
+    {"code": "address_not_set", "message": "relay.address is not set"}
+  ],
   "unknown": "ignored"
 }`
 	if err := os.WriteFile(statusFile, []byte(record), 0o600); err != nil {
@@ -323,21 +340,32 @@ func TestRelayServiceHooksReadStatus(t *testing.T) {
 		t.Fatalf("ReadStatus: %v", err)
 	}
 	want := service.RelayStatus{
-		PID:                    4242,
-		Version:                "0.9.0",
-		AvailableVersion:       "0.9.1",
-		Listen:                 ":17444",
-		StartedAt:              time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
-		UpdatedAt:              time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC),
-		CertificateNotAfter:    time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC),
-		CertificateFingerprint: "",
-		Users:                  2,
-		Keys:                   3,
-		UsersWatch:             "failed: injected",
-		UsersWatchFailedSince:  time.Date(2026, 12, 3, 10, 4, 0, 0, time.UTC),
-		Registrations:          4,
-		RelayedConnections:     5,
-		ThrottledConnections:   6,
+		PID:                       4242,
+		Version:                   "0.9.0",
+		AvailableVersion:          "0.9.1",
+		Listen:                    ":17444",
+		Address:                   "relay.example.com:17444",
+		TLS:                       "self_signed",
+		SelfSignedNotAfter:        time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC),
+		PendingRestart:            []string{"relay.tls", "relay.listen"},
+		StartedAt:                 time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC),
+		UpdatedAt:                 time.Date(2026, 12, 3, 10, 5, 0, 0, time.UTC),
+		CertificateNotAfter:       time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC),
+		Users:                     2,
+		Keys:                      3,
+		Connections:               7,
+		Unauthenticated:           1,
+		Evictions:                 8,
+		Registrations:             4,
+		PendingDials:              9,
+		RelayedConnections:        5,
+		MaxRelayedConnections:     512,
+		ThrottledConnections:      6,
+		RelayThrottledConnections: 10,
+		Warnings: []service.RelayWarning{
+			{Code: "users_watch_failed", Message: "watching the users and keys file has failed since 2026-12-03T10:04:00Z: injected; the relay reads the file every 2 seconds"},
+			{Code: "address_not_set", Message: "relay.address is not set"},
+		},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("ReadStatus = %+v, want %+v", got, want)

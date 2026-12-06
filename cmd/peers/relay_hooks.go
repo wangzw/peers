@@ -94,20 +94,35 @@ func derefTime(t *time.Time) time.Time {
 // relayStatusForService copies the fields of a relay status record into the
 // service package's own type.
 func relayStatusForService(status relay.Status) service.RelayStatus {
+	var warnings []service.RelayWarning
+	for _, warning := range status.Warnings {
+		warnings = append(warnings, service.RelayWarning{Code: warning.Code, Message: warning.Message})
+	}
 	return service.RelayStatus{
-		PID:                   status.PID,
-		Version:               status.Version,
-		AvailableVersion:      status.AvailableVersion,
-		Listen:                status.Listen,
-		StartedAt:             status.StartedAt,
-		UpdatedAt:             status.UpdatedAt,
-		CertificateNotAfter:   derefTime(status.SelfSignedNotAfter),
-		Users:                 status.Users,
-		Keys:                  status.Keys,
-		UsersWatch:            status.UsersWatch,
-		UsersWatchFailedSince: derefTime(status.UsersWatchFailedSince),
-		Registrations:         status.Registrations,
-		RelayedConnections:    status.RelayedConnections,
-		ThrottledConnections:  status.ThrottledConnections,
+		PID:                       status.PID,
+		Version:                   status.Version,
+		AvailableVersion:          status.AvailableVersion,
+		StartedAt:                 status.StartedAt,
+		UpdatedAt:                 status.UpdatedAt,
+		Listen:                    status.Listen,
+		Address:                   status.Address,
+		TLS:                       status.TLS,
+		SelfSignedNotAfter:        derefTime(status.SelfSignedNotAfter),
+		PendingRestart:            status.PendingRestart,
+		Users:                     status.Users,
+		Keys:                      status.Keys,
+		Connections:               status.Connections,
+		Unauthenticated:           status.Unauthenticated,
+		Evictions:                 status.Evictions,
+		Registrations:             status.Registrations,
+		PendingDials:              status.PendingDials,
+		RelayedConnections:        status.RelayedConnections,
+		MaxRelayedConnections:     status.MaxRelayedConnections,
+		ThrottledConnections:      status.ThrottledConnections,
+		RelayThrottledConnections: status.RelayThrottledConnections,
+		Warnings:                  warnings,
+		CertificateNotAfter:       derefTime(status.SelfSignedNotAfter),
+		UsersWatch:                status.UsersWatch,
+		UsersWatchFailedSince:     derefTime(status.UsersWatchFailedSince),
 	}
 }
