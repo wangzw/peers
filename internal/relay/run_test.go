@@ -3,11 +3,14 @@ package relay
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +19,10 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
+	"github.com/wangzw/peers/internal/testkit/relaydatatest"
+	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/relayserver"
 )
 
 // relayConfig builds a configuration file body for the test relay.
@@ -1054,4 +1060,308 @@ func TestRunHoldsAsRoot(t *testing.T) {
 			t.Fatalf("Run = %v, want a symbolic link refusal", err)
 		}
 	})
+}
+
+// writeUsageTestUsers writes a users and keys file holding alice's and bob's
+// valid keys and returns its path.
+func writeUsageTestUsers(t *testing.T, dir string) string {
+	t.Helper()
+	body := fmt.Sprintf(`users:
+  alice:
+    keys:
+      - id: %s
+        hash: "%s"
+  bob:
+    keys:
+      - id: %s
+        hash: "%s"
+`, aliceKeyID, relayusers.HashKey(aliceKey), bobKeyID, relayusers.HashKey(bobKey))
+	return writeRelayFile(t, dir, "relay-users.yaml", body)
+}
+
+// usageDataDir creates path with the mode the relay data directory must have.
+func usageDataDir(t *testing.T, path string) {
+	t.Helper()
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatalf("create the data directory: %v", err)
+	}
+	if err := os.Chmod(path, 0o700); err != nil {
+		t.Fatalf("set the data directory mode: %v", err)
+	}
+}
+
+// usageWarning returns the warning with code, or nil.
+func usageWarning(warnings []Warning, code string) *Warning {
+	for i := range warnings {
+		if warnings[i].Code == code {
+			return &warnings[i]
+		}
+	}
+	return nil
+}
+
+// forwardThroughRelay pairs alice's dial with target's registration and
+// forwards payload over the relayed connection.
+func forwardThroughRelay(t *testing.T, client *v2Client, listen, dialerKey, targetKey string, target *sseStream, targetPub ed25519.PublicKey, payload []byte) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	rid, err := relayaddr.ID(testCanonical, relayproto.Fingerprint(targetPub))
+	if err != nil {
+		t.Fatalf("derive the rendezvous id: %v", err)
+	}
+	type dialAnswer struct {
+		status int
+		body   []byte
+		err    error
+	}
+	dialCh := make(chan dialAnswer, 1)
+	go func() {
+		req, err := http.NewRequest(http.MethodPost, client.base+relayproto.PathDials, strings.NewReader(`{"rendezvous_id":"`+rid+`"}`))
+		if err != nil {
+			dialCh <- dialAnswer{err: err}
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+dialerKey)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.client.Do(req)
+		if err != nil {
+			dialCh <- dialAnswer{err: err}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		data, _ := io.ReadAll(resp.Body)
+		dialCh <- dialAnswer{status: resp.StatusCode, body: data}
+	}()
+
+	name, data, err := target.next(t, 5*time.Second)
+	if err != nil {
+		t.Fatalf("read the target's dial event: %v", err)
+	}
+	if name != relayproto.EventDial {
+		t.Fatalf("target event = %q, want %q", name, relayproto.EventDial)
+	}
+	event, err := relayproto.DecodeEvent(relayproto.EventDial, data)
+	if err != nil {
+		t.Fatalf("decode the dial event: %v", err)
+	}
+	notification := event.(relayproto.Dial)
+
+	resp, acceptBody := client.request(http.MethodPost, relayproto.PathDials+"/"+notification.DialID+"/accept", targetKey, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("accept = %d: %s", resp.StatusCode, acceptBody)
+	}
+	accept, err := relayproto.DecodeAcceptResponse(acceptBody)
+	if err != nil {
+		t.Fatalf("decode the accept answer: %v", err)
+	}
+
+	answer := <-dialCh
+	if answer.err != nil {
+		t.Fatalf("dial: %v", answer.err)
+	}
+	if answer.status != http.StatusOK {
+		t.Fatalf("dial = %d: %s", answer.status, answer.body)
+	}
+	dialed, err := relayproto.DecodeDialResponse(answer.body)
+	if err != nil {
+		t.Fatalf("decode the dial answer: %v", err)
+	}
+
+	// The engine answers the upgrade only once both data connections of a dial
+	// have arrived, so open them concurrently.
+	type openResult struct {
+		conn *relaydatatest.Conn
+		err  error
+	}
+	dialerCh := make(chan openResult, 1)
+	targetCh := make(chan openResult, 1)
+	go func() {
+		conn, err := relaydatatest.Open(ctx, listen, dialed.Token)
+		dialerCh <- openResult{conn, err}
+	}()
+	go func() {
+		conn, err := relaydatatest.Open(ctx, listen, accept.Token)
+		targetCh <- openResult{conn, err}
+	}()
+	dialer := <-dialerCh
+	if dialer.err != nil {
+		t.Fatalf("open the dialer's data connection: %v", dialer.err)
+	}
+	targetConn := <-targetCh
+	if targetConn.err != nil {
+		t.Fatalf("open the target's data connection: %v", targetConn.err)
+	}
+	t.Cleanup(func() {
+		_ = dialer.conn.Close()
+		_ = targetConn.conn.Close()
+	})
+
+	if err := dialer.conn.WriteBinary(payload); err != nil {
+		t.Fatalf("write the payload: %v", err)
+	}
+	if err := targetConn.conn.ReadBinary(len(payload)); err != nil {
+		t.Fatalf("read the payload: %v", err)
+	}
+}
+
+// TestRunUsageStoreKeepsForwardedCounts checks that counts forwarded before a
+// stop are there after a new run.
+func TestRunUsageStoreKeepsForwardedCounts(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := writeUsageTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+
+	first := startTestRun(t, Options{Paths: paths})
+	client := newV2Client(t, first.addr, "off")
+	targetPub, targetPriv := testBrokerIdentity(t)
+	target := client.register(bobKey, targetPub, targetPriv)
+	expectRegistered(t, target)
+	payload := bytes.Repeat([]byte("payload"), 512)
+	forwardThroughRelay(t, client, first.addr, aliceKey, bobKey, target, targetPub, payload)
+	first.stop(t)
+
+	servers := make(chan *relayserver.Server, 1)
+	second := startTestRun(t, Options{Paths: paths, onServer: func(s *relayserver.Server) { servers <- s }})
+	server := <-servers
+	waitFor(t, 5*time.Second, "the forwarded bytes to be loaded", func() bool {
+		return server.Snapshot().BytesForwarded >= int64(len(payload))
+	})
+	second.stop(t)
+}
+
+// TestRunUsageStoreKeepsUserCounts checks that a relay user's bytes sent
+// before a stop are counted for that user after a new run.
+func TestRunUsageStoreKeepsUserCounts(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := writeUsageTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+
+	first := startTestRun(t, Options{Paths: paths})
+	client := newV2Client(t, first.addr, "off")
+	targetPub, targetPriv := testBrokerIdentity(t)
+	target := client.register(bobKey, targetPub, targetPriv)
+	expectRegistered(t, target)
+	payload := bytes.Repeat([]byte("payload"), 512)
+	forwardThroughRelay(t, client, first.addr, aliceKey, bobKey, target, targetPub, payload)
+	first.stop(t)
+
+	servers := make(chan *relayserver.Server, 1)
+	second := startTestRun(t, Options{Paths: paths, onServer: func(s *relayserver.Server) { servers <- s }})
+	server := <-servers
+	waitFor(t, 5*time.Second, "alice's bytes sent to be loaded", func() bool {
+		for _, u := range server.Snapshot().Usage {
+			if u.User == "alice" {
+				return u.BytesSent >= int64(len(payload))
+			}
+		}
+		return false
+	})
+	second.stop(t)
+}
+
+// TestRunUsageStoreSavesReloadedUser checks that a relay user added by a users
+// file reload is adopted, can send, and is in the usage file written at the
+// stop.
+func TestRunUsageStoreSavesReloadedUser(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := writeUsageTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+
+	run := startTestRun(t, Options{Paths: paths})
+	client := newV2Client(t, run.addr, "off")
+
+	body := fmt.Sprintf(`users:
+  alice:
+    keys:
+      - id: %s
+        hash: "%s"
+  bob:
+    keys:
+      - id: %s
+        hash: "%s"
+  carol:
+    keys:
+      - id: %s
+        hash: "%s"
+`, aliceKeyID, relayusers.HashKey(aliceKey), bobKeyID, relayusers.HashKey(bobKey), carolKeyID, relayusers.HashKey(carolKey))
+	if err := os.WriteFile(usersPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "the relay to adopt carol", func() bool {
+		status, _ := client.me(carolKey)
+		return status == 200
+	})
+
+	targetPub, targetPriv := testBrokerIdentity(t)
+	target := client.register(bobKey, targetPub, targetPriv)
+	expectRegistered(t, target)
+	payload := bytes.Repeat([]byte("payload"), 256)
+	forwardThroughRelay(t, client, run.addr, carolKey, bobKey, target, targetPub, payload)
+	run.stop(t)
+
+	saved := readUsageFile(filepath.Join(paths.DataDir, usageName))
+	if !saved.existed {
+		t.Fatalf("the usage file was not written at %s", filepath.Join(paths.DataDir, usageName))
+	}
+	carol, ok := saved.file.Users["carol"]
+	if !ok || carol.BytesSent <= 0 {
+		t.Fatalf("usage.json holds no carol with bytes sent over 0 (found=%v, users=%v)", ok, saved.file.Users)
+	}
+}
+
+// TestRunUsageStoreRestoredWarning checks that a damaged usage.json does not
+// refuse the start and gives the usage_restored warning naming the backup's
+// saved_at.
+func TestRunUsageStoreRestoredWarning(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := writeUsageTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	usageDataDir(t, paths.DataDir)
+
+	backup := usageExpectedSample()
+	backup.SavedAt = time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC)
+	current := usageExpectedSample()
+	current.SavedAt = time.Date(2026, 12, 5, 11, 15, 0, 0, time.UTC)
+	usageSaveSnapshot(t, paths.DataDir, backup)
+	usageSaveSnapshot(t, paths.DataDir, current)
+	usageWrite(t, paths.DataDir, usageName, "not JSON\n")
+
+	run := startTestRun(t, Options{Paths: paths})
+	st := readStatus(t, paths.StatusFile)
+	warning := usageWarning(st.Warnings, "usage_restored")
+	if warning == nil {
+		t.Fatalf("warnings = %+v, want usage_restored", st.Warnings)
+	}
+	if !strings.Contains(warning.Message, "2026-12-05T10:15:00Z") {
+		t.Errorf("usage_restored message does not name the backup's saved_at: %q", warning.Message)
+	}
+	run.stop(t)
+}
+
+// TestRunUsageStoreResetWarning checks that two damaged usage files do not
+// refuse the start and give the usage_reset warning.
+func TestRunUsageStoreResetWarning(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := writeUsageTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	usageDataDir(t, paths.DataDir)
+
+	usageSaveSnapshot(t, paths.DataDir, usageExpectedSample())
+	usageSaveSnapshot(t, paths.DataDir, usageExpectedSample())
+	usageWrite(t, paths.DataDir, usageName, "not JSON\n")
+	usageWrite(t, paths.DataDir, usageBackupName, "not JSON\n")
+
+	run := startTestRun(t, Options{Paths: paths})
+	st := readStatus(t, paths.StatusFile)
+	if usageWarning(st.Warnings, "usage_reset") == nil {
+		t.Fatalf("warnings = %+v, want usage_reset", st.Warnings)
+	}
+	run.stop(t)
 }
