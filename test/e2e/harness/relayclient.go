@@ -104,8 +104,8 @@ type RelayClientAnswer struct {
 	At time.Time
 	// Status is the HTTP status of the answer read.
 	Status int
-	// Limit, Cause and CanonicalAddress are the refusal's fields.
-	Limit, Cause, CanonicalAddress string
+	// Limit, Cause, CanonicalAddress and Detail are the refusal's fields.
+	Limit, Cause, CanonicalAddress, Detail string
 	// Header and Body are the answer's headers and body.
 	Header map[string][]string
 	Body   []byte
@@ -257,6 +257,7 @@ func (c *Cluster) RelayClientOpen(t testing.TB, node string, spec RelayClientLeg
 			Limit:            res.Answer.Limit,
 			Cause:            res.Answer.Cause,
 			CanonicalAddress: res.Answer.CanonicalAddress,
+			Detail:           res.Answer.Detail,
 			Header:           res.Answer.Header,
 			Body:             res.Answer.Body,
 			Token:            res.Answer.Token,

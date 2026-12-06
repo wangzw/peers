@@ -1105,10 +1105,11 @@ type RelayClientAnswer struct {
 	At time.Time `json:"at"`
 	// Status is the HTTP status of the answer read.
 	Status int `json:"status,omitempty"`
-	// Limit, Cause and CanonicalAddress are the refusal's fields.
+	// Limit, Cause, CanonicalAddress and Detail are the refusal's fields.
 	Limit            string `json:"limit,omitempty"`
 	Cause            string `json:"cause,omitempty"`
 	CanonicalAddress string `json:"canonical_address,omitempty"`
+	Detail           string `json:"detail,omitempty"`
 	// Header and Body are the answer's headers and body.
 	Header map[string][]string `json:"header,omitempty"`
 	Body   []byte              `json:"body,omitempty"`

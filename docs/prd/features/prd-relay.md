@@ -693,7 +693,7 @@ A relay MUST require `relay.address` and report it, in canonical form, to every 
 
 A relay MUST refuse a rendezvous id that is not exactly 32 characters from the lowercase Crockford Base32 alphabet, before using it or writing it to its log.
 
-- **Acceptance**: A test client registers and dials with rendezvous ids of 31 and 33 characters, with uppercase letters, with a newline and with a 4 KiB string: each request is refused as malformed, and the relay's log, at level `debug`, contains none of these values.
+- **Acceptance**: A test client registers and dials with rendezvous ids of 31 and 33 characters, with uppercase letters and with a newline: each request is refused as malformed. It registers and dials with a 4 KiB string: each request is refused as over the request size limit. The relay's log, at level `debug`, contains none of these values.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/registration_test.go` `TestREQRelay081_RendezvousIDFormat`
 

@@ -1375,6 +1375,7 @@ func relayClientOpenResult(result node.RelayClientOpenResult) RelayClientOpenRes
 			Limit:            result.Answer.Limit,
 			Cause:            result.Answer.Cause,
 			CanonicalAddress: result.Answer.CanonicalAddress,
+			Detail:           result.Answer.Detail,
 			Header:           result.Answer.Header,
 			Body:             result.Answer.Body,
 			Token:            result.Answer.Token,

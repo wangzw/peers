@@ -41,9 +41,9 @@ func TestREQRelay008_InvalidKeyForwardsNothing(t *testing.T) {
 		Addr: rn.Address(), Kind: "dial", APIKey: unissuedKey, DialID: idTarget,
 		NoData: true, Bound: harness.EventTimeout,
 	})
-	if badDial.Answer.Kind != "refused" || badDial.Answer.Reason != string(relayproto.CodeKeyUnknown) {
-		t.Errorf("a dial with an invalid key answered %q (%s), want refused %s",
-			badDial.Answer.Kind, badDial.Answer.Reason, relayproto.CodeKeyUnknown)
+	if badDial.Answer.Kind != "refused" || badDial.Answer.Reason != "key_unknown" {
+		t.Errorf("a dial with an invalid key answered %q (%s), want refused key_unknown",
+			badDial.Answer.Kind, badDial.Answer.Reason)
 	}
 
 	// A registration with an invalid key is refused and gains no registration.
@@ -52,9 +52,9 @@ func TestREQRelay008_InvalidKeyForwardsNothing(t *testing.T) {
 		Identity: "invalidReg", Addr: rn.Address(), Kind: "register", APIKey: unissuedKey,
 		Bound: harness.EventTimeout,
 	})
-	if badReg.Answer.Kind != "refused" || badReg.Answer.Reason != string(relayproto.CodeKeyUnknown) {
-		t.Errorf("a registration with an invalid key answered %q (%s), want refused %s",
-			badReg.Answer.Kind, badReg.Answer.Reason, relayproto.CodeKeyUnknown)
+	if badReg.Answer.Kind != "refused" || badReg.Answer.Reason != "key_unknown" {
+		t.Errorf("a registration with an invalid key answered %q (%s), want refused key_unknown",
+			badReg.Answer.Kind, badReg.Answer.Reason)
 	}
 	assertNoRegistration(t, rc.c, "hostA", rn, key, idBadReg)
 
@@ -87,9 +87,9 @@ func TestREQRelay008_InvalidKeyForwardsNothing(t *testing.T) {
 		Addr: rn.Address(), Kind: "connect", APIKey: key, EndpointURL: endpoint,
 		Bound: harness.EventTimeout,
 	})
-	if none.Answer.Kind != "refused" || none.Answer.Reason != string(relayproto.CodeTokenInvalid) {
-		t.Errorf("a data connection with no token answered %q (%s), want refused %s",
-			none.Answer.Kind, none.Answer.Reason, relayproto.CodeTokenInvalid)
+	if none.Answer.Kind != "refused" || none.Answer.Reason != "token_invalid" {
+		t.Errorf("a data connection with no token answered %q (%s), want refused token_invalid",
+			none.Answer.Kind, none.Answer.Reason)
 	}
 
 	first := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
@@ -103,9 +103,9 @@ func TestREQRelay008_InvalidKeyForwardsNothing(t *testing.T) {
 		Addr: rn.Address(), Kind: "connect", APIKey: key, EndpointURL: endpoint,
 		Token: dial.Answer.Token, Bound: harness.EventTimeout,
 	})
-	if second.Answer.Kind != "refused" || second.Answer.Reason != string(relayproto.CodeTokenUsed) {
-		t.Errorf("a reused token answered %q (%s), want refused %s",
-			second.Answer.Kind, second.Answer.Reason, relayproto.CodeTokenUsed)
+	if second.Answer.Kind != "refused" || second.Answer.Reason != "token_used" {
+		t.Errorf("a reused token answered %q (%s), want refused token_used",
+			second.Answer.Kind, second.Answer.Reason)
 	}
 }
 
@@ -114,7 +114,7 @@ func TestREQRelay008_InvalidKeyForwardsNothing(t *testing.T) {
 func relayWebSocketEndpoint(t testing.TB, endpoints []relayproto.Endpoint) string {
 	t.Helper()
 	for _, endpoint := range endpoints {
-		if endpoint.Protocol == relayproto.ProtocolWebSocket {
+		if endpoint.Protocol == "websocket" {
 			return endpoint.URL
 		}
 	}
@@ -149,9 +149,9 @@ func TestREQRelay009_RegistrationUnderAnotherIdentity(t *testing.T) {
 		Identity: "idB", Addr: rn.Address(), Kind: "register", APIKey: key,
 		ClaimedID: idA, Bound: harness.EventTimeout,
 	})
-	if forged.Answer.Kind != "refused" || forged.Answer.Reason != string(relayproto.CodeBadRegistration) {
-		t.Fatalf("the forged registration answered %q (%s), want a %s refusal",
-			forged.Answer.Kind, forged.Answer.Reason, relayproto.CodeBadRegistration)
+	if forged.Answer.Kind != "refused" || forged.Answer.Reason != "bad_registration" {
+		t.Fatalf("the forged registration answered %q (%s), want a bad_registration refusal",
+			forged.Answer.Kind, forged.Answer.Reason)
 	}
 
 	// A dial naming A's id reaches A, which received the dial notification.
@@ -223,8 +223,12 @@ func TestREQRelay025_HandshakeAndIdleTimeouts(t *testing.T) {
 	if joined.Answer.Kind != "joined" {
 		t.Fatalf("the dial answered %q (%s), want joined", joined.Answer.Kind, joined.Answer.Reason)
 	}
-	// The relay's own WebSocket pings flow on the relayed connection while it
-	// carries no payload byte; the idle timeout still ends it.
+	// Client pings flow on the relayed connection while it carries no payload
+	// byte, the relay answers them, and the idle timeout still ends it.
+	rc.c.RelayClientPing(t, "hostA", joined.Leg, 300*time.Millisecond, 2)
+	if pongs := rc.c.RelayClientPongs(t, "hostA", joined.Leg); pongs == 0 {
+		t.Errorf("the relay answered no ping while the connection carried no payload byte")
+	}
 	waitCloseReason(t, rn, "relayed", "idle_timeout")
 	harness.Eventually(t, harness.EventTimeout, "the dial leg to close", func() (bool, string) {
 		events := rc.c.RelayClientEvents(t, "hostA", joined.Leg)
@@ -262,7 +266,7 @@ func TestREQRelay025_RegistrationTimeout(t *testing.T) {
 	probe := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
 		Addr: rn.Address(), APIKey: key, DialID: id, Timeout: harness.EventTimeout,
 	})
-	if probe.Answer != string(relayproto.CodeTargetNotRegistered) {
-		t.Errorf("a dial naming the timed-out registration answered %q, want %s", probe.Answer, relayproto.CodeTargetNotRegistered)
+	if probe.Answer != "target_not_registered" {
+		t.Errorf("a dial naming the timed-out registration answered %q, want target_not_registered", probe.Answer)
 	}
 }

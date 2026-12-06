@@ -9,13 +9,13 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/relayaddr"
-	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
 // TestREQRelay081_RendezvousIDFormat checks that a registration and a dial that
 // carry a rendezvous id outside the alphabet or the length are refused as
-// malformed, and that the relay writes none of those values to its debug log.
+// malformed, that an id longer than the request body limit is refused as over
+// that limit, and that the relay writes none of those values to its log.
 func TestREQRelay081_RendezvousIDFormat(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
@@ -28,42 +28,33 @@ func TestREQRelay081_RendezvousIDFormat(t *testing.T) {
 	rn := rc.relay(t, "relay1")
 	key := rc.key(t, "relay1", "alice")
 
-	// A request whose body carries an id longer than the relay's 4 KiB request
-	// body is refused as over the body limit rather than as a malformed id; the
-	// id is still never used and never logged, so that case accepts any refusal.
 	bad := []struct {
-		name     string
-		id       string
-		wantCode bool
+		name string
+		id   string
+		code string
 	}{
-		{"31 characters", strings.Repeat("a", 31), true},
-		{"33 characters", strings.Repeat("a", 33), true},
-		{"uppercase letters", strings.Repeat("A", 32), true},
-		{"a newline", strings.Repeat("a", 31) + "\n", true},
-		{"4 KiB", strings.Repeat("a", 4096), false},
+		{"31 characters", strings.Repeat("a", 31), "bad_rendezvous_id"},
+		{"33 characters", strings.Repeat("a", 33), "bad_rendezvous_id"},
+		{"uppercase letters", strings.Repeat("A", 32), "bad_rendezvous_id"},
+		{"a newline", strings.Repeat("a", 31) + "\n", "bad_rendezvous_id"},
+		{"4 KiB", strings.Repeat("a", 4096), "request_too_large"},
 	}
 	for _, tc := range bad {
 		reg := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
 			Identity: "fmt81", Addr: rn.Address(), Kind: "register", APIKey: key,
 			ClaimedID: tc.id, Bound: harness.EventTimeout,
 		})
-		if reg.Answer.Kind != "refused" {
-			t.Errorf("a registration with a rendezvous id of %s answered %q (%s), want refused",
-				tc.name, reg.Answer.Kind, reg.Answer.Reason)
-		} else if tc.wantCode && reg.Answer.Reason != string(relayproto.CodeBadRendezvousID) {
-			t.Errorf("a registration with a rendezvous id of %s answered %q, want %s",
-				tc.name, reg.Answer.Reason, relayproto.CodeBadRendezvousID)
+		if reg.Answer.Kind != "refused" || reg.Answer.Reason != tc.code {
+			t.Errorf("a registration with a rendezvous id of %s answered %q (%s), want refused %s",
+				tc.name, reg.Answer.Kind, reg.Answer.Reason, tc.code)
 		}
 		dial := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
 			Addr: rn.Address(), Kind: "dial", APIKey: key, DialID: tc.id,
 			NoData: true, Bound: harness.EventTimeout,
 		})
-		if dial.Answer.Kind != "refused" {
-			t.Errorf("a dial with a rendezvous id of %s answered %q (%s), want refused",
-				tc.name, dial.Answer.Kind, dial.Answer.Reason)
-		} else if tc.wantCode && dial.Answer.Reason != string(relayproto.CodeBadRendezvousID) {
-			t.Errorf("a dial with a rendezvous id of %s answered %q, want %s",
-				tc.name, dial.Answer.Reason, relayproto.CodeBadRendezvousID)
+		if dial.Answer.Kind != "refused" || dial.Answer.Reason != tc.code {
+			t.Errorf("a dial with a rendezvous id of %s answered %q (%s), want refused %s",
+				tc.name, dial.Answer.Kind, dial.Answer.Reason, tc.code)
 		}
 	}
 
@@ -102,20 +93,37 @@ func TestREQRelay082_RegistrationStatementBound(t *testing.T) {
 	if len(body) == 0 {
 		t.Fatalf("the leg recorded no registration request")
 	}
+	recordedID := rcRendezvousID(t, rc.c, "hostA", "r82record", rn1.Address())
 
-	// The same request at the same relay and at another relay is refused.
+	// The same request at the same relay is refused for its used nonce, and the
+	// recorded registration stays open and is not superseded.
 	same := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
 		Addr: rn1.Address(), Kind: "replay", APIKey: keyA, Replay: body, Bound: harness.EventTimeout,
 	})
-	if same.Answer.Kind != "refused" {
-		t.Errorf("replaying the registration at the same relay answered %q (%s), want refused", same.Answer.Kind, same.Answer.Reason)
+	if same.Answer.Kind != "refused" || same.Answer.Reason != "nonce_invalid" {
+		t.Errorf("replaying the registration at the same relay answered %q (%s), want refused nonce_invalid",
+			same.Answer.Kind, same.Answer.Reason)
 	}
+	recordedEvents := rc.c.RelayClientEvents(t, "hostA", recorded.Leg)
+	if recordedEvents.Closed {
+		t.Errorf("the recorded registration closed after a replay of its request")
+	}
+	for _, event := range recordedEvents.Events {
+		if event.Kind == "superseded" {
+			t.Errorf("the recorded registration was superseded by a replay of its request")
+		}
+	}
+
+	// The same request at another relay is refused for naming the first relay's
+	// address, and gains no registration there.
 	other := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
 		Addr: rn2.Address(), Kind: "replay", APIKey: rc.key(t, "relay2", "alice"), Replay: body, Bound: harness.EventTimeout,
 	})
-	if other.Answer.Kind != "refused" {
-		t.Errorf("replaying the registration at another relay answered %q (%s), want refused", other.Answer.Kind, other.Answer.Reason)
+	if other.Answer.Kind != "refused" || other.Answer.Reason != "address_mismatch" {
+		t.Errorf("replaying the registration at another relay answered %q (%s), want refused address_mismatch",
+			other.Answer.Kind, other.Answer.Reason)
 	}
+	assertNoRegistration(t, rc.c, "hostA", rn2, rc.key(t, "relay2", "alice"), recordedID)
 
 	// A nonce alice obtained, presented under bob's key, is refused.
 	aliceNonce := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
@@ -129,9 +137,9 @@ func TestREQRelay082_RegistrationStatementBound(t *testing.T) {
 		Identity: "r82bobsid", Addr: rn1.Address(), Kind: "register", APIKey: keyB,
 		Nonce: aliceNonce.Answer.Nonce, Bound: harness.EventTimeout,
 	})
-	if crossUser.Answer.Kind != "refused" || crossUser.Answer.Reason != string(relayproto.CodeNonceInvalid) {
-		t.Errorf("a registration with alice's nonce under bob's key answered %q (%s), want refused %s",
-			crossUser.Answer.Kind, crossUser.Answer.Reason, relayproto.CodeNonceInvalid)
+	if crossUser.Answer.Kind != "refused" || crossUser.Answer.Reason != "nonce_invalid" {
+		t.Errorf("a registration with alice's nonce under bob's key answered %q (%s), want refused nonce_invalid",
+			crossUser.Answer.Kind, crossUser.Answer.Reason)
 	}
 	assertNoRegistration(t, rc.c, "hostA", rn1, keyA, bobsID)
 
@@ -148,13 +156,14 @@ func TestREQRelay082_RegistrationStatementBound(t *testing.T) {
 		Identity: "r82late", Addr: rn1.Address(), Kind: "register", APIKey: keyA,
 		Nonce: lateNonce.Answer.Nonce, Bound: harness.EventTimeout,
 	})
-	if late.Answer.Kind != "refused" || late.Answer.Reason != string(relayproto.CodeNonceInvalid) {
-		t.Errorf("a registration with a 30-second-old nonce answered %q (%s), want refused %s",
-			late.Answer.Kind, late.Answer.Reason, relayproto.CodeNonceInvalid)
+	if late.Answer.Kind != "refused" || late.Answer.Reason != "nonce_invalid" {
+		t.Errorf("a registration with a 30-second-old nonce answered %q (%s), want refused nonce_invalid",
+			late.Answer.Kind, late.Answer.Reason)
 	}
 	assertNoRegistration(t, rc.c, "hostA", rn1, keyA, lateID)
 
-	// A small-order public key and a non-canonical encoding are refused.
+	// A small-order public key and a non-canonical encoding are refused by the
+	// public-key check, which reports the "public_key" detail.
 	smallOrder := make([]byte, 32)
 	smallOrder[0] = 0x01 // the Ed25519 identity point, a point of small order
 	smallID := rcRendezvousID(t, rc.c, "hostA", "r82small", rn1.Address())
@@ -162,9 +171,9 @@ func TestREQRelay082_RegistrationStatementBound(t *testing.T) {
 		Identity: "r82small", Addr: rn1.Address(), Kind: "register", APIKey: keyA,
 		PublicKey: smallOrder, Bound: harness.EventTimeout,
 	})
-	if small.Answer.Kind != "refused" || small.Answer.Reason != string(relayproto.CodeBadRegistration) {
-		t.Errorf("a registration with a small-order public key answered %q (%s), want refused %s",
-			small.Answer.Kind, small.Answer.Reason, relayproto.CodeBadRegistration)
+	if small.Answer.Kind != "refused" || small.Answer.Reason != "bad_registration" || small.Answer.Detail != "public_key" {
+		t.Errorf("a registration with a small-order public key answered %q (%s) detail %q, want refused bad_registration detail public_key",
+			small.Answer.Kind, small.Answer.Reason, small.Answer.Detail)
 	}
 	assertNoRegistration(t, rc.c, "hostA", rn1, keyA, smallID)
 
@@ -177,9 +186,9 @@ func TestREQRelay082_RegistrationStatementBound(t *testing.T) {
 		Identity: "r82noncanon", Addr: rn1.Address(), Kind: "register", APIKey: keyA,
 		PublicKey: nonCanonical, Bound: harness.EventTimeout,
 	})
-	if noncanon.Answer.Kind != "refused" || noncanon.Answer.Reason != string(relayproto.CodeBadRegistration) {
-		t.Errorf("a registration with a non-canonical public key answered %q (%s), want refused %s",
-			noncanon.Answer.Kind, noncanon.Answer.Reason, relayproto.CodeBadRegistration)
+	if noncanon.Answer.Kind != "refused" || noncanon.Answer.Reason != "bad_registration" || noncanon.Answer.Detail != "public_key" {
+		t.Errorf("a registration with a non-canonical public key answered %q (%s) detail %q, want refused bad_registration detail public_key",
+			noncanon.Answer.Kind, noncanon.Answer.Reason, noncanon.Answer.Detail)
 	}
 	assertNoRegistration(t, rc.c, "hostA", rn1, keyA, nonCanonicalID)
 }
@@ -278,7 +287,7 @@ func TestREQRelay084_TimingIsolation(t *testing.T) {
 		Relays:  1,
 		Users:   map[string][]string{"relay1": {"alice", "bob", "carol"}},
 		RelayConfig: map[string]string{"relay1": `relay:
-  accept_timeout: 1s
+  accept_timeout: 2s
   pair_timeout: 1s
 `},
 	})
@@ -296,7 +305,7 @@ func TestREQRelay084_TimingIsolation(t *testing.T) {
 		t.Fatalf("the target's registration answered %q (%s), want registered", v.Answer.Kind, v.Answer.Reason)
 	}
 
-	for i := 0; i < 3; i++ {
+	for i := 1; i <= 3; i++ {
 		// U dials without opening its data connection, so the dial reaches its
 		// pair timeout while the target keeps its registration.
 		pending := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
@@ -304,7 +313,7 @@ func TestREQRelay084_TimingIsolation(t *testing.T) {
 			NoData: true, Bound: harness.EventTimeout,
 		})
 		if pending.Answer.Kind != "dialed" {
-			t.Fatalf("U's pending dial %d answered %q (%s), want dialed", i, pending.Answer.Kind, pending.Answer.Reason)
+			t.Fatalf("U's pending dial %d answered %q (%s), want dialed", i-1, pending.Answer.Kind, pending.Answer.Reason)
 		}
 
 		// W dials the same registration and opens its data connection, so the two
@@ -314,11 +323,14 @@ func TestREQRelay084_TimingIsolation(t *testing.T) {
 			Bound: harness.EventTimeout,
 		})
 		if joined.Answer.Kind != "joined" {
-			t.Errorf("W's dial %d answered %q (%s), want joined", i, joined.Answer.Kind, joined.Answer.Reason)
+			t.Errorf("W's dial %d answered %q (%s), want joined", i-1, joined.Answer.Kind, joined.Answer.Reason)
 		}
 		rc.c.RelayClientClose(t, "hostA", joined.Leg)
 
-		time.Sleep(1500 * time.Millisecond)
+		// The dialer's pending dial reaches pair_timeout, observed in the log.
+		harness.Eventually(t, harness.EventTimeout, "U's dial to reach pair_timeout", func() (bool, string) {
+			return strings.Count(string(rn.Log(t)), `"pair_timeout"`) >= i, "fewer pair_timeout outcomes in the log"
+		})
 	}
 
 	events := rc.c.RelayClientEvents(t, "hostA", v.Leg)
@@ -334,10 +346,17 @@ func TestREQRelay084_TimingIsolation(t *testing.T) {
 	if !ok {
 		t.Fatalf("the relay has no status record")
 	}
+	found := false
 	for _, usage := range status.Usage {
-		if usage.User == "alice" && usage.Registrations != 1 {
-			t.Errorf("alice's registrations are %d, want 1 (the target did not register again)", usage.Registrations)
+		if usage.User == "alice" {
+			found = true
+			if usage.Registrations != 1 {
+				t.Errorf("alice's registrations are %d, want 1 (the target did not register again)", usage.Registrations)
+			}
 		}
+	}
+	if !found {
+		t.Errorf("the status record has no usage entry for alice")
 	}
 }
 
@@ -387,8 +406,8 @@ func assertNoRegistration(t *testing.T, c *harness.Cluster, node string, rn *har
 	probe := c.ProbeRelay(t, node, harness.RelayProbe{
 		Addr: rn.Address(), APIKey: key, DialID: id, Timeout: harness.EventTimeout,
 	})
-	if probe.Answer != string(relayproto.CodeTargetNotRegistered) {
-		t.Errorf("a dial naming the refused registration %s answered %q, want %s",
-			id, probe.Answer, relayproto.CodeTargetNotRegistered)
+	if probe.Answer != "target_not_registered" {
+		t.Errorf("a dial naming the refused registration %s answered %q, want target_not_registered",
+			id, probe.Answer)
 	}
 }
