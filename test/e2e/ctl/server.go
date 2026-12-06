@@ -576,6 +576,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			ALPN:           result.ALPN,
 			LeafSelfSigned: result.LeafSelfSigned,
 			LeafNotAfter:   result.LeafNotAfter,
+			LeafSHA256:     result.LeafSHA256,
 			LeafHosts:      result.LeafHosts,
 			Answer:         result.Answer,
 			Status:         result.Status,
