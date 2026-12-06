@@ -60,11 +60,11 @@ relays:
 在需要通过中继被到达的一侧，确认 `register` 为 `true`，并等待中继状态（relay state）稳定。`peers service status` 的 Relays 表按配置顺序列出每个中继的 NAME、ADDRESS、STATE 和 DETAIL；`list_brokers` 的 `relays` 项用 `name`、`address`、`state` 和 `detail` 四个字段给出同样的信息。状态是以下四种之一：
 
 - `registered`：Broker 在该中继上持有中继注册，拨号方可以经那里到达它。DETAIL 为空。
-- `registering`：已设为注册，但尚未持有注册，Broker 仍在尝试。DETAIL 给出最近一次失败（`relay unreachable: <cause>`、`relay certificate could not be verified: <cause>` 或 `relay refused: limit exceeded`），第一次失败之前为空。
-- `registration failed`：DETAIL 是 `relay rejected the API key; this relay is not used until its entry in the configuration file changes or the Broker restarts`，或 `registration superseded by another registration under the same identity; this relay is not used until its entry in the configuration file changes or the Broker restarts`。先让管理员签发有效密钥，或停掉同一身份的另一处注册，再修改条目或重启 Broker；在此之前不会重试。
-- `registration off`：条目设了 `register: false`。在经该中继拨号成功或条目改变之前，DETAIL 是 `the latest dial through this relay failed: <message>`；拨号停止后则是 `dialing through this relay has stopped: relay rejected the API key; it resumes when this relay's entry in the configuration file changes or the Broker restarts`。
+- `registering`：已设为注册，但尚未持有注册，Broker 仍在尝试。DETAIL 给出最近一次失败，不含中继名称与地址，例如 `relay unreachable: <cause>`、`relay certificate could not be verified: <sentence>` 或 `relay refused: this relay user exceeded a limit: <limit> (<value>)`；等待期间它结尾是 `; next attempt at <time>`，中继要求等待时是 `; the relay asked to wait until <time>; next attempt at <time>`，中继要求的等待超过 10 分钟时再附 ` (the wait the relay asked for is capped at 10 minutes)`。第一次失败之前为空。
+- `registration failed`：DETAIL 是下列之一：`relay rejected the API key: the relay does not know this key; this relay is not used until its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts`（把 `the relay does not know this key` 换成 `the key was revoked` 或 `the relay user of this key is disabled` 时同理）、`its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts`，或 `the relay states that its address is <canonical>; relay entry <name> names it <address>, and the two must match; check that <canonical> is the relay you intend, and only then change the entry with peers config relay change <name> --address <canonical>`。先让管理员签发有效密钥，或停掉同一身份的另一处注册，再修改条目或重启 Broker；在此之前不会重试。
+- `registration off`：条目设了 `register: false`。在经该中继拨号成功或条目改变之前，DETAIL 是 `the latest dial through this relay failed: <message>`；在拨号等待期内是 `dials through this relay wait until <time> as the relay asked`；拨号停止后是 `dialing through this relay has stopped: <the stop's text>`。
 
-Broker 会自行重试 `registering` 的中继，重试间隔逐次增长。`registration failed` 的中继只在该中继的配置条目变化或 Broker 重启后恢复；任何命令和配对都不会让它恢复。
+Broker 会自行重试 `registering` 的中继：丢失注册后几秒内就回来，其余情况下等待逐次增长，并且对要求它等待的中继最多等 10 分钟。`registration failed` 的中继只在该中继的条目变化或 Broker 重启后恢复；任何命令和配对都不会让它恢复。
 
 ## 在已注册的一侧生成配对密钥
 
@@ -102,13 +102,14 @@ peers broker connect relay://relay.example.net:17444/<rendezvous id> --key <key>
 
 | 原因 | 处理办法 |
 |---|---|
-| `relay unreachable: relay <name> (<host:port>): <cause>` | 连不到中继。检查中继的 `host:port` 以及它的服务是否在运行；没有向对方 Broker 发出任何内容。 |
+| `relay unreachable: relay <name> (<host:port>): <cause>` | 连不到中继。检查中继的 `host:port` 以及它的服务是否在运行；没有向对方 Broker 发出任何内容。原因 `the relay does not speak relay protocol version 2` 表示该中继运行的是另一个协议版本的发布；`protocol error (<field>)` 表示中继发来一个 Broker 不接受其形式的值，Broker 只给出字段名，不展示该值。 |
 | `relay certificate could not be verified: relay <name> (<host:port>): <cause>` | 中继的证书没有通过核对，Broker 没有向中继发送密钥。原因部分说明问题所在：证书由不受信任的颁发机构签发，证书没有写明这个主机，或者证书已过期或尚未生效。如果原因说中继出示的是自签名证书，并且这个中继是你自己的，就在配置文件里设置 `relays.<name>.trust_self_signed: true` 来信任它；否则请中继管理员为中继换用公共证书颁发机构签发的证书，或者检查条目里的地址。 |
-| `relay rejected the API key: relay <name> (<host:port>)` | 密钥未知、已吊销，或所属中继用户（relay user）已停用或已移除。联系中继管理员。在条目变化或 Broker 重启之前，本 Broker 不再使用该中继。 |
-| `no API key for the relay named in the address: <host:port> has no entry in the configuration file` | 本 Broker 没有这个中继的条目。用该用户的密钥添加一个。 |
-| `target not registered at the relay: relay <name> (<host:port>)` | 对方 Broker 在该中继上没有注册。检查它的 Relays 表；它可能仍在 `registering`，设了 `register: false`，或已经丢失注册。 |
+| `relay rejected the API key: relay <name> (<host:port>): the relay does not know this key`、`...: the key was revoked`、`...: the relay user of this key is disabled` | 请中继管理员签发有效密钥，并用 `peers config relay change <name> --key-file <path>` 设置。在条目变化或 Broker 重启之前，本 Broker 不再使用该中继。已移除的中继用户的密钥按未知处理。 |
+| `no API key for the relay named in the address: <host:port> has no entry in the configuration file; add one with peers config relay add`，以及以 `; the relay of entry <name> (<entry address>) states that its address is <host:port>, and the addresses must match` 结尾的变体 | 本 Broker 没有这个中继的条目。用该用户的密钥添加一个；当另一条目的中继以这个地址自称时，该条目的地址必须使用中继自己的写法。 |
+| `target not registered at the relay: relay <name> (<host:port>)`，以及附加句 `; the relay states that its address is <canonical>, and relay addresses must use the spelling of the relay's own address` | 对方 Broker 在该中继上没有注册。检查它的 Relays 表；它可能仍在 `registering`，设了 `register: false`，或已经丢失注册。 |
 | `the endpoint reached through relay <host:port> is not the Broker the address names; it presented fingerprint <fingerprint>` | 拨号方在出示自己的证书或任何配对材料之前就停下了；没有建立信任，双方都不保存对方。句中给出的指纹就是应答方的身份。检查中继的 `host:port` 与密钥，重新发起配对。 |
-| `relay refused: this relay user exceeded a limit: relay <name> (<host:port>)`，中继给出等待时间时后面还有 `; retry after <duration>` | 这个中继用户在中继上超过了某个上限。按给出的时间等待，或请中继管理员提高上限。 |
-| `relay cannot join the connection at this time: relay <name> (<host:port>)` | 对方的中继用户超过了上限、中继已满，或本次汇合没有完成。稍后再试。 |
+| `relay refused: this relay user exceeded a limit: relay <name> (<host:port>): <limit> (<value>)`，中继给出等待时间时后面还有 `; retry after <duration>` | 这个中继用户在中继上超过了某个上限。按给出的时间等待，或请中继管理员提高上限。该上限是 `registrations`、`relayed connections`、`attempts per minute`、`pending dials to one relay user`、`share of one relay user's relayed connections`（不显示数值）、`control-plane connections` 或 `dials to this target per minute` 之一。 |
+| `relay is full: relay <name> (<host:port>) carries as many connections as it allows` | 中继承载的中继连接数已达到它允许的上限。稍后再试，或请中继管理员提高 `relay.max_relayed_connections`。 |
+| `relay cannot join the connection at this time: relay <name> (<host:port>): <cause>` | 中继无法把两条数据连接汇合到一起。原因是 `the target is at a limit of its relay user`、`the target did not answer`、`the target declined`、`the data connection started too late`、`the data connection was already taken` 或 `the other side did not connect` 之一。稍后再试；若是上限，请管理员提高。 |
 
-经本 Broker 已停止使用的中继发起配对时，配对会失败，且不会连接该中继。报错会写明中继，说明原因是中继拒绝了 API 密钥还是注册被同一身份的新注册取代，并说明修改该中继的配置条目或重启 Broker 即可恢复使用。经中继失败的配对不会重试：在你重新发起配对之前，不会有新的连接为该次配对到达中继。
+经本 Broker 已停止使用的中继发起配对时，配对会失败，且不会连接该中继。报错文本是 `relay rejected the API key: relay <name> (<host:port>): <cause>; this relay is not used until its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts`，或 `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts`。这样的配对不会有任何请求到达该中继。中继要求等待时，等待结束之前经该中继的配对会立即以该原因失败。经中继失败的配对不会重试：在你重新发起配对之前，不会有新的连接为该次配对到达中继。

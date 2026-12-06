@@ -12,7 +12,7 @@ description: "链路是两个已配对 Broker 之间唯一的长期连接，由�
 
 ## 直接连接与中继连接
 
-Broker 之间直接连接，或者经过双方共用的[中继]({{< relref "/docs/concepts/relay" >}})（relay）连接。消息不经第三个 Broker 转发，也没有集中式注册中心。两台主机互相都无法连接时，例如双方都在 NAT 之后，两个 Broker 可以经过中继配对并建立链路；中继只转送加密的字节，读不到内容。拨号方先尝试直接地址，一旦有直接连接可用就切回直接连接。步骤见[两台主机通过中继配对]({{< relref "/docs/guides/pair-through-relay" >}})。
+Broker 之间直接连接，或者经过双方共用的[中继]({{< relref "/docs/concepts/relay" >}})（relay）连接。消息不经第三个 Broker 转发，也没有集中式注册中心。两台主机互相都无法连接时，例如双方都在 NAT 之后，两个 Broker 可以经过中继配对并建立链路；中继只转送加密的字节，读不到内容。经中继时，每个 Broker 各自向中继地址建立自己的 HTTPS 连接，中继把两条连接汇合到一起。拨号方先尝试直接地址，一旦有直接连接可用就切回直接连接。步骤见[两台主机通过中继配对]({{< relref "/docs/guides/pair-through-relay" >}})。
 
 链路上的全部流量都加密。
 
