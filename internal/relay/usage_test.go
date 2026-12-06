@@ -1,7 +1,9 @@
 package relay
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -571,7 +573,151 @@ func TestUsageTempFilesRemoved(t *testing.T) {
 	}
 }
 
-// TestUsageDecodeErrors checks the contents decodeUsage refuses.
+// TestUsageRestoredWhenSetAsideFails checks that a current file that cannot be
+// renamed aside still restores the usable backup and records the failure.
+func TestUsageRestoredWhenSetAsideFails(t *testing.T) {
+	dir := t.TempDir()
+	first := usageSample()
+	if err := saveUsage(dir, first); err != nil {
+		t.Fatalf("save the first usage: %v", err)
+	}
+	if err := saveUsage(dir, usageSample()); err != nil {
+		t.Fatalf("save the second usage: %v", err)
+	}
+	usageWrite(t, dir, "usage.json", "not JSON\n")
+	backupBefore, err := os.ReadFile(filepath.Join(dir, "usage.json.bak"))
+	if err != nil {
+		t.Fatalf("read the backup: %v", err)
+	}
+	renameErr := errors.New("injected rename failure")
+	realRename := renameUsageFile
+	renameUsageFile = func(string, string) error { return renameErr }
+	defer func() { renameUsageFile = realRename }()
+	got, origin, err := loadUsage(dir)
+	if err != nil {
+		t.Fatalf("load usage: %v", err)
+	}
+	if origin.Kind != usageRestored {
+		t.Fatalf("origin kind is %v, want restored", origin.Kind)
+	}
+	if !reflect.DeepEqual(got, first) {
+		t.Fatalf("restored %+v, want %+v", got, first)
+	}
+	if len(origin.Unusable) != 1 {
+		t.Fatalf("origin reports %d unusable files, want one", len(origin.Unusable))
+	}
+	entry := origin.Unusable[0]
+	if entry.Reason != "does not parse" {
+		t.Fatalf("unusable reason is %q, want %q", entry.Reason, "does not parse")
+	}
+	if entry.SetAside != "" {
+		t.Fatalf("unusable SetAside is %q, want empty", entry.SetAside)
+	}
+	if entry.SetAsideErr != renameErr.Error() {
+		t.Fatalf("unusable SetAsideErr is %q, want %q", entry.SetAsideErr, renameErr.Error())
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "usage.json")); err != nil {
+		t.Fatalf("the unusable current file was removed: %v", err)
+	}
+	renameUsageFile = realRename
+	if err := saveUsage(dir, usageSample()); err != nil {
+		t.Fatalf("save usage: %v", err)
+	}
+	backupAfter, err := os.ReadFile(filepath.Join(dir, "usage.json.bak"))
+	if err != nil {
+		t.Fatalf("read the backup after a save: %v", err)
+	}
+	if !bytes.Equal(backupAfter, backupBefore) {
+		t.Fatalf("the save replaced the usable backup with the unusable current file")
+	}
+}
+
+// TestUsageBothUnusableWhenSecondSetAsideFails checks that a failed second
+// set-aside keeps the first file's entry.
+func TestUsageBothUnusableWhenSecondSetAsideFails(t *testing.T) {
+	dir := t.TempDir()
+	usageWrite(t, dir, "usage.json", "not JSON\n")
+	usageWrite(t, dir, "usage.json.bak", "also not JSON\n")
+	renameErr := errors.New("injected rename failure")
+	realRename := renameUsageFile
+	calls := 0
+	renameUsageFile = func(oldpath, newpath string) error {
+		calls++
+		if calls == 2 {
+			return renameErr
+		}
+		return realRename(oldpath, newpath)
+	}
+	defer func() { renameUsageFile = realRename }()
+	got, origin, err := loadUsage(dir)
+	if err != nil {
+		t.Fatalf("load usage: %v", err)
+	}
+	if origin.Kind != usageReset {
+		t.Fatalf("origin kind is %v, want reset", origin.Kind)
+	}
+	if !reflect.DeepEqual(got, usageFile{}) {
+		t.Fatalf("loaded %+v, want zero counts", got)
+	}
+	if len(origin.Unusable) != 2 {
+		t.Fatalf("origin reports %d unusable files, want two", len(origin.Unusable))
+	}
+	if first := origin.Unusable[0]; first.SetAside == "" || first.SetAsideErr != "" {
+		t.Fatalf("first entry is %+v, want a set-aside name", first)
+	}
+	second := origin.Unusable[1]
+	if second.SetAside != "" {
+		t.Fatalf("second entry SetAside is %q, want empty", second.SetAside)
+	}
+	if second.SetAsideErr != renameErr.Error() {
+		t.Fatalf("second entry SetAsideErr is %q, want %q", second.SetAsideErr, renameErr.Error())
+	}
+	if setAside := usageSetAsideFiles(t, dir); len(setAside) != 1 {
+		t.Fatalf("set-aside files are %v, want one", setAside)
+	}
+}
+
+// TestUsageSaveKeepsUsableBackupOverUnusableCurrent checks that a save never
+// replaces a usable backup with an unusable current file.
+func TestUsageSaveKeepsUsableBackupOverUnusableCurrent(t *testing.T) {
+	dir := t.TempDir()
+	first := usageSample()
+	if err := saveUsage(dir, first); err != nil {
+		t.Fatalf("save the first usage: %v", err)
+	}
+	if err := saveUsage(dir, usageSample()); err != nil {
+		t.Fatalf("save the second usage: %v", err)
+	}
+	usageWrite(t, dir, "usage.json", "not JSON\n")
+	backupBefore, err := os.ReadFile(filepath.Join(dir, "usage.json.bak"))
+	if err != nil {
+		t.Fatalf("read the backup: %v", err)
+	}
+	third := usageSample()
+	third.Relay.BytesForwarded = 7
+	if err := saveUsage(dir, third); err != nil {
+		t.Fatalf("save the third usage: %v", err)
+	}
+	backupAfter, err := os.ReadFile(filepath.Join(dir, "usage.json.bak"))
+	if err != nil {
+		t.Fatalf("read the backup after the save: %v", err)
+	}
+	if !bytes.Equal(backupAfter, backupBefore) {
+		t.Fatalf("the save replaced the usable backup with the unusable current file")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "usage.json"))
+	if err != nil {
+		t.Fatalf("read usage.json: %v", err)
+	}
+	got, err := decodeUsage(data)
+	if err != nil {
+		t.Fatalf("decode usage.json: %v", err)
+	}
+	if !reflect.DeepEqual(got, third) {
+		t.Fatalf("usage.json holds %+v, want %+v", got, third)
+	}
+}
+
 func TestUsageDecodeErrors(t *testing.T) {
 	cases := []struct {
 		name string
