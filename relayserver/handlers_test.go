@@ -295,6 +295,46 @@ func TestPerKeyRates(t *testing.T) {
 	}
 }
 
+// TestPerKeyRatesSeparateKeysOfOneUser checks that two keys of the same relay
+// user have their own per-key windows: exhausting one key's nonce rate leaves
+// the other key's nonce accepted.
+func TestPerKeyRatesSeparateKeysOfOneUser(t *testing.T) {
+	srv, users, _, _, _ := newRoutingServer(t)
+	srv.ledger.setLimits(fixedLimits{limits: Limits{Registrations: 2}})
+	secondKey := "prk_" + strings.Repeat("e", 52)
+	users.add(keyHash(secondKey), KeyInfo{User: "alice", KeyID: "efgh5678", State: KeyValid})
+	h := srv.Handler()
+	for i := 0; i < 12; i++ {
+		if rec := doRequest(h, http.MethodPost, relayproto.PathNonces, routingKey, "", nil); rec.Code != http.StatusCreated {
+			t.Fatalf("nonce %d under the first key: status %d", i, rec.Code)
+		}
+	}
+	if rec := doRequest(h, http.MethodPost, relayproto.PathNonces, routingKey, "", nil); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("the first key's window was not exhausted: status %d", rec.Code)
+	}
+	if rec := doRequest(h, http.MethodPost, relayproto.PathNonces, secondKey, "", nil); rec.Code != http.StatusCreated {
+		t.Fatalf("the second key of the same user: status %d, want 201; the keys share one rate window", rec.Code)
+	}
+}
+
+// TestMeRateLimited checks that the per-key rate covers GET /v2/me, whose
+// request past the window is refused 429 rate_limited.
+func TestMeRateLimited(t *testing.T) {
+	srv, _, _, _, _ := newRoutingServer(t)
+	srv.ledger.setLimits(fixedLimits{limits: Limits{Registrations: 2}})
+	h := srv.Handler()
+	for i := 0; i < 12; i++ {
+		if rec := doRequest(h, http.MethodGet, relayproto.PathMe, routingKey, "", nil); rec.Code != http.StatusOK {
+			t.Fatalf("me %d: status %d", i, rec.Code)
+		}
+	}
+	rec := doRequest(h, http.MethodGet, relayproto.PathMe, routingKey, "", nil)
+	body := decodeError(t, rec)
+	if rec.Code != http.StatusTooManyRequests || body.Error.Code != relayproto.CodeRateLimited {
+		t.Fatalf("me past the per-key window: status %d code %q, want 429 rate_limited", rec.Code, body.Error.Code)
+	}
+}
+
 func TestRefusalSuppression(t *testing.T) {
 	srv, _, clock, sink, _ := newRoutingServer(t)
 	srv.ledger.setLimits(fixedLimits{limits: Limits{Registrations: 2}})

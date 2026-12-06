@@ -18,10 +18,6 @@ import (
 	"github.com/wangzw/peers/relayws"
 )
 
-// This file adds the tests the first review found missing: one per behaviour it
-// named, each failing when the implementation behind it is broken. See the
-// commit body for the mutation that pins each one.
-
 // usageFor returns the snapshot record for user, or false.
 func usageFor(snap Snapshot, user string) (UsageRecord, bool) {
 	for _, record := range snap.Usage {
