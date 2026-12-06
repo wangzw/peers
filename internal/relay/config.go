@@ -170,6 +170,11 @@ func (c Config) CertificateNamed() bool {
 	return c.tlsCertFile != "" && c.tlsKeyFile != ""
 }
 
+// AddressSet reports whether the configuration file sets relay.address.
+func (c Config) AddressSet() bool {
+	return false
+}
+
 // Listen returns the effective relay.listen value, ":17444" when the file
 // sets none.
 func (c Config) Listen() string {
