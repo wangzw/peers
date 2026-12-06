@@ -57,11 +57,11 @@ An agent MUST be able to belong to several topics at once.
 
 ### REQ-topics-005
 
-Two agents see each other if and only if they share at least one topic and are on the same Broker or on two connected Brokers.
+An agent sees another agent if and only if they share at least one topic and either they are on the same Broker or the viewer's Broker holds the other agent's Broker as connected or reconnecting (`REQ-broker-pairing-062`). Each Broker decides from its own record. While a peer is reconnecting, its agents' membership is the latest one this Broker received from it, and this Broker's own agents' joining and leaving applies at once.
 
-- **Acceptance**: Two agents in the same topic each appear in the other's list; once one leaves that topic and they share no other topic, they disappear from each other's lists; they likewise disappear after the link between their Brokers goes down.
+- **Acceptance**: Two agents in the same topic each appear in the other's list; once one leaves that topic and they share no other topic, they disappear from each other's lists. With `link.reconnect_grace` set to 30 seconds, cut the path between their Brokers: while each holds the other as reconnecting each agent still appears in the other's list, and once each holds the other as unreachable neither does. While the path is cut and the peer is reconnecting, the agent on A leaves the topic: the agent on B disappears at once from the list of the agent on A. Cut the path again and restart B's Broker: while A holds B as reconnecting, A's agent lists B's agent, and B's agent, once registered again, does not list A's agent while B holds A as unreachable.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-topics-005 iff shared and connected`
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-topics-005 iff shared and connected or reconnecting`
 
 ### REQ-topics-006
 
@@ -300,8 +300,8 @@ After a Broker restart, an agent held by an adapter other than the MCP adapter, 
 When the link with a reconnecting peer is established again, that peer's agents that left a shared topic or ended while the link was down MUST disappear from this Broker's lists, and its agents that joined a shared topic meanwhile MUST appear, without user action.
 
 - **Acceptance**: Set `link.reconnect_grace` to 60 seconds. a1 on A shares topic `t1` with b1 on B. Cut the path between A and B; while it is cut, b1 leaves `t1` and b2 on B joins `t1`. Restore the path within 30 seconds: a1's list no longer contains b1 and contains b2.
-- **Status**: Not implemented
-- **E2E test**: none yet; the tests arrive with the change that implements this requirement.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/reachability_send_test.go` `TestReachabilitySends/REQ-topics-035 changes while reconnecting`
 
 ## Data Requirements
 
