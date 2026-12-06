@@ -25,7 +25,7 @@ What each side sends is the digest set of the topics it currently has members in
 
 ## External Interface Contract
 
-Called by `broker`; the signatures are stable. Except `New` and `ValidateName`, the functions below are methods of the main type `*Registry`, created by `New(t Transport, opts Options)`. `Transport` is this package's dependency surface on `link`, containing only `SendLatest`, `SendLatestKey`, `HandleState` and `Subscribe`; broker's topic assembler passes a link instance, and `New` is called before link begins listening and dialing. `Options` carries a logger, `Self` and `RetainOnDown`: the logger uses `slog.Default()` when nil; `Self` is the local certificate's fingerprint, the very value the peer sees on the link, and `New` panics when it is the zero value; `RetainOnDown` makes this package keep a peer's roster when its link goes down ("Error and Failure Semantics"), and when it is false the roster is discarded with the link and `DiscardRetained` finds nothing to delete. It is off unless [broker](design-broker.md) sets it.
+Called by `broker`; the signatures are stable. Except `New` and `ValidateName`, the functions below are methods of the main type `*Registry`, created by `New(t Transport, opts Options)`. `Transport` is this package's dependency surface on `link`, containing only `SendLatest`, `SendLatestKey`, `HandleState` and `Subscribe`; broker's topic assembler passes a link instance, and `New` is called before link begins listening and dialing. `Options` carries a logger, `Self` and `RetainOnDown`: the logger uses `slog.Default()` when nil; `Self` is the local certificate's fingerprint, the very value the peer sees on the link, and `New` panics when it is the zero value; `RetainOnDown` makes this package keep a peer's roster when its link goes down ("Error and Failure Semantics"), and when it is false the roster is discarded with the link and `DiscardRetained` finds nothing to delete. It is off unless [broker](design-broker.md) sets it. [broker](design-broker.md) sets `RetainOnDown` when its topic assembler creates the registry, so a reconnecting peer's roster is kept until the peer becomes unreachable or is unpaired.
 
 ```go
 // MaxMemberNameBytes is the longest byte count allowed for a member entry's name or
@@ -165,8 +165,6 @@ On Broker A, `api-worker` is in topics `github.com/org/repo` and `secret-x`; on 
 | 7 | The link goes down | retained under the topic name | retained under the topic name |
 | 8 | `link.reconnect_grace` passes without a link | cleared | cleared |
 
-Steps 7 and 8 describe a registry whose `RetainOnDown` is set and whose retained roster the Broker discards when the peer becomes unreachable; with the option off, the link going down in step 7 clears both columns.
-
 Before `db-worker` joins, none of B's output contains the name `secret-x`. When `db-worker` joins, A has no new change; A's roster reaches B because A recomputed the intersection on receiving the peer's new set.
 
 ### Recomputing the Intersection
@@ -248,5 +246,5 @@ The source of the peer roster is an extension point, reserved for interoperation
 | Merged sending of digests and rosters, and send-failure logging | Implemented | `internal/topic/state.go` (`sendLatestLocked`, `sendRosterLocked`, `sendDeltaLocked`, `deliverLatestKeyLocked`, `logSendError`), `internal/topic/publish.go` (`Registry.Join`, `Registry.Leave`, `Registry.LeaveAll`, `Registry.AgentChanged`), `internal/topic/registry.go` (`Registry.handleDigests`) |
 | Visibility decision | Implemented | `internal/topic/query.go` (`visible`, `visibleAgents`, `remoteMembers`), `internal/topic/retain.go` (`sourceEntries`) |
 | Member name limit taken from `envelope.MaxNameBytes` | Implemented | `internal/topic/wire.go` (`MaxMemberNameBytes`) |
-| Retained roster of a reconnecting peer | Implemented | `internal/topic/retain.go` (`retainedRoster`, `retainLocked`, `enforceRetainedCapLocked`, `reconcileRetainedLocked`), `internal/topic/registry.go` (`Registry.onUp`, `Registry.onDown`, `Registry.DiscardRetained`). The Broker does not enable it yet: it does not set `RetainOnDown` and does not call `DiscardRetained` |
+| Retained roster of a reconnecting peer | Implemented | `internal/topic/retain.go` (`retainedRoster`, `retainLocked`, `enforceRetainedCapLocked`, `reconcileRetainedLocked`), `internal/topic/registry.go` (`Registry.onUp`, `Registry.onDown`, `Registry.DiscardRetained`) |
 | Roster readiness on a link | Implemented | `internal/topic/state.go` (`peerState.ready`), `internal/topic/peer.go` (`peerState.checkRosterReady`), `internal/topic/registry.go` (`Registry.RosterReady`) |

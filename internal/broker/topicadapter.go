@@ -13,6 +13,7 @@ type topicTable struct {
 }
 
 var _ TopicTable = topicTable{}
+var _ rosterSource = topicTable{}
 
 // NewTopicTable returns the TopicTable backed by r.
 func NewTopicTable(r *topic.Registry) TopicTable { return topicTable{r} }
@@ -80,6 +81,17 @@ func (t topicTable) RemoteMembers(peer [32]byte) []Member {
 		out = append(out, memberFromTopic(m))
 	}
 	return out
+}
+
+// RosterReady returns the channel closed once peer's roster has arrived on the
+// current link, or nil when no link is established.
+func (t topicTable) RosterReady(peer peerID) <-chan struct{} {
+	return t.r.RosterReady(link.Fingerprint(peer))
+}
+
+// DiscardRetained deletes peer's retained roster.
+func (t topicTable) DiscardRetained(peer peerID) {
+	t.r.DiscardRetained(link.Fingerprint(peer))
 }
 
 func memberFromTopic(m topic.Member) Member {

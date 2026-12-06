@@ -144,6 +144,13 @@ func (r *peerLinkRecorder) Kick(pairing.Fingerprint) {}
 func (r *peerLinkRecorder) State(pairing.Fingerprint) link.LinkState {
 	return link.LinkState{}
 }
+func (r *peerLinkRecorder) Subscribe(onUp func(peer pairing.Fingerprint, salt []byte), onDown func(peer pairing.Fingerprint)) {
+	_ = onUp
+	_ = onDown
+}
+func (r *peerLinkRecorder) OnFailure(f func(peer pairing.Fingerprint, r link.FailureReport)) {
+	_ = f
+}
 
 // TestPeerLinkAdapterForwardsExpect checks that the adapter passes the address
 // and expect to the link unchanged.

@@ -4,9 +4,12 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/testkit/linktest"
+	"github.com/wangzw/peers/internal/topic"
 )
 
 func newAssemblerLink(t *testing.T) *link.Link {
@@ -124,5 +127,65 @@ func TestDefaultAssemblersOrder(t *testing.T) {
 	}
 	if got := as[2].Name(); got != "topic" {
 		t.Fatalf("third assembler = %q, want %q", got, "topic")
+	}
+}
+
+// TestTopicAssemblerRetainsRosterOnDown checks that the assembler turns on the
+// topic registry's RetainOnDown, so a peer's agents stay visible across a link
+// drop instead of vanishing the moment the link goes down.
+func TestTopicAssemblerRetainsRosterOnDown(t *testing.T) {
+	ours, remote, oursPeers, remotePeers := newWireLinkPair(t)
+	if err := remote.Listen("127.0.0.1:0"); err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	linktest.Introduce(oursPeers, remotePeers, "ours", "remote", remote.Addr().String())
+
+	cfg := newFakeConfig(t.TempDir())
+	deps := &Deps{Config: cfg}
+	a := topicAssembler{self: oursPeers.Fingerprint()}
+	if _, err := a.Assemble(context.Background(), cfg, deps, &Assembly{Link: ours}); err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	remoteReg := topic.New(remote, topic.Options{Logger: quietLogger(), Self: remotePeers.Fingerprint()})
+
+	deps.Topics.AgentChanged("ours-agent", Member{Name: "ours-agent", Ref: "1a2b3c", Status: "idle"})
+	if err := deps.Topics.Join("ours-agent", "t1"); err != nil {
+		t.Fatalf("Join(ours-agent, t1): %v", err)
+	}
+	remoteReg.AgentChanged(topic.AgentID("remote-agent"), topic.Member{Name: "remote-agent", Ref: "2b3c4d", Status: "idle"})
+	if err := remoteReg.Join(topic.AgentID("remote-agent"), "t1"); err != nil {
+		t.Fatalf("remote Join: %v", err)
+	}
+
+	// Subscribe after the registry so this callback runs after its onDown, which
+	// makes the assertion below observe the registry's own handling of the drop.
+	remoteFP := remotePeers.Fingerprint()
+	down := make(chan struct{}, 1)
+	ours.Subscribe(func(peerID, []byte) {}, func(p peerID) {
+		if p == remoteFP {
+			select {
+			case down <- struct{}{}:
+			default:
+			}
+		}
+	})
+
+	ours.Start()
+	remote.Start()
+	waitForReg(t, "the peer's roster", func() bool {
+		return len(deps.Topics.RemoteMembers(remoteFP)) > 0
+	})
+
+	ours.Close()
+	select {
+	case <-down:
+	case <-time.After(eventTimeout):
+		t.Fatal("the link down event did not arrive")
+	}
+
+	// The registry's onDown ran before this test's callback; with RetainOnDown
+	// set the peer's roster must still be visible.
+	if got := deps.Topics.RemoteMembers(remoteFP); len(got) == 0 {
+		t.Fatal("the peer's roster was dropped on link-down; the Broker must retain it across the grace period")
 	}
 }

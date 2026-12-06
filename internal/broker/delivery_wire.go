@@ -92,6 +92,18 @@ func (s configSettings) Offline() bool {
 	return v.Bool
 }
 
+// Grace returns the current link.reconnect_grace value, the reconnect grace
+// period read each time a link goes down.
+func (s configSettings) Grace() time.Duration {
+	return s.duration("link.reconnect_grace", 2*time.Minute)
+}
+
+// ReconnectMin returns the current link.reconnect_min value, the minimum redial
+// spacing read at each redial prompt.
+func (s configSettings) ReconnectMin() time.Duration {
+	return s.duration("link.reconnect_min", time.Second)
+}
+
 func (s configSettings) duration(key string, def time.Duration) time.Duration {
 	v, err := s.cfg.Get(key)
 	if err != nil {
@@ -189,15 +201,31 @@ func (deliveryAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 		return nil, errors.New("delivery needs the link, topic and pairing assemblers to run first")
 	}
 
+	settings := configSettings{cfg: cfg, log: deps.Logger}
+	// The tracker subscribes to the link before Run starts it, so no up, down or
+	// failure event is missed. Only the topic table can drop a retained roster.
+	roster, _ := deps.Topics.(rosterSource)
+	tracker := newReachabilityTracker(reachabilityOptions{
+		Pairing:      deps.Pairing,
+		Link:         peerLinkAdapter{l: asm.Link},
+		Roster:       roster,
+		Clock:        deps.Clock,
+		Grace:        settings.Grace,
+		ReconnectMin: settings.ReconnectMin,
+	})
+	deps.Reachability = tracker
+
 	agents := &agentTableAdapter{}
 	d := newDelivery(deliveryDeps{
-		Agents:   agents,
-		Topics:   topicVisibility{deps.Topics},
-		Peers:    deps.Pairing,
-		Link:     linkAdapter{asm.Link},
-		Settings: configSettings{cfg: cfg, log: deps.Logger},
-		Clock:    time.Now,
-		Log:      deps.Logger,
+		Agents:       agents,
+		Topics:       topicVisibility{deps.Topics},
+		Peers:        deps.Pairing,
+		Link:         linkAdapter{asm.Link},
+		Settings:     settings,
+		Reachability: tracker,
+		Roster:       roster,
+		Clock:        time.Now,
+		Log:          deps.Logger,
 	})
 	d.register()
 	deps.Delivery = d

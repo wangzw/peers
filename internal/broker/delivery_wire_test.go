@@ -12,11 +12,14 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/deliverpb"
+	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/testkit/linktest"
+	"github.com/wangzw/peers/internal/topic"
+	"github.com/wangzw/peers/internal/topic/topicpb"
 )
 
 type wireConfig struct {
@@ -210,6 +213,41 @@ func newWireLinkPair(t *testing.T) (dialer, acceptor *link.Link, dialerPeers, ac
 	return dialer, acceptor, dialerPeers, acceptorPeers
 }
 
+// newVersionMismatchPair builds a dialer and an acceptor that speak different
+// link protocol versions, so the acceptor rejects the dialer's first round.
+func newVersionMismatchPair(t *testing.T) (dialer, acceptor *link.Link, dialerPeers, acceptorPeers *linktest.FakePeers) {
+	t.Helper()
+	dialerPeers = linktest.NewFakePeers(t)
+	acceptorPeers = linktest.NewFakePeers(t)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	clock := linktest.NewFakeClock(time.Unix(1_700_000_000, 0))
+
+	dialer, err := link.New(link.Options{
+		Peers:           dialerPeers,
+		Settings:        linktest.NewFakeSettings("dialer"),
+		Clock:           clock,
+		Logger:          logger,
+		ProtocolVersion: 1,
+	})
+	if err != nil {
+		t.Fatalf("link.New(dialer): %v", err)
+	}
+	acceptor, err = link.New(link.Options{
+		Peers:           acceptorPeers,
+		Settings:        linktest.NewFakeSettings("acceptor"),
+		Clock:           clock,
+		Logger:          logger,
+		ProtocolVersion: 2,
+	})
+	if err != nil {
+		dialer.Close()
+		t.Fatalf("link.New(acceptor): %v", err)
+	}
+	t.Cleanup(dialer.Close)
+	t.Cleanup(acceptor.Close)
+	return dialer, acceptor, dialerPeers, acceptorPeers
+}
+
 // TestLinkAdapterEstablished checks that the link adapter reports the link
 // established and down with the real link.
 func TestLinkAdapterEstablished(t *testing.T) {
@@ -383,6 +421,54 @@ func TestDefaultAssemblersIncludesDelivery(t *testing.T) {
 	}
 }
 
+// TestDeliveryAssemblerTrackerDiscardsRetainedRoster checks that the reachability
+// tracker the delivery assembler builds takes the topic table as its roster
+// source: when the grace period of a peer whose link is down expires, the peer's
+// retained roster the reads were serving from is discarded.
+func TestDeliveryAssemblerTrackerDiscardsRetainedRoster(t *testing.T) {
+	tr := newTableTransport()
+	reg := topic.New(tr, topic.Options{Self: link.Fingerprint{1}, RetainOnDown: true})
+	reg.AgentChanged(topic.AgentID("a"), topic.Member{Name: "api", Ref: "aaaaaa", Status: "idle"})
+	if err := reg.Join(topic.AgentID("a"), "t1"); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	peer := link.Fingerprint{2}
+	salt := []byte("salt-1")
+	tr.up(peer, salt)
+	d1 := tableDigest(salt, peer, "t1")
+	tr.inject(peer, topicpb.KindTopicDigests, &topicpb.TopicDigests{Digests: [][]byte{d1[:]}})
+	tr.inject(peer, topicpb.KindRoster, &topicpb.Roster{
+		Digest:  d1[:],
+		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb", Status: 1}},
+	})
+	tr.down(peer)
+
+	_, ourLink, _, _ := newWireLinkPair(t)
+	clock := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	cfg := newWireConfig(t)
+	cfg.setValue("link.reconnect_grace", config.Value{Kind: config.KindDuration, Duration: 10 * time.Second})
+	pairingOps := &fakePairing{peers: []pairing.Peer{{Fingerprint: peer, Alias: "hostB", Role: pairing.RoleDialer}}}
+	deps := &Deps{Topics: topicTable{r: reg}, Pairing: pairingOps, Clock: clock, Logger: quietLogger()}
+	if _, err := newDeliveryAssembler().Assemble(context.Background(), cfg, deps, &Assembly{Link: ourLink}); err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	tracker, ok := deps.Reachability.(*reachabilityTracker)
+	if !ok {
+		t.Fatalf("deps.Reachability = %T, want the tracker the assembler builds", deps.Reachability)
+	}
+
+	if got := (topicTable{r: reg}).RemoteMembers(peer); len(got) == 0 {
+		t.Fatalf("setup left no retained roster to discard")
+	}
+	tracker.onUp(peer, nil)
+	tracker.onDown(peer)
+	clock.Advance(10 * time.Second)
+
+	if got := (topicTable{r: reg}).RemoteMembers(peer); got != nil {
+		t.Fatalf("retained roster after the grace period = %+v, want nil (the tracker did not discard it)", got)
+	}
+}
+
 // TestUnregisterForgetsTargetBuckets checks that an Agent leaving the table drops
 // its inbound buckets so the quota table does not grow.
 func TestUnregisterForgetsTargetBuckets(t *testing.T) {
@@ -445,5 +531,70 @@ func TestDeliveryComponentAttachesBrokerLookup(t *testing.T) {
 	checkMatches(t, d.deps.Brokers.Match(ref), b.matchBrokers(ref))
 	if got := d.deps.Brokers.Self(); got != self {
 		t.Fatalf("Self() = %x, want %x", got, self)
+	}
+}
+
+// TestDeliveryAssemblerRefusedLinkFailsSendAtOnce checks that the delivery
+// assembler wires the reachability tracker and the topic roster, and that a link
+// refused for an incompatible version makes a send to that peer fail at once
+// with the version reason, instead of waiting out its budget.
+func TestDeliveryAssemblerRefusedLinkFailsSendAtOnce(t *testing.T) {
+	dialer, acceptor, dialerPeers, acceptorPeers := newVersionMismatchPair(t)
+	if err := acceptor.Listen("127.0.0.1:0"); err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	linktest.Introduce(dialerPeers, acceptorPeers, "dialer", "acceptor", acceptor.Addr().String())
+
+	peer := acceptorPeers.Fingerprint()
+	reg := topic.New(dialer, topic.Options{Self: dialerPeers.Fingerprint()})
+	pairingOps := &fakePairing{
+		peers:       []pairing.Peer{{Fingerprint: peer, Alias: "hostB", Role: pairing.RoleDialer}},
+		fingerprint: dialerPeers.Fingerprint(),
+	}
+	deps := &Deps{Topics: NewTopicTable(reg), Pairing: pairingOps, Logger: quietLogger()}
+	if _, err := newDeliveryAssembler().Assemble(context.Background(), newWireConfig(t), deps, &Assembly{Link: dialer}); err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	if deps.Reachability == nil {
+		t.Fatal("the delivery assembler did not wire the reachability tracker")
+	}
+	if deps.Delivery == nil || deps.Delivery.deps.Reachability == nil {
+		t.Fatal("the delivery does not read the reachability tracker the assembler built")
+	}
+	if deps.Delivery.deps.Roster == nil {
+		t.Fatal("the delivery did not get the topic table as its roster source")
+	}
+
+	dialer.Start()
+	acceptor.Start()
+	waitForReg(t, "the refused round to mark the peer unreachable", func() bool {
+		rec, ok := deps.Reachability.Reachability(peer)
+		return ok && rec.State == ReachUnreachable && rec.Refused
+	})
+
+	budget := sendBudget{Start: time.Now(), Deadline: time.Now().Add(20 * time.Second)}
+	start := time.Now()
+	err := deps.Delivery.sendToPeer(context.Background(), peerSend{
+		Caller:    agentView{ID: "caller", Name: "api-worker", Ref: "1a2b3c"},
+		Peer:      peer,
+		Addr:      parsedAddress{Alias: "hostB", Name: "frontend"},
+		MessageID: "m1",
+		Text:      "hi",
+		Budget:    budget,
+	})
+	elapsed := time.Since(start)
+
+	var e *Error
+	if !errors.As(err, &e) || e.Code != localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE {
+		t.Fatalf("send = %v, want peer_unreachable", err)
+	}
+	if !strings.Contains(e.Message, "link protocol version incompatible") {
+		t.Fatalf("message = %q, want the version-incompatible reason", e.Message)
+	}
+	if strings.Contains(e.Message, "keeps trying to reconnect") || strings.Contains(e.Message, "waiting for it to connect") {
+		t.Fatalf("message = %q, want no redial suffix on a refusal", e.Message)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("elapsed = %v, want the send to return at once", elapsed)
 	}
 }

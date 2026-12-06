@@ -1,20 +1,24 @@
 package broker
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/topic"
+	"github.com/wangzw/peers/internal/topic/topicpb"
 )
 
 type nopTopicTransport struct{}
@@ -168,5 +172,115 @@ func TestTopicAdapterJoinLeave(t *testing.T) {
 	table.LeaveAll("ag2")
 	if err := table.Join("ag2", "t1"); !errors.Is(err, ErrUnknownAgent) {
 		t.Fatalf("Join after LeaveAll = %v, want ErrUnknownAgent", err)
+	}
+}
+
+// tableTransport is a topic.Transport a test drives directly: it records the
+// handlers and callbacks topic.New registers and lets the test deliver a link
+// establishment, a teardown and state frames.
+type tableTransport struct {
+	mu       sync.Mutex
+	handlers map[link.FrameKind]func(link.Fingerprint, link.Frame)
+	onUp     func(link.Fingerprint, []byte)
+	onDown   func(link.Fingerprint)
+}
+
+func newTableTransport() *tableTransport {
+	return &tableTransport{handlers: make(map[link.FrameKind]func(link.Fingerprint, link.Frame))}
+}
+
+func (t *tableTransport) SendLatest(link.Fingerprint, link.Frame) error { return nil }
+
+func (t *tableTransport) SendLatestKey(link.Fingerprint, string, link.Frame) (bool, error) {
+	return false, nil
+}
+
+func (t *tableTransport) HandleState(kind link.FrameKind, h func(link.Fingerprint, link.Frame)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.handlers[kind] = h
+}
+
+func (t *tableTransport) Subscribe(onUp func(link.Fingerprint, []byte), onDown func(link.Fingerprint)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.onUp, t.onDown = onUp, onDown
+}
+
+func (t *tableTransport) up(peer link.Fingerprint, salt []byte) {
+	t.mu.Lock()
+	fn := t.onUp
+	t.mu.Unlock()
+	fn(peer, salt)
+}
+
+func (t *tableTransport) down(peer link.Fingerprint) {
+	t.mu.Lock()
+	fn := t.onDown
+	t.mu.Unlock()
+	fn(peer)
+}
+
+func (t *tableTransport) inject(peer link.Fingerprint, kind link.FrameKind, m proto.Message) {
+	b, err := proto.Marshal(m)
+	if err != nil {
+		panic(err)
+	}
+	t.mu.Lock()
+	h := t.handlers[kind]
+	t.mu.Unlock()
+	h(peer, link.Frame{Kind: kind, Payload: b})
+}
+
+// tableDigest mirrors topic's digest of a link salt, a sender and a topic name.
+func tableDigest(salt []byte, sender link.Fingerprint, name string) [32]byte {
+	buf := make([]byte, 0, len(salt)+len(sender)+len(name))
+	buf = append(buf, salt...)
+	buf = append(buf, sender[:]...)
+	buf = append(buf, name...)
+	return sha256.Sum256(buf)
+}
+
+// TestTopicTableForwardsRosterReadyAndDiscard checks that the adapter forwards
+// the retained-roster calls to the registry: RosterReady follows the link, and
+// DiscardRetained deletes the retained roster the reads were serving from.
+func TestTopicTableForwardsRosterReadyAndDiscard(t *testing.T) {
+	tr := newTableTransport()
+	reg := topic.New(tr, topic.Options{Self: link.Fingerprint{1}, RetainOnDown: true})
+	table := topicTable{r: reg}
+	peer := link.Fingerprint{2}
+
+	if ready := table.RosterReady(peer); ready != nil {
+		t.Fatal("RosterReady for a peer with no link returned a channel, want nil")
+	}
+
+	reg.AgentChanged(topic.AgentID("a"), topic.Member{Name: "api", Ref: "aaaaaa", Status: "idle"})
+	if err := reg.Join(topic.AgentID("a"), "t1"); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	salt := []byte("salt-1")
+	tr.up(peer, salt)
+	if ready := table.RosterReady(peer); ready == nil {
+		t.Fatal("RosterReady for an established link returned nil, want a channel")
+	}
+	d1 := tableDigest(salt, peer, "t1")
+	tr.inject(peer, topicpb.KindTopicDigests, &topicpb.TopicDigests{Digests: [][]byte{d1[:]}})
+	tr.inject(peer, topicpb.KindRoster, &topicpb.Roster{
+		Digest:  d1[:],
+		Members: []*topicpb.Member{{Name: "frontend", Ref: "bbbbbb", Status: 1}},
+	})
+	tr.down(peer)
+
+	if got := table.RemoteMembers(peer); len(got) != 1 || got[0].Ref != "bbbbbb" {
+		t.Fatalf("RemoteMembers before DiscardRetained = %+v, want the retained entry", got)
+	}
+
+	table.DiscardRetained(peer)
+
+	if got := table.RemoteMembers(peer); got != nil {
+		t.Fatalf("RemoteMembers after DiscardRetained = %+v, want nil", got)
+	}
+	if got := table.VisibleAgents("a"); got != nil {
+		t.Fatalf("VisibleAgents after DiscardRetained = %+v, want nil", got)
 	}
 }
