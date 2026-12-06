@@ -64,7 +64,18 @@ type record struct {
 	noticeAt          time.Time
 	noticeLimit       relayproto.Limit
 	latestDialFailure *Error
+	dialWaitUntil     time.Time
+	dialWaitErr       *Error
+	dialWaits         map[string]dialWaitEntry
+	learnedCanonical  string
 	logLimits         map[string]*logLimit
+}
+
+// dialWaitEntry is the wait before a dial to one rendezvous id may be tried.
+type dialWaitEntry struct {
+	until time.Time
+	err   *Error
+	at    time.Time
 }
 
 // newRecord returns a record for the entry with a fresh generation.
@@ -79,6 +90,7 @@ func (c *Client) newRecord(e config.RelayEntry, gen uint64) *record {
 		cancel:    cancel,
 		phase:     phaseProbe,
 		probeNow:  make(chan struct{}, 1),
+		dialWaits: map[string]dialWaitEntry{},
 		logLimits: map[string]*logLimit{},
 	}
 }
@@ -305,11 +317,16 @@ func (r *record) setRegistrationStop(canonical string) {
 func (r *record) status() Status {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	now := r.client.clock.Now()
+	detail := r.detail
+	if !r.entry.Register {
+		detail = r.offDetailLocked(now)
+	}
 	st := Status{
 		Name:        r.entry.Name,
 		Address:     r.entry.Address,
 		State:       r.stateLocked(),
-		Detail:      r.detail,
+		Detail:      detail,
 		NextAttempt: r.nextAttempt,
 		RelayAsked:  r.relayAsked,
 		Capped:      r.capped,
@@ -317,7 +334,10 @@ func (r *record) status() Status {
 	if r.phase == phaseLive {
 		st.RegisteredSince = r.registeredAt
 	}
-	if !r.noticeAt.IsZero() && r.client.clock.Now().Sub(r.noticeAt) <= time.Hour {
+	if r.dialWaitUntil.After(now) {
+		st.DialWaitUntil = r.dialWaitUntil
+	}
+	if !r.noticeAt.IsZero() && now.Sub(r.noticeAt) <= time.Hour {
 		st.Notice = noticeText(r.noticeAt, r.noticeLimit)
 	}
 	if r.facts != nil {
@@ -325,6 +345,21 @@ func (r *record) status() Status {
 		st.Facts = &facts
 	}
 	return st
+}
+
+// offDetailLocked returns a registration-off record's detail: the stop, then a
+// running dial wait, then the latest dial failure.
+func (r *record) offDetailLocked(now time.Time) string {
+	if r.stop != NotStopped {
+		return r.detail
+	}
+	if r.dialWaitUntil.After(now) {
+		return dialWaitDetail(r.dialWaitUntil)
+	}
+	if r.latestDialFailure != nil {
+		return dialFailureDetail(r.latestDialFailure)
+	}
+	return ""
 }
 
 // stateLocked returns the relay state the user sees.
