@@ -11,6 +11,7 @@ USER root
 ENV LANG=C.UTF-8
 ENV DEBIAN_FRONTEND=noninteractive
 
+# apt recreates /var/lib/apt/lists, partial/ included, at its next update.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         systemd \
@@ -23,7 +24,7 @@ RUN apt-get update \
         sudo \
         strace \
         curl \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists
 
 RUN groupadd --gid 2001 peers-users \
  && groupadd --gid 2002 peers-admins \

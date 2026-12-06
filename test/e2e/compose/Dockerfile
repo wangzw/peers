@@ -11,6 +11,7 @@ ARG GID=1000
 ENV LANG=C.UTF-8
 ENV DEBIAN_FRONTEND=noninteractive
 
+# apt recreates /var/lib/apt/lists, partial/ included, at its next update.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
         ca-certificates \
@@ -18,7 +19,7 @@ RUN apt-get update \
         iproute2 \
         netcat-openbsd \
         procps \
- && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists
 
 # The peer account takes the host test process's uid and gid so files it writes
 # under /ctl belong to the host user; reuse an existing matching account.
