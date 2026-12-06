@@ -166,6 +166,8 @@ func TestConnectErrorRelayReasons(t *testing.T) {
 		{"target not registered", relayclient.TargetNotRegistered, localpb.RelayFailureReason_RELAY_FAILURE_REASON_TARGET_NOT_REGISTERED},
 		{"user limit", relayclient.UserLimit, localpb.RelayFailureReason_RELAY_FAILURE_REASON_USER_LIMIT},
 		{"cannot join", relayclient.CannotJoin, localpb.RelayFailureReason_RELAY_FAILURE_REASON_CANNOT_JOIN},
+		{"relay full is unspecified", relayclient.RelayFull, localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED},
+		{"quota exhausted is unspecified", relayclient.QuotaExhausted, localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED},
 		{"reason none is unspecified", relayclient.ReasonNone, localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED},
 	}
 
