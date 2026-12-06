@@ -4,6 +4,7 @@
 package syscontainer
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -441,5 +442,96 @@ func TestReadinessExecRunsAsPeer(t *testing.T) {
 		"exec", "-T", "-u", "peer", "hostB", "systemctl", "is-system-running")
 	if !slices.Equal(got, want) {
 		t.Fatalf("readinessExecArgs = %v, want %v", got, want)
+	}
+}
+
+// TestRoleRunEnvDoesNotShareBackingArray pins that each role appends to its own
+// environment: the shared extraEnv has spare capacity, so a copy that shared its
+// backing array would let RoleB's last entry overwrite RoleA's.
+func TestRoleRunEnvDoesNotShareBackingArray(t *testing.T) {
+	shared := runConfig{account: defaultRunAccount}
+	shared.extraEnv = make([]string, 3, 4)
+	copy(shared.extraEnv, []string{"S1=1", "S2=2", "S3=3"})
+	if len(shared.extraEnv) != 3 || cap(shared.extraEnv) != 4 {
+		t.Fatalf("shared extraEnv len=%d cap=%d, want 3 and 4", len(shared.extraEnv), cap(shared.extraEnv))
+	}
+	shared.roleOptions = []roleOption{
+		{role: RoleA, opts: []RunOption{RunEnv("R=a")}},
+		{role: RoleB, opts: []RunOption{RunEnv("R=b")}},
+	}
+	a, err := roleRunConfig(shared, RoleA)
+	if err != nil {
+		t.Fatalf("roleRunConfig(RoleA): %v", err)
+	}
+	b, err := roleRunConfig(shared, RoleB)
+	if err != nil {
+		t.Fatalf("roleRunConfig(RoleB): %v", err)
+	}
+	if got := lastEntry(a.extraEnv); got != "R=a" {
+		t.Fatalf("role A extraEnv ends with %q, want R=a; extraEnv=%v", got, a.extraEnv)
+	}
+	if got := lastEntry(b.extraEnv); got != "R=b" {
+		t.Fatalf("role B extraEnv ends with %q, want R=b; extraEnv=%v", got, b.extraEnv)
+	}
+}
+
+func lastEntry(entries []string) string {
+	if len(entries) == 0 {
+		return ""
+	}
+	return entries[len(entries)-1]
+}
+
+func TestPairRoleRunArgsPerRole(t *testing.T) {
+	a := runConfig{account: "peer", extraEnv: []string{"A=1"}}
+	b := runConfig{account: "other", extraEnv: []string{"B=2"}}
+	argv := []string{"test.bin"}
+	forward := []string{"F=1"}
+	pairExtra := []string{"P=9"}
+
+	wantFor := func(role Role, account, ownEnv string) []string {
+		return append(append([]string{}, composePrefix...),
+			"exec", "-T", "-u", account, "-e", "PEERS_E2E_RUN_ACCOUNT="+account,
+			"-e", "F=1",
+			"-e", PairRoleEnv+"="+string(role),
+			"-e", pairSharedEnv+"="+PairSharedMount,
+			"-e", "P=9",
+			"-e", ownEnv,
+			"systemd", "test.bin")
+	}
+
+	gotA := pairRoleRunArgs(composePrefix, "systemd", RoleA, a, PairSharedMount, pairExtra, forward, argv)
+	if want := wantFor(RoleA, "peer", "A=1"); !slices.Equal(gotA, want) {
+		t.Fatalf("role A args = %v, want %v", gotA, want)
+	}
+	gotB := pairRoleRunArgs(composePrefix, "systemd", RoleB, b, PairSharedMount, pairExtra, forward, argv)
+	if want := wantFor(RoleB, "other", "B=2"); !slices.Equal(gotB, want) {
+		t.Fatalf("role B args = %v, want %v", gotB, want)
+	}
+}
+
+func TestAppendHostnameComposeFile(t *testing.T) {
+	dir := t.TempDir()
+	files, err := appendHostnameComposeFile([]string{"compose.yaml"}, dir, Systemd, "hostA")
+	if err != nil {
+		t.Fatalf("appendHostnameComposeFile: %v", err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("files = %v, want the hostname override appended", files)
+	}
+	data, err := os.ReadFile(files[1])
+	if err != nil {
+		t.Fatalf("reading the hostname override: %v", err)
+	}
+	if got, want := string(data), string(hostnameOverride(Systemd, "hostA")); got != want {
+		t.Fatalf("hostname override = %q, want %q", got, want)
+	}
+
+	none, err := appendHostnameComposeFile([]string{"compose.yaml"}, dir, Systemd, "")
+	if err != nil {
+		t.Fatalf("appendHostnameComposeFile with no hostname: %v", err)
+	}
+	if len(none) != 1 {
+		t.Fatalf("files = %v, want no override for an empty hostname", none)
 	}
 }

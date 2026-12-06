@@ -381,6 +381,62 @@ import (
 }`,
 			want: "used as a value",
 		},
+		{
+			name: "RoleOptions in a variable",
+			body: `func TestX(t *testing.T) {
+	ro := syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunPairTest(t, opts, ro)
+}`,
+			want: "RoleOptions must be passed directly to RunPairTest or RunAccountPair",
+		},
+		{
+			name: "RoleOptions through a helper",
+			body: `func pairIn(t *testing.T, opts ...syscontainer.RunOption) {
+	syscontainer.RunPairTest(t, e2ePairOptions, opts...)
+}
+
+func TestX(t *testing.T) {
+	pairIn(t, syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsRoot("REQ-broker-config-118")))
+}`,
+			want: "RoleOptions must be passed directly to RunPairTest or RunAccountPair",
+		},
+		{
+			name: "role split uses an account outside the roles",
+			body: `func TestX(t *testing.T) {
+	syscontainer.RunAccountPair(t, syscontainer.Plain, opts,
+		syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")),
+		syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("other")))
+	runCommandAs(t, "alice", "id")
+}`,
+			want: `runs a process as "alice"`,
+		},
+		{
+			name: "role split with a root use but no root role",
+			body: `func TestX(t *testing.T) {
+	syscontainer.RunAccountPair(t, syscontainer.Plain, opts,
+		syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")),
+		syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("other")))
+	runCommandAs(t, "root", "id")
+}`,
+			want: `runs a process as "root"`,
+		},
+		{
+			name: "RoleOptions with a role other than A or B",
+			body: `func TestX(t *testing.T) {
+	syscontainer.RunAccountPair(t, syscontainer.Plain, opts,
+		syscontainer.RoleOptions(syscontainer.RoleC, syscontainer.AsUser("peer")))
+}`,
+			want: "RoleOptions needs RoleA or RoleB",
+		},
+		{
+			name: "RoleOptions given more than once for one role",
+			body: `func TestX(t *testing.T) {
+	syscontainer.RunAccountPair(t, syscontainer.Plain, opts,
+		syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")),
+		syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("other")))
+}`,
+			want: "RoleOptions given more than once for RoleA",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -653,8 +709,9 @@ type guardChoice struct {
 type guardRun struct {
 	file string
 	line int
-	// choices holds one choice per role of a pair run that names role options,
-	// and one choice for any other run.
+	// choices holds one choice per role of a pair run that names RoleOptions:
+	// index 0 is RoleA and index 1 is RoleB. A pair run without RoleOptions, and
+	// every other run, holds one choice that applies to every role.
 	choices []guardChoice
 	call    *ast.CallExpr
 }
@@ -1067,6 +1124,13 @@ func (g *guard) runChoices(name string, optArgs []ast.Expr, inherited guardChoic
 		base = *shared
 	case !rootGuardForwardsOptions(sharedArgs):
 		base = guardChoice{kind: "user", account: "peer"}
+	}
+
+	// A pair run must name RoleOptions directly: a RoleOptions held in a variable
+	// or forwarded through a helper hides a root role from the guard.
+	if (name == "syscontainer.RunPairTest" || name == "syscontainer.RunAccountPair") &&
+		rootGuardForwardsOptions(optArgs) {
+		errs = append(errs, "RoleOptions must be passed directly to RunPairTest or RunAccountPair")
 	}
 
 	if len(specs) == 0 {

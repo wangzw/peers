@@ -413,12 +413,9 @@ func newTestContainer(t *testing.T, hostname string, service Service, extraEnv .
 		t.Fatalf("syscontainer: writing %s: %v", composePath, err)
 	}
 	composeFiles := []string{composePath}
-	if hostname != "" {
-		overridePath := filepath.Join(dir, "compose.hostname.yaml")
-		if err := os.WriteFile(overridePath, hostnameOverride(service, hostname), 0o644); err != nil {
-			t.Fatalf("syscontainer: writing the hostname override: %v", err)
-		}
-		composeFiles = append(composeFiles, overridePath)
+	composeFiles, err = appendHostnameComposeFile(composeFiles, dir, service, hostname)
+	if err != nil {
+		t.Fatalf("syscontainer: writing the hostname override: %v", err)
 	}
 
 	// Allocate the subnet before registering down: t.Cleanup runs in reverse,
@@ -580,13 +577,7 @@ func RunPairTest(t *testing.T, opts PairOptions, runOpts ...RunOption) {
 	for _, host := range hosts {
 		host := host
 		go func() {
-			extra := []string{
-				PairRoleEnv + "=" + string(host.role),
-				pairSharedEnv + "=" + opts.SharedDir,
-			}
-			extra = append(extra, opts.ExtraEnv...)
-			extra = append(extra, host.cfg.extraEnv...)
-			args := c.runArgs(runKindExec, host.service, host.cfg, extra, argv)
+			args := pairRoleRunArgs(c.composeArgs(), host.service, host.role, host.cfg, opts.SharedDir, opts.ExtraEnv, c.forwardEntries(), argv)
 			out, err := c.command(args...).CombinedOutput()
 			results <- pairResult{role: host.role, out: out, err: err}
 		}()
@@ -682,13 +673,7 @@ func RunAccountPair(t *testing.T, svc Service, opts PairOptions, runOpts ...RunO
 	for _, r := range roles {
 		r := r
 		go func() {
-			extra := []string{
-				PairRoleEnv + "=" + string(r.role),
-				pairSharedEnv + "=" + opts.SharedDir,
-			}
-			extra = append(extra, opts.ExtraEnv...)
-			extra = append(extra, r.cfg.extraEnv...)
-			args := c.runArgs(runKindExec, svc, r.cfg, extra, argv)
+			args := pairRoleRunArgs(c.composeArgs(), svc, r.role, r.cfg, opts.SharedDir, opts.ExtraEnv, c.forwardEntries(), argv)
 			out, err := c.command(args...).CombinedOutput()
 			results <- accountResult{role: r.role, out: out, err: err}
 		}()

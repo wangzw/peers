@@ -5,6 +5,8 @@ package syscontainer
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -122,6 +124,36 @@ func validateHostname(name string) error {
 // hostnameOverride returns a compose override that sets service's hostname.
 func hostnameOverride(service Service, name string) []byte {
 	return []byte("services:\n  " + string(service) + ":\n    hostname: " + name + "\n")
+}
+
+// appendHostnameComposeFile writes the compose override that gives service
+// hostname into dir and appends it to composeFiles; an empty hostname appends
+// nothing.
+func appendHostnameComposeFile(composeFiles []string, dir string, service Service, hostname string) ([]string, error) {
+	if hostname == "" {
+		return composeFiles, nil
+	}
+	path := filepath.Join(dir, "compose.hostname.yaml")
+	if err := os.WriteFile(path, hostnameOverride(service, hostname), 0o644); err != nil {
+		return nil, err
+	}
+	return append(composeFiles, path), nil
+}
+
+// pairRoleRunArgs builds the compose arguments that run argv in service as role's
+// resolved config for a pair exchange through sharedDir. forward is the
+// container's forwarded environment and pairExtra is PairOptions.ExtraEnv, so a
+// role carries the pair role, the shared directory, the pair environment, its
+// own RunEnv entries and the container environment.
+func pairRoleRunArgs(compose []string, service Service, role Role, cfg runConfig, sharedDir string, pairExtra, forward, argv []string) []string {
+	extra := []string{
+		PairRoleEnv + "=" + string(role),
+		pairSharedEnv + "=" + sharedDir,
+	}
+	extra = append(extra, pairExtra...)
+	extra = append(extra, cfg.extraEnv...)
+	all := append(append([]string(nil), forward...), extra...)
+	return composeRunArgs(compose, runKindExec, string(service), cfg.account, all, argv)
 }
 
 // AsUser runs the test as account, an ordinary account. Without AsUser or
@@ -260,6 +292,9 @@ func roleRunConfig(shared runConfig, role Role) (runConfig, error) {
 	}
 
 	cfg := shared
+	// Copy the shared environment so one role's RunEnv append cannot write into
+	// the shared backing array and overwrite another role's last entry.
+	cfg.extraEnv = append([]string(nil), shared.extraEnv...)
 	cfg.roleOptions = nil
 	for _, ro := range shared.roleOptions {
 		if ro.role != role {

@@ -16,7 +16,8 @@ import (
 
 const (
 	// PairRoleEnv carries the role into a container that is part of a pair.
-	// RunPairTest sets it to "A" for hostA and "B" for hostB.
+	// RunPairTest sets it to "A" for hostA and "B" for hostB; RunAccountPair sets
+	// it to each role's value.
 	PairRoleEnv = "PEERS_E2E_PAIR_ROLE"
 
 	// pairSharedEnv carries the shared directory path into a pair container.
@@ -40,7 +41,7 @@ const (
 )
 
 // PairOptions configures a test that runs on two hosts. TestMain passes one to
-// RunPair and the test passes the same value to RunPairTest.
+// RunPair and the test passes the same value to RunPairTest or RunAccountPair.
 type PairOptions struct {
 	// SharedDir is the directory path mounted at the same location in both
 	// containers. The two roles exchange pairing files and completion markers

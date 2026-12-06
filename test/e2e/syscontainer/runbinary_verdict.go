@@ -34,6 +34,9 @@ func resolveTestBinaryOptions(opts ...RunOption) (runConfig, error) {
 	if !cfg.rootSet {
 		return cfg, fmt.Errorf("RunTestBinary needs AsRoot with the requirement its root run exercises")
 	}
+	if cfg.hostname != "" {
+		return cfg, fmt.Errorf("RunTestBinary does not support RunHostname")
+	}
 	return cfg, nil
 }
 
