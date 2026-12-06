@@ -3,8 +3,13 @@
 package system
 
 import (
+	"fmt"
 	"os"
+	"os/user"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -147,34 +152,118 @@ func breakAuditPath(t *testing.T, path string) {
 	t.Cleanup(func() { _ = os.Remove(path) })
 }
 
+// preserveSystemFile saves path before a test changes it and puts its content,
+// owner, group and mode back when the test ends.
 func preserveSystemFile(t *testing.T, path string) {
 	t.Helper()
 
-	backup := path + ".e2e-backup"
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Cleanup(func() { _ = os.Remove(path) })
-		return
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Cleanup(func() { _ = os.Remove(path) })
-		return
-	}
-	if err := os.WriteFile(backup, data, info.Mode().Perm()); err != nil {
+	restore, ok := saveSystemFile(path)
+	if !ok {
 		t.Cleanup(func() { _ = os.Remove(path) })
 		return
 	}
 	t.Cleanup(func() {
-		_ = os.Remove(path)
-		if info, err := os.Stat(path); err == nil && info.IsDir() {
-			t.Errorf("%s is still a directory at restore time; left the backup at %s", path, backup)
-			return
-		}
-		if err := os.Rename(backup, path); err != nil {
+		if err := restore(); err != nil {
 			t.Errorf("restoring %s: %v", path, err)
 		}
 	})
+}
+
+// saveSystemFile copies path to path+".e2e-backup" with its owner, group and
+// mode, and returns a function that puts the copy back. ok is false when path
+// cannot be read or the copy cannot be given the original metadata.
+func saveSystemFile(path string) (restore func() error, ok bool) {
+	backup := path + ".e2e-backup"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, false
+	}
+	if err := os.WriteFile(backup, data, info.Mode().Perm()); err != nil {
+		return nil, false
+	}
+	if err := os.Chmod(backup, info.Mode().Perm()); err != nil {
+		return nil, false
+	}
+	if stat, isStat := info.Sys().(*syscall.Stat_t); isStat {
+		if err := os.Chown(backup, int(stat.Uid), int(stat.Gid)); err != nil {
+			return nil, false
+		}
+	}
+	return func() error {
+		_ = os.Remove(path)
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			return fmt.Errorf("%s is still a directory at restore time; left the backup at %s", path, backup)
+		}
+		return os.Rename(backup, path)
+	}, true
+}
+
+// TestSaveSystemFileKeepsOwnerGroupAndMode checks that a save-and-restore round
+// trip brings back the file's owner, group and mode, not only its content.
+func TestSaveSystemFileKeepsOwnerGroupAndMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "preserved")
+	if err := os.WriteFile(path, []byte("original"), 0o640); err != nil {
+		t.Fatalf("writing the file: %v", err)
+	}
+	if err := os.Chmod(path, 0o640); err != nil {
+		t.Fatalf("setting the mode: %v", err)
+	}
+	wantUID, wantGID := os.Geteuid(), os.Getegid()
+	// A group other than the creator's primary group makes the restore's group
+	// handling observable.
+	for _, name := range []string{"admin", "staff", "daemon"} {
+		g, err := user.LookupGroup(name)
+		if err != nil {
+			continue
+		}
+		gid, err := strconv.Atoi(g.Gid)
+		if err != nil || gid == wantGID {
+			continue
+		}
+		wantGID = gid
+		break
+	}
+	if err := os.Chown(path, wantUID, wantGID); err != nil {
+		t.Fatalf("setting the owner and group to %d:%d: %v", wantUID, wantGID, err)
+	}
+	restore, ok := saveSystemFile(path)
+	if !ok {
+		t.Fatalf("saveSystemFile(%s) saved nothing", path)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("removing the saved file: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("changed"), 0o600); err != nil {
+		t.Fatalf("rewriting the file: %v", err)
+	}
+	if err := restore(); err != nil {
+		t.Fatalf("restoring the file: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading the restored file: %v", err)
+	}
+	if string(data) != "original" {
+		t.Errorf("restored content = %q, want %q", data, "original")
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stating the restored file: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o640 {
+		t.Errorf("restored mode = %o, want 640", got)
+	}
+	stat, isStat := info.Sys().(*syscall.Stat_t)
+	if !isStat {
+		t.Fatalf("stat of %s carries no syscall.Stat_t", path)
+	}
+	if int(stat.Uid) != wantUID || int(stat.Gid) != wantGID {
+		t.Errorf("restored owner = %d:%d, want %d:%d", stat.Uid, stat.Gid, wantUID, wantGID)
+	}
 }
 
 func assertInstallSummary(t *testing.T, stdout, level, start string, wants map[string]string) {
