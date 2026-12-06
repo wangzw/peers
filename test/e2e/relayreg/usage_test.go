@@ -226,17 +226,41 @@ func TestREQRelay097_UsageVisible(t *testing.T) {
 	// carol holds no registration and no connection, so nothing reaches her.
 	checkRow(t, list.Stdout, "carol", false)
 
-	// Within one usage_log_interval the log has a usage line for alice and none
-	// for carol.
-	harness.Eventually(t, 70*time.Second, "the usage line for alice", func() (bool, string) {
+	// Within one usage_log_interval the log has a usage line for alice giving
+	// the bytes sent in the interval, the cumulative bytes and the current
+	// relayed connections, and none for carol.
+	payloadLen := int64(len(payload))
+	aliceUsage := func() (harness.RelayConnRecord, bool) {
 		records, _ := rn.ConnLog(t)
 		for _, record := range records {
-			if record.Kind == "usage" && record.User == "alice" && usageLineBytes(record) > 0 {
-				return true, ""
+			if record.Kind == "usage" && record.User == "alice" &&
+				usageLineInt(record, "bytes_sent") > 0 &&
+				usageLineInt(record, "bytes_sent_total") >= payloadLen &&
+				usageLineInt(record, "relayed_connections") >= 1 {
+				return record, true
 			}
 		}
-		return false, "no usage line"
+		return harness.RelayConnRecord{}, false
+	}
+	harness.Eventually(t, 70*time.Second, "the usage line for alice", func() (bool, string) {
+		if _, ok := aliceUsage(); ok {
+			return true, ""
+		}
+		return false, "no usage line with the interval bytes, the cumulative bytes and the relayed connections"
 	})
+	aliceRecord, ok := aliceUsage()
+	if !ok {
+		t.Fatalf("the log has no usage line for alice with the interval bytes, the cumulative bytes and the relayed connections")
+	}
+	if interval := usageLineInt(aliceRecord, "bytes_sent"); interval <= 0 {
+		t.Errorf("alice's usage line gives %d bytes sent in the interval, want a positive figure: %+v", interval, aliceRecord.Fields)
+	}
+	if total := usageLineInt(aliceRecord, "bytes_sent_total"); total < payloadLen {
+		t.Errorf("alice's usage line gives %d cumulative bytes, want at least %d: %+v", total, payloadLen, aliceRecord.Fields)
+	}
+	if connections := usageLineInt(aliceRecord, "relayed_connections"); connections < 1 {
+		t.Errorf("alice's usage line gives %d relayed connections, want at least 1: %+v", connections, aliceRecord.Fields)
+	}
 	records, _ := rn.ConnLog(t)
 	for _, record := range records {
 		if record.Kind == "usage" && record.User == "carol" {
@@ -264,9 +288,9 @@ func TestREQRelay097_UsageVisible(t *testing.T) {
 	}
 }
 
-// usageLineBytes returns the bytes_sent field of a usage line.
-func usageLineBytes(record harness.RelayConnRecord) int64 {
-	if value, ok := record.Fields["bytes_sent"].(float64); ok {
+// usageLineInt returns the named integer field of a usage line, or 0.
+func usageLineInt(record harness.RelayConnRecord, field string) int64 {
+	if value, ok := record.Fields[field].(float64); ok {
 		return int64(value)
 	}
 	return 0

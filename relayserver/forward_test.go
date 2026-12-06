@@ -459,42 +459,51 @@ func TestForwardPassesMessages(t *testing.T) {
 	sides := sideInfo{dialerUser: "alice", targetUser: "bob", idleTimeout: func() time.Duration { return time.Hour }}
 	ctx, cancel := context.WithCancel(context.Background())
 	buffersBefore := forwardBufferGets.Load() - forwardBufferPuts.Load()
+	getsBefore := forwardBufferGets.Load()
+	putsBefore := forwardBufferPuts.Load()
 	goroutinesBefore := runtime.NumGoroutine()
 
 	done := make(chan closeResult, 1)
 	go func() { done <- forward(ctx, dialer, target, sides, bw, m) }()
 
+	// Several messages each way: the forwarding loop must reuse its one read
+	// buffer per direction, so the whole connection takes two buffers, not one
+	// per message.
 	fromDialer := []byte("from the dialer")
 	fromTarget := []byte("from the target")
-	dialer.send(testBinary, fromDialer)
-	target.send(testBinary, fromTarget)
-
-	if got := waitForWrite(t, target, "the dialer's message"); string(got) != string(fromDialer) {
-		t.Fatalf("target got %q, want %q", got, fromDialer)
+	const messages = 4
+	for i := 0; i < messages; i++ {
+		dialer.send(testBinary, fromDialer)
+		target.send(testBinary, fromTarget)
+		if got := waitForWrite(t, target, "the dialer's message"); string(got) != string(fromDialer) {
+			t.Fatalf("target got %q, want %q", got, fromDialer)
+		}
+		if got := waitForWrite(t, dialer, "the target's message"); string(got) != string(fromTarget) {
+			t.Fatalf("dialer got %q, want %q", got, fromTarget)
+		}
 	}
-	if got := waitForWrite(t, dialer, "the target's message"); string(got) != string(fromTarget) {
-		t.Fatalf("dialer got %q, want %q", got, fromTarget)
-	}
+	dialerBytes := messages * len(fromDialer)
+	targetBytes := messages * len(fromTarget)
 	cancel()
 	result := waitForward(t, done)
 
 	calls := bw.recorded()
-	if len(calls) != 2 {
-		t.Fatalf("bandwidth calls = %d, want 2", len(calls))
+	if len(calls) != 2*messages {
+		t.Fatalf("bandwidth calls = %d, want %d", len(calls), 2*messages)
 	}
 	seen := map[string]int{}
 	for _, call := range calls {
-		seen[call.user] = call.cost
+		seen[call.user] += call.cost
 	}
-	if seen["alice"] != len(fromDialer) || seen["bob"] != len(fromTarget) {
-		t.Fatalf("bandwidth calls = %v, want alice %d and bob %d", calls, len(fromDialer), len(fromTarget))
+	if seen["alice"] != dialerBytes || seen["bob"] != targetBytes {
+		t.Fatalf("bandwidth calls = %v, want alice %d and bob %d", calls, dialerBytes, targetBytes)
 	}
 	usage := m.usage()
-	if got := usage.Users["alice"].BytesSent; got != int64(len(fromDialer)) {
-		t.Fatalf("alice bytes_sent = %d, want %d", got, len(fromDialer))
+	if got := usage.Users["alice"].BytesSent; got != int64(dialerBytes) {
+		t.Fatalf("alice bytes_sent = %d, want %d", got, dialerBytes)
 	}
-	if got := usage.Users["bob"].BytesSent; got != int64(len(fromTarget)) {
-		t.Fatalf("bob bytes_sent = %d, want %d", got, len(fromTarget))
+	if got := usage.Users["bob"].BytesSent; got != int64(targetBytes) {
+		t.Fatalf("bob bytes_sent = %d, want %d", got, targetBytes)
 	}
 	if got := usage.Users["alice"].RelayedConnectionsOpened; got != 1 {
 		t.Fatalf("alice relayed_connections_opened = %d, want 1", got)
@@ -502,8 +511,8 @@ func TestForwardPassesMessages(t *testing.T) {
 	if got := usage.Relay.RelayedConnectionsOpened; got != 1 {
 		t.Fatalf("relay relayed_connections_opened = %d, want 1", got)
 	}
-	if result.fromDialer != int64(len(fromDialer)) || result.fromTarget != int64(len(fromTarget)) {
-		t.Fatalf("closeResult bytes = %d/%d, want %d/%d", result.fromDialer, result.fromTarget, len(fromDialer), len(fromTarget))
+	if result.fromDialer != int64(dialerBytes) || result.fromTarget != int64(targetBytes) {
+		t.Fatalf("closeResult bytes = %d/%d, want %d/%d", result.fromDialer, result.fromTarget, dialerBytes, targetBytes)
 	}
 	if result.cause != causeRelayStopping {
 		t.Fatalf("closeResult cause = %v, want relay_stopping", result.cause)
@@ -513,6 +522,12 @@ func TestForwardPassesMessages(t *testing.T) {
 	}
 	if got := target.bufferLen(); got != 32768 {
 		t.Fatalf("target read buffer length = %d, want 32768", got)
+	}
+	if got := forwardBufferGets.Load() - getsBefore; got != 2 {
+		t.Fatalf("forward buffer gets = %d over the whole connection, want 2: one buffer per direction, allocated once", got)
+	}
+	if got := forwardBufferPuts.Load() - putsBefore; got != 2 {
+		t.Fatalf("forward buffer puts = %d over the whole connection, want 2: one buffer per direction, returned once", got)
 	}
 	if got := forwardBufferGets.Load() - forwardBufferPuts.Load(); got != buffersBefore {
 		t.Fatalf("buffers outstanding = %d, want %d: a buffer was not returned", got, buffersBefore)

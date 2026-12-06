@@ -105,10 +105,10 @@ func TestREQRelay060_StartFailures(t *testing.T) {
 		refuse(t, "relay:\n  address: \"relay.example.test\"\n", 0o600, 0o600, []string{"relay.address", "missing port"})
 	})
 	t.Run("refuses a writable users file", func(t *testing.T) {
-		refuse(t, "relay:\n  address: \""+relayAddr+"\"\n", 0o600, 0o664, []string{paths.UsersFile, "0664"})
+		refuse(t, "relay:\n  address: \""+relayAddr+"\"\n", 0o600, 0o664, []string{paths.UsersFile, "0664", "0600"})
 	})
 	t.Run("refuses a writable configuration file", func(t *testing.T) {
-		refuse(t, "relay:\n  address: \""+relayAddr+"\"\n", 0o644, 0o600, []string{paths.ConfigFile, "0644"})
+		refuse(t, "relay:\n  address: \""+relayAddr+"\"\n", 0o644, 0o600, []string{paths.ConfigFile, "0644", "0600"})
 	})
 	// The held port makes the no-listener check meaningless, so this case runs
 	// last.

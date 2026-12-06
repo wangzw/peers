@@ -446,8 +446,8 @@ The result of a pairing that fails under `REQ-relay-057` MUST name the relay, st
 A relay whose configuration does not set `relay.address` MUST keep running while its configuration file can be read, parses and is owned by the account `REQ-relay-103` requires, open no listener and serve nothing, and MUST state in its log and in its status that `relay.address` is not set, every other item of its configuration that it would refuse once `relay.address` is set, the group or mode of its configuration file that it would refuse once `relay.address` is set, and the command that makes it serve. A relay whose `relay.address` is not a valid relay address, whose listen address cannot be bound, or whose configuration file, users and keys file or data directory fails the owner and mode check (`REQ-relay-103`) MUST NOT start, and MUST state why; while `relay.address` is not set, the check covers the owner of the configuration file only.
 
 - **Acceptance**: Run `peers service run` with the parameter that selects the relay service while `relay.address` is not set: the process keeps running, no process listens on the relay's port, and the relay's log and `peers service status` with the parameter that selects the relay service name `relay.address` and the `peers service install` command with the parameter that selects the relay service. Set `relay.max_connections` below `relay.max_unauthenticated` as well, with `relay.address` still not set, and run it again: the process keeps running, no process listens on the relay's port, and the log and the status also name both items. At user level, give the configuration file mode 0644, with `relay.address` still not set, and run it again: the process keeps running, no process listens on the relay's port, and the log and the status name the file, its mode and the mode required. Then, with `relay.address` set, run it in each of these cases: `relay.address` without a port; the listen port in use by another process; the users and keys file writable by its group (mode 0664); at user level, the configuration file at mode 0644. Each of these runs exits nonzero, no process listens on the relay's port afterwards, and the error names the configuration item or file at fault and the reason.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/start_test.go` `TestREQRelay060_StartFailures`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay060_HoldingInServiceStatus`
 
 ### REQ-relay-062
 
@@ -519,7 +519,7 @@ A relay MUST use, for each relayed connection, a fixed amount of forwarding memo
 
 - **Acceptance**: Transfer 1 GiB through one relayed connection: the relay allocates two forwarding buffers for it over the whole transfer. The page Run a relay and `peers service status` with the parameter that selects the relay service state the same memory per relayed connection for the relay's mode.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay095_PerConnectionMemory`; `relayserver` `TestForwardPassesMessages` for the two forwarding buffers
+- **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay095_PerConnectionMemory`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay095_MemoryInServiceStatus`; `relayserver` `TestForwardPassesMessages` for the two forwarding buffers
 
 ### REQ-relay-096
 
@@ -679,7 +679,7 @@ A relay whose configuration sets `relay.tls` to `off` MUST listen with plain HTT
 
 - **Acceptance**: Start a relay with `relay.tls` set to `off` and `relay.listen` not set: it listens on `127.0.0.1:17444`, with no warning. Set `relay.listen` to `:17444` and restart: the log and `peers service status` with the parameter that selects the relay service carry the warning, naming `relay.listen`.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/controlplane_test.go` `TestREQRelay079_PlainHTTPBehindGateway`
+- **E2E test**: `test/e2e/relayreg/controlplane_test.go` `TestREQRelay079_PlainHTTPBehindGateway`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay079_WarningInServiceStatus`
 
 ### REQ-relay-080
 
@@ -758,8 +758,8 @@ While more than half of the relay's unauthenticated slots are in use, the relay 
 A relay MUST take the source of a connection from the header `relay.client_address_header` only when the connection comes from an address in `relay.trusted_gateways`, and from the connection's peer address otherwise.
 
 - **Acceptance**: A test gateway listed in `relay.trusted_gateways` forwards several clients, setting `X-Forwarded-For`: client A above `relay.max_unauthenticated_per_source` has its next connection closed while client B, through the same gateway, connects. Remove the gateway from the list: all its clients count as one source, and `peers service status` with the parameter that selects the relay service shows that forwarding headers arrived from a peer that is not trusted.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/connlimits_test.go` `TestREQRelay089_TrustedGatewaySource`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay089_UntrustedForwardingInServiceStatus`
 
 ### REQ-relay-090
 
@@ -815,7 +815,7 @@ A relay whose configuration file sets `relay.tls_cert_file` or `relay.tls_key_fi
 
 - **Acceptance**: Add `relay.tls_cert_file` and `relay.tls_key_file` to a valid relay configuration file and start the relay: it starts, and its log and `peers service status` with the parameter that selects the relay service carry a warning for each key that names it and states that it is no longer used and ignored. Add an unknown key `relay.example`: the relay does not start, naming that key.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/start_test.go` `TestREQRelay104_RemovedKeysTolerated`
+- **E2E test**: `test/e2e/relayreg/start_test.go` `TestREQRelay104_RemovedKeysTolerated`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay104_RemovedKeysInServiceStatus`
 
 ## Data Requirements
 
