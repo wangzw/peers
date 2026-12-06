@@ -98,25 +98,6 @@ type FaultyRelayLeg struct {
 	Answer string
 }
 
-// FaultyRelayControl is one control applied through the version 1 dispatch
-// that the control interface still calls.
-type FaultyRelayControl struct {
-	// Op names the control.
-	Op string
-	// DialID and TargetID are the ids of a join_to rule.
-	DialID, TargetID string
-	// Offset is the tamper offset; a negative value turns tampering off.
-	Offset int64
-	// Kind, Reason and RetryAfter name a version 1 refusal.
-	Kind       string
-	Reason     int32
-	RetryAfter time.Duration
-	// On turns close_at_accept on or off.
-	On bool
-	// ID names the registration supersede and registered act on.
-	ID string
-}
-
 // FaultyRelay is a scripted relay of relay protocol version 2 that can
 // misbehave on demand.
 type FaultyRelay struct {
@@ -1492,25 +1473,6 @@ func (f *FaultyRelay) CloseRelayed(id string, code relayproto.CloseCode) int {
 		f.closeRelayed(rc, uint16(code), code.Reason(), nil)
 	}
 	return len(targets)
-}
-
-// Control applies one control through the version 1 dispatch.
-func (f *FaultyRelay) Control(req FaultyRelayControl) (bool, error) {
-	switch req.Op {
-	case "join_to":
-		f.JoinTo(req.DialID, req.TargetID)
-	case "tamper":
-		f.Tamper(req.Offset)
-	case "close_at_accept":
-		f.CloseAtAccept(req.On)
-	case "supersede":
-		return f.Supersede(req.ID), nil
-	case "registered":
-		return f.Registered(req.ID), nil
-	default:
-		return false, fmt.Errorf("node: faulty relay: unknown control %q", req.Op)
-	}
-	return false, nil
 }
 
 // Close stops the relay and closes every connection. It is idempotent.

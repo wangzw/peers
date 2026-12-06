@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
@@ -557,13 +558,14 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			return nil, err
 		}
 		result, err := h.agent.ProbeRelay(node.RelayProbeSpec{
-			Addr:       req.Addr,
-			ServerName: req.ServerName,
-			RootCAsPEM: req.RootCAsPEM,
-			NoALPN:     req.NoALPN,
-			APIKey:     req.APIKey,
-			DialID:     req.DialID,
-			Timeout:    time.Duration(req.TimeoutMS) * time.Millisecond,
+			Addr:            req.Addr,
+			ServerName:      req.ServerName,
+			RootCAsPEM:      req.RootCAsPEM,
+			TrustSelfSigned: req.TrustSelfSigned,
+			NoALPN:          req.NoALPN,
+			APIKey:          req.APIKey,
+			DialID:          req.DialID,
+			Timeout:         time.Duration(req.TimeoutMS) * time.Millisecond,
 		})
 		if err != nil {
 			return nil, err
@@ -592,6 +594,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			Listen:  req.Listen,
 			CertPEM: req.CertPEM,
 			KeyPEM:  req.KeyPEM,
+			Address: req.Address,
 		})
 		if err != nil {
 			return nil, err
@@ -603,18 +606,35 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		ok, err := h.agent.FaultyRelayControl(node.FaultyRelayControl{
+		result, err := h.agent.FaultyRelayControl(node.AgentFaultyRelayControl{
 			Op:       req.Op,
 			DialID:   req.DialID,
 			TargetID: req.TargetID,
 			Offset:   req.Offset,
-			On:       req.On,
-			ID:       req.ID,
+			Endpoint: req.Endpoint,
+			Refusal: node.FaultyRefusal{
+				Code:             req.Code,
+				Limit:            req.Limit,
+				Cause:            req.Cause,
+				Detail:           req.Detail,
+				CanonicalAddress: req.CanonicalAddress,
+				RetryAfter:       time.Duration(req.RetryAfterMS) * time.Millisecond,
+				Supported:        req.Supported,
+				Status:           req.Status,
+			},
+			Location:  req.Location,
+			Endpoints: faultyRelayEndpoints(req.Endpoints),
+			Values:    node.FaultyValues{User: req.User, Address: req.Address, DialID: req.DialID},
+			On:        req.On,
+			ID:        req.ID,
+			APIKey:    req.APIKey,
+			Code:      relayproto.Code(req.Code),
+			CloseCode: relayproto.CloseCode(req.CloseCode),
 		})
 		if err != nil {
 			return nil, err
 		}
-		return FaultyRelayControlResult{OK: ok}, nil
+		return FaultyRelayControlResult{OK: result.OK, Count: result.Count}, nil
 
 	case "/v1/faultyrelay/legs":
 		if _, err := decode[struct{}](body); err != nil {
@@ -852,8 +872,11 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			APIKey:     req.APIKey,
 			ClaimedID:  req.ClaimedID,
 			DialID:     req.DialID,
+			AcceptID:   req.AcceptID,
 			AutoAccept: req.AutoAccept,
+			Keepalive:  time.Duration(req.KeepaliveMS) * time.Millisecond,
 			Bound:      time.Duration(req.BoundMS) * time.Millisecond,
+			Request:    relayClientRequest(req.Request),
 		})
 		if err != nil {
 			return nil, err
@@ -1311,6 +1334,34 @@ func dialProxyTLSRecordsResult(records []node.TLSRecord) DialProxyTLSRecordsResu
 		out = append(out, DialProxyTLSRecord{Type: record.Type, Version: record.Version, Length: record.Length})
 	}
 	return DialProxyTLSRecordsResult{Records: out}
+}
+
+// relayClientRequest maps a request leg's request to its node type, keeping nil
+// nil so an absent request stays absent.
+func relayClientRequest(request *RelayClientRequest) *node.RelayClientRequest {
+	if request == nil {
+		return nil
+	}
+	return &node.RelayClientRequest{
+		Method: request.Method,
+		Path:   request.Path,
+		Header: request.Header,
+		Body:   request.Body,
+		Raw:    request.Raw,
+	}
+}
+
+// faultyRelayEndpoints maps the endpoints a control states to their node type,
+// keeping nil nil so the relay's default is restored.
+func faultyRelayEndpoints(endpoints []FaultyEndpoint) []node.FaultyEndpoint {
+	if endpoints == nil {
+		return nil
+	}
+	out := make([]node.FaultyEndpoint, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		out = append(out, node.FaultyEndpoint{Protocol: endpoint.Protocol, URL: endpoint.URL})
+	}
+	return out
 }
 
 func faultyRelayLegsResult(legs []node.FaultyRelayLeg) FaultyRelayLegsResult {
