@@ -93,6 +93,8 @@ func relayFailureReason(e *relayclient.Error) localpb.RelayFailureReason {
 		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_USER_LIMIT
 	case relayclient.CannotJoin:
 		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_CANNOT_JOIN
+	case relayclient.RelayFull, relayclient.QuotaExhausted:
+		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED
 	default:
 		return localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED
 	}
