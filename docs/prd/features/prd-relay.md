@@ -463,7 +463,7 @@ A user-level relay's configuration file and users and keys file MUST be owned by
 
 - **Acceptance**: After an ordinary account A runs `peers service install` with the parameter that selects the relay service, both files are owned by A.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallWithoutCertificate`
 
 ### REQ-relay-064
 
@@ -494,8 +494,8 @@ Every payload byte a relayed connection carries MUST be charged to the relay use
 The port the relay listens on MUST be an item of the relay's configuration.
 
 - **Acceptance**: With the item not set, a system-level relay service and a user-level relay service each listen on port 17444. Set the item in the relay's configuration file to another free port and restart the relay service: the relay listens on that port, and a Broker whose relay entry names that port, with the self-signed trust control on, registers at the relay.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceListenPortSystemLevel`; `test/e2e/relayreg/start_test.go` `TestREQRelay067_ListenPort`
 
 ### REQ-relay-068
 
