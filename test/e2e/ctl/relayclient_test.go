@@ -25,17 +25,21 @@ func TestCtlRelayClient(t *testing.T) {
 
 	// A request leg sends a request the caller describes.
 	answered := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
-		Addr: addr, Kind: "request", APIKey: ctlKeyA, BoundMS: 5000,
-		Request: &ctl.RelayClientRequest{Method: "GET", Path: "/v2/info"},
+		Addr: addr, Kind: "request", BoundMS: 5000,
+		Request: &ctl.RelayClientRequest{
+			Method: "GET", Path: "/v2/me",
+			Header: map[string]string{"Authorization": "Bearer " + ctlKeyA},
+		},
 	})
 	if answered.Answer.Kind != "answered" || answered.Answer.Status != 200 {
 		t.Fatalf("request answer = %+v, want answered 200", answered.Answer)
 	}
 
 	// A request leg writes raw bytes as given.
+	rawRequest := "GET /v2/info HTTP/1.1\r\nHost: ctl\r\nConnection: close\r\n\r\n"
 	raw := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
 		Addr: addr, Kind: "request", BoundMS: 5000,
-		Request: &ctl.RelayClientRequest{Raw: []byte("GET /v2/info HTTP/1.1\r\nHost: ctl\r\nConnection: close\r\n\r\n")},
+		Request: &ctl.RelayClientRequest{Raw: []byte(rawRequest)},
 	})
 	if raw.Answer.Kind != "answered" || raw.Answer.Status != 200 {
 		t.Fatalf("raw request answer = %+v, want answered 200", raw.Answer)

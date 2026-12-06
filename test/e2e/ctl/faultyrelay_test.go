@@ -691,8 +691,11 @@ func TestCtlFaultyRelayInvalidateKey(t *testing.T) {
 		t.Fatalf("key_invalid code = %q, want %q", event.Code, relayproto.CodeKeyRevoked)
 	}
 	refused := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
-		Addr: addr, Kind: "request", APIKey: ctlKeyA, BoundMS: 5000,
-		Request: &ctl.RelayClientRequest{Method: "GET", Path: relayproto.PathMe},
+		Addr: addr, Kind: "request", BoundMS: 5000,
+		Request: &ctl.RelayClientRequest{
+			Method: "GET", Path: relayproto.PathMe,
+			Header: map[string]string{"Authorization": "Bearer " + ctlKeyA},
+		},
 	})
 	if refused.Answer.Kind != "refused" || refused.Answer.Reason != string(relayproto.CodeKeyRevoked) {
 		t.Fatalf("request with the invalidated key = %+v, want a %s refusal", refused.Answer, relayproto.CodeKeyRevoked)
