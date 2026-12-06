@@ -557,25 +557,30 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			return nil, err
 		}
 		result, err := h.agent.ProbeRelay(node.RelayProbeSpec{
-			Addr:        req.Addr,
-			ServerName:  req.ServerName,
-			Fingerprint: req.Fingerprint,
-			RootCAsPEM:  req.RootCAsPEM,
-			KeyOnly:     req.KeyOnly,
-			NoALPN:      req.NoALPN,
-			APIKey:      req.APIKey,
-			DialID:      req.DialID,
-			Timeout:     time.Duration(req.TimeoutMS) * time.Millisecond,
+			Addr:       req.Addr,
+			ServerName: req.ServerName,
+			RootCAsPEM: req.RootCAsPEM,
+			NoALPN:     req.NoALPN,
+			APIKey:     req.APIKey,
+			DialID:     req.DialID,
+			Timeout:    time.Duration(req.TimeoutMS) * time.Millisecond,
 		})
 		if err != nil {
 			return nil, err
 		}
 		return RelayProbeResult{
-			HandshakeErr: result.HandshakeErr,
-			ALPN:         result.ALPN,
-			Fingerprint:  result.Fingerprint,
-			Answer:       result.Answer,
-			RetryAfterMS: result.RetryAfter.Milliseconds(),
+			HandshakeErr:   result.HandshakeErr,
+			ALPN:           result.ALPN,
+			LeafSelfSigned: result.LeafSelfSigned,
+			LeafNotAfter:   result.LeafNotAfter,
+			LeafHosts:      result.LeafHosts,
+			Answer:         result.Answer,
+			Status:         result.Status,
+			RetryAfterMS:   result.RetryAfter.Milliseconds(),
+			Versions:       result.Versions,
+			User:           result.User,
+			KeyID:          result.KeyID,
+			Address:        result.Address,
 		}, nil
 
 	case "/v1/faultyrelay/start":
@@ -599,15 +604,12 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			return nil, err
 		}
 		ok, err := h.agent.FaultyRelayControl(node.FaultyRelayControl{
-			Op:         req.Op,
-			DialID:     req.DialID,
-			TargetID:   req.TargetID,
-			Offset:     req.Offset,
-			Kind:       req.Kind,
-			Reason:     req.Reason,
-			RetryAfter: time.Duration(req.RetryAfterMS) * time.Millisecond,
-			On:         req.On,
-			ID:         req.ID,
+			Op:       req.Op,
+			DialID:   req.DialID,
+			TargetID: req.TargetID,
+			Offset:   req.Offset,
+			On:       req.On,
+			ID:       req.ID,
 		})
 		if err != nil {
 			return nil, err
@@ -844,17 +846,14 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			return nil, err
 		}
 		result, err := h.agent.RelayClientOpen(node.RelayClientOpenSpec{
-			Identity:     req.Identity,
-			Addr:         req.Addr,
-			Fingerprint:  req.Fingerprint,
-			Kind:         req.Kind,
-			APIKey:       req.APIKey,
-			ClaimedID:    req.ClaimedID,
-			DialID:       req.DialID,
-			JoinID:       req.JoinID,
-			AutoAccept:   req.AutoAccept,
-			PingInterval: time.Duration(req.PingIntervalMS) * time.Millisecond,
-			Bound:        time.Duration(req.BoundMS) * time.Millisecond,
+			Identity:   req.Identity,
+			Addr:       req.Addr,
+			Kind:       req.Kind,
+			APIKey:     req.APIKey,
+			ClaimedID:  req.ClaimedID,
+			DialID:     req.DialID,
+			AutoAccept: req.AutoAccept,
+			Bound:      time.Duration(req.BoundMS) * time.Millisecond,
 		})
 		if err != nil {
 			return nil, err
@@ -1228,13 +1227,16 @@ func localResult(result node.AgentLocalResult) LocalResult {
 
 func relayClientOpenResult(result node.RelayClientOpenResult) RelayClientOpenResult {
 	return RelayClientOpenResult{
-		Leg:         result.Leg,
-		Fingerprint: result.Fingerprint,
+		Leg: result.Leg,
 		Answer: RelayClientAnswer{
-			Kind:         result.Answer.Kind,
-			Reason:       result.Answer.Reason,
-			RetryAfterMS: result.Answer.RetryAfter.Milliseconds(),
-			At:           result.Answer.At,
+			Kind:             result.Answer.Kind,
+			Reason:           result.Answer.Reason,
+			RetryAfterMS:     result.Answer.RetryAfter.Milliseconds(),
+			At:               result.Answer.At,
+			Status:           result.Answer.Status,
+			Limit:            result.Answer.Limit,
+			Cause:            result.Answer.Cause,
+			CanonicalAddress: result.Answer.CanonicalAddress,
 		},
 	}
 }
@@ -1244,8 +1246,12 @@ func relayClientEventsResult(result node.RelayClientEventsResult) RelayClientEve
 	for _, event := range result.Events {
 		events = append(events, RelayClientEvent{
 			Kind:      event.Kind,
-			JoinID:    event.JoinID,
 			At:        event.At,
+			DialID:    event.DialID,
+			DialerTag: event.DialerTag,
+			Code:      event.Code,
+			Reason:    event.Reason,
+			Limit:     event.Limit,
 			AcceptLeg: event.AcceptLeg,
 			AcceptAt:  event.AcceptAt,
 			AcceptErr: event.AcceptErr,
