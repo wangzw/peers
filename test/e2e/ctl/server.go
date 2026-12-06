@@ -585,6 +585,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			User:           result.User,
 			KeyID:          result.KeyID,
 			Address:        result.Address,
+			Limits:         result.Limits,
 		}, nil
 
 	case "/v1/faultyrelay/start":

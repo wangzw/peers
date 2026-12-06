@@ -654,6 +654,44 @@ func TestRelayProbeMe(t *testing.T) {
 	})
 }
 
+// TestRelayProbeMeLimits checks that the probe reports the limits GET /v2/me
+// answered, field for field: it reads the same answer with a plain TLS client
+// and compares the decoded limits.
+func TestRelayProbeMeLimits(t *testing.T) {
+	relay, caPEM, _ := startRelayProbeCAWithRelay(t)
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		t.Fatal("node: appending the test authority")
+	}
+	ft := newFaultyRelayTest(t, relay, &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		RootCAs:    pool,
+		ServerName: "127.0.0.1",
+		NextProtos: []string{"http/1.1"},
+	})
+	_, body := ft.must("GET", relayproto.PathMe, faultyKeyA, nil)
+	answer, err := relayproto.DecodeMe(body)
+	if err != nil {
+		t.Fatalf("node: decoding the GET /v2/me answer: %v", err)
+	}
+
+	result, err := ProbeRelay(context.Background(), RelayProbeSpec{
+		Addr:       relay.Addr(),
+		RootCAsPEM: caPEM,
+		APIKey:     faultyKeyA,
+		Timeout:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("ProbeRelay: %v", err)
+	}
+	if result.Answer != "ok" {
+		t.Fatalf("answer = %q, want ok", result.Answer)
+	}
+	if result.Limits != answer.Limits {
+		t.Fatalf("probe limits = %+v, want the GET /v2/me answer %+v", result.Limits, answer.Limits)
+	}
+}
+
 // TestRelayProbeDial checks that a key with a dial id sends POST /v2/dials
 // naming it and reports the dial answer.
 func TestRelayProbeDial(t *testing.T) {

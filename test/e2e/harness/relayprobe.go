@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/ctl"
 )
 
@@ -72,6 +73,8 @@ type RelayProbeResult struct {
 	Versions []int
 	// User, KeyID and Address are what GET /v2/me returned.
 	User, KeyID, Address string
+	// Limits are the relay user's limits GET /v2/me returned.
+	Limits relayproto.MeLimits
 }
 
 // ProbeRelay probes a relay from node and reports what it observed. A failed
@@ -118,5 +121,6 @@ func (c *Cluster) ProbeRelay(t testing.TB, node string, p RelayProbe) RelayProbe
 		User:           res.User,
 		KeyID:          res.KeyID,
 		Address:        res.Address,
+		Limits:         res.Limits,
 	}
 }

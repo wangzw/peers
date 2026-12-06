@@ -99,6 +99,8 @@ type RelayProbeResult struct {
 	Versions []int
 	// User, KeyID and Address are what GET /v2/me returned.
 	User, KeyID, Address string
+	// Limits are the relay user's limits GET /v2/me returned.
+	Limits relayproto.MeLimits
 }
 
 // ProbeRelay connects to a relay, verifies it and sends one request: GET
@@ -381,6 +383,7 @@ func relayProbeDecodeAnswer(path string, data []byte, result *RelayProbeResult) 
 			return
 		}
 		result.User, result.KeyID, result.Address = answer.User, answer.KeyID, answer.Address
+		result.Limits = answer.Limits
 	case relayproto.PathDials:
 		answer, err := relayproto.DecodeDialResponse(data)
 		if err != nil {

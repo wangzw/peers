@@ -630,6 +630,8 @@ type RelayProbeResult struct {
 	User    string `json:"user,omitempty"`
 	KeyID   string `json:"key_id,omitempty"`
 	Address string `json:"address,omitempty"`
+	// Limits are the relay user's limits GET /v2/me returned.
+	Limits relayproto.MeLimits `json:"limits,omitempty"`
 }
 
 // FaultyRelayStartRequest starts the faulty relay on a node.
