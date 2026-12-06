@@ -32,19 +32,28 @@ const (
 	// Broker's SIGTERM shutdown, with margin for a loaded runner.
 	serviceStopBound = 20 * time.Second
 	eventTimeout     = 30 * time.Second
+
+	// rootSkipLine is the one line a root start prints before exiting 0. A
+	// user-level launchd service lives in the gui domain of the account that
+	// runs the suite, so root cannot observe it.
+	rootSkipLine = "skip: github.com/wangzw/peers/test/e2e/darwinservice tests the user-level launchd service in the running account's gui domain, which cannot be observed from root, so it runs as an ordinary account"
 )
 
 // installedBinary is the user-owned copy of the product the tests run. TestMain
 // sets it before any test runs.
 var installedBinary string
 
-// TestMain refuses service resets outside CI, builds the product into a
-// user-owned directory outside the temporary directory, and removes it after
-// the run.
+// TestMain refuses to run as root, refuses service resets outside CI, builds
+// the product into a user-owned directory outside the temporary directory, and
+// removes it after the run.
 func TestMain(m *testing.M) {
 	if runtime.GOOS != "darwin" {
 		fmt.Fprintln(os.Stderr, "darwinservice: these tests run on macOS only")
 		os.Exit(1)
+	}
+	if os.Geteuid() == 0 {
+		fmt.Println(rootSkipLine)
+		os.Exit(0)
 	}
 	if os.Getenv("CI") == "" && os.Getenv("PEERS_E2E_ALLOW_SERVICE_RESET") != "1" {
 		fmt.Fprintln(os.Stderr, "darwinservice: refusing to uninstall a possibly real service outside CI; set PEERS_E2E_ALLOW_SERVICE_RESET=1 to allow it")
