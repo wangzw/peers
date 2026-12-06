@@ -30,7 +30,7 @@ The product performs every TCP dial through one function that a test build can p
 
 ## Decision
 
-Inject faults at the dialer. Every TCP dial a Broker makes to another Broker or to a relay goes through `internal/netdial`, and a test build hands each dial to a user-space proxy that answers it.
+Inject faults at the dialer. Every TCP dial a Broker makes to another Broker or to a relay goes through `internal/netdial`, and a test build hands each dial to a user-space proxy that answers it. This holds for every connection of the relay protocol: the Broker opens its HTTP requests to a relay, its registration stream and its WebSocket data connections through `internal/netdial`, so the proxy answers each connection a Broker opens to a relay or to the gateway in front of it.
 
 A dial can carry its purpose, so that a fault can reach one kind of connection to an address and leave the other connections to the same address alone. A caller marks the context of a dial with `netdial.WithPurpose`, naming one of three kinds of relay connection: `relay-request`, a request to the relay; `relay-stream`, the connection that holds a registration with the relay open; `relay-data`, a connection that carries the data of one relayed connection. A test build sends the purpose to the proxy with the network and the address, and a proxy rule may name a purpose; a release build ignores it.
 
