@@ -464,8 +464,9 @@ func TestDialRoundRelayFailureReasons(t *testing.T) {
 		dialer.Start()
 
 		st := waitBackoff(t, dialer.Link, fpPeer, dialer.clock, time.Second)
-		if st.LastRelayFailure != (RelayFailure{}) {
-			t.Fatalf("LastRelayFailure = %+v, want none", st.LastRelayFailure)
+		want := RelayFailure{Reason: RelayFailTargetNotRegistered, Relay: roundRelayOne}
+		if st.LastRelayFailure != want {
+			t.Fatalf("LastRelayFailure = %+v, want %+v", st.LastRelayFailure, want)
 		}
 	})
 

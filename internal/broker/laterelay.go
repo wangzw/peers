@@ -44,7 +44,11 @@ func (d *lateRelayDialer) Usable(relay string) bool {
 // RegisteredSince reports when the bound target's registration at relay began,
 // or the zero time when no target is bound.
 func (d *lateRelayDialer) RegisteredSince(relay string) time.Time {
-	return time.Time{}
+	target := d.target.Load()
+	if target == nil {
+		return time.Time{}
+	}
+	return (*target).RegisteredSince(relay)
 }
 
 var _ link.RelayDialer = (*lateRelayDialer)(nil)

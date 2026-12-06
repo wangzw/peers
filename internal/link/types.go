@@ -104,9 +104,9 @@ type FailureReport struct {
 	// LastRelayFailure is the dialer record's latest relay attempt outcome.
 	LastRelayFailure RelayFailure
 	// NotRegisteredOnly is true when every attempt of the round failed and
-	// every relay tried said the peer is not registered there and has not
-	// restarted since the link went down; false until the relay client can
-	// report both.
+	// every relay tried said the peer is not registered there while this
+	// Broker's own registration at that relay had lasted since before the link
+	// went down.
 	NotRegisteredOnly bool
 }
 

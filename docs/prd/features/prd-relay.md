@@ -503,7 +503,7 @@ When every attempt of a dialer's round to re-establish the link with a reconnect
 
 - **Acceptance**: A does not listen and is registered only at relay R; B, A's dialer, is registered at R too, and the link is relayed through R. Stop A's Broker: within 5 seconds of the link going down, B's `list_brokers` shows A as unreachable, with a reason stating that A is not registered at R, and a send from B to A's agent fails at once as `REQ-agent-messaging-017` specifies. Start A again and let the link return; restart R instead, with A running: B shows A as reconnecting until the link is re-established, and never as unreachable.
 - **Status**: Not implemented
-- **E2E test**: None yet; the tests arrive with the unit that implements it. The relay client does not yet report that a relay says the target is not registered there.
+- **E2E test**: None yet.
 
 ### REQ-relay-078
 

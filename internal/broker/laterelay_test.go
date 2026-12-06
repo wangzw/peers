@@ -118,6 +118,25 @@ func TestLateRelayDialerForwards(t *testing.T) {
 	}
 }
 
+// TestLateRelayDialerRegisteredSince checks that RegisteredSince is the zero
+// time before a target is bound and forwards to the bound target afterwards.
+func TestLateRelayDialerRegisteredSince(t *testing.T) {
+	d := &lateRelayDialer{}
+	if got := d.RegisteredSince("r.example:17444"); !got.IsZero() {
+		t.Fatalf("RegisteredSince = %v before a target was set, want the zero time", got)
+	}
+
+	since := time.Unix(1_700_000_000, 0)
+	target := &fakeRelayTarget{registers: map[string]time.Time{"r.example:17444": since}}
+	d.set(target)
+	if got := d.RegisteredSince("r.example:17444"); !got.Equal(since) {
+		t.Fatalf("RegisteredSince = %v, want the target's %v", got, since)
+	}
+	if got := d.RegisteredSince("r.example:17445"); !got.IsZero() {
+		t.Fatalf("RegisteredSince = %v for a relay the target does not hold, want the zero time", got)
+	}
+}
+
 // TestLateRelayDialerSetTwicePanics checks that binding a target a second time
 // panics.
 func TestLateRelayDialerSetTwicePanics(t *testing.T) {

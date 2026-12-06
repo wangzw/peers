@@ -20,6 +20,9 @@ type peerIdentity struct {
 	fp     Fingerprint
 	pub    []byte
 	remote string
+	// relayClose is the relayed connection the identity was established over;
+	// nil for a direct connection.
+	relayClose *relayConn
 }
 
 // connInQueueSize bounds the buffer between the reader goroutine and the
