@@ -68,6 +68,13 @@ func exerciseRelayService(t *testing.T) {
 	t.Cleanup(func() { resetRelayService(t) })
 	resetSystemService(t)
 	t.Cleanup(func() { resetSystemService(t) })
+	// Registered after the resets so it runs before them: cleanups run in
+	// reverse order, and the state must still exist when it is dumped.
+	t.Cleanup(func() {
+		if t.Failed() {
+			dumpRelayDiagnostics(t)
+		}
+	})
 
 	installed := runRelayService(t, "service", "install", "--relay")
 	if installed.ExitCode != 0 {
@@ -635,6 +642,13 @@ func installRunningSystemRelay(t *testing.T) string {
 	t.Helper()
 	resetRelayService(t)
 	t.Cleanup(func() { resetRelayService(t) })
+	// Registered after the reset so it runs before it: cleanups run in reverse
+	// order, and the state must still exist when it is dumped.
+	t.Cleanup(func() {
+		if t.Failed() {
+			dumpRelayDiagnostics(t)
+		}
+	})
 
 	// The first install creates the relay account and group and leaves the
 	// service not started; the configuration then names the account's group, and
