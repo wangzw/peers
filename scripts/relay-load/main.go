@@ -31,13 +31,13 @@ import (
 	"github.com/wangzw/peers/relayaddr"
 )
 
-// The Broker's link defaults, from the internal/config link keys.
+// The Broker's link defaults, from the internal/config link keys, and the
+// relay client's fixed probe period.
 const (
-	reconnectMin      = time.Second
-	reconnectMax      = time.Minute
-	keepaliveInterval = 15 * time.Second
-	keepaliveTimeout  = 10 * time.Second
-	dialTimeout       = 5 * time.Second
+	reconnectMin  = time.Second
+	reconnectMax  = time.Minute
+	dialTimeout   = 5 * time.Second
+	probeInterval = 5 * time.Minute
 )
 
 // clockTicks is USER_HZ, the unit of the utime and stime fields of
@@ -262,8 +262,8 @@ func (clientSettings) ReconnectGrace() time.Duration { return reconnectMax }
 func (clientSettings) DialTimeout() time.Duration    { return dialTimeout }
 
 // attemptClock records the fire time of every timer whose duration is not one
-// of the client's fixed keepalive and dial timers. Those timers are the waits
-// between registration attempts, so their fire times are the attempt times.
+// of the client's fixed timers. Those timers are the waits between registration
+// attempts, so their fire times are the attempt times.
 type attemptClock struct {
 	mu       sync.Mutex
 	attempts []time.Time
@@ -272,9 +272,8 @@ type attemptClock struct {
 
 func newAttemptClock() *attemptClock {
 	return &attemptClock{skip: map[time.Duration]struct{}{
-		keepaliveInterval: {},
-		keepaliveTimeout:  {},
-		dialTimeout:       {},
+		probeInterval: {},
+		dialTimeout:   {},
 	}}
 }
 
