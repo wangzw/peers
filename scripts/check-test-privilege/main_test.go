@@ -2465,3 +2465,43 @@ func TestSuiteMarkerMisplaced(t *testing.T) {
 		}
 	})
 }
+
+// TestSudoFamilyInEveryFileKind checks every sudo-family program in each file
+// kind the checker scans.
+func TestSudoFamilyInEveryFileKind(t *testing.T) {
+	programs := []struct{ name, word string }{
+		{"sudo", "sudo true"},
+		{"su", "su true"},
+		{"doas", "doas true"},
+		{"runuser", "runuser true"},
+		{"pkexec", "pkexec true"},
+		{"setpriv", "setpriv true"},
+		{"gosu", "gosu root true"},
+		{"su-exec", "su-exec root true"},
+		{"nsenter", "nsenter true"},
+	}
+	kinds := []struct{ name, rel, content string }{
+		{"shell", "test/e2e/case/kind.sh", "@@WORD@@\n"},
+		{"makefile", "Makefile", "e2e:\n\t@@WORD@@\n"},
+		{"go-sh-c", "test/e2e/case/kind_test.go", goFixture("\t_ = exec.Command(\"sh\", \"-c\", \"@@WORD@@\")")},
+		{"workflow-run", ".github/workflows/ci.yml", "name: t\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n          @@WORD@@\n"},
+		{"workflow-shell", ".github/workflows/ci.yml", "name: t\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo hi\n        shell: @@WORD@@ {0}\n"},
+		{"workflow-options", ".github/workflows/ci.yml", "name: t\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    container:\n      image: x\n      options: @@WORD@@\n    steps:\n      - run: echo hi\n"},
+		{"compose-command", "test/e2e/compose/x.yaml", "services:\n  a:\n    image: x\n    command: @@WORD@@\n"},
+		{"compose-entrypoint", "test/e2e/compose/x.yaml", "services:\n  a:\n    image: x\n    entrypoint: @@WORD@@\n"},
+		{"dockerfile", "test/e2e/case/Dockerfile", "FROM scratch\nRUN @@WORD@@\n"},
+	}
+	for _, program := range programs {
+		for _, kind := range kinds {
+			t.Run(program.name+"/"+kind.name, func(t *testing.T) {
+				f := newFixture(t)
+				content := strings.ReplaceAll(kind.content, "@@WORD@@", program.word)
+				f.write(kind.rel, content)
+				out, _ := f.report()
+				if !hasRule(out, "sudo") {
+					t.Fatalf("%s is not a sudo finding in %s:\n%s", program.word, kind.name, out)
+				}
+			})
+		}
+	}
+}
