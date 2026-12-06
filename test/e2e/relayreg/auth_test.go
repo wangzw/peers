@@ -224,12 +224,28 @@ func TestREQRelay025_HandshakeAndIdleTimeouts(t *testing.T) {
 		t.Fatalf("the dial answered %q (%s), want joined", joined.Answer.Kind, joined.Answer.Reason)
 	}
 	// Client pings flow on the relayed connection while it carries no payload
-	// byte, the relay answers them, and the idle timeout still ends it.
+	// byte and the relay answers them. They arrive late in the idle window, so a
+	// relay that let a ping reset the idle timer would keep the connection open
+	// past the bound below.
+	joinedAt := time.Now()
+	time.Sleep(2500 * time.Millisecond)
 	rc.c.RelayClientPing(t, "hostA", joined.Leg, 300*time.Millisecond, 2)
 	if pongs := rc.c.RelayClientPongs(t, "hostA", joined.Leg); pongs == 0 {
 		t.Errorf("the relay answered no ping while the connection carried no payload byte")
 	}
-	waitCloseReason(t, rn, "relayed", "idle_timeout")
+	idleBound := time.Until(joinedAt.Add(4 * time.Second))
+	if idleBound <= 0 {
+		t.Fatalf("the pings used the whole idle window")
+	}
+	harness.Eventually(t, idleBound, "the relayed connection to close with idle_timeout", func() (bool, string) {
+		records, _ := rn.ConnLog(t)
+		for _, record := range records {
+			if record.Kind == "relayed" && record.CloseReason == "idle_timeout" {
+				return true, ""
+			}
+		}
+		return false, "no idle_timeout close yet"
+	})
 	harness.Eventually(t, harness.EventTimeout, "the dial leg to close", func() (bool, string) {
 		events := rc.c.RelayClientEvents(t, "hostA", joined.Leg)
 		return events.Closed, "the leg is open"
