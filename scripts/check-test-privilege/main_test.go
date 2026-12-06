@@ -2314,6 +2314,85 @@ func TestSudoFamilyInEveryFileKind(t *testing.T) {
 	}
 }
 
+// TestSubshellAndProcessSubstitution checks that a command inside a subshell or
+// a process substitution is read as a command, and that the parenthesised forms
+// that run no command stay quiet.
+func TestSubshellAndProcessSubstitution(t *testing.T) {
+	reject := []struct{ name, rel, src string }{
+		{"subshell", "test/e2e/case/s.sh", "(sudo true)\n"},
+		{"subshell-spaced", "test/e2e/case/s.sh", "( sudo true )\n"},
+		{"subshell-after-and", "test/e2e/case/s.sh", "cd d && (sudo true)\n"},
+		{"process-substitution-in", "test/e2e/case/s.sh", "diff <(sudo cat a) b\n"},
+		{"process-substitution-out", "test/e2e/case/s.sh", "tee >(sudo tee f)\n"},
+		{"substitution-inside-subshell", "test/e2e/case/s.sh", "x=$( (sudo true) )\n"},
+		{"make-recipe", "build/rules.mk", "all:\n\t(sudo true)\n"},
+		{"make-prefix-at", "build/rules.mk", "all:\n\t@(sudo true)\n"},
+		{"make-prefix-dash", "build/rules.mk", "all:\n\t-(sudo true)\n"},
+		{"make-prefix-plus", "build/rules.mk", "all:\n\t+(sudo true)\n"},
+		{"workflow-run", ".github/workflows/x.yml", "name: x\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n          (sudo true)\n"},
+		{"go-sh-c", "test/e2e/case/s_test.go", goFixture("\t_ = exec.Command(\"sh\", \"-c\", \"(sudo true)\")")},
+		// The arm of a case statement is a command of its own, before and after
+		// a parenthesized pattern.
+		{"case-arm-body", "test/e2e/case/s.sh", "case \"$p\" in (a) sudo x ;; esac\n"},
+		{"case-later-arm-body", "test/e2e/case/s.sh", "case \"$p\" in (a) echo a ;; (b) sudo x ;; esac\n"},
+		{"case-then-arm-body", "test/e2e/case/s.sh", "if true; then case \"$p\" in (a) sudo x ;; esac; fi\n"},
+		{"case-command-substitution", "test/e2e/case/s.sh", "x=$(case \"$p\" in a) sudo y ;; esac)\n"},
+		{"heredoc-script", "test/e2e/case/s.sh", "bash <<'EOF'\nsudo true\nEOF\n"},
+		{"workflow-heredoc", ".github/workflows/x.yml", "name: x\non: push\njobs:\n  b:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: |\n          cat > f <<EOF\n          x\n          EOF\n          sudo true\n"},
+		{"arithmetic-shift", "test/e2e/case/s.sh", "x=$(( 1 << 2 ))\nsudo true\n"},
+		{"heredoc-grep", "test/e2e/case/s.sh", "grep -q '<<' f\nsudo true\n"},
+		{"heredoc-echo", "test/e2e/case/s.sh", "echo '<<EOF'\nsudo true\n"},
+		{"heredoc-glued-redirect", "test/e2e/case/s.sh", "cat <<EOF>f\nx\nEOF\nsudo true\n"},
+		{"heredoc-shell-pipe", "test/e2e/case/s.sh", "cat <<'EOF' | sh\nsudo true\nEOF\n"},
+	}
+	for _, tc := range reject {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write(tc.rel, tc.src)
+			out, _ := f.report()
+			if !hasRule(out, "sudo") {
+				t.Fatalf("a command inside a subshell or process substitution was not reported:\n%s", out)
+			}
+		})
+	}
+
+	accept := []struct{ name, src string }{
+		{"array-literal", "pkgs=(sudo curl)\n"},
+		{"array-append", "missing+=(\"$tool\")\n"},
+		{"function-definition", "f() { true; }\n"},
+		{"arithmetic", "((n > 0))\n"},
+		{"case-pattern", "case \"$p\" in (sudo) echo x ;; esac\n"},
+		{"case-later-arm-pattern", "case \"$p\" in (a) echo a ;; (sudo) echo x ;; esac\n"},
+		{"case-newline-pattern", "case \"$p\" in\n(sudo) echo x ;;\nesac\n"},
+		{"case-in-then", "if true; then case \"$p\" in (sudo) echo x ;; esac; fi\n"},
+		{"process-substitution-input", "mapfile -t a < <(ldd \"$bin\")\n"},
+		{"quoted-parentheses", "echo \"(sudo)\"\n"},
+		// A case statement inside a substitution or a subshell ends without a
+		// panic, and the substitution's ) is not a case pattern.
+		{"case-in-substitution", "x=$(case \"$p\" in a) echo y ;; esac)\n"},
+		{"case-in-subshell", "(case \"$p\" in a) echo y ;; esac)\n"},
+	}
+	for _, tc := range accept {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("test/e2e/case/s.sh", tc.src)
+			out, _ := f.report()
+			if hasRule(out, "sudo") {
+				t.Fatalf("a parenthesised form that runs no command was reported:\n%s", out)
+			}
+		})
+	}
+
+	t.Run("accept/make-case-pattern", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("build/rules.mk", "all:\n\t@case \"$p\" in (sudo) echo x ;; esac\n")
+		out, _ := f.report()
+		if hasRule(out, "sudo") {
+			t.Fatalf("a make case pattern was read as a subshell:\n%s", out)
+		}
+	})
+}
+
 // TestHelpPrintsUsageBeforeFlags runs the -h path and checks the usage
 // paragraph precedes the flag list.
 func TestHelpPrintsUsageBeforeFlags(t *testing.T) {

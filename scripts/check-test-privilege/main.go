@@ -3843,19 +3843,35 @@ func tokenize(text string, lineOf []int) [][]word {
 	var b strings.Builder
 	startLine := 0
 	haveWord := false
+	// caseStack holds one entry per open case statement, true while a pattern
+	// is expected. casePushed keeps a command from starting a case twice.
+	var caseStack []bool
+	casePushed := false
 	flush := func() {
 		if haveWord {
-			current = append(current, word{text: b.String(), line: startLine})
+			w := word{text: b.String(), line: startLine}
+			current = append(current, w)
 			b.Reset()
 			haveWord = false
+			if w.text == "in" && !casePushed && startsCase(current) {
+				caseStack = append(caseStack, true)
+				casePushed = true
+			}
 		}
 	}
 	end := func() {
 		flush()
 		if len(current) > 0 {
+			if endsCase(current) && len(caseStack) > 0 {
+				caseStack = caseStack[:len(caseStack)-1]
+			}
 			commands = append(commands, current)
 			current = nil
 		}
+		casePushed = false
+	}
+	caseExpect := func() bool {
+		return len(caseStack) > 0 && caseStack[len(caseStack)-1]
 	}
 	lineAt := func(i int) int {
 		if i < len(lineOf) {
@@ -3869,6 +3885,54 @@ func tokenize(text string, lineOf []int) [][]word {
 	i := 0
 	for i < len(text) {
 		c := text[i]
+		// A make recipe prefix directly before ( belongs to the prefix, not the
+		// word, so @(sudo true) opens a subshell as (sudo true) does.
+		if c == '(' && haveWord && len(current) == 0 && isMakePrefixWord(b.String()) {
+			b.Reset()
+			haveWord = false
+		}
+		// A parenthesis that begins a word opens a subshell, and <( or >( a
+		// process substitution; the text inside is read as commands, as a $(
+		// substitution is. A parenthesis inside a word and an arithmetic (( ))
+		// run no command of their own, and at the start of a case arm the
+		// parenthesis begins a pattern.
+		// A glued (( opens an arithmetic expansion, whose text holds no command
+		// of its own.
+		if c == '(' && !haveWord && i+1 < len(text) && text[i+1] == '(' {
+			end()
+			if k := matchParen(text, i); k > 0 {
+				commands = append(commands, tokenize(text[i+2:k], sliceLines(lineOf, i+2, k))...)
+				i = k + 1
+			} else {
+				i++
+			}
+			continue
+		}
+		if c == '(' && !haveWord && (i+1 >= len(text) || text[i+1] != '(') {
+			if caseExpect() {
+				// end() pops the stack when the command is esac, so the pattern
+				// state is only cleared while its case is still open.
+				open := len(caseStack)
+				end()
+				if len(caseStack) == open {
+					caseStack[len(caseStack)-1] = false
+				}
+				if k := matchParen(text, i); k > 0 {
+					i = k + 1
+				} else {
+					i++
+				}
+				continue
+			}
+			end()
+			i++
+			continue
+		}
+		if (c == '<' || c == '>') && !haveWord && i+1 < len(text) && text[i+1] == '(' {
+			end()
+			i += 2
+			continue
+		}
 		switch c {
 		case '\n':
 			end()
@@ -3886,6 +3950,18 @@ func tokenize(text string, lineOf []int) [][]word {
 				i++
 			}
 		case ';':
+			// ;; and ;& close a case arm, so its next arm starts at a pattern.
+			if i+1 < len(text) && (text[i+1] == ';' || text[i+1] == '&') {
+				end()
+				if len(caseStack) > 0 {
+					caseStack[len(caseStack)-1] = true
+				}
+				i += 2
+				if i < len(text) && text[i] == '&' && text[i-1] == ';' {
+					i++
+				}
+				continue
+			}
 			end()
 			i++
 		case '&':
@@ -3915,6 +3991,17 @@ func tokenize(text string, lineOf []int) [][]word {
 			b.WriteByte(c)
 			i++
 		case ')', '`':
+			// A ) at a pattern position closes an unparenthesised case pattern,
+			// unless the command it ends is esac, which pops the case first.
+			if c == ')' && caseExpect() {
+				open := len(caseStack)
+				end()
+				if len(caseStack) == open {
+					caseStack[len(caseStack)-1] = false
+				}
+				i++
+				continue
+			}
 			end()
 			i++
 		case '\'':
@@ -3980,6 +4067,39 @@ func tokenize(text string, lineOf []int) [][]word {
 	}
 	end()
 	return commands
+}
+
+// startsCase reports whether a command begins a case statement, as in
+// `case "$p" in` or `then case "$p" in`, and ends with the in keyword.
+func startsCase(words []word) bool {
+	if len(words) < 2 {
+		return false
+	}
+	i := 0
+	for i < len(words) {
+		w := words[i].text
+		if i == 0 {
+			w = stripMakePrefix(w)
+		}
+		if w == "case" {
+			break
+		}
+		if !shellKeywords[w] {
+			return false
+		}
+		i++
+	}
+	return i < len(words) && words[len(words)-1].text == "in"
+}
+
+// endsCase reports whether a command is the esac keyword.
+func endsCase(words []word) bool {
+	return len(words) > 0 && stripMakePrefix(words[0].text) == "esac"
+}
+
+// isMakePrefixWord reports a recipe prefix on its own.
+func isMakePrefixWord(s string) bool {
+	return s == "@" || s == "-" || s == "+"
 }
 
 // matchParen returns the index of the parenthesis that closes the one at open,
