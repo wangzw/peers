@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
@@ -8,8 +9,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -915,6 +920,259 @@ func TestRelayClientCloseSendsNormalClosure(t *testing.T) {
 	frame := standIn.waitFrame(t, relayws.FrameClose)
 	if frame.Code != uint16(relayproto.CloseNormal) {
 		t.Errorf("node: close code = %d, want %d", frame.Code, relayproto.CloseNormal)
+	}
+}
+
+// relayClientStallingStandIn answers a dial and a WebSocket data connection. It
+// reads stopAfter binary messages, then stops reading until resume is closed,
+// so the client's writes have to wait. After resume it writes one binary
+// message and reads again.
+type relayClientStallingStandIn struct {
+	addr        string
+	resume      chan struct{}
+	releaseOnce sync.Once
+	read        atomic.Int64
+	closed      chan struct{}
+}
+
+// release lets the stand-in read again. It is safe to call more than once.
+func (s *relayClientStallingStandIn) release() {
+	s.releaseOnce.Do(func() { close(s.resume) })
+}
+
+func startRelayClientStallingStandIn(t *testing.T, stopAfter int64) *relayClientStallingStandIn {
+	t.Helper()
+	cert, err := NewSelfSignedCert()
+	if err != nil {
+		t.Fatalf("node: NewSelfSignedCert: %v", err)
+	}
+	// A small receive buffer on the listening socket, which the accepted
+	// sockets inherit, keeps the sender's buffers small: once the stand-in
+	// stops reading, the client's writes block within the pump's duration.
+	listenConfig := net.ListenConfig{Control: func(_, _ string, rc syscall.RawConn) error {
+		var serr error
+		if err := rc.Control(func(fd uintptr) {
+			serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, 4<<10)
+		}); err != nil {
+			return err
+		}
+		return serr
+	}}
+	raw, err := listenConfig.Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("node: listening for the stalling stand-in: %v", err)
+	}
+	listener := tls.NewListener(raw, &tls.Config{
+		MinVersion:   tls.VersionTLS13,
+		Certificates: []tls.Certificate{cert},
+		NextProtos:   []string{"http/1.1"},
+	})
+	standIn := &relayClientStallingStandIn{
+		addr:   listener.Addr().String(),
+		resume: make(chan struct{}),
+		closed: make(chan struct{}),
+	}
+	t.Cleanup(standIn.release)
+	addr := standIn.addr
+	token := relayproto.TokenPrefix + strings.Repeat("A", 78)
+	dialID := relayClientTestID()
+	mux := http.NewServeMux()
+	mux.HandleFunc(relayproto.PathDials, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(relayproto.DialResponse{
+			DialID:      dialID,
+			Token:       token,
+			ExpiresInMS: int64((15 * time.Second) / time.Millisecond),
+			Endpoints:   []relayproto.Endpoint{{Protocol: relayproto.ProtocolWebSocket, URL: "wss://" + addr + relayproto.PathConnect}},
+			Address:     addr,
+		})
+	})
+	mux.HandleFunc(relayproto.PathConnect, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := relayws.Accept(w, r, relayws.ServerOptions{Subprotocol: relayproto.Subprotocol})
+		if err != nil {
+			http.Error(w, "handshake", http.StatusBadRequest)
+			return
+		}
+		if err := conn.Complete(); err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		defer close(standIn.closed)
+		buf := make([]byte, relayws.MaxMessage)
+		resumed := false
+		for {
+			if !resumed && standIn.read.Load() >= stopAfter {
+				resumed = true
+				<-standIn.resume
+				if err := conn.WriteBinary([]byte("after-resume")); err != nil {
+					return
+				}
+			}
+			frame, err := conn.NextFrame(buf)
+			if err != nil {
+				return
+			}
+			switch frame.Kind {
+			case relayws.FrameBinary:
+				standIn.read.Add(1)
+			case relayws.FramePing:
+				_ = conn.WritePong(buf[:frame.N])
+			case relayws.FrameClose:
+				_ = conn.WriteClose(frame.Code, "")
+				return
+			}
+		}
+	})
+	server := &http.Server{Handler: mux}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	return standIn
+}
+
+// TestRelayClientPumpReturnsWithinItsDurationWhileWriteBlocked checks that a
+// pump returns within a second past its duration while the peer holds its
+// writes back, and that the leg still reads and writes afterwards.
+func TestRelayClientPumpReturnsWithinItsDurationWhileWriteBlocked(t *testing.T) {
+	standIn := startRelayClientStallingStandIn(t, 2)
+	agent := newRelayAgent(t)
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Addr:   standIn.addr,
+		Kind:   "dial",
+		APIKey: relayClientTestAPIKey,
+		DialID: strings.Repeat("a", relayaddr.IDLength),
+		Bound:  5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the dial leg: %v", err)
+	}
+	if result.Answer.Kind != "joined" {
+		t.Fatalf("node: answer = %+v, want joined", result.Answer)
+	}
+
+	const (
+		duration = 100 * time.Millisecond
+		// pumpMargin is the most a pump may spend past its duration before it
+		// leaves the write in the background.
+		pumpMargin = 500 * time.Millisecond
+	)
+	started := time.Now()
+	pumped := make(chan error, 1)
+	go func() {
+		pumped <- agent.RelayClientPump(result.Leg, duration)
+	}()
+	select {
+	case err := <-pumped:
+		if err != nil {
+			t.Fatalf("node: pumping the dial leg: %v", err)
+		}
+	case <-time.After(1100 * time.Millisecond):
+		// Let the blocked write return before failing, so the test does not hang.
+		standIn.release()
+		if err := <-pumped; err != nil {
+			t.Logf("node: the pump returned %v once the stall was released", err)
+		}
+		t.Fatalf("node: a %s pump had not returned after 1.1 s while the peer held its writes back", duration)
+	}
+	elapsed := time.Since(started)
+	if elapsed > 1100*time.Millisecond {
+		t.Fatalf("node: a %s pump returned after %s, want within 1.1 s", duration, elapsed)
+	}
+	if elapsed < duration+pumpMargin {
+		t.Fatalf("node: a %s pump returned after %s, before its %s margin; the peer did not hold its writes back", duration, elapsed, pumpMargin)
+	}
+	stats, err := agent.RelayClientStats(result.Leg)
+	if err != nil {
+		t.Fatalf("node: reading the leg's stats: %v", err)
+	}
+	writtenAtReturn := stats.BytesWritten
+	t.Logf("pump returned after %s; the peer read %d messages; the leg wrote %d bytes",
+		elapsed, standIn.read.Load(), writtenAtReturn)
+
+	// The write in flight when the duration ended finishes in the leg's
+	// background. Let it through and wait until the leg's stats count it.
+	standIn.release()
+	waitRelayClientCondition(t, "the background write to finish", 5*time.Second, func() (bool, string) {
+		stats, err := agent.RelayClientStats(result.Leg)
+		if err != nil {
+			return false, err.Error()
+		}
+		if stats.BytesWritten <= writtenAtReturn {
+			return false, fmt.Sprintf("the leg wrote %d bytes, want more than %d", stats.BytesWritten, writtenAtReturn)
+		}
+		return true, ""
+	})
+	// Take the baseline only once the peer has read every frame the leg had
+	// written, so the checks after the second pump cannot see the first pump's
+	// buffered frames.
+	var before, framesBefore int64
+	waitRelayClientCondition(t, "the peer to read every frame the leg wrote", 5*time.Second, func() (bool, string) {
+		stats, err := agent.RelayClientStats(result.Leg)
+		if err != nil {
+			return false, err.Error()
+		}
+		if stats.BytesWritten%relayClientChunk != 0 {
+			return false, fmt.Sprintf("the leg wrote %d bytes, not a multiple of %d", stats.BytesWritten, relayClientChunk)
+		}
+		frames := stats.BytesWritten / relayClientChunk
+		if read := standIn.read.Load(); read < frames {
+			return false, fmt.Sprintf("the peer read %d of %d messages", read, frames)
+		}
+		before, framesBefore = stats.BytesWritten, frames
+		return true, ""
+	})
+	if err := agent.RelayClientPump(result.Leg, 50*time.Millisecond); err != nil {
+		t.Fatalf("node: pumping the dial leg after the blocked write: %v", err)
+	}
+	waitRelayClientCondition(t, "the second pump's bytes to be counted", 5*time.Second, func() (bool, string) {
+		stats, err := agent.RelayClientStats(result.Leg)
+		if err != nil {
+			return false, err.Error()
+		}
+		if stats.BytesWritten <= before {
+			return false, fmt.Sprintf("the leg wrote %d bytes, want more than %d", stats.BytesWritten, before)
+		}
+		return true, ""
+	})
+	waitRelayClientCondition(t, "the second pump's messages to reach the peer", 5*time.Second, func() (bool, string) {
+		if read := standIn.read.Load(); read <= framesBefore {
+			return false, fmt.Sprintf("the peer read %d messages, want more than %d", read, framesBefore)
+		}
+		return true, ""
+	})
+	waitRelayClientCondition(t, "the leg to read the peer's message", 5*time.Second, func() (bool, string) {
+		stats, err := agent.RelayClientStats(result.Leg)
+		if err != nil {
+			return false, err.Error()
+		}
+		if stats.BytesRead == 0 {
+			return false, "the leg read no bytes"
+		}
+		return true, ""
+	})
+
+	if err := agent.RelayClientClose(result.Leg); err != nil {
+		t.Fatalf("node: closing the leg: %v", err)
+	}
+	select {
+	case <-standIn.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("node: the peer's data connection did not close")
+	}
+}
+
+// waitRelayClientCondition polls cond until it holds or bound expires.
+func waitRelayClientCondition(t *testing.T, what string, bound time.Duration, cond func() (bool, string)) {
+	t.Helper()
+	deadline := time.Now().Add(bound)
+	for {
+		ok, state := cond()
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("node: timed out waiting for %s: %s", what, state)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
