@@ -192,12 +192,13 @@ func TestRelayCannotAlter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("issuing the faulty relay certificate: %v", err)
 	}
+	faultyAddr := net.JoinHostPort(c.Addr("relay1", "net"), "17444")
 	faulty := c.StartFaultyRelay(t, "relay1", harness.FaultyRelaySpec{
 		Listen:  ":17444",
+		Address: faultyAddr,
 		CertPEM: leaf.CertPEM,
 		KeyPEM:  leaf.KeyPEM,
 	})
-	faultyAddr := net.JoinHostPort(c.Addr("relay1", "net"), "17444")
 	if faulty.Addr() != faultyAddr && faulty.Addr() != "0.0.0.0:17444" && faulty.Addr() != "[::]:17444" {
 		t.Fatalf("the faulty relay listens at %q, want %q", faulty.Addr(), faultyAddr)
 	}
@@ -531,7 +532,7 @@ func rdcDialLegs(t *testing.T, faulty *harness.FaultyRelay) int {
 	t.Helper()
 	count := 0
 	for _, leg := range faulty.Legs(t) {
-		if leg.Kind == "dial" {
+		if leg.Kind == "dials" {
 			count++
 		}
 	}

@@ -54,8 +54,8 @@ A relay MUST NOT be able to read the content of a relayed link.
 A relay that alters the bytes of a relayed link MUST NOT cause either Broker to accept altered content.
 
 - **Acceptance**: A test relay changes payload bytes of the data connections after it has joined two Brokers. No altered message is delivered to an agent on either side. A pairing attempted through the same test relay fails, and neither side stores the other's identity.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_confidentiality_test.go` `TestRelayCannotAlter`
 
 ### REQ-relay-003
 
