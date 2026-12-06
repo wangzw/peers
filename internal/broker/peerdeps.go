@@ -100,6 +100,14 @@ const (
 	// RelayFailureCannotJoin means the relay cannot join the connection at this
 	// time.
 	RelayFailureCannotJoin
+	// RelayFailureTargetNotRegistered means the relay states that the peer is
+	// not registered there.
+	RelayFailureTargetNotRegistered
+	// RelayFailureRelayFull means the relay is full.
+	RelayFailureRelayFull
+	// RelayFailureQuotaExhausted means this side's relay user's traffic quota is
+	// used up.
+	RelayFailureQuotaExhausted
 )
 
 // RelayFailure is a peer's latest attempt through a relay as the broker reports
@@ -109,6 +117,12 @@ type RelayFailure struct {
 	Reason RelayFailureKind
 	// Relay is the relay's canonical host:port; empty with RelayFailureNone.
 	Relay string
+	// Limit is the Broker's name for the limit; RelayFailureUserLimit only.
+	Limit string
+	// LimitValue is the limit's value; zero when the relay has not reported it.
+	LimitValue int64
+	// Until is when a used-up quota resets; zero when unknown.
+	Until time.Time
 }
 
 // PeerLinkStatus is the link state of one peer as the broker reports it.
