@@ -311,6 +311,58 @@ message RelayInfo {
   RelayState state = 3;
   // detail is the reason for the latest failure, for people; empty when none.
   string detail = 4;
+  // waiting_until is the time of the next registration attempt; unset when none.
+  // Filled in Status only.
+  google.protobuf.Timestamp waiting_until = 5;
+  // relay_asked_until is the time the relay asked the Broker to wait until;
+  // unset when none. Filled in Status only.
+  google.protobuf.Timestamp relay_asked_until = 6;
+  // dial_waiting_until is the time before which no dial through this relay is
+  // made; unset when none. Filled in Status only.
+  google.protobuf.Timestamp dial_waiting_until = 7;
+  // notice is the latest refused dial to this Broker, kept for one hour; empty
+  // when none. Filled in Status only.
+  string notice = 8;
+  // relay_user is the relay user the entry's key belongs to, with its limits and
+  // usage as the relay last reported them; unset until the relay has answered.
+  // Filled in Status only.
+  RelayUser relay_user = 9;
+}
+
+// RelayUser is the relay user an entry's key belongs to, from the relay's
+// latest GET /v2/me.
+message RelayUser {
+  string name = 1;
+  string key_id = 2;
+  RelayLimits limits = 3;
+  RelayUsage usage = 4;
+  // as_of is the time the facts were read.
+  google.protobuf.Timestamp as_of = 5;
+}
+
+// RelayLimits is the limits object of GET /v2/me.
+message RelayLimits {
+  int64 registrations = 1;
+  int64 relayed_connections = 2;
+  int64 control_connections = 3;
+  int64 attempts_per_minute = 4;
+  int64 dials_per_target_per_minute = 5;
+  int64 bandwidth = 6;
+  // quota is 0 when the relay imposes no quota.
+  int64 quota = 7;
+  string quota_period = 8;
+}
+
+// RelayUsage is the usage object of GET /v2/me.
+message RelayUsage {
+  int64 registrations = 1;
+  int64 relayed_connections = 2;
+  int64 control_connections = 3;
+  int64 bytes_sent = 4;
+  // quota_used and quota_resets_at are meaningful only when the limits' quota
+  // is greater than 0; quota_resets_at is unset otherwise.
+  int64 quota_used = 5;
+  google.protobuf.Timestamp quota_resets_at = 6;
 }
 
 enum RelayState {
@@ -636,6 +688,10 @@ enum RelayFailureReason {
   RELAY_FAILURE_REASON_USER_LIMIT = 7;
   // The relay cannot join the connection at this time.
   RELAY_FAILURE_REASON_CANNOT_JOIN = 8;
+  // The relay is full.
+  RELAY_FAILURE_REASON_RELAY_FULL = 9;
+  // This relay user's traffic quota is used up.
+  RELAY_FAILURE_REASON_QUOTA_EXHAUSTED = 10;
 }
 
 message ErrorDetail {
