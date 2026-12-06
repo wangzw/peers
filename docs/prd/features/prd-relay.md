@@ -670,8 +670,8 @@ A relay MUST carry each side of a relayed connection as a WebSocket connection t
 A relay whose configuration sets `relay.tls` to `self_signed` MUST listen with HTTPS using a certificate it generates itself, naming the host of `relay.address`, and MUST keep the same certificate across restarts until that host changes or the certificate files are missing.
 
 - **Acceptance**: Start a relay with `relay.tls` set to `self_signed`: it listens with HTTPS, and the certificate a client receives is self-signed and names the host of `relay.address`. Restart it: the certificate is the same. Change the host of `relay.address` and restart: the certificate is new and names the new host. The relay's configuration has no item naming a certificate file or a key file.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/selfsigned_test.go` `TestREQRelay077_SelfSignedCertificate`
 
 ### REQ-relay-079
 
