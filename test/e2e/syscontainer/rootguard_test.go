@@ -316,6 +316,71 @@ import (
 }`,
 			want: "with a dot",
 		},
+		{
+			name: "Run with RoleOptions",
+			body: `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd,
+		syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")))
+}`,
+			want: "Run does not accept RoleOptions",
+		},
+		{
+			name: "RoleOptions holding WaitTCP",
+			body: `func TestX(t *testing.T) {
+	syscontainer.RunAccountPair(t, syscontainer.Plain, opts,
+		syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.WaitTCP("release:1", "release")))
+}`,
+			want: "RoleOptions must not hold WaitTCP",
+		},
+		{
+			name: "RoleOptions holding RunHostname",
+			body: `func TestX(t *testing.T) {
+	syscontainer.RunAccountPair(t, syscontainer.Plain, opts,
+		syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.RunHostname("hostA")))
+}`,
+			want: "RoleOptions must not hold RunHostname",
+		},
+		{
+			name: "RoleOptions holding another RoleOptions",
+			body: `func TestX(t *testing.T) {
+	syscontainer.RunAccountPair(t, syscontainer.Plain, opts,
+		syscontainer.RoleOptions(syscontainer.RoleA,
+			syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("other"))))
+}`,
+			want: "RoleOptions must not hold another RoleOptions",
+		},
+		{
+			name: "role names an account while the shared options do",
+			body: `func TestX(t *testing.T) {
+	syscontainer.RunPairTest(t, opts, syscontainer.AsUser("peer"),
+		syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("other")))
+}`,
+			want: "names an account while the shared options name one too",
+		},
+		{
+			name: "RoleOptions used as a value",
+			body: `func TestX(t *testing.T) {
+	roleOpt := syscontainer.RoleOptions
+	_ = roleOpt
+}`,
+			want: "used as a value",
+		},
+		{
+			name: "RunAccountPair used as a value",
+			body: `func TestX(t *testing.T) {
+	start := syscontainer.RunAccountPair
+	_ = start
+}`,
+			want: "used as a value",
+		},
+		{
+			name: "RunHostname used as a value",
+			body: `func TestX(t *testing.T) {
+	hostname := syscontainer.RunHostname
+	_ = hostname
+}`,
+			want: "used as a value",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -366,6 +431,25 @@ func runIn(t *testing.T, opts ...syscontainer.RunOption) {
 
 func TestForwarded(t *testing.T) {
 	runIn(t, syscontainer.AsRoot("REQ-broker-config-118"))
+}
+
+func TestAccountPair(t *testing.T) {
+	syscontainer.RunAccountPair(t, syscontainer.Plain, opts,
+		syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsUser("peer")),
+		syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("other")))
+	runCommandAs(t, "peer", "id")
+	runCommandAs(t, "other", "id")
+}
+
+func TestRootRole(t *testing.T) {
+	syscontainer.RunAccountPair(t, syscontainer.Plain, opts,
+		syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsRoot("REQ-broker-config-118")),
+		syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("peer")))
+	runCommandAs(t, "root", "id")
+}
+
+func TestHostname(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.RunHostname("hostA"))
 }
 `
 	files := map[string][]byte{"test/e2e/system/x_test.go": []byte(src)}
@@ -567,10 +651,12 @@ type guardChoice struct {
 }
 
 type guardRun struct {
-	file   string
-	line   int
-	choice guardChoice
-	call   *ast.CallExpr
+	file string
+	line int
+	// choices holds one choice per role of a pair run that names role options,
+	// and one choice for any other run.
+	choices []guardChoice
+	call    *ast.CallExpr
 }
 
 type guardUse struct {
@@ -667,14 +753,18 @@ func (g *guard) scanAll() {
 }
 
 func isGuardedSelector(fn string) bool {
-	return fn == "Run" || fn == "RunPairTest" || fn == "AsRoot" || fn == "AsUser"
+	switch fn {
+	case "Run", "RunPairTest", "RunAccountPair", "AsRoot", "AsUser", "RoleOptions", "RunHostname":
+		return true
+	}
+	return false
 }
 
 func isGuardedCallName(name, alias string) bool {
 	if alias == "" {
 		return false
 	}
-	for _, fn := range []string{"Run", "RunPairTest", "AsRoot", "AsUser"} {
+	for _, fn := range []string{"Run", "RunPairTest", "RunAccountPair", "AsRoot", "AsUser", "RoleOptions", "RunHostname"} {
 		if name == alias+"."+fn {
 			return true
 		}
@@ -736,20 +826,30 @@ func (g *guard) checkTest(test *guardTest) {
 	}
 
 	var rootSeen bool
-	own := "peer"
+	roleSplit := false
 	accounts := map[string]bool{}
 	for _, run := range runs {
-		switch run.choice.kind {
-		case "root":
-			rootSeen = true
-		case "user":
-			if run.choice.account != "" {
-				own = run.choice.account
-				accounts[run.choice.account] = true
+		if len(run.choices) > 1 {
+			roleSplit = true
+		}
+		for _, ch := range run.choices {
+			switch ch.kind {
+			case "root":
+				rootSeen = true
+			case "user":
+				if ch.account != "" {
+					accounts[ch.account] = true
+				}
+			default:
+				// A run with no direct or forwarded choice runs as the runtime
+				// default, "peer".
+				accounts["peer"] = true
 			}
 		}
 	}
-	if len(accounts) > 1 {
+	// Roles of one pair run name different ordinary accounts; only a test whose
+	// every run names a single account is "more than one ordinary account".
+	if len(accounts) > 1 && !roleSplit {
 		g.add(test.file, g.line(test.decl), "%s runs as more than one ordinary account", test.decl.Name.Name)
 	}
 	if rootSeen {
@@ -758,13 +858,24 @@ func (g *guard) checkTest(test *guardTest) {
 	for _, use := range uses {
 		switch use.kind {
 		case "account":
-			if !guardAccountsMatch(own, use.account) {
+			if !guardAccountsMatchAny(accounts, use.account) {
 				g.add(use.file, use.line, "%s: runs a process as %q while the run is not AsRoot", test.decl.Name.Name, use.account)
 			}
 		default:
 			g.add(use.file, use.line, "%s: %s", test.decl.Name.Name, rootGuardUseMessage(use.kind))
 		}
 	}
+}
+
+// guardAccountsMatchAny reports whether a use names any account the test's runs
+// take.
+func guardAccountsMatchAny(own map[string]bool, use string) bool {
+	for account := range own {
+		if guardAccountsMatch(account, use) {
+			return true
+		}
+	}
+	return false
 }
 
 // guardAccountsMatch reports whether a use names the run's own account. A
@@ -834,20 +945,23 @@ func (g *guard) walkFunction(pkg *guardPackage, fn *ast.FuncDecl, file string, i
 		name := rootGuardCallName(call.Fun)
 
 		switch name {
-		case "syscontainer.Run", "syscontainer.RunPairTest":
+		case "syscontainer.Run", "syscontainer.RunPairTest", "syscontainer.RunAccountPair":
 			g.runAtFile[call] = file
-			choice := inherited
-			direct, errs := g.callOptions(call.Args[2:])
+			// Run and RunPairTest carry their options from the third argument;
+			// RunAccountPair carries them from the fourth.
+			optStart := 2
+			if name == "syscontainer.RunAccountPair" {
+				optStart = 3
+			}
+			var optArgs []ast.Expr
+			if len(call.Args) > optStart {
+				optArgs = call.Args[optStart:]
+			}
+			choices, errs := g.runChoices(name, optArgs, inherited)
 			for _, e := range errs {
 				g.add(file, pos.Line, "%s", e)
 			}
-			switch {
-			case direct != nil:
-				choice = *direct
-			case !rootGuardForwardsOptions(call.Args[2:]):
-				choice = guardChoice{kind: "user", account: "peer"}
-			}
-			*runs = append(*runs, guardRun{file: file, line: pos.Line, choice: choice, call: call})
+			*runs = append(*runs, guardRun{file: file, line: pos.Line, choices: choices, call: call})
 		default:
 			if idx, ok := rootGuardAccountArgs[name]; ok {
 				if account, ok := rootGuardStringArg(call, idx); ok {
@@ -913,6 +1027,113 @@ func (g *guard) callOptions(args []ast.Expr) (*guardChoice, []string) {
 		return nil, errs
 	}
 	return &choice, errs
+}
+
+// runChoices resolves the choices a run makes: one per role when the run is a
+// pair run that names RoleOptions, and one otherwise.
+func (g *guard) runChoices(name string, optArgs []ast.Expr, inherited guardChoice) ([]guardChoice, []string) {
+	var errs []string
+	var sharedArgs []ast.Expr
+	type roleSpec struct {
+		role   string
+		choice *guardChoice
+	}
+	var specs []roleSpec
+	for _, arg := range optArgs {
+		call, ok := unwrapParens(arg).(*ast.CallExpr)
+		if !ok {
+			sharedArgs = append(sharedArgs, arg)
+			continue
+		}
+		role, opts, isRole := roleOptionsCall(call)
+		if !isRole {
+			sharedArgs = append(sharedArgs, arg)
+			continue
+		}
+		if role != "RoleA" && role != "RoleB" {
+			errs = append(errs, "RoleOptions needs RoleA or RoleB")
+		}
+		errs = append(errs, roleOptionRefusals(opts)...)
+		choice, e := g.callOptions(opts)
+		errs = append(errs, e...)
+		specs = append(specs, roleSpec{role: role, choice: choice})
+	}
+
+	shared, e := g.callOptions(sharedArgs)
+	errs = append(errs, e...)
+	base := inherited
+	switch {
+	case shared != nil:
+		base = *shared
+	case !rootGuardForwardsOptions(sharedArgs):
+		base = guardChoice{kind: "user", account: "peer"}
+	}
+
+	if len(specs) == 0 {
+		return []guardChoice{base}, errs
+	}
+	if name == "syscontainer.Run" {
+		errs = append(errs, "Run does not accept RoleOptions")
+		return []guardChoice{base}, errs
+	}
+
+	choices := []guardChoice{base, base}
+	seen := map[string]bool{}
+	for _, spec := range specs {
+		if seen[spec.role] {
+			errs = append(errs, "RoleOptions given more than once for "+spec.role)
+			continue
+		}
+		seen[spec.role] = true
+		idx := -1
+		switch spec.role {
+		case "RoleA":
+			idx = 0
+		case "RoleB":
+			idx = 1
+		}
+		if idx < 0 {
+			continue
+		}
+		if spec.choice != nil {
+			if shared != nil {
+				errs = append(errs, "role "+spec.role+" names an account while the shared options name one too")
+			}
+			choices[idx] = *spec.choice
+		}
+	}
+	return choices, errs
+}
+
+// roleOptionsCall reads a RoleOptions call: its role name and its option args.
+func roleOptionsCall(call *ast.CallExpr) (role string, opts []ast.Expr, ok bool) {
+	if rootGuardCallName(call.Fun) != "syscontainer.RoleOptions" || len(call.Args) == 0 {
+		return "", nil, false
+	}
+	if sel, ok := unwrapParens(call.Args[0]).(*ast.SelectorExpr); ok {
+		role = sel.Sel.Name
+	}
+	return role, call.Args[1:], true
+}
+
+// roleOptionRefusals reports the option kinds a role's RoleOptions may not hold.
+func roleOptionRefusals(opts []ast.Expr) []string {
+	var errs []string
+	for _, arg := range opts {
+		call, ok := unwrapParens(arg).(*ast.CallExpr)
+		if !ok {
+			continue
+		}
+		switch rootGuardCallName(call.Fun) {
+		case "syscontainer.WaitTCP":
+			errs = append(errs, "RoleOptions must not hold WaitTCP")
+		case "syscontainer.RunHostname":
+			errs = append(errs, "RoleOptions must not hold RunHostname")
+		case "syscontainer.RoleOptions":
+			errs = append(errs, "RoleOptions must not hold another RoleOptions")
+		}
+	}
+	return errs
 }
 
 // checkOptionLiteral validates an AsRoot or AsUser call wherever it appears.

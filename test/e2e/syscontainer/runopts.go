@@ -39,7 +39,8 @@ type RunOption func(*runConfig)
 
 // runConfig is the account and extra environment a run applies once its
 // options are resolved, plus the readiness wait a Systemd run performs before
-// the inner test starts.
+// the inner test starts, the hostname the container carries, and the per-role
+// options a pair run applies to each role.
 type runConfig struct {
 	account         string
 	asUser          bool
@@ -48,6 +49,62 @@ type runConfig struct {
 	extraEnv        []string
 	waitTarget      string
 	waitLogsService string
+	hostname        string
+	roleOptions     []roleOption
+}
+
+// roleOption holds the options one role of a pair run applies. RoleOptions
+// stores them; roleRunConfig applies them once the shared options are resolved.
+type roleOption struct {
+	role Role
+	opts []RunOption
+}
+
+// RoleOptions returns options that apply to one role of a pair run started by
+// RunPairTest or RunAccountPair. role is RoleA or RoleB, and opts may hold
+// AsUser, AsRoot and RunEnv. A role's account comes from its RoleOptions or,
+// when it names none, from the shared options, else "peer". Run refuses
+// RoleOptions, and a role's options refuse WaitTCP, RunHostname and another
+// RoleOptions.
+func RoleOptions(role Role, opts ...RunOption) RunOption {
+	return func(c *runConfig) {
+		c.roleOptions = append(c.roleOptions, roleOption{role: role, opts: opts})
+	}
+}
+
+// RunHostname makes the container of Run or RunAccountPair carry hostname name,
+// one DNS label: letters, digits and '-', at most 63 characters, not starting
+// or ending with '-'. RunPairTest refuses it.
+func RunHostname(name string) RunOption {
+	return func(c *runConfig) {
+		c.hostname = name
+	}
+}
+
+// validateHostname checks that name is one DNS label.
+func validateHostname(name string) error {
+	if name == "" {
+		return fmt.Errorf("RunHostname needs a name")
+	}
+	if len(name) > 63 {
+		return fmt.Errorf("RunHostname %q is longer than 63 characters", name)
+	}
+	if name[0] == '-' || name[len(name)-1] == '-' {
+		return fmt.Errorf("RunHostname %q must not start or end with '-'", name)
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		letter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		if !letter && (c < '0' || c > '9') && c != '-' {
+			return fmt.Errorf("RunHostname %q holds %q, which is not a letter, a digit or '-'", name, string(c))
+		}
+	}
+	return nil
+}
+
+// hostnameOverride returns a compose override that sets service's hostname.
+func hostnameOverride(service Service, name string) []byte {
+	return []byte("services:\n  " + string(service) + ":\n    hostname: " + name + "\n")
 }
 
 // AsUser runs the test as account, an ordinary account. Without AsUser or
@@ -89,37 +146,146 @@ func WaitTCP(target, logsService string) RunOption {
 }
 
 // resolveRunOptions applies opts over the default account and rejects options
-// that contradict each other or name a malformed requirement. The caller fails
-// the test on the host before any container starts.
+// that contradict each other or name a malformed requirement. It refuses
+// RoleOptions, which only a pair run accepts. The caller fails the test on the
+// host before any container starts.
 func resolveRunOptions(opts ...RunOption) (runConfig, error) {
 	cfg := runConfig{account: defaultRunAccount}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
+	if len(cfg.roleOptions) > 0 {
+		return cfg, fmt.Errorf("RoleOptions applies only to RunPairTest and RunAccountPair, not Run")
+	}
+	if err := validateAccountOptions(&cfg); err != nil {
+		return cfg, err
+	}
+	if cfg.hostname != "" {
+		if err := validateHostname(cfg.hostname); err != nil {
+			return cfg, err
+		}
+	}
+	return cfg, nil
+}
+
+// resolvePairRunOptions applies opts over the default account for a pair run and
+// validates the shared part, leaving the per-role options for roleRunConfig. The
+// caller fails the test on the host before any container starts.
+func resolvePairRunOptions(opts ...RunOption) (runConfig, error) {
+	cfg := runConfig{account: defaultRunAccount}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	if err := validateAccountOptions(&cfg); err != nil {
+		return cfg, err
+	}
+	if cfg.hostname != "" {
+		if err := validateHostname(cfg.hostname); err != nil {
+			return cfg, err
+		}
+	}
+	seen := map[Role]bool{}
+	for _, ro := range cfg.roleOptions {
+		if ro.role != RoleA && ro.role != RoleB {
+			return cfg, fmt.Errorf("RoleOptions needs RoleA or RoleB, got %q", ro.role)
+		}
+		if seen[ro.role] {
+			return cfg, fmt.Errorf("RoleOptions given more than once for role %s", ro.role)
+		}
+		seen[ro.role] = true
+	}
+	return cfg, nil
+}
+
+// resolveAccountPairRoles resolves both roles of a RunAccountPair and refuses
+// two roles that resolve to the same account.
+func resolveAccountPairRoles(shared runConfig) (runConfig, runConfig, error) {
+	a, err := roleRunConfig(shared, RoleA)
+	if err != nil {
+		return runConfig{}, runConfig{}, err
+	}
+	b, err := roleRunConfig(shared, RoleB)
+	if err != nil {
+		return runConfig{}, runConfig{}, err
+	}
+	if a.account == b.account {
+		return runConfig{}, runConfig{}, fmt.Errorf("RunAccountPair needs two different accounts, but roles A and B both resolve to %q", a.account)
+	}
+	return a, b, nil
+}
+
+// roleRunConfig resolves role's account and environment against the shared
+// config. A role names WaitTCP, RunHostname or another RoleOptions is refused,
+// as is one that names an account while the shared options name one too.
+func roleRunConfig(shared runConfig, role Role) (runConfig, error) {
+	var probe runConfig
+	for _, ro := range shared.roleOptions {
+		if ro.role != role {
+			continue
+		}
+		for _, opt := range ro.opts {
+			opt(&probe)
+		}
+	}
+	if len(probe.roleOptions) > 0 {
+		return runConfig{}, fmt.Errorf("RoleOptions for role %s holds another RoleOptions", role)
+	}
+	if probe.waitTarget != "" {
+		return runConfig{}, fmt.Errorf("RoleOptions for role %s holds WaitTCP, which a pair run does not support", role)
+	}
+	if probe.hostname != "" {
+		return runConfig{}, fmt.Errorf("RoleOptions for role %s holds RunHostname, which applies to the whole container", role)
+	}
+	sharedNamesAccount := shared.asUser || shared.rootSet
+	roleNamesAccount := probe.asUser || probe.rootSet
+	if sharedNamesAccount && roleNamesAccount {
+		return runConfig{}, fmt.Errorf("role %s names an account while the shared options name one too", role)
+	}
+
+	cfg := shared
+	cfg.roleOptions = nil
+	for _, ro := range shared.roleOptions {
+		if ro.role != role {
+			continue
+		}
+		for _, opt := range ro.opts {
+			opt(&cfg)
+		}
+	}
+	if err := validateAccountOptions(&cfg); err != nil {
+		return runConfig{}, fmt.Errorf("role %s: %w", role, err)
+	}
+	return cfg, nil
+}
+
+// validateAccountOptions resolves the AsUser or AsRoot choice into cfg.account
+// and rejects options that contradict each other or name a malformed account or
+// requirement.
+func validateAccountOptions(cfg *runConfig) error {
 	switch {
 	case cfg.asUser && cfg.rootSet:
-		return cfg, fmt.Errorf("AsUser and AsRoot cannot be combined")
+		return fmt.Errorf("AsUser and AsRoot cannot be combined")
 	case cfg.asUser:
 		if cfg.account == "" {
-			return cfg, fmt.Errorf("AsUser needs an account name")
+			return fmt.Errorf("AsUser needs an account name")
 		}
 		parsed, err := parseAccountSpec(cfg.account)
 		if err != nil {
-			return cfg, fmt.Errorf("AsUser: %w", err)
+			return fmt.Errorf("AsUser: %w", err)
 		}
 		if accountSpecIsRoot(cfg.account) {
-			return cfg, fmt.Errorf("AsUser must name an ordinary account, not root; use AsRoot(\"REQ-...\")")
+			return fmt.Errorf("AsUser must name an ordinary account, not root; use AsRoot(\"REQ-...\")")
 		}
 		if parsed.hasGID && parsed.gidPart == "root" {
-			return cfg, fmt.Errorf("AsUser gid must not name root, which is gid 0")
+			return fmt.Errorf("AsUser gid must not name root, which is gid 0")
 		}
 	case cfg.rootSet:
 		if !requirementID.MatchString(cfg.asRoot) {
-			return cfg, fmt.Errorf("AsRoot needs a requirement id of the form REQ-<area>-<nnn>, got %q", cfg.asRoot)
+			return fmt.Errorf("AsRoot needs a requirement id of the form REQ-<area>-<nnn>, got %q", cfg.asRoot)
 		}
 		cfg.account = "root"
 	}
-	return cfg, nil
+	return nil
 }
 
 // validateRunConfig rejects a run config the service cannot honour: only a
@@ -134,10 +300,14 @@ func validateRunConfig(svc Service, cfg runConfig) error {
 
 // validatePairRunConfig rejects a pair run config the pair cannot honour: a
 // pair starts two hosts and neither waits for an address before the inner
-// test, so WaitTCP has no meaning there.
+// test, so WaitTCP has no meaning there; it starts two hosts of one project and
+// has no single container to rename, so RunHostname has none either.
 func validatePairRunConfig(cfg runConfig) error {
 	if cfg.waitTarget != "" {
 		return fmt.Errorf("RunPairTest does not support WaitTCP")
+	}
+	if cfg.hostname != "" {
+		return fmt.Errorf("RunPairTest does not support RunHostname; use Run or RunAccountPair")
 	}
 	return nil
 }

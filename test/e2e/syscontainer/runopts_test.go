@@ -229,3 +229,202 @@ func TestRequirementID(t *testing.T) {
 		}
 	}
 }
+
+func TestRoleOptionsResolvePerRole(t *testing.T) {
+	cfg, err := resolvePairRunOptions(
+		RoleOptions(RoleA, AsUser("peer")),
+		RoleOptions(RoleB, AsUser("other")),
+	)
+	if err != nil {
+		t.Fatalf("resolvePairRunOptions: %v", err)
+	}
+	a, err := roleRunConfig(cfg, RoleA)
+	if err != nil {
+		t.Fatalf("roleRunConfig(RoleA): %v", err)
+	}
+	b, err := roleRunConfig(cfg, RoleB)
+	if err != nil {
+		t.Fatalf("roleRunConfig(RoleB): %v", err)
+	}
+	if a.account != "peer" || b.account != "other" {
+		t.Fatalf("accounts = (%q, %q), want (peer, other)", a.account, b.account)
+	}
+
+	gotA := composeRunArgs(composePrefix, runKindExec, "systemd", a.account, a.extraEnv, []string{"test.bin"})
+	wantA := append(append([]string{}, composePrefix...),
+		"exec", "-T", "-u", "peer", "-e", "PEERS_E2E_RUN_ACCOUNT=peer", "systemd", "test.bin")
+	if !slices.Equal(gotA, wantA) {
+		t.Fatalf("role A args = %v, want %v", gotA, wantA)
+	}
+	gotB := composeRunArgs(composePrefix, runKindExec, "systemd", b.account, b.extraEnv, []string{"test.bin"})
+	wantB := append(append([]string{}, composePrefix...),
+		"exec", "-T", "-u", "other", "-e", "PEERS_E2E_RUN_ACCOUNT=other", "systemd", "test.bin")
+	if !slices.Equal(gotB, wantB) {
+		t.Fatalf("role B args = %v, want %v", gotB, wantB)
+	}
+}
+
+func TestRoleOptionsDefaultPeer(t *testing.T) {
+	cfg, err := resolvePairRunOptions()
+	if err != nil {
+		t.Fatalf("resolvePairRunOptions: %v", err)
+	}
+	for _, role := range []Role{RoleA, RoleB} {
+		rc, err := roleRunConfig(cfg, role)
+		if err != nil {
+			t.Fatalf("roleRunConfig(%s): %v", role, err)
+		}
+		if rc.account != "peer" {
+			t.Fatalf("role %s account = %q, want peer", role, rc.account)
+		}
+	}
+}
+
+func TestRoleOptionsRoleAsRoot(t *testing.T) {
+	cfg, err := resolvePairRunOptions(
+		RoleOptions(RoleA, AsRoot("REQ-broker-config-118")),
+		RoleOptions(RoleB, AsUser("peer")),
+	)
+	if err != nil {
+		t.Fatalf("resolvePairRunOptions: %v", err)
+	}
+	a, err := roleRunConfig(cfg, RoleA)
+	if err != nil {
+		t.Fatalf("roleRunConfig(RoleA): %v", err)
+	}
+	b, err := roleRunConfig(cfg, RoleB)
+	if err != nil {
+		t.Fatalf("roleRunConfig(RoleB): %v", err)
+	}
+	if a.account != "root" || b.account != "peer" {
+		t.Fatalf("accounts = (%q, %q), want (root, peer)", a.account, b.account)
+	}
+}
+
+func TestRoleOptionsSharedAccountWhenRoleNamesNone(t *testing.T) {
+	cfg, err := resolvePairRunOptions(AsUser("other"))
+	if err != nil {
+		t.Fatalf("resolvePairRunOptions: %v", err)
+	}
+	a, err := roleRunConfig(cfg, RoleA)
+	if err != nil {
+		t.Fatalf("roleRunConfig(RoleA): %v", err)
+	}
+	if a.account != "other" {
+		t.Fatalf("account = %q, want other", a.account)
+	}
+}
+
+func TestRoleOptionsSharedAndRoleConflict(t *testing.T) {
+	cfg, err := resolvePairRunOptions(AsUser("other"), RoleOptions(RoleA, AsUser("peer")))
+	if err != nil {
+		t.Fatalf("resolvePairRunOptions: %v", err)
+	}
+	_, err = roleRunConfig(cfg, RoleA)
+	if err == nil {
+		t.Fatalf("roleRunConfig(RoleA) accepted a role and a shared account")
+	}
+	if !strings.Contains(err.Error(), "names an account while the shared options name one too") {
+		t.Fatalf("error = %q, want it to name the shared-and-role account conflict", err)
+	}
+}
+
+func TestRoleOptionsRefusedByRun(t *testing.T) {
+	if _, err := resolveRunOptions(RoleOptions(RoleA, AsUser("peer"))); err == nil {
+		t.Fatalf("resolveRunOptions accepted RoleOptions")
+	}
+}
+
+func TestRoleOptionsRefusals(t *testing.T) {
+	cases := []struct {
+		name string
+		opts []RunOption
+		want string
+	}{
+		{"nested RoleOptions", []RunOption{
+			RoleOptions(RoleA, RoleOptions(RoleB, AsUser("other"))),
+		}, "another RoleOptions"},
+		{"WaitTCP in a role", []RunOption{
+			RoleOptions(RoleA, WaitTCP("release:18080", "release")),
+		}, "WaitTCP"},
+		{"RunHostname in a role", []RunOption{
+			RoleOptions(RoleA, RunHostname("hostA")),
+		}, "RunHostname"},
+		{"bad role", []RunOption{
+			RoleOptions("C", AsUser("peer")),
+		}, "RoleA or RoleB"},
+		{"duplicate role", []RunOption{
+			RoleOptions(RoleA, AsUser("peer")),
+			RoleOptions(RoleA, AsUser("other")),
+		}, "more than once"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := resolvePairRunOptions(tc.opts...)
+			if err == nil {
+				_, err = roleRunConfig(cfg, RoleA)
+				if err == nil {
+					_, _, err = resolveAccountPairRoles(cfg)
+				}
+			}
+			if err == nil {
+				t.Fatalf("%s was accepted", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %q, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunAccountPairRefusesSameAccount(t *testing.T) {
+	cfg, err := resolvePairRunOptions(
+		RoleOptions(RoleA, AsUser("peer")),
+		RoleOptions(RoleB, AsUser("peer")),
+	)
+	if err != nil {
+		t.Fatalf("resolvePairRunOptions: %v", err)
+	}
+	if _, _, err := resolveAccountPairRoles(cfg); err == nil {
+		t.Fatalf("resolveAccountPairRoles accepted two roles with one account")
+	}
+}
+
+func TestRunHostnameValidation(t *testing.T) {
+	valid := []string{"hostA", "host-a", "a1", "X", "123", strings.Repeat("a", 63)}
+	for _, name := range valid {
+		if err := validateHostname(name); err != nil {
+			t.Errorf("validateHostname(%q) = %v, want nil", name, err)
+		}
+	}
+	invalid := []string{"", "-a", "a-", "a.b", "a_b", "a b", "a/b", strings.Repeat("a", 64)}
+	for _, name := range invalid {
+		if err := validateHostname(name); err == nil {
+			t.Errorf("validateHostname(%q) = nil, want an error", name)
+		}
+	}
+}
+
+func TestHostnameOverride(t *testing.T) {
+	got := string(hostnameOverride(Systemd, "hostA"))
+	want := "services:\n  systemd:\n    hostname: hostA\n"
+	if got != want {
+		t.Fatalf("hostnameOverride = %q, want %q", got, want)
+	}
+}
+
+func TestRunHostnameRefusedForPairRun(t *testing.T) {
+	cfg, err := resolvePairRunOptions(RunHostname("hostA"))
+	if err != nil {
+		t.Fatalf("resolvePairRunOptions: %v", err)
+	}
+	if err := validatePairRunConfig(cfg); err == nil {
+		t.Fatalf("validatePairRunConfig accepted RunHostname")
+	}
+}
+
+func TestRunRefusesRoleOptions(t *testing.T) {
+	if _, err := resolveRunOptions(RoleOptions(RoleA, AsRoot("REQ-broker-config-118"))); err == nil {
+		t.Fatalf("resolveRunOptions accepted RoleOptions")
+	}
+}
