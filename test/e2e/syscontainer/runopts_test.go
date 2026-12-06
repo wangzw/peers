@@ -392,13 +392,24 @@ func TestRunAccountPairRefusesSameAccount(t *testing.T) {
 }
 
 func TestRunHostnameValidation(t *testing.T) {
-	valid := []string{"hostA", "host-a", "a1", "X", "123", strings.Repeat("a", 63)}
+	valid := []string{
+		"hostA", "host-a", "a1", "X", "123",
+		"hostA.example.com", "a-b.c-d.e", "a.b.c.d",
+		strings.Repeat("a", 63),
+		strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 61),
+	}
 	for _, name := range valid {
 		if err := validateHostname(name); err != nil {
 			t.Errorf("validateHostname(%q) = %v, want nil", name, err)
 		}
 	}
-	invalid := []string{"", "-a", "a-", "a.b", "a_b", "a b", "a/b", strings.Repeat("a", 64)}
+	invalid := []string{
+		"", "-a", "a-", "a_b", "a b", "a/b",
+		strings.Repeat("a", 64),
+		".a", "a.", "a..b",
+		"-a.b", "a.-b",
+		strings.Repeat("a", 63) + "." + strings.Repeat("b", 63) + "." + strings.Repeat("c", 63) + "." + strings.Repeat("d", 62),
+	}
 	for _, name := range invalid {
 		if err := validateHostname(name); err == nil {
 			t.Errorf("validateHostname(%q) = nil, want an error", name)

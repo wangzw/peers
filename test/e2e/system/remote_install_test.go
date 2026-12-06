@@ -873,7 +873,9 @@ func remoteInstallRequireMCPAdd(t *testing.T, account, binary string) {
 			if call[0] != account {
 				t.Errorf("mcp add ran as %q, want %q: %v", call[0], account, call)
 			}
-			want := "--scope user " + account + " -- " + binary + " mcp --agent-type claude-code"
+			// The MCP server is always named peer; account is the SUDO_USER the
+			// install registers it for.
+			want := "--scope user peer -- " + binary + " mcp --agent-type claude-code"
 			if joined := strings.Join(call, " "); !strings.Contains(joined, want) {
 				t.Errorf("mcp add is %q, want it to contain %q", joined, want)
 			}

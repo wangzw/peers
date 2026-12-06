@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,9 +13,9 @@ import (
 )
 
 const (
-	// aliasSysHostname is the container hostname. RunHostname accepts one DNS
-	// label, so the alias equals it.
-	aliasSysHostname    = "hostA"
+	// aliasSysHostname carries a domain so the assertions prove the alias keeps
+	// only the first label.
+	aliasSysHostname    = "hostA.example.com"
 	aliasSysSystemAlias = "hostA"
 	aliasSysUserAlias   = "hostA.alice"
 	aliasSysTopic       = "alias"
@@ -35,7 +36,13 @@ func TestREQBrokerPairing002_DefaultAliasHostAndAccount(t *testing.T) {
 		return
 	}
 
-	// The container carries aliasSysHostname, and alice is an image account.
+	// The container carries the full hostname; the default alias below is its
+	// first label.
+	if got, err := os.Hostname(); err != nil {
+		t.Fatalf("reading the container hostname: %v", err)
+	} else if got != aliasSysHostname {
+		t.Fatalf("the container hostname = %q, want %q", got, aliasSysHostname)
+	}
 
 	// The configuration file must exist for the root session's writes to be
 	// permitted.

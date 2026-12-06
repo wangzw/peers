@@ -92,30 +92,49 @@ func RoleOptions(role Role, opts ...RunOption) RunOption {
 }
 
 // RunHostname makes the container of Run or RunAccountPair carry hostname name,
-// one DNS label: letters, digits and '-', at most 63 characters, not starting
-// or ending with '-'. RunPairTest refuses it.
+// one or more DNS labels joined by "." (each label letters, digits and '-', at
+// most 63 characters, not starting or ending with '-'; at most 253 in all).
+// RunPairTest refuses it.
 func RunHostname(name string) RunOption {
 	return func(c *runConfig) {
 		c.hostname = name
 	}
 }
 
-// validateHostname checks that name is one DNS label.
+// validateHostname checks that name is a hostname of one or more DNS labels
+// joined by ".".
 func validateHostname(name string) error {
 	if name == "" {
 		return fmt.Errorf("RunHostname needs a name")
 	}
-	if len(name) > 63 {
-		return fmt.Errorf("RunHostname %q is longer than 63 characters", name)
+	if len(name) > 253 {
+		return fmt.Errorf("RunHostname %q is longer than 253 characters", name)
 	}
-	if name[0] == '-' || name[len(name)-1] == '-' {
-		return fmt.Errorf("RunHostname %q must not start or end with '-'", name)
+	for _, label := range strings.Split(name, ".") {
+		if err := validateDNSLabel(label); err != nil {
+			return fmt.Errorf("RunHostname %q: %w", name, err)
+		}
 	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
+	return nil
+}
+
+// validateDNSLabel checks one DNS label: letters, digits and '-', at most 63
+// characters, not starting or ending with '-'.
+func validateDNSLabel(label string) error {
+	if label == "" {
+		return fmt.Errorf("a label is empty")
+	}
+	if len(label) > 63 {
+		return fmt.Errorf("label %q is longer than 63 characters", label)
+	}
+	if label[0] == '-' || label[len(label)-1] == '-' {
+		return fmt.Errorf("label %q must not start or end with '-'", label)
+	}
+	for i := 0; i < len(label); i++ {
+		c := label[i]
 		letter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 		if !letter && (c < '0' || c > '9') && c != '-' {
-			return fmt.Errorf("RunHostname %q holds %q, which is not a letter, a digit or '-'", name, string(c))
+			return fmt.Errorf("label %q holds %q, which is not a letter, a digit or '-'", label, string(c))
 		}
 	}
 	return nil
