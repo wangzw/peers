@@ -349,6 +349,10 @@ type Options struct {
 	// OnRegistered is called with the entry's address each time a record
 	// becomes live; nil means no call.
 	OnRegistered func(relay string)
+	// OnAttemptWait, when set, is called with the time of each registration
+	// attempt as it starts, on its own goroutine, so the hook never stalls the
+	// record's loop and no probe or registration-off wait is reported.
+	OnAttemptWait func(when time.Time)
 }
 
 // Clock is the time source of every wait and time limit of the client.

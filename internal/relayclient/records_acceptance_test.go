@@ -317,16 +317,25 @@ func TestAddressMismatchFromRegistration(t *testing.T) {
 // TestKeyInvalidOnStreamHalts checks that a key_invalid event on the current
 // stream halts the record with the code's cause.
 func TestKeyInvalidOnStreamHalts(t *testing.T) {
-	key := validKey("a")
-	r := relaytest.New(t, relaytest.Options{Users: []relaytest.User{{
-		Name: "home", Keys: []relaytest.Key{{ID: "aaaaaaaa", Secret: key, State: relaytest.KeyValid}},
-	}}})
-	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: key, Register: true}
+	r := relaytest.New(t, relaytest.Options{})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
 	c := newTestClient(t, r, entry, relaytest.NewIdentity(t), nil)
 	registerOnce(t, c)
-	r.SetKeyState("home", "aaaaaaaa", relaytest.KeyRevoked)
+	// Inject key_invalid on the stream without revoking the key at the engine, so
+	// only the stream arm can halt the record; with that arm gone the record stays
+	// registered and this test fails.
+	before := len(r.Requests())
+	if !r.InjectEvent(relayproto.EventKeyInvalid, relayproto.KeyInvalid{Code: relayproto.CodeKeyRevoked}) {
+		t.Fatal("no open stream to inject key_invalid on")
+	}
 	waitFor(t, 5*time.Second, "the halt from key_invalid", func() bool { return stateOf(c) == RegistrationFailed })
 	if detail := c.States()[0].Detail; !strings.Contains(detail, "the key was revoked") {
 		t.Errorf("detail = %q, want the revocation cause", detail)
+	}
+	time.Sleep(300 * time.Millisecond)
+	for _, req := range r.Requests()[before:] {
+		if req.Method == "POST" && strings.HasSuffix(req.Path, "/keepalive") {
+			t.Fatalf("a keepalive reached the relay after the key_invalid event")
+		}
 	}
 }

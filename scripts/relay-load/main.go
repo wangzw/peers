@@ -31,13 +31,11 @@ import (
 	"github.com/wangzw/peers/relayaddr"
 )
 
-// The Broker's link defaults, from the internal/config link keys, and the
-// relay client's fixed probe period.
+// The Broker's link defaults, from the internal/config link keys.
 const (
-	reconnectMin  = time.Second
-	reconnectMax  = time.Minute
-	dialTimeout   = 5 * time.Second
-	probeInterval = 5 * time.Minute
+	reconnectMin = time.Second
+	reconnectMax = time.Minute
+	dialTimeout  = 5 * time.Second
 )
 
 // clockTicks is USER_HZ, the unit of the utime and stime fields of
@@ -261,34 +259,27 @@ func (clientSettings) ReconnectMax() time.Duration   { return reconnectMax }
 func (clientSettings) ReconnectGrace() time.Duration { return reconnectMax }
 func (clientSettings) DialTimeout() time.Duration    { return dialTimeout }
 
-// attemptClock records the fire time of every timer whose duration is not one
-// of the client's fixed timers. Those timers are the waits between registration
-// attempts, so their fire times are the attempt times.
+// attemptClock records the times the client schedules a registration attempt.
+// The client reports them through OnAttemptWait, so only attempts are counted,
+// not every timer it runs, and a sleep for a probe remainder is not an attempt.
 type attemptClock struct {
 	mu       sync.Mutex
 	attempts []time.Time
-	skip     map[time.Duration]struct{}
 }
 
-func newAttemptClock() *attemptClock {
-	return &attemptClock{skip: map[time.Duration]struct{}{
-		probeInterval: {},
-		dialTimeout:   {},
-	}}
-}
+func newAttemptClock() *attemptClock { return &attemptClock{} }
 
 func (c *attemptClock) Now() time.Time { return time.Now() }
 
 func (c *attemptClock) AfterFunc(d time.Duration, f func()) func() bool {
-	timer := time.AfterFunc(d, func() {
-		if _, skipped := c.skip[d]; !skipped {
-			c.mu.Lock()
-			c.attempts = append(c.attempts, time.Now())
-			c.mu.Unlock()
-		}
-		f()
-	})
-	return timer.Stop
+	return time.AfterFunc(d, f).Stop
+}
+
+// recordAttempt records one scheduled registration attempt.
+func (c *attemptClock) recordAttempt(when time.Time) {
+	c.mu.Lock()
+	c.attempts = append(c.attempts, when)
+	c.mu.Unlock()
 }
 
 func (c *attemptClock) times() []time.Time {
@@ -314,11 +305,12 @@ func newLoadClient(idx int, entry config.RelayEntry) (*loadClient, error) {
 	}
 	clock := newAttemptClock()
 	client, err := relayclient.New(relayclient.Options{
-		Identity:   id,
-		Settings:   clientSettings{entry: entry},
-		OnAccepted: func(conn net.Conn) { _ = conn.Close() },
-		Clock:      clock,
-		Version:    "relay-load",
+		Identity:      id,
+		Settings:      clientSettings{entry: entry},
+		OnAccepted:    func(conn net.Conn) { _ = conn.Close() },
+		Clock:         clock,
+		Version:       "relay-load",
+		OnAttemptWait: clock.recordAttempt,
 	})
 	if err != nil {
 		return nil, err
@@ -409,6 +401,22 @@ func (p *probe) reportFailures(w io.Writer) {
 	}
 }
 
+// reportAttemptSpacing prints the gap between each client's registration
+// attempts, so a manual run shows the backoff the client measured.
+func (p *probe) reportAttemptSpacing(w io.Writer) {
+	for _, c := range p.clients {
+		times := c.clock.times()
+		if len(times) < 2 {
+			continue
+		}
+		gaps := make([]string, 0, len(times)-1)
+		for i := 1; i < len(times); i++ {
+			gaps = append(gaps, times[i].Sub(times[i-1]).Round(time.Millisecond).String())
+		}
+		_, _ = fmt.Fprintf(w, "  client %d registration attempts: %d, gaps %s\n", c.idx, len(times), strings.Join(gaps, ", "))
+	}
+}
+
 func runHold(o options, p *probe) error {
 	total := len(p.clients)
 	start := time.Now()
@@ -419,6 +427,7 @@ func runHold(o options, p *probe) error {
 		return fmt.Errorf("only %d of %d clients registered within %s", cs.registered, total, o.timeout)
 	}
 	_, _ = fmt.Fprintf(os.Stdout, "all %d registered after %s\n", total, time.Since(start))
+	p.reportAttemptSpacing(os.Stdout)
 
 	steady := relayStat{}
 	steadyAt := time.Now()

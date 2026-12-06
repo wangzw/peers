@@ -49,6 +49,7 @@ type Options struct {
     Logger       *slog.Logger
     Version      string               // User-Agent version; empty means peers/dev
     OnRegistered func(relay string)   // called with the entry's address each time a record becomes live
+    OnAttemptWait func(when time.Time) // called with the time of each registration attempt as it starts, on its own goroutine; never for a probe or registration-off wait
 }
 
 type Identity interface {
