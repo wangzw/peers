@@ -40,10 +40,16 @@ const DialProxySocket = "/ctl/dial.sock"
 // socket path into a container.
 const dialProxyComposeEnv = "E2E_DIAL_PROXY"
 
-// CoverOverride returns a compose override that bind-mounts hostDir at
-// CoverMountPath in every service named in services and sets CoverageDirEnv and
-// GOCOVERDIR to that path there. extraVolumes adds further host:container[:mode]
-// volume entries to the named services.
+// CoverOverride returns a compose override that bind-mounts, for every service
+// named in services, a directory of that service's own at CoverMountPath, and
+// sets CoverageDirEnv and GOCOVERDIR to that path there. Each directory is
+// created beneath hostDir with a unique name per call and service, so two
+// containers never write their Go counters to one directory: their pid
+// namespaces repeat pids, and Go names a counter file after the pid and the
+// nanosecond, so two such processes can pick the same temporary file name.
+// The directory is mode 0777 like hostDir so the container's account can write
+// it, and it inherits hostDir's default ACL. extraVolumes adds further
+// host:container[:mode] volume entries to the named services.
 func CoverOverride(hostDir string, services []string, extraVolumes map[string][]string) ([]byte, error) {
 	type serviceOverride struct {
 		Environment map[string]string `yaml:"environment"`
@@ -53,7 +59,16 @@ func CoverOverride(hostDir string, services []string, extraVolumes map[string][]
 		Services map[string]serviceOverride `yaml:"services"`
 	}{Services: make(map[string]serviceOverride, len(services))}
 	for _, name := range services {
-		volumes := []string{hostDir + ":" + CoverMountPath}
+		// MkdirTemp creates the directory 0700 and the process umask can narrow
+		// a mode the caller passes, so the mode is set afterwards.
+		dir, err := os.MkdirTemp(hostDir, name+"-*")
+		if err != nil {
+			return nil, fmt.Errorf("creating the coverage directory for service %s: %w", name, err)
+		}
+		if err := os.Chmod(dir, 0o777); err != nil {
+			return nil, fmt.Errorf("setting the mode of the coverage directory for service %s: %w", name, err)
+		}
+		volumes := []string{dir + ":" + CoverMountPath}
 		volumes = append(volumes, extraVolumes[name]...)
 		doc.Services[name] = serviceOverride{
 			Environment: map[string]string{

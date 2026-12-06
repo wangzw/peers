@@ -15,10 +15,11 @@ import (
 )
 
 // TestSystemCoverageOverride checks the override written for the system
-// topology: every service mounts the coverage directory and names it in both
-// variables, and the two systemd services mount the DefaultEnvironment drop-in.
+// topology: every service mounts a coverage directory of its own beneath the
+// round directory and names it in both variables, and the two systemd services
+// mount the DefaultEnvironment drop-in.
 func TestSystemCoverageOverride(t *testing.T) {
-	const hostDir = "/host/cover"
+	hostDir := t.TempDir()
 	t.Setenv(harness.CoverageDirEnv, hostDir)
 	dir := t.TempDir()
 
@@ -55,6 +56,7 @@ func TestSystemCoverageOverride(t *testing.T) {
 	if len(doc.Services) != len(services) {
 		t.Fatalf("override declares %d services, want %d: %v", len(doc.Services), len(services), doc.Services)
 	}
+	sources := map[string]string{}
 	for _, name := range services {
 		service, ok := doc.Services[name]
 		if !ok {
@@ -65,13 +67,34 @@ func TestSystemCoverageOverride(t *testing.T) {
 				t.Errorf("service %s: %s = %q, want %q", name, variable, got, harness.CoverMountPath)
 			}
 		}
-		wantVolumes := []string{hostDir + ":" + harness.CoverMountPath}
+		if len(service.Volumes) == 0 {
+			t.Fatalf("service %s mounts no volume", name)
+		}
+		source, ok := strings.CutSuffix(service.Volumes[0], ":"+harness.CoverMountPath)
+		if !ok {
+			t.Fatalf("service %s: first volume %q does not mount %s", name, service.Volumes[0], harness.CoverMountPath)
+		}
+		if filepath.Dir(source) != hostDir {
+			t.Errorf("service %s: mount source %q is not directly beneath %q", name, source, hostDir)
+		}
+		if st, err := os.Stat(source); err != nil {
+			t.Errorf("service %s: mount source %q: %v", name, source, err)
+		} else if mode := st.Mode().Perm(); mode != 0o777 {
+			t.Errorf("service %s: mount source %q mode = %04o, want 0777", name, source, mode)
+		}
+		sources[name] = source
+		wantVolumes := []string{service.Volumes[0]}
 		if name == string(Systemd) || name == string(pairHostB) {
 			wantVolumes = append(wantVolumes, dropInPath+":"+systemdCoverDropInPath+":ro")
 		}
 		if !slices.Equal(service.Volumes, wantVolumes) {
 			t.Errorf("service %s: volumes = %v, want %v", name, service.Volumes, wantVolumes)
 		}
+	}
+	if sources[string(Plain)] == sources[string(Systemd)] ||
+		sources[string(Plain)] == sources[string(pairHostB)] ||
+		sources[string(Systemd)] == sources[string(pairHostB)] {
+		t.Errorf("two services share a coverage directory: %v", sources)
 	}
 }
 
