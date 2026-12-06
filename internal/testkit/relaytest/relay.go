@@ -351,14 +351,6 @@ func (r *Relay) SetKeyState(user, keyID string, state KeyState) {
 	r.srv.setUsers(users)
 }
 
-// CloseDataConnections closes every spliced data connection with the close code
-// and reason. The engine exports no seam for an arbitrary close, so this
-// closes a connection only through its key's state; use SetKeyState to reach
-// 4002 and 4003, and the idle timeout for 4001.
-func (r *Relay) CloseDataConnections(code int, reason string) {
-	// No engine seam: see the doc comment.
-}
-
 // Restart closes the relay and starts a new one on the same address for the
 // same hosts. Registrations and connections drop, and tokens and dials issued
 // before the restart are refused.
