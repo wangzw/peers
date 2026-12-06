@@ -45,7 +45,7 @@ func newLoopbackFixture(t *testing.T) *loopbackFixture {
 	t.Helper()
 
 	senderID, receiverID := fakenetPeer(1), fakenetPeer(2)
-	link := newLoopbackLink(t, senderID)
+	link := newLoopbackLink(t, senderID, receiverID)
 
 	caller := handTestAgent("api-worker", "caller-1", uint32(os.Geteuid()), nil)
 	hand := newScriptedHandoff(handWritten)
