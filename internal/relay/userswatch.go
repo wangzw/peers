@@ -74,16 +74,11 @@ type usersWatcher struct {
 // startUsersWatch puts the watch in place, reads the file once as a reload
 // would, and serves changes until the context ends or stop is called.
 func startUsersWatch(ctx context.Context, prog *program, paths Paths, log *slog.Logger) *usersWatcher {
-	level := paths.Level
-	euid := geteuid()
-	if euid == 0 {
-		level = LevelSystem
-	}
 	w := &usersWatcher{
 		ctx:    ctx,
 		prog:   prog,
 		paths:  paths,
-		rule:   fileRuleFor(level, euid),
+		rule:   prog.fileRule,
 		log:    log,
 		mode:   usersWatchInjection(),
 		stopCh: make(chan struct{}),

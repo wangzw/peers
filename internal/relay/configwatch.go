@@ -115,16 +115,11 @@ type configWatcher struct {
 // startConfigWatch puts the watch in place, reads the file once, and serves
 // changes until ctx ends or stop is called.
 func startConfigWatch(ctx context.Context, prog *program, paths Paths, log *slog.Logger, level *slog.LevelVar) *configWatcher {
-	levelName := paths.Level
-	euid := geteuid()
-	if euid == 0 {
-		levelName = LevelSystem
-	}
 	w := &configWatcher{
 		ctx:         ctx,
 		prog:        prog,
 		paths:       paths,
-		rule:        fileRuleFor(levelName, euid),
+		rule:        prog.fileRule,
 		log:         log,
 		level:       level,
 		stopCh:      make(chan struct{}),
