@@ -2,173 +2,142 @@ package ctl_test
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/tls"
-	"net"
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/relay/relaypb"
-	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/test/e2e/ctl"
-	"github.com/wangzw/peers/test/e2e/node"
 )
 
-func serveCtlRelayClient(t *testing.T, cert tls.Certificate) (string, <-chan *relaypb.ClientHello) {
-	t.Helper()
-	hellos := make(chan *relaypb.ClientHello, 4)
-	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{cert},
-		NextProtos:   []string{relaypb.ALPN},
-	})
-	if err != nil {
-		t.Fatalf("listening for the relay client stand-in: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close() })
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			go func(conn net.Conn) {
-				defer func() { _ = conn.Close() }()
-				server, ok := conn.(*tls.Conn)
-				if !ok {
-					return
-				}
-				if err := server.Handshake(); err != nil {
-					return
-				}
-				hello := &relaypb.ClientHello{}
-				if err := relaypb.ReadFrame(server, hello); err != nil {
-					return
-				}
-				select {
-				case hellos <- hello:
-				default:
-				}
-				registered := &relaypb.ServerMessage{Message: &relaypb.ServerMessage_Registered{Registered: &relaypb.Registered{}}}
-				if err := relaypb.WriteFrame(server, registered); err != nil {
-					return
-				}
-				for {
-					message := &relaypb.ClientMessage{}
-					if err := relaypb.ReadFrame(server, message); err != nil {
-						return
-					}
-				}
-			}(conn)
-		}
-	}()
-	return listener.Addr().String(), hellos
-}
-
-// TestCtlRelayClient drives the scripted relay client through the control
-// protocol: an identity, a registration leg, its events and stats, closing it
-// and an unknown leg.
+// TestCtlRelayClient drives every kind of leg through the control client and
+// checks its answer, events, stats and closure.
 func TestCtlRelayClient(t *testing.T) {
 	_, client := newTestAgent(t)
 	ctx := context.Background()
-
-	cert, err := node.NewSelfSignedCert()
-	if err != nil {
-		t.Fatalf("node.NewSelfSignedCert: %v", err)
-	}
-	fingerprint := node.SPKIFingerprint(cert.Leaf)
-	addr, hellos := serveCtlRelayClient(t, cert)
+	addr := startCtlFaultyRelayTLS(t, client)
 
 	identity, err := client.RelayClientIdentity(ctx, ctl.RelayClientIdentityRequest{Name: "ctl"})
 	if err != nil {
 		t.Fatalf("RelayClientIdentity: %v", err)
 	}
-	if identity.Fingerprint == "" {
-		t.Fatal("RelayClientIdentity returned an empty fingerprint")
+	if len(identity.Fingerprint) != 64 {
+		t.Fatalf("identity fingerprint = %q, want 64 hexadecimal characters", identity.Fingerprint)
 	}
 
-	opened, err := client.RelayClientOpen(ctx, ctl.RelayClientOpenRequest{
-		Identity:    "ctl",
-		Addr:        addr,
-		Fingerprint: fingerprint,
-		Kind:        "register",
-		APIKey:      "prk_ctl",
-		BoundMS:     5000,
+	// A request leg sends a request the caller describes.
+	answered := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
+		Addr: addr, Kind: "request", APIKey: ctlKeyA, BoundMS: 5000,
+		Request: &ctl.RelayClientRequest{Method: "GET", Path: "/v2/info"},
 	})
-	if err != nil {
-		t.Fatalf("RelayClientOpen: %v", err)
-	}
-	if opened.Leg == "" {
-		t.Fatal("RelayClientOpen returned an empty leg")
-	}
-	if opened.Answer.Kind != "registered" {
-		t.Fatalf("answer = %+v, want registered", opened.Answer)
-	}
-	if opened.Fingerprint != fingerprint {
-		t.Errorf("presented fingerprint = %q, want %q", opened.Fingerprint, fingerprint)
+	if answered.Answer.Kind != "answered" || answered.Answer.Status != 200 {
+		t.Fatalf("request answer = %+v, want answered 200", answered.Answer)
 	}
 
-	select {
-	case hello := <-hellos:
-		register := hello.GetRegister()
-		if register == nil {
-			t.Fatalf("ClientHello carried no Register: %v", hello)
-		}
-		if len(register.GetPublicKey()) != ed25519.PublicKeySize {
-			t.Errorf("public key = %d bytes, want %d", len(register.GetPublicKey()), ed25519.PublicKeySize)
-		}
-		if len(register.GetRendezvousId()) != relayaddr.IDLength {
-			t.Errorf("rendezvous id = %q, want %d characters", register.GetRendezvousId(), relayaddr.IDLength)
-		}
-		if len(register.GetSignature()) != ed25519.SignatureSize {
-			t.Errorf("signature = %d bytes, want %d", len(register.GetSignature()), ed25519.SignatureSize)
-		}
-		canonical, err := relayaddr.Canonical(addr)
-		if err != nil {
-			t.Fatalf("canonicalizing %s: %v", addr, err)
-		}
-		if register.GetRelayAddress() != canonical {
-			t.Errorf("relay address = %q, want %q", register.GetRelayAddress(), canonical)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the relay stand-in received no ClientHello")
+	// A request leg writes raw bytes as given.
+	raw := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
+		Addr: addr, Kind: "request", BoundMS: 5000,
+		Request: &ctl.RelayClientRequest{Raw: []byte("GET /v2/info HTTP/1.1\r\nHost: ctl\r\nConnection: close\r\n\r\n")},
+	})
+	if raw.Answer.Kind != "answered" || raw.Answer.Status != 200 {
+		t.Fatalf("raw request answer = %+v, want answered 200", raw.Answer)
 	}
 
-	events, err := client.RelayClientEvents(ctx, ctl.RelayClientEventsRequest{Leg: opened.Leg})
-	if err != nil {
-		t.Fatalf("RelayClientEvents: %v", err)
+	// A registration receives a dial event and auto-accepts it.
+	target := openCtlRegister(t, client, addr, ctlTargetID)
+	dial := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
+		Addr: addr, Kind: "dial", APIKey: ctlKeyB, DialID: ctlTargetID, BoundMS: 5000,
+	})
+	if dial.Answer.Kind != "joined" || dial.Answer.Status != 101 {
+		t.Fatalf("dial answer = %+v, want joined 101", dial.Answer)
 	}
-	if len(events.Events) != 0 || events.Closed {
-		t.Fatalf("events = %+v, want none on an open leg", events)
+	event := waitCtlEvent(t, client, target.Leg, "dial")
+	if event.DialID == "" || event.DialerTag == "" {
+		t.Fatalf("dial event = %+v, want a dial id and a dialer tag", event)
+	}
+	if event.AcceptLeg == "" || event.AcceptErr != "" {
+		t.Fatalf("dial event = %+v, want an accepted leg", event)
 	}
 
-	stats, err := client.RelayClientStats(ctx, ctl.RelayClientStatsRequest{Leg: opened.Leg})
+	if err := client.RelayClientPump(ctx, ctl.RelayClientPumpRequest{Leg: dial.Leg, DurationMS: 50}); err != nil {
+		t.Fatalf("RelayClientPump: %v", err)
+	}
+	stats, err := client.RelayClientStats(ctx, ctl.RelayClientStatsRequest{Leg: dial.Leg})
 	if err != nil {
 		t.Fatalf("RelayClientStats: %v", err)
 	}
-	if stats.BytesWritten != 0 || stats.BytesRead != 0 {
-		t.Fatalf("stats = %+v, want no bytes", stats)
+	if stats.BytesWritten == 0 {
+		t.Fatalf("stats = %+v, want bytes written on a joined leg", stats)
 	}
 
-	if err := client.RelayClientClose(ctx, ctl.RelayClientCloseRequest{Leg: opened.Leg}); err != nil {
+	if err := client.RelayClientClose(ctx, ctl.RelayClientCloseRequest{Leg: dial.Leg}); err != nil {
 		t.Fatalf("RelayClientClose: %v", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		events, err = client.RelayClientEvents(ctx, ctl.RelayClientEventsRequest{Leg: opened.Leg})
-		if err != nil {
-			t.Fatalf("RelayClientEvents after close: %v", err)
-		}
-		if events.Closed {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the leg did not close: %+v", events)
-		}
-		time.Sleep(10 * time.Millisecond)
+	waitCtlClosed(t, client, dial.Leg)
+
+	// An accept leg answers a dial the test reads from the registration first.
+	acceptTarget := openCtlRegisterWithoutAccept(t, client, addr, ctlAliasID)
+	type openResult struct {
+		opened ctl.RelayClientOpenResult
+		err    error
+	}
+	dialCh := make(chan openResult, 1)
+	go func() {
+		opened, err := client.RelayClientOpen(context.Background(), ctl.RelayClientOpenRequest{
+			Addr: addr, Kind: "dial", APIKey: ctlKeyB, DialID: ctlAliasID, BoundMS: 15000,
+		})
+		dialCh <- openResult{opened, err}
+	}()
+	dialEvent := waitCtlEvent(t, client, acceptTarget.Leg, "dial")
+	accepted := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
+		Addr: addr, Kind: "accept", APIKey: ctlKeyA, AcceptID: dialEvent.DialID, BoundMS: 5000,
+	})
+	if accepted.Answer.Kind != "joined" {
+		t.Fatalf("accept answer = %+v, want joined", accepted.Answer)
+	}
+	result := <-dialCh
+	if result.err != nil {
+		t.Fatalf("RelayClientOpen(dial): %v", result.err)
+	}
+	if result.opened.Answer.Kind != "joined" {
+		t.Fatalf("dial answer after the accept = %+v, want joined", result.opened.Answer)
+	}
+
+	// A none leg sends nothing and ends at its bound.
+	none := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
+		Addr: addr, Kind: "none", BoundMS: 1000,
+	})
+	if none.Answer.Kind != "none" {
+		t.Fatalf("none leg answer = %+v, want none", none.Answer)
 	}
 
 	if _, err := client.RelayClientEvents(ctx, ctl.RelayClientEventsRequest{Leg: "missing"}); err == nil {
 		t.Fatal("RelayClientEvents accepted an unknown leg")
+	}
+}
+
+// openCtlRegisterWithoutAccept registers id without auto-accepting dials.
+func openCtlRegisterWithoutAccept(t *testing.T, client *ctl.Client, addr, id string) ctl.RelayClientOpenResult {
+	t.Helper()
+	opened := openCtlLeg(t, client, ctl.RelayClientOpenRequest{
+		Identity: "ctl", Addr: addr, Kind: "register", APIKey: ctlKeyA,
+		ClaimedID: id, BoundMS: 5000,
+	})
+	if opened.Answer.Kind != "registered" {
+		t.Fatalf("registration answer = %+v, want registered", opened.Answer)
+	}
+	return opened
+}
+
+// waitCtlClosed waits until the leg reports itself closed.
+func waitCtlClosed(t *testing.T, client *ctl.Client, leg string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if ctlLegEvents(t, client, leg).Closed {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("leg %s did not close within 5s", leg)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
