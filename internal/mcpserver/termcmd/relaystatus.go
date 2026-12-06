@@ -7,13 +7,15 @@ import (
 )
 
 // RelayEntryStatus is one relay entry and its Broker state, as ReadRelayStatus
-// reports it. Name, Address and Detail are cleaned for the terminal; State is
-// the relay state's display name.
+// reports it. Name, Address, Detail and User are cleaned for the terminal; State
+// is the relay state's display name. User is the relay user the entry's key
+// belongs to, empty until the relay answered.
 type RelayEntryStatus struct {
 	Name    string
 	Address string
 	State   string
 	Detail  string
+	User    string
 }
 
 // RelayStatus is one Broker's level, the configuration digest it adopted and its
