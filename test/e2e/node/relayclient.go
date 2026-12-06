@@ -359,14 +359,22 @@ func (a *Agent) RelayClientPump(leg string, duration time.Duration) error {
 	return Guard(func() { a.relayClientPump(leg, duration) })
 }
 
-func (a *Agent) relayClientPump(id string, duration time.Duration) {
+// RelayClientPumpObserved is RelayClientPump, and it also reports whether a
+// write was still in flight when the pump returned.
+func (a *Agent) RelayClientPumpObserved(leg string, duration time.Duration) (bool, error) {
+	var held bool
+	err := Guard(func() { held = a.relayClientPump(leg, duration) })
+	return held, err
+}
+
+func (a *Agent) relayClientPump(id string, duration time.Duration) bool {
 	target := a.relayClientLeg(id)
 	ws := target.dataConn()
 	if ws == nil {
 		a.tb.Fatalf("node: relay client leg %q has no joined data connection", id)
 	}
 	if duration <= 0 {
-		return
+		return false
 	}
 	buffer := make([]byte, relayClientChunk)
 	deadline := time.Now().Add(duration)
@@ -386,7 +394,9 @@ func (a *Agent) relayClientPump(id string, duration time.Duration) {
 	defer timer.Stop()
 	select {
 	case <-done:
+		return false
 	case <-timer.C:
+		return true
 	}
 }
 
