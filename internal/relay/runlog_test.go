@@ -35,8 +35,7 @@ func captureStderr(t *testing.T, f func()) string {
 // runlog record with event startup_failed and the error's text.
 func TestRunNilLoggerStartupFailure(t *testing.T) {
 	dir := t.TempDir()
-	_, certPath, keyPath := writeTestCertificate(t, dir)
-	configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 	usersPath := filepath.Join(dir, "bad-users.yaml")
 	if err := os.WriteFile(usersPath, []byte("users: hello\n"), 0o600); err != nil {
 		t.Fatal(err)

@@ -2,52 +2,85 @@ package relay
 
 import (
 	"bytes"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
-	"path/filepath"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/relayserver"
 )
 
 const maxRelayConfigFileBytes = 1 << 20
 
 // Config is a parsed relay configuration file.
 type Config struct {
-	listen                      string
-	tlsCertFile                 string
-	tlsKeyFile                  string
-	maxConnections              int
-	maxUnauthenticatedPerSource int
-	handshakeTimeout            time.Duration
-	idleTimeout                 time.Duration
-	limits                      limitSet
-	userLimits                  map[string]limitSet
-	logLevel                    string
-	updateCheck                 bool
-	updateCheckInterval         time.Duration
+	address     string // relay.address in canonical form, empty when unset
+	addressSet  bool
+	tls         relayserver.Mode
+	listen      string // the effective relay.listen value
+	listenSet   bool
+	trusted     []netip.Prefix
+	header      string
+	maxConns    int
+	maxUnauth   int
+	maxUnAuthPS int
+	maxRelayed  int
+	bandwidth   int64
+
+	handshake         time.Duration
+	heartbeat         time.Duration
+	registration      time.Duration
+	streamWrite       time.Duration
+	accept            time.Duration
+	tokenLifetime     time.Duration
+	pair              time.Duration
+	idle              time.Duration
+	usageLog          time.Duration
+	limits            limitSet
+	userLimits        map[string]limitSet
+	logLevel          string
+	updateCheck       bool
+	updateCheckPeriod time.Duration
+
+	// Obsolete keys, kept to answer CertificateNamed until the installation
+	// item removes it. Their values are ignored.
+	tlsCertFile string
+	tlsKeyFile  string
+	obsolete    []string
+
+	keyLines map[string]int
 }
 
 // limitSet holds the limits block or one relay user's overrides; a zero field
-// in an override means the limit was not set.
+// in an override means the limit was not set. controlConnections is zero when
+// the file sets none, which the engine reads as four times registrations.
 type limitSet struct {
 	registrations      int
 	relayedConnections int
+	controlConnections int
 	attemptsPerMinute  int
-	bandwidth          int
+	dialsPerTarget     int
+	bandwidth          int64
 }
 
 type configKeyFormat int
 
 const (
-	formatListen configKeyFormat = iota
-	formatAbsPath
+	formatAddress configKeyFormat = iota
+	formatTLSMode
+	formatListen
+	formatGatewayList
+	formatHeader
 	formatLogLevel
 	formatInt
 	formatDuration
@@ -65,23 +98,47 @@ type configKey struct {
 	derived bool
 	minInt  int64
 	minDur  time.Duration
+	maxDur  time.Duration
+}
+
+// obsoleteKeys are the keys a version 1 configuration may still set. They are
+// accepted, ignored and warned about.
+var obsoleteKeys = map[string]bool{
+	"relay.tls_cert_file": true,
+	"relay.tls_key_file":  true,
 }
 
 var configKeyTable = []configKey{
-	{name: "relay.listen", format: formatListen, def: ":17444"},
-	{name: "relay.tls_cert_file", format: formatAbsPath, empty: true},
-	{name: "relay.tls_key_file", format: formatAbsPath, empty: true},
-	{name: "relay.max_connections", format: formatInt, def: "10000", minInt: 1},
-	{name: "relay.max_unauthenticated_per_source", format: formatInt, def: "16", minInt: 1},
-	{name: "relay.handshake_timeout", format: formatDuration, def: "10s"},
-	{name: "relay.idle_timeout", format: formatDuration, def: "2m"},
-	{name: "limits.registrations", format: formatInt, def: "64", minInt: 1},
-	{name: "limits.relayed_connections", format: formatInt, def: "1024", minInt: 1},
-	{name: "limits.attempts_per_minute", format: formatInt, def: "120", minInt: 1},
-	{name: "limits.bandwidth", format: formatInt, def: "4194304", minInt: 1},
+	{name: "relay.address", format: formatAddress, empty: true},
+	{name: "relay.tls", format: formatTLSMode, def: string(relayserver.ModeSelfSigned)},
+	{name: "relay.listen", format: formatListen, derived: true},
+	{name: "relay.trusted_gateways", format: formatGatewayList, empty: true},
+	{name: "relay.client_address_header", format: formatHeader, def: relayserver.DefaultConfig().ClientAddressHeader},
+	{name: "relay.max_connections", format: formatInt, def: strconv.Itoa(relayserver.DefaultConfig().MaxConnections), minInt: 1},
+	{name: "relay.max_unauthenticated", format: formatInt, def: strconv.Itoa(relayserver.DefaultConfig().MaxUnauthenticated), minInt: 1},
+	{name: "relay.max_unauthenticated_per_source", format: formatInt, def: strconv.Itoa(relayserver.DefaultConfig().MaxUnauthenticatedPerSource), minInt: 1},
+	{name: "relay.max_relayed_connections", format: formatInt, def: strconv.Itoa(relayserver.DefaultConfig().MaxRelayedConnections), minInt: 1},
+	{name: "relay.bandwidth", format: formatInt, def: strconv.FormatInt(relayserver.DefaultConfig().Bandwidth, 10), minInt: 1},
+	{name: "relay.handshake_timeout", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().HandshakeTimeout)},
+	{name: "relay.heartbeat_interval", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().HeartbeatInterval), minDur: 5 * time.Second, maxDur: 60 * time.Second},
+	{name: "relay.registration_timeout", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().RegistrationTimeout)},
+	{name: "relay.stream_write_timeout", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().StreamWriteTimeout)},
+	{name: "relay.accept_timeout", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().AcceptTimeout)},
+	{name: "relay.token_lifetime", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().TokenLifetime)},
+	{name: "relay.pair_timeout", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().PairTimeout)},
+	{name: "relay.idle_timeout", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().IdleTimeout)},
+	{name: "relay.usage_log_interval", format: formatDuration, def: shortestDuration(relayserver.DefaultConfig().UsageLogInterval), minDur: time.Minute},
+	{name: "limits.registrations", format: formatInt, def: strconv.Itoa(relayserver.DefaultLimits().Registrations), minInt: 1},
+	{name: "limits.relayed_connections", format: formatInt, def: strconv.Itoa(relayserver.DefaultLimits().RelayedConnections), minInt: 1},
+	{name: "limits.control_connections", format: formatInt, derived: true, minInt: 1},
+	{name: "limits.attempts_per_minute", format: formatInt, def: strconv.Itoa(relayserver.DefaultLimits().AttemptsPerMinute), minInt: 1},
+	{name: "limits.dials_per_target_per_minute", format: formatInt, def: strconv.Itoa(relayserver.DefaultLimits().DialsPerTargetPerMinute), minInt: 1},
+	{name: "limits.bandwidth", format: formatInt, def: strconv.FormatInt(relayserver.DefaultLimits().Bandwidth, 10), minInt: 1},
 	{name: "user_limits.<user>.registrations", format: formatInt, derived: true, minInt: 1},
 	{name: "user_limits.<user>.relayed_connections", format: formatInt, derived: true, minInt: 1},
+	{name: "user_limits.<user>.control_connections", format: formatInt, derived: true, minInt: 1},
 	{name: "user_limits.<user>.attempts_per_minute", format: formatInt, derived: true, minInt: 1},
+	{name: "user_limits.<user>.dials_per_target_per_minute", format: formatInt, derived: true, minInt: 1},
 	{name: "user_limits.<user>.bandwidth", format: formatInt, derived: true, minInt: 1},
 	{name: "log.level", format: formatLogLevel, def: "info"},
 	{name: "update.check", format: formatBool, def: "true"},
@@ -99,32 +156,53 @@ var configKeySpecs = func() map[string]*configKey {
 var relayLogLevels = map[string]bool{"debug": true, "info": true, "warn": true, "error": true}
 
 func defaultConfig() Config {
+	dc := relayserver.DefaultConfig()
+	dl := relayserver.DefaultLimits()
 	return Config{
-		listen:                      ":17444",
-		maxConnections:              10000,
-		maxUnauthenticatedPerSource: 16,
-		handshakeTimeout:            10 * time.Second,
-		idleTimeout:                 2 * time.Minute,
+		tls:           dc.Mode,
+		header:        dc.ClientAddressHeader,
+		maxConns:      dc.MaxConnections,
+		maxUnauth:     dc.MaxUnauthenticated,
+		maxUnAuthPS:   dc.MaxUnauthenticatedPerSource,
+		maxRelayed:    dc.MaxRelayedConnections,
+		bandwidth:     dc.Bandwidth,
+		handshake:     dc.HandshakeTimeout,
+		heartbeat:     dc.HeartbeatInterval,
+		registration:  dc.RegistrationTimeout,
+		streamWrite:   dc.StreamWriteTimeout,
+		accept:        dc.AcceptTimeout,
+		tokenLifetime: dc.TokenLifetime,
+		pair:          dc.PairTimeout,
+		idle:          dc.IdleTimeout,
+		usageLog:      dc.UsageLogInterval,
 		limits: limitSet{
-			registrations:      64,
-			relayedConnections: 1024,
-			attemptsPerMinute:  120,
-			bandwidth:          4194304,
+			registrations:      dl.Registrations,
+			relayedConnections: dl.RelayedConnections,
+			attemptsPerMinute:  dl.AttemptsPerMinute,
+			dialsPerTarget:     dl.DialsPerTargetPerMinute,
+			bandwidth:          dl.Bandwidth,
 		},
-		userLimits:          make(map[string]limitSet),
-		logLevel:            "info",
-		updateCheck:         true,
-		updateCheckInterval: 24 * time.Hour,
+		userLimits:        make(map[string]limitSet),
+		logLevel:          "info",
+		updateCheck:       true,
+		updateCheckPeriod: 24 * time.Hour,
+		keyLines:          make(map[string]int),
 	}
 }
 
-// LoadConfig reads and validates a relay configuration file. A file that
-// names no certificate is valid.
+// LoadConfig reads and validates a relay configuration file. A file without
+// relay.address is valid; AddressSet reports whether it sets the address.
 func LoadConfig(path string) (Config, error) {
 	data, err := readRelayConfigFile(path)
 	if err != nil {
 		return Config{}, err
 	}
+	return decodeRelayConfig(path, data)
+}
+
+// decodeRelayConfig parses and validates data as the configuration file at
+// path.
+func decodeRelayConfig(path string, data []byte) (Config, error) {
 	cfg := defaultConfig()
 	root, err := parseRelayConfig(data)
 	if err != nil {
@@ -134,6 +212,9 @@ func LoadConfig(path string) (Config, error) {
 		if err := cfg.apply(root); err != nil {
 			return Config{}, fmt.Errorf("%s: %w", path, err)
 		}
+	}
+	if err := cfg.validateCrossKeys(); err != nil {
+		return Config{}, fmt.Errorf("%s: %w", path, err)
 	}
 	return cfg, nil
 }
@@ -165,20 +246,30 @@ func relayConfigPathError(path string, err error) error {
 }
 
 // CertificateNamed reports whether both relay.tls_cert_file and
-// relay.tls_key_file are set.
+// relay.tls_key_file are set. Both are obsolete keys whose values are ignored;
+// the installation item removes this method.
 func (c Config) CertificateNamed() bool {
 	return c.tlsCertFile != "" && c.tlsKeyFile != ""
 }
 
 // AddressSet reports whether the configuration file sets relay.address.
-func (c Config) AddressSet() bool {
-	return false
+func (c Config) AddressSet() bool { return c.addressSet }
+
+// Listen returns the effective relay.listen value: the value the file sets, or
+// the mode-dependent default.
+func (c Config) Listen() string {
+	if c.listenSet {
+		return c.listen
+	}
+	return c.defaultListen()
 }
 
-// Listen returns the effective relay.listen value, ":17444" when the file
-// sets none.
-func (c Config) Listen() string {
-	return c.listen
+// defaultListen returns the mode-dependent default listen address.
+func (c Config) defaultListen() string {
+	if c.tls == relayserver.ModeOff {
+		return "127.0.0.1:17444"
+	}
+	return ":17444"
 }
 
 // limitsFor returns the limits that apply to one relay user: the limits block
@@ -189,19 +280,83 @@ func (c Config) limitsFor(user string) limitSet {
 	if !ok {
 		return effective
 	}
-	if override.registrations != 0 {
-		effective.registrations = override.registrations
-	}
-	if override.relayedConnections != 0 {
-		effective.relayedConnections = override.relayedConnections
-	}
-	if override.attemptsPerMinute != 0 {
-		effective.attemptsPerMinute = override.attemptsPerMinute
-	}
-	if override.bandwidth != 0 {
-		effective.bandwidth = override.bandwidth
-	}
+	effective.override(override)
 	return effective
+}
+
+// override replaces the limits that o sets, leaving the others.
+func (l *limitSet) override(o limitSet) {
+	if o.registrations != 0 {
+		l.registrations = o.registrations
+	}
+	if o.relayedConnections != 0 {
+		l.relayedConnections = o.relayedConnections
+	}
+	if o.controlConnections != 0 {
+		l.controlConnections = o.controlConnections
+	}
+	if o.attemptsPerMinute != 0 {
+		l.attemptsPerMinute = o.attemptsPerMinute
+	}
+	if o.dialsPerTarget != 0 {
+		l.dialsPerTarget = o.dialsPerTarget
+	}
+	if o.bandwidth != 0 {
+		l.bandwidth = o.bandwidth
+	}
+}
+
+// relayLimits returns the engine limits in force for one relay user.
+func (c Config) relayLimits(user string) relayserver.Limits {
+	l := c.limitsFor(user)
+	return relayserver.Limits{
+		Registrations:           l.registrations,
+		RelayedConnections:      l.relayedConnections,
+		ControlConnections:      l.controlConnections,
+		AttemptsPerMinute:       l.attemptsPerMinute,
+		DialsPerTargetPerMinute: l.dialsPerTarget,
+		Bandwidth:               l.bandwidth,
+	}
+}
+
+// configLimitSource is the engine's LimitSource over the adopted configuration.
+type configLimitSource struct {
+	cfg *atomic.Pointer[Config]
+}
+
+// LimitsFor returns the limits the adopted configuration sets for user.
+func (s configLimitSource) LimitsFor(user string) relayserver.Limits {
+	c := s.cfg.Load()
+	if c == nil {
+		return relayserver.DefaultLimits()
+	}
+	return c.relayLimits(user)
+}
+
+// engineConfig returns the engine configuration the adopted file describes,
+// with the given TLS configuration.
+func (c Config) engineConfig(tlsConfig *tls.Config) relayserver.Config {
+	return relayserver.Config{
+		Address:                     c.address,
+		Mode:                        c.tls,
+		TLS:                         tlsConfig,
+		TrustedGateways:             c.trusted,
+		ClientAddressHeader:         c.header,
+		MaxConnections:              c.maxConns,
+		MaxUnauthenticated:          c.maxUnauth,
+		MaxUnauthenticatedPerSource: c.maxUnAuthPS,
+		MaxRelayedConnections:       c.maxRelayed,
+		Bandwidth:                   c.bandwidth,
+		HandshakeTimeout:            c.handshake,
+		HeartbeatInterval:           c.heartbeat,
+		RegistrationTimeout:         c.registration,
+		StreamWriteTimeout:          c.streamWrite,
+		AcceptTimeout:               c.accept,
+		TokenLifetime:               c.tokenLifetime,
+		PairTimeout:                 c.pair,
+		IdleTimeout:                 c.idle,
+		UsageLogInterval:            c.usageLog,
+	}
 }
 
 // parseRelayConfig returns the document's root mapping, or nil for an empty
@@ -318,6 +473,10 @@ func (c *Config) applySection(key, node *yaml.Node) error {
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		leaf := node.Content[i]
 		full := key.Value + "." + leaf.Value
+		if obsoleteKeys[full] {
+			c.markObsolete(full, node.Content[i+1])
+			continue
+		}
 		spec, ok := configKeySpecs[full]
 		if !ok {
 			return fmt.Errorf("%s at line %d: unknown key", full, leaf.Line)
@@ -325,13 +484,28 @@ func (c *Config) applySection(key, node *yaml.Node) error {
 		if err := c.setKey(spec, leaf.Line, node.Content[i+1]); err != nil {
 			return err
 		}
+		c.keyLines[full] = leaf.Line
 	}
 	return nil
 }
 
+// markObsolete records an obsolete key and, when the value is a string, keeps
+// it for CertificateNamed. The value is otherwise ignored.
+func (c *Config) markObsolete(name string, node *yaml.Node) {
+	c.obsolete = append(c.obsolete, name)
+	if node.Kind == yaml.ScalarNode && node.Tag == "!!str" {
+		switch name {
+		case "relay.tls_cert_file":
+			c.tlsCertFile = node.Value
+		case "relay.tls_key_file":
+			c.tlsKeyFile = node.Value
+		}
+	}
+}
+
 func (c *Config) applyUserLimits(key, node *yaml.Node) error {
 	if node.Kind != yaml.MappingNode {
-		return fmt.Errorf("%s at line %d: section must be a mapping", key.Value, key.Line)
+		return fmt.Errorf("%s at line %d: section must be a mapping", key.Value, node.Line)
 	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		user := node.Content[i]
@@ -366,10 +540,14 @@ func setUserLimit(limits *limitSet, leaf string, value int) {
 		limits.registrations = value
 	case "relayed_connections":
 		limits.relayedConnections = value
+	case "control_connections":
+		limits.controlConnections = value
 	case "attempts_per_minute":
 		limits.attemptsPerMinute = value
+	case "dials_per_target_per_minute":
+		limits.dialsPerTarget = value
 	case "bandwidth":
-		limits.bandwidth = value
+		limits.bandwidth = int64(value)
 	}
 }
 
@@ -382,17 +560,27 @@ func (c *Config) setKey(spec *configKey, line int, node *yaml.Node) error {
 		}
 		switch spec.name {
 		case "relay.max_connections":
-			c.maxConnections = value
+			c.maxConns = value
+		case "relay.max_unauthenticated":
+			c.maxUnauth = value
 		case "relay.max_unauthenticated_per_source":
-			c.maxUnauthenticatedPerSource = value
+			c.maxUnAuthPS = value
+		case "relay.max_relayed_connections":
+			c.maxRelayed = value
+		case "relay.bandwidth":
+			c.bandwidth = int64(value)
 		case "limits.registrations":
 			c.limits.registrations = value
 		case "limits.relayed_connections":
 			c.limits.relayedConnections = value
+		case "limits.control_connections":
+			c.limits.controlConnections = value
 		case "limits.attempts_per_minute":
 			c.limits.attemptsPerMinute = value
+		case "limits.dials_per_target_per_minute":
+			c.limits.dialsPerTarget = value
 		case "limits.bandwidth":
-			c.limits.bandwidth = value
+			c.limits.bandwidth = int64(value)
 		default:
 			panic("relay: unhandled integer key " + spec.name)
 		}
@@ -403,11 +591,25 @@ func (c *Config) setKey(spec *configKey, line int, node *yaml.Node) error {
 		}
 		switch spec.name {
 		case "relay.handshake_timeout":
-			c.handshakeTimeout = value
+			c.handshake = value
+		case "relay.heartbeat_interval":
+			c.heartbeat = value
+		case "relay.registration_timeout":
+			c.registration = value
+		case "relay.stream_write_timeout":
+			c.streamWrite = value
+		case "relay.accept_timeout":
+			c.accept = value
+		case "relay.token_lifetime":
+			c.tokenLifetime = value
+		case "relay.pair_timeout":
+			c.pair = value
 		case "relay.idle_timeout":
-			c.idleTimeout = value
+			c.idle = value
+		case "relay.usage_log_interval":
+			c.usageLog = value
 		case "update.check_interval":
-			c.updateCheckInterval = value
+			c.updateCheckPeriod = value
 		default:
 			panic("relay: unhandled duration key " + spec.name)
 		}
@@ -422,6 +624,28 @@ func (c *Config) setKey(spec *configKey, line int, node *yaml.Node) error {
 		default:
 			panic("relay: unhandled boolean key " + spec.name)
 		}
+	case formatAddress:
+		value, err := parseConfigString(spec, line, node)
+		if err != nil {
+			return err
+		}
+		canonical, err := relayaddr.Canonical(value)
+		if err != nil {
+			return keyError(spec.name, line, err.Error())
+		}
+		c.address = canonical
+		c.addressSet = true
+	case formatTLSMode:
+		value, err := parseConfigString(spec, line, node)
+		if err != nil {
+			return err
+		}
+		switch relayserver.Mode(value) {
+		case relayserver.ModeOff, relayserver.ModeSelfSigned:
+			c.tls = relayserver.Mode(value)
+		default:
+			return keyError(spec.name, line, "must be self_signed or off")
+		}
 	case formatListen:
 		value, err := parseConfigString(spec, line, node)
 		if err != nil {
@@ -431,22 +655,22 @@ func (c *Config) setKey(spec *configKey, line int, node *yaml.Node) error {
 			return keyError(spec.name, line, err.Error())
 		}
 		c.listen = value
-	case formatAbsPath:
+		c.listenSet = true
+	case formatGatewayList:
+		prefixes, err := parseGatewayList(spec, line, node)
+		if err != nil {
+			return err
+		}
+		c.trusted = prefixes
+	case formatHeader:
 		value, err := parseConfigString(spec, line, node)
 		if err != nil {
 			return err
 		}
-		if !filepath.IsAbs(value) {
-			return keyError(spec.name, line, "must be an absolute path")
+		if !validHeaderName(value) {
+			return keyError(spec.name, line, "must be an HTTP header name")
 		}
-		switch spec.name {
-		case "relay.tls_cert_file":
-			c.tlsCertFile = value
-		case "relay.tls_key_file":
-			c.tlsKeyFile = value
-		default:
-			panic("relay: unhandled path key " + spec.name)
-		}
+		c.header = value
 	case formatLogLevel:
 		value, err := parseConfigString(spec, line, node)
 		if err != nil {
@@ -458,6 +682,28 @@ func (c *Config) setKey(spec *configKey, line int, node *yaml.Node) error {
 		c.logLevel = value
 	}
 	return nil
+}
+
+// validateCrossKeys checks the rules that span two keys, naming both.
+func (c *Config) validateCrossKeys() error {
+	if c.maxUnauth > c.maxConns {
+		return crossKeyError("relay.max_unauthenticated", c.keyLines["relay.max_unauthenticated"],
+			"must not exceed relay.max_connections at line %d", c.keyLines["relay.max_connections"])
+	}
+	if c.registration < 2*c.heartbeat {
+		return crossKeyError("relay.registration_timeout", c.keyLines["relay.registration_timeout"],
+			"must be at least twice relay.heartbeat_interval at line %d", c.keyLines["relay.heartbeat_interval"])
+	}
+	if c.tokenLifetime < c.pair {
+		return crossKeyError("relay.token_lifetime", c.keyLines["relay.token_lifetime"],
+			"must be at least relay.pair_timeout at line %d", c.keyLines["relay.pair_timeout"])
+	}
+	return nil
+}
+
+// crossKeyError returns an error naming one key and, in its reason, the other.
+func crossKeyError(name string, line int, format string, otherLine int) error {
+	return fmt.Errorf("%s at line %d: %s", name, line, fmt.Sprintf(format, otherLine))
 }
 
 func keyError(name string, line int, reason string) error {
@@ -499,14 +745,14 @@ func parseDuration(spec *configKey, line int, node *yaml.Node) (time.Duration, e
 	if err != nil {
 		return 0, keyError(spec.name, line, "must be a duration such as 10s or 500ms")
 	}
-	if spec.minDur == time.Hour {
-		if value < time.Hour {
-			return 0, keyError(spec.name, line, "must be at least 1h")
-		}
-		return value, nil
-	}
 	if value <= 0 {
 		return 0, keyError(spec.name, line, "must be greater than 0")
+	}
+	if spec.minDur != 0 && value < spec.minDur {
+		return 0, keyError(spec.name, line, "must be at least "+shortestDuration(spec.minDur))
+	}
+	if spec.maxDur != 0 && value > spec.maxDur {
+		return 0, keyError(spec.name, line, "must be at most "+shortestDuration(spec.maxDur))
 	}
 	return value, nil
 }
@@ -535,6 +781,46 @@ func parseConfigString(spec *configKey, line int, node *yaml.Node) (string, erro
 	return node.Value, nil
 }
 
+// parseGatewayList parses a sequence of IP addresses or prefixes into prefixes,
+// a bare address being a full-length prefix.
+func parseGatewayList(spec *configKey, line int, node *yaml.Node) ([]netip.Prefix, error) {
+	if isMissingNode(node) {
+		return nil, keyError(spec.name, line, "missing value")
+	}
+	if node.Kind != yaml.SequenceNode {
+		return nil, keyError(spec.name, line, "must be a YAML list of IP addresses or prefixes")
+	}
+	prefixes := make([]netip.Prefix, 0, len(node.Content))
+	for _, item := range node.Content {
+		if item.Kind != yaml.ScalarNode || item.Tag != "!!str" {
+			return nil, keyError(spec.name, item.Line, "must be a YAML string holding an IP address or prefix")
+		}
+		prefix, err := parseGateway(item.Value)
+		if err != nil {
+			return nil, keyError(spec.name, item.Line, err.Error())
+		}
+		prefixes = append(prefixes, prefix)
+	}
+	return prefixes, nil
+}
+
+// parseGateway parses one trusted gateway entry.
+func parseGateway(value string) (netip.Prefix, error) {
+	if strings.Contains(value, "/") {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			return netip.Prefix{}, fmt.Errorf("%q is not an IP address or prefix", value)
+		}
+		return prefix.Masked(), nil
+	}
+	addr, err := netip.ParseAddr(value)
+	if err != nil {
+		return netip.Prefix{}, fmt.Errorf("%q is not an IP address or prefix", value)
+	}
+	addr = addr.Unmap()
+	return netip.PrefixFrom(addr, addr.BitLen()), nil
+}
+
 // validateRelayListen checks a relay.listen value split the way net.SplitHostPort
 // splits it, with a decimal port from 0 to 65535.
 func validateRelayListen(value string) error {
@@ -558,6 +844,38 @@ func validateRelayListen(value string) error {
 		return fmt.Errorf("host %q is not a valid host name", host)
 	}
 	return nil
+}
+
+// validHeaderName reports whether s is an HTTP token.
+func validHeaderName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+			continue
+		case c == '!', c == '#', c == '$', c == '%', c == '&', c == '\'', c == '*', c == '+',
+			c == '-', c == '.', c == '^', c == '_', c == '`', c == '|', c == '~':
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// shortestDuration returns d as the shortest Go duration string that parses
+// back, so 2m rather than 2m0s.
+func shortestDuration(d time.Duration) string {
+	s := d.String()
+	if strings.HasSuffix(s, "m0s") {
+		s = strings.TrimSuffix(s, "0s")
+	}
+	if strings.HasSuffix(s, "h0m") {
+		s = strings.TrimSuffix(s, "0m")
+	}
+	return s
 }
 
 // validRelayUserName reports whether name is a valid relay user name.
@@ -585,46 +903,77 @@ func ConfigTemplate() []byte {
 
 const relayConfigTemplate = `# peers relay configuration file.
 #
-# The relay starts only once relay.tls_cert_file and relay.tls_key_file name
-# the certificate and its key; until then it does not start and says why. It
-# listens on port 17444 unless relay.listen says otherwise. The relay rereads
-# this file when it changes, except relay.listen, which applies at the next
-# start. Change this file only by editing it; peers config does not manage it.
+# The relay serves nothing until relay.address is set; set it to the host:port
+# Brokers use to reach this relay, then start the relay. It listens with a
+# self-signed certificate on port 17444 unless relay.tls or relay.listen says
+# otherwise. Change this file only by editing it; peers config does not manage it.
 
 relay:
+  # The address Brokers use to reach this relay, as host:port.
+  # address: relay.example.test:17444
+  # How TLS is terminated on the listener: self_signed or off.
+  tls: self_signed
   # Address and port to listen on; an empty host means every local address.
-  listen: ":17444"
-  # Path of the PEM certificate chain, leaf first.
-  # tls_cert_file: /etc/peers/relay.crt
-  # Path of the PEM private key of the leaf above.
-  # tls_key_file: /etc/peers/relay.key
+  # listen: ":17444"
+  # Gateways whose forwarding headers are trusted, as IP addresses or prefixes.
+  # trusted_gateways:
+  #   - 127.0.0.1
+  # The header a trusted gateway sets with the client's address.
+  client_address_header: X-Forwarded-For
   # Largest number of open TCP connections of every kind.
-  max_connections: 10000
+  max_connections: 2048
+  # Largest number of connections held before authentication.
+  max_unauthenticated: 512
   # Largest number of unauthenticated connections from one source.
   max_unauthenticated_per_source: 16
-  # Time allowed to finish the TLS handshake and the first request.
+  # Largest number of relayed connections, pending dials included.
+  max_relayed_connections: 512
+  # Bytes per second forwarded for the whole relay.
+  bandwidth: 67108864
+  # Time allowed to send a complete request.
   handshake_timeout: 10s
-  # Time after which an idle connection is closed.
+  # Interval of a registration stream's heartbeats.
+  heartbeat_interval: 15s
+  # Time a registration may go without a keepalive.
+  registration_timeout: 45s
+  # Time allowed for one write to a registration stream.
+  stream_write_timeout: 30s
+  # Time a target has to accept or decline a dial.
+  accept_timeout: 10s
+  # Lifetime of a data connection's token.
+  token_lifetime: 15s
+  # Time one data connection waits for its peer.
+  pair_timeout: 10s
+  # Time a relayed connection may carry no payload byte.
   idle_timeout: 2m
+  # Interval of the usage log lines.
+  usage_log_interval: 15m
 
 limits:
   # Registrations each relay user may hold.
   registrations: 64
   # Relayed connections each relay user may have joined or pending.
-  relayed_connections: 1024
+  relayed_connections: 32
+  # Control-plane connections each relay user may hold; four times that user's
+  # registrations unless set.
+  # control_connections: 256
   # Registration and dial attempts each relay user may make per minute.
-  attempts_per_minute: 120
-  # Bytes per second copied for each relay user.
-  bandwidth: 4194304
+  attempts_per_minute: 600
+  # Dials each relay user may make to one rendezvous id per minute.
+  dials_per_target_per_minute: 120
+  # Bytes per second each relay user may send.
+  bandwidth: 1048576
 
 # Per-user overrides of the limits above; an unset limit uses its limits value.
-# An entry for a user not in the users file has no effect.
+# An entry for a user not in the users and keys file has no effect.
 # user_limits:
 #   alice:
 #     registrations: 64
-#     relayed_connections: 1024
-#     attempts_per_minute: 120
-#     bandwidth: 4194304
+#     relayed_connections: 32
+#     control_connections: 256
+#     attempts_per_minute: 600
+#     dials_per_target_per_minute: 120
+#     bandwidth: 1048576
 
 log:
   # Log level: debug, info, warn or error.

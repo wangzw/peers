@@ -1,14 +1,8 @@
 package main
 
 import (
-	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
 	"io/fs"
-	"math/big"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,47 +14,6 @@ import (
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 )
-
-// writeRelayCertificate writes a fresh self-signed certificate and its key and
-// returns their paths.
-func writeRelayCertificate(t *testing.T, dir string) (certPath, keyPath string) {
-	t.Helper()
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate certificate key: %v", err)
-	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		t.Fatalf("generate certificate serial: %v", err)
-	}
-	now := time.Now()
-	template := &x509.Certificate{
-		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "relay-process-test"},
-		NotBefore:             now.Add(-time.Minute),
-		NotAfter:              now.Add(time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, pub, priv)
-	if err != nil {
-		t.Fatalf("create certificate: %v", err)
-	}
-	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
-	if err != nil {
-		t.Fatalf("marshal private key: %v", err)
-	}
-	certPath = filepath.Join(dir, "relay.crt")
-	keyPath = filepath.Join(dir, "relay.key")
-	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
-		t.Fatalf("write certificate: %v", err)
-	}
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
-		t.Fatalf("write key: %v", err)
-	}
-	return certPath, keyPath
-}
 
 // relaySandboxConfig writes the relay's configuration file under the sandbox
 // home.
@@ -75,21 +28,31 @@ func relaySandboxConfig(t *testing.T, sb *sandbox, body string) {
 	}
 }
 
-// TestRelayProcessConfigNamesNoCertificate checks that a relay configuration
-// naming no certificate exits 1 with relay.tls_cert_file and binds nothing.
-func TestRelayProcessConfigNamesNoCertificate(t *testing.T) {
+// relaySandboxServingConfig writes a version 2 configuration that serves on a
+// loopback port and the users file.
+func relaySandboxServingConfig(t *testing.T, sb *sandbox) {
+	t.Helper()
+	relaySandboxConfig(t, sb, "relay:\n  address: \"relay.test:17444\"\n  tls: off\n  listen: \"127.0.0.1:0\"\n")
+	if err := os.WriteFile(filepath.Join(sb.home, ".peers", "relay-users.yaml"), relayusers.Template(), 0o600); err != nil {
+		t.Fatalf("write users file: %v", err)
+	}
+}
+
+// TestRelayProcessAddressNotSet checks that a relay configuration without
+// relay.address exits 1 naming relay.address and binds nothing.
+func TestRelayProcessAddressNotSet(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("service run --relay as root reads /etc/peers")
 	}
 	sb := newSandbox(t)
-	relaySandboxConfig(t, sb, "relay:\n  listen: \"127.0.0.1:0\"\n")
+	relaySandboxConfig(t, sb, "relay:\n  tls: off\n  listen: \"127.0.0.1:0\"\n")
 
 	p := startBrokerTerminal(t, sb, "--relay")
 	if code := p.wait(processTimeout); code != exitFailure {
 		t.Fatalf("service run --relay exit code = %d, want %d (stderr: %s)", code, exitFailure, p.stderr.String())
 	}
-	if !strings.Contains(p.stderr.String(), "relay.tls_cert_file") {
-		t.Errorf("stderr = %q, want it to name relay.tls_cert_file", p.stderr.String())
+	if !strings.Contains(p.stderr.String(), "relay.address is not set") {
+		t.Errorf("stderr = %q, want it to name relay.address", p.stderr.String())
 	}
 	statusPath := filepath.Join(sb.runtimeDir(), "relay-status.json")
 	if _, err := os.Stat(statusPath); !errors.Is(err, fs.ErrNotExist) {
@@ -97,19 +60,15 @@ func TestRelayProcessConfigNamesNoCertificate(t *testing.T) {
 	}
 }
 
-// TestRelayProcessServesAndStops checks that a relay with a certificate serves
-// until SIGTERM, reporting its pid and level, and removes its status record on
-// the orderly stop.
+// TestRelayProcessServesAndStops checks that a version 2 relay serves until
+// SIGTERM, reporting its pid and level, and removes its status record on the
+// orderly stop.
 func TestRelayProcessServesAndStops(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("service run --relay as root reads /etc/peers")
 	}
 	sb := newSandbox(t)
-	certPath, keyPath := writeRelayCertificate(t, sb.home)
-	relaySandboxConfig(t, sb, "relay:\n  listen: \"127.0.0.1:0\"\n  tls_cert_file: \""+certPath+"\"\n  tls_key_file: \""+keyPath+"\"\n")
-	if err := os.WriteFile(filepath.Join(sb.home, ".peers", "relay-users.yaml"), relayusers.Template(), 0o600); err != nil {
-		t.Fatalf("write users file: %v", err)
-	}
+	relaySandboxServingConfig(t, sb)
 
 	p := startBrokerTerminal(t, sb, "--relay")
 	statusPath := filepath.Join(sb.runtimeDir(), "relay-status.json")
@@ -140,6 +99,9 @@ func TestRelayProcessServesAndStops(t *testing.T) {
 	if st.Listen == "" {
 		t.Error("status listen is empty")
 	}
+	if st.Address != "relay.test:17444" {
+		t.Errorf("status address = %q, want relay.test:17444", st.Address)
+	}
 
 	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("send SIGTERM: %v", err)
@@ -160,11 +122,7 @@ func TestRelayProcessKeyIssueReturnsAfterAdoption(t *testing.T) {
 		t.Skip("service run --relay as root reads /etc/peers")
 	}
 	sb := newSandbox(t)
-	certPath, keyPath := writeRelayCertificate(t, sb.home)
-	relaySandboxConfig(t, sb, "relay:\n  listen: \"127.0.0.1:0\"\n  tls_cert_file: \""+certPath+"\"\n  tls_key_file: \""+keyPath+"\"\n")
-	if err := os.WriteFile(filepath.Join(sb.home, ".peers", "relay-users.yaml"), relayusers.Template(), 0o600); err != nil {
-		t.Fatalf("write users file: %v", err)
-	}
+	relaySandboxServingConfig(t, sb)
 
 	p := startBrokerTerminal(t, sb, "--relay")
 	statusPath := filepath.Join(sb.runtimeDir(), "relay-status.json")

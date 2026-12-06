@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
-	"github.com/wangzw/peers/internal/runlog"
 )
 
 // statusTestClock installs a fake clock and ticker for a status test and
@@ -58,21 +56,19 @@ func readStatusNoFail(path string) Status {
 	return st
 }
 
-// statusRecordKeys are the JSON field names a record carries with every field
-// set, shared with the version 1 record.
+// statusRecordKeys are the JSON field names a serving record carries.
 var statusRecordKeys = []string{
-	"pid", "version", "available_version", "level", "started_at", "updated_at",
-	"listen", "users", "keys", "registrations", "relayed_connections",
-	"throttled_connections", "users_digest",
+	"pid", "version", "level", "started_at", "updated_at", "listen", "address",
+	"tls", "protocol_versions", "users", "keys", "registrations",
+	"relayed_connections", "throttled_connections", "users_digest",
 }
 
 // TestStatusRecordFields checks the first record's fields, mode, JSON keys and
 // that it holds no secret, and that an orderly stop removes it.
 func TestStatusRecordFields(t *testing.T) {
 	dir := t.TempDir()
-	_, certPath, keyPath := writeTestCertificate(t, dir)
 	usersPath := writeTestUsers(t, dir)
-	configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 	paths := testPaths(dir, configPath, usersPath)
 
 	run := startTestRun(t, Options{Paths: paths, Version: "1.2.3-test"})
@@ -98,6 +94,12 @@ func TestStatusRecordFields(t *testing.T) {
 	if st.Listen != run.addr {
 		t.Errorf("listen = %q, want %q", st.Listen, run.addr)
 	}
+	if st.Address != testCanonical {
+		t.Errorf("address = %q, want %q", st.Address, testCanonical)
+	}
+	if st.TLS != "off" {
+		t.Errorf("tls = %q, want off", st.TLS)
+	}
 	if st.Users != 2 || st.Keys != 2 {
 		t.Errorf("users, keys = %d, %d; want 2, 2 (a disabled user and its key counted)", st.Users, st.Keys)
 	}
@@ -112,9 +114,6 @@ func TestStatusRecordFields(t *testing.T) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		t.Fatal(err)
-	}
-	if len(raw) < len(statusRecordKeys) {
-		t.Errorf("the record holds %d fields, want at least %d: %v", len(raw), len(statusRecordKeys), raw)
 	}
 	for _, key := range statusRecordKeys {
 		if _, ok := raw[key]; !ok {
@@ -132,13 +131,8 @@ func TestStatusRecordFields(t *testing.T) {
 	}
 	sum := sha256.Sum256(usersData)
 	wantDigest := "sha256:" + hex.EncodeToString(sum[:])
-	var gotDigest string
-	if rawDigest, ok := raw["users_digest"]; ok {
-		if err := json.Unmarshal(rawDigest, &gotDigest); err != nil {
-			t.Errorf("users_digest is not a JSON string: %v", err)
-		} else if gotDigest != wantDigest {
-			t.Errorf("users_digest = %q, want %q", gotDigest, wantDigest)
-		}
+	if st.UsersDigest != wantDigest {
+		t.Errorf("users_digest = %q, want %q", st.UsersDigest, wantDigest)
 	}
 	for _, secret := range []string{"alice", "carol", aliceKeyID, carolKeyID, relayusers.HashKey(aliceKey)} {
 		if bytes.Contains(data, []byte(secret)) {
@@ -155,15 +149,15 @@ func TestStatusRecordFields(t *testing.T) {
 // TestUsersStatusExcludesRevokedKeys checks that the status record's key count
 // leaves revoked keys out while counting disabled users and their keys.
 func TestUsersStatusExcludesRevokedKeys(t *testing.T) {
-	srv := &server{}
-	srv.setUsers(&relayusers.File{Users: []relayusers.User{
+	p := &program{}
+	p.setUsers(&relayusers.File{Users: []relayusers.User{
 		{Name: "alice", Keys: []relayusers.Key{
 			{ID: aliceKeyID, Hash: relayusers.HashKey(aliceKey)},
 			{ID: "6j1l8w3p", Hash: relayusers.HashKey(revokedKey), Revoked: testRevokedTime()},
 		}},
 		{Name: "carol", Disabled: true, Keys: []relayusers.Key{{ID: carolKeyID, Hash: relayusers.HashKey(carolKey)}}},
 	}})
-	users, keys, _ := srv.usersStatus()
+	users, keys, _ := p.usersStatus()
 	if users != 2 || keys != 2 {
 		t.Errorf("users, keys = %d, %d; want 2, 2 (a disabled user's key counts and a revoked key does not)", users, keys)
 	}
@@ -218,22 +212,87 @@ func TestStatusRecordUsersWatchFields(t *testing.T) {
 	}
 }
 
+// TestStatusRecordWritesZeroFields checks that a record writes every field even
+// when its value is zero, so a reader never sees a missing key, that it leaves
+// out only the conditional fields whose condition does not hold, and that a
+// serving record sets users_checked_at when the users file is read at startup
+// instead of writing null before the first comparison.
+func TestStatusRecordWritesZeroFields(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "relay-status.json")
+	if err := writeStatusFile(path, Status{PID: 1}); err != nil {
+		t.Fatalf("writeStatusFile: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("the record is not a JSON object: %v", err)
+	}
+	for _, key := range []string{
+		"pid", "version", "available_version", "level", "started_at", "updated_at",
+		"listen", "address", "tls", "protocol_versions", "users", "keys",
+		"users_digest", "users_watch", "users_checked_at", "pending_restart",
+		"obsolete_keys", "connections", "unauthenticated", "evictions",
+		"registrations", "pending_dials", "relayed_connections",
+		"max_relayed_connections", "throttled_connections",
+		"relay_throttled_connections", "bytes_forwarded", "warnings",
+	} {
+		if _, ok := raw[key]; !ok {
+			t.Errorf("the record has no %q field although it writes every field at zero", key)
+		}
+	}
+	for _, key := range []string{"self_signed_not_after", "users_watch_failed_since", "users_error", "config_error"} {
+		if _, ok := raw[key]; ok {
+			t.Errorf("the record holds the conditional field %q although its condition does not hold", key)
+		}
+	}
+	for _, key := range []string{"protocol_versions", "pending_restart", "obsolete_keys", "warnings"} {
+		if value, ok := raw[key]; ok && !bytes.HasPrefix(bytes.TrimSpace(value), []byte("[")) {
+			t.Errorf("field %q = %s, want a JSON array", key, value)
+		}
+	}
+
+	dir := t.TempDir()
+	usersPath := writeTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	run := startTestRun(t, Options{Paths: paths})
+	defer run.stop(t)
+
+	serving, err := os.ReadFile(paths.StatusFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var servingRaw map[string]json.RawMessage
+	if err := json.Unmarshal(serving, &servingRaw); err != nil {
+		t.Fatalf("the serving record is not a JSON object: %v", err)
+	}
+	value, ok := servingRaw["users_checked_at"]
+	if !ok {
+		t.Errorf("the serving record has no users_checked_at field")
+	} else if string(bytes.TrimSpace(value)) == "null" {
+		t.Errorf("the serving record writes users_checked_at as null; the startup read of the users file counts as a comparison")
+	}
+}
+
 // TestStatusRecordCounters checks that a registration appears in the record at
 // the next once-a-second check.
 func TestStatusRecordCounters(t *testing.T) {
 	nanos, ticks := statusTestClock(t)
 	dir := t.TempDir()
-	_, certPath, keyPath := writeTestCertificate(t, dir)
 	usersPath := writeTestUsers(t, dir)
-	configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 	paths := testPaths(dir, configPath, usersPath)
 
-	run := startTestRun(t, Options{Paths: paths, Logger: runlog.NewLogger(new(bytes.Buffer), new(slog.LevelVar))})
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(new(bytes.Buffer))})
 	if got := readStatus(t, paths.StatusFile).Registrations; got != 0 {
 		t.Fatalf("registrations = %d, want 0", got)
 	}
+	client := newV2Client(t, run.addr, "off")
 	pub, priv := testBrokerIdentity(t)
-	registerWith(t, run.addr, aliceKey, pub, priv)
+	expectRegistered(t, client.register(aliceKey, pub, priv))
 
 	nanos.Add(int64(time.Second))
 	ticks <- time.Unix(0, nanos.Load())
@@ -247,15 +306,14 @@ func TestStatusRecordCounters(t *testing.T) {
 // the adopted users and keys file: a key issued while the relay runs appears at
 // the next tick, and an invalid file leaves the previous digest.
 func TestStatusRecordUsersDigest(t *testing.T) {
-	nanos, ticks := statusTestClock(t)
 	dir := t.TempDir()
-	_, certPath, keyPath := writeTestCertificate(t, dir)
 	usersPath := writeTestUsers(t, dir)
-	configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 	paths := testPaths(dir, configPath, usersPath)
 	logs := new(syncBuffer)
 
-	run := startTestRun(t, Options{Paths: paths, Logger: runlog.NewLogger(logs, new(slog.LevelVar))})
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(logs)})
+	client := newV2Client(t, run.addr, "off")
 	if got := readStatus(t, paths.StatusFile).UsersDigest; got == "" {
 		t.Fatal("the first record has no users_digest")
 	}
@@ -265,23 +323,19 @@ func TestStatusRecordUsersDigest(t *testing.T) {
 		t.Fatalf("IssueKey: %v", err)
 	}
 	waitFor(t, 5*time.Second, "the relay to adopt the issued key", func() bool {
-		return keySetHas(run.srv, issued.Key)
+		status, _ := client.me(issued.Key)
+		return status == 200
 	})
-	nanos.Add(int64(time.Second))
-	ticks <- time.Unix(0, nanos.Load())
-	waitFor(t, 5*time.Second, "the new digest to be written", func() bool {
+	waitFor(t, 6*time.Second, "the new digest to be written", func() bool {
 		return readStatusNoFail(paths.StatusFile).UsersDigest == issued.Digest
 	})
 
 	if err := os.WriteFile(usersPath, []byte("users: hello\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, 5*time.Second, "the reload warning", func() bool {
-		return strings.Contains(logs.String(), "users and keys reload failed")
+	waitFor(t, 6*time.Second, "the users error", func() bool {
+		return readStatusNoFail(paths.StatusFile).UsersError != ""
 	})
-	nanos.Add(int64(time.Second))
-	ticks <- time.Unix(0, nanos.Load())
-	time.Sleep(50 * time.Millisecond)
 	if got := readStatus(t, paths.StatusFile).UsersDigest; got != issued.Digest {
 		t.Errorf("users_digest after an invalid file = %q, want the previous %q", got, issued.Digest)
 	}
@@ -293,18 +347,18 @@ func TestStatusRecordUsersDigest(t *testing.T) {
 func TestStatusRecordCadence(t *testing.T) {
 	nanos, ticks := statusTestClock(t)
 	dir := t.TempDir()
-	_, certPath, keyPath := writeTestCertificate(t, dir)
 	usersPath := writeTestUsers(t, dir)
-	configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 	paths := testPaths(dir, configPath, usersPath)
 
-	run := startTestRun(t, Options{Paths: paths, Logger: runlog.NewLogger(new(bytes.Buffer), new(slog.LevelVar))})
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(new(bytes.Buffer))})
+	client := newV2Client(t, run.addr, "off")
 	first := readStatus(t, paths.StatusFile).UpdatedAt
 
 	// A counter changes, but less than a second after the first write: no
 	// write.
 	pub, priv := testBrokerIdentity(t)
-	registerWith(t, run.addr, aliceKey, pub, priv)
+	expectRegistered(t, client.register(aliceKey, pub, priv))
 	nanos.Add(int64(500 * time.Millisecond))
 	ticks <- time.Unix(0, nanos.Load())
 	time.Sleep(50 * time.Millisecond)
@@ -343,12 +397,11 @@ func TestStatusRecordCadence(t *testing.T) {
 func TestStatusRecordAtomicRead(t *testing.T) {
 	nanos, ticks := statusTestClock(t)
 	dir := t.TempDir()
-	_, certPath, keyPath := writeTestCertificate(t, dir)
 	usersPath := writeTestUsers(t, dir)
-	configPath := writeTestConfig(t, dir, "127.0.0.1:0", certPath, keyPath)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 	paths := testPaths(dir, configPath, usersPath)
 
-	run := startTestRun(t, Options{Paths: paths, Logger: runlog.NewLogger(new(bytes.Buffer), new(slog.LevelVar))})
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(new(bytes.Buffer))})
 	done := make(chan struct{})
 	var wg sync.WaitGroup
 	var failures atomic.Int64

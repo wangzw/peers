@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -86,10 +85,9 @@ func (s *checkScheduler) scheduled() []time.Duration {
 // versionRelay is one Run with the version check driven by a test scheduler.
 type versionRelay struct {
 	run        *startedRun
+	prog       *program
 	statusPath string
 	configPath string
-	certPath   string
-	keyPath    string
 	logs       *syncBuffer
 	sched      *checkScheduler
 	lookups    atomic.Int64
@@ -108,10 +106,8 @@ func newVersionRelayWithAfter(t *testing.T, extra, version string, lookup func(c
 	t.Helper()
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
-	_, certPath, keyPath := writeTestCertificate(t, dir)
 	configPath := filepath.Join(dir, "relay.yaml")
-	body := fmt.Sprintf("relay:\n  listen: \"127.0.0.1:0\"\n  tls_cert_file: %q\n  tls_key_file: %q\n%s",
-		certPath, keyPath, extra)
+	body := relayConfigBody(testCanonical, "off", "127.0.0.1:0", extra)
 	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
 		t.Fatalf("write configuration: %v", err)
 	}
@@ -120,8 +116,6 @@ func newVersionRelayWithAfter(t *testing.T, extra, version string, lookup func(c
 	v := &versionRelay{
 		statusPath: filepath.Join(dir, "relay-status.json"),
 		configPath: configPath,
-		certPath:   certPath,
-		keyPath:    keyPath,
 		logs:       new(syncBuffer),
 		sched:      sched,
 	}
@@ -137,9 +131,10 @@ func newVersionRelayWithAfter(t *testing.T, extra, version string, lookup func(c
 		updateCheckLookup, updateCheckAfterFunc = oldLookup, oldAfter
 	})
 	v.run = startTestRun(t, Options{
-		Paths:   testPaths(dir, configPath, usersPath),
-		Version: version,
-		Logger:  slog.New(slog.NewJSONHandler(v.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Paths:     testPaths(dir, configPath, usersPath),
+		Version:   version,
+		Logger:    slog.New(slog.NewJSONHandler(v.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		onProgram: func(p *program) { v.prog = p },
 	})
 	return v
 }
@@ -193,22 +188,10 @@ func TestVersionCheckFailure(t *testing.T) {
 		t.Errorf("the update_check_failed line does not carry the error: %s", v.logs.String())
 	}
 
-	// The relay still serves: a registration, a dial and relayed bytes.
-	pubA, privA := testBrokerIdentity(t)
-	legA, regA := registerTarget(t, v.run.addr, aliceKey, pubA, privA)
-	dial := sendDial(t, v.run.addr, aliceKey, regA.RendezvousId)
-	joinID := readJoinOffer(t, legA)
-	accept := sendAccept(t, v.run.addr, aliceKey, joinID)
-	if msg := accept.readMessage(); msg.GetJoined() == nil {
-		t.Fatalf("accept leg answer = %v, want Joined", msg)
-	}
-	if msg := dial.readMessage(); msg.GetJoined() == nil {
-		t.Fatalf("dial leg answer = %v, want Joined", msg)
-	}
-	payload := []byte("still serving")
-	dial.writeBytes(payload)
-	if got := accept.readBytes(len(payload)); !bytes.Equal(got, payload) {
-		t.Errorf("relayed bytes = %q, want %q", got, payload)
+	// The relay still serves.
+	client := newV2Client(t, v.run.addr, "off")
+	if info := client.info(); len(info.Versions) != 1 || info.Versions[0] != 2 {
+		t.Errorf("protocol_versions = %v, want [2] after a failed lookup", info.Versions)
 	}
 }
 
@@ -231,8 +214,7 @@ func TestVersionCheckDisabled(t *testing.T) {
 			t.Fatal("the checker scheduled no timer")
 		}
 		v.waitAvailable(t, "0.8.1")
-		body := fmt.Sprintf("relay:\n  listen: \"127.0.0.1:0\"\n  tls_cert_file: %q\n  tls_key_file: %q\nupdate:\n  check: false\n",
-			v.certPath, v.keyPath)
+		body := relayConfigBody(testCanonical, "off", "127.0.0.1:0", "update:\n  check: false\n")
 		if err := os.WriteFile(v.configPath, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -248,13 +230,12 @@ func TestVersionCheckInterval(t *testing.T) {
 		t.Fatal("the checker scheduled no timer")
 	}
 	v.waitAvailable(t, "0.8.1")
-	body := fmt.Sprintf("relay:\n  listen: \"127.0.0.1:0\"\n  tls_cert_file: %q\n  tls_key_file: %q\nupdate:\n  check_interval: 2h\n",
-		v.certPath, v.keyPath)
+	body := relayConfigBody(testCanonical, "off", "127.0.0.1:0", "update:\n  check_interval: 2h\n")
 	if err := os.WriteFile(v.configPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 5*time.Second, "the interval to be adopted", func() bool {
-		return v.run.srv.cfg.Load().updateCheckInterval == 2*time.Hour
+		return v.prog.cfg.Load().updateCheckPeriod == 2*time.Hour
 	})
 	if !v.sched.fire() {
 		t.Fatal("the checker scheduled no next timer")
