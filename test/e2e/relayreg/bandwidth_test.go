@@ -40,7 +40,7 @@ func TestREQRelay066_BandwidthThrottlesAndStaysOpen(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
 		Relays:  1,
-		Users:   map[string][]string{"relay1": {"alice", "bob", "carol", "dave", "erin"}},
+		Users:   map[string][]string{"relay1": {"alice", "bob", "carol", "dave", "erin", "frank", "grace"}},
 		RelayConfig: map[string]string{"relay1": `user_limits:
   alice:
     bandwidth: 131072
@@ -51,6 +51,10 @@ func TestREQRelay066_BandwidthThrottlesAndStaysOpen(t *testing.T) {
   dave:
     bandwidth: 131072
   erin:
+    bandwidth: 131072
+  frank:
+    bandwidth: 131072
+  grace:
     bandwidth: 131072
 `},
 	})
@@ -134,6 +138,72 @@ func TestREQRelay066_BandwidthThrottlesAndStaysOpen(t *testing.T) {
 		rc.c.RelayClientClose(t, "hostA", drainAccept)
 		rc.c.RelayClientClose(t, "hostA", drain)
 	})
+
+	t.Run("target sends under a lower dialer limit", func(t *testing.T) {
+		// U (carol) has the lower limit, but V (dave) is the sender, so the
+		// transfer must run at V's limit and not be compressed to U's.
+		leg, accept := openPair(t, "bwTargetSends", rc.key(t, "relay1", "carol"), rc.key(t, "relay1", "dave"))
+		const total = int64(4 * 131072)
+		start := time.Now()
+		if written := rc.c.RelayClientSend(t, "hostA", accept, total, 32768); written != total {
+			t.Fatalf("the target sent %d bytes of %d", written, total)
+		}
+		harness.Eventually(t, harness.EventTimeout, "the dialer to receive the target's transfer", func() (bool, string) {
+			if got := rc.c.RelayClientStats(t, "hostA", leg).BytesRead; got < total {
+				return false, fmt.Sprintf("the dialer has read %d of %d bytes", got, total)
+			}
+			return true, ""
+		})
+		rate := float64(total) / time.Since(start).Seconds()
+		if min := float64(131072) * 3 / 4; rate < min {
+			t.Fatalf("the target to dialer transfer ran at %.0f bytes per second, below V's 131072 limit less tolerance %.0f: the relay charged the dialer's bandwidth", rate, min)
+		}
+		rc.c.RelayClientClose(t, "hostA", accept)
+		rc.c.RelayClientClose(t, "hostA", leg)
+	})
+
+	t.Run("each direction charges its own sender", func(t *testing.T) {
+		leg, accept := openPair(t, "bwChargeSides", rc.key(t, "relay1", "frank"), rc.key(t, "relay1", "grace"))
+		beforeFrank := usageBytesSent(t, rn, "frank")
+		beforeGrace := usageBytesSent(t, rn, "grace")
+		const (
+			n = int64(3 * 32768) // frank, the dialer, sends n
+			m = int64(5 * 32768) // grace, the target, sends m
+		)
+		if written := rc.c.RelayClientSend(t, "hostA", leg, n, 32768); written != n {
+			t.Fatalf("the dialer sent %d bytes of %d", written, n)
+		}
+		if written := rc.c.RelayClientSend(t, "hostA", accept, m, 32768); written != m {
+			t.Fatalf("the target sent %d bytes of %d", written, m)
+		}
+		harness.Eventually(t, harness.EventTimeout, "each side to receive the other's bytes", func() (bool, string) {
+			toDialer := rc.c.RelayClientStats(t, "hostA", leg).BytesRead
+			toTarget := rc.c.RelayClientStats(t, "hostA", accept).BytesRead
+			return toDialer >= m && toTarget >= n, fmt.Sprintf("dialer read %d of %d, target read %d of %d", toDialer, m, toTarget, n)
+		})
+		afterFrank := waitUsageBytesGrew(t, rn, "frank", beforeFrank+n-1)
+		afterGrace := waitUsageBytesGrew(t, rn, "grace", beforeGrace+m-1)
+		if grown := afterFrank.BytesSent - beforeFrank; grown != n {
+			t.Errorf("frank's sent bytes grew %d, want the %d the dialer sent", grown, n)
+		}
+		if grown := afterGrace.BytesSent - beforeGrace; grown != m {
+			t.Errorf("grace's sent bytes grew %d, want the %d the target sent", grown, m)
+		}
+		rc.c.RelayClientClose(t, "hostA", accept)
+		rc.c.RelayClientClose(t, "hostA", leg)
+	})
+}
+
+// usageBytesSent returns user's bytes_sent from the relay status record, zero
+// when the record does not list the user yet.
+func usageBytesSent(t *testing.T, rn *harness.RelayNode, user string) int64 {
+	t.Helper()
+	for _, record := range mustStatus(t, rn).Usage {
+		if record.User == user {
+			return record.BytesSent
+		}
+	}
+	return 0
 }
 
 // TestREQRelay066_LongWaitKeepsConnection checks that one 32 KiB message at a
@@ -320,18 +390,35 @@ user_limits:
 	}
 
 	t.Run("one-byte messages cost at least 512 bytes", func(t *testing.T) {
-		before := userUsage(t, rn, "alice")
+		before := usageBytesSent(t, rn, "alice")
 		leg, accept := openPair(t, "bw092one")
+		started := time.Now()
 		rc.c.RelayClientFlood(t, "hostA", leg, 1, 10*time.Second)
-		after := waitUsageBytesGrew(t, rn, "alice", before.BytesSent)
-		if grown := after.BytesSent - before.BytesSent; grown > 1408 {
-			t.Errorf("alice sent %d payload bytes in ten seconds at 64 KiB/s, want at most 1408", grown)
-		}
-		if bytesRead(t, accept) == 0 {
-			t.Errorf("the target read no message")
-		}
+		elapsed := time.Since(started)
+		// Close at once so the relay stops forwarding what the flood queued; what it
+		// forwarded within the window is what the minimum cost bounds.
 		rc.c.RelayClientClose(t, "hostA", accept)
 		rc.c.RelayClientClose(t, "hostA", leg)
+		// Usage charges each one-byte message as the relay reads it; the target reads
+		// every message the relay forwarded but for a few still in the sockets when
+		// the target closed. Usage therefore reaches the bytes read and may exceed it
+		// by that small buffer; an undercount would hide extra forwarding and an
+		// overcount beyond the buffer would count bytes never forwarded.
+		var grown, read int64
+		const buffered = 16
+		harness.Eventually(t, harness.EventTimeout, "usage to reach the bytes the target read", func() (bool, string) {
+			grown = usageBytesSent(t, rn, "alice") - before
+			read = bytesRead(t, accept)
+			return read > 0 && grown >= read && grown <= read+buffered, fmt.Sprintf("usage grew %d bytes, the target read %d", grown, read)
+		})
+		// 64 KiB/s at the 512-byte minimum cost forwards 128 messages a second, and
+		// the bucket holds one second's worth. A write under backpressure can hold the
+		// flood's last send past its duration, so the bound uses the measured elapsed
+		// time, plus a few messages of rounding between the elapsed clock and the
+		// bucket.
+		if bound := int64(elapsed.Seconds()*(65536/512)) + 65536/512 + 4; read > bound {
+			t.Errorf("the target read %d bytes in %s at 64 KiB/s, want at most the %d the minimum cost allows", read, elapsed, bound)
+		}
 	})
 
 	t.Run("an empty message is a protocol error", func(t *testing.T) {

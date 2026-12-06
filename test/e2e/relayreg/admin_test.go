@@ -245,6 +245,7 @@ func TestREQRelay027_ConnectionLogRecord(t *testing.T) {
 		},
 	})
 	rn := rc.relay(t, "relay1")
+	key := rc.key(t, "relay1", "alice")
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 	waitRelayState(t, rc.broker(t, "hostB"), "home", "registered", "")
 
@@ -289,6 +290,9 @@ func TestREQRelay027_ConnectionLogRecord(t *testing.T) {
 	if record.User != "alice" {
 		t.Errorf("relayed record user = %q, want %q", record.User, "alice")
 	}
+	if record.PeerUser != "alice" {
+		t.Errorf("relayed record peer user = %q, want %q", record.PeerUser, "alice")
+	}
 	if record.RendezvousID == "" {
 		t.Errorf("relayed record has no rendezvous id: %v", record.Fields)
 	}
@@ -306,6 +310,13 @@ func TestREQRelay027_ConnectionLogRecord(t *testing.T) {
 	for _, secret := range []string{body, dialerName, targetName} {
 		if strings.Contains(log, secret) {
 			t.Errorf("the relay log holds the message content %q", secret)
+		}
+	}
+	// The log holds neither the API key that opened the connection nor a relay
+	// token.
+	for _, secret := range []string{key, "prk_", "prt_"} {
+		if strings.Contains(log, secret) {
+			t.Errorf("the relay log holds the secret %q", secret)
 		}
 	}
 }

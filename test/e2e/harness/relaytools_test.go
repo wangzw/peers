@@ -145,10 +145,6 @@ func TestRelayToolsFaultyRelayOverHTTPS(t *testing.T) {
 	if len(info.Versions) != 1 || info.Versions[0] != relayproto.Version {
 		t.Errorf("GET /v2/info returned versions %v, want [%d]", info.Versions, relayproto.Version)
 	}
-	if info.Fingerprint != "" {
-		t.Errorf("the version 2 probe reported fingerprint %q, want the retained field left empty", info.Fingerprint)
-	}
-
 	me := relayToolsProbe(t, c, f, RelayProbe{APIKey: relayToolsAPIKey})
 	if me.Answer != "ok" || me.User != "faulty" || me.KeyID != relayToolsAPIKey[4:12] {
 		t.Fatalf("GET /v2/me answered %q for user %q key id %q, want ok for faulty %q", me.Answer, me.User, me.KeyID, relayToolsAPIKey[4:12])

@@ -121,6 +121,13 @@ func TestREQRelay096_StartupMemoryCheck(t *testing.T) {
 		t.Fatalf("the suggested value %q is not a number: %v", match[1], err)
 	}
 
+	// The warning reaches the log too, on one line that names both the larger
+	// key and the value that brings the need within half.
+	logText := string(rn.Log(t))
+	if line := relayLogLineWithAll(logText, "relay.max_relayed_connections", strconv.Itoa(suggested)); line == "" {
+		t.Errorf("no log line names both relay.max_relayed_connections and the suggested value %d", suggested)
+	}
+
 	rn.WriteConfig(t, fmt.Sprintf("relay:\n  max_relayed_connections: %d\n  max_connections: 512\n", suggested))
 	harness.Eventually(t, harness.EventTimeout, "the warning to leave the status record", func() (bool, string) {
 		status, ok := rn.Status(t)

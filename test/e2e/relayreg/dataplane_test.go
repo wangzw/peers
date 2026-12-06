@@ -100,21 +100,36 @@ func TestREQRelay074_DataConnectionTokens(t *testing.T) {
 	// relay's only relayed connection, so a refused data connection forwarded
 	// nothing.
 	id, _ := openDataplaneTarget(t, rc.c, "hostA", rn, "dp074first", key, true)
-	issued := time.Now()
 	dial := openDataplaneDial(t, rc.c, "hostA", rn, key, id, false)
 	if dial.Answer.Kind != "joined" || dial.Answer.Token == "" {
 		t.Fatalf("the dial answered %q (%s) with token %q, want joined with a token",
 			dial.Answer.Kind, dial.Answer.Reason, dial.Answer.Token)
 	}
+	// The token's lifetime starts when the target accepted, which is after this
+	// dial returned; the expiry wait counts from then, not from before the dial.
+	issued := dial.Answer.At
+	if issued.IsZero() {
+		issued = time.Now()
+	}
 	endpoint := relayWebSocketEndpoint(t, dial.Answer.Endpoints)
 	waitRelayedConnections(t, rn, 1)
+
+	// A second dial that stays without a data connection names a live dial whose
+	// dialer slot is free, so an altered dial id that names it is refused only
+	// because the token's MAC does not cover that dial.
+	otherID, _ := openDataplaneTarget(t, rc.c, "hostA", rn, "dp074other", key, true)
+	live := openDataplaneDial(t, rc.c, "hostA", rn, key, otherID, true)
+	if live.Answer.Kind != "dialed" || live.Answer.DialID == "" {
+		t.Fatalf("the other dial answered %q (%s) with dial id %q, want dialed with a dial id",
+			live.Answer.Kind, live.Answer.Reason, live.Answer.DialID)
+	}
 
 	for _, altered := range []struct {
 		name  string
 		token string
 	}{
-		{"an altered purpose byte", alterTokenByte(t, dial.Answer.Token, 1, 3)},
-		{"an altered dial id", alterTokenByte(t, dial.Answer.Token, 2, tokenByte(t, dial.Answer.Token, 2)^0xff)},
+		{"an altered purpose byte", alterTokenByte(t, dial.Answer.Token, 1, 2)},
+		{"an altered dial id", tokenWithDialID(t, dial.Answer.Token, live.Answer.DialID)},
 	} {
 		res := openDataplaneConnect(t, rc.c, "hostA", endpoint, altered.token)
 		if res.Answer.Kind != "refused" || res.Answer.Reason != "token_invalid" {
@@ -331,16 +346,6 @@ func waitRead(t *testing.T, c *harness.Cluster, node, leg string, want []byte) {
 	})
 }
 
-// tokenByte returns byte index of the token's decoded body.
-func tokenByte(t *testing.T, token string, index int) byte {
-	t.Helper()
-	body := tokenBody(t, token)
-	if index < 0 || index >= len(body) {
-		t.Fatalf("the token body has %d bytes, index %d is out of range", len(body), index)
-	}
-	return body[index]
-}
-
 // alterTokenByte returns token with its body's byte index replaced by value.
 func alterTokenByte(t *testing.T, token string, index int, value byte) string {
 	t.Helper()
@@ -349,6 +354,19 @@ func alterTokenByte(t *testing.T, token string, index int, value byte) string {
 		t.Fatalf("the token body has %d bytes, index %d is out of range", len(body), index)
 	}
 	body[index] = value
+	return "prt_" + base64.RawURLEncoding.EncodeToString(body)
+}
+
+// tokenWithDialID returns token with its dial id replaced by otherID while its
+// MAC is left as issued for the original dial.
+func tokenWithDialID(t *testing.T, token, otherID string) string {
+	t.Helper()
+	raw, err := base64.RawURLEncoding.DecodeString(otherID)
+	if err != nil || len(raw) != 16 {
+		t.Fatalf("the dial id %q is not 16 base64url bytes: %v", otherID, err)
+	}
+	body := tokenBody(t, token)
+	copy(body[2:18], raw)
 	return "prt_" + base64.RawURLEncoding.EncodeToString(body)
 }
 

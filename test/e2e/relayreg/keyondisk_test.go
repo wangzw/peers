@@ -59,6 +59,9 @@ func TestREQRelay044_KeyNeverListed(t *testing.T) {
 			"hostA": {{Relay: "relay1", User: "alice", Name: "home", Register: true}},
 			"hostB": {{Relay: "relay1", User: "alice", Name: "home", Register: true}},
 		},
+		// The log records more at debug level, so a secret that only a verbose
+		// path writes still fails the check below.
+		RelayConfig: map[string]string{"relay1": "log:\n  level: debug\n"},
 	})
 	rn := rc.relay(t, "relay1")
 	key := rc.key(t, "relay1", "alice")
@@ -82,6 +85,51 @@ func TestREQRelay044_KeyNeverListed(t *testing.T) {
 	dialer := rc.peer(t, "hostA", "relay44dialer")
 	target := rc.peer(t, "hostB", "relay44target")
 	pairThroughRelay(t, rc.c, dialer, target, rn)
+
+	// A scripted registration and dial under the key obtain a nonce and a relay
+	// token. At debug level the run log must hold neither.
+	scriptedTarget := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Identity: "relay44scripted", Addr: rn.Address(), Kind: "register", APIKey: key,
+		AutoAccept: true, Bound: harness.EventTimeout,
+	})
+	if scriptedTarget.Answer.Kind != "registered" {
+		t.Fatalf("the scripted registration answered %q (%s), want registered", scriptedTarget.Answer.Kind, scriptedTarget.Answer.Reason)
+	}
+	scriptedID := rcRendezvousID(t, rc.c, "hostA", "relay44scripted", rn.Address())
+	scriptedDial := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Addr: rn.Address(), Kind: "dial", APIKey: key, DialID: scriptedID, NoData: true, Bound: harness.EventTimeout,
+	})
+	if scriptedDial.Answer.Kind != "dialed" || scriptedDial.Answer.Token == "" {
+		t.Fatalf("the scripted dial answered %q (%s) with token %q, want dialed with a token",
+			scriptedDial.Answer.Kind, scriptedDial.Answer.Reason, scriptedDial.Answer.Token)
+	}
+	nonces := rc.c.RelayClientSecrets(t, "hostA", scriptedTarget.Leg).Nonces
+	tokens := rc.c.RelayClientSecrets(t, "hostA", scriptedDial.Leg).Tokens
+	if len(nonces) == 0 {
+		t.Fatalf("the scripted registration obtained no nonce to check")
+	}
+	if len(tokens) == 0 {
+		t.Fatalf("the scripted dial obtained no token to check")
+	}
+	// The target's AutoAccept opens an accept leg once the relay notifies it of
+	// the dial; that leg presents the target-side token to /v2/connect, which
+	// must stay out of the log too. The accept waits for the dialer's data
+	// connection, which this NoData dial never opens, so it need not join.
+	var acceptLeg string
+	harness.Eventually(t, harness.EventTimeout, "the scripted target to open an accept leg", func() (bool, string) {
+		for _, event := range rc.c.RelayClientEvents(t, "hostA", scriptedTarget.Leg).Events {
+			if event.Kind == "dial" && event.AcceptLeg != "" {
+				acceptLeg = event.AcceptLeg
+				return true, ""
+			}
+		}
+		return false, "no accept leg"
+	})
+	acceptTokens := rc.c.RelayClientSecrets(t, "hostA", acceptLeg).Tokens
+	if len(acceptTokens) == 0 {
+		t.Fatalf("the accept leg obtained no token to check")
+	}
+	secrets := append(append(append([]string(nil), nonces...), tokens...), acceptTokens...)
 
 	revoke := rn.Command(t, "key", "revoke", rc.keyID(t, "relay1", "alice"))
 	if revoke.ExitCode != 0 {
@@ -135,8 +183,21 @@ func TestREQRelay044_KeyNeverListed(t *testing.T) {
 	if probe.Answer != "key_revoked" {
 		t.Errorf("a dial with the revoked key answered %q, want key_revoked", probe.Answer)
 	}
-	harness.Consistently(t, time.Second, "the relay log to hold no key value", func() (bool, string) {
-		if strings.Contains(string(rn.Log(t)), key) {
+	// The scripted legs have ended, so every log record the relay writes for them
+	// exists; none may carry a nonce or a token the test client saw, nor the key.
+	for _, leg := range []string{scriptedTarget.Leg, acceptLeg, scriptedDial.Leg} {
+		harness.Eventually(t, harness.EventTimeout, "the scripted leg to end", func() (bool, string) {
+			return rc.c.RelayClientEvents(t, "hostA", leg).Closed, "the leg is open"
+		})
+	}
+	harness.Consistently(t, time.Second, "the debug-level relay log to hold no nonce or token after the legs ended", func() (bool, string) {
+		log := string(rn.Log(t))
+		for _, secret := range secrets {
+			if strings.Contains(log, secret) {
+				return false, "the run log holds a relay secret " + secret
+			}
+		}
+		if strings.Contains(log, key) {
 			return false, "the relay log holds the key value"
 		}
 		return true, ""

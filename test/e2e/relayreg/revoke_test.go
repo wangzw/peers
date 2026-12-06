@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/relayaddr"
@@ -37,9 +38,56 @@ func TestREQRelay018_RevokingKeyClosesRegistrationAndLink(t *testing.T) {
 	pairThroughRelay(t, rc.c, dialer, target, rn)
 	peerAlias := relayedPeerAlias(t, dialer.node)
 
+	// Before the key is revoked, take a data-connection token for a dial that has
+	// not opened its data connection, and open a registration that will observe
+	// the key's revocation.
+	pendingID := rcRendezvousID(t, rc.c, "hostA", "revoke18pending", rn.Address())
+	pendingTarget := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Identity: "revoke18pending", Addr: rn.Address(), Kind: "register", APIKey: key,
+		AutoAccept: true, Bound: harness.EventTimeout,
+	})
+	if pendingTarget.Answer.Kind != "registered" {
+		t.Fatalf("the pending target's registration answered %q (%s), want registered", pendingTarget.Answer.Kind, pendingTarget.Answer.Reason)
+	}
+	pendingDial := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Addr: rn.Address(), Kind: "dial", APIKey: key, DialID: pendingID, NoData: true, Bound: harness.EventTimeout,
+	})
+	if pendingDial.Answer.Kind != "dialed" || pendingDial.Answer.Token == "" {
+		t.Fatalf("the pending dial answered %q (%s) with token %q, want dialed with a token",
+			pendingDial.Answer.Kind, pendingDial.Answer.Reason, pendingDial.Answer.Token)
+	}
+	pendingEndpoint := relayWebSocketEndpoint(t, pendingDial.Answer.Endpoints)
+	stream := rc.c.RelayClientOpen(t, "hostA", harness.RelayClientLegSpec{
+		Identity: "revoke18stream", Addr: rn.Address(), Kind: "register", APIKey: key, Bound: harness.EventTimeout,
+	})
+	if stream.Answer.Kind != "registered" {
+		t.Fatalf("the observing registration answered %q (%s), want registered", stream.Answer.Kind, stream.Answer.Reason)
+	}
+
 	revoke := rn.Command(t, "key", "revoke", rc.keyID(t, "relay1", "alice"))
 	if revoke.ExitCode != 0 {
 		t.Fatalf("peers relay key revoke: exit code %d: %s%s", revoke.ExitCode, revoke.Stdout, revoke.Stderr)
+	}
+
+	// The registration under the revoked key learns of it on its event stream and
+	// is closed before the revoke command returns: the command waits for the relay
+	// to adopt the revocation, by which point the relay has sent key_invalid and
+	// closed the stream. Only a very short upper bound allows for the event's
+	// delivery over the local socket.
+	harness.Eventually(t, 2*time.Second, "the registration under the revoked key to receive key_invalid and close when the command returns", func() (bool, string) {
+		events := rc.c.RelayClientEvents(t, "hostA", stream.Leg)
+		keyInvalid := false
+		for _, event := range events.Events {
+			if event.Kind == "key_invalid" {
+				keyInvalid = true
+			}
+		}
+		return keyInvalid && events.Closed, fmt.Sprintf("closed=%t events=%+v", events.Closed, events.Events)
+	})
+	pending := openDataplaneConnect(t, rc.c, "hostA", pendingEndpoint, pendingDial.Answer.Token)
+	if pending.Answer.Kind != "refused" {
+		t.Errorf("a data connection with a token issued before the revocation answered %q (%s), want refused",
+			pending.Answer.Kind, pending.Answer.Reason)
 	}
 
 	for _, node := range []string{"hostA", "hostB"} {

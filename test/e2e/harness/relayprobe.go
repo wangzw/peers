@@ -51,9 +51,6 @@ type RelayProbeResult struct {
 	HandshakeErr string
 	// ALPN is the negotiated ALPN protocol.
 	ALPN string
-	// Fingerprint is a version 1 field that relay protocol version 2 leaves
-	// empty: the probe verifies the relay and pins nothing.
-	Fingerprint string
 	// LeafSelfSigned reports whether the leaf is self-issued and carries a
 	// valid signature by its own key.
 	LeafSelfSigned bool
