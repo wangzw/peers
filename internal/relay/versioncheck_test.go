@@ -485,8 +485,23 @@ func TestVersionCheckTurnedOffByTheFirstWatchAdoption(t *testing.T) {
 		cfg := prog.cfg.Load()
 		return cfg != nil && !cfg.updateCheck
 	})
+	// update.check false hides the stored version through Enabled alone, so
+	// turning it back on proves the adoption cleared it: a cleared version stays
+	// absent until a new check runs, while one left in place reappears without a
+	// lookup.
+	if err := os.WriteFile(configPath, []byte(relayConfigBody(testCanonical, "off", "127.0.0.1:0", "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "the second adoption to apply update.check true", func() bool {
+		cfg := prog.cfg.Load()
+		return cfg != nil && cfg.updateCheck
+	})
+	reEnabledAt := time.Now()
+	waitFor(t, 15*time.Second, "the status record rewritten after the check was turned back on", func() bool {
+		return readStatusNoFail(paths.StatusFile).UpdatedAt.After(reEnabledAt)
+	})
 	if got := readStatusNoFail(paths.StatusFile).AvailableVersion; got != "" {
-		t.Errorf("available_version = %q, want empty after update.check false was adopted", got)
+		t.Errorf("available_version = %q after update.check was turned back on, want empty until the next check", got)
 	}
 	run.stop(t)
 }

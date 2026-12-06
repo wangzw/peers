@@ -69,8 +69,8 @@ func exerciseRelayService(t *testing.T) {
 		fmt.Sprintf("relay service installed (%s level, not started)", level),
 		relayConfigPath() + " (generated)",
 		relayUsersPath() + " (generated)",
-		"The relay service was not started: " + relayConfigPath() + " names no certificate file and key file.",
-		"Set relay.tls_cert_file and relay.tls_key_file there, then run peers service start --relay.",
+		"The relay service was not started: " + relayConfigPath() + " does not set relay.address.",
+		"Set relay.address there to the host:port Brokers use to reach this relay, then run peers service start --relay.",
 	} {
 		if !strings.Contains(installed.Stdout, want) {
 			t.Errorf("the install output does not contain %q:\n%s", want, installed.Stdout)

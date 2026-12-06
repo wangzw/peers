@@ -15,7 +15,7 @@ A definition names the binary it starts, and the binary's format decides what a 
 ## Responsibilities
 
 - Determine the level of a service-management command from the effective user id of the process that runs it: 0 is the system level, any other is that account's user level (`REQ-broker-config-096`, `REQ-broker-config-088`, `REQ-broker-config-115`, `REQ-broker-config-118`, `REQ-broker-config-119`).
-- Install the Broker service or, with `--relay`, the relay service at that level: generate the kind's configuration file and, for the relay, its users and keys file when absent, create the kind's data directory, check the kind's listen address, write and register the definition, start the service and wait until it is ready; install the relay service without starting it when its configuration names no certificate file or no key file, and state what to set and how to start it (`REQ-broker-config-040`, `REQ-broker-config-050`, `REQ-broker-config-063`, `REQ-broker-config-064`, `REQ-broker-config-080`, `REQ-broker-config-090`, `REQ-broker-config-103`, `REQ-broker-config-123`).
+- Install the Broker service or, with `--relay`, the relay service at that level: generate the kind's configuration file and, for the relay, its users and keys file when absent, create the kind's data directory, check the kind's listen address, write and register the definition, start the service and wait until it is ready; install the relay service without starting it when its configuration does not set `relay.address`, and state what to set and how to start it (`REQ-broker-config-040`, `REQ-broker-config-050`, `REQ-broker-config-063`, `REQ-broker-config-064`, `REQ-broker-config-080`, `REQ-broker-config-090`, `REQ-broker-config-103`, `REQ-broker-config-123`).
 - Generate the Broker configuration file of the level without installing a service, for an installation by the install script that registers none: created exclusively from `config.Template`, owned by the account that runs the command, mode `0600` at both levels, in a directory created with `0700` (user) or `0755` (system); an existing file is left unchanged (`REQ-broker-config-131`).
 - At the system level, provide the admin group when installing the Broker service and make it the group of a newly generated Broker configuration file; installing the relay service creates no group and grants none on the relay's files ([ADR-admin-group](../../adr/adr-admin-group.md), `REQ-broker-config-043`, `REQ-broker-config-124`, `REQ-relay-062`, `REQ-relay-063`).
 - Start, stop and restart one service of the level, and remove it, reporting the kind and level acted on; fail with a `sudo` hint when the caller's user level has no such service and the system level has one (`REQ-broker-config-055`, `REQ-broker-config-081`, `REQ-broker-config-082`, `REQ-broker-config-100`, `REQ-broker-config-101`, `REQ-broker-config-102`, `REQ-broker-config-104`, `REQ-broker-config-105`, `REQ-broker-config-107`, `REQ-broker-config-116`, `REQ-broker-config-117`).
@@ -84,17 +84,25 @@ type Options struct {
     Exe   string // the binary the definition will start, symbolic links resolved
     // Injected by cmd/peers; the module imports neither broker nor relay.
     Ready  func(ctx context.Context, mainPID int) (ReadyState, error) // ReadyState{Ready, Degraded}; Broker: local socket answers from mainPID, then Status; relay: status record names mainPID
-    Relay  RelayHooks                                                 // the relay module's paths, templates, certificate check and status reader
+    Relay  RelayHooks                                                 // the relay module's paths, templates, address check and status readers
     ...                                                               // command runner, filesystem root and clocks for tests
 }
 
 type RelayHooks struct {
-    Paths            func(euid int) RelayPaths      // relay.PathsFor
-    ConfigTemplate   func() []byte                  // relay.ConfigTemplate
-    UsersTemplate    func() []byte                  // relayusers.Template
-    CertificateNamed func(configFile string) (bool, error) // LoadConfig(...).CertificateNamed()
-    Listen           func(configFile string) (string, error) // the effective relay.listen
-    ReadStatus       func(statusFile string) (RelayStatus, error)
+    Paths          func(euid int) RelayPaths                // relay.PathsFor
+    ConfigTemplate func() []byte                            // relay.ConfigTemplate
+    UsersTemplate  func() []byte                            // relayusers.Template
+    AddressSet     func(configFile string) (bool, error)    // whether the file sets relay.address; an error only when the file cannot be read or does not parse
+    Listen         func(configFile string) (string, error)  // the effective relay.listen
+    ReadStatus     func(statusFile string) (RelayStatus, error)
+    V1StatusFiles  func(level Level) []V1StatusFile         // the status record paths a relay of protocol version 1, or one holding under a version 1 definition, writes at the level
+}
+
+// V1StatusFile is a status record path such a relay writes and the reader of
+// the record at it.
+type V1StatusFile struct {
+    Path string                                 // the record's path
+    Read func(path string) (RelayStatus, error) // reads the record at path with that path's owner rule
 }
 
 // BrokerReady builds the Broker's readiness probe from its socket peer check and
@@ -155,17 +163,17 @@ The update procedure of the binary being replaced runs the new binary's hidden s
 
 ## Dependencies
 
-`service` references `config` (paths, the runtime directory rule, the Broker configuration template and `broker.listen`), `accountdb` for group lookups ([ADR-account-database-source](../../adr/adr-account-database-source.md)) and `procsig` to test whether a process id is alive. `DefaultOptions` and the user-level `PostUpdateOptions` take the account's home directory from `config.HomeDir`, the account database entry of the real uid with `$HOME` as the fallback. It references neither `broker` nor `relay`: `cmd/peers` injects the readiness probes and the relay module's paths, templates, certificate check and status reader. An import of `relay` would close a cycle, since `relay` and `broker` use the version checker of `update` and `update` uses `service`. It is referenced by `cmd/peers` and `update`. The direction keeps the service package below every process it manages and satisfies the architecture's bottom-up dependency rule. The service managers are reached only through their command-line tools, `systemctl` and `launchctl`.
+`service` references `config` (paths, the runtime directory rule, the Broker configuration template and `broker.listen`), `accountdb` for group lookups ([ADR-account-database-source](../../adr/adr-account-database-source.md)) and `procsig` to test whether a process id is alive. `DefaultOptions` and the user-level `PostUpdateOptions` take the account's home directory from `config.HomeDir`, the account database entry of the real uid with `$HOME` as the fallback. It references neither `broker` nor `relay`: `cmd/peers` injects the readiness probes and the relay module's paths, templates, address check and status readers. An import of `relay` would close a cycle, since `relay` and `broker` use the version checker of `update` and `update` uses `service`. It is referenced by `cmd/peers` and `update`. The direction keeps the service package below every process it manages and satisfies the architecture's bottom-up dependency rule. The service managers are reached only through their command-line tools, `systemctl` and `launchctl`.
 
 ## UML Diagrams
 
-The state diagram shows one service slot, one kind at one level, as the service manager sees it. Every transition is a command of this module except boot or login, where the service manager starts every enabled Linux unit and every plist launchd finds in its directories. `install` of the relay service without a certificate configured leads to `disabled`, a definition the service manager knows but does not start at boot or login; `start` enables before it starts, so it leaves `disabled` for `running`. `stop` keeps the service enabled, so a stopped service starts again at the next boot or login. An update changes no state in this diagram: a running service is restarted and stays running, a stopped or disabled one stays as it is.
+The state diagram shows one service slot, one kind at one level, as the service manager sees it. Every transition is a command of this module except boot or login, where the service manager starts every enabled Linux unit and every plist launchd finds in its directories. `install` of the relay service without `relay.address` set leads to `disabled`, a definition the service manager knows but does not start at boot or login; `start` enables before it starts, so it leaves `disabled` for `running`. `stop` keeps the service enabled, so a stopped service starts again at the next boot or login. An update changes no state in this diagram: a running service is restarted and stays running, a stopped or disabled one stays as it is.
 
 ```mermaid
 stateDiagram-v2
     [*] --> NotInstalled
     NotInstalled --> Running: install
-    NotInstalled --> Disabled: install --relay without certificate
+    NotInstalled --> Disabled: install --relay without relay.address
     Disabled --> Running: start
     Running --> Stopped: stop
     Stopped --> Running: start, restart, boot or login
@@ -227,7 +235,7 @@ The state of a service slot is computed on demand from the definition file and t
 | State | What it means | What the service manager is doing | Mental image |
 |---|---|---|---|
 | not installed | No definition file exists and the service manager neither loads nor enables one under the kind's name | Nothing | An empty slot |
-| disabled | A definition is registered but not enabled: the relay service installed before a certificate was configured, or a service whose install failed after registration | Keeping the definition without starting it, also at boot or login | A plugged-in machine with its switch taped off |
+| disabled | A definition is registered but not enabled: the relay service installed while its configuration did not set `relay.address`, or a service whose install failed after registration | Keeping the definition without starting it, also at boot or login | A plugged-in machine with its switch taped off |
 | stopped | A definition is registered and enabled, no process runs | Waiting for the next boot or login, or a `start` | A machine switched off at the wall but set to come on in the morning |
 | running | The service manager reports a main process id for the service | Supervising the process and restarting it if it exits | A machine running under a watchman |
 
@@ -241,18 +249,18 @@ Readiness is a property of `running`, checked by the injected probe: the Broker 
 
 ### Worked Example
 
-Account `alice` on a Linux host has nothing installed. She installs a user-level relay service, configures a certificate and starts it.
+Account `alice` on a Linux host has nothing installed. She installs a user-level relay service, sets `relay.address` and starts it.
 
 | Step | Command or event | On disk | Service manager |
 |---|---|---|---|
-| 1 | `peers service install --relay` as `alice` | `~/.peers/relay.yaml` and `~/.peers/relay-users.yaml` generated (`0600`, owned by `alice`, no certificate named), `~/.peers/relay/` created (`0700`), `~/.config/systemd/user/peers-relay.service` written with `ExecStart=/home/alice/.local/bin/peers service run --relay` | `daemon-reload`; unit known, not enabled, not started: disabled |
-| 2 | `alice` sets `relay.tls_cert_file` and `relay.tls_key_file` in `~/.peers/relay.yaml` | `relay.yaml` names the files | Unchanged |
+| 1 | `peers service install --relay` as `alice` | `~/.peers/relay.yaml` and `~/.peers/relay-users.yaml` generated (`0600`, owned by `alice`, no `relay.address` set), `~/.peers/relay/` created (`0700`), `~/.config/systemd/user/peers-relay.service` written with `ExecStart=/home/alice/.local/bin/peers service run --relay` | `daemon-reload`; unit known, not enabled, not started: disabled |
+| 2 | `alice` sets `relay.address` in `~/.peers/relay.yaml` | `relay.yaml` sets `relay.address` | Unchanged |
 | 3 | `peers service start --relay` | — | `systemctl --user enable peers-relay.service`, then `start`; main process id 4242 |
 | 4 | The relay binds `:17444` and writes its status record | `relay-status.json` with `pid` 4242 in `alice`'s runtime directory | Running |
 | 5 | The start command reads the record, finds `pid` 4242 equal to the main process id, prints `The user-level relay service has started.` | Unchanged | Running |
 | 6 | `sudo peers service install` by `alice` | `/etc/peers/config.yaml` generated, group `peers`, mode `0660`; `/etc/systemd/system/peers.service` written | System Broker running; `alice`'s relay untouched |
 
-Step 1 prints the relay summary, whose first line ends in `not started)`, and closes with `The relay service was not started: /home/alice/.peers/relay.yaml names no certificate file and key file.` and `Set relay.tls_cert_file and relay.tls_key_file there, then run peers service start --relay.`. At step 6 `sudo` makes the command act on the system level, so the relay slot of `alice`'s user level and the Broker slot of the system level are separate.
+Step 1 prints the relay summary, whose first line ends in `not started)`, and closes with `The relay service was not started: /home/alice/.peers/relay.yaml does not set relay.address.` and `Set relay.address there to the host:port Brokers use to reach this relay, then run peers service start --relay.`. At step 6 `sudo` makes the command act on the system level, so the relay slot of `alice`'s user level and the Broker slot of the system level are separate.
 
 ### Installing a Service
 
@@ -260,17 +268,17 @@ Common to both kinds, in order:
 
 1. Determine the level from the effective user id and the kind from `--relay`. Resolve the symbolic links of the running binary; refuse a binary under the temporary directory. Check no owner or write permission of the binary or its directories ([ADR-system-install-without-ownership-check](../../adr/adr-system-install-without-ownership-check.md)).
 2. Generate missing files, each created exclusively and left unchanged when it exists: the Broker writes its configuration from `config.Template` (system: root, the admin group, `0660`; user: the account, `0600`) (`REQ-broker-config-040`); the relay writes its configuration and its users and keys file from the relay module's templates (system: root, `0600`; user: the account, `0600`) and creates its data directory with `0700`.
-3. Precheck the kind's listen address, `broker.listen` or `relay.listen` (default `:17444`), by binding and releasing it. When the address is occupied, identify the occupant: only when the service manager's main process id for this slot equals the occupant's process id is it this service (a reinstall), which is stopped and waited for until the address is free, at most 20 seconds; any other occupant fails the installation with the address, `already in use`, the configuration file and the key, and registers nothing (`REQ-broker-config-103`).
+3. Precheck the kind's listen address, `broker.listen` or `relay.listen` (whose default follows `relay.tls`: `:17444` with `self_signed` and `127.0.0.1:17444` with `off`), by binding and releasing it; a relay whose configuration does not set `relay.address` is not prechecked, because it does not start. When the address is occupied, identify the occupant: only when the service manager's main process id for this slot equals the occupant's process id is it this service (a reinstall), which is stopped and waited for until the address is free, at most 20 seconds; any other occupant fails the installation with the address, `already in use`, the configuration file and the key, and registers nothing (`REQ-broker-config-103`).
 4. Write the definition and register it with the service manager (below per platform).
-5. Decide whether to start. The Broker service always starts. The relay service starts only when its configuration names both `relay.tls_cert_file` and `relay.tls_key_file`; otherwise the definition stays registered and disabled, a running relay service of the slot is stopped and disabled, and the summary closes with the two lines of the Worked Example (`REQ-broker-config-123`).
+5. Decide whether to start. The Broker service always starts. The relay service starts only when its configuration sets `relay.address`, which it asks through the `AddressSet` hook; otherwise the definition stays registered and disabled, a running relay service of the slot is stopped and disabled, and the summary closes with the two lines of the Worked Example (`REQ-broker-config-123`).
 6. Wait for readiness with the injected probe, at most 20 seconds (`readyBound`), covering the service's startup and launchd's 10-second throttle. For the Broker, a degraded run keeps the service installed and running and exits 3 (`REQ-broker-config-064`).
 7. Print the summary.
 
 A readiness timeout fails the installation; the error names the run log and folds in the `error` field of the last `startup_failed` record the service wrote after this installation began (Linux: `journalctl --since` bounds the query, then record times are compared; macOS: record times in the log file are compared). Without such a record it gives the service manager's state and last exit status (`systemctl show -p ActiveState -p SubState -p ExecMainStatus`, or `state` and `last exit code` of `launchctl print`) (`REQ-broker-config-049`). The relay writes the same `startup_failed` record with an `error` field to its run log.
 
-On Linux, step 4 writes the unit only after the precheck passes, then runs `daemon-reload`, `enable` and `restart` (with `--user` at the user level); `restart` starts a stopped service and swaps in the new binary on a reinstall. A relay installed without a certificate gets `daemon-reload` only.
+On Linux, step 4 writes the unit only after the precheck passes, then runs `daemon-reload`, `enable` and `restart` (with `--user` at the user level); `restart` starts a stopped service and swaps in the new binary on a reinstall. A relay installed without `relay.address` gets `daemon-reload` only.
 
-On macOS, the user level uses only the `gui/<uid>` domain, and when that domain does not exist the installation fails before writing the plist, saying that a user service is installed in a graphical login session and a host without one uses `sudo`. The plist is written before the precheck, because a reinstall uses the same file to unload and reload. Whether the label is loaded is read with `launchctl print <domain>/<label>` before any change. After the precheck, `launchctl bootout <domain>/<label>` runs once; exit status 3 (not loaded) is ignored and any other error fails. The installation then polls `launchctl print` every 100 milliseconds until it reports the service gone, which only exit status 113 or the output `Could not find service` mean; when the address belonged to this service it keeps polling the address until it can be bound, the unload wait and the address wait sharing one 20-second limit. It then runs `launchctl enable <domain>/<label>` and `launchctl bootstrap <domain> <plist>`, retrying a bootstrap that exits 5 (it raced the teardown) every 200 milliseconds within its own 10-second limit (`bootstrapRetryBound`). The worst case is 50 seconds: unload and address wait, bootstrap retry, readiness. A relay installed without a certificate gets the plist written and `launchctl disable <domain>/<label>`, with no bootstrap, so launchd does not start it at the next login or boot either.
+On macOS, the user level uses only the `gui/<uid>` domain, and when that domain does not exist the installation fails before writing the plist, saying that a user service is installed in a graphical login session and a host without one uses `sudo`. The plist is written before the precheck, because a reinstall uses the same file to unload and reload. Whether the label is loaded is read with `launchctl print <domain>/<label>` before any change. After the precheck, `launchctl bootout <domain>/<label>` runs once; exit status 3 (not loaded) is ignored and any other error fails. The installation then polls `launchctl print` every 100 milliseconds until it reports the service gone, which only exit status 113 or the output `Could not find service` mean; when the address belonged to this service it keeps polling the address until it can be bound, the unload wait and the address wait sharing one 20-second limit. It then runs `launchctl enable <domain>/<label>` and `launchctl bootstrap <domain> <plist>`, retrying a bootstrap that exits 5 (it raced the teardown) every 200 milliseconds within its own 10-second limit (`bootstrapRetryBound`). The worst case is 50 seconds: unload and address wait, bootstrap retry, readiness. A relay installed without `relay.address` gets the plist written and `launchctl disable <domain>/<label>`, with no bootstrap, so launchd does not start it at the next login or boot either.
 
 A failure after the definition was written or enabled leaves nothing that starts at boot or login: Linux runs `systemctl disable --now`; on macOS a plist created by this run is deleted, and one that existed before is kept with `bootout` and `launchctl disable`. The error says whether a service that was running was stopped and gives the command that restores it (`launchctl enable` then `bootstrap`, or `service install` again). Configuration files and the Linux unit file are kept. A precheck failure on macOS deletes only a plist created by this run; on Linux it happens before the unit is written. When the occupant of the address is not this service, the installed service keeps running in its original state.
 
@@ -346,7 +354,7 @@ Completions and man pages. The script writes the fish completion only when fish 
 | `stop` | `systemctl [--user] stop <unit>` | `launchctl bootout <domain>/<label>`, then wait until launchd reports it unloaded |
 | `restart` | `systemctl [--user] restart <unit>` | `bootout`, wait until unloaded (exit 3 ignored when not loaded), `enable`, `bootstrap` |
 
-`start` enables because a relay installed without a certificate, and a service whose install failed, are disabled. `stop` does not disable. A macOS `restart` rereads the plist, so a rewritten definition takes effect, and a `restart` never uses `kickstart -k`, which restarts with the definition already loaded. After `start` and `restart` the command waits for readiness as installation does and, for the Broker, reports a degraded run with exit 3 (`REQ-broker-config-102`). A relay that does not become ready within 20 seconds fails the command with the reason from its run log.
+`start` enables because a relay installed without `relay.address`, and a service whose install failed, are disabled. `stop` does not disable. A macOS `restart` rereads the plist, so a rewritten definition takes effect, and a `restart` never uses `kickstart -k`, which restarts with the definition already loaded. After `start` and `restart` the command waits for readiness as installation does and, for the Broker, reports a degraded run with exit 3 (`REQ-broker-config-102`). A relay that does not become ready within 20 seconds fails the command with the reason from its run log.
 
 `RestartPossible` reports whether this process can restart the service of the level. It runs no command on a platform other than macOS or at the system level. At the user level on macOS it runs `launchctl managername`, which prints `Aqua` in a graphical login session, and returns an error naming the kind it found and the reason unless the kind is `Aqua`; an update asks it before changing anything.
 
@@ -442,7 +450,7 @@ The module keeps no state between commands; concurrent commands on the same slot
 | `start` enabling a disabled service on Linux | Implemented | `internal/service/control.go` `Start` |
 | Broker service removal | Implemented | `internal/service/uninstall.go` `Uninstall` |
 | Installed query, definition binary, main process id | Implemented | `internal/service/installed.go` `Installed`, `internal/service/remove.go` `ServiceBinary`, `internal/service/mainpid.go` `MainPID` |
-| Relay service kind: definitions, install, install without certificate, control, removal | Implemented | `internal/service/units.go` (relay renderers), `internal/service/install_relay.go`, `internal/service/control.go`, `cmd/peers/service_cmd.go` |
+| Relay service kind: definitions, install, install without `relay.address`, control, removal | Implemented | `internal/service/units.go` (relay renderers), `internal/service/install_relay.go`, `internal/service/control.go`, `cmd/peers/service_cmd.go` |
 | `peers service status --relay` | Implemented | `internal/service/relay.go` `DescribeRelay`, `cmd/peers/relay_status_cmd.go` |
 | Not-installed errors with the `sudo` hint for `remove`, shared removal wording, level in output | Implemented | `internal/service` `NotInstalledError`, `cmd/peers/service_cmd.go`, `cmd/peers/uninstall_cmd.go` |
 | Post-update step without arguments, rewriting every installed definition of the level | Implemented | `internal/service/postupdate.go` `RewriteDefinitions` |

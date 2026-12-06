@@ -306,10 +306,17 @@ func loadConfigForWatch(path string, rule fileRule) (Config, string, error) {
 func (w *configWatcher) applyConfig() {
 	cfg, digest, err := loadConfigForWatch(w.paths.ConfigFile, w.rule)
 	if err != nil {
-		w.log.Error("relay: configuration file not adopted", "file", w.paths.ConfigFile, "error", err)
-		w.prog.setConfigError(err.Error())
+		reason := err.Error()
+		// The digest comparison sees the same failure on its next tick, so both
+		// paths share compareErr and the failure is logged once.
+		if reason != w.compareErr {
+			w.log.Error("relay: configuration file not adopted", "file", w.paths.ConfigFile, "error", err)
+			w.compareErr = reason
+		}
+		w.prog.setConfigError(reason)
 		return
 	}
+	w.compareErr = ""
 	w.adopt(cfg, digest)
 }
 
