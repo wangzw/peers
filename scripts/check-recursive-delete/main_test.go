@@ -1306,3 +1306,89 @@ func TestMakefilePrivateVariableName(t *testing.T) {
 		t.Errorf("findings = %v, want exactly one on each of lines 1 and 2", got)
 	}
 }
+
+func TestMakefileVariableNamedDefine(t *testing.T) {
+	const text = "export define = rm -rf $(D)\n" +
+		"override define := rm -rf $(D)\n" +
+		"private define = rm -rf $(D)\n" +
+		"export define = rm -rf /fixed\n"
+	got, err := scanMakefile("Makefile", []byte(text))
+	if err != nil {
+		t.Fatalf("scanMakefile: %v", err)
+	}
+	byLine := map[int]string{}
+	for _, f := range got {
+		byLine[f.line] = f.reason
+	}
+	for _, line := range []int{1, 2, 3} {
+		if byLine[line] != "variable" {
+			t.Errorf("line %d: reason = %q, want variable (findings: %v)", line, byLine[line], got)
+		}
+	}
+	if len(got) != 3 {
+		t.Errorf("findings = %v, want one on each of lines 1, 2 and 3", got)
+	}
+}
+
+func TestDockerfileEvenBackslashContinuation(t *testing.T) {
+	for _, slashes := range []string{`\\`, `\\\\`} {
+		doc := "FROM debian\n" +
+			"RUN rm -rf /fixed" + slashes + "\n" +
+			"    \"$X\"\n"
+		got, err := scanDockerfile("Dockerfile", []byte(doc))
+		if err != nil {
+			t.Fatalf("%s: scanDockerfile: %v", slashes, err)
+		}
+		if len(got) != 1 || got[0].line != 3 || got[0].reason != "variable" {
+			t.Errorf("%s: findings = %v, want exactly one variable on line 3", slashes, got)
+		}
+	}
+	const clean = "FROM debian\n" +
+		"RUN rm -rf /fixed\\\\\n" +
+		"    /fixed2\n"
+	got, err := scanDockerfile("Dockerfile", []byte(clean))
+	if err != nil {
+		t.Fatalf("fixed continuation: scanDockerfile: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("a fixed path after an even-backslash continuation produced %v, want no finding", got)
+	}
+}
+
+func TestHeredocOperatorSplitByContinuation(t *testing.T) {
+	cases := []struct {
+		name   string
+		first  string
+		second string
+	}{
+		{"operator after the <<", `cat <<\`, "EOF"},
+		{"space before the continuation", `cat << \`, "EOF"},
+		{"the two < split by a continuation", `cat <\`, "<EOF"},
+	}
+	for _, tc := range cases {
+		parts := []physLine{
+			{line: 1, text: tc.first},
+			{line: 2, text: tc.second},
+			{line: 3, text: "it's done"},
+			{line: 4, text: "EOF"},
+			{line: 5, text: `rm -rf "$x"`},
+		}
+		got := analyzeShellParts("x.sh", parts)
+		if len(got) != 1 || got[0].line != 5 || got[0].reason != "variable" {
+			t.Errorf("%s: findings = %v, want exactly one variable on line 5", tc.name, got)
+		}
+	}
+}
+
+func TestMakefileDefineDirectiveWithOperator(t *testing.T) {
+	for _, head := range []string{"define clean =", "define clean :="} {
+		text := head + "\nrm -rf $(1)\nendef\n"
+		got, err := scanMakefile("Makefile", []byte(text))
+		if err != nil {
+			t.Fatalf("%s: scanMakefile: %v", head, err)
+		}
+		if len(got) != 1 || got[0].line != 2 || got[0].reason != "variable" {
+			t.Errorf("%s: findings = %v, want exactly one variable on line 2", head, got)
+		}
+	}
+}

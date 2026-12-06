@@ -316,43 +316,67 @@ type heredocSpec struct {
 	quoted    bool
 }
 
+// skipLineContinuations returns the index of the first character at or after
+// pos that is not part of a backslash-newline continuation. A backslash the
+// shell treats as an escape character has an even number of backslashes before
+// it; one preceded by an odd number is itself escaped and does not continue
+// the line.
+func skipLineContinuations(text string, pos int) int {
+	for pos+1 < len(text) && text[pos] == '\\' && text[pos+1] == '\n' && !escapedAt(text, pos) {
+		pos += 2
+	}
+	return pos
+}
+
 // heredocOperatorAt reports whether the '<' at text[i] begins a here-document
 // operator and parses it. Only exactly two '<' in a row start one, so the last
 // two of '<<<' and the second '<' of a pair do not; a '<' escaped by a
-// backslash is literal and does not join the run. A << inside arithmetic text
-// is a shift, not a here-document.
+// backslash is literal and does not join the run. A backslash-newline is a
+// line continuation the shell removes before parsing, so it may stand between
+// the two '<' or between the operator and its delimiter. A << inside
+// arithmetic text is a shift, not a here-document.
 func heredocOperatorAt(text string, i int, arith bool) (heredocSpec, int, bool) {
-	if arith || text[i] != '<' || i+1 >= len(text) || text[i+1] != '<' {
+	if arith || text[i] != '<' {
+		return heredocSpec{}, 0, false
+	}
+	second := skipLineContinuations(text, i+1)
+	if second >= len(text) || text[second] != '<' {
 		return heredocSpec{}, 0, false
 	}
 	if i > 0 && text[i-1] == '<' && !escapedAt(text, i-1) {
 		return heredocSpec{}, 0, false
 	}
-	if i+2 < len(text) && text[i+2] == '<' {
+	if after := skipLineContinuations(text, second+1); after < len(text) && text[after] == '<' {
 		return heredocSpec{}, 0, false
 	}
-	return parseHeredocOperator(text, i)
+	return parseHeredocOperator(text, second)
 }
 
-// parseHeredocOperator reads the here-document operator whose << is at text[i],
-// a position the tokenizer has decided is command text. It returns the
-// delimiter, whether <<- strips tabs, and the index just past the delimiter.
-// ok is false for a << with no delimiter, which is not a here-document.
-func parseHeredocOperator(text string, i int) (heredocSpec, int, bool) {
+// parseHeredocOperator reads the here-document operator whose second '<' is at
+// text[second], a position the tokenizer has decided is command text. It
+// returns the delimiter, whether <<- strips tabs, and the index just past the
+// delimiter. A backslash-newline anywhere in the operator is skipped, while a
+// backslash before any other character quotes the delimiter. ok is false for a
+// << with no delimiter, which is not a here-document.
+func parseHeredocOperator(text string, second int) (heredocSpec, int, bool) {
 	var spec heredocSpec
-	j := i + 2
+	j := skipLineContinuations(text, second+1)
 	if j < len(text) && text[j] == '-' {
 		spec.stripTabs = true
 		j++
 	}
-	for j < len(text) && (text[j] == ' ' || text[j] == '\t') {
+	for {
+		j = skipLineContinuations(text, j)
+		if j >= len(text) || (text[j] != ' ' && text[j] != '\t') {
+			break
+		}
 		j++
 	}
 	var quote byte
 	if j < len(text) && (text[j] == '\'' || text[j] == '"') {
 		quote = text[j]
 		j++
-	} else if j < len(text) && text[j] == '\\' {
+	} else if j+1 < len(text) && text[j] == '\\' && text[j+1] != '\n' {
 		// A backslash quotes the delimiter and turns off expansion, as a
 		// quoted delimiter does; it has no closing character.
 		quote = '\\'
@@ -1359,7 +1383,9 @@ func scanMakefile(rel string, data []byte) ([]finding, error) {
 }
 
 // makeDefines reports whether line opens a define body, behind the override,
-// export and private modifiers in any order.
+// export and private modifiers in any order. A variable named define is an
+// assignment, not a body: the directive must not be followed by an assignment
+// operator.
 func makeDefines(line string) bool {
 	s := strings.TrimSpace(line)
 	for {
@@ -1369,7 +1395,11 @@ func makeDefines(line string) bool {
 		}
 		s = rest
 	}
-	return s == "define" || strings.HasPrefix(s, "define ")
+	if s != "define" && !strings.HasPrefix(s, "define ") {
+		return false
+	}
+	_, _, isAssignment := assignmentOp(s)
+	return !isAssignment
 }
 
 // cutMakeModifier removes one leading make modifier. rest is trimmed and ok is
@@ -1814,7 +1844,33 @@ func analyzeDockerBody(rel string, ins dockerInstruction) []finding {
 			return analyzeCommands(rel, [][]shellWord{words})
 		}
 	}
-	return analyzeShellParts(rel, parts)
+	return analyzeCommands(rel, dockerShellCommands(parts))
+}
+
+// dockerShellCommands tokenizes an instruction as Docker joins it. A line whose
+// last character is the escape character continues onto the next line whatever
+// the number of backslashes, and that one character is dropped; the next line
+// follows directly. Shell's own backslash-newline rule does not decide this, so
+// an even number of trailing backslashes still continues the instruction.
+func dockerShellCommands(parts []physLine) [][]shellWord {
+	var text strings.Builder
+	var lineOf []int
+	for _, part := range parts {
+		body := strings.TrimRight(part.text, " \t\r")
+		cont := strings.HasSuffix(body, "\\")
+		if cont {
+			body = strings.TrimSuffix(body, "\\")
+		}
+		text.WriteString(body)
+		for range len(body) {
+			lineOf = append(lineOf, part.line)
+		}
+		if !cont {
+			text.WriteByte('\n')
+			lineOf = append(lineOf, part.line)
+		}
+	}
+	return tokenizeShell(text.String(), lineOf)
 }
 
 // skipDockerFlags removes leading Dockerfile instruction flags such as
