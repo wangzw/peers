@@ -283,11 +283,11 @@ peers <version> relay service installed (<level> level, starts at <login|boot> |
   uninstall:   [sudo ]peers uninstall
 ```
 
-`users:` 一行是中继的用户及密钥文件。只有中继配置文件同时给出 `relay.tls_cert_file` 与 `relay.tls_key_file` 时，中继服务才会启动；缺少这两项时，安装照常写入并注册服务定义，但保持禁用，汇总第一行以 `not started)` 结尾，命令输出下面两行并以退出码 0 结束：
+`users:` 一行是中继的用户及密钥文件。只有中继配置文件设置了 `relay.address` 时，中继服务才会启动；没有设置时，安装照常写入并注册服务定义，但保持禁用，汇总第一行以 `not started)` 结尾，命令输出下面两行并以退出码 0 结束：
 
 ```
-The relay service was not started: <config path> names no certificate file and key file.
-Set relay.tls_cert_file and relay.tls_key_file there, then run [sudo ]peers service start --relay.
+The relay service was not started: <config path> does not set relay.address.
+Set relay.address there to the host:port Brokers use to reach this relay, then run [sudo ]peers service start --relay.
 ```
 
 如果这一级别已有 Broker 正在应答，而且不是这个服务启动的，安装会失败，并提示先停掉那个 Broker。

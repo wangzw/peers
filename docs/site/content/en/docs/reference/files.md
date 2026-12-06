@@ -69,10 +69,13 @@ The relay service keeps its own files, with no path shared with the Broker servi
 | Configuration file | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | The account that runs the user-level relay, or root at the system level; `0600`. |
 | Users and keys file | `~/.peers/relay-users.yaml` | `/etc/peers/relay-users.yaml` | As the configuration file. |
 | Data directory | `~/.peers/relay/` | `/var/lib/peers/relay/` | As the configuration file; `0700`. |
+| Generated certificate | `<data dir>/tls/cert.pem` | `<data dir>/tls/cert.pem` | The relay's account; `0600`; `self_signed` mode only. |
+| Generated private key | `<data dir>/tls/key.pem` | `<data dir>/tls/key.pem` | The relay's account; `0600`; `self_signed` mode only. |
+| Dialer tag key | `<data dir>/dialer-tag.key` | `<data dir>/dialer-tag.key` | The relay's account; `0600`; 32 bytes. |
 | Lock file | `<runtime dir>/relay.lock` | `/run/peers/relay.lock` (`/var/run/peers/relay.lock` on macOS) | The service's account; `0600`. |
 | Status record file | `<runtime dir>/relay-status.json` | `/run/peers/relay-status.json` (`/var/run/peers/relay-status.json` on macOS) | The service's account; `0600`. |
 
-`<runtime dir>` is the account's runtime directory as the Broker resolves it: `/tmp/peers-<uid>` or the fallback directory described above. No admin group is created for the relay, and none is given access to its files. The data directory is the service's own; it holds no file the relay needs, and `peers uninstall --purge` removes it with its data.
+`<runtime dir>` is the account's runtime directory as the Broker resolves it: `/tmp/peers-<uid>` or the fallback directory described above. No admin group is created for the relay, and none is given access to its files. The data directory is the service's own: it holds the certificate and key the relay generates in `self_signed` mode and the secret from which it computes dialer tags; `peers uninstall --purge` removes it with its data. Removing `dialer-tag.key` makes the relay compute different dialer tags, so a target Broker sees every dialer as a new one until it learns the new tags.
 
 The lock file allows one relay at a level to run; the running relay holds it and leaves it in place when it exits.
 
@@ -88,19 +91,30 @@ The relay writes the status record file once its listener is bound and removes i
 | `level` | `user` or `system`. |
 | `started_at`, `updated_at` | When the process started; when this record was written. |
 | `listen` | The bound listen address. |
-| `certificate_fingerprint` | The fingerprint of the certificate presented now, as [Relay configuration keys]({{< relref "docs/reference/relay-configuration" >}}#certificate-fingerprint) defines it. |
-| `certificate_not_after` | The certificate's expiry. |
+| `address` | The canonical `relay.address` in force. |
+| `tls` | `off` or `self_signed`. |
+| `self_signed_not_after` | The expiry of the certificate in use; only in `self_signed` mode. |
+| `protocol_versions` | `[2]`. |
 | `users`, `keys` | Relay users, and relay API keys that are not revoked, in the adopted users and keys file. |
 | `users_digest` | The digest of the adopted users and keys file: `sha256:` and the lowercase hexadecimal SHA-256 of its bytes. |
 | `users_watch` | `ok`, or `failed: <reason>` while the relay cannot watch the users and keys file and reads it every 2 seconds. |
 | `users_watch_failed_since` | When watching the users and keys file failed; only while it fails. |
 | `users_checked_at` | The last comparison of the users and keys file's digest. |
 | `users_error` | Why the users and keys file on disk is not adopted; absent while it is. |
+| `config_error` | Why the configuration file on disk is not adopted; absent while it is. |
+| `pending_restart` | The keys whose changed value applies at the next start. |
+| `obsolete_keys` | The obsolete keys the adopted configuration file sets; empty when none. |
+| `connections`, `unauthenticated`, `evictions` | Open connections, unauthenticated connections, evictions that made room for a connection. |
 | `registrations` | Relay registrations held. |
+| `pending_dials` | Dials waiting for a target's answer. |
 | `relayed_connections` | Relayed connections joined and open. |
-| `throttled_connections` | Relayed connections waiting for bandwidth now. |
+| `max_relayed_connections` | The relay-wide limit on relayed connections in force. |
+| `throttled_connections` | Relayed connections waiting for a relay user's bandwidth now. |
+| `relay_throttled_connections` | Relayed connections waiting for the relay-wide bandwidth now. |
+| `bytes_forwarded` | Payload bytes forwarded since the process started. |
+| `warnings` | Each warning's `code` and `message`, the engine's followed by the program's. |
 
-The record carries no user name, key, key id or rendezvous id, and its times are UTC. Each write goes to a temporary file in the same directory, is synced and renamed over the record, so a reader never sees a partial record. The relay rewrites the record when a field other than `updated_at` changes, at most once per second, and at least every 10 seconds; a record whose `updated_at` is more than 30 seconds old is stale.
+The record carries no user name, key, key id, token, rendezvous id or fingerprint, and its times are UTC. The serving relay writes it once its listener is bound; a relay holding without `relay.address` writes it once it takes the lock, and a relay holding as root writes it at `/run/peers/relay-status.json` (`/var/run/peers/relay-status.json` on macOS). Each write goes to a temporary file in the same directory, is synced and renamed over the record, so a reader never sees a partial record. The relay rewrites the record when a field other than `updated_at` changes, at most once per second, and at least every 10 seconds; a record whose `updated_at` is more than 30 seconds old is stale.
 
 ## Service definitions
 

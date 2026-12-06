@@ -75,14 +75,14 @@ peers service install --relay
 
 命令写入单元文件或 plist，在文件不存在时生成中继的配置文件与用户文件（权限 `0600`），并以权限 `0700` 创建中继数据目录，然后检查监听地址是否空闲。中继默认监听端口 `17444`，配置里写了别的地址时以配置为准。[文件与路径]({{< relref "/docs/reference/files" >}}#服务定义)列出服务定义路径与运行日志位置。
 
-中继的配置没有同时写出证书文件和密钥文件时，中继服务不会启动。缺其中任何一个，安装只注册服务、不启动它，并打印：
+中继的配置没有设置 `relay.address` 时，中继服务不会启动。安装只注册服务、不启动它，并打印：
 
 ```
-The relay service was not started: /home/alice/.peers/relay.yaml names no certificate file and key file.
-Set relay.tls_cert_file and relay.tls_key_file there, then run peers service start --relay.
+The relay service was not started: /home/alice/.peers/relay.yaml does not set relay.address.
+Set relay.address there to the host:port Brokers use to reach this relay, then run peers service start --relay.
 ```
 
-在配置文件里设置这两个键，再启动服务。启动、停止、重启和移除中继服务分别用 `peers service start --relay`、`peers service stop --relay`、`peers service restart --relay` 与 `peers service remove --relay`：
+在配置文件里设置 `relay.address`，再启动服务。启动、停止、重启和移除中继服务分别用 `peers service start --relay`、`peers service stop --relay`、`peers service restart --relay` 与 `peers service remove --relay`：
 
 ```sh
 peers service start --relay

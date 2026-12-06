@@ -75,14 +75,14 @@ peers service install --relay
 
 The command writes the unit or plist, generates the relay configuration and users files with mode `0600` and the relay data directory with mode `0700` when they do not exist, and checks that the listen address is free. The relay listens on port `17444` unless its configuration gives another address. [Files and paths]({{< relref "/docs/reference/files" >}}#service-definitions) lists the definition paths and the run log locations.
 
-The relay service does not start until its configuration names a certificate file and a key file. When either is missing, the install registers the service without starting it and prints:
+The relay service does not start until its configuration sets `relay.address`. While it does not, the install registers the service without starting it and prints:
 
 ```
-The relay service was not started: /home/alice/.peers/relay.yaml names no certificate file and key file.
-Set relay.tls_cert_file and relay.tls_key_file there, then run peers service start --relay.
+The relay service was not started: /home/alice/.peers/relay.yaml does not set relay.address.
+Set relay.address there to the host:port Brokers use to reach this relay, then run peers service start --relay.
 ```
 
-Set both keys in the configuration file and start the service. Start, stop, restart and remove the relay service with `peers service start --relay`, `peers service stop --relay`, `peers service restart --relay` and `peers service remove --relay`:
+Set `relay.address` in the configuration file and start the service. Start, stop, restart and remove the relay service with `peers service start --relay`, `peers service stop --relay`, `peers service restart --relay` and `peers service remove --relay`:
 
 ```sh
 peers service start --relay
