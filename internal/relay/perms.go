@@ -203,7 +203,7 @@ func checkInfo(path string, info os.FileInfo, r permsRule, need os.FileMode, dir
 
 // checkOwner checks only the owner of info against r.
 func checkOwner(path string, info os.FileInfo, r permsRule, need os.FileMode) error {
-	uid, gid, mode, err := statOwner(info)
+	uid, gid, mode, err := fileOwner(info)
 	if err != nil {
 		return fmt.Errorf("cannot check %s: %w", path, err)
 	}

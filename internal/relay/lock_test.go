@@ -102,7 +102,7 @@ func TestRunLockPrecedesUsersFile(t *testing.T) {
 func TestRunInvalidConfigDoesNotCreateLock(t *testing.T) {
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
-	configPath := writeRelayFile(t, dir, "relay.yaml", "bogus: 1\n")
+	configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.test:17444\"\n  bogus: 1\n")
 	paths := testPaths(dir, configPath, usersPath)
 
 	var logs bytes.Buffer
@@ -122,14 +122,7 @@ func TestRunStartupFailureRecords(t *testing.T) {
 	t.Run("invalid configuration", func(t *testing.T) {
 		dir := t.TempDir()
 		usersPath := writeTestUsers(t, dir)
-		configPath := writeRelayFile(t, dir, "relay.yaml", "bogus: 1\n")
-		expectStartupFailure(t, testPaths(dir, configPath, usersPath))
-	})
-
-	t.Run("address not set", func(t *testing.T) {
-		dir := t.TempDir()
-		usersPath := writeTestUsers(t, dir)
-		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls: off\n")
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.test:17444\"\n  bogus: 1\n")
 		expectStartupFailure(t, testPaths(dir, configPath, usersPath))
 	})
 

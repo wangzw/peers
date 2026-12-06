@@ -38,9 +38,10 @@ func relaySandboxServingConfig(t *testing.T, sb *sandbox) {
 	}
 }
 
-// TestRelayProcessAddressNotSet checks that a relay configuration without
-// relay.address exits 1 naming relay.address and binds nothing.
-func TestRelayProcessAddressNotSet(t *testing.T) {
+// TestRelayProcessHoldsWithoutAddress checks that a relay configuration without
+// relay.address keeps the process running with no listener, writes the holding
+// record naming relay.address, and removes the record on an orderly stop.
+func TestRelayProcessHoldsWithoutAddress(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("service run --relay as root reads /etc/peers")
 	}
@@ -48,15 +49,57 @@ func TestRelayProcessAddressNotSet(t *testing.T) {
 	relaySandboxConfig(t, sb, "relay:\n  tls: off\n  listen: \"127.0.0.1:0\"\n")
 
 	p := startBrokerTerminal(t, sb, "--relay")
-	if code := p.wait(processTimeout); code != exitFailure {
-		t.Fatalf("service run --relay exit code = %d, want %d (stderr: %s)", code, exitFailure, p.stderr.String())
-	}
-	if !strings.Contains(p.stderr.String(), "relay.address is not set") {
-		t.Errorf("stderr = %q, want it to name relay.address", p.stderr.String())
-	}
 	statusPath := filepath.Join(sb.runtimeDir(), "relay-status.json")
+	var st relay.Status
+	deadline := time.Now().Add(processTimeout)
+	for {
+		select {
+		case <-p.exited:
+			t.Fatalf("the relay exited while holding (stderr: %s)", p.stderr.String())
+		default:
+		}
+		var err error
+		st, err = relay.ReadStatus(statusPath)
+		if err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no holding status record within %s (stderr: %s)", processTimeout, p.stderr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if st.PID != p.cmd.Process.Pid {
+		t.Errorf("status pid = %d, want %d", st.PID, p.cmd.Process.Pid)
+	}
+	if st.Level != "user" {
+		t.Errorf("status level = %q, want user", st.Level)
+	}
+	if st.Listen != "" {
+		t.Errorf("status listen = %q, want empty: a holding relay binds nothing", st.Listen)
+	}
+	found := false
+	for _, w := range st.Warnings {
+		if w.Code == "address_not_set" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("status warnings = %v, want address_not_set", st.Warnings)
+	}
+	select {
+	case <-p.exited:
+		t.Fatalf("the relay exited while holding (stderr: %s)", p.stderr.String())
+	default:
+	}
+
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+	if code := p.wait(processTimeout); code != exitOK {
+		t.Fatalf("service run --relay exit code after SIGTERM = %d, want %d (stderr: %s)", code, exitOK, p.stderr.String())
+	}
 	if _, err := os.Stat(statusPath); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("a relay that failed to start wrote a status record: %v", err)
+		t.Errorf("the status record survived the orderly stop: %v", err)
 	}
 }
 
