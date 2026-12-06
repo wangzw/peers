@@ -167,13 +167,25 @@ func TestWriteStatusLayout(t *testing.T) {
 }
 
 // TestWriteStatusRelays checks the relays table: its position between the agents
-// section and the update line, the four columns in reply order, the state
-// spellings and the empty detail.
+// section and the update line, the seven columns in reply order, the state
+// spellings, the relay user with its connections and bytes sent, the empty
+// detail, and the notice lines below the table in table order before the
+// ignored lines.
 func TestWriteStatusRelays(t *testing.T) {
 	relays := []*localpb.RelayInfo{
-		{Name: "primary", Address: "relay.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERED},
+		{
+			Name:    "primary",
+			Address: "relay.example.net:17444",
+			State:   localpb.RelayState_RELAY_STATE_REGISTERED,
+			RelayUser: &localpb.RelayUser{
+				Name:   "alice",
+				Limits: &localpb.RelayLimits{RelayedConnections: 32},
+				Usage:  &localpb.RelayUsage{RelayedConnections: 1, BytesSent: 1536},
+			},
+			Notice: "a dial to this Broker was refused at 2026-12-06T09:00:00Z because this relay user is at its relayed connections limit",
+		},
 		{Name: "backup", Address: "relay2.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTRATION_FAILED, Detail: "key rejected"},
-		{Name: "spare", Address: "relay3.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTRATION_OFF},
+		{Name: "spare", Address: "relay3.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTRATION_OFF, Notice: "another notice"},
 	}
 	resp := &localpb.StatusResponse{
 		CurrentVersion:   "0.8.0",
@@ -188,7 +200,8 @@ func TestWriteStatusRelays(t *testing.T) {
 			Account: "wangzw",
 			Status:  localpb.AgentStatus_AGENT_STATUS_IDLE,
 		}},
-		Relays: relays,
+		Relays:       relays,
+		ObsoleteKeys: []string{"relays.primary.fingerprint"},
 	}
 
 	var buf bytes.Buffer
@@ -214,7 +227,7 @@ func TestWriteStatusRelays(t *testing.T) {
 		t.Errorf("WriteStatus output = %q, want a blank line before the relays heading", out)
 	}
 
-	lines := strings.Split(out, "\n")
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	headerLine := -1
 	for i, line := range lines {
 		if strings.HasPrefix(line, "  NAME") {
@@ -225,18 +238,81 @@ func TestWriteStatusRelays(t *testing.T) {
 	if headerLine < 0 {
 		t.Fatalf("WriteStatus output = %q, want the relays table header", out)
 	}
-	if got, want := strings.Join(tableCells(lines[headerLine]), "|"), "NAME|ADDRESS|STATE|DETAIL"; got != want {
+	if got, want := strings.Join(tableCells(lines[headerLine]), "|"), "NAME|ADDRESS|STATE|USER|CONNECTIONS|SENT|DETAIL"; got != want {
 		t.Errorf("relays header = %q, want %q", got, want)
 	}
 
 	wantRows := []string{
-		"primary|relay.example.net:17444|registered|-",
-		"backup|relay2.example.net:17444|registration failed|key rejected",
-		"spare|relay3.example.net:17444|registration off|-",
+		"primary|relay.example.net:17444|registered|alice|1/32|1.5 KiB|-",
+		"backup|relay2.example.net:17444|registration failed|-|-|-|key rejected",
+		"spare|relay3.example.net:17444|registration off|-|-|-|-",
 	}
 	for i, want := range wantRows {
 		if got := strings.Join(tableCells(lines[headerLine+1+i]), "|"); got != want {
 			t.Errorf("relays row %d = %q, want %q", i, got, want)
+		}
+	}
+	wantNotices := []string{
+		"relay primary: " + relays[0].GetNotice(),
+		"relay spare: another notice",
+	}
+	for i, want := range wantNotices {
+		at := headerLine + 1 + len(wantRows) + i
+		if at >= len(lines) {
+			t.Errorf("notice line %d is missing, want %q", i, want)
+			continue
+		}
+		if got := lines[at]; got != want {
+			t.Errorf("notice line %d = %q, want %q", i, got, want)
+		}
+	}
+	wantIgnored := []string{
+		"ignored: relays.primary.fingerprint is no longer used; remove it with peers config relay change primary",
+	}
+	ignoredAt := headerLine + 1 + len(wantRows) + len(wantNotices)
+	for i, want := range wantIgnored {
+		at := ignoredAt + i
+		got := ""
+		if at < len(lines) {
+			got = lines[at]
+		}
+		if got != want {
+			t.Errorf("ignored line %d = %q, want %q", i, got, want)
+		}
+	}
+	if at := ignoredAt + len(wantIgnored); at < len(lines) {
+		if got := lines[at]; got != "" {
+			t.Errorf("line after the ignored lines = %q, want the blank line before the update line", got)
+		}
+	} else {
+		t.Errorf("WriteStatus output = %q, want a blank line after the ignored lines", out)
+	}
+}
+
+// TestFormatBytes checks the byte counts the Relays table writes: below 1 KiB
+// in bytes, otherwise one decimal in IEC units, moving up a unit when the value
+// would print as 1024.0.
+func TestFormatBytes(t *testing.T) {
+	cases := []struct {
+		in   int64
+		want string
+	}{
+		{0, "0 B"},
+		{1, "1 B"},
+		{1023, "1023 B"},
+		{1024, "1.0 KiB"},
+		{1536, "1.5 KiB"},
+		{1<<20 - 1, "1.0 MiB"},
+		{1 << 20, "1.0 MiB"},
+		{1<<30 - (1 << 10), "1.0 GiB"},
+		{3<<30 + 1<<29, "3.5 GiB"},
+		{1 << 40, "1.0 TiB"},
+		{1 << 50, "1.0 PiB"},
+		{1 << 60, "1.0 EiB"},
+	}
+	for _, tc := range cases {
+		if got := formatBytes(tc.in); got != tc.want {
+			t.Errorf("formatBytes(%d) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
@@ -1251,6 +1327,10 @@ func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 			Address: "relay.example.net:17444" + evil,
 			State:   localpb.RelayState_RELAY_STATE_REGISTERING,
 			Detail:  "line\nnext\ttab" + string(bidi),
+			Notice:  "notice" + string(esc) + string(bel),
+			RelayUser: &localpb.RelayUser{
+				Name: "user" + evil,
+			},
 		}}}
 		var buf bytes.Buffer
 		if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
@@ -1260,6 +1340,9 @@ func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 		assertNoControlCharacters(t, out, esc, bel, bidi)
 		if want := "line next tab" + escapeForTest(bidi); !strings.Contains(out, want) {
 			t.Errorf("relay detail = %q, want %q", out, want)
+		}
+		if want := "relay primary" + escapeForTest(esc) + "]52;c;AAAA" + escapeForTest(bel) + "x" + escapeForTest(bidi) + "y: notice" + escapeForTest(esc) + escapeForTest(bel); !strings.Contains(out, want) {
+			t.Errorf("relay notice line = %q, want %q", out, want)
 		}
 	})
 

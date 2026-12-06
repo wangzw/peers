@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -131,7 +132,8 @@ func writeAgents(w io.Writer, resp *localpb.StatusResponse) error {
 }
 
 // writeRelays writes the relays section: the heading and its table, or
-// "Relays: none".
+// "Relays: none", then one line for each relay that refused a dial to this
+// Broker within the last hour.
 func writeRelays(w io.Writer, resp *localpb.StatusResponse) error {
 	relays := resp.GetRelays()
 	if len(relays) == 0 {
@@ -143,15 +145,57 @@ func writeRelays(w io.Writer, resp *localpb.StatusResponse) error {
 	}
 	rows := make([][]string, 0, len(relays))
 	for _, r := range relays {
+		user, connections, sent := emptyCell, emptyCell, emptyCell
+		if u := r.GetRelayUser(); u != nil {
+			user = cell(u.GetName())
+			connections = fmt.Sprintf("%d/%d", u.GetUsage().GetRelayedConnections(), u.GetLimits().GetRelayedConnections())
+			sent = formatBytes(u.GetUsage().GetBytesSent())
+		}
 		rows = append(rows, []string{
 			cell(r.GetName()),
 			cell(r.GetAddress()),
 			cell(localpb.RelayStateName(r.GetState())),
+			user,
+			connections,
+			sent,
 			cell(r.GetDetail()),
 		})
 	}
-	header := []string{"NAME", "ADDRESS", "STATE", "DETAIL"}
-	return writeTable(w, header, rows)
+	header := []string{"NAME", "ADDRESS", "STATE", "USER", "CONNECTIONS", "SENT", "DETAIL"}
+	if err := writeTable(w, header, rows); err != nil {
+		return err
+	}
+	for _, r := range relays {
+		if notice := r.GetNotice(); notice != "" {
+			if _, err := fmt.Fprintf(w, "relay %s: %s\n", cell(r.GetName()), sanitizeText(notice)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// byteUnits are the IEC units a byte count is written in, largest last.
+var byteUnits = []string{"B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
+
+// formatBytes writes a byte count: in bytes below 1 KiB, otherwise with one
+// decimal in the largest IEC unit in which it is at least 1, moving up a unit
+// when the value would print as 1024.0.
+func formatBytes(n int64) string {
+	if n < 1024 {
+		return strconv.FormatInt(n, 10) + " B"
+	}
+	value := float64(n)
+	unit := 0
+	for value >= 1024 && unit < len(byteUnits)-1 {
+		value /= 1024
+		unit++
+	}
+	if math.Round(value*10)/10 >= 1024 && unit < len(byteUnits)-1 {
+		value /= 1024
+		unit++
+	}
+	return fmt.Sprintf("%.1f %s", value, byteUnits[unit])
 }
 
 // writeObsoleteKeys writes one ignored line per obsolete relay key, right after
