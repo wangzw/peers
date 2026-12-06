@@ -12,7 +12,9 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -20,20 +22,45 @@ import (
 	"testing"
 )
 
+// guardAccountArgs is the position of an account argument in a call that runs a
+// process as that account, and the position where the program and its arguments
+// begin. A negative program position means the call runs no program of its own.
+// An account counts only at a position registered here, or when a same-package
+// helper's parameter bound at the call site flows to one.
+type guardAccountArgs struct {
+	account int
+	program int
+}
+
 // rootGuardAccountArgs maps a call that runs a process as an account to the
-// index of its account argument.
-var rootGuardAccountArgs = map[string]int{
-	"syscontainer.Command":             0,
-	"syscontainer.RunAs":               1,
-	"syscontainer.NewSession":          1,
-	"syscontainer.StartUserBroker":     1,
-	"syscontainer.StartUserBrokerPath": 2,
-	"syscontainer.StartChat":           1,
-	"syscontainer.StartTestAdapter":    1,
-	"runCommandAs":                     1,
-	"runWithEnv":                       1,
-	"mustRun":                          1,
-	"runID":                            1,
+// positions of its account and its program arguments. An entry whose name has
+// no package qualifier names a helper of test/e2e/system, so it counts only in
+// that package; a same-named function elsewhere is not such a call.
+var rootGuardAccountArgs = map[string]guardAccountArgs{
+	"syscontainer.Command":             {account: 0, program: 2},
+	"syscontainer.RunAs":               {account: 1, program: 3},
+	"syscontainer.NewSession":          {account: 1, program: -1},
+	"syscontainer.StartUserBroker":     {account: 1, program: 2},
+	"syscontainer.StartUserBrokerPath": {account: 2, program: 4},
+	"syscontainer.StartChat":           {account: 1, program: 3},
+	"syscontainer.StartTestAdapter":    {account: 1, program: -1},
+	"runCommandAs":                     {account: 1, program: 2},
+	"runWithEnv":                       {account: 1, program: 3},
+	"mustRun":                          {account: 1, program: 3},
+	"runID":                            {account: 1, program: -1},
+	"runInstallScriptAs":               {account: 1, program: 4},
+	"runInstallScriptWithTerminal":     {account: 1, program: 5},
+	"runWithAnswer":                    {account: 1, program: 4},
+}
+
+// rootGuardAccountTableApplies reports whether the table entry for name applies
+// in file. A name without a package qualifier names a helper the test/e2e/system
+// package defines; the same name in another package is a different function.
+func rootGuardAccountTableApplies(name, file string) bool {
+	if strings.Contains(name, ".") {
+		return true
+	}
+	return path.Dir(file) == "test/e2e/system"
 }
 
 // rootGuardRootOnlyCalls always run as root.
@@ -49,15 +76,9 @@ var rootGuardRootOnlyCalls = map[string]bool{
 func TestRootGuardTree(t *testing.T) {
 	root := rootGuardModuleRoot(t)
 	prd := rootGuardRequirementIDs(t, filepath.Join(root, "docs", "prd"))
-	dirReq, err := rootGuardDirRequirement(filepath.Join(root, "test", "e2e", "system", ".rootreq"))
-	if err != nil {
-		t.Fatalf("%v", err)
-	}
-	if !prd[dirReq] {
-		t.Errorf("test/e2e/system/.rootreq cites %q, which has no ### REQ-... heading under docs/prd", dirReq)
-	}
+	external := rootGuardExternalTests(t, root)
 	files := rootGuardReadTree(t, root)
-	for _, finding := range rootGuardFindings(files, prd, dirReq) {
+	for _, finding := range rootGuardFindings(files, prd, external) {
 		t.Errorf("%s", finding)
 	}
 }
@@ -481,7 +502,7 @@ func TestX(t *testing.T) {
 				src = tc.header
 			}
 			files := map[string][]byte{"test/e2e/system/x_test.go": []byte(src + tc.body)}
-			findings := rootGuardFindings(files, prd, "REQ-broker-config-118")
+			findings := rootGuardFindings(files, prd, nil)
 			if len(findings) == 0 {
 				t.Fatalf("the guard accepted %s", tc.name)
 			}
@@ -530,7 +551,7 @@ func TestRoot(t *testing.T) {
 // runIn forwards its options to the run, as remoteInstallRunInContainer does.
 func runIn(t *testing.T, opts ...syscontainer.RunOption) {
 	syscontainer.Run(t, syscontainer.Systemd, opts...)
-	runCommandAs(t, "root", "id")
+	runCommandAs(t, "root", "service", "install")
 }
 
 func TestForwarded(t *testing.T) {
@@ -549,7 +570,7 @@ func TestRootRole(t *testing.T) {
 	syscontainer.RunAccountPair(t, syscontainer.Plain, opts,
 		syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsRoot("REQ-broker-config-118")),
 		syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("peer")))
-	runCommandAs(t, "root", "id")
+	runCommandAs(t, "root", "service", "install")
 }
 
 func TestHostname(t *testing.T) {
@@ -557,10 +578,371 @@ func TestHostname(t *testing.T) {
 }
 `
 	files := map[string][]byte{"test/e2e/system/x_test.go": []byte(src)}
-	findings := rootGuardFindings(files, map[string]bool{"REQ-broker-config-118": true}, "REQ-broker-config-118")
+	findings := rootGuardFindings(files, map[string]bool{"REQ-broker-config-118": true}, nil)
 	for _, finding := range findings {
 		t.Errorf("%s", finding)
 	}
+}
+
+// TestRootGuardRootBehaviour checks that a root run must reach a behaviour a
+// requirement says runs as root, and that each form is recognised.
+func TestRootGuardRootBehaviour(t *testing.T) {
+	const header = `package e2e
+
+import (
+	"testing"
+
+	"github.com/wangzw/peers/test/e2e/syscontainer"
+)
+
+`
+	prd := map[string]bool{"REQ-broker-config-118": true}
+	accept := []struct {
+		name string
+		body string
+	}{
+		{"rootonly", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.StartSystemBroker(t, "")
+}`},
+		{"service-install", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "root", nil, "service", "install")
+}`},
+		{"service-run-relay", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "root", nil, "service", "run", "--relay")
+}`},
+		{"update", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "root", nil, "update")
+}`},
+		{"uninstall", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "root", nil, "uninstall")
+}`},
+		{"install-script", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "root", nil, "sh", "install.sh")
+}`},
+		{"bound-helper", `func runAs(t *testing.T, account string, verbs ...string) {
+	syscontainer.RunAs(t, account, nil, verbs...)
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	runAs(t, "root", "service", "install")
+}`},
+		{"variadic-helper", `func installService(t *testing.T, verbs ...string) {
+	syscontainer.RunAs(t, "root", nil, verbs...)
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	installService(t, "service", "install")
+}`},
+		{"diruser-install", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "diruser", nil, "sh", "install.sh", "--system")
+}`},
+		{"diruser-uninstall", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "diruser", nil, "uninstall")
+}`},
+		{"install-script-path", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "root", nil, "sh", "/opt/install.sh")
+}`},
+		{"const-account", `const installAccount = "diruser"
+
+func runInstallScriptAs(t *testing.T, account string, env []string, dir, name string, verbs ...string) {
+	syscontainer.Command(account, env, name, verbs...)
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	runInstallScriptAs(t, installAccount, nil, "/", "sh", "./install.sh", "--system")
+}`},
+		{"local-account", `func runInstallScriptAs(t *testing.T, account string, env []string, dir, name string, verbs ...string) {
+	syscontainer.Command(account, env, name, verbs...)
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	account := "diruser"
+	runInstallScriptAs(t, account, nil, "/", "sh", "./install.sh", "--system")
+}`},
+		{"script-join-helper", `func runInstallScript(t *testing.T, name string, args ...string) {
+	inner := name + " " + strings.Join(args, " ") + " </dev/null"
+	syscontainer.RunAs(t, "root", nil, "script", "-q", "-e", "-c", inner, "/dev/null")
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	runInstallScript(t, "sh", "install.sh")
+}`},
+		{"named-subtest", `func reqSystem(t *testing.T) {
+	syscontainer.RunAs(t, "root", nil, "service", "install")
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	t.Run("system", reqSystem)
+}`},
+		{"call-return-const", `const installScript = "/opt/install.sh"
+
+func downloadScript(t *testing.T, base string) string {
+	t.Helper()
+	_ = base
+	return installScript
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	script := downloadScript(t, "b")
+	syscontainer.RunAs(t, "root", nil, "sh", script)
+}`},
+		{"unknown-helper-root-args", `func startTraced(t *testing.T, account string, argv []string, socket string) {
+	t.Helper()
+	_ = socket
+	_ = syscontainer.Command(account, nil, "strace", argv...)
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	startTraced(t, "root", []string{"service", "run"}, "/tmp/s")
+}`},
+	}
+	for _, tc := range accept {
+		t.Run("accept/"+tc.name, func(t *testing.T) {
+			files := map[string][]byte{"test/e2e/system/x_test.go": []byte(header + tc.body)}
+			for _, finding := range rootGuardFindings(files, prd, nil) {
+				t.Errorf("%s", finding)
+			}
+		})
+	}
+
+	reject := []struct {
+		name string
+		body string
+	}{
+		{"switch-only", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.NewSession(t, "other", "s")
+}`},
+		{"service-status", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "root", nil, "service", "status")
+}`},
+		{"version", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "root", nil, "--version")
+}`},
+		{"install-as-peer", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "peer", nil, "service", "install")
+}`},
+		{"diruser-user-level", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "diruser", nil, "sh", "install.sh", "--user")
+}`},
+		{"chown-update-basename", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "root", nil, "chown", "peer", "/tmp/update")
+}`},
+		{"script-loop-helper", `func runInstallScript(t *testing.T, name string, args ...string) {
+	inner := name
+	for _, arg := range args {
+		inner += " " + arg
+	}
+	syscontainer.RunAs(t, "root", nil, "script", "-q", "-e", "-c", inner, "/dev/null")
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	runInstallScript(t, "sh", "install.sh")
+}`},
+		{"script-join-indexed", `func runInstallScript(t *testing.T, name string, args ...string) {
+	inner := name + " " + strings.Join([]string{args[0]}, " ")
+	syscontainer.RunAs(t, "root", nil, "script", "-q", "-e", "-c", inner, "/dev/null")
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	runInstallScript(t, "sh", "install.sh")
+}`},
+		{"script-join-unrelated", `func runInstallScript(t *testing.T, name string, args ...string) {
+	other := []string{"x"}
+	inner := name + " " + strings.Join(other, " ") + " " + args[0]
+	syscontainer.RunAs(t, "root", nil, "script", "-q", "-e", "-c", inner, "/dev/null")
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	runInstallScript(t, "sh", "install.sh")
+}`},
+		{"branch-reassign-account", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	account := "diruser"
+	if len("x") > 0 {
+		account = "peer"
+	}
+	syscontainer.RunAs(t, account, nil, "sh", "./install.sh")
+}`},
+		{"account-in-a-log", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "peer", nil, "service", "status")
+	t.Logf("%s ran %s %s", "root", "service", "install")
+}`},
+		{"account-in-sprintf", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	want := fmt.Sprintf("%s %s", "diruser", "install.sh")
+	_ = want
+}`},
+		{"helper-ignores-account", `func startTraced(t *testing.T, account string, argv []string, socket string) {
+	t.Helper()
+	_ = socket
+	_ = account
+	_ = syscontainer.Command("peer", nil, "strace", argv...)
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	startTraced(t, "root", []string{"service", "run"}, "/tmp/s")
+}`},
+		{"self-append-user", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	argv := []string{"sh", "./install.sh"}
+	if len("x") > 0 {
+		argv = append(argv, "--user")
+	}
+	syscontainer.RunAs(t, "diruser", nil, argv...)
+}`},
+		{"multi-assign-second-value", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	account := "diruser"
+	if len("x") > 0 {
+		account, err = pick()
+	}
+	syscontainer.RunAs(t, account, nil, "sh", "./install.sh")
+}`},
+		{"range-assign-account", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	account := "diruser"
+	for _, account = range []string{"peer"} {
+	}
+	syscontainer.RunAs(t, account, nil, "sh", "./install.sh")
+}`},
+		{"param-reassign", `func runAs(t *testing.T, account string, verbs ...string) {
+	account = "peer"
+	syscontainer.RunAs(t, account, nil, verbs...)
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	runAs(t, "root", "service", "install")
+}`},
+		{"diruser-range-user", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	for _, level := range []string{"--user"} {
+		syscontainer.RunAs(t, "diruser", nil, "sh", "./install.sh", level)
+	}
+}`},
+		{"diruser-unresolved-first-value", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	argv := []string{"sh", dynamicPart()}
+	argv = append(argv, "./install.sh")
+	syscontainer.RunAs(t, "diruser", nil, argv...)
+}`},
+		{"closure-reassign-account", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	account := "diruser"
+	rewrite := func() { account = "peer" }
+	rewrite()
+	syscontainer.RunAs(t, account, nil, "sh", "./install.sh")
+}`},
+		{"range-define-account", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	account := "diruser"
+	for _, account := range []string{"peer"} {
+	}
+	syscontainer.RunAs(t, account, nil, "sh", "./install.sh")
+}`},
+		{"subtest-redeclare-account", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	account := "diruser"
+	t.Run("x", func(t *testing.T) {
+		account := "peer"
+		_ = account
+	})
+	syscontainer.RunAs(t, account, nil, "sh", "./install.sh")
+}`},
+		{"runid-args-not-program", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	runID(t, "root", "service", "install")
+}`},
+	}
+	for _, tc := range reject {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			files := map[string][]byte{"test/e2e/system/x_test.go": []byte(header + tc.body)}
+			joined := strings.Join(rootGuardFindings(files, prd, nil), "\n")
+			if !strings.Contains(joined, "reaches no behaviour") {
+				t.Fatalf("findings = %q, want a no-root-behaviour finding", joined)
+			}
+		})
+	}
+
+	// A table entry whose name has no package qualifier names a helper the
+	// test/e2e/system package defines, so a same-named function in another
+	// package is not treated as that call.
+	t.Run("reject/bare-table-entry-outside-system", func(t *testing.T) {
+		body := `package other
+
+import (
+	"testing"
+
+	"github.com/wangzw/peers/test/e2e/syscontainer"
+)
+
+func runCommandAs(t *testing.T, account, name string, args ...string) {
+	_, _, _ = account, name, args
+}
+
+func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	runCommandAs(t, "root", "service", "install")
+}`
+		files := map[string][]byte{"test/e2e/other/x_test.go": []byte(body)}
+		joined := strings.Join(rootGuardFindings(files, prd, nil), "\n")
+		if !strings.Contains(joined, "reaches no behaviour") {
+			t.Fatalf("findings = %q, want a no-root-behaviour finding", joined)
+		}
+	})
+
+	binary := func(wantPass string) map[string][]byte {
+		return map[string][]byte{"test/e2e/system/x_test.go": []byte(header + `func TestX(t *testing.T) {
+	syscontainer.RunTestBinary(t, syscontainer.Plain, "bin", "TestExternal", ` + wantPass + `, syscontainer.AsRoot("REQ-broker-config-118"))
+}`)}
+	}
+	t.Run("accept/run-test-binary", func(t *testing.T) {
+		external := map[string]map[string]bool{"TestExternal": {"REQ-broker-config-118": true}}
+		for _, finding := range rootGuardFindings(binary(`[]string{"TestExternal"}`), prd, external) {
+			t.Errorf("%s", finding)
+		}
+	})
+	t.Run("reject/run-test-binary-unannotated", func(t *testing.T) {
+		joined := strings.Join(rootGuardFindings(binary(`[]string{"TestExternal"}`), prd, nil), "\n")
+		if !strings.Contains(joined, "does not name a test") {
+			t.Fatalf("findings = %q, want an unannotated RunTestBinary finding", joined)
+		}
+	})
+	t.Run("reject/run-test-binary-wrong-id", func(t *testing.T) {
+		external := map[string]map[string]bool{"TestExternal": {"REQ-broker-config-096": true}}
+		joined := strings.Join(rootGuardFindings(binary(`[]string{"TestExternal"}`), prd, external), "\n")
+		if !strings.Contains(joined, "does not name a test") {
+			t.Fatalf("findings = %q, want an id mismatch finding", joined)
+		}
+	})
 }
 
 // TestRootGuardRejectsUnreachedAcrossPackages checks that a Run inside another
@@ -585,7 +967,7 @@ func TestX(t *testing.T) {}
 		"test/e2e/other/helper.go":  []byte(helper),
 		"test/e2e/system/x_test.go": []byte(systemTest),
 	}
-	findings := rootGuardFindings(files, map[string]bool{"REQ-broker-config-118": true}, "REQ-broker-config-118")
+	findings := rootGuardFindings(files, map[string]bool{"REQ-broker-config-118": true}, nil)
 	joined := strings.Join(findings, "\n")
 	if !strings.Contains(joined, "outside any top-level test") || !strings.Contains(joined, "test/e2e/other/helper.go") {
 		t.Fatalf("findings = %q, want an unreached Run reported in test/e2e/other/helper.go", joined)
@@ -642,17 +1024,80 @@ func rootGuardRequirementIDs(t *testing.T, dir string) map[string]bool {
 	return ids
 }
 
-// rootGuardDirRequirement reads the id on the first line of a .rootreq file.
-func rootGuardDirRequirement(path string) (string, error) {
-	data, err := os.ReadFile(path)
+// rootGuardReqID matches a requirement id in a //rootreq:file marker.
+var rootGuardReqID = regexp.MustCompile(`REQ-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*-[0-9]{3,}`)
+
+// rootGuardTestFunc matches a top-level test function declaration.
+var rootGuardTestFunc = regexp.MustCompile(`(?m)^func (Test[A-Za-z0-9_]*)\(`)
+
+// rootGuardExternalTests maps every top-level test outside test/e2e to the
+// requirement ids its file declares with //rootreq:file, so a RunTestBinary
+// wantPass list can be checked.
+func rootGuardExternalTests(t *testing.T, root string) map[string]map[string]bool {
+	t.Helper()
+	out := map[string]map[string]bool{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, relErr := filepath.Rel(root, path)
+		if relErr != nil {
+			return relErr
+		}
+		rel = filepath.ToSlash(rel)
+		if d.IsDir() {
+			if rel == "." {
+				return nil
+			}
+			if rel == "test/e2e" || strings.HasPrefix(rel, "test/e2e/") || rootGuardSkipDir(rel) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(rel, ".go") {
+			return nil
+		}
+		data, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		ids := rootGuardFileMarkerIDs(data)
+		if len(ids) == 0 {
+			return nil
+		}
+		for _, match := range rootGuardTestFunc.FindAllSubmatch(data, -1) {
+			out[string(match[1])] = ids
+		}
+		return nil
+	})
 	if err != nil {
-		return "", fmt.Errorf("reading %s: %w", path, err)
+		t.Fatalf("reading tests outside test/e2e: %v", err)
 	}
-	fields := strings.Fields(string(data))
-	if len(fields) == 0 {
-		return "", fmt.Errorf("%s is empty; it must name a requirement", path)
+	return out
+}
+
+// rootGuardSkipDir reports a directory the external-test walk leaves alone.
+func rootGuardSkipDir(rel string) bool {
+	switch rel {
+	case ".git", ".claude", ".workflow", ".site-build", "third_party", "vendor", "node_modules", "testdata":
+		return true
 	}
-	return fields[0], nil
+	return false
+}
+
+// rootGuardFileMarkerIDs returns the ids a file's //rootreq:file markers name.
+func rootGuardFileMarkerIDs(data []byte) map[string]bool {
+	ids := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "//rootreq:file") {
+			continue
+		}
+		for _, id := range rootGuardReqID.FindAllString(trimmed, -1) {
+			ids[id] = true
+		}
+	}
+	return ids
 }
 
 // rootGuardReadTree reads every Go file under test/e2e, keyed by its path
@@ -686,18 +1131,19 @@ func rootGuardReadTree(t *testing.T, root string) map[string][]byte {
 }
 
 // rootGuardFindings checks the given files. prdIDs holds the requirements that
-// exist under docs/prd, and dirReq is the id test/e2e/system/.rootreq cites.
-func rootGuardFindings(files map[string][]byte, prdIDs map[string]bool, dirReq string) []string {
+// exist under docs/prd, and external maps a test outside test/e2e to the ids its
+// file declares with //rootreq:file.
+func rootGuardFindings(files map[string][]byte, prdIDs map[string]bool, external map[string]map[string]bool) []string {
 	g := &guard{
-		fset:       token.NewFileSet(),
-		packages:   map[string]*guardPackage{},
-		prdIDs:     prdIDs,
-		dirReq:     dirReq,
-		runAtFile:  map[*ast.CallExpr]string{},
-		reached:    map[*ast.CallExpr]bool{},
-		asts:       map[string]*ast.File{},
-		fileImport: map[string]string{},
-		callFuns:   map[ast.Expr]bool{},
+		fset:          token.NewFileSet(),
+		packages:      map[string]*guardPackage{},
+		prdIDs:        prdIDs,
+		externalTests: external,
+		runAtFile:     map[*ast.CallExpr]string{},
+		reached:       map[*ast.CallExpr]bool{},
+		asts:          map[string]*ast.File{},
+		fileImport:    map[string]string{},
+		callFuns:      map[ast.Expr]bool{},
 	}
 	g.parse(files)
 	g.check()
@@ -719,8 +1165,11 @@ type guard struct {
 	fset     *token.FileSet
 	packages map[string]*guardPackage
 	prdIDs   map[string]bool
-	dirReq   string
 	findings []string
+
+	// externalTests maps a top-level test outside test/e2e to the requirement
+	// ids its file declares with //rootreq:file, for the RunTestBinary case.
+	externalTests map[string]map[string]bool
 
 	// runAtFile records the file of every Run or RunPairTest call so the guard
 	// can report a call that no top-level test reaches.
@@ -735,11 +1184,19 @@ type guard struct {
 	callFuns map[ast.Expr]bool
 }
 
+// guardBindings binds a callee's scalar string parameters and string variadic
+// parameters from the arguments a call site passes.
+type guardBindings struct {
+	values map[string]string
+	lists  map[string][]string
+}
+
 type guardPackage struct {
 	dir      string
 	funcs    map[string]*ast.FuncDecl
 	funcFile map[string]string
 	tests    []*guardTest
+	consts   map[string]string
 }
 
 type guardTest struct {
@@ -769,6 +1226,7 @@ type guardUse struct {
 	line    int
 	kind    string // "account", "rootonly", "sudo", "chown"
 	account string
+	verbs   []string
 }
 
 func (g *guard) parse(files map[string][]byte) {
@@ -783,10 +1241,24 @@ func (g *guard) parse(files map[string][]byte) {
 		dir := filepath.Dir(path)
 		pkg := g.packages[dir]
 		if pkg == nil {
-			pkg = &guardPackage{dir: dir, funcs: map[string]*ast.FuncDecl{}, funcFile: map[string]string{}}
+			pkg = &guardPackage{dir: dir, funcs: map[string]*ast.FuncDecl{}, funcFile: map[string]string{}, consts: map[string]string{}}
 			g.packages[dir] = pkg
 		}
 		for _, decl := range file.Decls {
+			if gen, ok := decl.(*ast.GenDecl); ok && gen.Tok == token.CONST {
+				for _, spec := range gen.Specs {
+					vs, ok := spec.(*ast.ValueSpec)
+					if !ok || len(vs.Names) != len(vs.Values) {
+						continue
+					}
+					for i, name := range vs.Names {
+						if value, ok := guardConstValue(vs.Values[i]); ok {
+							pkg.consts[name.Name] = value
+						}
+					}
+				}
+				continue
+			}
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Recv != nil || fn.Body == nil {
 				continue
@@ -922,7 +1394,7 @@ func (g *guard) recordImport(path string, file *ast.File) {
 func (g *guard) checkTest(test *guardTest) {
 	var runs []guardRun
 	var uses []guardUse
-	g.walkFunction(test.pkg, test.decl, test.file, guardChoice{}, nil, map[string]bool{}, &runs, &uses)
+	g.walkFunction(test.pkg, test.decl, test.file, guardChoice{}, guardBindings{}, map[string]bool{}, &runs, &uses)
 	if len(runs) == 0 {
 		return
 	}
@@ -932,6 +1404,7 @@ func (g *guard) checkTest(test *guardTest) {
 
 	var rootSeen bool
 	roleSplit := false
+	rootReq := ""
 	accounts := map[string]bool{}
 	for _, run := range runs {
 		if len(run.choices) > 1 {
@@ -941,6 +1414,9 @@ func (g *guard) checkTest(test *guardTest) {
 			switch ch.kind {
 			case "root":
 				rootSeen = true
+				if ch.req != "" {
+					rootReq = ch.req
+				}
 			case "user":
 				if ch.account != "" {
 					accounts[ch.account] = true
@@ -958,6 +1434,9 @@ func (g *guard) checkTest(test *guardTest) {
 		g.add(test.file, g.line(test.decl), "%s runs as more than one ordinary account", test.decl.Name.Name)
 	}
 	if rootSeen {
+		if !rootBehaviourReached(uses) {
+			g.add(test.file, g.line(test.decl), "%s: AsRoot(%q) reaches no behaviour a requirement says runs as root", test.decl.Name.Name, rootReq)
+		}
 		return
 	}
 	for _, use := range uses {
@@ -977,6 +1456,83 @@ func (g *guard) checkTest(test *guardTest) {
 func guardAccountsMatchAny(own map[string]bool, use string) bool {
 	for account := range own {
 		if guardAccountsMatch(account, use) {
+			return true
+		}
+	}
+	return false
+}
+
+// rootBehaviourReached reports whether a root run reaches a behaviour a
+// requirement says runs as root: a root-only call, a root command run as root,
+// or a system-level install or uninstall run as the image's sudo account.
+func rootBehaviourReached(uses []guardUse) bool {
+	for _, use := range uses {
+		switch use.kind {
+		case "rootonly":
+			return true
+		case "account":
+			switch use.account {
+			case "root":
+				if rootServiceVerbs(use.verbs) {
+					return true
+				}
+			case "diruser":
+				if diruserVerbs(use.verbs) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// rootServiceVerbs reports whether a root command runs a service or an update
+// the requirement says runs as root. install.sh is a script path and matches by
+// base name; update and uninstall are exact command words, so an argument such
+// as /tmp/update is not a root command.
+func rootServiceVerbs(verbs []string) bool {
+	for i, verb := range verbs {
+		switch {
+		case verb == "uninstall" || verb == "update":
+			return true
+		case path.Base(verb) == "install.sh":
+			return true
+		case verb == "service" && i+1 < len(verbs):
+			switch verbs[i+1] {
+			case "install", "start", "stop", "restart", "remove", "run":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// guardUnresolvedWord stands in for a word the guard cannot resolve, so a word
+// list keeps that word's position. It matches no command, flag or base name.
+const guardUnresolvedWord = "\x00unresolved"
+
+// diruserVerbs reports whether the image's sudo account runs a system-level
+// install or uninstall. install.sh and the remote install script match by base
+// name; --user selects a user-level install, which runs no root behaviour. An
+// unresolved word could be that --user, so its presence leaves the run
+// unproven rather than counting it as a system install.
+func diruserVerbs(verbs []string) bool {
+	userLevel := false
+	for _, verb := range verbs {
+		if verb == guardUnresolvedWord {
+			return false
+		}
+		if verb == "--user" {
+			userLevel = true
+		}
+	}
+	for _, verb := range verbs {
+		switch {
+		case path.Base(verb) == "install.sh" || path.Base(verb) == "remote-install.sh":
+			if !userLevel {
+				return true
+			}
+		case verb == "uninstall":
 			return true
 		}
 	}
@@ -1024,10 +1580,11 @@ func rootGuardUseMessage(kind string) string {
 	return kind
 }
 
-func (g *guard) walkFunction(pkg *guardPackage, fn *ast.FuncDecl, file string, inherited guardChoice, bindings map[string]string, visited map[string]bool, runs *[]guardRun, uses *[]guardUse) {
+func (g *guard) walkFunction(pkg *guardPackage, fn *ast.FuncDecl, file string, inherited guardChoice, bindings guardBindings, visited map[string]bool, runs *[]guardRun, uses *[]guardUse) {
 	if fn.Body == nil {
 		return
 	}
+	bindings = guardMergeLocals(pkg, fn, bindings)
 	key := fn.Name.Name + "|" + inherited.kind + "|" + inherited.account + "|" + guardBindingKey(bindings)
 	if visited[key] {
 		return
@@ -1067,10 +1624,29 @@ func (g *guard) walkFunction(pkg *guardPackage, fn *ast.FuncDecl, file string, i
 				g.add(file, pos.Line, "%s", e)
 			}
 			*runs = append(*runs, guardRun{file: file, line: pos.Line, choices: choices, call: call})
+		case "syscontainer.RunTestBinary":
+			choices, errs := g.runChoices(name, call.Args, inherited)
+			for _, e := range errs {
+				g.add(file, pos.Line, "%s", e)
+			}
+			*runs = append(*runs, guardRun{file: file, line: pos.Line, choices: choices, call: call})
+			for _, ch := range choices {
+				if ch.kind == "root" {
+					if g.testBinaryAnnotated(call, ch.req) {
+						*uses = append(*uses, guardUse{file: file, line: pos.Line, kind: "rootonly"})
+					} else {
+						g.add(file, pos.Line, "RunTestBinary with AsRoot(%q) does not name a test whose file's rootfile marker cites it", ch.req)
+					}
+				}
+			}
 		default:
-			if idx, ok := rootGuardAccountArgs[name]; ok {
-				if account, ok := rootGuardStringArg(call, idx); ok {
-					*uses = append(*uses, guardUse{file: file, line: pos.Line, kind: "account", account: account})
+			if positions, ok := rootGuardAccountArgs[name]; ok && rootGuardAccountTableApplies(name, file) && positions.account < len(call.Args) {
+				if account, ok := guardAccountValue(call.Args[positions.account], pkg, bindings); ok {
+					var verbs []string
+					if positions.program >= 0 {
+						verbs = guardStringsFrom(fn, call.Args, positions.program, pkg, bindings)
+					}
+					*uses = append(*uses, guardUse{file: file, line: pos.Line, kind: "account", account: account, verbs: verbs})
 				}
 			}
 			if rootGuardRootOnlyCalls[name] {
@@ -1088,12 +1664,67 @@ func (g *guard) walkFunction(pkg *guardPackage, fn *ast.FuncDecl, file string, i
 							g.add(file, pos.Line, "%s", e)
 						}
 					}
-					g.walkFunction(pkg, next, pkg.funcFile[id.Name], child, guardBindings(next, call.Args, bindings), visited, runs, uses)
+					g.walkFunction(pkg, next, pkg.funcFile[id.Name], child, guardBindingsOf(next, call.Args, bindings, pkg), visited, runs, uses)
 				}
+			}
+			if next, ok := guardSubtestFunc(pkg, call, fn); ok {
+				g.walkFunction(pkg, next, pkg.funcFile[next.Name.Name], inherited, guardBindingsOf(next, call.Args, bindings, pkg), visited, runs, uses)
 			}
 		}
 		return true
 	})
+}
+
+// guardSubtestFunc returns the same-package function a t.Run or b.Run registers
+// as its subtest, so the guard follows a named subtest as it follows a function
+// literal. The first argument must be a string literal and the second an
+// identifier naming a function of the package.
+func guardSubtestFunc(pkg *guardPackage, call *ast.CallExpr, current *ast.FuncDecl) (*ast.FuncDecl, bool) {
+	if len(call.Args) != 2 || !strings.HasSuffix(rootGuardCallName(call.Fun), ".Run") {
+		return nil, false
+	}
+	if _, ok := guardStringLiteral(call.Args[0]); !ok {
+		return nil, false
+	}
+	id, ok := call.Args[1].(*ast.Ident)
+	if !ok {
+		return nil, false
+	}
+	next := pkg.funcs[id.Name]
+	if next == nil || next == current || next.Body == nil {
+		return nil, false
+	}
+	return next, true
+}
+
+// testBinaryAnnotated reports whether every test in a RunTestBinary wantPass
+// list lives in a Go file outside test/e2e whose //rootreq:file names id.
+func (g *guard) testBinaryAnnotated(call *ast.CallExpr, id string) bool {
+	if len(call.Args) < 5 {
+		return false
+	}
+	lit, ok := call.Args[4].(*ast.CompositeLit)
+	if !ok {
+		return false
+	}
+	var names []string
+	for _, el := range lit.Elts {
+		value, ok := guardStringLiteral(el)
+		if !ok {
+			return false
+		}
+		names = append(names, value)
+	}
+	if len(names) == 0 {
+		return false
+	}
+	for _, name := range names {
+		ids := g.externalTests[name]
+		if ids == nil || !ids[id] {
+			return false
+		}
+	}
+	return true
 }
 
 // callOptions reads AsRoot and AsUser from an option list. It returns nil when
@@ -1317,48 +1948,788 @@ func rootGuardStringArg(call *ast.CallExpr, idx int) (string, bool) {
 	return value, true
 }
 
-// guardBindings binds a callee's string parameters from the string literals a
-// call site passes, so a helper that branches on an account is walked only
-// along the branch the test's argument selects.
-func guardBindings(fn *ast.FuncDecl, args []ast.Expr, current map[string]string) map[string]string {
-	var params []string
-	for _, field := range fn.Type.Params.List {
-		for _, name := range field.Names {
-			params = append(params, name.Name)
-		}
-	}
-	bindings := map[string]string{}
-	for i, arg := range args {
-		if i >= len(params) {
+// guardBindingsOf binds a callee's scalar string parameters and string variadic
+// parameters from the string values a call site passes, so a helper that
+// branches on an account is walked only along the branch the test's argument
+// selects. A call-site argument may be a literal, a parameter bound here, a
+// package constant or a single-assignment local.
+func guardBindingsOf(fn *ast.FuncDecl, args []ast.Expr, current guardBindings, pkg *guardPackage) guardBindings {
+	names, variadic := guardParamNames(fn)
+	out := guardBindings{values: map[string]string{}, lists: map[string][]string{}}
+	for i, name := range names {
+		if i >= len(args) {
 			break
 		}
-		if lit, ok := arg.(*ast.BasicLit); ok && lit.Kind == token.STRING {
-			if value, err := strconv.Unquote(lit.Value); err == nil {
-				bindings[params[i]] = value
+		if variadic && i == len(names)-1 {
+			if list, ok := guardStringArgsFrom(args[i:], pkg, current); ok {
+				out.lists[name] = list
+			} else if id, ok := args[i].(*ast.Ident); ok {
+				if list, ok := current.lists[id.Name]; ok {
+					out.lists[name] = list
+				}
 			}
 			continue
 		}
-		if ident, ok := arg.(*ast.Ident); ok {
-			if value, ok := current[ident.Name]; ok {
-				bindings[params[i]] = value
+		if value, ok := guardStringExpr(args[i], pkg, current); ok {
+			out.values[name] = value
+			continue
+		}
+		if list, ok := guardListExpr(args[i], pkg, current); ok {
+			out.lists[name] = list
+			continue
+		}
+		if id, ok := args[i].(*ast.Ident); ok {
+			if value, ok := current.values[id.Name]; ok {
+				out.values[name] = value
+				continue
+			}
+			if list, ok := current.lists[id.Name]; ok {
+				out.lists[name] = list
 			}
 		}
 	}
-	return bindings
+	return out
 }
 
-func guardBindingKey(bindings map[string]string) string {
-	keys := make([]string, 0, len(bindings))
-	for k := range bindings {
+// guardMergeLocals resolves a function's string locals and []string locals and
+// adds them to the bindings, so a call-site argument that is such a local
+// resolves to its value. A parameter the helper assigns no longer holds the
+// call-site value, so its binding is dropped and no local value replaces it.
+func guardMergeLocals(pkg *guardPackage, fn *ast.FuncDecl, bindings guardBindings) guardBindings {
+	values, lists, reassigned := guardFunctionLocals(pkg, fn, bindings)
+	out := guardBindings{values: map[string]string{}, lists: map[string][]string{}}
+	for k, v := range bindings.values {
+		out.values[k] = v
+	}
+	for k, v := range bindings.lists {
+		out.lists[k] = v
+	}
+	for name := range reassigned {
+		delete(out.values, name)
+		delete(out.lists, name)
+	}
+	for k, v := range values {
+		if _, ok := out.values[k]; !ok {
+			out.values[k] = v
+		}
+	}
+	for k, v := range lists {
+		if _, ok := out.lists[k]; !ok {
+			out.lists[k] = v
+		}
+	}
+	return out
+}
+
+// guardFunctionLocals returns the function's string locals, []string locals and
+// the parameters it assigns. A local resolves when every assignment on the path
+// is the first value or a self-append such as x = append(x, ...), whose appended
+// words join the list; any other assignment, a second value, a multiple
+// assignment of another shape, a range assignment or an element that does not
+// resolve leaves the variable unresolved. A function literal, a range that
+// declares a name with :=, or a function literal's parameter shadows an outer
+// variable of the same name, and the guard resolves locals by name, so that
+// outer variable is unresolved too. The words are resolved against the bindings
+// the call site gave, so an append of a []string parameter reads the words the
+// caller passed.
+func guardFunctionLocals(pkg *guardPackage, fn *ast.FuncDecl, bindings guardBindings) (map[string]string, map[string][]string, map[string]bool) {
+	if fn.Body == nil {
+		return nil, nil, nil
+	}
+	paramNames, _ := guardParamNames(fn)
+	params := make(map[string]bool, len(paramNames))
+	for _, name := range paramNames {
+		params[name] = true
+	}
+	counts := map[string]int{}
+	first := map[string]ast.Expr{}
+	appends := map[string][][]ast.Expr{}
+	unresolved := map[string]bool{}
+	reassignedParam := map[string]bool{}
+	var rangeDefines []string
+	record := func(name string, value ast.Expr) {
+		counts[name]++
+		if params[name] {
+			reassignedParam[name] = true
+		}
+		if counts[name] == 1 {
+			first[name] = value
+			return
+		}
+		if guardSelfAppend(name, value) {
+			call := value.(*ast.CallExpr)
+			appends[name] = append(appends[name], call.Args[1:])
+			return
+		}
+		unresolved[name] = true
+	}
+	// markAssigned counts an assignment the guard cannot read as one value.
+	markAssigned := func(name string) {
+		counts[name]++
+		if params[name] {
+			reassignedParam[name] = true
+		}
+		unresolved[name] = true
+	}
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.AssignStmt:
+			if len(x.Lhs) == len(x.Rhs) {
+				for i, lhs := range x.Lhs {
+					if id, ok := lhs.(*ast.Ident); ok {
+						record(id.Name, x.Rhs[i])
+					}
+				}
+				return true
+			}
+			for _, lhs := range x.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok {
+					markAssigned(id.Name)
+				}
+			}
+		case *ast.RangeStmt:
+			if id, ok := x.Key.(*ast.Ident); ok {
+				if x.Tok == token.ASSIGN {
+					markAssigned(id.Name)
+				} else {
+					rangeDefines = append(rangeDefines, id.Name)
+				}
+			}
+			if id, ok := x.Value.(*ast.Ident); ok {
+				if x.Tok == token.ASSIGN {
+					markAssigned(id.Name)
+				} else {
+					rangeDefines = append(rangeDefines, id.Name)
+				}
+			}
+		case *ast.DeclStmt:
+			gen, ok := x.Decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				return true
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				if len(vs.Names) != len(vs.Values) {
+					for _, name := range vs.Names {
+						markAssigned(name.Name)
+					}
+					continue
+				}
+				for i, name := range vs.Names {
+					record(name.Name, vs.Values[i])
+				}
+			}
+		}
+		return true
+	})
+	// The names bound at the function's own scope are the outer variables a
+	// nested scope can shadow.
+	outer := map[string]bool{}
+	for name := range params {
+		outer[name] = true
+	}
+	for name := range counts {
+		outer[name] = true
+	}
+	for _, name := range rangeDefines {
+		if outer[name] {
+			markAssigned(name)
+		}
+	}
+	guardMarkShadowed(fn.Body, outer, markAssigned)
+	values := map[string]string{}
+	lists := map[string][]string{}
+	for name := range counts {
+		if params[name] || unresolved[name] {
+			continue
+		}
+		value := first[name]
+		if v, ok := guardStringExpr(value, pkg, bindings); ok {
+			values[name] = v
+			continue
+		}
+		list, ok := guardListExpr(value, pkg, bindings)
+		if !ok {
+			// The first value may hold a word the guard cannot resolve, such as a
+			// call result. Its position becomes one unresolved word, and the
+			// appended words join after it, so a caller that treats an unknown
+			// word as significant still sees that one could be among them.
+			if len(appends[name]) == 0 {
+				continue
+			}
+			list, ok = []string{guardUnresolvedWord}, true
+		}
+		for _, extra := range appends[name] {
+			for _, el := range extra {
+				words, resolved := guardAppendWords(el, pkg, bindings)
+				if !resolved {
+					ok = false
+					break
+				}
+				list = append(list, words...)
+			}
+			if !ok {
+				break
+			}
+		}
+		if ok {
+			lists[name] = list
+		}
+	}
+	return values, lists, reassignedParam
+}
+
+// guardMarkShadowed marks each outer name that a function literal declares,
+// assigns, ranges over or takes as a parameter. The guard resolves a local by
+// name without scopes, so once a nested scope names the same variable it cannot
+// tell which binding a later use means, and the outer one is left unresolved.
+func guardMarkShadowed(body *ast.BlockStmt, outer map[string]bool, mark func(string)) {
+	ast.Inspect(body, func(n ast.Node) bool {
+		lit, ok := n.(*ast.FuncLit)
+		if !ok {
+			return true
+		}
+		guardMarkDeclaredNames(lit, outer, mark)
+		return false
+	})
+}
+
+// guardMarkDeclaredNames marks every outer name node declares, assigns, ranges
+// over or takes as a function-literal parameter, at any depth.
+func guardMarkDeclaredNames(node ast.Node, outer map[string]bool, mark func(string)) {
+	ast.Inspect(node, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range x.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok && outer[id.Name] {
+					mark(id.Name)
+				}
+			}
+		case *ast.DeclStmt:
+			gen, ok := x.Decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				return true
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for _, name := range vs.Names {
+					if outer[name.Name] {
+						mark(name.Name)
+					}
+				}
+			}
+		case *ast.RangeStmt:
+			if id, ok := x.Key.(*ast.Ident); ok && outer[id.Name] {
+				mark(id.Name)
+			}
+			if id, ok := x.Value.(*ast.Ident); ok && outer[id.Name] {
+				mark(id.Name)
+			}
+		case *ast.FuncLit:
+			for _, field := range x.Type.Params.List {
+				for _, name := range field.Names {
+					if outer[name.Name] {
+						mark(name.Name)
+					}
+				}
+			}
+		}
+		return true
+	})
+}
+
+// guardAppendWords reads one element of an append: a slice the guard resolves
+// contributes all its words, and a scalar string contributes one.
+func guardAppendWords(e ast.Expr, pkg *guardPackage, bindings guardBindings) ([]string, bool) {
+	if list, ok := guardListExpr(e, pkg, bindings); ok {
+		return list, true
+	}
+	if value, ok := guardStringExpr(e, pkg, bindings); ok {
+		return []string{value}, true
+	}
+	return nil, false
+}
+
+// guardSelfAppend reports whether value is append(name, ...), an extension of a
+// slice variable by itself rather than a replacement of its value.
+func guardSelfAppend(name string, value ast.Expr) bool {
+	call, ok := value.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	id, ok := call.Fun.(*ast.Ident)
+	if !ok || id.Name != "append" || len(call.Args) == 0 {
+		return false
+	}
+	base, ok := call.Args[0].(*ast.Ident)
+	return ok && base.Name == name
+}
+
+// guardStringExpr resolves a string expression: a literal, a concatenation of
+// literals, a parameter bound at the call site, or a package constant.
+func guardStringExpr(e ast.Expr, pkg *guardPackage, bindings guardBindings) (string, bool) {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind == token.STRING {
+			value, err := strconv.Unquote(x.Value)
+			return value, err == nil
+		}
+	case *ast.ParenExpr:
+		return guardStringExpr(x.X, pkg, bindings)
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			left, ok := guardStringExpr(x.X, pkg, bindings)
+			if !ok {
+				return "", false
+			}
+			right, ok := guardStringExpr(x.Y, pkg, bindings)
+			if !ok {
+				return "", false
+			}
+			return left + right, true
+		}
+	case *ast.Ident:
+		if value, ok := bindings.values[x.Name]; ok {
+			return value, true
+		}
+		if pkg != nil {
+			if value, ok := pkg.consts[x.Name]; ok {
+				return value, true
+			}
+		}
+	case *ast.CallExpr:
+		// A call to a same-package function whose every return is a string
+		// constant or literal resolves to that value, so a helper that returns a
+		// script path or an account is followed as the literal it returns.
+		if id, ok := x.Fun.(*ast.Ident); ok && pkg != nil {
+			if fn := pkg.funcs[id.Name]; fn != nil {
+				if value, ok := guardFunctionReturnString(fn, pkg); ok {
+					return value, true
+				}
+			}
+		}
+	}
+	return "", false
+}
+
+// guardFunctionReturnString resolves a call to a same-package function every
+// return of which is a string constant or literal, all to the same value. A
+// function with no return, a non-string return or two different returns does
+// not resolve.
+func guardFunctionReturnString(fn *ast.FuncDecl, pkg *guardPackage) (string, bool) {
+	if fn == nil || fn.Body == nil {
+		return "", false
+	}
+	value := ""
+	found := false
+	ok := true
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if !ok {
+			return false
+		}
+		ret, isRet := n.(*ast.ReturnStmt)
+		if !isRet {
+			return true
+		}
+		if len(ret.Results) != 1 {
+			ok = false
+			return false
+		}
+		v, resolved := guardReturnConst(ret.Results[0], pkg)
+		if !resolved || found && v != value {
+			ok = false
+			return false
+		}
+		value = v
+		found = true
+		return true
+	})
+	return value, ok && found
+}
+
+// guardReturnConst resolves a return expression that is a string literal, a
+// concatenation of them or a package constant.
+func guardReturnConst(e ast.Expr, pkg *guardPackage) (string, bool) {
+	if value, ok := guardConstValue(e); ok {
+		return value, true
+	}
+	if id, ok := e.(*ast.Ident); ok && pkg != nil {
+		if value, ok := pkg.consts[id.Name]; ok {
+			return value, true
+		}
+	}
+	return "", false
+}
+
+// guardListExpr resolves a []string expression: a composite literal of string
+// values, an append whose first argument is such a literal, or a variadic local
+// bound to one.
+func guardListExpr(e ast.Expr, pkg *guardPackage, bindings guardBindings) ([]string, bool) {
+	switch x := e.(type) {
+	case *ast.CompositeLit:
+		var out []string
+		for _, el := range x.Elts {
+			if kv, ok := el.(*ast.KeyValueExpr); ok {
+				el = kv.Value
+			}
+			value, ok := guardStringExpr(el, pkg, bindings)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, value)
+		}
+		return out, true
+	case *ast.ParenExpr:
+		return guardListExpr(x.X, pkg, bindings)
+	case *ast.CallExpr:
+		if id, ok := x.Fun.(*ast.Ident); ok && id.Name == "append" && len(x.Args) > 0 {
+			base, ok := guardListExpr(x.Args[0], pkg, bindings)
+			if !ok {
+				return nil, false
+			}
+			for _, el := range x.Args[1:] {
+				words, ok := guardAppendWords(el, pkg, bindings)
+				if !ok {
+					return nil, false
+				}
+				base = append(base, words...)
+			}
+			return base, true
+		}
+	case *ast.Ident:
+		if list, ok := bindings.lists[x.Name]; ok {
+			return list, true
+		}
+	}
+	return nil, false
+}
+
+// guardConstValue resolves a package constant's value: a string literal or a
+// concatenation of them.
+func guardConstValue(e ast.Expr) (string, bool) {
+	switch x := e.(type) {
+	case *ast.BasicLit:
+		if x.Kind == token.STRING {
+			value, err := strconv.Unquote(x.Value)
+			return value, err == nil
+		}
+	case *ast.ParenExpr:
+		return guardConstValue(x.X)
+	case *ast.BinaryExpr:
+		if x.Op == token.ADD {
+			left, ok := guardConstValue(x.X)
+			if !ok {
+				return "", false
+			}
+			right, ok := guardConstValue(x.Y)
+			if !ok {
+				return "", false
+			}
+			return left + right, true
+		}
+	}
+	return "", false
+}
+
+// guardStringArgsFrom reads a run of string-valued arguments, as a variadic
+// argument list.
+func guardStringArgsFrom(args []ast.Expr, pkg *guardPackage, bindings guardBindings) ([]string, bool) {
+	var out []string
+	for _, arg := range args {
+		value, ok := guardStringExpr(arg, pkg, bindings)
+		if !ok {
+			return nil, false
+		}
+		out = append(out, value)
+	}
+	return out, true
+}
+
+// guardParamNames returns a function's parameter names and whether its last
+// parameter is variadic.
+func guardParamNames(fn *ast.FuncDecl) ([]string, bool) {
+	var names []string
+	fields := fn.Type.Params.List
+	for _, field := range fields {
+		for _, name := range field.Names {
+			names = append(names, name.Name)
+		}
+	}
+	variadic := false
+	if len(fields) > 0 {
+		_, variadic = fields[len(fields)-1].Type.(*ast.Ellipsis)
+	}
+	return names, variadic
+}
+
+// guardStringLiteral returns a string literal's value.
+func guardStringLiteral(e ast.Expr) (string, bool) {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	value, err := strconv.Unquote(lit.Value)
+	return value, err == nil
+}
+
+// guardAccountValue resolves an account argument: a literal, a parameter a call
+// site bound to one, a package constant or a single-assignment local.
+func guardAccountValue(arg ast.Expr, pkg *guardPackage, bindings guardBindings) (string, bool) {
+	return guardStringExpr(arg, pkg, bindings)
+}
+
+// guardStringsFrom reads the string words after the account argument, including
+// a variadic parameter bound to string literals where it is expanded. A word the
+// guard cannot resolve keeps its position as guardUnresolvedWord, so a caller
+// that treats any unknown word as significant still sees that one exists.
+func guardStringsFrom(fn *ast.FuncDecl, args []ast.Expr, start int, pkg *guardPackage, bindings guardBindings) []string {
+	var out []string
+	for i := start; i < len(args); i++ {
+		if value, ok := guardStringExpr(args[i], pkg, bindings); ok {
+			out = append(out, value)
+			continue
+		}
+		if id, ok := args[i].(*ast.Ident); ok {
+			if id.Name == "nil" {
+				continue
+			}
+			if list, ok := bindings.lists[id.Name]; ok {
+				out = append(out, list...)
+				continue
+			}
+		} else if list, ok := guardListExpr(args[i], pkg, bindings); ok {
+			// A []string literal in the argument list contributes its words, so a
+			// call such as helper(t, "root", []string{"service", "run"}) is read.
+			out = append(out, list...)
+			continue
+		}
+		out = append(out, guardUnresolvedWord)
+	}
+	out = append(out, guardScriptInnerWords(fn, args, start, pkg, bindings)...)
+	return out
+}
+
+// guardScriptInnerWords returns the words a helper carries into a `script -c
+// <operand>` command it builds from its variadic parameter, so a helper that
+// runs an install script under script(1) still reaches the behaviour that
+// script performs. The words count only when the operand is a local variable of
+// the helper assigned once whose value is a join call or concatenation taking
+// that variadic parameter, as `inner := name + " " + strings.Join(args, " ")`
+// does. Any other operand the guard cannot resolve yields nothing, so the run
+// is reported rather than accepted on every variadic word the helper holds.
+func guardScriptInnerWords(fn *ast.FuncDecl, args []ast.Expr, start int, pkg *guardPackage, bindings guardBindings) []string {
+	for i := start; i < len(args); i++ {
+		prog, ok := guardStringExpr(args[i], pkg, bindings)
+		if !ok || path.Base(prog) != "script" {
+			continue
+		}
+		for j := i + 1; j+1 < len(args); j++ {
+			flag, ok := guardStringExpr(args[j], pkg, bindings)
+			if !ok || !strings.HasPrefix(flag, "-") {
+				break
+			}
+			if !strings.Contains(flag, "c") {
+				continue
+			}
+			return guardScriptJoinOperand(fn, args[j+1], pkg, bindings)
+		}
+	}
+	return nil
+}
+
+// guardScriptJoinOperand returns the variadic words a `script -c` operand's
+// value is built from: the operand must be an identifier the guard cannot
+// resolve to a literal, bound once in fn to a join expression that takes fn's
+// variadic parameter. A resolved operand and every other identifier yield
+// nothing.
+func guardScriptJoinOperand(fn *ast.FuncDecl, operand ast.Expr, pkg *guardPackage, bindings guardBindings) []string {
+	if _, ok := guardStringExpr(operand, pkg, bindings); ok {
+		return nil
+	}
+	id, ok := operand.(*ast.Ident)
+	if !ok || fn == nil || fn.Body == nil {
+		return nil
+	}
+	names, variadic := guardParamNames(fn)
+	if !variadic || len(names) == 0 {
+		return nil
+	}
+	variadicName := names[len(names)-1]
+	list, ok := bindings.lists[variadicName]
+	if !ok {
+		return nil
+	}
+	value, ok := guardSingleAssignment(fn.Body, id.Name)
+	if !ok || !guardJoinReadsVariadic(value, variadicName) {
+		return nil
+	}
+	return list
+}
+
+// guardSingleAssignment returns the value a name is assigned once in body,
+// whether by :=, = or a var declaration, and reports false when it is assigned
+// more than once, or a function literal or a range declares the same name or
+// takes it as a parameter, because that shadows the outer binding the guard
+// follows by name.
+func guardSingleAssignment(body *ast.BlockStmt, name string) (ast.Expr, bool) {
+	var value ast.Expr
+	count := 0
+	record := func(lhs []ast.Expr, rhs []ast.Expr) {
+		for i, l := range lhs {
+			id, ok := l.(*ast.Ident)
+			if !ok || id.Name != name {
+				continue
+			}
+			count++
+			if len(lhs) == len(rhs) {
+				value = rhs[i]
+			} else {
+				value = nil
+			}
+		}
+	}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.FuncLit:
+			if guardFuncLitDeclares(x, name) {
+				count++
+			}
+			return false
+		case *ast.AssignStmt:
+			record(x.Lhs, x.Rhs)
+		case *ast.RangeStmt:
+			if id, ok := x.Key.(*ast.Ident); ok && id.Name == name {
+				count++
+			}
+			if id, ok := x.Value.(*ast.Ident); ok && id.Name == name {
+				count++
+			}
+		case *ast.DeclStmt:
+			gen, ok := x.Decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				return true
+			}
+			for _, spec := range gen.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				lhs := make([]ast.Expr, len(vs.Names))
+				for i, n := range vs.Names {
+					lhs[i] = n
+				}
+				record(lhs, vs.Values)
+			}
+		}
+		return true
+	})
+	if count != 1 || value == nil {
+		return nil, false
+	}
+	return value, true
+}
+
+// guardFuncLitDeclares reports whether lit declares, assigns, ranges over or
+// takes as a parameter the named variable.
+func guardFuncLitDeclares(lit *ast.FuncLit, name string) bool {
+	found := false
+	guardMarkDeclaredNames(lit, map[string]bool{name: true}, func(string) { found = true })
+	return found
+}
+
+// guardJoinReadsVariadic reports whether e builds a shell command from the whole
+// variadic parameter: a strings.Join or fmt.Sprintf call one of whose arguments
+// reads that parameter as a whole. A join of an unrelated value, or one that
+// reads only an element such as args[0], does not count.
+func guardJoinReadsVariadic(e ast.Expr, name string) bool {
+	found := false
+	ast.Inspect(e, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch rootGuardCallName(call.Fun) {
+		case "strings.Join", "Join":
+			if len(call.Args) > 0 && guardWholeVariadic(call.Args[0], name) {
+				found = true
+			}
+		case "fmt.Sprintf", "Sprintf":
+			for _, arg := range call.Args[1:] {
+				if guardWholeVariadic(arg, name) {
+					found = true
+				}
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// guardWholeVariadic reports whether e reads the whole variadic identifier, not
+// an element of it: the identifier itself, or a call such as append(...) or a
+// helper invoked with a ... expansion of it. An indexed or sliced element,
+// args[0], does not count.
+func guardWholeVariadic(e ast.Expr, name string) bool {
+	switch x := e.(type) {
+	case *ast.ParenExpr:
+		return guardWholeVariadic(x.X, name)
+	case *ast.Ident:
+		return x.Name == name
+	case *ast.BinaryExpr:
+		return guardWholeVariadic(x.X, name) || guardWholeVariadic(x.Y, name)
+	case *ast.CallExpr:
+		for _, arg := range x.Args {
+			if guardWholeVariadic(arg, name) {
+				return true
+			}
+		}
+	case *ast.CompositeLit:
+		for _, el := range x.Elts {
+			if kv, ok := el.(*ast.KeyValueExpr); ok {
+				el = kv.Value
+			}
+			if guardWholeVariadic(el, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func guardBindingKey(bindings guardBindings) string {
+	var b strings.Builder
+	write := func(name, value string) {
+		b.WriteString(name)
+		b.WriteByte('=')
+		b.WriteString(value)
+		b.WriteByte('|')
+	}
+	keys := make([]string, 0, len(bindings.values))
+	for k := range bindings.values {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	var b strings.Builder
 	for _, k := range keys {
-		b.WriteString(k)
-		b.WriteByte('=')
-		b.WriteString(bindings[k])
-		b.WriteByte('|')
+		write(k, bindings.values[k])
+	}
+	listKeys := make([]string, 0, len(bindings.lists))
+	for k := range bindings.lists {
+		listKeys = append(listKeys, k)
+	}
+	sort.Strings(listKeys)
+	for _, k := range listKeys {
+		write(k, strings.Join(bindings.lists[k], "\x00"))
 	}
 	return b.String()
 }
@@ -1368,8 +2739,8 @@ type guardRange struct{ from, to token.Pos }
 // guardSkipRanges returns the branches of fn that its bound arguments make
 // impossible, such as the "account == \"root\"" branch of a helper called with
 // "peer".
-func guardSkipRanges(fn *ast.FuncDecl, bindings map[string]string) []guardRange {
-	if len(bindings) == 0 || fn.Body == nil {
+func guardSkipRanges(fn *ast.FuncDecl, bindings guardBindings) []guardRange {
+	if len(bindings.values) == 0 || fn.Body == nil {
 		return nil
 	}
 	var ranges []guardRange
@@ -1382,7 +2753,7 @@ func guardSkipRanges(fn *ast.FuncDecl, bindings map[string]string) []guardRange 
 		if !ok {
 			return true
 		}
-		have, ok := bindings[name]
+		have, ok := bindings.values[name]
 		if !ok {
 			return true
 		}
