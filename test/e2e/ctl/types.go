@@ -435,6 +435,12 @@ type ConnAliveResult struct {
 	Alive bool `json:"alive"`
 }
 
+// ConnClosedResult reports whether the connection's peer closed it.
+type ConnClosedResult struct {
+	// Closed reports whether a read reached end of file or failed.
+	Closed bool `json:"closed"`
+}
+
 // ConnWriteRequest writes bytes on a connection ConnOpen opened.
 type ConnWriteRequest struct {
 	// ID names the open connection.
@@ -1444,11 +1450,15 @@ type GatewayUpstreamRequest struct {
 	WebSockets bool `json:"web_sockets,omitempty"`
 }
 
-// GatewayUpstreamResult is the bytes a test gateway wrote to its upstream and,
-// for each needle, whether the recorded prefix holds it.
+// GatewayUpstreamResult is the bytes a test gateway exchanged with its upstream
+// connections and, for each needle, whether the recorded prefix holds it.
 type GatewayUpstreamResult struct {
-	// Bytes is the total the gateway wrote to its upstream connections.
+	// Bytes is the total the gateway read from and wrote to its upstream
+	// connections, in both directions.
 	Bytes int64 `json:"bytes"`
+	// Truncated reports whether the recorded prefix dropped bytes because it
+	// reached the recording limit, so a scan may miss a marker.
+	Truncated bool `json:"truncated,omitempty"`
 	// Found reports, in request order, whether each needle was recorded.
 	Found []bool `json:"found"`
 }
@@ -1469,6 +1479,35 @@ type GatewayIDRequest struct {
 type GatewayRequestsResult struct {
 	// Lines are the request lines in arrival order.
 	Lines []string `json:"lines"`
+}
+
+// GatewayUpstreamLocalsResult lists the local addresses of the upstream
+// connections a test gateway dialed, in dial order.
+type GatewayUpstreamLocalsResult struct {
+	// Addrs are the local addresses of the gateway's upstream connections.
+	Addrs []string `json:"addrs"`
+}
+
+// GatewayRequestUpstream is one request a test gateway forwarded: its request
+// line, the client connection it arrived on, and the local address of the
+// upstream connection that carried it.
+type GatewayRequestUpstream struct {
+	Line     string `json:"line"`
+	Client   string `json:"client"`
+	Upstream string `json:"upstream"`
+}
+
+// GatewayRequestUpstreamsResult lists the requests a test gateway forwarded
+// with the upstream connection that carried each, in forwarding order.
+type GatewayRequestUpstreamsResult struct {
+	// Requests are the forwarded requests in forwarding order.
+	Requests []GatewayRequestUpstream `json:"requests"`
+}
+
+// GatewayLogResult is a test gateway's access log.
+type GatewayLogResult struct {
+	// Log is the access log, one line per connection, request and answer.
+	Log []byte `json:"log"`
 }
 
 // GatewayBufferRequest switches stream buffering.

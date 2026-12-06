@@ -117,27 +117,74 @@ func (g *TestGateway) RequestLines(t testing.TB) []string {
 	return lines
 }
 
-// UpstreamScan returns the bytes the gateway wrote to its upstream and, for
-// each needle, whether the recorded prefix holds it.
-func (g *TestGateway) UpstreamScan(t testing.TB, needles []string) (int64, []bool) {
+// UpstreamLocalAddrs returns the local addresses of the upstream connections the
+// gateway dialed, failing the test on an error.
+func (g *TestGateway) UpstreamLocalAddrs(t testing.TB) []string {
+	t.Helper()
+	res, err := g.cluster.control(g.node).GatewayUpstreamLocals(context.Background(), ctl.GatewayIDRequest{ID: g.id})
+	if err != nil {
+		t.Fatalf("harness: node %s: reading gateway %q's upstream local addresses: %v", g.node, g.id, err)
+	}
+	return res.Addrs
+}
+
+// GatewayRequestUpstream is one request a test gateway forwarded: its request
+// line, the client connection it arrived on, and the local address of the
+// upstream connection that carried it.
+type GatewayRequestUpstream struct {
+	Line     string
+	Client   string
+	Upstream string
+}
+
+// RequestUpstreams returns the requests the gateway forwarded, each with the
+// client it arrived from and the local address of the upstream connection that
+// carried it, failing the test on an error.
+func (g *TestGateway) RequestUpstreams(t testing.TB) []GatewayRequestUpstream {
+	t.Helper()
+	res, err := g.cluster.control(g.node).GatewayRequestUpstreams(context.Background(), ctl.GatewayIDRequest{ID: g.id})
+	if err != nil {
+		t.Fatalf("harness: node %s: reading gateway %q's forwarded requests: %v", g.node, g.id, err)
+	}
+	pairs := make([]GatewayRequestUpstream, 0, len(res.Requests))
+	for _, request := range res.Requests {
+		pairs = append(pairs, GatewayRequestUpstream{Line: request.Line, Client: request.Client, Upstream: request.Upstream})
+	}
+	return pairs
+}
+
+// UpstreamScan returns the bytes the gateway exchanged with its upstream, both
+// directions, whether the recording dropped bytes at its limit, and, for each
+// needle, whether the recorded prefix holds it.
+func (g *TestGateway) UpstreamScan(t testing.TB, needles []string) (int64, bool, []bool) {
 	t.Helper()
 	return g.upstreamScan(t, needles, false)
 }
 
 // UpstreamWebSocketScan is UpstreamScan, also decoding every WebSocket frame
 // payload before searching.
-func (g *TestGateway) UpstreamWebSocketScan(t testing.TB, needles []string) (int64, []bool) {
+func (g *TestGateway) UpstreamWebSocketScan(t testing.TB, needles []string) (int64, bool, []bool) {
 	t.Helper()
 	return g.upstreamScan(t, needles, true)
 }
 
-func (g *TestGateway) upstreamScan(t testing.TB, needles []string, webSockets bool) (int64, []bool) {
+func (g *TestGateway) upstreamScan(t testing.TB, needles []string, webSockets bool) (int64, bool, []bool) {
 	t.Helper()
 	res, err := g.cluster.control(g.node).GatewayUpstream(context.Background(), ctl.GatewayUpstreamRequest{ID: g.id, Needles: needles, WebSockets: webSockets})
 	if err != nil {
 		t.Fatalf("harness: node %s: scanning gateway %q's upstream: %v", g.node, g.id, err)
 	}
-	return res.Bytes, res.Found
+	return res.Bytes, res.Truncated, res.Found
+}
+
+// Log returns the gateway's access log, failing the test on an error.
+func (g *TestGateway) Log(t testing.TB) []byte {
+	t.Helper()
+	res, err := g.cluster.control(g.node).GatewayLog(context.Background(), ctl.GatewayIDRequest{ID: g.id})
+	if err != nil {
+		t.Fatalf("harness: node %s: reading gateway %q's log: %v", g.node, g.id, err)
+	}
+	return res.Log
 }
 
 // RequestLinesOK returns the request lines the gateway read, for waits that

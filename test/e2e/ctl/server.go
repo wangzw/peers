@@ -392,6 +392,17 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return ConnAliveResult{Alive: alive}, nil
 
+	case "/v1/probe/conn_closed":
+		req, err := decode[ConnAliveRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		closed, err := h.agent.ConnClosed(req.ID)
+		if err != nil {
+			return nil, err
+		}
+		return ConnClosedResult{Closed: closed}, nil
+
 	case "/v1/probe/conn_write":
 		req, err := decode[ConnWriteRequest](body)
 		if err != nil {
@@ -1167,19 +1178,62 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return GatewayRequestsResult{Lines: lines}, nil
 
+	case "/v1/gateway/upstream-locals":
+		req, err := decode[GatewayIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		addrs, err := h.agent.GatewayUpstreamLocals(req.ID)
+		if err != nil {
+			return nil, err
+		}
+		if addrs == nil {
+			addrs = []string{}
+		}
+		return GatewayUpstreamLocalsResult{Addrs: addrs}, nil
+
+	case "/v1/gateway/request-upstreams":
+		req, err := decode[GatewayIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		pairs, err := h.agent.GatewayRequestUpstreams(req.ID)
+		if err != nil {
+			return nil, err
+		}
+		requests := make([]GatewayRequestUpstream, 0, len(pairs))
+		for _, pair := range pairs {
+			requests = append(requests, GatewayRequestUpstream{Line: pair.Line, Client: pair.Client, Upstream: pair.Upstream})
+		}
+		return GatewayRequestUpstreamsResult{Requests: requests}, nil
+
 	case "/v1/gateway/upstream":
 		req, err := decode[GatewayUpstreamRequest](body)
 		if err != nil {
 			return nil, err
 		}
-		total, found, err := h.agent.GatewayUpstream(req.ID, req.Needles, req.WebSockets)
+		total, truncated, found, err := h.agent.GatewayUpstream(req.ID, req.Needles, req.WebSockets)
 		if err != nil {
 			return nil, err
 		}
 		if found == nil {
 			found = []bool{}
 		}
-		return GatewayUpstreamResult{Bytes: total, Found: found}, nil
+		return GatewayUpstreamResult{Bytes: total, Truncated: truncated, Found: found}, nil
+
+	case "/v1/gateway/log":
+		req, err := decode[GatewayIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		log, err := h.agent.GatewayLog(req.ID)
+		if err != nil {
+			return nil, err
+		}
+		if log == nil {
+			log = []byte{}
+		}
+		return GatewayLogResult{Log: log}, nil
 
 	case "/v1/gateway/buffer":
 		req, err := decode[GatewayBufferRequest](body)

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -145,6 +146,24 @@ func TestCtlGatewayRoundTripAndIDs(t *testing.T) {
 		if lines.Lines[i] != want[i] {
 			t.Fatalf("request line %d = %q, want %q", i, lines.Lines[i], want[i])
 		}
+	}
+
+	gwLog, err := client.GatewayLog(ctx, ctl.GatewayIDRequest{ID: "g"})
+	if err != nil {
+		t.Fatalf("reading the gateway log: %v", err)
+	}
+	if !strings.Contains(string(gwLog.Log), "request GET /first HTTP/1.1") {
+		t.Fatalf("the gateway log %q holds no request line", gwLog.Log)
+	}
+	scan, err := client.GatewayUpstream(ctx, ctl.GatewayUpstreamRequest{ID: "g", Needles: []string{"GET /first HTTP/1.1"}})
+	if err != nil {
+		t.Fatalf("scanning the gateway upstream: %v", err)
+	}
+	if scan.Truncated {
+		t.Fatal("the gateway upstream recording reports truncation")
+	}
+	if scan.Bytes <= 0 || len(scan.Found) != 1 || !scan.Found[0] {
+		t.Fatalf("gateway upstream scan = %d bytes, %v, want the request line recorded", scan.Bytes, scan.Found)
 	}
 
 	if _, err := client.GatewayStart(ctx, ctl.GatewayStartRequest{
@@ -415,5 +434,96 @@ func TestCtlGatewayAgentClose(t *testing.T) {
 	}
 	if _, err := client.GatewayRequests(ctx, ctl.GatewayIDRequest{ID: "closing"}); err == nil {
 		t.Fatal("GatewayRequests after Agent.Close succeeded")
+	}
+}
+
+func TestCtlGatewayUpstreamLocals(t *testing.T) {
+	_, client := newTestAgent(t)
+	ctx := t.Context()
+	_, certPEM, keyPEM, tlsCfg := ctlGatewayAuthority(t)
+	var peer atomic.Value
+	up := ctlGatewayStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		peer.Store(r.RemoteAddr)
+		_, _ = io.WriteString(w, "ok")
+	})
+	addr := ctlGatewayStart(t, client, "g", up.Listener.Addr().String(), certPEM, keyPEM)
+	conn, br := ctlGatewayDial(t, addr, tlsCfg)
+	if _, body := ctlGatewayRequest(t, conn, br, "GET", "/first", nil); body != "ok" {
+		t.Fatalf("body = %q, want ok", body)
+	}
+
+	upstreamPeer, _ := peer.Load().(string)
+	if upstreamPeer == "" {
+		t.Fatal("the upstream recorded no peer address")
+	}
+	res, err := client.GatewayUpstreamLocals(ctx, ctl.GatewayIDRequest{ID: "g"})
+	if err != nil {
+		t.Fatalf("reading the gateway upstream local addresses: %v", err)
+	}
+	if len(res.Addrs) == 0 {
+		t.Fatal("GatewayUpstreamLocals returned no addresses, want the connection the gateway dialed")
+	}
+	// The upstream's peer is the local address of a connection the gateway
+	// dialed, so the gateway must report it.
+	if !slices.Contains(res.Addrs, upstreamPeer) {
+		t.Fatalf("gateway upstream locals = %q, want them to contain the upstream's peer %q", res.Addrs, upstreamPeer)
+	}
+}
+
+func TestCtlGatewayRequestUpstreams(t *testing.T) {
+	_, client := newTestAgent(t)
+	ctx := t.Context()
+	_, certPEM, keyPEM, tlsCfg := ctlGatewayAuthority(t)
+	up := ctlGatewayStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	})
+	addr := ctlGatewayStart(t, client, "g", up.Listener.Addr().String(), certPEM, keyPEM)
+	conn, br := ctlGatewayDial(t, addr, tlsCfg)
+	if _, body := ctlGatewayRequest(t, conn, br, "GET", "/v2/me", nil); body != "ok" {
+		t.Fatalf("body = %q, want ok", body)
+	}
+
+	res, err := client.GatewayRequestUpstreams(ctx, ctl.GatewayIDRequest{ID: "g"})
+	if err != nil {
+		t.Fatalf("reading the gateway's forwarded requests: %v", err)
+	}
+	if len(res.Requests) != 1 {
+		t.Fatalf("GatewayRequestUpstreams returned %d requests, want 1", len(res.Requests))
+	}
+	request := res.Requests[0]
+	if request.Line != "GET /v2/me HTTP/1.1" {
+		t.Fatalf("request line = %q, want %q", request.Line, "GET /v2/me HTTP/1.1")
+	}
+	if request.Client != conn.LocalAddr().String() {
+		t.Fatalf("request client = %q, want the client %q", request.Client, conn.LocalAddr())
+	}
+	if request.Upstream == "" {
+		t.Fatal("the request names no upstream connection")
+	}
+}
+
+func TestCtlGatewayUpstreamRecordingLimit(t *testing.T) {
+	_, client := newTestAgent(t)
+	ctx := t.Context()
+	_, certPEM, keyPEM, tlsCfg := ctlGatewayAuthority(t)
+	// The recording bounds its prefix at 1 MiB; an answer larger than that
+	// pushes it past the limit, so the recording must report truncation.
+	const size = 2 << 20
+	body := strings.Repeat("z", size)
+	up := ctlGatewayStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, body)
+	})
+	addr := ctlGatewayStart(t, client, "g", up.Listener.Addr().String(), certPEM, keyPEM)
+	conn, br := ctlGatewayDial(t, addr, tlsCfg)
+	if _, got := ctlGatewayRequest(t, conn, br, "GET", "/big", nil); len(got) != size {
+		t.Fatalf("body = %d bytes, want the whole %d-byte answer", len(got), size)
+	}
+
+	scan, err := client.GatewayUpstream(ctx, ctl.GatewayUpstreamRequest{ID: "g"})
+	if err != nil {
+		t.Fatalf("scanning the gateway upstream: %v", err)
+	}
+	if !scan.Truncated {
+		t.Fatal("the gateway upstream recording reports no truncation after a 2 MiB answer, want truncation")
 	}
 }

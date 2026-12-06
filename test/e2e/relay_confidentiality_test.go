@@ -137,7 +137,7 @@ func TestRelayCannotRead(t *testing.T) {
 		needles[i] = []byte(marker.value)
 	}
 
-	// Record what the gateway forwards to the relay, which carries the relay
+	// Record what the gateway exchanges with the relay, which carries the relay
 	// control plane in plaintext, and check no marker appears in it.
 	gw := relay.Gateway()
 	if gw == nil {
@@ -147,9 +147,12 @@ func TestRelayCannotRead(t *testing.T) {
 	for _, marker := range markers {
 		upstreamNeedles = append(upstreamNeedles, marker.value)
 	}
-	upstreamBytes, upstreamFound := gw.UpstreamWebSocketScan(t, upstreamNeedles)
+	upstreamBytes, upstreamTruncated, upstreamFound := gw.UpstreamWebSocketScan(t, upstreamNeedles)
+	if upstreamTruncated {
+		t.Fatalf("the gateway-to-relay recording dropped bytes at its limit, so a scan over it may miss a marker")
+	}
 	if upstreamBytes < int64(len(rdcMessage)) {
-		t.Fatalf("the gateway wrote %d bytes to the relay, below the %d-byte message, so the gateway-to-relay hop was not recorded", upstreamBytes, len(rdcMessage))
+		t.Fatalf("the gateway exchanged %d bytes with the relay, below the %d-byte message, so the gateway-to-relay hop was not recorded", upstreamBytes, len(rdcMessage))
 	}
 	if !upstreamFound[0] {
 		t.Fatal("the gateway-to-relay recording holds no plaintext control-plane marker")
@@ -157,6 +160,20 @@ func TestRelayCannotRead(t *testing.T) {
 	for i, marker := range markers {
 		if upstreamFound[i+1] {
 			t.Fatalf("the gateway-to-relay recording holds %s %q", marker.name, marker.value)
+		}
+	}
+
+	// Read the gateway's log and check no marker appears in it either.
+	gatewayLog := gw.Log(t)
+	if len(gatewayLog) == 0 {
+		t.Fatal("the gateway kept no log, so the gateway's log cannot be checked")
+	}
+	if !bytes.Contains(gatewayLog, []byte("/v2/")) {
+		t.Fatal("the gateway log holds no control-plane request line, so the gateway's log was not recorded")
+	}
+	for _, marker := range markers {
+		if bytes.Contains(gatewayLog, []byte(marker.value)) {
+			t.Fatalf("the gateway's log holds %s %q", marker.name, marker.value)
 		}
 	}
 

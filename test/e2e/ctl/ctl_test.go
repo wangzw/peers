@@ -444,6 +444,64 @@ func TestCtlConnWriteRoundTrip(t *testing.T) {
 	}
 }
 
+// TestCtlConnClosed checks that conn_closed reports false while the peer keeps
+// the connection open and true once the peer closes it.
+func TestCtlConnClosed(t *testing.T) {
+	_, client := newTestAgent(t)
+	ctx := context.Background()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listening on a loopback port: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			accepted <- nil
+			return
+		}
+		accepted <- conn
+	}()
+
+	opened, err := client.OpenConn(ctx, ctl.ConnOpenRequest{Addr: listener.Addr().String()})
+	if err != nil {
+		t.Fatalf("opening a connection: %v", err)
+	}
+	peer := <-accepted
+	if peer == nil {
+		t.Fatal("the listener accepted no connection")
+	}
+	defer func() { _ = peer.Close() }()
+
+	closed, err := client.ConnClosed(ctx, ctl.ConnAliveRequest(opened))
+	if err != nil {
+		t.Fatalf("checking whether connection %s closed: %v", opened.ID, err)
+	}
+	if closed.Closed {
+		t.Fatal("ConnClosed reported an open connection as closed")
+	}
+	if err := peer.Close(); err != nil {
+		t.Fatalf("closing the peer: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		closed, err = client.ConnClosed(ctx, ctl.ConnAliveRequest(opened))
+		if err != nil {
+			t.Fatalf("checking whether connection %s closed: %v", opened.ID, err)
+		}
+		if closed.Closed {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("ConnClosed stayed false after the peer closed the connection")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // TestCtlFilePathConfined checks that the file endpoints refuse paths outside
 // the account home and /tmp, and work inside it.
 func TestCtlFilePathConfined(t *testing.T) {

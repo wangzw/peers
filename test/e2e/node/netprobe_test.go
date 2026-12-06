@@ -105,6 +105,65 @@ func TestAgentWriteConn(t *testing.T) {
 	}
 }
 
+// TestAgentConnClosed checks that ConnClosed reports false while the peer keeps
+// the connection open and true once the peer closes it, without failing for an
+// unknown id.
+func TestAgentConnClosed(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("node: listening on a loopback port: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			accepted <- nil
+			return
+		}
+		accepted <- conn
+	}()
+
+	tb := NewTB("conn-closed", t.TempDir())
+	agent := NewAgent(tb, BaseEnv{Home: t.TempDir()}, "", t.TempDir())
+	defer func() { _ = agent.Close() }()
+
+	id, err := agent.OpenConn(listener.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("node: OpenConn: %v", err)
+	}
+	peer := <-accepted
+	if peer == nil {
+		t.Fatal("node: the listener accepted no connection")
+	}
+	defer func() { _ = peer.Close() }()
+
+	if closed, err := agent.ConnClosed(id); err != nil || closed {
+		t.Fatalf("node: ConnClosed on an open connection = %v, %v, want false", closed, err)
+	}
+	if err := peer.Close(); err != nil {
+		t.Fatalf("node: closing the peer: %v", err)
+	}
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		closed, err := agent.ConnClosed(id)
+		if err != nil {
+			t.Fatalf("node: ConnClosed: %v", err)
+		}
+		if closed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("node: ConnClosed stayed false after the peer closed the connection")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := agent.ConnClosed("missing"); err == nil {
+		t.Fatal("node: ConnClosed accepted an unknown connection id")
+	}
+}
+
 // TestListeningAddrs checks that ListeningAddrs lists a port this process
 // holds and reports an error for a process that does not exist.
 func TestListeningAddrs(t *testing.T) {

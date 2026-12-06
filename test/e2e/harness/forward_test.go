@@ -290,3 +290,31 @@ func TestForwardLookupAfterStopFails(t *testing.T) {
 		t.Fatalf("child output = %q, want the missing-forwarder message", output)
 	}
 }
+
+// TestClusterConnClosed checks that ConnClosed reports false while the peer
+// keeps the connection OpenConn made open and true once the peer closes it.
+func TestClusterConnClosed(t *testing.T) {
+	c, _ := newForwardCluster(t)
+	upstream, accepted := forwardHarnessUpstream(t)
+
+	id := c.OpenConn(t, "router", upstream.Addr().String())
+	peer := <-accepted
+	if peer == nil {
+		t.Fatal("the upstream accepted no connection")
+	}
+	defer func() { _ = peer.Close() }()
+
+	if c.ConnClosed(t, "router", id) {
+		t.Fatal("ConnClosed reported an open connection as closed")
+	}
+	if err := peer.Close(); err != nil {
+		t.Fatalf("closing the upstream peer: %v", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !c.ConnClosed(t, "router", id) {
+		if time.Now().After(deadline) {
+			t.Fatal("ConnClosed stayed false after the peer closed the connection")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}

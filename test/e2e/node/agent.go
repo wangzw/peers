@@ -1324,6 +1324,39 @@ func (a *Agent) ConnAlive(id string) (bool, error) {
 	return alive, nil
 }
 
+// ConnClosed reports whether an open probe connection has been closed by its
+// peer, without writing to it: a read that reaches end of file or fails means
+// the peer closed it, while a read that times out means it is still open.
+func (a *Agent) ConnClosed(id string) (bool, error) {
+	var closed bool
+	err := Guard(func() { closed = a.connClosed(id) })
+	if err != nil {
+		return false, err
+	}
+	return closed, nil
+}
+
+func (a *Agent) connClosed(id string) bool {
+	a.mu.Lock()
+	conn, ok := a.conns[id]
+	a.mu.Unlock()
+	if !ok {
+		a.tb.Fatalf("node: unknown connection id %q", id)
+	}
+	if err := conn.SetReadDeadline(time.Now().Add(agentConnAliveRead)); err != nil {
+		return true
+	}
+	buffer := make([]byte, 1)
+	if _, err := conn.Read(buffer); err != nil {
+		var netErr net.Error
+		if errors.As(err, &netErr) && netErr.Timeout() {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
 func (a *Agent) connAlive(id string) bool {
 	a.mu.Lock()
 	conn, ok := a.conns[id]
@@ -1964,15 +1997,47 @@ func (a *Agent) GatewayRequests(id string) ([]string, error) {
 	return lines, nil
 }
 
-// GatewayUpstream returns the bytes the test gateway named id wrote to its
-// upstream and, for each needle, whether the recording holds it; webSockets
-// also decodes the payload of every WebSocket frame before searching.
-func (a *Agent) GatewayUpstream(id string, needles []string, webSockets bool) (int64, []bool, error) {
+// GatewayRequestUpstreams returns the requests the test gateway named id
+// forwarded, each with the client it arrived from and the local address of the
+// upstream connection that carried it.
+func (a *Agent) GatewayRequestUpstreams(id string) ([]GatewayRequestUpstream, error) {
+	var pairs []GatewayRequestUpstream
+	err := Guard(func() { pairs = a.gateway(id).RequestUpstreams() })
+	if err != nil {
+		return nil, err
+	}
+	if pairs == nil {
+		pairs = []GatewayRequestUpstream{}
+	}
+	return pairs, nil
+}
+
+// GatewayUpstreamLocals returns the local addresses of the upstream connections
+// the test gateway named id dialed, in dial order.
+func (a *Agent) GatewayUpstreamLocals(id string) ([]string, error) {
+	var addrs []string
+	err := Guard(func() { addrs = a.gateway(id).UpstreamLocalAddrs() })
+	if err != nil {
+		return nil, err
+	}
+	if addrs == nil {
+		addrs = []string{}
+	}
+	return addrs, nil
+}
+
+// GatewayUpstream returns the bytes the test gateway named id exchanged with
+// its upstream, whether the recording dropped bytes at its limit, and, for each
+// needle, whether the recording holds it; webSockets also decodes the payload
+// of every WebSocket frame before searching.
+func (a *Agent) GatewayUpstream(id string, needles []string, webSockets bool) (int64, bool, []bool, error) {
 	var total int64
+	var truncated bool
 	var found []bool
 	err := Guard(func() {
 		gw := a.gateway(id)
 		total = gw.UpstreamBytes()
+		truncated = gw.UpstreamTruncated()
 		bs := make([][]byte, len(needles))
 		for i, n := range needles {
 			bs[i] = []byte(n)
@@ -1984,9 +2049,19 @@ func (a *Agent) GatewayUpstream(id string, needles []string, webSockets bool) (i
 		found = gw.ScanUpstream(bs)
 	})
 	if err != nil {
-		return 0, nil, err
+		return 0, false, nil, err
 	}
-	return total, found, nil
+	return total, truncated, found, nil
+}
+
+// GatewayLog returns the test gateway named id's access log.
+func (a *Agent) GatewayLog(id string) ([]byte, error) {
+	var log []byte
+	err := Guard(func() { log = a.gateway(id).Log() })
+	if err != nil {
+		return nil, err
+	}
+	return log, nil
 }
 
 // GatewayBuffer switches stream buffering on the test gateway named id.

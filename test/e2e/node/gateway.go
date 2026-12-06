@@ -21,6 +21,8 @@ import (
 const (
 	// gatewayRequestLinesMax bounds how many request lines the gateway keeps.
 	gatewayRequestLinesMax = 10000
+	// gatewayLogLinesMax bounds how many access-log lines the gateway keeps.
+	gatewayLogLinesMax = 10000
 	// gatewayBufferFlushBytes is the held body size at which a buffering
 	// gateway writes what it holds and starts holding again.
 	gatewayBufferFlushBytes = 64 << 10
@@ -98,14 +100,24 @@ type Gateway struct {
 	stalls       map[string][]*gatewayClient
 	stallSeq     int
 	requestLines []string
+	// requestUpstreams pairs every request the gateway forwarded with the
+	// client it arrived from and the local address of the upstream connection
+	// it reached the relay on, in forwarding order.
+	requestUpstreams []GatewayRequestUpstream
 	// upstreamLocals is the local address of every upstream connection the
 	// gateway has dialed, in dial order.
 	upstreamLocals []string
-	// recMu guards recBuf and recTotal, the bytes the gateway wrote to its
-	// upstream connections and the recorded prefix of them.
-	recMu    sync.Mutex
-	recBuf   []byte
-	recTotal int64
+	// recMu guards recBuf, recTotal and recTruncated: the bytes the gateway
+	// exchanged with its upstream connections, the recorded prefix of them and
+	// whether the prefix dropped some because it reached gatewayRecordLimit.
+	recMu        sync.Mutex
+	recBuf       []byte
+	recTotal     int64
+	recTruncated bool
+	// logMu guards logLines, the gateway's access log: one line per client
+	// connection, request line and answer, never a header or a body.
+	logMu    sync.Mutex
+	logLines []string
 	// afterResponse is the test seam AfterResponse supplies; it is nil unless
 	// a test sets it and is never changed once the gateway starts.
 	afterResponse func()
@@ -305,8 +317,9 @@ func (g *Gateway) UpstreamLocalAddrs() []string {
 // proxy's per-connection recording bound.
 const gatewayRecordLimit = 1 << 20
 
-// recordingConn records the bytes the gateway writes to one upstream
-// connection, so a test can scan what the gateway forwarded to the relay.
+// recordingConn records the bytes the gateway exchanges with one upstream
+// connection, both what it writes to the relay and what it reads from it, so a
+// test can scan the whole gateway-to-relay hop.
 type recordingConn struct {
 	net.Conn
 	gw *Gateway
@@ -320,29 +333,70 @@ func (c *recordingConn) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func (c *recordingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.gw.recordUpstream(p[:n])
+	}
+	return n, err
+}
+
+// recordUpstream records bytes the gateway exchanged with an upstream
+// connection, in either direction, into the shared recorded prefix.
 func (g *Gateway) recordUpstream(p []byte) {
 	g.recMu.Lock()
 	defer g.recMu.Unlock()
 	g.recTotal += int64(len(p))
 	if len(g.recBuf) >= gatewayRecordLimit {
+		g.recTruncated = true
 		return
 	}
 	if room := gatewayRecordLimit - len(g.recBuf); len(p) > room {
+		g.recTruncated = true
 		p = p[:room]
 	}
 	g.recBuf = append(g.recBuf, p...)
 }
 
-// UpstreamBytes returns the number of bytes the gateway has written to its
-// upstream connections.
+// UpstreamBytes returns the number of bytes the gateway has read from and
+// written to its upstream connections.
 func (g *Gateway) UpstreamBytes() int64 {
 	g.recMu.Lock()
 	defer g.recMu.Unlock()
 	return g.recTotal
 }
 
-// ScanUpstream reports, for each needle, whether the recorded upstream prefix
-// holds it.
+// UpstreamTruncated reports whether the recorded upstream prefix dropped bytes
+// because it reached gatewayRecordLimit, so a scan over it may miss a marker.
+func (g *Gateway) UpstreamTruncated() bool {
+	g.recMu.Lock()
+	defer g.recMu.Unlock()
+	return g.recTruncated
+}
+
+// logf appends one line to the gateway's access log.
+func (g *Gateway) logf(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	g.logMu.Lock()
+	g.logLines = append(g.logLines, line)
+	if len(g.logLines) > gatewayLogLinesMax {
+		g.logLines = g.logLines[1:]
+	}
+	g.logMu.Unlock()
+}
+
+// Log returns a copy of the gateway's access log, one line per client
+// connection, request line and answer. It names each request's method and path
+// but no query, header or body, so a test can check that a marker never reaches
+// it.
+func (g *Gateway) Log() []byte {
+	g.logMu.Lock()
+	defer g.logMu.Unlock()
+	return []byte(strings.Join(g.logLines, "\n"))
+}
+
+// ScanUpstream reports, for each needle, whether the recorded upstream prefix,
+// both directions of the hop, holds it.
 func (g *Gateway) ScanUpstream(needles [][]byte) []bool {
 	g.recMu.Lock()
 	buf := append([]byte(nil), g.recBuf...)
@@ -452,6 +506,7 @@ func (g *Gateway) acceptLoop() {
 			_ = conn.Close()
 			continue
 		}
+		g.logf("connection from %s", c.remote)
 		g.wg.Add(1)
 		go func() {
 			defer g.wg.Done()
@@ -512,7 +567,18 @@ func (g *Gateway) checkCuts(now time.Time) {
 	}
 }
 
-func (g *Gateway) recordRequest(req *http.Request) {
+// GatewayRequestUpstream is one request the gateway forwarded: its request
+// line, the client connection it arrived on, and the local address of the
+// upstream connection it reached the relay on.
+type GatewayRequestUpstream struct {
+	Line     string
+	Client   string
+	Upstream string
+}
+
+// recordRequest records a request line as it arrives, before the request takes
+// an upstream connection, and returns the line for recordRequestUpstream.
+func (g *Gateway) recordRequest(req *http.Request) string {
 	line := req.Method + " " + req.RequestURI + " " + req.Proto
 	g.mu.Lock()
 	g.requestLines = append(g.requestLines, line)
@@ -520,6 +586,30 @@ func (g *Gateway) recordRequest(req *http.Request) {
 		g.requestLines = g.requestLines[1:]
 	}
 	g.mu.Unlock()
+	g.logf("request %s %s %s", req.Method, req.URL.Path, req.Proto)
+	return line
+}
+
+// recordRequestUpstream pairs the request line with the client it arrived from
+// and the upstream connection it was forwarded on, so a test can count the
+// connections that carried one kind of request.
+func (g *Gateway) recordRequestUpstream(line, client string, up *gatewayConn) {
+	pair := GatewayRequestUpstream{Line: line, Client: client, Upstream: up.conn.LocalAddr().String()}
+	g.mu.Lock()
+	g.requestUpstreams = append(g.requestUpstreams, pair)
+	if len(g.requestUpstreams) > gatewayRequestLinesMax {
+		g.requestUpstreams = g.requestUpstreams[1:]
+	}
+	g.mu.Unlock()
+}
+
+// RequestUpstreams returns the requests the gateway forwarded, each with the
+// client it arrived from and the local address of the upstream connection that
+// carried it, in forwarding order.
+func (g *Gateway) RequestUpstreams() []GatewayRequestUpstream {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return append([]GatewayRequestUpstream(nil), g.requestUpstreams...)
 }
 
 func (g *Gateway) headerFaults() (strip bool, forge string) {
@@ -593,7 +683,7 @@ func (c *gatewayClient) serve() {
 		// Record the request as it arrives even while the connection is
 		// stalled, so RequestLines keeps arrival order and a later match can
 		// select it.
-		c.gw.recordRequest(req)
+		line := c.gw.recordRequest(req)
 		c.setLastPath(req.URL.Path)
 		// A connection stalled while idle holds here, before it takes an
 		// upstream connection, so the stall stays on this connection and a
@@ -612,6 +702,7 @@ func (c *gatewayClient) serve() {
 			c.writeBadGateway()
 			return
 		}
+		c.gw.recordRequestUpstream(line, c.remote, up)
 		if err := c.forwardRequest(req, up, strip, forge); err != nil {
 			c.releaseUpstream(up, pooled, dedicated, false)
 			return
@@ -1080,6 +1171,7 @@ func (c *gatewayClient) forwardResponse(req *http.Request, resp *http.Response, 
 	if !c.gate.wait() {
 		return errGatewayClosed
 	}
+	c.gw.logf("answer %s", resp.Status)
 	headers := cloneGatewayHeader(resp.Header)
 	upgradeAccepted := upgrade && resp.StatusCode == http.StatusSwitchingProtocols
 	removeHopByHop(headers, upgradeAccepted)
@@ -1256,6 +1348,7 @@ func (c *gatewayClient) rawCopy(dst net.Conn, src io.Reader) {
 }
 
 func (c *gatewayClient) writeBadGateway() {
+	c.gw.logf("answer 502 Bad Gateway")
 	body := gatewayUpstreamUnreachable
 	head := "HTTP/1.1 502 Bad Gateway\r\n" +
 		"Content-Type: text/plain; charset=utf-8\r\n" +

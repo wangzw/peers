@@ -244,6 +244,13 @@ func (c *Client) ConnAlive(ctx context.Context, req ConnAliveRequest) (ConnAlive
 	return out, err
 }
 
+// ConnClosed checks whether an open connection's peer closed it.
+func (c *Client) ConnClosed(ctx context.Context, req ConnAliveRequest) (ConnClosedResult, error) {
+	var out ConnClosedResult
+	err := c.do(ctx, "/v1/probe/conn_closed", req, &out)
+	return out, err
+}
+
 // WriteConn writes bytes on a connection OpenConn opened.
 func (c *Client) WriteConn(ctx context.Context, req ConnWriteRequest) (ConnWriteResult, error) {
 	var out ConnWriteResult
@@ -666,11 +673,34 @@ func (c *Client) GatewayRequests(ctx context.Context, req GatewayIDRequest) (Gat
 	return out, err
 }
 
-// GatewayUpstream scans the bytes a test gateway wrote to its upstream for
-// markers.
+// GatewayUpstreamLocals lists the local addresses of the upstream connections a
+// test gateway dialed.
+func (c *Client) GatewayUpstreamLocals(ctx context.Context, req GatewayIDRequest) (GatewayUpstreamLocalsResult, error) {
+	var out GatewayUpstreamLocalsResult
+	err := c.do(ctx, "/v1/gateway/upstream-locals", req, &out)
+	return out, err
+}
+
+// GatewayRequestUpstreams lists the requests a test gateway forwarded with the
+// upstream connection that carried each.
+func (c *Client) GatewayRequestUpstreams(ctx context.Context, req GatewayIDRequest) (GatewayRequestUpstreamsResult, error) {
+	var out GatewayRequestUpstreamsResult
+	err := c.do(ctx, "/v1/gateway/request-upstreams", req, &out)
+	return out, err
+}
+
+// GatewayUpstream scans the bytes a test gateway exchanged with its upstream
+// for markers.
 func (c *Client) GatewayUpstream(ctx context.Context, req GatewayUpstreamRequest) (GatewayUpstreamResult, error) {
 	var out GatewayUpstreamResult
 	err := c.do(ctx, "/v1/gateway/upstream", req, &out)
+	return out, err
+}
+
+// GatewayLog returns a test gateway's access log.
+func (c *Client) GatewayLog(ctx context.Context, req GatewayIDRequest) (GatewayLogResult, error) {
+	var out GatewayLogResult
+	err := c.do(ctx, "/v1/gateway/log", req, &out)
 	return out, err
 }
 
