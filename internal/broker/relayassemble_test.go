@@ -149,6 +149,7 @@ func TestRelayAssemblerOptions(t *testing.T) {
 	entries := []config.RelayEntry{{Name: "home", Address: "relay.example.net:17444", APIKey: "k1", Register: true}}
 	cfg, deps, logs, asm := relayAssemblerFixture(t)
 	cfg.setRelays(entries)
+	deps.Version = "test-1"
 
 	identity := fakeRelayIdentity{fp: [32]byte{9, 8, 7}}
 	a := newRelayAssembler()
@@ -195,6 +196,9 @@ func TestRelayAssemblerOptions(t *testing.T) {
 	if got.Logger != deps.Logger {
 		t.Fatal("Options.Logger is not deps.Logger")
 	}
+	if got.Version != deps.Version {
+		t.Fatalf("Options.Version = %q, want deps.Version %q", got.Version, deps.Version)
+	}
 
 	if fps := cfg.fingerprintCalls(); len(fps) != 1 || fps[0] != wantFingerprint {
 		t.Fatalf("SetLocalFingerprint calls = %x, want one call with %x", fps, wantFingerprint)
@@ -213,7 +217,7 @@ func TestRelayAssemblerOptions(t *testing.T) {
 	if got.Settings.DialTimeout() != timings.DialTimeout() ||
 		got.Settings.ReconnectMin() != timings.ReconnectMin() ||
 		got.Settings.ReconnectMax() != timings.ReconnectMax() ||
-		got.Settings.ReconnectGrace() != 0 {
+		got.Settings.ReconnectGrace() != timings.ReconnectGrace() {
 		t.Fatal("Settings timings differ from the link settings")
 	}
 
@@ -441,5 +445,42 @@ func TestRelayAssemblerProvidesStates(t *testing.T) {
 		if bytes.Contains(raw, []byte(apiKey)) {
 			t.Fatalf("a reply carries a relay API key: %q", raw)
 		}
+	}
+}
+
+// TestRelayAssemblerRegistersWithVersion checks that a Broker assembled against
+// a working relay registers and that its requests name the Broker's version in
+// the User-Agent.
+func TestRelayAssemblerRegistersWithVersion(t *testing.T) {
+	relay := relaytest.New(t, relaytest.Options{})
+	cfg, deps, _, asm := relayAssemblerFixture(t)
+	deps.Version = "test-1"
+	key := "prk_" + strings.Repeat("0", 52)
+	cfg.setRelays([]config.RelayEntry{{
+		Name:     "home",
+		Address:  relay.Addr(),
+		APIKey:   key,
+		Register: true,
+	}})
+
+	a := newRelayAssembler()
+	a.identity = relaytest.NewIdentity(t)
+	a.newClient = func(opts relayclient.Options) (*relayclient.Client, error) {
+		opts.RootCAs = relay.RootCAs()
+		return relayclient.New(opts)
+	}
+	if _, err := a.Assemble(context.Background(), cfg, deps, asm); err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	client, ok := deps.Relays.(*relayclient.Client)
+	if !ok {
+		t.Fatalf("Deps.Relays is %T, want the constructed *relayclient.Client", deps.Relays)
+	}
+	t.Cleanup(client.Close)
+	client.Start()
+
+	reqs := relay.WaitRequests(t, 1)
+	if got := reqs[0].Header.Get("User-Agent"); got != "peers/test-1" {
+		t.Fatalf("User-Agent = %q, want peers/test-1", got)
 	}
 }

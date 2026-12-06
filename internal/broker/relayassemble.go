@@ -44,7 +44,7 @@ func (s relaySettings) ReconnectMin() time.Duration { return s.timings.Reconnect
 
 func (s relaySettings) ReconnectMax() time.Duration { return s.timings.ReconnectMax() }
 
-func (relaySettings) ReconnectGrace() time.Duration { return 0 }
+func (s relaySettings) ReconnectGrace() time.Duration { return s.timings.ReconnectGrace() }
 
 func (s relaySettings) DialTimeout() time.Duration { return s.timings.DialTimeout() }
 
@@ -107,6 +107,7 @@ func (a *relayAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 		Settings:   relaySettings{cfg: cfg, timings: asm.Link.Settings()},
 		OnAccepted: asm.Link.AcceptRelayed,
 		Logger:     deps.Logger,
+		Version:    deps.Version,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("relay client: %w", err)
