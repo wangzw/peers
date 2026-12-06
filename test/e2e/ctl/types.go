@@ -580,17 +580,18 @@ type RelayProbeRequest struct {
 	Addr string `json:"addr"`
 	// ServerName is the name verified in the relay's certificate; empty uses the host of Addr.
 	ServerName string `json:"server_name,omitempty"`
-	// Fingerprint pins the leaf's fingerprint instead of verifying a chain.
-	Fingerprint string `json:"fingerprint,omitempty"`
 	// RootCAsPEM holds the roots the chain is verified against; empty uses the node's system bundle and trust directory.
 	RootCAsPEM []byte `json:"root_cas_pem,omitempty"`
-	// KeyOnly sends the key in a ClientHello with no request, so the relay only authenticates it.
-	KeyOnly bool `json:"key_only,omitempty"`
+	// TrustSelfSigned also accepts a leaf that is self-issued and names the
+	// server name or the host of Addr.
+	TrustSelfSigned bool `json:"trust_self_signed,omitempty"`
 	// NoALPN offers no ALPN protocol.
 	NoALPN bool `json:"no_alpn,omitempty"`
-	// APIKey sends a Dial with this key; with KeyOnly it sends the key alone; empty stops after the TLS handshake.
+	// APIKey authenticates the request the probe sends; empty sends GET
+	// /v2/info, a key with no DialID sends GET /v2/me.
 	APIKey string `json:"api_key,omitempty"`
-	// DialID names the rendezvous id the Dial uses; empty draws a fresh one.
+	// DialID names the rendezvous id of the dial the probe sends when both
+	// APIKey and DialID are set.
 	DialID string `json:"dial_id,omitempty"`
 	// TimeoutMS bounds the probe; zero uses the agent's default.
 	TimeoutMS int64 `json:"timeout_ms,omitempty"`
@@ -598,27 +599,44 @@ type RelayProbeRequest struct {
 
 // RelayProbeResult reports what a relay probe observed.
 type RelayProbeResult struct {
-	// HandshakeErr is the dial, TLS or verification failure; empty when the handshake completed.
+	// HandshakeErr is the dial, TLS or verification failure; empty when the
+	// handshake completed and the relay was verified.
 	HandshakeErr string `json:"handshake_err,omitempty"`
 	// ALPN is the negotiated ALPN protocol.
 	ALPN string `json:"alpn,omitempty"`
-	// Fingerprint is the leaf's SubjectPublicKeyInfo fingerprint.
-	Fingerprint string `json:"fingerprint,omitempty"`
-	// Answer is "joined", a refusal reason name, "closed", "timeout",
-	// "bad frame" or "unexpected <ServerMessage field name>", or empty when no
-	// ClientHello was sent.
+	// LeafSelfSigned reports whether the leaf is self-issued and carries a
+	// valid signature by its own key.
+	LeafSelfSigned bool `json:"leaf_self_signed,omitempty"`
+	// LeafNotAfter is the end of the leaf's validity period.
+	LeafNotAfter time.Time `json:"leaf_not_after,omitempty"`
+	// LeafHosts are the names the leaf carries.
+	LeafHosts []string `json:"leaf_hosts,omitempty"`
+	// Answer is "ok" for a 2xx answer, the error code of an error answer,
+	// "closed", "timeout", or "bad answer" for one that does not decode.
 	Answer string `json:"answer,omitempty"`
-	// RetryAfterMS is the refusal's retry_after_ms.
+	// Status is the HTTP status of the answer; zero when there was none.
+	Status int `json:"status,omitempty"`
+	// RetryAfterMS is the error answer's retry_after_ms.
 	RetryAfterMS int64 `json:"retry_after_ms,omitempty"`
+	// Versions is the versions GET /v2/info returned.
+	Versions []int `json:"versions,omitempty"`
+	// User, KeyID and Address are what GET /v2/me returned.
+	User    string `json:"user,omitempty"`
+	KeyID   string `json:"key_id,omitempty"`
+	Address string `json:"address,omitempty"`
 }
 
 // FaultyRelayStartRequest starts the faulty relay on a node.
 type FaultyRelayStartRequest struct {
 	// Listen is the TCP address the faulty relay accepts connections on.
 	Listen string `json:"listen"`
-	// CertPEM and KeyPEM are the certificate the faulty relay presents.
+	// CertPEM and KeyPEM are the certificate the faulty relay presents; empty
+	// serves plain HTTP/1.1.
 	CertPEM []byte `json:"cert_pem"`
 	KeyPEM  []byte `json:"key_pem"`
+	// Address is the canonical address the relay states; empty uses the bound
+	// listen address.
+	Address string `json:"address,omitempty"`
 }
 
 // FaultyRelayStartResult reports the faulty relay's listen address.
@@ -629,45 +647,80 @@ type FaultyRelayStartResult struct {
 
 // FaultyRelayControlRequest applies one control to the faulty relay.
 type FaultyRelayControlRequest struct {
-	// Op names the control: join_to, tamper, refuse, close_at_accept,
-	// supersede or registered.
+	// Op names the control: join_to, tamper, refuse, redirect, endpoints,
+	// state_values, fresh_dialer_tags, close_at_accept, supersede, registered,
+	// invalidate_key or close_relayed.
 	Op string `json:"op"`
-	// DialID and TargetID are the ids of a join_to rule.
+	// DialID and TargetID are the ids of a join_to rule; DialID is also the
+	// value state_values states in place of the dial id.
 	DialID   string `json:"dial_id,omitempty"`
 	TargetID string `json:"target_id,omitempty"`
 	// Offset is the tamper offset; a negative value turns tampering off.
 	Offset int64 `json:"offset,omitempty"`
-	// Kind is the leg kind a refuse rule applies to.
-	Kind string `json:"kind,omitempty"`
-	// Reason is the refusal reason number.
-	Reason int32 `json:"reason,omitempty"`
-	// RetryAfterMS is the wait a refusal states, in milliseconds.
-	RetryAfterMS int64 `json:"retry_after_ms,omitempty"`
-	// On turns close_at_accept on or off.
+	// Endpoint names the endpoint a refuse or redirect rule applies to.
+	Endpoint string `json:"endpoint,omitempty"`
+	// Code is the error code of a refuse rule or the code invalidate_key
+	// answers with; Limit, Cause, Detail, CanonicalAddress, RetryAfterMS,
+	// Supported and Status are the rest of the refusal a refuse rule answers
+	// with, and Status zero takes the status of Code.
+	Code             string `json:"code,omitempty"`
+	Limit            string `json:"limit,omitempty"`
+	Cause            string `json:"cause,omitempty"`
+	Detail           string `json:"detail,omitempty"`
+	CanonicalAddress string `json:"canonical_address,omitempty"`
+	RetryAfterMS     int64  `json:"retry_after_ms,omitempty"`
+	Supported        []int  `json:"supported,omitempty"`
+	Status           int    `json:"status,omitempty"`
+	// Location is the redirect target; empty removes the rule.
+	Location string `json:"location,omitempty"`
+	// Endpoints are the data-plane endpoints later answers state; nil restores
+	// the default.
+	Endpoints []FaultyEndpoint `json:"endpoints,omitempty"`
+	// User and Address are the values state_values states in place of the
+	// relay's own.
+	User    string `json:"user,omitempty"`
+	Address string `json:"address,omitempty"`
+	// On turns fresh_dialer_tags or close_at_accept on or off.
 	On bool `json:"on,omitempty"`
-	// ID names the registration supersede and registered act on.
+	// ID names the registration supersede, registered and close_relayed act on.
 	ID string `json:"id,omitempty"`
-}
-
-// FaultyRelayControlResult reports the answer of supersede and registered.
-type FaultyRelayControlResult struct {
-	// OK is the answer of the control.
-	OK bool `json:"ok"`
-}
-
-// FaultyRelayLeg is one connection the faulty relay accepted.
-type FaultyRelayLeg struct {
-	// At is the TCP accept time.
-	At time.Time `json:"at"`
-	// Remote is the peer's address.
-	Remote string `json:"remote"`
-	// Kind is "none", "register", "dial" or "accept".
-	Kind string `json:"kind"`
-	// APIKey is the relay API key the ClientHello carried.
+	// APIKey names the key invalidate_key invalidates.
 	APIKey string `json:"api_key,omitempty"`
-	// RendezvousID is the id a Register or Dial named.
+	// CloseCode is the close code close_relayed closes with.
+	CloseCode uint16 `json:"close_code,omitempty"`
+}
+
+// FaultyEndpoint is one data-plane endpoint a dial answer, accept answer or
+// dial event states.
+type FaultyEndpoint struct {
+	// Protocol is the endpoint's protocol name.
+	Protocol string `json:"protocol"`
+	// URL is the endpoint's URL.
+	URL string `json:"url"`
+}
+
+// FaultyRelayControlResult reports the answer of a control.
+type FaultyRelayControlResult struct {
+	// OK is the answer of supersede, registered and invalidate_key.
+	OK bool `json:"ok"`
+	// Count is the number of connections close_relayed closed.
+	Count int `json:"count,omitempty"`
+}
+
+// FaultyRelayLeg is one request or data connection the faulty relay handled.
+type FaultyRelayLeg struct {
+	// At is the request's arrival time.
+	At time.Time `json:"at"`
+	// Remote is the TCP peer.
+	Remote string `json:"remote"`
+	// Kind is the endpoint name, or none for a connection that sent no complete
+	// request.
+	Kind string `json:"kind"`
+	// APIKey is the bearer key presented; empty for connect.
+	APIKey string `json:"api_key,omitempty"`
+	// RendezvousID is the id a registration or dial named.
 	RendezvousID string `json:"rendezvous_id,omitempty"`
-	// Answer is the relay's answer.
+	// Answer is the status and code, closed, or closed at accept.
 	Answer string `json:"answer,omitempty"`
 }
 
@@ -962,54 +1015,74 @@ type RelayClientIdentityResult struct {
 	Fingerprint string `json:"fingerprint"`
 }
 
+// RelayClientRequest describes the one HTTP request a leg of kind "request"
+// sends.
+type RelayClientRequest struct {
+	// Method is the request method.
+	Method string `json:"method,omitempty"`
+	// Path is the request target.
+	Path string `json:"path,omitempty"`
+	// Header carries the request headers.
+	Header map[string]string `json:"header,omitempty"`
+	// Body is the request body, base64 encoded by encoding/json.
+	Body []byte `json:"body,omitempty"`
+	// Raw, when set, is written as is instead of a request.
+	Raw []byte `json:"raw,omitempty"`
+}
+
 // RelayClientOpenRequest opens one leg from the node to a relay.
 type RelayClientOpenRequest struct {
 	// Identity names the identity a Register uses.
 	Identity string `json:"identity,omitempty"`
 	// Addr is the relay's host:port.
 	Addr string `json:"addr"`
-	// Fingerprint pins the relay leaf's SPKI fingerprint; empty trusts any
-	// certificate.
-	Fingerprint string `json:"fingerprint,omitempty"`
-	// Kind is "register", "dial", "accept" or "none".
+	// Kind is "register", "dial", "accept", "request" or "none".
 	Kind string `json:"kind"`
-	// APIKey is the relay API key sent in ClientHello.
+	// APIKey is the relay API key presented by the leg's requests; empty
+	// presents none.
 	APIKey string `json:"api_key,omitempty"`
 	// ClaimedID is the rendezvous id a Register claims instead of the derived
 	// one.
 	ClaimedID string `json:"claimed_id,omitempty"`
 	// DialID is the rendezvous id a Dial names.
 	DialID string `json:"dial_id,omitempty"`
-	// JoinID is the join id an Accept answers.
-	JoinID []byte `json:"join_id,omitempty"`
-	// AutoAccept answers every JoinOffer on a registration leg.
+	// AcceptID is the dial id an Accept answers.
+	AcceptID string `json:"accept_id,omitempty"`
+	// AutoAccept answers every dial event on a registration leg with an accept
+	// leg.
 	AutoAccept bool `json:"auto_accept,omitempty"`
-	// PingIntervalMS sends a Ping every that many milliseconds while
+	// KeepaliveMS sends a keepalive every that many milliseconds while
 	// registered.
-	PingIntervalMS int64 `json:"ping_interval_ms,omitempty"`
+	KeepaliveMS int64 `json:"keepalive_ms,omitempty"`
 	// BoundMS bounds the whole open; zero uses 15 seconds.
 	BoundMS int64 `json:"bound_ms,omitempty"`
+	// Request is the request a leg of kind "request" sends.
+	Request *RelayClientRequest `json:"request,omitempty"`
 }
 
 // RelayClientAnswer is the first protocol answer read on a leg.
 type RelayClientAnswer struct {
-	// Kind is "registered", "refused", "joined", "closed" or "none".
+	// Kind is "registered", "joined", "answered", "refused", "closed" or
+	// "none".
 	Kind string `json:"kind"`
-	// Reason is the refusal reason name, for "refused".
+	// Reason is the error code of a "refused" answer.
 	Reason string `json:"reason,omitempty"`
 	// RetryAfterMS is the refusal's retry_after_ms.
 	RetryAfterMS int64 `json:"retry_after_ms,omitempty"`
 	// At is when the answer arrived.
 	At time.Time `json:"at"`
+	// Status is the HTTP status of the answer read.
+	Status int `json:"status,omitempty"`
+	// Limit, Cause and CanonicalAddress are the refusal's fields.
+	Limit            string `json:"limit,omitempty"`
+	Cause            string `json:"cause,omitempty"`
+	CanonicalAddress string `json:"canonical_address,omitempty"`
 }
 
 // RelayClientOpenResult reports one opened leg.
 type RelayClientOpenResult struct {
 	// Leg is the leg identifier.
 	Leg string `json:"leg"`
-	// Fingerprint is the SPKI fingerprint of the certificate the relay
-	// presented.
-	Fingerprint string `json:"fingerprint,omitempty"`
 	// Answer is the first protocol answer.
 	Answer RelayClientAnswer `json:"answer"`
 }
@@ -1020,19 +1093,29 @@ type RelayClientEventsRequest struct {
 	Leg string `json:"leg"`
 }
 
-// RelayClientEvent is one message received after the first answer.
+// RelayClientEvent is one event a registered leg received after the first
+// answer.
 type RelayClientEvent struct {
-	// Kind is "join_offer", "superseded" or "pong".
+	// Kind is the event name: "heartbeat", "dial", "dial_cancelled",
+	// "dial_refused", "superseded", "key_invalid" or "closing".
 	Kind string `json:"kind"`
-	// JoinID is the join id of a join_offer.
-	JoinID []byte `json:"join_id,omitempty"`
-	// At is when the message arrived.
+	// At is when the event arrived.
 	At time.Time `json:"at"`
-	// AcceptLeg is the leg opened to answer a join_offer.
+	// DialID and DialerTag are the ids a "dial" carries.
+	DialID    string `json:"dial_id,omitempty"`
+	DialerTag string `json:"dialer_tag,omitempty"`
+	// Code is the code a "key_invalid" carries.
+	Code string `json:"code,omitempty"`
+	// Reason is the reason a "dial_cancelled" or "closing" carries.
+	Reason string `json:"reason,omitempty"`
+	// Limit is the limit a "dial_refused" carries.
+	Limit string `json:"limit,omitempty"`
+	// AcceptLeg is the leg opened to answer a "dial" under AutoAccept; empty
+	// when the answer failed.
 	AcceptLeg string `json:"accept_leg,omitempty"`
 	// AcceptAt is when that accept leg joined.
 	AcceptAt time.Time `json:"accept_at,omitempty"`
-	// AcceptErr is why no accept leg joined.
+	// AcceptErr is why no accept leg was opened or joined.
 	AcceptErr string `json:"accept_err,omitempty"`
 }
 
