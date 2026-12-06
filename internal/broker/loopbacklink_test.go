@@ -26,8 +26,9 @@ const maxLoopbackMessageSize = 4 << 20
 type loopbackLink struct {
 	linkpb.UnimplementedLinkServer
 
-	t      *testing.T
-	remote peerID // identity attributed to requests arriving on the server
+	t          *testing.T
+	serverPeer peerID // identity attributed to requests arriving on the server
+	clientPeer peerID // identity of the server as the client end names it
 
 	mu       sync.Mutex
 	handlers map[link.FrameKind]func(context.Context, peerID, link.Frame) link.Frame
@@ -52,7 +53,10 @@ type loopbackLink struct {
 
 var _ deliveryLink = (*loopbackLink)(nil)
 
-func newLoopbackLink(t *testing.T, remote peerID) *loopbackLink {
+// newLoopbackLink creates the link between two ends: serverPeer is the identity
+// the server attributes to the client, and clientPeer the identity the client
+// end names the server.
+func newLoopbackLink(t *testing.T, serverPeer, clientPeer peerID) *loopbackLink {
 	t.Helper()
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -61,11 +65,12 @@ func newLoopbackLink(t *testing.T, remote peerID) *loopbackLink {
 	}
 
 	l := &loopbackLink{
-		t:        t,
-		remote:   remote,
-		handlers: make(map[link.FrameKind]func(context.Context, peerID, link.Frame) link.Frame),
-		pending:  make(map[uint64]chan *linkpb.Frame),
-		lis:      lis,
+		t:          t,
+		serverPeer: serverPeer,
+		clientPeer: clientPeer,
+		handlers:   make(map[link.FrameKind]func(context.Context, peerID, link.Frame) link.Frame),
+		pending:    make(map[uint64]chan *linkpb.Frame),
+		lis:        lis,
 	}
 	l.srv = grpc.NewServer(
 		grpc.MaxRecvMsgSize(maxLoopbackMessageSize),
@@ -120,7 +125,7 @@ func (l *loopbackLink) dispatch(stream linkpb.Link_ConnectServer, f *linkpb.Fram
 	}
 	ctx := stream.Context()
 	go func() {
-		reply := handler(ctx, l.remote, link.Frame{
+		reply := handler(ctx, l.serverPeer, link.Frame{
 			Kind:    link.FrameKind(f.GetKind()),
 			Payload: f.GetPayload(),
 		})
@@ -301,8 +306,12 @@ func (l *loopbackLink) reopen() {
 	l.mu.Unlock()
 
 	go l.recv(stream, down)
+	// One object stands for both ends, so each up callback sees the peer of the
+	// end it serves: a send waits on the peer it dialed, the server side on the
+	// client that connected.
 	for _, f := range ups {
-		f(l.remote, nil)
+		f(l.serverPeer, nil)
+		f(l.clientPeer, nil)
 	}
 }
 
@@ -340,4 +349,24 @@ func (l *loopbackLink) Established(peerID) bool {
 // Kick redials: it reopens the stream and fires onUp, like the link's dialer.
 func (l *loopbackLink) Kick(peerID) {
 	l.reopen()
+}
+
+// TestLoopbackReopenReportsBothEnds checks that a reopen reports the link up for
+// each end's peer. A send waits on the peer it dialed, so an up event that names
+// only the server's peer leaves that wait asleep until its budget runs out.
+func TestLoopbackReopenReportsBothEnds(t *testing.T) {
+	serverPeer, clientPeer := fakenetPeer(1), fakenetPeer(2)
+	link := newLoopbackLink(t, serverPeer, clientPeer)
+	waiter := newLinkWaiter(link, nil)
+
+	link.closeStream()
+	beforeClient, beforeServer := waiter.generation(clientPeer), waiter.generation(serverPeer)
+	link.reopen()
+
+	if got := waiter.generation(clientPeer); got <= beforeClient {
+		t.Fatalf("client-end generation after reopen = %d, want more than %d", got, beforeClient)
+	}
+	if got := waiter.generation(serverPeer); got <= beforeServer {
+		t.Fatalf("server-end generation after reopen = %d, want more than %d", got, beforeServer)
+	}
 }
