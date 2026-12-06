@@ -631,10 +631,9 @@ func relayUpdatePrepareUser(t *testing.T, account, brokerListen string, check, w
 		fmt.Sprintf("broker:\n  listen: %q\nupdate:\n  check: %t\n  check_interval: 1h\n", brokerListen, check))
 
 	if withRelay {
-		certFile, keyFile, _ := writeRelayCertificate(t, account, filepath.Join(home, ".peers", "tls"))
 		setRelayConfig(t, account, map[string]string{
-			"relay.tls_cert_file":   certFile,
-			"relay.tls_key_file":    keyFile,
+			"relay.address":         relayUpdateUserRelayListen,
+			"relay.tls":             "self_signed",
 			"relay.listen":          relayUpdateUserRelayListen,
 			"update.check_interval": "1h",
 		})
@@ -673,10 +672,9 @@ func relayUpdatePrepareSystem(t *testing.T, check bool) {
 	writeOwnedFile(t, selfUpdateConfigPath, []byte(fmt.Sprintf(
 		"broker:\n  listen: %q\nupdate:\n  check: %t\n  check_interval: 1h\n", ":17443", check)), 0, 0, 0o600)
 
-	certFile, keyFile, _ := writeRelayCertificate(t, "root", "/etc/peers/tls")
 	setRelayConfig(t, "root", map[string]string{
-		"relay.tls_cert_file":   certFile,
-		"relay.tls_key_file":    keyFile,
+		"relay.address":         relayInstallDefaultAddress,
+		"relay.tls":             "self_signed",
 		"update.check_interval": "1h",
 	})
 

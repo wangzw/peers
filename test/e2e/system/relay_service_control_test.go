@@ -34,7 +34,7 @@ const (
 // act on the system-level relay service while the Broker service keeps running.
 func TestRelayServiceControl(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-088"))
 		return
 	}
 
@@ -189,7 +189,7 @@ func TestRelayServiceControl(t *testing.T) {
 // installed.
 func TestRelayServiceAlone(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-088"))
 		return
 	}
 
@@ -224,7 +224,7 @@ func TestRelayServiceAlone(t *testing.T) {
 // to the sudo hint when only a system-level relay is installed.
 func TestRelayServiceBothLevels(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-088"))
 		return
 	}
 	relayControlStartUserManager(t)
@@ -394,7 +394,7 @@ func TestRelayServiceBothLevels(t *testing.T) {
 func TestRelayServiceStatus(t *testing.T) {
 	if !syscontainer.InContainer() {
 		updateStageAssets(t)
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-088"))
 		return
 	}
 	relayControlStartUserManager(t)
@@ -730,9 +730,9 @@ func relayControlPeersVersion(t *testing.T, exe string) string {
 	return strings.TrimPrefix(strings.TrimSpace(res.Stdout), "peers ")
 }
 
-// relayControlInstallRelay writes a certificate and, when listen is not empty,
-// the listen address into account's relay configuration, then installs the relay
-// service of account's level with exe and returns the certificate fingerprint.
+// relayControlInstallRelay writes the relay address, and when listen is not
+// empty the listen address, into account's relay configuration, then installs
+// the relay service of account's level with exe.
 func relayControlInstallRelay(t *testing.T, account, listen, exe string) string {
 	t.Helper()
 
@@ -742,17 +742,20 @@ func relayControlInstallRelay(t *testing.T, account, listen, exe string) string 
 			t.Fatalf("creating %s: %v", filepath.Dir(files.Config), err)
 		}
 	}
-	certFile, keyFile, fingerprint := writeRelayCertificate(t, account, filepath.Join(filepath.Dir(files.Config), "tls"))
+	address := listen
+	if address == "" {
+		address = relayInstallDefaultAddress
+	}
 	items := map[string]string{
-		"relay.tls_cert_file": certFile,
-		"relay.tls_key_file":  keyFile,
+		"relay.address": address,
+		"relay.tls":     "self_signed",
 	}
 	if listen != "" {
 		items["relay.listen"] = listen
 	}
 	setRelayConfig(t, account, items)
 	mustRun(t, account, relayUserEnv(t, account), exe, "service", "install", "--relay")
-	return fingerprint
+	return ""
 }
 
 // relayControlRequireVersionLine checks that a status output's version line is

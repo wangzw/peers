@@ -55,13 +55,9 @@ func TestRelayServiceInstallUserLevel(t *testing.T) {
 	version := relayInstallVersion(t, account, env)
 	files := relayFilesFor(t, account)
 
-	// The relay starts at installation only when its configuration already
-	// names both certificate files (design-service "Installing a Service").
-	certFile, keyFile, fingerprint := writeRelayCertificate(t, account, relayInstallUserCertDir(t))
-	setRelayConfig(t, account, map[string]string{
-		"relay.tls_cert_file": certFile,
-		"relay.tls_key_file":  keyFile,
-	})
+	// The relay starts at installation once its configuration sets
+	// relay.address (design-service "Installing a Service").
+	configureRelayV2(t, account, relayInstallDefaultAddress)
 
 	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
 	if installed.ExitCode != 0 {
@@ -122,8 +118,8 @@ func TestRelayServiceInstallUserLevel(t *testing.T) {
 		if !ok {
 			t.Fatalf("the relay wrote no status record")
 		}
-		if status.CertificateFingerprint != fingerprint {
-			t.Errorf("the relay presents certificate %q, want %q", status.CertificateFingerprint, fingerprint)
+		if status.TLS != "self_signed" {
+			t.Errorf("the relay status record names TLS mode %q, want self_signed", status.TLS)
 		}
 
 		key := issueRelayKey(t, account, "relayuser")
@@ -207,7 +203,9 @@ func TestRelayServiceInstallUserLevelOtherBroker(t *testing.T) {
 // nothing on its files.
 func TestRelayServiceInstallSystemLevel(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
+		// This test checks that the installation creates the relay group, so it
+		// runs in the image built without the account and group.
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-135"), syscontainer.WithoutRelayAccount())
 		return
 	}
 
@@ -219,14 +217,9 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 	}
 	groupsBefore := mustRun(t, "root", nil, "getent", "group").Stdout
 
-	// The system relay's unit confines the file system and reads home
-	// directories read-only, so its certificate lies outside its private
-	// temporary directory.
-	certFile, keyFile, _ := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
-	setRelayConfig(t, "root", map[string]string{
-		"relay.tls_cert_file": certFile,
-		"relay.tls_key_file":  keyFile,
-	})
+	// The system relay generates its self-signed certificate in its data
+	// directory, which the unit lets it write.
+	configureRelayV2(t, "root", relayInstallDefaultAddress)
 
 	installed := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
 	if installed.ExitCode != 0 {
@@ -383,7 +376,7 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 // it up and lets a Broker register.
 func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-088"))
 		return
 	}
 
@@ -401,11 +394,10 @@ func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 		relayInstallAssertInstalledNotStarted(t, account, files, installed.Stdout)
 		relayInstallAssertGeneratedFileOwnerAndMode(t, account, files)
 
-		certFile, keyFile, _ := writeRelayCertificate(t, account, relayInstallUserCertDir(t))
 		setRelayConfig(t, account, map[string]string{
-			"relay.tls_cert_file": certFile,
-			"relay.tls_key_file":  keyFile,
-			"relay.listen":        relayInstallAltAddress,
+			"relay.address": relayInstallAltAddress,
+			"relay.tls":     "self_signed",
+			"relay.listen":  relayInstallAltAddress,
 		})
 
 		started := relayInstallRunPrintedStart(t, account, env, installed.Stdout)
@@ -441,11 +433,7 @@ func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 		relayInstallAssertInstalledNotStarted(t, "root", files, installed.Stdout)
 		relayInstallAssertGeneratedFileOwnerAndMode(t, "root", files)
 
-		certFile, keyFile, _ := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
-		setRelayConfig(t, "root", map[string]string{
-			"relay.tls_cert_file": certFile,
-			"relay.tls_key_file":  keyFile,
-		})
+		configureRelayV2(t, "root", relayInstallDefaultAddress)
 
 		started := relayInstallRunPrintedStart(t, "root", nil, installed.Stdout)
 		if started.ExitCode != 0 {
@@ -475,16 +463,12 @@ func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 // whose entry names that port registers.
 func TestRelayServiceListenPortSystemLevel(t *testing.T) {
 	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-089"))
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-088"))
 		return
 	}
 
 	version := relayInstallVersion(t, "root", nil)
-	certFile, keyFile, _ := writeRelayCertificate(t, "root", relayInstallSystemCertDir(t))
-	setRelayConfig(t, "root", map[string]string{
-		"relay.tls_cert_file": certFile,
-		"relay.tls_key_file":  keyFile,
-	})
+	configureRelayV2(t, "root", relayInstallDefaultAddress)
 
 	installed := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
 	if installed.ExitCode != 0 {
@@ -711,33 +695,6 @@ func relayInstallWaitListening(t *testing.T, address string) {
 		_ = conn.Close()
 		return true, ""
 	})
-}
-
-// relayInstallSystemCertDir creates a directory outside the system relay's
-// private temporary directory for a certificate that relay reads.
-func relayInstallSystemCertDir(t *testing.T) string {
-	t.Helper()
-
-	dir, err := os.MkdirTemp("/var/lib", "peers-e2e-relay-cert-")
-	if err != nil {
-		t.Fatalf("creating a directory under /var/lib: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
-
-// relayInstallUserCertDir returns a directory the test creates for a user-level
-// relay's certificate. It lies directly under /tmp, which the relay's account
-// can traverse, unlike a temporary directory under the test's own root.
-func relayInstallUserCertDir(t *testing.T) string {
-	t.Helper()
-
-	dir, err := os.MkdirTemp("/tmp", "peers-e2e-relay-cert-")
-	if err != nil {
-		t.Fatalf("creating a directory under /tmp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
 }
 
 // relayInstallProcessExe returns the executable a process runs, read from

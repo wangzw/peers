@@ -19,7 +19,6 @@ import (
 
 	"github.com/wangzw/peers/internal/procsig"
 	"github.com/wangzw/peers/test/e2e/harness"
-	"github.com/wangzw/peers/test/e2e/node"
 	"github.com/wangzw/peers/test/e2e/syscontainer"
 )
 
@@ -56,7 +55,9 @@ type relayFiles struct {
 func relayFilesFor(t *testing.T, account string) relayFiles {
 	t.Helper()
 
-	if account == "root" {
+	// The relay account is the system level of the relay, so it reads and
+	// writes the system-level files even when it runs in the foreground.
+	if account == "root" || account == "peers-relay" {
 		return relayFiles{
 			Config:  "/etc/peers/relay.yaml",
 			Users:   "/etc/peers/relay-users.yaml",
@@ -75,125 +76,25 @@ func relayFilesFor(t *testing.T, account string) relayFiles {
 	}
 }
 
-// writeRelayCertificate creates a self-signed relay leaf for 127.0.0.1 and
-// localhost, writes it and its key under dir owned by account with mode 0600,
-// and returns the two paths and the certificate's SPKI fingerprint.
-func writeRelayCertificate(t *testing.T, account, dir string) (certFile, keyFile, fingerprint string) {
-	t.Helper()
-
-	leaf, err := node.SelfSignedLeaf(node.LeafOptions{Hosts: []string{"127.0.0.1", "localhost"}})
-	if err != nil {
-		t.Fatalf("creating the relay certificate: %v", err)
-	}
-
-	uid, gid := accountIDs(t, account)
-	// The system-level relay runs as the relay account, so a certificate the
-	// system relay reads must be readable by that account before installation
-	// creates it. The test creates the relay group the installation will reuse
-	// and gives the files that group with mode 0640.
-	relayGID := -1
-	if account == "root" {
-		relayGID = relaySystemGroupGID(t)
-	}
-	_, statErr := os.Stat(dir)
-	created := errors.Is(statErr, fs.ErrNotExist)
-	// MkdirAll creates every missing ancestor as root, and a service running
-	// as the account must be able to create its files beside the certificate,
-	// so record the missing directories and give each to the account.
-	var made []string
-	for p := filepath.Clean(dir); ; p = filepath.Dir(p) {
-		if _, err := os.Stat(p); err == nil {
-			break
-		}
-		made = append(made, p)
-		if parent := filepath.Dir(p); parent == p {
-			break
-		}
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("creating %s: %v", dir, err)
-	}
-	if account == "root" {
-		if err := os.Chown(dir, uid, relayGID); err != nil {
-			t.Fatalf("chown %s to root:%d: %v", dir, relayGID, err)
-		}
-		if err := os.Chmod(dir, 0o750); err != nil {
-			t.Fatalf("chmod %s: %v", dir, err)
-		}
-	} else {
-		if err := os.Chown(dir, uid, gid); err != nil {
-			t.Fatalf("chown %s to %s: %v", dir, account, err)
-		}
-		if created {
-			if err := os.Chmod(dir, 0o700); err != nil {
-				t.Fatalf("chmod %s: %v", dir, err)
-			}
-		}
-	}
-	for _, p := range made {
-		if account == "root" && p == dir {
-			// The certificate directory itself keeps the relay group set above.
-			continue
-		}
-		if err := os.Chown(p, uid, gid); err != nil {
-			t.Fatalf("chown %s to %s: %v", p, account, err)
-		}
-		if account == "root" {
-			// The relay account must traverse every directory above the
-			// certificate, such as /etc/peers when the tests create it.
-			if err := os.Chmod(p, 0o755); err != nil {
-				t.Fatalf("chmod %s: %v", p, err)
-			}
-		}
-	}
-	if account == "root" {
-		// A directory above the certificate may already exist with a mode the
-		// relay account cannot traverse, such as /etc/peers created earlier
-		// with 0700.
-		for p := filepath.Dir(dir); p != "/" && p != "."; p = filepath.Dir(p) {
-			if err := os.Chmod(p, 0o755); err != nil {
-				t.Fatalf("chmod %s: %v", p, err)
-			}
-		}
-	}
-
-	certFile = filepath.Join(dir, "relay.crt")
-	keyFile = filepath.Join(dir, "relay.key")
-	fileGID, fileMode := gid, os.FileMode(0o600)
-	if account == "root" {
-		fileGID, fileMode = relayGID, 0o640
-	}
-	writeOwnedFile(t, certFile, leaf.CertPEM, uid, fileGID, fileMode)
-	writeOwnedFile(t, keyFile, leaf.KeyPEM, uid, fileGID, fileMode)
-	return certFile, keyFile, leaf.Fingerprint
-}
-
-// relaySystemGroupGID returns the relay group's group id at the system level,
-// creating the group when the test needs it before installation does.
-func relaySystemGroupGID(t *testing.T) int {
-	t.Helper()
-
-	group, err := user.LookupGroup("peers-relay")
-	if err != nil {
-		mustRun(t, "root", nil, "groupadd", "--system", "peers-relay")
-		group, err = user.LookupGroup("peers-relay")
-		if err != nil {
-			t.Fatalf("looking up the relay group after creating it: %v", err)
-		}
-	}
-	gid, err := strconv.Atoi(group.Gid)
-	if err != nil {
-		t.Fatalf("the relay group has a non-numeric gid %q", group.Gid)
-	}
-	return gid
-}
-
 // setRelayConfig sets the dotted keys, such as relay.tls_cert_file, in the
 // level's relay configuration file, keeping the file's owner and mode.
 func setRelayConfig(t *testing.T, account string, items map[string]string) {
 	t.Helper()
 
 	setConfigKeys(t, account, relayFilesFor(t, account).Config, items)
+}
+
+// configureRelayV2 writes a version 2 relay configuration: the address Brokers
+// use and the self-signed TLS mode, for which the relay generates its
+// certificate in its data directory. The relay starts at install once
+// relay.address is set.
+func configureRelayV2(t *testing.T, account, address string) {
+	t.Helper()
+
+	setRelayConfig(t, account, map[string]string{
+		"relay.address": address,
+		"relay.tls":     "self_signed",
+	})
 }
 
 // relayUserEnv returns the environment that reaches account's systemd user
@@ -285,6 +186,7 @@ type relayStatus struct {
 	AvailableVersion       string    `json:"available_version"`
 	Level                  string    `json:"level"`
 	Listen                 string    `json:"listen"`
+	TLS                    string    `json:"tls"`
 	UpdatedAt              time.Time `json:"updated_at"`
 	CertificateFingerprint string    `json:"certificate_fingerprint"`
 	Keys                   int       `json:"keys"`

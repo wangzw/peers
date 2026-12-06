@@ -26,7 +26,7 @@ func TestSystemImageTagCoversCopiedFiles(t *testing.T) {
 	write("Dockerfile", dockerfile)
 	write("claude", "#!/bin/sh\nexit 0\n")
 
-	first, err := systemImageTagFor("base", dir)
+	first, err := systemImageTagFor("base", dir, false)
 	if err != nil {
 		t.Fatalf("systemImageTagFor: %v", err)
 	}
@@ -35,7 +35,7 @@ func TestSystemImageTagCoversCopiedFiles(t *testing.T) {
 	}
 
 	write("claude", "#!/bin/sh\nexit 2\n")
-	second, err := systemImageTagFor("base", dir)
+	second, err := systemImageTagFor("base", dir, false)
 	if err != nil {
 		t.Fatalf("systemImageTagFor: %v", err)
 	}
@@ -44,7 +44,7 @@ func TestSystemImageTagCoversCopiedFiles(t *testing.T) {
 	}
 
 	write("Dockerfile", dockerfile+"RUN true\n")
-	third, err := systemImageTagFor("base", dir)
+	third, err := systemImageTagFor("base", dir, false)
 	if err != nil {
 		t.Fatalf("systemImageTagFor: %v", err)
 	}
@@ -52,11 +52,25 @@ func TestSystemImageTagCoversCopiedFiles(t *testing.T) {
 		t.Fatalf("changing the Dockerfile left the tag %q unchanged", second)
 	}
 
-	fourth, err := systemImageTagFor("other-base", dir)
+	fourth, err := systemImageTagFor("other-base", dir, false)
 	if err != nil {
 		t.Fatalf("systemImageTagFor: %v", err)
 	}
 	if fourth == third {
 		t.Fatalf("changing the base image left the tag %q unchanged", third)
+	}
+
+	// The image built without the relay account has its own tag and prefix, so
+	// a run that needs the account and one that tests creating it never share
+	// an image.
+	bare, err := systemImageTagFor("other-base", dir, true)
+	if err != nil {
+		t.Fatalf("systemImageTagFor(bare): %v", err)
+	}
+	if bare == fourth {
+		t.Fatalf("the image without the relay account shares the tag %q", fourth)
+	}
+	if !strings.HasPrefix(bare, "peers-e2e-system-bare:") {
+		t.Fatalf("the image without the relay account has tag %q, want the bare prefix", bare)
 	}
 }

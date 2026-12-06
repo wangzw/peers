@@ -158,61 +158,76 @@ func buildTestBinary() (string, func(), error) {
 }
 
 var (
-	systemImageOnce sync.Once
-	systemImageTag  string
+	systemImagesOnce sync.Once
+	systemImageTags  map[bool]string
+	systemImageErr   error
 )
 
 // systemImage builds the systemd-derived image once per test process and
 // returns its tag; the tag covers the base image, the system Dockerfile and
 // every file the Dockerfile copies, and an existing image with that tag is
-// reused.
-func systemImage(t *testing.T) string {
+// reused. bare selects the image built without the relay account and group, for
+// the tests that exercise creating them; the default image carries them.
+func systemImage(t *testing.T, bare bool) string {
 	t.Helper()
 
 	base := harness.Image(t)
-	systemImageOnce.Do(func() {
+	systemImagesOnce.Do(func() {
+		systemImageTags = map[bool]string{}
 		dir, err := composeDir()
 		if err != nil {
-			t.Fatalf("syscontainer: %v", err)
-		}
-		tag, err := systemImageTagFor(base, dir)
-		if err != nil {
-			t.Fatalf("syscontainer: %v", err)
-		}
-		if imageExists(tag) {
-			systemImageTag = tag
+			systemImageErr = err
 			return
 		}
-
-		cmd := exec.Command("docker", "build",
-			"--build-arg", "BASE="+base,
-			"-t", tag,
-			"-f", filepath.Join(dir, "Dockerfile"),
-			dir,
-		)
-		cmd.Env = os.Environ()
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("syscontainer: docker build of the system image: %v\n%s", err, strings.TrimSpace(string(out)))
+		for _, b := range []bool{false, true} {
+			tag, err := systemImageTagFor(base, dir, b)
+			if err != nil {
+				systemImageErr = err
+				return
+			}
+			if !imageExists(tag) {
+				args := []string{"build", "--build-arg", "BASE=" + base}
+				if b {
+					args = append(args, "--build-arg", "RELAY_ACCOUNT=0")
+				}
+				args = append(args, "-t", tag, "-f", filepath.Join(dir, "Dockerfile"), dir)
+				cmd := exec.Command("docker", args...)
+				cmd.Env = os.Environ()
+				if out, err := cmd.CombinedOutput(); err != nil {
+					systemImageErr = fmt.Errorf("docker build of the system image: %w\n%s", err, strings.TrimSpace(string(out)))
+					return
+				}
+			}
+			systemImageTags[b] = tag
 		}
-		systemImageTag = tag
 	})
-	if systemImageTag == "" {
+	if systemImageErr != nil {
+		t.Fatalf("syscontainer: %v", systemImageErr)
+	}
+	tag := systemImageTags[bare]
+	if tag == "" {
 		t.Fatalf("syscontainer: the system image was not built")
 	}
-	return systemImageTag
+	return tag
 }
 
 // systemImageTagFor returns the tag for the system image built from base with
-// the Dockerfile and copied files in dir. It covers the base image, the
-// Dockerfile and every source the Dockerfile copies, so a change to any of them
-// builds a new image instead of reusing a stale one.
-func systemImageTagFor(base, dir string) (string, error) {
+// the Dockerfile and copied files in dir, for the image with or without the
+// relay account. It covers the base image, the Dockerfile and every source the
+// Dockerfile copies, so a change to any of them builds a new image instead of
+// reusing a stale one.
+func systemImageTagFor(base, dir string, bare bool) (string, error) {
 	dockerfile, err := os.ReadFile(filepath.Join(dir, "Dockerfile"))
 	if err != nil {
 		return "", fmt.Errorf("reading the system Dockerfile: %w", err)
 	}
 	sum := sha256.New()
 	sum.Write([]byte(base + "\x00"))
+	if bare {
+		sum.Write([]byte("relay-account=no\x00"))
+	} else {
+		sum.Write([]byte("relay-account=yes\x00"))
+	}
 	sum.Write(dockerfile)
 	for _, name := range dockerfileCopies(dockerfile) {
 		data, err := os.ReadFile(filepath.Join(dir, name))
@@ -222,7 +237,11 @@ func systemImageTagFor(base, dir string) (string, error) {
 		sum.Write([]byte("\x00" + name + "\x00"))
 		sum.Write(data)
 	}
-	return "peers-e2e-system:" + hex.EncodeToString(sum.Sum(nil))[:12], nil
+	name := "peers-e2e-system:"
+	if bare {
+		name = "peers-e2e-system-bare:"
+	}
+	return name + hex.EncodeToString(sum.Sum(nil))[:12], nil
 }
 
 // dockerfileCopies returns the sources of a Dockerfile's COPY instructions. A
@@ -340,7 +359,7 @@ func Run(t *testing.T, svc Service, opts ...RunOption) {
 	if err := validateRunConfig(svc, cfg); err != nil {
 		t.Fatalf("syscontainer: %v", err)
 	}
-	c := newTestContainer(t, cfg.hostname, svc, cfg.extraEnv...)
+	c := newTestContainer(t, cfg.hostname, svc, cfg.noRelayAccount, cfg.extraEnv...)
 
 	argv := []string{
 		testBinaryPath + "/" + filepath.Base(testBinary),
@@ -387,8 +406,9 @@ func Run(t *testing.T, svc Service, opts ...RunOption) {
 // the test ends. extraEnv entries are added to the compose environment and
 // forwarded to the inner process. When hostname is non-empty the container of
 // service carries it, through a compose override written next to the compose
-// file in the test's temporary directory.
-func newTestContainer(t *testing.T, hostname string, service Service, extraEnv ...string) *container {
+// file in the test's temporary directory. bareImage selects the image built
+// without the relay account and group.
+func newTestContainer(t *testing.T, hostname string, service Service, bareImage bool, extraEnv ...string) *container {
 	t.Helper()
 	if testBinary == "" {
 		t.Fatalf("syscontainer: Main was not called, so there is no test binary to run")
@@ -397,7 +417,7 @@ func newTestContainer(t *testing.T, hostname string, service Service, extraEnv .
 		t.Fatalf("syscontainer: %v", err)
 	}
 
-	image := systemImage(t)
+	image := systemImage(t, bareImage)
 	sourceDir, err := composeDir()
 	if err != nil {
 		t.Fatalf("syscontainer: %v", err)
@@ -549,7 +569,7 @@ func RunPairTest(t *testing.T, opts PairOptions, runOpts ...RunOption) {
 		t.Fatalf("syscontainer: %v", err)
 	}
 
-	c := newTestContainer(t, "", "", cfg.extraEnv...)
+	c := newTestContainer(t, "", "", cfg.noRelayAccount, cfg.extraEnv...)
 	if out, err := c.composeUp(t, "up", "-d", string(pairHostA), string(pairHostB)); err != nil {
 		t.Fatalf("syscontainer: starting the pair in %s: %v\n%s", c.project, err, strings.TrimSpace(string(out)))
 	}
@@ -644,7 +664,7 @@ func RunAccountPair(t *testing.T, svc Service, opts PairOptions, runOpts ...RunO
 		t.Fatalf("syscontainer: %v", err)
 	}
 
-	c := newTestContainer(t, cfg.hostname, svc, cfg.extraEnv...)
+	c := newTestContainer(t, cfg.hostname, svc, cfg.noRelayAccount, cfg.extraEnv...)
 	if out, err := c.composeUp(t, "up", "-d", string(svc)); err != nil {
 		t.Fatalf("syscontainer: starting %s in %s: %v\n%s", svc, c.project, err, strings.TrimSpace(string(out)))
 	}

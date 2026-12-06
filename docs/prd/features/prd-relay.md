@@ -566,8 +566,8 @@ Besides watching its users and keys file, a relay MUST compare that file's diges
 `peers relay` MUST replace the users and keys file atomically, so that the relay and every other reader see either the old or the new content in full, and MUST keep the file's owner, group and mode.
 
 - **Acceptance**: Run 200 `peers relay` changes in a loop while a Broker registers again and again with a key present throughout: the key is never refused, and the relay's log has no failure to read the file. After these changes the file keeps its owner, group and mode, at user level and at system level (`REQ-relay-062`).
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay102_ReplacementUnderLoad` (user level); the system-level case is not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay102_ReplacementUnderLoad` (user level), `test/e2e/system/relay_file_permissions_test.go` `TestRelayUsersFileReplacedSystemLevel` (system level)
 
 ### REQ-relay-105
 
@@ -751,7 +751,7 @@ A relay MUST check, at start and before adopting a changed file, its configurati
 
 - **Acceptance**: At user level, with `relay.address` set, with the users and keys file at mode 0664, and separately with the configuration file at mode 0640, the relay does not start, and the error names the file, its owner, group and mode and the mode required. While the relay runs, set the file to mode 0620 and issue a key by editing the file: the key is refused, and the status and the log state the file, its mode and that the change was not adopted. Restore mode 0600: the key is accepted. At system level, with the users and keys file at mode 0644, or with its group other than the relay account's group, the relay does not start, and the error names the required owner, group and mode. A users and keys file that is a symbolic link is refused at either level.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/relay_file_permissions_test.go` `TestRelayFilePermissionsSystemLevel`
 
 ### REQ-relay-104
 

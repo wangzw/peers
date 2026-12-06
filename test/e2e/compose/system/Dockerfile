@@ -33,6 +33,17 @@ RUN groupadd --gid 2001 peers-users \
  && groupadd --gid 2002 peers-admins \
  && usermod -aG peers-users peer
 
+# The default image carries the relay account and group a system-level relay
+# runs as, for the scenarios that need a system relay but do not test creating
+# it. The image built with RELAY_ACCOUNT=0 omits them, and the tests of
+# REQ-broker-config-124 and REQ-broker-config-135 run in that one.
+ARG RELAY_ACCOUNT=1
+RUN if [ "$RELAY_ACCOUNT" = "1" ]; then \
+        groupadd --system peers-relay \
+        && useradd --system --gid peers-relay --home-dir /var/lib/peers-relay \
+               --no-create-home --shell /usr/sbin/nologin --comment "peers relay" peers-relay; \
+    fi
+
 # diruser and dirgroup exist only in the extrausers source so the Broker must
 # resolve them through NSS. dirshare is only a supplementary group of diruser,
 # so only an initgroups lookup grants access through it. The locked shadow entry
