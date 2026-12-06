@@ -487,7 +487,10 @@ func TestRelayServiceListenPortSystemLevel(t *testing.T) {
 		}
 		relayInstallWaitListening(t, relayInstallDefaultAddress)
 
-		setRelayConfig(t, "root", map[string]string{"relay.listen": relayInstallMovedAddress})
+		setRelayConfig(t, "root", map[string]string{
+			"relay.listen":  relayInstallMovedAddress,
+			"relay.address": relayInstallMovedAddress,
+		})
 		restarted := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "restart", "--relay")
 		if restarted.ExitCode != 0 {
 			t.Fatalf("service restart --relay as root: exit %d\nstdout: %s\nstderr: %s",
