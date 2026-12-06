@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/testkit/relaytest"
+	"github.com/wangzw/peers/relayproto"
 )
 
 // TestRelayLoadAgainstRelaytest is a manual harness, not part of the normal
@@ -17,6 +18,11 @@ import (
 //	go test -tags relayloadmanual -run TestRelayLoadAgainstRelaytest -v ./scripts/relay-load/
 func TestRelayLoadAgainstRelaytest(t *testing.T) {
 	r := relaytest.New(t, relaytest.Options{SelfSigned: true})
+	// Refuse one registration so the run also shows the backoff between
+	// attempts, not only the clients that registered on the first one.
+	r.RefuseNext("/v2/registrations", relayproto.ErrorBody{Error: relayproto.ErrorObject{
+		Code: relayproto.CodeRateLimited,
+	}})
 	bin := t.TempDir() + "/relay-load"
 	build := exec.Command("go", "build", "-o", bin, ".")
 	if out, err := build.CombinedOutput(); err != nil {

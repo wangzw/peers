@@ -26,6 +26,7 @@ const (
 // pendingAccept is one accept in flight that a dial_cancelled event may still
 // cancel before its data connection is handed over.
 type pendingAccept struct {
+	ctx    context.Context
 	cancel context.CancelFunc
 }
 
@@ -104,8 +105,7 @@ func (r *record) reserveAccept(ev relayproto.Dial) (context.Context, bool) {
 	ctx, cancel := context.WithCancel(r.ctx)
 	r.accepts++
 	r.acceptsByTag[ev.DialerTag]++
-	r.acceptContexts++
-	r.pendingAccepts[ev.DialID] = &pendingAccept{cancel: cancel}
+	r.pendingAccepts[ev.DialID] = &pendingAccept{ctx: ctx, cancel: cancel}
 	r.acceptWG.Add(1)
 	return ctx, true
 }
@@ -198,9 +198,6 @@ func (r *record) releaseAccept(ev relayproto.Dial) {
 		delete(r.acceptsByTag, ev.DialerTag)
 	} else {
 		r.acceptsByTag[ev.DialerTag] = n - 1
-	}
-	if r.acceptContexts > 0 {
-		r.acceptContexts--
 	}
 	r.mu.Unlock()
 	p.cancel()
