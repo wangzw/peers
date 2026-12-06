@@ -1,9 +1,17 @@
 package harness
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/test/e2e/ctl"
 )
+
+// relayClientAnswerMargin keeps a control request alive longer than the wait it
+// carries, so an open that reaches its bound is answered instead of cancelled
+// as the answer is written.
+const relayClientAnswerMargin = 5 * time.Second
 
 // RelayClientRequest describes the one HTTP request a leg of kind "request"
 // sends.
@@ -138,39 +146,133 @@ type RelayClientStats struct {
 // its fingerprint.
 func (c *Cluster) RelayClientIdentity(t testing.TB, node, name string) string {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
-	return ""
+	res, err := c.control(node).RelayClientIdentity(context.Background(), ctl.RelayClientIdentityRequest{Name: name})
+	if err != nil {
+		t.Fatalf("harness: node %s: creating relay client identity %q: %v", node, name, err)
+		return ""
+	}
+	return res.Fingerprint
 }
 
 // RelayClientOpen opens one leg on node and returns its first answer.
 func (c *Cluster) RelayClientOpen(t testing.TB, node string, spec RelayClientLegSpec) RelayClientLeg {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
-	return RelayClientLeg{}
+	if spec.Fingerprint != "" {
+		t.Fatalf("harness: RelayClientLegSpec.Fingerprint is a relay protocol version 1 facility")
+	}
+	bound := spec.Bound
+	if bound <= 0 {
+		bound = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bound+relayClientAnswerMargin)
+	defer cancel()
+	res, err := c.control(node).RelayClientOpen(ctx, ctl.RelayClientOpenRequest{
+		Identity:    spec.Identity,
+		Addr:        spec.Addr,
+		Kind:        spec.Kind,
+		APIKey:      spec.APIKey,
+		ClaimedID:   spec.ClaimedID,
+		DialID:      spec.DialID,
+		AcceptID:    spec.AcceptID,
+		AutoAccept:  spec.AutoAccept,
+		KeepaliveMS: spec.Keepalive.Milliseconds(),
+		BoundMS:     spec.Bound.Milliseconds(),
+		Request:     relayClientRequest(spec.Request),
+	})
+	if err != nil {
+		t.Fatalf("harness: node %s: opening relay client leg to %s: %v", node, spec.Addr, err)
+		return RelayClientLeg{}
+	}
+	return RelayClientLeg{
+		Leg: res.Leg,
+		Answer: RelayClientAnswer{
+			Kind:             res.Answer.Kind,
+			Reason:           res.Answer.Reason,
+			RetryAfter:       time.Duration(res.Answer.RetryAfterMS) * time.Millisecond,
+			At:               res.Answer.At,
+			Status:           res.Answer.Status,
+			Limit:            res.Answer.Limit,
+			Cause:            res.Answer.Cause,
+			CanonicalAddress: res.Answer.CanonicalAddress,
+		},
+	}
 }
 
 // RelayClientEvents returns the events a leg received and whether it closed.
 func (c *Cluster) RelayClientEvents(t testing.TB, node, leg string) RelayClientEvents {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
-	return RelayClientEvents{}
+	res, err := c.control(node).RelayClientEvents(context.Background(), ctl.RelayClientEventsRequest{Leg: leg})
+	if err != nil {
+		t.Fatalf("harness: node %s: reading relay client leg %s events: %v", node, leg, err)
+		return RelayClientEvents{}
+	}
+	events := make([]RelayClientEvent, 0, len(res.Events))
+	for _, event := range res.Events {
+		events = append(events, RelayClientEvent{
+			Kind:      event.Kind,
+			At:        event.At,
+			DialID:    event.DialID,
+			DialerTag: event.DialerTag,
+			Code:      event.Code,
+			Reason:    event.Reason,
+			Limit:     event.Limit,
+			AcceptLeg: event.AcceptLeg,
+			AcceptAt:  event.AcceptAt,
+			AcceptErr: event.AcceptErr,
+		})
+	}
+	return RelayClientEvents{Events: events, Closed: res.Closed, ClosedAt: res.ClosedAt}
 }
 
 // RelayClientPump writes bytes on a joined leg for spec.Duration.
 func (c *Cluster) RelayClientPump(t testing.TB, node, leg string, spec RelayClientPumpSpec) {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
+	ctx, cancel := context.WithTimeout(context.Background(), spec.Duration+relayClientAnswerMargin)
+	defer cancel()
+	if err := c.control(node).RelayClientPump(ctx, ctl.RelayClientPumpRequest{
+		Leg:        leg,
+		DurationMS: spec.Duration.Milliseconds(),
+	}); err != nil {
+		t.Fatalf("harness: node %s: pumping relay client leg %s: %v", node, leg, err)
+	}
 }
 
 // RelayClientStats reports the bytes a leg wrote and read.
 func (c *Cluster) RelayClientStats(t testing.TB, node, leg string) RelayClientStats {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
-	return RelayClientStats{}
+	res, err := c.control(node).RelayClientStats(context.Background(), ctl.RelayClientStatsRequest{Leg: leg})
+	if err != nil {
+		t.Fatalf("harness: node %s: reading relay client leg %s stats: %v", node, leg, err)
+		return RelayClientStats{}
+	}
+	return RelayClientStats{
+		BytesWritten: res.BytesWritten,
+		BytesRead:    res.BytesRead,
+		FirstWrite:   res.FirstWrite,
+		LastWrite:    res.LastWrite,
+		FirstRead:    res.FirstRead,
+		LastRead:     res.LastRead,
+	}
 }
 
 // RelayClientClose closes a leg.
 func (c *Cluster) RelayClientClose(t testing.TB, node, leg string) {
 	t.Helper()
-	t.Fatalf("harness: the version 2 relay tools are not implemented yet")
+	if err := c.control(node).RelayClientClose(context.Background(), ctl.RelayClientCloseRequest{Leg: leg}); err != nil {
+		t.Fatalf("harness: node %s: closing relay client leg %s: %v", node, leg, err)
+	}
+}
+
+// relayClientRequest converts a harness request to the control type.
+func relayClientRequest(request *RelayClientRequest) *ctl.RelayClientRequest {
+	if request == nil {
+		return nil
+	}
+	return &ctl.RelayClientRequest{
+		Method: request.Method,
+		Path:   request.Path,
+		Header: request.Header,
+		Body:   request.Body,
+		Raw:    request.Raw,
+	}
 }
