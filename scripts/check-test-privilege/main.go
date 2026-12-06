@@ -248,8 +248,10 @@ type finding struct {
 	Text  string
 }
 
-// marker is one exemption. Kind is 'L' (line and the next), 'F' (whole file)
-// or 'D' (a directory subtree, named by Dir).
+// marker is one exemption. Kind is 'L' (line and the next), 'F' (whole file),
+// 'D' (a directory subtree, named by Dir) or 'S' (a workflow step marker for a
+// root suite launch, named by Dir). Placed is set when an 'S' marker sits on a
+// workflow step's name or run line or directly above either.
 type marker struct {
 	File   string
 	Line   int
@@ -257,6 +259,7 @@ type marker struct {
 	Dir    string
 	Start  int
 	End    int
+	Placed bool
 	ReqIDs []string
 	Reason string
 }
@@ -634,7 +637,7 @@ func goMarkers(fset *token.FileSet, rel string, file *ast.File, lines []string) 
 	for _, group := range file.Comments {
 		isFirst := group == firstBlock
 		for _, comment := range group.List {
-			kind, ids, reason, ok := parseCommentMarker(comment.Text)
+			kind, dir, ids, reason, ok := parseCommentMarker(comment.Text)
 			if !ok {
 				continue
 			}
@@ -650,6 +653,8 @@ func goMarkers(fset *token.FileSet, rel string, file *ast.File, lines []string) 
 					end = pos.Line
 				}
 				out = append(out, marker{File: rel, Line: pos.Line, Kind: 'L', Start: pos.Line, End: end, ReqIDs: ids, Reason: reason})
+			case 'S':
+				out = append(out, marker{File: rel, Line: pos.Line, Kind: 'S', Dir: dir, Start: pos.Line, End: pos.Line, ReqIDs: ids, Reason: reason})
 			}
 		}
 	}
@@ -1872,8 +1877,9 @@ func stringValue(e ast.Expr) (string, bool) {
 }
 
 // scanWorkflow checks the run blocks of a workflow, the container and service
-// options and the step shells, and the step-wide reach of a marker on a step's
-// name or run line.
+// options and the step shells, and the step-wide reach of a suite marker on a
+// step's name or run line or the line directly above either, and of an allow
+// marker on the step's start, name or run line.
 func scanWorkflow(rel string, data []byte) ([]finding, []marker, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(data, &doc); err != nil {
@@ -1883,7 +1889,20 @@ func scanWorkflow(rel string, data []byte) ([]finding, []marker, error) {
 	var findings []finding
 	for _, block := range runBlocks(&doc, lines) {
 		for _, cmd := range tokenizeLines(block) {
-			findings = append(findings, textFindings(rel, cmd)...)
+			cmdFindings := textFindings(rel, cmd)
+			if base, ok := acceptedLaunch(cmd); ok {
+				// The launch replaces only the sudo finding of the command; a
+				// network change or a container flag on the same line stays a
+				// finding of its own.
+				findings = append(findings, finding{File: rel, Line: cmd[0].line, Class: ruleClass("root-suite-launch"), Rule: "root-suite-launch", Text: base})
+				for _, f := range cmdFindings {
+					if f.Rule != "sudo" {
+						findings = append(findings, f)
+					}
+				}
+				continue
+			}
+			findings = append(findings, cmdFindings...)
 		}
 	}
 	findings = append(findings, workflowOptions(rel, &doc)...)
@@ -1891,16 +1910,91 @@ func scanWorkflow(rel string, data []byte) ([]finding, []marker, error) {
 	markers := textMarkers(rel, lines)
 	steps := workflowSteps(&doc)
 	for i := range markers {
+		m := &markers[i]
+		if m.Kind != 'L' && m.Kind != 'S' {
+			continue
+		}
 		for _, step := range steps {
-			m := &markers[i]
-			if m.Kind != 'L' || m.Line != step.start && m.Line != step.nameLine && m.Line != step.runLine {
+			if !markerOnStep(*m, step) {
 				continue
 			}
 			m.Start = step.start
 			m.End = step.end
+			m.Placed = true
 		}
 	}
 	return findings, markers, nil
+}
+
+// markerOnStep reports whether a marker reaches a step. A suite marker reaches
+// its step only from the step's name or run line or from the line directly
+// above either. An allow marker reaches the step from its start, name or run
+// line, as it did before suite markers existed; from its own line it covers
+// only the line below it, which is handled by textMarkers.
+func markerOnStep(m marker, step stepRange) bool {
+	if m.Kind == 'S' {
+		if step.nameLine != 0 && m.Line == step.nameLine {
+			return true
+		}
+		if step.runLine != 0 && m.Line == step.runLine {
+			return true
+		}
+		if m.End > m.Line {
+			if step.nameLine != 0 && m.End == step.nameLine {
+				return true
+			}
+			if step.runLine != 0 && m.End == step.runLine {
+				return true
+			}
+		}
+		return false
+	}
+	return m.Line == step.start ||
+		(step.nameLine != 0 && m.Line == step.nameLine) ||
+		(step.runLine != 0 && m.Line == step.runLine)
+}
+
+// acceptedLaunch reports the program base name of the one accepted sudo call,
+// which starts a host root suite's compiled test binary. Leading shell keywords
+// are skipped as commandStart does, then the words are sudo, only the options
+// -n, -E, -H and --preserve-env, optional NAME=VALUE words, an optional env
+// with only NAME=VALUE words, and then <name>.test.
+func acceptedLaunch(words []word) (string, bool) {
+	i := 0
+	for i < len(words) && shellKeywords[baseName(words[i].text)] {
+		i++
+	}
+	if i >= len(words) || baseName(words[i].text) != "sudo" {
+		return "", false
+	}
+	i++
+	for i < len(words) && strings.HasPrefix(words[i].text, "-") {
+		switch w := words[i].text; {
+		case w == "-n" || w == "-E" || w == "-H" || w == "--preserve-env":
+			i++
+		case strings.HasPrefix(w, "--preserve-env="):
+			i++
+		default:
+			return "", false
+		}
+	}
+	for i < len(words) && isAssignment(words[i].text) {
+		i++
+	}
+	if i < len(words) && baseName(words[i].text) == "env" {
+		i++
+		for i < len(words) && isAssignment(words[i].text) {
+			i++
+		}
+	}
+	if i >= len(words) {
+		return "", false
+	}
+	base := baseName(words[i].text)
+	if !strings.HasSuffix(base, ".test") || base == ".test" {
+		return "", false
+	}
+	return base, true
 }
 
 // workflowOptions classifies a container or service options string, where
@@ -2720,7 +2814,7 @@ func textMarkers(rel string, lines []string) []marker {
 			}
 		}
 		text, index := commentText(line)
-		kind, ids, reason, ok := parseCommentMarker(text)
+		kind, dir, ids, reason, ok := parseCommentMarker(text)
 		if !ok {
 			continue
 		}
@@ -2734,6 +2828,10 @@ func textMarkers(rel string, lines []string) []marker {
 		end := lineNo + 1
 		if strings.TrimSpace(line[:index]) != "" {
 			end = lineNo
+		}
+		if kind == 'S' {
+			out = append(out, marker{File: rel, Line: lineNo, Kind: 'S', Dir: dir, Start: lineNo, End: end, ReqIDs: ids, Reason: reason})
+			continue
 		}
 		out = append(out, marker{File: rel, Line: lineNo, Kind: 'L', Start: lineNo, End: end, ReqIDs: ids, Reason: reason})
 	}
@@ -2788,20 +2886,29 @@ func readDirMarker(rel, fullPath string) ([]marker, error) {
 	return out, nil
 }
 
-// parseCommentMarker parses a line or file marker. ok is false when the text
-// carries no marker; a marker that is present but malformed is returned with
-// empty ids or reason so applyMarkers can report it.
-func parseCommentMarker(text string) (kind byte, ids []string, reason string, ok bool) {
+// parseCommentMarker parses a line, file or suite marker. ok is false when the
+// text carries no marker; a marker that is present but malformed is returned
+// with empty ids or reason so applyMarkers can report it. A suite marker's
+// first argument is the suite directory.
+func parseCommentMarker(text string) (kind byte, dir string, ids []string, reason string, ok bool) {
 	text = stripComment(text)
+	if inner, found := strings.CutPrefix(text, suiteMarker); found && isMarkerBoundary(inner) {
+		fields := strings.Fields(inner)
+		if len(fields) > 0 {
+			dir = fields[0]
+			ids, reason = splitIDsAndReason(fields[1:])
+		}
+		return 'S', dir, ids, reason, true
+	}
 	if inner, found := strings.CutPrefix(text, allowMarker); found && isMarkerBoundary(inner) {
 		ids, reason = splitIDsAndReason(strings.Fields(inner))
-		return 'L', ids, reason, true
+		return 'L', "", ids, reason, true
 	}
 	if inner, found := strings.CutPrefix(text, fileMarker); found && isMarkerBoundary(inner) {
 		ids, reason = splitIDsAndReason(strings.Fields(inner))
-		return 'F', ids, reason, true
+		return 'F', "", ids, reason, true
 	}
-	return 0, nil, "", false
+	return 0, "", nil, "", false
 }
 
 func stripComment(s string) string {
@@ -3448,15 +3555,17 @@ func ruleClass(rule string) byte {
 
 // applyMarkers drops the class R findings a valid marker covers and returns the
 // marker findings: a malformed marker, a marker whose requirement does not
-// exist or does not say root, and a valid marker that exempts nothing.
-func applyMarkers(findings []finding, markers []marker, reqs map[string]bool) ([]finding, []finding) {
+// exist or does not say root, a suite marker off a workflow step or naming a
+// package that is not a host root suite, and a valid marker that exempts
+// nothing.
+func applyMarkers(findings []finding, markers []marker, reqs map[string]bool, suites map[string][]string) ([]finding, []finding) {
 	valid := make([]bool, len(markers))
 	var problems []finding
 	for i, m := range markers {
-		rules := markerProblems(m, reqs)
+		rules := markerProblems(m, reqs, suites)
 		valid[i] = len(rules) == 0
 		for _, rule := range rules {
-			problems = append(problems, finding{File: m.File, Line: m.Line, Class: 'R', Rule: rule, Text: m.describe()})
+			problems = append(problems, finding{File: m.File, Line: m.Line, Class: ruleClass(rule), Rule: rule, Text: m.describe()})
 		}
 	}
 	used := make([]bool, len(markers))
@@ -3485,8 +3594,18 @@ func applyMarkers(findings []finding, markers []marker, reqs map[string]bool) ([
 	return kept, problems
 }
 
-func markerProblems(m marker, reqs map[string]bool) []string {
+func markerProblems(m marker, reqs map[string]bool, suites map[string][]string) []string {
 	var rules []string
+	if m.Kind == 'S' {
+		switch ids, ok := suites[m.Dir]; {
+		case !m.Placed:
+			rules = append(rules, "suite-marker-misplaced")
+		case !ok:
+			rules = append(rules, "suite-marker-not-root-suite")
+		case !idsSubset(m.ReqIDs, ids):
+			rules = append(rules, "suite-marker-req-not-listed")
+		}
+	}
 	if len(m.ReqIDs) == 0 || strings.TrimSpace(m.Reason) == "" {
 		rules = append(rules, "marker-no-reason")
 	}
@@ -3509,7 +3628,30 @@ func markerProblems(m marker, reqs map[string]bool) []string {
 	return rules
 }
 
+// idsSubset reports whether every id is one the suite's .rootreq lists.
+func idsSubset(ids, allowed []string) bool {
+	for _, id := range ids {
+		found := false
+		for _, a := range allowed {
+			if a == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
 func (m marker) covers(f finding) bool {
+	if f.Rule == "root-suite-launch" {
+		// A suite launch is exempted only by a suite marker naming the suite,
+		// whose compiled binary is <suite directory name>.test.
+		return m.Kind == 'S' && f.Text == path.Base(m.Dir)+".test" &&
+			m.File == f.File && f.Line >= m.Start && f.Line <= m.End
+	}
 	switch m.Kind {
 	case 'F':
 		return m.File == f.File
@@ -3517,6 +3659,8 @@ func (m marker) covers(f finding) bool {
 		return m.Dir == "." || strings.HasPrefix(f.File, m.Dir+"/")
 	case 'L':
 		return m.File == f.File && f.Line >= m.Start && f.Line <= m.End
+	case 'S':
+		return false
 	}
 	return false
 }
