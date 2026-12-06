@@ -107,6 +107,73 @@ peers relay user add alice --issue-key
 
 每个载荷字节都记到发送方所属中继用户的带宽上限上。超过上限的一方，或者在整台中继上限处时的每一方，都会被放慢，连接保持打开。[通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})列出这些失败文本的完整表格。
 
+流量配额（traffic quota）按中继用户分别计算，这一版只有设计、尚未实现。配置文件设置 `limits.quota` 或 `limits.quota_period`，或在 `user_limits.<user>` 下设置这两项时，中继会拒绝该文件，原因为 `the traffic quota is not implemented in this release`。
+
+## 估算中继的内存
+
+一条中继连接占用固定的内存，不随它承载的字节数增长：`relay.tls: off` 时为 160 KiB，`relay.tls: self_signed` 时为 240 KiB；其他连接在前一种模式下各占 32 KiB，后一种模式下各占 64 KiB。内核的 socket 缓冲区不计在内。
+
+中继在启动时比较一次，之后每当采用的配置改动 `relay.max_relayed_connections` 或 `relay.max_connections` 时再比较一次：把连接上限需要的内存与可用内存作对比。需要的内存是 `relay.max_relayed_connections` 乘以每条中继连接的数字，再加上 `relay.max_connections` 在每条中继连接两条之外余下的连接数乘以其他连接的数字。按默认配置，这些上限在 `off` 模式下需要 112 MiB，在 `self_signed` 模式下需要 184 MiB；因此可用内存只要不少于 224 MiB 或 368 MiB，就不会出现警告。
+
+可用内存取中继所在控制组（cgroup）的上限，没有这样的上限时取系统的内存；`GOMEMLIMIT` 给出的字节数比它小时，以 `GOMEMLIMIT` 为准。上限来自控制组且没有设置 `GOMEMLIMIT` 时，中继把 Go 运行时的软内存上限设为可用内存的 90%。
+
+连接上限需要的内存超过可用内存的一半时，中继在日志里写一行 `relay: configured caps may exceed memory`，并在 `peers service status --relay` 的 `Warnings:` 之下给出一条 `memory_caps` 警告。警告会点出在需要内存里占比更大的那个键，以及把它调到多少能让需要量落到一半以内：
+
+```text
+relay.max_relayed_connections 512 and relay.max_connections 2048 need about 184 MiB, more than half of the 320 MiB available to the relay (cgroup); lower relay.max_relayed_connections to 292 or give the relay more memory
+```
+
+这项检查从不拒绝启动，也不会改动任何已配置的取值；把警告点出的键调低，或者给中继更多内存即可。引擎的基准测试守住这些数字：
+
+```sh
+go test -run '^$' -bench '^BenchmarkMemoryPerRelayedConnection$' -benchtime 1x ./relayserver/
+```
+
+## 查看用量
+
+中继为每个中继用户累计几项数据：经中继发出的载荷字节数、打开的中继连接数、等待带宽的时间，以及从何时开始计数。中继在运行时，`peers service status --relay` 与 `peers relay user list` 会显示每个中继用户的注册数、打开的中继连接数与发出的字节数；中继没在运行时，`peers relay user list` 显示上次保存的发出字节数。等待带宽的时间写进用量日志，开始计数的时间写进已保存的用量与状态记录；命令的表格里不显示这两项。
+
+在 `peers service status --relay` 的输出里，中继连接那一行之后是两行，分别给出中继已转发的字节数和一条中继连接占用的内存；警告之后是一节 `Usage`，每个中继用户占一行：
+
+```text
+  bytes forwarded: 1.2 MiB
+  memory:       240 KiB per relayed connection
+
+Usage (2):
+  USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA
+  alice  1              2            2 KiB  -
+  bob    0              0            0 B    -
+```
+
+`REGISTRATIONS` 是该中继用户持有的中继注册数，`CONNECTIONS` 是它打开着的中继连接数，`SENT` 是它已发出的载荷字节数。这一版还不能设置流量配额，所以 `QUOTA` 固定为 `-`。`bytes forwarded:` 行、`memory:` 行与 `Usage` 一节只在中继运行时出现；没有中继用户时，这一节写作 `Usage: none`。
+
+`peers relay user list` 的表格增加了 `REGISTRATIONS`、`CONNECTIONS`、`SENT` 与 `QUOTA` 四列。中继运行时，首行为 `Relay users in the <level>-level relay's users file <path>:`，各项计数来自正在运行的中继；记录里没有列出的中继用户，这三列都写 `-`：
+
+```text
+Relay users in the <level>-level relay's users file <path>:
+  NAME   STATE     KEYS  REGISTRATIONS  CONNECTIONS  SENT   QUOTA  NOTE
+  alice  enabled   2     2              1            4 KiB  -      home lab
+  carol  disabled  0     -              -            -      -      -
+```
+
+中继没在运行时，`REGISTRATIONS` 与 `CONNECTIONS` 为 `-`，`SENT` 取自已保存的用量；已保存的用量里没有该用户，或尚未保存过用量时写 `0 B`。此时首行是下面三种之一：
+
+```text
+Relay users in the <level>-level relay's users file <path> (the relay is not running; usage as saved at <saved_at>):
+Relay users in the <level>-level relay's users file <path> (the relay is not running; no usage saved yet):
+Relay users in the <level>-level relay's users file <path> (usage not shown: <reason>):
+```
+
+最后一种在状态记录或用量文件读不出来时出现；这不算命令失败，此时用量各列都写 `-`。
+
+每经过一个 `relay.usage_log_interval`（默认 15 分钟），中继为每个有用量的中继用户写一行 `relay: usage`，给出距上一行之间发出的字节数与打开的中继连接数、累计发出的字节数、当前的中继连接数与中继注册数，以及等待带宽的时间：
+
+```json
+{"time":"2026-12-05T10:00:00Z","level":"INFO","event":"relay: usage","user":"alice","bytes_sent":1000,"bytes_sent_total":5000,"relayed_connections":2,"relayed_connections_opened":1,"registrations":3,"throttled":"1.5s"}
+```
+
+中继把计数保存到 `<data dir>/usage.json`，有计数变化时每分钟保存一次，正常停止时再保存一次，并把上一次的保存留作 `usage.json.bak`，所以崩溃最多丢失最后一分钟的计数。读不出来的文件会另存为 `usage.json.unreadable-<UTC 时间>`；中继改用备份继续计数并给出 `usage_restored` 警告，两份都不可用时从零开始并给出 `usage_reset` 警告。从用户与密钥文件里移除的中继用户会丢掉计数，再次添加时从零开始。
+
 ## 检查中继
 
 运行 `peers service status --relay`，系统级服务加 `sudo`。输出描述正在运行的中继：
@@ -124,9 +191,15 @@ Relay service, <level> level
   registrations: <n>
   pending dials: <n>
   relayed connections: <n> of <max> (<t> waiting for bandwidth, <r> of them for the relay-wide limit)
+  bytes forwarded: <bytes forwarded>
+  memory:       <bytes per relayed connection> per relayed connection
 
 Warnings:
   <message>
+
+Usage (<n>):
+  USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA
+  <user>  <n>            <n>          <bytes>  -
 ```
 
 `tls` 是部署模式：`self_signed` 后面给出中继生成的证书有效期截止时间，放在网关后面时为 `off`。`connections` 给出打开的 TCP 连接数、其中尚未认证的连接数，以及启动以来被逐出的连接数。`relayed connections` 给出当前正在转发的中继连接数及其上限 `relay.max_relayed_connections`，以及有多少条在等待带宽。`pending restart` 列出改动后将在下次启动时生效的键。`Warnings:` 逐行列出中继提出的每条警告。

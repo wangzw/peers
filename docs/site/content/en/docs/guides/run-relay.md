@@ -107,6 +107,73 @@ A registration the relay refuses because of a limit leaves the Broker's relay st
 
 Every payload byte counts against the bandwidth limit of the relay user of the side that sent it. A side over its limit, or every side at the relay-wide limit, is slowed and its connection stays open. [Pair two hosts through a relay]({{< relref "pair-through-relay.md" >}}) lists the full table of these failure texts.
 
+A per-user traffic quota is designed but not implemented in this release. A configuration file that sets `limits.quota` or `limits.quota_period`, also under `user_limits.<user>`, is refused with the reason `the traffic quota is not implemented in this release`.
+
+## Size the relay's memory
+
+A relayed connection holds a fixed amount of memory, not an amount that grows with the bytes it carries: 160 KiB with `relay.tls: off` and 240 KiB with `relay.tls: self_signed`, while any other connection holds 32 KiB or 64 KiB in those modes. Kernel socket buffers are not included.
+
+At start, and again whenever an adopted configuration changes `relay.max_relayed_connections` or `relay.max_connections`, the relay compares the memory its connection caps need with the memory available to it. The needed memory is `relay.max_relayed_connections` times the figure per relayed connection, plus the connections that `relay.max_connections` leaves beyond two per relayed connection times the figure per other connection. With the defaults the caps need 112 MiB in `off` mode and 184 MiB in `self_signed` mode, so the warning stays silent while at least 224 MiB or 368 MiB is available.
+
+The available memory is the relay's control group limit when one is set and the system's memory otherwise; a `GOMEMLIMIT` byte count smaller than that replaces it. When the limit comes from a control group and `GOMEMLIMIT` is not set, the relay sets the Go runtime's soft memory limit to 90% of the available memory.
+
+When the caps need more than half of the available memory, the relay writes a `relay: configured caps may exceed memory` line to its log and a `memory_caps` warning under `Warnings:` in `peers service status --relay`. The warning names the key whose term is larger and a value of it that brings the need within half:
+
+```text
+relay.max_relayed_connections 512 and relay.max_connections 2048 need about 184 MiB, more than half of the 320 MiB available to the relay (cgroup); lower relay.max_relayed_connections to 292 or give the relay more memory
+```
+
+The check never refuses a start and never changes a configured value; lower the key the warning names, or give the relay more memory. The engine's benchmark holds the stated figures:
+
+```sh
+go test -run '^$' -bench '^BenchmarkMemoryPerRelayedConnection$' -benchtime 1x ./relayserver/
+```
+
+## See usage
+
+The relay counts, for each relay user, the payload bytes it has sent through the relay, the relayed connections it has opened, the time it has waited for bandwidth, and when it began counting. While the relay runs, `peers service status --relay` and `peers relay user list` show each relay user's registrations, open relayed connections and bytes sent; while it does not run, `peers relay user list` shows the bytes sent as last saved. The time waited for bandwidth goes to the usage log, and the start of counting goes to the saved usage and the status record; no command prints either in a table.
+
+In `peers service status --relay`, right after the relayed connections come two lines for the bytes the relay has forwarded and the memory one relayed connection takes, and after the warnings a `Usage` section lists one row per relay user:
+
+```text
+  bytes forwarded: 1.2 MiB
+  memory:       240 KiB per relayed connection
+
+Usage (2):
+  USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA
+  alice  1              2            2 KiB  -
+  bob    0              0            0 B    -
+```
+
+`REGISTRATIONS` is the registrations the relay user holds, `CONNECTIONS` its open relayed connections, and `SENT` the payload bytes it has sent. `QUOTA` is `-` in this release, because a traffic quota cannot be set. The `bytes forwarded:` line, the `memory:` line and the `Usage` section appear only while a relay runs, and with no relay user the section reads `Usage: none`.
+
+`peers relay user list` adds the columns `REGISTRATIONS`, `CONNECTIONS`, `SENT` and `QUOTA` to its table. While the relay runs, the first line is `Relay users in the <level>-level relay's users file <path>:` and the counts come from the running relay; a relay user the record does not list shows `-` in all three:
+
+```text
+Relay users in the <level>-level relay's users file <path>:
+  NAME   STATE     KEYS  REGISTRATIONS  CONNECTIONS  SENT   QUOTA  NOTE
+  alice  enabled   2     2              1            4 KiB  -      home lab
+  carol  disabled  0     -              -            -      -      -
+```
+
+While it does not run, `REGISTRATIONS` and `CONNECTIONS` are `-` and `SENT` comes from the saved usage, `0 B` for a relay user the saved usage does not hold or when nothing was saved. The first line is then one of:
+
+```text
+Relay users in the <level>-level relay's users file <path> (the relay is not running; usage as saved at <saved_at>):
+Relay users in the <level>-level relay's users file <path> (the relay is not running; no usage saved yet):
+Relay users in the <level>-level relay's users file <path> (usage not shown: <reason>):
+```
+
+The last form appears when the status record or the usage file cannot be read; it is not a failure of the command, and the usage columns are then `-`.
+
+Every `relay.usage_log_interval`, 15 minutes by default, the relay writes one `relay: usage` line for each relay user with traffic, giving the bytes sent and the relayed connections opened since the previous line, the cumulative bytes sent, the current relayed connections and registrations, and the time waited for bandwidth:
+
+```json
+{"time":"2026-12-05T10:00:00Z","level":"INFO","event":"relay: usage","user":"alice","bytes_sent":1000,"bytes_sent_total":5000,"relayed_connections":2,"relayed_connections_opened":1,"registrations":3,"throttled":"1.5s"}
+```
+
+The relay saves the counters to `<data dir>/usage.json` every minute while a count changed, and at an orderly stop, keeping the previous save as `usage.json.bak`, so a crash loses at most the last minute. A file it cannot read is set aside as `usage.json.unreadable-<UTC time>`, and the relay continues from the backup, warning `usage_restored`, or from zero, warning `usage_reset`, when neither is usable. A relay user removed from the users and keys file loses its counters, so adding it again starts from zero.
+
 ## Check the relay
 
 Run `peers service status --relay`, with `sudo` for the system-level service. The output describes the running relay:
@@ -124,9 +191,15 @@ Relay service, <level> level
   registrations: <n>
   pending dials: <n>
   relayed connections: <n> of <max> (<t> waiting for bandwidth, <r> of them for the relay-wide limit)
+  bytes forwarded: <bytes forwarded>
+  memory:       <bytes per relayed connection> per relayed connection
 
 Warnings:
   <message>
+
+Usage (<n>):
+  USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA
+  <user>  <n>            <n>          <bytes>  -
 ```
 
 `tls` is the deployment mode: `self_signed` with the date until which the relay's generated certificate is valid, or `off` behind a gateway. `connections` counts open TCP connections, the unauthenticated ones and those evicted since start. `relayed connections` gives those forwarding now against `relay.max_relayed_connections` and how many wait for bandwidth. `pending restart` names changed keys that apply at the next start. `Warnings:` lists each warning the relay raises, one per line.

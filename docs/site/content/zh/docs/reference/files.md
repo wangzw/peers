@@ -72,6 +72,9 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | 生成的证书 | `<data dir>/tls/cert.pem` | `<data dir>/tls/cert.pem` | 中继的账户；`0600`；仅 `self_signed` 模式。 |
 | 生成的私钥 | `<data dir>/tls/key.pem` | `<data dir>/tls/key.pem` | 中继的账户；`0600`；仅 `self_signed` 模式。 |
 | 拨号方标签密钥 | `<data dir>/dialer-tag.key` | `<data dir>/dialer-tag.key` | 中继的账户；`0600`；32 字节。 |
+| 用量文件 | `~/.peers/relay/usage.json` | `/var/lib/peers/relay/usage.json` | 同配置文件；`0600`。 |
+| 用量文件备份 | `~/.peers/relay/usage.json.bak` | `/var/lib/peers/relay/usage.json.bak` | 同用量文件。 |
+| 另存的用量文件 | `~/.peers/relay/usage.json.unreadable-<UTC 时间>` | `/var/lib/peers/relay/usage.json.unreadable-<UTC 时间>` | 同用量文件。 |
 | 锁文件 | `<runtime dir>/relay.lock` | `/run/peers/relay.lock`（macOS 上为 `/var/run/peers/relay.lock`） | 服务的账户；`0600`。 |
 | 状态记录文件 | `<runtime dir>/relay-status.json` | `/run/peers/relay-status.json`（macOS 上为 `/var/run/peers/relay-status.json`） | 服务的账户；`0600`。 |
 
@@ -112,9 +115,11 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `throttled_connections` | 当前等待某个中继用户带宽的中继连接数。 |
 | `relay_throttled_connections` | 当前等待整台中继带宽的中继连接数。 |
 | `bytes_forwarded` | 进程启动以来转发的载荷字节数。 |
+| `memory` | 连接上限需要的内存以及中继可用的内存：`available`（字节数，未知时为 0）、`source`（`cgroup`、`system` 或 `unknown`）、`required`（字节数）、`share`（这些上限可以占用 `available` 的百分比）与 `per_relayed_connection`（一条中继连接占用的字节数）。 |
+| `usage` | 采用的用户与密钥文件中每个中继用户一条，按名称排序：`user`、`registrations`、`relayed_connections`、`control_connections`、`bytes_sent`、`relayed_connections_opened`、`throttled_ms` 与 `since`；`quota_used` 与 `quota_resets_at` 只对有配额的中继用户出现，所以这一版里不会出现。 |
 | `warnings` | 每条警告的 `code` 与 `message`，先是引擎的，后是程序的。 |
 
-记录不含用户名、密钥、密钥 ID、令牌、rendezvous ID 或指纹，时间都是 UTC。提供服务的中继在绑定监听地址后写入记录；没有 `relay.address` 的中继在取得锁之后写入，以 root 持守时写在 `/run/peers/relay-status.json`（macOS 上为 `/var/run/peers/relay-status.json`）。每次写入先在同目录写临时文件，同步后改名覆盖记录，所以读者不会读到半条记录。中继在除 `updated_at` 以外的字段变化时重写记录，每秒至多一次，并且至少每 10 秒写一次；`updated_at` 超过 30 秒未更新的记录已过期。
+记录不含密钥、密钥 ID、密钥哈希、令牌、rendezvous ID 或指纹，时间都是 UTC；中继用户名出现在 `usage` 里。提供服务的中继在绑定监听地址后写入记录；没有 `relay.address` 的中继在取得锁之后写入，以 root 持守时写在 `/run/peers/relay-status.json`（macOS 上为 `/var/run/peers/relay-status.json`）。每次写入先在同目录写临时文件，同步后改名覆盖记录，所以读者不会读到半条记录。中继在除 `updated_at` 以外的字段变化时重写记录，每秒至多一次，并且至少每 10 秒写一次；`updated_at` 超过 30 秒未更新的记录已过期。
 
 ## 服务定义
 
