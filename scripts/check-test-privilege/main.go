@@ -8,6 +8,9 @@
 // or routed gateway, and a Dockerfile that installs a capture tool are always
 // findings. A root use is exempt only by a marker naming the requirement that
 // describes the behaviour, and that requirement's statement must say root.
+// The one exception is the root user flag of the root Makefile's test-as-root
+// recipe, which the check accepts at that one fixed place without a marker and
+// reports when that recipe or its flag is missing.
 //
 // The marker forms are:
 //
@@ -54,6 +57,12 @@ const (
 	fileMarker  = "rootreq:file"
 	dirMarker   = ".rootreq"
 )
+
+// testAsRootTarget is the root Makefile's target that runs the ordinary suites
+// as root in a container. Its recipe holds the one root use the check accepts
+// without a marker, and the check reports when that target or its root user
+// flag is missing.
+const testAsRootTarget = "test-as-root"
 
 // skipPaths are root-relative directories that are not project source.
 // .workflow keeps scratch copies of the tree out of the scan.
@@ -217,8 +226,9 @@ type finding struct {
 	Text  string
 }
 
-// marker is one exemption. Kind is 'L' (line and the next), 'F' (whole file)
-// or 'D' (a directory subtree, named by Dir).
+// marker is one exemption. Kind is 'L' (line and the next), 'F' (whole file),
+// 'D' (a directory subtree, named by Dir) or 'X' (the fixed test-as-root
+// exemption, which is not a marker: it covers nothing and is never validated).
 type marker struct {
 	File   string
 	Line   int
@@ -352,6 +362,11 @@ func run(root, prd string, report bool, out io.Writer) (int, error) {
 		printf(out, "%s:%d: %s: %s\n", f.File, f.Line, f.Rule, f.Text)
 	}
 	if report {
+		for _, m := range markers {
+			if m.Kind == 'X' {
+				printf(out, "%s:%d: test-as-root-exemption: applied (the root user flag of the root Makefile's %s recipe)\n", m.File, m.Line, testAsRootTarget)
+			}
+		}
 		counts := make(map[string]int)
 		for _, f := range all {
 			counts[f.Rule]++
@@ -2318,25 +2333,41 @@ func containsWord(words []word, want string) bool {
 // targets. A message printed by echo is not a command the policy covers.
 func scanMakefile(rel string, data []byte) ([]finding, []marker, error) {
 	lines := splitLines(data)
+	rootMakefile := rel == "Makefile"
 	allTargets := strings.HasPrefix(rel, "test/")
 	var findings []finding
+	var fixed []marker
 	var parts []physicalLine
 	scanning := false
 	continued := false
+	targetName := ""
+	testAsRootLine := 0
+	testAsRootRootFlags := 0
 	flush := func() {
 		if len(parts) == 0 {
 			return
 		}
 		for _, cmd := range tokenizeLines(parts) {
-			findings = append(findings, textFindings(rel, cmd)...)
+			for _, f := range textFindings(rel, cmd) {
+				if rootMakefile && targetName == testAsRootTarget && f.Rule == "root-user-flag" && testAsRootRootFlags == 0 {
+					// The fixed exemption accepts exactly one root user flag;
+					// a second one in the same recipe stays a finding.
+					testAsRootRootFlags++
+					continue
+				}
+				findings = append(findings, f)
+			}
 		}
 		parts = nil
 	}
 	for i, line := range lines {
 		if m := targetLine.FindStringSubmatch(line); m != nil {
 			flush()
-			name := m[1]
-			scanning = allTargets || strings.HasPrefix(name, "test") || strings.HasPrefix(name, "e2e")
+			targetName = m[1]
+			if rootMakefile && targetName == testAsRootTarget {
+				testAsRootLine = i + 1
+			}
+			scanning = allTargets || strings.HasPrefix(targetName, "test") || strings.HasPrefix(targetName, "e2e")
 			continued = false
 			continue
 		}
@@ -2349,7 +2380,25 @@ func scanMakefile(rel string, data []byte) ([]finding, []marker, error) {
 		}
 	}
 	flush()
-	return findings, textMarkers(rel, lines), nil
+
+	if rootMakefile {
+		switch {
+		case testAsRootLine == 0:
+			findings = append(findings, finding{
+				File: rel, Line: 1, Class: 'M', Rule: "test-as-root-missing",
+				Text: "no test-as-root target runs the unit and testenv suites as root in a container",
+			})
+		case testAsRootRootFlags == 0:
+			findings = append(findings, finding{
+				File: rel, Line: testAsRootLine, Class: 'M', Rule: "test-as-root-no-root-flag",
+				Text: "the test-as-root recipe passes no root user flag, so the root run would be invisible to the check",
+			})
+		default:
+			fixed = append(fixed, marker{File: rel, Line: testAsRootLine, Kind: 'X'})
+		}
+	}
+
+	return findings, append(textMarkers(rel, lines), fixed...), nil
 }
 
 // scanShell checks a shell script.
@@ -2807,6 +2856,11 @@ func applyMarkers(findings []finding, markers []marker, reqs map[string]bool) ([
 	valid := make([]bool, len(markers))
 	var problems []finding
 	for i, m := range markers {
+		if m.Kind == 'X' {
+			// A fixed exemption is not a marker: it covers nothing and is never
+			// reported as unused.
+			continue
+		}
 		rules := markerProblems(m, reqs)
 		valid[i] = len(rules) == 0
 		for _, rule := range rules {

@@ -503,6 +503,147 @@ ss -Htn
 	}
 }
 
+// TestTestAsRootFixedExemption checks the one root use the check accepts
+// without a marker: the root user flag of the root Makefile's test-as-root
+// recipe, and only that place.
+func TestTestAsRootFixedExemption(t *testing.T) {
+	t.Run("accepted", func(t *testing.T) {
+		for _, flag := range []string{"--user root", "--user=root", "--user 0", "-u root", "-u 0"} {
+			t.Run(strings.ReplaceAll(flag, " ", "_"), func(t *testing.T) {
+				f := newFixture(t)
+				f.write("Makefile", "test-as-root:\n\tdocker run --rm "+flag+" golang:1 true\n")
+				out, n := f.report()
+				if hasRule(out, "root-user-flag") {
+					t.Fatalf("%q in the test-as-root recipe was a finding:\n%s", flag, out)
+				}
+				if !strings.Contains(out, "test-as-root-exemption: applied") {
+					t.Fatalf("the fixed exemption was not reported as applied:\n%s", out)
+				}
+				if n != 0 {
+					t.Fatalf("report returned %d findings, want 0:\n%s", n, out)
+				}
+			})
+		}
+	})
+
+	t.Run("second-root-flag", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("Makefile", "test-as-root:\n\tdocker run --user root -u 0 golang:1 true\n")
+		out, _ := f.report()
+		if !hasRule(out, "root-user-flag") {
+			t.Fatalf("a second root flag in the test-as-root recipe was exempted; the fixed exemption covers one flag:\n%s", out)
+		}
+	})
+
+	t.Run("another-target", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("Makefile", "test-other:\n\tdocker run --user root golang:1 true\n")
+		out, _ := f.report()
+		if !hasRule(out, "root-user-flag") {
+			t.Fatalf("a root flag outside test-as-root was exempted:\n%s", out)
+		}
+		if !hasRule(out, "test-as-root-missing") {
+			t.Fatalf("the missing test-as-root target was not reported:\n%s", out)
+		}
+	})
+
+	t.Run("test-makefile", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/Makefile", "test-as-root:\n\tdocker run --user root golang:1 true\n")
+		out, _ := f.report()
+		if !hasRule(out, "root-user-flag") {
+			t.Fatalf("a test/ Makefile's test-as-root recipe was exempted:\n%s", out)
+		}
+		if strings.Contains(out, "test-as-root-exemption: applied") {
+			t.Fatalf("a test/ Makefile claimed the fixed exemption:\n%s", out)
+		}
+	})
+
+	t.Run("workflow", func(t *testing.T) {
+		f := newFixture(t)
+		f.write(".github/workflows/ci.yml", "jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: docker run --user root golang:1 true\n")
+		out, _ := f.report()
+		if !hasRule(out, "root-user-flag") {
+			t.Fatalf("a workflow root flag was exempted:\n%s", out)
+		}
+	})
+
+	t.Run("compose", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("test/e2e/compose/x.yaml", "services:\n  a:\n    command: [\"docker\", \"run\", \"--user\", \"root\", \"golang:1\"]\n")
+		out, _ := f.report()
+		if !hasRule(out, "root-user-flag") {
+			t.Fatalf("a compose file root flag was exempted:\n%s", out)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		recipe string
+		rule   string
+	}{
+		{"sudo", "\tsudo true\n\tdocker run --user root golang:1 true\n", "sudo"},
+		{"privileged", "\tdocker run --privileged --user root golang:1 true\n", "privileged-flag"},
+		{"cap-add", "\tdocker run --cap-add NET_ADMIN --user root golang:1 true\n", "cap-add-network"},
+		{"network-host", "\tdocker run --network host --user root golang:1 true\n", "network-mode-host"},
+	} {
+		t.Run("other-finding/"+tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.write("Makefile", "test-as-root:\n"+tc.recipe)
+			out, _ := f.report()
+			if !hasRule(out, tc.rule) {
+				t.Fatalf("%s in the test-as-root recipe was not a finding:\n%s", tc.rule, out)
+			}
+		})
+	}
+
+	t.Run("missing-target", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("Makefile", "lint:\n\techo hi\n")
+		out, n := f.report()
+		if !hasRule(out, "test-as-root-missing") {
+			t.Fatalf("a root Makefile with no test-as-root target passed:\n%s", out)
+		}
+		if strings.Contains(out, "test-as-root-exemption: applied") {
+			t.Fatalf("a missing target claimed the fixed exemption:\n%s", out)
+		}
+		if n == 0 {
+			t.Fatalf("report returned no finding:\n%s", out)
+		}
+	})
+
+	t.Run("flagless-recipe", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("Makefile", "test-as-root:\n\tdocker run golang:1 true\n")
+		out, n := f.report()
+		if !hasRule(out, "test-as-root-no-root-flag") {
+			t.Fatalf("a flagless test-as-root recipe passed:\n%s", out)
+		}
+		if strings.Contains(out, "test-as-root-exemption: applied") {
+			t.Fatalf("a flagless recipe claimed the fixed exemption:\n%s", out)
+		}
+		if n == 0 {
+			t.Fatalf("report returned no finding:\n%s", out)
+		}
+	})
+}
+
+// TestTestAsRootFixedExemptionFailsRun checks that the missing or flagless
+// recipe fails a normal run, not only the report.
+func TestTestAsRootFixedExemptionFailsRun(t *testing.T) {
+	for _, makefile := range []string{
+		"lint:\n\techo hi\n",
+		"test-as-root:\n\tdocker run golang:1 true\n",
+	} {
+		f := newFixture(t)
+		f.write("Makefile", makefile)
+		out, n := f.check()
+		if n == 0 || !strings.Contains(out, "test-as-root-") {
+			t.Fatalf("normal run did not fail on %q:\n%s", makefile, out)
+		}
+	}
+}
+
 // TestMakefileScope checks that only the test and e2e targets are scanned and
 // that a quoted echo message is not a command.
 func TestMakefileScope(t *testing.T) {

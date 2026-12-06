@@ -41,6 +41,7 @@ Adopt the following rules, for every test of the project together with the harne
 - No test changes network configuration on the machine that runs it or inside a container, such as an `iptables`, `ip6tables`, `nft`, `tc` or `sysctl` change, a change through `ip route`, `ip addr` or `ip link`, or `ss -K`.
 - No test captures packets.
 - Root or `sudo` is used, on the machine that runs the test or inside a container, only to exercise behaviour that a requirement in the [requirements documentation](../prd/README.md) explicitly says runs as root, and every such use names that requirement. The test process of a system container, which runs as root and drops to the accounts the system Broker under test serves, counts as behaviour a requirement says runs as root.
+- The unit and testenv suites also run as root inside a container, beside their run as an ordinary account, to show that a test needing no privilege does not depend on the account that runs it. That root exercises no product behaviour and is the one root use that names no requirement; it is confined to one make target, holds no added capability and no network, and mounts the source read-only. A test whose behaviour only an unprivileged account can observe skips when run as root.
 - Creating docker containers, and the networks docker creates for them from compose definitions, is allowed.
 - A scenario that relied on a network change is rebuilt with test tools, product injection points and mocks; a product injection point exists only in a test build and is absent from a release build.
 
@@ -55,6 +56,7 @@ An end-to-end scenario that needs a fault, recorded bytes or a given address vie
 - The container end-to-end tests do not cover the product's own dialing path; that path is covered by the local-host end-to-end tests and the unit tests.
 - The macOS system Broker tests keep root behind a requirement, because real launchd needs root and no container holds it.
 - A root test cannot be added before a requirement says the behaviour it exercises runs as root.
+- The unit and testenv suites run twice in CI, once as root, and the root run adds nothing to the coverage figures.
 
 ## Invalidation Conditions
 
