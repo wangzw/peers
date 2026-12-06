@@ -231,7 +231,7 @@ func TestRunConfigErrorKeepsServing(t *testing.T) {
 }
 
 // TestRunObsoleteKeys checks that a file setting the obsolete keys starts, logs
-// a warning per key, and lists the keys in obsolete_keys.
+// a warning per key once, and lists the keys in obsolete_keys.
 func TestRunObsoleteKeys(t *testing.T) {
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
@@ -258,10 +258,48 @@ func TestRunObsoleteKeys(t *testing.T) {
 	if st.ObsoleteKeys[0] != "relay.tls_cert_file" || st.ObsoleteKeys[1] != "relay.tls_key_file" {
 		t.Errorf("obsolete_keys = %v, want both keys", st.ObsoleteKeys)
 	}
+	// The start writes one line per key; the configuration watch's first
+	// adoption of the same content does not write them again.
 	lines := decodedLines([]byte(logs.String()))
 	if got := countLines(lines, "relay: configuration key no longer used and ignored", nil); got != 2 {
 		t.Errorf("obsolete-key warning lines = %d, want 2", got)
 	}
+	run.stop(t)
+}
+
+// TestRunObsoleteKeysAfterChange checks that adopting a changed configuration
+// file writes the obsolete-key lines once more.
+func TestRunObsoleteKeysAfterChange(t *testing.T) {
+	seams := installConfigWatchSeams(t)
+	dir := t.TempDir()
+	usersPath := writeTestUsers(t, dir)
+	body := "relay:\n"
+	body += "  address: \"" + testCanonical + "\"\n"
+	body += "  tls: off\n"
+	body += "  listen: \"127.0.0.1:0\"\n"
+	body += "  tls_cert_file: /etc/peers/relay.crt\n"
+	body += "  tls_key_file: /etc/peers/relay.key\n"
+	body += "update:\n  check: false\n"
+	configPath := writeRelayFile(t, dir, "relay.yaml", body)
+	logs := new(syncBuffer)
+	paths := testPaths(dir, configPath, usersPath)
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(logs)})
+
+	obsoleteLines := func() int {
+		return countLines(decodedLines([]byte(logs.String())), "relay: configuration key no longer used and ignored", nil)
+	}
+	waitFor(t, 5*time.Second, "the start's obsolete-key lines", func() bool {
+		return obsoleteLines() == 2
+	})
+
+	if err := os.WriteFile(configPath, []byte(body+"# changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seams.digest <- time.Now()
+
+	waitFor(t, 5*time.Second, "the changed file's obsolete-key lines", func() bool {
+		return obsoleteLines() == 4
+	})
 	run.stop(t)
 }
 

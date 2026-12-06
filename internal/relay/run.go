@@ -230,6 +230,10 @@ func Run(ctx context.Context, opts Options) error {
 	if opts.onProgram != nil {
 		opts.onProgram(prog)
 	}
+	// The obsolete-key lines come before the first status record carries
+	// obsolete_keys, so a reader that sees the keys finds their lines.
+	logObsoleteKeys(sc.cfg.obsolete, opts.Paths.ConfigFile, log)
+	prog.setConfigState("", nil, sc.cfg.obsolete)
 
 	st, err := startStatus(ctx, prog, opts.Paths, opts.Version, log)
 	if err != nil {
@@ -355,7 +359,6 @@ func startProgram(opts Options, log *slog.Logger, levelVar *slog.LevelVar) (*pro
 	}
 
 	prog.plainHTTPExposed = cfg.tls == relayserver.ModeOff && !isLoopbackListen(cfg.Listen())
-	prog.setConfigState("", nil, cfg.obsolete)
 
 	listener, err := net.Listen("tcp", cfg.Listen())
 	if err != nil {
