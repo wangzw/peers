@@ -191,7 +191,7 @@ func checkDataDir(path string, r dirRule) error {
 
 // checkInfo checks the owner, group and permission bits of info against r.
 func checkInfo(path string, info os.FileInfo, r permsRule, need os.FileMode, dir bool) error {
-	uid, gid, mode, err := statOwner(info)
+	uid, gid, mode, err := fileOwner(info)
 	if err != nil {
 		return fmt.Errorf("cannot check %s: %w", path, err)
 	}

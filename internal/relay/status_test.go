@@ -1398,3 +1398,65 @@ func TestUsageForListing(t *testing.T) {
 		}
 	})
 }
+
+// TestUsageRecordOwner checks that a usage record in the system-level relay's
+// data directory must belong to the relay account, and one elsewhere to the
+// account reading it.
+func TestUsageRecordOwner(t *testing.T) {
+	previousLookup := lookupRelayAccountRule
+	lookupRelayAccountRule = func() (uint32, uint32, error) { return 997, 998, nil }
+	t.Cleanup(func() { lookupRelayAccountRule = previousLookup })
+
+	user, _ := Account()
+	uid, text, err := usageRecordOwner("/var/lib/peers-relay/usage.json")
+	if err != nil || uid != 997 || text != "the relay account "+user {
+		t.Errorf("usageRecordOwner(system) = (%d, %q, %v), want the relay account %s", uid, text, err, user)
+	}
+	if isSystemRelayDataPath("/home/alice/.peers/relay/usage.json") {
+		t.Error("a user-level usage file is treated as the system level")
+	}
+	uid, _, err = usageRecordOwner("/home/alice/.peers/relay/usage.json")
+	if err != nil || uid != uint32(os.Geteuid()) {
+		t.Errorf("usageRecordOwner(user) = (%d, %v), want the reading account", uid, err)
+	}
+
+	t.Run("refuses a system record owned by another account", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "usage.json")
+		if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		previousOwner := fileOwner
+		fileOwner = asOwner(uint32(os.Geteuid()) + 1)
+		t.Cleanup(func() { fileOwner = previousOwner })
+		previous := usageRecordOwner
+		usageRecordOwner = func(string) (uint32, string, error) {
+			return uint32(os.Geteuid()), "the relay account peers-relay", nil
+		}
+		t.Cleanup(func() { usageRecordOwner = previous })
+
+		_, err := readCheckedFile(path, "usage file", 1<<20)
+		if err == nil || !strings.Contains(err.Error(), "the relay account peers-relay") {
+			t.Fatalf("readCheckedFile = %v, want a refusal naming the relay account", err)
+		}
+	})
+
+	t.Run("reads a record owned by another account through the owner rule", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "usage.json")
+		if err := os.WriteFile(path, []byte("{\"format\":1}\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		other := uint32(os.Geteuid()) + 1
+		previousOwner := fileOwner
+		fileOwner = asOwner(other)
+		t.Cleanup(func() { fileOwner = previousOwner })
+		previous := usageRecordOwner
+		usageRecordOwner = func(string) (uint32, string, error) {
+			return other, "the relay account peers-relay", nil
+		}
+		t.Cleanup(func() { usageRecordOwner = previous })
+
+		if _, err := ReadUsage(path); err != nil {
+			t.Fatalf("ReadUsage = %v, want the owner rule's account to read it", err)
+		}
+	})
+}

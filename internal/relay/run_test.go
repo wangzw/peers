@@ -1021,7 +1021,7 @@ func TestRunHoldsAsRoot(t *testing.T) {
 		}
 	})
 
-	t.Run("accepts a root-owned file whatever its group and mode", func(t *testing.T) {
+	t.Run("holds a root-owned file and names the group and mode it would need", func(t *testing.T) {
 		paths, configPath := setRootSeams(t, 0)
 		chmod(t, configPath, 0o644)
 		h := startHoldingRunRead(t, Options{Paths: paths, Version: "0.9.0-test"}, V1SystemStatusFile(), ReadV1SystemStatus)
@@ -1033,8 +1033,10 @@ func TestRunHoldsAsRoot(t *testing.T) {
 		if !ok {
 			t.Fatalf("warnings = %v, want address_not_set", st.Warnings)
 		}
-		if strings.Contains(msg, "group or mode") {
-			t.Errorf("the system-level warning applies a group or mode rule: %q", msg)
+		for _, want := range []string{"group", "peers-relay", "0640"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("warning %q does not name %q", msg, want)
+			}
 		}
 		h.stop(t)
 	})
@@ -1406,5 +1408,410 @@ func TestMemoryCheckStartOrder(t *testing.T) {
 	}
 	if _, statErr := os.Stat(paths.StatusFile); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("a status record was written although the bind failed: %v", statErr)
+	}
+}
+
+// TestRunRefusesRootWithAddress checks that a run as effective user id 0 with
+// relay.address set refuses to serve, stating how to start the service and how
+// to run it in the foreground as the relay account, and binds nothing.
+func TestRunRefusesRootWithAddress(t *testing.T) {
+	previousEuid := geteuid
+	geteuid = func() int { return 0 }
+	t.Cleanup(func() { geteuid = previousEuid })
+	previousOwner := fileOwner
+	fileOwner = asOwner(0)
+	t.Cleanup(func() { fileOwner = previousOwner })
+
+	dir := t.TempDir()
+	usersPath := writeTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.test:17444\"\n  tls: off\n  listen: \"127.0.0.1:0\"\n")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := Run(ctx, Options{Paths: testPaths(dir, configPath, usersPath)})
+	user, _ := Account()
+	want := fmt.Sprintf("a system-level relay runs as account %s; start the service with sudo peers service start --relay, or run it in the foreground with sudo -u %s peers service run --relay", user, user)
+	if err == nil || err.Error() != want {
+		t.Fatalf("Run = %v, want %q", err, want)
+	}
+	if _, statErr := os.Stat(testPaths(dir, configPath, usersPath).StatusFile); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("the refused run wrote a status record: %v", statErr)
+	}
+}
+
+// TestCheckPathsSystemRules checks the rules a serving system-level relay
+// applies: its two files owned by root with the relay group and mode 0640, and
+// its data directory owned by the relay account with the relay group and mode
+// 0700.
+func TestCheckPathsSystemRules(t *testing.T) {
+	previousLookup := lookupRelayAccountRule
+	lookupRelayAccountRule = func() (uint32, uint32, error) { return 997, 998, nil }
+	t.Cleanup(func() { lookupRelayAccountRule = previousLookup })
+
+	fileRule, dirRule, err := systemRelayRules()
+	if err != nil {
+		t.Fatalf("systemRelayRules: %v", err)
+	}
+	user, group := Account()
+	if fileRule.UID != 0 || fileRule.User != "root" || fileRule.GID != 998 || fileRule.Group != group || !fileRule.HasGroup {
+		t.Errorf("file rule = %+v, want root:%s 0640 with the group", fileRule, group)
+	}
+	if dirRule.UID != 997 || dirRule.User != user || dirRule.GID != 998 || dirRule.Group != group || !dirRule.HasGroup {
+		t.Errorf("directory rule = %+v, want %s:%s 0700 with the group", dirRule, user, group)
+	}
+
+	newPaths := func(t *testing.T) Paths {
+		t.Helper()
+		dir := t.TempDir()
+		usersPath := writeTestUsers(t, dir)
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls: off\n")
+		paths := testPaths(dir, configPath, usersPath)
+		if err := os.MkdirAll(paths.DataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return paths
+	}
+
+	// fakeOwner reports the relay files as root:peers-relay 0640 and the data
+	// directory as peers-relay:peers-relay 0700, replacing either when the
+	// test gives it another value for the configuration file.
+	fakeOwner := func(configUID, configGID uint32, configMode os.FileMode) func(os.FileInfo) (uint32, uint32, os.FileMode, error) {
+		return func(info os.FileInfo) (uint32, uint32, os.FileMode, error) {
+			if info.IsDir() {
+				return 997, 998, 0o700, nil
+			}
+			if info.Name() == "relay.yaml" {
+				return configUID, configGID, configMode, nil
+			}
+			return 0, 998, 0o640, nil
+		}
+	}
+	setOwner := func(t *testing.T, owner func(os.FileInfo) (uint32, uint32, os.FileMode, error)) {
+		t.Helper()
+		previous := fileOwner
+		fileOwner = owner
+		t.Cleanup(func() { fileOwner = previous })
+	}
+
+	t.Run("accepts the required owners, group and modes", func(t *testing.T) {
+		paths := newPaths(t)
+		setOwner(t, fakeOwner(0, 998, 0o640))
+		if err := checkPaths(fileRule, dirRule, paths); err != nil {
+			t.Fatalf("checkPaths = %v, want nil", err)
+		}
+	})
+
+	t.Run("refuses a file mode other than 0640", func(t *testing.T) {
+		paths := newPaths(t)
+		setOwner(t, fakeOwner(0, 998, 0o644))
+		err := checkPaths(fileRule, dirRule, paths)
+		if err == nil || !strings.Contains(err.Error(), "0640") || !strings.Contains(err.Error(), "peers-relay") {
+			t.Fatalf("checkPaths = %v, want a refusal naming the group and mode 0640", err)
+		}
+	})
+
+	t.Run("refuses a group-writable file mode 0660", func(t *testing.T) {
+		paths := newPaths(t)
+		setOwner(t, fakeOwner(0, 998, 0o660))
+		err := checkPaths(fileRule, dirRule, paths)
+		if err == nil || !strings.Contains(err.Error(), "0640") {
+			t.Fatalf("checkPaths = %v, want a refusal naming mode 0640", err)
+		}
+	})
+
+	t.Run("refuses a file group other than the relay group", func(t *testing.T) {
+		paths := newPaths(t)
+		setOwner(t, fakeOwner(0, 999, 0o640))
+		err := checkPaths(fileRule, dirRule, paths)
+		if err == nil || !strings.Contains(err.Error(), "peers-relay") {
+			t.Fatalf("checkPaths = %v, want a refusal naming the relay group", err)
+		}
+	})
+
+	t.Run("refuses a data directory not owned by the relay account", func(t *testing.T) {
+		paths := newPaths(t)
+		previous := fileOwner
+		fileOwner = func(info os.FileInfo) (uint32, uint32, os.FileMode, error) {
+			if info.IsDir() {
+				return 0, 998, 0o700, nil
+			}
+			return 0, 998, 0o640, nil
+		}
+		t.Cleanup(func() { fileOwner = previous })
+		err := checkPaths(fileRule, dirRule, paths)
+		if err == nil || !strings.Contains(err.Error(), "peers-relay") {
+			t.Fatalf("checkPaths = %v, want a refusal naming the relay account", err)
+		}
+	})
+}
+
+// TestStatusRecordOwner checks that a serving system-level relay's record must
+// belong to the relay account, and a user-level record to the account reading
+// it.
+func TestStatusRecordOwner(t *testing.T) {
+	previousLookup := lookupRelayAccountRule
+	lookupRelayAccountRule = func() (uint32, uint32, error) { return 997, 998, nil }
+	t.Cleanup(func() { lookupRelayAccountRule = previousLookup })
+
+	systemStatus := PathsFor(LevelSystem, "", "").StatusFile
+	if !isSystemStatusPath(systemStatus) {
+		t.Errorf("%s is not the system status path", systemStatus)
+	}
+	user, _ := Account()
+	uid, text, err := statusRecordOwner(systemStatus)
+	if err != nil || uid != 997 || text != "the relay account "+user {
+		t.Errorf("statusRecordOwner(system) = (%d, %q, %v), want (997, the relay account %s, nil)", uid, text, err, user)
+	}
+
+	userPath := filepath.Join(t.TempDir(), "relay-status.json")
+	uid, _, err = statusRecordOwner(userPath)
+	if err != nil || uid != uint32(os.Geteuid()) {
+		t.Errorf("statusRecordOwner(user) = (%d, %v), want the reading account %d", uid, err, os.Geteuid())
+	}
+
+	t.Run("refuses a system record owned by another account", func(t *testing.T) {
+		path := writeStatusRecord(t, `{"pid":7,"version":"0.9.0"}`)
+		previousOwner := fileOwner
+		fileOwner = asOwner(uint32(os.Geteuid()) + 1)
+		t.Cleanup(func() { fileOwner = previousOwner })
+		previous := statusRecordOwner
+		statusRecordOwner = func(string) (uint32, string, error) {
+			return uint32(os.Geteuid()), "the relay account peers-relay", nil
+		}
+		t.Cleanup(func() { statusRecordOwner = previous })
+
+		_, err := ReadStatus(path)
+		if err == nil || !strings.Contains(err.Error(), "the relay account peers-relay") {
+			t.Fatalf("ReadStatus = %v, want a refusal naming the relay account", err)
+		}
+	})
+}
+
+// TestRunHoldsAsRelayAccount checks that a relay holding as the relay account,
+// with relay.address unset, holds under the configured lock and status paths
+// rather than the version 1 system paths, names the group and mode a 0644
+// configuration would need once the address is set, and refuses a configuration
+// file not owned by root.
+func TestRunHoldsAsRelayAccount(t *testing.T) {
+	const relayUID = 997
+	previousEuid := geteuid
+	geteuid = func() int { return relayUID }
+	t.Cleanup(func() { geteuid = previousEuid })
+	previousLookup := lookupRelayAccountRule
+	lookupRelayAccountRule = func() (uint32, uint32, error) { return relayUID, 998, nil }
+	t.Cleanup(func() { lookupRelayAccountRule = previousLookup })
+	previousOwner := fileOwner
+	fileOwner = func(info os.FileInfo) (uint32, uint32, os.FileMode, error) {
+		uid, gid, mode, err := statOwner(info)
+		if info.Name() == "relay.yaml" {
+			return 0, gid, mode, err
+		}
+		return uid, gid, mode, err
+	}
+	t.Cleanup(func() { fileOwner = previousOwner })
+	previousV1 := v1SystemDirOverride
+	v1SystemDirOverride = filepath.Join(t.TempDir(), "peers")
+	t.Cleanup(func() { v1SystemDirOverride = previousV1 })
+
+	newPaths := func(t *testing.T, mode os.FileMode) Paths {
+		t.Helper()
+		dir := t.TempDir()
+		paths := Paths{
+			Level:      LevelSystem,
+			ConfigFile: filepath.Join(dir, "relay.yaml"),
+			UsersFile:  filepath.Join(dir, "relay-users.yaml"),
+			DataDir:    filepath.Join(dir, "data"),
+			LockFile:   filepath.Join(dir, "run", "relay.lock"),
+			StatusFile: filepath.Join(dir, "run", "relay-status.json"),
+		}
+		if err := os.MkdirAll(filepath.Dir(paths.LockFile), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(paths.ConfigFile, []byte("relay:\n  tls: off\n"), mode); err != nil {
+			t.Fatal(err)
+		}
+		return paths
+	}
+
+	t.Run("holds at the configured lock and status paths", func(t *testing.T) {
+		paths := newPaths(t, 0o600)
+		h := startHoldingRun(t, Options{Paths: paths, Version: "0.9.0-test"}, paths.StatusFile)
+		_ = h
+		st, err := ReadStatus(paths.StatusFile)
+		if err != nil {
+			t.Fatalf("ReadStatus: %v", err)
+		}
+		if st.Level != "system" {
+			t.Errorf("the holding record names level %q, want system", st.Level)
+		}
+		if _, err := os.Stat(V1SystemStatusFile()); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("a hold as the relay account wrote the version 1 status record: %v", err)
+		}
+		h.stop(t)
+	})
+
+	t.Run("a 0644 configuration warns with the required group and mode", func(t *testing.T) {
+		paths := newPaths(t, 0o644)
+		h := startHoldingRun(t, Options{Paths: paths, Version: "0.9.0-test"}, paths.StatusFile)
+		st, err := ReadStatus(paths.StatusFile)
+		if err != nil {
+			t.Fatalf("ReadStatus: %v", err)
+		}
+		msg, ok := warningMessage(st.Warnings, "address_not_set")
+		if !ok {
+			t.Fatalf("warnings = %v, want address_not_set", st.Warnings)
+		}
+		for _, want := range []string{"group", "peers-relay", "0640"} {
+			if !strings.Contains(msg, want) {
+				t.Errorf("warning %q does not name %q", msg, want)
+			}
+		}
+		h.stop(t)
+	})
+
+	t.Run("an owner other than root refuses to start", func(t *testing.T) {
+		paths := newPaths(t, 0o600)
+		fileOwner = func(info os.FileInfo) (uint32, uint32, os.FileMode, error) {
+			uid, gid, mode, err := statOwner(info)
+			if info.Name() == "relay.yaml" {
+				return 1000, gid, mode, err
+			}
+			return uid, gid, mode, err
+		}
+		err := Run(context.Background(), Options{Paths: paths})
+		if err == nil || !strings.Contains(err.Error(), "1000") {
+			t.Fatalf("Run = %v, want an owner refusal naming 1000", err)
+		}
+	})
+}
+
+// TestEnsureRuntimeDirDarwinCreates0700 checks that the relay creates a missing
+// runtime directory on macOS with mode 0700.
+func TestEnsureRuntimeDirDarwinCreates0700(t *testing.T) {
+	previousGoos := goos
+	goos = "darwin"
+	t.Cleanup(func() { goos = previousGoos })
+
+	dir := t.TempDir()
+	runtimeDir := filepath.Join(dir, "data", "run")
+	if err := ensureRuntimeDir(Paths{LockFile: filepath.Join(runtimeDir, "relay.lock")}); err != nil {
+		t.Fatalf("ensureRuntimeDir: %v", err)
+	}
+	info, err := os.Stat(runtimeDir)
+	if err != nil {
+		t.Fatalf("the runtime directory was not created: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		t.Errorf("the runtime directory mode = %v, want 0700", mode)
+	}
+}
+
+// TestRunDarwinCreatesTheRuntimeDirectory checks that a serving run on macOS
+// reaches ensureRuntimeDir through startProgram: the lock's missing directory is
+// created with 0700 before the lock is taken, and the run then fails on the
+// users file content.
+func TestRunDarwinCreatesTheRuntimeDirectory(t *testing.T) {
+	const relayUID = 997
+	previousEuid := geteuid
+	geteuid = func() int { return relayUID }
+	t.Cleanup(func() { geteuid = previousEuid })
+	previousGoos := goos
+	goos = "darwin"
+	t.Cleanup(func() { goos = previousGoos })
+	previousLookup := lookupRelayAccountRule
+	lookupRelayAccountRule = func() (uint32, uint32, error) { return relayUID, 998, nil }
+	t.Cleanup(func() { lookupRelayAccountRule = previousLookup })
+	previousOwner := fileOwner
+	fileOwner = func(info os.FileInfo) (uint32, uint32, os.FileMode, error) {
+		_, _, _, err := statOwner(info)
+		switch info.Name() {
+		case "relay.yaml", "relay-users.yaml":
+			return 0, 998, 0o640, err
+		}
+		return relayUID, 998, 0o700, err
+	}
+	t.Cleanup(func() { fileOwner = previousOwner })
+
+	dir := t.TempDir()
+	paths := Paths{
+		Level:      LevelSystem,
+		ConfigFile: filepath.Join(dir, "relay.yaml"),
+		UsersFile:  filepath.Join(dir, "relay-users.yaml"),
+		DataDir:    filepath.Join(dir, "data"),
+		LockFile:   filepath.Join(dir, "data", "run", "relay.lock"),
+		StatusFile: filepath.Join(dir, "data", "run", "relay-status.json"),
+	}
+	if err := os.MkdirAll(paths.DataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.ConfigFile, []byte("relay:\n  address: \"relay.test:17444\"\n  tls: off\n  listen: \"127.0.0.1:0\"\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.UsersFile, []byte("users: not-a-mapping\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{Paths: paths}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := Run(ctx, opts); err == nil {
+		t.Fatal("Run = nil, want an invalid users file error")
+	}
+	info, err := os.Stat(filepath.Join(paths.DataDir, "run"))
+	if err != nil {
+		t.Fatalf("the runtime directory was not created: %v", err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		t.Errorf("the runtime directory mode = %v, want 0700", mode)
+	}
+}
+
+// TestRunSystemCheckRefusesAsRelayAccount checks that a serving run as the relay
+// account applies the system-level owner, group and mode checks and refuses a
+// users file at mode 0644 before binding.
+func TestRunSystemCheckRefusesAsRelayAccount(t *testing.T) {
+	const relayUID = 997
+	previousEuid := geteuid
+	geteuid = func() int { return relayUID }
+	t.Cleanup(func() { geteuid = previousEuid })
+	previousLookup := lookupRelayAccountRule
+	lookupRelayAccountRule = func() (uint32, uint32, error) { return relayUID, 998, nil }
+	t.Cleanup(func() { lookupRelayAccountRule = previousLookup })
+	previousOwner := fileOwner
+	fileOwner = func(info os.FileInfo) (uint32, uint32, os.FileMode, error) {
+		_, gid, mode, err := statOwner(info)
+		switch info.Name() {
+		case "relay.yaml":
+			return 0, 998, 0o640, err
+		case "relay-users.yaml":
+			return 0, 998, 0o644, err
+		}
+		return 0, gid, mode, err
+	}
+	t.Cleanup(func() { fileOwner = previousOwner })
+
+	dir := t.TempDir()
+	paths := Paths{
+		Level:      LevelSystem,
+		ConfigFile: filepath.Join(dir, "relay.yaml"),
+		UsersFile:  filepath.Join(dir, "relay-users.yaml"),
+		DataDir:    filepath.Join(dir, "data"),
+		LockFile:   filepath.Join(dir, "run", "relay.lock"),
+		StatusFile: filepath.Join(dir, "run", "relay-status.json"),
+	}
+	if err := os.MkdirAll(filepath.Dir(paths.LockFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.ConfigFile, []byte("relay:\n  address: \"relay.test:17444\"\n  tls: off\n  listen: \"127.0.0.1:0\"\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.UsersFile, []byte("users: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	err := Run(ctx, Options{Paths: paths})
+	if err == nil || !strings.Contains(err.Error(), paths.UsersFile) || !strings.Contains(err.Error(), "0640") {
+		t.Fatalf("Run = %v, want a refusal naming the users file and mode 0640", err)
 	}
 }

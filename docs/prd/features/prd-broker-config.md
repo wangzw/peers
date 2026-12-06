@@ -1005,11 +1005,11 @@ The output of `peers service install`, `start` and `restart` MUST NOT state whet
 
 ### REQ-broker-config-119
 
-`peers service run` with the parameter that selects the relay service MUST run the relay as the system-level relay service when run as root and, run as any other account, as that account's user-level relay service.
+`peers service run` with the parameter that selects the relay service MUST run the relay as the system-level relay service when run as the relay account, MUST refuse to run when run as root, stating how to start the system-level relay service and how to run it in the foreground as the relay account, and, run as any other account, MUST run that account's user-level relay service.
 
-- **Acceptance**: On a host where relay API key K1 is issued in the system level's users and keys file and K2 in account A's, run `peers service run` with the parameter that selects the relay service as root: a Broker registers at the relay with K1, and a Broker using K2 is refused with "relay rejected the API key" (`REQ-relay-016`). Stop it and run the same command as A: a Broker registers with K2, and a Broker using K1 is refused the same way.
-- **Status**: Implemented
-- **E2E test**: `test/e2e/system/relay_service_admin_test.go` `TestRelayServiceRunByAccount/REQ-broker-config-119`
+- **Acceptance**: On a host where relay API key K1 is issued in the system level's users and keys file and K2 in account A's, run `peers service run` with the parameter that selects the relay service as the relay account: a Broker registers at the relay with K1, and a Broker using K2 is refused with "relay rejected the API key" (`REQ-relay-016`). Stop it and run the same command as root: it exits nonzero, no process listens on the relay's port, and the output names `sudo peers service start` with the parameter that selects the relay service and the foreground command run as the relay account. Run the same command as A: a Broker registers with K2, and a Broker using K1 is refused the same way.
+- **Status**: Not implemented
+- **E2E test**: None yet; the tests arrive with this unit's end-to-end items.
 
 ### REQ-broker-config-120
 
