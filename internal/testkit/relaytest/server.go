@@ -194,6 +194,7 @@ func (s *relayServer) startAt(t testing.TB, addr string) {
 	}
 	s.mu.Lock()
 	usersList := s.usersList
+	limits := s.limits
 	s.mu.Unlock()
 	listenAddr := ln.Addr().String()
 	cfg := relayserver.DefaultConfig()
@@ -205,7 +206,7 @@ func (s *relayServer) startAt(t testing.TB, addr string) {
 	copy(tagKey[:], "relaytest-dialer-tag-key")
 	users := newUserSource(usersList)
 	engine, err := relayserver.New(cfg, relayserver.Deps{
-		Users: users, Limits: s.limits, Usage: s.usage, Events: s.events, DialerTagKey: tagKey,
+		Users: users, Limits: limits, Usage: s.usage, Events: s.events, DialerTagKey: tagKey,
 	})
 	if err != nil {
 		_ = ln.Close()
@@ -380,6 +381,18 @@ func (l *limitSource) LimitsFor(user string) relayserver.Limits {
 		return limits
 	}
 	return relayserver.Limits{}
+}
+
+// replace rebuilds the limits in place, so an engine that captured this source
+// sees the new set.
+func (l *limitSource) replace(users []User) {
+	next := map[string]relayserver.Limits{}
+	for _, user := range users {
+		next[user.Name] = convertLimits(user.Limits)
+	}
+	l.mu.Lock()
+	l.limits = next
+	l.mu.Unlock()
 }
 
 // memUsage is an in-memory UsageStore.
@@ -923,12 +936,13 @@ func (s *relayServer) stallStreams() {
 	}
 }
 
-// setUsers replaces the users and adopts the change through the engine.
+// setUsers replaces the users and adopts the change through the engine. The
+// limits are changed in place, because the engine captured the source at New.
 func (s *relayServer) setUsers(users []User) {
 	s.mu.Lock()
 	s.usersList = users
 	s.users = newUserSource(users)
-	s.limits = newLimitSource(users)
+	s.limits.replace(users)
 	engine := s.engine
 	engineUsers := s.users
 	s.mu.Unlock()
