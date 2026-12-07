@@ -190,10 +190,144 @@ func TestLiveProbeKeepsStreamRunning(t *testing.T) {
 	release()
 }
 
-// The goroutine frames a leaked decline or live-phase probe leaves behind.
+// TestHeldKeepaliveDoesNotDelaySilence checks that a keepalive whose answer is
+// held cannot park the live loop: with the stream stalled as in the end-to-end
+// test, so only the silence rule can declare the loss, three heartbeat
+// intervals after the last event the registration is lost even while a
+// keepalive is in flight.
+func TestHeldKeepaliveDoesNotDelaySilence(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
+		HeartbeatInterval:   5 * time.Second,
+		RegistrationTimeout: 60 * time.Second,
+	}})
+	clk := newFakeClock()
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+	c := newTestClientWithClock(t, r, entry, relaytest.NewIdentity(t), nil, clk)
+	registerOnce(t, c)
+
+	// The first keepalive proves the registration live; then stall the stream,
+	// as the end-to-end test does, so no heartbeat event can move the silence
+	// deadline and only the rule under test can declare the loss.
+	waitFor(t, 8*time.Second, "the first keepalive", func() bool {
+		return countRoute(r, "POST", "/keepalive") > 0
+	})
+	r.StallRegistrations()
+
+	release := r.HoldNextKeepaliveAnswer()
+	t.Cleanup(release)
+	before := countRoute(r, "POST", "/keepalive")
+	waitFor(t, 8*time.Second, "the held keepalive", func() bool {
+		return countRoute(r, "POST", "/keepalive") > before
+	})
+
+	clk.Advance(16 * time.Second)
+	waitFor(t, time.Second, "the loss after three heartbeats with a keepalive in flight", func() bool {
+		return stateOf(c) != Registered
+	})
+}
+
+// keepaliveCadenceMargin is how far past one heartbeat interval the cadence
+// test waits for the next keepalive, allowing for scheduling and the request's
+// trip to the relay.
+const keepaliveCadenceMargin = 3 * time.Second
+
+// TestKeepaliveEveryHeartbeatWhileAnAnswerIsHeld checks that a keepalive is
+// started on every heartbeat interval whatever the state of the previous one:
+// with the first keepalive's answer held, the second still reaches the relay one
+// heartbeat later, so a slow answer cannot halve the cadence the relay's
+// registration timeout is measured against.
+func TestKeepaliveEveryHeartbeatWhileAnAnswerIsHeld(t *testing.T) {
+	const heartbeat = 5 * time.Second
+	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
+		HeartbeatInterval:   heartbeat,
+		RegistrationTimeout: 60 * time.Second,
+	}})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+	c := clientWithRoots(t, entry, relaytest.NewIdentity(t), r.RootCAs(), 2*time.Second, nil)
+	registerOnce(t, c)
+
+	release := r.HoldNextKeepaliveAnswer()
+	t.Cleanup(release)
+	waitFor(t, 8*time.Second, "the first keepalive, whose answer is held", func() bool {
+		return countRoute(r, "POST", "/keepalive") >= 1
+	})
+	first := countRoute(r, "POST", "/keepalive")
+	waitFor(t, heartbeat+keepaliveCadenceMargin, "the second keepalive one heartbeat after the first, while the first answer is held", func() bool {
+		return countRoute(r, "POST", "/keepalive") > first
+	})
+}
+
+// TestCloseCancelsAndWaitsForHeldKeepalive checks that Close cancels a held
+// keepalive and returns well under its one-heartbeat limit, and no
+// (*record).keepalive goroutine survives it.
+func TestCloseCancelsAndWaitsForHeldKeepalive(t *testing.T) {
+	const heartbeat = 5 * time.Second
+	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
+		HeartbeatInterval:   heartbeat,
+		RegistrationTimeout: 60 * time.Second,
+	}})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+	c := clientWithRoots(t, entry, relaytest.NewIdentity(t), r.RootCAs(), 2*time.Second, nil)
+	rec := c.find(entry.Address)
+	if rec == nil {
+		t.Fatal("no record for the entry")
+	}
+	// A keepalive whose request is canceled still has the settle delay to run
+	// before its goroutine ends, so a Close that does not wait for it is caught
+	// even when the request itself returns at once.
+	rec.http.request.Transport = &delayedRequestTransport{
+		base:  rec.http.request.Transport,
+		delay: closeKeepaliveSettle,
+		match: func(req *http.Request) bool { return strings.HasSuffix(req.URL.Path, "/keepalive") },
+	}
+	registerOnce(t, c)
+
+	release := r.HoldNextKeepaliveAnswer()
+	t.Cleanup(release)
+	waitFor(t, 8*time.Second, "the keepalive whose answer is held", func() bool {
+		return countRoute(r, "POST", "/keepalive") >= 1
+	})
+	if !hasFrame(keepaliveFrame) {
+		t.Fatal("no keepalive goroutine ran while its answer was held")
+	}
+
+	start := time.Now()
+	c.Close()
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("Close took %s with a keepalive answer held, want well under the one-heartbeat limit %s", elapsed, heartbeat)
+	}
+	if hasFrame(keepaliveFrame) {
+		t.Fatal("a (*record).keepalive goroutine survived Close")
+	}
+}
+
+// closeKeepaliveSettle is how long a keepalive request's transport delays its
+// result after the request ends, so a Close that did not wait for the keepalive
+// goroutine is observed still inside it.
+const closeKeepaliveSettle = 200 * time.Millisecond
+
+// delayedRequestTransport delays a matching request's result after the base
+// transport returns, whether it answered or failed.
+type delayedRequestTransport struct {
+	base  http.RoundTripper
+	delay time.Duration
+	match func(*http.Request) bool
+}
+
+func (t *delayedRequestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if t.match(req) {
+		time.Sleep(t.delay)
+	}
+	return resp, err
+}
+
+// The goroutine frames a leaked keepalive, decline or live-phase probe leaves
+// behind.
 const (
-	declineFrame = "relayclient.(*record).decline("
-	probeFrame   = "relayclient.(*record).doProbe("
+	keepaliveFrame = "relayclient.(*record).keepalive("
+	declineFrame   = "relayclient.(*record).decline("
+	probeFrame     = "relayclient.(*record).doProbe("
 )
 
 // gatedRequestTransport holds matching requests until release, ignoring the

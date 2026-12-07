@@ -208,6 +208,7 @@ func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.C
 	r.mu.Lock()
 	heartbeat := r.heartbeat
 	token := r.liveToken
+	id := r.registrationID
 	r.mu.Unlock()
 	liveCtx, cancel := context.WithCancel(r.ctx)
 	lost := make(chan *Error, 1)
@@ -269,6 +270,20 @@ func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.C
 	}
 	scheduleProbe()
 
+	// Each tick starts a keepalive on its own goroutine, and its result waits on
+	// keepaliveCh until the live context ends, so a slow answer cannot park the
+	// loop.
+	keepaliveCh := make(chan *Error, 2)
+	launchKeepalive := func() {
+		r.startAsync(func() {
+			kerr := r.keepalive(liveCtx, heartbeat, id)
+			select {
+			case keepaliveCh <- kerr:
+			case <-liveCtx.Done():
+			}
+		})
+	}
+
 	ticker := time.NewTicker(heartbeat)
 	defer ticker.Stop()
 	silent := 3 * heartbeat
@@ -329,7 +344,9 @@ func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.C
 			stop()
 			return liveResult{err: lostRegistrationError(r.entry), lost: true}
 		case <-ticker.C:
-			if kerr := r.keepalive(liveCtx, heartbeat); kerr != nil {
+			launchKeepalive()
+		case kerr := <-keepaliveCh:
+			if kerr != nil {
 				r.logRelayMessage(kerr)
 				switch {
 				case kerr.Reason == KeyRejected:
@@ -345,11 +362,9 @@ func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.C
 	}
 }
 
-// keepalive sends one keepalive with a one-heartbeat time limit.
-func (r *record) keepalive(ctx context.Context, limit time.Duration) *Error {
-	r.mu.Lock()
-	id := r.registrationID
-	r.mu.Unlock()
+// keepalive sends one keepalive for registration id with a one-heartbeat time
+// limit.
+func (r *record) keepalive(ctx context.Context, limit time.Duration, id string) *Error {
 	url := "https://" + r.entry.Address + "/v2/registrations/" + id + "/keepalive"
 	reqCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()

@@ -126,8 +126,8 @@ func (r *record) closeIdle() {
 	r.http.request.CloseIdleConnections()
 }
 
-// shutdown stops the record and waits for its accept, decline and probe
-// goroutines, so no callback runs after it returns, then closes idle
+// shutdown stops the record and waits for its accept, decline, probe and
+// keepalive goroutines, so no callback runs after it returns, then closes idle
 // connections.
 func (r *record) shutdown() {
 	r.mu.Lock()

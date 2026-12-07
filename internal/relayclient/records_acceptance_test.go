@@ -148,6 +148,23 @@ func TestKeepaliveRegistrationNotFoundLosesRegistration(t *testing.T) {
 	waitFor(t, 4*time.Second, "a new registration attempt", func() bool { return countRoute(r, "POST", "/registrations") > before })
 }
 
+// TestKeepaliveKeyRefusalHalts checks that a keepalive answered with a key
+// refusal halts the record with that cause.
+func TestKeepaliveKeyRefusalHalts(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
+		HeartbeatInterval:   5 * time.Second,
+		RegistrationTimeout: 60 * time.Second,
+	}})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+	c := newTestClient(t, r, entry, relaytest.NewIdentity(t), nil)
+	registerOnce(t, c)
+	r.RefuseNext(keepaliveRoute, relayproto.ErrorBody{Error: relayproto.ErrorObject{Code: relayproto.CodeKeyRevoked}})
+	waitFor(t, 8*time.Second, "the halt from the refused keepalive", func() bool { return stateOf(c) == RegistrationFailed })
+	if detail := c.States()[0].Detail; !strings.Contains(detail, "the key was revoked") {
+		t.Errorf("detail = %q, want the revocation cause", detail)
+	}
+}
+
 // TestClosingEventLosesRegistration checks that a closing event ends the
 // registration as a loss and a new attempt follows.
 func TestClosingEventLosesRegistration(t *testing.T) {

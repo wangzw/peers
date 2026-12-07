@@ -323,6 +323,12 @@ func (r *Relay) HoldNextAnswer(path string) func() {
 	return func() { once.Do(func() { close(release) }) }
 }
 
+// HoldNextKeepaliveAnswer holds the answer to the next keepalive until the
+// returned function is called.
+func (r *Relay) HoldNextKeepaliveAnswer() func() {
+	return r.HoldNextAnswer(tplKeepalive)
+}
+
 // HoldNextAcceptAnswer holds the answer to the next accept until the returned
 // function is called.
 func (r *Relay) HoldNextAcceptAnswer() func() {
