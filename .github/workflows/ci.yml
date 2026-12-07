@@ -316,7 +316,7 @@ jobs:
         # system-relay each run part of test/e2e/system, top-relay runs the
         # relay end-to-end tests of test/e2e, and relay-reg runs the relay
         # registration fixtures.
-        shard: [top-a, top-b, top-relay, system, system-b, system-relay, relay-reg]
+        shard: [top-a, top-b, top-relay, top-relay-b, system, system-b, system-relay, relay-reg]
     steps:
       # The cross-version update test builds the v0.4.0 release from its tag, so
       # the checkout needs the tags and the commits they point at.
