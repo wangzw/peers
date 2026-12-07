@@ -119,10 +119,11 @@ func TestREQBrokerConfig075_KeyNotSetThroughTools(t *testing.T) {
 func TestREQBrokerConfig076_NoKeyInOutput(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
-		Relays:  1,
-		Users:   map[string][]string{"relay1": {"alice"}},
+		Relays:  2,
+		Users:   map[string][]string{"relay1": {"alice"}, "relay2": {"alice"}},
 	})
 	rn := rc.relay(t, "relay1")
+	rn2 := rc.relay(t, "relay2")
 	hostA := rc.broker(t, "hostA")
 	first := rc.key(t, "relay1", "alice")
 	second, _ := rn.IssueKey(t, "alice")
@@ -168,9 +169,11 @@ func TestREQBrokerConfig076_NoKeyInOutput(t *testing.T) {
 	collectConfigOutputs(t, op.sess, hostA, &collected)
 
 	// Adding an entry reads its key from a pipe and changing it reads the new
-	// key from a file; neither value may reach an output.
-	third, _ := rn.IssueKey(t, "alice")
-	extraAddr := relayAddrOn(rc.c, "relay1", "17507")
+	// key from a file; neither value may reach an output. The second entry must
+	// name a relay that accepts its key, and one address holds one entry, so it
+	// points at relay2 and uses keys issued there.
+	third, _ := rn2.IssueKey(t, "alice")
+	extraAddr := rn2.Address()
 	res := pipeRelayKey(t, hostA, third, "config", "relay", "add", "office", "--address", extraAddr, "--key-file", "-", "--register=false")
 	if res.ExitCode != 0 {
 		t.Fatalf("peers config relay add: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
@@ -178,7 +181,7 @@ func TestREQBrokerConfig076_NoKeyInOutput(t *testing.T) {
 	collected.WriteString(res.Stdout)
 	collected.WriteString(res.Stderr)
 
-	fourth, _ := rn.IssueKey(t, "alice")
+	fourth, _ := rn2.IssueKey(t, "alice")
 	writeRelayKeyFile(t, hostA, fourth, "/tmp/relay-key-600", "0600")
 	res = hostA.Exec(t, []string{"peers", "config", "relay", "change", "office", "--key-file", "/tmp/relay-key-600"}, nil)
 	if res.ExitCode != 0 {

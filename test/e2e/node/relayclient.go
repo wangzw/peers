@@ -133,6 +133,8 @@ type RelayClientAnswer struct {
 	Close bool
 	// Limit, Cause, CanonicalAddress and Detail are the refusal's fields.
 	Limit, Cause, CanonicalAddress, Detail string
+	// Supported is the refusal's supported protocol versions.
+	Supported []int
 	// Header is the answer's headers.
 	Header map[string][]string
 	// Body is the answer's body, up to 64 KiB.
@@ -1657,6 +1659,7 @@ func relayClientAnswerFrom(resp *http.Response) (RelayClientAnswer, []byte, erro
 	answer.Cause = decoded.Error.Cause
 	answer.CanonicalAddress = decoded.Error.CanonicalAddress
 	answer.Detail = decoded.Error.Detail
+	answer.Supported = append([]int(nil), decoded.Error.Supported...)
 	if decoded.Error.RetryAfterMS != nil {
 		answer.RetryAfter = time.Duration(*decoded.Error.RetryAfterMS) * time.Millisecond
 	}

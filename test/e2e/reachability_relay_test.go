@@ -41,7 +41,9 @@ func rsRelayWaitReconnected(t *testing.T, hostA, hostB *harness.Node, a1, b1 *ha
 // peer_unreachable, a stalled forwarder on an established link reports
 // delivery_unknown, a link that never establishes because direct attempts are
 // held and relay attempts are refused reports peer_unreachable, and a stalled
-// forwarder keeps every send within its hard cap.
+// forwarder keeps every send within its hard cap. It calls no t.Parallel, so it
+// runs serially beside top-relay's parallel tests: a measured local run took
+// 93.6 s of the shard's measured 310 s.
 func TestReachabilityRelayed(t *testing.T) {
 	c := harness.Up(t, harness.TopoRelay(2, 1))
 	relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})

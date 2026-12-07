@@ -191,6 +191,29 @@ func (r *remoteNode) startChat(tb testing.TB, spec ChatSpec) *Chat {
 	return &Chat{name: "peers chat", impl: &remoteChat{id: res.ID, client: r.client}, pid: res.PID}
 }
 
+func (r *remoteNode) terminalRun(tb testing.TB, spec TerminalRunSpec) TerminalRunResult {
+	tb.Helper()
+	bound := spec.Timeout
+	if bound <= 0 {
+		bound = EventTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), bound+sessionStartBound)
+	defer cancel()
+	res, err := r.client.TerminalRun(ctx, ctl.TerminalRunRequest{
+		Args:      spec.Args,
+		Prompt:    spec.Prompt,
+		Lines:     spec.Lines,
+		Workdir:   spec.Workdir,
+		Env:       spec.Env,
+		TimeoutMS: spec.Timeout.Milliseconds(),
+	})
+	if err != nil {
+		tb.Fatalf("harness: node %s: running a terminal command: %v", r.name, err)
+		return TerminalRunResult{}
+	}
+	return TerminalRunResult{ExitCode: res.ExitCode, Output: res.Output, Stderr: res.Stderr}
+}
+
 func (r *remoteNode) startTestAdapter(tb testing.TB) *TestAdapter {
 	tb.Helper()
 	adapter := ControlTestAdapter(tb, r.client, node.TestAdapterSpec{})

@@ -31,6 +31,11 @@ const (
 	relayDialerReconnectMin = 100 * time.Millisecond
 	relayDialerReconnectMax = 400 * time.Millisecond
 	relayDialerRetryGap     = 50 * time.Millisecond
+	// relayDialerClosedRecordLimit bounds the closed connection records a
+	// dialer keeps; the records of the connections it still holds are always
+	// kept, so a status call returns the open records plus at most this many
+	// closed ones.
+	relayDialerClosedRecordLimit = 64
 )
 
 // RelayDialerSpec describes one relay dialer run. The dialer holds a relay
@@ -51,6 +56,25 @@ type RelayDialerSpec struct {
 	Hold int
 	// Timeout bounds one hello-mode run; zero uses 20 seconds.
 	Timeout time.Duration
+	// NoRedial stops a hold loop after the connection it held closes, instead
+	// of dialing again.
+	NoRedial bool
+	// Stagger delays each hold loop's first dial by its index times this value,
+	// so the connections open in a known order.
+	Stagger time.Duration
+}
+
+// RelayDialerConn is one connection a hold-mode dialer opened, and how it
+// ended.
+type RelayDialerConn struct {
+	// ID names the connection within the dialer.
+	ID string
+	// OpenedAt is when the relay joined the dial.
+	OpenedAt time.Time
+	// ClosedAt is when the connection ended; zero while it is open.
+	ClosedAt time.Time
+	// CloseReason is the error that ended the connection.
+	CloseReason string
 }
 
 // RelayDialerStatus reports what a running relay dialer holds.
@@ -67,6 +91,9 @@ type RelayDialerStatus struct {
 	Done bool
 	// Error is the failure hello mode ended with, if any.
 	Error string
+	// Conns are the connections hold mode opened, in open order; the oldest
+	// closed records beyond a fixed limit are dropped and every open one is kept.
+	Conns []RelayDialerConn
 }
 
 // relayDialer is one running relay dialer.
@@ -85,6 +112,8 @@ type relayDialer struct {
 	done        bool
 	errText     string
 	closed      bool
+	records     []RelayDialerConn
+	connSeq     int
 }
 
 // StartRelayDialer starts the relay dialer on this node.
@@ -217,14 +246,75 @@ func (d *relayDialer) start() {
 	}
 	for i := 0; i < d.spec.Hold; i++ {
 		d.wg.Add(1)
-		go d.holdLoop()
+		go d.holdLoop(i)
+	}
+}
+
+// noteOpen records a connection the relay just joined, drops the oldest closed
+// records beyond the limit, and returns the record's identifier.
+func (d *relayDialer) noteOpen() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.connSeq++
+	id := fmt.Sprintf("c%d", d.connSeq)
+	d.records = append(d.records, RelayDialerConn{ID: id, OpenedAt: time.Now()})
+	d.pruneClosedLocked()
+	return id
+}
+
+// pruneClosedLocked drops closed records from the front of the list until at
+// most relayDialerClosedRecordLimit of them remain. A record stays until the
+// first close is recorded, so its noteClose call always finds it.
+func (d *relayDialer) pruneClosedLocked() {
+	closed := 0
+	for _, record := range d.records {
+		if !record.ClosedAt.IsZero() {
+			closed++
+		}
+	}
+	for closed > relayDialerClosedRecordLimit {
+		index := -1
+		for i, record := range d.records {
+			if !record.ClosedAt.IsZero() {
+				index = i
+				break
+			}
+		}
+		if index < 0 {
+			return
+		}
+		d.records = append(d.records[:index], d.records[index+1:]...)
+		closed--
+	}
+}
+
+// noteClose records when and why the connection with id ended and drops the
+// oldest closed records beyond the limit, so the bound holds between opens too.
+func (d *relayDialer) noteClose(id string, reason error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for i := range d.records {
+		if d.records[i].ID != id {
+			continue
+		}
+		d.records[i].ClosedAt = time.Now()
+		if reason != nil {
+			d.records[i].CloseReason = reason.Error()
+		}
+		d.pruneClosedLocked()
+		return
 	}
 }
 
 // holdLoop keeps one connection open: it dials, holds the joined connection
 // without TLS until the target closes it, and dials again.
-func (d *relayDialer) holdLoop() {
+func (d *relayDialer) holdLoop(index int) {
 	defer d.wg.Done()
+	if index > 0 && d.spec.Stagger > 0 {
+		if !d.wait(time.Duration(index) * d.spec.Stagger) {
+			return
+		}
+	}
 	for d.ctx.Err() == nil {
 		conn, err := d.client.Dial(d.ctx, d.spec.Relay, d.spec.ID)
 		if err != nil {
@@ -238,11 +328,16 @@ func (d *relayDialer) holdLoop() {
 		}
 		d.track(conn)
 		d.changeOpen(1)
+		id := d.noteOpen()
 		buffer := make([]byte, 1)
-		_, _ = conn.Read(buffer)
+		_, readErr := conn.Read(buffer)
+		d.noteClose(id, readErr)
 		d.untrack(conn)
 		d.changeOpen(-1)
 		_ = conn.Close()
+		if d.spec.NoRedial {
+			return
+		}
 		if d.ctx.Err() != nil {
 			return
 		}
@@ -330,6 +425,7 @@ func (d *relayDialer) status() RelayDialerStatus {
 		Fingerprint: d.fingerprint,
 		Done:        d.done,
 		Error:       d.errText,
+		Conns:       append([]RelayDialerConn(nil), d.records...),
 	}
 }
 

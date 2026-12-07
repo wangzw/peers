@@ -172,9 +172,12 @@ func rpcNoKeyNoDial(t *testing.T) {
 	}
 
 	// With R1 unreachable too the link stays down and still no connection reaches
-	// R2.
+	// R2. The block's reset_on_data rule may already have closed the R1
+	// connection, so reset it by the addresses recorded before the block.
+	relayConn := rstOneConn(t, c, "hostB", relay1.Address())
 	c.Block(t, "hostB", c.Addr("relay1", "net"))
-	c.ResetConn(t, "hostB", rstOneConn(t, c, "hostB", relay1.Address()))
+	c.DialProxy(t, "hostB").Reset(harness.DialMatch{Local: relayConn.Local, Remote: relayConn.Remote})
+	rweWaitNotConnected(t, hostB, "hostA.peer")
 	before = syns()
 	harness.Consistently(t, 3*time.Second, "the link stays down and relay2 is never dialed", func() (bool, string) {
 		if after := syns(); after != before {

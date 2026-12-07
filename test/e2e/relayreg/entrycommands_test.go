@@ -187,10 +187,11 @@ func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
 		Relays:  2,
-		Users:   map[string][]string{"relay1": {"alice"}},
+		Users:   map[string][]string{"relay1": {"alice"}, "relay2": {"alice"}},
 	})
 	hostA := rc.broker(t, "hostA")
 	rn := rc.relay(t, "relay1")
+	rn2 := rc.relay(t, "relay2")
 	addr := rn.Address()
 	key := rc.key(t, "relay1", "alice")
 	configPath := hostA.AccountHome() + "/.peers/config.yaml"
@@ -275,14 +276,16 @@ func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
 		return strings.HasPrefix(state, "registered|"), fmt.Sprintf("relay home = %q", state)
 	})
 
-	// An entry added with registration off stays off.
-	offKey, _ := rn.IssueKey(t, "alice")
-	offAddr := net.JoinHostPort(rc.c.Addr("relay1", "net"), "17552")
+	// An entry added with registration off stays off. It must name a relay that
+	// accepts its key, and one address holds one entry, so it points at relay2
+	// and uses a key issued there.
+	offKey, _ := rn2.IssueKey(t, "alice")
+	offAddr := rn2.Address()
 	res = pipeRelayKey(t, hostA, offKey, "config", "relay", "add", "off", "--address", offAddr, "--key-file", "-", "--register=false")
 	if res.ExitCode != 0 {
 		t.Fatalf("config relay add --register=false: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	if !strings.Contains(res.Stdout, "The Broker adopted it; relay off is registration off.") {
+	if !strings.Contains(res.Stdout, "The Broker adopted it; relay off is registration off and the relay accepted its key.") {
 		t.Errorf("config relay add --register=false printed %q, want the registration-off line", res.Stdout)
 	}
 
@@ -295,8 +298,11 @@ func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
 	}
 	const selfSignedPort = "17445"
 	selfSignedAddr := net.JoinHostPort(rc.c.Addr("relay2", "net"), selfSignedPort)
+	// The entry names the node's address, so the relay must state that address
+	// as its canonical one (REQ-relay-080).
 	rc.c.StartFaultyRelay(t, "relay2", harness.FaultyRelaySpec{
 		Listen:  ":" + selfSignedPort,
+		Address: selfSignedAddr,
 		CertPEM: leaf.CertPEM,
 		KeyPEM:  leaf.KeyPEM,
 	})
@@ -347,6 +353,28 @@ func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
 			t.Fatalf("the Relays table still holds home: %+v", info)
 		}
 	}
+
+	// A key typed at the prompt: the entry is added and the Broker registers,
+	// while neither the command's output nor the terminal shows the key.
+	rn.AddUser(t, "promptuser")
+	promptKey, _ := rn.IssueKey(t, "promptuser")
+	prompt := hostA.TerminalRun(t, harness.TerminalRunSpec{
+		Args:   []string{"config", "relay", "add", "prompt", "--address", addr, "--key-file", "-"},
+		Prompt: "Relay API key: ",
+		Lines:  []string{promptKey},
+	})
+	if prompt.ExitCode != 0 {
+		t.Fatalf("config relay add at the prompt exited %d: %s%s", prompt.ExitCode, prompt.Output, prompt.Stderr)
+	}
+	if !strings.Contains(prompt.Output, "The Broker adopted it; relay prompt is registered.") {
+		t.Errorf("config relay add at the prompt printed %q, want the adoption and registration line", prompt.Output)
+	}
+	for _, text := range []string{prompt.Output, prompt.Stderr} {
+		if strings.Contains(text, promptKey) {
+			t.Fatalf("the terminal or the command's error output shows the key")
+		}
+	}
+	waitRelayState(t, hostA, "prompt", "registered", "")
 
 	// With no Broker running, add writes the file and says the change applies
 	// at the next start. The node's account is not root, so the no-Broker rule

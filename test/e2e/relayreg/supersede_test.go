@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/wangzw/peers/internal/netdial"
 	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
@@ -107,9 +108,12 @@ func joinOfferCount(events harness.RelayClientEvents) int {
 // stalled registration connection is superseded stays registered and reachable
 // through the relay.
 func TestREQRelay050_SupersededOnOldConnectionIsIgnored(t *testing.T) {
-	const keepalive = `link:
-  keepalive_interval: 5s
-  keepalive_timeout: 2s
+	// A Broker treats its registration as lost when nothing arrives on its
+	// stream for three heartbeat intervals (REQ-relay-072). A five-second relay
+	// heartbeat puts the re-registration that supersedes the stalled stream well
+	// inside the wait below.
+	const relayHeartbeat = `relay:
+  heartbeat_interval: 5s
 `
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
@@ -118,20 +122,34 @@ func TestREQRelay050_SupersededOnOldConnectionIsIgnored(t *testing.T) {
 		UserEntries: map[string][]relayUserEntry{
 			"hostA": {{Relay: "relay1", User: "alice", Name: "home", Register: true}},
 		},
-		BrokerConfig: map[string]string{"hostA": harness.ConfigYAML(fastReconnect, keepalive)},
+		RelayConfig:  map[string]string{"relay1": relayHeartbeat},
+		BrokerConfig: map[string]string{"hostA": fastReconnect},
 	})
 	rn := rc.relay(t, "relay1")
 	hostA := rc.broker(t, "hostA")
 	key := rc.key(t, "relay1", "alice")
 	waitRelayState(t, hostA, "home", "registered", "")
 
-	conns := rc.c.Conns(t, "hostA", rn.Address())
-	if len(conns) == 0 {
-		t.Fatalf("the Broker has no established connection to the relay")
-	}
-	rc.c.StallConn(t, "hostA", conns[0])
+	// Stall the stream the registration lives on, not a pooled request
+	// connection to the same relay: only the stream carries the heartbeats
+	// whose silence tells the Broker the registration is lost.
+	proxy := rc.c.DialProxy(t, "hostA")
+	harness.Eventually(t, harness.EventTimeout, "the Broker's open registration stream to the relay", func() (bool, string) {
+		streams := 0
+		for _, conn := range proxy.Conns(rn.Address(), false) {
+			if conn.Purpose == string(netdial.PurposeRelayStream) {
+				streams++
+			}
+		}
+		return streams > 0, fmt.Sprintf("%d registration streams to the relay", streams)
+	})
+	stall := proxy.Stall(harness.DialMatch{Target: rn.Address(), Purpose: string(netdial.PurposeRelayStream)})
+	t.Cleanup(func() { proxy.Unstall(stall) })
 
 	waitCloseReason(t, rn, "registration", "superseded")
+	// Release the stalled stream after the re-registration replaced it; the
+	// re-registration keeps A registered.
+	proxy.Unstall(stall)
 	waitRelayState(t, hostA, "home", "registered", "")
 	harness.Consistently(t, 2*reconnectMax, "the relay state to stay registered", func() (bool, string) {
 		state, detail := relayState(t, hostA, "home")
@@ -145,7 +163,7 @@ func TestREQRelay050_SupersededOnOldConnectionIsIgnored(t *testing.T) {
 	probe := rc.c.ProbeRelay(t, "hostA", harness.RelayProbe{
 		Addr: rn.Address(), APIKey: key, DialID: id, Timeout: harness.EventTimeout,
 	})
-	if probe.Answer != "joined" {
-		t.Errorf("a dial naming %s answered %q, want joined", id, probe.Answer)
+	if probe.Answer != "ok" {
+		t.Errorf("a dial naming %s answered %q, want ok", id, probe.Answer)
 	}
 }

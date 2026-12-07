@@ -636,6 +636,8 @@ type RelayProbeResult struct {
 	User    string `json:"user,omitempty"`
 	KeyID   string `json:"key_id,omitempty"`
 	Address string `json:"address,omitempty"`
+	// Limits are the relay user's limits GET /v2/me returned.
+	Limits relayproto.MeLimits `json:"limits,omitempty"`
 }
 
 // FaultyRelayStartRequest starts the faulty relay on a node.
@@ -660,8 +662,8 @@ type FaultyRelayStartResult struct {
 // FaultyRelayControlRequest applies one control to the faulty relay.
 type FaultyRelayControlRequest struct {
 	// Op names the control: join_to, tamper, refuse, redirect, endpoints,
-	// state_values, fresh_dialer_tags, close_at_accept, supersede, registered,
-	// invalidate_key or close_relayed.
+	// state_values, fresh_dialer_tags, close_at_accept, answer_dials, supersede,
+	// registered, invalidate_key or close_relayed.
 	Op string `json:"op"`
 	// DialID and TargetID are the ids of a join_to rule; DialID is also the
 	// value state_values states in place of the dial id.
@@ -732,6 +734,8 @@ type FaultyRelayLeg struct {
 	APIKey string `json:"api_key,omitempty"`
 	// RendezvousID is the id a registration or dial named.
 	RendezvousID string `json:"rendezvous_id,omitempty"`
+	// DeclineReason is the reason a target's decline stated.
+	DeclineReason string `json:"decline_reason,omitempty"`
 	// Answer is the status and code, closed, or closed at accept.
 	Answer string `json:"answer,omitempty"`
 }
@@ -1000,8 +1004,24 @@ type RelayDialerStartRequest struct {
 	Mode string `json:"mode"`
 	// Hold is how many connections hold mode keeps at once.
 	Hold int `json:"hold,omitempty"`
+	// NoRedial stops a hold loop after its connection closes.
+	NoRedial bool `json:"no_redial,omitempty"`
+	// StaggerMS delays each hold loop's first dial by its index times this value.
+	StaggerMS int64 `json:"stagger_ms,omitempty"`
 	// TimeoutMS bounds one hello-mode run; zero uses 20 seconds.
 	TimeoutMS int64 `json:"timeout_ms,omitempty"`
+}
+
+// RelayDialerConn is one connection a hold-mode dialer opened and how it ended.
+type RelayDialerConn struct {
+	// ID names the connection within the dialer.
+	ID string `json:"id"`
+	// OpenedAt is when the relay joined the dial.
+	OpenedAt time.Time `json:"opened_at"`
+	// ClosedAt is when the connection ended; zero while it is open.
+	ClosedAt time.Time `json:"closed_at,omitempty"`
+	// CloseReason is the error that ended the connection.
+	CloseReason string `json:"close_reason,omitempty"`
 }
 
 // RelayDialerStatusResult reports what the test relay dialer holds.
@@ -1016,6 +1036,9 @@ type RelayDialerStatusResult struct {
 	Done bool `json:"done,omitempty"`
 	// Error is the failure hello mode ended with, if any.
 	Error string `json:"error,omitempty"`
+	// Conns are the connections hold mode opened, in open order; the oldest
+	// closed records beyond a fixed limit are dropped and every open one is kept.
+	Conns []RelayDialerConn `json:"conns,omitempty"`
 }
 
 // RelayClientIdentityRequest creates or returns a named Ed25519 identity.
@@ -1123,6 +1146,8 @@ type RelayClientAnswer struct {
 	Cause            string `json:"cause,omitempty"`
 	CanonicalAddress string `json:"canonical_address,omitempty"`
 	Detail           string `json:"detail,omitempty"`
+	// Supported is the refusal's supported protocol versions.
+	Supported []int `json:"supported,omitempty"`
 	// Header and Body are the answer's headers and body.
 	Header map[string][]string `json:"header,omitempty"`
 	Body   []byte              `json:"body,omitempty"`
@@ -1407,6 +1432,32 @@ type ChatSignalRequest struct {
 	Signal string `json:"signal"`
 }
 
+// TerminalRunRequest runs one peers command on a pseudo-terminal.
+type TerminalRunRequest struct {
+	// Args follow the peers binary on the command line.
+	Args []string `json:"args"`
+	// Prompt, when non-empty, is waited for in standard error before Lines.
+	Prompt string `json:"prompt,omitempty"`
+	// Lines are written to the terminal's input before it is closed.
+	Lines []string `json:"lines,omitempty"`
+	// Workdir is the working directory; empty uses the account home.
+	Workdir string `json:"workdir,omitempty"`
+	// Env adds to or overrides the agent's environment.
+	Env map[string]string `json:"env,omitempty"`
+	// TimeoutMS bounds the run; zero uses the agent's default.
+	TimeoutMS int64 `json:"timeout_ms,omitempty"`
+}
+
+// TerminalRunResult reports the terminal's output and the command's exit code.
+type TerminalRunResult struct {
+	// ExitCode is the command's exit code; -1 when a signal ended it.
+	ExitCode int `json:"exit_code"`
+	// Output is every line the terminal showed.
+	Output string `json:"output"`
+	// Stderr is the command's standard error, separate from the terminal.
+	Stderr string `json:"stderr"`
+}
+
 // ChatWaitRequest waits for a chat process to exit.
 type ChatWaitRequest struct {
 	// ID names the chat process.
@@ -1555,6 +1606,21 @@ type GatewayUnstallRequest struct {
 	ID string `json:"id"`
 	// Stall is the stall to release.
 	Stall string `json:"stall"`
+}
+
+// GatewayDropRequest installs a rule that drops matching requests until a
+// request of another class is recorded.
+type GatewayDropRequest struct {
+	// ID names the gateway.
+	ID string `json:"id"`
+	// DropMethod and DropPath name the requests to drop; the method and path
+	// must match exactly.
+	DropMethod string `json:"drop_method"`
+	DropPath   string `json:"drop_path"`
+	// UntilMethod and UntilPath name the request that ends the drop; the method
+	// and path must match exactly.
+	UntilMethod string `json:"until_method"`
+	UntilPath   string `json:"until_path"`
 }
 
 // GatewayForgeRequest sets the forged forwarding header.

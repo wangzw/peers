@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/ctl"
 	e2enode "github.com/wangzw/peers/test/e2e/node"
@@ -93,6 +92,8 @@ type FaultyRelayLeg struct {
 	APIKey string
 	// RendezvousID is the id a registration or dial named.
 	RendezvousID string
+	// DeclineReason is the reason a target's decline stated.
+	DeclineReason string
 	// Answer is the status and code, closed, or closed at accept.
 	Answer string
 }
@@ -174,13 +175,6 @@ func (f *FaultyRelay) Tamper(t testing.TB, offset int64) {
 	f.control(t, ctl.FaultyRelayControlRequest{Op: "tamper", Offset: offset})
 }
 
-// Refuse answers every later leg of kind with reason and closes it. It is the
-// retained version 1 control, which relay protocol version 2 no longer has.
-func (f *FaultyRelay) Refuse(t testing.TB, kind string, reason relaypb.RefuseReason, retryAfter time.Duration) {
-	t.Helper()
-	t.Fatalf("harness: Refuse is a relay protocol version 1 facility")
-}
-
 // RefuseEndpoint answers every later request to endpoint with r. An empty Code
 // removes the rule.
 func (f *FaultyRelay) RefuseEndpoint(t testing.TB, endpoint string, r FaultyRefusal) {
@@ -236,6 +230,13 @@ func (f *FaultyRelay) CloseAtAccept(t testing.TB, on bool) {
 	f.control(t, ctl.FaultyRelayControlRequest{Op: "close_at_accept", On: on})
 }
 
+// AnswerDials makes every later dial answered 200 with the current endpoints at
+// once, without notifying the target, when on.
+func (f *FaultyRelay) AnswerDials(t testing.TB, on bool) {
+	t.Helper()
+	f.control(t, ctl.FaultyRelayControlRequest{Op: "answer_dials", On: on})
+}
+
 // Supersede writes superseded on id's registration and ends its stream,
 // reporting false when there is none.
 func (f *FaultyRelay) Supersede(t testing.TB, id string) bool {
@@ -275,12 +276,13 @@ func (f *FaultyRelay) Legs(t testing.TB) []FaultyRelayLeg {
 	legs := make([]FaultyRelayLeg, 0, len(res.Legs))
 	for _, leg := range res.Legs {
 		legs = append(legs, FaultyRelayLeg{
-			At:           leg.At,
-			Remote:       leg.Remote,
-			Kind:         leg.Kind,
-			APIKey:       leg.APIKey,
-			RendezvousID: leg.RendezvousID,
-			Answer:       leg.Answer,
+			At:            leg.At,
+			Remote:        leg.Remote,
+			Kind:          leg.Kind,
+			APIKey:        leg.APIKey,
+			RendezvousID:  leg.RendezvousID,
+			DeclineReason: leg.DeclineReason,
+			Answer:        leg.Answer,
 		})
 	}
 	return legs

@@ -596,6 +596,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			User:           result.User,
 			KeyID:          result.KeyID,
 			Address:        result.Address,
+			Limits:         result.Limits,
 		}, nil
 
 	case "/v1/faultyrelay/start":
@@ -825,13 +826,15 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			return nil, err
 		}
 		if err := h.agent.StartRelayDialer(node.RelayDialerSpec{
-			Relay:   req.Relay,
-			Name:    req.Name,
-			APIKey:  req.APIKey,
-			ID:      req.ID,
-			Mode:    req.Mode,
-			Hold:    req.Hold,
-			Timeout: time.Duration(req.TimeoutMS) * time.Millisecond,
+			Relay:    req.Relay,
+			Name:     req.Name,
+			APIKey:   req.APIKey,
+			ID:       req.ID,
+			Mode:     req.Mode,
+			Hold:     req.Hold,
+			Timeout:  time.Duration(req.TimeoutMS) * time.Millisecond,
+			NoRedial: req.NoRedial,
+			Stagger:  time.Duration(req.StaggerMS) * time.Millisecond,
 		}); err != nil {
 			return nil, err
 		}
@@ -845,12 +848,17 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		conns := make([]RelayDialerConn, 0, len(status.Conns))
+		for _, conn := range status.Conns {
+			conns = append(conns, RelayDialerConn{ID: conn.ID, OpenedAt: conn.OpenedAt, ClosedAt: conn.ClosedAt, CloseReason: conn.CloseReason})
+		}
 		return RelayDialerStatusResult{
 			Open:        status.Open,
 			Reject:      status.Reject,
 			Fingerprint: status.Fingerprint,
 			Done:        status.Done,
 			Error:       status.Error,
+			Conns:       conns,
 		}, nil
 
 	case "/v1/relaydialer/stop":
@@ -1137,6 +1145,24 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return ChatWaitResult{ExitCode: exitCode, Stderr: stderr}, nil
 
+	case "/v1/terminal/run":
+		req, err := decode[TerminalRunRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		result, err := h.agent.RunTerminal(node.AgentTerminalSpec{
+			Args:    req.Args,
+			Prompt:  req.Prompt,
+			Lines:   req.Lines,
+			Workdir: req.Workdir,
+			Env:     req.Env,
+			Timeout: time.Duration(req.TimeoutMS) * time.Millisecond,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return TerminalRunResult{ExitCode: result.ExitCode, Output: result.Output, Stderr: result.Stderr}, nil
+
 	case "/v1/gateway/start":
 		req, err := decode[GatewayStartRequest](body)
 		if err != nil {
@@ -1272,6 +1298,26 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			return nil, err
 		}
 		if err := h.agent.GatewayUnstall(req.ID, req.Stall); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/gateway/drop":
+		req, err := decode[GatewayDropRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.GatewayDrop(req.ID, req.DropMethod, req.DropPath, req.UntilMethod, req.UntilPath); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/gateway/clear_drop":
+		req, err := decode[GatewayIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.GatewayClearDrop(req.ID); err != nil {
 			return nil, err
 		}
 		return struct{}{}, nil
@@ -1445,6 +1491,7 @@ func relayClientOpenResult(result node.RelayClientOpenResult) RelayClientOpenRes
 			Cause:            result.Answer.Cause,
 			CanonicalAddress: result.Answer.CanonicalAddress,
 			Detail:           result.Answer.Detail,
+			Supported:        result.Answer.Supported,
 			Header:           result.Answer.Header,
 			Body:             result.Answer.Body,
 			Token:            result.Answer.Token,
@@ -1564,12 +1611,13 @@ func faultyRelayLegsResult(legs []node.FaultyRelayLeg) FaultyRelayLegsResult {
 	out := make([]FaultyRelayLeg, 0, len(legs))
 	for _, leg := range legs {
 		out = append(out, FaultyRelayLeg{
-			At:           leg.At,
-			Remote:       leg.Remote,
-			Kind:         leg.Kind,
-			APIKey:       leg.APIKey,
-			RendezvousID: leg.RendezvousID,
-			Answer:       leg.Answer,
+			At:            leg.At,
+			Remote:        leg.Remote,
+			Kind:          leg.Kind,
+			APIKey:        leg.APIKey,
+			RendezvousID:  leg.RendezvousID,
+			DeclineReason: leg.DeclineReason,
+			Answer:        leg.Answer,
 		})
 	}
 	return FaultyRelayLegsResult{Legs: out}

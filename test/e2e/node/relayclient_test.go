@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -745,6 +746,38 @@ func TestRelayClientRefusedReportsFields(t *testing.T) {
 	}
 	if want := relayproto.CodeUserLimit.Status(); result.Answer.Status != want {
 		t.Errorf("node: status = %d, want %d", result.Answer.Status, want)
+	}
+}
+
+// TestRelayClientRefusedReportsSupported checks that a refusal's supported
+// protocol versions reach the answer.
+func TestRelayClientRefusedReportsSupported(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	if err := relay.Refuse("registrations", FaultyRefusal{
+		Code:      string(relayproto.CodeUnsupportedVersion),
+		Supported: []int{2, 3},
+	}); err != nil {
+		t.Fatalf("node: setting the refusal: %v", err)
+	}
+	agent := newRelayAgent(t)
+	if _, err := agent.RelayClientIdentity("version"); err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity: "version",
+		Addr:     relay.Addr(),
+		Kind:     "register",
+		APIKey:   relayClientTestAPIKey,
+		Bound:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the registration leg: %v", err)
+	}
+	if result.Answer.Kind != "refused" {
+		t.Fatalf("node: answer = %+v, want refused", result.Answer)
+	}
+	if want := []int{2, 3}; !slices.Equal(result.Answer.Supported, want) {
+		t.Errorf("node: supported = %v, want the answer's %v", result.Answer.Supported, want)
 	}
 }
 

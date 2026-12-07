@@ -100,6 +100,8 @@ type Gateway struct {
 	stalls       map[string][]*gatewayClient
 	stallSeq     int
 	requestLines []string
+	// drop is the request rule DropUntil installs; nil when none is set.
+	drop *gatewayDropRule
 	// requestUpstreams pairs every request the gateway forwarded with the
 	// client it arrived from and the local address of the upstream connection
 	// it reached the relay on, in forwarding order.
@@ -260,6 +262,36 @@ func (g *Gateway) Unstall(id string) {
 	for _, c := range selected {
 		c.gate.unstall()
 	}
+}
+
+// gatewayDropRule names a request to drop and the request that ends the drop,
+// each by method and exact path. The rule drops every matching request recorded
+// after DropUntil installed it, closing the connection without an answer, until
+// a request matching until is recorded; the test of a request's class and the
+// record happen together under the gateway's lock, so no request between the
+// two is let through.
+type gatewayDropRule struct {
+	dropMethod, dropPath   string
+	untilMethod, untilPath string
+	ended                  bool
+}
+
+// DropUntil drops every request whose method and path equal the first pair
+// until a request whose method and path equal the second pair is recorded after
+// this call. A dropped request's connection is closed without an answer. A
+// later call replaces the rule; ClearDrop removes it.
+func (g *Gateway) DropUntil(dropMethod, dropPath, untilMethod, untilPath string) {
+	g.mu.Lock()
+	g.drop = &gatewayDropRule{dropMethod: dropMethod, dropPath: dropPath, untilMethod: untilMethod, untilPath: untilPath}
+	g.mu.Unlock()
+}
+
+// ClearDrop removes the DropUntil rule; a later request is neither dropped nor
+// counted as the rule's end.
+func (g *Gateway) ClearDrop() {
+	g.mu.Lock()
+	g.drop = nil
+	g.mu.Unlock()
 }
 
 // ForgeHeader makes every request forwarded after the call carry value in the
@@ -576,18 +608,28 @@ type GatewayRequestUpstream struct {
 	Upstream string
 }
 
-// recordRequest records a request line as it arrives, before the request takes
-// an upstream connection, and returns the line for recordRequestUpstream.
-func (g *Gateway) recordRequest(req *http.Request) string {
-	line := req.Method + " " + req.RequestURI + " " + req.Proto
+// recordRequest appends the request line, returns it for recordRequestUpstream,
+// and reports whether a DropUntil rule drops this request. The append and the
+// rule's test share the lock, so the recorded order is the order the rule sees
+// and no request slips between the drop and the request that ends it.
+func (g *Gateway) recordRequest(req *http.Request) (line string, drop bool) {
+	line = req.Method + " " + req.RequestURI + " " + req.Proto
 	g.mu.Lock()
 	g.requestLines = append(g.requestLines, line)
 	if len(g.requestLines) > gatewayRequestLinesMax {
 		g.requestLines = g.requestLines[1:]
 	}
+	rule := g.drop
+	if rule != nil {
+		if req.Method == rule.untilMethod && req.URL.Path == rule.untilPath {
+			rule.ended = true
+		} else {
+			drop = !rule.ended && req.Method == rule.dropMethod && req.URL.Path == rule.dropPath
+		}
+	}
 	g.mu.Unlock()
 	g.logf("request %s %s %s", req.Method, req.URL.Path, req.Proto)
-	return line
+	return line, drop
 }
 
 // recordRequestUpstream pairs the request line with the client it arrived from
@@ -682,8 +724,12 @@ func (c *gatewayClient) serve() {
 		}
 		// Record the request as it arrives even while the connection is
 		// stalled, so RequestLines keeps arrival order and a later match can
-		// select it.
-		line := c.gw.recordRequest(req)
+		// select it. A DropUntil rule drops it here, closing the connection
+		// without an answer.
+		line, drop := c.gw.recordRequest(req)
+		if drop {
+			return
+		}
 		c.setLastPath(req.URL.Path)
 		// A connection stalled while idle holds here, before it takes an
 		// upstream connection, so the stall stays on this connection and a

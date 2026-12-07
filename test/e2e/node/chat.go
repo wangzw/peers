@@ -72,6 +72,12 @@ type ChatProc struct {
 	closeInputOne sync.Once
 	closeInputErr error
 	killOne       sync.Once
+
+	// termMu guards the terminal descriptor and its close, so an echo query
+	// never runs on a descriptor another goroutine has closed.
+	termMu     sync.Mutex
+	masterFD   int
+	termClosed bool
 }
 
 // StartChat starts a chat program described by command and spec.
@@ -118,6 +124,7 @@ func StartChatCmd(cmd *exec.Cmd, terminal bool) (*ChatProc, error) {
 		}
 		_ = slave.Close()
 		c.master = master
+		c.masterFD = int(master.Fd())
 		c.stdin = master
 		go c.readTerminal(master)
 	} else {
@@ -185,6 +192,37 @@ func (c *ChatProc) closedInput() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.closed
+}
+
+// WaitEchoOff waits up to bound for a terminal process to turn echo off, which
+// a program that reads a secret at a prompt does after writing the prompt. A
+// process without a terminal has no echo, so it returns true at once. It
+// returns false when the flag is still on at the end of bound, so a caller that
+// must not type the secret into an echoing terminal fails instead.
+func (c *ChatProc) WaitEchoOff(bound time.Duration) bool {
+	if c.master == nil {
+		return true
+	}
+	deadline := time.Now().Add(bound)
+	for {
+		c.termMu.Lock()
+		closed := c.termClosed
+		echo, err := false, error(nil)
+		if !closed {
+			echo, err = ptytest.EchoEnabled(c.masterFD)
+		}
+		c.termMu.Unlock()
+		if closed {
+			return false
+		}
+		if err == nil && !echo {
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // Lines returns every standard-output line the process has written so far.
@@ -280,7 +318,10 @@ func (c *ChatProc) Kill() {
 func (c *ChatProc) reap() {
 	c.waitErr = c.cmd.Wait()
 	if c.master != nil {
+		c.termMu.Lock()
+		c.termClosed = true
 		_ = c.master.Close()
+		c.termMu.Unlock()
 		select {
 		case <-c.readerDone:
 		case <-time.After(chatReaderBound):
@@ -381,6 +422,9 @@ func (s *chatStderr) String() string {
 	return s.buf.String()
 }
 
+// StderrText returns what the process has written to standard error so far.
+func (c *ChatProc) StderrText() string { return c.stderr.String() }
+
 // AgentChatSpec describes a chat process the node agent starts.
 type AgentChatSpec struct {
 	// Args follow "chat" on the command line.
@@ -431,6 +475,85 @@ func (a *Agent) startChat(spec AgentChatSpec) AgentChatInfo {
 		proc.Kill()
 	})
 	return AgentChatInfo{ID: id, PID: proc.PID()}
+}
+
+// AgentTerminalSpec describes one peers command run on a pseudo-terminal.
+type AgentTerminalSpec struct {
+	// Args follow the peers binary on the command line.
+	Args []string
+	// Prompt, when non-empty, is waited for in the command's standard error
+	// before Lines are written.
+	Prompt string
+	// Lines are written to the terminal's input, one per line, before the input
+	// is closed.
+	Lines []string
+	// Workdir is the working directory; empty uses the account home.
+	Workdir string
+	// Env adds to or overrides the agent's environment.
+	Env map[string]string
+	// Timeout bounds the run; zero uses 30 seconds.
+	Timeout time.Duration
+}
+
+// AgentTerminalResult is the terminal's full output and the command's exit code.
+type AgentTerminalResult struct {
+	// ExitCode is the command's exit code; a signal reports -1.
+	ExitCode int
+	// Output is every line the terminal showed.
+	Output string
+	// Stderr is the command's standard error, separate from the terminal.
+	Stderr string
+}
+
+// RunTerminal runs the peers command spec.Args on a pseudo-terminal as this
+// account, writes spec.Lines to its input, closes the input, and waits for it
+// to exit. It returns the terminal's full output and the exit code.
+func (a *Agent) RunTerminal(spec AgentTerminalSpec) (AgentTerminalResult, error) {
+	var result AgentTerminalResult
+	err := Guard(func() {
+		proc, err := StartChat(a.env, ChatCommand{Path: a.binary, Args: spec.Args}, ChatSpec{
+			Workdir:  spec.Workdir,
+			Terminal: true,
+			Env:      spec.Env,
+		})
+		if err != nil {
+			a.tb.Fatalf("node: starting %v on a terminal: %v", spec.Args, err)
+		}
+		defer proc.Kill()
+		bound := spec.Timeout
+		if bound <= 0 {
+			bound = 30 * time.Second
+		}
+		if spec.Prompt != "" {
+			deadline := time.Now().Add(bound)
+			for !strings.Contains(proc.StderrText(), spec.Prompt) {
+				if time.Now().After(deadline) {
+					a.tb.Fatalf("node: the command did not write the prompt %q: %q", spec.Prompt, proc.StderrText())
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			// The prompt is written before the command turns echo off, so input
+			// written as soon as the prompt appears can still be echoed. Wait for
+			// the echo flag to clear before typing anything.
+			if !proc.WaitEchoOff(bound) {
+				a.tb.Fatalf("node: the command did not turn echo off after its prompt %q", spec.Prompt)
+			}
+		}
+		for _, line := range spec.Lines {
+			if err := proc.WriteLine(line); err != nil {
+				a.tb.Fatalf("node: writing to the terminal: %v", err)
+			}
+		}
+		if err := proc.CloseInput(); err != nil {
+			a.tb.Fatalf("node: closing the terminal input: %v", err)
+		}
+		exit, stderr, err := proc.Wait(bound)
+		if err != nil {
+			a.tb.Fatalf("node: waiting for the terminal command: %v", err)
+		}
+		result = AgentTerminalResult{ExitCode: exit, Output: strings.Join(proc.Lines(), "\n"), Stderr: stderr}
+	})
+	return result, err
 }
 
 // ChatWriteLine writes one line to a chat process's standard input.

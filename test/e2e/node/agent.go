@@ -1651,6 +1651,8 @@ func applyFaultyRelayControl(relay *FaultyRelay, req AgentFaultyRelayControl) (b
 		relay.FreshDialerTags(req.On)
 	case "close_at_accept":
 		relay.CloseAtAccept(req.On)
+	case "answer_dials":
+		relay.AnswerDials(req.On)
 	case "supersede":
 		return relay.Supersede(req.ID), 0, nil
 	case "registered":
@@ -2094,6 +2096,18 @@ func (a *Agent) GatewayStall(id string, match GatewayMatch) (string, error) {
 // GatewayUnstall releases a stall of the test gateway named id.
 func (a *Agent) GatewayUnstall(id, stall string) error {
 	return Guard(func() { a.gateway(id).Unstall(stall) })
+}
+
+// GatewayDrop installs a rule on the test gateway named id that drops requests
+// matching dropMethod and dropPath until a request matching untilMethod and
+// untilPath is recorded.
+func (a *Agent) GatewayDrop(id, dropMethod, dropPath, untilMethod, untilPath string) error {
+	return Guard(func() { a.gateway(id).DropUntil(dropMethod, dropPath, untilMethod, untilPath) })
+}
+
+// GatewayClearDrop removes the drop rule of the test gateway named id.
+func (a *Agent) GatewayClearDrop(id string) error {
+	return Guard(func() { a.gateway(id).ClearDrop() })
 }
 
 // GatewayForge switches the forged forwarding header on the test gateway named

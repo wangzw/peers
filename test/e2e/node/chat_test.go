@@ -226,3 +226,82 @@ func TestAgentChat(t *testing.T) {
 		t.Fatal("an unknown chat identifier was accepted")
 	}
 }
+
+// TestAgentRunTerminalEchoWait runs a command that writes its prompt before it
+// turns echo off, and checks that the agent types the input only after the
+// terminal stopped echoing it. The stand-in writes the prompt, waits, turns echo
+// off, reads one line and reports its length without printing it.
+func TestAgentRunTerminalEchoWait(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("pseudo-terminals are only available on Linux")
+	}
+	script := writeChatScript(t, "printf 'Relay API key: ' >&2; sleep 0.3; stty -echo; IFS= read -r line; printf 'len:%s\\n' \"${#line}\"\n")
+	tb := NewTB("terminal-echo", t.TempDir())
+	agent := NewAgent(tb, chatTestEnv(t), script, t.TempDir())
+	t.Cleanup(func() { _ = agent.Close() })
+
+	const key = "prk_secret"
+	result, err := agent.RunTerminal(AgentTerminalSpec{
+		Prompt:  "Relay API key: ",
+		Lines:   []string{key},
+		Timeout: 10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("running on the terminal: %v", err)
+	}
+	if strings.Contains(result.Output, key) {
+		t.Fatalf("the terminal echoed the typed input: %q", result.Output)
+	}
+	if !strings.Contains(result.Output, "len:10") {
+		t.Fatalf("terminal output = %q, want the input to arrive as one line", result.Output)
+	}
+}
+
+// TestAgentRunTerminalEchoWaitFails checks that the run fails when the command
+// keeps echo on, so the input would be echoed.
+func TestAgentRunTerminalEchoWaitFails(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("pseudo-terminals are only available on Linux")
+	}
+	script := writeChatScript(t, "printf 'Relay API key: ' >&2; IFS= read -r line; printf 'len:%s\\n' \"${#line}\"\n")
+	tb := NewTB("terminal-echo", t.TempDir())
+	agent := NewAgent(tb, chatTestEnv(t), script, t.TempDir())
+	t.Cleanup(func() { _ = agent.Close() })
+
+	_, err := agent.RunTerminal(AgentTerminalSpec{
+		Prompt:  "Relay API key: ",
+		Lines:   []string{"prk_secret"},
+		Timeout: 500 * time.Millisecond,
+	})
+	if err == nil {
+		t.Fatal("the run succeeded although the command never turned echo off")
+	}
+	if !strings.Contains(err.Error(), "did not turn echo off") {
+		t.Fatalf("the run failed with %q, want the echo wait's error", err)
+	}
+}
+
+// TestAgentRunTerminal runs a command through the agent on a pseudo-terminal,
+// feeding it a line, and checks the full terminal output and the exit code.
+func TestAgentRunTerminal(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("pseudo-terminals are only available on Linux")
+	}
+	script := writeChatScript(t, "printf 'ready\\n'; IFS= read -r line; printf 'got:%s\\n' \"$line\"; exit 3\n")
+	tb := NewTB("terminal-agent", t.TempDir())
+	agent := NewAgent(tb, chatTestEnv(t), script, t.TempDir())
+	t.Cleanup(func() { _ = agent.Close() })
+
+	result, err := agent.RunTerminal(AgentTerminalSpec{Lines: []string{"secret"}, Timeout: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("running on the terminal: %v", err)
+	}
+	if result.ExitCode != 3 {
+		t.Fatalf("exit = %d, want 3: %s", result.ExitCode, result.Output)
+	}
+	for _, want := range []string{"ready", "got:secret"} {
+		if !strings.Contains(result.Output, want) {
+			t.Fatalf("terminal output = %q, want it to contain %q", result.Output, want)
+		}
+	}
+}

@@ -486,6 +486,13 @@ func (c *Client) StopRelayDialer(ctx context.Context, req struct{}) error {
 	return c.do(ctx, "/v1/relaydialer/stop", req, nil)
 }
 
+// TerminalRun runs one peers command on a pseudo-terminal on the node.
+func (c *Client) TerminalRun(ctx context.Context, req TerminalRunRequest) (TerminalRunResult, error) {
+	var out TerminalRunResult
+	err := c.do(ctx, "/v1/terminal/run", req, &out)
+	return out, err
+}
+
 // RelayClientIdentity creates or returns a named identity on the node.
 func (c *Client) RelayClientIdentity(ctx context.Context, req RelayClientIdentityRequest) (RelayClientIdentityResult, error) {
 	var out RelayClientIdentityResult
@@ -724,6 +731,17 @@ func (c *Client) GatewayStall(ctx context.Context, req GatewayStallRequest) (Gat
 // GatewayUnstall releases a stall of a test gateway.
 func (c *Client) GatewayUnstall(ctx context.Context, req GatewayUnstallRequest) error {
 	return c.do(ctx, "/v1/gateway/unstall", req, nil)
+}
+
+// GatewayDrop installs a rule that drops matching requests until a request of
+// another class is recorded.
+func (c *Client) GatewayDrop(ctx context.Context, req GatewayDropRequest) error {
+	return c.do(ctx, "/v1/gateway/drop", req, nil)
+}
+
+// GatewayClearDrop removes a test gateway's drop rule.
+func (c *Client) GatewayClearDrop(ctx context.Context, req GatewayIDRequest) error {
+	return c.do(ctx, "/v1/gateway/clear_drop", req, nil)
 }
 
 // GatewayForge sets the forged forwarding header on a test gateway.

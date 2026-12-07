@@ -424,3 +424,189 @@ func (l *singleConnListener) Close() error {
 }
 
 func (l *singleConnListener) Addr() net.Addr { return l.conn.LocalAddr() }
+
+// TestRelayDialerHoldRecords drives a hold loop, closes one of its connections
+// at the target and checks that the dialer records when each connection opened
+// and closed, why it closed, and that it replaced the closed one.
+func TestRelayDialerHoldRecords(t *testing.T) {
+	relay := relaytest.New(t, relaytest.Options{})
+	trustDir := writeRelayTrust(t, relay)
+	id, accepted := startRelayTestTarget(t, relay)
+	agent := newRelayDialerAgent(t, trustDir)
+
+	if err := agent.StartRelayDialer(RelayDialerSpec{Relay: relay.Addr(), APIKey: relayTestAPIKey(), ID: id, Mode: RelayDialerHold, Hold: 1}); err != nil {
+		t.Fatalf("StartRelayDialer: %v", err)
+	}
+	first := acceptWithin(t, accepted)
+	dialerWaitOpen(t, agent, 1)
+	if err := first.Close(); err != nil {
+		t.Fatalf("closing the accepted connection: %v", err)
+	}
+	second := acceptWithin(t, accepted)
+	dialerWaitOpen(t, agent, 1)
+
+	status := dialerWaitRecords(t, agent, 2)
+	record := status.Conns[0]
+	if record.ClosedAt.IsZero() || record.ClosedAt.Before(record.OpenedAt) {
+		t.Fatalf("first record = %+v, want it closed at or after it opened", record)
+	}
+	if record.CloseReason == "" {
+		t.Fatalf("first record = %+v, want the error that closed it", record)
+	}
+	open := 0
+	for _, conn := range status.Conns {
+		if conn.ClosedAt.IsZero() {
+			open++
+		}
+	}
+	if open != 1 {
+		t.Fatalf("records = %+v, want the replacement open", status.Conns)
+	}
+	_ = second.Close()
+	if err := agent.StopRelayDialer(); err != nil {
+		t.Fatalf("StopRelayDialer: %v", err)
+	}
+}
+
+// TestRelayDialerNoRedial drives a hold loop with redials off, closes its one
+// connection at the target and checks that the dialer dials no replacement and
+// records the close.
+func TestRelayDialerNoRedial(t *testing.T) {
+	relay := relaytest.New(t, relaytest.Options{})
+	trustDir := writeRelayTrust(t, relay)
+	id, accepted := startRelayTestTarget(t, relay)
+	agent := newRelayDialerAgent(t, trustDir)
+
+	if err := agent.StartRelayDialer(RelayDialerSpec{Relay: relay.Addr(), APIKey: relayTestAPIKey(), ID: id, Mode: RelayDialerHold, Hold: 1, NoRedial: true}); err != nil {
+		t.Fatalf("StartRelayDialer: %v", err)
+	}
+	conn := acceptWithin(t, accepted)
+	dialerWaitOpen(t, agent, 1)
+	if err := conn.Close(); err != nil {
+		t.Fatalf("closing the accepted connection: %v", err)
+	}
+	status := dialerWaitClosed(t, agent)
+	if status.Open != 0 {
+		t.Fatalf("open = %d after the target closed the only connection, want 0", status.Open)
+	}
+	record := status.Conns[0]
+	if record.ClosedAt.IsZero() || record.CloseReason == "" {
+		t.Fatalf("record = %+v, want the close and its reason", record)
+	}
+	select {
+	case replacement := <-accepted:
+		_ = replacement.Close()
+		t.Fatal("the dialer dialed a replacement although redials are off")
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := agent.StopRelayDialer(); err != nil {
+		t.Fatalf("StopRelayDialer: %v", err)
+	}
+}
+
+// TestRelayDialerStagger drives a hold loop with several connections and checks
+// that the stagger keeps the later ones from opening before their turn.
+func TestRelayDialerStagger(t *testing.T) {
+	const stagger = 400 * time.Millisecond
+	relay := relaytest.New(t, relaytest.Options{})
+	trustDir := writeRelayTrust(t, relay)
+	id, accepted := startRelayTestTarget(t, relay)
+	agent := newRelayDialerAgent(t, trustDir)
+
+	startedAt := time.Now()
+	if err := agent.StartRelayDialer(RelayDialerSpec{Relay: relay.Addr(), APIKey: relayTestAPIKey(), ID: id, Mode: RelayDialerHold, Hold: 3, Stagger: stagger}); err != nil {
+		t.Fatalf("StartRelayDialer: %v", err)
+	}
+	first := acceptWithin(t, accepted)
+	// The target can accept the first dial before the dialer's Dial returns and
+	// holdLoop counts the connection, so wait for the count before the window.
+	dialerWaitOpen(t, agent, 1)
+	// The later loops start their dials at their index times the stagger, counted
+	// from the dialer's start, so at most one connection may be counted before
+	// the first stagger has passed. The window runs on that clock, not from the
+	// first count, so a slow first dial cannot start it late.
+	for end := startedAt.Add(stagger); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		status, err := agent.RelayDialerStatus()
+		if err != nil {
+			t.Fatalf("RelayDialerStatus: %v", err)
+		}
+		if status.Open > 1 {
+			t.Fatalf("the dialer holds %d connections within %s of its start, want at most 1 until the stagger lets the next dial", status.Open, stagger)
+		}
+	}
+	second := acceptWithin(t, accepted)
+	third := acceptWithin(t, accepted)
+	status := dialerWaitRecords(t, agent, 3)
+	// The first dial carries the handshake the later ones reuse, so its recorded
+	// open time lags its loop start by more than theirs. The stagger is checked
+	// on the gap between the later two connections, which start under the same
+	// conditions.
+	if gap := status.Conns[2].OpenedAt.Sub(status.Conns[1].OpenedAt); gap < stagger-100*time.Millisecond {
+		t.Fatalf("connection 2 opened %s after connection 1, want the stagger %s", gap, stagger)
+	}
+	_ = first.Close()
+	_ = second.Close()
+	_ = third.Close()
+	if err := agent.StopRelayDialer(); err != nil {
+		t.Fatalf("StopRelayDialer: %v", err)
+	}
+}
+
+// TestRelayDialerRecordsBounded checks that the closed connection records stay
+// bounded while the open ones are all kept.
+func TestRelayDialerRecordsBounded(t *testing.T) {
+	d := &relayDialer{conns: map[net.Conn]struct{}{}}
+	for i := 0; i < 4*relayDialerClosedRecordLimit; i++ {
+		d.noteOpen()
+		d.noteClose(d.records[len(d.records)-1].ID, io.EOF)
+	}
+	openID := d.noteOpen()
+	status := d.status()
+	if want := relayDialerClosedRecordLimit + 1; len(status.Conns) != want {
+		t.Fatalf("recorded %d connections, want %d closed plus the open one", len(status.Conns), want)
+	}
+	last := status.Conns[len(status.Conns)-1]
+	if last.ID != openID || !last.ClosedAt.IsZero() {
+		t.Fatalf("last record = %+v, want the open connection %s", last, openID)
+	}
+}
+
+// dialerWaitRecords waits until the dialer recorded want connections and
+// returns its status.
+func dialerWaitRecords(t *testing.T, agent *Agent, want int) RelayDialerStatus {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		status, err := agent.RelayDialerStatus()
+		if err != nil {
+			t.Fatalf("RelayDialerStatus: %v", err)
+		}
+		if len(status.Conns) >= want {
+			return status
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("the dialer recorded %d connections, want %d", len(status.Conns), want)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// dialerWaitClosed waits until the dialer's only connection is recorded closed
+// and returns its status.
+func dialerWaitClosed(t *testing.T, agent *Agent) RelayDialerStatus {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		status, err := agent.RelayDialerStatus()
+		if err != nil {
+			t.Fatalf("RelayDialerStatus: %v", err)
+		}
+		if status.Open == 0 && len(status.Conns) > 0 && !status.Conns[0].ClosedAt.IsZero() {
+			return status
+		}
+		if !time.Now().Before(deadline) {
+			t.Fatalf("the dialer did not record the close: open %d, records %+v", status.Open, status.Conns)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

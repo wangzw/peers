@@ -42,7 +42,12 @@ func TestRelaySupersededKeepsLinks(t *testing.T) {
 	t.Parallel()
 
 	c := harness.Up(t, harness.TopoRelay(2, 1))
-	relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
+	// A short heartbeat makes the Broker treat a stalled registration stream as
+	// lost (three heartbeat intervals) inside the event timeout, so it registers
+	// again and the relay supersedes the earlier registration.
+	relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{
+		ConfigYAML: "relay:\n  heartbeat_interval: 5s\n",
+	})
 	ca := c.CA(t)
 	for _, node := range []string{"hostA", "hostB"} {
 		c.TrustCA(t, node, ca.CertPEM())
@@ -70,9 +75,10 @@ func TestRelaySupersededKeepsLinks(t *testing.T) {
 	pairJoin(t, bob, "relayed-supersession")
 
 	relaySupersededWaitState(t, alice, "registered")
-	// A holds only its registration connection to the relay before the pairing;
-	// the pairing later adds the accept leg of the relayed link.
-	registration := relaySupersededOneConn(t, c, "hostA", relay.Address())
+	// A holds only its registration stream to the relay before the pairing; an
+	// idle pooled request connection may share the relay address, so the stream
+	// is selected by its dial purpose rather than by counting connections.
+	registration := relaySupersededRegistrationConn(t, c, "hostA", relay.Address())
 	c.BlockPair(t, "hostA", "hostB")
 
 	key := relaySupersededCreateKey(t, alice)
@@ -153,15 +159,22 @@ func relaySupersededStartBroker(t *testing.T, node *harness.Node, config string)
 	}
 }
 
-func relaySupersededOneConn(t *testing.T, c *harness.Cluster, node, remote string) harness.TCPConn {
+// relaySupersededRegistrationConn returns the one open registration-stream
+// connection from node to the relay, as the dial proxy records its purpose.
+func relaySupersededRegistrationConn(t *testing.T, c *harness.Cluster, node, remote string) harness.TCPConn {
 	t.Helper()
 	var conn harness.TCPConn
-	harness.Eventually(t, harness.EventTimeout, "exactly one registration connection from "+node+" to the relay", func() (bool, string) {
-		conns := c.Conns(t, node, remote)
-		if len(conns) != 1 {
-			return false, fmt.Sprintf("%d established connections", len(conns))
+	harness.Eventually(t, harness.EventTimeout, "exactly one registration stream from "+node+" to the relay", func() (bool, string) {
+		var streams []harness.DialConn
+		for _, dc := range c.DialProxy(t, node).Conns(remote, false) {
+			if dc.Purpose == "relay-stream" && dc.State == "open" {
+				streams = append(streams, dc)
+			}
 		}
-		conn = conns[0]
+		if len(streams) != 1 {
+			return false, fmt.Sprintf("%d open relay-stream connections", len(streams))
+		}
+		conn = harness.TCPConn{Local: streams[0].Local, Remote: streams[0].Remote}
 		return true, ""
 	})
 	return conn

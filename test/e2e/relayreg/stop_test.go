@@ -6,17 +6,20 @@ import (
 	"fmt"
 	"net"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
-// TestREQRelay034_KeyRefusedStopsConnections checks that a rejected key on a
-// registration attempt stops every connection from the Broker to that relay,
-// and that a peer whose only path is that relay stays not connected.
+// TestREQRelay034_KeyRefusedStopsConnections checks case (a) of REQ-relay-034: a
+// registration attempt refused for the Broker's relay API key stops every
+// connection from the Broker to that relay, and a peer whose only path is that
+// relay stays not connected.
 func TestREQRelay034_KeyRefusedStopsConnections(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
@@ -38,10 +41,25 @@ func TestREQRelay034_KeyRefusedStopsConnections(t *testing.T) {
 	pairThroughRelay(t, rc.c, dialer, target, rn)
 	targetAlias := relayedPeerAlias(t, hostB)
 
-	rn.Command(t, "key", "revoke", rc.keyID(t, "relay1", "alice"))
+	// Give A's entry a key R rejects while its registration is set on: the next
+	// registration attempt is refused, which is case (a), not a statement on a
+	// registration the Broker holds.
+	aClient := rc.c.Addr("hostA", "net")
+	beforeRefused := countRefusedRequests(t, rn, aClient)
+	setRelayEntry(t, hostA, harness.RelayEntry{
+		Name: "home", Address: rn.Address(), APIKey: unissuedKey, Register: true,
+	})
+	harness.Eventually(t, harness.EventTimeout, "R sees A's refused registration or probe request", func() (bool, string) {
+		got := countRefusedRequests(t, rn, aClient)
+		return got > beforeRefused, fmt.Sprintf("%d registration and probe requests from A, want more than %d", got, beforeRefused)
+	})
 	waitRelayState(t, hostA, "home", "registration failed", "relay rejected the API key")
+	// Cut the relayed link: A sends no further request to R, so it cannot
+	// re-establish the link and B holds the peer not connected.
+	hostB.StopBroker(t, syscall.SIGTERM)
+	mustStartBroker(t, hostB, string(hostB.ReadConfig(t)))
 	waitLinkNotConnected(t, hostB, targetAlias)
-	noNewConnections(t, rc.c, "hostA", rn.Address())
+	noNewRequestsFrom(t, rc.c, "hostA", rn)
 	waitLinkNotConnected(t, hostB, targetAlias)
 }
 
@@ -57,10 +75,13 @@ func TestREQRelay034_SupersededStopsConnections(t *testing.T) {
 	if err != nil {
 		t.Fatalf("issuing the relay leaf: %v", err)
 	}
-	faulty := c.StartFaultyRelay(t, "relay2", harness.FaultyRelaySpec{
-		Listen: ":17444", CertPEM: leaf.CertPEM, KeyPEM: leaf.KeyPEM,
-	})
+	// The entry names the node's address, so the faulty relay must state that
+	// address as its canonical one; a relay that states its wildcard listen
+	// address is refused before it can be superseded.
 	addr := net.JoinHostPort(c.Addr("relay2", "net"), "17444")
+	faulty := c.StartFaultyRelay(t, "relay2", harness.FaultyRelaySpec{
+		Listen: ":17444", Address: addr, CertPEM: leaf.CertPEM, KeyPEM: leaf.KeyPEM,
+	})
 	hostA := c.Node("hostA")
 	config := harness.ConfigYAML(fastReconnect, harness.RelayEntriesYAML(harness.RelayEntry{
 		Name: "home", Address: addr, APIKey: unissuedKey, Register: true,
@@ -76,7 +97,7 @@ func TestREQRelay034_SupersededStopsConnections(t *testing.T) {
 		t.Fatalf("the faulty relay holds no registration under %s", id)
 	}
 	waitRelayState(t, hostA, "home", "registration failed", "superseded by another registration under the same identity")
-	noNewConnections(t, c, "hostA", addr)
+	noNewLegsFrom(t, faulty)
 
 	hostA.StopBroker(t, syscall.SIGTERM)
 	mustStartBroker(t, hostA, config)
@@ -120,7 +141,7 @@ func TestREQRelay034_RegistrationOffDialRefused(t *testing.T) {
 	waitRelayState(t, hostB, "home", "registered", "")
 	waitRelayState(t, hostA, "home", "registration off", "relay rejected the API key")
 	waitLinkNotConnected(t, hostA, peerAlias)
-	noNewConnections(t, rc.c, "hostA", rn.Address())
+	noNewRequestsFrom(t, rc.c, "hostA", rn)
 	waitLinkNotConnected(t, hostA, peerAlias)
 
 	// Resuming through a changed entry: the new key is valid, so A dials through
@@ -200,14 +221,55 @@ func relayPortNumber(t testing.TB, rn *harness.RelayNode) int {
 	return port
 }
 
-// noNewConnections checks that the Broker on fromNode dials no new connection to
-// the relay at relayAddr for the plan's no-connection period.
-func noNewConnections(t *testing.T, c *harness.Cluster, fromNode, relayAddr string) {
+// countRefusedRequests counts the registration and probe requests the relay's
+// gateway read from client.
+func countRefusedRequests(t *testing.T, rn *harness.RelayNode, client string) int {
 	t.Helper()
-	counter := c.DialCounter(t, fromNode, relayAddr)
-	base := counter()
-	harness.Consistently(t, noConnectionPeriod, fmt.Sprintf("no connection from %s to the relay", fromNode), func() (bool, string) {
-		got := counter()
-		return got == base, fmt.Sprintf("%d dials, started from %d", got, base)
+	n := 0
+	for _, req := range rn.Gateway().RequestUpstreams(t) {
+		if recordSource(req.Client) != client {
+			continue
+		}
+		if strings.HasPrefix(req.Line, "POST "+relayproto.PathRegistrations+" ") || strings.HasPrefix(req.Line, "GET "+relayproto.PathMe+" ") {
+			n++
+		}
+	}
+	return n
+}
+
+// noNewRequestsFrom checks that no request from the Broker on fromNode reaches
+// the relay behind its gateway for the plan's no-connection period. It counts
+// request lines, not TCP connections, so a keepalive or registration on an
+// already pooled connection is caught.
+func noNewRequestsFrom(t *testing.T, c *harness.Cluster, fromNode string, rn *harness.RelayNode) {
+	t.Helper()
+	client := c.Addr(fromNode, "net")
+	count := func() int {
+		n := 0
+		for _, req := range rn.Gateway().RequestUpstreams(t) {
+			if recordSource(req.Client) == client {
+				n++
+			}
+		}
+		return n
+	}
+	base := count()
+	if base == 0 {
+		t.Fatalf("the hostA filter matched no request from %s, so the quiet window would prove nothing", fromNode)
+	}
+	harness.Consistently(t, noConnectionPeriod, fmt.Sprintf("no request from %s to the relay", fromNode), func() (bool, string) {
+		got := count()
+		return got == base, fmt.Sprintf("%d requests, started from %d", got, base)
+	})
+}
+
+// noNewLegsFrom checks that the scripted relay handles no request from the
+// Broker for the plan's no-connection period.
+func noNewLegsFrom(t *testing.T, faulty *harness.FaultyRelay) {
+	t.Helper()
+	base := len(faulty.Legs(t))
+	harness.Consistently(t, noConnectionPeriod, "no request from the Broker to the relay", func() (bool, string) {
+		got := len(faulty.Legs(t))
+		return got == base, fmt.Sprintf("%d legs, started from %d", got, base)
 	})
 }

@@ -253,6 +253,25 @@ func (g *TestGateway) Unstall(t testing.TB, id string) {
 	g.apply(t, "unstalling", g.cluster.control(g.node).GatewayUnstall(context.Background(), ctl.GatewayUnstallRequest{ID: g.id, Stall: id}))
 }
 
+// DropUntil drops requests matching dropMethod and dropPath until a request
+// matching untilMethod and untilPath is recorded after the call.
+func (g *TestGateway) DropUntil(t testing.TB, dropMethod, dropPath, untilMethod, untilPath string) {
+	t.Helper()
+	g.apply(t, "the drop rule", g.cluster.control(g.node).GatewayDrop(context.Background(), ctl.GatewayDropRequest{
+		ID:          g.id,
+		DropMethod:  dropMethod,
+		DropPath:    dropPath,
+		UntilMethod: untilMethod,
+		UntilPath:   untilPath,
+	}))
+}
+
+// ClearDrop removes the DropUntil rule.
+func (g *TestGateway) ClearDrop(t testing.TB) {
+	t.Helper()
+	g.apply(t, "the drop rule", g.cluster.control(g.node).GatewayClearDrop(context.Background(), ctl.GatewayIDRequest{ID: g.id}))
+}
+
 // apply fails the test when a gateway control returns an error.
 func (g *TestGateway) apply(t testing.TB, what string, err error) {
 	t.Helper()

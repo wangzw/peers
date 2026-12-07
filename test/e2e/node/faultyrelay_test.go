@@ -706,6 +706,15 @@ func TestFaultyRelayDecline(t *testing.T) {
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("node: decline answered %d %s", resp.StatusCode, body)
 	}
+	found := false
+	for _, leg := range ft.relay.Legs() {
+		if leg.Kind == "decline" && leg.DeclineReason == string(relayproto.DeclineBusy) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("node: no decline leg records the reason busy: %+v", ft.relay.Legs())
+	}
 	result := waitDialResult(t, ch)
 	if result.resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("node: the dial answered %d %s", result.resp.StatusCode, result.body)
@@ -1564,4 +1573,51 @@ func nextDataFrame(conn *relayws.Conn) (relayws.Frame, error) {
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	buf := make([]byte, relayws.MaxMessage)
 	return conn.NextFrame(buf)
+}
+
+// TestFaultyRelayAnswerDials checks the scripted relay's AnswerDials control: a
+// dial is answered 200 with the set endpoints and the target is not notified.
+func TestFaultyRelayAnswerDials(t *testing.T) {
+	ft := startFaultyRelayCA(t)
+	target := ft.register(faultyKeyA, faultyID)
+	decodeFaultyEvent(t, target.next(t, 5*time.Second), relayproto.EventRegistered)
+	ft.relay.Endpoints([]FaultyEndpoint{{Protocol: "websocket", URL: "wss://answered.invalid/v2/connect"}})
+	ft.relay.AnswerDials(true)
+	defer ft.relay.AnswerDials(false)
+	resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyID})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("node: the answered dial returned %d %s", resp.StatusCode, body)
+	}
+	var answer relayproto.DialResponse
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("node: decoding the dial answer: %v", err)
+	}
+	want := []relayproto.Endpoint{{Protocol: "websocket", URL: "wss://answered.invalid/v2/connect"}}
+	if !endpointsEqual(answer.Endpoints, want) {
+		t.Fatalf("node: the dial answer endpoints = %+v, want %+v", answer.Endpoints, want)
+	}
+	select {
+	case ev := <-target.events:
+		t.Fatalf("node: the target received %v, want no dial event", ev)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestFaultyRelayRefusedDialRecordsRendezvousID checks that a refused dial's leg
+// records the rendezvous id the request named.
+func TestFaultyRelayRefusedDialRecordsRendezvousID(t *testing.T) {
+	ft := startFaultyRelayCA(t)
+	if err := ft.relay.Refuse("dials", FaultyRefusal{Code: "user_limit", Limit: string(relayproto.LimitRelayedConnections)}); err != nil {
+		t.Fatalf("node: Refuse(dials): %v", err)
+	}
+	resp, body := ft.must("POST", relayproto.PathDials, faultyKeyB, relayproto.DialRequest{RendezvousID: faultyID})
+	if resp.StatusCode == http.StatusOK {
+		t.Fatalf("node: the refused dial returned 200 %s", body)
+	}
+	for _, leg := range ft.relay.Legs() {
+		if leg.Kind == "dials" && leg.RendezvousID == faultyID {
+			return
+		}
+	}
+	t.Fatalf("node: no dials leg records the rendezvous id %q: %+v", faultyID, ft.relay.Legs())
 }

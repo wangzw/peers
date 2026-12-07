@@ -377,6 +377,52 @@ func (l *localNode) startChat(tb testing.TB, spec ChatSpec) *Chat {
 	return &Chat{name: "peers chat", impl: &localChat{proc: proc}, pid: proc.PID()}
 }
 
+func (l *localNode) terminalRun(tb testing.TB, spec TerminalRunSpec) TerminalRunResult {
+	tb.Helper()
+	proc, err := node.StartChat(l.env, node.ChatCommand{Path: l.bin, Args: spec.Args}, node.ChatSpec{
+		Terminal: true,
+		Workdir:  spec.Workdir,
+		Env:      spec.Env,
+	})
+	if err != nil {
+		tb.Fatalf("harness: node %s: starting a terminal command: %v", l.name, err)
+		return TerminalRunResult{}
+	}
+	defer proc.Kill()
+	bound := spec.Timeout
+	if bound <= 0 {
+		bound = EventTimeout
+	}
+	if spec.Prompt != "" {
+		deadline := time.Now().Add(bound)
+		for !strings.Contains(proc.StderrText(), spec.Prompt) {
+			if time.Now().After(deadline) {
+				tb.Fatalf("harness: node %s: the command did not write the prompt %q: %q", l.name, spec.Prompt, proc.StderrText())
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// The prompt is written before the command turns echo off, so input
+		// written as soon as the prompt appears can still be echoed. Wait for the
+		// echo flag to clear before typing anything.
+		if !proc.WaitEchoOff(bound) {
+			tb.Fatalf("harness: node %s: the command did not turn echo off after its prompt %q", l.name, spec.Prompt)
+		}
+	}
+	for _, line := range spec.Lines {
+		if err := proc.WriteLine(line); err != nil {
+			tb.Fatalf("harness: node %s: writing to the terminal: %v", l.name, err)
+		}
+	}
+	if err := proc.CloseInput(); err != nil {
+		tb.Fatalf("harness: node %s: closing the terminal input: %v", l.name, err)
+	}
+	exit, stderr, err := proc.Wait(bound)
+	if err != nil {
+		tb.Fatalf("harness: node %s: waiting for the terminal command: %v", l.name, err)
+	}
+	return TerminalRunResult{ExitCode: exit, Output: strings.Join(proc.Lines(), "\n"), Stderr: stderr}
+}
+
 type deferredTB struct {
 	testing.TB
 

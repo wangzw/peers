@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/relay/relaypb"
 	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -403,24 +402,41 @@ func TestRelayToolsFaultyRelayControls(t *testing.T) {
 }
 
 // relayToolsDialTag opens a dial leg, returns the dialer tag of the dial event
-// it produced and closes both legs it opened.
+// it produced and closes both legs it opened. The relay may record the event
+// after it answers the dial, so the tag is read from an event beyond the ones
+// present before the dial, not from the last event found at once.
 func relayToolsDialTag(t *testing.T, c *Cluster, f *FaultyRelay, registration string) string {
 	t.Helper()
+	before := relayToolsTaggedDialEvents(t, c, registration)
 	dial := relayToolsDial(t, c, f, relayToolsID("b"))
 	acceptLeg := relayToolsAcceptLeg(t, c, registration)
 	var tag string
-	events := c.RelayClientEvents(t, "router", registration).Events
-	for _, event := range events {
-		if event.Kind == "dial" && event.DialerTag != "" {
-			tag = event.DialerTag
+	relayToolsWait(t, "the dial event carrying a dialer tag", 5*time.Second, func() (bool, string) {
+		events := c.RelayClientEvents(t, "router", registration).Events
+		n := 0
+		for _, event := range events {
+			if event.Kind == "dial" && event.DialerTag != "" {
+				n++
+				tag = event.DialerTag
+			}
 		}
-	}
-	if tag == "" {
-		t.Fatalf("the dial event carried no dialer tag")
-	}
+		return n > before, fmt.Sprintf("%d dial events carry a tag, want more than %d", n, before)
+	})
 	c.RelayClientClose(t, "router", dial.Leg)
 	c.RelayClientClose(t, "router", acceptLeg)
 	return tag
+}
+
+// relayToolsTaggedDialEvents counts the dial events carrying a dialer tag.
+func relayToolsTaggedDialEvents(t *testing.T, c *Cluster, registration string) int {
+	t.Helper()
+	n := 0
+	for _, event := range c.RelayClientEvents(t, "router", registration).Events {
+		if event.Kind == "dial" && event.DialerTag != "" {
+			n++
+		}
+	}
+	return n
 }
 
 // relayToolsHTTPGet sends one plain HTTP GET and returns the status and body.
@@ -512,7 +528,7 @@ func relayToolsHTTPSLocation(t *testing.T, addr, path string) string {
 }
 
 // relayToolsRecorder records the messages a harness method passes to Fatalf and
-// panics with relayToolsFatal, which relayToolsFailure recovers.
+// panics with relayToolsFatal, which the test recovers.
 type relayToolsRecorder struct {
 	testing.TB
 	mu   sync.Mutex
@@ -529,59 +545,6 @@ func (r *relayToolsRecorder) Fatalf(format string, args ...any) {
 	r.msgs = append(r.msgs, fmt.Sprintf(format, args...))
 	r.mu.Unlock()
 	panic(relayToolsFatal{})
-}
-
-func (r *relayToolsRecorder) take() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if len(r.msgs) == 0 {
-		return ""
-	}
-	msg := r.msgs[len(r.msgs)-1]
-	r.msgs = nil
-	return msg
-}
-
-// relayToolsFailure runs fn and returns the message it failed the test with.
-func relayToolsFailure(t *testing.T, r *relayToolsRecorder, fn func()) string {
-	t.Helper()
-	func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				if _, ok := recovered.(relayToolsFatal); !ok {
-					panic(recovered)
-				}
-			}
-		}()
-		fn()
-	}()
-	return r.take()
-}
-
-// TestRelayToolsRetainedVersion1Declarations checks that each retained version
-// 1 declaration fails the test with its message.
-func TestRelayToolsRetainedVersion1Declarations(t *testing.T) {
-	cases := []struct {
-		name string
-		fn   func(r *relayToolsRecorder)
-		want string
-	}{
-		{
-			name: "FaultyRelay.Refuse",
-			fn: func(r *relayToolsRecorder) {
-				(&FaultyRelay{}).Refuse(r, "dial", relaypb.RefuseReason_REFUSE_REASON_USER_LIMIT, 0)
-			},
-			want: "harness: Refuse is a relay protocol version 1 facility",
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			r := &relayToolsRecorder{TB: t}
-			if got := relayToolsFailure(t, r, func() { tc.fn(r) }); got != tc.want {
-				t.Errorf("failure message = %q, want %q", got, tc.want)
-			}
-		})
-	}
 }
 
 // TestRelayToolsRelayClientOperations drives the scripted relay client

@@ -18,6 +18,7 @@ import (
 
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -107,35 +108,66 @@ func TestRelayStatesShown(t *testing.T) {
 	rsWaitStatusState(t, hostA, "r2", rsRegistering)
 }
 
-// rsDetailPhrases are the five registration failure reasons; each case's detail
-// must state its own and none of the others.
-var rsDetailPhrases = []string{
-	"relay unreachable",
-	"relay certificate could not be verified",
-	"relay rejected the API key",
-	"relay refused: limit exceeded",
-	"registration superseded by another registration under the same identity",
+// rsDetailCase is one registration failure reason: the state it leaves, the
+// phrases its detail must state, the phrase that tells it from every other case,
+// and whether the detail must also state when the next attempt is.
+type rsDetailCase struct {
+	name     string
+	state    string
+	phrases  []string
+	distinct string
+	waiting  bool
 }
 
-type rsDetailCase struct {
-	name, state, detail string
+// rsDetailCases are the eleven reasons of REQ-broker-discovery-022. The three
+// "relay unreachable" and the two certificate causes share a leading phrase and
+// are told apart by the cause each sentence names.
+var rsDetailCases = []rsDetailCase{
+	{name: "unreachable", state: rsRegistering, waiting: true,
+		phrases:  []string{"relay unreachable", "the connection to the relay failed"},
+		distinct: "the connection to the relay failed"},
+	{name: "not version 2", state: rsRegistering, waiting: true,
+		phrases:  []string{"relay unreachable", "does not speak relay protocol version 2"},
+		distinct: "does not speak relay protocol version 2"},
+	{name: "unverified", state: rsRegistering, waiting: true,
+		phrases:  []string{"relay certificate could not be verified", "untrusted authority"},
+		distinct: "untrusted authority"},
+	{name: "self-signed", state: rsRegistering, waiting: true,
+		phrases: []string{"relay certificate could not be verified", "self-signed certificate",
+			"peers config relay change r --trust-self-signed", "relays.r.trust_self_signed"},
+		distinct: "peers config relay change r --trust-self-signed"},
+	{name: "key unknown", state: rsRegistrationFail,
+		phrases:  []string{"relay rejected the API key", "the relay does not know this key"},
+		distinct: "the relay does not know this key"},
+	{name: "key revoked", state: rsRegistrationFail,
+		phrases:  []string{"relay rejected the API key", "the key was revoked"},
+		distinct: "the key was revoked"},
+	{name: "user disabled", state: rsRegistrationFail,
+		phrases:  []string{"relay rejected the API key", "the relay user of this key is disabled"},
+		distinct: "the relay user of this key is disabled"},
+	{name: "limit", state: rsRegistering, waiting: true,
+		phrases:  []string{"relay refused: this relay user exceeded a limit", "registrations (1)"},
+		distinct: "registrations (1)"},
+	{name: "superseded", state: rsRegistrationFail,
+		phrases:  []string{"superseded by another registration under the same identity"},
+		distinct: "superseded by another registration under the same identity"},
+	{name: "address mismatch", state: rsRegistrationFail,
+		phrases:  []string{"must match"},
+		distinct: "must match"},
+	{name: "invalid value", state: rsRegistering, waiting: true,
+		phrases:  []string{"relay unreachable", "protocol error (user)"},
+		distinct: "protocol error (user)"},
 }
 
 // TestRelayRegistrationFailureDetails checks REQ-broker-discovery-022: for each
 // reason a registration fails, the state and a separate, distinguishable detail
-// appear in list_brokers and in the Relays table of peers service status. A
-// Broker refuses more than four registering relays, so each case runs alone.
+// appear in list_brokers and in the Relays table of peers service status, and
+// while the Broker waits the detail states until when. A Broker refuses more
+// than four registering relays, so each case runs alone.
 func TestRelayRegistrationFailureDetails(t *testing.T) {
 	t.Parallel()
 
-	cases := []rsDetailCase{
-		{name: "unreachable", state: rsRegistering, detail: rsDetailPhrases[0]},
-		{name: "unverified", state: rsRegistering, detail: rsDetailPhrases[1]},
-		{name: "rejected", state: rsRegistrationFail, detail: rsDetailPhrases[2]},
-		{name: "limited", state: rsRegistering, detail: rsDetailPhrases[3]},
-		{name: "superseded", state: rsRegistrationFail, detail: rsDetailPhrases[4]},
-	}
-	for _, tc := range cases {
+	for _, tc := range rsDetailCases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -154,11 +186,21 @@ func rsRunRegistrationCase(t *testing.T, tc rsDetailCase) {
 	hostA := c.Node("hostA")
 	apiKey := rsUnissuedKey("z")
 	address := net.JoinHostPort(c.Addr("relay1", "net"), "39995")
+	phrases := append([]string(nil), tc.phrases...)
 	var faulty *harness.FaultyRelay
+	supersede := false
+	linkProfile := ""
 
 	switch tc.name {
 	case "unreachable":
 		// No listener on that port.
+	case "not version 2":
+		faulty = rsScriptedRelay(t, c, "relay1", "39994", "")
+		faulty.RefuseEndpoint(t, "all", harness.FaultyRefusal{
+			Code:      string(relayproto.CodeUnsupportedVersion),
+			Supported: []int{3},
+		})
+		address = faulty.Addr()
 	case "unverified":
 		secondCA, err := node.NewTestCA()
 		if err != nil {
@@ -174,10 +216,36 @@ func rsRunRegistrationCase(t *testing.T, tc rsDetailCase) {
 			KeyPEM:  leaf.KeyPEM,
 		})
 		address = f.Addr()
-	case "rejected":
+	case "self-signed":
+		relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{Mode: harness.RelayModeSelfSigned})
+		address = relay.Address()
+	case "key unknown":
 		relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
 		address = relay.Address()
-	case "limited":
+	case "key revoked":
+		relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
+		relay.AddUser(t, "alice")
+		key, id := relay.IssueKey(t, "alice")
+		if res := relay.Command(t, "key", "revoke", id); res.ExitCode != 0 {
+			t.Fatalf("peers relay key revoke exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+		address = relay.Address()
+		apiKey = key
+	case "user disabled":
+		relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{})
+		relay.AddUser(t, "alice")
+		key, _ := relay.IssueKey(t, "alice")
+		if res := relay.Command(t, "user", "disable", "alice"); res.ExitCode != 0 {
+			t.Fatalf("peers relay user disable exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+		address = relay.Address()
+		apiKey = key
+	case "limit":
+		// The relay answers user_limit throughout the wait because the Broker's
+		// 30-second reconnect waits keep its retries below the relay's per-key
+		// rate, which is derived from the user's registration limit; a faster
+		// retry loop exhausts it, after which the relay answers rate_limited,
+		// whose text names no limit.
 		relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{
 			ConfigYAML: "user_limits:\n  alice:\n    registrations: 1\n",
 		})
@@ -192,35 +260,61 @@ func rsRunRegistrationCase(t *testing.T, tc rsDetailCase) {
 		rsWaitRegistered(t, relay, 1)
 		address = relay.Address()
 		apiKey = key
+		linkProfile = "link:\n  reconnect_min: 30s\n  reconnect_max: 30s\n  reconnect_grace: 30s\n"
 	case "superseded":
-		leaf, err := ca.Issue(node.LeafOptions{Hosts: []string{c.Addr("relay1", "net")}})
-		if err != nil {
-			t.Fatalf("issuing the faulty relay certificate: %v", err)
-		}
-		faulty = c.StartFaultyRelay(t, "relay1", harness.FaultyRelaySpec{
-			Listen:  net.JoinHostPort(c.Addr("relay1", "net"), "39996"),
-			CertPEM: leaf.CertPEM,
-			KeyPEM:  leaf.KeyPEM,
-		})
+		faulty = rsScriptedRelay(t, c, "relay1", "39996", "")
+		address = faulty.Addr()
+		supersede = true
+	case "address mismatch":
+		stated := net.JoinHostPort(c.Addr("relay1", "net"), "39993")
+		faulty = rsScriptedRelay(t, c, "relay1", "39992", stated)
+		address = faulty.Addr()
+		phrases = append(phrases, stated, address)
+	case "invalid value":
+		faulty = rsScriptedRelay(t, c, "relay1", "39990", "")
+		faulty.StateValues(t, harness.FaultyValues{User: "bad\nuser"})
 		address = faulty.Addr()
 	}
 
-	rsStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: address, APIKey: apiKey, Register: true})))
-	if faulty != nil {
+	parts := []string{harness.FastTimers}
+	if linkProfile != "" {
+		parts = append(parts, linkProfile)
+	}
+	parts = append(parts, harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: address, APIKey: apiKey, Register: true}))
+	rsStartBroker(t, hostA, harness.ConfigYAML(parts...))
+	if supersede {
 		rsSupersede(t, faulty, c, hostA)
 	}
 
 	op := rsOperator(t, hostA)
 	defer op.End(t)
-	rsWaitRelay(t, op, "r", tc.state, tc.detail)
-	rsWaitStatusRelay(t, hostA, "r", tc.state, tc.detail)
-	rsAssertDetailOnly(t, op, hostA, "r", tc.detail)
+	rsWaitRelay(t, op, "r", tc.state, tc.distinct)
+	rsWaitStatusRelay(t, hostA, "r", tc.state, tc.distinct)
+	rsAssertDetailOnly(t, op, hostA, "r", tc, phrases)
 }
 
-// rsAssertDetailOnly checks that the relay's detail states phrase and none of
-// the other cases' phrases, in both outputs.
-func rsAssertDetailOnly(t *testing.T, session *harness.Session, host *harness.Node, name, phrase string) {
+// rsScriptedRelay starts a scripted relay on nodeName at port presenting a
+// cluster certificate for the node's address; a non-empty stated address is the
+// canonical address it reports in place of its own.
+func rsScriptedRelay(t *testing.T, c *harness.Cluster, nodeName, port, stated string) *harness.FaultyRelay {
+	t.Helper()
+	leaf, err := c.CA(t).Issue(node.LeafOptions{Hosts: []string{c.Addr(nodeName, "net")}})
+	if err != nil {
+		t.Fatalf("issuing the scripted relay certificate on %s: %v", nodeName, err)
+	}
+	return c.StartFaultyRelay(t, nodeName, harness.FaultyRelaySpec{
+		Listen:  net.JoinHostPort(c.Addr(nodeName, "net"), port),
+		Address: stated,
+		CertPEM: leaf.CertPEM,
+		KeyPEM:  leaf.KeyPEM,
+	})
+}
+
+// rsAssertDetailOnly checks that the relay's detail states every phrase of the
+// case and none of the other cases' distinguishing phrases, in both outputs, and
+// while the Broker waits, until when it waits.
+func rsAssertDetailOnly(t *testing.T, session *harness.Session, host *harness.Node, name string, tc rsDetailCase, phrases []string) {
 	t.Helper()
 	r := session.Call(t, "list_brokers", nil)
 	r.MustOK(t)
@@ -234,27 +328,86 @@ func rsAssertDetailOnly(t *testing.T, session *harness.Session, host *harness.No
 			detail = relay.Detail
 		}
 	}
-	if !strings.Contains(detail, phrase) {
-		t.Fatalf("list_brokers detail is %q, want it to state %q", detail, phrase)
-	}
-	for _, other := range rsDetailPhrases {
-		if other != phrase && strings.Contains(detail, other) {
-			t.Fatalf("list_brokers detail %q also reads as %q", detail, other)
-		}
-	}
+	rsAssertDetailPhrases(t, "list_brokers detail", detail, tc, phrases)
 	relays, err := rsStatusRelays(t, host)
 	if err != nil {
 		t.Fatalf("%v", err)
 	}
-	statusDetail := relays[name].Detail
-	if !strings.Contains(statusDetail, phrase) {
-		t.Fatalf("peers service status detail is %q, want it to state %q", statusDetail, phrase)
+	rsAssertDetailPhrases(t, "peers service status detail", relays[name].Detail, tc, phrases)
+	if tc.waiting {
+		rsWaitWaiting(t, session, host, name)
 	}
-	for _, other := range rsDetailPhrases {
-		if other != phrase && strings.Contains(statusDetail, other) {
-			t.Fatalf("peers service status detail %q also reads as %q", statusDetail, other)
+}
+
+// rsAssertDetailPhrases checks that detail states every phrase and none of the
+// other cases' distinguishing phrases.
+func rsAssertDetailPhrases(t *testing.T, what, detail string, tc rsDetailCase, phrases []string) {
+	t.Helper()
+	for _, phrase := range phrases {
+		if !strings.Contains(detail, phrase) {
+			t.Fatalf("%s is %q, want it to state %q", what, detail, phrase)
 		}
 	}
+	for _, other := range rsDetailCases {
+		if other.name == tc.name {
+			continue
+		}
+		if strings.Contains(detail, other.distinct) {
+			t.Fatalf("%s %q also reads as %s (%q)", what, detail, other.name, other.distinct)
+		}
+	}
+}
+
+// rsWaitWaiting waits until both outputs state when the next attempt is, and
+// that time parses and is not in the past beyond the poll bound.
+func rsWaitWaiting(t *testing.T, session *harness.Session, host *harness.Node, name string) {
+	t.Helper()
+	harness.EventuallyPoll(t, harness.EventTimeout, "the relay detail states when the next attempt is", func(deadline time.Time) (bool, string) {
+		out, err := rsListBrokers(t, session, deadline)
+		if err != nil {
+			return false, err.Error()
+		}
+		var detail string
+		for _, relay := range out.Relays {
+			if relay.Name == name {
+				detail = relay.Detail
+			}
+		}
+		if err := rsCheckNextAttempt(detail); err != nil {
+			return false, "list_brokers detail: " + err.Error()
+		}
+		relays, statusErr := rsStatusRelays(t, host)
+		if statusErr != nil {
+			return false, statusErr.Error()
+		}
+		if err := rsCheckNextAttempt(relays[name].Detail); err != nil {
+			return false, "peers service status detail: " + err.Error()
+		}
+		return true, ""
+	})
+}
+
+// rsCheckNextAttempt checks that detail states a next attempt time that parses
+// as RFC3339 and is not before the poll time minus the poll bound.
+func rsCheckNextAttempt(detail string) error {
+	const marker = "next attempt at "
+	at := strings.Index(detail, marker)
+	if at < 0 {
+		return fmt.Errorf("detail is %q, want %q", detail, marker)
+	}
+	rest := strings.TrimSpace(detail[at+len(marker):])
+	fields := strings.Fields(rest)
+	if len(fields) == 0 {
+		return fmt.Errorf("detail is %q, want a time after %q", detail, marker)
+	}
+	next, err := time.Parse(time.RFC3339, fields[0])
+	if err != nil {
+		return fmt.Errorf("detail states %q after %q, which is not a time: %v", fields[0], marker, err)
+	}
+	if next.Before(time.Now().Add(-harness.EventTimeout)) {
+		return fmt.Errorf("detail states the next attempt at %s, in the past by more than %s", next.Format(time.RFC3339), harness.EventTimeout)
+	}
+	return nil
 }
 
 func rsUnissuedKey(letter string) string {
@@ -354,7 +507,7 @@ func rsWaitState(t *testing.T, session *harness.Session, name, state string) {
 
 // rsWaitRelay waits until list_brokers shows the named relay in state with a
 // detail containing detail (when non-empty).
-func rsWaitRelay(t *testing.T, session *harness.Session, name, state, detail string) {
+func rsWaitRelay(t *testing.T, session *harness.Session, name, state string, details ...string) {
 	t.Helper()
 	harness.EventuallyPoll(t, harness.EventTimeout, "relay "+name+" is "+state, func(deadline time.Time) (bool, string) {
 		out, err := rsListBrokers(t, session, deadline)
@@ -368,8 +521,10 @@ func rsWaitRelay(t *testing.T, session *harness.Session, name, state, detail str
 			if relay.State != state {
 				return false, fmt.Sprintf("state is %q (%s), want %q", relay.State, relay.Detail, state)
 			}
-			if detail != "" && !strings.Contains(relay.Detail, detail) {
-				return false, fmt.Sprintf("detail is %q, want it to state %q", relay.Detail, detail)
+			for _, want := range details {
+				if !strings.Contains(relay.Detail, want) {
+					return false, fmt.Sprintf("detail is %q, want it to state %q", relay.Detail, want)
+				}
 			}
 			return true, ""
 		}
@@ -407,7 +562,7 @@ func rsWaitStatusState(t *testing.T, host *harness.Node, name, state string) {
 	rsWaitStatusRelay(t, host, name, state, "")
 }
 
-func rsWaitStatusRelay(t *testing.T, host *harness.Node, name, state, detail string) {
+func rsWaitStatusRelay(t *testing.T, host *harness.Node, name, state string, details ...string) {
 	t.Helper()
 	harness.Eventually(t, harness.EventTimeout, "peers service status shows "+name+" as "+state, func() (bool, string) {
 		relays, err := rsStatusRelays(t, host)
@@ -421,8 +576,10 @@ func rsWaitStatusRelay(t *testing.T, host *harness.Node, name, state, detail str
 		if got.State != state {
 			return false, fmt.Sprintf("state is %q (%s), want %q", got.State, got.Detail, state)
 		}
-		if detail != "" && !strings.Contains(got.Detail, detail) {
-			return false, fmt.Sprintf("detail is %q, want it to state %q", got.Detail, detail)
+		for _, want := range details {
+			if !strings.Contains(got.Detail, want) {
+				return false, fmt.Sprintf("detail is %q, want it to state %q", got.Detail, want)
+			}
 		}
 		return true, ""
 	})

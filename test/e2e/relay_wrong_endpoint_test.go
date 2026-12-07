@@ -242,7 +242,7 @@ func rweWaitDialAttempts(t *testing.T, faulty *harness.FaultyRelay, id string, s
 	harness.Eventually(t, harness.EventTimeout, "the dialer keeps reaching the relay", func() (bool, string) {
 		attempts = attempts[:0]
 		for _, leg := range faulty.Legs(t) {
-			if leg.Kind == "dial" && leg.RendezvousID == id && leg.At.After(since) {
+			if leg.Kind == "dials" && leg.RendezvousID == id && leg.At.After(since) {
 				attempts = append(attempts, leg.At)
 			}
 		}
@@ -375,7 +375,7 @@ func rweWaitBrokerListNotConnected(t *testing.T, host *harness.Node, alias strin
 
 func rweWaitBrokerListDetail(t *testing.T, host *harness.Node, alias, want string) {
 	t.Helper()
-	harness.Eventually(t, harness.EventTimeout, "peers broker list states the wrong endpoint for "+alias, func() (bool, string) {
+	harness.Eventually(t, harness.EventTimeout, "peers broker list states \""+want+"\" for "+alias, func() (bool, string) {
 		res := host.Exec(t, []string{"/usr/local/bin/peers", "broker", "list"}, nil)
 		if res.ExitCode != 0 {
 			return false, fmt.Sprintf("peers broker list exited %d: %s", res.ExitCode, res.Stderr)

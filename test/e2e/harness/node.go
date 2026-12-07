@@ -376,6 +376,7 @@ type backend interface {
 	startTestAdapter(t testing.TB) *TestAdapter
 	exec(t testing.TB, argv []string, env map[string]string) ExecResult
 	execWithin(t testing.TB, argv []string, env map[string]string, timeout time.Duration) ExecResult
+	terminalRun(t testing.TB, spec TerminalRunSpec) TerminalRunResult
 	oracle() *OracleClient
 	freeAddr(t testing.TB) string
 	accountHome() string
@@ -456,6 +457,40 @@ func (n *Node) Exec(t testing.TB, argv []string, env map[string]string) ExecResu
 func (n *Node) ExecTimeout(t testing.TB, argv []string, env map[string]string, timeout time.Duration) ExecResult {
 	t.Helper()
 	return n.impl.execWithin(t, argv, env, timeout)
+}
+
+// TerminalRunSpec describes one peers command run on a pseudo-terminal.
+type TerminalRunSpec struct {
+	// Args follow the peers binary on the command line.
+	Args []string
+	// Prompt, when non-empty, is waited for in standard error before Lines.
+	Prompt string
+	// Lines are written to the terminal's input before the input is closed.
+	Lines []string
+	// Workdir is the working directory; empty uses the account home.
+	Workdir string
+	// Env adds to or overrides the node's base environment.
+	Env map[string]string
+	// Timeout bounds the run; zero uses EventTimeout.
+	Timeout time.Duration
+}
+
+// TerminalRunResult is the terminal's output and the command's exit code.
+type TerminalRunResult struct {
+	// ExitCode is the command's exit code; -1 when a signal ended it.
+	ExitCode int
+	// Output is every line the terminal showed.
+	Output string
+	// Stderr is the command's standard error, separate from the terminal.
+	Stderr string
+}
+
+// TerminalRun runs one peers command on a pseudo-terminal as the node's
+// account, writes spec.Lines to its input, closes the input, and waits for it
+// to exit.
+func (n *Node) TerminalRun(t testing.TB, spec TerminalRunSpec) TerminalRunResult {
+	t.Helper()
+	return n.impl.terminalRun(t, spec)
 }
 
 // Oracle returns a client for the local socket of the node's Broker.

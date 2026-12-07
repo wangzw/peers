@@ -24,6 +24,22 @@ type RelayDialerSpec struct {
 	Hold int
 	// Timeout bounds one hello-mode run; zero uses 20 seconds.
 	Timeout time.Duration
+	// NoRedial stops a hold loop after its connection closes.
+	NoRedial bool
+	// Stagger delays each hold loop's first dial by its index times this value.
+	Stagger time.Duration
+}
+
+// RelayDialerConn is one connection a hold-mode dialer opened and how it ended.
+type RelayDialerConn struct {
+	// ID names the connection within the dialer.
+	ID string
+	// OpenedAt is when the relay joined the dial.
+	OpenedAt time.Time
+	// ClosedAt is when the connection ended; zero while it is open.
+	ClosedAt time.Time
+	// CloseReason is the error that ended the connection.
+	CloseReason string
 }
 
 // RelayDialerStatus reports what the test relay dialer holds.
@@ -38,6 +54,9 @@ type RelayDialerStatus struct {
 	Done bool
 	// Error is the failure hello mode ended with, if any.
 	Error string
+	// Conns are the connections hold mode opened, in open order; the oldest
+	// closed records beyond a fixed limit are dropped and every open one is kept.
+	Conns []RelayDialerConn
 }
 
 // RelayDialerStart starts the test relay dialer on node.
@@ -51,6 +70,8 @@ func (c *Cluster) RelayDialerStart(t testing.TB, node string, spec RelayDialerSp
 		Mode:      spec.Mode,
 		Hold:      spec.Hold,
 		TimeoutMS: spec.Timeout.Milliseconds(),
+		NoRedial:  spec.NoRedial,
+		StaggerMS: spec.Stagger.Milliseconds(),
 	})
 	if err != nil {
 		t.Fatalf("harness: node %s: starting the relay dialer: %v", node, err)
@@ -64,12 +85,17 @@ func (c *Cluster) RelayDialerStatus(t testing.TB, node string) RelayDialerStatus
 	if err != nil {
 		t.Fatalf("harness: node %s: reading the relay dialer status: %v", node, err)
 	}
+	conns := make([]RelayDialerConn, 0, len(res.Conns))
+	for _, conn := range res.Conns {
+		conns = append(conns, RelayDialerConn{ID: conn.ID, OpenedAt: conn.OpenedAt, ClosedAt: conn.ClosedAt, CloseReason: conn.CloseReason})
+	}
 	return RelayDialerStatus{
 		Open:        res.Open,
 		Reject:      res.Reject,
 		Fingerprint: res.Fingerprint,
 		Done:        res.Done,
 		Error:       res.Error,
+		Conns:       conns,
 	}
 }
 

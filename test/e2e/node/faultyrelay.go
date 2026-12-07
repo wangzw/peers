@@ -94,6 +94,8 @@ type FaultyRelayLeg struct {
 	APIKey string
 	// RendezvousID is the id a registration or dial named.
 	RendezvousID string
+	// DeclineReason is the reason a target's decline stated.
+	DeclineReason string
 	// Answer is the status and code, closed, or closed at accept.
 	Answer string
 }
@@ -125,6 +127,7 @@ type FaultyRelay struct {
 	values        FaultyValues
 	freshTags     bool
 	closeAtAccept bool
+	answerDials   bool
 	tamper        int64
 	seenKeys      map[string]bool
 	invalidKeys   map[string]relayproto.Code
@@ -133,13 +136,14 @@ type FaultyRelay struct {
 }
 
 type faultyLeg struct {
-	at           time.Time
-	remote       string
-	kind         string
-	apiKey       string
-	rendezvousID string
-	answer       string
-	logged       bool
+	at            time.Time
+	remote        string
+	kind          string
+	apiKey        string
+	rendezvousID  string
+	declineReason string
+	answer        string
+	logged        bool
 }
 
 type faultyRegistration struct {
@@ -421,15 +425,15 @@ func (f *FaultyRelay) logLeg(leg *faultyLeg) {
 		return
 	}
 	leg.logged = true
-	record := FaultyRelayLeg{At: leg.at, Remote: leg.remote, Kind: leg.kind, APIKey: leg.apiKey, RendezvousID: leg.rendezvousID, Answer: leg.answer}
+	record := FaultyRelayLeg{At: leg.at, Remote: leg.remote, Kind: leg.kind, APIKey: leg.apiKey, RendezvousID: leg.rendezvousID, DeclineReason: leg.declineReason, Answer: leg.answer}
 	f.mu.Unlock()
 	if f.logFile == nil {
 		return
 	}
 	f.logMu.Lock()
 	defer f.logMu.Unlock()
-	_, _ = fmt.Fprintf(f.logFile, "time=%s remote=%s kind=%s api_key=%s rendezvous_id=%s answer=%s\n",
-		record.At.UTC().Format(faultyLegLogTime), record.Remote, record.Kind, record.APIKey, record.RendezvousID, record.Answer)
+	_, _ = fmt.Fprintf(f.logFile, "time=%s remote=%s kind=%s api_key=%s rendezvous_id=%s decline_reason=%s answer=%s\n",
+		record.At.UTC().Format(faultyLegLogTime), record.Remote, record.Kind, record.APIKey, record.RendezvousID, record.DeclineReason, record.Answer)
 }
 
 // Legs lists every request and data connection in arrival order.
@@ -438,7 +442,7 @@ func (f *FaultyRelay) Legs() []FaultyRelayLeg {
 	defer f.mu.Unlock()
 	legs := make([]FaultyRelayLeg, 0, len(f.legs))
 	for _, leg := range f.legs {
-		legs = append(legs, FaultyRelayLeg{At: leg.at, Remote: leg.remote, Kind: leg.kind, APIKey: leg.apiKey, RendezvousID: leg.rendezvousID, Answer: leg.answer})
+		legs = append(legs, FaultyRelayLeg{At: leg.at, Remote: leg.remote, Kind: leg.kind, APIKey: leg.apiKey, RendezvousID: leg.rendezvousID, DeclineReason: leg.declineReason, Answer: leg.answer})
 	}
 	return legs
 }
@@ -531,6 +535,14 @@ func (f *FaultyRelay) applyRules(w http.ResponseWriter, r *http.Request, name st
 	}
 	f.mu.Unlock()
 	if hasRefusal {
+		// A refused dial never reaches serveDials, so read its rendezvous id here
+		// for the leg's record; the body is consumed only on this return path.
+		if name == "dials" {
+			var req relayproto.DialRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+				f.setLegIdentity(leg, "", req.RendezvousID)
+			}
+		}
 		f.writeRefusal(w, leg, refusal)
 		return true
 	}
@@ -860,6 +872,30 @@ func (f *FaultyRelay) serveDials(w http.ResponseWriter, r *http.Request, leg *fa
 	f.setLegIdentity(leg, key, req.RendezvousID)
 
 	f.mu.Lock()
+	answerDials := f.answerDials
+	f.mu.Unlock()
+	if answerDials {
+		// Answer the dial at once with the current endpoints and never notify the
+		// target, so a dialer that supports none of them sees a 200 answer rather
+		// than the target's decline.
+		var raw [16]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			f.writeError(w, leg, http.StatusInternalServerError, relayproto.ErrorObject{Code: relayproto.CodeBadRequest})
+			return
+		}
+		dialID := base64.RawURLEncoding.EncodeToString(raw[:])
+		token := f.newToken(&faultyDial{raw: raw}, "dial")
+		f.writeJSON(w, leg, http.StatusOK, relayproto.DialResponse{
+			DialID:      dialID,
+			Token:       token,
+			ExpiresInMS: int64(faultyTokenLifetime / time.Millisecond),
+			Endpoints:   f.currentEndpoints(),
+			Address:     f.effectiveAddress(),
+		}, false)
+		return
+	}
+
+	f.mu.Lock()
 	targetID := req.RendezvousID
 	if mapped, ok := f.joinTo[targetID]; ok {
 		targetID = mapped
@@ -1011,6 +1047,14 @@ func (f *FaultyRelay) serveDecline(w http.ResponseWriter, r *http.Request, leg *
 	}
 	dial.finished = true
 	dial.mu.Unlock()
+	// Record the reason the target's decline stated, which the dialer must
+	// distinguish from its own refusal.
+	var decline relayproto.DeclineRequest
+	if err := json.NewDecoder(r.Body).Decode(&decline); err == nil {
+		f.mu.Lock()
+		leg.declineReason = string(decline.Reason)
+		f.mu.Unlock()
+	}
 	f.removeDial(id)
 	dial.result <- faultyOutcomeDeclined
 	w.Header().Set("Cache-Control", "no-store")
@@ -1402,6 +1446,14 @@ func (f *FaultyRelay) FreshDialerTags(on bool) {
 func (f *FaultyRelay) CloseAtAccept(on bool) {
 	f.mu.Lock()
 	f.closeAtAccept = on
+	f.mu.Unlock()
+}
+
+// AnswerDials makes every later dial be answered 200 with the current endpoints
+// at once, without notifying the target, when on.
+func (f *FaultyRelay) AnswerDials(on bool) {
+	f.mu.Lock()
+	f.answerDials = on
 	f.mu.Unlock()
 }
 

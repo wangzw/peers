@@ -33,3 +33,14 @@ func Open() (master, slave *os.File, err error) {
 	}
 	return master, slave, nil
 }
+
+// EchoEnabled reports whether the terminal with file descriptor fd echoes
+// input. The settings are those of the pseudo-terminal pair, so the master's
+// descriptor reports what a process reading the slave sees.
+func EchoEnabled(fd int) (bool, error) {
+	termios, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	if err != nil {
+		return false, fmt.Errorf("read the terminal settings: %w", err)
+	}
+	return termios.Lflag&unix.ECHO != 0, nil
+}

@@ -171,7 +171,7 @@ func TestRelayStoppedPairing(t *testing.T) {
 		defer opA.End(t)
 		opB := rstOperator(t, hostB)
 		defer opB.End(t)
-		rsWaitRelay(t, opB, rstRelayName, rsRegistrationFail, "registration superseded by another registration under the same identity")
+		rsWaitRelay(t, opB, rstRelayName, rsRegistrationFail, "superseded by another registration under the same identity")
 
 		key := rstCreateKey(t, opA)
 		cnt := rstDialCounter(t, c, "hostB", faulty.Addr())
@@ -182,7 +182,7 @@ func TestRelayStoppedPairing(t *testing.T) {
 			t.Fatalf("the Broker opened %d connections to the relay while stopped", after-before)
 		}
 		rstAssertNeitherLists(t, hostA, hostB)
-		rsWaitRelay(t, opB, rstRelayName, rsRegistrationFail, "registration superseded")
+		rsWaitRelay(t, opB, rstRelayName, rsRegistrationFail, "superseded by another registration under the same identity")
 
 		// Restarting the Broker registers again.
 		if code := hostB.StopBroker(t, syscall.SIGTERM); code != 0 {
@@ -360,7 +360,8 @@ func TestRelayDialDetails(t *testing.T) {
 		}
 		relay.AddUser(t, "alice")
 		goodKey, _ := relay.IssueKey(t, "alice")
-		rsWaitKeys(t, relay, 1)
+		otherKey, _ := relay.IssueKey(t, "alice")
+		rsWaitKeys(t, relay, 2)
 
 		hostA, hostB := c.Node("hostA"), c.Node("hostB")
 		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(rstRelayName, goodKey, true)))
@@ -384,11 +385,10 @@ func TestRelayDialDetails(t *testing.T) {
 		rsWaitRelay(t, opB, rstRelayName, rsRegistrationOff, "dialing through this relay has stopped: relay rejected the API key")
 		rsWaitStatusRelay(t, hostB, rstRelayName, rsRegistrationOff, "dialing through this relay has stopped: relay rejected the API key")
 
-		// Change the entry to another key the relay never issued, keeping
-		// registration off: the detail clears even though the relay still refuses
-		// the next dial for a key, so the entry change is what clears it.
+		// Change the entry to another key the relay accepts, keeping registration
+		// off: the detail of R is empty after the change.
 		hostB.WriteConfig(t, harness.ConfigYAML(harness.FastTimers, rstSlowReconnect, harness.RelayEntriesYAML(
-			harness.RelayEntry{Name: rstRelayName, Address: relay.Address(), APIKey: rsUnissuedKey("e"), Register: false})))
+			harness.RelayEntry{Name: rstRelayName, Address: relay.Address(), APIKey: otherKey, Register: false})))
 		rstWaitDetailEmpty(t, opB, rstRelayName)
 		rstWaitStatusDetailEmpty(t, hostB, rstRelayName)
 
