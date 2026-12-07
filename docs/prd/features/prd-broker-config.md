@@ -475,6 +475,14 @@ For each relay entry whose relay answered the Broker, the Relays table of `peers
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_usage_test.go` `TestRelayUsageInStatus`
 
+### REQ-broker-config-137
+
+When a relay refuses a dial from a Broker of one relay user to a Broker registered there under a different relay user, because the target's relay user is at its limit, the relay MUST report the refusal on the target Broker's relay registration, at most once a minute for each limit, and the target Broker's `peers service status` MUST show, below the Relays table, a line naming the relay that states that a dial to this Broker was refused, when, and which limit refused it. A dial between two Brokers of the same relay user is refused to the dialer and is not reported to the target. The line MUST stay for one hour after the latest refusal the relay reported, while the Broker runs and the relay's entry is unchanged, and MUST NOT be shown after that hour.
+
+- **Acceptance**: At a relay where relay user U's limit on relayed connections is 1, Broker A registers with a key of U, and Broker B, holding a key of relay user V, pairs with A through the relay and keeps the relayed link, so U is at its limit; A's `peers service status` shows no line for the relay below the Relays table. Broker C, holding a key of relay user W, dials A through the relay and is refused: A's `peers service status` then shows below the Relays table one line for the relay stating that a dial to this Broker was refused, a time no earlier than C's dial and no later than the moment the line is read, and the limit on relayed connections, while neither B's nor C's shows such a line, and the `relays` item of `list_brokers` keeps its fields. The line is still shown one hour after the report and is gone one second later; a report within that hour replaces the time and starts the hour again.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_dial_refused_test.go` `TestRelayDialRefusedNotice`; the hour by `TestDialRefusedNoticeKeptForOneHour` in `internal/relayclient/records_acceptance_test.go`, and the relay's report at most once a minute by `TestDialRefusedNotifiesRegistrationOncePerMinute` in `relayserver/dials_test.go`
+
 ### REQ-broker-config-049
 
 When installation, upgrade or uninstallation fails, the output MUST state the specific reason, and MUST NOT say only that it cannot connect or did not start.
