@@ -291,6 +291,107 @@ func TestDialRefusedSetsNoticeAndRateLimitsWarn(t *testing.T) {
 	})
 }
 
+// TestDialRefusedNoticeKeptForOneHour checks that a dial_refused notice names
+// the event's time, stays for exactly one hour after the latest refusal, and
+// starts that hour again at a second refusal within it (REQ-broker-config-137).
+func TestDialRefusedNoticeKeptForOneHour(t *testing.T) {
+	// A long heartbeat keeps the client's three-heartbeat silence window well
+	// past the advance the second case makes, so its second refusal lands on
+	// the first stream.
+	newNoticeClient := func(t *testing.T, clk *fakeClock) (*relaytest.Relay, *Client) {
+		t.Helper()
+		r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
+			HeartbeatInterval:   60 * time.Second,
+			RegistrationTimeout: 10 * time.Minute,
+		}})
+		entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+		c := newClientFor(t, entry, r.RootCAs(), relaytest.NewIdentity(t), fastSettings(), clk, nil)
+		registerOnce(t, c)
+		return r, c
+	}
+	refuse := func(t *testing.T, r *relaytest.Relay) {
+		t.Helper()
+		if !r.InjectEvent(relayproto.EventDialRefused, relayproto.DialRefused{
+			Limit: relayproto.LimitRelayedConnections, DialerTag: strings.Repeat("A", 22),
+		}) {
+			t.Fatalf("no open stream to inject dial_refused on")
+		}
+	}
+	// notice returns the single relay's notice; a record count other than one
+	// fails rather than reading as an empty notice.
+	notice := func(t *testing.T, c *Client) string {
+		t.Helper()
+		st := c.States()
+		if len(st) != 1 {
+			t.Fatalf("States() returned %d records, want 1", len(st))
+		}
+		return st[0].Notice
+	}
+
+	t.Run("the hour runs from the refusal", func(t *testing.T) {
+		clk := newFakeClock()
+		r, c := newNoticeClient(t, clk)
+		at := clk.Now()
+		want := noticeText(at, relayproto.LimitRelayedConnections)
+		refuse(t, r)
+		waitFor(t, 3*time.Second, "the notice", func() bool { return notice(t, c) == want })
+
+		// A heartbeat a minute after the refusal makes the record's latest
+		// event newer than the refusal; the hour must still run from the
+		// refusal, not from that later event.
+		clk.Advance(time.Minute)
+		beat := clk.Now()
+		rec := c.find(r.Addr())
+		// The event's time must be UTC: the protocol decoder rejects an offset.
+		if !r.InjectEvent(relayproto.EventHeartbeat, relayproto.Heartbeat{Time: beat.UTC()}) {
+			t.Fatalf("no open stream to inject the heartbeat on")
+		}
+		waitFor(t, 3*time.Second, "the heartbeat to become the latest event", func() bool {
+			rec.mu.Lock()
+			defer rec.mu.Unlock()
+			return rec.lastEvent.Equal(beat)
+		})
+
+		clk.Advance(time.Hour - time.Minute)
+		if got := notice(t, c); got != want {
+			t.Fatalf("notice one hour after the refusal = %q, want %q", got, want)
+		}
+		clk.Advance(time.Second)
+		if got := notice(t, c); got != "" {
+			t.Fatalf("notice one second past the hour = %q, want empty", got)
+		}
+	})
+
+	t.Run("a second refusal restarts the hour", func(t *testing.T) {
+		clk := newFakeClock()
+		r, c := newNoticeClient(t, clk)
+		first := clk.Now()
+		refuse(t, r)
+		waitFor(t, 3*time.Second, "the first notice", func() bool {
+			return notice(t, c) == noticeText(first, relayproto.LimitRelayedConnections)
+		})
+
+		// Stay inside the silence window so the first stream carries the
+		// second refusal.
+		clk.Advance(90 * time.Second)
+		second := clk.Now()
+		refuse(t, r)
+		want := noticeText(second, relayproto.LimitRelayedConnections)
+		waitFor(t, 3*time.Second, "the second notice", func() bool { return notice(t, c) == want })
+
+		// One hour after the second refusal is past one hour after the first,
+		// so a notice still shown here restarted with the second.
+		clk.Advance(time.Hour)
+		if got := notice(t, c); got != want {
+			t.Fatalf("notice one hour after the second refusal = %q, want %q", got, want)
+		}
+		clk.Advance(time.Second)
+		if got := notice(t, c); got != "" {
+			t.Fatalf("notice one second past the second hour = %q, want empty", got)
+		}
+	})
+}
+
 // TestReconfigureChangedEntryResumesHalted checks that a changed entry resumes a
 // halted record.
 func TestReconfigureChangedEntryResumesHalted(t *testing.T) {
