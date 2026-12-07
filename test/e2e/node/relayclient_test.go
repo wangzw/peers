@@ -781,6 +781,41 @@ func TestRelayClientRefusedReportsSupported(t *testing.T) {
 	}
 }
 
+// TestRelayClientRefusedReportsDetailAndClose checks that a refusal's detail
+// reaches the answer and that the answer states the connection closes after it.
+func TestRelayClientRefusedReportsDetailAndClose(t *testing.T) {
+	relay := startRelayClientTestRelay(t)
+	if err := relay.Refuse("registrations", FaultyRefusal{
+		Code:   string(relayproto.CodeBadRegistration),
+		Detail: relayproto.DetailSignature,
+	}); err != nil {
+		t.Fatalf("node: setting the refusal: %v", err)
+	}
+	agent := newRelayAgent(t)
+	if _, err := agent.RelayClientIdentity("detail"); err != nil {
+		t.Fatalf("node: creating the identity: %v", err)
+	}
+	result, err := agent.RelayClientOpen(RelayClientOpenSpec{
+		Identity: "detail",
+		Addr:     relay.Addr(),
+		Kind:     "register",
+		APIKey:   relayClientTestAPIKey,
+		Bound:    5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("node: opening the registration leg: %v", err)
+	}
+	if result.Answer.Kind != "refused" {
+		t.Fatalf("node: answer = %+v, want refused", result.Answer)
+	}
+	if result.Answer.Detail != relayproto.DetailSignature {
+		t.Errorf("node: detail = %q, want the refusal's detail %q", result.Answer.Detail, relayproto.DetailSignature)
+	}
+	if !result.Answer.Close {
+		t.Error("node: the answer does not state that the connection closes after it")
+	}
+}
+
 // TestRelayClientUpgradeRefused checks that an error answer to the data
 // connection's upgrade is reported as refused with its status.
 func TestRelayClientUpgradeRefused(t *testing.T) {
