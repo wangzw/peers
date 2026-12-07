@@ -34,6 +34,7 @@ func captureStderr(t *testing.T, f func()) string {
 // TestRunNilLoggerStartupFailure checks that the default run log writes one
 // runlog record with event startup_failed and the error's text.
 func TestRunNilLoggerStartupFailure(t *testing.T) {
+	requireUserLevel(t)
 	stubRelayMemory(t)
 	dir := t.TempDir()
 	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))

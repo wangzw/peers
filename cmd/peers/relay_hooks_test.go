@@ -285,17 +285,24 @@ func TestRelayServiceHooksV1StatusFiles(t *testing.T) {
 	}
 
 	// A record owned by this account is refused, because a relay holding or
-	// serving at the system level writes it as root.
+	// serving at the system level writes it as root. As root the record it
+	// writes is root's, so that refusal is observable only from an
+	// unprivileged account.
 	readV1SystemStatus = previous
-	owned := filepath.Join(t.TempDir(), "relay-status.json")
-	if err := os.WriteFile(owned, []byte(`{"pid": 4242}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := files[0].Read(owned); err == nil {
-		t.Error("Read of a record owned by this account = nil error, want the root-owner refusal")
-	} else if !strings.Contains(err.Error(), "not by root") {
-		t.Errorf("Read error = %q, want it to name the root owner", err)
-	}
+	t.Run("record owned by this account", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("a record written as root is owned by root, so the root-owner refusal needs a record owned by an unprivileged account")
+		}
+		owned := filepath.Join(t.TempDir(), "relay-status.json")
+		if err := os.WriteFile(owned, []byte(`{"pid": 4242}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := files[0].Read(owned); err == nil {
+			t.Error("Read of a record owned by this account = nil error, want the root-owner refusal")
+		} else if !strings.Contains(err.Error(), "not by root") {
+			t.Errorf("Read error = %q, want it to name the root owner", err)
+		}
+	})
 }
 
 // TestRelayServiceHooksReadStatus checks the status hook against a status

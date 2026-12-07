@@ -105,9 +105,21 @@ type startedRun struct {
 	done   chan struct{}
 }
 
+// requireUserLevel skips a test that runs a relay at the user level. Root has
+// no user level of its own (ADR-level-from-account), and a serving relay
+// refuses to run as root, so the user-level behavior can only be observed from
+// an unprivileged account.
+func requireUserLevel(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("a run as root is the system level (ADR-level-from-account) and a serving relay refuses to run as root; this behavior is observable only at the user level, from an unprivileged account")
+	}
+}
+
 // startTestRun starts Run and returns its address.
 func startTestRun(t *testing.T, opts Options) *startedRun {
 	t.Helper()
+	requireUserLevel(t)
 	stubRelayMemory(t)
 	addrCh := make(chan string, 1)
 	opts.onListen = func(addr string) { addrCh <- addr }

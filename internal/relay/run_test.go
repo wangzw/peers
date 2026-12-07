@@ -344,6 +344,7 @@ func TestRunPlainHTTPExposed(t *testing.T) {
 // users file with group permission, and a data directory with mode 0750, refuse
 // the start with the check text.
 func TestRunOwnerAndModeChecks(t *testing.T) {
+	requireUserLevel(t)
 	cases := []struct {
 		name   string
 		mutate func(t *testing.T, cfg, users, data string)
@@ -385,6 +386,7 @@ func TestRunOwnerAndModeChecks(t *testing.T) {
 func TestRunStartErrors(t *testing.T) {
 	stubRelayMemory(t)
 	t.Run("invalid address", func(t *testing.T) {
+		requireUserLevel(t)
 		dir := t.TempDir()
 		usersPath := writeTestUsers(t, dir)
 		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.example.test\"\n")
@@ -402,6 +404,7 @@ func TestRunStartErrors(t *testing.T) {
 		}
 	})
 	t.Run("invalid configuration", func(t *testing.T) {
+		requireUserLevel(t)
 		dir := t.TempDir()
 		usersPath := writeTestUsers(t, dir)
 		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.test:17444\"\n  bogus: 1\n")
@@ -411,6 +414,7 @@ func TestRunStartErrors(t *testing.T) {
 		}
 	})
 	t.Run("missing users file", func(t *testing.T) {
+		requireUserLevel(t)
 		dir := t.TempDir()
 		configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 		err := Run(context.Background(), Options{Paths: testPaths(dir, configPath, filepath.Join(dir, "nope-users.yaml"))})
@@ -419,6 +423,7 @@ func TestRunStartErrors(t *testing.T) {
 		}
 	})
 	t.Run("invalid users file", func(t *testing.T) {
+		requireUserLevel(t)
 		dir := t.TempDir()
 		configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
 		usersPath := writeRelayFile(t, dir, "relay-users.yaml", "users: hello\n")
@@ -428,6 +433,7 @@ func TestRunStartErrors(t *testing.T) {
 		}
 	})
 	t.Run("address in use", func(t *testing.T) {
+		requireUserLevel(t)
 		listener, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
@@ -447,6 +453,7 @@ func TestRunStartErrors(t *testing.T) {
 // directory fails the run, names the file, logs startup_failed once, and
 // releases the listen address.
 func TestRunStatusWriteFailure(t *testing.T) {
+	requireUserLevel(t)
 	stubRelayMemory(t)
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
@@ -574,6 +581,7 @@ func warningMessage(warnings []Warning, code string) (string, bool) {
 // and the command that makes it serve, logs the warning once, and runs until
 // its context ends and then removes the record.
 func TestRunHoldsWithoutAddress(t *testing.T) {
+	requireUserLevel(t)
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
 	configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls: off\n  listen: \"127.0.0.1:0\"\n")
@@ -648,6 +656,7 @@ func TestRunHoldsWithoutAddress(t *testing.T) {
 // holds keys the relay would refuse once the address is set still holds, and
 // that the warning names each failing key and its reason and the command.
 func TestRunHoldsInvalidKeys(t *testing.T) {
+	requireUserLevel(t)
 	cases := []struct {
 		name string
 		body string
@@ -702,6 +711,7 @@ func TestRunHoldsInvalidKeys(t *testing.T) {
 // an obsolete key lists it in obsolete_keys and carries the obsolete_keys
 // warning beside address_not_set.
 func TestRunHoldsObsoleteKeys(t *testing.T) {
+	requireUserLevel(t)
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
 	configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls_cert_file: /etc/peers/relay.crt\n")
@@ -769,6 +779,7 @@ func (h *statusFileAtLogHook) warningsAt() [][]Warning {
 // writes the obsolete-key line before the status record carries the key, so a
 // reader that sees the key finds its line.
 func TestHoldingStartLogsObsoleteKeysBeforeRecording(t *testing.T) {
+	requireUserLevel(t)
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
 	configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls_cert_file: /etc/peers/relay.crt\n")
@@ -791,6 +802,7 @@ func TestHoldingStartLogsObsoleteKeysBeforeRecording(t *testing.T) {
 // writes the address_not_set line before the status record carries the warning,
 // so a reader that sees the warning finds its line.
 func TestHoldingStartLogsAddressNotSetBeforeRecording(t *testing.T) {
+	requireUserLevel(t)
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
 	configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  tls: off\n  listen: \"127.0.0.1:0\"\n")
@@ -836,6 +848,7 @@ func TestRunRefusesUnparseable(t *testing.T) {
 // TestRunHoldsInvalidKeys refuse the start, naming the keys, once relay.address
 // is set.
 func TestRunRefusesInvalidKeysWithAddress(t *testing.T) {
+	requireUserLevel(t)
 	cases := []struct {
 		name string
 		body string
@@ -880,6 +893,7 @@ func TestRunRefusesInvalidKeysWithAddress(t *testing.T) {
 // text beside any key that fails validation, while the same file with
 // relay.address set refuses the start.
 func TestRunHoldsUserFileModes(t *testing.T) {
+	requireUserLevel(t)
 	for _, mode := range []os.FileMode{0o644, 0o640} {
 		t.Run("holds "+modeText(mode), func(t *testing.T) {
 			dir := t.TempDir()
@@ -1374,6 +1388,7 @@ func TestRunUsageStoreResetWarning(t *testing.T) {
 // loaded and before the listener is bound: a start that fails to bind has
 // already read the memory, and the unusable usage file was set aside by then.
 func TestMemoryCheckStartOrder(t *testing.T) {
+	requireUserLevel(t)
 	dir := t.TempDir()
 	usersPath := writeTestUsers(t, dir)
 	holder, err := net.Listen("tcp", "127.0.0.1:0")
