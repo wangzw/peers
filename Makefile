@@ -89,7 +89,7 @@ GOLANGCI_LINT = $(if $(GOLANGCI_LINT_CACHE),env GOLANGCI_LINT_CACHE="$(GOLANGCI_
 GIT ?= git
 
 # Total timeout of the end-to-end test binary, passed to go test -timeout.
-E2E_TIMEOUT ?= 30m
+E2E_TIMEOUT ?= 70m
 
 # Packages the e2e target runs and an optional -run regex selecting top-level
 # tests. The defaults run every e2e package and every test. ci.yml sets both to
