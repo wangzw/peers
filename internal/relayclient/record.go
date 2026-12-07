@@ -119,8 +119,9 @@ func (r *record) cancelRun() {
 }
 
 // closeIdle closes the record's pooled request and stream connections. It runs
-// after the record's loops and requests have stopped, so a connection returned
-// to a pool afterwards cannot stay open.
+// from shutdown after the record's accept goroutines have stopped, and from the
+// record's loop when it exits, before the loop's wait-group entry is released,
+// so a connection returned to a pool after shutdown's close cannot stay open.
 func (r *record) closeIdle() {
 	r.http.stream.CloseIdleConnections()
 	r.http.request.CloseIdleConnections()
@@ -180,8 +181,10 @@ func (r *record) boundedContext(parent context.Context, d time.Duration) (contex
 	}
 }
 
-// run is the record's loop.
+// run is the record's loop. It closes the record's idle connections when the
+// loop returns, before the client's wait group sees the goroutine exit.
 func (r *record) run() {
+	defer r.closeIdle()
 	if r.entry.Register {
 		r.runRegistering()
 		return

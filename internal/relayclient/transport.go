@@ -100,6 +100,14 @@ func (t *relayRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	return t.base.RoundTrip(clone)
 }
 
+// CloseIdleConnections closes the base transport's idle connections, so the
+// http.Client that wraps this round tripper closes its pool when asked.
+func (t *relayRoundTripper) CloseIdleConnections() {
+	if c, ok := t.base.(interface{ CloseIdleConnections() }); ok {
+		c.CloseIdleConnections()
+	}
+}
+
 // userAgent returns the User-Agent the client sends for version.
 func userAgent(version string) string {
 	if version == "" {
