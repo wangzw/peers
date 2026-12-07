@@ -198,7 +198,7 @@ A relay address MUST count as a usable advertised address under `REQ-broker-disc
 For a relay whose relay state is registering or registration failed, `list_brokers` in the `relays` item and `peers service status` in the Relays table MUST show, in a detail separate from the relay state, the reason for the latest failure of the relay registration, naming the limit for a limit refusal and the cause for a key refusal, and, while the Broker waits before its next attempt, until when it waits.
 
 - **Acceptance**: Build one case per reason, each with relay R set to register: R unreachable; R not speaking relay protocol version 2; R presenting a certificate the Broker cannot verify (`REQ-relay-006`); R presenting a self-signed certificate with the trust control off; R not knowing the key; R holding the key as revoked; R's relay user of the key disabled; R refusing the registration because the relay user's limit on registrations is exceeded (`REQ-relay-024`); R ending the registration the Broker currently uses and stating that it was superseded by another registration under the same identity, with R a test relay; R naming itself by a canonical address other than the entry's address (`REQ-relay-080`); R sending a value of a form the Broker does not accept (`REQ-relay-107`). The relay state of R is registering for the first four cases, the limit case and the value case, and registration failed for the three key cases, the superseded case and the address case. In each case the detail states that case's reason, distinguishable from every other case; the limit case names the limit and its value, the self-signed case names `peers config relay change <name> --trust-self-signed`, the address case names both addresses, and while the Broker waits the detail states until when. The detail is text for people; the check is that each reason is stated, not that the text matches a fixed string.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: `test/e2e/relay_states_test.go` `TestRelayRegistrationFailureDetails`
 
 ### REQ-broker-discovery-023
@@ -221,7 +221,7 @@ When the dialer's latest attempt to re-establish the link with a peer through a 
 
 For a relay with registration off through which the Broker has stopped dialing (`REQ-relay-034`), `list_brokers` in the `relays` item and `peers service status` in the Relays table MUST state in the relay's detail that dialing through that relay has stopped because the relay rejected the API key.
 
-- **Acceptance**: Relay R has registration off and rejects the Broker's relay API key, and the direct path from the Broker to a peer whose advertised address list has a relay address at R is blocked. After a dial through R is refused, the relay state of R in the `relays` item of `list_brokers` and in the Relays table of `peers service status` is registration off (`REQ-relay-034`), and the detail of R in both states that dialing through R has stopped and that R rejected the API key. Change R's entry in the configuration file, keeping registration off: the detail of R is empty.
+- **Acceptance**: Relay R has registration off and rejects the Broker's relay API key, and the direct path from the Broker to a peer whose advertised address list has a relay address at R is blocked. After a dial through R is refused, the relay state of R in the `relays` item of `list_brokers` and in the Relays table of `peers service status` is registration off (`REQ-relay-034`), and the detail of R in both states that dialing through R has stopped and that R rejected the API key. Change R's entry in the configuration file to an API key R accepts, keeping registration off: the detail of R is empty.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_stopped_test.go` `TestRelayDialDetails`
 
@@ -246,8 +246,8 @@ A Broker MUST treat a card whose advertised address list holds more than 8 direc
 When the dialer's latest attempt to re-establish the link with a peer through a relay was refused by the relay for a limit, for a used-up traffic quota or because the relay is full, that peer's `status_detail` in `list_brokers` and its status detail in `peers broker list` MUST state the relay's reason, naming the limit when it is one of the dialer's own relay user.
 
 - **Acceptance**: B is the dialer of peer A, the direct path between them is blocked and the link is relayed through R. With B's relay user at R at its limit on [relayed connections](../../glossary.md), cut the link: A's `status_detail` in B's `list_brokers` result and A's status detail in B's `peers broker list` state that the relay refused because this relay user exceeded a limit, naming the limit and its value (`REQ-relay-016`). With A's relay user at R at its limit instead, cut the link: A's detail in both states that the relay cannot join the connection at this time, and names neither A's relay user nor the limit. With R at `relay.max_relayed_connections`, cut the link: A's detail in both states that the relay is full. In each case A's status is not connected. The detail is text for people; the check is that each reason is stated, not that the text matches a fixed string.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/relay_relink_limits_test.go` `TestRelayRelinkLimits` covers the two limit cases without the limit's value; the limit's value and the relay-full case have no test yet.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_relink_limits_test.go` `TestRelayRelinkLimits` (the relay-full case answers with the scripted relay's refusal; the relay's own count is proven by `test/e2e/relayreg/admission_test.go` `TestREQRelay090_RelayFull`)
 
 ### REQ-broker-discovery-029
 

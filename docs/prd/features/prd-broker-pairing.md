@@ -333,9 +333,9 @@ An agent MUST be able to have the local Broker initiate pairing with a [relay ad
 
 In its limits on unauthenticated connections and on pairing attempts, a Broker MUST count the connections that arrive through a relay as one source per relay and dialer tag, separate from every direct source, from every other relay and from every other dialer tag at the same relay, and MUST also count all connections arriving through one relay, whatever their dialer tag, against a limit per relay. Pairing attempts that match the pre-provisioned static key and arrive through a relay MUST count against these limits on pairing attempts.
 
-- **Acceptance**: Broker B is registered at relays R1 and R2, and relay users U1 and U2 exist at R1. Keep many unauthenticated connections arriving at B through R1 from Brokers holding U1's keys open, beyond B's limit for one source; during this time a Broker holding U2's key pairs with B through R1, a peer that reaches B directly re-establishes its link, and a Broker reaching B through R2 pairs with B, each succeeding, while a further dial from a Broker holding U1's key is declined and fails with "relay cannot join the connection at this time". Then keep many unauthenticated connections from one direct source open beyond the same limit; during this time a Broker pairs with B through R1 and succeeds. Make R1 a test relay that gives every dial a new dialer tag and open unauthenticated connections through it beyond the limit per relay: further connections through R1 are refused, while a Broker reaching B through R2 and a Broker from a direct source each pair with B. B has a pre-provisioned static key: a Broker holding U1's key pairs with it through R1 more often within one minute than `pairing.max_attempts_per_minute`: the attempts beyond it are refused with "try again later", while a Broker holding U2's key pairs with the static key through R1 during that minute.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/relay_admission_test.go` `TestRelaySourcesPerRelay`, which checks one source per relay only; the clauses on dialer tags, the limit per relay and static-key attempts through a relay have no end-to-end test yet and are covered by the unit tests of `internal/link` and `internal/pairing`.
+- **Acceptance**: Broker B is registered at relays R1 and R2, and relay users U1 and U2 exist at R1. Keep many unauthenticated connections arriving at B through R1 from Brokers holding U1's keys open, beyond B's limit for one source; during this time a Broker holding U2's key pairs with B through R1, a peer that reaches B directly re-establishes its link, and a Broker reaching B through R2 pairs with B, each succeeding, and a further dial from a Broker holding U1's key succeeds, closing the oldest unauthenticated connection of that source. Then keep many unauthenticated connections from one direct source open beyond the same limit; during this time a Broker pairs with B through R1 and succeeds. Make R1 a test relay that gives every dial a new dialer tag and open unauthenticated connections through it beyond the limit per relay: each further connection through R1 closes the oldest connection of R1's busiest tag (that tag whose oldest connection was established earliest when tags tie), while a Broker reaching B through R2 and a Broker from a direct source each pair with B. B has a pre-provisioned static key: a Broker holding U1's key pairs with it through R1 more often within one minute than `pairing.max_attempts_per_minute`: the attempts beyond it are refused with "try again later", while a Broker holding U2's key pairs with the static key through R1 during that minute.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_sources_test.go` `TestRelaySourcesPerRelay`
 
 ### REQ-broker-pairing-044
 
@@ -358,7 +358,7 @@ A dialer MUST keep as candidates for re-establishing the link with a peer every 
 When the local Broker holds no relay API key for the relay a relay address names, pairing initiated with that relay address MUST fail, with neither side storing the other's identity, and state the reason of `REQ-relay-016` that there is no API key for the relay named in the address.
 
 - **Acceptance**: C holds no relay API key for relay R and initiates pairing with A's relay address at R and a valid one-time pairing key A generated: the pairing fails with the reason that there is no API key for the relay named in the address, and neither A's nor C's result of listing peers contains the other. In addition, C holds a relay API key for R in an entry whose address names R as `203.0.113.9:443`, while A's relay address names R as `relay.example.test:443`, R's canonical address: the pairing fails with the reason that there is no API key for the relay named in the address, and the result states that the entry reaches this relay as `203.0.113.9:443`, that the relay names itself `relay.example.test:443`, and that the addresses must match.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: `test/e2e/relay_pair_failures_test.go` `TestRelayPairingFailureReasons`
 
 ### REQ-broker-pairing-048
@@ -486,8 +486,8 @@ A Broker MUST hold each peer in exactly one reachability state: connected, while
 When this Broker's registration at a relay is established again after it was lost, the dialer MUST start an attempt, after a random offset, with each peer it is not linked with whose candidate addresses include a relay address at that relay.
 
 - **Acceptance**: A and B are registered at relay R, B is A's dialer, the direct path between them drops packets, so attempts on it time out, and the link is relayed through R. Set `link.reconnect_grace` to 10 seconds on B and keep the other settings at their defaults. Cut B's path to R, keeping A registered, until B's waits for A exceed 30 seconds, then restore it: within 2 seconds of B being registered at R again, an attempt of B to A reaches R, and the link is established within 5 seconds of B's registration, with no user action.
-- **Status**: Not implemented
-- **E2E test**: None yet.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_registration_return_test.go` `TestRelayRegistrationReturnRedials`
 
 ### REQ-broker-pairing-064
 
