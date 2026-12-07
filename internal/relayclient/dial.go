@@ -60,6 +60,12 @@ func (r *record) learnedCanonicalIs(canonical string) bool {
 
 // dial performs one dial through the relay without retrying.
 func (r *record) dial(ctx context.Context, relay, id string) (net.Conn, error) {
+	if !r.beginTracked() {
+		return nil, transportError(r.entry, context.Canceled)
+	}
+	defer r.acceptWG.Done()
+	dctx, release := r.dialContext(ctx)
+	defer release()
 	entry := r.entry
 	r.mu.Lock()
 	now := r.client.clock.Now()
@@ -80,7 +86,7 @@ func (r *record) dial(ctx context.Context, relay, id string) (net.Conn, error) {
 	}
 	r.mu.Unlock()
 
-	answer, derr := r.requestDial(ctx, id)
+	answer, derr := r.requestDial(dctx, id)
 	if derr != nil {
 		r.applyDialFailure(id, derr)
 		return nil, derr
@@ -92,9 +98,9 @@ func (r *record) dial(ctx context.Context, relay, id string) (net.Conn, error) {
 		r.applyDialFailure(id, e)
 		return nil, e
 	}
-	dctx, cancel := context.WithTimeout(ctx, dialRequestTimeout)
+	connCtx, cancel := context.WithTimeout(dctx, dialRequestTimeout)
 	defer cancel()
-	conn, err := dialDataConn(dctx, entry, answer.Token, "", r.client.rootCAs, r.client.settings.DialTimeout(), r.dataConnClosed)
+	conn, err := dialDataConn(connCtx, entry, answer.Token, "", r.client.rootCAs, r.client.settings.DialTimeout(), r.dataConnClosed)
 	if err != nil {
 		e := asError(err)
 		if e.Name == "" {
@@ -105,6 +111,18 @@ func (r *record) dial(ctx context.Context, relay, id string) (net.Conn, error) {
 	}
 	r.dialSucceeded()
 	return conn, nil
+}
+
+// dialContext returns a context cancelled when the caller's context or the
+// record's context is cancelled, so a dial in flight when its record shuts down
+// ends with the record.
+func (r *record) dialContext(ctx context.Context) (context.Context, func()) {
+	dctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(r.ctx, cancel)
+	return dctx, func() {
+		stop()
+		cancel()
+	}
 }
 
 // requestDial posts POST /v2/dials and decodes the answer.

@@ -119,17 +119,18 @@ func (r *record) cancelRun() {
 }
 
 // closeIdle closes the record's pooled request and stream connections. It runs
-// from shutdown after the record's accept goroutines have stopped, and from the
-// record's loop when it exits, before the loop's wait-group entry is released,
-// so a connection returned to a pool after shutdown's close cannot stay open.
+// from shutdown after the record's accept goroutines and its dials in flight
+// have stopped, and from the record's loop when it exits, before the loop's
+// wait-group entry is released, so a connection returned to a pool after
+// shutdown's close cannot stay open.
 func (r *record) closeIdle() {
 	r.http.stream.CloseIdleConnections()
 	r.http.request.CloseIdleConnections()
 }
 
 // shutdown stops the record and waits for its accept, decline, probe and
-// keepalive goroutines, so no callback runs after it returns, then closes idle
-// connections.
+// keepalive goroutines and its dials in flight, so no callback runs after it
+// returns, then closes idle connections.
 func (r *record) shutdown() {
 	r.mu.Lock()
 	r.stopping = true
@@ -152,17 +153,25 @@ func (r *record) haltNow() {
 	})
 }
 
-// startAsync runs fn in a goroutine the record waits for on shutdown, unless the
-// record is stopping. The wait-group Add is atomic with the stopping check, so
-// no goroutine is added after shutdown's Wait has begun.
-func (r *record) startAsync(fn func()) bool {
+// beginTracked adds one entry to the record's accept group unless the record is
+// stopping. The check and the addition are atomic, so no entry is added after
+// shutdown's wait has begun.
+func (r *record) beginTracked() bool {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.stopping {
-		r.mu.Unlock()
 		return false
 	}
 	r.acceptWG.Add(1)
-	r.mu.Unlock()
+	return true
+}
+
+// startAsync runs fn in a goroutine the record waits for on shutdown, unless the
+// record is stopping.
+func (r *record) startAsync(fn func()) bool {
+	if !r.beginTracked() {
+		return false
+	}
 	go func() {
 		defer r.acceptWG.Done()
 		fn()
