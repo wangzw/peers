@@ -332,6 +332,114 @@ func TestTestGatewayHarness(t *testing.T) {
 	}
 }
 
+// TestTestGatewayRequestUpstreams checks that RequestUpstreams pairs each
+// forwarded request with its client connection and the upstream connection the
+// upstream server saw as its peer, for requests on two client connections.
+func TestTestGatewayRequestUpstreams(t *testing.T) {
+	c, _ := newForwardCluster(t)
+	ca := c.CA(t)
+	leaf, err := ca.Issue(node.LeafOptions{Hosts: []string{"127.0.0.1", "gateway.test"}})
+	if err != nil {
+		t.Fatalf("issuing the gateway certificate: %v", err)
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Upstream-Peer", r.RemoteAddr)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	t.Cleanup(up.Close)
+	gw := c.StartTestGateway(t, "router", "gw", TestGatewaySpec{
+		Listen:   "127.0.0.1:0",
+		Upstream: up.Listener.Addr().String(),
+		Leaf:     &leaf,
+	})
+	cfg := gatewayHarnessClientConfig(t, ca)
+	type forwarded struct {
+		client net.Conn
+		line   string
+		peer   string
+	}
+	var want []forwarded
+	for _, path := range []string{"/one", "/two"} {
+		conn, br := gatewayHarnessDial(t, gw.Addr(), cfg)
+		resp, body := gatewayHarnessRequest(t, conn, br, path)
+		if body != "ok" {
+			t.Fatalf("%s body = %q, want ok", path, body)
+		}
+		peer := resp.Header.Get("X-Upstream-Peer")
+		if peer == "" {
+			t.Fatalf("%s: the upstream recorded no peer address", path)
+		}
+		want = append(want, forwarded{client: conn, line: "GET " + path + " HTTP/1.1", peer: peer})
+	}
+
+	pairs := gw.RequestUpstreams(t)
+	if len(pairs) != len(want) {
+		t.Fatalf("RequestUpstreams returned %d requests, want %d", len(pairs), len(want))
+	}
+	for i, w := range want {
+		if pairs[i].Line != w.line {
+			t.Errorf("request %d line = %q, want %q", i, pairs[i].Line, w.line)
+		}
+		if pairs[i].Client != w.client.LocalAddr().String() {
+			t.Errorf("request %d client = %q, want %q", i, pairs[i].Client, w.client.LocalAddr())
+		}
+		if pairs[i].Upstream != w.peer {
+			t.Errorf("request %d upstream = %q, want the peer the upstream saw %q", i, pairs[i].Upstream, w.peer)
+		}
+	}
+}
+
+// TestTestGatewayUpstreamScanTruncation checks that the harness reports the
+// recording's truncation flag: false below the 1 MiB bound and true after an
+// answer past it, in both scans.
+func TestTestGatewayUpstreamScanTruncation(t *testing.T) {
+	c, _ := newForwardCluster(t)
+	ca := c.CA(t)
+	leaf, err := ca.Issue(node.LeafOptions{Hosts: []string{"127.0.0.1", "gateway.test"}})
+	if err != nil {
+		t.Fatalf("issuing the gateway certificate: %v", err)
+	}
+	const small = "small-answer"
+	big := strings.Repeat("z", 2<<20)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/big" {
+			_, _ = io.WriteString(w, big)
+			return
+		}
+		_, _ = io.WriteString(w, small)
+	}))
+	t.Cleanup(up.Close)
+	gw := c.StartTestGateway(t, "router", "gw", TestGatewaySpec{
+		Listen:   "127.0.0.1:0",
+		Upstream: up.Listener.Addr().String(),
+		Leaf:     &leaf,
+	})
+	cfg := gatewayHarnessClientConfig(t, ca)
+	conn, br := gatewayHarnessDial(t, gw.Addr(), cfg)
+
+	gatewayHarnessRequest(t, conn, br, "/small")
+	if _, truncated, found := gw.UpstreamScan(t, []string{small}); truncated {
+		t.Fatal("UpstreamScan reports truncation below the recording bound")
+	} else if len(found) != 1 || !found[0] {
+		t.Fatal("UpstreamScan did not find the answer below the bound")
+	}
+	if _, truncated, found := gw.UpstreamWebSocketScan(t, []string{small}); truncated {
+		t.Fatal("UpstreamWebSocketScan reports truncation below the recording bound")
+	} else if len(found) != 1 || !found[0] {
+		t.Fatal("UpstreamWebSocketScan did not find the answer below the bound")
+	}
+
+	if _, got := gatewayHarnessRequest(t, conn, br, "/big"); len(got) != len(big) {
+		t.Fatalf("the big answer = %d bytes, want the whole %d-byte answer", len(got), len(big))
+	}
+	if _, truncated, _ := gw.UpstreamScan(t, nil); !truncated {
+		t.Fatal("UpstreamScan reports no truncation after an answer past the bound")
+	}
+	if _, truncated, _ := gw.UpstreamWebSocketScan(t, nil); !truncated {
+		t.Fatal("UpstreamWebSocketScan reports no truncation after an answer past the bound")
+	}
+}
+
 // gatewayHarnessReadExact reads exactly n bytes in the background.
 func gatewayHarnessReadExact(r io.Reader, n int) <-chan []byte {
 	ch := make(chan []byte, 1)
