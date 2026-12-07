@@ -109,18 +109,19 @@ const (
 )
 
 type Error struct {
-    Reason     Reason
-    Stopped    StopCause
-    KeyRefusal KeyRefusal
-    Relay      string        // the canonical host:port the operation named
-    Name       string        // the entry's name; empty for NoKey
-    RetryAfter time.Duration // the wait still to run, when the failure states one
-    Limit      string        // the wire limit value, or dials_per_target_per_minute
-    LimitValue int64         // the value GET /me reported; 0 means unknown
-    ResetsAt   time.Time     // for QuotaExhausted
-    Canonical  string        // the relay's canonical address when it differs from the entry's
-    Code       string        // the relay's validated error code; empty for a Broker-detected failure
-    Cause      error         // the underlying network, TLS or protocol error
+    Reason        Reason
+    Stopped       StopCause
+    KeyRefusal    KeyRefusal
+    Relay         string        // the canonical host:port the operation named
+    Name          string        // the entry's name; empty for NoKey
+    RetryAfter    time.Duration // the wait still to run, when the failure states one
+    Limit         string        // the wire limit value, or dials_per_target_per_minute
+    LimitValue    int64         // the value GET /me reported; 0 means unknown
+    ResetsAt      time.Time     // for QuotaExhausted
+    DialWaitUntil time.Time     // when the dial wait this failure started, or the held dial ran into, ends; zero when none
+    Canonical     string        // the relay's canonical address when it differs from the entry's
+    Code          string        // the relay's validated error code; empty for a Broker-detected failure
+    Cause         error         // the underlying network, TLS or protocol error
 }
 
 type Reason uint8
@@ -471,7 +472,7 @@ A record resumes only when its entry changes, any field of it, or the Broker res
 
 ### Dialing Through a Relay
 
-`Dial(ctx, relay, id)` finds the record whose entry address equals `relay`, after canonicalizing it. With none, it fails `NoKey` without connecting; when some entry's learned canonical address equals `relay`, the text names that entry and says the addresses must match. A stopped record fails with the stop, without connecting. Before the record's dial wait, or the dial wait of this rendezvous id, ends, it fails with the reason that set it and the time left, without connecting. Otherwise it sends `POST /v2/dials` with the rendezvous id in lowercase, with a limit of 15 seconds and never beyond `ctx`, validates the answer, chooses the first usable endpoint, and opens the data connection within 15 seconds of the 200, never beyond `ctx`. When no endpoint is usable it opens no data connection and fails as relay unreachable with "no supported data-plane protocol". It never retries; a cancelled context ends the request, which makes the relay drop the dial.
+`Dial(ctx, relay, id)` finds the record whose entry address equals `relay`, after canonicalizing it. With none, it fails `NoKey` without connecting; when some entry's learned canonical address equals `relay`, the text names that entry and says the addresses must match. A stopped record fails with the stop, without connecting. Before the record's dial wait, or the dial wait of this rendezvous id, ends, it fails with the reason that set it, the time left and the wait's end in `DialWaitUntil`, without connecting. Otherwise it sends `POST /v2/dials` with the rendezvous id in lowercase, with a limit of 15 seconds and never beyond `ctx`, validates the answer, chooses the first usable endpoint, and opens the data connection within 15 seconds of the 200, never beyond `ctx`. When no endpoint is usable it opens no data connection and fails as relay unreachable with "no supported data-plane protocol". It never retries; a cancelled context ends the request, which makes the relay drop the dial.
 
 | Code | Reason | Record |
 |---|---|---|
@@ -488,7 +489,7 @@ A record resumes only when its entry changes, any field of it, or the Broker res
 | any other code, a value that fails its check, a 3xx, an undefined status | `Unreachable`, with the protocol-error cause | nothing |
 | a connection or TLS failure | `Unreachable` or `CertificateUnverified` | nothing |
 
-For an entry with registration off, every failure becomes the latest dial failure shown in the detail, and a success clears it.
+For an entry with registration off, every failure becomes the latest dial failure shown in the detail, and a success clears it. A failure whose row sets a dial wait, and the failure of a dial held by a running wait, carry that wait's end as the record stores it in `DialWaitUntil`; every other failure leaves it zero.
 
 ### Accepting Dial Notifications
 

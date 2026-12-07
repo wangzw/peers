@@ -199,6 +199,9 @@ type Error struct {
 	LimitValue int64
 	// ResetsAt is when the traffic quota period ends, for QuotaExhausted.
 	ResetsAt time.Time
+	// DialWaitUntil is when the dial wait this failure started, or the held
+	// dial ran into, ends; zero when none.
+	DialWaitUntil time.Time
 	// Canonical is the relay's canonical address when the client knows one that
 	// differs from the entry's address.
 	Canonical string

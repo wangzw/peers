@@ -69,12 +69,12 @@ func (r *record) dial(ctx context.Context, relay, id string) (net.Conn, error) {
 		return nil, e
 	}
 	if r.dialWaitUntil.After(now) {
-		e := waitError(r.dialWaitErr, r.dialWaitUntil.Sub(now))
+		e := waitError(r.dialWaitErr, r.dialWaitUntil, now)
 		r.mu.Unlock()
 		return nil, e
 	}
 	if w, ok := r.dialWaits[id]; ok && w.until.After(now) {
-		e := waitError(w.err, w.until.Sub(now))
+		e := waitError(w.err, w.until, now)
 		r.mu.Unlock()
 		return nil, e
 	}
@@ -142,13 +142,15 @@ func (r *record) stopErrorLocked() *Error {
 	return e
 }
 
-// waitError returns a copy of a wait's failure with the time still to run.
-func waitError(e *Error, remaining time.Duration) *Error {
+// waitError returns a copy of a wait's failure with the time still to run and
+// the wait's end.
+func waitError(e *Error, until, now time.Time) *Error {
 	if e == nil {
-		return &Error{Reason: UserLimit, RetryAfter: remaining}
+		return &Error{Reason: UserLimit, RetryAfter: until.Sub(now), DialWaitUntil: until}
 	}
 	clone := *e
-	clone.RetryAfter = remaining
+	clone.RetryAfter = until.Sub(now)
+	clone.DialWaitUntil = until
 	return &clone
 }
 
@@ -183,12 +185,16 @@ func (r *record) applyDialFailure(id string, e *Error) {
 	switch e.Code {
 	case string(relayproto.CodeUserLimit):
 		if e.RetryAfter > 0 {
-			r.dialWaitUntil = now.Add(e.RetryAfter)
+			until := now.Add(e.RetryAfter)
+			e.DialWaitUntil = until
+			r.dialWaitUntil = until
 			r.dialWaitErr = e
 		}
 	case string(relayproto.CodeDialRateLimited):
 		if e.RetryAfter > 0 {
-			r.setIDDialWaitLocked(id, now.Add(e.RetryAfter), e, now)
+			until := now.Add(e.RetryAfter)
+			e.DialWaitUntil = until
+			r.setIDDialWaitLocked(id, until, e, now)
 		}
 	case string(relayproto.CodeQuotaExhausted):
 		if !e.ResetsAt.IsZero() {
@@ -197,6 +203,7 @@ func (r *record) applyDialFailure(id string, e *Error) {
 				until = capped
 			}
 			if until.After(now) {
+				e.DialWaitUntil = until
 				r.dialWaitUntil = until
 				r.dialWaitErr = e
 			}
