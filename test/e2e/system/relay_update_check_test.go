@@ -115,6 +115,7 @@ const (
 	relay032PeerSelfFile  = "relay-032-peer-self"
 	relay032OtherSelfFile = "relay-032-other-self"
 	relay032BReadyFile    = "relay-032-b-ready"
+	relay032ASentFile     = "relay-032-a-sent"
 	relay032BDoneFile     = "relay-032-b-done"
 )
 
@@ -141,6 +142,11 @@ const (
 	// relay032DoneBound bounds host A's wait for host B's done marker after the
 	// single send. It covers B's WaitFrame, bounded by EventTimeout, plus margin.
 	relay032DoneBound = harness.EventTimeout + harness.EventTimeout
+	// relay032ASentBound bounds host B's wait for host A's sent marker. Host A
+	// writes it as soon as its send_message call returns, and that call is a
+	// session tool call bounded by 15 seconds in syscontainer; one EventTimeout
+	// is margin.
+	relay032ASentBound = 15*time.Second + harness.EventTimeout
 )
 
 // TestREQUpdate032_FailedCheckKeepsRelaying checks that a failing version check
@@ -219,7 +225,11 @@ update:
 	// waiting for it on its own Broker across the relay; a send that errors fails
 	// the test at once, as the two-account split must not need a retry.
 	syscontainer.PairAwait(t, relay032BReadyFile, relay032ReadyBound)
-	if text, isError := peerSess.Call(t, "send_message", map[string]any{"to": otherSelf, "message": "still-relaying"}); isError {
+	text, isError := peerSess.Call(t, "send_message", map[string]any{"to": otherSelf, "message": "still-relaying"})
+	// Tell B the send has returned before asserting on it, so B holds its
+	// session and Broker open until the result is in.
+	syscontainer.PairWrite(t, relay032ASentFile, []byte("sent\n"))
+	if isError {
 		t.Fatalf("relayed send_message: %s", text)
 	}
 
@@ -279,6 +289,9 @@ update:
 	} else if !strings.Contains(frame.Content, "still-relaying") {
 		t.Fatalf("the other agent received %q, want the message sent after the failed check", frame.Content)
 	}
+	// Stay until A's send has returned, so this session and Broker do not end
+	// while the adapter's confirmation of the frame is still on its way.
+	syscontainer.PairAwait(t, relay032ASentFile, relay032ASentBound)
 	syscontainer.PairWrite(t, relay032BDoneFile, []byte("done\n"))
 }
 
