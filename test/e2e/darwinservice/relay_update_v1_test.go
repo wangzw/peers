@@ -186,9 +186,6 @@ func copyRelayV1DarwinBinary(t *testing.T) string {
 	return dst
 }
 
-// addRelayCertificateToTemplate adds the certificate and key paths to the
-// configuration 0.8.0 generated from its template, keeping the file's owner and
-// mode.
 // relayV1WriteCertificate creates a self-signed relay leaf for 127.0.0.1 and
 // localhost under a test directory and returns its two paths and SPKI
 // fingerprint for the version 1 relay configuration.
@@ -215,6 +212,9 @@ func relayV1WriteCertificate(t *testing.T) (certFile, keyFile, fingerprint strin
 	return certFile, keyFile, leaf.Fingerprint
 }
 
+// addRelayCertificateToTemplate adds the certificate and key paths to the
+// configuration 0.8.0 generated from its template, keeping the file's owner and
+// mode.
 func addRelayCertificateToTemplate(t *testing.T, certFile, keyFile string) {
 	t.Helper()
 
