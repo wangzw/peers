@@ -1204,20 +1204,6 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return GatewayRequestsResult{Lines: lines}, nil
 
-	case "/v1/gateway/upstream-locals":
-		req, err := decode[GatewayIDRequest](body)
-		if err != nil {
-			return nil, err
-		}
-		addrs, err := h.agent.GatewayUpstreamLocals(req.ID)
-		if err != nil {
-			return nil, err
-		}
-		if addrs == nil {
-			addrs = []string{}
-		}
-		return GatewayUpstreamLocalsResult{Addrs: addrs}, nil
-
 	case "/v1/gateway/request-upstreams":
 		req, err := decode[GatewayIDRequest](body)
 		if err != nil {

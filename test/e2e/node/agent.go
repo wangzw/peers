@@ -2014,20 +2014,6 @@ func (a *Agent) GatewayRequestUpstreams(id string) ([]GatewayRequestUpstream, er
 	return pairs, nil
 }
 
-// GatewayUpstreamLocals returns the local addresses of the upstream connections
-// the test gateway named id dialed, in dial order.
-func (a *Agent) GatewayUpstreamLocals(id string) ([]string, error) {
-	var addrs []string
-	err := Guard(func() { addrs = a.gateway(id).UpstreamLocalAddrs() })
-	if err != nil {
-		return nil, err
-	}
-	if addrs == nil {
-		addrs = []string{}
-	}
-	return addrs, nil
-}
-
 // GatewayUpstream returns the bytes the test gateway named id exchanged with
 // its upstream, whether the recording dropped bytes at its limit, and, for each
 // needle, whether the recording holds it; webSockets also decodes the payload

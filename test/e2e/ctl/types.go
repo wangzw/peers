@@ -1532,13 +1532,6 @@ type GatewayRequestsResult struct {
 	Lines []string `json:"lines"`
 }
 
-// GatewayUpstreamLocalsResult lists the local addresses of the upstream
-// connections a test gateway dialed, in dial order.
-type GatewayUpstreamLocalsResult struct {
-	// Addrs are the local addresses of the gateway's upstream connections.
-	Addrs []string `json:"addrs"`
-}
-
 // GatewayRequestUpstream is one request a test gateway forwarded: its request
 // line, the client connection it arrived on, and the local address of the
 // upstream connection that carried it.

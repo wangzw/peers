@@ -680,14 +680,6 @@ func (c *Client) GatewayRequests(ctx context.Context, req GatewayIDRequest) (Gat
 	return out, err
 }
 
-// GatewayUpstreamLocals lists the local addresses of the upstream connections a
-// test gateway dialed.
-func (c *Client) GatewayUpstreamLocals(ctx context.Context, req GatewayIDRequest) (GatewayUpstreamLocalsResult, error) {
-	var out GatewayUpstreamLocalsResult
-	err := c.do(ctx, "/v1/gateway/upstream-locals", req, &out)
-	return out, err
-}
-
 // GatewayRequestUpstreams lists the requests a test gateway forwarded with the
 // upstream connection that carried each.
 func (c *Client) GatewayRequestUpstreams(ctx context.Context, req GatewayIDRequest) (GatewayRequestUpstreamsResult, error) {

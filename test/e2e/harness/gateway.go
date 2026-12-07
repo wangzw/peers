@@ -117,17 +117,6 @@ func (g *TestGateway) RequestLines(t testing.TB) []string {
 	return lines
 }
 
-// UpstreamLocalAddrs returns the local addresses of the upstream connections the
-// gateway dialed, failing the test on an error.
-func (g *TestGateway) UpstreamLocalAddrs(t testing.TB) []string {
-	t.Helper()
-	res, err := g.cluster.control(g.node).GatewayUpstreamLocals(context.Background(), ctl.GatewayIDRequest{ID: g.id})
-	if err != nil {
-		t.Fatalf("harness: node %s: reading gateway %q's upstream local addresses: %v", g.node, g.id, err)
-	}
-	return res.Addrs
-}
-
 // GatewayRequestUpstream is one request a test gateway forwarded: its request
 // line, the client connection it arrived on, and the local address of the
 // upstream connection that carried it.

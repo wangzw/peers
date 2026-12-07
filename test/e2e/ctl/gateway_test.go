@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -434,39 +433,6 @@ func TestCtlGatewayAgentClose(t *testing.T) {
 	}
 	if _, err := client.GatewayRequests(ctx, ctl.GatewayIDRequest{ID: "closing"}); err == nil {
 		t.Fatal("GatewayRequests after Agent.Close succeeded")
-	}
-}
-
-func TestCtlGatewayUpstreamLocals(t *testing.T) {
-	_, client := newTestAgent(t)
-	ctx := t.Context()
-	_, certPEM, keyPEM, tlsCfg := ctlGatewayAuthority(t)
-	var peer atomic.Value
-	up := ctlGatewayStartUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-		peer.Store(r.RemoteAddr)
-		_, _ = io.WriteString(w, "ok")
-	})
-	addr := ctlGatewayStart(t, client, "g", up.Listener.Addr().String(), certPEM, keyPEM)
-	conn, br := ctlGatewayDial(t, addr, tlsCfg)
-	if _, body := ctlGatewayRequest(t, conn, br, "GET", "/first", nil); body != "ok" {
-		t.Fatalf("body = %q, want ok", body)
-	}
-
-	upstreamPeer, _ := peer.Load().(string)
-	if upstreamPeer == "" {
-		t.Fatal("the upstream recorded no peer address")
-	}
-	res, err := client.GatewayUpstreamLocals(ctx, ctl.GatewayIDRequest{ID: "g"})
-	if err != nil {
-		t.Fatalf("reading the gateway upstream local addresses: %v", err)
-	}
-	if len(res.Addrs) == 0 {
-		t.Fatal("GatewayUpstreamLocals returned no addresses, want the connection the gateway dialed")
-	}
-	// The upstream's peer is the local address of a connection the gateway
-	// dialed, so the gateway must report it.
-	if !slices.Contains(res.Addrs, upstreamPeer) {
-		t.Fatalf("gateway upstream locals = %q, want them to contain the upstream's peer %q", res.Addrs, upstreamPeer)
 	}
 }
 
