@@ -308,18 +308,13 @@ func logMessage(message string) string {
 }
 
 // noticeText returns the notice sentence about a dial refused at a relay user
-// limit, or empty when no refusal happened in the last hour.
+// limit, or empty when there is none to show.
 func noticeText(at time.Time, limit relayproto.Limit) string {
 	if at.IsZero() {
 		return ""
 	}
-	var name string
-	switch limit {
-	case relayproto.LimitRelayedConnections:
-		name = "relayed connections"
-	case relayproto.LimitQuota:
-		name = "traffic quota"
-	default:
+	name := limitText(string(limit))
+	if name == "" {
 		return ""
 	}
 	return "a dial to this Broker was refused at " + formatTime(at) + " because this relay user is at its " + name + " limit"

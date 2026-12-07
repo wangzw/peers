@@ -340,7 +340,9 @@ func TestRefusalLimitValues(t *testing.T) {
 
 // TestLimitName checks LimitName for every wire limit relayproto defines, for
 // dials_per_target_per_minute, and for an empty or unknown value, and that
-// Error() spells each mapped name exactly as LimitName returns it.
+// Error() spells each mapped name exactly as LimitName returns it. relayproto
+// exports the wire limits as constants but no set to iterate, so a new wire
+// limit needs a row here and nothing fails until it is added.
 func TestLimitName(t *testing.T) {
 	const relayText = "relay home (" + testRelay + ")"
 	tests := []struct {
@@ -728,6 +730,12 @@ func TestNoticeText(t *testing.T) {
 	}
 	if got, want := noticeText(at, relayproto.LimitQuota), "a dial to this Broker was refused at 2026-12-06T12:00:00Z because this relay user is at its traffic quota limit"; got != want {
 		t.Errorf("noticeText() = %q, want %q", got, want)
+	}
+	if got := noticeText(at, relayproto.Limit("")); got != "" {
+		t.Errorf("noticeText(empty limit) = %q, want empty", got)
+	}
+	if got := noticeText(at, relayproto.Limit("not_a_limit")); got != "" {
+		t.Errorf("noticeText(unknown limit) = %q, want empty", got)
 	}
 }
 
