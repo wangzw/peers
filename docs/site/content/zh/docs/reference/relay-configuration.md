@@ -15,7 +15,7 @@ description: "中继读取一个 YAML 配置文件，每个键的类型、默认
 | `relay.listen` | 字符串：`host:port`，主机部分为空表示本机全部地址 | 推导得出 | 下次启动时 | 中继绑定的地址与端口。未设置时，`self_signed` 推导为 `:17444`，`off` 推导为 `127.0.0.1:17444`。 |
 | `relay.trusted_gateways` | IP 地址或前缀的列表；只写地址等于 /32 或 /128 | 空 | 立即 | 转发头可信的网关。 |
 | `relay.client_address_header` | 字符串：HTTP 头名 | `X-Forwarded-For` | 立即 | 可信网关用来写入客户端地址的头。 |
-| `relay.max_connections` | 整数，至少 1 | `2048` | 立即 | 各类 TCP 连接的总数上限。 |
+| `relay.max_connections` | 整数，至少 1 | `2048` | 立即 | 各类 TCP 连接的总数上限。已登记的 Broker 占两条：登记的事件流，以及一条用于保活与周期探测的请求连接；一条中继连接两端各占一条。按已登记的 Broker 数的两倍，加上中继连接数的两倍来定；中继连接数以 `relay.max_relayed_connections` 为上限。 |
 | `relay.max_unauthenticated` | 整数，至少 1，至多 `relay.max_connections` | `512` | 立即 | 认证前可持有的连接数上限。 |
 | `relay.max_unauthenticated_per_source` | 整数，至少 1 | `16` | 立即 | 同一来源允许的未认证连接数。 |
 | `relay.max_relayed_connections` | 整数，至少 1 | `512` | 立即 | 整个中继的中继连接数，含等待中的拨号。 |

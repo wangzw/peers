@@ -220,6 +220,8 @@ YAML under the structural rules of the Broker's configuration file: one document
 | `update.check` | boolean | true | at once |
 | `update.check_interval` | duration, at least 1h | 24h | at once |
 
+A registered Broker holds two TCP connections at the relay: its registration event stream and a request connection that carries its keepalives and periodic probes. A relayed connection holds one connection at each end. `relay.max_connections` is therefore about twice the number of registered Brokers plus twice the number of relayed connections, the latter bounded by `relay.max_relayed_connections`.
+
 A missing file is an error; a file that is empty or holds only comments gives every key its default. A key that is present has a value. Port 0 in `relay.listen` binds a port the system chooses. The rules that span keys make the file invalid and name both: `relay.max_unauthenticated` above `relay.max_connections`, `relay.registration_timeout` below twice `relay.heartbeat_interval`, and `relay.token_lifetime` below `relay.pair_timeout`.
 
 `relay.tls_cert_file` and `relay.tls_key_file` are the obsolete keys. A file that sets either is valid: the relay ignores the value, logs Warn `relay: configuration key no longer used and ignored` per key with its `file`, and lists the keys in the status record's `obsolete_keys` with the warning `obsolete_keys`. Every other unknown key makes the file invalid.

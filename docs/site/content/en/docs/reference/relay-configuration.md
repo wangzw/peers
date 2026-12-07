@@ -15,7 +15,7 @@ The relay reads one YAML file: `~/.peers/relay.yaml` at the user level and `/etc
 | `relay.listen` | string: `host:port`, an empty host means every local address | derived | at the next start | The address and port the relay binds. Derived as `:17444` with `self_signed` and `127.0.0.1:17444` with `off` unless set. |
 | `relay.trusted_gateways` | list of IP addresses or prefixes; a bare address is a /32 or /128 | empty | at once | Gateways whose forwarding headers are trusted. |
 | `relay.client_address_header` | string: an HTTP header name | `X-Forwarded-For` | at once | The header a trusted gateway sets with the client's address. |
-| `relay.max_connections` | integer, at least 1 | `2048` | at once | Open TCP connections of every kind. |
+| `relay.max_connections` | integer, at least 1 | `2048` | at once | Open TCP connections of every kind. A registered Broker holds two, its registration event stream and a request connection for keepalives and periodic probes, and a relayed connection holds one at each end, so size it at about twice the number of registered Brokers plus twice the number of relayed connections, the latter bounded by `relay.max_relayed_connections`. |
 | `relay.max_unauthenticated` | integer, at least 1, at most `relay.max_connections` | `512` | at once | Connections held before authentication. |
 | `relay.max_unauthenticated_per_source` | integer, at least 1 | `16` | at once | Unauthenticated connections allowed from one source. |
 | `relay.max_relayed_connections` | integer, at least 1 | `512` | at once | Relayed connections for the whole relay, pending dials included. |

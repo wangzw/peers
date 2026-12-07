@@ -103,6 +103,8 @@ peers relay user add alice --issue-key
 - 每条连接：握手时间、空闲时间和注册的保活时间。
 - 整台中继：打开的连接数、未认证连接数、中继连接数和带宽。
 
+已登记的 Broker 在中继上占两条连接：登记的事件流，以及一条用于保活与周期探测的请求连接。一条中继连接两端各占一条。`relay.max_connections` 按已登记的 Broker 数的两倍，加上中继连接数的两倍来定；中继连接数以 `relay.max_relayed_connections` 为上限。
+
 中继注册因超限被拒时，Broker 的中继状态（relay state）保持为 `registering`，详情形如 `relay refused: this relay user exceeded a limit: <limit> (<value>)`。拨号因拨号方中继用户的上限被拒时，以 `relay refused: this relay user exceeded a limit: relay <name> (<host:port>): <limit> (<value>)` 失败；上限名可以是 `registrations`、`relayed connections`、`attempts per minute`、`pending dials to one relay user`、某个中继用户中继连接的分得份额（不显示数值）、`control-plane connections` 或 `dials to this target per minute`。中继承载的中继连接已达到上限时，拨号以 `relay is full: relay <name> (<host:port>) carries as many connections as it allows` 失败。目标处于其中继用户的上限、目标没有应答或拒绝，或者数据连接来迟或没来时，拨号以 `relay cannot join the connection at this time: relay <name> (<host:port>): <cause>` 失败，不写出任何其他中继用户。
 
 每个载荷字节都记到发送方所属中继用户的带宽上限上。超过上限的一方，或者在整台中继上限处时的每一方，都会被放慢，连接保持打开。[通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})列出这些失败文本的完整表格。
