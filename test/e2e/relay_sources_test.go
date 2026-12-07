@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -373,6 +374,19 @@ func rsrStaticKeyAttempts(t *testing.T) {
 
 	key := admCreateKey(t, opB)
 	address := admAddressAt(t, key, relay.Address())
+	// The limit counts attempts per calendar minute on B's clock. Wait until
+	// the minute has enough left that the attempts, the refusal and the U2
+	// pairing finish inside it; the attempt sequence measured about three
+	// seconds, so the budget leaves a wide margin on a loaded runner.
+	const attemptBudget = 30 * time.Second
+	for {
+		remaining := time.Duration(60-rsrHostEpoch(t, hostB)%60) * time.Second
+		if remaining >= attemptBudget {
+			break
+		}
+		time.Sleep(remaining + time.Second)
+	}
+	attemptMinute := rsrHostEpoch(t, hostB) / 60
 	// The U1-key Broker attempts the static key up to the limit within the
 	// minute; each attempt succeeds, and the attempt beyond it is refused with
 	// "try again later".
@@ -394,6 +408,24 @@ func rsrStaticKeyAttempts(t *testing.T) {
 	res := opC.Call(t, "connect_broker", map[string]any{"address": address, "key": staticKey})
 	res.MustOK(t)
 	admWaitConnected(t, c.Node("hostC"), "hostB.peer")
+	if got := rsrHostEpoch(t, hostB) / 60; got != attemptMinute {
+		t.Fatalf("the attempts crossed a minute boundary on hostB despite a %v budget", attemptBudget)
+	}
+}
+
+// rsrHostEpoch returns the host's clock as Unix seconds; the Broker's
+// per-minute pairing attempt limit truncates the same clock into minutes.
+func rsrHostEpoch(t *testing.T, host *harness.Node) int64 {
+	t.Helper()
+	res := host.Exec(t, []string{"date", "+%s"}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("reading the clock on the host: exit %d: %s", res.ExitCode, res.Stderr)
+	}
+	ts, err := strconv.ParseInt(strings.TrimSpace(res.Stdout), 10, 64)
+	if err != nil {
+		t.Fatalf("reading the clock on the host: %v", err)
+	}
+	return ts
 }
 
 // admRelayLimitCount counts B's relay_limit evictions naming the relay source.
