@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/procsig"
 	"github.com/wangzw/peers/test/e2e/harness"
@@ -349,6 +351,60 @@ func TestSelectOrderReq026(t *testing.T) {
 	}
 	if procs := srBrokerProcs(t, "other"); len(procs) != 0 {
 		t.Fatalf("other runs a user Broker although the system Broker was available: %v", procs)
+	}
+}
+
+// srInitUser runs the test in a container as its own ordinary account. A
+// scenario that starts only that account's Broker needs no service manager and
+// no root.
+func srInitUser(t *testing.T) bool {
+	t.Helper()
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Plain)
+		return false
+	}
+	return true
+}
+
+// TestStartUserBrokerWaitsForTheAccountLock checks that starting an account's
+// user Broker while another process holds the account lock waits for the lock
+// to be released instead of starting the Broker into the product's refusal of
+// a second instance.
+//
+// A Broker that was killed releases its account lock a few milliseconds after
+// its socket stops answering, so a test that restarts a killed Broker as soon
+// as its session reports no Broker starts it into that window. The lock is
+// held here directly, long enough that an immediate start always meets it.
+func TestStartUserBrokerWaitsForTheAccountLock(t *testing.T) {
+	if !srInitUser(t) {
+		return
+	}
+	srWriteAccountConfig(t, "peer", "broker:\n  listen: \":17444\"\n")
+
+	// Start and stop a Broker so the runtime directory and the lock file exist
+	// with the account's ownership, then take the lock the way an exiting
+	// Broker holds it.
+	syscontainer.StartUserBroker(t, "peer", "--listen", ":17444").Stop(t)
+	lockPath := filepath.Join("/tmp/peers-"+strconv.FormatUint(uint64(syscontainer.AccountUID(t, "peer")), 10), "broker.lock")
+	f, err := os.OpenFile(lockPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("opening the account lock %s: %v", lockPath, err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatalf("taking the account lock: %v", err)
+	}
+	const held = 2 * time.Second
+	release := time.AfterFunc(held, func() { _ = unix.Flock(int(f.Fd()), unix.LOCK_UN) })
+	defer func() {
+		release.Stop()
+		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+	}()
+
+	start := time.Now()
+	syscontainer.StartUserBroker(t, "peer", "--listen", ":17444")
+	if waited := time.Since(start); waited < held {
+		t.Fatalf("the user Broker started after %v although the account lock was held for %v", waited, held)
 	}
 }
 

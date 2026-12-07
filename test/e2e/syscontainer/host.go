@@ -113,8 +113,27 @@ func StartUserBrokerPath(t *testing.T, exe, account string, env []string, args .
 		t.Fatalf("syscontainer: StartUserBrokerPath runs inside the container")
 	}
 	socket := UserSocketPath(t, account)
+	// A Broker refuses to start while another instance of the account holds
+	// the account lock, and a killed instance releases it only when its
+	// process exits. A start right after a kill is therefore a race the
+	// product wins by refusing; wait for the lock to be released instead.
+	waitAccountLockFree(t, account)
 	cmd := Command(account, env, exe, append([]string{"service", "run"}, args...)...)
 	return startAndWait(t, cmd, socket, "the "+account+" user Broker")
+}
+
+// waitAccountLockFree waits until no process holds the account lock of
+// account, and fails the test when one still does after procStopBound, the
+// bound the harness gives a Broker to exit.
+func waitAccountLockFree(t *testing.T, account string) {
+	t.Helper()
+	paths := accountLockPaths(AccountUID(t, account))
+	harness.Eventually(t, procStopBound, "the "+account+" account lock to be released", func() (bool, string) {
+		if held := heldAccountLock(paths); held != "" {
+			return false, held + " is held by another process"
+		}
+		return true, ""
+	})
 }
 
 // UserSocketPath returns the local socket path a user Broker of account
