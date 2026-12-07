@@ -60,9 +60,7 @@ func watchRequestDials(t *testing.T, rec *record) func() []*dialedConn {
 
 // heldProbeTransport holds a matching request until the test releases it, then
 // runs it with the cancellation detached, so only the record's wait group
-// decides when it finishes. Like gatedRequestTransport it ignores the context;
-// it models a request that asks for a connection after the record's shutdown
-// closed its idle connections.
+// decides when it finishes. Like gatedRequestTransport it ignores the context.
 type heldProbeTransport struct {
 	base    http.RoundTripper
 	match   func(*http.Request) bool

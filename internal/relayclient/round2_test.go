@@ -388,6 +388,17 @@ func hasFrame(frame string) bool {
 	return strings.Contains(goroutineStacks(), frame)
 }
 
+// closeParkedInShutdown reports whether one goroutine is in Client.Close and
+// parked in a record's shutdown.
+func closeParkedInShutdown() bool {
+	for _, g := range strings.Split(goroutineStacks(), "\n\n") {
+		if strings.Contains(g, "relayclient.(*Client).Close(") && strings.Contains(g, "relayclient.(*record).shutdown(") {
+			return true
+		}
+	}
+	return false
+}
+
 // TestCloseWaitsForDeclines checks that Close waits for decline goroutines: it
 // does not return while a decline is held in a transport the context cannot
 // end, and no (*record).decline goroutine survives it.

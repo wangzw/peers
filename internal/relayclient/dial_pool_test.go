@@ -142,13 +142,17 @@ func TestCloseClosesHaltedRecordDialPool(t *testing.T) {
 		c.Close()
 		close(closeDone)
 	}()
-	// Release only once Close is either waiting for the dial or done, so the
-	// request cannot reach the transport before Close's last idle-connection
-	// close.
-	select {
-	case <-closeDone:
-	case <-time.After(300 * time.Millisecond):
-	}
+	// Release only once Close has returned or its goroutine is in the halted
+	// record's shutdown, where it waits for the dial before closing the pool;
+	// a release while Close is elsewhere would let a fix that never waits pass.
+	waitFor(t, 6*time.Second, "Close to return or wait in the halted record's shutdown", func() bool {
+		select {
+		case <-closeDone:
+			return true
+		default:
+			return closeParkedInShutdown()
+		}
+	})
 	release()
 	var res dialResult
 	select {

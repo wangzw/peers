@@ -2,6 +2,7 @@ package relayclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -183,43 +184,140 @@ func TestCloseWaitsForReplacedRecordDelivery(t *testing.T) {
 	}
 }
 
-// TestDeliveryAfterCloseClosesTheConnection checks that a delivery that reaches
-// deliverAccepted after Close closes the connection without calling OnAccepted.
-func TestDeliveryAfterCloseClosesTheConnection(t *testing.T) {
-	accepted := make(chan struct{}, 1)
-	c, err := New(Options{
-		Identity:   relaytest.NewIdentity(t),
-		Settings:   &fakeSettings{},
-		OnAccepted: func(net.Conn) { accepted <- struct{}{} },
-	})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	c.Close()
+// acceptIDCatcher records the dial id of the record's accept request and fails
+// that request, so a test can answer the dial itself.
+type acceptIDCatcher struct {
+	base http.RoundTripper
 
-	server, client := net.Pipe()
-	t.Cleanup(func() {
-		_ = server.Close()
-		_ = client.Close()
-	})
-	rec := &closedRecorder{Conn: client}
-	c.deliverAccepted(rec)
+	mu   sync.Mutex
+	id   string
+	seen chan struct{}
+}
+
+func (c *acceptIDCatcher) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !strings.HasSuffix(req.URL.Path, "/accept") {
+		return c.base.RoundTrip(req)
+	}
+	c.mu.Lock()
+	c.id = strings.TrimSuffix(strings.TrimPrefix(req.URL.Path, relayproto.PathDials+"/"), "/accept")
+	c.mu.Unlock()
 	select {
-	case <-accepted:
+	case c.seen <- struct{}{}:
+	default:
+	}
+	return nil, errors.New("the test caught the accept request")
+}
+
+func (c *acceptIDCatcher) CloseIdleConnections() {
+	if closeIdler, ok := c.base.(interface{ CloseIdleConnections() }); ok {
+		closeIdler.CloseIdleConnections()
+	}
+}
+
+func (c *acceptIDCatcher) dialID() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.id
+}
+
+// TestAcceptDeliveryAfterCloseClosesTheConnection checks that an accept whose
+// delivery starts after Close began closes the data connection it opened and
+// calls no OnAccepted, through the accept's own request and data connection
+// rather than a direct call of deliverAccepted.
+//
+// The accept runs on a context the test owns: Close cancels every record's
+// context, which ends a production accept before its data connection, so only
+// an accept the test keeps alive reaches delivery after Close. Its held answer
+// is the seam between the request it sends and the data connection it opens.
+func TestAcceptDeliveryAfterCloseClosesTheConnection(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	targetIdentity := relaytest.NewIdentity(t)
+	accepted := make(chan net.Conn, 1)
+	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
+		func(conn net.Conn) { accepted <- conn }, nil)
+	startTarget(t, target)
+	rec := target.find(r.Addr())
+	if rec == nil {
+		t.Fatal("no record for the target")
+	}
+	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
+	if err != nil {
+		t.Fatalf("derive the rendezvous id: %v", err)
+	}
+
+	// The record's own accept only names the dial's id: the catcher fails it so
+	// the dial stays unanswered for the test's accept.
+	catcher := &acceptIDCatcher{base: rec.http.request.Transport, seen: make(chan struct{}, 1)}
+	rec.http.request.Transport = catcher
+	dialer := dialerClient(t, r, "dialer")
+	dialed := make(chan dialResult, 1)
+	go func() {
+		conn, derr := dialer.Dial(context.Background(), r.Addr(), id)
+		dialed <- dialResult{conn: conn, err: derr}
+	}()
+	select {
+	case <-catcher.seen:
+	case <-time.After(8 * time.Second):
+		t.Fatal("the record did not try to accept the dial")
+	}
+	dialID := catcher.dialID()
+	if dialID == "" {
+		t.Fatal("the caught accept named no dial")
+	}
+	rec.http.request.Transport = catcher.base
+
+	releaseAnswer := r.HoldNextAcceptAnswer()
+	t.Cleanup(releaseAnswer)
+	acceptCtx, cancelAccept := context.WithCancel(context.Background())
+	t.Cleanup(cancelAccept)
+	acceptDone := make(chan struct{})
+	go func() {
+		defer close(acceptDone)
+		rec.acceptDial(acceptCtx, relayproto.Dial{DialID: dialID, DialerTag: "tag"})
+	}()
+	waitFor(t, 6*time.Second, "the accept request in flight", func() bool {
+		return countSuffix(r, "POST", "/accept") >= 1
+	})
+
+	closed := make(chan struct{})
+	go func() {
+		target.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(6 * time.Second):
+		releaseAnswer()
+		t.Fatal("Close did not return")
+	}
+	releaseAnswer()
+
+	select {
+	case <-acceptDone:
+	case <-time.After(8 * time.Second):
+		t.Fatal("the accept did not finish after its answer was released")
+	}
+	select {
+	case conn := <-accepted:
+		_ = conn.Close()
 		t.Fatal("OnAccepted ran for a delivery that started after Close")
 	default:
 	}
-	if !rec.closed {
-		t.Fatal("the connection of a delivery that started after Close was not closed")
+
+	var res dialResult
+	select {
+	case res = <-dialed:
+	case <-time.After(8 * time.Second):
+		t.Fatal("the dialer's Dial did not return after the accept")
 	}
-}
-
-type closedRecorder struct {
-	net.Conn
-	closed bool
-}
-
-func (c *closedRecorder) Close() error {
-	c.closed = true
-	return c.Conn.Close()
+	if res.err != nil {
+		t.Fatalf("the dialer's Dial failed: %v", res.err)
+	}
+	t.Cleanup(func() { _ = res.conn.Close() })
+	_ = res.conn.SetReadDeadline(time.Now().Add(6 * time.Second))
+	if _, err := res.conn.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the accepted data connection stayed open after Close")
+	} else if ne, ok := err.(net.Error); ok && ne.Timeout() {
+		t.Fatal("the accepted data connection stayed open after Close")
+	}
 }
