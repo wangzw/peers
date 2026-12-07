@@ -61,10 +61,10 @@ func TestPeerStatusDetailRelayWaitText(t *testing.T) {
 		Phase: LinkBackoff,
 		RelayFailure: RelayFailure{
 			Reason: RelayFailureUserLimit, Relay: relay,
-			Limit: "relayed_connections", LimitValue: 32, DialWaitUntil: until,
+			Limit: "relayed connections", LimitValue: 32, DialWaitUntil: until,
 		},
 	}
-	userLimitText := "relay " + relay + " refused: this relay user exceeded a limit: relayed_connections (32)"
+	userLimitText := "relay " + relay + " refused: this relay user exceeded a limit: relayed connections (32)"
 
 	t.Run("user limit present before the wait ends", func(t *testing.T) {
 		got := listPeerDetail(t, peerFP, userLimit, Reachability{}, false, 0)
@@ -84,11 +84,11 @@ func TestPeerStatusDetailRelayWaitText(t *testing.T) {
 			Phase: LinkBackoff,
 			RelayFailure: RelayFailure{
 				Reason: RelayFailureUserLimit, Relay: relay,
-				Limit: "dials_per_target_per_minute", LimitValue: 30, DialWaitUntil: until,
+				Limit: "dials to this target per minute", LimitValue: 30, DialWaitUntil: until,
 			},
 		}
 		got := listPeerDetail(t, peerFP, st, Reachability{}, false, 0)
-		want := "relay " + relay + " refused: this relay user exceeded a limit: dials_per_target_per_minute (30); " + waitText(until)
+		want := "relay " + relay + " refused: this relay user exceeded a limit: dials to this target per minute (30); " + waitText(until)
 		if got != want {
 			t.Fatalf("status_detail = %q, want %q", got, want)
 		}
@@ -140,7 +140,7 @@ func TestPeerStatusDetailRelayWaitText(t *testing.T) {
 			Failure: FailureInboundLimit,
 			RelayFailure: RelayFailure{
 				Reason: RelayFailureUserLimit, Relay: relay,
-				Limit: "relayed_connections", LimitValue: 32, DialWaitUntil: until,
+				Limit: "relayed connections", LimitValue: 32, DialWaitUntil: until,
 			},
 		}
 		got := listPeerDetail(t, peerFP, st, Reachability{State: ReachReconnecting, Reason: userLimitText}, true, 0)
@@ -156,7 +156,7 @@ func TestPeerStatusDetailRelayWaitText(t *testing.T) {
 			Phase: LinkBackoff,
 			RelayFailure: RelayFailure{
 				Reason: RelayFailureUserLimit, Relay: relay,
-				Limit: "relayed_connections", LimitValue: 32, DialWaitUntil: local,
+				Limit: "relayed connections", LimitValue: 32, DialWaitUntil: local,
 			},
 		}
 		got := listPeerDetail(t, peerFP, st, Reachability{}, false, 0)
@@ -216,7 +216,7 @@ func TestConnectStatusDetailCarriesRelayWait(t *testing.T) {
 		Phase: LinkBackoff,
 		RelayFailure: RelayFailure{
 			Reason: RelayFailureUserLimit, Relay: relay,
-			Limit: "relayed_connections", LimitValue: 32, DialWaitUntil: until,
+			Limit: "relayed connections", LimitValue: 32, DialWaitUntil: until,
 		},
 	}
 	links := &fakePeerLinks{statusFn: fixedStatus(st)}
