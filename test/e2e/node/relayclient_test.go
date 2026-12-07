@@ -2435,6 +2435,64 @@ func TestRelayClientJoinedAnswerCarriesHeader(t *testing.T) {
 	}
 }
 
+// TestRelayClientClosedLegOperationsReturnNil checks that a flood, pings or
+// fragments on a leg the relay closed return nil, since the relay closing the
+// leg ends the operation rather than failing it.
+func TestRelayClientClosedLegOperationsReturnNil(t *testing.T) {
+	cases := []struct {
+		name string
+		run  func(*Agent, string) error
+	}{
+		{"flood", func(a *Agent, leg string) error { return a.RelayClientFlood(leg, 1, time.Second) }},
+		{"ping", func(a *Agent, leg string) error { return a.RelayClientPing(leg, time.Millisecond, 100) }},
+		{"fragment", func(a *Agent, leg string) error {
+			return a.RelayClientFragment(leg, [][]byte{[]byte("a"), []byte("b")})
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The stand-in closes the connection after the first frame; send one and
+			// wait for the client to observe the close, so the operation below runs
+			// on a leg the relay closed.
+			standIn := startRelayClientDataStandInWith(t, relayClientStandInOptions{CloseAfter: 1})
+			agent := newRelayAgent(t)
+			opened, err := agent.RelayClientOpen(RelayClientOpenSpec{
+				Addr:   standIn.addr,
+				Kind:   "dial",
+				APIKey: relayClientTestAPIKey,
+				DialID: strings.Repeat("z", relayaddr.IDLength),
+				Bound:  5 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("node: opening the dial leg: %v", err)
+			}
+			if opened.Answer.Kind != "joined" {
+				t.Fatalf("node: answer = %+v, want joined", opened.Answer)
+			}
+			if err := agent.RelayClientWrite(opened.Leg, []byte("x")); err != nil {
+				t.Fatalf("node: triggering the close: %v", err)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				events, err := agent.RelayClientEvents(opened.Leg)
+				if err != nil {
+					t.Fatalf("node: reading the leg's events: %v", err)
+				}
+				if events.Closed {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("node: the leg did not report the close")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err := tc.run(agent, opened.Leg); err != nil {
+				t.Fatalf("node: %s on a leg the relay closed returned %v", tc.name, err)
+			}
+		})
+	}
+}
+
 // TestRelayClientFloodReportsWriteFailureOnOpenLeg checks that a flood whose
 // write fails while the leg is still open reports the failure, rather than
 // treating every write error as a peer close.
