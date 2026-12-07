@@ -162,6 +162,25 @@ func TestChatTerminal(t *testing.T) {
 	}
 }
 
+// TestChatCloseInputAfterExit checks that an end of file sent to a terminal
+// whose command has exited and closed it is not a failure.
+func TestChatCloseInputAfterExit(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("pseudo-terminals are only available on Linux")
+	}
+	proc, err := StartChat(chatTestEnv(t), ChatCommand{Path: writeChatScript(t, "exit 0\n")}, ChatSpec{Terminal: true})
+	if err != nil {
+		t.Fatalf("starting the stand-in on a terminal: %v", err)
+	}
+	defer proc.Kill()
+	if _, _, err := proc.Wait(5 * time.Second); err != nil {
+		t.Fatalf("waiting for the exit: %v", err)
+	}
+	if err := proc.CloseInput(); err != nil {
+		t.Fatalf("closing the input after the command exited: %v", err)
+	}
+}
+
 // TestChatPipesAreNotATerminal checks that the default mode gives the child
 // pipes, not a terminal.
 func TestChatPipesAreNotATerminal(t *testing.T) {

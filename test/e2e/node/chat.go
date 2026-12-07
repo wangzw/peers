@@ -175,7 +175,9 @@ func (c *ChatProc) CloseInput() error {
 		c.writeMu.Lock()
 		defer c.writeMu.Unlock()
 		if c.master != nil {
-			if _, err := c.master.Write([]byte{0x04}); err != nil {
+			// The process may have exited and closed the terminal before the
+			// end of file is written; that needs no input and is not a failure.
+			if _, err := c.master.Write([]byte{0x04}); err != nil && !errors.Is(err, os.ErrClosed) {
 				c.closeInputErr = fmt.Errorf("chat: sending end of file: %w", err)
 			}
 		} else if err := c.stdin.Close(); err != nil {
