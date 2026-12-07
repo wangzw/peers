@@ -338,6 +338,45 @@ func TestRefusalLimitValues(t *testing.T) {
 	}
 }
 
+// TestLimitName checks LimitName for every wire limit relayproto defines, for
+// dials_per_target_per_minute, and for an empty or unknown value, and that
+// Error() spells each mapped name exactly as LimitName returns it.
+func TestLimitName(t *testing.T) {
+	const relayText = "relay home (" + testRelay + ")"
+	tests := []struct {
+		limit string
+		want  string
+	}{
+		{string(relayproto.LimitRegistrations), "registrations"},
+		{string(relayproto.LimitRelayedConnections), "relayed connections"},
+		{string(relayproto.LimitAttemptsPerMinute), "attempts per minute"},
+		{string(relayproto.LimitPendingDials), "pending dials to one relay user"},
+		{string(relayproto.LimitTargetShare), "share of one relay user's relayed connections"},
+		{string(relayproto.LimitControlConnections), "control-plane connections"},
+		{string(relayproto.LimitQuota), "traffic quota"},
+		{string(relayproto.LimitMaxRelayedConnections), "relayed connections"},
+		{string(relayproto.LimitMaxConnections), "connections"},
+		{limitDialsPerTargetPerMinute, "dials to this target per minute"},
+		{"", ""},
+		{"not_a_limit", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.limit, func(t *testing.T) {
+			err := &Error{Reason: UserLimit, Name: "home", Relay: testRelay, Limit: tt.limit}
+			if got := err.LimitName(); got != tt.want {
+				t.Errorf("LimitName() = %q, want %q", got, tt.want)
+			}
+			wantText := "relay refused: this relay user exceeded a limit: " + relayText
+			if tt.want != "" {
+				wantText += ": " + tt.want
+			}
+			if got := err.Error(); got != wantText {
+				t.Errorf("Error() = %q, want %q", got, wantText)
+			}
+		})
+	}
+}
+
 // TestRefusalWaitCap checks that a stated wait is capped at 10 minutes.
 func TestRefusalWaitCap(t *testing.T) {
 	got := failureFromAnswer(testEntry(), 429, refusalBody(t, map[string]any{

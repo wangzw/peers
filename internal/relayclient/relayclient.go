@@ -192,7 +192,8 @@ type Error struct {
 	Name string
 	// RetryAfter is the wait still to run when the failure states one.
 	RetryAfter time.Duration
-	// Limit is the relay's limit the failure names, or empty.
+	// Limit is the wire limit value the failure names, or
+	// dials_per_target_per_minute; LimitName gives the Broker's name.
 	Limit string
 	// LimitValue is the value GET /v2/me reported for that limit; zero means
 	// the value is unknown.
@@ -228,6 +229,10 @@ type Error struct {
 func (e *Error) Error() string {
 	return e.text("relay " + e.Name + " (" + e.Relay + ")")
 }
+
+// LimitName returns the Broker's name for the limit the failure names, the
+// name Error writes; empty when Limit is empty or names no known limit.
+func (e *Error) LimitName() string { return limitText(e.Limit) }
 
 // text returns the failure's text with label, the entry and relay part; an
 // empty label gives the detail text without that part.
@@ -268,7 +273,7 @@ func (e *Error) text(label string) string {
 		return text
 	case UserLimit:
 		text := join("relay refused: this relay user exceeded a limit", label, "")
-		if limit := limitText(e.Limit); limit != "" {
+		if limit := e.LimitName(); limit != "" {
 			text += ": " + limit
 			if e.LimitValue != 0 {
 				text += " (" + strconv.FormatInt(e.LimitValue, 10) + ")"

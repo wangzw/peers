@@ -115,7 +115,7 @@ type Error struct {
     Relay         string        // the canonical host:port the operation named
     Name          string        // the entry's name; empty for NoKey
     RetryAfter    time.Duration // the wait still to run, when the failure states one
-    Limit         string        // the wire limit value, or dials_per_target_per_minute
+    Limit         string        // the wire limit value, or dials_per_target_per_minute; LimitName gives the Broker's name
     LimitValue    int64         // the value GET /me reported; 0 means unknown
     ResetsAt      time.Time     // for QuotaExhausted
     DialWaitUntil time.Time     // when the dial wait this failure started, or the held dial ran into, ends; zero when none
@@ -123,6 +123,8 @@ type Error struct {
     Code          string        // the relay's validated error code; empty for a Broker-detected failure
     Cause         error         // the underlying network, TLS or protocol error
 }
+
+func (e *Error) LimitName() string // the Broker's name for Limit, the name Error() writes; empty when Limit is empty or unknown
 
 type Reason uint8
 const (
@@ -165,7 +167,7 @@ type CloseError struct {
 
 A connection that `Dial` returns or `OnAccepted` receives is a data connection handed out as a `net.Conn` whose bytes are the payload of the WebSocket binary messages. Its `RemoteAddr()` is an `Addr`: `Network()` is `relay`, and `String()` is `relay://<host:port>` for a dialed connection and `relay://<host:port>#<dialer tag>` for an accepted one (`REQ-broker-pairing-043`). The `#` keeps an accepted connection's remote address apart from a relay address, which never contains one. A close frame from the relay makes `Read` return a `*CloseError` with the code and, when it is the protocol's reason for that code, the reason string.
 
-`link` uses the client through its interface `link.RelayDialer`, which `*Client` satisfies with `Dial`, `Usable` and `RegisteredSince`; `link` reads `RegisteredSince` to tell whether it already held a registration at a relay when a relayed dial was interrupted. `pairing` uses `AnyRegistered` through a function `broker` installs. `broker` builds each relay's row of the Relays table and the `relays` item of `list_brokers` from `States`, maps an `*Error` from a pairing to its relay failure reason with the message of `Error()`, and wires `OnAccepted` to `link.AcceptRelayed` and `OnRegistered` to `link.KickRelay`.
+`link` uses the client through its interface `link.RelayDialer`, which `*Client` satisfies with `Dial`, `Usable` and `RegisteredSince`; `link` reads `RegisteredSince` to tell whether it already held a registration at a relay when a relayed dial was interrupted. When a dial fails with a `UserLimit` error, `link` records the error's `LimitName()`, not `Limit`, so the peer status detail names the limit as `Error()` does. `pairing` uses `AnyRegistered` through a function `broker` installs. `broker` builds each relay's row of the Relays table and the `relays` item of `list_brokers` from `States`, maps an `*Error` from a pairing to its relay failure reason with the message of `Error()`, and wires `OnAccepted` to `link.AcceptRelayed` and `OnRegistered` to `link.KickRelay`.
 
 ## Dependencies
 
@@ -555,7 +557,7 @@ Every connection goes through `netdial`, and a binary built with the `peers_test
 | stopped after a key refusal | `relay rejected the API key: relay <name> (<host:port>): <the refusal's sentence>; this relay is not used until its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts` |
 | stopped after a supersession | `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts` |
 
-The limit names mapped from the wire `limit` are `registrations`, `relayed connections`, `attempts per minute`, `pending dials to one relay user`, `share of one relay user's relayed connections` and `control-plane connections`; the value is the one `GET /me` reported for that limit, left out when it reports none or has not answered. The share of another relay user's connections is always shown without a value.
+The limit names mapped from the wire `limit` are `registrations`, `relayed connections`, `attempts per minute`, `pending dials to one relay user`, `share of one relay user's relayed connections`, `control-plane connections`, `traffic quota` for `quota`, `relayed connections` for `max_relayed_connections` and `connections` for `max_connections`; `dial_rate_limited` is named `dials to this target per minute`. `Error.LimitName` returns this name, and an unknown value has none and is left out of the text; `Limit` keeps the wire value. The value is the one `GET /me` reported for that limit, left out when it reports none or has not answered. The share of another relay user's connections is always shown without a value.
 
 The detail shown with a relay state:
 
