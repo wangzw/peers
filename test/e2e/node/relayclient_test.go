@@ -1892,8 +1892,9 @@ func TestRelayClientDialWithoutDataAndConnect(t *testing.T) {
 	}
 }
 
-// TestRelayClientKeepaliveStops checks that a registered leg stops sending
-// keepalives when its interval becomes zero.
+// TestRelayClientKeepaliveStops checks that a registered leg starts no
+// keepalive after its interval becomes zero, and that at most the keepalive
+// already running is answered after that.
 func TestRelayClientKeepaliveStops(t *testing.T) {
 	relay := startRelayClientTestRelay(t)
 	agent := newRelayAgent(t)
@@ -1933,11 +1934,21 @@ func TestRelayClientKeepaliveStops(t *testing.T) {
 	if err := agent.RelayClientSetKeepalive(result.Leg, 0); err != nil {
 		t.Fatalf("node: stopping the keepalives: %v", err)
 	}
+	stopped, err := agent.RelayClientStats(result.Leg)
+	if err != nil {
+		t.Fatalf("node: reading the leg's stats: %v", err)
+	}
 	before := keepalives()
 	time.Sleep(200 * time.Millisecond)
-	after := keepalives()
-	if after > before+1 {
-		t.Errorf("node: keepalives kept arriving after they were stopped: %d then %d", before, after)
+	after, err := agent.RelayClientStats(result.Leg)
+	if err != nil {
+		t.Fatalf("node: reading the leg's stats: %v", err)
+	}
+	if started := after.KeepalivesStarted - stopped.KeepalivesStarted; started != 0 {
+		t.Errorf("node: %d keepalives were started after they were stopped", started)
+	}
+	if got := keepalives(); got > before+1 {
+		t.Errorf("node: keepalives kept arriving after they were stopped: %d then %d", before, got)
 	}
 }
 
@@ -1970,6 +1981,9 @@ func TestRelayClientKeepaliveReportsStats(t *testing.T) {
 			t.Fatalf("node: reading the leg's stats: %v", err)
 		}
 		if stats.Keepalives >= 2 && stats.LastKeepaliveStatus == http.StatusNoContent {
+			if stats.KeepalivesStarted < stats.Keepalives {
+				t.Fatalf("node: started %d keepalives but %d were answered", stats.KeepalivesStarted, stats.Keepalives)
+			}
 			return
 		}
 		if time.Now().After(deadline) {

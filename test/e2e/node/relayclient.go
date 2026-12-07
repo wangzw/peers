@@ -223,6 +223,8 @@ type RelayClientStats struct {
 	FirstRead, LastRead time.Time
 	// Keepalives is the number of keepalives the relay answered.
 	Keepalives int
+	// KeepalivesStarted is the number of keepalives the leg started.
+	KeepalivesStarted int
 	// LastKeepaliveStatus is the status of the latest keepalive answer; zero
 	// while none was answered.
 	LastKeepaliveStatus int
@@ -274,6 +276,7 @@ type relayClientLeg struct {
 	keepaliveStop  chan struct{}
 
 	keepalives          int
+	keepalivesStarted   int
 	lastKeepaliveStatus int
 
 	// pongPaused suppresses the automatic Pong while a hand-written
@@ -1284,6 +1287,16 @@ func (l *relayClientLeg) keepaliveLoop(interval time.Duration, stop <-chan struc
 		case <-stop:
 			return
 		case <-ticker.C:
+			// A tick and the stop can both be ready; take the start under the
+			// lock that the stop holds when it closes, so no keepalive starts
+			// once the stop has returned.
+			l.mu.Lock()
+			if l.keepaliveStop != stop {
+				l.mu.Unlock()
+				return
+			}
+			l.keepalivesStarted++
+			l.mu.Unlock()
 			id := l.registrationIDValue()
 			if id == "" {
 				continue
@@ -1867,6 +1880,7 @@ func (l *relayClientLeg) stats() RelayClientStats {
 		FirstRead:           l.firstRead,
 		LastRead:            l.lastRead,
 		Keepalives:          l.keepalives,
+		KeepalivesStarted:   l.keepalivesStarted,
 		LastKeepaliveStatus: l.lastKeepaliveStatus,
 	}
 }
