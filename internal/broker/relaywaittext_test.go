@@ -165,6 +165,22 @@ func TestPeerStatusDetailRelayWaitText(t *testing.T) {
 			t.Fatalf("status_detail = %q, want %q", got, want)
 		}
 	})
+	t.Run("reason without the reset time keeps the time", func(t *testing.T) {
+		resets := brokerClockStart.Add(time.Hour)
+		st := PeerLinkStatus{
+			Phase:        LinkBackoff,
+			RelayFailure: RelayFailure{Reason: RelayFailureQuotaExhausted, Relay: relay, Until: resets},
+		}
+		plain := "relay " + relay + " refused: this relay user's traffic quota is used up"
+		filled := plain + " until " + resets.UTC().Format(time.RFC3339)
+		got := listPeerDetail(t, peerFP, st, Reachability{State: ReachReconnecting, Reason: plain}, true, 0)
+		if got != filled {
+			t.Fatalf("peer status detail = %q, want %q", got, filled)
+		}
+		if n := strings.Count(got, plain); n != 1 {
+			t.Fatalf("peer status detail = %q, gives the quota text %d times, want once", got, n)
+		}
+	})
 	t.Run("reason carries no wait text", func(t *testing.T) {
 		if got := reasonText(userLimit); strings.Contains(got, "dials through this relay wait") {
 			t.Fatalf("reasonText = %q, want no wait text", got)

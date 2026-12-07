@@ -149,6 +149,13 @@ func relayFailureWithFacts(f RelayFailure, relays RelayStates) RelayFailure {
 	return f
 }
 
+// relayFailureBeforeFacts returns f with the reset time cleared, the text of the
+// peer's relay failure without its reset time.
+func relayFailureBeforeFacts(f RelayFailure) RelayFailure {
+	f.Until = time.Time{}
+	return f
+}
+
 // relayWaitText returns the text stating that the dialer waits before its next
 // attempt through the relay, or the empty string when no wait runs at now.
 func relayWaitText(f RelayFailure, now time.Time) string {
@@ -209,24 +216,29 @@ func peerStatusDetail(st PeerLinkStatus, refused bool) string {
 
 // peerStatusDetailWithReachability composes the detail ListBrokers and the
 // Connect reply give a peer. For a reconnecting or unreachable peer with a
-// reason, the reason comes first, and a text equal to it is not repeated; when
-// the reason is the relay failure text, the wait text directly follows it, as it
-// does the failure text.
+// reason, the reason comes first, and a text equal to it is not repeated. When
+// the reason is the text of the peer's relay failure without its reset time,
+// the filled text stands in the reason's place and is not repeated; the wait
+// text directly follows it, as it does the failure text.
 func peerStatusDetailWithReachability(st PeerLinkStatus, refused bool, rec Reachability, ok bool, now time.Time) string {
 	wait := relayWaitText(st.RelayFailure, now)
 	texts := peerStatusTexts(st, refused, wait)
 	if !ok || rec.State == ReachConnected || rec.Reason == "" {
 		return strings.Join(texts, "; ")
 	}
+	reason := rec.Reason
+	if reason == relayFailureText(relayFailureBeforeFacts(st.RelayFailure)) {
+		reason = relayFailureText(st.RelayFailure)
+	}
 	relayText := relayFailureText(st.RelayFailure)
-	relayDropped := relayText != "" && relayText == rec.Reason
+	relayDropped := relayText != "" && relayText == reason
 	out := make([]string, 0, len(texts)+1)
-	out = append(out, rec.Reason)
+	out = append(out, reason)
 	if relayDropped && wait != "" {
 		out = append(out, wait)
 	}
 	for _, text := range texts {
-		if text == rec.Reason || (relayDropped && text == wait) {
+		if text == reason || (relayDropped && text == wait) {
 			continue
 		}
 		out = append(out, text)

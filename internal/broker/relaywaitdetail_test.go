@@ -105,7 +105,7 @@ func TestPeerStatusDetailRelayDialWait(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the relay detail's time %q is not RFC 3339: %v", until, err)
 	}
-	if now := time.Now(); untilTime.After(now.Add(11 * time.Minute)) || !untilTime.After(now) {
+	if now := time.Now(); untilTime.After(now.Add(11*time.Minute)) || !untilTime.After(now) {
 		t.Fatalf("the relay detail's time %v is not within the ten-minute cap from now %v", untilTime, now)
 	}
 
