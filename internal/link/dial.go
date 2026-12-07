@@ -358,7 +358,7 @@ func relayAttemptFailure(relay string, err error) RelayFailure {
 		case relayclient.TargetNotRegistered:
 			return RelayFailure{Reason: RelayFailTargetNotRegistered, Relay: relay}
 		case relayclient.UserLimit:
-			return RelayFailure{Reason: RelayFailUserLimit, Relay: relay, Limit: relayErr.Limit, LimitValue: relayErr.LimitValue, DialWaitUntil: relayErr.DialWaitUntil}
+			return RelayFailure{Reason: RelayFailUserLimit, Relay: relay, Limit: relayErr.LimitName(), LimitValue: relayErr.LimitValue, DialWaitUntil: relayErr.DialWaitUntil}
 		case relayclient.CannotJoin:
 			return RelayFailure{Reason: RelayFailCannotJoin, Relay: relay}
 		case relayclient.RelayFull:

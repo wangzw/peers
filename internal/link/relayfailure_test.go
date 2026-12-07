@@ -44,7 +44,17 @@ func TestDialRoundRelayFailureCauses(t *testing.T) {
 		{
 			name: "user limit with its value",
 			err:  &relayclient.Error{Reason: relayclient.UserLimit, Relay: roundRelayOne, Limit: "relayed_connections", LimitValue: 32},
-			want: RelayFailure{Reason: RelayFailUserLimit, Relay: roundRelayOne, Limit: "relayed_connections", LimitValue: 32},
+			want: RelayFailure{Reason: RelayFailUserLimit, Relay: roundRelayOne, Limit: "relayed connections", LimitValue: 32},
+		},
+		{
+			name: "user limit names dials to this target per minute",
+			err:  &relayclient.Error{Reason: relayclient.UserLimit, Relay: roundRelayOne, Limit: "dials_per_target_per_minute", LimitValue: 10},
+			want: RelayFailure{Reason: RelayFailUserLimit, Relay: roundRelayOne, Limit: "dials to this target per minute", LimitValue: 10},
+		},
+		{
+			name: "user limit with an unknown limit",
+			err:  &relayclient.Error{Reason: relayclient.UserLimit, Relay: roundRelayOne, Limit: "not_a_limit"},
+			want: RelayFailure{Reason: RelayFailUserLimit, Relay: roundRelayOne},
 		},
 	}
 	for _, tc := range cases {

@@ -88,7 +88,8 @@ type RelayFailure struct {
 	Reason RelayFailReason
 	// Relay is the relay's canonical host:port; empty with RelayFailNone.
 	Relay string
-	// Limit is the Broker's name for the limit; RelayFailUserLimit only.
+	// Limit is the Broker's name for the limit, the relay client error's
+	// LimitName(); RelayFailUserLimit only, empty when unknown.
 	Limit string
 	// LimitValue is the limit's value; zero when the relay has not reported it.
 	LimitValue int64
