@@ -102,7 +102,8 @@ func TestRelayRelinkLimits(t *testing.T) {
 	rweWaitConnected(t, hostB, "hostA.peer")
 
 	// REQ-relay-052 and REQ-broker-discovery-028, the dialer's relay user at a
-	// limit: the detail names the limit and the value GET /v2/me reported.
+	// limit: the detail names the Broker's name for the limit and the value
+	// GET /v2/me reported.
 	rrRefuseDials(t, faulty, harness.FaultyRefusal{
 		Code:  string(relayproto.CodeUserLimit),
 		Limit: string(relayproto.LimitRelayedConnections),
@@ -111,7 +112,7 @@ func TestRelayRelinkLimits(t *testing.T) {
 	c.ResetConn(t, "hostB", rstOneConn(t, c, "hostB", faulty.Addr()))
 	detail := rrWaitDetail(t, opB, hostB, "hostA.peer", "refused: this relay user exceeded a limit")
 	rrWaitNotConnected(t, opB, hostB, "hostA.peer")
-	ownLimit := fmt.Sprintf("relayed_connections (%d)", me.Limits.RelayedConnections)
+	ownLimit := fmt.Sprintf("relayed connections (%d)", me.Limits.RelayedConnections)
 	rrAssertDetailNames(t, "the dialer's own limit", detail, ownLimit)
 	// The value is part of the peer's status detail in both outputs.
 	rweWaitBrokerListDetail(t, hostB, "hostA.peer", ownLimit)
