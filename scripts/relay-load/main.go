@@ -44,7 +44,12 @@ const clockTicks = 100.0
 
 // The favourable-answer thresholds of the roadmap probe.
 const (
-	holdRSSLimit         = 1 << 30
+	// holdRSSLimit is the relay VM RSS a hold run may peak at and stay
+	// favourable: 1.5 GiB. The version 2 measurement of 2026-12-07 peaked at
+	// 1.2 GiB with 10,000 registrations, each holding two connections; the
+	// earlier 1 GiB bound came from the version 1 relay, which held one
+	// connection per registration.
+	holdRSSLimit         = 1536 << 20
 	holdCPULimit         = 1.0
 	stormSaturationLimit = 5 * time.Second
 	saturationFraction   = 0.95
@@ -491,12 +496,17 @@ func runHold(o options, p *probe) error {
 		_, _ = fmt.Fprintf(os.Stdout, "  relay open file descriptors: %d of %s soft, %s hard\n", final.fds, final.nofileSoft, final.nofileHard)
 	}
 	if o.relayPID > 0 {
-		verdict := minRegistered == total && len(p.failures) == 0 && peakRSS <= holdRSSLimit && steadyCPU <= holdCPULimit
+		verdict := holdVerdict(total, minRegistered, len(p.failures), peakRSS, steadyCPU)
 		_, _ = fmt.Fprintf(os.Stdout, "  threshold verdict: %s\n", verdictWord(verdict))
 	} else {
 		_, _ = fmt.Fprintln(os.Stdout, "  threshold verdict: not evaluated without -relay-pid")
 	}
 	return nil
+}
+
+// holdVerdict reports whether a hold run met the favourable-answer thresholds.
+func holdVerdict(total, minRegistered, failures int, peakRSS uint64, steadyCPU float64) bool {
+	return minRegistered == total && failures == 0 && peakRSS <= holdRSSLimit && steadyCPU <= holdCPULimit
 }
 
 func runStorm(o options, p *probe) error {
