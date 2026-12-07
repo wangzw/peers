@@ -112,6 +112,12 @@ SITE_RELEASES ?=
 # extracts.
 RELEASE_NOTES_VERSION ?= v0.8.0
 
+# Packages that hold a reference-page test, found from the tree so a new
+# reference page needs no edit here. A package is included when one of its test
+# files is named reference_page_test.go. scripts/release-check checks this list
+# against every package that defines a TestReferencePage test.
+REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.TestGoFiles}} {{.XTestGoFiles}}' ./... | awk '/reference_page_test\.go/ {print $$1}')
+
 # govulncheck version for the vulncheck target, the latest release when the
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
@@ -498,7 +504,8 @@ release-check:
 	@if [ -z '$(VERSION)' ]; then echo "usage: make release-check VERSION=vX.Y.Z" >&2; exit 2; fi
 	@go run -p $(JOBS) ./scripts/release-check -version '$(VERSION)' || { status=$$?; echo "release-check: repository state check failed" >&2; exit $$status; }
 	@go run -p $(JOBS) ./scripts/release-notes -version '$(VERSION)' >/dev/null || { status=$$?; echo "release-check: release notes check failed" >&2; exit $$status; }
-	@go test -p $(JOBS) -run '^TestReferencePage' ./cmd/peers ./internal/mcpserver ./internal/config || { status=$$?; echo "release-check: reference-page tests failed" >&2; exit $$status; }
+	@if [ -z '$(REFERENCE_PAGE_PKGS)' ]; then echo "release-check: found no package with a reference-page test" >&2; exit 1; fi
+	@go test -p $(JOBS) -run '^TestReferencePage' $(REFERENCE_PAGE_PKGS) || { status=$$?; echo "release-check: reference-page tests failed" >&2; exit $$status; }
 	@$(MAKE) --no-print-directory site-check SITE_AS_RELEASE='$(VERSION)' JOBS='$(JOBS)' || { status=$$?; echo "release-check: site-check failed" >&2; exit $$status; }
 
 # Run every gate in a fixed order. Each gate is a separate recursive make so
