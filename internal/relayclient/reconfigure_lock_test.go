@@ -38,6 +38,8 @@ func TestReconfigureDoesNotHoldTheClientLockWhileItWaits(t *testing.T) {
 				statesDone <- -1
 			}
 		}, nil)
+	releaseOnce := closeOnce(release)
+	t.Cleanup(releaseOnce)
 	startTarget(t, target)
 	rec := target.find(r.Addr())
 	if rec == nil {
@@ -64,7 +66,7 @@ func TestReconfigureDoesNotHoldTheClientLockWhileItWaits(t *testing.T) {
 		close(reconfigured)
 	}()
 	waitFor(t, 3*time.Second, "the replaced record stopping", func() bool { return rec.isStopping() })
-	close(release)
+	releaseOnce()
 	select {
 	case <-statesDone:
 	case <-time.After(5 * time.Second):

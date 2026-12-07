@@ -115,8 +115,9 @@ func TestKeyRefusalHalts(t *testing.T) {
 // TestStalledStreamRecovers checks that a stream with no event for three
 // heartbeat intervals is lost and the record registers again.
 func TestStalledStreamRecovers(t *testing.T) {
+	const heartbeat = 5 * time.Second
 	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
-		HeartbeatInterval:   5 * time.Second,
+		HeartbeatInterval:   heartbeat,
 		RegistrationTimeout: 10 * time.Second,
 	}})
 	identity := relaytest.NewIdentity(t)
@@ -125,11 +126,15 @@ func TestStalledStreamRecovers(t *testing.T) {
 	c.Start()
 	waitFor(t, 6*time.Second, "registered", func() bool { return stateOf(c) == Registered })
 	before := countRegistrations(r)
+	// The record loses the registration after three silent intervals, waits, and
+	// opens a new registration within one registration timeout; the margin covers
+	// the polling and the new registration.
+	budget := 3*heartbeat + registrationTimeout + 3*time.Second
 	r.StallRegistrations()
-	waitFor(t, 22*time.Second, "a fresh registration attempt after the loss", func() bool {
+	waitFor(t, budget, "a fresh registration attempt after the loss", func() bool {
 		return countRegistrations(r) > before
 	})
-	waitFor(t, 6*time.Second, "registered again", func() bool { return stateOf(c) == Registered })
+	waitFor(t, budget, "registered again", func() bool { return stateOf(c) == Registered })
 }
 
 // TestOnRegisteredCalledAgainAfterRegistrationLoss checks that OnRegistered runs
@@ -238,6 +243,51 @@ func TestCloseReturns(t *testing.T) {
 	}
 	if len(c.States()) != 0 {
 		t.Error("States is not empty after Close")
+	}
+}
+
+// TestStatesUsageIsCopied checks that a State's usage shares no pointer with
+// the record: mutating a returned value leaves the next States unchanged.
+func TestStatesUsageIsCopied(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+	c := newTestClient(t, r, entry, relaytest.NewIdentity(t), nil)
+	c.Start()
+	waitFor(t, 5*time.Second, "registered", func() bool { return stateOf(c) == Registered })
+	rec := c.find(entry.Address)
+	if rec == nil {
+		t.Fatal("no record for the entry")
+	}
+	rec.mu.Lock()
+	hasFacts := rec.facts != nil
+	rec.mu.Unlock()
+	if !hasFacts {
+		t.Fatal("the registered record has no facts")
+	}
+	used := int64(7)
+	resets := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	wantUsed, wantResets := used, resets
+	rec.mu.Lock()
+	rec.facts.Usage.QuotaUsed = &used
+	rec.facts.Usage.QuotaResetsAt = &resets
+	rec.mu.Unlock()
+
+	first := c.States()[0]
+	if first.Facts == nil || first.Facts.Usage.QuotaUsed == nil || first.Facts.Usage.QuotaResetsAt == nil {
+		t.Fatal("the first state lacks the usage pointers")
+	}
+	*first.Facts.Usage.QuotaUsed = 999
+	*first.Facts.Usage.QuotaResetsAt = resets.Add(time.Hour)
+
+	second := c.States()[0]
+	if second.Facts == nil || second.Facts.Usage.QuotaUsed == nil || second.Facts.Usage.QuotaResetsAt == nil {
+		t.Fatal("the second state lacks the usage pointers")
+	}
+	if *second.Facts.Usage.QuotaUsed != wantUsed {
+		t.Errorf("quota used = %d after mutating a state, want %d", *second.Facts.Usage.QuotaUsed, wantUsed)
+	}
+	if !second.Facts.Usage.QuotaResetsAt.Equal(wantResets) {
+		t.Errorf("quota resets at = %v after mutating a state, want %v", *second.Facts.Usage.QuotaResetsAt, wantResets)
 	}
 }
 

@@ -1,6 +1,9 @@
 package relayclient
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"io"
 	"log/slog"
 	"net"
@@ -62,6 +65,31 @@ func newTestClient(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, id
 	}
 	t.Cleanup(c.Close)
 	return c
+}
+
+// relaytestDialerTag returns the dialer tag the fake relay shows a target for a
+// dial from dialerUser to targetUser. relayserver.dialerTag derives it as the
+// first 16 HMAC-SHA256 bytes over the two users under the tag key, base64url;
+// relaytest supplies that key in its server. Both are unexported, so this
+// reproduces the derivation.
+func relaytestDialerTag(dialerUser, targetUser string) string {
+	var key [32]byte
+	copy(key[:], "relaytest-dialer-tag-key")
+	h := hmac.New(sha256.New, key[:])
+	h.Write([]byte("peers relay dialer tag"))
+	h.Write([]byte{0})
+	h.Write([]byte(dialerUser))
+	h.Write([]byte{0})
+	h.Write([]byte(targetUser))
+	sum := h.Sum(nil)
+	return base64.RawURLEncoding.EncodeToString(sum[:16])
+}
+
+// closeOnce returns a function that closes ch on its first call, so a test can
+// release a held gate on its success path and again from a cleanup.
+func closeOnce(ch chan struct{}) func() {
+	var once sync.Once
+	return func() { once.Do(func() { close(ch) }) }
 }
 
 // waitFor polls cond until it is true or the timeout passes.

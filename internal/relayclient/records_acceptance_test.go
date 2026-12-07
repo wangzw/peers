@@ -450,14 +450,23 @@ func TestSilenceDetectedAtThreeHeartbeats(t *testing.T) {
 	})
 }
 
+// TestKeyInvalidOnStreamHalts checks that a key_invalid event on the stream
+// halts the record and stops its keepalives and registrations.
 func TestKeyInvalidOnStreamHalts(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{})
+	const heartbeat = 5 * time.Second
+	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
+		HeartbeatInterval:   heartbeat,
+		RegistrationTimeout: 60 * time.Second,
+	}})
 	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
 	c := newTestClient(t, r, entry, relaytest.NewIdentity(t), nil)
 	registerOnce(t, c)
-	// Inject key_invalid on the stream without revoking the key at the engine, so
-	// only the stream arm can halt the record; with that arm gone the record stays
-	// registered and this test fails.
+	// A keepalive before the event proves the interval below covers one.
+	waitFor(t, 2*heartbeat, "a keepalive before the event", func() bool {
+		return countRoute(r, "POST", "/keepalive") > 0
+	})
+	// Inject key_invalid without revoking the key at the engine, so only the
+	// stream arm can halt the record.
 	before := len(r.Requests())
 	if !r.InjectEvent(relayproto.EventKeyInvalid, relayproto.KeyInvalid{Code: relayproto.CodeKeyRevoked}) {
 		t.Fatal("no open stream to inject key_invalid on")
@@ -466,10 +475,38 @@ func TestKeyInvalidOnStreamHalts(t *testing.T) {
 	if detail := c.States()[0].Detail; !strings.Contains(detail, "the key was revoked") {
 		t.Errorf("detail = %q, want the revocation cause", detail)
 	}
-	time.Sleep(300 * time.Millisecond)
+	time.Sleep(heartbeat + time.Second)
 	for _, req := range r.Requests()[before:] {
 		if req.Method == "POST" && strings.HasSuffix(req.Path, "/keepalive") {
 			t.Fatalf("a keepalive reached the relay after the key_invalid event")
 		}
+		if req.Method == "POST" && req.Path == registrationsRoute {
+			t.Fatalf("a registration reached the relay after the key_invalid event")
+		}
 	}
+}
+
+// TestLaterRegisteredEventIsProtocolError checks that a second registered event
+// on a live stream ends the attempt as a protocol error instead of being
+// ignored. A fake clock keeps the record from registering again, so the loss
+// stays visible in the detail.
+func TestLaterRegisteredEventIsProtocolError(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	clk := newFakeClock()
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+	c := newTestClientWithClock(t, r, entry, relaytest.NewIdentity(t), nil, clk)
+	registerOnce(t, c)
+	if !r.InjectEvent(relayproto.EventRegistered, relayproto.Registered{
+		RegistrationID:        "AAAAAAAAAAAAAAAAAAAAAA",
+		RendezvousID:          "0123456789abcdefghjkmnpqrstvwxyz",
+		Address:               r.Addr(),
+		HeartbeatIntervalMS:   15000,
+		RegistrationTimeoutMS: 45000,
+	}) {
+		t.Fatal("no open stream to inject a registered event on")
+	}
+	waitFor(t, 3*time.Second, "the protocol error from a later registered event", func() bool {
+		st := c.States()
+		return len(st) == 1 && st[0].State != Registered && strings.Contains(st[0].Detail, "protocol error")
+	})
 }

@@ -138,8 +138,8 @@ func TestAcceptHandsOffConnection(t *testing.T) {
 	if got := conn.RemoteAddr().String(); got != "relay://"+r.Addr() {
 		t.Errorf("dialer remote = %q, want relay://%s", got, r.Addr())
 	}
-	if got := targetConn.RemoteAddr().String(); !strings.HasPrefix(got, "relay://"+r.Addr()+"#") || got == "relay://"+r.Addr()+"#" {
-		t.Errorf("target remote = %q, want a tagged relay address", got)
+	if got, want := targetConn.RemoteAddr().String(), "relay://"+r.Addr()+"#"+relaytestDialerTag("default", "default"); got != want {
+		t.Errorf("target remote = %q, want %q", got, want)
 	}
 
 	msg := []byte("hello over the relay")

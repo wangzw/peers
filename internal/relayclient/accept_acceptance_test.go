@@ -69,8 +69,8 @@ func TestAcceptBudgetReleasedAfterHandoff(t *testing.T) {
 	release()
 	select {
 	case tc := <-held:
-		if got := tc.RemoteAddr().String(); !strings.HasPrefix(got, "relay://"+r.Addr()+"#") || got == "relay://"+r.Addr()+"#" {
-			t.Fatalf("accepted remote = %q, want a dialer tag after relay://%s#", got, r.Addr())
+		if got, want := tc.RemoteAddr().String(), "relay://"+r.Addr()+"#"+relaytestDialerTag("default", "default"); got != want {
+			t.Fatalf("accepted remote = %q, want %q", got, want)
 		}
 		_ = tc.Close()
 	case <-time.After(6 * time.Second):
@@ -200,9 +200,9 @@ func TestDialCancelledThroughStreamCancelsHeldAccept(t *testing.T) {
 func TestAcceptContextCancelledAfterHandoffs(t *testing.T) {
 	r := relaytest.New(t, relaytest.Options{})
 	targetIdentity := relaytest.NewIdentity(t)
-	handed := make(chan struct{}, 4)
+	handed := make(chan string, 4)
 	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
-		func(c net.Conn) { _ = c.Close(); handed <- struct{}{} }, nil)
+		func(c net.Conn) { handed <- c.RemoteAddr().String(); _ = c.Close() }, nil)
 	startTarget(t, target)
 	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
 	if err != nil {
@@ -242,9 +242,13 @@ func TestAcceptContextCancelledAfterHandoffs(t *testing.T) {
 	for _, release := range releases {
 		release()
 	}
+	wantRemote := "relay://" + r.Addr() + "#" + relaytestDialerTag("default", "default")
 	for i := 0; i < n; i++ {
 		select {
-		case <-handed:
+		case remote := <-handed:
+			if remote != wantRemote {
+				t.Fatalf("OnAccepted remote = %q, want %q", remote, wantRemote)
+			}
 		case <-time.After(8 * time.Second):
 			t.Fatal("OnAccepted was not called for every handoff")
 		}
@@ -322,4 +326,47 @@ func TestDataConn4003CloseProbesRecord(t *testing.T) {
 	conn := dialTestDataConn(t, srv, "", rec.dataConnClosed)
 	_, _ = conn.Read(make([]byte, 1))
 	waitFor(t, 4*time.Second, "a probe after the 4003 close", func() bool { return countMe(r) > before })
+}
+
+// TestHaltCancelsAcceptInFlight checks that a key_invalid event on the stream
+// ends an accept whose answer is held: OnAccepted is not called and the budget
+// is released once the answer is released.
+func TestHaltCancelsAcceptInFlight(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	targetIdentity := relaytest.NewIdentity(t)
+	handed := make(chan net.Conn, 1)
+	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity,
+		func(c net.Conn) { handed <- c }, nil)
+	startTarget(t, target)
+	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
+	if err != nil {
+		t.Fatalf("derive the rendezvous id: %v", err)
+	}
+	release := r.HoldNextAcceptAnswer()
+	t.Cleanup(release)
+	dialer := dialerClient(t, r, "dialer")
+	go func() { _, _ = dialer.Dial(context.Background(), r.Addr(), id) }()
+	waitFor(t, 6*time.Second, "the held accept request", func() bool { return countSuffix(r, "POST", "/accept") > 0 })
+	if !r.InjectEvent(relayproto.EventKeyInvalid, relayproto.KeyInvalid{Code: relayproto.CodeKeyRevoked}) {
+		t.Fatal("no open stream to inject key_invalid on")
+	}
+	waitFor(t, 5*time.Second, "the record to halt", func() bool { return stateOf(target) == RegistrationFailed })
+	release()
+	rec := target.find(r.Addr())
+	if rec == nil {
+		t.Fatal("no record for the target")
+	}
+	waitFor(t, 3*time.Second, "the accept budget released", func() bool {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		return rec.accepts == 0 && len(rec.pendingAccepts) == 0
+	})
+	// acceptDial releases its budget after a handoff returns, so a delivered
+	// connection is already in handed here.
+	select {
+	case conn := <-handed:
+		_ = conn.Close()
+		t.Fatal("a halted accept handed a connection to OnAccepted")
+	default:
+	}
 }

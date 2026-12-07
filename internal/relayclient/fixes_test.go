@@ -112,6 +112,8 @@ func TestRelayBytesNotInErrorText(t *testing.T) {
 func TestDataConnCloseUnblocksWrite(t *testing.T) {
 	release := make(chan struct{})
 	srv := startRawDataServer(t, true, func(nc net.Conn) { <-release })
+	releaseOnce := closeOnce(release)
+	t.Cleanup(releaseOnce)
 	conn := dialTestDataConn(t, srv, "", nil)
 	writeDone := make(chan error, 1)
 	go func() {
@@ -138,7 +140,7 @@ func TestDataConnCloseUnblocksWrite(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the Write did not unblock")
 	}
-	close(release)
+	releaseOnce()
 }
 
 // TestHaltStopsKeepalives checks that a key refusal on an accept ends the live
@@ -197,6 +199,8 @@ func TestCloseWaitsForAccepts(t *testing.T) {
 		close(finished)
 	}
 	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, targetIdentity, onAccepted, nil)
+	releaseHold := closeOnce(hold)
+	t.Cleanup(releaseHold)
 	startTarget(t, target)
 	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
 	if err != nil {
@@ -227,11 +231,11 @@ func TestCloseWaitsForAccepts(t *testing.T) {
 	}()
 	select {
 	case <-closeDone:
-		close(hold)
+		releaseHold()
 		t.Fatal("Close returned while OnAccepted was still running")
 	case <-time.After(200 * time.Millisecond):
 	}
-	close(hold)
+	releaseHold()
 	select {
 	case <-finished:
 	case <-time.After(3 * time.Second):

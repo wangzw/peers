@@ -403,6 +403,8 @@ func TestCloseWaitsForDeclines(t *testing.T) {
 		return strings.HasSuffix(req.URL.Path, "/decline")
 	})
 	rec.http.request.Transport = gated
+	release := closeOnce(gated.release)
+	t.Cleanup(release)
 	c.Start()
 	waitFor(t, 6*time.Second, "registered", func() bool { return stateOf(c) == Registered })
 	if hasFrame(declineFrame) {
@@ -426,7 +428,7 @@ func TestCloseWaitsForDeclines(t *testing.T) {
 		t.Fatal("Close returned while declines were held; declines are not tracked")
 	case <-time.After(500 * time.Millisecond):
 	}
-	close(gated.release)
+	release()
 	select {
 	case <-done:
 	case <-time.After(6 * time.Second):
@@ -452,6 +454,8 @@ func TestCloseWaitsForLiveProbe(t *testing.T) {
 		return req.URL.Path == relayproto.PathMe
 	})
 	rec.http.request.Transport = gated
+	release := closeOnce(gated.release)
+	t.Cleanup(release)
 	c.Start()
 	waitFor(t, 6*time.Second, "registered", func() bool { return stateOf(c) == Registered })
 	if hasFrame(probeFrame) {
@@ -467,7 +471,7 @@ func TestCloseWaitsForLiveProbe(t *testing.T) {
 		t.Fatal("Close returned while the live probe was held; the probe is not tracked")
 	case <-time.After(500 * time.Millisecond):
 	}
-	close(gated.release)
+	release()
 	select {
 	case <-done:
 	case <-time.After(6 * time.Second):
@@ -492,6 +496,8 @@ func TestDeclinesBoundedToMaxInFlight(t *testing.T) {
 		return strings.HasSuffix(req.URL.Path, "/decline")
 	})
 	rec.http.request.Transport = gated
+	release := closeOnce(gated.release)
+	t.Cleanup(release)
 	c.Start()
 	waitFor(t, 6*time.Second, "registered", func() bool { return stateOf(c) == Registered })
 	rec.mu.Lock()
@@ -507,13 +513,6 @@ func TestDeclinesBoundedToMaxInFlight(t *testing.T) {
 	gated.waitGated(t, maxDeclinesInFlight, 6*time.Second)
 	// A goroutine over the bound would start within this window.
 	time.Sleep(100 * time.Millisecond)
-	var released bool
-	release := func() {
-		if !released {
-			released = true
-			close(gated.release)
-		}
-	}
 	if got := gated.inflight.Load(); got != maxDeclinesInFlight {
 		// Release the declines so a failing bound does not leave them in flight
 		// past the test.
@@ -570,6 +569,59 @@ func TestRelayMessageLoggedAtDebug(t *testing.T) {
 	for _, st := range c.States() {
 		if strings.Contains(st.Detail, "relay-secret-text") {
 			t.Fatalf("the relay message reached the detail: %q", st.Detail)
+		}
+	}
+}
+
+// TestKeepaliveRefusalMessageLoggedAtDebug checks that a refusal answering a
+// keepalive with a message reaches a Debug run-log line and never the detail.
+func TestKeepaliveRefusalMessageLoggedAtDebug(t *testing.T) {
+	const heartbeat = 5 * time.Second
+	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
+		HeartbeatInterval:   heartbeat,
+		RegistrationTimeout: 60 * time.Second,
+	}})
+	r.RefuseNext(keepaliveRoute, relayproto.ErrorBody{Error: relayproto.ErrorObject{
+		Code:    relayproto.CodeUserLimit,
+		Limit:   relayproto.LimitRegistrations,
+		Message: "relay-keepalive-secret",
+	}})
+	log := &syncBuffer{}
+	settings := &fakeSettings{
+		relays: []config.RelayEntry{{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}},
+		min:    40 * time.Millisecond, max: 80 * time.Millisecond, grace: 200 * time.Millisecond, dial: 2 * time.Second,
+	}
+	c, err := New(Options{
+		Identity:   relaytest.NewIdentity(t),
+		Settings:   settings,
+		OnAccepted: func(net.Conn) {},
+		RootCAs:    r.RootCAs(),
+		Logger:     slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(c.Close)
+	c.Start()
+	waitFor(t, 2*heartbeat, "the keepalive refusal at Debug", func() bool {
+		return strings.Contains(log.String(), "relay-keepalive-secret")
+	})
+	found := false
+	for _, line := range strings.Split(log.String(), "\n") {
+		if !strings.Contains(line, "relay-keepalive-secret") {
+			continue
+		}
+		found = true
+		if !strings.Contains(line, "level=DEBUG") {
+			t.Fatalf("the keepalive refusal line is not at Debug: %q", line)
+		}
+	}
+	if !found {
+		t.Fatal("no log line carried the keepalive refusal message")
+	}
+	for _, st := range c.States() {
+		if strings.Contains(st.Detail, "relay-keepalive-secret") {
+			t.Fatalf("the keepalive refusal message reached the detail: %q", st.Detail)
 		}
 	}
 }
