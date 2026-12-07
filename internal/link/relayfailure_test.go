@@ -64,6 +64,56 @@ func TestDialRoundRelayFailureCauses(t *testing.T) {
 	}
 }
 
+// TestRelayDialWaitCarried checks that a relay client error's DialWaitUntil is
+// carried in LastRelayFailure and in the posted FailureReport for a user limit
+// and a quota refusal, and left out for another reason.
+func TestRelayDialWaitCarried(t *testing.T) {
+	wait := time.Unix(1_700_000_600, 0)
+	resets := time.Unix(1_700_003_600, 0)
+	cases := []struct {
+		name string
+		err  *relayclient.Error
+		want time.Time
+	}{
+		{
+			name: "user limit",
+			err:  &relayclient.Error{Reason: relayclient.UserLimit, Relay: roundRelayOne, Limit: "relayed_connections", DialWaitUntil: wait},
+			want: wait,
+		},
+		{
+			name: "quota exhausted",
+			err:  &relayclient.Error{Reason: relayclient.QuotaExhausted, Relay: roundRelayOne, ResetsAt: resets, DialWaitUntil: wait},
+			want: wait,
+		},
+		{
+			name: "relay full carries no wait",
+			err:  &relayclient.Error{Reason: relayclient.RelayFull, Relay: roundRelayOne, DialWaitUntil: wait},
+			want: time.Time{},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			relays := relaylinktest.NewFakeRelays()
+			dialer := newAcceptTestLink(t, "b", relays)
+			fp := linktest.NewFakePeers(t).Fingerprint()
+			relays.SetDialError(roundRelayOne, tc.err)
+			rec := newFailureRecorder()
+			dialer.OnFailure(rec.onFailure)
+			dialer.peers.Add(fp, pairing.RoleDialer, "a", relayCandidateFor(t, roundRelayOne, fp))
+			dialer.Start()
+
+			st := waitBackoff(t, dialer.Link, fp, dialer.clock, time.Second)
+			if st.LastRelayFailure.DialWaitUntil != tc.want {
+				t.Fatalf("state DialWaitUntil = %v, want %v", st.LastRelayFailure.DialWaitUntil, tc.want)
+			}
+			got := rec.next(t)
+			if got.report.LastRelayFailure.DialWaitUntil != tc.want {
+				t.Fatalf("report DialWaitUntil = %v, want %v", got.report.LastRelayFailure.DialWaitUntil, tc.want)
+			}
+		})
+	}
+}
+
 // closingRelays is a relay dialer whose returned connections report a relay
 // close frame with the configured code once a test closes it, as the relay
 // client reports a close the relay sent.

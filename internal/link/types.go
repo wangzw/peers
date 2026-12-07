@@ -94,6 +94,9 @@ type RelayFailure struct {
 	LimitValue int64
 	// Until is when a used-up quota resets; zero when unknown.
 	Until time.Time
+	// DialWaitUntil is the relay client error's DialWaitUntil;
+	// RelayFailUserLimit and RelayFailQuotaExhausted only.
+	DialWaitUntil time.Time
 }
 
 // FailureReport describes a dial round that ended in backoff or rejected, or an

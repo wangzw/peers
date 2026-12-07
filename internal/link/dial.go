@@ -358,13 +358,13 @@ func relayAttemptFailure(relay string, err error) RelayFailure {
 		case relayclient.TargetNotRegistered:
 			return RelayFailure{Reason: RelayFailTargetNotRegistered, Relay: relay}
 		case relayclient.UserLimit:
-			return RelayFailure{Reason: RelayFailUserLimit, Relay: relay, Limit: relayErr.Limit, LimitValue: relayErr.LimitValue}
+			return RelayFailure{Reason: RelayFailUserLimit, Relay: relay, Limit: relayErr.Limit, LimitValue: relayErr.LimitValue, DialWaitUntil: relayErr.DialWaitUntil}
 		case relayclient.CannotJoin:
 			return RelayFailure{Reason: RelayFailCannotJoin, Relay: relay}
 		case relayclient.RelayFull:
 			return RelayFailure{Reason: RelayFailRelayFull, Relay: relay}
 		case relayclient.QuotaExhausted:
-			return RelayFailure{Reason: RelayFailQuotaExhausted, Relay: relay, Until: relayErr.ResetsAt}
+			return RelayFailure{Reason: RelayFailQuotaExhausted, Relay: relay, Until: relayErr.ResetsAt, DialWaitUntil: relayErr.DialWaitUntil}
 		}
 	}
 	return RelayFailure{}
