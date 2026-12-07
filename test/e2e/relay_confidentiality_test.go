@@ -17,6 +17,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -382,7 +383,10 @@ func TestRelayCannotAlter(t *testing.T) {
 		}
 
 		// The altered TLS record fails the receiver's integrity check, so the
-		// relayed connection closes and the Broker redials.
+		// relayed connection closes and the Broker redials. This break carries
+		// REQ-relay-002 on the real flow: the altered record never reaches either
+		// side as content, so the delivery comparison below cannot fire here and
+		// TestAlteredDeliveriesReported exercises the report itself.
 		harness.Eventually(t, rdcRelinkBound, "the tampered link to break", func() (bool, string) {
 			return rdcDialLegs(t, faulty) > dials+1, fmt.Sprintf("%d dial legs", rdcDialLegs(t, faulty))
 		})
@@ -393,13 +397,8 @@ func TestRelayCannotAlter(t *testing.T) {
 		for _, body := range bodies {
 			intact[body] = true
 		}
-		for _, frame := range alpha.Fake().Frames() {
-			if !strings.Contains(frame.Content, "alter-") {
-				continue
-			}
-			if body := vrEnvelopeBody(t, frame.Content); !intact[body] {
-				t.Errorf("the receiver got an altered message whose body is %.80q", body)
-			}
+		for _, body := range alteredDeliveries(alpha.Fake().Frames(), intact) {
+			t.Errorf("the receiver got an altered message whose body is %.80q", body)
 		}
 	})
 
@@ -422,6 +421,52 @@ func TestRelayCannotAlter(t *testing.T) {
 			t.Fatalf("C lists A after a pairing the relay altered")
 		}
 	})
+}
+
+// alteredDeliveries returns the bodies of the delivered "alter-" messages that
+// the dialer did not send, or that carry no readable envelope, so a caller can
+// require none was delivered altered.
+func alteredDeliveries(frames []fakesession.Frame, sent map[string]bool) []string {
+	var altered []string
+	for _, frame := range frames {
+		if !strings.Contains(frame.Content, "alter-") {
+			continue
+		}
+		body, ok := envelopeBody(frame.Content)
+		if !ok || !sent[body] {
+			altered = append(altered, body)
+		}
+	}
+	return altered
+}
+
+// envelopeBody returns the message body of a delivered envelope.
+func envelopeBody(content string) (string, bool) {
+	openEnd := strings.Index(content, ">\n")
+	if openEnd < 0 {
+		return "", false
+	}
+	body := content[openEnd+2:]
+	const closing = "\n</cross-session-message>"
+	if !strings.HasSuffix(body, closing) {
+		return "", false
+	}
+	return strings.TrimSuffix(body, closing), true
+}
+
+// TestAlteredDeliveriesReported checks that the delivery comparison reports a
+// frame whose body differs from every body the dialer sent, so REQ-relay-002's
+// content check can fail when an altered message is delivered.
+func TestAlteredDeliveriesReported(t *testing.T) {
+	sent := map[string]bool{"alter-000-sent": true}
+	frames := []fakesession.Frame{
+		{Content: "<cross-session-message from=\"hostB\">\nalter-000-sent\n</cross-session-message>"},
+		{Content: "<cross-session-message from=\"hostB\">\nalter-000-tampered\n</cross-session-message>"},
+	}
+	altered := alteredDeliveries(frames, sent)
+	if len(altered) != 1 || altered[0] != "alter-000-tampered" {
+		t.Fatalf("alteredDeliveries = %q, want the tampered body", altered)
+	}
 }
 
 func rdcStartBroker(t *testing.T, host *harness.Node, config string) {
