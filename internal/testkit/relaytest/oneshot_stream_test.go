@@ -2,6 +2,7 @@ package relaytest
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"testing"
 	"time"
@@ -113,6 +114,201 @@ func TestOversizeLineActsOnce(t *testing.T) {
 	second.register()
 	if hasLineOver(second, 8<<10, time.Second) {
 		t.Fatal("the second stream carried an oversize line")
+	}
+}
+
+// TestStallNextRegistrationActsOnce checks that only the next registration is
+// stalled: the registration after it is answered with a registered event.
+func TestStallNextRegistrationActsOnce(t *testing.T) {
+	r := New(t, Options{Durations: Durations{
+		HeartbeatInterval:   5 * time.Second,
+		RegistrationTimeout: 60 * time.Second,
+	}})
+	r.StallNextRegistration()
+	stalled := newProtoPeer(t, r, protoKey("a"))
+	stalled.openRegistration()
+	if name, _, ok := stalled.eventWithin(time.Second); ok && name == relayproto.EventRegistered {
+		t.Fatal("the stalled registration was answered with a registered event")
+	}
+	normal := newProtoPeer(t, r, protoKey("c"))
+	normal.openRegistration()
+	if name, _, ok := normal.eventWithin(3 * time.Second); !ok || name != relayproto.EventRegistered {
+		t.Fatalf("the registration after the stalled one = %q (ok %v), want registered", name, ok)
+	}
+}
+
+// acceptOutcome is one asynchronous accept answer.
+type acceptOutcome struct {
+	answer relayproto.AcceptResponse
+	status int
+	err    error
+}
+
+// acceptAsync sends an accept request and returns its outcome on a channel, so a
+// test can observe that a held answer does not arrive. It reports transport and
+// status failures instead of calling t.Fatalf from its goroutine.
+func (p *protoPeer) acceptAsync(dialID string) <-chan acceptOutcome {
+	ch := make(chan acceptOutcome, 1)
+	go func() {
+		req, err := http.NewRequest(http.MethodPost, "https://"+p.addr+"/v2/dials/"+dialID+"/accept", nil)
+		if err != nil {
+			ch <- acceptOutcome{err: err}
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+p.key)
+		resp, err := p.client.Do(req)
+		if err != nil {
+			ch <- acceptOutcome{err: err}
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		var answer relayproto.AcceptResponse
+		_ = json.Unmarshal(body, &answer)
+		ch <- acceptOutcome{answer: answer, status: resp.StatusCode}
+	}()
+	return ch
+}
+
+// TestHoldNextAcceptAnswerActsOnce checks that only the next accept answer is
+// held: an accept made while the first is still held answers on its own.
+func TestHoldNextAcceptAnswerActsOnce(t *testing.T) {
+	r := New(t, Options{})
+	target := newProtoPeer(t, r, protoKey("a"))
+	target.register()
+	dialer := newProtoPeer(t, r, protoKey("b"))
+
+	release := r.HoldNextAcceptAnswer()
+	t.Cleanup(release)
+	firstDial := dialer.dialAsync(target.rendezvous)
+	name, data, ok := target.eventWithin(2 * time.Second)
+	if !ok || name != relayproto.EventDial {
+		t.Fatalf("first target event = %q, want dial", name)
+	}
+	var ev relayproto.Dial
+	_ = json.Unmarshal([]byte(data), &ev)
+	firstAccept := target.acceptAsync(ev.DialID)
+	select {
+	case <-firstAccept:
+		t.Fatal("the first accept answer arrived while held")
+	case <-time.After(dialHoldTimeout):
+	}
+
+	// A second accept made while the first is held must answer on its own: the
+	// hold applies to the next request only.
+	secondDial := dialer.dialAsync(target.rendezvous)
+	name, data, ok = target.eventWithin(2 * time.Second)
+	if !ok || name != relayproto.EventDial {
+		t.Fatalf("second target event = %q, want dial", name)
+	}
+	_ = json.Unmarshal([]byte(data), &ev)
+	secondAccept := target.acceptAsync(ev.DialID)
+	select {
+	case out := <-secondAccept:
+		if out.err != nil || out.status != http.StatusOK {
+			t.Fatalf("the second accept answer: status %d, err %v", out.status, out.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the second accept answer was held")
+	}
+
+	release()
+	select {
+	case out := <-firstAccept:
+		if out.err != nil || out.status != http.StatusOK {
+			t.Fatalf("the held accept answer: status %d, err %v", out.status, out.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held accept answer did not arrive after the release")
+	}
+	for _, ch := range []<-chan dialOutcome{firstDial, secondDial} {
+		select {
+		case <-ch:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a dial answer did not arrive")
+		}
+	}
+}
+
+// getAsync performs a GET and returns its outcome on a channel, so a test can
+// observe that a held answer does not arrive.
+func (p *protoPeer) getAsync(path string) <-chan error {
+	ch := make(chan error, 1)
+	go func() {
+		req, err := http.NewRequest(http.MethodGet, "https://"+p.addr+path, nil)
+		if err != nil {
+			ch <- err
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+p.key)
+		resp, err := p.client.Do(req)
+		if err != nil {
+			ch <- err
+			return
+		}
+		_ = resp.Body.Close()
+		ch <- nil
+	}()
+	return ch
+}
+
+// TestHoldNextAnswerActsOnce checks that HoldNextAnswer on a route other than
+// the dials holds only the next matching request: one made while the first is
+// still held answers on its own.
+func TestHoldNextAnswerActsOnce(t *testing.T) {
+	r := New(t, Options{})
+	p := newProtoPeer(t, r, protoKey("a"))
+	release := r.HoldNextAnswer(relayproto.PathMe)
+	t.Cleanup(release)
+	first := p.getAsync(relayproto.PathMe)
+	select {
+	case err := <-first:
+		t.Fatalf("the first answer arrived while held: %v", err)
+	case <-time.After(dialHoldTimeout):
+	}
+	second := p.getAsync(relayproto.PathMe)
+	select {
+	case err := <-second:
+		if err != nil {
+			t.Fatalf("the second answer: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the second answer was held")
+	}
+	release()
+	select {
+	case err := <-first:
+		if err != nil {
+			t.Fatalf("the held answer: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the held answer did not arrive after the release")
+	}
+}
+
+// TestInjectEventNeedsOneOpenStream checks that InjectEvent writes only when
+// exactly one stream is open, and reports false with none or with two.
+func TestInjectEventNeedsOneOpenStream(t *testing.T) {
+	r := New(t, Options{Durations: Durations{
+		HeartbeatInterval:   60 * time.Second,
+		RegistrationTimeout: 600 * time.Second,
+	}})
+	hb := relayproto.Heartbeat{Time: time.Now().UTC()}
+	if r.InjectEvent(relayproto.EventHeartbeat, hb) {
+		t.Fatal("InjectEvent reported a stream with none open")
+	}
+	one := newProtoPeer(t, r, protoKey("a"))
+	one.register()
+	if !r.InjectEvent(relayproto.EventHeartbeat, hb) {
+		t.Fatal("InjectEvent reported no stream with one open")
+	}
+	if name, _, ok := one.eventWithin(2 * time.Second); !ok || name != relayproto.EventHeartbeat {
+		t.Fatalf("the injected event = %q (ok %v), want heartbeat", name, ok)
+	}
+	two := newProtoPeer(t, r, protoKey("c"))
+	two.register()
+	if r.InjectEvent(relayproto.EventHeartbeat, hb) {
+		t.Fatal("InjectEvent reported a stream with two open")
 	}
 }
 

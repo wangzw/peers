@@ -97,6 +97,19 @@ func (p *protoPeer) register() { p.t.Helper(); p.registerWithData() }
 // event's data.
 func (p *protoPeer) registerWithData() string {
 	p.t.Helper()
+	p.openRegistration()
+	name, data := p.nextEvent()
+	if name != relayproto.EventRegistered {
+		p.t.Fatalf("first event = %q, want registered", name)
+	}
+	return data
+}
+
+// openRegistration opens a registration stream and leaves it in p.stream and
+// p.reader, without reading the first event, so a test can observe a stream a
+// script stalls.
+func (p *protoPeer) openRegistration() {
+	p.t.Helper()
 	resp, body := p.do(http.MethodPost, relayproto.PathNonces, []byte("{}"), "")
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		p.t.Fatalf("nonce status %d: %s", resp.StatusCode, body)
@@ -140,11 +153,6 @@ func (p *protoPeer) registerWithData() string {
 	p.stream = resp.Body
 	p.reader = bufio.NewReader(resp.Body)
 	p.rendezvous = rendezvous
-	name, data := p.nextEvent()
-	if name != relayproto.EventRegistered {
-		p.t.Fatalf("first event = %q, want registered", name)
-	}
-	return data
 }
 
 // nextEvent reads the next event's name and data.
