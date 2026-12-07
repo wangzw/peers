@@ -41,16 +41,15 @@ type Client struct {
 	rndMu   sync.Mutex
 	rnd     *rand.Rand
 	records []*record
-	wg      sync.WaitGroup
-	started bool
-	closed  bool
+	// shuttingDown holds the records a Reconfigure replaced and is still shutting
+	// down, guarded by mu. A started record is at every moment in records, in
+	// shuttingDown, or fully shut down, so Close takes both.
+	shuttingDown map[*record]struct{}
+	wg           sync.WaitGroup
+	started      bool
+	closed       bool
 
 	closedFlag atomic.Bool
-	// deliveryMu guards an OnAccepted call against Close: Close takes the write
-	// lock and marks delivery closed before returning, so no delivery runs after
-	// it returns and one already under way finishes first.
-	deliveryMu     sync.RWMutex
-	deliveryClosed bool
 }
 
 // New constructs a client that has not started; it opens no connection. It
@@ -98,6 +97,7 @@ func New(opts Options) (*Client, error) {
 		ctx:           ctx,
 		cancel:        cancel,
 		rnd:           rnd,
+		shuttingDown:  map[*record]struct{}{},
 	}
 	for _, e := range opts.Settings.Relays() {
 		c.records = append(c.records, c.newRecord(e, genID()))
@@ -188,9 +188,7 @@ func (c *Client) startRecordLocked(rec *record) {
 }
 
 // Reconfigure replaces the records with the entries, keeping the record of an
-// unchanged entry. It does nothing after Close. The replaced records are shut
-// down after the map mutex is released, since shutdown waits for their accepts
-// and a callback may reach the client.
+// unchanged entry. It does nothing after Close.
 func (c *Client) Reconfigure(entries []config.RelayEntry) {
 	c.mu.Lock()
 	if c.closed {
@@ -216,19 +214,20 @@ func (c *Client) Reconfigure(entries []config.RelayEntry) {
 		}
 	}
 	c.records = next
+	for _, rec := range previous {
+		c.shuttingDown[rec] = struct{}{}
+	}
 	c.mu.Unlock()
 	for _, rec := range previous {
 		rec.shutdown()
+		c.mu.Lock()
+		delete(c.shuttingDown, rec)
+		c.mu.Unlock()
 	}
 }
 
-// deliverAccepted hands conn to OnAccepted unless the client has closed, in
-// which case the connection is closed and no callback runs. A delivery already
-// under way finishes before Close returns.
 func (c *Client) deliverAccepted(conn net.Conn) {
-	c.deliveryMu.RLock()
-	defer c.deliveryMu.RUnlock()
-	if c.deliveryClosed || c.closedFlag.Load() {
+	if c.closedFlag.Load() {
 		_ = conn.Close()
 		return
 	}
@@ -307,7 +306,11 @@ func (c *Client) Close() {
 	c.closed = true
 	c.closedFlag.Store(true)
 	c.cancel()
-	records := c.records
+	records := make([]*record, 0, len(c.records)+len(c.shuttingDown))
+	records = append(records, c.records...)
+	for rec := range c.shuttingDown {
+		records = append(records, rec)
+	}
 	c.mu.Unlock()
 	for _, rec := range records {
 		rec.shutdown()
@@ -316,11 +319,9 @@ func (c *Client) Close() {
 	for _, rec := range records {
 		rec.closeIdle()
 	}
-	c.deliveryMu.Lock()
-	c.deliveryClosed = true
-	c.deliveryMu.Unlock()
 	c.mu.Lock()
 	c.records = nil
+	c.shuttingDown = nil
 	c.mu.Unlock()
 }
 
