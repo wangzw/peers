@@ -132,6 +132,14 @@ type FaultyRelay struct {
 	seenKeys      map[string]bool
 	invalidKeys   map[string]relayproto.Code
 
+	// pairing counts the data connection pairs whose handshakes are answered
+	// but that are not yet in relayed, and pairingCond wakes a control call
+	// that waits for them. pairGate, when a test sets it, runs in that window
+	// so the test can hold it open.
+	pairing     int
+	pairingCond *sync.Cond
+	pairGate    func()
+
 	logMu sync.Mutex
 }
 
@@ -266,6 +274,7 @@ func StartFaultyRelay(spec FaultyRelaySpec) (*FaultyRelay, error) {
 		invalidKeys:   map[string]relayproto.Code{},
 		tamper:        -1,
 	}
+	f.pairingCond = sync.NewCond(&f.mu)
 	if spec.LogPath != "" {
 		file, err := os.OpenFile(spec.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 		if err != nil {
@@ -1161,6 +1170,8 @@ func (f *FaultyRelay) refuseSide(side *faultySide) {
 }
 
 func (f *FaultyRelay) pairSides(dial *faultyDial, a, b *faultySide) {
+	f.beginPairing()
+	defer f.endPairing()
 	dialer, target := a, b
 	if dialer.purpose != "dial" {
 		dialer, target = target, dialer
@@ -1176,7 +1187,51 @@ func (f *FaultyRelay) pairSides(dial *faultyDial, a, b *faultySide) {
 	f.setLegAnswer(dialer.leg, strconv.Itoa(http.StatusSwitchingProtocols))
 	f.setLegAnswer(target.leg, strconv.Itoa(http.StatusSwitchingProtocols))
 	dial.pairOnce.Do(func() { close(dial.paired) })
+	if gate := f.pairGateFunc(); gate != nil {
+		gate()
+	}
 	f.startRelay(dial, dialer.conn, target.conn)
+}
+
+// beginPairing records a pair whose handshakes are about to be answered but
+// that is not yet in relayed.
+func (f *FaultyRelay) beginPairing() {
+	f.mu.Lock()
+	f.pairing++
+	f.mu.Unlock()
+}
+
+// endPairing records that such a pair has joined relayed, or that its pairing
+// failed, and wakes any control call waiting for it.
+func (f *FaultyRelay) endPairing() {
+	f.mu.Lock()
+	f.pairing--
+	f.pairingCond.Broadcast()
+	f.mu.Unlock()
+}
+
+// waitPairings waits until no pair is being established, so a control call
+// that follows both clients' handshakes sees the pair they formed. The caller
+// holds f.mu.
+func (f *FaultyRelay) waitPairings() {
+	for f.pairing > 0 {
+		f.pairingCond.Wait()
+	}
+}
+
+// pairGateFunc returns the gate a test set, so it runs in the window between
+// the answered handshakes and the pair joining relayed.
+func (f *FaultyRelay) pairGateFunc() func() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pairGate
+}
+
+// setPairGate installs a gate a test uses to hold a pairing in that window.
+func (f *FaultyRelay) setPairGate(gate func()) {
+	f.mu.Lock()
+	f.pairGate = gate
+	f.mu.Unlock()
 }
 
 func (f *FaultyRelay) abortPair(dial *faultyDial, a, b *faultySide) {
@@ -1483,6 +1538,7 @@ func (f *FaultyRelay) Registered(id string) bool {
 // key.
 func (f *FaultyRelay) InvalidateKey(apiKey string, code relayproto.Code) bool {
 	f.mu.Lock()
+	f.waitPairings()
 	if !f.seenKeys[apiKey] {
 		f.mu.Unlock()
 		return false
@@ -1514,6 +1570,7 @@ func (f *FaultyRelay) InvalidateKey(apiKey string, code relayproto.Code) bool {
 // id with code and its reason string on both sides, returning how many.
 func (f *FaultyRelay) CloseRelayed(id string, code relayproto.CloseCode) int {
 	f.mu.Lock()
+	f.waitPairings()
 	var targets []*faultyRelayed
 	for rc := range f.relayed {
 		if rc.targetID == id {

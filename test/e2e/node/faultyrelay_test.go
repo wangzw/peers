@@ -1248,6 +1248,114 @@ func TestFaultyRelayInvalidateKey(t *testing.T) {
 	}
 }
 
+// pairingHoldTimeout bounds a wait for the pairing window to open and for a
+// control call to return once the pairing is released.
+const pairingHoldTimeout = 10 * time.Second
+
+// pairingHoldWindow is how long a control call may take to return before the
+// test treats it as waiting for the held pairing.
+const pairingHoldWindow = 200 * time.Millisecond
+
+// pairingHold stops the next data connection pair between its answered
+// handshakes and its joining the relayed set.
+type pairingHold struct {
+	parked      chan struct{}
+	release     chan struct{}
+	parkOnce    sync.Once
+	releaseOnce sync.Once
+}
+
+func holdPairing(t *testing.T, relay *FaultyRelay) *pairingHold {
+	t.Helper()
+	h := &pairingHold{parked: make(chan struct{}), release: make(chan struct{})}
+	relay.setPairGate(func() {
+		h.parkOnce.Do(func() { close(h.parked) })
+		<-h.release
+	})
+	t.Cleanup(h.open)
+	return h
+}
+
+func (h *pairingHold) open() {
+	h.releaseOnce.Do(func() { close(h.release) })
+}
+
+func (h *pairingHold) await(t *testing.T) {
+	t.Helper()
+	select {
+	case <-h.parked:
+	case <-time.After(pairingHoldTimeout):
+		t.Fatalf("node: timed out after %s waiting for the pairing window", pairingHoldTimeout)
+	}
+}
+
+// whileHeld runs fn while the pairing is held, releases the pairing, and
+// returns what fn returned.
+func whileHeld[T any](t *testing.T, hold *pairingHold, fn func() T) T {
+	t.Helper()
+	done := make(chan T, 1)
+	go func() { done <- fn() }()
+	select {
+	case v := <-done:
+		hold.open()
+		return v
+	case <-time.After(pairingHoldWindow):
+		hold.open()
+		select {
+		case v := <-done:
+			return v
+		case <-time.After(pairingHoldTimeout):
+			t.Fatalf("node: the control call did not return within %s of the pairing being released", pairingHoldTimeout)
+		}
+	}
+	var zero T
+	return zero
+}
+
+// TestFaultyRelayInvalidateKeyWhilePairing checks that InvalidateKey reaches a
+// pair whose handshakes are answered but which has not yet joined the relayed
+// set.
+func TestFaultyRelayInvalidateKeyWhilePairing(t *testing.T) {
+	ft := startFaultyRelayCA(t)
+	hold := holdPairing(t, ft.relay)
+	join := ft.join(faultyKeyB, faultyKeyA, faultyID, nil)
+	hold.await(t)
+	ok := whileHeld(t, hold, func() bool {
+		return ft.relay.InvalidateKey(faultyKeyA, relayproto.CodeKeyRevoked)
+	})
+	if !ok {
+		t.Fatal("node: InvalidateKey = false for a key a request presented")
+	}
+	for name, conn := range map[string]*relayws.Conn{"dialer": join.dialConn, "target": join.targetConn} {
+		frame, _ := readDataFrame(t, conn)
+		if frame.Kind != relayws.FrameClose || frame.Code != uint16(relayproto.CloseKeyInvalid) || frame.Reason != relayproto.CloseKeyInvalid.Reason() {
+			t.Fatalf("node: %s read %v code %d reason %q, want 4002 key_invalid", name, frame.Kind, frame.Code, frame.Reason)
+		}
+	}
+}
+
+// TestFaultyRelayCloseRelayedWhilePairing checks that CloseRelayed reaches a
+// pair whose handshakes are answered but which has not yet joined the relayed
+// set.
+func TestFaultyRelayCloseRelayedWhilePairing(t *testing.T) {
+	ft := startFaultyRelayCA(t)
+	hold := holdPairing(t, ft.relay)
+	join := ft.join(faultyKeyB, faultyKeyA, faultyID, nil)
+	hold.await(t)
+	closed := whileHeld(t, hold, func() int {
+		return ft.relay.CloseRelayed(faultyID, relayproto.CloseIdleTimeout)
+	})
+	for name, conn := range map[string]*relayws.Conn{"dialer": join.dialConn, "target": join.targetConn} {
+		frame, _ := readDataFrame(t, conn)
+		if frame.Kind != relayws.FrameClose || frame.Code != uint16(relayproto.CloseIdleTimeout) || frame.Reason != relayproto.CloseIdleTimeout.Reason() {
+			t.Fatalf("node: %s read %v code %d reason %q, want 4001 idle_timeout", name, frame.Kind, frame.Code, frame.Reason)
+		}
+	}
+	if closed != 1 {
+		t.Fatalf("node: CloseRelayed = %d, want 1", closed)
+	}
+}
+
 // TestFaultyRelayCloseRelayed checks that CloseRelayed closes the relayed
 // connections notified on a registration with its code and reason on both
 // sides.
