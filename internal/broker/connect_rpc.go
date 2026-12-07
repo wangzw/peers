@@ -163,7 +163,7 @@ func (b *Broker) Connect(ctx context.Context, req *localpb.ConnectRequest) (*loc
 		if b.deps.Reachability != nil {
 			rec, reachOK = b.deps.Reachability.Reachability(peer.Fingerprint)
 		}
-		statusDetail = peerStatusDetailWithReachability(st, b.peerAddressListRefused(peer.Fingerprint), rec, reachOK)
+		statusDetail = peerStatusDetailWithReachability(st, b.peerAddressListRefused(peer.Fingerprint), rec, reachOK, b.deps.Clock.Now())
 	}
 
 	return &localpb.ConnectResponse{

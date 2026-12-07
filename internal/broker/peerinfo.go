@@ -149,10 +149,30 @@ func relayFailureWithFacts(f RelayFailure, relays RelayStates) RelayFailure {
 	return f
 }
 
+// relayWaitText returns the text stating that the dialer waits before its next
+// attempt through the relay, or the empty string when no wait runs at now.
+func relayWaitText(f RelayFailure, now time.Time) string {
+	if f.DialWaitUntil.IsZero() || !now.Before(f.DialWaitUntil) {
+		return ""
+	}
+	switch f.Reason {
+	case RelayFailureUserLimit, RelayFailureQuotaExhausted:
+	default:
+		return ""
+	}
+	const tail = " as the relay asked"
+	until := f.DialWaitUntil.UTC().Format(time.RFC3339)
+	if f.Reason == RelayFailureQuotaExhausted && !f.Until.IsZero() &&
+		f.Until.UTC().Format(time.RFC3339) == until {
+		return "dials through this relay wait until then" + tail
+	}
+	return "dials through this relay wait until " + until + tail
+}
+
 // peerStatusTexts returns the detail texts of a peer's link status, in the order
 // the detail lists them: the failure, the relay failure, then the refused
-// address list.
-func peerStatusTexts(st PeerLinkStatus, refused bool) []string {
+// address list. wait, when not empty, directly follows the relay failure text.
+func peerStatusTexts(st PeerLinkStatus, refused bool, wait string) []string {
 	var detail string
 	switch st.Failure {
 	case FailureNotAPeer:
@@ -173,6 +193,9 @@ func peerStatusTexts(st PeerLinkStatus, refused bool) []string {
 	}
 	if text := relayFailureText(st.RelayFailure); text != "" {
 		texts = append(texts, text)
+		if wait != "" {
+			texts = append(texts, wait)
+		}
 	}
 	if refused {
 		texts = append(texts, addressListRefusedDetail)
@@ -181,23 +204,32 @@ func peerStatusTexts(st PeerLinkStatus, refused bool) []string {
 }
 
 func peerStatusDetail(st PeerLinkStatus, refused bool) string {
-	return strings.Join(peerStatusTexts(st, refused), "; ")
+	return strings.Join(peerStatusTexts(st, refused, ""), "; ")
 }
 
 // peerStatusDetailWithReachability composes the detail ListBrokers and the
 // Connect reply give a peer. For a reconnecting or unreachable peer with a
-// reason, the reason comes first, and a text equal to it is not repeated.
-func peerStatusDetailWithReachability(st PeerLinkStatus, refused bool, rec Reachability, ok bool) string {
-	texts := peerStatusTexts(st, refused)
+// reason, the reason comes first, and a text equal to it is not repeated; when
+// the reason is the relay failure text, the wait text directly follows it, as it
+// does the failure text.
+func peerStatusDetailWithReachability(st PeerLinkStatus, refused bool, rec Reachability, ok bool, now time.Time) string {
+	wait := relayWaitText(st.RelayFailure, now)
+	texts := peerStatusTexts(st, refused, wait)
 	if !ok || rec.State == ReachConnected || rec.Reason == "" {
 		return strings.Join(texts, "; ")
 	}
+	relayText := relayFailureText(st.RelayFailure)
+	relayDropped := relayText != "" && relayText == rec.Reason
 	out := make([]string, 0, len(texts)+1)
 	out = append(out, rec.Reason)
+	if relayDropped && wait != "" {
+		out = append(out, wait)
+	}
 	for _, text := range texts {
-		if text != rec.Reason {
-			out = append(out, text)
+		if text == rec.Reason || (relayDropped && text == wait) {
+			continue
 		}
+		out = append(out, text)
 	}
 	return strings.Join(out, "; ")
 }
@@ -228,8 +260,9 @@ func displayPeerAlias(p pairing.Peer) string {
 // peerBrokerInfo builds a peer's entry. dirAddrs is the directory's list for
 // the peer, or nil when it does not list the peer; usable is nil without a
 // directory. rec is the peer's reachability record, and reachOK is false when
-// there is none.
-func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.AdvertisedAddr, usable func(config.AdvertisedAddr) bool, rec Reachability, reachOK bool) *localpb.BrokerInfo {
+// there is none. now is the Broker's clock reading that decides whether a relay
+// dial wait is shown.
+func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.AdvertisedAddr, usable func(config.AdvertisedAddr) bool, rec Reachability, reachOK bool, now time.Time) *localpb.BrokerInfo {
 	alias := displayPeerAlias(p)
 	var addrs []*localpb.AdvertisedAddress
 	var reachable bool
@@ -278,7 +311,7 @@ func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.Adverti
 		IsPeer:              true,
 		Status:              status,
 		Role:                role,
-		StatusDetail:        peerStatusDetailWithReachability(st, p.AddressListRefused, rec, reachOK),
+		StatusDetail:        peerStatusDetailWithReachability(st, p.AddressListRefused, rec, reachOK, now),
 		LinkState:           linkStateToProto(st.Phase),
 		LinkPath:            linkPath,
 		RelayAddress:        relayAddress,
@@ -314,12 +347,18 @@ type peerView struct {
 	reach   peerReachability
 	catalog func() BrokerCatalog
 	relays  RelayStates
+	clock   Clock
 }
 
 func (v peerView) infos() []*localpb.BrokerInfo {
 	if v.p == nil || v.l == nil {
 		return []*localpb.BrokerInfo{}
 	}
+	clock := v.clock
+	if clock == nil {
+		clock = SystemClock()
+	}
+	now := clock.Now()
 	var catalog BrokerCatalog
 	if v.catalog != nil {
 		catalog = v.catalog()
@@ -340,7 +379,7 @@ func (v peerView) infos() []*localpb.BrokerInfo {
 		if v.reach != nil {
 			rec, reachOK = v.reach.Reachability(peer.Fingerprint)
 		}
-		out = append(out, peerBrokerInfo(peer, st, dirAddrs, usable, rec, reachOK))
+		out = append(out, peerBrokerInfo(peer, st, dirAddrs, usable, rec, reachOK, now))
 	}
 	sortBrokerInfos(out)
 	return out

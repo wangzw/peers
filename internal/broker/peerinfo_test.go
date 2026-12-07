@@ -35,7 +35,7 @@ func TestPeerInfoDialerConnected(t *testing.T) {
 			{Source: pairing.SourceAcceptor, Addr: "10.0.0.5:17443"},
 		},
 	}
-	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkEstablished}, nil, nil, Reachability{}, false)
+	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkEstablished}, nil, nil, Reachability{}, false, time.Time{})
 	want := &localpb.BrokerInfo{
 		Alias:       "hostB",
 		Fingerprint: fingerprintBytes(1),
@@ -62,7 +62,7 @@ func TestPeerInfoDialerConnected(t *testing.T) {
 				{Source: pairing.SourceCard, Addr: "198.51.100.7:17443"},
 			},
 		}
-		got := peerBrokerInfo(withCard, PeerLinkStatus{Phase: LinkEstablished}, nil, nil, Reachability{}, false)
+		got := peerBrokerInfo(withCard, PeerLinkStatus{Phase: LinkEstablished}, nil, nil, Reachability{}, false, time.Time{})
 		if len(got.AdvertisedAddresses) != 0 {
 			t.Fatalf("advertised addresses = %v, want none from a SourceCard candidate", got.AdvertisedAddresses)
 		}
@@ -77,7 +77,7 @@ func TestPeerInfoDialerConnected(t *testing.T) {
 			{Kind: config.AdvertisedKindDirect, Addr: "10.0.0.5:17443"},
 			{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.8:17443"},
 		}
-		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkEstablished}, dirList, nil, Reachability{}, false)
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkEstablished}, dirList, nil, Reachability{}, false, time.Time{})
 		want := []*localpb.AdvertisedAddress{
 			{Kind: "direct", Addr: "203.0.113.5:17443"},
 			{Kind: "direct", Addr: "10.0.0.5:17443"},
@@ -94,7 +94,7 @@ func TestPeerInfoDialerConnected(t *testing.T) {
 // addresses and is not directly reachable.
 func TestPeerInfoAcceptorWithoutCard(t *testing.T) {
 	p := pairing.Peer{Fingerprint: fp(2), Alias: "hostC", Role: pairing.RoleAcceptor}
-	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil, Reachability{}, false)
+	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil, Reachability{}, false, time.Time{})
 	want := &localpb.BrokerInfo{
 		Alias:               "hostC",
 		Fingerprint:         fingerprintBytes(2),
@@ -133,7 +133,7 @@ func TestPeerInfoAcceptorWithCard(t *testing.T) {
 		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
 		{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr},
 	}
-	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, dirList, directUsable, Reachability{}, false)
+	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, dirList, directUsable, Reachability{}, false, time.Time{})
 	want := []*localpb.AdvertisedAddress{
 		{Kind: config.AdvertisedKindDirect, Addr: "198.51.100.4:17443"},
 		{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr},
@@ -158,7 +158,7 @@ func TestPeerInfoDirectoryListStatus(t *testing.T) {
 	relayOnly := []config.AdvertisedAddr{{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr}}
 
 	t.Run("relay usable", func(t *testing.T) {
-		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, relayOnly, func(config.AdvertisedAddr) bool { return true }, Reachability{}, false)
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, relayOnly, func(config.AdvertisedAddr) bool { return true }, Reachability{}, false, time.Time{})
 		if got.Status != localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE {
 			t.Fatalf("status = %v, want CONNECTABLE", got.Status)
 		}
@@ -170,7 +170,7 @@ func TestPeerInfoDirectoryListStatus(t *testing.T) {
 	})
 
 	t.Run("relay unusable", func(t *testing.T) {
-		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, relayOnly, directUsable, Reachability{}, false)
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, relayOnly, directUsable, Reachability{}, false, time.Time{})
 		if got.Status != localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE {
 			t.Fatalf("status = %v, want NOT_DIRECTLY_REACHABLE", got.Status)
 		}
@@ -180,7 +180,7 @@ func TestPeerInfoDirectoryListStatus(t *testing.T) {
 	})
 
 	t.Run("established whatever the usability", func(t *testing.T) {
-		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkEstablished}, relayOnly, directUsable, Reachability{}, false)
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkEstablished}, relayOnly, directUsable, Reachability{}, false, time.Time{})
 		if got.Status != localpb.BrokerStatus_BROKER_STATUS_CONNECTED {
 			t.Fatalf("status = %v, want CONNECTED", got.Status)
 		}
@@ -203,7 +203,7 @@ func TestPeerInfoFallbackRelayCandidate(t *testing.T) {
 				{Source: pairing.SourceAcceptor, Addr: "203.0.113.7:17443"},
 			},
 		}
-		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil, Reachability{}, false)
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil, Reachability{}, false, time.Time{})
 		want := []*localpb.AdvertisedAddress{
 			{Kind: config.AdvertisedKindDirect, Addr: "203.0.113.7:17443"},
 			{Kind: config.AdvertisedKindRelay, Addr: testRelayAddr},
@@ -224,7 +224,7 @@ func TestPeerInfoFallbackRelayCandidate(t *testing.T) {
 			Role:        pairing.RoleDialer,
 			Candidates:  []pairing.Candidate{{Source: pairing.SourceAcceptor, Addr: nonCanonical}},
 		}
-		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil, Reachability{}, false)
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil, Reachability{}, false, time.Time{})
 		if got.Status != localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE {
 			t.Fatalf("status = %v, want NOT_DIRECTLY_REACHABLE without a relay API key", got.Status)
 		}
@@ -240,7 +240,7 @@ func TestPeerInfoFallbackRelayCandidate(t *testing.T) {
 			Role:        pairing.RoleDialer,
 			Candidates:  []pairing.Candidate{{Source: pairing.SourceAcceptor, Addr: nonCanonical}},
 		}
-		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, func(config.AdvertisedAddr) bool { return true }, Reachability{}, false)
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, func(config.AdvertisedAddr) bool { return true }, Reachability{}, false, time.Time{})
 		if got.Status != localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE {
 			t.Fatalf("status = %v, want CONNECTABLE with a usable relay", got.Status)
 		}
@@ -253,7 +253,7 @@ func TestPeerInfoFallbackRelayCandidate(t *testing.T) {
 			Role:        pairing.RoleDialer,
 			Candidates:  []pairing.Candidate{{Source: pairing.SourceAcceptor, Addr: "203.0.113.9:17443"}},
 		}
-		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil, Reachability{}, false)
+		got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkWaiting}, nil, nil, Reachability{}, false, time.Time{})
 		if len(got.AdvertisedAddresses) != 1 || got.AdvertisedAddresses[0].Kind != config.AdvertisedKindDirect {
 			t.Fatalf("advertised addresses = %v, want one direct item", got.AdvertisedAddresses)
 		}
@@ -271,7 +271,7 @@ func TestPeerInfoDialerBackoffConnectable(t *testing.T) {
 			{Source: pairing.SourceAcceptor, Addr: "203.0.113.5:17443"},
 		},
 	}
-	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkBackoff}, nil, nil, Reachability{}, false)
+	got := peerBrokerInfo(p, PeerLinkStatus{Phase: LinkBackoff}, nil, nil, Reachability{}, false, time.Time{})
 	if got.Status != localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE {
 		t.Fatalf("status = %v, want CONNECTABLE", got.Status)
 	}
@@ -304,7 +304,7 @@ func TestPeerInfoLinkPath(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := peerBrokerInfo(p, tt.st, nil, nil, Reachability{}, false)
+			got := peerBrokerInfo(p, tt.st, nil, nil, Reachability{}, false, time.Time{})
 			if got.GetLinkPath() != tt.wantPath {
 				t.Fatalf("link_path = %v, want %v", got.GetLinkPath(), tt.wantPath)
 			}

@@ -113,7 +113,7 @@ func mapRelayFailure(f link.RelayFailure) RelayFailure {
 	if kind == RelayFailureNone {
 		return RelayFailure{}
 	}
-	return RelayFailure{Reason: kind, Relay: f.Relay, Limit: f.Limit, LimitValue: f.LimitValue, Until: f.Until}
+	return RelayFailure{Reason: kind, Relay: f.Relay, Limit: f.Limit, LimitValue: f.LimitValue, Until: f.Until, DialWaitUntil: f.DialWaitUntil}
 }
 
 // peerLinkStatus converts a link state. The detail carries the peer's version

@@ -123,6 +123,8 @@ type RelayFailure struct {
 	LimitValue int64
 	// Until is when a used-up quota resets; zero when unknown.
 	Until time.Time
+	// DialWaitUntil is link.RelayFailure.DialWaitUntil.
+	DialWaitUntil time.Time
 }
 
 // PeerLinkStatus is the link state of one peer as the broker reports it.

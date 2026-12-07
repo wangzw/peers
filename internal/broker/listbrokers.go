@@ -21,6 +21,7 @@ func (b *Broker) peerInfos() []*localpb.BrokerInfo {
 		reach:   reach,
 		catalog: func() BrokerCatalog { return b.deps.Catalog },
 		relays:  b.deps.Relays,
+		clock:   b.deps.Clock,
 	}.infos()
 }
 
