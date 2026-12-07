@@ -15,7 +15,9 @@ description: "工具和命令改动 Broker 的范围，不超过调用账户手�
 | `list_brokers`、`peers broker list` | 无 |
 | `get_config`、`peers config list`、`peers service audit` | 读 |
 | `peers service status` | 无；有读权限时多列出其他账户的 Agent |
-| `set_config`、`peers config set` | 写 |
+| `set_config`、`peers config set` | 写；中继条目一律拒绝 |
+| `peers config relay add`、`peers config relay change`、`peers config relay remove` | 写，且须为 root 或文件属主 |
+| `peers config relay list` | 读 |
 | `set_broker_online`、`peers service offline`、`peers service online` | 写 |
 | `create_pairing_key`、`peers key create` | 写 |
 | `connect_broker`、`peers broker connect` | 写 |
@@ -24,6 +26,8 @@ description: "工具和命令改动 Broker 的范围，不超过调用账户手�
 用户级 Broker 的配置文件属于运行它的账户，所以这些检查对该账户自然通过。系统级 Broker 的文件是 `/etc/peers/config.yaml`。新安装会以属主 root、属组为默认的 `peers`、权限 `0660` 创建它；已存在的文件不改动。有读权限时，`peers service status` 多列出其他账户的 Agent，账户也能查看审计日志；写权限允许它修改设置、管理配对。两级权限都由普通的文件权限决定，不另设管理员名单。不注册服务的安装，无论是传了 `--no-service` 还是主机没有服务管理器，都会以属主 root、权限 `0600` 生成这个文件，也不创建管理组；要给某个组授权，先在组不存在时创建它，再用下面的 `chgrp` 和 `chmod` 命令把文件交给这个组。
 
 拥有配置文件的组的成员不用 `sudo` 就能管理 Broker。`peers service status`、`audit`、`online`、`offline` 连到服务本账户的 Broker；与 `peers config`、`peers key`、`peers broker` 一样，本账户没有用户级 Broker 时直接连到系统级 Broker，运行着用户级 Broker 时则连到那个用户级 Broker，要管理系统级 Broker 就得加 `sudo`。`peers service start`、`stop`、`restart` 直接调用 `systemctl` 或 `launchctl`，`peers service install`、`remove` 创建或删除系统级服务，这几条仍需 `sudo`。管理员用 `sudo` 执行终端命令时按 root 的权限判定，所以无论文件的属组是什么，管理员都能用这种方式管理 Broker。[会话或命令使用哪个 Broker]({{< relref "system-broker.md" >}}#会话或命令使用哪个-broker)一节介绍选择顺序。
+
+中继条目另有规则。`set_config` 和 `peers config set` 一律拒绝 `relays.*` 键；中继条目只能用 `peers config relay add`、`change`、`remove`，或手工编辑文件来增删改。这几个命令直接写配置文件，所以只有 root 或文件属主能运行；管理组成员可以读取和列出中继条目，但不能经 Broker 在不加 `sudo` 的情况下修改其中一条。组的成员本来就能写这个文件时，也可以直接手工编辑，或以 root、文件属主的身份运行命令。
 
 检查识别的是操作系统账户，不是人，也不是模型。同一账户下的任何进程，无论经工具还是从终端，都能发起同样的调用。
 

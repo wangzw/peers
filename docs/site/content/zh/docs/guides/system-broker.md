@@ -17,7 +17,7 @@ curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh |
 
 [安装 peers]({{< relref "install.md" >}})介绍这个询问以及其他安装方式；手动命令见[把 Broker 安装为服务]({{< relref "run-as-service.md" >}})。
 
-系统级 Broker 取的是 root 的账户锁。如果 root 名下已有用户级 Broker 在运行，系统级安装会失败，并提示先停掉它。
+系统级 Broker 取的是 root 的账户锁。如果 root 名下已有一个不是本服务启动的 Broker 在运行，系统级安装会失败，并提示先停掉它。
 
 系统级 Broker 使用 `/etc/peers/config.yaml`、`/var/log/peers/audit.log` 和 `/var/lib/peers`。配置文件不存在时，安装会生成它，内容是一份列出全部键的模板，属主为 root，属组为默认的 `peers`，权限 `0660`；已存在的文件不改动。该组的成员在本账户没有运行自己的用户级 Broker 时，不用 `sudo` 就能管理 Broker；这个组及它的限制见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。不注册服务的安装，无论是传了 `--no-service` 还是主机没有服务管理器，都会以属主 root、权限 `0600` 生成这个文件，也不创建管理组；要给某个组授权，先在组不存在时创建它，再用[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)里的 `chgrp` 和 `chmod` 命令把文件交给这个组。
 

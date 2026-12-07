@@ -18,6 +18,6 @@ Broker 之间直接连接，或者经过双方共用的[中继]({{< relref "/doc
 
 系统不缓存、不持久化、也不重投消息。一次发送要么写入目标会话的 inbox socket 并报告成功，要么返回以 `Not sent` 开头的错误，要么因为请求已经发出但没有收到确定答复而报告送达情况未知；请求从未发出的发送不会报告送达情况未知。对端 Broker 报来本 Broker 认不出的错误时，按 `Delivery unknown` 处理。是否重发由发送方 Agent 决定。一次发送内部的重试，由接收方 Broker 按消息标识去重。送达情况未知之后再发，算一条新消息，目标会话可能收到两份。
 
-每个 Broker 按自己观察到的情况，把每个对端记为已连接、重连中或不可达，所以一对 Broker 的两边可能暂时不一致。链路断开后，对端在 `link.reconnect_grace` 这段时间内处于重连中，默认 2 分钟：它的 Agent 仍然列出、仍可寻址，发给其中某个 Agent 的消息在 `send.request_timeout` 内等待链路恢复，拨号方每隔 `link.reconnect_min` 重试一次。超过这段时间、本 Broker 启动后还没建立过链路，或者对端以只有用户才能消除的原因拒绝链路时，对端即为不可达：它的 Agent 不再列出，发给其中某个 Agent 的消息立即以 `Not sent` 失败，并说明对端从何时起不可达以及最近一次的原因。
+每个 Broker 按自己观察到的情况，把每个对端记为已连接、重连中或不可达，所以一对 Broker 的两边可能暂时不一致。链路断开后，对端在 `link.reconnect_grace` 这段时间内处于重连中，默认 2 分钟：它的 Agent 仍然列出、仍可寻址，发给其中某个 Agent 的消息在 `send.request_timeout` 内等待链路恢复，拨号方每隔 `link.reconnect_min` 重试一次。超过这段时间、本 Broker 启动后还没建立过链路、对端以只有用户才能消除的原因拒绝链路，或者一轮里试过的每个中继都说对端未在那里注册且自链路断开以来没有重启过时，对端即为不可达：它的 Agent 不再列出，发给其中某个 Agent 的消息立即以 `Not sent` 失败，并说明对端从何时起不可达以及最近一次的原因。
 
 链路两端的信任从何而来，见[配对]({{< relref "/docs/concepts/pairing" >}})；链路使用的地址见[Broker]({{< relref "/docs/concepts/broker" >}})；配对与协作的步骤见[两台主机配对]({{< relref "/docs/guides/pair-hosts" >}})和[在同一个 topic 里协作]({{< relref "/docs/guides/collaborate-in-topic" >}})；一次发送最多等待多久，见[配置键]({{< relref "/docs/reference/configuration" >}})。

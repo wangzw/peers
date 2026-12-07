@@ -17,7 +17,7 @@ curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh |
 
 [Install `peers`]({{< relref "install.md" >}}) covers the question and the other ways to install; [Run the Broker as a service]({{< relref "run-as-service.md" >}}) gives the manual commands.
 
-The system Broker takes root's account lock. If a user Broker is already running as root, installing the system service fails and asks you to stop that Broker first.
+The system Broker takes root's account lock. If a Broker that this service did not start is already running as root, installing the system service fails and asks you to stop that Broker first.
 
 The system Broker uses `/etc/peers/config.yaml`, `/var/log/peers/audit.log` and `/var/lib/peers`. If the configuration file does not exist, the install generates it as a template that lists every configuration key, with owner root, the default group `peers` and mode `0660`; an existing file is left unchanged. Members of that group manage the Broker without `sudo` when the account runs no user Broker of its own; [Manage a Broker by file permission]({{< relref "management-permissions.md" >}}#the-admin-group) describes the group and its limits. An installation that registers no service, because `--no-service` was passed or the host has no service manager, generates the file owned by root with mode `0600` and creates no admin group; to grant a group access, create the group when it does not exist and give it the file with the `chgrp` and `chmod` commands in [Manage a Broker by file permission]({{< relref "management-permissions.md" >}}#the-admin-group).
 

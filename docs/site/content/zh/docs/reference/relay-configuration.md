@@ -63,4 +63,4 @@ description: "中继读取一个 YAML 配置文件，每个键的类型、默认
 
 ## 生成的配置文件
 
-`peers service install` 只在文件不存在时写入模板，已存在的文件不改。模板每个键列出一次，每个键上方有一行说明。有固定默认值的键直接写出取值；`relay.address`、`relay.listen`、`relay.trusted_gateways`、`limits.control_connections` 和一个 `user_limits` 条目写成注释并附示例。模板的开头注释说明，未设置 `relay.address` 时中继不提供任何服务，并且除 `relay.tls` 或 `relay.listen` 另有说明外，以自签名证书监听 17444 端口。不再使用的键和流量配额相关的键不在模板里。
+`peers service install --relay` 只在文件不存在时写入模板，已存在的文件不改。模板每个键列出一次，每个键上方有一行说明。有固定默认值的键直接写出取值；`relay.address`、`relay.listen`、`relay.trusted_gateways`、`limits.control_connections` 和一个 `user_limits` 条目写成注释并附示例。模板的开头注释说明，未设置 `relay.address` 时中继不提供任何服务，并且除 `relay.tls` 或 `relay.listen` 另有说明外，以自签名证书监听 17444 端口。不再使用的键和流量配额相关的键不在模板里。

@@ -244,7 +244,7 @@ curl https://<host>:<port>/v2/info
 curl --insecure https://<host>:<port>/v2/info
 ```
 
-应答是一个 JSON 对象，其中的 `protocol_versions` 为 `[2]`。不应答、或者以其他协议版本应答的中继，无法为这个版本的 Broker 服务。
+应答是一个 JSON 对象，其中的 `versions` 为 `[2]`。不应答、或者以其他协议版本应答的中继，无法为这个版本的 Broker 服务。
 
 ## 停止、重启和移除
 

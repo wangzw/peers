@@ -244,7 +244,7 @@ curl https://<host>:<port>/v2/info
 curl --insecure https://<host>:<port>/v2/info
 ```
 
-The answer is one JSON object whose `protocol_versions` is `[2]`. A relay that does not answer, or answers with another protocol version, cannot serve a Broker of this release.
+The answer is one JSON object whose `versions` is `[2]`. A relay that does not answer, or answers with another protocol version, cannot serve a Broker of this release.
 
 ## Stop, restart and remove
 
