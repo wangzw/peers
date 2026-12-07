@@ -671,7 +671,7 @@ A relay whose configuration sets `relay.tls` to `self_signed` MUST listen with H
 
 - **Acceptance**: Start a relay with `relay.tls` set to `self_signed`: it listens with HTTPS, and the certificate a client receives is self-signed and names the host of `relay.address`. Restart it: the certificate is the same. Change the host of `relay.address` and restart: the certificate is new and names the new host. The relay's configuration has no item naming a certificate file or a key file.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/selfsigned_test.go` `TestREQRelay077_SelfSignedCertificate`
+- **E2E test**: `test/e2e/relayreg/selfsigned_test.go` `TestREQRelay077_SelfSignedCertificate`; `test/e2e/relayreg/start_test.go` `TestREQRelay104_RemovedKeysTolerated` (the last clause of the acceptance: no item names a certificate file or a key file; the keys REQ-relay-104 lists are ignored)
 
 ### REQ-relay-079
 
