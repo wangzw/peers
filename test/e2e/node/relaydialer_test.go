@@ -556,18 +556,30 @@ func TestRelayDialerStagger(t *testing.T) {
 // bounded while the open ones are all kept.
 func TestRelayDialerRecordsBounded(t *testing.T) {
 	d := &relayDialer{conns: map[net.Conn]struct{}{}}
+	openID := d.noteOpen()
 	for i := 0; i < 4*relayDialerClosedRecordLimit; i++ {
 		d.noteOpen()
 		d.noteClose(d.records[len(d.records)-1].ID, io.EOF)
 	}
-	openID := d.noteOpen()
+	// The last call was noteClose, so only the close-side prune bounds the closed
+	// records here; an open after it would prune through noteOpen instead.
 	status := d.status()
-	if want := relayDialerClosedRecordLimit + 1; len(status.Conns) != want {
-		t.Fatalf("recorded %d connections, want %d closed plus the open one", len(status.Conns), want)
+	var closed int
+	openFound := false
+	for _, record := range status.Conns {
+		if record.ClosedAt.IsZero() {
+			if record.ID == openID {
+				openFound = true
+			}
+			continue
+		}
+		closed++
 	}
-	last := status.Conns[len(status.Conns)-1]
-	if last.ID != openID || !last.ClosedAt.IsZero() {
-		t.Fatalf("last record = %+v, want the open connection %s", last, openID)
+	if closed != relayDialerClosedRecordLimit {
+		t.Fatalf("recorded %d closed connections, want %d", closed, relayDialerClosedRecordLimit)
+	}
+	if !openFound {
+		t.Fatalf("the open connection %s is not among the records", openID)
 	}
 }
 
