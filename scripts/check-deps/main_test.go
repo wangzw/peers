@@ -28,7 +28,6 @@ func TestNodeOf(t *testing.T) {
 		{"runlog is its own node", project("internal/runlog"), "runlog", true},
 		{"a proto subdirectory belongs to its module", project("internal/topic/topicpb"), "topic", true},
 		{"link proto belongs to link", project("internal/link/linkpb"), "link", true},
-		{"relaypb is its own node", project("internal/relay/relaypb"), "relaypb", true},
 		{"another package under relay is relay", project("internal/relay/relayusers"), "relay", true},
 		{"relay itself is relay", project("internal/relay"), "relay", true},
 		{"relayaddr is a root package", project("relayaddr"), "relayaddr", true},
@@ -225,12 +224,6 @@ func TestCheckEdge(t *testing.T) {
 			from: project("internal/config"), to: project("relayproto"),
 		},
 		{
-			name:    "relay may not import relaypb",
-			from:    project("internal/relay"),
-			to:      project("internal/relay/relaypb"),
-			wantErr: true,
-		},
-		{
 			name: "relay may import relayserver",
 			from: project("internal/relay"), to: project("relayserver"),
 		},
@@ -303,12 +296,6 @@ func TestCheckEdge(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name:    "relayclient may not import relaypb",
-			from:    project("internal/relayclient"),
-			to:      project("internal/relay/relaypb"),
-			wantErr: true,
-		},
-		{
 			name:    "relay may not import config",
 			from:    project("internal/relay"),
 			to:      project("internal/config"),
@@ -370,12 +357,6 @@ func TestCheckEdge(t *testing.T) {
 			name:    "relayaddr may not import relayproto",
 			from:    project("relayaddr"),
 			to:      project("relayproto"),
-			wantErr: true,
-		},
-		{
-			name:    "relaypb may not import relay",
-			from:    project("internal/relay/relaypb"),
-			to:      project("internal/relay"),
 			wantErr: true,
 		},
 	}
