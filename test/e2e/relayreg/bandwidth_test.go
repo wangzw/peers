@@ -347,18 +347,38 @@ func mustStatus(t *testing.T, rn *harness.RelayNode) harness.RelayStatus {
 // fragmented one and too many control frames are protocol errors, and usage
 // counts payload bytes only.
 func TestREQRelay092_BandwidthMinimumCost(t *testing.T) {
+	// The bound is derived from the user's limit, REQ-relay-092's minimum cost,
+	// the bucket's one-second depth and the rounding in messages; the socket-buffer
+	// allowance is a measured tolerance (see the one-byte subtest).
+	const (
+		// aliceLimit is alice's bandwidth limit in bytes per second, from the relay
+		// configuration below.
+		aliceLimit = 65536
+		// minMessageCost is REQ-relay-092's minimum cost of one message, in bytes.
+		minMessageCost = 512
+		// bucketSeconds is how many seconds of the limit the token bucket holds.
+		bucketSeconds = 1
+		// roundingMessages covers the rounding between the elapsed clock and the
+		// bucket.
+		roundingMessages = 4
+		// socketBufferMessages bounds the one-byte frames the target had not decoded
+		// when its read is sampled after the close and usage wait: over 20 runs usage
+		// exceeded that read by at most 2 bytes.
+		socketBufferMessages = 16
+	)
+	const messagesPerSecond = aliceLimit / minMessageCost
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
 		Relays:  1,
 		Users:   map[string][]string{"relay1": {"alice", "bob"}},
-		RelayConfig: map[string]string{"relay1": `relay:
+		RelayConfig: map[string]string{"relay1": fmt.Sprintf(`relay:
   bandwidth: 1073741824
 user_limits:
   alice:
-    bandwidth: 65536
+    bandwidth: %d
   bob:
     bandwidth: 1073741824
-`},
+`, aliceLimit)},
 	})
 	rn := rc.relay(t, "relay1")
 	aliceKey := rc.key(t, "relay1", "alice")
@@ -395,29 +415,38 @@ user_limits:
 		started := time.Now()
 		rc.c.RelayClientFlood(t, "hostA", leg, 1, 10*time.Second)
 		elapsed := time.Since(started)
-		// Close at once so the relay stops forwarding what the flood queued; what it
-		// forwarded within the window is what the minimum cost bounds.
+		// Close both legs so the relay stops forwarding what the flood queued; what
+		// it forwarded within the window is what the minimum cost bounds.
 		rc.c.RelayClientClose(t, "hostA", accept)
 		rc.c.RelayClientClose(t, "hostA", leg)
-		// Usage charges each one-byte message as the relay reads it; the target reads
-		// every message the relay forwarded but for a few still in the sockets when
-		// the target closed. Usage therefore reaches the bytes read and may exceed it
-		// by that small buffer; an undercount would hide extra forwarding and an
-		// overcount beyond the buffer would count bytes never forwarded.
+		// Usage charges each one-byte message as the relay reads it; the target read
+		// every message the relay forwarded but for the frames it has not yet
+		// decoded when its read is sampled after the close. socketBufferMessages
+		// bounds those frames: an undercount would hide extra forwarding.
 		var grown, read int64
-		const buffered = 16
-		harness.Eventually(t, harness.EventTimeout, "usage to reach the bytes the target read", func() (bool, string) {
+		deadline := time.Now().Add(harness.EventTimeout)
+		for {
 			grown = usageBytesSent(t, rn, "alice") - before
 			read = bytesRead(t, accept)
-			return read > 0 && grown >= read && grown <= read+buffered, fmt.Sprintf("usage grew %d bytes, the target read %d", grown, read)
-		})
-		// 64 KiB/s at the 512-byte minimum cost forwards 128 messages a second, and
-		// the bucket holds one second's worth. A write under backpressure can hold the
-		// flood's last send past its duration, so the bound uses the measured elapsed
-		// time, plus a few messages of rounding between the elapsed clock and the
-		// bucket.
-		if bound := int64(elapsed.Seconds()*(65536/512)) + 65536/512 + 4; read > bound {
-			t.Errorf("the target read %d bytes in %s at 64 KiB/s, want at most the %d the minimum cost allows", read, elapsed, bound)
+			if read > 0 && grown >= read && grown <= read+socketBufferMessages {
+				break
+			}
+			if !time.Now().Before(deadline) {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		// The limit forwards messagesPerSecond messages a second at the minimum
+		// cost, and the bucket holds bucketSeconds of them. A write under
+		// backpressure can hold the flood's last send past its duration, so the
+		// bound uses the measured elapsed time plus roundingMessages, on the
+		// target's final count.
+		if bound := int64(elapsed.Seconds()*float64(messagesPerSecond)) + bucketSeconds*messagesPerSecond + roundingMessages; read > bound {
+			t.Errorf("the target read %d bytes in %s at %d B/s, want at most the %d the minimum cost allows", read, elapsed, aliceLimit, bound)
+		}
+		t.Logf("usage minus target read = %d bytes", grown-read)
+		if read == 0 || grown < read || grown > read+socketBufferMessages {
+			t.Errorf("usage grew %d bytes, the target read %d", grown, read)
 		}
 	})
 
