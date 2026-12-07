@@ -17,6 +17,7 @@ type Proxy struct {
 
 	mu       sync.Mutex
 	closed   bool
+	refusing bool
 	conns    map[*proxyConn]struct{}
 	accepted int
 	captured []byte
@@ -86,6 +87,22 @@ func (p *Proxy) CloseConns() {
 	for _, pc := range p.snapshot() {
 		pc.close()
 	}
+}
+
+// Refuse ends every current connection and keeps the listener open, closing
+// each later connection as soon as it is accepted. A redial to the proxy's
+// address fails at once, and the address stays bound for the rest of the test.
+// It is idempotent.
+func (p *Proxy) Refuse() {
+	p.mu.Lock()
+	if p.closed || p.refusing {
+		p.mu.Unlock()
+		return
+	}
+	p.refusing = true
+	p.notifyLocked()
+	p.mu.Unlock()
+	p.CloseConns()
 }
 
 // Close closes the listener and every connection, then waits for the
@@ -184,6 +201,13 @@ func (p *Proxy) acceptLoop() {
 
 func (p *Proxy) serve(client net.Conn) {
 	defer p.wg.Done()
+	p.mu.Lock()
+	drop := p.closed || p.refusing
+	p.mu.Unlock()
+	if drop {
+		_ = client.Close()
+		return
+	}
 	target, err := net.Dial("tcp", p.target)
 	if err != nil {
 		_ = client.Close()
@@ -192,7 +216,7 @@ func (p *Proxy) serve(client net.Conn) {
 	pc := &proxyConn{p: p, client: client, target: target}
 
 	p.mu.Lock()
-	if p.closed {
+	if p.closed || p.refusing {
 		p.mu.Unlock()
 		pc.close()
 		return

@@ -412,7 +412,7 @@ func TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost(t *testing
 	dialer.waitUp(t, targetFP)
 	target.waitUp(t, dialerFP)
 
-	proxy.Close()
+	proxy.Refuse()
 	dialer.waitState(t, targetFP, "backoff after the link went down", func(st LinkState) bool {
 		return st.Phase == PhaseBackoff && !st.NextDial.IsZero()
 	})
@@ -745,7 +745,7 @@ func TestSuccessResetsBackoff(t *testing.T) {
 	acceptor.waitUp(t, dialerFP)
 
 	before := dialer.dialCount()
-	proxy.Close()
+	proxy.Refuse()
 	waitFor(t, func() bool { return dialer.downCount(acceptorFP) >= 1 })
 
 	// The first wait after the interruption is only the offset, zero here, so
@@ -801,7 +801,7 @@ func TestSuccessResetsBackoffOutsideTheGracePeriod(t *testing.T) {
 	// pass inside it; the wait that starts after it must be link.reconnect_min,
 	// not the 4s a sequence left at the second step would reach.
 	dialer.settings.SetReconnectGrace(500 * time.Millisecond)
-	proxy.Close()
+	proxy.Refuse()
 	waitFor(t, func() bool { return dialer.downCount(fp) >= 1 })
 
 	// The offset-only wait is zero here; consume the wait inside the 500ms grace,
@@ -812,8 +812,9 @@ func TestSuccessResetsBackoffOutsideTheGracePeriod(t *testing.T) {
 	}
 }
 
-// establishThenCut links h to acceptor through a fresh proxy and closes the
-// proxy, so every redial is refused; it returns the peer's fingerprint.
+// establishThenCut links h to acceptor through a fresh proxy and makes it
+// refuse every connection, so every redial is refused; it returns the peer's
+// fingerprint.
 func establishThenCut(t *testing.T, h, acceptor *dialHarness) Fingerprint {
 	t.Helper()
 	proxy := linktest.NewProxy(t, serveAcceptor(t, acceptor))
@@ -822,7 +823,7 @@ func establishThenCut(t *testing.T, h, acceptor *dialHarness) Fingerprint {
 	acceptor.peers.Add(h.peers.Fingerprint(), pairing.RoleAcceptor, "dialer")
 	h.start()
 	h.waitUp(t, fp)
-	proxy.Close()
+	proxy.Refuse()
 	waitFor(t, func() bool { return h.downCount(fp) >= 1 })
 	return fp
 }
@@ -1001,10 +1002,9 @@ func TestReconnectGraceChangeAppliesToTheNextInterruption(t *testing.T) {
 	acceptor := newDialHarness(t)
 	SetTestKnobs(dialer.l, TestKnobs{Offset: halfOffset})
 	dialer.settings.SetReconnect(time.Second, 8*time.Second)
-	// One acceptor listener serves both proxies: a listener opened after the
-	// first proxy closes can take over the port it freed, and the dialer's last
-	// connected address, still the first proxy's, would then reach the acceptor
-	// directly instead of through the second proxy.
+	// One acceptor listener serves both proxies. The first proxy refuses every
+	// redial, so its address, still the dialer's last connected one, never
+	// reaches the acceptor directly.
 	target := serveAcceptor(t, acceptor)
 	proxy := linktest.NewProxy(t, target)
 	fp := acceptor.peers.Fingerprint()
@@ -1013,7 +1013,7 @@ func TestReconnectGraceChangeAppliesToTheNextInterruption(t *testing.T) {
 	dialer.start()
 	dialer.waitUp(t, fp)
 
-	proxy.Close()
+	proxy.Refuse()
 	waitFor(t, func() bool { return dialer.downCount(fp) >= 1 })
 
 	// The default grace of 2 minutes keeps three later waits at
@@ -1041,7 +1041,7 @@ func TestReconnectGraceChangeAppliesToTheNextInterruption(t *testing.T) {
 	proxy2.WaitAccepted(t, 1)
 
 	dialer.settings.SetReconnectGrace(time.Second)
-	proxy2.Close()
+	proxy2.Refuse()
 	waitFor(t, func() bool { return dialer.downCount(fp) >= 2 })
 
 	advance()
@@ -1074,7 +1074,7 @@ func TestReconnectGraceIsReadAtTheInterruption(t *testing.T) {
 	dialer.waitUp(t, fp)
 
 	cutAt := dialer.clock.Now()
-	proxy.Close()
+	proxy.Refuse()
 	waitFor(t, func() bool { return dialer.downCount(fp) >= 1 })
 
 	// One wait inside the grace period is consumed before the grace is
@@ -1128,7 +1128,7 @@ func TestRedialOffsetsComeFromTheRandomSourceThroughAWait(t *testing.T) {
 	acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "dialer")
 	dialer.start()
 	dialer.waitUp(t, fp)
-	proxy.Close()
+	proxy.Refuse()
 	waitFor(t, func() bool { return dialer.downCount(fp) >= 1 })
 
 	// Consume the first wait after the interruption; the waits measured below

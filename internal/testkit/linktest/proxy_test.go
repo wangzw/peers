@@ -91,3 +91,40 @@ func TestProxyForwardsPausesAndCaptures(t *testing.T) {
 		return bytes.Contains(proxy.Captured(), []byte("x"))
 	})
 }
+
+// TestProxyRefuseEndsConnectionsAndKeepsTheAddressBound checks that a refusing
+// proxy drops the connection it carries, closes every new one at once, and
+// keeps its address bound.
+func TestProxyRefuseEndsConnectionsAndKeepsTheAddressBound(t *testing.T) {
+	proxy := NewProxy(t, startEchoServer(t))
+	addr := proxy.Addr()
+
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial proxy: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	proxy.WaitAccepted(t, 1)
+
+	proxy.Refuse()
+
+	_ = conn.SetReadDeadline(time.Now().Add(eventTimeout))
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Fatal("the connection through the refused proxy is still open")
+	}
+
+	blocked, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial the refused proxy: %v", err)
+	}
+	defer func() { _ = blocked.Close() }()
+	_ = blocked.SetReadDeadline(time.Now().Add(eventTimeout))
+	if _, err := blocked.Read(make([]byte, 1)); err == nil {
+		t.Fatal("a new connection through the refused proxy is still open")
+	}
+
+	if ln, err := net.Listen("tcp", addr); err == nil {
+		_ = ln.Close()
+		t.Fatalf("the refused proxy's address %s is free, want it bound", addr)
+	}
+}
