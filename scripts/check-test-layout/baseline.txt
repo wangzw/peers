@@ -110,7 +110,6 @@ internal/config/state_watch_coverage_test.go
 internal/config/testenv_release_test.go
 internal/config/values_test.go
 internal/config/verification_gaps_test.go
-internal/envelope/wire_test.go
 internal/inbox/configdir_test.go
 internal/inbox/deliver_paths_test.go
 internal/inbox/reqbrokerconfig020_test.go
