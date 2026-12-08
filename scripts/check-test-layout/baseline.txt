@@ -46,7 +46,6 @@ pkg/relay/relayaddr/canonical_test.go
 pkg/relay/relayaddr/fuzz_test.go
 pkg/relay/relayaddr/id_test.go
 pkg/relay/relayaddr/validhost_test.go
-pkg/relay/relayproto/fuzz_test.go
 pkg/relay/relayws/fuzz_test.go
 pkg/relay/relayws/interop_test.go
 pkg/relay/revocation_accepted_testenv_test.go
