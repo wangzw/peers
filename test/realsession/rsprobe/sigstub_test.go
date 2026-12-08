@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -69,12 +70,12 @@ func TestSigstubLogsAndIgnoresSignals(t *testing.T) {
 	// The start line is written after the signal handlers are installed, so its
 	// appearance also tells us that sending SIGINT at once is safe.
 	if !waitUntil(5*time.Second, func() bool {
-		events := readSigstubEvents(logPath)
+		events := readSigstubEvents(t, logPath)
 		return len(events) > 0 && events[0].Event == "start"
 	}) {
 		t.Fatalf("no start record in %s", logPath)
 	}
-	start := readSigstubEvents(logPath)[0]
+	start := readSigstubEvents(t, logPath)[0]
 	if start.PID != cmd.Process.Pid {
 		t.Errorf("start pid = %d, want %d", start.PID, cmd.Process.Pid)
 	}
@@ -94,7 +95,7 @@ func TestSigstubLogsAndIgnoresSignals(t *testing.T) {
 		}
 		want := signalName(sig)
 		if !waitUntil(5*time.Second, func() bool {
-			return countSignals(readSigstubEvents(logPath), want) > 0
+			return countSignals(readSigstubEvents(t, logPath), want) > 0
 		}) {
 			t.Fatalf("no %s record in %s", want, logPath)
 		}
@@ -107,7 +108,7 @@ func TestSigstubLogsAndIgnoresSignals(t *testing.T) {
 	case <-time.After(500 * time.Millisecond):
 	}
 
-	sigs := signalEvents(readSigstubEvents(logPath))
+	sigs := signalEvents(readSigstubEvents(t, logPath))
 	if len(sigs) != 2 {
 		t.Fatalf("got %d signal records, want 2: %+v", len(sigs), sigs)
 	}
@@ -159,7 +160,7 @@ func startSigstub(t *testing.T) *sigstubProcess {
 	})
 
 	if !waitUntil(5*time.Second, func() bool {
-		events := readSigstubEvents(logPath)
+		events := readSigstubEvents(t, logPath)
 		return len(events) > 0 && events[0].Event == "start"
 	}) {
 		t.Fatalf("no start record in %s", logPath)
@@ -192,7 +193,7 @@ func TestSigstubLogsSignalsOutsideTheOldSet(t *testing.T) {
 	for _, sig := range signals {
 		want := signalName(sig)
 		if !waitUntil(5*time.Second, func() bool {
-			return countSignals(readSigstubEvents(p.logPath), want) > 0
+			return countSignals(readSigstubEvents(t, p.logPath), want) > 0
 		}) {
 			t.Fatalf("no %s record in %s", want, p.logPath)
 		}
@@ -202,7 +203,7 @@ func TestSigstubLogsSignalsOutsideTheOldSet(t *testing.T) {
 		t.Fatalf("sigstub exited after signals: %v", p.waitErr)
 	case <-time.After(500 * time.Millisecond):
 	}
-	if hasSigstubEvent(readSigstubEvents(p.logPath), "exit") {
+	if hasSigstubEvent(readSigstubEvents(t, p.logPath), "exit") {
 		t.Fatalf("sigstub wrote an exit event without returning")
 	}
 
@@ -214,7 +215,7 @@ func TestSigstubLogsSignalsOutsideTheOldSet(t *testing.T) {
 	case <-time.After(eventTimeout):
 		t.Fatalf("sigstub did not exit after SIGKILL")
 	}
-	if hasSigstubEvent(readSigstubEvents(p.logPath), "exit") {
+	if hasSigstubEvent(readSigstubEvents(t, p.logPath), "exit") {
 		t.Fatalf("a SIGKILLed sigstub wrote an exit event; a vanished stub would then not be consistent with SIGKILL")
 	}
 }
@@ -228,13 +229,13 @@ func TestSigstubEventsCarryWallClock(t *testing.T) {
 		t.Fatalf("send SIGINT: %v", err)
 	}
 	if !waitUntil(5*time.Second, func() bool {
-		return countSignals(readSigstubEvents(p.logPath), "SIGINT") > 0
+		return countSignals(readSigstubEvents(t, p.logPath), "SIGINT") > 0
 	}) {
 		t.Fatalf("no SIGINT record in %s", p.logPath)
 	}
 	after := time.Now()
 
-	events := readSigstubEvents(p.logPath)
+	events := readSigstubEvents(t, p.logPath)
 	if len(events) < 2 {
 		t.Fatalf("got %d events, want at least 2", len(events))
 	}
@@ -309,7 +310,7 @@ func TestSigstubRecordsSIGINTAfterUrgentBurst(t *testing.T) {
 			t.Fatalf("round %d: send SIGINT: %v", round, err)
 		}
 		if !waitUntil(2*time.Second, func() bool {
-			return countSignals(readSigstubEvents(p.logPath), "SIGINT") > 0
+			return countSignals(readSigstubEvents(t, p.logPath), "SIGINT") > 0
 		}) {
 			dropped = append(dropped, round)
 		}
@@ -346,7 +347,8 @@ func waitUntil(timeout time.Duration, cond func() bool) bool {
 	return cond()
 }
 
-func readSigstubEvents(path string) []sigstubEvent {
+func readSigstubEvents(t testing.TB, path string) []sigstubEvent {
+	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -362,7 +364,40 @@ func readSigstubEvents(path string) []sigstubEvent {
 		}
 		events = append(events, ev)
 	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+		return nil
+	}
 	return events
+}
+
+// TestReadSigstubEventsReportsScannerError is the sigstub counterpart of
+// TestReadInboxstubEventsReportsScannerError: a line over the scanner's limit
+// fails the read instead of truncating it silently.
+func TestReadSigstubEventsReportsScannerError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sigstub.jsonl")
+	oversized := `{"event":"oversized","sig":"` + strings.Repeat("x", 70*1024) + `"}`
+	content := strings.Join([]string{
+		`{"event":"start","t_mono_ns":0}`,
+		oversized,
+		`{"event":"exit","t_mono_ns":5}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("writing the event file: %v", err)
+	}
+
+	rec := &recordingTB{}
+	events := readSigstubEvents(rec, path)
+
+	if rec.fatal == "" {
+		t.Fatalf("a line over %d bytes was not reported; got %d events", bufio.MaxScanTokenSize, len(events))
+	}
+	if !strings.Contains(rec.fatal, path) {
+		t.Errorf("failure %q does not name %s", rec.fatal, path)
+	}
+	if !strings.Contains(rec.fatal, bufio.ErrTooLong.Error()) {
+		t.Errorf("failure %q does not name %v", rec.fatal, bufio.ErrTooLong)
+	}
 }
 
 func signalEvents(events []sigstubEvent) []sigstubEvent {

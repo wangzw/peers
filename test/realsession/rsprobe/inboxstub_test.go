@@ -96,7 +96,7 @@ func startInboxstub(t *testing.T, logPath, ctlPath string, env map[string]string
 	// listen starts accepting, so a dial in that gap is refused. Match the ctl
 	// path because TestInboxstubSecondProcessAppends shares one log.
 	if !waitUntil(eventTimeout, func() bool {
-		for _, ev := range readInboxstubEvents(logPath) {
+		for _, ev := range readInboxstubEvents(t, logPath) {
 			if ev["event"] == "ctl_listen" && inboxstubString(ev, "ctl") == ctlPath {
 				return true
 			}
@@ -152,7 +152,8 @@ func inboxstubChildEnv(extra map[string]string, logPath, ctlPath string) []strin
 	return env
 }
 
-func readInboxstubEvents(path string) []map[string]any {
+func readInboxstubEvents(t testing.TB, path string) []map[string]any {
+	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {
 		return nil
@@ -168,14 +169,61 @@ func readInboxstubEvents(path string) []map[string]any {
 		}
 		events = append(events, ev)
 	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+		return nil
+	}
 	return events
+}
+
+// recordingTB records the first failure instead of failing a test, so a test
+// can check that a helper reports a broken event file.
+type recordingTB struct {
+	testing.TB
+	fatal string
+}
+
+func (r *recordingTB) Helper() {}
+
+func (r *recordingTB) Fatalf(format string, args ...any) {
+	r.fatal = fmt.Sprintf(format, args...)
+}
+
+// TestReadInboxstubEventsReportsScannerError checks that an event line over the
+// scanner's 64 KiB limit fails the read instead of being dropped with every
+// event after it. Before the fix the reader returned only the events ahead of
+// the oversized line and reported nothing.
+func TestReadInboxstubEventsReportsScannerError(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.jsonl")
+	oversized := `{"event":"write","body":"` + strings.Repeat("x", 70*1024) + `"}`
+	content := strings.Join([]string{
+		`{"event":"start"}`,
+		oversized,
+		`{"event":"stop"}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("writing the event file: %v", err)
+	}
+
+	rec := &recordingTB{}
+	events := readInboxstubEvents(rec, path)
+
+	if rec.fatal == "" {
+		t.Fatalf("a line over %d bytes was not reported; got %d events", bufio.MaxScanTokenSize, len(events))
+	}
+	if !strings.Contains(rec.fatal, path) {
+		t.Errorf("failure %q does not name %s", rec.fatal, path)
+	}
+	if !strings.Contains(rec.fatal, bufio.ErrTooLong.Error()) {
+		t.Errorf("failure %q does not name %v", rec.fatal, bufio.ErrTooLong)
+	}
 }
 
 func waitInboxstubEvent(t *testing.T, logPath string, match func(map[string]any) bool) map[string]any {
 	t.Helper()
 	var found map[string]any
 	if !waitUntil(eventTimeout, func() bool {
-		for _, ev := range readInboxstubEvents(logPath) {
+		for _, ev := range readInboxstubEvents(t, logPath) {
 			if match(ev) {
 				found = ev
 				return true
@@ -183,7 +231,7 @@ func waitInboxstubEvent(t *testing.T, logPath string, match func(map[string]any)
 		}
 		return false
 	}) {
-		t.Fatalf("no matching event in %s; events: %v", logPath, readInboxstubEvents(logPath))
+		t.Fatalf("no matching event in %s; events: %v", logPath, readInboxstubEvents(t, logPath))
 	}
 	return found
 }
@@ -553,7 +601,7 @@ func TestInboxstubHidesToken(t *testing.T) {
 		}
 	}
 
-	start := readInboxstubEvents(logPath)[0]
+	start := readInboxstubEvents(t, logPath)[0]
 	if start["event"] != "start" || start["token_present"] != true {
 		t.Errorf("start event = %v, want token_present true", start)
 	}
@@ -624,7 +672,7 @@ func TestInboxstubLogsRecordLifecycle(t *testing.T) {
 	})
 
 	var names []string
-	for _, ev := range readInboxstubEvents(logPath) {
+	for _, ev := range readInboxstubEvents(t, logPath) {
 		if ev["event"] == "record" {
 			names = append(names, inboxstubString(ev, "name"))
 		}
@@ -691,7 +739,7 @@ func TestInboxstubLogsEndingsAndKeepsRunning(t *testing.T) {
 	}
 
 	var order []string
-	for _, ev := range readInboxstubEvents(logPath) {
+	for _, ev := range readInboxstubEvents(t, logPath) {
 		switch event := inboxstubString(ev, "event"); event {
 		case "stdin_eof", "signal":
 			if event == "signal" {
@@ -721,7 +769,7 @@ func TestInboxstubSecondProcessAppends(t *testing.T) {
 
 	waitUntil(eventTimeout, func() bool {
 		pids := make(map[int]bool)
-		for _, ev := range readInboxstubEvents(logPath) {
+		for _, ev := range readInboxstubEvents(t, logPath) {
 			if ev["event"] == "start" {
 				pids[inboxstubInt(ev, "pid")] = true
 			}
@@ -730,7 +778,7 @@ func TestInboxstubSecondProcessAppends(t *testing.T) {
 	})
 
 	pids := make(map[int]bool)
-	for _, ev := range readInboxstubEvents(logPath) {
+	for _, ev := range readInboxstubEvents(t, logPath) {
 		if ev["event"] != "start" {
 			continue
 		}
@@ -760,5 +808,8 @@ func TestInboxstubSecondProcessAppends(t *testing.T) {
 		if err := json.Unmarshal(scanner.Bytes(), &ev); err != nil {
 			t.Fatalf("interleaved log line %q: %v", scanner.Text(), err)
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatalf("reading %s: %v", logPath, err)
 	}
 }
