@@ -85,6 +85,7 @@ type Status struct {
     Name, Address   string
     State           State
     Detail          string
+    Stopped         StopCause     // NotStopped while the relay is in use
     RegisteredSince time.Time     // zero unless registered
     NextAttempt     time.Time     // zero when no attempt is scheduled
     RelayAsked      time.Time     // the wait the relay stated, uncapped

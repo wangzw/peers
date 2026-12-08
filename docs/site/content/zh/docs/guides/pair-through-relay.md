@@ -31,7 +31,7 @@ peers config relay add home --address relay.example.net:17444 --key-file -
 
 `<name>` 是本地标签，显示在 Relays 表和 `list_brokers` 里；`--address` 是中继的 `host:port`。`--key-file -` 从标准输入读取中继 API 密钥：标准输入是终端时，命令提示 `Relay API key: `，读取这一行时也不回显。没有任何选项直接接受密钥。也可以用 `--key-file <path>` 指定一个 0600 权限的文件；其他账户能读或能写的文件会被拒绝，并提示 `chmod 600`。`--register` 默认为 true；`--register=false` 添加时关闭注册，本 Broker 仍可通过该中继拨号，但不注册，也不发布中继地址。`--trust-self-signed` 接受自签名证书；证书由公共证书颁发机构签发的中继不要加这个选项。
 
-Broker 在运行时，命令会等它采纳改动并报告结果。添加成功输出 `The Broker adopted it; relay home is registered.`，退出码 0。关闭注册时等中继接受密钥：中继报告了该条目的中继用户时输出 `The Broker adopted it; relay home is registration off and the relay accepted its key.` 并退出 0；detail 说明失败时输出 `The Broker adopted it; relay home is registration off: <detail>.` 并退出 1。Broker 没有及时采纳，结果失败或仍未定时，命令以退出码 1 结束；条目留在文件里，原因见 `peers service status`。
+Broker 在运行时，命令会等它采纳改动并报告结果。添加成功输出 `The Broker adopted it; relay home is registered.`，退出码 0。关闭注册时等 Broker 确认密钥：中继报告了该条目的中继用户时输出 `The Broker adopted it; relay home is registration off and the relay accepted its key.` 并退出 0；Broker 停止使用该中继时输出 `The Broker adopted it; relay home is registration off: <detail>.` 并退出 1，否则按 `peers config relay add` 所述在 Broker 重试期间继续等待。Broker 没有及时采纳，结果失败或仍未定时，命令以退出码 1 结束；条目留在文件里，原因见 `peers service status`。
 
 `peers config relay change home` 修改你给出的字段（`--address`、`--key-file`、`--register=<bool>`、`--trust-self-signed=<bool>`），`peers config relay remove home` 删除条目，`peers config relay list` 列出每个条目的地址、注册设置、自签名设置、密钥是否已设置以及中继状态。任何工具都不能修改中继条目，`peers config set` 也不能。
 

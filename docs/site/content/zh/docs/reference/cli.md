@@ -176,9 +176,9 @@ peers config relay add <name> --address <host:port> --key-file <path> [flags]
 - `--register` 默认为 true；`--register=false` 添加时关闭注册。
 - `--trust-self-signed` 默认为 false；设置后接受 relay 的自签名证书。
 
-命令输出 `Added relay entry <name> (<address>) to the <level>-level Broker's configuration file <path>.`。没有 Broker 运行时，接着输出 `No Broker is running; the change applies when the Broker starts.`，以退出码 0 结束。否则最多等待 10 秒，等 Broker 报告新的配置摘要，再最多等待 30 秒等结果。条目设置为注册时，等到其状态为 `registered` 或 `registration failed`，或者其 detail 非空，然后输出 `The Broker adopted it; relay <name> is registered.` 或 `The Broker adopted it; relay <name> is <state>: <detail>.`。条目为 registration off 时，等到中继报告该条目的中继用户或者其 detail 非空，然后输出 `The Broker adopted it; relay <name> is registration off and the relay accepted its key.`，detail 非空时改为输出 `The Broker adopted it; relay <name> is registration off: <detail>.` 并以退出码 1 结束。Broker 没有及时采纳时，输出 `the running Broker has not adopted the change within 10 seconds; its run log gives the reason`；30 秒后结果仍未定时，条目设置为注册的输出 `relay <name> is still registering; peers service status shows the outcome`，条目为 registration off 的输出 `relay <name> has not yet confirmed its key; peers service status shows the outcome`。命令不向 relay 发出请求。
+命令输出 `Added relay entry <name> (<address>) to the <level>-level Broker's configuration file <path>.`。没有 Broker 运行时，接着输出 `No Broker is running; the change applies when the Broker starts.`，以退出码 0 结束。否则最多等待 10 秒，等 Broker 报告新的配置摘要，再最多等待 60 秒，在 Broker 重试期间一直等结果。条目设置为注册时，只要状态是 `registering` 就继续等待，不论其 detail；状态为 `registered` 时输出 `The Broker adopted it; relay <name> is registered.`，状态为 `registration failed` 这类 Broker 不会自行重试的状态时输出 `The Broker adopted it; relay <name> is <state>: <detail>.`。条目为 registration off 时，等到中继报告该条目的中继用户或者 Broker 停止使用该中继，然后输出 `The Broker adopted it; relay <name> is registration off and the relay accepted its key.`；Broker 停止使用该中继时改为输出 `The Broker adopted it; relay <name> is registration off: <detail>.`。命令第一次看到某次尝试失败而继续等待时，在标准错误输出一行：条目设置为注册的输出 `An attempt to register at relay <name> failed: <detail>; waiting for the next attempt.`，其 detail 给出下次尝试的时间；条目为 registration off 的输出 `An attempt to confirm the key at relay <name> failed; waiting for the next attempt at <time>.`。Broker 没有及时采纳时，输出 `the running Broker has not adopted the change within 10 seconds; its run log gives the reason`。60 秒内没有结果，或者 Broker 的下次尝试不在这 60 秒之内因而提前结束时，条目设置为注册的输出 `The Broker adopted it; relay <name> is registering: <detail>; the Broker keeps trying, and peers service status shows the outcome.`，没有 detail 时输出 `relay <name> is still registering; the Broker keeps trying, and peers service status shows the outcome`；条目为 registration off 的输出 `relay <name> has not yet confirmed its key; the Broker keeps trying, and peers service status shows the outcome`。等待期间收到 `SIGINT` 或 `SIGTERM` 时，命令在一秒内停止等待，在标准错误输出 `peers config relay add: interrupted while waiting for the Broker; the change stays in the file, and peers service status shows the outcome`。命令不向 relay 发出请求。
 
-需要配置文件的写权限，并保留文件的所有者、组与权限位：执行者既不是 root 也不是文件所有者时失败，指出所有者，不写任何内容。用法错误以退出码 2 结束。写入前的任何失败，以及结果失败或仍在等待，都以退出码 1 结束；条目为 registration off 时，只有中继接受了密钥才以退出码 0 结束，否则以 1 结束。改动留在文件里。
+需要配置文件的写权限，并保留文件的所有者、组与权限位：执行者既不是 root 也不是文件所有者时失败，指出所有者，不写任何内容。用法错误以退出码 2 结束。写入前的任何失败、结果失败或仍未定，以及等待期间收到中断信号，都以退出码 1 结束；条目为 registration off 时，只有中继接受了密钥才以退出码 0 结束，否则以 1 结束。改动留在文件里。
 
 ## peers config relay change
 
@@ -193,7 +193,7 @@ peers config relay change <name> [flags]
 - `--register`=<bool> 修改 Broker 是否对外声明该 relay。
 - `--trust-self-signed`=<bool> 修改 Broker 是否接受该 relay 的自签名证书。
 
-没有给出的字段保持原值。四项都不给时，只有当条目仍带有已停用的 `relays.<name>.fingerprint` 字段时才接受，并删除该字段；否则作为用法错误失败，输出 `peers config relay change needs at least one of --address, --key-file, --register and --trust-self-signed`。命令输出 `Changed relay entry <name> (<address>) in the <level>-level Broker's configuration file <path>.`，然后输出与 `add` 相同的采纳与结果行。条目名不存在时失败，并指出 `peers config relay add <name>`；密钥文件与权限规则与 `add` 相同。用法错误以退出码 2 结束；写入前的任何失败、结果失败或仍在等待，都以退出码 1 结束；条目为 registration off 时，只有中继接受了密钥才以退出码 0 结束。
+没有给出的字段保持原值。四项都不给时，只有当条目仍带有已停用的 `relays.<name>.fingerprint` 字段时才接受，并删除该字段；否则作为用法错误失败，输出 `peers config relay change needs at least one of --address, --key-file, --register and --trust-self-signed`。命令输出 `Changed relay entry <name> (<address>) in the <level>-level Broker's configuration file <path>.`，然后输出与 `add` 相同的采纳行、结果行、标准错误行与中断行，中断行中的命令为 `peers config relay change`。条目名不存在时失败，并指出 `peers config relay add <name>`；密钥文件与权限规则与 `add` 相同。用法错误以退出码 2 结束；写入前的任何失败、结果失败或仍未定，以及等待期间收到中断信号，都以退出码 1 结束；条目为 registration off 时，只有中继接受了密钥才以退出码 0 结束。
 
 ## peers config relay remove
 
@@ -201,7 +201,7 @@ peers config relay change <name> [flags]
 peers config relay remove <name>
 ```
 
-删除指定的 relay 条目，并等待 Broker 采纳改动。命令输出 `Removed relay entry <name> (<address>) from the <level>-level Broker's configuration file <path>.`；没有 Broker 时接着输出 `No Broker is running; the change applies when the Broker starts.`，Broker 采纳后输出 `The Broker adopted it.`。不接受任何选项；条目名不存在时失败。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+删除指定的 relay 条目，并等待 Broker 采纳改动。命令输出 `Removed relay entry <name> (<address>) from the <level>-level Broker's configuration file <path>.`；没有 Broker 时接着输出 `No Broker is running; the change applies when the Broker starts.`，Broker 采纳后输出 `The Broker adopted it.`。不接受任何选项；条目名不存在时失败。等待期间收到 `SIGINT` 或 `SIGTERM` 时，命令在一秒内停止等待，在标准错误输出 `peers config relay remove: interrupted while waiting for the Broker; the change stays in the file, and peers service status shows the outcome`。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers config relay list
 
