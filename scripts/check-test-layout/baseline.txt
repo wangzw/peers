@@ -41,8 +41,6 @@ pkg/relay/forward_frames_test.go
 pkg/relay/pairgate_test.go
 pkg/relay/pairing_test.go
 pkg/relay/registration_order_test.go
-pkg/relay/relayws/fuzz_test.go
-pkg/relay/relayws/interop_test.go
 pkg/relay/revocation_accepted_testenv_test.go
 pkg/relay/revocation_testenv_test.go
 pkg/relay/runtime_test.go
