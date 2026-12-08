@@ -68,6 +68,21 @@ func (c *core) resolvePaths() (PathSet, error) {
 	}
 }
 
+// BrokerDataDirs returns the system Broker's data directory, /var/lib/peers,
+// and the calling account's user Broker data directory, <home>/.peers, as Load
+// would resolve them, without Load. When the home directory cannot be
+// determined, err is the error Load's user form fails with, user is empty and
+// system is still returned. In a peers_testenv build PEERS_TEST_HOME replaces
+// the home directory.
+func BrokerDataDirs() (system, user string, err error) {
+	const systemDataDir = "/var/lib/peers"
+	home, err := userHomeDir(homeDirSource)
+	if err != nil {
+		return systemDataDir, "", err
+	}
+	return systemDataDir, filepath.Join(home, ".peers"), nil
+}
+
 // runtimeRoot is a seam tests replace to place the runtime directory under a
 // temporary root; production code never replaces it.
 var runtimeRoot = func(euid int) string {

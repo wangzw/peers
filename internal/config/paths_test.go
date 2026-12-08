@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -98,6 +99,75 @@ func TestResolvePaths(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Fatalf("resolvePaths() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// withHomeDirSource replaces the home-directory lookup for one test.
+func withHomeDirSource(t *testing.T, src func() (string, error)) {
+	t.Helper()
+	old := homeDirSource
+	homeDirSource = src
+	t.Cleanup(func() { homeDirSource = old })
+}
+
+// TestBrokerDataDirs checks BrokerDataDirs without Load and while an embedded
+// configuration is loaded: the system directory is fixed, the user directory
+// follows the home lookup, and a failed or empty home leaves the user directory
+// empty with the lookup's error.
+func TestBrokerDataDirs(t *testing.T) {
+	const wantSystem = "/var/lib/peers"
+	installCoreForTest(t, nil)
+
+	home := t.TempDir()
+	withHomeDirSource(t, func() (string, error) { return home, nil })
+	wantUser := filepath.Join(home, ".peers")
+
+	check := func(t *testing.T) {
+		t.Helper()
+		system, user, err := BrokerDataDirs()
+		if err != nil {
+			t.Fatalf("BrokerDataDirs() error = %v", err)
+		}
+		if system != wantSystem {
+			t.Errorf("system = %q, want %q", system, wantSystem)
+		}
+		if user != wantUser {
+			t.Errorf("user = %q, want %q", user, wantUser)
+		}
+	}
+
+	t.Run("without Load", check)
+
+	t.Run("while an embedded configuration is loaded", func(t *testing.T) {
+		if err := LoadEmbedded(EmbeddedOptions{Logger: slog.New(&recordHandler{})}); err != nil {
+			t.Fatalf("LoadEmbedded() error = %v", err)
+		}
+		t.Cleanup(Close)
+		check(t)
+	})
+
+	for _, tc := range []struct {
+		name string
+		src  func() (string, error)
+	}{
+		{name: "home lookup failure", src: func() (string, error) { return "", errors.New("no home") }},
+		{name: "empty home directory", src: func() (string, error) { return "", nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			withHomeDirSource(t, tc.src)
+			_, wantErr := userHomeDir(tc.src)
+
+			system, user, err := BrokerDataDirs()
+			if system != wantSystem {
+				t.Errorf("system = %q, want %q", system, wantSystem)
+			}
+			if user != "" {
+				t.Errorf("user = %q, want empty", user)
+			}
+			if err == nil || err.Error() != wantErr.Error() {
+				t.Errorf("err = %v, want %v", err, wantErr)
 			}
 		})
 	}
