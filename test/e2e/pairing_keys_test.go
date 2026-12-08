@@ -325,6 +325,85 @@ func TestPairingKeys(t *testing.T) {
 			t.Fatalf("A's peer count changed from %d to %d after the probe", len(before), len(after))
 		}
 	})
+
+	t.Run("REQ-broker-pairing-006 chosen validity", func(t *testing.T) {
+		r := opA.Call(t, "create_pairing_key", map[string]any{"expires_in": "2h"})
+		r.MustOK(t)
+		key, err := harness.Decode[mcpserver.CreatePairingKeyOut](string(r.Structured))
+		if err != nil {
+			t.Fatalf("decoding create_pairing_key: %v", err)
+		}
+		expires, err := time.Parse(time.RFC3339, key.ExpiresAt)
+		if err != nil {
+			t.Fatalf("expires_at %q is not RFC 3339: %v", key.ExpiresAt, err)
+		}
+		if left := time.Until(expires); left <= 2*time.Hour-time.Minute || left > 2*time.Hour {
+			t.Fatalf("the 2h key expires in %s, want between 1h59m and 2h", left)
+		}
+
+		address := pkShownAddress(t, c, "hostA", key.Addresses)
+		pkConnect(t, opB, address, key.Key).MustOK(t)
+		pkWaitConnected(t, b, "hostA.peer", pkRelinkBound)
+		pkWaitConnected(t, a, "hostB.peer", pkRelinkBound)
+
+		res := a.Exec(t, []string{"peers", "key", "create", "--expires-in", "24h"}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers key create --expires-in 24h exited %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+		var expires24 time.Time
+		found := false
+		for _, line := range strings.Split(res.Stdout, "\n") {
+			value, ok := strings.CutPrefix(strings.TrimSpace(line), "Expires: ")
+			if !ok {
+				continue
+			}
+			expires24, err = time.Parse(time.RFC3339, value)
+			if err != nil {
+				t.Fatalf("the Expires line %q is not RFC 3339: %v", line, err)
+			}
+			found = true
+		}
+		if !found {
+			t.Fatalf("peers key create --expires-in 24h printed no Expires line:\n%s", res.Stdout)
+		}
+		if left := time.Until(expires24); left <= 24*time.Hour-time.Minute || left > 24*time.Hour {
+			t.Fatalf("the 24h key expires in %s, want between 23h59m and 24h", left)
+		}
+	})
+
+	t.Run("REQ-broker-pairing-006 refused validity", func(t *testing.T) {
+		since := time.Now()
+		for _, value := range []string{"24h1s", "0s", "-1m"} {
+			r := opA.Call(t, "create_pairing_key", map[string]any{"expires_in": value})
+			r.MustCode(t, "invalid_argument")
+			wantText := fmt.Sprintf("create_pairing_key failed: invalid expires_in %q: want %s (code: invalid_argument)",
+				value, localpb.PairingKeyLifetimeRule)
+			if r.Text != wantText {
+				t.Fatalf("create_pairing_key expires_in=%q text = %q, want %q", value, r.Text, wantText)
+			}
+
+			res := a.Exec(t, []string{"peers", "key", "create", "--expires-in=" + value}, nil)
+			if res.ExitCode != 2 {
+				t.Fatalf("peers key create --expires-in=%s exited %d, want 2\nstdout:\n%s\nstderr:\n%s",
+					value, res.ExitCode, res.Stdout, res.Stderr)
+			}
+			wantStderr := fmt.Sprintf("peers key create: invalid --expires-in %q: want %s\nRun 'peers key create --help' for usage.\n",
+				value, localpb.PairingKeyLifetimeRule)
+			if res.Stderr != wantStderr {
+				t.Fatalf("peers key create --expires-in=%s stderr = %q, want %q", value, res.Stderr, wantStderr)
+			}
+		}
+
+		events, detail := a.Oracle().Audit(t, since, 0)
+		if detail != nil {
+			t.Fatalf("reading A's audit: %s", detail.GetMessage())
+		}
+		for _, event := range events {
+			if event.GetEvent() == localpb.AuditEventKind_AUDIT_EVENT_KIND_PAIRING_KEY_CREATED {
+				t.Fatalf("a refused validity wrote a pairing_key_created record at %v", event.GetTime().AsTime())
+			}
+		}
+	})
 }
 
 func pkConfig(parts ...string) string {

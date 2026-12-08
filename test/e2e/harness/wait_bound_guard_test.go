@@ -541,6 +541,8 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("pairing_keys_test.go", "TestPairingKeys", "pkWaitConnected", 5, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("pairing_keys_test.go", "TestPairingKeys", "pkWaitConnected", 6, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("pairing_keys_test.go", "TestPairingKeys", "pkWaitConnected", 7, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("pairing_keys_test.go", "TestPairingKeys", "pkWaitConnected", 8, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("pairing_keys_test.go", "TestPairingKeys", "pkWaitConnected", 9, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("repeated_aliases_test.go", "TestRepeatedAliases", "raWaitPeerAliases", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("repeated_aliases_test.go", "TestRepeatedAliases", "raWaitPeerAliases", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("repeated_aliases_test.go", "TestRepeatedAliases", "raWaitPeerAliases", 3, "the callback polls no statically resolvable tool"),
