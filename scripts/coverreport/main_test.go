@@ -225,7 +225,7 @@ func TestReportFixture(t *testing.T) {
 		"example.com/fx/internal/nearonly",
 		"example.com/fx/internal/pbonly",
 		"example.com/fx/internal/tagged",
-		"example.com/fx/rootpkg",
+		"example.com/fx/pkg/rootpkg",
 	}
 	gotPaths := rowPaths(rows)
 	sort.Strings(gotPaths)
@@ -261,12 +261,12 @@ func TestReportFixture(t *testing.T) {
 	if got, want := peersRow.statements, controlStatements(t, copyModule(t), "cmd/peers"); got != want {
 		t.Errorf("cmd/peers statements = %d, control = %d", got, want)
 	}
-	rootRow := findRow(t, rows, "example.com/fx/rootpkg")
-	if got, want := rootRow.statements, controlStatements(t, copyModule(t), "rootpkg"); got != want {
-		t.Errorf("rootpkg statements = %d, control = %d", got, want)
+	rootRow := findRow(t, rows, "example.com/fx/pkg/rootpkg")
+	if got, want := rootRow.statements, controlStatements(t, copyModule(t), "pkg/rootpkg"); got != want {
+		t.Errorf("pkg/rootpkg statements = %d, control = %d", got, want)
 	}
 	if rootRow.covered >= rootRow.statements {
-		t.Errorf("rootpkg should have uncovered statements, got %d/%d", rootRow.covered, rootRow.statements)
+		t.Errorf("pkg/rootpkg should have uncovered statements, got %d/%d", rootRow.covered, rootRow.statements)
 	}
 
 	// A generated file in an otherwise counted package is excluded.
@@ -323,7 +323,7 @@ func TestReportFixture(t *testing.T) {
 	for _, want := range []string{
 		"example.com/fx/internal/pbonly/api.pb.go",
 		"example.com/fx/internal/nearonly/near.go",
-		"example.com/fx/rootpkg/root.go",
+		"example.com/fx/pkg/rootpkg/root.go",
 	} {
 		if !found[want] {
 			t.Errorf("block for %s missing from merged profile", want)
@@ -1062,26 +1062,26 @@ func TestAbsentPackageFailsClosed(t *testing.T) {
 	}
 }
 
-// TestRootPackageBelowFloor checks that a root package with uncovered
+// TestPkgPackageBelowFloor checks that a package under pkg/ with uncovered
 // statements is a row below the package floor.
-func TestRootPackageBelowFloor(t *testing.T) {
+func TestPkgPackageBelowFloor(t *testing.T) {
 	fx := buildFixture(t)
 	code, out, stderr := runTool(t, fx.args("-package", "80")...)
 	if code != 1 {
 		t.Fatalf("exit %d, want 1, stderr:\n%s", code, stderr)
 	}
 	rows, _ := parseTextReport(t, out)
-	row := findRow(t, rows, "example.com/fx/rootpkg")
+	row := findRow(t, rows, "example.com/fx/pkg/rootpkg")
 	if row.status != "FAIL" {
-		t.Fatalf("rootpkg status = %q, want FAIL", row.status)
+		t.Fatalf("pkg/rootpkg status = %q, want FAIL", row.status)
 	}
 }
 
-// TestAbsentRootPackageFailsClosed checks that a root package with statements
-// and no coverage data fails closed like an internal package.
-func TestAbsentRootPackageFailsClosed(t *testing.T) {
+// TestAbsentPkgPackageFailsClosed checks that a package under pkg/ with
+// statements and no coverage data fails closed like an internal package.
+func TestAbsentPkgPackageFailsClosed(t *testing.T) {
 	fx := buildFixture(t)
-	dir := filepath.Join(fx.root, "newroot")
+	dir := filepath.Join(fx.root, "pkg", "newroot")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -1090,9 +1090,9 @@ func TestAbsentRootPackageFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	control := controlStatements(t, fx.root, "newroot")
+	control := controlStatements(t, fx.root, "pkg/newroot")
 	if control == 0 {
-		t.Fatal("fixture bug: newroot package has no control statements")
+		t.Fatal("fixture bug: package newroot has no control statements")
 	}
 
 	code, out, stderr := runTool(t, fx.args()...)
@@ -1102,7 +1102,7 @@ func TestAbsentRootPackageFailsClosed(t *testing.T) {
 	if out != "" {
 		t.Errorf("printed a table on a missing-data error:\n%s", out)
 	}
-	if !strings.Contains(stderr, "example.com/fx/newroot") {
+	if !strings.Contains(stderr, "example.com/fx/pkg/newroot") {
 		t.Errorf("stderr does not name the package: %q", stderr)
 	}
 	if want := fmt.Sprintf("%d statements", control); !strings.Contains(stderr, want) {
@@ -1145,6 +1145,32 @@ func TestMissingProfileFileFailsClosed(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "extra.go") || !strings.Contains(stderr, "not found on disk") {
 		t.Errorf("stderr does not name the missing file: %q", stderr)
+	}
+}
+
+// TestCountedImportPath checks the denominator: internal/, cmd/peers and pkg/,
+// not testkit or a package in another top-level directory.
+func TestCountedImportPath(t *testing.T) {
+	cases := []struct {
+		rel  string
+		want bool
+	}{
+		{"internal/core", true},
+		{"internal/testkit", false},
+		{"internal/testkit/linktest", false},
+		{"cmd/peers", true},
+		{"cmd/peers/sub", true},
+		{"pkg/relay", true},
+		{"pkg/relay/relayaddr", true},
+		{"otherpkg", false},
+		{"otherpkg/sub", false},
+		{"scripts/support", false},
+		{"test", false},
+	}
+	for _, c := range cases {
+		if got := countedImportPath(c.rel); got != c.want {
+			t.Errorf("countedImportPath(%q) = %v, want %v", c.rel, got, c.want)
+		}
 	}
 }
 

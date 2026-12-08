@@ -434,7 +434,7 @@ The extension points reserved in the design are below, with the rules in the own
 - For a message from a remote side, the fingerprint prefix in the sender field comes from the link the delivery request arrived on and the alias from the peer table, never from the delivery request; for a locally sent message, both are this Broker's own.
 - A fingerprint prefix in an address resolves only among this Broker and its peers, and a prefix or address that matches more than one candidate is refused, never resolved to one of them.
 - Each package of this project references only the project packages its own arrows in the module dependency graph point at, and the graph has no cycle; the standard library, external dependencies and vendored source under `third_party` are not subject to this.
-- A root package, a package at the repository root outside `cmd/`, `internal/`, `scripts/`, `test/` and `third_party/`, references no package under `internal/`, so that its exported API names nothing a program outside this module cannot import and a change under `internal/` never changes what it offers.
+- A package under `pkg/` references no package under `internal/`, so that its exported API names nothing a program outside this module cannot import and a change under `internal/` never changes what it offers; no Go package sits in a top-level directory other than `cmd/`, `internal/`, `pkg/`, `scripts/`, `test/` and `third_party/`.
 
 ## Implementation Status
 

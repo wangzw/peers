@@ -30,9 +30,14 @@ func TestNodeOf(t *testing.T) {
 		{"link proto belongs to link", project("internal/link/linkpb"), "link", true},
 		{"another package under relay is relay", project("internal/relay/relayusers"), "relay", true},
 		{"relay itself is relay", project("internal/relay"), "relay", true},
-		{"relayaddr is a root package", project("relayaddr"), "relayaddr", true},
-		{"relayproto is a root package", project("relayproto"), "relayproto", true},
-		{"a subdirectory belongs to its root package", project("relayproto/sub"), "relayproto", true},
+		{"the relay engine is relayserver", project("pkg/relay"), "relayserver", true},
+		{"relayaddr is a subpackage", project("pkg/relay/relayaddr"), "relayaddr", true},
+		{"relayproto is a subpackage", project("pkg/relay/relayproto"), "relayproto", true},
+		{"relayws is a subpackage", project("pkg/relay/relayws"), "relayws", true},
+		{"a deeper directory belongs to its subpackage", project("pkg/relay/relayproto/sub"), "relayproto", true},
+		{"a pkg package matching no node is outside the graph", project("pkg/other"), "", false},
+		{"a top-level package is outside the graph", modulePath + "/relayaddr", "", false},
+		{"another top-level package is outside the graph", modulePath + "/config", "", false},
 		{"relayclient", project("internal/relayclient"), "relayclient", true},
 		{"relaytest belongs to testkit", project("internal/testkit/relaytest"), "testkit", true},
 		{"testkit", project("internal/testkit"), "testkit", true},
@@ -201,7 +206,7 @@ func TestCheckEdge(t *testing.T) {
 		},
 		{
 			name: "link may import relayaddr",
-			from: project("internal/link"), to: project("relayaddr"),
+			from: project("internal/link"), to: project("pkg/relay/relayaddr"),
 		},
 		{
 			name: "link may import netdial",
@@ -209,31 +214,31 @@ func TestCheckEdge(t *testing.T) {
 		},
 		{
 			name: "pairing may import relayaddr",
-			from: project("internal/pairing"), to: project("relayaddr"),
+			from: project("internal/pairing"), to: project("pkg/relay/relayaddr"),
 		},
 		{
 			name: "directory may import relayaddr",
-			from: project("internal/directory"), to: project("relayaddr"),
+			from: project("internal/directory"), to: project("pkg/relay/relayaddr"),
 		},
 		{
 			name: "config may import relayaddr",
-			from: project("internal/config"), to: project("relayaddr"),
+			from: project("internal/config"), to: project("pkg/relay/relayaddr"),
 		},
 		{
 			name: "config may import relayproto",
-			from: project("internal/config"), to: project("relayproto"),
+			from: project("internal/config"), to: project("pkg/relay/relayproto"),
 		},
 		{
 			name: "relay may import relayserver",
-			from: project("internal/relay"), to: project("relayserver"),
+			from: project("internal/relay"), to: project("pkg/relay"),
 		},
 		{
 			name: "relay may import relayproto",
-			from: project("internal/relay"), to: project("relayproto"),
+			from: project("internal/relay"), to: project("pkg/relay/relayproto"),
 		},
 		{
 			name: "relay may import relayaddr",
-			from: project("internal/relay"), to: project("relayaddr"),
+			from: project("internal/relay"), to: project("pkg/relay/relayaddr"),
 		},
 		{
 			name: "relay may import update",
@@ -253,11 +258,11 @@ func TestCheckEdge(t *testing.T) {
 		},
 		{
 			name: "relayclient may import relayproto",
-			from: project("internal/relayclient"), to: project("relayproto"),
+			from: project("internal/relayclient"), to: project("pkg/relay/relayproto"),
 		},
 		{
 			name: "relayclient may import relayws",
-			from: project("internal/relayclient"), to: project("relayws"),
+			from: project("internal/relayclient"), to: project("pkg/relay/relayws"),
 		},
 		{
 			name: "relayclient may import config",
@@ -265,7 +270,7 @@ func TestCheckEdge(t *testing.T) {
 		},
 		{
 			name: "relayclient may import relayaddr",
-			from: project("internal/relayclient"), to: project("relayaddr"),
+			from: project("internal/relayclient"), to: project("pkg/relay/relayaddr"),
 		},
 		{
 			name: "relayclient may import netdial",
@@ -327,36 +332,42 @@ func TestCheckEdge(t *testing.T) {
 		},
 		{
 			name:    "relayaddr may not import config",
-			from:    project("relayaddr"),
+			from:    project("pkg/relay/relayaddr"),
 			to:      project("internal/config"),
 			wantErr: true,
 		},
 		{
 			name: "relayproto may import relayaddr",
-			from: project("relayproto"), to: project("relayaddr"),
+			from: project("pkg/relay/relayproto"), to: project("pkg/relay/relayaddr"),
 		},
 		{
 			name: "relayserver may import relayproto",
-			from: project("relayserver"), to: project("relayproto"),
+			from: project("pkg/relay"), to: project("pkg/relay/relayproto"),
 		},
 		{
 			name: "relayserver may import relayaddr",
-			from: project("relayserver"), to: project("relayaddr"),
+			from: project("pkg/relay"), to: project("pkg/relay/relayaddr"),
 		},
 		{
 			name: "relayserver may import relayws",
-			from: project("relayserver"), to: project("relayws"),
+			from: project("pkg/relay"), to: project("pkg/relay/relayws"),
 		},
 		{
 			name:    "relayproto may not import relayws",
-			from:    project("relayproto"),
-			to:      project("relayws"),
+			from:    project("pkg/relay/relayproto"),
+			to:      project("pkg/relay/relayws"),
 			wantErr: true,
 		},
 		{
 			name:    "relayaddr may not import relayproto",
-			from:    project("relayaddr"),
-			to:      project("relayproto"),
+			from:    project("pkg/relay/relayaddr"),
+			to:      project("pkg/relay/relayproto"),
+			wantErr: true,
+		},
+		{
+			name:    "relayaddr may not import the engine",
+			from:    project("pkg/relay/relayaddr"),
+			to:      project("pkg/relay"),
 			wantErr: true,
 		},
 	}
@@ -420,33 +431,33 @@ func TestCheckPackage(t *testing.T) {
 		}
 	})
 
-	t.Run("a root package may import another root package along an allowed edge", func(t *testing.T) {
+	t.Run("a pkg package may import another along an allowed edge", func(t *testing.T) {
 		pkg := packageInfo{
-			ImportPath: project("relayproto"),
-			Imports:    []string{project("relayaddr")},
+			ImportPath: project("pkg/relay/relayproto"),
+			Imports:    []string{project("pkg/relay/relayaddr")},
 		}
 		if violations := checkPackage(pkg); len(violations) != 0 {
 			t.Fatalf("checkPackage() reported violations: %v", violations)
 		}
 	})
 
-	t.Run("a root package may import nothing under internal", func(t *testing.T) {
+	t.Run("a pkg package may import nothing under internal", func(t *testing.T) {
 		pkg := packageInfo{
-			ImportPath: project("relayproto"),
+			ImportPath: project("pkg/relay/relayproto"),
 			Imports:    []string{project("internal/config")},
 		}
 		violations := checkPackage(pkg)
 		if len(violations) != 1 {
 			t.Fatalf("checkPackage() = %v, want one violation", violations)
 		}
-		if !strings.Contains(violations[0], "root package") || !strings.Contains(violations[0], "internal/") {
-			t.Fatalf("violation %q does not carry the root-package rule", violations[0])
+		if !strings.Contains(violations[0], "package under pkg/") || !strings.Contains(violations[0], "internal/") {
+			t.Fatalf("violation %q does not carry the pkg-package rule", violations[0])
 		}
 	})
 
-	t.Run("a root package's test may import no testkit", func(t *testing.T) {
+	t.Run("a pkg package's test may import no testkit", func(t *testing.T) {
 		pkg := packageInfo{
-			ImportPath:  project("relayproto"),
+			ImportPath:  project("pkg/relay/relayproto"),
 			TestImports: []string{project("internal/testkit")},
 			XTestImports: []string{
 				project("internal/testkit/linktest"),
@@ -457,16 +468,16 @@ func TestCheckPackage(t *testing.T) {
 			t.Fatalf("checkPackage() = %v, want two violations", violations)
 		}
 		for _, v := range violations {
-			if !strings.Contains(v, "root package") {
-				t.Fatalf("violation %q does not carry the root-package rule", v)
+			if !strings.Contains(v, "package under pkg/") {
+				t.Fatalf("violation %q does not carry the pkg-package rule", v)
 			}
 		}
 	})
 
-	t.Run("a root package may import no root package along no edge", func(t *testing.T) {
+	t.Run("a pkg package may import no pkg package along no edge", func(t *testing.T) {
 		pkg := packageInfo{
-			ImportPath: project("relayproto"),
-			Imports:    []string{project("relayws")},
+			ImportPath: project("pkg/relay/relayproto"),
+			Imports:    []string{project("pkg/relay/relayws")},
 		}
 		if violations := checkPackage(pkg); len(violations) != 1 {
 			t.Fatalf("checkPackage() = %v, want one violation", violations)
@@ -474,14 +485,44 @@ func TestCheckPackage(t *testing.T) {
 	})
 }
 
-// TestRunChecksRootPackages checks that the package list includes the root
-// packages and that a root node shared with a package under internal is a
-// violation, whichever of the two the list puts first. The go command is
-// replaced by a script that prints a fixed list.
-func TestRunChecksRootPackages(t *testing.T) {
+// TestCheckPackagesReportsTopLevel checks that a package under pkg/ matching
+// no node, and a Go package in a disallowed top-level directory, are reported
+// and are not counted as part of the module graph.
+func TestCheckPackagesReportsTopLevel(t *testing.T) {
+	packages := []packageInfo{
+		{ImportPath: project("pkg/other")},
+		{ImportPath: modulePath + "/relayaddr"},
+		{ImportPath: modulePath + "/config"},
+	}
+	violations, checked := checkPackages(packages)
+	if checked != 0 {
+		t.Fatalf("checkPackages() checked = %d, want 0", checked)
+	}
+	if len(violations) != 3 {
+		t.Fatalf("checkPackages() = %v, want three violations", violations)
+	}
+	joined := strings.Join(violations, "\n")
+	for _, want := range []string{
+		project("pkg/other") + " is a package under pkg/ that matches no module node",
+		modulePath + "/relayaddr sits in a top-level directory",
+		modulePath + "/config sits in a top-level directory",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("violations lack %q:\n%s", want, joined)
+		}
+	}
+	if got := strings.Count(joined, "move a reusable package under pkg/"); got != 2 {
+		t.Errorf("violations carry the move-under-pkg/ hint %d times, want 2:\n%s", got, joined)
+	}
+}
+
+// TestRunChecksPkgNodeCollision checks that a pkg/ node shared with a package
+// under internal is a violation, whichever of the two the list puts first. The
+// go command is replaced by a script that prints a fixed list.
+func TestRunChecksPkgNodeCollision(t *testing.T) {
 	for _, tc := range []struct{ name, list string }{
-		{"root package first", `'github.com/wangzw/peers/config|||' 'github.com/wangzw/peers/internal/config|||'`},
-		{"internal package first", `'github.com/wangzw/peers/internal/config|||' 'github.com/wangzw/peers/config|||'`},
+		{"pkg package first", `'github.com/wangzw/peers/pkg/relay/relayaddr|||' 'github.com/wangzw/peers/internal/relayaddr|||'`},
+		{"internal package first", `'github.com/wangzw/peers/internal/relayaddr|||' 'github.com/wangzw/peers/pkg/relay/relayaddr|||'`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -498,7 +539,7 @@ func TestRunChecksRootPackages(t *testing.T) {
 
 			err := run("", "")
 			if err == nil {
-				t.Fatal("run() = nil, want a violation for the shared root node")
+				t.Fatal("run() = nil, want a violation for the shared pkg/ node")
 			}
 			if !strings.Contains(err.Error(), "violation") {
 				t.Fatalf("run() error = %v, want a dependency-direction violation", err)

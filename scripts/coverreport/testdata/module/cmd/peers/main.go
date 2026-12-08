@@ -6,7 +6,7 @@ import (
 	"example.com/fx/internal/nearonly"
 	"example.com/fx/internal/pbonly"
 	"example.com/fx/internal/testkit"
-	"example.com/fx/rootpkg"
+	"example.com/fx/pkg/rootpkg"
 	"example.com/fx/scripts/support"
 	testutil "example.com/fx/test"
 )

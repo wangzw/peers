@@ -4,14 +4,13 @@
 // dial to a user-space proxy; a dial that bypasses it cannot be reached by the
 // end-to-end tests.
 //
-// The scan covers the Go files under internal/ and cmd/peers and of every root
-// package that are not test files, excluding internal/netdial and
-// internal/testkit. A root package is a package at the repository root outside
-// cmd, internal, scripts, test and third_party. It cannot import
-// internal/netdial, so any TCP dial or HTTP form in it is flagged unless a
-// marker exempts it: a root package takes the connections it needs from its
-// caller. The walk skips dot and underscore directories, testdata and
-// directories with their own go.mod. The scan flags net.Dial, net.DialTimeout
+// The scan covers the Go files under internal/, cmd/peers and pkg/ that are
+// not test files, excluding internal/netdial and internal/testkit. A package
+// under pkg/ cannot import internal/netdial, so any TCP dial or HTTP form in it
+// is flagged unless a marker exempts it: a package under pkg/ takes the
+// connections it needs from its caller. The walk skips dot and underscore
+// directories, testdata and directories with their own go.mod. The scan flags
+// net.Dial, net.DialTimeout
 // and net.DialTCP; Dial and DialContext on a net.Dialer value, whether written
 // as a composite literal, held in a variable, parameter or struct field
 // declared in the package, or promoted from an embedded dialer, directly or
@@ -197,17 +196,10 @@ func inScope(rel string) bool {
 	if strings.HasPrefix(rel, "internal/") {
 		return true
 	}
-	first, _, ok := strings.Cut(rel, "/")
-	return ok && isRootDir(first)
-}
-
-// isRootDir reports whether name is the first directory of a root package.
-func isRootDir(name string) bool {
-	switch name {
-	case "cmd", "internal", "scripts", "test", "third_party", "testdata":
-		return false
+	if strings.HasPrefix(rel, "pkg/") {
+		return true
 	}
-	return !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
+	return false
 }
 
 // hasGoMod reports whether dir holds a go.mod file, so its packages belong to

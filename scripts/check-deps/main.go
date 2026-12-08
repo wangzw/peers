@@ -6,10 +6,12 @@
 // allow. Standard-library, third-party and third_party/ imports are ignored,
 // and so are imports of tooling outside the module graph (scripts, test).
 //
-// A root package, one at the repository root outside cmd, internal, scripts,
-// test and third_party, is a node named after its first directory and may
-// import no package under internal/, its test files and internal/testkit
-// included.
+// A package under pkg/ is a node named by its path below pkg/: pkg/relay is
+// the node relayserver, and its subpackages are relayaddr, relayproto and
+// relayws. It may import no package under internal/, its test files and
+// internal/testkit included. A Go package may not sit in a top-level
+// directory other than cmd, internal, pkg, scripts, test and third_party:
+// reusable packages go under pkg/.
 //
 // A package under internal/<module>/<pb> counts as part of <module>, because
 // the generated protobuf packages live in such subdirectories. The exceptions
@@ -64,6 +66,19 @@ var allowed = map[string][]string{
 	"relayserver": {"relayproto", "relayaddr", "relayws"},
 	"relay":       {"relayproto", "relayserver", "relayaddr", "accountdb", "update", "runlog", "procsig"},
 	"relayclient": {"relayproto", "relayws", "config", "relayaddr", "netdial"},
+}
+
+// pkgNodes maps each reusable package's path below pkg/ to its module node. A
+// package under pkg/ takes the node of the longest entry that equals its path
+// below pkg/ or is a parent of it, so pkg/relay/relayproto/sub is relayproto.
+var pkgNodes = []struct {
+	prefix string
+	node   string
+}{
+	{"relay", "relayserver"},
+	{"relay/relayaddr", "relayaddr"},
+	{"relay/relayproto", "relayproto"},
+	{"relay/relayws", "relayws"},
 }
 
 // packageInfo holds the imports of one package as reported by go list.
@@ -179,34 +194,45 @@ func parsePackages(out []byte) ([]packageInfo, error) {
 }
 
 // checkPackages returns the violations among packages and the number of
-// packages that belong to the module graph. A root package whose node name a
-// package under internal/ or cmd/ also uses is a violation.
+// packages that belong to the module graph. A pkg/ node name that a package
+// under internal/ or cmd/ also uses is a violation, as is a package under
+// pkg/ that matches no node and a package in a disallowed top-level directory.
 func checkPackages(packages []packageInfo) ([]string, int) {
 	type nodeOwner struct {
-		path string
-		root bool
+		path  string
+		class string
 	}
 	owners := make(map[string]nodeOwner)
 	checked := 0
 	var violations []string
 	for _, pkg := range packages {
+		if strayTopLevel(pkg.ImportPath) {
+			violations = append(violations, fmt.Sprintf(
+				"%s sits in a top-level directory other than cmd, internal, pkg, scripts, test and third_party; move a reusable package under pkg/",
+				pkg.ImportPath))
+			continue
+		}
 		node, ok := nodeOf(pkg.ImportPath)
 		if !ok {
+			if underPkg(pkg.ImportPath) {
+				violations = append(violations, fmt.Sprintf(
+					"%s is a package under pkg/ that matches no module node", pkg.ImportPath))
+			}
 			// A package outside the module graph (tooling or tests).
 			continue
 		}
 		checked++
-		root := isRootPackage(pkg.ImportPath)
-		if prev, seen := owners[node]; seen && prev.root != root {
-			rootPath, otherPath := prev.path, pkg.ImportPath
-			if !prev.root {
-				rootPath, otherPath = pkg.ImportPath, prev.path
+		ownerClass := class(pkg.ImportPath)
+		if prev, seen := owners[node]; seen && (prev.class == "pkg") != (ownerClass == "pkg") {
+			pkgPath, otherPath := prev.path, pkg.ImportPath
+			if prev.class != "pkg" {
+				pkgPath, otherPath = pkg.ImportPath, prev.path
 			}
 			violations = append(violations, fmt.Sprintf(
-				"%s: root package node %q is also a node under internal/ or cmd/ (%s)",
-				rootPath, node, otherPath))
+				"%s: pkg/ node %q is also a node under internal/ or cmd/ (%s)",
+				pkgPath, node, otherPath))
 		} else if !seen {
-			owners[node] = nodeOwner{path: pkg.ImportPath, root: root}
+			owners[node] = nodeOwner{path: pkg.ImportPath, class: ownerClass}
 		}
 		violations = append(violations, checkPackage(pkg)...)
 	}
@@ -215,31 +241,31 @@ func checkPackages(packages []packageInfo) ([]string, int) {
 
 // checkPackage returns the violations among one package's normal and test
 // imports. The same edge rules apply to both; test imports only relax the ban
-// on importing testkit, and a root package has no such exception.
+// on importing testkit, and a package under pkg/ has no such exception.
 func checkPackage(pkg packageInfo) []string {
 	from, ok := nodeOf(pkg.ImportPath)
 	if !ok {
 		return nil
 	}
-	root := isRootPackage(pkg.ImportPath)
+	pkgImport := underPkg(pkg.ImportPath)
 	var violations []string
 	for _, imported := range pkg.Imports {
-		violations = append(violations, checkImport(pkg.ImportPath, from, root, imported, false)...)
+		violations = append(violations, checkImport(pkg.ImportPath, from, pkgImport, imported, false)...)
 	}
 	for _, imported := range pkg.TestImports {
-		violations = append(violations, checkImport(pkg.ImportPath, from, root, imported, true)...)
+		violations = append(violations, checkImport(pkg.ImportPath, from, pkgImport, imported, true)...)
 	}
 	for _, imported := range pkg.XTestImports {
-		violations = append(violations, checkImport(pkg.ImportPath, from, root, imported, true)...)
+		violations = append(violations, checkImport(pkg.ImportPath, from, pkgImport, imported, true)...)
 	}
 	return violations
 }
 
 // checkImport applies checkEdge to one import and renders a violation message.
-func checkImport(importer, from string, root bool, imported string, isTest bool) []string {
-	if root && underInternal(imported) {
+func checkImport(importer, from string, pkgImport bool, imported string, isTest bool) []string {
+	if pkgImport && underInternal(imported) {
 		return []string{fmt.Sprintf(
-			"%s imports %s (root package): a root package may import nothing under internal/",
+			"%s imports %s (package under pkg/): a package under pkg/ may import nothing under internal/",
 			importer, imported)}
 	}
 	to, ok := nodeOf(imported)
@@ -276,9 +302,9 @@ func checkEdge(from, to string, isTest bool) error {
 	return fmt.Errorf("not an edge in the module dependency graph of docs/design/architecture.md")
 }
 
-// nodeOf returns the module-graph node that owns a project package. A root
-// package takes the name of its first directory. Packages outside the graph
-// (tooling, docs, third_party) report ok == false.
+// nodeOf returns the module-graph node that owns a project package. A package
+// under pkg/ takes the node of its path below pkg/. Packages outside the graph
+// (tooling, test, third_party) report ok == false.
 func nodeOf(importPath string) (string, bool) {
 	rel, ok := strings.CutPrefix(importPath, modulePath+"/")
 	if !ok {
@@ -301,32 +327,50 @@ func nodeOf(importPath string) (string, bool) {
 		return parts[1], true
 	case "cmd":
 		return "cmd", true
-	}
-	if isRootDir(parts[0]) {
-		return parts[0], true
+	case "pkg":
+		if len(parts) < 2 {
+			return "", false
+		}
+		return pkgNode(strings.Join(parts[1:], "/"))
 	}
 	return "", false
 }
 
-// isRootPackage reports whether importPath belongs to a root package.
-func isRootPackage(importPath string) bool {
-	rel, ok := strings.CutPrefix(importPath, modulePath+"/")
-	if !ok {
-		return false
+// pkgNode returns the node of a path below pkg/, taking the longest entry of
+// pkgNodes that equals the path or is a parent of it.
+func pkgNode(rel string) (string, bool) {
+	node, best := "", -1
+	for _, entry := range pkgNodes {
+		if rel == entry.prefix || strings.HasPrefix(rel, entry.prefix+"/") {
+			if len(entry.prefix) > best {
+				best, node = len(entry.prefix), entry.node
+			}
+		}
 	}
-	return isRootDir(strings.SplitN(rel, "/", 2)[0])
+	return node, best >= 0
 }
 
-// isRootDir reports whether name is the first directory of a root package, a
-// directory of the module at the repository root outside cmd, internal,
-// scripts, test and third_party. go list skips dot directories, underscore
-// directories, testdata and nested modules.
-func isRootDir(name string) bool {
-	switch name {
-	case "cmd", "internal", "scripts", "test", "third_party", "testdata":
+// class returns the top-level directory of a project package.
+func class(importPath string) string {
+	rel, _ := strings.CutPrefix(importPath, modulePath+"/")
+	return strings.SplitN(rel, "/", 2)[0]
+}
+
+// underPkg reports whether importPath is a package under pkg/.
+func underPkg(importPath string) bool {
+	rest, ok := strings.CutPrefix(importPath, modulePath+"/pkg")
+	return ok && (rest == "" || strings.HasPrefix(rest, "/"))
+}
+
+// strayTopLevel reports whether importPath sits in a top-level directory other
+// than the allowed ones. go list skips testdata, dot and underscore
+// directories, so they never reach here.
+func strayTopLevel(importPath string) bool {
+	switch class(importPath) {
+	case "cmd", "internal", "pkg", "scripts", "test", "third_party":
 		return false
 	}
-	return !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
+	return true
 }
 
 // underInternal reports whether importPath is a package under internal/.

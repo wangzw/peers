@@ -1,6 +1,5 @@
 // Command coverreport merges Go coverage data and reports statement coverage
-// per package under internal/, cmd/peers and every root package, a package at
-// the repository root outside cmd, internal, scripts, test and third_party.
+// per package under internal/, cmd/peers and pkg/.
 package main
 
 import (
@@ -621,7 +620,7 @@ func countedPath(rel string) bool {
 
 // countedImportPath reports whether a package path relative to the module root
 // belongs to the denominator: a package under internal/ other than testkit, one
-// under cmd/peers/ or a root package.
+// under cmd/peers/ or one under pkg/.
 func countedImportPath(rel string) bool {
 	if rel == "internal/testkit" || strings.HasPrefix(rel, "internal/testkit/") {
 		return false
@@ -632,17 +631,7 @@ func countedImportPath(rel string) bool {
 	if rel == "cmd/peers" || strings.HasPrefix(rel, "cmd/peers/") {
 		return true
 	}
-	first, _, _ := strings.Cut(rel, "/")
-	return isRootDir(first)
-}
-
-// isRootDir reports whether name is the first directory of a root package.
-func isRootDir(name string) bool {
-	switch name {
-	case "cmd", "internal", "scripts", "test", "third_party", "testdata":
-		return false
-	}
-	return !strings.HasPrefix(name, ".") && !strings.HasPrefix(name, "_")
+	return strings.HasPrefix(rel, "pkg/")
 }
 
 func mergeBlocks(in []block) ([]block, error) {

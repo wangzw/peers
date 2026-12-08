@@ -353,16 +353,17 @@ func TestScanExclusions(t *testing.T) {
 		{"internal/netdial is the dialer itself", "internal/netdial/dial.go", 0},
 		{"internal/testkit is test support", "internal/testkit/linktest/proxy.go", 0},
 		{"a test file is ignored", "internal/app/dial_test.go", 0},
-		{"a tree outside internal and cmd/peers is ignored", "scripts/tool/dial.go", 0},
+		{"a tree outside internal, cmd/peers and pkg/ is ignored", "scripts/tool/dial.go", 0},
 		{"test/ is outside", "test/e2e/dial.go", 0},
+		{"a top-level directory other than pkg/ is out of scope", "other/dial.go", 0},
 		{"cmd/peers is in scope", "cmd/peers/dial.go", 1},
-		{"a root package is in scope", "relayproto/dial.go", 1},
-		{"a root package's test file is ignored", "relayproto/dial_test.go", 0},
+		{"a package under pkg/ is in scope", "pkg/relay/relayproto/dial.go", 1},
+		{"a package's test file under pkg/ is ignored", "pkg/relay/relayproto/dial_test.go", 0},
 		{"a dot directory is skipped", ".site-build/app/dial.go", 0},
 		{"an underscore directory is skipped", "_build/app/dial.go", 0},
-		{"a dot directory inside a root package is skipped", "relayproto/.x/dial.go", 0},
-		{"an underscore directory inside a root package is skipped", "relayproto/_x/dial.go", 0},
-		{"testdata is skipped", "relayproto/testdata/dial.go", 0},
+		{"a dot directory inside pkg/ is skipped", "pkg/relay/relayproto/.x/dial.go", 0},
+		{"an underscore directory inside pkg/ is skipped", "pkg/relay/relayproto/_x/dial.go", 0},
+		{"testdata is skipped", "pkg/relay/relayproto/testdata/dial.go", 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -375,7 +376,7 @@ func TestScanExclusions(t *testing.T) {
 }
 
 // TestScanSkipsNestedModules checks that a directory with its own go.mod is not
-// scanned as a root package.
+// scanned as a package in scope.
 func TestScanSkipsNestedModules(t *testing.T) {
 	direct := "package app\n\nimport \"net\"\n\nfunc dial() { _, _ = net.Dial(\"tcp\", \"127.0.0.1:1\") }\n"
 	violations := scanTree(t, map[string]string{
@@ -387,11 +388,11 @@ func TestScanSkipsNestedModules(t *testing.T) {
 	}
 }
 
-// TestScanExemptsRootMarker checks that a //netdial:allow marker exempts a dial
-// in a root package as it does under internal/.
-func TestScanExemptsRootMarker(t *testing.T) {
+// TestScanExemptsPkgMarker checks that a //netdial:allow marker exempts a dial
+// in a package under pkg/ as it does under internal/.
+func TestScanExemptsPkgMarker(t *testing.T) {
 	decls := inFunc(`_, _ = net.Dial("tcp", "127.0.0.1:1") //netdial:allow probes this test's own socket`)
-	if violations := scanTree(t, map[string]string{"relayproto/dial.go": source(decls)}); len(violations) != 0 {
+	if violations := scanTree(t, map[string]string{"pkg/relay/relayproto/dial.go": source(decls)}); len(violations) != 0 {
 		t.Fatalf("scan() = %v, want no violation", violations)
 	}
 }
@@ -1261,8 +1262,8 @@ func TestScanExcludesHTTPFormsOutsideProductHTTP(t *testing.T) {
 		{"internal/netdial is the dialer itself", "internal/netdial/dial.go", client, 0},
 		{"internal/testkit is test support", "internal/testkit/linktest/http.go", client, 0},
 		{"a test file is ignored", "internal/app/http_test.go", client, 0},
-		{"a tree outside internal and cmd/peers is ignored", "scripts/tool/http.go", client, 0},
-		{"a root package is in scope for the HTTP rules", "relayproto/http.go", client, 1},
+		{"a tree outside internal, cmd/peers and pkg/ is ignored", "scripts/tool/http.go", client, 0},
+		{"a package under pkg/ is in scope for the HTTP rules", "pkg/relay/relayproto/http.go", client, 1},
 		{"cmd/peers is in scope", "cmd/peers/http.go", client, 1},
 	}
 	for _, tt := range tests {
