@@ -853,12 +853,19 @@ Some arguments complete dynamically: `broker disconnect` offers an alias only wh
 ## peers mcp
 
 ```
-peers mcp --agent-type claude-code
+peers mcp --agent-type claude-code [--embedded-broker [--persist-dir <absolute path>] [--relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]]...]
 ```
 
 Runs the MCP server for one Claude Code session over the process's standard input and standard output. Claude Code starts this process from the MCP registration, so there is normally no reason to run it by hand. The command is hidden from the help listing. The session uses this account's user Broker when one is running; otherwise it uses the system Broker if this account may connect to it. [Run a system Broker]({{< relref "/docs/guides/system-broker" >}}) explains the choice and the settings. A running user Broker takes precedence over the system Broker; on an account that can use the system Broker, installing the user service makes its sessions use the user Broker instead of the system Broker. When no Broker is available, tool calls return an error that says what to do; [the no-Broker question in the FAQ]({{< relref "/docs/faq" >}}#what-happens-when-no-broker-is-running) has the details.
 
 - `--agent-type` is required and names the agent program this server adapts. Its only value is `claude-code`. Without the option, or with any other value, the command prints an error naming the supported values and exits with code 2.
+- `--embedded-broker` runs an embedded Broker inside this process instead of selecting this account's user or system Broker. The Broker listens on no TCP address and has no local socket.
+- `--persist-dir` names the embedded Broker's persistence directory, which must be an absolute path. Without it the embedded Broker keeps every record in memory.
+- `--relay` adds one relay entry to the embedded Broker, written `<name>=<address>` with optional `[,register=<true|false>]` and `[,trust_self_signed=<true|false>]`. The option is repeatable; the options' order is the entry order, and `register` defaults to true and `trust_self_signed` to false.
+
+The embedded Broker reads a relay entry's API key from the environment variable `PEERS_RELAY_API_KEY_<NAME>`, where `<NAME>` is the entry name in upper case with `-` replaced by `_`: the entry `ci-relay` reads `PEERS_RELAY_API_KEY_CI_RELAY`. The variables are read once at start and removed from the process environment, so no child process inherits them, and a key never appears on the command line, which every account on the host can read in the process list. Without `--embedded-broker`, no such variable is read or removed.
+
+`--persist-dir` or `--relay` without `--embedded-broker` or with `--embedded-broker=false`, a relative or repeated `--persist-dir`, and a malformed `--relay` spec are usage errors. A failed startup of the embedded Broker instead reaches every tool call, so the session's model and user read it; that covers an unset or empty relay API key variable, a key that fails the relay API key form, a duplicate entry name, an address that does not canonicalize, and more than four entries set to register.
 
 A usage error exits with code 2; a failure to run the server exits with code 1.
 

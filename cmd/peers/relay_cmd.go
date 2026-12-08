@@ -16,6 +16,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 )
@@ -471,28 +472,10 @@ func relayHintName(address string) string {
 		return "relay"
 	}
 	label, _, _ := strings.Cut(host, ".")
-	if !validRelayHintName(label) {
+	if !config.ValidRelayName(label) {
 		return "relay"
 	}
 	return label
-}
-
-// validRelayHintName reports whether name is a valid relay entry name,
-// [a-z0-9][a-z0-9-]{0,31}.
-func validRelayHintName(name string) bool {
-	if len(name) == 0 || len(name) > 32 {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		switch {
-		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
-		case c == '-' && i > 0:
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // relayShellQuote writes a command-line argument as is when it is made only of

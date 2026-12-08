@@ -853,12 +853,19 @@ peers completion [command]
 ## peers mcp
 
 ```
-peers mcp --agent-type claude-code
+peers mcp --agent-type claude-code [--embedded-broker [--persist-dir <absolute path>] [--relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]]...]
 ```
 
 在进程的标准输入与标准输出上为一个 Claude Code 会话运行 MCP 服务。Claude Code 按 MCP 注册启动这个进程，通常不必手动运行。这个命令不出现在帮助列表里。本账户有用户级 Broker 在运行时，会话使用这个用户级 Broker；否则，本账户有权连接系统级 Broker 时，会话使用系统级 Broker。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。正在运行的用户级 Broker 优先于系统级 Broker；在能使用系统级 Broker 的账户上安装用户级服务，这些账户的会话就会改连用户级 Broker，不再使用系统级 Broker。没有 Broker 可用时，工具调用返回说明下一步怎么做的错误，详见 [FAQ 的没有 Broker 一问]({{< relref "/docs/faq" >}}#没有-broker-在运行时会怎样)。
 
 - `--agent-type` 必填，指明这个服务适配的 agent 程序。它唯一的值是 `claude-code`。不带这个选项，或它的值不是 `claude-code` 时，命令会打印一条指出受支持值的错误，并以退出码 2 结束。
+- `--embedded-broker` 在本进程内运行一个嵌入式 Broker，取代对本账户用户级或系统级 Broker 的选择。这个 Broker 不监听任何 TCP 地址，也没有本地套接字。
+- `--persist-dir` 指定嵌入式 Broker 的持久化目录，必须是绝对路径。不给出时，嵌入式 Broker 把所有记录都留在内存里。
+- `--relay` 为嵌入式 Broker 添加一个中继条目，写作 `<name>=<address>`，后面可选跟 `[,register=<true|false>]` 与 `[,trust_self_signed=<true|false>]`。这个选项可以重复给出；选项顺序就是条目顺序，`register` 默认为 true，`trust_self_signed` 默认为 false。
+
+嵌入式 Broker 从中继 API 密钥环境变量 `PEERS_RELAY_API_KEY_<NAME>` 读取条目的密钥，其中 `<NAME>` 是条目名的大写形式，`-` 换成 `_`：条目 `ci-relay` 读取 `PEERS_RELAY_API_KEY_CI_RELAY`。这些变量在启动时读取一次，随后从进程环境里删除，子进程不会继承它们；密钥也绝不出现在命令行上，因为主机上每个账户都能在进程列表里看到命令行。不带 `--embedded-broker` 时，不读取也不删除任何这类变量。
+
+不带 `--embedded-broker` 或带 `--embedded-broker=false` 却给出 `--persist-dir` 或 `--relay`，`--persist-dir` 是相对路径或重复给出，`--relay` 规格格式不对，都属于用法错误。嵌入式 Broker 启动失败则不然，这类失败会出现在每次工具调用里，会话的模型与用户都能读到，包括中继 API 密钥变量未设置或为空、密钥不符合中继 API 密钥格式、条目名重复、地址无法规范化，以及设为 register 的条目超过四个。
 
 用法错误以退出码 2 结束；运行服务失败以退出码 1 结束。
 

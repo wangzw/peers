@@ -20,6 +20,11 @@ import (
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
 
+// mcpUsageLine is the usage line the command prints for peers mcp. The tests
+// spell it
+// out instead of reading mcpUsage so that a wrong usage line fails them.
+const mcpUsageLine = "usage: peers mcp --agent-type claude-code [--embedded-broker [--persist-dir <absolute path>] [--relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]]...]"
+
 type lineResult struct {
 	line string
 	err  error
@@ -343,14 +348,15 @@ func TestMCPContextCancelledBySignalContext(t *testing.T) {
 }
 
 // TestMCPRejectsArguments checks that an argument or unknown flag is a usage
-// error with the usage line first.
+// error with the usage line first, reported without the value.
 func TestMCPRejectsArguments(t *testing.T) {
 	cases := []struct {
 		args     []string
 		wantLast string
+		notWant  string
 	}{
-		{[]string{"x"}, `peers mcp: unexpected argument "x"`},
-		{[]string{"--foo"}, "peers mcp: flag provided but not defined: -foo"},
+		{[]string{"prk_UNEXPECTED"}, "peers mcp: unexpected argument at position 1", "prk_UNEXPECTED"},
+		{[]string{"--foo=prk_UNKNOWN"}, "peers mcp: unknown option at argument position 1", "prk_UNKNOWN"},
 	}
 	for _, tc := range cases {
 		stub := &stubDeps{}
@@ -362,12 +368,70 @@ func TestMCPRejectsArguments(t *testing.T) {
 		if stub.mcpCalls != 0 {
 			t.Fatalf("mcpCmd(%q) called runMCP %d times, want 0", tc.args, stub.mcpCalls)
 		}
-		if !strings.HasPrefix(stderr.String(), mcpUsage) {
+		if !strings.HasPrefix(stderr.String(), mcpUsageLine) {
 			t.Fatalf("stderr = %q, want the usage before the reason", stderr.String())
 		}
 		if got := brokerLastLine(stderr.String()); got != tc.wantLast {
 			t.Fatalf("last stderr line = %q, want %q", got, tc.wantLast)
 		}
+		if strings.Contains(stderr.String(), tc.notWant) {
+			t.Fatalf("stderr = %q, want it to omit %q", stderr.String(), tc.notWant)
+		}
+	}
+}
+
+// TestMCPFlagSyntaxErrorHidesTheArgument checks that an argument the flag
+// package rejects as no option at all is reported by its position, never
+// quoted back into the MCP log.
+func TestMCPFlagSyntaxErrorHidesTheArgument(t *testing.T) {
+	for _, arg := range []string{"--=prk_SECRETVALUE", "-=prk_SECRETVALUE", "---prk_SECRETVALUE"} {
+		t.Run(arg, func(t *testing.T) {
+			stub := &stubDeps{}
+			a, stdout, stderr := newMCPApp(stub)
+			args := []string{"--agent-type", "claude-code", arg}
+
+			if got := a.mcpCmd(context.Background(), args); got != exitUsage {
+				t.Fatalf("mcpCmd(%q) returned %d, want %d", args, got, exitUsage)
+			}
+			if stub.mcpCalls != 0 {
+				t.Fatalf("mcpCmd(%q) called runMCP %d times, want 0", args, stub.mcpCalls)
+			}
+			if want := mcpUsageLine + "\npeers mcp: invalid option syntax at argument position 3\n"; stderr.String() != want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+		})
+	}
+}
+
+// TestMCPUndeclaredOptionHidesTheName checks that an option the command does
+// not declare is reported by its argument position, never by the name typed,
+// which could be a secret mistyped as an option.
+func TestMCPUndeclaredOptionHidesTheName(t *testing.T) {
+	for _, arg := range []string{"--prk_SECRET", "-prk_SECRET", "--prk_SECRET=v"} {
+		t.Run(arg, func(t *testing.T) {
+			stub := &stubDeps{}
+			a, stdout, stderr := newMCPApp(stub)
+			args := []string{"--agent-type", "claude-code", arg}
+
+			if got := a.mcpCmd(context.Background(), args); got != exitUsage {
+				t.Fatalf("mcpCmd(%q) returned %d, want %d", args, got, exitUsage)
+			}
+			if stub.mcpCalls != 0 {
+				t.Fatalf("mcpCmd(%q) called runMCP %d times, want 0", args, stub.mcpCalls)
+			}
+			if want := mcpUsageLine + "\npeers mcp: unknown option at argument position 3\n"; stderr.String() != want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+			}
+			if strings.Contains(stderr.String(), "prk_SECRET") {
+				t.Fatalf("stderr = %q, want it to omit the option name", stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+		})
 	}
 }
 
@@ -399,7 +463,7 @@ func TestMCPHelp(t *testing.T) {
 		if stub.mcpCalls != 0 {
 			t.Fatalf("mcpCmd(%q) called runMCP %d times, want 0", flagName, stub.mcpCalls)
 		}
-		if want := "usage: peers mcp --agent-type claude-code\n"; stdout.String() != want {
+		if want := mcpUsageLine + "\n"; stdout.String() != want {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), want)
 		}
 		if stderr.Len() != 0 {
@@ -473,4 +537,165 @@ func TestMCPRejectsUnsupportedAgentType(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMCPEmbeddedUsageErrors checks that each embedded Broker misuse exits 2
+// with the usage line and one error line naming the option, runs no server, and
+// quotes no value.
+func TestMCPEmbeddedUsageErrors(t *testing.T) {
+	tests := []struct {
+		name        string
+		args        []string
+		want        []string
+		notWant     []string
+		exactStderr string
+	}{
+		{
+			name: "persist-dir without embedded-broker",
+			args: []string{"--agent-type", "claude-code", "--persist-dir", "/p"},
+			want: []string{"--persist-dir requires --embedded-broker"},
+		},
+		{
+			name: "relay without embedded-broker",
+			args: []string{"--agent-type", "claude-code", "--relay", "a=h"},
+			want: []string{"--relay requires --embedded-broker"},
+		},
+		{
+			name: "relay with embedded-broker false",
+			args: []string{"--agent-type", "claude-code", "--embedded-broker=false", "--relay", "a=h"},
+			want: []string{"--relay requires --embedded-broker"},
+		},
+		{
+			name: "relative persist-dir",
+			args: []string{"--agent-type", "claude-code", "--embedded-broker", "--persist-dir", "rel"},
+			want: []string{"--persist-dir", "absolute"},
+		},
+		{
+			name: "persist-dir twice",
+			args: []string{"--agent-type", "claude-code", "--embedded-broker", "--persist-dir", "/a", "--persist-dir", "/b"},
+			want: []string{"--persist-dir", "more than once"},
+		},
+		{
+			name: "relay without equals",
+			args: []string{"--agent-type", "claude-code", "--embedded-broker", "--relay", "noequals"},
+			want: []string{"--relay option 1", "missing"},
+		},
+		{
+			name:    "relay invalid entry name hides the name",
+			args:    []string{"--agent-type", "claude-code", "--embedded-broker", "--relay", "Bad=h"},
+			want:    []string{"--relay option 1", "invalid entry name"},
+			notWant: []string{"Bad"},
+		},
+		{
+			name:    "relay register value hides the value",
+			args:    []string{"--agent-type", "claude-code", "--embedded-broker", "--relay", "a=h,register=maybe"},
+			want:    []string{"--relay option 1", "register must be true or false"},
+			notWant: []string{"maybe"},
+		},
+		{
+			name:        "relay trust_self_signed value hides the value",
+			args:        []string{"--agent-type", "claude-code", "--embedded-broker", "--relay", "a=h,trust_self_signed=1"},
+			exactStderr: mcpUsageLine + "\npeers mcp: --relay option 1: trust_self_signed must be true or false\n",
+		},
+		{
+			name:    "relay unknown field hides the value",
+			args:    []string{"--agent-type", "claude-code", "--embedded-broker", "--relay", "a=h,apikey=prk_SECRETVALUE"},
+			want:    []string{"--relay option 1", "unknown field"},
+			notWant: []string{"apikey", "prk_SECRETVALUE"},
+		},
+		{
+			name:    "embedded-broker unparsable value hides the value",
+			args:    []string{"--embedded-broker=prk_X"},
+			want:    []string{"--embedded-broker must be true or false"},
+			notWant: []string{"prk_X"},
+		},
+		{
+			name:    "unexpected argument hides the value",
+			args:    []string{"--agent-type", "claude-code", "--embedded-broker", "--relay", "ci=h", "prk_X"},
+			want:    []string{"unexpected argument at position"},
+			notWant: []string{"prk_X"},
+		},
+		{
+			name:    "undeclared option hides its name",
+			args:    []string{"--agent-type", "claude-code", "--bogus=prk_X"},
+			want:    []string{"unknown option at argument position"},
+			notWant: []string{"bogus", "prk_X"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &stubDeps{}
+			a, _, stderr := newMCPApp(stub)
+
+			if got := a.mcpCmd(context.Background(), tc.args); got != exitUsage {
+				t.Fatalf("mcpCmd(%q) returned %d, want %d (stderr %q)", tc.args, got, exitUsage, stderr.String())
+			}
+			if stub.mcpCalls != 0 {
+				t.Fatalf("mcpCmd(%q) called runMCP %d times, want 0", tc.args, stub.mcpCalls)
+			}
+			if !strings.HasPrefix(stderr.String(), mcpUsageLine+"\n") {
+				t.Fatalf("stderr = %q, want the usage line first", stderr.String())
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(stderr.String(), want) {
+					t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
+				}
+			}
+			for _, notWant := range tc.notWant {
+				if strings.Contains(stderr.String(), notWant) {
+					t.Errorf("stderr = %q, want it to omit %q", stderr.String(), notWant)
+				}
+			}
+			if tc.exactStderr != "" && stderr.String() != tc.exactStderr {
+				t.Errorf("stderr = %q, want exactly %q", stderr.String(), tc.exactStderr)
+			}
+		})
+	}
+}
+
+// TestMCPDeclaredOptionReportedByName checks that a declared option the flag
+// package refuses is reported by its own name, so the reader learns which option
+// is at fault, while an undeclared option later in the same command line is
+// still reported by its argument position.
+func TestMCPDeclaredOptionReportedByName(t *testing.T) {
+	t.Run("missing-value", func(t *testing.T) {
+		stub := &stubDeps{}
+		a, stdout, stderr := newMCPApp(stub)
+		args := []string{"--agent-type", "claude-code", "--relay"}
+
+		if got := a.mcpCmd(context.Background(), args); got != exitUsage {
+			t.Fatalf("mcpCmd(%q) returned %d, want %d", args, got, exitUsage)
+		}
+		if stub.mcpCalls != 0 {
+			t.Fatalf("mcpCmd(%q) called runMCP %d times, want 0", args, stub.mcpCalls)
+		}
+		if want := mcpUsageLine + "\npeers mcp: flag needs an argument: -relay\n"; stderr.String() != want {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("stdout = %q, want empty", stdout.String())
+		}
+	})
+
+	t.Run("declared-then-undeclared", func(t *testing.T) {
+		stub := &stubDeps{}
+		a, stdout, stderr := newMCPApp(stub)
+		args := []string{"--agent-type", "claude-code", "--relay", "x=y", "--prk_S"}
+
+		if got := a.mcpCmd(context.Background(), args); got != exitUsage {
+			t.Fatalf("mcpCmd(%q) returned %d, want %d", args, got, exitUsage)
+		}
+		if stub.mcpCalls != 0 {
+			t.Fatalf("mcpCmd(%q) called runMCP %d times, want 0", args, stub.mcpCalls)
+		}
+		if want := mcpUsageLine + "\npeers mcp: unknown option at argument position 5\n"; stderr.String() != want {
+			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+		}
+		if strings.Contains(stderr.String(), "prk_S") {
+			t.Fatalf("stderr = %q, want it to omit the option name", stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Fatalf("stdout = %q, want empty", stdout.String())
+		}
+	})
 }
