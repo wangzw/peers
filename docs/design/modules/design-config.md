@@ -538,6 +538,8 @@ The event types are a closed set:
 
 A `config_file_changed` or `config_rejected` triggered by directly editing the configuration file has no account attribution, with `account` and `actor` empty; a change through the local interface records the caller's account. The audit log does not record a pairing key's value, message bodies or the sending and receiving of messages (`REQ-broker-config-008`). A secret configuration key's change records only the key name, see "Secret configuration keys".
 
+An embedded Broker without a persistence directory writes each record to the run log with these field names, with one exception: the event kind goes under `audit_event`, not `event`. `runlog` takes a string `event` attribute as the line's own event name and moves the message to `message`, so an `event` field would make the line read `event: config_set` instead of the record's kind; `audit_event` is also the key `config_audit_merge_overflow` already uses. No field of the record uses a key `runlog` reserves, `time`, `level`, `event` or `message`. The record's own time, level and message supply the line's `time`, `level` and `event`, which is `audit`, so the fields of a `config_set` line are `event`, `audit_event`, `actor`, `account`, `key`, `old` and `new`. `internal/config/audit.go` (`writeRunLogLocked`, `auditRunLogAttrs`) writes it.
+
 ## Core Algorithms and Flows
 
 ### Generating the Configuration File Template
@@ -700,11 +702,11 @@ No validation function of `config` calls `pairing`, and while holding its own lo
 | The `broker.max_agents_per_account` configuration key | Implemented | `internal/config/keys.go` (`keyTable`) |
 | The chat session directory location | Implemented | `internal/config/chatdir.go` (`ChatDir`) |
 | Merging `address_list_refused` and `card_invalid` audit records | Implemented | `internal/config/audit.go` (`auditMergeKey`) |
-| `ModeEmbedded`, `LoadEmbedded`, `PathSet.InMemory` and memory storage | Not implemented | — |
-| Startup relay entries of an embedded Broker | Not implemented | — |
-| Fixed keys of an embedded Broker and `ErrEmbeddedFixed` | Not implemented | — |
-| Default alias of an embedded Broker | Not implemented | — |
-| Audit of an embedded Broker: records merged as on every Broker and written as an `audit` event whatever `log.level` is or appended to `P/audit.log` | Not implemented | — |
-| `FlushAudit` | Not implemented | — |
-| `BrokerDataDirs` | Not implemented | — |
+| `ModeEmbedded`, `LoadEmbedded`, `PathSet.InMemory` and memory storage | Implemented | `internal/config/embedded.go`, `internal/config/api.go` (`LoadEmbedded`, `loadEmbedded`, `embeddedPaths`, `Paths`) |
+| Startup relay entries of an embedded Broker | Implemented | `internal/config/embedded.go`, `internal/config/relays.go` (`applyEmbeddedRelays`, `writeEmbeddedRelays`, `normalizeStartupRelayEntries`, `checkRelayEntries`) |
+| Fixed keys of an embedded Broker and `ErrEmbeddedFixed` | Implemented | `internal/config/embedded.go`, `internal/config/state.go`, `internal/config/api.go` (`isEmbeddedFixedKey`, `embeddedFixedValue`, `setLocked`, `ErrEmbeddedFixed`) |
+| Default alias of an embedded Broker | Implemented | `internal/config/alias.go`, `internal/config/state.go` (`embeddedDefaultAlias`, `fingerprintSuffix`, `setLocalFingerprintLocked`) |
+| Audit of an embedded Broker: records merged as on every Broker and written as an `audit` event whatever `log.level` is or appended to `P/audit.log` | Implemented | `internal/config/audit.go` (`newMemoryAudit`, `writeRunLogLocked`, `auditAppend`, `openMemoryAudit`) |
+| `FlushAudit` | Implemented | `internal/config/api.go`, `internal/config/audit.go` (`FlushAudit`, `flushAudit`, `flush`, `writePendingLocked`) |
+| `BrokerDataDirs` | Implemented | `internal/config/paths.go` (`BrokerDataDirs`) |
 | Classifying `Load` failures and the low-port check before binding | Implemented | `internal/config/api.go` (`ErrDataUnavailable`, `DataUnavailableError`), `internal/config/lowport.go` (`CheckLowPort`, `checkLowPortAtStartup`) |
