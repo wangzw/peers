@@ -49,3 +49,21 @@ func TestNoSystemBrokerTextNamesTheRightActor(t *testing.T) {
 		})
 	}
 }
+
+// TestEmbeddedTextsNameNoRemedy checks the embedded target's two texts and that
+// neither names a way to start or install a Broker.
+func TestEmbeddedTextsNameNoRemedy(t *testing.T) {
+	if textEmbeddedStarting != "the embedded Broker is still starting; retry shortly" {
+		t.Fatalf("textEmbeddedStarting = %q", textEmbeddedStarting)
+	}
+	for _, text := range []string{
+		textEmbeddedStarting,
+		textEmbeddedFailedPrefix + "the persistence directory is in use",
+	} {
+		for _, unwanted := range []string{"peers service", "install", "start a Broker"} {
+			if strings.Contains(text, unwanted) {
+				t.Fatalf("embedded text %q must not mention %q", text, unwanted)
+			}
+		}
+	}
+}

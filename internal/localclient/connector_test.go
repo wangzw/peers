@@ -1328,4 +1328,308 @@ func TestCallerVersionMismatchWithoutBrokerVersion(t *testing.T) {
 	}
 }
 
+// embeddedDialerFor returns an EmbeddedDial backed by the fake Local service at
+// path.
+func embeddedDialerFor(t *testing.T, path string) func(context.Context) (net.Conn, error) {
+	t.Helper()
+	return func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", path)
+	}
+}
+
+// failOnSelection makes Find and the socket probe fail the test, so a Connect
+// that selects or probes on an embedded target is caught.
+func failOnSelection(t *testing.T, c *Connector) {
+	t.Helper()
+	c.find = func(context.Context) (Target, error) {
+		t.Fatal("Connect selected a Broker although an embedded dialer was set")
+		return Target{}, nil
+	}
+	c.probe = func(context.Context, string) probeInfo {
+		t.Fatal("Connect probed a socket although an embedded dialer was set")
+		return probeInfo{}
+	}
+}
+
+// TestConnectorEmbeddedUsesOnlyTheDialer checks that an injected dialer fixes
+// the target to the embedded Broker and that Connect never selects or probes.
+func TestConnectorEmbeddedUsesOnlyTheDialer(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+	var dials atomic.Int32
+	c := NewConnectorWith(ConnectorOptions{EmbeddedDial: func(ctx context.Context) (net.Conn, error) {
+		dials.Add(1)
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", path)
+	}})
+	failOnSelection(t, c)
+
+	first, err := c.Connect(context.Background())
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if first.Target != (Target{Kind: KindEmbedded}) {
+		t.Fatalf("Conn.Target = %+v, want the embedded target", first.Target)
+	}
+	if !first.Hello.Compatible || first.Hello.BrokerVersion != localpb.ProtocolVersion {
+		t.Fatalf("Conn.Hello = %+v, want a compatible version", first.Hello)
+	}
+	closeConn(t, first)
+
+	if target, ok := c.Target(); !ok || target != (Target{Kind: KindEmbedded}) {
+		t.Fatalf("Connector.Target() = %+v, %v, want the embedded target", target, ok)
+	}
+
+	second, err := c.Connect(context.Background())
+	if err != nil {
+		t.Fatalf("second Connect: %v", err)
+	}
+	closeConn(t, second)
+	if got := dials.Load(); got < 2 {
+		t.Fatalf("EmbeddedDial was called %d times, want once per Connect", got)
+	}
+	if got := connectorCountCalls(srv, "Hello"); got != 2 {
+		t.Fatalf("Hello calls = %d, want 2", got)
+	}
+}
+
+// TestConnectorEmbeddedStillStarting checks that a dialer still blocked at the
+// Hello bound yields the still-starting text, and a later Connect succeeds once
+// the dialer returns a connection.
+func TestConnectorEmbeddedStillStarting(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{})
+	var calls atomic.Int32
+	c := NewConnectorWith(ConnectorOptions{EmbeddedDial: func(ctx context.Context) (net.Conn, error) {
+		if calls.Add(1) == 1 {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", path)
+	}})
+	c.helloBound = 50 * time.Millisecond
+	failOnSelection(t, c)
+
+	start := time.Now()
+	_, err := c.Connect(context.Background())
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("Connect blocked for %s, want it bounded by the Hello bound", elapsed)
+	}
+	wantUnavailable(t, err, PhaseUnavailable, textEmbeddedStarting, "")
+
+	conn, err := c.Connect(context.Background())
+	if err != nil {
+		t.Fatalf("second Connect after the dialer returned: %v", err)
+	}
+	closeConn(t, conn)
+}
+
+// TestConnectorEmbeddedDialFailure checks that a dialer error is a failed
+// startup, reported with its cause and no remedy.
+func TestConnectorEmbeddedDialFailure(t *testing.T) {
+	const cause = "the persistence directory is in use by another process"
+	c := NewConnectorWith(ConnectorOptions{EmbeddedDial: func(context.Context) (net.Conn, error) {
+		return nil, errors.New(cause)
+	}})
+	failOnSelection(t, c)
+
+	_, err := c.Connect(context.Background())
+	wantUnavailable(t, err, PhaseEmbeddedFailed, textEmbeddedFailedPrefix+cause, "")
+	for _, unwanted := range []string{"peers service", "install", "start a Broker"} {
+		if strings.Contains(err.Error(), unwanted) {
+			t.Fatalf("error = %q, must not mention %q", err, unwanted)
+		}
+	}
+}
+
+// TestConnectorEmbeddedVersionMismatch checks that a version mismatch on the
+// embedded target is a failed startup with both versions in the cause.
+func TestConnectorEmbeddedVersionMismatch(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
+		},
+	})
+	c := NewConnectorWith(ConnectorOptions{EmbeddedDial: embeddedDialerFor(t, path)})
+	failOnSelection(t, c)
+
+	_, err := c.Connect(context.Background())
+	want := textEmbeddedFailedPrefix + versionMismatchDetail(2, localpb.ProtocolVersion)
+	wantUnavailable(t, err, PhaseEmbeddedFailed, want, "")
+	for _, unwanted := range []string{"peers service", "To fix it"} {
+		if strings.Contains(err.Error(), unwanted) {
+			t.Fatalf("error = %q, must not mention %q", err, unwanted)
+		}
+	}
+}
+
+// TestConnectorEmbeddedLost checks that Lost probes no socket on an embedded
+// target and classifies by the dialer's last error.
+func TestConnectorEmbeddedLost(t *testing.T) {
+	noProbe := func(context.Context, string) probeInfo {
+		t.Fatal("Lost probed an embedded target")
+		return probeInfo{}
+	}
+
+	t.Run("startup failure", func(t *testing.T) {
+		const cause = "startup failed"
+		c := NewConnectorWith(ConnectorOptions{EmbeddedDial: func(context.Context) (net.Conn, error) {
+			return nil, errors.New(cause)
+		}})
+		c.probe = noProbe
+		if _, err := c.Connect(context.Background()); err == nil {
+			t.Fatal("Connect succeeded against a failing dialer")
+		}
+		wantUnavailable(t, c.Lost(context.Background()), PhaseEmbeddedFailed, textEmbeddedFailedPrefix+cause, "")
+	})
+
+	t.Run("still starting", func(t *testing.T) {
+		c := NewConnectorWith(ConnectorOptions{EmbeddedDial: func(context.Context) (net.Conn, error) {
+			return nil, context.Canceled
+		}})
+		c.probe = noProbe
+		if _, err := c.Connect(context.Background()); err == nil {
+			t.Fatal("Connect succeeded although the dialer ended with its context")
+		}
+		wantUnavailable(t, c.Lost(context.Background()), PhaseUnavailable, textEmbeddedStarting, "")
+	})
+
+	t.Run("accepted connection", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		fakelocal.Start(t, path, fakelocal.Handlers{})
+		c := NewConnectorWith(ConnectorOptions{EmbeddedDial: embeddedDialerFor(t, path)})
+		c.probe = noProbe
+		conn, err := c.Connect(context.Background())
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		wantUnavailable(t, c.Lost(context.Background()), PhaseUnavailable, textEmbeddedStopping, "")
+		closeConn(t, conn)
+	})
+
+	t.Run("accepted connection then failed redial", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		fakelocal.Start(t, path, fakelocal.Handlers{})
+		var redial atomic.Bool
+		c := NewConnectorWith(ConnectorOptions{EmbeddedDial: func(ctx context.Context) (net.Conn, error) {
+			if redial.Load() {
+				return nil, errors.New("the embedded Broker stopped")
+			}
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", path)
+		}})
+		c.probe = noProbe
+		conn, err := c.Connect(context.Background())
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		redial.Store(true)
+		_, err = c.Connect(context.Background())
+		wantUnavailable(t, err, PhaseEmbeddedFailed, textEmbeddedFailedPrefix+"the embedded Broker stopped", "")
+		// The lost connection was accepted, so it is the Broker stopping, not a
+		// startup the later dial's error describes.
+		wantUnavailable(t, c.Lost(context.Background()), PhaseUnavailable, textEmbeddedStopping, "")
+		closeConn(t, conn)
+	})
+}
+
+// TestConnectorEmbeddedHelloFailsAfterDial checks that Hello failing for another
+// reason after the dialer returned a connection is reported as the embedded
+// Broker stopping, with no remedy and no gRPC status text.
+func TestConnectorEmbeddedHelloFailsAfterDial(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+			return nil, status.Error(codes.Unavailable, "the handshake is going away")
+		},
+	})
+	c := NewConnectorWith(ConnectorOptions{EmbeddedDial: embeddedDialerFor(t, path)})
+	failOnSelection(t, c)
+
+	_, err := c.Connect(context.Background())
+	wantUnavailable(t, err, PhaseUnavailable, textEmbeddedStopping, "")
+	for _, unwanted := range []string{"rpc error", "code =", "the handshake is going away"} {
+		if strings.Contains(err.Error(), unwanted) {
+			t.Fatalf("error = %q, must not contain %q", err, unwanted)
+		}
+	}
+}
+
+// TestConnectorEmbeddedLateDialDoesNotLeak checks that a dial returning after a
+// later attempt started changes nothing about the later attempt's
+// classification.
+func TestConnectorEmbeddedLateDialDoesNotLeak(t *testing.T) {
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var startedOnce sync.Once
+	var phase atomic.Int32
+	c := NewConnectorWith(ConnectorOptions{EmbeddedDial: func(context.Context) (net.Conn, error) {
+		if phase.Load() == 0 {
+			startedOnce.Do(func() { close(started) })
+			<-release
+			return nil, context.Canceled
+		}
+		return nil, errors.New("startup failed")
+	}})
+	c.helloBound = 50 * time.Millisecond
+	failOnSelection(t, c)
+
+	// The first attempt's dial is still running, so its result arrives only
+	// after the attempts below.
+	first, _, err := c.dialEmbedded(Target{})
+	if err != nil {
+		t.Fatalf("dialEmbedded: %v", err)
+	}
+	first.Connect()
+	<-started
+
+	// The second attempt fails at its dial.
+	phase.Store(1)
+	_, err = c.Connect(context.Background())
+	wantUnavailable(t, err, PhaseEmbeddedFailed, textEmbeddedFailedPrefix+"startup failed", "")
+
+	// The first dial now returns its context error. Waiting for its connection
+	// to leave CONNECTING waits until that result has been recorded.
+	close(release)
+	waitTransientFailure(t, first)
+
+	// The late Canceled must not replace the second attempt's startup failure.
+	wantUnavailable(t, c.Lost(context.Background()), PhaseEmbeddedFailed, textEmbeddedFailedPrefix+"startup failed", "")
+	_ = first.Close()
+}
+
+// waitTransientFailure blocks until cc's current attempt fails, which happens
+// after the dialer's result for it is recorded.
+func waitTransientFailure(t *testing.T, cc *grpc.ClientConn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	for {
+		s := cc.GetState()
+		if s == connectivity.TransientFailure || s == connectivity.Shutdown {
+			return
+		}
+		if !cc.WaitForStateChange(ctx, s) {
+			t.Fatalf("connection stayed in %s for %s", s, eventTimeout)
+		}
+	}
+}
+
+// TestNewConnectorWithPanicsOnTargetAndEmbeddedDial checks the refusal to
+// combine an explicit target with an embedded dialer.
+func TestNewConnectorWithPanicsOnTargetAndEmbeddedDial(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("NewConnectorWith did not panic with both Target and EmbeddedDial set")
+		}
+	}()
+	NewConnectorWith(ConnectorOptions{
+		Target:       &Target{Path: "/run/peers/broker.sock", Kind: KindUser},
+		EmbeddedDial: func(context.Context) (net.Conn, error) { return nil, nil },
+	})
+}
+
 const eventTimeout = 30 * time.Second

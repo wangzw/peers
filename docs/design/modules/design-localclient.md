@@ -205,6 +205,8 @@ When `Find` selects nothing, `Connect` returns `PhaseNoBroker` with a text that 
 | The versions differ | `PhaseVersionMismatch` | Both protocol versions, with the remedy of "Version Check" |
 | The embedded dialer has not returned when the 3-second `Hello` bound ends, because the embedded Broker is still starting | `PhaseUnavailable` | `the embedded Broker is still starting; retry shortly`, with no remedy that names starting or installing a Broker or `peers service` |
 | The embedded dialer returns an error | `PhaseEmbeddedFailed` | `the embedded Broker did not start: <cause>`, with no remedy that names starting or installing a Broker or `peers service` |
+| A version mismatch on the embedded target | `PhaseEmbeddedFailed` | The versions in the cause after `the embedded Broker did not start: `, with no remedy sentence |
+| A connection the embedded target's `Hello` accepted is lost, or `Hello` fails after the dialer returned one | `PhaseUnavailable` | `the embedded Broker is stopping`, with no remedy sentence |
 
 When a socket is missing or refuses the connection, the text never states that a Broker is running, because a Broker killed without removing its socket file looks the same. The sentence "Broker unavailable" appears once per text, followed by the original error.
 
@@ -226,5 +228,5 @@ When a socket is missing or refuses the connection, the text never states that a
 | Version check | Implemented | `internal/localclient/conn.go` `Hello`; `internal/localclient/connector.go` `Connect`, `WaitMismatchEnd` |
 | Level reported by `Hello` | Implemented | `internal/localclient/conn.go` `Hello` |
 | Reconnecting to the selected Broker only | Implemented | `internal/localclient/connector.go` `Connector` |
-| Embedded target through an injected dialer | Not implemented | |
+| Embedded target through an injected dialer | Implemented | `internal/localclient/connector.go` `NewConnectorWith`, `Connect`, `Lost`; `internal/localclient/select.go` `KindEmbedded`, `Dial`; `internal/localclient/texts.go` |
 | Classified failure states and texts | Implemented | `internal/localclient/connector.go` `Connect`, `Lost`; `internal/localclient/texts.go` |

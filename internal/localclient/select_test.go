@@ -766,3 +766,18 @@ func TestUserSocketPathIsABrokerSocket(t *testing.T) {
 		t.Fatalf("UserSocketPath = %q, want a broker.sock inside a runtime directory", got)
 	}
 }
+
+// TestDialEmbeddedReturnsError checks that Dial refuses an embedded target,
+// which only a Connector with EmbeddedDial can reach.
+func TestDialEmbeddedReturnsError(t *testing.T) {
+	cc, client, err := Dial(Target{Kind: KindEmbedded})
+	if err == nil {
+		if cc != nil {
+			_ = cc.Close()
+		}
+		t.Fatal("Dial of an embedded target succeeded, want an error")
+	}
+	if cc != nil || client != nil {
+		t.Fatalf("Dial of an embedded target returned a connection, want none")
+	}
+}

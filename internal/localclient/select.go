@@ -2,6 +2,7 @@ package localclient
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +21,10 @@ const (
 	kindTest Kind = iota
 	KindUser
 	KindSystem
+	// KindEmbedded names an embedded Broker reached through
+	// ConnectorOptions.EmbeddedDial; it is not a selection step, and Find never
+	// returns it.
+	KindEmbedded
 )
 
 // Target names the local socket of a Broker and its kind.
@@ -308,7 +313,11 @@ func UserSocketPath() string {
 
 // Dial opens a gRPC connection to t whose every underlying socket connection is
 // checked by process credentials before gRPC writes a byte, so a socket taken
-// over by another account after selection is never used.
+// over by another account after selection is never used; it returns an error for
+// an embedded target, which is reached only through a Connector with EmbeddedDial.
 func Dial(t Target) (*grpc.ClientConn, localpb.LocalClient, error) {
+	if t.Kind == KindEmbedded {
+		return nil, nil, errors.New("an embedded Broker is reached only through a Connector with EmbeddedDial")
+	}
 	return dialLocal(t.Path)
 }

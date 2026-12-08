@@ -46,6 +46,19 @@ const textSystemBrokerUnresponsive = "the system Broker is running but is not an
 // could not reach the system Broker's socket at all.
 const textSystemBrokerUnreachable = "cannot reach the system Broker at %s: %s; this session retries in the background."
 
+// The embedded target's texts; none names a way to start or install a Broker.
+const (
+	// textEmbeddedStarting is the whole sentence while the embedded Broker's
+	// startup is still running.
+	textEmbeddedStarting = "the embedded Broker is still starting; retry shortly"
+	// textEmbeddedFailedPrefix begins the sentence for a failed startup, which
+	// the cause follows.
+	textEmbeddedFailedPrefix = "the embedded Broker did not start: "
+	// textEmbeddedStopping is the whole sentence for a started Broker that is
+	// stopping or cannot answer.
+	textEmbeddedStopping = "the embedded Broker is stopping"
+)
+
 // The lost-connection text and the version-mismatch remedies name what to
 // restart, by the selected target's kind.
 const (
