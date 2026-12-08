@@ -1,6 +1,8 @@
 package adapter
 
-import "testing"
+import (
+	"testing"
+)
 
 // TestNormalizeRemote checks that the same repository normalizes to the same
 // topic name in every supported spelling and that an address naming no remote
@@ -144,5 +146,12 @@ func TestNormalizeRemote(t *testing.T) {
 				t.Fatalf("normalizeRemote(%q) = %q, want %q", tt.raw, got, tt.want)
 			}
 		})
+	}
+}
+
+// TestNormalizeRemoteParseError reports an unparsable remote as no topic.
+func TestNormalizeRemoteParseError(t *testing.T) {
+	if got, ok := normalizeRemote("http://[::1"); ok || got != "" {
+		t.Fatalf("normalizeRemote(invalid URL) = (%q, %v), want (\"\", false)", got, ok)
 	}
 }

@@ -1,8 +1,6 @@
 # Test files that broke the <file>_test.go rule when it was adopted.
 # No file is added here; the check fails on an entry that names a missing
 # or conforming file, and the list goes away with its last entry.
-internal/adapter/lookup_more_test.go
-internal/adapter/reference_page_test.go
 internal/chat/emulator_test.go
 internal/chat/interactive_cost_test.go
 internal/chat/interactive_parser_test.go
