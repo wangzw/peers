@@ -172,27 +172,36 @@ func sanitizeHostnameFrom(fn func() (string, error), logger *slog.Logger) string
 }
 
 // accountString returns the account name the Broker runs as, or its numeric uid
-// when the lookup fails or the name is empty; a system Broker has no account
-// part and never looks one up.
+// when the lookup fails or the name is empty; the user and embedded forms carry
+// an account part and a system Broker has none and never looks one up.
 func (c *core) accountString() string {
-	if c.mode != ModeUser {
+	if c.mode != ModeUser && c.mode != ModeEmbedded {
 		return ""
 	}
 	name, err := c.accountName()
 	if err == nil && name != "" {
 		return name
 	}
-	uid := strconv.Itoa(os.Geteuid())
+	euid := c.euid
+	if euid == nil {
+		euid = os.Geteuid
+	}
+	uid := strconv.Itoa(euid())
 	c.logger.Warn("config: cannot look up the account name; using the uid instead",
 		"uid", uid, "error", err)
 	return uid
 }
 
 // defaultAliasLocked derives the default alias for the current deployment
-// mode, hostname and account. The caller must hold c.mu or be initializing the
-// core.
+// mode, hostname and account. An embedded Broker adds the fingerprint suffix
+// once SetLocalFingerprint has given its fingerprint. The caller must hold c.mu
+// or be initializing the core.
 func (c *core) defaultAliasLocked() string {
-	return defaultAlias(c.mode, c.hostnameString(), c.accountString())
+	hostname, account := c.hostnameString(), c.accountString()
+	if c.mode == ModeEmbedded && c.relayFPSet {
+		return embeddedDefaultAlias(hostname, account, c.relayFP)
+	}
+	return defaultAlias(c.mode, hostname, account)
 }
 
 // close stops every goroutine and open file; it is idempotent.

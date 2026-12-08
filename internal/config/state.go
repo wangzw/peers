@@ -136,14 +136,23 @@ func (c *core) hasRelayKeyLocked(relay string) bool {
 	return false
 }
 
-// setLocalFingerprintLocked stores fp and recomputes the advertised address
-// list, notifying its subscribers when the list differs.
+// setLocalFingerprintLocked stores fp, recomputes an embedded Broker's default
+// alias and the advertised address list, and notifies each subscriber whose
+// value differs. An alias configured explicitly is kept whole.
 func (c *core) setLocalFingerprintLocked(fp [32]byte) {
 	if c.closed {
 		return
 	}
 	c.relayFP = fp
 	c.relayFPSet = true
+	if c.mode == ModeEmbedded && !c.explicitAlias {
+		oldAlias := c.values["broker.alias"]
+		newAlias := stringValue(c.defaultAliasLocked())
+		if !valueEqual(oldAlias, newAlias) {
+			c.values["broker.alias"] = newAlias
+			c.notifyKeyLocked("broker.alias", oldAlias, newAlias)
+		}
+	}
 	old := copyAddresses(c.advertised)
 	next := c.composeAdvertised(directAddresses(c.advertised))
 	c.advertised = next

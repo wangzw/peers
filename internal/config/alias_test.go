@@ -378,6 +378,60 @@ func TestTruncateHelpersTrimOnlyShortenedValues(t *testing.T) {
 	}
 }
 
+// TestREQEmbeddedBroker014_EmbeddedDefaultAlias checks that an embedded
+// Broker's default alias takes the user form within 17 characters and appends
+// "-" and the first six lowercase hexadecimal digits of the fingerprint.
+func TestREQEmbeddedBroker014_EmbeddedDefaultAlias(t *testing.T) {
+	fp := [32]byte{0x3f, 0x9a, 0x2c}
+	longHost := strings.Repeat("a", 30)
+	tests := []struct {
+		name     string
+		hostname string
+		account  string
+		fp       [32]byte
+		want     string
+	}{
+		{"the host and account take the user form", "runner1", "ci", fp, "runner1.ci-3f9a2c"},
+		{"a long hostname is shortened first", longHost, "ci", fp, strings.Repeat("a", 14) + ".ci-3f9a2c"},
+		{"root takes the user form too", "runner1", "root", fp, "runner1.root-3f9a2c"},
+		{"an account with no name falls back to the uid", "runner1", "4321", fp, "runner1.4321-3f9a2c"},
+		{
+			"the host shortens to one character before the account is cut",
+			longHost, strings.Repeat("b", 30), fp,
+			"a." + strings.Repeat("b", 15) + "-3f9a2c",
+		},
+		{"the suffix is lowercase hexadecimal", "runner1", "ci", [32]byte{0xab, 0xcd, 0xef}, "runner1.ci-abcdef"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := embeddedDefaultAlias(tc.hostname, tc.account, tc.fp)
+			if got != tc.want {
+				t.Fatalf("embeddedDefaultAlias(%q, %q, %x) = %q, want %q", tc.hostname, tc.account, tc.fp[:3], got, tc.want)
+			}
+			if n := len([]rune(got)); n > AliasMaxLen {
+				t.Fatalf("embeddedDefaultAlias length = %d, want at most %d: %q", n, AliasMaxLen, got)
+			}
+			if !strings.HasSuffix(got, "-"+fingerprintSuffix(tc.fp)) {
+				t.Fatalf("embeddedDefaultAlias() = %q, want it to end with the fingerprint suffix", got)
+			}
+		})
+	}
+
+	long := embeddedDefaultAlias(longHost, "ci", fp)
+	if n := len([]rune(long)); n != AliasMaxLen {
+		t.Fatalf("the 30-letter hostname gives %d characters, want %d", n, AliasMaxLen)
+	}
+	if !strings.HasSuffix(long, "-3f9a2c") {
+		t.Fatalf("the 30-letter hostname gives %q, want it to end in - and 6 hexadecimal digits", long)
+	}
+
+	t.Run("the embedded form keeps the account before the fingerprint is known", func(t *testing.T) {
+		if got := defaultAlias(ModeEmbedded, "runner1", "ci"); got != "runner1.ci" {
+			t.Fatalf("defaultAlias(ModeEmbedded) = %q, want the user form runner1.ci", got)
+		}
+	})
+}
+
 // TestDefaultAliasFallsBackWhenAPartShortensToNothing checks that defaultAlias
 // substitutes fallbackAlias for an emptied hostname part and drops an emptied
 // account part.

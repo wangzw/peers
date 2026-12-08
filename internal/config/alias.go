@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
 	"strings"
 )
@@ -48,13 +49,29 @@ func validAlias(s string) error {
 
 const fallbackAlias = "broker"
 
+// embeddedUserFormMax is the number of characters an embedded Broker's default
+// alias keeps for the user form before the fingerprint suffix.
+const embeddedUserFormMax = 17
+
+// fingerprintSuffixLen is the number of lowercase hexadecimal digits of the
+// fingerprint an embedded Broker's default alias carries.
+const fingerprintSuffixLen = 6
+
 func defaultAlias(mode Mode, hostname, account string) string {
+	return defaultAliasWithin(mode, hostname, account, AliasMaxLen)
+}
+
+// defaultAliasWithin derives the default alias of mode no longer than maxLen
+// characters. The owner and the embedded form take the user form, shortening
+// the hostname part first and then the account part; every other mode takes the
+// system form and never looks at the account.
+func defaultAliasWithin(mode Mode, hostname, account string, maxLen int) string {
 	host := firstLabel(sanitizeHostname(hostname))
 	if host == "" {
 		host = fallbackAlias
 	}
-	if mode != ModeUser {
-		if got := truncateAliasPart(host, AliasMaxLen); got != "" {
+	if mode != ModeUser && mode != ModeEmbedded {
+		if got := truncateAliasPart(host, maxLen); got != "" {
 			return got
 		}
 		return fallbackAlias
@@ -62,16 +79,16 @@ func defaultAlias(mode Mode, hostname, account string) string {
 
 	acct := sanitizeHostname(account)
 	if acct == "" {
-		if got := truncateAliasPart(host, AliasMaxLen); got != "" {
+		if got := truncateAliasPart(host, maxLen); got != "" {
 			return got
 		}
 		return fallbackAlias
 	}
-	if len([]rune(host))+1+len([]rune(acct)) <= AliasMaxLen {
+	if len([]rune(host))+1+len([]rune(acct)) <= maxLen {
 		return host + "." + acct
 	}
 
-	maxHost := AliasMaxLen - 1 - len([]rune(acct))
+	maxHost := maxLen - 1 - len([]rune(acct))
 	if maxHost < 1 {
 		maxHost = 1
 	}
@@ -79,12 +96,27 @@ func defaultAlias(mode Mode, hostname, account string) string {
 	if host == "" {
 		host = fallbackAlias
 	}
-	maxAcct := AliasMaxLen - 1 - len([]rune(host))
+	maxAcct := maxLen - 1 - len([]rune(host))
 	acct = truncateAliasPart(acct, maxAcct)
 	if acct == "" {
 		return host
 	}
 	return host + "." + acct
+}
+
+// embeddedDefaultAlias derives an embedded Broker's default alias: the user
+// form for hostname and account within embeddedUserFormMax characters, then "-"
+// and the first fingerprintSuffixLen lowercase hexadecimal digits of fp. The
+// suffix is never shortened.
+func embeddedDefaultAlias(hostname, account string, fp [32]byte) string {
+	form := defaultAliasWithin(ModeEmbedded, hostname, account, embeddedUserFormMax)
+	return form + "-" + fingerprintSuffix(fp)
+}
+
+// fingerprintSuffix returns the first fingerprintSuffixLen lowercase hexadecimal
+// digits of fp.
+func fingerprintSuffix(fp [32]byte) string {
+	return hex.EncodeToString(fp[:fingerprintSuffixLen/2])
 }
 
 func firstLabel(host string) string {

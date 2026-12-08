@@ -3116,3 +3116,153 @@ func TestEmbeddedSetAddressCheckIntervalStartsNoTicker(t *testing.T) {
 		t.Fatalf("addrTicker = %v, addrTickerDone = %v after Set, want both nil", c.addrTicker, c.addrTickerDone)
 	}
 }
+
+// newEmbeddedAliasCore builds an in-memory embedded core with the given
+// hostname and account lookup and loads it, without publishing it. The uid
+// comes from the euid seam.
+func newEmbeddedAliasCore(t *testing.T, hostname string, accountName func() (string, error), logger *slog.Logger) *core {
+	t.Helper()
+	c := newCore()
+	c.mode = ModeEmbedded
+	c.logger = logger
+	c.hostname = func() (string, error) { return hostname, nil }
+	c.accountName = accountName
+	c.euid = func() int { return 4321 }
+	c.now = func() time.Time { return time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC) }
+	t.Cleanup(c.close)
+	if err := c.loadEmbedded(EmbeddedOptions{Logger: logger}); err != nil {
+		t.Fatalf("loadEmbedded() error = %v", err)
+	}
+	return c
+}
+
+// waitAliasNotification waits for one broker.alias notification and returns its
+// value.
+func waitAliasNotification(t *testing.T, ch <-chan Value) string {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v.String
+	case <-time.After(eventTimeout):
+		t.Fatal("no broker.alias notification arrived")
+		return ""
+	}
+}
+
+// waitNotificationBarrier sets another subscribed key and waits for its
+// notification. The queue is ordered, so once it arrives no notification
+// enqueued before it is still pending.
+func waitNotificationBarrier(t *testing.T) {
+	t.Helper()
+	arrived := make(chan struct{}, 1)
+	Subscribe("log.level", func(_, _ Value) { arrived <- struct{}{} })
+	if _, err := Set(Actor{}, "log.level", stringValue("debug")); err != nil {
+		t.Fatalf("Set(log.level) error = %v", err)
+	}
+	select {
+	case <-arrived:
+	case <-time.After(eventTimeout):
+		t.Fatal("the barrier notification did not arrive")
+	}
+}
+
+// TestREQEmbeddedBroker014_SetLocalFingerprintAddsSuffix checks that an
+// embedded Broker's default alias gains the fingerprint suffix, changes with a
+// new fingerprint, and notifies its broker.alias subscriber once per change.
+func TestREQEmbeddedBroker014_SetLocalFingerprintAddsSuffix(t *testing.T) {
+	logger := slog.New(&recordHandler{})
+	c := newEmbeddedAliasCore(t, "runner1", func() (string, error) { return "ci", nil }, logger)
+	installCoreForTest(t, c)
+
+	if v, err := Get("broker.alias"); err != nil || v.String != "runner1.ci" {
+		t.Fatalf("Get(broker.alias) before the fingerprint = %+v, %v; want runner1.ci", v, err)
+	}
+
+	notified := make(chan Value, 4)
+	Subscribe("broker.alias", func(_, new Value) { notified <- new })
+
+	SetLocalFingerprint([32]byte{0x3f, 0x9a, 0x2c})
+	if got := waitAliasNotification(t, notified); got != "runner1.ci-3f9a2c" {
+		t.Fatalf("first notification = %q, want runner1.ci-3f9a2c", got)
+	}
+	if v, err := Get("broker.alias"); err != nil || v.String != "runner1.ci-3f9a2c" {
+		t.Fatalf("Get(broker.alias) after the fingerprint = %+v, %v; want runner1.ci-3f9a2c", v, err)
+	}
+
+	SetLocalFingerprint([32]byte{0x3f, 0x9a, 0x2d})
+	if got := waitAliasNotification(t, notified); got != "runner1.ci-3f9a2d" {
+		t.Fatalf("second notification = %q, want runner1.ci-3f9a2d", got)
+	}
+	waitNotificationBarrier(t)
+	select {
+	case v := <-notified:
+		t.Fatalf("an unexpected extra notification arrived with %q", v.String)
+	default:
+	}
+}
+
+// TestREQEmbeddedBroker014_ExplicitAliasIsKept checks that a configured alias
+// is kept whole and notifies nobody when SetLocalFingerprint runs.
+func TestREQEmbeddedBroker014_ExplicitAliasIsKept(t *testing.T) {
+	logger := slog.New(&recordHandler{})
+	c := newEmbeddedAliasCore(t, "runner1", func() (string, error) { return "ci", nil }, logger)
+	installCoreForTest(t, c)
+
+	if _, err := Set(Actor{}, "broker.alias", stringValue("pinned")); err != nil {
+		t.Fatalf("Set(broker.alias) error = %v", err)
+	}
+	notified := make(chan Value, 1)
+	Subscribe("broker.alias", func(_, new Value) { notified <- new })
+
+	SetLocalFingerprint([32]byte{0x3f, 0x9a, 0x2c})
+	waitNotificationBarrier(t)
+	select {
+	case v := <-notified:
+		t.Fatalf("SetLocalFingerprint notified the explicit alias with %q", v.String)
+	default:
+	}
+	if v, err := Get("broker.alias"); err != nil || v.String != "pinned" {
+		t.Fatalf("Get(broker.alias) = %+v, %v; want the explicit pinned alias", v, err)
+	}
+}
+
+// TestREQEmbeddedBroker014_DefaultAliasAccountPart checks the account part of
+// the embedded default alias: the account name for root too, and the uid with
+// one Warn line when the lookup fails.
+func TestREQEmbeddedBroker014_DefaultAliasAccountPart(t *testing.T) {
+	t.Run("root uses the user form", func(t *testing.T) {
+		logger := slog.New(&recordHandler{})
+		c := newEmbeddedAliasCore(t, "runner1", func() (string, error) { return "root", nil }, logger)
+		installCoreForTest(t, c)
+
+		SetLocalFingerprint([32]byte{0x3f, 0x9a, 0x2c})
+		if v, err := Get("broker.alias"); err != nil || v.String != "runner1.root-3f9a2c" {
+			t.Fatalf("Get(broker.alias) = %+v, %v; want runner1.root-3f9a2c", v, err)
+		}
+	})
+
+	t.Run("a failed lookup uses the uid with one Warn", func(t *testing.T) {
+		h := &recordHandler{}
+		logger := slog.New(h)
+		c := newEmbeddedAliasCore(t, "runner1", func() (string, error) {
+			return "", errors.New("account database unavailable")
+		}, logger)
+		installCoreForTest(t, c)
+
+		before := len(h.snapshot())
+		SetLocalFingerprint([32]byte{0x3f, 0x9a, 0x2c})
+		want := "runner1.4321-3f9a2c"
+		if v, err := Get("broker.alias"); err != nil || v.String != want {
+			t.Fatalf("Get(broker.alias) = %+v, %v; want %s", v, err, want)
+		}
+		warns := 0
+		for _, r := range h.snapshot()[before:] {
+			if r.Level == slog.LevelWarn {
+				warns++
+			}
+		}
+		if warns != 1 {
+			t.Fatalf("Warn lines during SetLocalFingerprint = %d, want 1", warns)
+		}
+	})
+}
