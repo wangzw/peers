@@ -962,6 +962,6 @@ How a message reaches an agent not on the local host is a second extension point
 | Degraded run | Implemented | `internal/broker/run.go` (`Run`), `internal/broker/degradedstate.go` (`degradedStateFor`), `internal/broker/degradedsvc.go`, `internal/broker/listenretry.go`, `internal/broker/diagwatch.go`, `internal/broker/datafault.go` |
 | Embedded Broker startup, in-process local interface and end | Not implemented | — |
 | Persistence directory lock | Not implemented | — |
-| Removal of ephemeral peers | Not implemented | — |
-| Ephemeral mark in `ListBrokers` and `peers broker list` | Not implemented | — |
+| Removal of ephemeral peers | Implemented | `internal/broker/reachability.go` (`removalExpired`, `removalUnpaired`), `internal/broker/delivery_wire.go` (`deliveryAssembler.Assemble`), `internal/broker/peeraudit.go` (`ephemeralRemovedEvent`), `internal/broker/connect_rpc.go` (`EvPeerEphemeralRemoved`), `internal/broker/peerdeps.go` (`PairingOps`) |
+| Ephemeral mark in `ListBrokers` and `peers broker list` | Implemented | `internal/broker/peerinfo.go` (`peerBrokerInfo`), `internal/broker/listbrokers.go` (`ListBrokers`), `internal/mcpserver/handlers_brokers.go` (`brokerOut`), `internal/mcpserver/termcmd/format.go` (`WriteBrokerList`) |
 | Refusing delivery when offline | Implemented | `internal/broker/receive.go` (`handleDeliver`), `internal/broker/delivery_wire.go`, `internal/broker/status.go` (`Status`), `internal/broker/listbrokers.go` (`ListBrokers`) |
