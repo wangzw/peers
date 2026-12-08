@@ -21,7 +21,7 @@ sudo peers uninstall
 
 卸载还会删除安装脚本在安装时写入的补全文件与 man 页。
 
-命令先移除该级别的中继服务，再移除 Broker 服务。加 `--purge` 时还会删除中继的配置文件、用户及密钥文件、数据目录与中继的 drop-in 目录，中继 API 密钥在新安装后不再有效。系统级下，`--purge` 还会删除 `/var/lib/peers-relay/`，Linux 上还有 `/run/peers-relay/`，macOS 上还有 `/var/log/peers-relay/`，并在中继账户和组由本次安装创建时一并删除它们，输出 `removed account peers-relay` 与 `removed group peers-relay`；安装之前就存在的账户和组会保留。不加 `--purge` 时，中继的这些文件全部保留。
+命令先移除该级别的中继服务，再移除 Broker 服务。加 `--purge` 时还会删除中继的配置文件、用户及密钥文件、数据目录与中继的 drop-in 目录，中继 API 密钥在新安装后不再有效。`relay.data_dir` 指定在 purge 删除路径之外的数据目录会保留，命令打印 `kept the relay data directory <dir>: relay.data_dir in <config file> names it, and --purge removes only <default data dir>`；位于这些路径之内的目录（例如系统级 `/etc/peers` 下、用户级 `~/.peers` 下的目录）会随它们一起删除。系统级下，`--purge` 还会删除 `/var/lib/peers-relay/`，Linux 上还有 `/run/peers-relay/`，macOS 上还有 `/var/log/peers-relay/`，并在中继账户和组由本次安装创建时一并删除它们，输出 `removed account peers-relay` 与 `removed group peers-relay`；安装之前就存在的账户和组会保留。不加 `--purge` 时，中继的这些文件全部保留。
 
 ## 保留还是删除数据
 

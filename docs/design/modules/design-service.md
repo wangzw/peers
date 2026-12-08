@@ -215,7 +215,7 @@ Every path below is fixed and read by other components: the install script reads
 | Broker configuration, data, audit log | `~/.peers/config.yaml`, `~/.peers/` | `/etc/peers/config.yaml`, `/var/lib/peers/`, `/var/log/peers/audit.log` |
 | Relay configuration file | `~/.peers/relay.yaml`, the account's, mode `0600` | `/etc/peers/relay.yaml`, root and the relay group, mode `0640` |
 | Relay users and keys file | `~/.peers/relay-users.yaml`, the account's, mode `0600` | `/etc/peers/relay-users.yaml`, root and the relay group, mode `0640` |
-| Relay data directory | `~/.peers/relay/`, mode `0700` | `/var/lib/peers-relay/`, the relay account, mode `0700` |
+| Relay data directory | `~/.peers/relay/`, or the directory `relay.data_dir` names, which the installation does not create, mode `0700` | `/var/lib/peers-relay/`, or the directory `relay.data_dir` names, which the installation does not create, the relay account, mode `0700` |
 | Relay runtime files | `relay.lock`, `relay-status.json` in the account's runtime directory | `/run/peers-relay/` on Linux, `/var/lib/peers-relay/run/` on macOS, the relay account, mode `0700` for the directory and `0600` for the files |
 | Relay account record | none | `/var/lib/peers/relay-account`, root, mode `0600` |
 | Runtime files | `broker.sock`, `broker.lock`, `update.lock` in the account's runtime directory | the same names in `/run/peers/` (macOS `/var/run/peers/`) |
@@ -247,7 +247,7 @@ Start commands carry no level parameter (`REQ-broker-config-120`):
 
 The system-level relay's definitions start it as the relay account and never as root (`REQ-broker-config-089`): the Linux unit sets `User=` and `Group=` and grants no capability but `CAP_NET_BIND_SERVICE`, so the relay can bind a port below 1024 and holds nothing else; the plist names the same account and group. The relay holds no capability on macOS either; that system lets an unprivileged process bind a port below 1024 on any address.
 
-The system relay unit runs the process as the relay account (`REQ-broker-config-089`) while confining it: the file system is read-only except the relay's data directory and the runtime directory, and the capability set holds only `CAP_NET_BIND_SERVICE`, which binds a port below 1024. The Broker's system unit carries no such confinement and sets no `MemoryMax`, since its memory grows with the accounts it serves and is bounded inside the process. launchd has no per-service equivalent of a cgroup limit, and its `NumberOfProcesses` counts per user id, so no plist limits processes.
+The system relay unit runs the process as the relay account (`REQ-broker-config-089`) while confining it: the file system is read-only except the relay's data directory and the runtime directory, and the capability set holds only `CAP_NET_BIND_SERVICE`, which binds a port below 1024. The unit adds only the default data directory, `/var/lib/peers-relay`, to its writable paths: a data directory `relay.data_dir` names elsewhere is read-only to the relay until a drop-in under `/etc/systemd/system/peers-relay.service.d/` adds `ReadWritePaths=<dir>`, and it must not lie under `/home`, `/root` or `/run/user`, which `ProtectHome=yes` hides; a container without systemd needs nothing. The Broker's system unit carries no such confinement and sets no `MemoryMax`, since its memory grows with the accounts it serves and is bounded inside the process. launchd has no per-service equivalent of a cgroup limit, and its `NumberOfProcesses` counts per user id, so no plist limits processes.
 
 ### State at a Glance
 
@@ -448,6 +448,7 @@ Text taken from the record and the reader's error are printed with the rule `ref
 |---|---|---|---|---|
 | Configuration, relay configuration, users and keys | in `~/.peers/` | `/etc/peers/` | in `~/.peers/` | `/etc/peers/` |
 | Data, audit log, relay data, chat sessions | `~/.peers/` | `/var/lib/peers/`, `/var/lib/peers-relay/`, `/run/peers-relay/`, `/var/log/peers/audit.log` | `~/.peers/` | `/var/lib/peers/`, `/var/lib/peers-relay/`, `/var/log/peers/audit.log` |
+| Relay data directory elsewhere | a directory `relay.data_dir` names outside the paths above is kept, with `kept the relay data directory <dir>: relay.data_dir in <config file> names it, and --purge removes only <default data dir>` | the same | the same | the same |
 | Run logs | journal | journal | `~/Library/Logs/peers/` | `/var/log/peers/`, `/var/log/peers-relay/` |
 | Drop-in directories | `peers.service.d/`, `peers-relay.service.d/` beside the units | the same | none | none |
 | Admin group | none | by the rule above | none | by the rule above |

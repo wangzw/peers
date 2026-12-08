@@ -68,19 +68,19 @@ The relay service keeps its own files, with no path shared with the Broker servi
 |---|---|---|---|
 | Configuration file | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | The account that runs the user-level relay, with `0600`; at system level root with group `peers-relay`, with `0640`. |
 | Users and keys file | `~/.peers/relay-users.yaml` | `/etc/peers/relay-users.yaml` | As the configuration file. |
-| Data directory | `~/.peers/relay/` | `/var/lib/peers-relay/` | The account that runs the user-level relay, and the relay account at the system level; `0700`. |
+| Data directory | `~/.peers/relay/`, or the directory `relay.data_dir` names | `/var/lib/peers-relay/`, or the directory `relay.data_dir` names | The account that runs the user-level relay, and the relay account at the system level; `0700`. |
 | Generated certificate | `<data dir>/tls/cert.pem` | `<data dir>/tls/cert.pem` | The relay's account; `0600`; `self_signed` mode only. |
 | Generated private key | `<data dir>/tls/key.pem` | `<data dir>/tls/key.pem` | The relay's account; `0600`; `self_signed` mode only. |
 | Dialer tag key | `<data dir>/dialer-tag.key` | `<data dir>/dialer-tag.key` | The relay's account; `0600`; 32 bytes. |
-| Usage file | `~/.peers/relay/usage.json` | `/var/lib/peers-relay/usage.json` | The relay's account; `0600`. |
-| Usage file backup | `~/.peers/relay/usage.json.bak` | `/var/lib/peers-relay/usage.json.bak` | As the usage file. |
-| Set-aside usage file | `~/.peers/relay/usage.json.unreadable-<UTC time>` | `/var/lib/peers-relay/usage.json.unreadable-<UTC time>` | As the usage file. |
+| Usage file | `<data dir>/usage.json` | `<data dir>/usage.json` | The relay's account; `0600`. |
+| Usage file backup | `<data dir>/usage.json.bak` | `<data dir>/usage.json.bak` | As the usage file. |
+| Set-aside usage file | `<data dir>/usage.json.unreadable-<UTC time>` | `<data dir>/usage.json.unreadable-<UTC time>` | As the usage file. |
 | Lock file | `<runtime dir>/relay.lock` | `/run/peers-relay/relay.lock` on Linux, `/var/lib/peers-relay/run/relay.lock` on macOS | The account that runs the user-level relay, and the relay account at the system level; `0600`. |
 | Status record file | `<runtime dir>/relay-status.json` | `/run/peers-relay/relay-status.json` on Linux, `/var/lib/peers-relay/run/relay-status.json` on macOS | The account that runs the user-level relay, and the relay account at the system level; `0600`. |
 | Relay account record | - | `/var/lib/peers/relay-account` | root; `0600`. |
 | Run log (macOS) | `~/Library/Logs/peers/relay.log` | `/var/log/peers-relay/relay.log` | The account that runs the user-level relay, and the relay account at the system level; `0600`, in `/var/log/peers-relay/` (relay account, `0700`). |
 
-`<runtime dir>` is the account's runtime directory as the Broker resolves it: `/tmp/peers-<uid>` or the fallback directory described above. Installing the relay service creates only the relay group, and the admin group gets no access to the relay's files. The data directory is the service's own: it holds the certificate and key the relay generates in `self_signed` mode and the secret from which it computes dialer tags; `peers uninstall --purge` removes it with its data. Removing `dialer-tag.key` makes the relay compute different dialer tags, so a target Broker sees every dialer as a new one until it learns the new tags.
+`<runtime dir>` is the account's runtime directory as the Broker resolves it: `/tmp/peers-<uid>` or the fallback directory described above. Installing the relay service creates only the relay group, and the admin group gets no access to the relay's files. The data directory is the service's own: it holds the certificate and key the relay generates in `self_signed` mode and the secret from which it computes dialer tags; `peers uninstall --purge` removes it with its data; a directory that `relay.data_dir` names outside the paths the purge removes is kept, and the purge names it. Removing `dialer-tag.key` makes the relay compute different dialer tags, so a target Broker sees every dialer as a new one until it learns the new tags.
 
 The lock file allows one relay at a level to run; the running relay holds it and leaves it in place when it exits.
 

@@ -68,19 +68,19 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 |---|---|---|---|
 | 配置文件 | `~/.peers/relay.yaml` | `/etc/peers/relay.yaml` | 运行用户级中继的账户，`0600`；系统级为 root，属组 `peers-relay`，`0640`。 |
 | 用户与密钥文件 | `~/.peers/relay-users.yaml` | `/etc/peers/relay-users.yaml` | 同配置文件。 |
-| 数据目录 | `~/.peers/relay/` | `/var/lib/peers-relay/` | 用户级为运行中继的账户，系统级为中继账户；`0700`。 |
+| 数据目录 | `~/.peers/relay/`，或 `relay.data_dir` 指定的目录 | `/var/lib/peers-relay/`，或 `relay.data_dir` 指定的目录 | 用户级为运行中继的账户，系统级为中继账户；`0700`。 |
 | 生成的证书 | `<data dir>/tls/cert.pem` | `<data dir>/tls/cert.pem` | 中继的账户；`0600`；仅 `self_signed` 模式。 |
 | 生成的私钥 | `<data dir>/tls/key.pem` | `<data dir>/tls/key.pem` | 中继的账户；`0600`；仅 `self_signed` 模式。 |
 | 拨号方标签密钥 | `<data dir>/dialer-tag.key` | `<data dir>/dialer-tag.key` | 中继的账户；`0600`；32 字节。 |
-| 用量文件 | `~/.peers/relay/usage.json` | `/var/lib/peers-relay/usage.json` | 中继的账户；`0600`。 |
-| 用量文件备份 | `~/.peers/relay/usage.json.bak` | `/var/lib/peers-relay/usage.json.bak` | 同用量文件。 |
-| 另存的用量文件 | `~/.peers/relay/usage.json.unreadable-<UTC 时间>` | `/var/lib/peers-relay/usage.json.unreadable-<UTC 时间>` | 同用量文件。 |
+| 用量文件 | `<data dir>/usage.json` | `<data dir>/usage.json` | 中继的账户；`0600`。 |
+| 用量文件备份 | `<data dir>/usage.json.bak` | `<data dir>/usage.json.bak` | 同用量文件。 |
+| 另存的用量文件 | `<data dir>/usage.json.unreadable-<UTC 时间>` | `<data dir>/usage.json.unreadable-<UTC 时间>` | 同用量文件。 |
 | 锁文件 | `<runtime dir>/relay.lock` | Linux 上为 `/run/peers-relay/relay.lock`，macOS 上为 `/var/lib/peers-relay/run/relay.lock` | 用户级为运行中继的账户，系统级为中继账户；`0600`。 |
 | 状态记录文件 | `<runtime dir>/relay-status.json` | Linux 上为 `/run/peers-relay/relay-status.json`，macOS 上为 `/var/lib/peers-relay/run/relay-status.json` | 用户级为运行中继的账户，系统级为中继账户；`0600`。 |
 | 中继账户记录 | - | `/var/lib/peers/relay-account` | root；`0600`。 |
 | 运行日志（macOS） | `~/Library/Logs/peers/relay.log` | `/var/log/peers-relay/relay.log` | 用户级为运行中继的账户，系统级为中继账户；`0600`，位于 `/var/log/peers-relay/`（中继账户，`0700`）。 |
 
-`<runtime dir>` 是 Broker 为账户解析出的运行时目录：`/tmp/peers-<uid>`，或上文的后备目录。安装中继服务只创建中继组，管理组不能访问中继的文件。数据目录属于这个服务自己：它存放中继在 `self_signed` 模式下生成的证书与私钥，以及中继计算拨号方标签所用的密钥；`peers uninstall --purge` 会连同数据一起删除它。删除 `dialer-tag.key` 后中继会算出不同的拨号方标签，目标 Broker 会把每个拨号方都当成新的，直到它获知新的标签。
+`<runtime dir>` 是 Broker 为账户解析出的运行时目录：`/tmp/peers-<uid>`，或上文的后备目录。安装中继服务只创建中继组，管理组不能访问中继的文件。数据目录属于这个服务自己：它存放中继在 `self_signed` 模式下生成的证书与私钥，以及中继计算拨号方标签所用的密钥；`peers uninstall --purge` 会连同数据一起删除它；`relay.data_dir` 指定在 purge 删除路径之外的数据目录会保留，命令会说明。删除 `dialer-tag.key` 后中继会算出不同的拨号方标签，目标 Broker 会把每个拨号方都当成新的，直到它获知新的标签。
 
 锁文件保证同一级别只有一个中继运行；运行中的中继持有它，退出时把它留在原处。
 
