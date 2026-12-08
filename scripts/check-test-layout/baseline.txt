@@ -205,5 +205,4 @@ pkg/relay/shutdown_test.go
 pkg/relay/supersession_chain_testenv_test.go
 pkg/relay/wsconn_close_test.go
 scripts/installscript/install_test.go
-scripts/release-check/reference_page_packages_test.go
 scripts/remoteinstall/remote_install_test.go
