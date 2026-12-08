@@ -142,9 +142,9 @@ func TestREQUpdate003_SessionHintOncePerSession(t *testing.T) {
 
 	a := syscontainer.NewSession(t, "peer", "hint-a")
 	updateWaitAgentListed(t, "hint-a", exe)
-	first, isError := a.Call(t, "list_agents", nil)
+	first, isError := a.Call(t, "list_brokers", nil)
 	if isError {
-		t.Fatalf("the first list_agents of session hint-a failed: %s", first)
+		t.Fatalf("the first list_brokers of session hint-a failed: %s", first)
 	}
 	if !strings.Contains(first, hint) {
 		t.Fatalf("the first tool result does not carry the update hint %q:\n%s", hint, first)
@@ -154,9 +154,9 @@ func TestREQUpdate003_SessionHintOncePerSession(t *testing.T) {
 			t.Fatalf("the update hint names the tool %q, want only the terminal command:\n%s", forbidden, first)
 		}
 	}
-	second, isError := a.Call(t, "list_agents", nil)
+	second, isError := a.Call(t, "list_brokers", nil)
 	if isError {
-		t.Fatalf("the second list_agents of session hint-a failed: %s", second)
+		t.Fatalf("the second list_brokers of session hint-a failed: %s", second)
 	}
 	if strings.Contains(second, hint) {
 		t.Fatalf("the second tool result of session hint-a repeats the update hint:\n%s", second)
@@ -164,9 +164,9 @@ func TestREQUpdate003_SessionHintOncePerSession(t *testing.T) {
 
 	b := syscontainer.NewSession(t, "peer", "hint-b")
 	updateWaitAgentListed(t, "hint-b", exe)
-	firstB, isError := b.Call(t, "list_agents", nil)
+	firstB, isError := b.Call(t, "list_brokers", nil)
 	if isError {
-		t.Fatalf("the first list_agents of session hint-b failed: %s", firstB)
+		t.Fatalf("the first list_brokers of session hint-b failed: %s", firstB)
 	}
 	if !strings.Contains(firstB, hint) {
 		t.Fatalf("the first tool result of a new session does not carry the update hint %q:\n%s", hint, firstB)
