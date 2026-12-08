@@ -19,6 +19,10 @@ import (
 
 const earlierReleaseRelayText = "the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again"
 
+// relayOutcomeBound is how long add and change wait for a relay entry's outcome
+// after the Broker adopted the change.
+const relayOutcomeBound = 60 * time.Second
+
 // relayTarget is the Broker and configuration file a relay entry command acts
 // on.
 type relayTarget struct {
@@ -338,9 +342,10 @@ func (a *app) finishRelayChange(ctx context.Context, target relayTarget, digest,
 		return err
 	}
 	if err := a.waitRelayAdoption(ctx, digest); err != nil {
-		if ctx.Err() == nil {
-			_, _ = fmt.Fprintln(a.stdout, err.Error())
+		if errors.Is(err, errRelayWaitInterrupted) {
+			return err
 		}
+		_, _ = fmt.Fprintln(a.stdout, err.Error())
 		return &exitError{code: exitFailure}
 	}
 	if verb == "remove" {
@@ -353,12 +358,16 @@ func (a *app) finishRelayChange(ctx context.Context, target relayTarget, digest,
 	return a.waitRelayOutcome(ctx, name, address)
 }
 
+// errRelayWaitInterrupted is the interruption error; the command path app.run
+// prefixes names the command and the change stays in the file.
+var errRelayWaitInterrupted = errors.New("interrupted while waiting for the Broker; the change stays in the file, and peers service status shows the outcome")
+
 func (a *app) waitRelayAdoption(ctx context.Context, digest string) error {
 	now, sleep := a.relayClock()
 	deadline := now().Add(10 * time.Second)
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return errRelayWaitInterrupted
 		}
 		if !now().Before(deadline) {
 			return errors.New("the running Broker has not adopted the change within 10 seconds; its run log gives the reason")
@@ -370,34 +379,44 @@ func (a *app) waitRelayAdoption(ctx context.Context, digest string) error {
 	}
 }
 
+// waitRelayOutcome reads Status for an entry set to register until the outcome
+// is known or the bound passes. It keeps waiting while the state is registering,
+// whatever its detail, and ends early when the Broker's next attempt is not due
+// within the bound. It says once, on standard error, that an attempt failed and
+// that it waits for the next attempt.
 func (a *app) waitRelayOutcome(ctx context.Context, name, address string) error {
 	now, sleep := a.relayClock()
-	deadline := now().Add(30 * time.Second)
+	deadline := now().Add(relayOutcomeBound)
+	detail := ""
+	notified := false
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return errRelayWaitInterrupted
 		}
 		if !now().Before(deadline) {
-			if _, err := fmt.Fprintf(a.stdout, "relay %s is still registering; peers service status shows the outcome\n", name); err != nil {
-				return err
-			}
-			return &exitError{code: exitFailure}
+			return a.printRelayOutcomeTimeout(name, detail)
 		}
 		if status, err := a.relayStatusBefore(ctx, deadline); err == nil {
 			if entry := relayStatusNamed(status.Relays, name, address); entry != nil {
-				if entry.State == "registered" {
+				detail = entry.Detail
+				switch entry.State {
+				case "registered":
 					_, err := fmt.Fprintf(a.stdout, "The Broker adopted it; relay %s is registered.\n", name)
 					return err
-				}
-				if entry.State == "registration failed" || entry.Detail != "" {
-					detail := entry.Detail
-					if detail == "" {
-						detail = "-"
+				case "registration failed":
+					return a.printRelayFailure(name, entry)
+				case "registering":
+					if relayWaitEndsEarly(entry, deadline) {
+						return a.printRelayOutcomeTimeout(name, detail)
 					}
-					if _, err := fmt.Fprintf(a.stdout, "The Broker adopted it; relay %s is %s: %s.\n", name, entry.State, detail); err != nil {
-						return err
+					if !notified && detail != "" {
+						if _, err := fmt.Fprintf(a.stderr, "An attempt to register at relay %s failed: %s; waiting for the next attempt.\n", name, detail); err != nil {
+							return err
+						}
+						notified = true
 					}
-					return &exitError{code: exitFailure}
+				default:
+					return a.printRelayFailure(name, entry)
 				}
 			}
 		}
@@ -405,25 +424,54 @@ func (a *app) waitRelayOutcome(ctx context.Context, name, address string) error 
 	}
 }
 
-// waitRelayRegistrationOff reads Status for an entry with registration off at
-// most 30 more seconds, until the relay reports the entry's relay user or a
-// detail. The detail decides when one status shows both.
+// printRelayOutcomeTimeout prints the pending timeout line and returns the
+// failure: the detailed line when detail is known, the short line otherwise.
+func (a *app) printRelayOutcomeTimeout(name, detail string) error {
+	var line string
+	if detail != "" {
+		line = fmt.Sprintf("The Broker adopted it; relay %s is registering: %s; the Broker keeps trying, and peers service status shows the outcome.\n", name, detail)
+	} else {
+		line = fmt.Sprintf("relay %s is still registering; the Broker keeps trying, and peers service status shows the outcome\n", name)
+	}
+	if _, err := fmt.Fprint(a.stdout, line); err != nil {
+		return err
+	}
+	return &exitError{code: exitFailure}
+}
+
+// printRelayFailure prints the final state line and returns the failure, with
+// "-" as the detail when the Broker gives none.
+func (a *app) printRelayFailure(name string, entry *termcmd.RelayEntryStatus) error {
+	detail := entry.Detail
+	if detail == "" {
+		detail = "-"
+	}
+	if _, err := fmt.Fprintf(a.stdout, "The Broker adopted it; relay %s is %s: %s.\n", name, entry.State, detail); err != nil {
+		return err
+	}
+	return &exitError{code: exitFailure}
+}
+
+// waitRelayRegistrationOff reads Status for an entry with registration off until
+// the relay reports the entry's relay user, the Broker stops using the relay, or
+// the bound passes. A dial failure or a dial wait in the detail no longer ends
+// the wait; the Broker's next attempt time says when it is still trying. It says
+// once, on standard error, that an attempt failed and when the next attempt is
+// due.
 func (a *app) waitRelayRegistrationOff(ctx context.Context, name, address string) error {
 	now, sleep := a.relayClock()
-	deadline := now().Add(30 * time.Second)
+	deadline := now().Add(relayOutcomeBound)
+	notified := false
 	for {
 		if err := ctx.Err(); err != nil {
-			return err
+			return errRelayWaitInterrupted
 		}
 		if !now().Before(deadline) {
-			if _, err := fmt.Fprintf(a.stdout, "relay %s has not yet confirmed its key; peers service status shows the outcome\n", name); err != nil {
-				return err
-			}
-			return &exitError{code: exitFailure}
+			return a.printRelayRegistrationOffTimeout(name)
 		}
 		if status, err := a.relayStatusBefore(ctx, deadline); err == nil {
 			if entry := relayStatusNamed(status.Relays, name, address); entry != nil {
-				if entry.Detail != "" {
+				if entry.Stopped {
 					if _, err := fmt.Fprintf(a.stdout, "The Broker adopted it; relay %s is registration off: %s.\n", name, entry.Detail); err != nil {
 						return err
 					}
@@ -433,10 +481,35 @@ func (a *app) waitRelayRegistrationOff(ctx context.Context, name, address string
 					_, err := fmt.Fprintf(a.stdout, "The Broker adopted it; relay %s is registration off and the relay accepted its key.\n", name)
 					return err
 				}
+				if relayWaitEndsEarly(entry, deadline) {
+					return a.printRelayRegistrationOffTimeout(name)
+				}
+				if !notified && !entry.WaitingUntil.IsZero() {
+					if _, err := fmt.Fprintf(a.stderr, "An attempt to confirm the key at relay %s failed; waiting for the next attempt at %s.\n", name, entry.WaitingUntil.UTC().Format(time.RFC3339)); err != nil {
+						return err
+					}
+					notified = true
+				}
 			}
 		}
 		sleep(time.Second)
 	}
+}
+
+// printRelayRegistrationOffTimeout prints the pending line of an entry with
+// registration off and returns the failure.
+func (a *app) printRelayRegistrationOffTimeout(name string) error {
+	if _, err := fmt.Fprintf(a.stdout, "relay %s has not yet confirmed its key; the Broker keeps trying, and peers service status shows the outcome\n", name); err != nil {
+		return err
+	}
+	return &exitError{code: exitFailure}
+}
+
+// relayWaitEndsEarly reports whether the Broker's next attempt is at or after
+// the deadline, so no bound the command waits through can cover the wait. A
+// waiting_until in the past means an attempt is running.
+func relayWaitEndsEarly(entry *termcmd.RelayEntryStatus, deadline time.Time) bool {
+	return !entry.WaitingUntil.IsZero() && !entry.WaitingUntil.Before(deadline)
 }
 
 // relayStatusBefore asks the Broker for its status with the wait's own deadline
