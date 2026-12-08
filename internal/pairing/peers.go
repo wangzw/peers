@@ -109,7 +109,7 @@ type peerTable struct {
 	ops   fileOps
 	peers map[Fingerprint]*peerEntry
 	// afterRemove is nil in production; tests set it to interleave an update
-	// between Unpair's removal and its link-drop decision.
+	// between a removal and the link-drop decision that follows it.
 	afterRemove func()
 }
 
@@ -352,6 +352,20 @@ func (p *Pairing) Role(fp Fingerprint) Role {
 	return p.peers.role(fp)
 }
 
+// Peer returns a copy of the committed entry for fp; ok is false when fp is not
+// a committed peer. It takes the peer-table lock and calls nothing outside
+// pairing while holding it. A zero Pairing has no peers.
+func (p *Pairing) Peer(fp Fingerprint) (peer Peer, ok bool) {
+	if p == nil || p.peers == nil {
+		return Peer{}, false
+	}
+	entry, ok := p.peers.get(fp)
+	if !ok {
+		return Peer{}, false
+	}
+	return entry.toPeer(), true
+}
+
 // Peers returns a copy of every peer entry, sorted by display alias and then
 // fingerprint. A zero Pairing returns an empty, non-nil slice.
 func (p *Pairing) Peers() []Peer {
@@ -385,6 +399,44 @@ func (p *Pairing) Unpair(fp Fingerprint) error {
 		p.transport.Drop(fp)
 	}
 	return nil
+}
+
+// RemoveEphemeral removes the entry for fp only while it is still the ephemeral
+// entry committed at pairedAt, drops its link through Transport.Drop after
+// releasing the peer table's lock, writes no file, and reports whether it
+// removed an entry. As Unpair does, the drop is skipped when a re-pairing
+// committed in between, so the new link survives.
+func (p *Pairing) RemoveEphemeral(fp Fingerprint, pairedAt time.Time) bool {
+	if p == nil || p.peers == nil {
+		return false
+	}
+	removed, ok := p.peers.removeEphemeral(fp, pairedAt)
+	if !ok {
+		return false
+	}
+	if p.peers.afterRemove != nil {
+		p.peers.afterRemove()
+	}
+	if p.transport != nil && !p.peers.entrySuperseded(fp, removed) {
+		p.transport.Drop(fp)
+	}
+	return true
+}
+
+// removeEphemeral removes fp only while it is still the ephemeral entry committed
+// at pairedAt and returns the removed entry. It changes memory alone and writes
+// no file.
+func (t *peerTable) removeEphemeral(fp Fingerprint, pairedAt time.Time) (*peerEntry, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.peers[fp]
+	if !ok || !e.ephemeral || !e.pairedAt.Equal(pairedAt) {
+		return nil, false
+	}
+	next := clonePeerMap(t.peers)
+	delete(next, fp)
+	t.peers = next
+	return e, true
 }
 
 // ObserveAlias records the peer's current self-reported alias, normalized. The

@@ -972,6 +972,234 @@ func TestZeroPairingAnswersEmpty(t *testing.T) {
 	}
 }
 
+// TestPeerReturnsCopyAndUnknown checks that Peer returns a copy of the committed
+// entry and reports an unknown fingerprint as not a peer.
+func TestPeerReturnsCopyAndUnknown(t *testing.T) {
+	t.Parallel()
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
+	entry.acceptor = []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "192.0.2.10:17443"}}
+	mustPut(t, table, entry)
+
+	p := &Pairing{peers: table}
+	peer, ok := p.Peer(fp)
+	if !ok {
+		t.Fatalf("Peer(%s) reported not a peer", fingerprintHex(fp))
+	}
+	if peer.Fingerprint != fp || peer.Alias != "hostA" || peer.Role != RoleDialer {
+		t.Fatalf("Peer = %+v, want the committed entry", peer)
+	}
+	if !peer.PairedAt.Equal(entry.pairedAt) {
+		t.Fatalf("PairedAt = %v, want %v", peer.PairedAt, entry.pairedAt)
+	}
+	peer.Candidates[0].Addr = "tampered:1"
+	peer.PublicKey[0] ^= 0xff
+	got, _ := table.get(fp)
+	if got.acceptor[0].Addr == "tampered:1" {
+		t.Fatal("Peer shares the candidate buffer with the table")
+	}
+	if got.publicKey[0] == peer.PublicKey[0] {
+		t.Fatal("Peer shares the public key buffer with the table")
+	}
+
+	unknown, _ := peerTestKey(t)
+	if _, ok := p.Peer(unknown); ok {
+		t.Fatal("Peer reports an unknown fingerprint as a peer")
+	}
+	var zero Pairing
+	if _, ok := zero.Peer(fp); ok {
+		t.Fatal("Peer on a zero Pairing reports a peer")
+	}
+}
+
+// TestRemoveEphemeralRemovesEntryAndDropsLink checks that RemoveEphemeral removes
+// the ephemeral entry committed at pairedAt, calls Drop once, and writes no file.
+func TestRemoveEphemeralRemovesEntryAndDropsLink(t *testing.T) {
+	t.Parallel()
+	table, _, ops := newCountingPeerTable(t)
+	fp, pub := peerTestKey(t)
+	entry := peerTestEntry(fp, pub, "hostE", RoleDialer)
+	entry.ephemeral = true
+	mustPut(t, table, entry)
+
+	transport := &peerTestTransport{}
+	p := &Pairing{peers: table, transport: transport}
+	base := ops.count()
+	if !p.RemoveEphemeral(fp, entry.pairedAt) {
+		t.Fatal("RemoveEphemeral returned false for the ephemeral entry")
+	}
+	if got := ops.count(); got != base {
+		t.Fatalf("RemoveEphemeral wrote peers.json %d times, want none", got-base)
+	}
+	if p.IsPeer(fp) {
+		t.Fatal("the ephemeral entry remains after RemoveEphemeral")
+	}
+	if got := transport.dropped(); len(got) != 1 || got[0] != fp {
+		t.Fatalf("Drop calls = %v, want one for %s", got, fingerprintHex(fp))
+	}
+}
+
+// TestRemoveEphemeralSkipsDropWhenRepairReplacesEntry checks that a re-pairing
+// committed between the removal and the drop keeps its link.
+func TestRemoveEphemeralSkipsDropWhenRepairReplacesEntry(t *testing.T) {
+	t.Parallel()
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	entry := peerTestEntry(fp, pub, "old", RoleDialer)
+	entry.ephemeral = true
+	mustPut(t, table, entry)
+
+	transport := &peerTestTransport{}
+	p := &Pairing{peers: table, transport: transport}
+
+	var repairErr error
+	table.afterRemove = func() {
+		_, repairErr = table.put(peerTestEntry(fp, pub, "new", RoleDialer))
+	}
+	if !p.RemoveEphemeral(fp, entry.pairedAt) {
+		t.Fatal("RemoveEphemeral returned false for the ephemeral entry")
+	}
+	if repairErr != nil {
+		t.Fatalf("re-pairing commit: %v", repairErr)
+	}
+	if got := transport.dropped(); len(got) != 0 {
+		t.Fatalf("Drop called for a superseded entry: %v", got)
+	}
+	if !p.IsPeer(fp) {
+		t.Fatal("the re-paired entry was removed")
+	}
+	if got, ok := p.Alias(fp); !ok || got != "new" {
+		t.Fatalf("alias = %q, %v, want new, true", got, ok)
+	}
+}
+
+// TestRemoveEphemeralIgnoresOtherEntries checks that RemoveEphemeral returns
+// false, calls no Drop and changes nothing for an unknown fingerprint, a
+// persisted entry, a persisted entry replaced at a different pairedAt, and an
+// ephemeral entry with a different pairedAt.
+func TestRemoveEphemeralIgnoresOtherEntries(t *testing.T) {
+	t.Parallel()
+	pairedAt := time.Date(2026, 11, 18, 12, 0, 0, 123456789, time.UTC)
+	later := pairedAt.Add(time.Hour)
+
+	cases := []struct {
+		name      string
+		ephemeral bool
+		entryAt   time.Time
+		queryAt   time.Time
+	}{
+		{name: "persisted entry", entryAt: pairedAt, queryAt: pairedAt},
+		{name: "persisted entry replaced at a different pairedAt", entryAt: later, queryAt: pairedAt},
+		{name: "ephemeral entry with a different pairedAt", ephemeral: true, entryAt: later, queryAt: pairedAt},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			table, _, ops := newCountingPeerTable(t)
+			fp, pub := peerTestKey(t)
+			entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
+			entry.pairedAt = tc.entryAt
+			entry.ephemeral = tc.ephemeral
+			mustPut(t, table, entry)
+
+			transport := &peerTestTransport{}
+			p := &Pairing{peers: table, transport: transport}
+			base := ops.count()
+			if p.RemoveEphemeral(fp, tc.queryAt) {
+				t.Fatal("RemoveEphemeral returned true, want false")
+			}
+			if got := ops.count(); got != base {
+				t.Fatalf("RemoveEphemeral wrote peers.json %d times, want none", got-base)
+			}
+			if got := transport.dropped(); len(got) != 0 {
+				t.Fatalf("Drop calls = %v, want none", got)
+			}
+			if !p.IsPeer(fp) {
+				t.Fatal("the entry was removed, want it kept")
+			}
+		})
+	}
+
+	t.Run("unknown fingerprint", func(t *testing.T) {
+		t.Parallel()
+		table, _, ops := newCountingPeerTable(t)
+		fp, pub := peerTestKey(t)
+		entry := peerTestEntry(fp, pub, "hostE", RoleDialer)
+		entry.ephemeral = true
+		mustPut(t, table, entry)
+
+		unknown, _ := peerTestKey(t)
+		transport := &peerTestTransport{}
+		p := &Pairing{peers: table, transport: transport}
+		base := ops.count()
+		if p.RemoveEphemeral(unknown, entry.pairedAt) {
+			t.Fatal("RemoveEphemeral removed an unknown fingerprint")
+		}
+		if got := ops.count(); got != base {
+			t.Fatalf("RemoveEphemeral wrote peers.json %d times, want none", got-base)
+		}
+		if got := transport.dropped(); len(got) != 0 {
+			t.Fatalf("Drop calls = %v, want none", got)
+		}
+		if !p.IsPeer(fp) {
+			t.Fatal("RemoveEphemeral changed an unrelated entry")
+		}
+	})
+}
+
+// TestRemoveEphemeralDropAfterLock checks that Drop runs after the peer table's
+// lock is released: a transport whose Drop queries the table does not deadlock.
+func TestRemoveEphemeralDropAfterLock(t *testing.T) {
+	t.Parallel()
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	entry := peerTestEntry(fp, pub, "hostE", RoleDialer)
+	entry.ephemeral = true
+	mustPut(t, table, entry)
+
+	probe := &lockProbeTransport{pairing: &Pairing{peers: table}, dropped: make(chan Fingerprint, 1)}
+	probe.pairing.transport = probe
+	p := probe.pairing
+
+	removed := make(chan bool, 1)
+	go func() {
+		removed <- p.RemoveEphemeral(fp, entry.pairedAt)
+	}()
+	select {
+	case ok := <-removed:
+		if !ok {
+			t.Fatal("RemoveEphemeral returned false for the ephemeral entry")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RemoveEphemeral deadlocked: Drop runs under the peer table's lock")
+	}
+	select {
+	case got := <-probe.dropped:
+		if got != fp {
+			t.Fatalf("Drop called for %s, want %s", fingerprintHex(got), fingerprintHex(fp))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Drop was not called")
+	}
+}
+
+// lockProbeTransport queries the peer table from Drop, which would deadlock if
+// Drop ran while the peer table's lock were held.
+type lockProbeTransport struct {
+	pairing *Pairing
+	dropped chan Fingerprint
+}
+
+func (t *lockProbeTransport) PairDial(context.Context, string, []Fingerprint, func(PairConn) error) error {
+	return errors.New("lockProbeTransport: unexpected PairDial")
+}
+
+func (t *lockProbeTransport) Drop(fp Fingerprint) {
+	t.pairing.IsPeer(fp)
+	t.dropped <- fp
+}
+
 // TestUnpairSnapshotsAliasBeforeRemoval checks that Alias reports the alias
 // before Unpair and none after.
 func TestUnpairSnapshotsAliasBeforeRemoval(t *testing.T) {
