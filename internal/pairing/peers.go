@@ -501,13 +501,19 @@ func (t *peerTable) replaceLocked(fp Fingerprint, next *peerEntry) error {
 	return nil
 }
 
-// writeLocked requires t.mu to be held.
+// writeLocked requires t.mu to be held. It writes the table only when what
+// peers.json holds changes, so a modification that touches only ephemeral
+// entries updates memory alone.
 func (t *peerTable) writeLocked(next map[Fingerprint]*peerEntry) error {
 	data, err := marshalPeers(next)
 	if err != nil {
 		return fmt.Errorf("%w: encode peer table: %v", ErrStore, err)
 	}
-	if err := atomicWrite(t.ops, t.path, data, peersFileMode); err != nil {
+	prev, err := marshalPeers(t.peers)
+	if err != nil {
+		return fmt.Errorf("%w: encode peer table: %v", ErrStore, err)
+	}
+	if err := writeIfChanged(t.ops, t.path, prev, data, peersFileMode); err != nil {
 		return fmt.Errorf("%w: write %s: %v", ErrStore, t.path, err)
 	}
 	return nil
@@ -553,9 +559,13 @@ type addrDoc struct {
 }
 
 // marshalPeers sorts by fingerprint so repeated writes produce identical bytes.
+// An ephemeral entry is kept in memory only, so it is left out of the file.
 func marshalPeers(peers map[Fingerprint]*peerEntry) ([]byte, error) {
 	fps := make([]Fingerprint, 0, len(peers))
-	for fp := range peers {
+	for fp, e := range peers {
+		if e.ephemeral {
+			continue
+		}
 		fps = append(fps, fp)
 	}
 	sort.Slice(fps, func(i, j int) bool {

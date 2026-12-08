@@ -9,6 +9,38 @@ import (
 	"testing"
 )
 
+// TestWriteIfChanged checks that writeIfChanged leaves the file untouched when
+// the content is unchanged and replaces it when it differs.
+func TestWriteIfChanged(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "table.json")
+	ops := &peerTestOps{fileOps: realFileOps{}}
+
+	if err := writeIfChanged(ops, path, []byte("a"), []byte("a"), 0o600); err != nil {
+		t.Fatalf("writeIfChanged with equal content = %v, want nil", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("file after equal content = %v, want it absent", err)
+	}
+
+	if err := writeIfChanged(ops, path, []byte("a"), []byte("b"), 0o600); err != nil {
+		t.Fatalf("writeIfChanged with changed content = %v, want nil", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "b" {
+		t.Fatalf("content after a write = %q, %v, want b", data, err)
+	}
+
+	// Equal content must still write nothing, even when a write would fail.
+	failing := &peerTestOps{fileOps: realFileOps{}}
+	failing.set(false, true, false)
+	if err := writeIfChanged(failing, path, []byte("b"), []byte("b"), 0o600); err != nil {
+		t.Fatalf("writeIfChanged with equal content and a failing WriteFile = %v, want nil", err)
+	}
+}
+
 // TestAtomicWriteFailureAndSyncErrorLogged checks that atomicWrite returns a write
 // failure but keeps the file when only the directory sync fails.
 func TestAtomicWriteFailureAndSyncErrorLogged(t *testing.T) {

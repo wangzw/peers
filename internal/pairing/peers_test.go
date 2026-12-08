@@ -188,6 +188,160 @@ func TestPeerEntryEphemeralInMemory(t *testing.T) {
 	}
 }
 
+// TestEphemeralEntryNotPersisted checks that an ephemeral entry lives only in
+// memory: peers.json holds the persisted entry alone, and a reopened instance
+// lists only the persisted peer and does not recognise the ephemeral one
+// (REQ-broker-pairing-066's restart step).
+func TestEphemeralEntryNotPersisted(t *testing.T) {
+	t.Parallel()
+	table, path, _ := newPeerTestTable(t)
+	fpPersisted, pubPersisted := peerTestKey(t)
+	fpEphemeral, pubEphemeral := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fpPersisted, pubPersisted, "hostP", RoleDialer))
+	ephemeral := peerTestEntry(fpEphemeral, pubEphemeral, "hostE", RoleDialer)
+	ephemeral.ephemeral = true
+	mustPut(t, table, ephemeral)
+
+	file := readPeersFile(t, path)
+	if len(file.Peers) != 1 {
+		t.Fatalf("persisted records = %d, want 1", len(file.Peers))
+	}
+	if file.Peers[0].Fingerprint != fingerprintHex(fpPersisted) {
+		t.Fatalf("persisted record = %s, want the persisted peer", file.Peers[0].Fingerprint)
+	}
+	if got := len(table.snapshot()); got != 2 {
+		t.Fatalf("table holds %d peers, want the persisted and the ephemeral one", got)
+	}
+
+	reopened, err := loadPeerTable(path, realFileOps{})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	p := &Pairing{peers: reopened}
+	if got := len(p.Peers()); got != 1 {
+		t.Fatalf("reopened instance lists %d peers, want 1", got)
+	}
+	if p.IsPeer(fpEphemeral) {
+		t.Fatal("the ephemeral peer is a peer after reopen")
+	}
+	if !p.IsPeer(fpPersisted) {
+		t.Fatal("the persisted peer is missing after reopen")
+	}
+}
+
+// TestEphemeralObservationsWriteNoFile checks that observing an alias, an
+// acceptor address list, a card address list or a connection on an ephemeral
+// entry changes memory without any file operation.
+func TestEphemeralObservationsWriteNoFile(t *testing.T) {
+	t.Parallel()
+	table, _, ops := newCountingPeerTable(t)
+	fpPersisted, pubPersisted := peerTestKey(t)
+	fpEphemeral, pubEphemeral := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fpPersisted, pubPersisted, "hostP", RoleDialer))
+	ephemeral := peerTestEntry(fpEphemeral, pubEphemeral, "hostE", RoleDialer)
+	ephemeral.ephemeral = true
+	mustPut(t, table, ephemeral)
+
+	p := &Pairing{peers: table, settings: &peerTestSettings{}}
+	base := ops.count()
+
+	p.ObserveAlias(fpEphemeral, "renamed")
+	if got := ops.count(); got != base {
+		t.Fatalf("ObserveAlias performed %d file operations, want none", got-base)
+	}
+	if got, ok := p.Alias(fpEphemeral); !ok || got != "renamed" {
+		t.Fatalf("alias after ObserveAlias = %q, %v, want renamed, true", got, ok)
+	}
+
+	p.ObserveConnected(fpEphemeral, "203.0.113.5:17443")
+	if got := ops.count(); got != base {
+		t.Fatalf("ObserveConnected performed %d file operations, want none", got-base)
+	}
+
+	p.ObserveAcceptorAddresses(fpEphemeral, []config.AdvertisedAddr{direct("198.51.100.7:17443")})
+	if got := ops.count(); got != base {
+		t.Fatalf("ObserveAcceptorAddresses performed %d file operations, want none", got-base)
+	}
+
+	p.UpdateCardAddresses(fpEphemeral, []config.AdvertisedAddr{direct("card.example:17443")})
+	if got := ops.count(); got != base {
+		t.Fatalf("UpdateCardAddresses performed %d file operations, want none", got-base)
+	}
+
+	addrs, last := p.Candidates(fpEphemeral)
+	want := []string{"198.51.100.7:17443", "card.example:17443"}
+	if strings.Join(addrs, ",") != strings.Join(want, ",") {
+		t.Fatalf("candidates = %v, want %v", addrs, want)
+	}
+	if last != "203.0.113.5:17443" {
+		t.Fatalf("last connected = %q, want the observed address", last)
+	}
+}
+
+// TestEphemeralReplacementRewritesFile checks that replacing a persisted entry
+// with an ephemeral one rewrites peers.json without it, and replacing it back
+// writes it again.
+func TestEphemeralReplacementRewritesFile(t *testing.T) {
+	t.Parallel()
+	table, path, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+
+	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+	if got := len(readPeersFile(t, path).Peers); got != 1 {
+		t.Fatalf("persisted records after the first put = %d, want 1", got)
+	}
+
+	ephemeral := peerTestEntry(fp, pub, "hostA", RoleDialer)
+	ephemeral.ephemeral = true
+	mustPut(t, table, ephemeral)
+	if got := len(readPeersFile(t, path).Peers); got != 0 {
+		t.Fatalf("persisted records after replacing with an ephemeral entry = %d, want 0", got)
+	}
+	if got, ok := table.get(fp); !ok || !got.ephemeral {
+		t.Fatalf("entry after the ephemeral replacement = %+v, %v, want an ephemeral entry", got, ok)
+	}
+
+	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+	if got := len(readPeersFile(t, path).Peers); got != 1 {
+		t.Fatalf("persisted records after replacing with a persisted entry = %d, want 1", got)
+	}
+	if got, ok := table.get(fp); !ok || got.ephemeral {
+		t.Fatalf("entry after the persisted replacement = %+v, %v, want a persisted entry", got, ok)
+	}
+}
+
+// TestUnpairEphemeralWritesNoFile checks that unparing an ephemeral entry
+// performs no file operation and still drops its link.
+func TestUnpairEphemeralWritesNoFile(t *testing.T) {
+	t.Parallel()
+	table, _, ops := newCountingPeerTable(t)
+	fpPersisted, pubPersisted := peerTestKey(t)
+	fpEphemeral, pubEphemeral := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fpPersisted, pubPersisted, "hostP", RoleDialer))
+	ephemeral := peerTestEntry(fpEphemeral, pubEphemeral, "hostE", RoleDialer)
+	ephemeral.ephemeral = true
+	mustPut(t, table, ephemeral)
+
+	transport := &peerTestTransport{}
+	p := &Pairing{peers: table, transport: transport}
+	base := ops.count()
+	if err := p.Unpair(fpEphemeral); err != nil {
+		t.Fatalf("Unpair: %v", err)
+	}
+	if got := ops.count(); got != base {
+		t.Fatalf("Unpair performed %d file operations, want none", got-base)
+	}
+	if p.IsPeer(fpEphemeral) {
+		t.Fatal("the ephemeral peer is still visible after Unpair")
+	}
+	if got := transport.dropped(); len(got) != 1 || got[0] != fpEphemeral {
+		t.Fatalf("Drop calls = %v, want one for %s", got, fingerprintHex(fpEphemeral))
+	}
+	if !p.IsPeer(fpPersisted) {
+		t.Fatal("Unpair of the ephemeral peer removed the persisted one")
+	}
+}
+
 // TestREQBrokerPairing017_PeersSurviveReopen checks that role, reported alias,
 // the dormant local alias, every candidate source and the last connected address
 // survive a restart.
@@ -1199,22 +1353,59 @@ func TestREQBrokerPairing003_AliasChangeObservedByLink(t *testing.T) {
 	}
 }
 
-// countingOps counts WriteFile calls, one per peers.json rewrite.
+// countingOps counts every call through the fileOps interface, so a test that
+// asserts zero covers writes, renames, directory syncs, reads and removals
+// alike rather than WriteFile alone. The separate write count, one per
+// peers.json rewrite, backs the tests that expect exactly one rewrite.
 type countingOps struct {
 	*peerTestOps
 
-	mu     sync.Mutex
-	writes int
+	mu         sync.Mutex
+	operations int
+	writes     int
+}
+
+func (o *countingOps) bump() {
+	o.mu.Lock()
+	o.operations++
+	o.mu.Unlock()
 }
 
 func (o *countingOps) WriteFile(path string, data []byte, mode os.FileMode) error {
 	o.mu.Lock()
+	o.operations++
 	o.writes++
 	o.mu.Unlock()
 	return o.peerTestOps.WriteFile(path, data, mode)
 }
 
+func (o *countingOps) Rename(oldpath, newpath string) error {
+	o.bump()
+	return o.peerTestOps.Rename(oldpath, newpath)
+}
+
+func (o *countingOps) SyncDir(dir string) error {
+	o.bump()
+	return o.peerTestOps.SyncDir(dir)
+}
+
+func (o *countingOps) ReadFile(path string) ([]byte, error) {
+	o.bump()
+	return o.peerTestOps.ReadFile(path)
+}
+
+func (o *countingOps) Remove(path string) error {
+	o.bump()
+	return o.peerTestOps.Remove(path)
+}
+
 func (o *countingOps) count() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.operations
+}
+
+func (o *countingOps) writeCount() int {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.writes
@@ -1230,6 +1421,35 @@ func newCountingPeerTable(t *testing.T) (*peerTable, string, *countingOps) {
 		t.Fatalf("loadPeerTable: %v", err)
 	}
 	return table, path, ops
+}
+
+// TestCountingOpsCountsEveryFileOperation checks that the counter behind the
+// no-file-operation tests observes every method of fileOps, not only WriteFile.
+func TestCountingOpsCountsEveryFileOperation(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "peers.json")
+	renamed := filepath.Join(dir, "renamed.json")
+	ops := &countingOps{peerTestOps: &peerTestOps{fileOps: realFileOps{}}}
+
+	steps := []struct {
+		name string
+		op   func() error
+	}{
+		{"WriteFile", func() error { return ops.WriteFile(path, []byte("x"), 0o600) }},
+		{"ReadFile", func() error { _, err := ops.ReadFile(path); return err }},
+		{"Rename", func() error { return ops.Rename(path, renamed) }},
+		{"SyncDir", func() error { return ops.SyncDir(dir) }},
+		{"Remove", func() error { return ops.Remove(renamed) }},
+	}
+	for i, step := range steps {
+		if err := step.op(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got := ops.count(); got != i+1 {
+			t.Fatalf("count after %s = %d, want %d", step.name, got, i+1)
+		}
+	}
 }
 
 func readPeersFile(t *testing.T, path string) peersFile {
@@ -1313,33 +1533,33 @@ func TestUnchangedSelfReportedFieldsSkipRewrite(t *testing.T) {
 	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
 	p := &Pairing{peers: table, settings: &peerTestSettings{}}
 
-	base := ops.count()
+	base := ops.writeCount()
 	p.ObserveAlias(fp, "renamed")
 	p.ObserveAlias(fp, "renamed")
-	if got := ops.count() - base; got != 1 {
+	if got := ops.writeCount() - base; got != 1 {
 		t.Errorf("observeAlias rewrote peers.json %d times, want 1", got)
 	}
 
 	acceptor := []config.AdvertisedAddr{direct("192.0.2.10:17443")}
-	base = ops.count()
+	base = ops.writeCount()
 	p.ObserveAcceptorAddresses(fp, acceptor)
 	p.ObserveAcceptorAddresses(fp, acceptor)
-	if got := ops.count() - base; got != 1 {
+	if got := ops.writeCount() - base; got != 1 {
 		t.Errorf("ObserveAcceptorAddresses rewrote peers.json %d times, want 1", got)
 	}
 
 	card := []config.AdvertisedAddr{direct("card.example:17443")}
-	base = ops.count()
+	base = ops.writeCount()
 	p.UpdateCardAddresses(fp, card)
 	p.UpdateCardAddresses(fp, card)
-	if got := ops.count() - base; got != 1 {
+	if got := ops.writeCount() - base; got != 1 {
 		t.Errorf("UpdateCardAddresses rewrote peers.json %d times, want 1", got)
 	}
 
-	base = ops.count()
+	base = ops.writeCount()
 	p.ObserveConnected(fp, "192.0.2.10:17443")
 	p.ObserveConnected(fp, "192.0.2.10:17443")
-	if got := ops.count() - base; got != 1 {
+	if got := ops.writeCount() - base; got != 1 {
 		t.Errorf("ObserveConnected rewrote peers.json %d times, want 1", got)
 	}
 }

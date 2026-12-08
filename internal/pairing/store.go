@@ -1,6 +1,7 @@
 package pairing
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -52,6 +53,16 @@ func (realFileOps) SyncDir(dir string) error {
 func (realFileOps) ReadFile(path string) ([]byte, error) { return os.ReadFile(path) }
 
 func (realFileOps) Remove(path string) error { return os.Remove(path) }
+
+// writeIfChanged replaces path with data only when data differs from prev, the
+// bytes the table held before, so a change that leaves what peers.json holds
+// unchanged writes no file. atomicWrite does the replacement.
+func writeIfChanged(ops fileOps, path string, prev, data []byte, mode os.FileMode) error {
+	if bytes.Equal(prev, data) {
+		return nil
+	}
+	return atomicWrite(ops, path, data, mode)
+}
 
 // A directory-sync failure after a successful rename is logged, not returned:
 // the rename already replaced path, so reporting failure would leave memory on
