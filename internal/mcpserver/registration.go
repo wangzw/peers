@@ -336,6 +336,8 @@ func (c *registrationController) publishUnavailable(u *localclient.Unavailable) 
 		phase = PhaseVersionMismatch
 	case localclient.PhaseRejected:
 		phase = PhaseBrokerRejected
+	case localclient.PhaseEmbeddedFailed:
+		phase = PhaseEmbeddedFailed
 	}
 	c.st.Update(func(st *Status) {
 		*st = Status{Phase: phase, Detail: u.Detail, Remedy: u.Remedy}

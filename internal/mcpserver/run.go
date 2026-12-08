@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"log/slog"
+	"net"
 	"os"
 	"time"
 
@@ -24,6 +25,10 @@ type Options struct {
 	Logger *slog.Logger
 	// LocalProtocolVersion is sent in Hello; 0 means localpb.ProtocolVersion.
 	LocalProtocolVersion uint32
+	// EmbeddedDial, when non-nil, reaches this process's embedded Broker; it is
+	// passed to localclient.ConnectorOptions.EmbeddedDial and no Broker is
+	// selected, while nil selects one through Find.
+	EmbeddedDial func(ctx context.Context) (net.Conn, error)
 
 	getenv        func(string) string
 	getwd         func() (string, error)
@@ -89,9 +94,16 @@ func Run(ctx context.Context, opts Options) error {
 	}}
 
 	st := &statusStore{}
+	// The target seam stays nil with an embedded dialer, which fixes the target
+	// itself.
+	var target *localclient.Target
+	if opts.EmbeddedDial == nil {
+		target = opts.target
+	}
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
-		Target:          opts.target,
+		Target:          target,
 		ProtocolVersion: opts.LocalProtocolVersion,
+		EmbeddedDial:    opts.EmbeddedDial,
 	})
 	ctrl := &registrationController{
 		log:        log,

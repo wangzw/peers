@@ -39,6 +39,9 @@ const (
 	// PhaseVersionMismatch means Hello found an incompatible local protocol
 	// version; Detail names both versions and Remedy says how to fix it.
 	PhaseVersionMismatch
+	// PhaseEmbeddedFailed means the embedded Broker's startup failed; Detail is
+	// the whole text shown to the model.
+	PhaseEmbeddedFailed
 	// PhaseBrokerRejected means the Broker refused the connection or the
 	// registration; Detail is its explanation and RejectCode its code.
 	PhaseBrokerRejected
@@ -175,6 +178,8 @@ func (h *handlers) preflight(ctx context.Context, tool string, kind callKind, ne
 		return st, toolError(phrase, body, localpb.ErrorCode_ERROR_CODE_INTERNAL)
 	case PhaseVersionMismatch:
 		return st, toolError(phrase, fmt.Sprintf(textVersionMismatch, st.Detail, st.Remedy), localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH)
+	case PhaseEmbeddedFailed:
+		return st, toolError(phrase, st.Detail, localpb.ErrorCode_ERROR_CODE_INTERNAL)
 	case PhaseBrokerRejected:
 		return st, toolError(phrase, st.Detail, st.RejectCode)
 	case PhaseConnected:

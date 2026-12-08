@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/localclient"
 )
 
 // TestHandlerPreflightErrors checks that the broker, config and update tools fail
@@ -72,5 +74,28 @@ func checkBoundedError(t *testing.T, name string, err error, elapsed time.Durati
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("%s error = %q, want it to contain %q", name, err, want)
 		}
+	}
+}
+
+// TestHandlerEmbeddedFailureText checks that a failed embedded startup reaches
+// the model as an internal error for a tool that needs the agent identity, and
+// in the on-demand connection's error for a tool that does not.
+func TestHandlerEmbeddedFailureText(t *testing.T) {
+	const detail = "the embedded Broker did not start: the persistence directory is in use"
+
+	h := newHandlers(Status{Phase: PhaseEmbeddedFailed, Detail: detail})
+	_, err := h.ListAgents(t.Context(), ListAgentsIn{})
+	want := "list_agents failed: " + detail + " (code: internal)"
+	if err == nil || err.Error() != want {
+		t.Fatalf("list_agents error = %v, want %q", err, want)
+	}
+
+	got := clientError("get_config failed", &localclient.Unavailable{
+		Phase:  localclient.PhaseEmbeddedFailed,
+		Detail: detail,
+	})
+	want = "get_config failed: " + detail + " (code: internal)"
+	if got == nil || got.Error() != want {
+		t.Fatalf("clientError = %v, want %q", got, want)
 	}
 }

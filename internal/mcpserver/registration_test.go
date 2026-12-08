@@ -2342,3 +2342,18 @@ func TestMismatchRecoversAfterBrokerRestart(t *testing.T) {
 	}
 	runWaitRegistered(t, h.cs)
 }
+
+// TestPublishUnavailableEmbeddedFailed checks the state recorded for a failed
+// embedded startup.
+func TestPublishUnavailableEmbeddedFailed(t *testing.T) {
+	const detail = "the embedded Broker did not start: the persistence directory is in use"
+	ctrl := &registrationController{st: &statusStore{}}
+	ctrl.publishUnavailable(&localclient.Unavailable{
+		Phase:  localclient.PhaseEmbeddedFailed,
+		Detail: detail,
+	})
+	st := ctrl.st.Get()
+	if st.Phase != PhaseEmbeddedFailed || st.Detail != detail || st.Remedy != "" {
+		t.Fatalf("status = %+v, want the embedded failure with its detail and no remedy", st)
+	}
+}

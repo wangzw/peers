@@ -2,16 +2,19 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -725,5 +728,180 @@ func TestRunReportsNoBroker(t *testing.T) {
 	}
 	if h.finished() {
 		t.Fatalf("Run returned after reporting no Broker: %v", h.errValue())
+	}
+}
+
+// embeddedDialerTo returns an EmbeddedDial backed by the fake Local service at
+// path.
+func embeddedDialerTo(path string) func(context.Context) (net.Conn, error) {
+	return func(ctx context.Context) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "unix", path)
+	}
+}
+
+// runWaitToolError calls tool until its error text contains want.
+func runWaitToolError(t *testing.T, cs *mcp.ClientSession, tool string, args map[string]any, want string) *mcp.CallToolResult {
+	t.Helper()
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		res := callTool(t, cs, tool, args)
+		if res.IsError && strings.Contains(textContent(t, res), want) {
+			return res
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s never reported %q: %s", tool, want, textContent(t, res))
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
+// TestRunEmbeddedHandshakeWhileTheDialerBlocks checks that the MCP handshake and
+// tools/list complete while the embedded Broker is still starting, and that a
+// tool call then reports the still-starting text.
+func TestRunEmbeddedHandshakeWhileTheDialerBlocks(t *testing.T) {
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
+	release := make(chan struct{})
+	opts.EmbeddedDial = func(ctx context.Context) (net.Conn, error) {
+		select {
+		case <-release:
+			return nil, errors.New("released")
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	h := startRunClient(t, opts)
+
+	if got := len(listTools(t, h.cs)); got != 12 {
+		t.Fatalf("ListTools returned %d tools, want 12", got)
+	}
+
+	res := callTool(t, h.cs, "get_config", map[string]any{})
+	if !res.IsError {
+		t.Fatal("get_config succeeded while the embedded Broker was still starting")
+	}
+	text := textContent(t, res)
+	for _, want := range []string{"get_config failed:", "the embedded Broker is still starting; retry shortly", "(code: internal)"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("get_config error = %q, want it to contain %q", text, want)
+		}
+	}
+	close(release)
+}
+
+// TestRunEmbeddedStartupFailure checks that a failed embedded startup reaches
+// both a tool that needs the agent identity and one that does not, that no
+// registration completes, and that the runtime keeps retrying the same failure.
+func TestRunEmbeddedStartupFailure(t *testing.T) {
+	const cause = "the persistence directory is in use"
+	const want = "the embedded Broker did not start: " + cause
+
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
+	var dials atomic.Int32
+	opts.EmbeddedDial = func(context.Context) (net.Conn, error) {
+		dials.Add(1)
+		return nil, errors.New(cause)
+	}
+	h := startRunClient(t, opts)
+
+	res := runWaitToolError(t, h.cs, "list_agents", nil, want)
+	if !strings.Contains(textContent(t, res), "(code: internal)") {
+		t.Fatalf("list_agents error = %q, want code internal", textContent(t, res))
+	}
+	res = callTool(t, h.cs, "get_config", map[string]any{})
+	if !res.IsError || !strings.Contains(textContent(t, res), want) || !strings.Contains(textContent(t, res), "(code: internal)") {
+		t.Fatalf("get_config error = %q, want %q with code internal", textContent(t, res), want)
+	}
+
+	before := dials.Load()
+	deadline := time.Now().Add(eventTimeout)
+	for dials.Load() <= before {
+		if time.Now().After(deadline) {
+			t.Fatal("the adapter runtime stopped retrying the embedded connection")
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	res = runWaitToolError(t, h.cs, "list_agents", nil, want)
+	if !strings.Contains(textContent(t, res), "(code: internal)") {
+		t.Fatalf("list_agents retry error = %q, want the same failure", textContent(t, res))
+	}
+	if h.finished() {
+		t.Fatalf("Run returned after the embedded startup failed: %v", h.errValue())
+	}
+}
+
+// TestRunEmbeddedReachesTheFakeBroker checks that a dialer that reaches a fake
+// Broker registers the session and serves tools without any selection.
+func TestRunEmbeddedReachesTheFakeBroker(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
+	opts.target = nil
+	opts.EmbeddedDial = embeddedDialerTo(path)
+
+	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+		},
+		ListBrokers: fakelocal.ListBrokersAnswer(),
+	})
+	h := startRunClient(t, opts)
+
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "me@b", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+	if res := callTool(t, h.cs, "list_brokers", nil); res.IsError {
+		t.Fatalf("list_brokers failed on the embedded Broker: %s", textContent(t, res))
+	}
+	if res := callTool(t, h.cs, "list_agents", nil); res.IsError {
+		t.Fatalf("list_agents failed on the embedded Broker: %s", textContent(t, res))
+	}
+}
+
+// TestRunEmbeddedUpdateHintNamesNoSudo checks that the update hint on an
+// embedded target names peers update without sudo.
+func TestRunEmbeddedUpdateHintNamesNoSudo(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	_, env := runSession(t, "API Worker", "idle")
+	opts := runTestOptions(t, env)
+	opts.Version = "0.1.0"
+	opts.target = nil
+	opts.EmbeddedDial = embeddedDialerTo(path)
+
+	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "me@b"}, nil
+		},
+		UpdateStatus: func(context.Context, *localpb.UpdateStatusRequest) (*localpb.UpdateStatusResponse, error) {
+			return &localpb.UpdateStatusResponse{CurrentVersion: "0.1.0", AvailableVersion: "0.1.1"}, nil
+		},
+	})
+	h := startRunClient(t, opts)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "me@b", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+
+	// The hint is appended to the first tool call that follows its query, error
+	// result included, so look for it in every call until it appears.
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		res := callTool(t, h.cs, "list_agents", nil)
+		for _, text := range contentTexts(res) {
+			if strings.Contains(text, "peers 0.1.1 is available") {
+				if strings.Contains(text, "sudo") {
+					t.Fatalf("update hint = %q, want no sudo on an embedded Broker", text)
+				}
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no update hint reached a tool result")
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
