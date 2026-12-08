@@ -183,3 +183,34 @@ func TestScanSessions_NonRegularAndOversizedRewritesAreNotChanges(t *testing.T) 
 		t.Fatalf("changedPIDs = %v, want none: a symbolic link, a directory and an oversized file are not read, so their hidden content is not a record change", changed)
 	}
 }
+
+// TestScanSessions_NoticesSameSizeSameMtimeRewrite checks that the snapshot
+// notices a rewrite with the same size and modification time.
+func TestScanSessions_NoticesSameSizeSameMtimeRewrite(t *testing.T) {
+	dir := t.TempDir()
+	fixed := time.Unix(1_700_000_000, 0)
+	path := aWriteRecord(t, dir, 6401, map[string]any{
+		"name":                "agent",
+		"status":              "idle",
+		"messagingSocketPath": "",
+	})
+	aSetModTime(t, path, fixed)
+
+	before := scanSessions(aSessionsDir(dir))
+
+	// "idle" and "busy" encode to the same JSON length; do not change one to a
+	// value of a different length.
+	aWriteRecord(t, dir, 6401, map[string]any{
+		"name":                "agent",
+		"status":              "busy",
+		"messagingSocketPath": "",
+	})
+	aSetModTime(t, path, fixed)
+
+	after := scanSessions(aSessionsDir(dir))
+
+	changed := changedPIDs(before, after)
+	if len(changed) != 1 || changed[0] != 6401 {
+		t.Fatalf("changedPIDs = %v, want [6401]; size and modification time are unchanged, so only the content digest can report this rewrite", changed)
+	}
+}

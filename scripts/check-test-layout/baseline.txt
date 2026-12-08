@@ -1,20 +1,6 @@
 # Test files that broke the <file>_test.go rule when it was adopted.
 # No file is added here; the check fails on an entry that names a missing
 # or conforming file, and the list goes away with its last entry.
-internal/inbox/configdir_test.go
-internal/inbox/deliver_paths_test.go
-internal/inbox/reqbrokerconfig020_test.go
-internal/inbox/session_error_test.go
-internal/inbox/testhelpers_test.go
-internal/inbox/watch_creation_test.go
-internal/inbox/watch_fallback_both_unwatchable_test.go
-internal/inbox/watch_fallback_failure_set_test.go
-internal/inbox/watch_kqueue_double_close_darwin_test.go
-internal/inbox/watch_recovery_test.go
-internal/inbox/watch_repeated_zero_test.go
-internal/inbox/watch_shutdown_test.go
-internal/inbox/watch_startup_test.go
-internal/inbox/watch_unwatchable_recover_test.go
 internal/relay/adoption_usage_test.go
 internal/relay/datadir_test.go
 internal/relay/helpers_test.go
