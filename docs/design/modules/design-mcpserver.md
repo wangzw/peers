@@ -358,7 +358,7 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | `--agent-type` and its refusals | Implemented | `cmd/peers/mcp_cmd.go` `mcpCmd`; `internal/mcpserver/agenttype.go` `SupportedAgentTypes` |
 | `--embedded-broker`, `--persist-dir` and `--relay`, and the relay API key variables | Not implemented | |
 | Embedded Broker failed state | Implemented | `internal/mcpserver/run.go` `Options.EmbeddedDial`; `internal/mcpserver/registration.go` `publishUnavailable`; `internal/mcpserver/state.go` |
-| `ephemeral` field of `list_brokers` | Not implemented | |
+| `ephemeral` field of `list_brokers` | Implemented | `internal/mcpserver/handlers_brokers.go` `brokerOut`; `internal/mcpserver/tools.go` `BrokerOut` |
 | `--relay` sentence after the pairing-key hint on an embedded Broker | Implemented | `internal/mcpserver/handlers_brokers.go` `CreatePairingKey` |
 | Single-prompt usage instructions with `--embedded-broker` | Implemented | `internal/mcpserver/instructions.go` `instructionsFor` |
 | Tool declarations | Partially implemented | `internal/mcpserver/tools.go` `newMCPServer`, `toolSet` |
