@@ -18,13 +18,10 @@
 //   - N is S_external, D/S.go exists, and the file's package clause names the
 //     external test package.
 //
-// Every other test file is reported. A baseline file lists the test files that
-// broke the rule when it was adopted; a listed file that still breaks the rule
-// is exempt.
+// Every other test file is reported.
 package main
 
 import (
-	"errors"
 	"flag"
 	"fmt"
 	"go/ast"
@@ -42,17 +39,13 @@ import (
 	"unicode/utf8"
 )
 
-// defaultBaseline is the baseline path relative to the module root.
-const defaultBaseline = "scripts/check-test-layout/baseline.txt"
-
 // violationReason is the finding text for a test file that breaks the rule.
 const violationReason = "test file does not follow the <file>_test.go rule"
 
 func main() {
 	root := flag.String("root", ".", "module root to scan")
-	baseline := flag.String("baseline", defaultBaseline, "baseline file relative to the root; empty disables the baseline")
 	flag.Parse()
-	code, err := run(*root, *baseline, os.Stderr)
+	code, err := run(*root, os.Stderr)
 	if err != nil {
 		printf(os.Stderr, "check-test-layout: %v\n", err)
 		os.Exit(1)
@@ -68,7 +61,7 @@ func printf(w io.Writer, format string, args ...any) {
 
 // run scans root, prints one "<path>: <reason>" line per finding to out, and
 // returns the process exit code.
-func run(root, baselineRel string, out io.Writer) (int, error) {
+func run(root string, out io.Writer) (int, error) {
 	dirs, tests, err := collect(root)
 	if err != nil {
 		return 0, err
@@ -76,26 +69,13 @@ func run(root, baselineRel string, out io.Writer) (int, error) {
 	sort.Strings(tests)
 
 	findings := make(map[string]string)
-	conforming := make(map[string]bool)
 	for _, rel := range tests {
 		ok, err := conforms(root, rel, dirs)
 		if err != nil {
 			return 0, err
 		}
-		if ok {
-			conforming[rel] = true
-			continue
-		}
-		findings[rel] = violationReason
-	}
-	isTestFile := make(map[string]bool, len(tests))
-	for _, rel := range tests {
-		isTestFile[rel] = true
-	}
-
-	if baselineRel != "" {
-		if err := applyBaseline(root, baselineRel, isTestFile, conforming, findings); err != nil {
-			return 0, err
+		if !ok {
+			findings[rel] = violationReason
 		}
 	}
 
@@ -111,62 +91,6 @@ func run(root, baselineRel string, out io.Writer) (int, error) {
 		return 1, nil
 	}
 	return 0, nil
-}
-
-// applyBaseline reads the baseline and drops the findings it lists. It writes a
-// finding for every baseline entry that does not exist, names a conforming file
-// or is listed twice, and for a baseline that has no entries.
-func applyBaseline(root, baselineRel string, isTestFile, conforming map[string]bool, findings map[string]string) error {
-	entries, exists, err := readBaseline(filepath.Join(root, filepath.FromSlash(baselineRel)))
-	if err != nil {
-		return err
-	}
-	if !exists {
-		return nil
-	}
-	if len(entries) == 0 {
-		findings[baselineRel] = "baseline has no entries"
-		return nil
-	}
-	seen := make(map[string]bool, len(entries))
-	for _, entry := range entries {
-		if seen[entry] {
-			findings[entry] = "baseline entry is listed twice"
-			continue
-		}
-		seen[entry] = true
-		switch {
-		case conforming[entry]:
-			findings[entry] = "baseline entry conforms, remove it"
-		case isTestFile[entry]:
-			delete(findings, entry)
-		case fileExists(filepath.Join(root, filepath.FromSlash(entry))):
-			findings[entry] = "baseline entry is not a test file the check reads"
-		default:
-			findings[entry] = "baseline entry does not exist"
-		}
-	}
-	return nil
-}
-
-// readBaseline returns the paths in the baseline file. Blank lines and lines
-// starting with '#' are ignored. exists reports whether the file is present.
-func readBaseline(p string) (paths []string, exists bool, err error) {
-	data, err := os.ReadFile(p)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		paths = append(paths, line)
-	}
-	return paths, true, nil
 }
 
 func fileExists(p string) bool {

@@ -9,10 +9,10 @@ import (
 )
 
 // runCheck runs the checker on root and returns its exit code and output.
-func runCheck(t *testing.T, root, baseline string) (int, string) {
+func runCheck(t *testing.T, root string) (int, string) {
 	t.Helper()
 	var out bytes.Buffer
-	code, err := run(root, baseline, &out)
+	code, err := run(root, &out)
 	if err != nil {
 		t.Fatalf("run(%s): %v", root, err)
 	}
@@ -38,7 +38,7 @@ func TestConformsToSourceName(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "pkg/foo.go", "package foo\n")
 	writeFile(t, root, "pkg/foo_test.go", testBody)
-	if code, out := runCheck(t, root, ""); code != 0 || out != "" {
+	if code, out := runCheck(t, root); code != 0 || out != "" {
 		t.Fatalf("code=%d out=%q, want 0 and empty", code, out)
 	}
 }
@@ -49,7 +49,7 @@ func TestNameMatchingSourceConformsWhateverItsConstraint(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "pkg/bar.go", "package foo\n")
 	writeFile(t, root, "pkg/bar_test.go", "//go:build windows\n\npackage foo\n\nimport \"testing\"\n\nfunc TestBar(t *testing.T) {}\n")
-	if code, out := runCheck(t, root, ""); code != 0 || out != "" {
+	if code, out := runCheck(t, root); code != 0 || out != "" {
 		t.Fatalf("code=%d out=%q, want 0 and empty", code, out)
 	}
 }
@@ -111,7 +111,7 @@ func TestMainTestFile(t *testing.T) {
 				writeFile(t, root, "pkg/main.go", "package foo\n")
 			}
 			writeFile(t, root, "pkg/main_test.go", c.body)
-			if code, out := runCheck(t, root, ""); code != c.want {
+			if code, out := runCheck(t, root); code != c.want {
 				t.Fatalf("code=%d out=%q, want %d", code, out, c.want)
 			}
 		})
@@ -160,7 +160,7 @@ func TestExportTestFile(t *testing.T) {
 				writeFile(t, root, "pkg/export.go", "package foo\n")
 			}
 			writeFile(t, root, "pkg/export_test.go", c.body)
-			if code, out := runCheck(t, root, ""); code != c.want {
+			if code, out := runCheck(t, root); code != c.want {
 				t.Fatalf("code=%d out=%q, want %d", code, out, c.want)
 			}
 		})
@@ -196,7 +196,7 @@ func TestBuildTagForms(t *testing.T) {
 			root := t.TempDir()
 			writeFile(t, root, "pkg/foo.go", "package foo\n")
 			writeFile(t, root, "pkg/"+c.file, c.build+"package foo\n\nimport \"testing\"\n\nfunc TestFoo(t *testing.T) {}\n")
-			if code, out := runCheck(t, root, ""); code != c.want {
+			if code, out := runCheck(t, root); code != c.want {
 				t.Fatalf("code=%d out=%q, want %d", code, out, c.want)
 			}
 		})
@@ -223,7 +223,7 @@ func TestBuildTagSourceForms(t *testing.T) {
 				writeFile(t, root, "pkg/"+c.source, "package foo\n")
 			}
 			writeFile(t, root, "pkg/"+c.file, c.build+"package foo\n\nimport \"testing\"\n\nfunc TestFoo(t *testing.T) {}\n")
-			if code, out := runCheck(t, root, ""); code != c.want {
+			if code, out := runCheck(t, root); code != c.want {
 				t.Fatalf("code=%d out=%q, want %d", code, out, c.want)
 			}
 		})
@@ -237,7 +237,7 @@ func TestBuildLineAfterPackage(t *testing.T) {
 	writeFile(t, root, "pkg/x.go", "package foo\n")
 	body := "package foo\n\nimport \"testing\"\n\nfunc TestFoo(t *testing.T) {\n\t//go:build foo\n}\n"
 	writeFile(t, root, "pkg/x_foo_test.go", body)
-	if code, out := runCheck(t, root, ""); code != 1 {
+	if code, out := runCheck(t, root); code != 1 {
 		t.Fatalf("code=%d out=%q, want 1", code, out)
 	}
 }
@@ -250,7 +250,7 @@ func TestFindingsSorted(t *testing.T) {
 	for _, name := range unsorted {
 		writeFile(t, root, "pkg/"+name+"_test.go", testBody)
 	}
-	code, out := runCheck(t, root, "")
+	code, out := runCheck(t, root)
 	if code != 1 {
 		t.Fatalf("code=%d, want 1", code)
 	}
@@ -288,7 +288,7 @@ func TestExternalPackageForm(t *testing.T) {
 				writeFile(t, root, "pkg/foo.go", "package foo\n")
 			}
 			writeFile(t, root, "pkg/foo_external_test.go", "package "+c.pkg+"\n\nimport \"testing\"\n\nfunc TestFoo(t *testing.T) {}\n")
-			if code, out := runCheck(t, root, ""); code != c.want {
+			if code, out := runCheck(t, root); code != c.want {
 				t.Fatalf("code=%d out=%q, want %d", code, out, c.want)
 			}
 		})
@@ -316,7 +316,7 @@ func TestSkippedDirectories(t *testing.T) {
 	writeFile(t, root, "a/test/x_test.go", violator)
 	writeFile(t, root, "a/third_party/x_test.go", violator)
 
-	code, out := runCheck(t, root, "")
+	code, out := runCheck(t, root)
 	if code != 1 {
 		t.Fatalf("code=%d out=%q, want 1", code, out)
 	}
@@ -330,83 +330,23 @@ func TestSkippedDirectories(t *testing.T) {
 	}
 }
 
-// TestBaseline covers a listed violator passing and every baseline failure.
-func TestBaseline(t *testing.T) {
-	tree := func(t *testing.T) string {
-		t.Helper()
-		root := t.TempDir()
-		writeFile(t, root, "pkg/good.go", "package foo\n")
-		writeFile(t, root, "pkg/good_test.go", testBody)
-		writeFile(t, root, "pkg/bad_test.go", testBody)
-		return root
+// TestNonconformingFileIsReportedWithNoExemption covers that a test file that
+// breaks the rule is reported, and that a baseline file naming it, as the
+// removed mechanism once accepted, exempts nothing.
+func TestNonconformingFileIsReportedWithNoExemption(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, root, "pkg/bad_test.go", testBody)
+	writeFile(t, root, "scripts/check-test-layout/baseline.txt", "pkg/bad_test.go\n")
+	code, out := runCheck(t, root)
+	if code != 1 || !strings.Contains(out, "pkg/bad_test.go: "+violationReason) {
+		t.Fatalf("code=%d out=%q, want the violator reported", code, out)
 	}
-
-	t.Run("ListedViolatorPasses", func(t *testing.T) {
-		root := tree(t)
-		writeFile(t, root, "baseline.txt", "pkg/bad_test.go\n")
-		if code, out := runCheck(t, root, "baseline.txt"); code != 0 || out != "" {
-			t.Fatalf("code=%d out=%q, want 0 and empty", code, out)
-		}
-	})
-
-	t.Run("MissingEntry", func(t *testing.T) {
-		root := tree(t)
-		writeFile(t, root, "baseline.txt", "pkg/bad_test.go\npkg/missing_test.go\n")
-		code, out := runCheck(t, root, "baseline.txt")
-		if code != 1 || !strings.Contains(out, "pkg/missing_test.go: baseline entry does not exist") {
-			t.Fatalf("code=%d out=%q", code, out)
-		}
-	})
-
-	t.Run("ConformingEntry", func(t *testing.T) {
-		root := tree(t)
-		writeFile(t, root, "baseline.txt", "pkg/bad_test.go\npkg/good_test.go\n")
-		code, out := runCheck(t, root, "baseline.txt")
-		if code != 1 || !strings.Contains(out, "pkg/good_test.go: baseline entry conforms, remove it") {
-			t.Fatalf("code=%d out=%q", code, out)
-		}
-	})
-
-	t.Run("DuplicateEntry", func(t *testing.T) {
-		root := tree(t)
-		writeFile(t, root, "baseline.txt", "pkg/bad_test.go\npkg/bad_test.go\n")
-		code, out := runCheck(t, root, "baseline.txt")
-		if code != 1 || !strings.Contains(out, "pkg/bad_test.go: baseline entry is listed twice") {
-			t.Fatalf("code=%d out=%q", code, out)
-		}
-	})
-
-	t.Run("NonTestEntry", func(t *testing.T) {
-		root := tree(t)
-		writeFile(t, root, "baseline.txt", "pkg/bad_test.go\npkg/good.go\n")
-		code, out := runCheck(t, root, "baseline.txt")
-		if code != 1 || !strings.Contains(out, "pkg/good.go: baseline entry is not a test file the check reads") {
-			t.Fatalf("code=%d out=%q", code, out)
-		}
-	})
-
-	t.Run("EmptyBaseline", func(t *testing.T) {
-		root := tree(t)
-		writeFile(t, root, "baseline.txt", "# nothing yet\n\n")
-		code, out := runCheck(t, root, "baseline.txt")
-		if code != 1 || !strings.Contains(out, "baseline.txt: baseline has no entries") {
-			t.Fatalf("code=%d out=%q", code, out)
-		}
-	})
-
-	t.Run("NoBaselineFile", func(t *testing.T) {
-		root := tree(t)
-		code, out := runCheck(t, root, "baseline.txt")
-		if code != 1 || !strings.Contains(out, "pkg/bad_test.go:") {
-			t.Fatalf("code=%d out=%q, want the violator reported", code, out)
-		}
-	})
 }
 
 // TestOwnTestFileConforms checks that the checker's own test file follows the
 // rule it enforces: main_test.go sits beside main.go.
 func TestOwnTestFileConforms(t *testing.T) {
-	if code, out := runCheck(t, ".", ""); code != 0 || out != "" {
+	if code, out := runCheck(t, "."); code != 0 || out != "" {
 		t.Fatalf("code=%d out=%q, want 0 and empty", code, out)
 	}
 }
