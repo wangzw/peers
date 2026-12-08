@@ -21,6 +21,17 @@ func newRelayWireApp(t *testing.T, lvl relay.Level, path string) (*app, *bytes.B
 
 	d := realDeps("dev")
 	d.relayUsersFile = func(int) (relay.Level, string, error) { return lvl, path, nil }
+	// The key-issuing commands read the connection settings from a
+	// configuration file inside the test's directory, never /etc/peers or the
+	// home directory.
+	configFile := filepath.Join(t.TempDir(), "relay.yaml")
+	if err := os.WriteFile(configFile, []byte("relay:\n  address: hub.example.com:17444\n"), 0o600); err != nil {
+		t.Fatalf("write the relay configuration: %v", err)
+	}
+	d.relayConnectSettings = func(int) (string, relay.ConnectSettings, error) {
+		settings, err := relay.ReadConnectSettings(configFile)
+		return configFile, settings, err
+	}
 	// The adoption wait reads a status record inside the test's directory that
 	// never exists, so no wire test reads the real runtime directory.
 	missingStatus := filepath.Join(t.TempDir(), "relay-status.json")
@@ -132,15 +143,16 @@ func TestRelayWireCommandsOnTheFile(t *testing.T) {
 			issue := func(args ...string) (id, key string) {
 				t.Helper()
 				lines := strings.Split(strings.TrimSuffix(run(args...), "\n"), "\n")
-				if len(lines) != 4 {
-					t.Fatalf("run(%q) wrote %d lines, want 4", args, len(lines))
+				if len(lines) < 2 {
+					t.Fatalf("run(%q) wrote %d lines, want the first line and the key", args, len(lines))
 				}
 				fields := strings.Fields(lines[0])
 				if len(fields) < 5 {
 					t.Fatalf("run(%q) first line %q is too short", args, lines[0])
 				}
-				if want := "No " + relayLevelName(lvl) + "-level relay is running; the key takes effect when the relay starts."; lines[3] != want {
-					t.Fatalf("run(%q) fourth line = %q, want %q", args, lines[3], want)
+				wantLast := "No " + relayLevelName(lvl) + "-level relay is running; the key takes effect when the relay starts."
+				if last := lines[len(lines)-1]; last != wantLast {
+					t.Fatalf("run(%q) last line = %q, want %q", args, last, wantLast)
 				}
 				return fields[4], lines[1]
 			}

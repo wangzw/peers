@@ -114,17 +114,21 @@ type deps struct {
 
 	// The relay seam: relayUsersFile resolves the users and keys file of the
 	// level the effective uid selects, and the rest edit or read that file.
-	relayUsersFile   func(euid int) (relay.Level, string, error)
-	relayList        func(path string) ([]relayUserRow, []relayKeyRow, error)
-	relayAddUser     func(path, name, note string, k *relayusers.IssueRequest) (*relayusers.Issued, error)
-	relaySetDisabled func(path, name string, disabled bool) (changed bool, digest string, err error)
-	relayRemoveUser  func(path, name string) (removedKeys int, digest string, err error)
-	relayIssueKey    func(path, user, note, keyFile string) (relayusers.Issued, error)
-	relayStatusFile  func(euid int) (string, error)
-	relayPaths       func(euid int) (relay.Paths, error)
-	relayUsage       func(paths relay.Paths) relay.UsageListing
-	relayWaitAdopted func(ctx context.Context, req relay.AdoptionRequest) (relay.AdoptionResult, error)
-	relayRevokeKey   func(path, id string) (relayusers.Revoked, error)
+	relayUsersFile func(euid int) (relay.Level, string, error)
+	// relayConnectSettings resolves the relay configuration file of the same
+	// level and reads its relay.address and relay.tls, for the hint the
+	// key-issuing commands print.
+	relayConnectSettings func(euid int) (configFile string, settings relay.ConnectSettings, err error)
+	relayList            func(path string) ([]relayUserRow, []relayKeyRow, error)
+	relayAddUser         func(path, name, note string, k *relayusers.IssueRequest) (*relayusers.Issued, error)
+	relaySetDisabled     func(path, name string, disabled bool) (changed bool, digest string, err error)
+	relayRemoveUser      func(path, name string) (removedKeys int, digest string, err error)
+	relayIssueKey        func(path, user, note, keyFile string) (relayusers.Issued, error)
+	relayStatusFile      func(euid int) (string, error)
+	relayPaths           func(euid int) (relay.Paths, error)
+	relayUsage           func(paths relay.Paths) relay.UsageListing
+	relayWaitAdopted     func(ctx context.Context, req relay.AdoptionRequest) (relay.AdoptionResult, error)
+	relayRevokeKey       func(path, id string) (relayusers.Revoked, error)
 }
 
 type relayUserRow struct {

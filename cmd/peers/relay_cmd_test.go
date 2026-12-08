@@ -31,6 +31,9 @@ func newRelayTestApp(euid int, bind func(*deps)) (*app, *bytes.Buffer, *bytes.Bu
 		relayStatusFile: func(int) (string, error) { return "/run/peers/relay-status.json", nil },
 		relayPaths:      func(int) (relay.Paths, error) { return relay.Paths{}, nil },
 		relayUsage:      func(relay.Paths) relay.UsageListing { return relay.UsageListing{NoneSaved: true} },
+		relayConnectSettings: func(int) (string, relay.ConnectSettings, error) {
+			return "/etc/peers/relay.yaml", relay.ConnectSettings{}, nil
+		},
 		relayWaitAdopted: func(context.Context, relay.AdoptionRequest) (relay.AdoptionResult, error) {
 			return relay.AdoptionResult{Adoption: relay.NotRunning}, nil
 		},
@@ -343,7 +346,10 @@ func TestRelayKeyIssue(t *testing.T) {
 			lvl:  relay.LevelSystem,
 			want: "Issued relay API key 7k2m9x4q to relay user alice in the system-level relay's users file /etc/peers/relay-users.yaml.\n" +
 				"prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs\n" +
-				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n" +
+				"This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n" +
 				"The running system-level relay (pid 4242) has adopted the key; it is in effect now.\n",
 		},
 		{
@@ -351,7 +357,10 @@ func TestRelayKeyIssue(t *testing.T) {
 			lvl:  relay.LevelUser,
 			want: "Issued relay API key 7k2m9x4q to relay user alice in the user-level relay's users file /home/alice/.peers/relay-users.yaml.\n" +
 				"prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs\n" +
-				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n" +
+				"This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n" +
 				"The running user-level relay (pid 4242) has adopted the key; it is in effect now.\n",
 		},
 	}
@@ -362,6 +371,9 @@ func TestRelayKeyIssue(t *testing.T) {
 			var gotNote string
 			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
 				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
+				d.relayConnectSettings = func(int) (string, relay.ConnectSettings, error) {
+					return "/etc/peers/relay.yaml", relay.ConnectSettings{Address: "relay.example.test:17444", SelfSigned: true}, nil
+				}
 				d.relayIssueKey = func(p, user, note, _ string) (relayusers.Issued, error) {
 					if p != path || user != "alice" {
 						t.Errorf("relayIssueKey received (%q, %q), want (%q, %q)", p, user, path, "alice")
@@ -387,7 +399,7 @@ func TestRelayKeyIssue(t *testing.T) {
 	}
 }
 
-// TestRelayKeyIssueAdoptionLines checks each of the four fourth lines at both
+// TestRelayKeyIssueAdoptionLines checks each of the four adoption lines at both
 // levels, for an enabled and a disabled relay user.
 func TestRelayKeyIssueAdoptionLines(t *testing.T) {
 	const (
@@ -434,19 +446,16 @@ func TestRelayKeyIssueAdoptionLines(t *testing.T) {
 				t.Fatalf("run(relay key issue) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
 			}
 			lines := strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n")
-			if len(lines) != 4 {
-				t.Fatalf("stdout has %d lines, want 4:\n%s", len(lines), stdout.String())
-			}
-			if lines[3]+"\n" != tc.want {
-				t.Errorf("fourth line = %q, want %q", lines[3]+"\n", tc.want)
+			if last := lines[len(lines)-1] + "\n"; last != tc.want {
+				t.Errorf("last line = %q, want %q", last, tc.want)
 			}
 		})
 	}
 }
 
 // TestRelayKeyIssueNotAdoptedFailure checks that an unconfirmed wait exits 1,
-// keeps the three lines with the key on standard output, and writes the exact
-// failure to standard error without the key.
+// keeps the key and the hint on standard output, and writes the exact failure
+// to standard error without the key.
 func TestRelayKeyIssueNotAdoptedFailure(t *testing.T) {
 	const (
 		id  = "7k2m9x4q"
@@ -475,6 +484,9 @@ func TestRelayKeyIssueNotAdoptedFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
 				d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+				d.relayConnectSettings = func(int) (string, relay.ConnectSettings, error) {
+					return "/etc/peers/relay.yaml", relay.ConnectSettings{Address: "relay.example.test:17444", SelfSigned: true}, nil
+				}
 				d.relayIssueKey = func(string, string, string, string) (relayusers.Issued, error) {
 					return relayusers.Issued{ID: id, Key: key}, nil
 				}
@@ -485,8 +497,14 @@ func TestRelayKeyIssueNotAdoptedFailure(t *testing.T) {
 			if code := a.run(context.Background(), []string{"relay", "key", "issue", "alice"}); code != exitFailure {
 				t.Fatalf("run(relay key issue) = %d, want %d (stderr %q)", code, exitFailure, stderr.String())
 			}
-			if got := strings.Count(stdout.String(), "\n"); got != 3 {
-				t.Errorf("stdout wrote %d lines, want the three lines with the key:\n%s", got, stdout.String())
+			wantOut := "Issued relay API key " + id + " to relay user alice in the system-level relay's users file " + systemUsersFile + ".\n" +
+				key + "\n" +
+				"This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n"
+			if got := stdout.String(); got != wantOut {
+				t.Errorf("stdout = %q, want %q", got, wantOut)
 			}
 			if got := strings.Count(stdout.String(), key); got != 1 {
 				t.Errorf("stdout shows the key %d times, want once:\n%s", got, stdout.String())
@@ -710,6 +728,9 @@ func TestRelayKeyIssueKeyFile(t *testing.T) {
 	keyFile := "/tmp/alice.key"
 	a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
 		d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, userUsersFile, nil }
+		d.relayConnectSettings = func(int) (string, relay.ConnectSettings, error) {
+			return "/home/alice/.peers/relay.yaml", relay.ConnectSettings{Address: "relay.example.test:17444", SelfSigned: true}, nil
+		}
 		d.relayIssueKey = func(_, _, _, gotFile string) (relayusers.Issued, error) {
 			if gotFile != keyFile {
 				t.Errorf("relayIssueKey received key file %q, want %q", gotFile, keyFile)
@@ -725,6 +746,10 @@ func TestRelayKeyIssueKeyFile(t *testing.T) {
 	}
 	want := "Issued relay API key 7k2m9x4q to relay user alice in the user-level relay's users file " + userUsersFile + ".\n" +
 		"Wrote relay API key 7k2m9x4q to " + keyFile + ".\n" +
+		"To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+		"  peers config relay add relay --address relay.example.test:17444 --key-file /tmp/alice.key --trust-self-signed\n" +
+		"after copying /tmp/alice.key to that host with mode 0600.\n" +
+		"The relay's certificate is self-signed; --trust-self-signed accepts it.\n" +
 		"The running user-level relay (pid 4242) has adopted the key; it is in effect now.\n"
 	if got := stdout.String(); got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
@@ -732,6 +757,288 @@ func TestRelayKeyIssueKeyFile(t *testing.T) {
 	if strings.Contains(stdout.String(), "This key is not shown again") {
 		t.Error("the key-file output still says the key is not shown again")
 	}
+}
+
+// TestRelayConnectHint checks every form of the hint after the key or the
+// Wrote line, for both key-issuing commands.
+func TestRelayConnectHint(t *testing.T) {
+	const (
+		id  = "7k2m9x4q"
+		key = "prk_abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrs"
+	)
+	const (
+		configFile = "/home/alice/.peers/relay.yaml"
+		first      = "Issued relay API key " + id + " to relay user alice in the user-level relay's users file " + userUsersFile + ".\n"
+		created    = "Created relay user alice in the user-level relay's users file " + userUsersFile + ".\n"
+		adoption   = "The running user-level relay (pid 4242) has adopted the key; it is in effect now.\n"
+	)
+	wrote := func(path string) string { return "Wrote relay API key " + id + " to " + path + ".\n" }
+
+	cases := []struct {
+		name       string
+		address    string
+		selfSigned bool
+		readErr    error
+		noConfig   bool
+		keyFile    string
+		userAdd    bool
+		wantHint   string
+	}{
+		{
+			name:       "shown self_signed",
+			address:    "relay.example.test:17444",
+			selfSigned: true,
+			wantHint: "This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
+		},
+		{
+			name:    "shown tls off",
+			address: "relay.example.test:17444",
+			wantHint: "This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file -\n" +
+				"and paste the key when it asks.\n",
+		},
+		{
+			name:       "key file self_signed",
+			address:    "relay.example.test:17444",
+			selfSigned: true,
+			keyFile:    "/tmp/alice.key",
+			wantHint: "To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file /tmp/alice.key --trust-self-signed\n" +
+				"after copying /tmp/alice.key to that host with mode 0600.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
+		},
+		{
+			name:    "key file tls off",
+			address: "relay.example.test:17444",
+			keyFile: "/tmp/alice.key",
+			wantHint: "To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file /tmp/alice.key\n" +
+				"after copying /tmp/alice.key to that host with mode 0600.\n",
+		},
+		{
+			name:       "address unset shown",
+			selfSigned: true,
+			wantHint: "This key is not shown again. This relay has no relay.address yet and serves nothing; set relay.address in " +
+				configFile + " and restart it, then run peers config relay add on the Broker's host.\n",
+		},
+		{
+			name:    "address unset key file",
+			keyFile: "/tmp/alice.key",
+			wantHint: "This relay has no relay.address yet and serves nothing; set relay.address in " +
+				configFile + " and restart it, then run peers config relay add on the Broker's host.\n",
+		},
+		{
+			name:    "unreadable shown",
+			readErr: errors.New("no such file or directory"),
+			wantHint: "This key is not shown again. Cannot read " + configFile +
+				": no such file or directory; run peers config relay add on the Broker's host with the relay.address and relay.tls of that file.\n",
+		},
+		{
+			name:    "unreadable key file",
+			readErr: errors.New("no such file or directory"),
+			keyFile: "/tmp/alice.key",
+			wantHint: "Cannot read " + configFile +
+				": no such file or directory; run peers config relay add on the Broker's host with the relay.address and relay.tls of that file.\n",
+		},
+		{
+			name:     "unresolved path shown",
+			readErr:  errors.New("cannot determine the home directory: HOME is not set"),
+			noConfig: true,
+			wantHint: "This key is not shown again. Cannot read the relay configuration file: " +
+				"cannot determine the home directory: HOME is not set; run peers config relay add on the Broker's host " +
+				"with the relay.address and relay.tls of that file.\n",
+		},
+		{
+			name:       "IPv4 host",
+			address:    "203.0.113.5:17444",
+			selfSigned: true,
+			wantHint: "This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address 203.0.113.5:17444 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
+		},
+		{
+			name:       "IPv6 host",
+			address:    "[2001:db8::1]:17444",
+			selfSigned: true,
+			wantHint: "This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address '[2001:db8::1]:17444' --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
+		},
+		{
+			name:       "host label",
+			address:    "hub.example.com:17444",
+			selfSigned: true,
+			wantHint: "This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add hub --address hub.example.com:17444 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
+		},
+		{
+			name:       "label with underscore",
+			address:    "my_relay.example.test:17444",
+			selfSigned: true,
+			wantHint: "This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address my_relay.example.test:17444 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
+		},
+		{
+			name:       "label over 32 characters",
+			address:    strings.Repeat("a", 33) + ".example.test:17444",
+			selfSigned: true,
+			wantHint: "This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address " + strings.Repeat("a", 33) + ".example.test:17444 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
+		},
+		{
+			name:       "key file path needing quotes",
+			address:    "relay.example.test:17444",
+			selfSigned: true,
+			keyFile:    "/home/alice/My Keys/alice's.key",
+			wantHint: "To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file '/home/alice/My Keys/alice'\\''s.key' --trust-self-signed\n" +
+				"after copying /home/alice/My Keys/alice's.key to that host with mode 0600.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
+		},
+		{
+			name:       "user add shown",
+			address:    "relay.example.test:17444",
+			selfSigned: true,
+			userAdd:    true,
+			wantHint: "This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
+		},
+		{
+			name:       "user add key file",
+			address:    "relay.example.test:17444",
+			selfSigned: true,
+			keyFile:    "/tmp/alice.key",
+			userAdd:    true,
+			wantHint: "To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file /tmp/alice.key --trust-self-signed\n" +
+				"after copying /tmp/alice.key to that host with mode 0600.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"relay", "key", "issue", "alice"}
+			if tc.userAdd {
+				args = []string{"relay", "user", "add", "alice", "--issue-key"}
+			}
+			if tc.keyFile != "" {
+				args = append(args, "--key-file", tc.keyFile)
+			}
+			issued := relayusers.Issued{ID: id, KeyFile: tc.keyFile}
+			if tc.keyFile == "" {
+				issued.Key = key
+			}
+
+			var out *bytes.Buffer
+			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+				d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, userUsersFile, nil }
+				d.relayConnectSettings = func(int) (string, relay.ConnectSettings, error) {
+					before := key + "\n"
+					if tc.keyFile != "" {
+						before = wrote(tc.keyFile)
+					}
+					if out == nil {
+						t.Fatal("relayConnectSettings ran before the test captured standard output")
+					}
+					if got := out.String(); !strings.HasSuffix(got, before) {
+						t.Errorf("relayConnectSettings ran before the key was printed: output so far %q, want a suffix %q", got, before)
+					}
+					file := configFile
+					if tc.noConfig {
+						file = ""
+					}
+					return file, relay.ConnectSettings{Address: tc.address, SelfSigned: tc.selfSigned}, tc.readErr
+				}
+				d.relayIssueKey = func(string, string, string, string) (relayusers.Issued, error) {
+					return issued, nil
+				}
+				d.relayAddUser = func(string, string, string, *relayusers.IssueRequest) (*relayusers.Issued, error) {
+					return &issued, nil
+				}
+				d.relayWaitAdopted = func(context.Context, relay.AdoptionRequest) (relay.AdoptionResult, error) {
+					return relay.AdoptionResult{Adoption: relay.Adopted, PID: 4242}, nil
+				}
+			})
+			out = stdout
+			if code := a.run(context.Background(), args); code != exitOK {
+				t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, code, exitOK, stderr.String())
+			}
+
+			var head string
+			if tc.userAdd {
+				head = created
+			}
+			head += first
+			if tc.keyFile == "" {
+				head += key + "\n"
+			} else {
+				head += wrote(tc.keyFile)
+			}
+			want := head + tc.wantHint + adoption
+			if got := stdout.String(); got != want {
+				t.Errorf("stdout = %q, want %q", got, want)
+			}
+			headerLines := 2
+			if tc.userAdd {
+				headerLines = 3
+			}
+			outLines := strings.Split(strings.TrimSuffix(stdout.String(), "\n"), "\n")
+			if len(outLines) < headerLines {
+				t.Fatalf("stdout has %d lines, want the header lines at least:\n%s", len(outLines), stdout.String())
+			}
+			for _, line := range outLines[headerLines:] {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "prk_") || strings.HasPrefix(trimmed, "Issued relay API key ") {
+					t.Errorf("a hint line begins with the key or the issue prefix: %q", line)
+				}
+			}
+		})
+	}
+}
+
+// TestRelayShellQuote checks the quoting of the hint's command-line values.
+func TestRelayShellQuote(t *testing.T) {
+	t.Run("special characters are quoted", func(t *testing.T) {
+		special := []string{
+			"$", ";", "&", "|", "*", "?", "~", "#", "`", `\`, `"`, "(", ")", "<", ">", "!", "{", "}", " ", "\t", "\n",
+		}
+		for _, c := range special {
+			in := "a" + c + "b"
+			if got, want := relayShellQuote(in), "'"+in+"'"; got != want {
+				t.Errorf("relayShellQuote(%q) = %q, want %q", in, got, want)
+			}
+		}
+	})
+
+	t.Run("apostrophe", func(t *testing.T) {
+		if got, want := relayShellQuote("a'b"), `'a'\''b'`; got != want {
+			t.Errorf("relayShellQuote(%q) = %q, want %q", "a'b", got, want)
+		}
+	})
+
+	t.Run("safe characters stay bare", func(t *testing.T) {
+		safe := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_@%+=:,./-"
+		for i := 0; i < len(safe); i++ {
+			in := "a" + string(safe[i]) + "b"
+			if got := relayShellQuote(in); got != in {
+				t.Errorf("relayShellQuote(%q) = %q, want it unchanged", in, got)
+			}
+		}
+	})
 }
 
 // TestRelayUserAddIssuesKey checks the output and request of user add with
@@ -750,7 +1057,10 @@ func TestRelayUserAddIssuesKey(t *testing.T) {
 			want: "Created relay user alice in the user-level relay's users file " + userUsersFile + ".\n" +
 				"Issued relay API key 7k2m9x4q to relay user alice in the user-level relay's users file " + userUsersFile + ".\n" +
 				key + "\n" +
-				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n" +
+				"This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n" +
 				"The running user-level relay (pid 4242) has adopted the key; it is in effect now.\n",
 		},
 		{
@@ -760,6 +1070,10 @@ func TestRelayUserAddIssuesKey(t *testing.T) {
 			want: "Created relay user alice in the user-level relay's users file " + userUsersFile + ".\n" +
 				"Issued relay API key 7k2m9x4q to relay user alice in the user-level relay's users file " + userUsersFile + ".\n" +
 				"Wrote relay API key 7k2m9x4q to /tmp/alice.key.\n" +
+				"To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file /tmp/alice.key --trust-self-signed\n" +
+				"after copying /tmp/alice.key to that host with mode 0600.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n" +
 				"The running user-level relay (pid 4242) has adopted the key; it is in effect now.\n",
 		},
 	}
@@ -769,6 +1083,9 @@ func TestRelayUserAddIssuesKey(t *testing.T) {
 			var gotKind relay.ChangeKind
 			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
 				d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, userUsersFile, nil }
+				d.relayConnectSettings = func(int) (string, relay.ConnectSettings, error) {
+					return "/home/alice/.peers/relay.yaml", relay.ConnectSettings{Address: "relay.example.test:17444", SelfSigned: true}, nil
+				}
 				d.relayAddUser = func(_, _, _ string, k *relayusers.IssueRequest) (*relayusers.Issued, error) {
 					gotRequest = k
 					return &relayusers.Issued{ID: "7k2m9x4q", Key: key, Hash: "sha256:x", Digest: "sha256:d", KeyFile: tc.keyFile}, nil
@@ -1251,10 +1568,17 @@ func TestRelayCommandsUseTheEffectiveUID(t *testing.T) {
 	for _, args := range commands {
 		t.Run(strings.Join(args[1:], " "), func(t *testing.T) {
 			var got int
+			var gotConnect int
+			connectCalled := false
 			a, _, stderr := newRelayTestApp(euid, func(d *deps) {
 				d.relayUsersFile = func(euid int) (relay.Level, string, error) {
 					got = euid
 					return relay.LevelUser, userUsersFile, nil
+				}
+				d.relayConnectSettings = func(gotEUID int) (string, relay.ConnectSettings, error) {
+					gotConnect = gotEUID
+					connectCalled = true
+					return "/etc/peers/relay.yaml", relay.ConnectSettings{}, nil
 				}
 				d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return nil, nil, nil }
 				d.relayAddUser = func(string, string, string, *relayusers.IssueRequest) (*relayusers.Issued, error) {
@@ -1285,6 +1609,12 @@ func TestRelayCommandsUseTheEffectiveUID(t *testing.T) {
 			if got != euid {
 				t.Errorf("relayUsersFile received euid %d, want %d", got, euid)
 			}
+			if connectCalled && gotConnect != euid {
+				t.Errorf("relayConnectSettings received euid %d, want %d", gotConnect, euid)
+			}
+			if args[1] == "key" && args[2] == "issue" && !connectCalled {
+				t.Error("relayConnectSettings was not called for key issue")
+			}
 		})
 	}
 }
@@ -1313,8 +1643,9 @@ func TestRelayKeyReachesNoListing(t *testing.T) {
 	if got := strings.Count(issued, key); got != 1 {
 		t.Fatalf("key issue output contains the key %d times, want once:\n%s", got, issued)
 	}
-	if got := strings.Count(issued, "\n"); got != 4 {
-		t.Errorf("key issue wrote %d lines, want 4:\n%s", got, issued)
+	lines := strings.Split(strings.TrimSuffix(issued, "\n"), "\n")
+	if len(lines) < 2 || lines[1] != key {
+		t.Errorf("the key is not the second line:\n%s", issued)
 	}
 
 	stdout.Reset()
@@ -1577,7 +1908,10 @@ func TestRelayIssuedKeptOnDirectorySyncFailure(t *testing.T) {
 			},
 			want: "Issued relay API key " + id + " to relay user alice in the user-level relay's users file " + path + ".\n" +
 				key + "\n" +
-				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n",
+				"This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
 		},
 		{
 			name: "key issue keeps the key file",
@@ -1588,7 +1922,11 @@ func TestRelayIssuedKeptOnDirectorySyncFailure(t *testing.T) {
 				}
 			},
 			want: "Issued relay API key " + id + " to relay user alice in the user-level relay's users file " + path + ".\n" +
-				"Wrote relay API key " + id + " to /tmp/alice.key.\n",
+				"Wrote relay API key " + id + " to /tmp/alice.key.\n" +
+				"To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file /tmp/alice.key --trust-self-signed\n" +
+				"after copying /tmp/alice.key to that host with mode 0600.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
 		},
 		{
 			name: "user add shows the user and the key",
@@ -1601,7 +1939,10 @@ func TestRelayIssuedKeptOnDirectorySyncFailure(t *testing.T) {
 			want: "Created relay user alice in the user-level relay's users file " + path + ".\n" +
 				"Issued relay API key " + id + " to relay user alice in the user-level relay's users file " + path + ".\n" +
 				key + "\n" +
-				"This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n",
+				"This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:17444 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
 		},
 	}
 	for _, tc := range cases {
@@ -1609,6 +1950,9 @@ func TestRelayIssuedKeptOnDirectorySyncFailure(t *testing.T) {
 			waited := false
 			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
 				d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, path, nil }
+				d.relayConnectSettings = func(int) (string, relay.ConnectSettings, error) {
+					return "/home/alice/.peers/relay.yaml", relay.ConnectSettings{Address: "relay.example.test:17444", SelfSigned: true}, nil
+				}
 				d.relayWaitAdopted = func(context.Context, relay.AdoptionRequest) (relay.AdoptionResult, error) {
 					waited = true
 					return relay.AdoptionResult{Adoption: relay.NotRunning}, nil

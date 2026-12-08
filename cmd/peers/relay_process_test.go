@@ -159,7 +159,7 @@ func TestRelayProcessServesAndStops(t *testing.T) {
 
 // TestRelayProcessKeyIssueReturnsAfterAdoption checks that relay key issue
 // returns only once the running relay has adopted the key: at that moment the
-// status record counts the key and a fourth line says the relay adopted it.
+// status record counts the key and the last line says the relay adopted it.
 func TestRelayProcessKeyIssueReturnsAfterAdoption(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("service run --relay as root reads /etc/peers")
@@ -201,12 +201,22 @@ func TestRelayProcessKeyIssueReturnsAfterAdoption(t *testing.T) {
 		t.Errorf("status keys = %d right after the command returned, want 1 (the relay had not adopted the key)", st.Keys)
 	}
 	lines := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("stdout has %d lines, want 4:\n%s", len(lines), res.stdout)
+	if len(lines) < 6 {
+		t.Fatalf("stdout has %d lines, want the three hint lines and the adoption line:\n%s", len(lines), res.stdout)
+	}
+	wantHint := []string{
+		"This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:",
+		"  peers config relay add relay --address relay.test:17444 --key-file -",
+		"and paste the key when it asks.",
+	}
+	for i, wantLine := range wantHint {
+		if got := lines[2+i]; got != wantLine {
+			t.Errorf("line %d = %q, want %q", 3+i, got, wantLine)
+		}
 	}
 	want := "The running user-level relay (pid " + strconv.Itoa(p.cmd.Process.Pid) + ") has adopted the key; it is in effect now."
-	if lines[3] != want {
-		t.Errorf("fourth line = %q, want %q", lines[3], want)
+	if last := lines[len(lines)-1]; last != want {
+		t.Errorf("last line = %q, want %q", last, want)
 	}
 }
 
@@ -233,10 +243,7 @@ func TestRelayProcessKeyIssueWithoutRelay(t *testing.T) {
 		t.Fatalf("relay key issue exit code = %d, want %d (stdout %q, stderr %q)", res.code, exitOK, res.stdout, res.stderr)
 	}
 	lines := strings.Split(strings.TrimSuffix(res.stdout, "\n"), "\n")
-	if len(lines) != 4 {
-		t.Fatalf("stdout has %d lines, want 4:\n%s", len(lines), res.stdout)
-	}
-	if want := "No user-level relay is running; the key takes effect when the relay starts."; lines[3] != want {
-		t.Errorf("fourth line = %q, want %q", lines[3], want)
+	if want := "No user-level relay is running; the key takes effect when the relay starts."; lines[len(lines)-1] != want {
+		t.Errorf("last line = %q, want %q", lines[len(lines)-1], want)
 	}
 }

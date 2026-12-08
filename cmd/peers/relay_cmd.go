@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
+	"net/netip"
 	"sort"
 	"strconv"
 	"strings"
@@ -82,7 +84,7 @@ func (a *app) newRelayUserAddCommand() *cobra.Command {
 						args[0], relayLevelName(lvl), path); werr != nil {
 						return werr
 					}
-					if werr := writeRelayIssued(a.stdout, lvl, path, args[0], *issued); werr != nil {
+					if werr := a.writeRelayIssued(euid, lvl, path, args[0], *issued); werr != nil {
 						return werr
 					}
 				}
@@ -95,7 +97,7 @@ func (a *app) newRelayUserAddCommand() *cobra.Command {
 			if issued == nil {
 				return nil
 			}
-			if err := writeRelayIssued(a.stdout, lvl, path, args[0], *issued); err != nil {
+			if err := a.writeRelayIssued(euid, lvl, path, args[0], *issued); err != nil {
 				return err
 			}
 			result, err := a.relayWaitAdopted(cmd.Context(), euid, path, relay.ChangeUserAddedWithKey, issued.Digest,
@@ -339,14 +341,14 @@ func (a *app) newRelayKeyIssueCommand() *cobra.Command {
 					// The file holds the new key's hash, because only the
 					// directory sync after the rename failed; print the key as
 					// usual before the failure.
-					if werr := writeRelayIssued(a.stdout, lvl, path, args[0], issued); werr != nil {
+					if werr := a.writeRelayIssued(euid, lvl, path, args[0], issued); werr != nil {
 						return werr
 					}
 				}
 				return relayChangeError(lvl, path, err)
 			}
 			// Print the key before the wait, so no wait outcome can lose it.
-			if err := writeRelayIssued(a.stdout, lvl, path, args[0], issued); err != nil {
+			if err := a.writeRelayIssued(euid, lvl, path, args[0], issued); err != nil {
 				return err
 			}
 			result, err := a.relayWaitAdopted(cmd.Context(), euid, path, relay.ChangeKeyIssued, issued.Digest,
@@ -371,7 +373,7 @@ func (a *app) newRelayKeyIssueCommand() *cobra.Command {
 	return cmd
 }
 
-// relayAdoptionLine renders the fourth output line of a confirmed outcome.
+// relayAdoptionLine renders the last output line of a confirmed outcome.
 func relayAdoptionLine(lvl relay.Level, user string, disabled bool, result relay.AdoptionResult) (string, error) {
 	switch result.Adoption {
 	case relay.Adopted:
@@ -392,18 +394,126 @@ func relayAdoptionLine(lvl relay.Level, user string, disabled bool, result relay
 	return "", fmt.Errorf("cannot confirm the relay's adoption: unexpected result %d", result.Adoption)
 }
 
-// writeRelayIssued prints the lines of an issued key: the key itself, or the
-// file it was written to.
-func writeRelayIssued(w io.Writer, lvl relay.Level, path, user string, issued relayusers.Issued) error {
+// writeRelayIssued prints the lines of an issued key — the key itself, or the
+// file it was written to — and then the hint that tells how a Broker connects
+// to this relay with it.
+func (a *app) writeRelayIssued(euid int, lvl relay.Level, path, user string, issued relayusers.Issued) error {
 	first := fmt.Sprintf("Issued relay API key %s to relay user %s in the %s-level relay's users file %s.\n",
 		issued.ID, user, relayLevelName(lvl), path)
 	if issued.KeyFile != "" {
-		_, err := fmt.Fprintf(w, "%sWrote relay API key %s to %s.\n", first, issued.ID, issued.KeyFile)
+		if _, err := fmt.Fprintf(a.stdout, "%sWrote relay API key %s to %s.\n", first, issued.ID, issued.KeyFile); err != nil {
+			return err
+		}
+	} else if _, err := fmt.Fprintf(a.stdout, "%s%s\n", first, issued.Key); err != nil {
 		return err
 	}
-	_, err := fmt.Fprintf(w, "%s%s\nThis key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.\n",
-		first, issued.Key)
-	return err
+	// The configuration file is read after the key or the Wrote line, so
+	// nothing about it can lose or delay the key, and its outcome never
+	// changes the exit status.
+	configFile, settings, err := a.deps.relayConnectSettings(euid)
+	_, werr := io.WriteString(a.stdout, relayConnectHint(configFile, settings, err, issued.KeyFile))
+	return werr
+}
+
+// relayConnectHint renders the lines that tell how a Broker connects to this
+// relay with an issued key, printed after the key or the Wrote line. keyFile is
+// the file the command wrote the key to, empty when the key was shown. An error
+// from the reader becomes the one-line form that says the settings cannot be
+// read; an empty configFile means the file's path could not be resolved.
+func relayConnectHint(configFile string, settings relay.ConnectSettings, readErr error, keyFile string) string {
+	prefix := ""
+	if keyFile == "" {
+		prefix = "This key is not shown again. "
+	}
+	where := configFile
+	if where == "" {
+		where = "the relay configuration file"
+	}
+	switch {
+	case readErr != nil:
+		return prefix + fmt.Sprintf("Cannot read %s: %s; run peers config relay add on the Broker's host with the relay.address and relay.tls of that file.\n", where, readErr)
+	case settings.Address == "":
+		return prefix + fmt.Sprintf("This relay has no relay.address yet and serves nothing; set relay.address in %s and restart it, then run peers config relay add on the Broker's host.\n", where)
+	}
+	keyArg := "-"
+	if keyFile != "" {
+		keyArg = relayShellQuote(keyFile)
+	}
+	line := "  peers config relay add " + relayHintName(settings.Address) +
+		" --address " + relayShellQuote(settings.Address) + " --key-file " + keyArg
+	if settings.SelfSigned {
+		line += " --trust-self-signed"
+	}
+	var b strings.Builder
+	b.WriteString(prefix)
+	b.WriteString("To connect a Broker that speaks relay protocol version 2, run on its host:\n")
+	b.WriteString(line + "\n")
+	if keyFile == "" {
+		b.WriteString("and paste the key when it asks.\n")
+	} else {
+		b.WriteString("after copying " + keyFile + " to that host with mode 0600.\n")
+	}
+	if settings.SelfSigned {
+		b.WriteString("The relay's certificate is self-signed; --trust-self-signed accepts it.\n")
+	}
+	return b.String()
+}
+
+// relayHintName returns the relay entry name the hint's command line uses: the
+// first label of the address's host, or relay for an IP address or a label that
+// is not a valid relay entry name.
+func relayHintName(address string) string {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return "relay"
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return "relay"
+	}
+	label, _, _ := strings.Cut(host, ".")
+	if !validRelayHintName(label) {
+		return "relay"
+	}
+	return label
+}
+
+// validRelayHintName reports whether name is a valid relay entry name,
+// [a-z0-9][a-z0-9-]{0,31}.
+func validRelayHintName(name string) bool {
+	if len(name) == 0 || len(name) > 32 {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case c == '-' && i > 0:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// relayShellQuote writes a command-line argument as is when it is made only of
+// characters a shell word accepts, and in single quotes otherwise.
+func relayShellQuote(s string) string {
+	if s != "" {
+		safe := true
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			switch {
+			case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+			case c == '_', c == '@', c == '%', c == '+', c == '=', c == ':', c == ',', c == '.', c == '/', c == '-':
+			default:
+				safe = false
+			}
+		}
+		if safe {
+			return s
+		}
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // relayWaitAdopted builds the adoption request for a change and waits for the

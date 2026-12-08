@@ -190,12 +190,13 @@ func realDeps(version string) deps {
 			return chat.Delete(dir, nameOrID)
 		},
 
-		relayUsersFile:   relayUsersFileForLevel,
-		relayList:        relayList,
-		relayAddUser:     relayusers.AddUser,
-		relaySetDisabled: relayusers.SetDisabled,
-		relayRemoveUser:  relayusers.RemoveUser,
-		relayIssueKey:    relayusers.IssueKey,
+		relayUsersFile:       relayUsersFileForLevel,
+		relayConnectSettings: relayConnectSettingsForLevel,
+		relayList:            relayList,
+		relayAddUser:         relayusers.AddUser,
+		relaySetDisabled:     relayusers.SetDisabled,
+		relayRemoveUser:      relayusers.RemoveUser,
+		relayIssueKey:        relayusers.IssueKey,
 		relayStatusFile: func(euid int) (string, error) {
 			paths, err := relayRunPaths(euid)
 			if err != nil {
@@ -263,21 +264,41 @@ func relayPathsInputs(level relay.Level, euid int) (home, runtimeDir string, err
 	return home, service.RuntimeDir(euid), nil
 }
 
-// relayUsersFileForLevel resolves the users and keys file of the level euid
-// selects.
-func relayUsersFileForLevel(euid int) (relay.Level, string, error) {
+// relayPathsForLevel returns the relay files of the level euid selects.
+func relayPathsForLevel(euid int) (relay.Paths, error) {
 	level, err := relay.LevelFor(euid)
 	if err != nil {
-		return relay.LevelUser, "", err
+		return relay.Paths{}, err
 	}
 	home := ""
 	if level == relay.LevelUser {
 		if home, err = relayHome(euid); err != nil {
-			return relay.LevelUser, "", err
+			return relay.Paths{}, err
 		}
 	}
-	paths := relay.PathsFor(level, home, "")
+	return relay.PathsFor(level, home, ""), nil
+}
+
+// relayUsersFileForLevel resolves the users and keys file of the level euid
+// selects.
+func relayUsersFileForLevel(euid int) (relay.Level, string, error) {
+	paths, err := relayPathsForLevel(euid)
+	if err != nil {
+		return relay.LevelUser, "", err
+	}
 	return paths.Level, paths.UsersFile, nil
+}
+
+// relayConnectSettingsForLevel resolves the configuration file of the level euid
+// selects and reads its relay.address and relay.tls. A resolution failure
+// returns an empty path.
+func relayConnectSettingsForLevel(euid int) (string, relay.ConnectSettings, error) {
+	paths, err := relayPathsForLevel(euid)
+	if err != nil {
+		return "", relay.ConnectSettings{}, err
+	}
+	settings, err := relay.ReadConnectSettings(paths.ConfigFile)
+	return paths.ConfigFile, settings, err
 }
 
 func relayList(path string) ([]relayUserRow, []relayKeyRow, error) {
