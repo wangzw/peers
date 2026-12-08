@@ -446,10 +446,7 @@ func TestEmbeddedStopFlushesBeforeABlockingRelayClose(t *testing.T) {
 	go func() { e.Stop(); close(done) }()
 
 	deadline := time.After(embeddedWait)
-	for {
-		if countString(order.list(), "FlushAudit") > 0 {
-			break
-		}
+	for countString(order.list(), "FlushAudit") == 0 {
 		select {
 		case <-deadline:
 			t.Fatal("FlushAudit was not called")
@@ -539,8 +536,8 @@ func TestEmbeddedSocketPairCloseOnExec(t *testing.T) {
 	if err != nil {
 		t.Fatalf("embeddedSocketPair: %v", err)
 	}
-	defer unix.Close(fds[0])
-	defer unix.Close(fds[1])
+	defer func() { _ = unix.Close(fds[0]) }()
+	defer func() { _ = unix.Close(fds[1]) }()
 	for i, fd := range fds {
 		flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
 		if err != nil {
