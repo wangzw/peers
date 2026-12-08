@@ -311,3 +311,16 @@ func equalStrings(a, b []string) bool {
 	}
 	return true
 }
+
+// TestTruncatePartRuneBoundary covers the rune boundary walk: a cut that would
+// split a rune backs off to the previous boundary.
+func TestTruncatePartRuneBoundary(t *testing.T) {
+	t.Parallel()
+
+	if got := truncatePart("é", 1); got != "" {
+		t.Fatalf("truncatePart(\"é\", 1) = %q, want an empty string", got)
+	}
+	if got := truncatePart("aé", 2); got != "a" {
+		t.Fatalf("truncatePart(\"aé\", 2) = %q, want \"a\"", got)
+	}
+}

@@ -168,3 +168,20 @@ func TestOpenFailsOnUnknownPeerTableVersion(t *testing.T) {
 		t.Fatalf("open with version 2 error = %v, want ErrStore", err)
 	}
 }
+
+// TestNewPairingSurfacesIdentityErrors checks that newPairing returns ErrIdentity
+// for an unreadable data directory.
+func TestNewPairingSurfacesIdentityErrors(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	notDir := filepath.Join(base, "not-a-dir")
+	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
+		t.Fatalf("prepare file: %v", err)
+	}
+	s := newHSSettings(t)
+	s.dataDir = notDir
+	if _, err := newPairing(s, &hsTransport{}, realClock{}, realFileOps{}, nil); !errors.Is(err, ErrIdentity) {
+		t.Fatalf("newPairing with a file data directory = %v, want ErrIdentity", err)
+	}
+}

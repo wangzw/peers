@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/pairing/pairingpb"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
+	"google.golang.org/protobuf/proto"
 )
 
 func setStaticKey(s *hsSettings, key string) {
@@ -831,5 +834,1120 @@ func assertRejectedReason(t *testing.T, err error, want RejectReason) {
 	}
 	if pairErr.Reason != want {
 		t.Fatalf("reject reason = %v, want %v", pairErr.Reason, want)
+	}
+}
+
+// TestREQBrokerPairing006_NineMinutesSucceedsElevenMinutesExpired checks that a
+// key works at nine minutes and answers KEY_EXPIRED at eleven without changing
+// either peer table.
+func TestREQBrokerPairing006_NineMinutesSucceedsElevenMinutesExpired(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	firstKey, _, _, err := accP.CreateOneTimeKey(0)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey: %v", err)
+	}
+	first, firstTr := newInitiatorPairing(t, clk)
+	clk.Advance(9 * time.Minute)
+	if _, connectErr, acceptErr := pairWithHello(t, first, accP, firstTr, firstKey); connectErr != nil || acceptErr != nil {
+		t.Fatalf("pair at nine minutes: Connect=%v Accept=%v", connectErr, acceptErr)
+	}
+	before := accP.Peers()
+	if len(before) != 1 {
+		t.Fatalf("peer table after the first pairing = %d entries, want 1", len(before))
+	}
+
+	secondKey, _, _, err := accP.CreateOneTimeKey(0)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey: %v", err)
+	}
+	clk.Advance(11 * time.Minute)
+	second, secondTr := newInitiatorPairing(t, clk)
+	_, _, connectErr, acceptErr := hsPair(t, second, accP, secondTr, secondKey, func(ctx context.Context, raw PairConn) error {
+		return hsSendHello(raw)
+	})
+	assertRejectedReason(t, connectErr, ReasonKeyExpired)
+	var pairErr *PairingError
+	if !errors.As(acceptErr, &pairErr) || pairErr.Reason != ReasonKeyExpired {
+		t.Fatalf("Accept error = %v, want reason %v", acceptErr, ReasonKeyExpired)
+	}
+	if len(second.Peers()) != 0 {
+		t.Fatalf("initiator table = %+v, want empty", second.Peers())
+	}
+	after := accP.Peers()
+	if len(after) != len(before) || after[0].Fingerprint != before[0].Fingerprint {
+		t.Fatalf("acceptor table = %+v, want the previous %+v", after, before)
+	}
+}
+
+// TestREQBrokerPairing006_ExpiredRecordDroppedAfter24Hours checks that an
+// expired-key record answers KEY_EXPIRED until 24 hours after expiry and is
+// dropped at the cutoff.
+func TestREQBrokerPairing006_ExpiredRecordDroppedAfter24Hours(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	key, _, _, err := accP.CreateOneTimeKey(0)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey: %v", err)
+	}
+	clk.Advance(10*time.Minute + expiredKeyRetention - time.Second)
+	_ = hsRequestAttempt(t, accP, key, ReasonKeyExpired)
+
+	clk.Advance(time.Second)
+	_ = hsRequestAttempt(t, accP, key, ReasonKeyInvalid)
+	if got := len(accP.keys.expired); got != 0 {
+		t.Fatalf("expired-key records = %d, want 0 after the cutoff", got)
+	}
+}
+
+// TestREQBrokerPairing006_UnknownLookupTagStillKeyInvalid checks that an
+// unknown lookup tag answers KEY_INVALID even while an expired record is held.
+func TestREQBrokerPairing006_UnknownLookupTagStillKeyInvalid(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	if _, _, _, err := accP.CreateOneTimeKey(0); err != nil {
+		t.Fatalf("CreateOneTimeKey: %v", err)
+	}
+	clk.Advance(11 * time.Minute)
+	if _, _, _, err := accP.CreateOneTimeKey(0); err != nil {
+		t.Fatalf("CreateOneTimeKey: %v", err)
+	}
+	if len(accP.keys.keys) != 1 || len(accP.keys.expired) != 1 {
+		t.Fatalf("table state: %d unexpired, %d expired, want 1 and 1", len(accP.keys.keys), len(accP.keys.expired))
+	}
+	_ = hsRequestAttempt(t, accP, "ZZZZ-ZZZZ-ZZZZ-ZZZZ", ReasonKeyInvalid)
+
+	freshS := newHSSettings(t)
+	freshS.alias = "beta"
+	freshP := hsNewPairing(t, freshS, &hsTransport{}, clk)
+	_ = hsRequestAttempt(t, freshP, "ZZZZ-ZZZZ-ZZZZ-ZZZZ", ReasonKeyInvalid)
+}
+
+// TestREQBrokerPairing006_ExpiredHitsNotCounted checks that a hit on an expired
+// record answers KEY_EXPIRED without counting toward the per-minute limit.
+func TestREQBrokerPairing006_ExpiredHitsNotCounted(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	key, _, _, err := accP.CreateOneTimeKey(0)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey: %v", err)
+	}
+	clk.Advance(11 * time.Minute)
+	for i := 0; i < 3; i++ {
+		_ = hsRequestAttempt(t, accP, key, ReasonKeyExpired)
+	}
+	if got := accP.keys.attempts.total; got != 0 {
+		t.Fatalf("attempt counter = %d after expired hits, want 0", got)
+	}
+
+	_ = hsRequestAttempt(t, accP, "WRNG-WRNG-WRNG-WRNG", ReasonKeyInvalid)
+	_ = hsRequestAttempt(t, accP, "WRNG-WRNG-WRNG-WRNG", ReasonTryLater)
+
+	// An expired key is still answered with KEY_EXPIRED when the counter is
+	// full; a lookup placed after the limit check would answer TRY_LATER.
+	_ = hsRequestAttempt(t, accP, key, ReasonKeyExpired)
+}
+
+// TestREQBrokerPairing006_UsedAndDiscardedKeysAreNotExpired checks that a key
+// removed by use or by the verification-failure limit becomes no expired-key
+// record.
+func TestREQBrokerPairing006_UsedAndDiscardedKeysAreNotExpired(t *testing.T) {
+	t.Run("used", func(t *testing.T) {
+		clk := newHSClock()
+		accS := newHSSettings(t)
+		accS.alias = "beta"
+		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+		key, _, _, err := accP.CreateOneTimeKey(0)
+		if err != nil {
+			t.Fatalf("CreateOneTimeKey: %v", err)
+		}
+		first, firstTr := newInitiatorPairing(t, clk)
+		if _, connectErr, acceptErr := pairWithHello(t, first, accP, firstTr, key); connectErr != nil || acceptErr != nil {
+			t.Fatalf("first use: Connect=%v Accept=%v", connectErr, acceptErr)
+		}
+
+		clk.Advance(11 * time.Minute)
+		_ = hsRequestAttempt(t, accP, key, ReasonKeyInvalid)
+		if got := len(accP.keys.expired); got != 0 {
+			t.Fatalf("expired-key records = %d for a used key, want 0", got)
+		}
+	})
+
+	t.Run("verification failure", func(t *testing.T) {
+		clk := newHSClock()
+		accS := newHSSettings(t)
+		accS.alias = "beta"
+		accS.maxFailures = 1
+		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+		key, _, _, err := accP.CreateOneTimeKey(0)
+		if err != nil {
+			t.Fatalf("CreateOneTimeKey: %v", err)
+		}
+
+		initiatorFP, initiatorPub := hsKey(t)
+		aConn, bConn := hsConnPairFor(initiatorFP, initiatorPub, accP.identity.fingerprint(), accP.identity.publicKey())
+		acceptErr := make(chan error, 1)
+		go func() { acceptErr <- accP.Accept(bConn) }()
+
+		ni := makeSeq(0, nonceLength)
+		hsManualChallenge(t, aConn, initiatorFP, ni, key)
+		if err := hsSendProto(aConn, kindPairConfirm, &pairingpb.PairConfirm{Proof: make([]byte, proofLength)}); err != nil {
+			t.Fatalf("send bad PairConfirm: %v", err)
+		}
+		if _, _, err := receiveWithTimeout(aConn); err != nil {
+			t.Fatalf("receive the reply to PairConfirm: %v", err)
+		}
+		var pairErr *PairingError
+		if err := awaitAccept(acceptErr); !errors.As(err, &pairErr) || pairErr.Reason != ReasonVerificationFailed {
+			t.Fatalf("Accept error = %v, want reason %v", err, ReasonVerificationFailed)
+		}
+
+		clk.Advance(11 * time.Minute)
+		_ = hsRequestAttempt(t, accP, key, ReasonKeyInvalid)
+		if got := len(accP.keys.expired); got != 0 {
+			t.Fatalf("expired-key records = %d for a discarded key, want 0", got)
+		}
+	})
+}
+
+// TestREQBrokerPairing006_ExpiredRecordLimit checks that expired-key records
+// are capped at maxExpiredKeyRecords, dropping the earliest cutoff.
+func TestREQBrokerPairing006_ExpiredRecordLimit(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	keys := make([]string, 0, maxExpiredKeyRecords+1)
+	for i := 0; i < maxExpiredKeyRecords+1; i++ {
+		key, _, _, err := accP.CreateOneTimeKey(0)
+		if err != nil {
+			t.Fatalf("CreateOneTimeKey %d: %v", i, err)
+		}
+		keys = append(keys, key)
+		clk.Advance(time.Second)
+	}
+	clk.Advance(11 * time.Minute)
+
+	_ = hsRequestAttempt(t, accP, keys[0], ReasonKeyInvalid)
+	if got := len(accP.keys.expired); got != maxExpiredKeyRecords {
+		t.Fatalf("expired-key records = %d, want %d", got, maxExpiredKeyRecords)
+	}
+	_ = hsRequestAttempt(t, accP, keys[1], ReasonKeyExpired)
+	_ = hsRequestAttempt(t, accP, keys[len(keys)-1], ReasonKeyExpired)
+}
+
+// TestREQBrokerPairing006_KeyExpiresBetweenRequestAndConfirm checks that a key
+// expiring between PairRequest and PairConfirm is rejected as KEY_EXPIRED.
+func TestREQBrokerPairing006_KeyExpiresBetweenRequestAndConfirm(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	key, _, _, err := accP.CreateOneTimeKey(0)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey: %v", err)
+	}
+	clk.Advance(10*time.Minute - time.Second)
+
+	initiatorFP, initiatorPub := hsKey(t)
+	aConn, bConn := hsConnPairFor(initiatorFP, initiatorPub, accP.identity.fingerprint(), accP.identity.publicKey())
+	acceptErr := make(chan error, 1)
+	go func() { acceptErr <- accP.Accept(bConn) }()
+
+	ni := makeSeq(0, nonceLength)
+	nr := hsManualChallenge(t, aConn, initiatorFP, ni, key)
+	clk.Advance(2 * time.Second)
+
+	proof := initiatorProof([]byte(key), ni, nr, initiatorFP, accP.identity.fingerprint())
+	if err := hsSendProto(aConn, kindPairConfirm, &pairingpb.PairConfirm{Proof: proof}); err != nil {
+		t.Fatalf("send PairConfirm: %v", err)
+	}
+	kind, payload, err := receiveWithTimeout(aConn)
+	if err != nil {
+		t.Fatalf("receive the reply to PairConfirm: %v", err)
+	}
+	if kind != kindPairReject {
+		t.Fatalf("frame after PairConfirm = %d, want PairReject", kind)
+	}
+	var reject pairingpb.PairReject
+	if err := proto.Unmarshal(payload, &reject); err != nil {
+		t.Fatalf("decode PairReject: %v", err)
+	}
+	if got, ok := rejectReasonFromPB(reject.GetReason()); !ok || got != ReasonKeyExpired {
+		t.Fatalf("reject reason = %v, want %v", reject.GetReason(), ReasonKeyExpired)
+	}
+
+	var pairErr *PairingError
+	if err := awaitAccept(acceptErr); !errors.As(err, &pairErr) || pairErr.Reason != ReasonKeyExpired {
+		t.Fatalf("Accept error = %v, want reason %v", err, ReasonKeyExpired)
+	}
+	var failed *config.Event
+	for _, e := range accS.recorded() {
+		if e.Event == config.EventPairingFailed {
+			ev := e
+			failed = &ev
+		}
+	}
+	if failed == nil || failed.Detail != auditReasonKeyExpired {
+		t.Fatalf("last pairing_failed audit = %+v, want detail %q", failed, auditReasonKeyExpired)
+	}
+	if len(accP.Peers()) != 0 {
+		t.Fatalf("acceptor table = %+v, want empty", accP.Peers())
+	}
+}
+
+const (
+	relaySourceR1 = "relay://r1.example:17444"
+	relaySourceR2 = "relay://r2.example:17444"
+)
+
+// TestRelayAttemptLimitIsPerRelaySource checks that exhausting the attempts
+// through one relay leaves another relay and a direct source checked.
+func TestRelayAttemptLimitIsPerRelaySource(t *testing.T) {
+	t.Run("R1 exhausted", func(t *testing.T) {
+		clk := newHSClock()
+		accS := newHSSettings(t)
+		accS.alias = "beta"
+		accS.staticKey = "STATIC-KEY"
+		accS.maxAttempts = 1
+		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+		if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, relaySourceR1); !errors.Is(err, ErrPairingRejected) {
+			t.Fatalf("R1 first request error = %v", err)
+		}
+		if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonTryLater, relaySourceR1); !errors.Is(err, ErrPairingRejected) {
+			t.Fatalf("R1 second request error = %v", err)
+		}
+
+		relayPairFromSource(t, accP, clk, relaySourceR2)
+		relayPairFromSource(t, accP, clk, "198.51.100.2:2000")
+	})
+
+	t.Run("R2 exhausted", func(t *testing.T) {
+		clk := newHSClock()
+		accS := newHSSettings(t)
+		accS.alias = "beta"
+		accS.staticKey = "STATIC-KEY"
+		accS.maxAttempts = 1
+		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+		if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, relaySourceR2); !errors.Is(err, ErrPairingRejected) {
+			t.Fatalf("R2 first request error = %v", err)
+		}
+		if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonTryLater, relaySourceR2); !errors.Is(err, ErrPairingRejected) {
+			t.Fatalf("R2 second request error = %v", err)
+		}
+
+		relayPairFromSource(t, accP, clk, relaySourceR1)
+	})
+}
+
+// relayPairFromSource pairs with the acceptor from remote using the static key,
+// which is checked whenever that source is not rate-limited.
+func relayPairFromSource(t *testing.T, accP *Pairing, clk *hsClock, remote string) {
+	t.Helper()
+	initP, tr := newInitiatorPairing(t, clk)
+	peer, _, connectErr, acceptErr := hsPairFrom(t, initP, accP, tr, "STATIC-KEY", remote, func(ctx context.Context, raw PairConn) error {
+		return hsSendHello(raw)
+	})
+	if connectErr != nil {
+		t.Fatalf("pairing from %s: Connect = %v, want success", remote, connectErr)
+	}
+	if acceptErr != nil {
+		t.Fatalf("pairing from %s: Accept = %v, want success", remote, acceptErr)
+	}
+	if peer.Fingerprint != accP.identity.fingerprint() {
+		t.Fatalf("paired peer fingerprint = %x, want the acceptor", peer.Fingerprint)
+	}
+}
+
+// TestRelaySourceAuditMergeKey checks that the try-later and version
+// incompatible failures through one relay merge under that relay's source.
+func TestRelaySourceAuditMergeKey(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = ""
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	if err := hsRequestAttemptFrom(t, accP, "bad-key", ReasonKeyInvalid, relaySourceR1); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("first request through R1 error = %v", err)
+	}
+	if err := hsRequestAttemptFrom(t, accP, "bad-key", ReasonTryLater, relaySourceR1); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("rate-limited request through R1 error = %v", err)
+	}
+
+	fp, pub := hsKey(t)
+	wantReason := int32(pairingpb.PairingRejectReason_PAIRING_REJECT_REASON_VERSION_INCOMPATIBLE)
+	if reason, err := hsVersionMismatch(t, accP, "any-key", fp, pub, relaySourceR1, hsProtocolVersion-1); reason != wantReason {
+		t.Fatalf("version mismatch reason = %d, want %d: %v", reason, wantReason, err)
+	}
+
+	wantKey := "source:" + relaySourceR1
+	got := map[string]bool{}
+	for _, e := range accS.recorded() {
+		if e.Event != config.EventPairingFailed || e.MergeKey != wantKey {
+			continue
+		}
+		got[e.Detail] = true
+	}
+	for _, reason := range []string{auditReasonTryLater, auditReasonVersionIncompatible} {
+		if !got[reason] {
+			t.Errorf("no %q pairing_failed event under %q; recorded events: %+v", reason, wantKey, accS.recorded())
+		}
+	}
+}
+
+// TestRelayAttemptLimitIsPerRelayAcrossTags checks that requests through one
+// relay with different tags share a cap of four times the per-source limit.
+func TestRelayAttemptLimitIsPerRelayAcrossTags(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	for i := 0; i < 4; i++ {
+		remote := fmt.Sprintf("%s#tag%d", relaySourceR1, i)
+		if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, remote); !errors.Is(err, ErrPairingRejected) {
+			t.Fatalf("request under tag %d error = %v, want key invalid", i, err)
+		}
+	}
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonTryLater, relaySourceR1+"#tag4"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("request under the fifth tag error = %v, want try later", err)
+	}
+}
+
+// TestRelayAttemptLimitLeavesOtherSources checks that a relay at its per-relay
+// cap does not affect another relay or a direct source.
+func TestRelayAttemptLimitLeavesOtherSources(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	for i := 0; i < 4; i++ {
+		remote := fmt.Sprintf("%s#tag%d", relaySourceR1, i)
+		if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, remote); !errors.Is(err, ErrPairingRejected) {
+			t.Fatalf("R1 request under tag %d error = %v", i, err)
+		}
+	}
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, relaySourceR2+"#tag0"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("R2 request error = %v, want key invalid", err)
+	}
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, "198.51.100.2:2000"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("direct request error = %v, want key invalid", err)
+	}
+}
+
+// TestRelayAttemptLimitIsPerTag checks that one dialer tag at a relay keeps its
+// own per-source allowance.
+func TestRelayAttemptLimitIsPerTag(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, relaySourceR1+"#same"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("first request through the tag error = %v", err)
+	}
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonTryLater, relaySourceR1+"#same"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("second request through the tag error = %v, want try later", err)
+	}
+}
+
+// TestRelayStaticKeyAttemptsAreCounted checks that a static-key match from a
+// relayed source stays counted, while another tag of the same relay still pairs.
+func TestRelayStaticKeyAttemptsAreCounted(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	relayPairFromSource(t, accP, clk, relaySourceR1+"#tag1")
+
+	if err := hsRequestAttemptFrom(t, accP, "STATIC-KEY", ReasonTryLater, relaySourceR1+"#tag1"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("second static-key pairing from the same tag error = %v, want try later", err)
+	}
+	relayPairFromSource(t, accP, clk, relaySourceR1+"#tag2")
+}
+
+// TestRelayStaticKeyCountsTowardRelayAndTotal checks that static-key matches
+// through relays fill the per-relay and all-source counters.
+func TestRelayStaticKeyCountsTowardRelayAndTotal(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	for i := 0; i < 4; i++ {
+		relayPairFromSource(t, accP, clk, fmt.Sprintf("%s#tag%d", relaySourceR1, i))
+	}
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonTryLater, relaySourceR1+"#tag4"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("unmatched request through the fifth tag error = %v, want try later", err)
+	}
+
+	for i := 0; i < 4; i++ {
+		relayPairFromSource(t, accP, clk, fmt.Sprintf("%s#tag%d", relaySourceR2, i))
+	}
+	for i := 0; i < 2; i++ {
+		relayPairFromSource(t, accP, clk, fmt.Sprintf("relay://r3.example:17444#tag%d", i))
+	}
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonTryLater, "198.51.100.2:2000"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("direct request after ten static-key attempts error = %v, want try later", err)
+	}
+}
+
+// TestRelayAttemptRefusalIsNotCounted checks that a try-later refusal through a
+// relay does not add to the all-source counter.
+func TestRelayAttemptRefusalIsNotCounted(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	for i := 0; i < 4; i++ {
+		relayPairFromSource(t, accP, clk, fmt.Sprintf("%s#tag%d", relaySourceR1, i))
+	}
+	// R1 is at its per-relay cap: this refusal must not count.
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonTryLater, relaySourceR1+"#tag4"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("refused request error = %v, want try later", err)
+	}
+	for i := 0; i < 4; i++ {
+		relayPairFromSource(t, accP, clk, fmt.Sprintf("%s#tag%d", relaySourceR2, i))
+	}
+	relayPairFromSource(t, accP, clk, "relay://r3.example:17444#tag0")
+
+	// Four from R1, four from R2 and one from R3 leave the all-source counter at
+	// nine, so a direct request is still counted; a counted refusal would have
+	// made it ten and refused it.
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, "198.51.100.2:2000"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("direct request error = %v, want key invalid", err)
+	}
+}
+
+// TestRelayAttemptCounterResetsEachMinute checks that the per-relay counter
+// starts over when the clock crosses a minute boundary.
+func TestRelayAttemptCounterResetsEachMinute(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	for i := 0; i < 4; i++ {
+		relayPairFromSource(t, accP, clk, fmt.Sprintf("%s#tag%d", relaySourceR1, i))
+	}
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonTryLater, relaySourceR1+"#tag4"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("request at the relay cap error = %v, want try later", err)
+	}
+
+	clk.Advance(time.Minute)
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, relaySourceR1+"#tag5"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("request after the minute boundary error = %v, want key invalid", err)
+	}
+}
+
+// TestRelayAttemptRefusalIsNotCountedInByRelay checks that a try-later refusal
+// because a source is at its own cap does not add to the per-relay counter.
+func TestRelayAttemptRefusalIsNotCountedInByRelay(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	// One attempt under tag "a" fills that tag's own allowance, so the next two
+	// are refused before they count anywhere.
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, relaySourceR1+"#a"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("first request through tag a error = %v, want key invalid", err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonTryLater, relaySourceR1+"#a"); !errors.Is(err, ErrPairingRejected) {
+			t.Fatalf("refused request %d through tag a error = %v, want try later", i, err)
+		}
+	}
+
+	// The relay has one counted attempt. Three more under new tags must all stay
+	// below its cap of four; a refusal counted in byRelay would fill it after the
+	// second and refuse the third.
+	for _, tag := range []string{"b", "c", "d"} {
+		if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, relaySourceR1+"#"+tag); !errors.Is(err, ErrPairingRejected) {
+			t.Fatalf("request through tag %s error = %v, want key invalid", tag, err)
+		}
+	}
+}
+
+// TestRelayAttemptLimitCountsTaglessAndTaggedTogether checks that attempts
+// through one relay without a dialer tag and with one share the per-relay cap.
+func TestRelayAttemptLimitCountsTaglessAndTaggedTogether(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, relaySourceR1); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("tagless request error = %v, want key invalid", err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonKeyInvalid, fmt.Sprintf("%s#tag%d", relaySourceR1, i)); !errors.Is(err, ErrPairingRejected) {
+			t.Fatalf("request under tag %d error = %v, want key invalid", i, err)
+		}
+	}
+	if err := hsRequestAttemptFrom(t, accP, "not-the-static-key", ReasonTryLater, relaySourceR1+"#tag3"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("request under the fourth tag error = %v, want try later", err)
+	}
+}
+
+const relayTestRendezvousID = "0123456789abcdefghjkmnpqrstvwxyz"
+
+// TestOneTimeKeyNotListeningWithoutRelayRegistration checks that an empty listen
+// address without a relay registration is still ErrNotListening and adds no key.
+func TestOneTimeKeyNotListeningWithoutRelayRegistration(t *testing.T) {
+	cases := []struct {
+		name    string
+		install func(*Pairing)
+	}{
+		{"no query", func(*Pairing) {}},
+		{"query false", func(p *Pairing) { p.SetRelayRegistered(func() bool { return false }) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newHSClock()
+			s := newHSSettings(t)
+			s.listen = ""
+			p := hsNewPairing(t, s, &hsTransport{}, clk)
+			tc.install(p)
+
+			key, expires, shown, err := p.CreateOneTimeKey(0)
+			if !errors.Is(err, ErrNotListening) {
+				t.Fatalf("CreateOneTimeKey error = %v, want ErrNotListening", err)
+			}
+			if key != "" || !expires.IsZero() || shown != nil {
+				t.Fatalf("CreateOneTimeKey returned key=%q expires=%v shown=%v on failure", key, expires, shown)
+			}
+			if got := len(p.keys.keys); got != 0 {
+				t.Fatalf("%d keys were generated while not listening", got)
+			}
+		})
+	}
+}
+
+// TestOneTimeKeyNotListeningWithRelayRegistration checks that a held relay
+// registration lets an unlistening Broker create a key and shows the relay items
+// only, in order and canonical.
+func TestOneTimeKeyNotListeningWithRelayRegistration(t *testing.T) {
+	clk := newHSClock()
+	s := newHSSettings(t)
+	s.listen = ""
+	s.hostname = "remote"
+	canonical := relayaddr.Format("relay.example:17444", relayTestRendezvousID)
+	setAdvertised(s,
+		direct("192.0.2.20:17443"),
+		config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: "RELAY://Relay.Example:17444/" + strings.ToUpper(relayTestRendezvousID)},
+		config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: "relay.example:17444"},
+		config.AdvertisedAddr{Kind: "future", Addr: "x.example:17443"},
+	)
+	p := hsNewPairing(t, s, &hsTransport{}, clk)
+	p.SetRelayRegistered(func() bool { return true })
+
+	key, expires, shown, err := p.CreateOneTimeKey(0)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey: %v", err)
+	}
+	if !validKeyShape(key) {
+		t.Fatalf("key = %q, want four groups of four Crockford Base32 characters", key)
+	}
+	if expires.IsZero() {
+		t.Fatal("expires is zero, want a one-time key expiry")
+	}
+	want := []string{"remote(" + canonical + ")"}
+	if len(shown) != len(want) {
+		t.Fatalf("shown = %v, want %v", shown, want)
+	}
+	for i := range want {
+		if shown[i] != want[i] {
+			t.Fatalf("shown[%d] = %q, want %q", i, shown[i], want[i])
+		}
+	}
+	if got := len(p.keys.keys); got != 1 || p.keys.keys[0].key != key {
+		t.Fatalf("key table = %+v, want one entry for %q", p.keys.keys, key)
+	}
+}
+
+// TestOneTimeKeyListeningShowsDirectAndRelay checks that a listening Broker
+// shows its direct and relay items in list order, skipping the items that are
+// not showable, and never consults the relay query.
+func TestOneTimeKeyListeningShowsDirectAndRelay(t *testing.T) {
+	clk := newHSClock()
+	s := newHSSettings(t)
+	s.hostname = "nodeA"
+	canonical := relayaddr.Format("relay.example:17444", relayTestRendezvousID)
+	setAdvertised(s,
+		direct("192.0.2.20:17443"),
+		config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: "RELAY://Relay.Example:17444/" + relayTestRendezvousID},
+		direct(""),
+		config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: "relay.example:17444"},
+		config.AdvertisedAddr{Kind: "future", Addr: "x.example:17443"},
+		direct("[2001:db8::1]:17443"),
+	)
+	p := hsNewPairing(t, s, &hsTransport{}, clk)
+	p.SetRelayRegistered(func() bool {
+		t.Fatal("the relay query was consulted while the Broker listens")
+		return false
+	})
+
+	_, _, shown, err := p.CreateOneTimeKey(0)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey: %v", err)
+	}
+	want := []string{
+		"nodeA(192.0.2.20:17443)",
+		"nodeA(" + canonical + ")",
+		"nodeA([2001:db8::1]:17443)",
+	}
+	if len(shown) != len(want) {
+		t.Fatalf("shown = %v, want %v", shown, want)
+	}
+	for i := range want {
+		if shown[i] != want[i] {
+			t.Fatalf("shown[%d] = %q, want %q", i, shown[i], want[i])
+		}
+	}
+}
+
+// TestREQBrokerPairing065_RelayAddressesFirstWithoutReachableDirect checks that
+// a listening Broker with no directly reachable direct address shows its relay
+// addresses first, in list order, then its direct addresses, in list order, and
+// keeps the advertised list's order otherwise (REQ-broker-pairing-065).
+func TestREQBrokerPairing065_RelayAddressesFirstWithoutReachableDirect(t *testing.T) {
+	t.Parallel()
+	canonical1 := relayaddr.Format("relay1.example:17444", relayTestRendezvousID)
+	canonical2 := relayaddr.Format("relay2.example:17444", relayTestRendezvousID)
+	relay1 := config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: canonical1}
+	relay2 := config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: canonical2}
+	shown := func(addr string) string { return "nodeA(" + addr + ")" }
+
+	nonReachable := []struct{ name, addr string }{
+		{"private 10.0.0.0/8", "10.0.0.5:17443"},
+		{"private 172.16.0.0/12", "172.20.5.5:17443"},
+		{"private 192.168.0.0/16", "192.168.1.10:17443"},
+		{"loopback", "127.0.0.1:17443"},
+		{"link-local", "169.254.10.1:17443"},
+		{"unique-local IPv6", "[fd00::1]:17443"},
+		{"shared address space 100.64.0.0/10", "100.64.10.1:17443"},
+		{"IPv4-mapped private", "[::ffff:192.168.1.10]:17443"},
+		{"localhost", "localhost:17443"},
+		{"single-label name", "host1:17443"},
+		{"name under .localhost", "host1.localhost:17443"},
+		{"name under .local", "host1.local:17443"},
+		{"name under .home.arpa", "host1.home.arpa:17443"},
+		{"upper case and trailing dot", "HOST1.LOCAL.:17443"},
+	}
+
+	type pairKeyCase struct {
+		name       string
+		noListen   bool
+		advertised []config.AdvertisedAddr
+		want       []string
+	}
+	cases := make([]pairKeyCase, 0, len(nonReachable)+4)
+	for _, nr := range nonReachable {
+		second := "10.9.9.9:17443"
+		cases = append(cases, pairKeyCase{
+			name:       "no reachable direct: " + nr.name,
+			advertised: []config.AdvertisedAddr{direct(nr.addr), relay1, direct(second), relay2},
+			want: []string{
+				shown(canonical1),
+				shown(canonical2),
+				shown(nr.addr),
+				shown(second),
+			},
+		})
+	}
+	cases = append(cases,
+		pairKeyCase{
+			name:       "one globally routable IP keeps the list order",
+			advertised: []config.AdvertisedAddr{direct("192.168.1.10:17443"), relay1, direct("93.184.216.34:17443"), relay2},
+			want: []string{
+				shown("192.168.1.10:17443"),
+				shown(canonical1),
+				shown("93.184.216.34:17443"),
+				shown(canonical2),
+			},
+		},
+		pairKeyCase{
+			name:       "one non-local domain keeps the list order",
+			advertised: []config.AdvertisedAddr{direct("192.168.1.10:17443"), relay1, direct("host1.example.test:17443"), relay2},
+			want: []string{
+				shown("192.168.1.10:17443"),
+				shown(canonical1),
+				shown("host1.example.test:17443"),
+				shown(canonical2),
+			},
+		},
+		pairKeyCase{
+			name:       "a globally routable IP before a non-reachable direct keeps the list order",
+			advertised: []config.AdvertisedAddr{direct("93.184.216.34:17443"), relay1, direct("192.168.1.10:17443"), relay2},
+			want: []string{
+				shown("93.184.216.34:17443"),
+				shown(canonical1),
+				shown("192.168.1.10:17443"),
+				shown(canonical2),
+			},
+		},
+		pairKeyCase{
+			name:       "no showable relay keeps the list order",
+			advertised: []config.AdvertisedAddr{direct("10.0.0.5:17443"), {Kind: config.AdvertisedKindRelay, Addr: "relay1.example:17444"}, direct("192.168.1.10:17443")},
+			want:       []string{shown("10.0.0.5:17443"), shown("192.168.1.10:17443")},
+		},
+		pairKeyCase{
+			name:       "does not listen shows relay items only",
+			noListen:   true,
+			advertised: []config.AdvertisedAddr{direct("10.0.0.5:17443"), relay1, relay2},
+			want:       []string{shown(canonical1), shown(canonical2)},
+		},
+	)
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newHSClock()
+			s := newHSSettings(t)
+			s.hostname = "nodeA"
+			if tc.noListen {
+				s.listen = ""
+			}
+			setAdvertised(s, tc.advertised...)
+			p := hsNewPairing(t, s, &hsTransport{}, clk)
+			if tc.noListen {
+				p.SetRelayRegistered(func() bool { return true })
+			} else {
+				p.SetRelayRegistered(func() bool {
+					t.Fatal("the relay query was consulted while the Broker listens")
+					return false
+				})
+			}
+
+			_, _, got, err := p.CreateOneTimeKey(0)
+			if err != nil {
+				t.Fatalf("CreateOneTimeKey: %v", err)
+			}
+			if len(got) != len(tc.want) {
+				t.Fatalf("shown = %v, want %v", got, tc.want)
+			}
+			for i := range tc.want {
+				if got[i] != tc.want[i] {
+					t.Fatalf("shown[%d] = %q, want %q (shown %v)", i, got[i], tc.want[i], got)
+				}
+			}
+		})
+	}
+}
+
+// TestOneTimeKeyRelayQueryRunsWithoutLock checks that CreateOneTimeKey calls the
+// relay query with none of the pairing locks held.
+func TestOneTimeKeyRelayQueryRunsWithoutLock(t *testing.T) {
+	clk := newHSClock()
+	s := newHSSettings(t)
+	s.listen = ""
+	p := hsNewPairing(t, s, &hsTransport{}, clk)
+
+	var relayLockHeld, keyLockHeld, peerLockHeld bool
+	p.SetRelayRegistered(func() bool {
+		if !p.relayMu.TryLock() {
+			relayLockHeld = true
+		} else {
+			p.relayMu.Unlock()
+		}
+		if !p.keys.mu.TryLock() {
+			keyLockHeld = true
+		} else {
+			p.keys.mu.Unlock()
+		}
+		if !p.peers.mu.TryLock() {
+			peerLockHeld = true
+		} else {
+			p.peers.mu.Unlock()
+		}
+		return true
+	})
+	if _, _, _, err := p.CreateOneTimeKey(0); err != nil {
+		t.Fatalf("CreateOneTimeKey: %v", err)
+	}
+	if relayLockHeld {
+		t.Error("the relay query ran while relayMu was held")
+	}
+	if keyLockHeld {
+		t.Error("the relay query ran while keys.mu was held")
+	}
+	if peerLockHeld {
+		t.Error("the relay query ran while peers.mu was held")
+	}
+}
+
+// TestRateLimitOrderingOneTimeKeyAfterCounterExhausted checks that a valid
+// one-time key is accepted after the per-minute limit is exhausted.
+func TestRateLimitOrderingOneTimeKeyAfterCounterExhausted(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = ""
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	if err := hsRequestAttempt(t, accP, "no-such-key", ReasonKeyInvalid); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("exhausting request error = %v", err)
+	}
+
+	key, _, _, err := accP.CreateOneTimeKey(0)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey: %v", err)
+	}
+	initP, tr := newInitiatorPairing(t, clk)
+	if _, connectErr, acceptErr := pairWithHello(t, initP, accP, tr, key); connectErr != nil || acceptErr != nil {
+		t.Fatalf("valid one-time key after the attempt limit: Connect=%v Accept=%v", connectErr, acceptErr)
+	}
+	if !accP.IsPeer(initP.identity.fingerprint()) {
+		t.Fatal("the acceptor did not commit a valid one-time key after the attempt limit")
+	}
+}
+
+// TestRateLimitOrderingStaticKeyHitsAreNotCounted checks that static-key hits
+// are not counted and keep working past the per-minute limit.
+func TestRateLimitOrderingStaticKeyHitsAreNotCounted(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	const uses = 3
+	for i := 0; i < uses; i++ {
+		initP, tr := newInitiatorPairing(t, clk)
+		if _, connectErr, acceptErr := pairWithHello(t, initP, accP, tr, "STATIC-KEY"); connectErr != nil || acceptErr != nil {
+			t.Fatalf("static-key use %d above the attempt limit: Connect=%v Accept=%v", i+1, connectErr, acceptErr)
+		}
+	}
+	if got := len(accP.Peers()); got != uses {
+		t.Fatalf("acceptor peers = %d, want %d", got, uses)
+	}
+	if got := accP.keys.attempts.total; got != 0 {
+		t.Fatalf("static-key hits counted %d attempts, want 0", got)
+	}
+}
+
+// TestRateLimitTryLaterIsNotCounted checks that a try-later rejection is not
+// counted as an attempt.
+func TestRateLimitTryLaterIsNotCounted(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = ""
+	accS.maxAttempts = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	if err := hsRequestAttemptFrom(t, accP, "bad-key", ReasonKeyInvalid, "198.51.100.5:1000"); !errors.Is(err, ErrPairingRejected) {
+		t.Fatalf("first request error = %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := hsRequestAttemptFrom(t, accP, "bad-key", ReasonTryLater, "198.51.100.5:1001"); !errors.Is(err, ErrPairingRejected) {
+			t.Fatalf("rate-limited request %d error = %v", i+1, err)
+		}
+	}
+	if got := accP.keys.attempts.total; got != 1 {
+		t.Fatalf("attempt total = %d, want 1: try-later rejections were counted", got)
+	}
+	if got := accP.keys.attempts.bySource["198.51.100.5/32"]; got != 1 {
+		t.Fatalf("source attempts = %d, want 1: try-later rejections were counted", got)
+	}
+}
+
+// TestRateLimitOrderingStaticKeySurvivesVerificationFailures checks that the
+// static key still pairs after more verification failures than maxFailures.
+func TestRateLimitOrderingStaticKeySurvivesVerificationFailures(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.maxFailures = 2
+	accS.maxAttempts = 10
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	for i := 0; i < accS.maxFailures+1; i++ {
+		if err := hsBadConfirmAttempt(t, accP, "STATIC-KEY"); !errors.Is(err, ErrPairingRejected) {
+			t.Fatalf("bad proof %d error = %v, want a rejection", i+1, err)
+		}
+	}
+
+	initP, tr := newInitiatorPairing(t, clk)
+	if _, connectErr, acceptErr := pairWithHello(t, initP, accP, tr, "STATIC-KEY"); connectErr != nil || acceptErr != nil {
+		t.Fatalf("static key after %d verification failures: Connect=%v Accept=%v", accS.maxFailures+1, connectErr, acceptErr)
+	}
+	if !accP.IsPeer(initP.identity.fingerprint()) {
+		t.Fatal("the static key stopped working after mi verification failures")
+	}
+}
+
+type stubSettings struct {
+	*hsSettings
+	aliasErr       error
+	listenErr      error
+	advErr         error
+	hostErr        error
+	maxFailuresErr error
+	maxAttemptsErr error
+}
+
+func (s *stubSettings) Alias() (string, error) {
+	if s.aliasErr != nil {
+		return "", s.aliasErr
+	}
+	return s.hsSettings.Alias()
+}
+
+func (s *stubSettings) ListenAddress() (string, error) {
+	if s.listenErr != nil {
+		return "", s.listenErr
+	}
+	return s.hsSettings.ListenAddress()
+}
+
+func (s *stubSettings) Advertised() ([]config.AdvertisedAddr, error) {
+	if s.advErr != nil {
+		return nil, s.advErr
+	}
+	return s.hsSettings.Advertised()
+}
+
+func (s *stubSettings) Hostname() (string, error) {
+	if s.hostErr != nil {
+		return "", s.hostErr
+	}
+	return s.hsSettings.Hostname()
+}
+
+func (s *stubSettings) MaxFailures() (int, error) {
+	if s.maxFailuresErr != nil {
+		return 0, s.maxFailuresErr
+	}
+	return s.hsSettings.MaxFailures()
+}
+
+func (s *stubSettings) MaxAttemptsPerMinute() (int, error) {
+	if s.maxAttemptsErr != nil {
+		return 0, s.maxAttemptsErr
+	}
+	return s.hsSettings.MaxAttemptsPerMinute()
+}
+
+// TestRecordVerificationFailureSkipsOtherKeys covers the key scan: a failure is
+// counted against the matching one-time key only.
+func TestRecordVerificationFailureSkipsOtherKeys(t *testing.T) {
+	t.Parallel()
+
+	now := identityTestTime()
+	table := &keyTable{}
+	table.add("first-key", now, now.Add(DefaultOneTimeKeyLifetime))
+	table.add("second-key", now, now.Add(DefaultOneTimeKeyLifetime))
+
+	table.recordVerificationFailure(keyMatch{key: "second-key", oneTime: true}, 5, now)
+	if got := table.keys[0].failures; got != 0 {
+		t.Fatalf("first key failures = %d, want 0", got)
+	}
+	if got := table.keys[1].failures; got != 1 {
+		t.Fatalf("second key failures = %d, want 1", got)
+	}
+}
+
+// TestCreateOneTimeKeyErrors checks that CreateOneTimeKey reports ErrNotOpen, the
+// settings errors and the random source error.
+func TestCreateOneTimeKeyErrors(t *testing.T) {
+	t.Parallel()
+
+	if _, _, _, err := (&Pairing{}).CreateOneTimeKey(0); !errors.Is(err, ErrNotOpen) {
+		t.Fatalf("CreateOneTimeKey on a zero Pairing = %v, want ErrNotOpen", err)
+	}
+
+	clk := newHSClock()
+	base := newHSSettings(t)
+	tr := &hsTransport{}
+	p := hsNewPairing(t, base, tr, clk)
+
+	injected := errors.New("injected failure")
+	cases := []struct {
+		name string
+		s    *stubSettings
+		want error
+	}{
+		{"listen", &stubSettings{hsSettings: base, listenErr: injected}, ErrStore},
+		{"advertised", &stubSettings{hsSettings: base, advErr: injected}, ErrStore},
+		{"hostname", &stubSettings{hsSettings: base, hostErr: injected}, ErrStore},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			p.settings = tc.s
+			_, _, _, err := p.CreateOneTimeKey(0)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("CreateOneTimeKey(%s error) = %v, want %v", tc.name, err, tc.want)
+			}
+			if !strings.Contains(err.Error(), injected.Error()) {
+				t.Fatalf("CreateOneTimeKey error = %v, want the injected message", err)
+			}
+		})
+	}
+
+	p.settings = base
+	p.randRead = func([]byte) (int, error) { return 0, injected }
+	if _, _, _, err := p.CreateOneTimeKey(0); !errors.Is(err, injected) {
+		t.Fatalf("CreateOneTimeKey with a failing random source = %v, want the injected error", err)
+	}
+}
+
+// TestRandomBytesFallback checks that the crypto/rand path writes bytes into the
+// buffer when no random seam is installed.
+func TestRandomBytesFallback(t *testing.T) {
+	t.Parallel()
+
+	buf := make([]byte, 16)
+	if err := (&Pairing{}).randomBytes(buf); err != nil {
+		t.Fatalf("randomBytes = %v, want nil", err)
+	}
+	if bytes.Equal(buf, make([]byte, len(buf))) {
+		t.Fatal("randomBytes left the buffer zero, want crypto/rand to fill it")
 	}
 }

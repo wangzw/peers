@@ -176,3 +176,32 @@ func TestAuditSourceMergeKeyIgnoresPort(t *testing.T) {
 		t.Fatalf("different hosts share merge key %q", c)
 	}
 }
+
+// TestRelaySourcePrefix checks that a relayed connection is its own source and
+// that direct and unparsable remotes keep the existing derivation.
+func TestRelaySourcePrefix(t *testing.T) {
+	tests := []struct {
+		remote    string
+		wantSrc   string
+		wantMerge string
+	}{
+		{relaySourceR1, relaySourceR1, "source:" + relaySourceR1},
+		{relaySourceR2, relaySourceR2, "source:" + relaySourceR2},
+		{relaySourceR1 + "#tag", relaySourceR1 + "#tag", "source:" + relaySourceR1 + "#tag"},
+		{"192.0.2.10:17443", "192.0.2.10/32", "source:192.0.2.10/32"},
+		{"[2001:db8::1]:17443", "2001:db8::/64", "source:2001:db8::/64"},
+		{"peer.example:17443", "", ""},
+		{"not-an-address", "", ""},
+	}
+	for _, tt := range tests {
+		if got := sourcePrefix(tt.remote); got != tt.wantSrc {
+			t.Errorf("sourcePrefix(%q) = %q, want %q", tt.remote, got, tt.wantSrc)
+		}
+		if got := auditSourceMergeKey(tt.remote); got != tt.wantMerge {
+			t.Errorf("auditSourceMergeKey(%q) = %q, want %q", tt.remote, got, tt.wantMerge)
+		}
+	}
+	if sourcePrefix(relaySourceR1) == sourcePrefix(relaySourceR2) {
+		t.Errorf("relays %q and %q share one source", relaySourceR1, relaySourceR2)
+	}
+}

@@ -3,12 +3,16 @@ package pairing
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/big"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -656,5 +660,226 @@ func identityWriteFailureChild(t *testing.T, dir string) {
 	}
 	if len(temps) != 0 {
 		t.Fatalf("temporary files left behind: %v", temps)
+	}
+}
+
+// TestLoadIdentityEmptyDataDir covers the explicit empty-directory refusal.
+func TestLoadIdentityEmptyDataDir(t *testing.T) {
+	t.Parallel()
+
+	if _, err := loadIdentity("", identityTestTime); !errors.Is(err, ErrIdentity) {
+		t.Fatalf("loadIdentity(\"\") = %v, want ErrIdentity", err)
+	}
+}
+
+// TestLoadIdentityRecoversCertificateWithUnparsableKey checks that loadIdentity
+// refuses to reissue a certificate over a stored key it cannot parse.
+func TestLoadIdentityRecoversCertificateWithUnparsableKey(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	identityWriteFile(t, dir, identityKeyFileName, []byte("not a key"), 0o600)
+	if _, err := loadIdentity(dir, identityTestTime); !errors.Is(err, ErrIdentity) {
+		t.Fatalf("loadIdentity with an unparsable key = %v, want ErrIdentity", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, identityCertFileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("certificate file state = %v, want it absent", err)
+	}
+}
+
+// TestReadIdentityFileRejectsInspectError covers a stat failure that is not a
+// missing file, here caused by a path whose parent is a regular file.
+func TestReadIdentityFileRejectsInspectError(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	parent := filepath.Join(base, "file")
+	if err := os.WriteFile(parent, nil, 0o600); err != nil {
+		t.Fatalf("prepare file: %v", err)
+	}
+	_, err := readIdentityFile(filepath.Join(parent, identityKeyFileName))
+	if !errors.Is(err, ErrIdentity) {
+		t.Fatalf("readIdentityFile = %v, want ErrIdentity", err)
+	}
+	if !strings.Contains(err.Error(), "inspect") {
+		t.Fatalf("readIdentityFile error = %v, want it to name the inspect failure", err)
+	}
+}
+
+// TestReadIdentityFileRejectsUnreadableFile reports ErrIdentity when the file
+// cannot be opened.
+func TestReadIdentityFileRejectsUnreadableFile(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("root can read a file with no permission bits")
+	}
+	dir := t.TempDir()
+	path := identityWriteFile(t, dir, identityKeyFileName, []byte("secret"), 0o600)
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	_, err := readIdentityFile(path)
+	if !errors.Is(err, ErrIdentity) {
+		t.Fatalf("readIdentityFile = %v, want ErrIdentity", err)
+	}
+	if !strings.Contains(err.Error(), "open") {
+		t.Fatalf("readIdentityFile error = %v, want it to name the open failure", err)
+	}
+}
+
+func rsaCertificate(t *testing.T) (*x509.Certificate, []byte) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "rsa"},
+		NotBefore:    identityTestTime(),
+		NotAfter:     identityTestTime().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create RSA certificate: %v", err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse RSA certificate: %v", err)
+	}
+	return cert, der
+}
+
+// TestParseIdentityPrivateKeyErrors checks that parseIdentityPrivateKey rejects an
+// unexpected PEM type, a malformed body and a key that is not Ed25519.
+func TestParseIdentityPrivateKeyErrors(t *testing.T) {
+	t.Parallel()
+
+	wrongType := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: []byte{1, 2, 3}})
+	if _, err := parseIdentityPrivateKey(wrongType); !errors.Is(err, ErrIdentity) || !strings.Contains(err.Error(), "PEM type") {
+		t.Fatalf("wrong PEM type = %v, want ErrIdentity naming the PEM type", err)
+	}
+
+	badDER := pem.EncodeToMemory(&pem.Block{Type: identityKeyPEMType, Bytes: []byte("junk")})
+	if _, err := parseIdentityPrivateKey(badDER); !errors.Is(err, ErrIdentity) || !strings.Contains(err.Error(), "parse private key") {
+		t.Fatalf("bad PKCS#8 = %v, want ErrIdentity naming the parse", err)
+	}
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	rsaDER, err := x509.MarshalPKCS8PrivateKey(rsaKey)
+	if err != nil {
+		t.Fatalf("marshal RSA key: %v", err)
+	}
+	rsaPEM := pem.EncodeToMemory(&pem.Block{Type: identityKeyPEMType, Bytes: rsaDER})
+	if _, err := parseIdentityPrivateKey(rsaPEM); !errors.Is(err, ErrIdentity) || !strings.Contains(err.Error(), "not Ed25519") {
+		t.Fatalf("RSA key = %v, want ErrIdentity saying not Ed25519", err)
+	}
+}
+
+// TestParseIdentityCertificateErrors checks that the certificate and public-key
+// parsers reject an unexpected PEM type, a malformed body and a non-Ed25519 key.
+func TestParseIdentityCertificateErrors(t *testing.T) {
+	t.Parallel()
+
+	_, rsaDER := rsaCertificate(t)
+	wrongType := pem.EncodeToMemory(&pem.Block{Type: "TRUSTED CERTIFICATE", Bytes: rsaDER})
+	if _, err := parseIdentityCertificate(wrongType); !errors.Is(err, ErrIdentity) || !strings.Contains(err.Error(), "PEM type") {
+		t.Fatalf("wrong PEM type = %v, want ErrIdentity naming the PEM type", err)
+	}
+
+	badDER := pem.EncodeToMemory(&pem.Block{Type: identityCertPEMType, Bytes: []byte("junk")})
+	if _, err := parseIdentityCertificate(badDER); !errors.Is(err, ErrIdentity) || !strings.Contains(err.Error(), "parse certificate") {
+		t.Fatalf("bad certificate DER = %v, want ErrIdentity naming the parse", err)
+	}
+
+	rsaPEM := pem.EncodeToMemory(&pem.Block{Type: identityCertPEMType, Bytes: rsaDER})
+	if _, err := parseIdentityCertificate(rsaPEM); !errors.Is(err, ErrIdentity) || !strings.Contains(err.Error(), "not Ed25519") {
+		t.Fatalf("RSA certificate = %v, want ErrIdentity saying not Ed25519", err)
+	}
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	spki, err := x509.MarshalPKIXPublicKey(&rsaKey.PublicKey)
+	if err != nil {
+		t.Fatalf("marshal RSA public key: %v", err)
+	}
+	if _, err := parseEd25519PublicKeyInfo(spki); err == nil || !strings.Contains(err.Error(), "not an Ed25519 public key") {
+		t.Fatalf("parseEd25519PublicKeyInfo(RSA) = %v, want a type error", err)
+	}
+}
+
+// TestIdentityWriteHelpersSurfaceFilesystemErrors checks that every identity write
+// helper reports a missing directory.
+func TestIdentityWriteHelpersSurfaceFilesystemErrors(t *testing.T) {
+	t.Parallel()
+
+	missing := filepath.Join(t.TempDir(), "missing")
+	keyPath := filepath.Join(missing, identityKeyFileName)
+	certPath := filepath.Join(missing, identityCertFileName)
+
+	if _, err := writeIdentityTempFile(missing, keyPath, []byte("x")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("writeIdentityTempFile in a missing directory = %v, want fs.ErrNotExist", err)
+	}
+	if err := writeIdentityFileExclusive(missing, keyPath, []byte("x")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("writeIdentityFileExclusive in a missing directory = %v, want fs.ErrNotExist", err)
+	}
+	if err := writeIdentityFileAtomic(missing, keyPath, []byte("x")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("writeIdentityFileAtomic in a missing directory = %v, want fs.ErrNotExist", err)
+	}
+	if err := writeIdentityCertificate(missing, certPath, []byte{1}); !errors.Is(err, ErrIdentity) {
+		t.Fatalf("writeIdentityCertificate in a missing directory = %v, want ErrIdentity", err)
+	}
+	if _, err := generateIdentity(missing, identityTestTime); !errors.Is(err, ErrIdentity) {
+		t.Fatalf("generateIdentity in a missing directory = %v, want ErrIdentity", err)
+	}
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate Ed25519 key: %v", err)
+	}
+	if _, err := generateCertificate(missing, priv, identityTestTime); !errors.Is(err, ErrIdentity) {
+		t.Fatalf("generateCertificate in a missing directory = %v, want ErrIdentity", err)
+	}
+	if err := syncIdentityDir(missing); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("syncIdentityDir of a missing directory = %v, want fs.ErrNotExist", err)
+	}
+
+	dir := t.TempDir()
+	written := filepath.Join(dir, "identity.crt")
+	if err := writeIdentityFileAtomic(dir, written, []byte("ok")); err != nil {
+		t.Fatalf("writeIdentityFileAtomic in a real directory = %v, want nil", err)
+	}
+	if data, err := os.ReadFile(written); err != nil || string(data) != "ok" {
+		t.Fatalf("content after a successful atomic write = %q, %v, want ok", data, err)
+	}
+}
+
+// TestWriteIdentityFileAtomicRenameFailure checks that writeIdentityFileAtomic
+// returns the rename error over an existing directory and installs a file at a
+// free path.
+func TestWriteIdentityFileAtomicRenameFailure(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "identity.crt")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatalf("prepare directory target: %v", err)
+	}
+	if err := writeIdentityFileAtomic(dir, target, []byte("x")); !errors.Is(err, fs.ErrExist) {
+		t.Fatalf("writeIdentityFileAtomic over a directory = %v, want fs.ErrExist", err)
+	}
+
+	free := filepath.Join(dir, "free.crt")
+	if err := writeIdentityFileAtomic(dir, free, []byte("y")); err != nil {
+		t.Fatalf("writeIdentityFileAtomic to a free path = %v, want nil", err)
+	}
+	if data, err := os.ReadFile(free); err != nil || string(data) != "y" {
+		t.Fatalf("content after a successful rename = %q, %v, want y", data, err)
 	}
 }

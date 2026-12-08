@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -909,4 +911,628 @@ func fingerprintsEqual(got, want []Fingerprint) bool {
 		}
 	}
 	return true
+}
+
+// lockedAliasConfig models config's lock around broker.alias: the validator runs
+// under the lock and the subscriber after it is released.
+type lockedAliasConfig struct {
+	mu        sync.Mutex
+	alias     string
+	validator func(newAlias string) error
+	onCommit  func(newAlias string)
+}
+
+func (c *lockedAliasConfig) set(alias string) error {
+	c.mu.Lock()
+	if c.validator != nil {
+		if err := c.validator(alias); err != nil {
+			c.mu.Unlock()
+			return err
+		}
+	}
+	c.alias = alias
+	c.mu.Unlock()
+	if c.onCommit != nil {
+		c.onCommit(alias)
+	}
+	return nil
+}
+
+func (c *lockedAliasConfig) get() (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.alias, nil
+}
+
+const (
+	// lockOrderRounds must stay large enough that the two sides overlap on every
+	// run, which is what exposes an inverted lock order.
+	lockOrderRounds = 100
+	roundSamples    = 20
+	// stallFactor gives the no-progress window as a multiple of the slower measured round and must leave room for the scheduler and the other side's critical section, so do not shrink it.
+	stallFactor = 100
+	// minStallWindow floors the window at what the scheduler and timer can
+	// resolve; do not shrink it.
+	minStallWindow = time.Second
+	// maxStallWindow caps the window so an abnormally slow measurement still
+	// fails within an acceptable time.
+	maxStallWindow = 30 * time.Second
+)
+
+// TestAliasValidationKeepsTheConfigPairingLockOrder checks that the broker.alias
+// validator holding config's lock and concurrent handshake commits holding the
+// pairing lock complete without deadlock.
+func TestAliasValidationKeepsTheConfigPairingLockOrder(t *testing.T) {
+	// The rule is config lock then pairing lock, never the reverse: pairing must
+	// not call config while its table lock is held.
+	cfg := &lockedAliasConfig{alias: "self"}
+	s := newHSSettings(t)
+	s.alias = "self"
+	s.aliasFunc = cfg.get // reading the own alias takes config's lock
+	p := hsNewPairing(t, s, &hsTransport{}, newHSClock())
+
+	cfg.validator = func(newAlias string) error {
+		if got := p.PeersWithAlias(newAlias); len(got) > 0 {
+			return fmt.Errorf("alias %q resolves to a peer", newAlias)
+		}
+		return nil
+	}
+
+	type peerKey struct {
+		fp    Fingerprint
+		pub   []byte
+		alias string
+	}
+
+	// The no-progress window is derived from measured rounds, so load that only
+	// slows each round cannot fail the test.
+	measureKeys := make([]peerKey, roundSamples)
+	for i := range measureKeys {
+		fp, pub := peerTestKey(t)
+		measureKeys[i] = peerKey{fp: fp, pub: pub, alias: fmt.Sprintf("measure-%d", i)}
+	}
+	var measureErr error
+	configRound := meanRoundDuration(roundSamples, func() {
+		if err := cfg.set("measure-own"); err != nil && measureErr == nil {
+			measureErr = err
+		}
+	})
+	if measureErr != nil {
+		t.Fatalf("measuring the validator round: %v", measureErr)
+	}
+	next := 0
+	pairingRound := meanRoundDuration(roundSamples, func() {
+		k := measureKeys[next]
+		next++
+		entry := peerTestEntry(k.fp, k.pub, k.alias, RoleAcceptor)
+		if _, err := p.peers.put(entry); err != nil && measureErr == nil {
+			measureErr = fmt.Errorf("commit %q: %w", k.alias, err)
+		}
+	})
+	if measureErr != nil {
+		t.Fatalf("measuring the commit round: %v", measureErr)
+	}
+
+	slowest := configRound
+	if pairingRound > slowest {
+		slowest = pairingRound
+	}
+	stallWindow := stallFactor * slowest
+	if stallWindow < minStallWindow {
+		stallWindow = minStallWindow
+	}
+	if stallWindow > maxStallWindow {
+		stallWindow = maxStallWindow
+	}
+	t.Logf("one uncontended round: config=%s pairing=%s; failing only after %s without progress (%d× the slower round, clamped to [%s, %s])",
+		configRound, pairingRound, stallWindow, stallFactor, minStallWindow, maxStallWindow)
+
+	keys := make([]peerKey, lockOrderRounds)
+	for i := range keys {
+		fp, pub := peerTestKey(t)
+		keys[i] = peerKey{fp: fp, pub: pub, alias: fmt.Sprintf("peer-%d", i)}
+	}
+
+	var configRounds, pairingRounds atomic.Int64
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+
+	go func() {
+		<-start
+		for i := 0; i < lockOrderRounds; i++ {
+			if err := cfg.set(fmt.Sprintf("own-%d", i)); err != nil {
+				errs <- fmt.Errorf("validator round %d: %w", i, err)
+				return
+			}
+			configRounds.Add(1)
+		}
+		errs <- nil
+	}()
+
+	go func() {
+		<-start
+		for i := 0; i < lockOrderRounds; i++ {
+			entry := peerTestEntry(keys[i].fp, keys[i].pub, keys[i].alias, RoleAcceptor)
+			if _, err := p.peers.put(entry); err != nil {
+				errs <- fmt.Errorf("commit %q: %w", keys[i].alias, err)
+				return
+			}
+			pairingRounds.Add(1)
+		}
+		errs <- nil
+	}()
+
+	checkEvery := stallWindow / 10
+	if checkEvery < 10*time.Millisecond {
+		checkEvery = 10 * time.Millisecond
+	}
+	ticker := time.NewTicker(checkEvery)
+	defer ticker.Stop()
+
+	close(start)
+	lastConfig, lastPairing := configRounds.Load(), pairingRounds.Load()
+	lastProgress := time.Now()
+	finished := 0
+	for finished < 2 {
+		select {
+		case err := <-errs:
+			if err != nil {
+				t.Fatalf("validator or commit failed: %v", err)
+			}
+			finished++
+		case <-ticker.C:
+			doneConfig, donePairing := configRounds.Load(), pairingRounds.Load()
+			if doneConfig != lastConfig || donePairing != lastPairing {
+				lastConfig, lastPairing = doneConfig, donePairing
+				lastProgress = time.Now()
+				continue
+			}
+			if since := time.Since(lastProgress); since < stallWindow {
+				continue
+			}
+			t.Fatalf("no round completed for %s (config completed %d/%d rounds, pairing completed %d/%d rounds; one uncontended round measured config=%s pairing=%s, so the window is %d× the slower round clamped to [%s, %s]): config and pairing locks are inverted\nall goroutine stacks:\n%s",
+				time.Since(lastProgress).Round(time.Millisecond), doneConfig, lockOrderRounds, donePairing, lockOrderRounds,
+				configRound, pairingRound, stallFactor, minStallWindow, maxStallWindow, allGoroutineStacks())
+		}
+	}
+}
+
+func meanRoundDuration(n int, op func()) time.Duration {
+	start := time.Now()
+	for i := 0; i < n; i++ {
+		op()
+	}
+	return time.Since(start) / time.Duration(n)
+}
+
+func allGoroutineStacks() []byte {
+	buf := make([]byte, 64<<10)
+	for {
+		n := runtime.Stack(buf, true)
+		if n < len(buf) {
+			return buf[:n]
+		}
+		buf = make([]byte, 2*len(buf))
+	}
+}
+
+// TestObserveAliasEqualToOwnAliasIsStored checks that a peer reporting the
+// Broker's own alias keeps that alias: aliases need not be unique.
+func TestObserveAliasEqualToOwnAliasIsStored(t *testing.T) {
+	t.Parallel()
+
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fp, pub, "gamma", RoleAcceptor))
+	p := &Pairing{peers: table, settings: &peerTestSettings{alias: "beta"}}
+
+	p.ObserveAlias(fp, "beta")
+
+	if got, ok := p.Alias(fp); !ok || got != "beta" {
+		t.Fatalf("alias = %q, %v, want beta, true", got, ok)
+	}
+	entry, ok := p.peers.get(fp)
+	if !ok {
+		t.Fatal("peer disappeared from the table")
+	}
+	if entry.localAlias != "" {
+		t.Fatalf("a local alias was stored: %q", entry.localAlias)
+	}
+}
+
+// TestREQBrokerPairing003_AliasChangeObservedByLink checks that ObserveAlias
+// changes the reported alias and resolution.
+func TestREQBrokerPairing003_AliasChangeObservedByLink(t *testing.T) {
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.alias = "alpha"
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	initTr := &hsTransport{}
+	initP := hsNewPairing(t, initS, initTr, clk)
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	if _, connectErr, acceptErr := pairWithHello(t, initP, accP, initTr, "STATIC-KEY"); connectErr != nil || acceptErr != nil {
+		t.Fatalf("pairing: Connect=%v Accept=%v", connectErr, acceptErr)
+	}
+	fp := accP.Fingerprint()
+	if got, ok := initP.Alias(fp); !ok || got != "beta" {
+		t.Fatalf("alias before the change = %q, %v, want beta, true", got, ok)
+	}
+
+	initP.ObserveAlias(fp, "renamed")
+	if got, ok := initP.Alias(fp); !ok || got != "renamed" {
+		t.Fatalf("alias after ObserveAlias = %q, %v, want renamed, true", got, ok)
+	}
+	if got := initP.PeersWithAlias("renamed"); len(got) != 1 || got[0] != fp {
+		t.Fatalf("PeersWithAlias(renamed) = %v, want the peer fingerprint", got)
+	}
+	if got := initP.PeersWithAlias("beta"); len(got) != 0 {
+		t.Fatal("the old alias still matches after the change")
+	}
+}
+
+// countingOps counts WriteFile calls, one per peers.json rewrite.
+type countingOps struct {
+	*peerTestOps
+
+	mu     sync.Mutex
+	writes int
+}
+
+func (o *countingOps) WriteFile(path string, data []byte, mode os.FileMode) error {
+	o.mu.Lock()
+	o.writes++
+	o.mu.Unlock()
+	return o.peerTestOps.WriteFile(path, data, mode)
+}
+
+func (o *countingOps) count() int {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.writes
+}
+
+func newCountingPeerTable(t *testing.T) (*peerTable, string, *countingOps) {
+	t.Helper()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "peers.json")
+	ops := &countingOps{peerTestOps: &peerTestOps{fileOps: realFileOps{}}}
+	table, err := loadPeerTable(path, ops)
+	if err != nil {
+		t.Fatalf("loadPeerTable: %v", err)
+	}
+	return table, path, ops
+}
+
+func readPeersFile(t *testing.T, path string) peersFile {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
+	}
+	var file peersFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		t.Fatalf("decode peers.json: %v", err)
+	}
+	return file
+}
+
+// TestOversizedSelfReportedAliasStoredNormalized checks that an oversized
+// self-reported alias is stored normalized, gets no local alias, and writes no
+// audit record.
+func TestOversizedSelfReportedAliasStoredNormalized(t *testing.T) {
+	t.Parallel()
+	table, path, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleAcceptor))
+
+	settings := &peerTestSettings{}
+	p := &Pairing{peers: table, settings: settings}
+	p.ObserveAlias(fp, strings.Repeat("A", 1<<20+1))
+
+	got, ok := table.get(fp)
+	if !ok {
+		t.Fatal("the observed peer disappeared from the table")
+	}
+	if got.localAlias != "" {
+		t.Fatalf("a local alias was stored: %q", got.localAlias)
+	}
+	file := readPeersFile(t, path)
+	if len(file.Peers) != 1 {
+		t.Fatalf("persisted records = %d, want 1", len(file.Peers))
+	}
+	if n := len(file.Peers[0].Alias); n > config.AliasMaxLen {
+		t.Fatalf("persisted alias length = %d, want at most %d", n, config.AliasMaxLen)
+	}
+	if events := settings.recordedEvents(); len(events) != 0 {
+		t.Fatalf("audit events = %+v, want none", events)
+	}
+}
+
+// TestPutNormalizesSelfReportedAlias checks that put stores the normalized alias
+// in peers.json rather than the raw reported value.
+func TestPutNormalizesSelfReportedAlias(t *testing.T) {
+	t.Parallel()
+	table, path, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+
+	reported := strings.Repeat("A x/", 10)
+	entry := peerTestEntry(fp, pub, reported, RoleAcceptor)
+	mustPut(t, table, entry)
+
+	file := readPeersFile(t, path)
+	if len(file.Peers) != 1 {
+		t.Fatalf("persisted records = %d, want 1", len(file.Peers))
+	}
+	stored := file.Peers[0].Alias
+	if n := len(stored); n > config.AliasMaxLen {
+		t.Fatalf("persisted alias %q has length %d, want at most %d", stored, n, config.AliasMaxLen)
+	}
+	if !validAlias(stored) {
+		t.Fatalf("persisted alias %q does not satisfy the alias rule", stored)
+	}
+	if stored == reported {
+		t.Fatal("persisted alias is the raw reported value")
+	}
+}
+
+// TestUnchangedSelfReportedFieldsSkipRewrite checks that repeated identical
+// alias, address and connected-address observations write peers.json once.
+func TestUnchangedSelfReportedFieldsSkipRewrite(t *testing.T) {
+	t.Parallel()
+	table, _, ops := newCountingPeerTable(t)
+	fp, pub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+	p := &Pairing{peers: table, settings: &peerTestSettings{}}
+
+	base := ops.count()
+	p.ObserveAlias(fp, "renamed")
+	p.ObserveAlias(fp, "renamed")
+	if got := ops.count() - base; got != 1 {
+		t.Errorf("observeAlias rewrote peers.json %d times, want 1", got)
+	}
+
+	acceptor := []config.AdvertisedAddr{direct("192.0.2.10:17443")}
+	base = ops.count()
+	p.ObserveAcceptorAddresses(fp, acceptor)
+	p.ObserveAcceptorAddresses(fp, acceptor)
+	if got := ops.count() - base; got != 1 {
+		t.Errorf("ObserveAcceptorAddresses rewrote peers.json %d times, want 1", got)
+	}
+
+	card := []config.AdvertisedAddr{direct("card.example:17443")}
+	base = ops.count()
+	p.UpdateCardAddresses(fp, card)
+	p.UpdateCardAddresses(fp, card)
+	if got := ops.count() - base; got != 1 {
+		t.Errorf("UpdateCardAddresses rewrote peers.json %d times, want 1", got)
+	}
+
+	base = ops.count()
+	p.ObserveConnected(fp, "192.0.2.10:17443")
+	p.ObserveConnected(fp, "192.0.2.10:17443")
+	if got := ops.count() - base; got != 1 {
+		t.Errorf("ObserveConnected rewrote peers.json %d times, want 1", got)
+	}
+}
+
+// TestOldPeersFileOversizedAliasLoadsNormalized checks that an oversized alias
+// in peers.json loads normalized and the next write persists the normalized
+// value.
+func TestOldPeersFileOversizedAliasLoadsNormalized(t *testing.T) {
+	t.Parallel()
+	fp, pub := peerTestKey(t)
+	rec := peerRecord{
+		Fingerprint: fingerprintHex(fp),
+		PublicKey:   base64Std(pub),
+		Alias:       strings.Repeat("b", config.AliasMaxLen+10),
+		Role:        "dialer",
+		PairedAt:    time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC).Format(time.RFC3339Nano),
+	}
+	data, err := json.Marshal(peersFile{Version: peersFileVersion, Peers: []peerRecord{rec}})
+	if err != nil {
+		t.Fatalf("marshal fixture: %v", err)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "peers.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	table, err := loadPeerTable(path, realFileOps{})
+	if err != nil {
+		t.Fatalf("loadPeerTable with an oversized alias: %v", err)
+	}
+	got, ok := table.get(fp)
+	if !ok {
+		t.Fatal("the peer was not loaded")
+	}
+	if n := len(got.alias); n > config.AliasMaxLen {
+		t.Fatalf("loaded alias length = %d, want at most %d", n, config.AliasMaxLen)
+	}
+
+	if err := table.observeConnected(fp, "192.0.2.10:17443"); err != nil {
+		t.Fatalf("observeConnected: %v", err)
+	}
+	file := readPeersFile(t, path)
+	if len(file.Peers) != 1 {
+		t.Fatalf("persisted records = %d, want 1", len(file.Peers))
+	}
+	if n := len(file.Peers[0].Alias); n > config.AliasMaxLen {
+		t.Fatalf("persisted alias length = %d, want at most %d", n, config.AliasMaxLen)
+	}
+}
+
+// TestPeerTableNilAndZeroGuards checks that Alias answers on a nil or zero
+// Pairing as if the table were empty.
+func TestPeerTableNilAndZeroGuards(t *testing.T) {
+	t.Parallel()
+
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fp, pub, "taken", RoleAcceptor))
+	open := &Pairing{peers: table}
+	if alias, ok := open.Alias(fp); !ok || alias != "taken" {
+		t.Fatalf("Alias on an open table = (%q, %v), want (taken, true)", alias, ok)
+	}
+
+	var nilP *Pairing
+	if _, ok := nilP.Alias(fp); ok {
+		t.Fatal("Alias on a nil Pairing resolved")
+	}
+	zero := &Pairing{}
+	if _, ok := zero.Alias(fp); ok {
+		t.Fatal("Alias on a zero Pairing resolved")
+	}
+}
+
+// TestPeerTablePutAcceptsRepeatedAlias checks that two peers may report one
+// alias and are both stored.
+func TestPeerTablePutAcceptsRepeatedAlias(t *testing.T) {
+	t.Parallel()
+
+	table, _, _ := newPeerTestTable(t)
+	fpA, pubA := peerTestKey(t)
+	fpB, pubB := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fpA, pubA, "taken", RoleAcceptor))
+	mustPut(t, table, peerTestEntry(fpB, pubB, "taken", RoleAcceptor))
+
+	if _, ok := table.get(fpB); !ok {
+		t.Fatal("the second peer reporting the alias was not stored")
+	}
+	if got := len(table.snapshot()); got != 2 {
+		t.Fatalf("table holds %d peers, want 2", got)
+	}
+}
+
+// TestPeerTablePutAcceptsEmptyAlias checks that a peer reporting no alias is
+// stored and shown under its fingerprint prefix.
+func TestPeerTablePutAcceptsEmptyAlias(t *testing.T) {
+	t.Parallel()
+
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+
+	mustPut(t, table, peerTestEntry(fp, pub, "", RoleAcceptor))
+	if got := len(table.snapshot()); got != 1 {
+		t.Fatalf("table holds %d peers, want 1", got)
+	}
+	want := fingerprintHex(fp)[:renderedPrefixLen]
+	if alias, ok := table.alias(fp); !ok || alias != want {
+		t.Fatalf("alias = (%q, %v), want (%q, true)", alias, ok, want)
+	}
+}
+
+// TestPeerTablePeersWithAlias covers an alias that no peer reports and one that
+// two peers report.
+func TestPeerTablePeersWithAlias(t *testing.T) {
+	t.Parallel()
+
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fp, pub, "shared", RoleAcceptor))
+	fpOther, pubOther := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fpOther, pubOther, "shared", RoleAcceptor))
+
+	if got := table.peersWithAlias(""); len(got) != 0 {
+		t.Fatalf("peersWithAlias(\"\") = %v, want no match", got)
+	}
+	if got := table.peersWithAlias("shared"); len(got) != 2 {
+		t.Fatalf("peersWithAlias(shared) = %v, want both peers", got)
+	}
+	if got := table.peersWithAlias("missing"); len(got) != 0 {
+		t.Fatalf("peersWithAlias(missing) = %v, want no match", got)
+	}
+}
+
+// TestPeerTableObserveAliasUnknownPeer checks that observeAlias leaves an unknown
+// peer untouched and lets a known peer take a name another peer reports.
+func TestPeerTableObserveAliasUnknownPeer(t *testing.T) {
+	t.Parallel()
+
+	table, _, _ := newPeerTestTable(t)
+	unknown, _ := peerTestKey(t)
+	if err := table.observeAlias(unknown, "namesake"); err != nil {
+		t.Fatalf("observeAlias(unknown) = %v", err)
+	}
+	if got := len(table.snapshot()); got != 0 {
+		t.Fatalf("table holds %d peers, want 0", got)
+	}
+
+	fp, pub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fp, pub, "existing", RoleAcceptor))
+	if err := table.observeAlias(fp, "existing"); err != nil {
+		t.Fatalf("observeAlias(known) = %v", err)
+	}
+	got, ok := table.get(fp)
+	if !ok {
+		t.Fatal("the observed peer is missing from the table")
+	}
+	if got.alias != "existing" || got.localAlias != "" {
+		t.Fatalf("entry = %+v, want the reported alias with no local alias", got)
+	}
+}
+
+// TestLoadPeerTableSurfacesReadError covers a read failure that is not a missing
+// file: a directory in place of peers.json.
+func TestLoadPeerTableSurfacesReadError(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), peersFileName)
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatalf("prepare directory: %v", err)
+	}
+	_, err := loadPeerTable(path, realFileOps{})
+	if !errors.Is(err, ErrStore) {
+		t.Fatalf("loadPeerTable(directory) = %v, want ErrStore", err)
+	}
+	if !strings.Contains(err.Error(), "read") {
+		t.Fatalf("loadPeerTable error = %v, want it to name the read failure", err)
+	}
+}
+
+// TestPeersRecordValidationErrors checks that a record with a bad fingerprint, a
+// bad public key or a bad paired_at timestamp is rejected as ErrStore.
+func TestPeersRecordValidationErrors(t *testing.T) {
+	t.Parallel()
+
+	fp, pub := peerTestKey(t)
+	validFP := fingerprintHex(fp)
+	validPub := base64Std(pub)
+	shortPub := base64Std(pub[:31])
+	record := func(fingerprint, publicKey, pairedAt string) string {
+		return fmt.Sprintf(`{"version":1,"peers":[{"fingerprint":%q,"public_key":%q,"alias":"a","local_alias":"","role":"acceptor","paired_at":%q}]}`,
+			fingerprint, publicKey, pairedAt)
+	}
+
+	cases := []struct {
+		name string
+		doc  string
+		want string
+	}{
+		{"fingerprint length", record("abcd", validPub, "2026-11-18T12:00:00Z"), "hex characters"},
+		{"fingerprint not hex", record(strings.Repeat("z", 64), validPub, "2026-11-18T12:00:00Z"), "not hex"},
+		{"public key not base64", record(validFP, "!!!!", "2026-11-18T12:00:00Z"), "not base64"},
+		{"public key length", record(validFP, shortPub, "2026-11-18T12:00:00Z"), "want 32"},
+		{"paired_at", record(validFP, validPub, "yesterday"), "RFC 3339"},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), peersFileName)
+			if err := os.WriteFile(path, []byte(tc.doc), 0o600); err != nil {
+				t.Fatalf("write: %v", err)
+			}
+			_, err := loadPeerTable(path, realFileOps{})
+			if !errors.Is(err, ErrStore) {
+				t.Fatalf("loadPeerTable = %v, want ErrStore", err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("loadPeerTable error = %v, want it to mention %q", err, tc.want)
+			}
+		})
+	}
 }

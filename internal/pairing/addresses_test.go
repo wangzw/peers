@@ -1,12 +1,20 @@
 package pairing
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
+	"net"
+	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/pairing/pairingpb"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
+	"google.golang.org/protobuf/proto"
 )
 
 // testRelayID is a rendezvous id accepted by relayaddr: 32 characters of its
@@ -441,5 +449,1003 @@ func TestRoleString(t *testing.T) {
 		if got := role.String(); got != want {
 			t.Errorf("Role(%d).String() = %q, want %q", role, got, want)
 		}
+	}
+}
+
+const refusedDetail = "advertised address list exceeds 8 direct or 4 relay items"
+
+func directItems(n int, prefix string) []config.AdvertisedAddr {
+	out := make([]config.AdvertisedAddr, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, direct(fmt.Sprintf("%s%d:1", prefix, i)))
+	}
+	return out
+}
+
+func kindItems(kind string, n int, prefix string) []config.AdvertisedAddr {
+	out := make([]config.AdvertisedAddr, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, config.AdvertisedAddr{Kind: kind, Addr: fmt.Sprintf("%s%d:1", prefix, i)})
+	}
+	return out
+}
+
+func addressListRefusedEvents(events []config.Event) []config.Event {
+	var out []config.Event
+	for _, e := range events {
+		if e.Event == config.EventAddressListRefused {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// TestPairChallengeOverLimitRefusedWhole pairs with an acceptor that advertises
+// a list over a cap: the pairing succeeds, the acceptor source is empty, the
+// peer carries the refusal mark and exactly one event names the committed alias.
+// A list the peer had from an earlier pairing does not survive the refusal.
+func TestPairChallengeOverLimitRefusedWhole(t *testing.T) {
+	cases := []struct {
+		name string
+		list []config.AdvertisedAddr
+	}{
+		{"nine direct", directItems(9, "adv")},
+		{"five relay", relayItems(5, "relay.example")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newHSClock()
+			initS := newHSSettings(t)
+			initS.alias = "alpha"
+			accS := newHSSettings(t)
+			accS.alias = "beta"
+			accS.staticKey = "STATIC-KEY"
+			accS.advertised = tc.list
+			initTr := &hsTransport{}
+			initP := hsNewPairing(t, initS, initTr, clk)
+			accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+			accFP := accP.identity.fingerprint()
+
+			prior := peerTestEntry(accFP, accP.identity.publicKey(), "beta", RoleDialer)
+			prior.acceptor = directItems(2, "old")
+			if _, err := initP.peers.put(prior); err != nil {
+				t.Fatalf("seed the earlier acceptor list: %v", err)
+			}
+
+			peer, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+				return hsSendHello(raw)
+			})
+			if connectErr != nil {
+				t.Fatalf("Connect: %v", connectErr)
+			}
+			if acceptErr != nil {
+				t.Fatalf("Accept: %v", acceptErr)
+			}
+			if !peer.AddressListRefused {
+				t.Fatal("the returned Peer does not report the refused list")
+			}
+
+			entry, ok := initP.peers.get(accFP)
+			if !ok {
+				t.Fatal("the paired peer is missing from the table")
+			}
+			if len(entry.acceptor) != 0 {
+				t.Fatalf("acceptor source = %v, want empty", entry.acceptor)
+			}
+			if !entry.refused {
+				t.Fatal("the peer does not carry the refusal mark")
+			}
+
+			found := false
+			for _, p := range initP.Peers() {
+				if p.Fingerprint == accFP {
+					found = true
+					if !p.AddressListRefused {
+						t.Fatal("Peers does not report the refusal mark")
+					}
+				}
+			}
+			if !found {
+				t.Fatal("Peers does not list the paired peer")
+			}
+
+			events := addressListRefusedEvents(initS.recorded())
+			if len(events) != 1 {
+				t.Fatalf("recorded %d address_list_refused events, want 1", len(events))
+			}
+			e := events[0]
+			if e.Peer == nil || e.Peer.Fingerprint != [32]byte(accFP) {
+				t.Fatalf("Peer = %+v, want %s", e.Peer, accFP)
+			}
+			if e.Peer.Alias != "beta" {
+				t.Errorf("Peer.Alias = %q, want the committed alias beta", e.Peer.Alias)
+			}
+			if e.Detail != refusedDetail {
+				t.Errorf("Detail = %q, want %q", e.Detail, refusedDetail)
+			}
+			if e.MergeKey != "peer:"+accFP.String() {
+				t.Errorf("MergeKey = %q, want peer:%s", e.MergeKey, accFP)
+			}
+			if e.Actor != "" || e.Account != "" {
+				t.Errorf("Actor/Account = %q/%q, want empty", e.Actor, e.Account)
+			}
+		})
+	}
+}
+
+// TestPairChallengeAtTheDirectCapAdoptedWhole covers the handshake path's own
+// cap comparison: exactly eight direct items are adopted whole, and within-cap
+// relay items are recorded beside them in canonical form.
+func TestPairChallengeAtTheDirectCapAdoptedWhole(t *testing.T) {
+	cases := []struct {
+		name string
+		list []config.AdvertisedAddr
+		want []config.AdvertisedAddr
+	}{
+		{"eight direct", directItems(8, "d"), directItems(8, "d")},
+		{
+			"eight direct four relay",
+			append(directItems(8, "d"), upperRelayItems(4, "relay.example")...),
+			append(directItems(8, "d"), relayItems(4, "relay.example")...),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := newHSClock()
+			initS := newHSSettings(t)
+			initS.alias = "alpha"
+			accS := newHSSettings(t)
+			accS.alias = "beta"
+			accS.staticKey = "STATIC-KEY"
+			accS.advertised = tc.list
+			initTr := &hsTransport{}
+			initP := hsNewPairing(t, initS, initTr, clk)
+			accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+			accFP := accP.identity.fingerprint()
+
+			peer, _, connectErr, acceptErr := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+				return hsSendHello(raw)
+			})
+			if connectErr != nil {
+				t.Fatalf("Connect: %v", connectErr)
+			}
+			if acceptErr != nil {
+				t.Fatalf("Accept: %v", acceptErr)
+			}
+			if peer.AddressListRefused {
+				t.Fatal("the returned Peer reports a refusal for a list within the cap")
+			}
+			entry, ok := initP.peers.get(accFP)
+			if !ok {
+				t.Fatal("the paired peer is missing from the table")
+			}
+			if entry.refused {
+				t.Fatal("the peer carries the refusal mark")
+			}
+			if want := tc.want; !slices.Equal(entry.acceptor, want) {
+				t.Fatalf("acceptor source = %v, want %v", entry.acceptor, want)
+			}
+			if events := addressListRefusedEvents(initS.recorded()); len(events) != 0 {
+				t.Fatalf("recorded %d address_list_refused events, want 0", len(events))
+			}
+		})
+	}
+}
+
+// TestPairChallengeOverLimitNoMarkWhenPairingFails checks that a pairing that
+// receives an over-limit PairChallenge but fails before PairDone leaves no mark
+// and writes no event.
+func TestPairChallengeOverLimitNoMarkWhenPairingFails(t *testing.T) {
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.alias = "alpha"
+	initTr := &hsTransport{}
+	initP := hsNewPairing(t, initS, initTr, clk)
+	initFP := initP.identity.fingerprint()
+	responderFP, responderPub := hsKey(t)
+
+	aConn, bConn := hsConnPairFor(initFP, initP.identity.publicKey(), responderFP, responderPub)
+	initTr.raw = aConn
+	responder := make(chan error, 1)
+	go func() {
+		defer func() { _ = bConn.Close() }()
+		kind, payload, err := receiveWithTimeout(bConn)
+		if err != nil {
+			responder <- fmt.Errorf("receive PairRequest: %v", err)
+			return
+		}
+		if kind != kindPairRequest {
+			responder <- fmt.Errorf("first frame = %d, want PairRequest", kind)
+			return
+		}
+		var request pairingpb.PairRequest
+		if err := proto.Unmarshal(payload, &request); err != nil {
+			responder <- fmt.Errorf("decode PairRequest: %v", err)
+			return
+		}
+		ni := request.GetInitiatorNonce()
+		nr := makeSeq(7, nonceLength)
+		challenge := &pairingpb.PairChallenge{
+			ResponderNonce:      nr,
+			ResponderAlias:      "beta",
+			AdvertisedAddresses: advertisedToPB(directItems(9, "adv")),
+			Proof:               designResponderProof([]byte("STATIC-KEY"), ni, nr, responderFP, initFP),
+		}
+		if err := hsSendProto(bConn, kindPairChallenge, challenge); err != nil {
+			responder <- fmt.Errorf("send PairChallenge: %v", err)
+			return
+		}
+		// The responder closes without sending PairDone, so the pairing fails
+		// after the over-limit challenge arrived.
+		kind, _, err = receiveWithTimeout(bConn)
+		if err != nil {
+			responder <- fmt.Errorf("receive PairConfirm: %v", err)
+			return
+		}
+		if kind != kindPairConfirm {
+			responder <- fmt.Errorf("frame after the challenge = %d, want PairConfirm", kind)
+			return
+		}
+		responder <- nil
+	}()
+
+	if _, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY"); err == nil {
+		t.Fatal("Connect succeeded although the responder never sent PairDone")
+	}
+	if _, ok := initP.peers.get(responderFP); ok {
+		t.Fatal("a failed pairing committed the peer")
+	}
+	if len(addressListRefusedEvents(initS.recorded())) != 0 {
+		t.Fatal("a failed pairing wrote an address_list_refused event")
+	}
+	if err := awaitError(responder); err != nil {
+		t.Fatalf("scripted responder: %v", err)
+	}
+}
+
+// TestObserveAcceptorAddressesOverLimitKeepsPrevious checks that an over-limit
+// list leaves the adopted list in place, sets the mark, writes one event per call
+// and does not touch peers.json.
+func TestObserveAcceptorAddressesOverLimitKeepsPrevious(t *testing.T) {
+	table, path, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
+	entry.acceptor = directItems(2, "keep")
+	mustPut(t, table, entry)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
+	}
+
+	s := &peerTestSettings{alias: "hostA"}
+	p := &Pairing{peers: table, settings: s}
+	p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
+	p.ObserveAcceptorAddresses(fp, directItems(9, "worse"))
+
+	got, _ := table.get(fp)
+	want := directItems(2, "keep")
+	if !slices.Equal(got.acceptor, want) {
+		t.Fatalf("acceptor source = %v, want the previous %v", got.acceptor, want)
+	}
+	if !got.refused {
+		t.Fatal("the peer does not carry the refusal mark")
+	}
+	addrs, _ := p.Candidates(fp)
+	if len(addrs) != 2 {
+		t.Fatalf("Candidates = %v, want the two adopted addresses", addrs)
+	}
+	for _, a := range addrs {
+		for _, bad := range directItems(9, "bad") {
+			if a == bad.Addr {
+				t.Fatalf("Candidates adopted the refused item %q", a)
+			}
+		}
+	}
+	events := addressListRefusedEvents(s.recordedEvents())
+	if len(events) != 2 {
+		t.Fatalf("recorded %d events, want one per call", len(events))
+	}
+	for _, e := range events {
+		if e.Peer == nil || e.Peer.Fingerprint != [32]byte(fp) || e.Peer.Alias != "hostA" {
+			t.Fatalf("Peer = %+v, want %s as hostA", e.Peer, fp)
+		}
+		if e.Detail != refusedDetail || e.MergeKey != "peer:"+fp.String() {
+			t.Fatalf("Detail/MergeKey = %q/%q", e.Detail, e.MergeKey)
+		}
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("a mark change alone rewrote peers.json")
+	}
+}
+
+// TestRefusalMarkClearing covers every way the mark is cleared: an adopted list,
+// even one equal to the stored list, pairing again, unpairing and a restart.
+func TestRefusalMarkClearing(t *testing.T) {
+	t.Run("adopted list", func(t *testing.T) {
+		table, _, _ := newPeerTestTable(t)
+		fp, pub := peerTestKey(t)
+		entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
+		entry.acceptor = directItems(2, "keep")
+		mustPut(t, table, entry)
+		p := &Pairing{peers: table, settings: &peerTestSettings{}}
+
+		p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
+		if !refusedOf(t, table, fp) {
+			t.Fatal("the mark was not set")
+		}
+		p.ObserveAcceptorAddresses(fp, directItems(3, "new"))
+		got, _ := table.get(fp)
+		if got.refused {
+			t.Fatal("an adopted list did not clear the mark")
+		}
+		if want := directItems(3, "new"); !slices.Equal(got.acceptor, want) {
+			t.Fatalf("acceptor source = %v, want %v", got.acceptor, want)
+		}
+	})
+
+	t.Run("adopted list equal to the stored one", func(t *testing.T) {
+		table, _, _ := newPeerTestTable(t)
+		fp, pub := peerTestKey(t)
+		entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
+		entry.acceptor = directItems(2, "keep")
+		mustPut(t, table, entry)
+		p := &Pairing{peers: table, settings: &peerTestSettings{}}
+
+		p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
+		p.ObserveAcceptorAddresses(fp, directItems(2, "keep"))
+		got, _ := table.get(fp)
+		if got.refused {
+			t.Fatal("an adopted list equal to the stored one did not clear the mark")
+		}
+		if want := directItems(2, "keep"); !slices.Equal(got.acceptor, want) {
+			t.Fatalf("acceptor source = %v, want %v", got.acceptor, want)
+		}
+	})
+
+	t.Run("pairing again", func(t *testing.T) {
+		table, _, _ := newPeerTestTable(t)
+		fp, pub := peerTestKey(t)
+		entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
+		entry.acceptor = directItems(2, "keep")
+		mustPut(t, table, entry)
+		p := &Pairing{peers: table, settings: &peerTestSettings{}}
+
+		p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
+		mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+		if refusedOf(t, table, fp) {
+			t.Fatal("pairing again did not clear the mark")
+		}
+		if got := peersRefused(t, p, fp); got {
+			t.Fatal("Peers reports the mark after pairing again")
+		}
+	})
+
+	t.Run("unpairing", func(t *testing.T) {
+		table, _, _ := newPeerTestTable(t)
+		fp, pub := peerTestKey(t)
+		mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+		p := &Pairing{peers: table, settings: &peerTestSettings{}}
+
+		p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
+		if err := p.Unpair(fp); err != nil {
+			t.Fatalf("Unpair: %v", err)
+		}
+		if p.IsPeer(fp) {
+			t.Fatal("Unpair kept the peer")
+		}
+	})
+
+	t.Run("reopen", func(t *testing.T) {
+		table, path, _ := newPeerTestTable(t)
+		fp, pub := peerTestKey(t)
+		mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+		p := &Pairing{peers: table, settings: &peerTestSettings{}}
+
+		p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
+		// A later content change persists the entry while the mark is set.
+		p.UpdateCardAddresses(fp, []config.AdvertisedAddr{direct("card:1")})
+		if !refusedOf(t, table, fp) {
+			t.Fatal("the mark was lost in memory")
+		}
+		reopened, err := loadPeerTable(path, realFileOps{})
+		if err != nil {
+			t.Fatalf("reopen: %v", err)
+		}
+		if refusedOf(t, reopened, fp) {
+			t.Fatal("a restart kept the refusal mark")
+		}
+	})
+}
+
+// TestAdoptingListsAtTheDirectCap covers the boundary: exactly eight direct items
+// are adopted whole, relay items within their cap are recorded, items of an
+// unrecognized kind are skipped, and a list over a cap is refused whole even when
+// one of its items is malformed.
+func TestAdoptingListsAtTheDirectCap(t *testing.T) {
+	cases := []struct {
+		name string
+		list []config.AdvertisedAddr
+		want []config.AdvertisedAddr
+	}{
+		{"eight direct", directItems(8, "d"), directItems(8, "d")},
+		{
+			"eight direct four relay",
+			append(directItems(8, "d"), relayItems(4, "relay.example")...),
+			append(directItems(8, "d"), relayItems(4, "relay.example")...),
+		},
+		{"eight direct twenty future", append(directItems(8, "d"), kindItems("future", 20, "f")...), directItems(8, "d")},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			table, _, _ := newPeerTestTable(t)
+			fp, pub := peerTestKey(t)
+			mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+			s := &peerTestSettings{}
+			p := &Pairing{peers: table, settings: s}
+
+			p.ObserveAcceptorAddresses(fp, tc.list)
+			got, _ := table.get(fp)
+			if got.refused {
+				t.Fatal("a list within the cap was refused")
+			}
+			if want := tc.want; !slices.Equal(got.acceptor, want) {
+				t.Fatalf("acceptor source = %v, want %v", got.acceptor, want)
+			}
+			if len(addressListRefusedEvents(s.recordedEvents())) != 0 {
+				t.Fatal("a list within the cap wrote an event")
+			}
+		})
+	}
+
+	t.Run("nine direct one malformed", func(t *testing.T) {
+		table, _, _ := newPeerTestTable(t)
+		fp, pub := peerTestKey(t)
+		mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+		s := &peerTestSettings{}
+		p := &Pairing{peers: table, settings: s}
+
+		list := append(directItems(8, "d"), direct("not-a-host"))
+		p.ObserveAcceptorAddresses(fp, list)
+		got, _ := table.get(fp)
+		if !got.refused {
+			t.Fatal("nine direct items were not refused")
+		}
+		if len(got.acceptor) != 0 {
+			t.Fatalf("acceptor source = %v, want empty", got.acceptor)
+		}
+		if len(addressListRefusedEvents(s.recordedEvents())) != 1 {
+			t.Fatal("the refused list did not write exactly one event")
+		}
+	})
+
+	t.Run("nine direct four relay", func(t *testing.T) {
+		table, _, _ := newPeerTestTable(t)
+		fp, pub := peerTestKey(t)
+		mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+		s := &peerTestSettings{}
+		p := &Pairing{peers: table, settings: s}
+
+		list := append(directItems(9, "d"), relayItems(4, "relay.example")...)
+		p.ObserveAcceptorAddresses(fp, list)
+		got, _ := table.get(fp)
+		if !got.refused {
+			t.Fatal("a list over the direct cap was not refused")
+		}
+		if len(got.acceptor) != 0 {
+			t.Fatalf("acceptor source = %v, want empty", got.acceptor)
+		}
+		if len(addressListRefusedEvents(s.recordedEvents())) != 1 {
+			t.Fatal("the refused list did not write exactly one event")
+		}
+	})
+}
+
+// TestCardAddressesAndStoredListsAreNotCapped checks that card lists are recorded
+// whole and that a stored list over the cap loads whole.
+func TestCardAddressesAndStoredListsAreNotCapped(t *testing.T) {
+	table, path, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+	s := &peerTestSettings{}
+	p := &Pairing{peers: table, settings: s}
+
+	card := directItems(12, "card")
+	p.UpdateCardAddresses(fp, card)
+	got, _ := table.get(fp)
+	if len(got.card) != 12 {
+		t.Fatalf("card source has %d items, want all 12", len(got.card))
+	}
+	if got.refused {
+		t.Fatal("a card list set the refusal mark")
+	}
+	if len(addressListRefusedEvents(s.recordedEvents())) != 0 {
+		t.Fatal("a card list wrote an event")
+	}
+
+	// A stored list over the cap is not truncated on load either.
+	got.acceptor = directItems(10, "acc")
+	got.card = card
+	mustPut(t, table, got)
+	reopened, err := loadPeerTable(path, realFileOps{})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	stored, _ := reopened.get(fp)
+	if len(stored.acceptor) != 10 {
+		t.Fatalf("loaded acceptor source has %d items, want 10", len(stored.acceptor))
+	}
+	if len(stored.card) != 12 {
+		t.Fatalf("loaded card source has %d items, want 12", len(stored.card))
+	}
+}
+
+// TestOverLimitListIgnoredForAcceptorAndUnknownPeer checks that the calls change
+// nothing and write no event when the fingerprint is an acceptor peer or not a
+// peer at all.
+func TestOverLimitListIgnoredForAcceptorAndUnknownPeer(t *testing.T) {
+	table, _, _ := newPeerTestTable(t)
+	acceptorFP, acceptorPub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(acceptorFP, acceptorPub, "hostB", RoleAcceptor))
+	unknownFP, _ := peerTestKey(t)
+	s := &peerTestSettings{}
+	p := &Pairing{peers: table, settings: s}
+
+	p.ObserveAcceptorAddresses(acceptorFP, directItems(9, "x"))
+	p.UpdateCardAddresses(acceptorFP, directItems(9, "x"))
+	p.ObserveAcceptorAddresses(unknownFP, directItems(9, "x"))
+	p.UpdateCardAddresses(unknownFP, directItems(9, "x"))
+
+	got, _ := table.get(acceptorFP)
+	if got.refused || len(got.acceptor) != 0 || len(got.card) != 0 {
+		t.Fatalf("the acceptor peer changed: %+v", got)
+	}
+	if _, ok := table.get(unknownFP); ok {
+		t.Fatal("an unknown fingerprint gained an entry")
+	}
+	if len(addressListRefusedEvents(s.recordedEvents())) != 0 {
+		t.Fatal("an ignored call wrote an event")
+	}
+}
+
+// lockProbeSettings reports whether the peer table lock was held when an audit
+// event was written.
+type lockProbeSettings struct {
+	settings
+	table  *peerTable
+	locked bool
+}
+
+func (s *lockProbeSettings) Audit(e config.Event) {
+	if s.table.mu.TryLock() {
+		s.table.mu.Unlock()
+	} else {
+		s.locked = true
+	}
+	s.settings.Audit(e)
+}
+
+// TestRefusedListAuditOutsidePeerTableLock asserts that the refused-list event is
+// written after the peer table lock is released.
+func TestRefusedListAuditOutsidePeerTableLock(t *testing.T) {
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+	inner := &peerTestSettings{}
+	probe := &lockProbeSettings{settings: inner, table: table}
+	p := &Pairing{peers: table, settings: probe}
+
+	p.ObserveAcceptorAddresses(fp, directItems(9, "bad"))
+
+	if probe.locked {
+		t.Fatal("the audit event was written while the peer table lock was held")
+	}
+	if len(addressListRefusedEvents(inner.recordedEvents())) != 1 {
+		t.Fatal("the refused list did not write exactly one event")
+	}
+}
+
+func refusedOf(t *testing.T, table *peerTable, fp Fingerprint) bool {
+	t.Helper()
+	entry, ok := table.get(fp)
+	if !ok {
+		t.Fatalf("peer %s is missing from the table", fp)
+	}
+	return entry.refused
+}
+
+func peersRefused(t *testing.T, p *Pairing, fp Fingerprint) bool {
+	t.Helper()
+	for _, peer := range p.Peers() {
+		if peer.Fingerprint == fp {
+			return peer.AddressListRefused
+		}
+	}
+	t.Fatalf("peer %s is not listed by Peers", fp)
+	return false
+}
+
+// relayAddr returns a valid relay address on host whose rendezvous id differs by
+// i.
+func relayAddr(host string, i int) string {
+	return relayaddr.Format(host+":17444", fmt.Sprintf("%032d", i))
+}
+
+func relayItems(n int, host string) []config.AdvertisedAddr {
+	out := make([]config.AdvertisedAddr, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: relayAddr(host, i)})
+	}
+	return out
+}
+
+func upperRelayItems(n int, host string) []config.AdvertisedAddr {
+	out := relayItems(n, host)
+	for i := range out {
+		out[i].Addr = strings.ToUpper(out[i].Addr)
+	}
+	return out
+}
+
+func malformedRelayItem() config.AdvertisedAddr {
+	return config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: "relay://missing-the-id"}
+}
+
+// TestObserveAcceptorRelayItems covers counting and recording relay items in a
+// Hello or PeerInfo list: a list over the relay cap keeps the previous list, sets
+// the mark and writes one event per call; counting happens before validation; a
+// list within both caps is recorded with its malformed items skipped.
+func TestObserveAcceptorRelayItems(t *testing.T) {
+	cases := []struct {
+		name    string
+		seed    []config.AdvertisedAddr
+		list    []config.AdvertisedAddr
+		calls   int
+		want    []config.AdvertisedAddr
+		refused bool
+		events  int
+	}{
+		{
+			name:    "five relay keeps the previous list",
+			seed:    directItems(2, "keep"),
+			list:    relayItems(5, "relay.example"),
+			calls:   2,
+			want:    directItems(2, "keep"),
+			refused: true,
+			events:  2,
+		},
+		{
+			name:    "five relay one malformed counted before validation",
+			seed:    directItems(2, "keep"),
+			list:    append(relayItems(4, "relay.example"), malformedRelayItem()),
+			calls:   1,
+			want:    directItems(2, "keep"),
+			refused: true,
+			events:  1,
+		},
+		{
+			name:    "four relay one malformed records three",
+			seed:    directItems(2, "keep"),
+			list:    append(relayItems(3, "relay.example"), malformedRelayItem()),
+			calls:   1,
+			want:    relayItems(3, "relay.example"),
+			refused: false,
+			events:  0,
+		},
+		{
+			name:    "eight direct four relay twenty future records twelve",
+			seed:    directItems(2, "keep"),
+			list:    append(append(directItems(8, "d"), relayItems(4, "relay.example")...), kindItems("future", 20, "f")...),
+			calls:   1,
+			want:    append(directItems(8, "d"), relayItems(4, "relay.example")...),
+			refused: false,
+			events:  0,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			table, _, _ := newPeerTestTable(t)
+			fp, pub := peerTestKey(t)
+			entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
+			entry.acceptor = tc.seed
+			mustPut(t, table, entry)
+			s := &peerTestSettings{}
+			p := &Pairing{peers: table, settings: s}
+
+			for i := 0; i < tc.calls; i++ {
+				p.ObserveAcceptorAddresses(fp, tc.list)
+			}
+
+			got, _ := table.get(fp)
+			if got.refused != tc.refused {
+				t.Fatalf("refused = %v, want %v", got.refused, tc.refused)
+			}
+			if !slices.Equal(got.acceptor, tc.want) {
+				t.Fatalf("acceptor source = %v, want %v", got.acceptor, tc.want)
+			}
+			events := addressListRefusedEvents(s.recordedEvents())
+			if len(events) != tc.events {
+				t.Fatalf("recorded %d events, want %d", len(events), tc.events)
+			}
+			for _, e := range events {
+				if e.Peer == nil || e.Peer.Fingerprint != [32]byte(fp) || e.Peer.Alias != "hostA" {
+					t.Fatalf("Peer = %+v, want %s as hostA", e.Peer, fp)
+				}
+				if e.Detail != refusedDetail || e.MergeKey != "peer:"+fp.String() {
+					t.Fatalf("Detail/MergeKey = %q/%q", e.Detail, e.MergeKey)
+				}
+			}
+		})
+	}
+}
+
+// TestCardAddressesRecordRelayItemsUncapped checks that a card-sourced list is
+// filtered but neither counted nor capped, and that a malformed relay item is
+// skipped.
+func TestCardAddressesRecordRelayItemsUncapped(t *testing.T) {
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+	s := &peerTestSettings{}
+	p := &Pairing{peers: table, settings: s}
+
+	list := append(relayItems(5, "card.example"), malformedRelayItem())
+	p.UpdateCardAddresses(fp, list)
+
+	got, _ := table.get(fp)
+	if want := relayItems(5, "card.example"); !slices.Equal(got.card, want) {
+		t.Fatalf("card source = %v, want %v", got.card, want)
+	}
+	if got.refused {
+		t.Fatal("a card list set the refusal mark")
+	}
+	if len(addressListRefusedEvents(s.recordedEvents())) != 0 {
+		t.Fatal("a card list wrote an event")
+	}
+}
+
+// TestLoadedRelayListsAreRecordedUncapped checks that a peers.json source over
+// the relay cap loads whole in canonical form, with a malformed relay item
+// skipped and no refusal mark.
+func TestLoadedRelayListsAreRecordedUncapped(t *testing.T) {
+	_, path, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+
+	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
+	rec := entry.toRecord()
+	acceptor := append(relayItems(5, "relay.example"), malformedRelayItem())
+	acceptorUpper := append(upperRelayItems(5, "relay.example"), malformedRelayItem())
+	rec.Addresses = &addressesDoc{
+		Acceptor: addrDocs(acceptorUpper),
+		Card:     addrDocs(acceptor),
+		Pairing:  "",
+	}
+	data, err := json.Marshal(peersFile{Version: peersFileVersion, Peers: []peerRecord{rec}})
+	if err != nil {
+		t.Fatalf("marshal peers.json: %v", err)
+	}
+	if err := os.WriteFile(path, data, peersFileMode); err != nil {
+		t.Fatalf("write peers.json: %v", err)
+	}
+
+	reopened, err := loadPeerTable(path, realFileOps{})
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	got, ok := reopened.get(fp)
+	if !ok {
+		t.Fatal("the peer is missing after reopen")
+	}
+	if want := relayItems(5, "relay.example"); !slices.Equal(got.acceptor, want) {
+		t.Fatalf("loaded acceptor source = %v, want %v", got.acceptor, want)
+	}
+	if want := relayItems(5, "relay.example"); !slices.Equal(got.card, want) {
+		t.Fatalf("loaded card source = %v, want %v", got.card, want)
+	}
+	if got.refused {
+		t.Fatal("a loaded list set the refusal mark")
+	}
+}
+
+// TestRelayItemsDifferingInCaseWriteNothing checks that an adopted list whose
+// relay items differ only in letter case from the stored list is canonicalized to
+// the stored form, so peers.json is not rewritten and no event is written.
+func TestRelayItemsDifferingInCaseWriteNothing(t *testing.T) {
+	table, path, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
+	entry.acceptor = relayItems(4, "relay.example")
+	mustPut(t, table, entry)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
+	}
+
+	s := &peerTestSettings{}
+	p := &Pairing{peers: table, settings: s}
+	p.ObserveAcceptorAddresses(fp, upperRelayItems(4, "relay.example"))
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read peers.json: %v", err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("a list differing only in letter case rewrote peers.json")
+	}
+	got, _ := table.get(fp)
+	if got.refused {
+		t.Fatal("a list differing only in letter case set the refusal mark")
+	}
+	if want := relayItems(4, "relay.example"); !slices.Equal(got.acceptor, want) {
+		t.Fatalf("acceptor source = %v, want the canonical %v", got.acceptor, want)
+	}
+	if len(addressListRefusedEvents(s.recordedEvents())) != 0 {
+		t.Fatal("a list differing only in letter case wrote an event")
+	}
+}
+
+// TestSelfReportedCandidateAddressLengthBound checks that a 259-byte candidate address without a trailing dot is kept and a 260-byte one is skipped.
+func TestSelfReportedCandidateAddressLengthBound(t *testing.T) {
+	t.Parallel()
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+
+	label := func(n int) string { return strings.Repeat("a", n) }
+	longest := label(63) + "." + label(63) + "." + label(63) + "." + label(61) + ":17443"
+	if len(longest) != 259 {
+		t.Fatalf("longest test address has %d bytes, want 259", len(longest))
+	}
+	tooLong := label(63) + "." + label(63) + "." + label(63) + "." + label(62) + ":17443"
+	if len(tooLong) != 260 {
+		t.Fatalf("too-long test address has %d bytes, want 260", len(tooLong))
+	}
+
+	p := &Pairing{peers: table}
+	p.ObserveAcceptorAddresses(fp, []config.AdvertisedAddr{direct(tooLong), direct(longest)})
+
+	got, _ := table.get(fp)
+	if len(got.acceptor) != 1 || got.acceptor[0].Addr != longest {
+		t.Fatalf("acceptor source = %v, want only the 259-byte address", got.acceptor)
+	}
+}
+
+// TestAdvertisedAddrBoundaryMatchesConfig checks that pairing accepts exactly
+// the advertised addresses config accepts, including a domain with a trailing
+// dot.
+func TestAdvertisedAddrBoundaryMatchesConfig(t *testing.T) {
+	t.Parallel()
+
+	label := func(n int) string { return strings.Repeat("a", n) }
+	domain := func(last int) string {
+		return label(63) + "." + label(63) + "." + label(63) + "." + label(last)
+	}
+	full := domain(61) // 253 bytes, the domain limit
+	over := domain(62) // 254 bytes, one past the limit
+
+	addrs := []string{
+		full + ":17443",  // 259 bytes
+		full + ".:17443", // 260 bytes with the trailing dot
+		over + ":17443",  // 260 bytes, domain over the limit
+		over + ".:17443", // 261 bytes
+	}
+	for _, addr := range addrs {
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			t.Fatalf("SplitHostPort(%q): %v", addr, err)
+		}
+		configOK := config.ValidDialHost(host)
+		pairingOK := validAdvertisedAddr(addr)
+		if configOK != pairingOK {
+			t.Fatalf("address of %d bytes: config accepts it = %v, pairing accepts it = %v", len(addr), configOK, pairingOK)
+		}
+	}
+
+	// Pin the boundary itself: a change that rejected the trailing-dot address
+	// on both sides would satisfy the agreement check above while dropping a
+	// configuration this version accepts.
+	if !config.ValidDialHost(full + ".") {
+		t.Fatal("config rejects a 253-byte domain with a trailing dot")
+	}
+	if !validAdvertisedAddr(full + ".:17443") {
+		t.Fatal("pairing rejects a 253-byte domain with a trailing dot and a port")
+	}
+}
+
+// TestSelfReportedCandidateAddressPortDigits checks that every port byte must be
+// a decimal digit, so leading zeros pass and signs, letters and multibyte digits
+// fail.
+func TestSelfReportedCandidateAddressPortDigits(t *testing.T) {
+	t.Parallel()
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+
+	bad := []string{
+		"host.example:12a",
+		"host.example:+80",
+		"host.example:-80",
+		"host.example:1_0",
+		"host.example:８０",
+	}
+	const good = "host.example:00080"
+	addrs := make([]config.AdvertisedAddr, 0, len(bad)+1)
+	for _, a := range bad {
+		addrs = append(addrs, direct(a))
+	}
+	addrs = append(addrs, direct(good))
+
+	p := &Pairing{peers: table}
+	p.ObserveAcceptorAddresses(fp, addrs)
+
+	got, _ := table.get(fp)
+	if len(got.acceptor) != 1 || got.acceptor[0].Addr != good {
+		t.Fatalf("acceptor source = %v, want only %q", got.acceptor, good)
+	}
+}
+
+// TestSelfReportedCandidateAddressesValidated checks that acceptor- and
+// card-sourced addresses keep only dialable host:port entries and skip malformed
+// ones.
+func TestSelfReportedCandidateAddressesValidated(t *testing.T) {
+	t.Parallel()
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	mustPut(t, table, peerTestEntry(fp, pub, "hostA", RoleDialer))
+
+	p := &Pairing{peers: table}
+	bad := []config.AdvertisedAddr{
+		direct("bad host:80"),
+		direct("/var/run/peers.sock:80"),
+		direct(strings.Repeat("a", 300) + ":80"),
+		direct("example.com:70000"),
+	}
+	const good = "192.0.2.10:17443"
+	p.ObserveAcceptorAddresses(fp, append(append([]config.AdvertisedAddr(nil), bad...), direct(good)))
+	p.UpdateCardAddresses(fp, append(append([]config.AdvertisedAddr(nil), bad...), direct("card.example:17443")))
+
+	got, _ := table.get(fp)
+	if len(got.acceptor) != 1 || got.acceptor[0].Addr != good {
+		t.Fatalf("acceptor source = %v, want only %q", got.acceptor, good)
+	}
+	if len(got.card) != 1 || got.card[0].Addr != "card.example:17443" {
+		t.Fatalf("card source = %v, want only the valid entry", got.card)
+	}
+}
+
+// TestValidAdvertisedAddrRejectsParens checks that validAdvertisedAddr rejects an
+// address with parentheses and accepts a plain host:port.
+func TestValidAdvertisedAddrRejectsParens(t *testing.T) {
+	t.Parallel()
+
+	if validAdvertisedAddr("host(1.2.3.4):1") {
+		t.Fatal("validAdvertisedAddr accepted an address with parentheses")
+	}
+	if !validAdvertisedAddr("192.0.2.1:17443") {
+		t.Fatal("validAdvertisedAddr rejected a plain host:port")
+	}
+}
+
+// TestCandidatesUnknownPeer checks that Candidates returns nothing for an unknown
+// fingerprint and the stored address for a known dialer.
+func TestCandidatesUnknownPeer(t *testing.T) {
+	t.Parallel()
+
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	entry := peerTestEntry(fp, pub, "known", RoleDialer)
+	entry.pairingAddr = "192.0.2.9:17443"
+	mustPut(t, table, entry)
+	unknown, _ := peerTestKey(t)
+	p := &Pairing{peers: table}
+	if addrs, last := p.Candidates(unknown); addrs != nil || last != "" {
+		t.Fatalf("Candidates(unknown) = (%v, %q), want (nil, \"\")", addrs, last)
+	}
+	addrs, _ := p.Candidates(fp)
+	if len(addrs) != 1 || addrs[0] != "192.0.2.9:17443" {
+		t.Fatalf("Candidates(known) = %v, want [192.0.2.9:17443]", addrs)
 	}
 }
