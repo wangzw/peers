@@ -11,7 +11,7 @@ description: "运行一台中继，把两个无法直接到达的 Broker 连接�
 
 ## 开始之前
 
-- 一台主机，使用中继的 Broker 能访问到它，以及这些 Broker 将来用作 `relay.address` 的 `host:port`。
+- 一台主机，使用中继的 Broker 能访问到它，以及这些 Broker 用作 `relay.address` 的主机名；Broker 不通过 443 端口访问它时再加上 `:<port>`。
 - 中继前面有网关终止 TLS，或者中继前面什么都没有。网关是 peers 之外的 HTTPS 反向代理：它持有中继主机名的证书，转发 HTTP/1.1（包括 WebSocket 升级），并把客户端地址交给中继。前面什么都没有时，中继自己生成自签名证书，每个 Broker 的中继条目打开 `relays.<name>.trust_self_signed` 来接受它。无论哪种方式，Broker 都会先核对中继的证书，再发送中继 API 密钥（relay API key）。
 
 ## 安装中继服务
@@ -35,7 +35,7 @@ Set relay.address there to the host:port Brokers use to reach this relay, then r
 
 ## 设置中继地址
 
-把 `relay.address` 设置为 Broker 访问中继所用的 `host:port`，并使用中继报告的规范写法。这个键只能直接编辑中继的配置文件来设置，`peers config` 既不读取也不修改中继的配置。然后启动中继：
+把 `relay.address` 设置为 Broker 访问中继所用的主机名，Broker 不通过 443 端口访问时再加上 `:<port>`，并使用中继报告的规范写法。这个键只能直接编辑中继的配置文件来设置，`peers config` 既不读取也不修改中继的配置。然后启动中继：
 
 ```sh
 peers service start --relay
@@ -65,7 +65,7 @@ relay.address is not set in /home/alice/.peers/relay.yaml, so the relay serves n
 
 ### 不设网关
 
-设置 `relay.tls: self_signed`，这也是默认值。中继在 `:17444` 上以 HTTPS 监听，出示自己生成、写明 `relay.address` 主机的证书。它把密钥对保存在 `<data dir>/tls/key.pem` 和 `<data dir>/tls/cert.pem`，权限 `0600`；文件缺失或无法解析、密钥与证书不匹配、证书没有写明该主机，或证书在 30 天内到期时，中继生成新的一对。运行期间每天检查一次，日志和状态里都不写指纹。删掉这两个文件后 Broker 会接受新证书，因为 Broker 不记录关于证书的任何东西。
+设置 `relay.tls: self_signed`，这也是默认值。`relay.address` 没写端口时，中继在 `:443` 上以 HTTPS 监听，写了端口时在 `:17444` 上监听，出示自己生成、写明 `relay.address` 主机的证书。它把密钥对保存在 `<data dir>/tls/key.pem` 和 `<data dir>/tls/cert.pem`，权限 `0600`；文件缺失或无法解析、密钥与证书不匹配、证书没有写明该主机，或证书在 30 天内到期时，中继生成新的一对。运行期间每天检查一次，日志和状态里都不写指纹。删掉这两个文件后 Broker 会接受新证书，因为 Broker 不记录关于证书的任何东西。
 
 使用中继的每个 Broker 都要为它的条目打开自签名信任控制：
 
@@ -75,7 +75,7 @@ peers config relay change <name> --trust-self-signed
 
 ## 选择端口
 
-`relay.tls: self_signed` 时中继监听 `:17444`，`relay.tls: off` 时监听 `127.0.0.1:17444`。在中继的配置文件里设置 `relay.listen` 可以改地址，改动在下次启动中继服务时生效。端口也可以是 443，因此如果一个网络只允许向 443 端口发起出站连接，该网络中的 Broker 也能连到中继。用户级中继以普通账户运行，在 Linux 上默认不能监听低于 1024 的端口，除非把 `net.ipv4.ip_unprivileged_port_start` 调低；系统级中继以中继账户运行，在 Linux 上只拥有绑定 1024 以下端口的能力，所以监听 443 端口的中继通常是系统级的。
+`relay.tls: self_signed` 时，`relay.address` 没写端口则中继监听 `:443`，写了端口则监听 `:17444`，写的是 443 也一样；`relay.tls: off` 时监听 `127.0.0.1:17444`。要绑定别的地址，在中继的配置文件里设置 `relay.listen`，例如 Broker 直接经 `relay.address` 写的端口访问中继时，就把 `relay.listen` 设为这个端口；改动在下次启动中继服务时生效。用户级中继以普通账户运行；在 Linux 上，除非调低 `net.ipv4.ip_unprivileged_port_start`，普通账户不能监听低于 1024 的端口，中继会启动失败并说明原因。系统级中继以中继账户运行，在 Linux 上只拥有绑定 1024 以下端口的能力，所以监听 443 端口的中继通常是系统级的；用户级中继则在 `relay.address` 里写上端口，例如 `relay.example.net:17444`，并监听 17444。
 
 ## 创建中继用户与密钥
 
@@ -256,7 +256,7 @@ v0.8.0 及更早版本的中继和 Broker 说的是中继协议版本 1，两者
 
 要让中继按中继协议版本 2 提供服务，按以下顺序操作：
 
-1. 把 `relay.address` 设为 Broker 用来访问中继的 `host:port`。
+1. 把 `relay.address` 设为 Broker 用来访问中继的主机名，Broker 不通过 443 端口访问时再加上 `:<port>`。
 2. 设置 `relay.tls`：没有网关时用 `self_signed`（默认），有网关时用 `off`，网关的地址写进 `relay.trusted_gateways`。
 3. 删除 `relay.tls_cert_file` 和 `relay.tls_key_file`。本版本的中继不使用它们；留着的话中继会忽略它们并给出一条警告。
 4. 改正警告点名的每一项，设置 `relay.address` 后中继会拒绝这些：其他每个键，例如低于 `relay.max_unauthenticated` 的 `relay.max_connections`，以及用户级下权限不是 `0600` 的配置文件。系统级下，版本 1 留下的配置文件属主为 root、权限为 `0600`，本版本在等待状态下接受它，所以警告不为它写组或权限项；下一步的安装会把中继组和 `0640` 交给它。
@@ -273,4 +273,4 @@ v0.8.0 及更早版本的中继和 Broker 说的是中继协议版本 1，两者
 
 ## 下一步
 
-给每个 Broker 用户一把中继 API 密钥和中继的 `host:port`；他们那一边的操作见[通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})。
+给每个 Broker 用户一把中继 API 密钥和中继的地址；他们那一边的操作见[通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})。

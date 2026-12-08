@@ -39,6 +39,8 @@ Flags:
 Use "peers [command] --help" for more information about a command.
 ```
 
+命令输出里，以 `host:port` 指称的中继在端口为 443 时省略端口，写作 `relay.example.com`，其他端口照写，写作 `relay.example.com:17444`；IPv6 主机保留方括号。中继地址 `relay://<host:port>/<rendezvous id>` 始终带端口，因为它会被粘进 `peers broker connect` 这类命令，而要求写端口的早期版本 Broker 也必须能接受它；`peers config get` 和 `peers config list` 输出的取值，以及打印出来供在另一台主机上运行的命令行，同样带端口。命令中凡是接受中继 `host:port` 的参数，例如 `peers config relay add` 的 `--address`，都可以省略端口，省略即为 443。
+
 ## peers --version
 
 打印 `peers <version>` 后退出。构建时未注入版本号的二进制报告 `peers dev`。
@@ -168,12 +170,12 @@ Broker 以 `--listen` 运行时，该选项固定了 `broker.listen`，`config s
 ## peers config relay add
 
 ```
-peers config relay add <name> --address <host:port> --key-file <path> [flags]
+peers config relay add <name> --address <host[:port]> --key-file <path> [flags]
 ```
 
 向配置文件添加一个 relay 条目，并等待正在运行的 Broker 采纳改动。它编辑正在运行的 Broker 报告的配置文件，用户级或系统级；没有 Broker 运行时，root 编辑系统级文件，其他账户编辑自己的用户级文件。命令与其他 `config` 命令一样选择 Broker。
 
-- `--address <host:port>` 必填，地址以规范形式保存。
+- `--address <host[:port]>` 必填，省略端口即为 443；地址以规范形式保存，带端口。
 - `--key-file <path>` 必填，给出文件名；`-` 表示读取标准输入。没有任何选项直接接受密钥。标准输入是终端时，命令在标准错误输出 `Relay API key: `，然后不回显地读取一行。文件必须是其他账户既不能读也不能写的普通文件；标准输入是普通文件时同样适用，并用 `chmod 600 <path>` 收紧权限。文件能被其他账户读写时，命令输出 `<path> can be read or written by other accounts; restrict it with chmod 600 <path> and run the command again`；这样的标准输入则输出 `standard input can be read or written by other accounts; restrict the file it reads with chmod 600 and run the command again`。最多读取 1 KiB，忽略首尾空白，其余内容必须是一个 relay API 密钥，即 `prk_` 加 52 个字符，否则命令失败。
 - `--register` 默认为 true；`--register=false` 添加时关闭注册。
 - `--trust-self-signed` 默认为 false；设置后接受 relay 的自签名证书。
@@ -190,7 +192,7 @@ peers config relay change <name> [flags]
 
 修改指定的 relay 条目，并像 `add` 一样等待采纳。可给出以下任意几项：
 
-- `--address <host:port>` 修改地址，以规范形式保存。
+- `--address <host[:port]>` 修改地址，省略端口即为 443，以规范形式保存，带端口。
 - `--key-file <path>` 修改密钥，读取规则同 `add`。
 - `--register`=<bool> 修改 Broker 是否对外声明该 relay。
 - `--trust-self-signed`=<bool> 修改 Broker 是否接受该 relay 的自签名证书。
@@ -294,7 +296,7 @@ Set relay.address there to the host:port Brokers use to reach this relay, then r
 
 如果这一级别已有 Broker 正在应答，而且不是这个服务启动的，安装会失败，并提示先停掉那个 Broker。
 
-安装写入或启用服务之前，会预检本次安装将要使用的监听地址。地址已被占用时，安装失败，不注册服务，错误中给出地址、配置文件与 `broker.listen`。对中继来说，地址是 `relay.listen`，未设置时为 `:17444`，错误中给出中继配置文件与该键。重装时认出自己的服务，先停掉它并最多等 20 秒让它释放地址；地址被别的进程占用时，已安装的服务保持原样。安装失败时写入或启用的服务，不会在开机或登录时自动启动；如果停过原有的服务，错误给出恢复它的命令。
+安装写入或启用服务之前，会预检本次安装将要使用的监听地址。地址已被占用时，安装失败，不注册服务，错误中给出地址、配置文件与 `broker.listen`。对中继来说，地址是 `relay.listen`；未设置时，`self_signed` 下 `relay.address` 没写端口为 `:443`，写了端口为 `:17444`，`off` 为 `127.0.0.1:17444`；错误中给出中继配置文件与该键。在用户级，绑定不了的 1024 以下端口会让安装失败，错误说明用户级中继不能绑定这样的端口。重装时认出自己的服务，先停掉它并最多等 20 秒让它释放地址；地址被别的进程占用时，已安装的服务保持原样。安装失败时写入或启用的服务，不会在开机或登录时自动启动；如果停过原有的服务，错误给出恢复它的命令。
 
 服务定义以 `service run` 启动 Broker，并且总会带上 `--allow-degraded`，不带级别选项。服务注册之后 Broker 进入降级运行时，安装会保留已安装并在运行的服务，在标准错误输出 `The Broker is running degraded; run [sudo ]peers service status to see why and how to fix it.`，并以退出码 3 结束；故障原因与修复方法只由 `peers service status` 打印。`peers service start` 与 `peers service restart` 遇到同样情况也以退出码 3 结束。
 
@@ -671,7 +673,7 @@ The running <level>-level relay (pid <pid>) has adopted the key; it is in effect
 - `No <level>-level relay is running; the key takes effect when the relay starts.`，用于已启用的中继用户且没有正在运行的中继。
 - `No <level>-level relay is running; the key takes effect when the relay starts and relay user <user> is enabled.`，用于已禁用的中继用户且没有正在运行的中继。
 
-提示取自同一级别的中继配置文件 `/etc/peers/relay.yaml` 或 `~/.peers/relay.yaml`，在输出密钥之后读取；读取失败不会让命令失败。命令行里的 `<address>` 是 `relay.address`；`<name>` 是其中主机的第一个标签，主机是 IP 地址或这个标签不是合法的中继条目名时取 `relay`；`<address>` 和密钥文件的 `<path>` 含有 shell 会特殊处理的字符时加单引号，IPv6 地址的方括号就是这样的字符。提示是以下几种形式之一：
+提示取自同一级别的中继配置文件 `/etc/peers/relay.yaml` 或 `~/.peers/relay.yaml`，在输出密钥之后读取；读取失败不会让命令失败。命令行里的 `<address>` 是规范形式的 `relay.address`，带端口；`<name>` 是其中主机的第一个标签，主机是 IP 地址或这个标签不是合法的中继条目名时取 `relay`；`<address>` 和密钥文件的 `<path>` 含有 shell 会特殊处理的字符时加单引号，IPv6 地址的方括号就是这样的字符。提示是以下几种形式之一：
 
 - `relay.tls` 为默认值 `self_signed` 时，命令行以 ` --trust-self-signed` 结尾，提示之后还有一行 `The relay's certificate is self-signed; --trust-self-signed accepts it.`
 - `relay.tls` 为 `off` 时，命令行到 `--key-file -` 为止，没有上面那一行。

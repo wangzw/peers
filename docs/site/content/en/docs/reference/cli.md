@@ -39,6 +39,8 @@ Flags:
 Use "peers [command] --help" for more information about a command.
 ```
 
+In command output, a relay named by its `host:port` is written without the port when the port is 443, as `relay.example.com`, and with it otherwise, as `relay.example.com:17444`; an IPv6 host keeps its brackets. A relay address `relay://<host:port>/<rendezvous id>` always carries its port, because it is pasted into commands such as `peers broker connect`, which Brokers of earlier releases that require the port must accept; a value that `peers config get` and `peers config list` print, and a command line printed to be run on another host, carry it too. Where a command takes a relay's `host:port`, such as `--address` of `peers config relay add`, the port may be left out and means 443.
+
 ## peers --version
 
 Prints `peers <version>` and exits. A binary built without the version linker flag reports `peers dev`.
@@ -168,12 +170,12 @@ Requires write permission on the Broker's configuration file. A usage error exit
 ## peers config relay add
 
 ```
-peers config relay add <name> --address <host:port> --key-file <path> [flags]
+peers config relay add <name> --address <host[:port]> --key-file <path> [flags]
 ```
 
 Adds a relay entry to the configuration file and waits for the running Broker to adopt it. It edits the file the running Broker reports, user-level or system-level, or, with no Broker running, the system-level file when run as root and the account's own user-level file otherwise. The command selects the Broker as the other `config` commands do.
 
-- `--address <host:port>` is required. The address is stored in canonical form.
+- `--address <host[:port]>` is required; a missing port means 443. The address is stored in canonical form, with its port.
 - `--key-file <path>` is required and names a file, or `-` reads standard input; no option takes the key itself. When standard input is a terminal the command writes `Relay API key: ` to standard error and reads one line without echo. A named file must be a regular file that other accounts can neither read nor write, and standard input that is a regular file follows the same rule; restrict it with `chmod 600 <path>`. A named file other accounts can read or write fails with `<path> can be read or written by other accounts; restrict it with chmod 600 <path> and run the command again`, and such a standard input fails with `standard input can be read or written by other accounts; restrict the file it reads with chmod 600 and run the command again`. At most 1 KiB is read, surrounding whitespace is ignored, and the rest must be one relay API key, `prk_` followed by 52 characters, or the command fails.
 - `--register` defaults to true; `--register=false` adds the entry with registration off.
 - `--trust-self-signed` defaults to false and accepts the relay's self-signed certificate when set.
@@ -190,7 +192,7 @@ peers config relay change <name> [flags]
 
 Changes the named relay entry and waits for adoption as `add` does. It takes any of these:
 
-- `--address <host:port>` changes the address, stored in canonical form.
+- `--address <host[:port]>` changes the address, a missing port meaning 443, stored in canonical form with its port.
 - `--key-file <path>` changes the key, read as in `add`.
 - `--register`=<bool> changes whether the Broker advertises the relay.
 - `--trust-self-signed`=<bool> changes whether the Broker accepts the relay's self-signed certificate.
@@ -294,7 +296,7 @@ Set relay.address there to the host:port Brokers use to reach this relay, then r
 
 If a Broker that this service did not start is already running at that level, the install fails and asks you to stop that Broker first.
 
-Before it writes or enables the service, the install checks the listen address it will use. When the address is in use, the install fails without registering a service, and the error gives the address, the configuration file and `broker.listen`. For the relay the address is `relay.listen`, `:17444` when unset, and the error names the relay configuration file and that key. A reinstall recognizes its own running service, stops it and waits up to 20 seconds for it to release the address; when another process holds the address, an installed service is left alone. A service that a failed install wrote or enabled does not start at boot or login, and when it stopped an existing service, the error gives the command to restore it.
+Before it writes or enables the service, the install checks the listen address it will use. When the address is in use, the install fails without registering a service, and the error gives the address, the configuration file and `broker.listen`. For the relay the address is `relay.listen`, when unset with `self_signed` `:443` when `relay.address` names no port and `:17444` when it names one, and `127.0.0.1:17444` with `off`; the error names the relay configuration file and that key. At the user level a port below 1024 that cannot be bound fails with a line saying that a user-level relay cannot bind it. A reinstall recognizes its own running service, stops it and waits up to 20 seconds for it to release the address; when another process holds the address, an installed service is left alone. A service that a failed install wrote or enabled does not start at boot or login, and when it stopped an existing service, the error gives the command to restore it.
 
 The service definition starts the Broker with `service run` and always passes `--allow-degraded`; it names no level. When the Broker runs degraded after the service is registered, the install keeps the service installed and running, prints `The Broker is running degraded; run [sudo ]peers service status to see why and how to fix it.` on standard error and exits with code 3; the reason and the fix are printed only by `peers service status`. `peers service start` and `peers service restart` exit with code 3 in the same situation.
 
@@ -671,7 +673,7 @@ The adoption line is one of four forms:
 - `No <level>-level relay is running; the key takes effect when the relay starts.` for an enabled relay user with no running relay.
 - `No <level>-level relay is running; the key takes effect when the relay starts and relay user <user> is enabled.` for a disabled relay user with no running relay.
 
-The hint comes from the relay configuration file of the same level, `/etc/peers/relay.yaml` or `~/.peers/relay.yaml`, read after the key is printed; reading it never fails the command. In the command line, `<address>` is `relay.address`; `<name>` is the first label of its host, or `relay` when the host is an IP address or the label is not a valid relay entry name; `<address>` and a key file's `<path>` are put in single quotes when they hold a character a shell treats specially, such as the brackets of an IPv6 address. The hint takes one of these forms:
+The hint comes from the relay configuration file of the same level, `/etc/peers/relay.yaml` or `~/.peers/relay.yaml`, read after the key is printed; reading it never fails the command. In the command line, `<address>` is `relay.address` in canonical form, with its port; `<name>` is the first label of its host, or `relay` when the host is an IP address or the label is not a valid relay entry name; `<address>` and a key file's `<path>` are put in single quotes when they hold a character a shell treats specially, such as the brackets of an IPv6 address. The hint takes one of these forms:
 
 - With `relay.tls` set to `self_signed`, its default, the command line ends with ` --trust-self-signed` and the line `The relay's certificate is self-signed; --trust-self-signed accepts it.` follows the hint.
 - With `relay.tls` set to `off`, the command line ends at `--key-file -` and that line is left out.

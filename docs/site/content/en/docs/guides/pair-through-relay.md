@@ -26,10 +26,10 @@ Use a relay when neither host can reach the other directly, for example when bot
 Add the entry with `peers config relay add`, which edits the Broker's configuration file for you. A user Broker's file is `~/.peers/config.yaml`; a system Broker's is `/etc/peers/config.yaml`, written by root or a member of the admin group ([Manage a Broker by file permission]({{< relref "management-permissions.md" >}}) covers that group). Run, as the account that may write that file:
 
 ```sh
-peers config relay add home --address relay.example.net:17444 --key-file -
+peers config relay add home --address relay.example.net --key-file -
 ```
 
-`<name>` is a local label shown in the Relays table and in `list_brokers`, and `--address` is the relay's `host:port`. `--key-file -` reads the relay API key from standard input: at a terminal the command prompts `Relay API key: ` and reads the line without echoing it. No option takes the key itself. `--key-file <path>` instead names a file of mode 0600, and the command refuses a file that other accounts can read or write, naming `chmod 600`. `--register` defaults to true; `--register=false` adds the entry with registration off, which still lets this Broker dial through the relay but registers nothing and advertises no relay address. `--trust-self-signed` accepts a self-signed certificate; leave it off for a relay whose certificate a public certificate authority issued.
+`<name>` is a local label shown in the Relays table and in `list_brokers`, and `--address` is the relay's host, followed by `:<port>` when the relay does not listen on port 443. `--key-file -` reads the relay API key from standard input: at a terminal the command prompts `Relay API key: ` and reads the line without echoing it. No option takes the key itself. `--key-file <path>` instead names a file of mode 0600, and the command refuses a file that other accounts can read or write, naming `chmod 600`. `--register` defaults to true; `--register=false` adds the entry with registration off, which still lets this Broker dial through the relay but registers nothing and advertises no relay address. `--trust-self-signed` accepts a self-signed certificate; leave it off for a relay whose certificate a public certificate authority issued.
 
 When the Broker runs, the command waits for it to adopt the change and reports the outcome. A successful add prints `The Broker adopted it; relay home is registered.` and exits 0. With registration off it waits for the Broker to confirm the key: when the relay reports the entry's relay user it prints `The Broker adopted it; relay home is registration off and the relay accepted its key.` and exits 0; when the Broker stops using the relay it prints `The Broker adopted it; relay home is registration off: <detail>.` and exits 1, and otherwise it keeps waiting through the Broker's retries as `peers config relay add` describes. When the Broker does not adopt the change in time, or the outcome fails or is still pending, it exits 1; the entry stays in the file and `peers service status` shows why.
 
@@ -47,13 +47,13 @@ Under `relays`, an entry looks like this:
 ```yaml
 relays:
   home:
-    address: relay.example.net:17444
+    address: relay.example.net
     api_key: "prk_…"
     register: true
     trust_self_signed: false
 ```
 
-`<name>` is a local label shown in the Relays table and in `list_brokers`. `address` is the relay's `host:port`. `api_key` is the relay API key the relay administrator gave the user; no command and no tool shows it, and setting or replacing it takes effect without a restart. `trust_self_signed` stays `false` for a relay whose certificate is issued by a public certificate authority, which the Broker verifies for the relay's host. Set it to `true` only for a relay you know presents a self-signed certificate, such as one you run yourself: the Broker then accepts a self-signed certificate that names the relay's host and is within its validity period, and remembers nothing about it. Neither `peers config set` nor the tools can change it. A `fingerprint` key left in an entry is no longer used and is ignored; the Broker logs a warning, and `peers service status` lists the key until you remove it. `register: true` keeps a relay registration at the relay and advertises this Broker's relay address there; `register: false` still lets this Broker dial through the relay, but it registers nothing and advertises no relay address. At most four entries may set `register: true`. [Configuration keys]({{< relref "/docs/reference/configuration" >}}) lists every key and its default.
+`<name>` is a local label shown in the Relays table and in `list_brokers`. `address` is the relay's host, followed by `:<port>` when the relay does not listen on port 443. `api_key` is the relay API key the relay administrator gave the user; no command and no tool shows it, and setting or replacing it takes effect without a restart. `trust_self_signed` stays `false` for a relay whose certificate is issued by a public certificate authority, which the Broker verifies for the relay's host. Set it to `true` only for a relay you know presents a self-signed certificate, such as one you run yourself: the Broker then accepts a self-signed certificate that names the relay's host and is within its validity period, and remembers nothing about it. Neither `peers config set` nor the tools can change it. A `fingerprint` key left in an entry is no longer used and is ignored; the Broker logs a warning, and `peers service status` lists the key until you remove it. `register: true` keeps a relay registration at the relay and advertises this Broker's relay address there; `register: false` still lets this Broker dial through the relay, but it registers nothing and advertises no relay address. At most four entries may set `register: true`. [Configuration keys]({{< relref "/docs/reference/configuration" >}}) lists every key and its default.
 
 ## Check the registration
 
@@ -83,7 +83,7 @@ A Broker that does not listen can still create a key while it holds a relay regi
 On the other host, paste the connect prompt into a session there and approve the call (the model calls `connect_broker`), or run:
 
 ```sh
-peers broker connect relay://relay.example.net:17444/<rendezvous id> --key <key>
+peers broker connect relay://relay.example.net:443/<rendezvous id> --key <key>
 ```
 
 The prompt includes this command with the address and key filled in. The address is a relay address `relay://<host:port>/<rendezvous id>`, or the same address inside `hostname(...)` exactly as the other side showed it. As with a direct address, the host name in that form is for the user and is not used for the connection. The result gives the accepting Broker's alias and fingerprint and the link's path: `peers broker connect` prints `Link established through relay <host:port>.` on its second line, and `connect_broker` returns `link_path` `relayed` with the relay in `relay_address`.

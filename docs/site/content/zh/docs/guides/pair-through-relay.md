@@ -26,10 +26,10 @@ description: "通过双方都能到达的中继，把无法直接互连的两个
 用 `peers config relay add` 添加中继条目（relay entry），它替你修改 Broker 的配置文件。用户级 Broker 的配置文件是 `~/.peers/config.yaml`；系统级 Broker 的是 `/etc/peers/config.yaml`，由 root 或管理组成员写入（见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}})）。以有写权限的账户运行：
 
 ```sh
-peers config relay add home --address relay.example.net:17444 --key-file -
+peers config relay add home --address relay.example.net --key-file -
 ```
 
-`<name>` 是本地标签，显示在 Relays 表和 `list_brokers` 里；`--address` 是中继的 `host:port`。`--key-file -` 从标准输入读取中继 API 密钥：标准输入是终端时，命令提示 `Relay API key: `，读取这一行时也不回显。没有任何选项直接接受密钥。也可以用 `--key-file <path>` 指定一个 0600 权限的文件；其他账户能读或能写的文件会被拒绝，并提示 `chmod 600`。`--register` 默认为 true；`--register=false` 添加时关闭注册，本 Broker 仍可通过该中继拨号，但不注册，也不发布中继地址。`--trust-self-signed` 接受自签名证书；证书由公共证书颁发机构签发的中继不要加这个选项。
+`<name>` 是本地标签，显示在 Relays 表和 `list_brokers` 里；`--address` 是中继的主机名，中继不在 443 端口监听时再加上 `:<port>`。`--key-file -` 从标准输入读取中继 API 密钥：标准输入是终端时，命令提示 `Relay API key: `，读取这一行时也不回显。没有任何选项直接接受密钥。也可以用 `--key-file <path>` 指定一个 0600 权限的文件；其他账户能读或能写的文件会被拒绝，并提示 `chmod 600`。`--register` 默认为 true；`--register=false` 添加时关闭注册，本 Broker 仍可通过该中继拨号，但不注册，也不发布中继地址。`--trust-self-signed` 接受自签名证书；证书由公共证书颁发机构签发的中继不要加这个选项。
 
 Broker 在运行时，命令会等它采纳改动并报告结果。添加成功输出 `The Broker adopted it; relay home is registered.`，退出码 0。关闭注册时等 Broker 确认密钥：中继报告了该条目的中继用户时输出 `The Broker adopted it; relay home is registration off and the relay accepted its key.` 并退出 0；Broker 停止使用该中继时输出 `The Broker adopted it; relay home is registration off: <detail>.` 并退出 1，否则按 `peers config relay add` 所述在 Broker 重试期间继续等待。Broker 没有及时采纳，结果失败或仍未定时，命令以退出码 1 结束；条目留在文件里，原因见 `peers service status`。
 
@@ -47,13 +47,13 @@ chmod 600 ~/.peers/config.yaml
 ```yaml
 relays:
   home:
-    address: relay.example.net:17444
+    address: relay.example.net
     api_key: "prk_…"
     register: true
     trust_self_signed: false
 ```
 
-`<name>` 是本地标签，显示在 `peers service status` 的 Relays 表和 `list_brokers` 里。`address` 是中继的 `host:port`。`api_key` 是中继管理员交给用户的中继 API 密钥；没有任何命令或工具会显示它，设置或替换它无需重启即可生效。证书由公共证书颁发机构签发的中继，`trust_self_signed` 保持 `false`，Broker 会按中继的主机验证证书。只有确知某个中继出示自签名证书，比如你自己运行的中继，才把它设为 `true`：Broker 此后接受写明中继主机、且在有效期内的自签名证书，并且不记住关于它的任何信息。`peers config set` 和工具都不能修改这个键。条目里遗留的 `fingerprint` 键已不再使用，会被忽略；Broker 会在运行日志里给出警告，`peers service status` 也会一直列出这个键，直到你把它删掉。`register: true` 让 Broker 在中继上保持一个中继注册（relay registration），并在那里发布本 Broker 的中继地址（relay address）；`register: false` 仍允许本 Broker 通过该中继拨号，但不注册，也不发布中继地址。最多四个条目可以设为 `register: true`。每个键及其默认值见[配置键]({{< relref "/docs/reference/configuration" >}})。
+`<name>` 是本地标签，显示在 `peers service status` 的 Relays 表和 `list_brokers` 里。`address` 是中继的主机名，中继不在 443 端口监听时再加上 `:<port>`。`api_key` 是中继管理员交给用户的中继 API 密钥；没有任何命令或工具会显示它，设置或替换它无需重启即可生效。证书由公共证书颁发机构签发的中继，`trust_self_signed` 保持 `false`，Broker 会按中继的主机验证证书。只有确知某个中继出示自签名证书，比如你自己运行的中继，才把它设为 `true`：Broker 此后接受写明中继主机、且在有效期内的自签名证书，并且不记住关于它的任何信息。`peers config set` 和工具都不能修改这个键。条目里遗留的 `fingerprint` 键已不再使用，会被忽略；Broker 会在运行日志里给出警告，`peers service status` 也会一直列出这个键，直到你把它删掉。`register: true` 让 Broker 在中继上保持一个中继注册（relay registration），并在那里发布本 Broker 的中继地址（relay address）；`register: false` 仍允许本 Broker 通过该中继拨号，但不注册，也不发布中继地址。最多四个条目可以设为 `register: true`。每个键及其默认值见[配置键]({{< relref "/docs/reference/configuration" >}})。
 
 ## 检查注册
 
@@ -83,7 +83,7 @@ peers key create
 在另一台主机的会话里粘贴连接提示词并批准这次调用（模型会调用 `connect_broker`），或者运行：
 
 ```sh
-peers broker connect relay://relay.example.net:17444/<rendezvous id> --key <key>
+peers broker connect relay://relay.example.net:443/<rendezvous id> --key <key>
 ```
 
 提示词里就有这条命令，地址与密钥已经填好。地址是中继地址 `relay://<host:port>/<rendezvous id>`，或者按对方展示的原样，把这个地址放进 `hostname(...)` 里。与直接地址一样，这种写法里的主机名只供用户辨认，不用于连接。结果给出接受方 Broker 的别名和指纹，以及链路的路径：`peers broker connect` 在第二行打印 `Link established through relay <host:port>.`，`connect_broker` 返回 `link_path` `relayed`，并把中继写进 `relay_address`。

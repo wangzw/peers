@@ -10,9 +10,9 @@ description: "中继读取一个 YAML 配置文件，每个键的类型、默认
 
 | 键 | 类型 | 默认值 | 生效 | 含义 |
 |---|---|---|---|---|
-| `relay.address` | 字符串：`host:port`，Broker 书写的中继公开地址 | 空 | 下次启动时 | Broker 用来访问本中继的地址。中继要提供服务，必须设置它。 |
+| `relay.address` | 字符串：`host` 或 `host:port`，Broker 书写的中继公开地址，省略端口即为 443 | 空 | 下次启动时 | Broker 用来访问本中继的地址。中继要提供服务，必须设置它。 |
 | `relay.tls` | 字符串：`self_signed` 或 `off` | `self_signed` | 下次启动时 | 中继监听套接字上的 TLS 如何终止。 |
-| `relay.listen` | 字符串：`host:port`，主机部分为空表示本机全部地址 | 推导得出 | 下次启动时 | 中继绑定的地址与端口。未设置时，`self_signed` 推导为 `:17444`，`off` 推导为 `127.0.0.1:17444`。 |
+| `relay.listen` | 字符串：`host:port`，主机部分为空表示本机全部地址 | 推导得出 | 下次启动时 | 中继绑定的地址与端口。未设置时，`self_signed` 下 `relay.address` 没写端口则推导为 `:443`，写了端口则推导为 `:17444`；`off` 推导为 `127.0.0.1:17444`。 |
 | `relay.data_dir` | 字符串：目录的绝对路径 | 推导得出 | 下次启动时 | 中继的数据目录，存放计算拨号方标签所用的密钥、用量文件，以及 `self_signed` 模式下的证书。未设置时，用户级推导为 `~/.peers/relay`，系统级推导为 `/var/lib/peers-relay`；指定的目录必须已经存在，属主与权限要求与默认目录相同。 |
 | `relay.trusted_gateways` | IP 地址或前缀的列表；只写地址等于 /32 或 /128 | 空 | 立即 | 转发头可信的网关。 |
 | `relay.client_address_header` | 字符串：HTTP 头名 | `X-Forwarded-For` | 立即 | 可信网关用来写入客户端地址的头。 |
@@ -79,4 +79,4 @@ ReadWritePaths=/srv/peers-relay
 
 ## 生成的配置文件
 
-`peers service install --relay` 只在文件不存在时写入模板，已存在的文件不改。模板每个键列出一次，每个键上方有一行说明。有固定默认值的键直接写出取值；`relay.address`、`relay.listen`、`relay.data_dir`、`relay.trusted_gateways`、`limits.control_connections` 和一个 `user_limits` 条目写成注释并附示例。模板的开头注释说明，未设置 `relay.address` 时中继不提供任何服务，并且除 `relay.tls` 或 `relay.listen` 另有说明外，以自签名证书监听 17444 端口。不再使用的键和流量配额相关的键不在模板里。
+`peers service install --relay` 只在文件不存在时写入模板，已存在的文件不改。模板每个键列出一次，每个键上方有一行说明。有固定默认值的键直接写出取值；`relay.address`、`relay.listen`、`relay.data_dir`、`relay.trusted_gateways`、`limits.control_connections` 和一个 `user_limits` 条目写成注释并附示例。模板的开头注释说明，未设置 `relay.address` 时中继不提供任何服务，并且除 `relay.tls` 或 `relay.listen` 另有说明外，以自签名证书监听端口，`relay.address` 没写端口时为 443，写了端口时为 17444。不再使用的键和流量配额相关的键不在模板里。

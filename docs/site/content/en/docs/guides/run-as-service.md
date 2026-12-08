@@ -73,7 +73,7 @@ Install the relay service as the account that should own it:
 peers service install --relay
 ```
 
-The command writes the unit or plist, generates the relay configuration and users files with mode `0600` at user level and `0640` at system level, and the relay data directory with mode `0700` when they do not exist, and checks that the listen address is free. The relay listens on port `17444` unless its configuration gives another address. [Files and paths]({{< relref "/docs/reference/files" >}}#service-definitions) lists the definition paths and the run log locations.
+The command writes the unit or plist, generates the relay configuration and users files with mode `0600` at user level and `0640` at system level, and the relay data directory with mode `0700` when they do not exist, and checks that the listen address is free. With `relay.tls: self_signed` the relay listens on `:443` when `relay.address` names no port and on `:17444` when it names one, and with `relay.tls: off` on `127.0.0.1:17444`, unless `relay.listen` gives another address. [Files and paths]({{< relref "/docs/reference/files" >}}#service-definitions) lists the definition paths and the run log locations.
 
 The relay service does not start until its configuration sets `relay.address`. While it does not, the install registers the service without starting it and prints:
 

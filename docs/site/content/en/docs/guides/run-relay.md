@@ -11,7 +11,7 @@ A host can run a relay service, a Broker service or both, at user level for one 
 
 ## Before you start
 
-- A host that the Brokers using the relay can reach, and the `host:port` they will use as `relay.address`.
+- A host that the Brokers using the relay can reach, and the host, followed by `:<port>` unless Brokers reach it on port 443, that they will use as `relay.address`.
 - Either a gateway that terminates TLS in front of the relay, or nothing in front of it. A gateway is an HTTPS reverse proxy outside peers: it holds the certificate for the relay's host name, forwards HTTP/1.1 including WebSocket upgrades, and passes the client's address to the relay. With nothing in front, the relay generates its own self-signed certificate, and each Broker's relay entry turns on `relays.<name>.trust_self_signed` so that the Broker accepts it. A Broker verifies the relay's certificate, against the public authorities or under that setting, before it sends its relay API key.
 
 ## Install the relay service
@@ -35,7 +35,7 @@ At system level the second line ends `then run sudo peers service start --relay.
 
 ## Set the relay's address
 
-Set `relay.address` to the `host:port` that Brokers use to reach the relay, in the canonical form the relay reports. Edit the relay's configuration file directly; `peers config` neither reads nor changes the relay's configuration. Then start the relay:
+Set `relay.address` to the host that Brokers use to reach the relay, followed by `:<port>` unless they reach it on port 443, in the canonical form the relay reports. Edit the relay's configuration file directly; `peers config` neither reads nor changes the relay's configuration. Then start the relay:
 
 ```sh
 peers service start --relay
@@ -65,7 +65,7 @@ When `relay.listen` names an address that is not a loopback address with `relay.
 
 ### Without a gateway
 
-Set `relay.tls: self_signed`, the default. The relay listens with HTTPS on `:17444` and presents a certificate it generates itself, naming the host of `relay.address`. It keeps the key pair in `<data dir>/tls/key.pem` and `<data dir>/tls/cert.pem`, mode `0600`, and generates a new pair when the files are missing or do not parse, when the key does not match the certificate, when the certificate does not name that host, or when it expires within 30 days. It checks the pair once a day while it runs, and it logs and writes no fingerprint. Deleting the files makes Brokers accept a new certificate, because a Broker records nothing about it.
+Set `relay.tls: self_signed`, the default. The relay listens with HTTPS on `:443` when `relay.address` names no port and on `:17444` when it names one, and presents a certificate it generates itself, naming the host of `relay.address`. It keeps the key pair in `<data dir>/tls/key.pem` and `<data dir>/tls/cert.pem`, mode `0600`, and generates a new pair when the files are missing or do not parse, when the key does not match the certificate, when the certificate does not name that host, or when it expires within 30 days. It checks the pair once a day while it runs, and it logs and writes no fingerprint. Deleting the files makes Brokers accept a new certificate, because a Broker records nothing about it.
 
 Each Broker that uses the relay sets the self-signed trust control for its entry:
 
@@ -75,7 +75,7 @@ peers config relay change <name> --trust-self-signed
 
 ## Choose the port
 
-The relay listens on `:17444` with `relay.tls: self_signed` and on `127.0.0.1:17444` with `relay.tls: off`. Set `relay.listen` in the relay's configuration file to change the address; a change applies at the next start of the relay service. Port 443 included, so Brokers on a network that allows only outbound connections to port 443 can reach the relay. A user-level relay runs as an ordinary account, which on Linux cannot listen on a port below 1024 unless `net.ipv4.ip_unprivileged_port_start` is changed; the system-level relay runs as the relay account, which on Linux holds only the capability to bind ports below 1024, so a relay on port 443 is normally the system-level one.
+With `relay.tls: self_signed` the relay listens on `:443` when `relay.address` names no port and on `:17444` when it names one, 443 included; with `relay.tls: off` it listens on `127.0.0.1:17444`. Set `relay.listen` in the relay's configuration file to bind another address, for example the port `relay.address` names when Brokers reach the relay on that port directly; a change applies at the next start of the relay service. A user-level relay runs as an ordinary account, which on Linux cannot listen on a port below 1024 unless `net.ipv4.ip_unprivileged_port_start` is changed, and the relay then fails to start, saying so; the system-level relay runs as the relay account, which on Linux holds only the capability to bind ports below 1024, so a relay on port 443 is normally the system-level one, and a user-level relay writes a port in `relay.address`, such as `relay.example.net:17444`, and listens on 17444.
 
 ## Create relay users and keys
 
@@ -256,7 +256,7 @@ Relays and Brokers of v0.8.0 and earlier speak relay protocol version 1, and nei
 
 To make the relay serve relay protocol version 2, in this order:
 
-1. Set `relay.address` to the `host:port` that Brokers use to reach the relay.
+1. Set `relay.address` to the host that Brokers use to reach the relay, followed by `:<port>` unless they reach it on port 443.
 2. Set `relay.tls`: `self_signed` (the default) without a gateway, or `off` behind one, whose addresses go in `relay.trusted_gateways`.
 3. Delete `relay.tls_cert_file` and `relay.tls_key_file`. This release's relay does not use them, and while they remain it ignores them with a warning.
 4. Correct everything the warning names, which the relay refuses once `relay.address` is set: every other key, such as a `relay.max_connections` below `relay.max_unauthenticated`, and at the user level a configuration file whose mode is not `0600`. At the system level a version 1 configuration file is root's with mode `0600`, which this release accepts while holding, so the warning names no group or mode for it; the installation in the next step gives it the relay group and mode `0640`.
@@ -273,4 +273,4 @@ To update `peers` and the relay service, see [Update `peers`]({{< relref "update
 
 ## Next step
 
-Give each Broker user a relay API key and the relay's host and port, then follow [Pair two hosts through a relay]({{< relref "pair-through-relay.md" >}}).
+Give each Broker user a relay API key and the relay's address, then follow [Pair two hosts through a relay]({{< relref "pair-through-relay.md" >}}).

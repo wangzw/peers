@@ -10,9 +10,9 @@ The relay reads one YAML file: `~/.peers/relay.yaml` at the user level and `/etc
 
 | Key | Type | Default | Applies | Meaning |
 |---|---|---|---|---|
-| `relay.address` | string: `host:port`, the relay's public address as Brokers write it | empty | at the next start | The address Brokers use to reach this relay. Required for the relay to serve. |
+| `relay.address` | string: `host` or `host:port`, the relay's public address as Brokers write it; a missing port means 443 | empty | at the next start | The address Brokers use to reach this relay. Required for the relay to serve. |
 | `relay.tls` | string: `self_signed` or `off` | `self_signed` | at the next start | How TLS is terminated on the relay's listener. |
-| `relay.listen` | string: `host:port`, an empty host means every local address | derived | at the next start | The address and port the relay binds. Derived as `:17444` with `self_signed` and `127.0.0.1:17444` with `off` unless set. |
+| `relay.listen` | string: `host:port`, an empty host means every local address | derived | at the next start | The address and port the relay binds. Unless set, derived with `self_signed` as `:443` when `relay.address` names no port and `:17444` when it names one, and as `127.0.0.1:17444` with `off`. |
 | `relay.data_dir` | string: an absolute directory path | derived | at the next start | The relay's data directory, which holds its dialer tag key, its usage file and, in `self_signed` mode, its certificate. Derived as `~/.peers/relay` at user level and `/var/lib/peers-relay` at system level unless set; a directory it names must already exist, with the owner and mode the default one needs. |
 | `relay.trusted_gateways` | list of IP addresses or prefixes; a bare address is a /32 or /128 | empty | at once | Gateways whose forwarding headers are trusted. |
 | `relay.client_address_header` | string: an HTTP header name | `X-Forwarded-For` | at once | The header a trusted gateway sets with the client's address. |
@@ -79,4 +79,4 @@ In `self_signed` mode the relay keeps one key pair and certificate in its data d
 
 ## The generated file
 
-`peers service install --relay` writes the template when the file does not exist; an existing file is left unchanged. The template lists every key once, with one line of explanation above each. A key with a fixed default is written out with that value; `relay.address`, `relay.listen`, `relay.data_dir`, `relay.trusted_gateways`, `limits.control_connections` and one `user_limits` entry are written as comments with an example. Its opening comment says that the relay serves nothing until `relay.address` is set, and that it listens with a self-signed certificate on port 17444 unless `relay.tls` or `relay.listen` says otherwise. The obsolete keys and the traffic quota keys are not in it.
+`peers service install --relay` writes the template when the file does not exist; an existing file is left unchanged. The template lists every key once, with one line of explanation above each. A key with a fixed default is written out with that value; `relay.address`, `relay.listen`, `relay.data_dir`, `relay.trusted_gateways`, `limits.control_connections` and one `user_limits` entry are written as comments with an example. Its opening comment says that the relay serves nothing until `relay.address` is set, and that it listens with a self-signed certificate on port 443 when `relay.address` names no port and on port 17444 when it names one, unless `relay.tls` or `relay.listen` says otherwise. The obsolete keys and the traffic quota keys are not in it.
