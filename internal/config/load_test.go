@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"log/slog"
 	"net/netip"
@@ -530,5 +531,398 @@ func TestLoadCreatesAuditLogWith0600(t *testing.T) {
 	}
 	if got := info.Mode().Perm(); got != 0o600 {
 		t.Fatalf("audit log mode = %#o, want 0600", got)
+	}
+}
+
+// TestLoadCreatesMissingUserDirectory checks that loading the user form creates
+// a missing data directory with the permission the Broker requires.
+func TestLoadCreatesMissingUserDirectory(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	if err := os.Mkdir(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(home, ".peers")
+	if _, err := os.Lstat(dataDir); !os.IsNotExist(err) {
+		t.Fatalf("%s exists before the load", dataDir)
+	}
+
+	oldRoot := runtimeRoot
+	runtimeRoot = func(int) string { return filepath.Join(base, "runtime") }
+	t.Cleanup(func() { runtimeRoot = oldRoot })
+
+	c := newCore()
+	c.noBackground = true
+	c.checkRuntime = func() (string, error) { return "", nil }
+	c.homeDir = func() (string, error) { return home, nil }
+	c.euid = func() int { return os.Geteuid() }
+	c.hostname = func() (string, error) { return "hostA", nil }
+	c.accountName = func() (string, error) { return "tester", nil }
+	c.routesSrc = fixedRoutes{}
+	t.Cleanup(c.close)
+
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+
+	info, err := os.Lstat(dataDir)
+	if err != nil {
+		t.Fatalf("lstat %s: %v", dataDir, err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("%s is not a directory", dataDir)
+	}
+	if perm := info.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("%s mode = %#o, want 0700", dataDir, perm)
+	}
+}
+
+// TestLoadReportsPathResolutionFailure checks that a home directory that cannot
+// be determined is reported and no paths are published.
+func TestLoadReportsPathResolutionFailure(t *testing.T) {
+	base := t.TempDir()
+	old := runtimeRoot
+	runtimeRoot = func(int) string { return filepath.Join(base, "run") }
+	t.Cleanup(func() { runtimeRoot = old })
+
+	c := newLoadTestCore(t, t.TempDir(), oneRoute(t, "192.0.2.20"))
+	c.homeDir = func() (string, error) { return "", errors.New("no home directory") }
+
+	err := c.load(ModeUser, "")
+	if err == nil {
+		t.Fatal("load succeeded without a home directory")
+	}
+	if !strings.Contains(err.Error(), "cannot determine the home directory") {
+		t.Fatalf("load error = %v, want it to name the home directory", err)
+	}
+	if c.paths.ConfigFile != "" {
+		t.Fatalf("paths were published after path resolution failed: %+v", c.paths)
+	}
+}
+
+// TestLoadReportsRuntimeCheckFailure checks that a failed runtime directory
+// check is returned from load.
+func TestLoadReportsRuntimeCheckFailure(t *testing.T) {
+	c := newLoadTestCore(t, t.TempDir(), oneRoute(t, "192.0.2.20"))
+	sentinel := errors.New("runtime directory unavailable")
+	c.checkRuntime = func() (string, error) { return "", sentinel }
+
+	if err := c.load(ModeUser, ""); !errors.Is(err, sentinel) {
+		t.Fatalf("load error = %v, want the runtime check error", err)
+	}
+}
+
+// TestCheckRuntimeForLoadCreatesThePreferredDirectory checks that the default
+// runtime check creates the preferred runtime directory with its mode.
+func TestCheckRuntimeForLoadCreatesThePreferredDirectory(t *testing.T) {
+	base := t.TempDir()
+	old := runtimeRoot
+	runtimeRoot = func(int) string { return filepath.Join(base, "run") }
+	t.Cleanup(func() { runtimeRoot = old })
+
+	c := newCore()
+	if err := c.checkRuntimeForLoad(); err != nil {
+		t.Fatalf("checkRuntimeForLoad: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(base, "run"))
+	if err != nil {
+		t.Fatalf("the runtime directory was not created: %v", err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("the runtime path is a %v, want a directory", info.Mode())
+	}
+	want := os.FileMode(0o700)
+	if os.Geteuid() == 0 {
+		want = 0o755
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Fatalf("runtime directory mode = %04o, want %04o", got, want)
+	}
+}
+
+// TestLoadRejectsInvalidListenValues checks that a listen value that is not
+// host:port is refused from both the command-line override and the file.
+func TestLoadRejectsInvalidListenValues(t *testing.T) {
+	t.Run("override", func(t *testing.T) {
+		c := newLoadTestCore(t, t.TempDir(), oneRoute(t, "192.0.2.20"))
+		err := c.load(ModeUser, "not-a-host-port")
+		if !errors.Is(err, ErrInvalidValue) || !strings.Contains(err.Error(), "broker.listen") {
+			t.Fatalf("load error = %v, want an invalid broker.listen error", err)
+		}
+	})
+
+	t.Run("configured", func(t *testing.T) {
+		home := t.TempDir()
+		writeLoadTestConfig(t, home, "broker:\n  listen: not-a-host-port\n")
+		c := newLoadTestCore(t, home, oneRoute(t, "192.0.2.20"))
+		err := c.load(ModeUser, "")
+		if !errors.Is(err, ErrInvalidValue) || !strings.Contains(err.Error(), "broker.listen") {
+			t.Fatalf("load error = %v, want an invalid broker.listen error", err)
+		}
+	})
+}
+
+// dataLoadCore builds a user-mode core that really prepares the data directory
+// under home.
+func dataLoadCore(t *testing.T, home string) *core {
+	t.Helper()
+	c := newLoadTestCore(t, home, oneRoute(t, "192.0.2.20"))
+	c.skipDataCheck = false
+	return c
+}
+
+// TestLoadClassifiesDataDirectoryFailure checks that an unusable data directory
+// makes Load report a DataUnavailableError matching both the sentinel and the
+// concrete cause.
+func TestLoadClassifiesDataDirectoryFailure(t *testing.T) {
+	home := t.TempDir()
+	c := dataLoadCore(t, home)
+	// A group- or world-accessible data directory is refused on its mode, a
+	// rule root meets too; only a merely unwritable home would be bypassed.
+	dataDir := filepath.Join(home, ".peers")
+	if err := os.Mkdir(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	err := c.load(ModeUser, "")
+	if !errors.Is(err, ErrDataUnavailable) {
+		t.Fatalf("load error = %v, want ErrDataUnavailable", err)
+	}
+	var de *DataUnavailableError
+	if !errors.As(err, &de) {
+		t.Fatalf("load error %T is not a *DataUnavailableError", err)
+	}
+	if de.Paths.DataDir != filepath.Join(home, ".peers") {
+		t.Errorf("Paths.DataDir = %q", de.Paths.DataDir)
+	}
+	if de.Err == nil {
+		t.Fatal("DataUnavailableError carries no cause")
+	}
+}
+
+// errorTextWithoutPaths removes the resolved paths from a DataUnavailableError's
+// text, so a check that no configuration value leaks does not mistake a path for
+// one; longer paths go first because the others live under them.
+func errorTextWithoutPaths(err error, paths PathSet) string {
+	text := err.Error()
+	for _, p := range []string{paths.AuditLog, paths.ConfigFile, paths.DataDir, paths.RuntimeDir} {
+		if p != "" {
+			text = strings.ReplaceAll(text, p, "")
+		}
+	}
+	return text
+}
+
+// TestLoadCarriesSocketSettingsOnAuditFailure checks that an unopenable audit
+// log still carries the loaded socket settings and keeps them out of the error
+// text.
+func TestLoadCarriesSocketSettingsOnAuditFailure(t *testing.T) {
+	// A fixed "0660" in the home directory makes a check that mistakes a path
+	// for a configuration value fail deterministically rather than only when a
+	// random temporary name happens to contain the digits.
+	home := filepath.Join(t.TempDir(), "home-0660")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(home, ".peers")
+	if err := os.MkdirAll(filepath.Join(dir, "audit.log"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := "broker:\n  local_socket_group: agents\n  local_socket_mode: \"0660\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := dataLoadCore(t, home)
+
+	err := c.load(ModeUser, "")
+	if !errors.Is(err, ErrDataUnavailable) {
+		t.Fatalf("load error = %v, want ErrDataUnavailable", err)
+	}
+	var de *DataUnavailableError
+	if !errors.As(err, &de) {
+		t.Fatalf("load error %T is not a *DataUnavailableError", err)
+	}
+	if !strings.Contains(err.Error(), de.Paths.AuditLog) {
+		t.Errorf("error text %q does not name the audit log %s", err, de.Paths.AuditLog)
+	}
+	if de.LocalSocketGroup != "agents" || de.LocalSocketMode != "0660" {
+		t.Errorf("socket settings = %q/%q, want agents/0660", de.LocalSocketGroup, de.LocalSocketMode)
+	}
+	if text := errorTextWithoutPaths(err, de.Paths); strings.Contains(text, "agents") || strings.Contains(text, "0660") {
+		t.Errorf("error text %q names a configuration value", err)
+	}
+}
+
+// TestLoadReportsParseErrorBeforeDataUnavailable checks that an unparsable
+// configuration is reported as a configuration error even when the data
+// directory is also unusable.
+func TestLoadReportsParseErrorBeforeDataUnavailable(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".peers")
+	// A group- or world-accessible data directory is refused on its mode, a
+	// rule root meets too, so the parse error is reported ahead of a data
+	// directory that every account finds unusable.
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte("broker: [unclosed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := dataLoadCore(t, home)
+
+	err := c.load(ModeUser, "")
+	if err == nil {
+		t.Fatal("load succeeded on an unparsable configuration")
+	}
+	if errors.Is(err, ErrDataUnavailable) {
+		t.Fatalf("load error = %v, want a configuration error", err)
+	}
+}
+
+// TestLoadCanBeRetriedAfterDataUnavailable checks that the same core loads
+// successfully once the data directory becomes available.
+func TestLoadCanBeRetriedAfterDataUnavailable(t *testing.T) {
+	home := t.TempDir()
+	c := dataLoadCore(t, home)
+	// The same mode rule as above: an over-permissive data directory is
+	// refused whatever account runs the load, so the first attempt fails for
+	// root as it does for an unprivileged account.
+	dataDir := filepath.Join(home, ".peers")
+	if err := os.Mkdir(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.load(ModeUser, ""); !errors.Is(err, ErrDataUnavailable) {
+		t.Fatalf("first load error = %v, want ErrDataUnavailable", err)
+	}
+	if err := os.Chmod(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("second load: %v", err)
+	}
+	if c.audit == nil {
+		t.Error("the retried load did not open the audit log")
+	}
+}
+
+type gapNoRoutes struct{}
+
+func (gapNoRoutes) DefaultRouteAddresses() ([]netip.Addr, error) { return nil, nil }
+
+func newGapCore(t *testing.T, body, override string) (*core, string, error) {
+	t.Helper()
+	home := t.TempDir()
+	c := newCore()
+	c.skipDataCheck = true
+	c.noBackground = true
+	c.checkRuntime = func() (string, error) { return filepath.Join(home, "run"), nil }
+	c.homeDir = func() (string, error) { return home, nil }
+	c.hostname = func() (string, error) { return "hostA", nil }
+	c.accountName = func() (string, error) { return "tester", nil }
+	c.now = func() time.Time { return time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC) }
+	c.routesSrc = gapNoRoutes{}
+	dir := filepath.Join(home, ".peers")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := c.load(ModeUser, override)
+	if err == nil {
+		t.Cleanup(c.close)
+	}
+	return c, path, err
+}
+
+// TestREQBrokerPairing029_StartupRejectsInvalidKey checks that startup rejects
+// a static key outside 16 to 128 characters and never names its value.
+func TestREQBrokerPairing029_StartupRejectsInvalidKey(t *testing.T) {
+	cases := []struct {
+		name    string
+		key     string
+		wantErr bool
+	}{
+		{"absent", "", false},
+		{"15 characters", "0123456789abcde", true},
+		{"16 characters", "0123456789abcdef", false},
+		{"128 characters", strings.Repeat("a", 128), false},
+		{"129 characters", strings.Repeat("a", 129), true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			body := ""
+			if tc.key != "" {
+				body = "pairing:\n  static_key: \"" + tc.key + "\"\n"
+			}
+			_, _, err := newGapCore(t, body, "")
+			if tc.wantErr {
+				if !errors.Is(err, ErrInvalidValue) {
+					t.Fatalf("Load error = %v, want ErrInvalidValue", err)
+				}
+				if tc.key != "" && strings.Contains(err.Error(), tc.key) {
+					t.Errorf("Load error leaks the static key value: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load error = %v, want nil", err)
+			}
+		})
+	}
+}
+
+type hashTestRoutes struct{}
+
+func (hashTestRoutes) DefaultRouteAddresses() ([]netip.Addr, error) {
+	return []netip.Addr{netip.MustParseAddr("192.0.2.20")}, nil
+}
+
+// TestLoadStoresHashOfTheBytesItParsed checks that load publishes the same
+// hash the parsed document carries.
+func TestLoadStoresHashOfTheBytesItParsed(t *testing.T) {
+	home := t.TempDir()
+	body := "broker:\n  alias: hashed\n"
+	dir := filepath.Join(home, ".peers")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := newCore()
+	c.skipDataCheck = true
+	c.noBackground = true
+	c.checkRuntime = func() (string, error) { return home, nil }
+	c.homeDir = func() (string, error) { return home, nil }
+	c.hostname = func() (string, error) { return "hostA", nil }
+	c.accountName = func() (string, error) { return "tester", nil }
+	c.now = func() time.Time { return time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC) }
+	c.routesSrc = hashTestRoutes{}
+	t.Cleanup(c.close)
+
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	if c.file == nil {
+		t.Fatal("load did not retain the parsed document")
+	}
+	if got, want := c.lastFileHash, sha256.Sum256([]byte(body)); got != want {
+		t.Fatalf("lastFileHash = %x, want %x", got, want)
+	}
+	if c.lastFileHash != c.file.contentHash {
+		t.Fatalf("lastFileHash = %x, document hash = %x", c.lastFileHash, c.file.contentHash)
 	}
 }

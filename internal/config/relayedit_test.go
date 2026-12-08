@@ -665,3 +665,12 @@ func TestEditRelayEntriesReportsRemovalFailure(t *testing.T) {
 		t.Errorf("digest = %q, want the written bytes' %q", digest, want)
 	}
 }
+
+func readConfigBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read config file: %v", err)
+	}
+	return data
+}

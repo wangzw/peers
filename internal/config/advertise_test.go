@@ -1,12 +1,17 @@
 package config
 
 import (
+	"bytes"
 	"errors"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 func wildcardListen(port int) listenAddr {
@@ -554,5 +559,307 @@ func TestREQBrokerDiscovery016_ReenumerateChanges(t *testing.T) {
 func TestSameAddressesIgnoresNilVersusEmpty(t *testing.T) {
 	if !sameAddresses(nil, []AdvertisedAddr{}) {
 		t.Fatal("nil and empty lists must compare equal")
+	}
+}
+
+// TestSplitAdvertiseHostPortIPv6Errors checks that each of the five malformed
+// bracketed IPv6 advertise forms is reported and a well-formed one still
+// parses.
+func TestSplitAdvertiseHostPortIPv6Errors(t *testing.T) {
+	host, port, hasPort, err := splitAdvertiseHostPort("[2001:db8::1]:8443")
+	if err != nil {
+		t.Fatalf("splitAdvertiseHostPort(bracketed IPv6): %v", err)
+	}
+	if host != "2001:db8::1" || port != 8443 || !hasPort {
+		t.Fatalf("splitAdvertiseHostPort(bracketed IPv6) = %q, %d, %v", host, port, hasPort)
+	}
+
+	bad := []struct {
+		in   string
+		want string
+	}{
+		{"[2001:db8::1", "missing the closing bracket"},
+		{"[2001:db8::1]x", `unexpected "x" after the IPv6 address`},
+		{"[2001:db8::1]:", "port must not be empty"},
+		{"[2001:db8::1]:abc", `port "abc" must be a decimal number`},
+		{"[192.0.2.1]:443", "invalid IPv6 address"},
+	}
+	for _, tc := range bad {
+		_, _, _, err := splitAdvertiseHostPort(tc.in)
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("splitAdvertiseHostPort(%q) error = %v, want %q", tc.in, err, tc.want)
+		}
+	}
+}
+
+// TestParseIPv6HostAcceptsOnlyIPv6 checks that parseIPv6Host accepts IPv6
+// literals and canonicalises them.
+func TestParseIPv6HostAcceptsOnlyIPv6(t *testing.T) {
+	if got, err := parseIPv6Host("2001:db8::1"); err != nil || got != "2001:db8::1" {
+		t.Fatalf("parseIPv6Host(2001:db8::1) = %q, %v", got, err)
+	}
+	for _, in := range []string{"192.0.2.1", "b.example"} {
+		if _, err := parseIPv6Host(in); err == nil || !strings.Contains(err.Error(), "invalid IPv6 address") {
+			t.Errorf("parseIPv6Host(%q) = %v, want the invalid-IPv6 error", in, err)
+		}
+	}
+}
+
+// TestValidDialHostAcceptsIPLiterals checks that ValidDialHost accepts an IP
+// literal through its fast path and still rejects the malformed inputs the
+// label rules catch.
+func TestValidDialHostAcceptsIPLiterals(t *testing.T) {
+	for _, host := range []string{"192.0.2.1", "2001:db8::1"} {
+		if !ValidDialHost(host) {
+			t.Errorf("ValidDialHost(%q) = false, want true for an IP literal", host)
+		}
+	}
+	for _, host := range []string{"", "a..b", "-a.example", "a-.example"} {
+		if ValidDialHost(host) {
+			t.Errorf("ValidDialHost(%q) = true, want false", host)
+		}
+	}
+}
+
+// TestJoinHostPortFormatsHosts checks that joinHostPort brackets an IPv6 host
+// and leaves a domain name alone.
+func TestJoinHostPortFormatsHosts(t *testing.T) {
+	cases := []struct {
+		host string
+		port int
+		want string
+	}{
+		{"2001:db8::1", 8443, "[2001:db8::1]:8443"},
+		{"b.example", 443, "b.example:443"},
+	}
+	for _, tc := range cases {
+		if got := joinHostPort(tc.host, tc.port); got != tc.want {
+			t.Errorf("joinHostPort(%q, %d) = %q, want %q", tc.host, tc.port, got, tc.want)
+		}
+	}
+}
+
+// TestPrefixedAdvertiseIsInvalidValue checks that a "kind://" prefix is rejected
+// as an invalid address spelling by parseAdvertise, validateExtraItem and Set.
+func TestPrefixedAdvertiseIsInvalidValue(t *testing.T) {
+	prefixed := []string{
+		"relay://b.example:443",
+		"direct://b.example",
+		"relay://[2001:db8::1]:443",
+	}
+	for _, in := range prefixed {
+		_, err := parseAdvertise(in)
+		if err == nil {
+			t.Fatalf("parseAdvertise(%q) accepted a prefixed address", in)
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "kind") {
+			t.Fatalf("parseAdvertise(%q) still classifies the prefix as an address kind: %v", in, err)
+		}
+		if err := validateExtraItem(in); err == nil {
+			t.Fatalf("validateExtraItem(%q) accepted a prefixed address", in)
+		}
+	}
+
+	c, path := newValueCore(t, "", "")
+	installCoreForTest(t, c)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		key string
+		v   Value
+	}{
+		{"broker.advertise", stringValue("relay://b.example:443")},
+		{"broker.advertise_extra", stringListValue([]string{"relay://b.example"})},
+	}
+	for _, tt := range tests {
+		if _, err := Set(Actor{}, tt.key, tt.v); !errors.Is(err, ErrInvalidValue) {
+			t.Fatalf("Set(%s, prefixed) error = %v, want ErrInvalidValue", tt.key, err)
+		}
+		v, err := Get(tt.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tt.key == "broker.advertise" {
+			if v.String != "" {
+				t.Fatalf("broker.advertise = %q after a rejected prefixed value", v.String)
+			}
+		} else if len(v.Strings) != 0 {
+			t.Fatalf("broker.advertise_extra = %v after a rejected prefixed value", v.Strings)
+		}
+	}
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("the config file changed after rejected prefixed values:\n%s", after)
+	}
+}
+
+// TestPrefixedAdvertiseRejectedAtLoad checks that loading a configuration file
+// with a prefixed address fails with ErrInvalidValue.
+func TestPrefixedAdvertiseRejectedAtLoad(t *testing.T) {
+	home := t.TempDir()
+	c := newCore()
+	c.skipDataCheck = true
+	c.noBackground = true
+	c.checkRuntime = func() (string, error) { return filepath.Join(home, "run"), nil }
+	c.homeDir = func() (string, error) { return home, nil }
+	c.hostname = func() (string, error) { return "hostA", nil }
+	c.accountName = func() (string, error) { return "tester", nil }
+	c.routesSrc = watchTestRoutes{}
+
+	dir := filepath.Join(home, ".peers")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte("broker:\n  advertise: \"relay://b.example:443\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.close)
+
+	err := c.load(ModeUser, "")
+	if !errors.Is(err, ErrInvalidValue) {
+		t.Fatalf("load with a prefixed broker.advertise error = %v, want ErrInvalidValue", err)
+	}
+}
+
+// TestRelayItemsOnePerRegisteringEntry checks that only entries set to register
+// contribute an item, in entry order.
+func TestRelayItemsOnePerRegisteringEntry(t *testing.T) {
+	entries := []RelayEntry{
+		{Name: "home", Address: "relay1.example:443", Register: true},
+		{Name: "office", Address: "relay2.example:443", Register: false},
+		{Name: "vpn", Address: "relay3.example:443", Register: true},
+	}
+	got := relayItems(entries, testFingerprint(1))
+	if len(got) != 2 {
+		t.Fatalf("%d relay items, want 2: %v", len(got), got)
+	}
+	for i, want := range []string{"relay1.example:443", "relay3.example:443"} {
+		if got[i].Kind != AdvertisedKindRelay {
+			t.Fatalf("item %d has kind %q, want %q", i, got[i].Kind, AdvertisedKindRelay)
+		}
+		relay, _, err := relayaddr.Parse(got[i].Addr)
+		if err != nil {
+			t.Fatalf("parse item %d %q: %v", i, got[i].Addr, err)
+		}
+		if relay != want {
+			t.Fatalf("item %d names relay %q, want %q", i, relay, want)
+		}
+	}
+}
+
+// TestRelayItemsAddressCarriesTheRendezvousID checks that each item parses back
+// to the entry's address with the rendezvous id derived from the fingerprint.
+func TestRelayItemsAddressCarriesTheRendezvousID(t *testing.T) {
+	fp := testFingerprint(7)
+	entries := []RelayEntry{{Name: "home", Address: "relay.example:443", Register: true}}
+	got := relayItems(entries, fp)
+	if len(got) != 1 {
+		t.Fatalf("%d relay items, want 1: %v", len(got), got)
+	}
+	if !relayaddr.Matches(got[0].Addr, fp) {
+		t.Fatalf("item %q does not match the fingerprint", got[0].Addr)
+	}
+	wantID, err := relayaddr.ID(entries[0].Address, fp)
+	if err != nil {
+		t.Fatalf("relayaddr.ID: %v", err)
+	}
+	if _, id, err := relayaddr.Parse(got[0].Addr); err != nil {
+		t.Fatalf("parse %q: %v", got[0].Addr, err)
+	} else if id != wantID {
+		t.Fatalf("item %q carries id %q, want %q", got[0].Addr, id, wantID)
+	}
+}
+
+// TestRelayItemsIDsDifferBetweenRelays checks that two relays yield different
+// rendezvous ids under one fingerprint.
+func TestRelayItemsIDsDifferBetweenRelays(t *testing.T) {
+	fp := testFingerprint(3)
+	got := relayItems([]RelayEntry{
+		{Name: "a", Address: "relay1.example:443", Register: true},
+		{Name: "b", Address: "relay2.example:443", Register: true},
+	}, fp)
+	if len(got) != 2 {
+		t.Fatalf("%d relay items, want 2: %v", len(got), got)
+	}
+	_, first, err := relayaddr.Parse(got[0].Addr)
+	if err != nil {
+		t.Fatalf("parse %q: %v", got[0].Addr, err)
+	}
+	_, second, err := relayaddr.Parse(got[1].Addr)
+	if err != nil {
+		t.Fatalf("parse %q: %v", got[1].Addr, err)
+	}
+	if first == second {
+		t.Fatalf("two relays share the rendezvous id %q", first)
+	}
+}
+
+// TestRelayItemsDeterministic checks that the same entries and fingerprint give
+// the same list.
+func TestRelayItemsDeterministic(t *testing.T) {
+	entries := []RelayEntry{
+		{Name: "home", Address: "relay1.example:443", Register: true},
+		{Name: "vpn", Address: "relay2.example:443", Register: true},
+	}
+	fp := testFingerprint(9)
+	first := relayItems(entries, fp)
+	second := relayItems(entries, fp)
+	if !sameAddresses(first, second) {
+		t.Fatalf("relay items differ: %v and %v", first, second)
+	}
+}
+
+// TestRelayItemsDifferentFingerprintChangesIDs checks that another fingerprint
+// changes every rendezvous id.
+func TestRelayItemsDifferentFingerprintChangesIDs(t *testing.T) {
+	entries := []RelayEntry{{Name: "home", Address: "relay.example:443", Register: true}}
+	first := relayItems(entries, testFingerprint(1))
+	second := relayItems(entries, testFingerprint(2))
+	if len(first) != 1 || len(second) != 1 {
+		t.Fatalf("relay items = %v and %v, want one each", first, second)
+	}
+	_, firstID, err := relayaddr.Parse(first[0].Addr)
+	if err != nil {
+		t.Fatalf("parse %q: %v", first[0].Addr, err)
+	}
+	_, secondID, err := relayaddr.Parse(second[0].Addr)
+	if err != nil {
+		t.Fatalf("parse %q: %v", second[0].Addr, err)
+	}
+	if firstID == secondID {
+		t.Fatalf("fingerprints share the rendezvous id %q", firstID)
+	}
+}
+
+// TestRelayItemsNoneRegisteringIsNil checks that no registering entry gives a
+// nil list.
+func TestRelayItemsNoneRegisteringIsNil(t *testing.T) {
+	entries := []RelayEntry{{Name: "home", Address: "relay.example:443", Register: false}}
+	if got := relayItems(entries, testFingerprint(1)); got != nil {
+		t.Fatalf("relay items = %v, want nil", got)
+	}
+}
+
+// TestRelayItemsSkipsEntryWithoutID checks that an entry whose rendezvous id
+// cannot be derived contributes no item.
+func TestRelayItemsSkipsEntryWithoutID(t *testing.T) {
+	entries := []RelayEntry{
+		{Name: "bad", Address: "not-an-address", Register: true},
+		{Name: "good", Address: "relay.example:443", Register: true},
+	}
+	got := relayItems(entries, testFingerprint(1))
+	if len(got) != 1 {
+		t.Fatalf("%d relay items, want 1: %v", len(got), got)
+	}
+	if !relayaddr.Matches(got[0].Addr, testFingerprint(1)) {
+		t.Fatalf("item %q does not match the fingerprint", got[0].Addr)
 	}
 }

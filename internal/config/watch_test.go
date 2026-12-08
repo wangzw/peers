@@ -1,9 +1,11 @@
 package config
 
 import (
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -257,4 +259,206 @@ func TestConfigWatchFSNotifySmoke(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("alias = %q after waiting, want watched", aliasOf(t, c))
+}
+
+// TestRealWatchTimerResetAfterStop checks that resetting a stopped timer
+// restarts it and that Stop and C delegate to time.Timer.
+func TestRealWatchTimerResetAfterStop(t *testing.T) {
+	timer := newRealWatchTimer(time.Hour)
+	if !timer.Stop() {
+		t.Fatal("Stop on a running timer = false, want true")
+	}
+	if timer.Reset(time.Hour) {
+		t.Error("Reset after Stop = true, want false for an inactive timer")
+	}
+	if !timer.Stop() {
+		t.Error("Stop after Reset = false, want true for the restarted timer")
+	}
+	if timer.C() == nil {
+		t.Error("C() = nil, want the timer channel")
+	}
+}
+
+// TestStartWatchWithDebounceWithoutBackground checks that startWatchWithDebounce
+// returns a watcher only with background work.
+func TestStartWatchWithDebounceWithoutBackground(t *testing.T) {
+	c, _ := newWatchCore(t, "", false, nil)
+
+	w, err := startWatchWithDebounce(c, time.Millisecond)
+	if err != nil {
+		t.Fatalf("startWatchWithDebounce error = %v, want nil", err)
+	}
+	if w != nil {
+		t.Fatalf("startWatchWithDebounce = %v, want nil without background work", w)
+	}
+
+	c.mu.Lock()
+	c.noBackground = false
+	c.mu.Unlock()
+	w, err = startWatchWithDebounce(c, time.Millisecond)
+	if err != nil {
+		t.Fatalf("startWatchWithDebounce error = %v, want nil", err)
+	}
+	if w == nil {
+		t.Fatal("startWatchWithDebounce returned nil with background work enabled")
+	}
+	t.Cleanup(w.stop)
+}
+
+// TestStartWatchWithDebounceDefaultsNonPositive checks that a non-positive
+// debounce falls back to the default.
+func TestStartWatchWithDebounceDefaultsNonPositive(t *testing.T) {
+	c, _ := newWatchCore(t, "", false, nil)
+	c.mu.Lock()
+	c.noBackground = false
+	c.mu.Unlock()
+
+	w, err := startWatchWithDebounce(c, 0)
+	if err != nil {
+		t.Fatalf("startWatchWithDebounce error = %v, want nil", err)
+	}
+	if w == nil {
+		t.Fatal("startWatchWithDebounce returned nil with background work enabled")
+	}
+	defer w.stop()
+	if w.debounce != defaultWatchDebounce {
+		t.Fatalf("debounce = %v, want the default %v", w.debounce, defaultWatchDebounce)
+	}
+}
+
+// TestStartWatchLogsUnwatchableDirectory checks that a watch on a missing
+// config directory is logged and installs no filesystem watcher.
+func TestStartWatchLogsUnwatchableDirectory(t *testing.T) {
+	c, _ := newWatchCore(t, "", false, nil)
+	logs := covLogger(c)
+	missing := filepath.Join(t.TempDir(), "gone")
+	c.mu.Lock()
+	c.paths.ConfigFile = filepath.Join(missing, "config.yaml")
+	c.noBackground = false
+	c.mu.Unlock()
+
+	w, err := startWatchWithDebounce(c, time.Millisecond)
+	if err != nil {
+		t.Fatalf("startWatchWithDebounce error = %v, want nil", err)
+	}
+	if w == nil {
+		t.Fatal("startWatchWithDebounce returned nil with background work enabled")
+	}
+	defer w.stop()
+	if w.fsw != nil {
+		t.Fatal("the watcher was installed for a directory that does not exist")
+	}
+	if !strings.Contains(logs.String(), "cannot watch the config directory") {
+		t.Fatalf("the unwatchable directory was not logged; log = %q", logs.String())
+	}
+}
+
+// TestStartWatchLogsWatcherCreationFailure checks that a filesystem watcher
+// creation failure is logged and installs no watcher.
+func TestStartWatchLogsWatcherCreationFailure(t *testing.T) {
+	c, _ := newWatchCore(t, "", false, nil)
+	logs := covLogger(c)
+	injected := errors.New("cannot create an inotify instance")
+	old := newFSWatcher
+	newFSWatcher = func() (*fsnotify.Watcher, error) { return nil, injected }
+	t.Cleanup(func() { newFSWatcher = old })
+	c.mu.Lock()
+	c.noBackground = false
+	c.mu.Unlock()
+
+	w, err := startWatchWithDebounce(c, time.Millisecond)
+	if err != nil {
+		t.Fatalf("startWatchWithDebounce error = %v, want nil", err)
+	}
+	if w == nil {
+		t.Fatal("startWatchWithDebounce returned nil with background work enabled")
+	}
+	defer w.stop()
+	if w.fsw != nil {
+		t.Fatal("the watcher was installed although its creation failed")
+	}
+	if !strings.Contains(logs.String(), "cannot create the file watcher") {
+		t.Fatalf("the watcher creation failure was not logged; log = %q", logs.String())
+	}
+}
+
+// TestConfigWatcherContinuesAfterChannelsClose checks that the watcher keeps
+// running after its fsnotify channels close and stops only on request.
+func TestConfigWatcherContinuesAfterChannelsClose(t *testing.T) {
+	c, _ := newWatchCore(t, "", false, nil)
+	c.mu.Lock()
+	c.noBackground = false
+	c.mu.Unlock()
+
+	w, err := startWatchWithDebounce(c, time.Millisecond)
+	if err != nil {
+		t.Fatalf("startWatchWithDebounce error = %v, want nil", err)
+	}
+	stopped := false
+	if w != nil {
+		t.Cleanup(func() {
+			if !stopped {
+				w.stop()
+			}
+		})
+	}
+	if w == nil || w.fsw == nil {
+		t.Skip("fsnotify is unavailable on this host; the closed-channel paths cannot be driven")
+	}
+	if err := w.fsw.Close(); err != nil {
+		t.Fatalf("close the watcher: %v", err)
+	}
+
+	select {
+	case <-w.done:
+		t.Fatal("the watcher exited after its fsnotify channels closed instead of waiting for stop")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	stopped = true
+	go w.stop()
+	select {
+	case <-w.done:
+	case <-time.After(eventTimeout):
+		t.Fatal("the watcher did not close done after stop")
+	}
+}
+
+// TestConfigWatcherStopOnNilIsNoop checks that stopping a nil watcher does
+// nothing.
+func TestConfigWatcherStopOnNilIsNoop(t *testing.T) {
+	var w *configWatcher
+	w.stop()
+}
+
+// TestConfigWatcherHasNoPeriodicRescan checks that starting the watcher creates
+// no periodic rescan ticker.
+func TestConfigWatcherHasNoPeriodicRescan(t *testing.T) {
+	c, _ := newWatchCore(t, "broker:\n  alias: old\n", false, nil)
+
+	var mu sync.Mutex
+	var durations []time.Duration
+	c.mu.Lock()
+	c.noBackground = false
+	c.newTicker = func(d time.Duration) ticker {
+		mu.Lock()
+		durations = append(durations, d)
+		mu.Unlock()
+		return newExitRecordingTicker(d)
+	}
+	w, err := startWatch(c)
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatalf("startWatch: %v", err)
+	}
+	if w != nil {
+		w.stop()
+	}
+
+	mu.Lock()
+	got := append([]time.Duration(nil), durations...)
+	mu.Unlock()
+	if len(got) != 0 {
+		t.Fatalf("the watcher created tickers %v; the periodic rescan must not exist", got)
+	}
 }
