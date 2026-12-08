@@ -593,7 +593,7 @@ peers relay user add <user> [flags]
 
 创建启用的中继用户，不带任何中继 API 密钥，并输出 `Created relay user <user> in the <level>-level relay's users file <path>.` 不带 `--issue-key` 时不等中继采用。
 
-带 `--issue-key` 时还为这个新用户签发一个密钥：在上面的行之后输出 `peers relay key issue` 的各行（带或不带 `--key-file`），再输出采用行。不带 `--issue-key` 时使用 `--key-note` 或 `--key-file` 是用法错误：`--key-note applies only with --issue-key` 或 `--key-file applies only with --issue-key`。
+带 `--issue-key` 时还为这个新用户签发一个密钥：在上面的行之后输出 `peers relay key issue` 的各行（带或不带 `--key-file`）：首行、密钥或 `Wrote …` 一行、说明 Broker 怎样连到本中继的提示，最后是采用行。不带 `--issue-key` 时使用 `--key-note` 或 `--key-file` 是用法错误：`--key-note applies only with --issue-key` 或 `--key-file applies only with --issue-key`。
 
 - `--note <text>` 为用户记录一条备注，由 `peers relay user list` 显示。
 - `--issue-key` 在同一步中为新用户签发一个中继 API 密钥。
@@ -650,27 +650,37 @@ peers relay user remove <user> [flags]
 peers relay key issue <user> [flags]
 ```
 
-为中继用户生成一个中继 API 密钥，把它的哈希存入用户与密钥文件，并等到同一级别正在运行的中继采用它。成功时输出三行，随后再输出一行：
+为中继用户生成一个中继 API 密钥，把它的哈希存入用户与密钥文件，并等到同一级别正在运行的中继采用它。成功时输出密钥、一段说明 Broker 怎样用它连到本中继的提示，以及采用行：
 
 ```text
 Issued relay API key <id> to relay user <user> in the <level>-level relay's users file <path>.
 prk_…
-This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.
+This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:
+  peers config relay add <name> --address <address> --key-file - --trust-self-signed
+and paste the key when it asks.
+The relay's certificate is self-signed; --trust-self-signed accepts it.
 The running <level>-level relay (pid <pid>) has adopted the key; it is in effect now.
 ```
 
-第四行是以下四种之一：
+采用行是以下四种之一：
 
 - `The running <level>-level relay (pid <pid>) has adopted the key; it is in effect now.`，用于已启用的中继用户。
 - `The running <level>-level relay (pid <pid>) has adopted the key; it takes effect when relay user <user> is enabled.`，用于已禁用的中继用户。
 - `No <level>-level relay is running; the key takes effect when the relay starts.`，用于已启用的中继用户且没有正在运行的中继。
 - `No <level>-level relay is running; the key takes effect when the relay starts and relay user <user> is enabled.`，用于已禁用的中继用户且没有正在运行的中继。
 
-等待在中继的状态记录报告已采用该文件时结束，最长 10 秒。未在时限内确认采用、命令被中断，或者读不了状态记录时，采用行之前的行仍会输出（不带 `--key-file` 时是三行，其中包含密钥；带 `--key-file` 时是首行与 `Wrote …` 一行），命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`；没有读到任何记录时省略 `(pid <pid>)`。
+提示取自同一级别的中继配置文件 `/etc/peers/relay.yaml` 或 `~/.peers/relay.yaml`，在输出密钥之后读取；读取失败不会让命令失败。命令行里的 `<address>` 是 `relay.address`；`<name>` 是其中主机的第一个标签，主机是 IP 地址或这个标签不是合法的中继条目名时取 `relay`；`<address>` 和密钥文件的 `<path>` 含有 shell 会特殊处理的字符时加单引号，IPv6 地址的方括号就是这样的字符。提示是以下几种形式之一：
+
+- `relay.tls` 为默认值 `self_signed` 时，命令行以 ` --trust-self-signed` 结尾，提示之后还有一行 `The relay's certificate is self-signed; --trust-self-signed accepts it.`
+- `relay.tls` 为 `off` 时，命令行到 `--key-file -` 为止，没有上面那一行。
+- 文件没有设置 `relay.address` 时不输出命令，提示只有一行 `This key is not shown again. This relay has no relay.address yet and serves nothing; set relay.address in <config path> and restart it, then run peers config relay add on the Broker's host.`
+- 文件读不了、解析不了，或者其中的 `relay.address` 或 `relay.tls` 取值不合法时，提示只有一行 `This key is not shown again. Cannot read <config path>: <cause>; run peers config relay add on the Broker's host with the relay.address and relay.tls of that file.`
+
+等待在中继的状态记录报告已采用该文件时结束，最长 10 秒。未在时限内确认采用、命令被中断，或者读不了状态记录时，采用行之前的行仍会输出（首行、密钥或 `Wrote …` 一行，以及提示），命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`；没有读到任何记录时省略 `(pid <pid>)`。
 
 不带 `--key-file` 时密钥单独占第二行；只有不带 `--key-file` 的 `peers relay key issue` 与不带 `--key-file` 的 `peers relay user add --issue-key` 会输出密钥。给已禁用的用户签发密钥是允许的。
 
-带 `--key-file <path>` 时密钥改写入一个新文件：输出首行，然后 `Wrote relay API key <id> to <path>.`，再输出采用行，不出现密钥，也不出现 `This key is not shown again…` 一行。文件以模式 0600 创建，属主是运行命令的账户。文件已存在时命令失败，输出 `cannot write the relay API key to <path>: the file exists; no key was issued`；创建或写入时的其他失败输出 `cannot write the relay API key to <path>: <cause>; no key was issued`，并且不签发密钥。用户文件没有被改动时，替换失败会删除密钥文件。用户文件已经改动、只是目录没能同步时，密钥保留：带 `--key-file` 时文件保留，不带时照常输出密钥；命令先报告密钥的 id，然后以退出码 1 失败，输出 `<path> was changed, but its directory <directory> could not be synced: <cause>`。
+带 `--key-file <path>` 时密钥改写入一个新文件：输出首行，然后 `Wrote relay API key <id> to <path>.`，再输出提示和采用行，不出现密钥。这时提示以 `To connect a Broker that speaks relay protocol version 2, run on its host:` 开头，命令行以 `--key-file <path>` 结尾，自签名中继在其后再加 ` --trust-self-signed`，下一行是 `after copying <path> to that host with mode 0600.`，单行形式不带开头的 `This key is not shown again. `。文件以模式 0600 创建，属主是运行命令的账户。文件已存在时命令失败，输出 `cannot write the relay API key to <path>: the file exists; no key was issued`；创建或写入时的其他失败输出 `cannot write the relay API key to <path>: <cause>; no key was issued`，并且不签发密钥。用户文件没有被改动时，替换失败会删除密钥文件。用户文件已经改动、只是目录没能同步时，密钥保留：带 `--key-file` 时文件保留，不带时照常输出密钥，两种情况下其后都照常输出提示；命令先报告密钥的 id，然后以退出码 1 失败，输出 `<path> was changed, but its directory <directory> could not be synced: <cause>`。
 
 - `--note <text>` 为密钥记录一条备注，由 `peers relay key list` 显示。
 - `--key-file <path>` 把密钥写入一个模式为 0600 的新文件而不是显示它。

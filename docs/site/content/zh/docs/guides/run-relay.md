@@ -87,7 +87,7 @@ peers relay user add alice --issue-key
 
 分两步也可以：`peers relay user add alice` 再 `peers relay key issue alice`。
 
-密钥只在签发时显示一次，命令的输出会说明把它设为 Broker 配置文件中的 `relays.<name>.api_key`。请通过 `peers` 之外的可信途径把密钥交给对应的 Broker 用户，像交付配对密钥一样。带 `--key-file <path>` 时，`key issue` 与 `user add --issue-key` 把密钥写入一个模式为 0600 的新文件而不显示它。
+密钥只显示一次，随后是一条 `peers config relay add` 命令，在 Broker 所在的主机上运行它，就能用这个密钥把该 Broker 连到本中继；命令里的地址取自 `relay.address`，`relay.tls` 为 `self_signed` 时还带上 `--trust-self-signed`。请通过 `peers` 之外的可信途径把密钥交给对应的 Broker 用户，像交付配对密钥一样。带 `--key-file <path>` 时，`key issue` 与 `user add --issue-key` 把密钥写入一个模式为 0600 的新文件而不显示它。
 
 `peers relay key issue`、`peers relay key revoke`、`peers relay user disable`、`peers relay user enable`、`peers relay user remove` 与 `peers relay user add --issue-key` 在正在运行的中继采用改动之后才返回，所以命令返回时改动即可使用。没有运行中的中继，或者中继处于没有地址的持守状态时，改动在中继启动并开始提供服务时生效。中继在 10 秒内没有确认改动时，命令说明原因，并以退出码 1 结束。
 

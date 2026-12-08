@@ -87,7 +87,7 @@ peers relay user add alice --issue-key
 
 The two separate commands do the same: `peers relay user add alice` and `peers relay key issue alice`.
 
-The key is shown once, and the command's output says to set it as `relays.<name>.api_key` in the Broker's configuration file. Hand it to its Broker user through a channel outside `peers`, as you would a pairing key. With `--key-file <path>`, `key issue` and `user add --issue-key` write the key to a new file with mode 0600 instead of showing it.
+The key is shown once, followed by the `peers config relay add` command that connects a Broker to this relay with it, to be run on the Broker's host; the command takes the relay's address from `relay.address` and adds `--trust-self-signed` when `relay.tls` is `self_signed`. Hand it to its Broker user through a channel outside `peers`, as you would a pairing key. With `--key-file <path>`, `key issue` and `user add --issue-key` write the key to a new file with mode 0600 instead of showing it.
 
 `peers relay key issue`, `peers relay key revoke`, `peers relay user disable`, `peers relay user enable`, `peers relay user remove` and `peers relay user add --issue-key` return once the running relay has adopted the change, so it works as soon as the command returns. With no relay running, or while it holds without an address, the change takes effect when the relay starts and serves. If the relay does not confirm the change within 10 seconds, the command says why and exits 1.
 

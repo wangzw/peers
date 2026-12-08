@@ -593,7 +593,7 @@ peers relay user add <user> [flags]
 
 Creates an enabled relay user with no relay API keys and prints `Created relay user <user> in the <level>-level relay's users file <path>.` Without `--issue-key` it does not wait for the relay.
 
-With `--issue-key` it also issues the new user one key: after the line above it prints the lines of `peers relay key issue`, with or without `--key-file`, and the adoption line. `--key-note` or `--key-file` without `--issue-key` is a usage error: `--key-note applies only with --issue-key` or `--key-file applies only with --issue-key`.
+With `--issue-key` it also issues the new user one key: after the line above it prints the lines of `peers relay key issue`, with or without `--key-file`: the first line, the key or the `Wrote …` line, the hint that tells how a Broker connects to this relay, and the adoption line. `--key-note` or `--key-file` without `--issue-key` is a usage error: `--key-note applies only with --issue-key` or `--key-file applies only with --issue-key`.
 
 - `--note <text>` records a note with the user, shown by `peers relay user list`.
 - `--issue-key` issues the new user a relay API key in the same step.
@@ -650,27 +650,37 @@ The command takes no options apart from `-h`/`--help`. It needs write permission
 peers relay key issue <user> [flags]
 ```
 
-Generates a relay API key for a relay user, stores its hash in the users and keys file, and waits until the running relay of the same level has adopted it. On success it prints three lines followed by a fourth:
+Generates a relay API key for a relay user, stores its hash in the users and keys file, and waits until the running relay of the same level has adopted it. On success it prints the key, a hint that tells how a Broker connects to this relay with it, and the adoption line:
 
 ```text
 Issued relay API key <id> to relay user <user> in the <level>-level relay's users file <path>.
 prk_…
-This key is not shown again. Set it as relays.<name>.api_key in the Broker's configuration file.
+This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:
+  peers config relay add <name> --address <address> --key-file - --trust-self-signed
+and paste the key when it asks.
+The relay's certificate is self-signed; --trust-self-signed accepts it.
 The running <level>-level relay (pid <pid>) has adopted the key; it is in effect now.
 ```
 
-The fourth line is one of four forms:
+The adoption line is one of four forms:
 
 - `The running <level>-level relay (pid <pid>) has adopted the key; it is in effect now.` for an enabled relay user.
 - `The running <level>-level relay (pid <pid>) has adopted the key; it takes effect when relay user <user> is enabled.` for a disabled relay user.
 - `No <level>-level relay is running; the key takes effect when the relay starts.` for an enabled relay user with no running relay.
 - `No <level>-level relay is running; the key takes effect when the relay starts and relay user <user> is enabled.` for a disabled relay user with no running relay.
 
-The wait ends when the relay's status record reports the adopted file, and is bounded by 10 seconds. When the adoption is not confirmed within that bound, the command is interrupted, or the status record cannot be read, the lines before the adoption line are still printed (without `--key-file` the three lines with the key, with it the first line and the `Wrote …` line), and the command exits 1 with `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`. `(pid <pid>)` is left out when no record was read.
+The hint comes from the relay configuration file of the same level, `/etc/peers/relay.yaml` or `~/.peers/relay.yaml`, read after the key is printed; reading it never fails the command. In the command line, `<address>` is `relay.address`; `<name>` is the first label of its host, or `relay` when the host is an IP address or the label is not a valid relay entry name; `<address>` and a key file's `<path>` are put in single quotes when they hold a character a shell treats specially, such as the brackets of an IPv6 address. The hint takes one of these forms:
+
+- With `relay.tls` set to `self_signed`, its default, the command line ends with ` --trust-self-signed` and the line `The relay's certificate is self-signed; --trust-self-signed accepts it.` follows the hint.
+- With `relay.tls` set to `off`, the command line ends at `--key-file -` and that line is left out.
+- When the file sets no `relay.address`, no command is printed and the hint is the one line `This key is not shown again. This relay has no relay.address yet and serves nothing; set relay.address in <config path> and restart it, then run peers config relay add on the Broker's host.`
+- When the file cannot be read, does not parse, or sets an invalid `relay.address` or `relay.tls`, the hint is the one line `This key is not shown again. Cannot read <config path>: <cause>; run peers config relay add on the Broker's host with the relay.address and relay.tls of that file.`
+
+The wait ends when the relay's status record reports the adopted file, and is bounded by 10 seconds. When the adoption is not confirmed within that bound, the command is interrupted, or the status record cannot be read, the lines before the adoption line are still printed (the first line, the key or the `Wrote …` line, and the hint), and the command exits 1 with `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`. `(pid <pid>)` is left out when no record was read.
 
 Without `--key-file` the key appears on the second line alone; only `peers relay key issue` and `peers relay user add --issue-key`, both without `--key-file`, print a key. Issuing a key to a disabled user is allowed.
 
-With `--key-file <path>` the key goes to a new file instead: the output is the first line, then `Wrote relay API key <id> to <path>.`, then the adoption line, with no key and no `This key is not shown again…` line. The file is created with mode 0600 and is owned by the account that ran the command. When it already exists the command fails with `cannot write the relay API key to <path>: the file exists; no key was issued`; any other failure to create or write it fails with `cannot write the relay API key to <path>: <cause>; no key was issued`, and no key is issued. A failed users-file replacement that leaves the users file unchanged removes the key file. When the users file was changed but its directory could not be synced, the key is kept: the file stays when `--key-file` named one, and without it the key is printed as usual; the command reports the key's id and then fails with `<path> was changed, but its directory <directory> could not be synced: <cause>`, exiting 1.
+With `--key-file <path>` the key goes to a new file instead: the output is the first line, then `Wrote relay API key <id> to <path>.`, then the hint and the adoption line, with no key. The hint then begins `To connect a Broker that speaks relay protocol version 2, run on its host:`, its command line ends `--key-file <path>`, followed by ` --trust-self-signed` for a self-signed relay, its next line reads `after copying <path> to that host with mode 0600.`, and its one-line forms leave out `This key is not shown again. `. The file is created with mode 0600 and is owned by the account that ran the command. When it already exists the command fails with `cannot write the relay API key to <path>: the file exists; no key was issued`; any other failure to create or write it fails with `cannot write the relay API key to <path>: <cause>; no key was issued`, and no key is issued. A failed users-file replacement that leaves the users file unchanged removes the key file. When the users file was changed but its directory could not be synced, the key is kept: the file stays when `--key-file` named one, and without it the key is printed as usual, followed in both cases by the hint; the command reports the key's id and then fails with `<path> was changed, but its directory <directory> could not be synced: <cause>`, exiting 1.
 
 - `--note <text>` records a note with the key, shown by `peers relay key list`.
 - `--key-file <path>` writes the key to a new file with mode 0600 instead of showing it.
