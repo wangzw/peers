@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/internal/testkit/socktest"

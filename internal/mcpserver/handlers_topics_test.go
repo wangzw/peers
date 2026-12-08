@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-
-	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"google.golang.org/grpc/status"
 )
 
 // directAccess is a registrationAccess that forwards topic calls to a Local
@@ -582,4 +582,23 @@ func TestListTopics(t *testing.T) {
 			t.Fatalf("ListTopics did not return within %s although topicRPCTimeout is %s; the call is not bounded", backstop, topicRPCTimeout)
 		}
 	})
+}
+
+// TestLeaveDefaultTopicsReportsListError reports a failed ListTopics during a
+// nameless leave with the leave_topic opening phrase.
+func TestLeaveDefaultTopicsReportsListError(t *testing.T) {
+	h, _ := newTopicsHandlers(t, fakelocal.Handlers{
+		ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
+			return nil, status.Error(codes.Unavailable, "list unavailable")
+		},
+	}, "agent-1")
+	h.sessionTopics = func(context.Context) []string { return []string{"x"} }
+
+	_, err := h.LeaveTopic(t.Context(), LeaveTopicIn{})
+	if err == nil || !strings.Contains(err.Error(), "leave_topic failed") {
+		t.Fatalf("LeaveTopic error = %v, want the leave_topic failure", err)
+	}
+	if !strings.Contains(err.Error(), "list unavailable") {
+		t.Fatalf("LeaveTopic error = %v, want the listing failure", err)
+	}
 }

@@ -10,14 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
-
-	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 )
 
 func messagingTestClient(t *testing.T, path string) localpb.LocalClient {
@@ -455,5 +454,27 @@ func TestListAgentsDefaultTimeout(t *testing.T) {
 	}
 	if got, want := deadline.Sub(start), 10*time.Second; got > want+time.Second || got < want-time.Second {
 		t.Errorf("Broker call deadline = %s after the call, want about %s", got, want)
+	}
+}
+
+// TestAgentStatusNameNames names each agent status in words.
+func TestAgentStatusNameNames(t *testing.T) {
+	tests := []struct {
+		name string
+		in   localpb.AgentStatus
+		want string
+	}{
+		{"idle", localpb.AgentStatus_AGENT_STATUS_IDLE, "idle"},
+		{"busy", localpb.AgentStatus_AGENT_STATUS_BUSY, "busy"},
+		{"waiting", localpb.AgentStatus_AGENT_STATUS_WAITING, "waiting"},
+		{"shell", localpb.AgentStatus_AGENT_STATUS_SHELL, "shell"},
+		{"unspecified", localpb.AgentStatus_AGENT_STATUS_UNSPECIFIED, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := agentStatusName(tt.in); got != tt.want {
+				t.Fatalf("agentStatusName(%v) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
 	}
 }

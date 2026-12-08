@@ -30,13 +30,6 @@ internal/localclient/helpers_test.go
 internal/localclient/paths_fallback_test.go
 internal/localclient/runtimeroot_release_test.go
 internal/localclient/select_more_test.go
-internal/mcpserver/handlers_extra_test.go
-internal/mcpserver/helpers_extra_test.go
-internal/mcpserver/reference_page_test.go
-internal/mcpserver/run_process_test.go
-internal/mcpserver/timeouts_test.go
-internal/mcpserver/updatehint_more_test.go
-internal/mcpserver/version_compat_test.go
 internal/relay/adoption_usage_test.go
 internal/relay/datadir_test.go
 internal/relay/helpers_test.go
