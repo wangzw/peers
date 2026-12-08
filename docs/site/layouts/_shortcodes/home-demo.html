@@ -1,7 +1,10 @@
 {{- /*
 The home page's demo video: a thumbnail that autoplays silently and opens the
-full-size video in a modal dialog. When the user prefers reduced motion the
-thumbnail does not autoplay and stays on its first frame. The thumbnail stays
+full-size video in a modal dialog. The thumbnail starts only once the page has
+loaded and while it is in view, and pauses when it leaves the view, so the
+video does not compete with the rest of the page for bandwidth. When the user
+prefers reduced motion or has asked to save data, the thumbnail does not
+autoplay and shows its poster. The thumbnail stays
 muted. Every open of the lightbox starts unmuted and plays from the beginning;
 when the browser refuses to play unmuted, it falls back to muted playback so
 the picture never stays still.
@@ -41,6 +44,8 @@ begins, and the lightbox loads the video only when it opens and plays.
 <script>
   (function () {
     var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var saveData = navigator.connection && navigator.connection.saveData === true;
+    var autoplay = !reduceMotion && !saveData;
     document.querySelectorAll('.home-demo').forEach(function (root) {
       var thumb = root.querySelector('.home-demo-thumb');
       var video = root.querySelector('.home-demo-video');
@@ -64,9 +69,40 @@ begins, and the lightbox loads the video only when it opens and plays.
         }
       }
 
+      var loaded = document.readyState === 'complete';
+      var inView = false;
+
+      /* Plays the thumbnail when autoplay is allowed, the page has loaded,
+         the thumbnail is in view and the lightbox is closed. */
+      function autoplayThumb() {
+        if (autoplay && loaded && inView && !dialog.open) {
+          playThumb();
+        }
+      }
+
       video.muted = true;
-      if (!reduceMotion) {
-        playThumb();
+      if (autoplay) {
+        if (!loaded) {
+          window.addEventListener('load', function () {
+            loaded = true;
+            autoplayThumb();
+          }, { once: true });
+        }
+        if ('IntersectionObserver' in window) {
+          new IntersectionObserver(function (entries) {
+            entries.forEach(function (entry) {
+              inView = entry.isIntersecting;
+              if (inView) {
+                autoplayThumb();
+              } else {
+                video.pause();
+              }
+            });
+          }).observe(video);
+        } else {
+          inView = true;
+          autoplayThumb();
+        }
       }
 
       thumb.addEventListener('click', function () {
@@ -111,7 +147,7 @@ begins, and the lightbox loads the video only when it opens and plays.
       dialog.addEventListener('close', function () {
         full.pause();
         if (dialog.getAttribute('data-thumb-was-playing') === 'true') {
-          playThumb();
+          autoplayThumb();
         }
         thumb.focus();
       });
