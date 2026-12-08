@@ -38,13 +38,22 @@ func pairingKeyCreatedEvent(actor config.Actor, expires time.Time) config.Event 
 	}
 }
 
+// auditDetailEphemeral is the fixed detail of a pairing whose peer declared
+// itself ephemeral.
+const auditDetailEphemeral = "ephemeral"
+
 func connectEvent(actor config.Actor, address string, peer pairing.Peer, err error) (config.Event, bool) {
 	if err == nil {
+		detail := ""
+		if peer.Ephemeral {
+			detail = auditDetailEphemeral
+		}
 		return config.Event{
 			Event:   config.EventPairingSucceeded,
 			Actor:   actor.Agent,
 			Account: actor.Account,
 			Peer:    &config.PeerRef{Fingerprint: peer.Fingerprint, Alias: displayPeerAlias(peer)},
+			Detail:  detail,
 		}, true
 	}
 

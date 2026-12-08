@@ -120,6 +120,41 @@ func TestConnectEventSucceeded(t *testing.T) {
 	}
 }
 
+// TestConnectEventSucceededEphemeral checks that a successful Connect with a
+// peer that declared itself ephemeral carries the detail "ephemeral" and the
+// same record as a persisted peer otherwise.
+func TestConnectEventSucceededEphemeral(t *testing.T) {
+	actor := config.Actor{Account: "alice", Agent: "api-worker@hostA"}
+
+	tests := []struct {
+		name      string
+		ephemeral bool
+		want      string
+	}{
+		{name: "declared", ephemeral: true, want: "ephemeral"},
+		{name: "not declared", ephemeral: false, want: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			peer := pairing.Peer{Alias: "hostB", Ephemeral: tt.ephemeral}
+			e, ok := connectEvent(actor, "198.51.100.4:17443", peer, nil)
+			if !ok {
+				t.Fatal("connectEvent(success) = not auditable, want auditable")
+			}
+			if e.Event != config.EventPairingSucceeded {
+				t.Fatalf("Event = %v, want pairing_succeeded", e.Event)
+			}
+			if e.Detail != tt.want {
+				t.Fatalf("Detail = %q, want %q", e.Detail, tt.want)
+			}
+			if e.Peer == nil || e.Peer.Alias != "hostB" {
+				t.Fatalf("Peer = %+v, want the peer's alias %q", e.Peer, "hostB")
+			}
+		})
+	}
+}
+
 // TestConnectEventFailures checks that every failure after dialing yields a
 // pairing_failed record with the matching reason text.
 func TestConnectEventFailures(t *testing.T) {

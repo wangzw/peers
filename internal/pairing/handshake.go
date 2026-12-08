@@ -173,7 +173,7 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 
 	advertised := advertisedFromPB(challenge.GetAdvertisedAddresses())
 	entry := p.dialerEntry(acceptorFP, acceptorPub, challenge.GetResponderAlias(), dialAddr, advertised, challenge.GetEphemeral())
-	replaced, err := p.peers.put(entry)
+	committed, replaced, err := p.peers.putCommitted(entry)
 	if err != nil {
 		return closeAndFail(conn, err)
 	}
@@ -187,7 +187,7 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 	if entry.refused {
 		auditAddressListRefused(p.settings, p.clock.Now(), acceptorFP, displayAliasFor(acceptorFP, entry.alias))
 	}
-	return p.peerView(acceptorFP), nil
+	return committed.toPeer(), nil
 }
 
 // heldCards returns the cards this Broker holds for dialAddr when the card
@@ -472,11 +472,6 @@ func closeAndFail(conn PairConn, err error) (Peer, error) {
 func closeWithError(conn PairConn, err error) error {
 	_ = conn.Close()
 	return err
-}
-
-func (p *Pairing) peerView(fp Fingerprint) Peer {
-	entry, _ := p.peers.get(fp)
-	return entry.toPeer()
 }
 
 // displayAliasFor returns the alias a peer is shown under: its normalized

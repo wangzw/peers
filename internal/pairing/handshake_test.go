@@ -678,6 +678,40 @@ func TestHandshakeEphemeralDeclarationCommitted(t *testing.T) {
 	}
 }
 
+// TestConnectReturnsCommittedPeerWhenUnpairedBeforeReturn checks that the peer an
+// initiator returns carries the committed entry's values even when the entry is
+// removed between the commit and the return, rather than a fresh lookup that
+// would miss it.
+func TestConnectReturnsCommittedPeerWhenUnpairedBeforeReturn(t *testing.T) {
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.alias = "alpha"
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	accS.ephemeral = true
+	initTr := &hsTransport{}
+	initP := hsNewPairing(t, initS, initTr, clk)
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	var unpairErr error
+	initP.peers.afterPut = func(fp Fingerprint) {
+		unpairErr = initP.Unpair(fp)
+	}
+
+	peer, _, _ := hsPairRecording(t, initP, accP, initTr)
+	if unpairErr != nil {
+		t.Fatalf("Unpair between commit and return: %v", unpairErr)
+	}
+	fp := accP.identity.fingerprint()
+	if initP.IsPeer(fp) {
+		t.Fatal("the initiator entry survived the Unpair between commit and return")
+	}
+	if peer.Fingerprint != fp || peer.Alias != "beta" || !peer.Ephemeral {
+		t.Fatalf("connected peer = %+v, want the committed entry (fingerprint %s, alias beta, ephemeral)", peer, fingerprintHex(fp))
+	}
+}
+
 // TestHandshakeAbsentEphemeralField checks that a frame without the declaration,
 // as a 0.9.0 peer sends, commits a non-ephemeral entry on the side that reads it.
 func TestHandshakeAbsentEphemeralField(t *testing.T) {

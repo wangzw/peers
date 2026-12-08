@@ -111,6 +111,10 @@ type peerTable struct {
 	// afterRemove is nil in production; tests set it to interleave an update
 	// between a removal and the link-drop decision that follows it.
 	afterRemove func()
+	// afterPut is nil in production; tests set it to interleave a removal
+	// between an initiator's commit and the return that reads the committed
+	// entry.
+	afterPut func(fp Fingerprint)
 }
 
 // loadPeerTable reads path; a missing file is an empty table, and a malformed
@@ -177,15 +181,27 @@ func (t *peerTable) role(fp Fingerprint) Role {
 // without the dormant local_alias and retired_aliases fields: they belong to
 // the entry they were read with.
 func (t *peerTable) put(e peerEntry) (replaced bool, err error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.putLocked(e)
+	_, replaced, err = t.putCommitted(e)
+	return replaced, err
 }
 
-// putLocked requires t.mu to be held.
-func (t *peerTable) putLocked(e peerEntry) (replaced bool, err error) {
+// putCommitted is put but also returns the entry it committed, so a caller that
+// needs the committed values reads them from the same atomic commit rather than
+// a second lookup that a concurrent removal could miss.
+func (t *peerTable) putCommitted(e peerEntry) (committed peerEntry, replaced bool, err error) {
+	t.mu.Lock()
+	committed, replaced, err = t.putLocked(e)
+	t.mu.Unlock()
+	if err == nil && t.afterPut != nil {
+		t.afterPut(e.fingerprint)
+	}
+	return committed, replaced, err
+}
+
+// putLocked requires t.mu to be held. It returns the entry it committed.
+func (t *peerTable) putLocked(e peerEntry) (committed peerEntry, replaced bool, err error) {
 	if e.role != RoleDialer && e.role != RoleAcceptor {
-		return false, fmt.Errorf("%w: invalid role %d", ErrStore, e.role)
+		return peerEntry{}, false, fmt.Errorf("%w: invalid role %d", ErrStore, e.role)
 	}
 	e.alias = normalizeAlias(e.alias)
 
@@ -221,10 +237,10 @@ func (t *peerTable) putLocked(e peerEntry) (replaced bool, err error) {
 	entry := e.clone()
 	next[e.fingerprint] = &entry
 	if err := t.writeLocked(next); err != nil {
-		return replaced, err
+		return peerEntry{}, replaced, err
 	}
 	t.peers = next
-	return replaced, nil
+	return entry, replaced, nil
 }
 
 func (t *peerTable) remove(fp Fingerprint) (removed *peerEntry, existed bool, err error) {
