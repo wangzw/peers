@@ -3,16 +3,23 @@ package topic
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
+	"reflect"
+	"runtime"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/topic/topicpb"
+	"google.golang.org/protobuf/proto"
 )
 
 var _ Transport = (*fakeLink)(nil)
@@ -1084,4 +1091,2431 @@ func TestInboundFrameLimits(t *testing.T) {
 			t.Fatalf("a Delta at the limit was rejected: %s", logs)
 		}
 	})
+}
+
+// TestSendHappensUnderLock checks that every frame is handed to the transport
+// while the registry lock is held.
+func TestSendHappensUnderLock(t *testing.T) {
+	la := newFakeLink(t, fakeLinkFingerprint(1))
+	lb := newFakeLink(t, fakeLinkFingerprint(2))
+	ra, _ := newLinkRegistry(t, la)
+	rb, _ := newLinkRegistry(t, lb)
+
+	a := AgentID("a")
+	ra.AgentChanged(a, Member{Name: "api", Ref: "a10003", Status: "idle"})
+	if err := ra.Join(a, "t1"); err != nil {
+		t.Fatalf("join t1 for a: %v", err)
+	}
+	b := AgentID("b")
+	rb.AgentChanged(b, Member{Name: "web", Ref: "b10003", Status: "idle"})
+	if err := rb.Join(b, "t1"); err != nil {
+		t.Fatalf("join t1 for b: %v", err)
+	}
+
+	var sends atomic.Int64
+	la.setSendHook(func(link.Fingerprint, link.Frame) {
+		sends.Add(1)
+		if ra.mu.TryLock() {
+			ra.mu.Unlock()
+			t.Error("send called without holding the registry lock")
+		}
+	})
+
+	// The initial exchange covers onUp and the inbound TopicDigests path.
+	connect(la, lb, []byte("salt"))
+	flushAll(t, la, lb)
+
+	ra.AgentChanged(a, Member{Name: "api2", Ref: "a10003", Status: "busy", PrevName: "api"})
+	if err := ra.Join(a, "t2"); err != nil {
+		t.Fatalf("join t2 for a: %v", err)
+	}
+	if err := rb.Join(b, "t2"); err != nil {
+		t.Fatalf("join t2 for b: %v", err)
+	}
+	if err := ra.Leave(a, "t1"); err != nil {
+		t.Fatalf("leave t1 for a: %v", err)
+	}
+	if err := ra.Join(a, "t1"); err != nil {
+		t.Fatalf("rejoin t1 for a: %v", err)
+	}
+	ra.LeaveAll(a)
+	flushAll(t, la, lb)
+
+	if sends.Load() == 0 {
+		t.Fatal("no Send happened; the lock check never ran")
+	}
+}
+
+// TestCallbacksConcurrentWithOperations checks that link callbacks run
+// concurrently with local operations and queries without a data race.
+func TestCallbacksConcurrentWithOperations(t *testing.T) {
+	la := newFakeLink(t, fakeLinkFingerprint(1))
+	lb := newFakeLink(t, fakeLinkFingerprint(2))
+	ra, _ := newLinkRegistry(t, la)
+	rb, _ := newLinkRegistry(t, lb)
+
+	agentsA := concSeedSide(t, ra, "a")
+	concSeedSide(t, rb, "b")
+	connect(la, lb, []byte("salt-0"))
+	flushAll(t, la, lb)
+
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			rng := rand.New(rand.NewPCG(uint64(w)+1, 7))
+			owned := concOwned(agentsA, w)
+			for i := 0; i < 200; i++ {
+				concRandomOp(rng, ra, owned)
+			}
+		}(w)
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 30; i++ {
+			disconnect(la, lb)
+			connect(la, lb, []byte(fmt.Sprintf("salt-%d", i+1)))
+		}
+	}()
+
+	for q := 0; q < 2; q++ {
+		wg.Add(1)
+		go func(q int) {
+			defer wg.Done()
+			local := agentsA[q%len(agentsA)].id
+			other := AgentRef{ID: agentsA[(q+1)%len(agentsA)].id}
+			remote := AgentRef{Peer: lb.self, Ref: "b00000"}
+			for i := 0; i < 3000; i++ {
+				ra.TopicsOf(local)
+				ra.Visible(local, other)
+				ra.Visible(local, remote)
+				ra.VisibleAgents(local)
+				ra.RemoteMembers(lb.self)
+			}
+		}(q)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		t.Fatalf("concurrent operations did not finish within %s:\n%s", eventTimeout, buf[:n])
+	}
+
+	flushAll(t, la, lb)
+}
+
+// TestConvergence checks that random concurrent operations converge both sides'
+// remote views, with and without reconnecting.
+func TestConvergence(t *testing.T) {
+	for seed := int64(1); seed <= 5; seed++ {
+		seed := seed
+		t.Run(fmt.Sprintf("seed%d", seed), func(t *testing.T) {
+			t.Logf("seed %d", seed)
+			t.Run("steady", func(t *testing.T) {
+				concRunConvergence(t, seed, false)
+			})
+			t.Run("reconnect", func(t *testing.T) {
+				concRunConvergence(t, seed, true)
+			})
+		})
+	}
+}
+
+// TestOldConnectionFramesDoNotPolluteNewLink checks that frames queued under an
+// old connection do not survive a rebuild.
+func TestOldConnectionFramesDoNotPolluteNewLink(t *testing.T) {
+	la := newFakeLink(t, fakeLinkFingerprint(1))
+	lb := newFakeLink(t, fakeLinkFingerprint(2))
+	ra, _ := newLinkRegistry(t, la)
+	rb, _ := newLinkRegistry(t, lb)
+
+	agentsA := concSeedSide(t, ra, "a")
+	concSeedSide(t, rb, "b")
+
+	release := make(chan struct{})
+	started := make(chan struct{})
+	var once sync.Once
+
+	lb.mu.Lock()
+	orig := lb.handlers[link.FrameKind(topicpb.KindTopicDigests)]
+	lb.mu.Unlock()
+	if orig == nil {
+		t.Fatal("fake link has no TopicDigests handler after New")
+	}
+	blocking := func(peer link.Fingerprint, f link.Frame) {
+		once.Do(func() {
+			close(started)
+			<-release
+		})
+		orig(peer, f)
+	}
+	lb.mu.Lock()
+	lb.handlers[link.FrameKind(topicpb.KindTopicDigests)] = blocking
+	lb.mu.Unlock()
+
+	connect(la, lb, []byte("old-salt"))
+	select {
+	case <-started:
+	case <-time.After(eventTimeout):
+		t.Fatal("the first frame never reached B's handler")
+	}
+
+	// Change A while B's scheduler is stuck on the old connection's first frame.
+	// Every frame these produce is queued at B under the old generation.
+	for i := 0; i < 5; i++ {
+		ag := agentsA[i%len(agentsA)]
+		ra.AgentChanged(ag.id, Member{Name: fmt.Sprintf("%s-new%d", ag.base, i), Ref: ag.ref, Status: "busy", PrevName: ag.base})
+		_ = ra.Join(ag.id, fmt.Sprintf("t%d", (i+1)%5))
+		_ = ra.Leave(ag.id, fmt.Sprintf("t%d", i%5))
+	}
+
+	disconnect(la, lb)
+	connect(la, lb, []byte("new-salt"))
+	close(release)
+	flushAll(t, la, lb)
+
+	concAssertConverged(t, ra, rb, lb.self)
+	concAssertConverged(t, rb, ra, la.self)
+}
+
+// TestRetentionConcurrentWithOperations checks that the retained roster written
+// by link establishment and teardown and by DiscardRetained is read and written
+// concurrently without a data race.
+func TestRetentionConcurrentWithOperations(t *testing.T) {
+	la := newFakeLink(t, fakeLinkFingerprint(1))
+	lb := newFakeLink(t, fakeLinkFingerprint(2))
+	ra, _ := newRetainRegistry(t, la)
+	rb, _ := newRetainRegistry(t, lb)
+
+	agentsA := concSeedSide(t, ra, "a")
+	concSeedSide(t, rb, "b")
+	connect(la, lb, []byte("salt-0"))
+	flushAll(t, la, lb)
+
+	var wg sync.WaitGroup
+	for w := 0; w < 2; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			rng := rand.New(rand.NewPCG(uint64(w)+1, 7))
+			owned := concOwned(agentsA, w)
+			for i := 0; i < 150; i++ {
+				concRandomOp(rng, ra, owned)
+			}
+		}(w)
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			disconnect(la, lb)
+			connect(la, lb, []byte(fmt.Sprintf("salt-%d", i+1)))
+		}
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			ra.DiscardRetained(lb.self)
+		}
+	}()
+
+	for q := 0; q < 2; q++ {
+		wg.Add(1)
+		go func(q int) {
+			defer wg.Done()
+			local := agentsA[q%len(agentsA)].id
+			remote := AgentRef{Peer: lb.self, Ref: "b00000"}
+			for i := 0; i < 2000; i++ {
+				ra.TopicsOf(local)
+				ra.Visible(local, remote)
+				ra.VisibleAgents(local)
+				ra.RemoteMembers(lb.self)
+			}
+		}(q)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		t.Fatalf("concurrent operations did not finish within %s:\n%s", eventTimeout, buf[:n])
+	}
+
+	flushAll(t, la, lb)
+
+	concAssertConverged(t, ra, rb, lb.self)
+	concAssertConverged(t, rb, ra, la.self)
+}
+
+// TestRosterReadyConcurrentWithOperations checks that RosterReady is safe to
+// call while links come up and down and frames are handled, and that no channel
+// is closed twice.
+func TestRosterReadyConcurrentWithOperations(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			la := newFakeLink(t, fakeLinkFingerprint(1))
+			lb := newFakeLink(t, fakeLinkFingerprint(2))
+			ra := newReadyRegistry(t, la, retain)
+			rb := newReadyRegistry(t, lb, retain)
+
+			concSeedSide(t, ra, "a")
+			concSeedSide(t, rb, "b")
+			connect(la, lb, []byte("salt-0"))
+			flushAll(t, la, lb)
+
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := 0; i < 20; i++ {
+					disconnect(la, lb)
+					connect(la, lb, []byte(fmt.Sprintf("salt-%d", i+1)))
+				}
+			}()
+
+			for q := 0; q < 2; q++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for i := 0; i < 2000; i++ {
+						if ch := ra.RosterReady(lb.self); ch != nil {
+							select {
+							case <-ch:
+							default:
+							}
+						}
+					}
+				}()
+			}
+
+			done := make(chan struct{})
+			go func() {
+				wg.Wait()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(eventTimeout):
+				buf := make([]byte, 1<<20)
+				n := runtime.Stack(buf, true)
+				t.Fatalf("concurrent operations did not finish within %s:\n%s", eventTimeout, buf[:n])
+			}
+
+			flushAll(t, la, lb)
+			mustReadyClosed(t, ra.RosterReady(lb.self), "the last link's channel after its exchange")
+		})
+	}
+}
+
+type concAgent struct {
+	id   AgentID
+	ref  string
+	base string
+}
+
+func concSeedSide(t *testing.T, r *Registry, prefix string) []concAgent {
+	t.Helper()
+	agents := make([]concAgent, 6)
+	for i := range agents {
+		agents[i] = concAgent{
+			id:   AgentID(fmt.Sprintf("%s%d", prefix, i)),
+			ref:  fmt.Sprintf("%s%05x", prefix, i),
+			base: fmt.Sprintf("%s-name%d", prefix, i),
+		}
+		r.AgentChanged(agents[i].id, Member{Name: agents[i].base, Ref: agents[i].ref, Status: "idle"})
+		if err := r.Join(agents[i].id, fmt.Sprintf("t%d", i%5)); err != nil {
+			t.Fatalf("seed join t%d for %s: %v", i%5, agents[i].id, err)
+		}
+	}
+	return agents
+}
+
+// It splits agents round-robin over four workers so no two workers drive one
+// agent's lifecycle.
+func concOwned(agents []concAgent, w int) []concAgent {
+	out := make([]concAgent, 0, len(agents)/4+1)
+	for i := w; i < len(agents); i += 4 {
+		out = append(out, agents[i])
+	}
+	return out
+}
+
+var concStatuses = []string{"idle", "busy", "waiting", "shell"}
+
+// Errors are ignored on purpose: each agent belongs to one worker and the names
+// are valid.
+func concRandomOp(rng *rand.Rand, r *Registry, agents []concAgent) {
+	ag := agents[rng.IntN(len(agents))]
+	switch rng.IntN(4) {
+	case 0:
+		_ = r.Join(ag.id, fmt.Sprintf("t%d", rng.IntN(5)))
+	case 1:
+		_ = r.Leave(ag.id, fmt.Sprintf("t%d", rng.IntN(5)))
+	case 2:
+		name := ag.base
+		if rng.IntN(2) == 0 {
+			name = fmt.Sprintf("%s-v%d", ag.base, rng.IntN(1000))
+		}
+		prev := ""
+		if rng.IntN(2) == 0 {
+			prev = fmt.Sprintf("%s-old%d", ag.base, rng.IntN(3))
+		}
+		r.AgentChanged(ag.id, Member{Name: name, Ref: ag.ref, Status: concStatuses[rng.IntN(len(concStatuses))], PrevName: prev})
+	case 3:
+		r.LeaveAll(ag.id)
+		r.AgentChanged(ag.id, Member{Name: ag.base, Ref: ag.ref, Status: concStatuses[rng.IntN(len(concStatuses))]})
+	}
+}
+
+func concRunConvergence(t *testing.T, seed int64, reconnecting bool) {
+	t.Helper()
+	la := newFakeLink(t, fakeLinkFingerprint(1))
+	lb := newFakeLink(t, fakeLinkFingerprint(2))
+	ra, _ := newLinkRegistry(t, la)
+	rb, _ := newLinkRegistry(t, lb)
+
+	agentsA := concSeedSide(t, ra, "a")
+	agentsB := concSeedSide(t, rb, "b")
+	connect(la, lb, []byte(fmt.Sprintf("seed-%d", seed)))
+	flushAll(t, la, lb)
+
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			rng := rand.New(rand.NewPCG(uint64(seed), uint64(w)+1))
+			owned := concOwned(agentsA, w)
+			for i := 0; i < 150; i++ {
+				concRandomOp(rng, ra, owned)
+			}
+		}(w)
+
+		wg.Add(1)
+		go func(w int) {
+			defer wg.Done()
+			rng := rand.New(rand.NewPCG(uint64(seed), uint64(w)+100))
+			owned := concOwned(agentsB, w)
+			for i := 0; i < 150; i++ {
+				concRandomOp(rng, rb, owned)
+			}
+		}(w)
+	}
+
+	if reconnecting {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 10; i++ {
+				disconnect(la, lb)
+				connect(la, lb, []byte(fmt.Sprintf("seed-%d-re%d", seed, i)))
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	// Leave a known shared membership behind so the convergence check cannot
+	// pass on two empty views. Every agent still exists: the leave-all case
+	// reintroduces its agent in the same operation.
+	ra.AgentChanged(agentsA[0].id, Member{Name: agentsA[0].base, Ref: agentsA[0].ref, Status: "idle"})
+	rb.AgentChanged(agentsB[0].id, Member{Name: agentsB[0].base, Ref: agentsB[0].ref, Status: "idle"})
+	_ = ra.Join(agentsA[0].id, "t0")
+	_ = rb.Join(agentsB[0].id, "t0")
+
+	// The last reconnect iteration leaves the link up; drain the queues that
+	// the final exchange produced.
+	flushAll(t, la, lb)
+
+	concAssertConverged(t, ra, rb, lb.self)
+	concAssertConverged(t, rb, ra, la.self)
+}
+
+func concAssertConverged(t *testing.T, viewer, peer *Registry, peerFP link.Fingerprint) {
+	t.Helper()
+
+	if got, want := viewer.RemoteMembers(peerFP), concExpectedRemoteMembers(t, viewer, peer); !slices.Equal(got, want) {
+		t.Fatalf("RemoteMembers(%x) = %+v, want %+v", peerFP, got, want)
+	}
+
+	viewer.mu.RLock()
+	ids := make([]AgentID, 0, len(viewer.local.agents))
+	for id := range viewer.local.agents {
+		ids = append(ids, id)
+	}
+	viewer.mu.RUnlock()
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	for _, id := range ids {
+		all := viewer.VisibleAgents(id)
+		got := make([]VisibleAgent, 0, len(all))
+		for _, v := range all {
+			if v.Agent.Peer != (link.Fingerprint{}) {
+				got = append(got, v)
+			}
+		}
+		want := concExpectedVisibleRemote(t, viewer, peer, id, peerFP)
+		if !concEqualVisible(got, want) {
+			t.Fatalf("VisibleAgents(%q) remote = %+v, want %+v", id, got, want)
+		}
+	}
+}
+
+func concExpectedRemoteMembers(t *testing.T, viewer, peer *Registry) []Member {
+	t.Helper()
+
+	viewer.mu.RLock()
+	shared := viewer.local.topicNames()
+	viewer.mu.RUnlock()
+
+	peer.mu.RLock()
+	defer peer.mu.RUnlock()
+
+	first := map[string]Member{}
+	for _, name := range shared {
+		for id := range peer.local.topics[name] {
+			a := peer.local.agents[id]
+			if a == nil || a.info.Ref == "" {
+				continue
+			}
+			if _, ok := first[a.info.Ref]; !ok {
+				first[a.info.Ref] = a.info
+			}
+		}
+	}
+
+	out := make([]Member, 0, len(first))
+	for _, m := range first {
+		out = append(out, m)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Ref < out[j].Ref })
+	return out
+}
+
+func concExpectedVisibleRemote(t *testing.T, viewer, peer *Registry, local AgentID, peerFP link.Fingerprint) []VisibleAgent {
+	t.Helper()
+
+	viewer.mu.RLock()
+	var localTopics []string
+	if a := viewer.local.agents[local]; a != nil {
+		localTopics = querySortedTopics(a.topics)
+	}
+	viewer.mu.RUnlock()
+
+	peer.mu.RLock()
+	defer peer.mu.RUnlock()
+
+	ids := make([]AgentID, 0, len(peer.local.agents))
+	for id := range peer.local.agents {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	out := make([]VisibleAgent, 0)
+	for _, id := range ids {
+		a := peer.local.agents[id]
+		if a.info.Ref == "" {
+			continue
+		}
+		shared := concIntersect(localTopics, querySortedTopics(a.topics))
+		if len(shared) == 0 {
+			continue
+		}
+		out = append(out, VisibleAgent{
+			Agent:  AgentRef{Peer: peerFP, Ref: a.info.Ref},
+			Member: a.info,
+			Shared: shared,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Agent.Ref < out[j].Agent.Ref })
+	return out
+}
+
+func concIntersect(a, b []string) []string {
+	var out []string
+	for i, j := 0, 0; i < len(a) && j < len(b); {
+		switch {
+		case a[i] < b[j]:
+			i++
+		case a[i] > b[j]:
+			j++
+		default:
+			out = append(out, a[i])
+			i++
+			j++
+		}
+	}
+	return out
+}
+
+func concEqualVisible(a, b []VisibleAgent) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Agent != b[i].Agent || a[i].Member != b[i].Member || !slices.Equal(a[i].Shared, b[i].Shared) {
+			return false
+		}
+	}
+	return true
+}
+
+// TestEchoedDigestsRevealNothing checks that a peer echoing this Broker's own
+// TopicDigests back enters no intersection and cannot forge a roster under them.
+func TestEchoedDigestsRevealNothing(t *testing.T) {
+	self := fakeLinkFingerprint(1)
+	peer := fakeLinkFingerprint(2)
+	fl := newFakeLink(t, self)
+	r, _ := newLinkRegistry(t, fl)
+	seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa"}, "secret-x", "shared-t")
+
+	salt := []byte(strings.Repeat("s", 64))
+	fl.up(peer, salt)
+	flushAll(t, fl)
+
+	frames := fl.sentFrames(peer)
+	if len(frames) != 1 || frames[0].Kind != topicpb.KindTopicDigests {
+		t.Fatalf("on link up: got %d frames, want one TopicDigests", len(frames))
+	}
+	echo := decodeDigests(t, frames[0])
+	fl.clearSent(peer)
+
+	fl.inject(peer, topicpb.KindTopicDigests, echo)
+	flushAll(t, fl)
+
+	if got := fl.sentFrames(peer); len(got) != 0 {
+		t.Fatalf("echoed digests produced %d frames, want none; a Roster reveals the topic", len(got))
+	}
+
+	fl.inject(peer, topicpb.KindRoster, &topicpb.Roster{
+		Digest:  echo.Digests[0],
+		Members: []*topicpb.Member{{Name: "intruder", Ref: "bbbbbb"}},
+	})
+	flushAll(t, fl)
+	if got := r.RemoteMembers(peer); len(got) != 0 {
+		t.Fatalf("RemoteMembers = %+v, want none after the forged Roster", got)
+	}
+	for _, va := range r.VisibleAgents("a") {
+		if va.Agent.Peer == peer {
+			t.Fatalf("VisibleAgents includes a forged remote member: %+v", va)
+		}
+	}
+}
+
+var errFakeNotEstablished = errors.New("fakelink: link to peer is not established")
+
+// The link is marked down, matching link's bounded queue.
+var errFakeQueueFull = fmt.Errorf("%w: send queue full", errFakeNotEstablished)
+
+// It matches link's own sendQueueSize.
+const fakeSendQueueLimit = 1024
+
+type fakeEventKind uint8
+
+const (
+	fakeEventFrame fakeEventKind = iota
+	fakeEventUp
+	fakeEventDown
+)
+
+// A frame whose generation is older than the peer's current generation is
+// dropped, modelling a frame lost with a connection that has since closed.
+type fakeEvent struct {
+	kind  fakeEventKind
+	peer  link.Fingerprint
+	gen   uint64
+	frame link.Frame
+	salt  []byte
+}
+
+type fakePeer struct {
+	up   bool
+	gen  uint64
+	conn *fakeLink
+
+	stalled     bool
+	outstanding int
+	pending     []*fakePending
+	// pendingByKey indexes the latest pending frame of each key so a newer
+	// latest frame replaces it.
+	pendingByKey map[string]*fakePending
+}
+
+type fakePending struct {
+	key   string
+	frame link.Frame
+}
+
+type fakeFrame struct {
+	Kind    uint32
+	Payload []byte
+	Latest  bool
+	Key     string
+}
+
+// One scheduler goroutine per endpoint runs events in FIFO order, so callbacks
+// for one peer are serial and no frame is delivered after its onDown. Callbacks
+// run without the lock held, and Send only records and enqueues the frame.
+type fakeLink struct {
+	self link.Fingerprint
+
+	mu      sync.Mutex
+	cond    *sync.Cond
+	closed  bool
+	running bool
+	queue   []fakeEvent
+
+	peers    map[link.Fingerprint]*fakePeer
+	handlers map[link.FrameKind]func(peer link.Fingerprint, f link.Frame)
+	onUp     func(peer link.Fingerprint, salt []byte)
+	onDown   func(peer link.Fingerprint)
+	hook     func(peer link.Fingerprint, f link.Frame)
+	failSend map[link.Fingerprint]bool
+	sendErr  map[link.FrameKind]error
+	sent     map[link.Fingerprint][]fakeFrame
+}
+
+func newFakeLink(t *testing.T, self link.Fingerprint) *fakeLink {
+	t.Helper()
+	l := &fakeLink{
+		self:     self,
+		peers:    map[link.Fingerprint]*fakePeer{},
+		handlers: map[link.FrameKind]func(peer link.Fingerprint, f link.Frame){},
+		failSend: map[link.Fingerprint]bool{},
+		sendErr:  map[link.FrameKind]error{},
+		sent:     map[link.Fingerprint][]fakeFrame{},
+	}
+	l.cond = sync.NewCond(&l.mu)
+	go l.run()
+	t.Cleanup(l.stop)
+	return l
+}
+
+// It calls the test hook first without holding the lock, then returns
+// errFakeNotEstablished unless the link is established and not failing.
+func (l *fakeLink) Send(peer link.Fingerprint, f link.Frame) error {
+	_, err := l.send(peer, f, "")
+	return err
+}
+
+func (l *fakeLink) SendLatest(peer link.Fingerprint, f link.Frame) error {
+	_, err := l.send(peer, f, fmt.Sprintf("k:%d", f.Kind))
+	return err
+}
+
+// A stalled peer's queued frame with the same key is replaced in place.
+func (l *fakeLink) SendLatestKey(peer link.Fingerprint, key string, f link.Frame) (replaced bool, err error) {
+	return l.send(peer, f, key)
+}
+
+// A per-kind error installed by setSendError is returned instead of delivering;
+// while the peer is stalled the frame is queued, a same-key frame is replaced,
+// and a queue past its limit marks the link down.
+func (l *fakeLink) send(peer link.Fingerprint, f link.Frame, key string) (replaced bool, err error) {
+	l.mu.Lock()
+	hook := l.hook
+	l.mu.Unlock()
+	if hook != nil {
+		hook(peer, f)
+	}
+
+	payload := append([]byte(nil), f.Payload...)
+
+	l.mu.Lock()
+	st := l.peers[peer]
+	if st == nil || !st.up || l.failSend[peer] {
+		l.mu.Unlock()
+		return false, errFakeNotEstablished
+	}
+	if err := l.sendErr[link.FrameKind(f.Kind)]; err != nil {
+		l.mu.Unlock()
+		return false, err
+	}
+	l.sent[peer] = append(l.sent[peer], fakeFrame{Kind: uint32(f.Kind), Payload: payload, Latest: key != "", Key: key})
+
+	if st.stalled {
+		if key != "" {
+			if pf := st.pendingByKey[key]; pf != nil {
+				pf.frame = link.Frame{Kind: f.Kind, Payload: payload}
+				l.mu.Unlock()
+				return true, nil
+			}
+		}
+		limit := fakeSendQueueLimit
+		if st.outstanding >= limit {
+			l.downLocked(peer)
+			l.mu.Unlock()
+			return false, errFakeQueueFull
+		}
+		pf := &fakePending{key: key, frame: link.Frame{Kind: f.Kind, Payload: payload}}
+		st.outstanding++
+		st.pending = append(st.pending, pf)
+		if key != "" {
+			st.pendingByKey[key] = pf
+		}
+		l.mu.Unlock()
+		return false, nil
+	}
+	conn := st.conn
+	l.mu.Unlock()
+
+	if conn != nil {
+		conn.deliver(l.self, link.Frame{Kind: f.Kind, Payload: payload})
+	}
+	return false, nil
+}
+
+func (l *fakeLink) stall(peer link.Fingerprint) {
+	l.mu.Lock()
+	l.peerLocked(peer).stalled = true
+	l.mu.Unlock()
+}
+
+func (l *fakeLink) resume(peer link.Fingerprint) bool {
+	l.mu.Lock()
+	st := l.peers[peer]
+	if st == nil {
+		l.mu.Unlock()
+		return false
+	}
+	st.stalled = false
+	pending := st.pending
+	st.pending = nil
+	st.pendingByKey = map[string]*fakePending{}
+	st.outstanding = 0
+	conn := st.conn
+	up := st.up
+	l.mu.Unlock()
+
+	if conn != nil {
+		for _, pf := range pending {
+			conn.deliver(l.self, pf.frame)
+		}
+	}
+	return up
+}
+
+func (l *fakeLink) isUp(peer link.Fingerprint) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st := l.peers[peer]
+	return st != nil && st.up
+}
+
+func (l *fakeLink) HandleState(kind link.FrameKind, h func(peer link.Fingerprint, f link.Frame)) {
+	l.mu.Lock()
+	l.handlers[kind] = h
+	l.mu.Unlock()
+}
+
+func (l *fakeLink) Subscribe(onUp func(peer link.Fingerprint, salt []byte), onDown func(peer link.Fingerprint)) {
+	l.mu.Lock()
+	l.onUp, l.onDown = onUp, onDown
+	l.mu.Unlock()
+}
+
+// The frame carries the endpoint's current generation, so a send on a connection
+// that has since gone down is dropped.
+func (l *fakeLink) deliver(from link.Fingerprint, f link.Frame) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	st := l.peers[from]
+	if st == nil || !st.up {
+		return
+	}
+	l.queue = append(l.queue, fakeEvent{kind: fakeEventFrame, peer: from, gen: st.gen, frame: f})
+	l.cond.Broadcast()
+}
+
+func (l *fakeLink) up(peer link.Fingerprint, salt []byte) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.upLocked(peer, salt)
+}
+
+func (l *fakeLink) upLocked(peer link.Fingerprint, salt []byte) {
+	st := l.peerLocked(peer)
+	st.up = true
+	st.gen++
+	st.stalled = false
+	st.outstanding = 0
+	st.pending = nil
+	st.pendingByKey = map[string]*fakePending{}
+	l.queue = append(l.queue, fakeEvent{kind: fakeEventUp, peer: peer, gen: st.gen, salt: append([]byte(nil), salt...)})
+	l.cond.Broadcast()
+}
+
+func (l *fakeLink) down(peer link.Fingerprint) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.downLocked(peer)
+}
+
+func (l *fakeLink) downLocked(peer link.Fingerprint) {
+	st := l.peerLocked(peer)
+	st.up = false
+	st.gen++
+	st.stalled = false
+	st.outstanding = 0
+	st.pending = nil
+	st.pendingByKey = map[string]*fakePending{}
+	l.queue = append(l.queue, fakeEvent{kind: fakeEventDown, peer: peer, gen: st.gen})
+	l.cond.Broadcast()
+}
+
+func (l *fakeLink) inject(peer link.Fingerprint, kind uint32, msg proto.Message) {
+	b, err := proto.Marshal(msg)
+	if err != nil {
+		panic("fakelink: marshal injected frame: " + err.Error())
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var gen uint64
+	if st := l.peers[peer]; st != nil {
+		gen = st.gen
+	}
+	l.queue = append(l.queue, fakeEvent{
+		kind:  fakeEventFrame,
+		peer:  peer,
+		gen:   gen,
+		frame: link.Frame{Kind: link.FrameKind(kind), Payload: b},
+	})
+	l.cond.Broadcast()
+}
+
+func (l *fakeLink) sentFrames(peer link.Fingerprint) []fakeFrame {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	src := l.sent[peer]
+	out := make([]fakeFrame, len(src))
+	for i, f := range src {
+		out[i] = fakeFrame{Kind: f.Kind, Payload: append([]byte(nil), f.Payload...), Latest: f.Latest, Key: f.Key}
+	}
+	return out
+}
+
+func (l *fakeLink) clearSent(peer link.Fingerprint) {
+	l.mu.Lock()
+	delete(l.sent, peer)
+	l.mu.Unlock()
+}
+
+// The hook is called at the start of every send without the fakeLink's lock
+// held.
+func (l *fakeLink) setSendHook(hook func(peer link.Fingerprint, f link.Frame)) {
+	l.mu.Lock()
+	l.hook = hook
+	l.mu.Unlock()
+}
+
+func (l *fakeLink) setSendError(kind link.FrameKind, err error) {
+	l.mu.Lock()
+	if err == nil {
+		delete(l.sendErr, kind)
+	} else {
+		l.sendErr[kind] = err
+	}
+	l.mu.Unlock()
+}
+
+func (l *fakeLink) setFailSend(peer link.Fingerprint, fail bool) {
+	l.mu.Lock()
+	if fail {
+		l.failSend[peer] = true
+	} else {
+		delete(l.failSend, peer)
+	}
+	l.mu.Unlock()
+}
+
+func (l *fakeLink) run() {
+	for {
+		l.mu.Lock()
+		for !l.closed && len(l.queue) == 0 {
+			l.cond.Wait()
+		}
+		if l.closed {
+			l.mu.Unlock()
+			return
+		}
+		ev := l.queue[0]
+		l.queue[0] = fakeEvent{}
+		l.queue = l.queue[1:]
+		l.running = true
+
+		var stateHandler func(peer link.Fingerprint, f link.Frame)
+		var onUp func(peer link.Fingerprint, salt []byte)
+		var onDown func(peer link.Fingerprint)
+		var curGen uint64
+		if st := l.peers[ev.peer]; st != nil {
+			curGen = st.gen
+		}
+		switch ev.kind {
+		case fakeEventFrame:
+			stateHandler = l.handlers[ev.frame.Kind]
+		case fakeEventUp:
+			onUp = l.onUp
+		case fakeEventDown:
+			onDown = l.onDown
+		}
+		l.mu.Unlock()
+
+		switch ev.kind {
+		case fakeEventFrame:
+			if ev.gen >= curGen && stateHandler != nil {
+				stateHandler(ev.peer, ev.frame)
+			}
+		case fakeEventUp:
+			if onUp != nil {
+				onUp(ev.peer, ev.salt)
+			}
+		case fakeEventDown:
+			if onDown != nil {
+				onDown(ev.peer)
+			}
+		}
+
+		l.mu.Lock()
+		l.running = false
+		l.cond.Broadcast()
+		l.mu.Unlock()
+	}
+}
+
+func (l *fakeLink) stop() {
+	l.mu.Lock()
+	l.closed = true
+	l.cond.Broadcast()
+	l.mu.Unlock()
+}
+
+func (l *fakeLink) peerLocked(peer link.Fingerprint) *fakePeer {
+	st := l.peers[peer]
+	if st == nil {
+		st = &fakePeer{pendingByKey: map[string]*fakePending{}}
+		l.peers[peer] = st
+	}
+	return st
+}
+
+// Both onUp events are queued before either endpoint can send, so no frame is
+// forwarded before the receiver knows the link is up.
+func connect(a, b *fakeLink, salt []byte) {
+	a.mu.Lock()
+	b.mu.Lock()
+	a.peerLocked(b.self).conn = b
+	b.peerLocked(a.self).conn = a
+	a.upLocked(b.self, salt)
+	b.upLocked(a.self, salt)
+	b.mu.Unlock()
+	a.mu.Unlock()
+}
+
+func disconnect(a, b *fakeLink) {
+	a.mu.Lock()
+	b.mu.Lock()
+	if st := a.peers[b.self]; st != nil && st.conn == b {
+		st.conn = nil
+	}
+	if st := b.peers[a.self]; st != nil && st.conn == a {
+		st.conn = nil
+	}
+	a.downLocked(b.self)
+	b.downLocked(a.self)
+	b.mu.Unlock()
+	a.mu.Unlock()
+}
+
+// flushAll waits until every fakeLink has an empty queue and an idle scheduler,
+// confirming quiescence with all their locks held so no forwarded frame is
+// missed. A timer after eventTimeout only wakes the waiters so a stuck drain
+// fails rather than hangs.
+func flushAll(t *testing.T, ls ...*fakeLink) {
+	t.Helper()
+	deadline := time.Now().Add(eventTimeout)
+	timer := time.AfterFunc(eventTimeout, func() {
+		for _, l := range ls {
+			l.mu.Lock()
+			l.cond.Broadcast()
+			l.mu.Unlock()
+		}
+	})
+	defer timer.Stop()
+
+	for {
+		for _, l := range ls {
+			if !l.waitIdle(deadline) {
+				t.Fatalf("fakelink: queues did not drain within %s", eventTimeout)
+			}
+		}
+		if allIdle(ls) {
+			return
+		}
+	}
+}
+
+// Holding all the links' locks before reading any of them keeps a frame
+// forwarded by one link from being missed on one already checked.
+func allIdle(ls []*fakeLink) bool {
+	for _, l := range ls {
+		l.mu.Lock()
+	}
+	defer func() {
+		for i := len(ls) - 1; i >= 0; i-- {
+			ls[i].mu.Unlock()
+		}
+	}()
+	for _, l := range ls {
+		if len(l.queue) > 0 || l.running {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *fakeLink) waitIdle(deadline time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for len(l.queue) > 0 || l.running {
+		if !time.Now().Before(deadline) {
+			return false
+		}
+		l.cond.Wait()
+	}
+	return true
+}
+
+func fakeLinkFingerprint(b byte) link.Fingerprint {
+	var fp link.Fingerprint
+	fp[len(fp)-1] = b
+	return fp
+}
+
+func decodeDigests(t *testing.T, f fakeFrame) *topicpb.TopicDigests {
+	t.Helper()
+	m := &topicpb.TopicDigests{}
+	if err := proto.Unmarshal(f.Payload, m); err != nil {
+		t.Fatalf("fakelink: decoding TopicDigests frame: %v", err)
+	}
+	return m
+}
+
+func decodeRoster(t *testing.T, f fakeFrame) *topicpb.Roster {
+	t.Helper()
+	m := &topicpb.Roster{}
+	if err := proto.Unmarshal(f.Payload, m); err != nil {
+		t.Fatalf("fakelink: decoding Roster frame: %v", err)
+	}
+	return m
+}
+
+func decodeDelta(t *testing.T, f fakeFrame) *topicpb.RosterDelta {
+	t.Helper()
+	m := &topicpb.RosterDelta{}
+	if err := proto.Unmarshal(f.Payload, m); err != nil {
+		t.Fatalf("fakelink: decoding RosterDelta frame: %v", err)
+	}
+	return m
+}
+
+// TestFakeLinkDeliversInOrder checks that frames sent to a connected endpoint are
+// delivered in order.
+func TestFakeLinkDeliversInOrder(t *testing.T) {
+	a := newFakeLink(t, fakeLinkFingerprint(1))
+	b := newFakeLink(t, fakeLinkFingerprint(2))
+
+	var mu sync.Mutex
+	var got []byte
+	kind := link.FrameKind(topicpb.KindTopicDigests)
+	b.HandleState(kind, func(_ link.Fingerprint, f link.Frame) {
+		mu.Lock()
+		got = append(got, f.Payload[0])
+		mu.Unlock()
+	})
+
+	connect(a, b, []byte("salt"))
+	flushAll(t, a, b)
+
+	const n = 100
+	for i := 0; i < n; i++ {
+		if err := a.Send(b.self, link.Frame{Kind: kind, Payload: []byte{byte(i)}}); err != nil {
+			t.Fatalf("Send frame %d: %v", i, err)
+		}
+	}
+	flushAll(t, a, b)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != n {
+		t.Fatalf("received %d frames, want %d", len(got), n)
+	}
+	for i, payload := range got {
+		if payload != byte(i) {
+			t.Fatalf("frame %d has payload %d, want %d", i, payload, i)
+		}
+	}
+}
+
+// TestFakeLinkSendFailsWhenDown checks that a send before connecting and after
+// disconnecting fails and records no frame.
+func TestFakeLinkSendFailsWhenDown(t *testing.T) {
+	a := newFakeLink(t, fakeLinkFingerprint(1))
+	b := newFakeLink(t, fakeLinkFingerprint(2))
+	frame := link.Frame{Kind: link.FrameKind(topicpb.KindRoster), Payload: []byte{1}}
+
+	if err := a.Send(b.self, frame); !errors.Is(err, errFakeNotEstablished) {
+		t.Fatalf("Send before connect: err = %v, want %v", err, errFakeNotEstablished)
+	}
+	if got := a.sentFrames(b.self); len(got) != 0 {
+		t.Fatalf("Send before connect recorded %d frames, want 0", len(got))
+	}
+
+	connect(a, b, []byte("salt"))
+	flushAll(t, a, b)
+	disconnect(a, b)
+	flushAll(t, a, b)
+
+	if err := a.Send(b.self, frame); !errors.Is(err, errFakeNotEstablished) {
+		t.Fatalf("Send after disconnect: err = %v, want %v", err, errFakeNotEstablished)
+	}
+	if got := a.sentFrames(b.self); len(got) != 0 {
+		t.Fatalf("Send after disconnect recorded %d frames, want 0", len(got))
+	}
+}
+
+// TestFakeLinkDropsFramesOfOldGeneration checks that frames queued under an old
+// connection are dropped after the link is rebuilt.
+func TestFakeLinkDropsFramesOfOldGeneration(t *testing.T) {
+	a := newFakeLink(t, fakeLinkFingerprint(1))
+	b := newFakeLink(t, fakeLinkFingerprint(2))
+	kind := link.FrameKind(topicpb.KindRoster)
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var got []byte
+	var events []string
+
+	b.HandleState(kind, func(_ link.Fingerprint, f link.Frame) {
+		mu.Lock()
+		got = append(got, f.Payload[0])
+		events = append(events, "frame")
+		first := len(got) == 1
+		mu.Unlock()
+		if first {
+			close(started)
+			<-release
+		}
+	})
+	b.Subscribe(
+		func(link.Fingerprint, []byte) {
+			mu.Lock()
+			events = append(events, "up")
+			mu.Unlock()
+		},
+		func(link.Fingerprint) {
+			mu.Lock()
+			events = append(events, "down")
+			mu.Unlock()
+		},
+	)
+
+	connect(a, b, []byte("salt-1"))
+	flushAll(t, a, b)
+
+	if err := a.Send(b.self, link.Frame{Kind: kind, Payload: []byte{1}}); err != nil {
+		t.Fatalf("Send first frame: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(eventTimeout):
+		t.Fatalf("first frame was not delivered within %s", eventTimeout)
+	}
+
+	if err := a.Send(b.self, link.Frame{Kind: kind, Payload: []byte{2}}); err != nil {
+		t.Fatalf("Send second frame: %v", err)
+	}
+	if err := a.Send(b.self, link.Frame{Kind: kind, Payload: []byte{3}}); err != nil {
+		t.Fatalf("Send third frame: %v", err)
+	}
+
+	disconnect(a, b)
+	connect(a, b, []byte("salt-2"))
+	close(release)
+	flushAll(t, a, b)
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0] != 1 {
+		t.Fatalf("received frames %v, want only the first frame", got)
+	}
+	want := []string{"up", "frame", "down", "up"}
+	if len(events) != len(want) {
+		t.Fatalf("callback events %v, want %v", events, want)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Fatalf("callback events %v, want %v", events, want)
+		}
+	}
+}
+
+// TestFakeLinkFlushWaits checks that flushAll waits for every handler to run.
+func TestFakeLinkFlushWaits(t *testing.T) {
+	a := newFakeLink(t, fakeLinkFingerprint(1))
+	b := newFakeLink(t, fakeLinkFingerprint(2))
+	kind := link.FrameKind(topicpb.KindRosterDelta)
+
+	var count atomic.Int32
+	b.HandleState(kind, func(link.Fingerprint, link.Frame) {
+		count.Add(1)
+	})
+
+	connect(a, b, []byte("salt"))
+	flushAll(t, a, b)
+
+	const n = 25
+	for i := 0; i < n; i++ {
+		if err := a.Send(b.self, link.Frame{Kind: kind, Payload: []byte{byte(i)}}); err != nil {
+			t.Fatalf("Send frame %d: %v", i, err)
+		}
+	}
+	flushAll(t, a, b)
+
+	if got := count.Load(); got != n {
+		t.Fatalf("handler ran %d times, want %d", got, n)
+	}
+}
+
+// TestFakeLinkFlushWaitsForForwardedFrame checks that flushAll does not return
+// while a frame forwarded during the pass is still queued.
+func TestFakeLinkFlushWaitsForForwardedFrame(t *testing.T) {
+	kind := link.FrameKind(topicpb.KindTopicDigests)
+
+	for iter := 0; iter < 20; iter++ {
+		a := newFakeLink(t, fakeLinkFingerprint(1))
+		b := newFakeLink(t, fakeLinkFingerprint(2))
+
+		var count atomic.Int32
+		a.HandleState(kind, func(link.Fingerprint, link.Frame) {
+			count.Add(1)
+		})
+		b.HandleState(kind, func(link.Fingerprint, link.Frame) {
+			if err := b.Send(a.self, link.Frame{Kind: kind, Payload: []byte{9}}); err != nil {
+				t.Errorf("iteration %d: b.Send: %v", iter, err)
+			}
+		})
+
+		connect(a, b, []byte("salt"))
+		flushAll(t, a, b)
+
+		if err := a.Send(b.self, link.Frame{Kind: kind, Payload: []byte{1}}); err != nil {
+			t.Fatalf("iteration %d: a.Send: %v", iter, err)
+		}
+		flushAll(t, a, b)
+
+		if got := count.Load(); got != 1 {
+			t.Fatalf("iteration %d: flushAll returned before the forwarded frame was delivered, got %d", iter, got)
+		}
+	}
+}
+
+func linkedRosterTest(t *testing.T, topics ...string) (*fakeLink, *Registry, *syncBuffer, [32]byte) {
+	t.Helper()
+	p := fakeLinkFingerprint(2)
+	salt := []byte("salt")
+	fl := newFakeLink(t, fakeLinkFingerprint(1))
+	r, buf := newLinkRegistry(t, fl)
+	seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa"}, topics...)
+
+	fl.up(p, salt)
+	flushAll(t, fl)
+	digests := make([][32]byte, len(topics))
+	for i, name := range topics {
+		digests[i] = digest(salt, p, name)
+	}
+	fl.inject(p, topicpb.KindTopicDigests, digestsMsg(digests))
+	flushAll(t, fl)
+	return fl, r, buf, p
+}
+
+func rosterMembersOf(n int) []*topicpb.Member {
+	out := make([]*topicpb.Member, n)
+	for i := range out {
+		out[i] = &topicpb.Member{Name: fmt.Sprintf("m%d", i), Ref: fmt.Sprintf("%06x", i)}
+	}
+	return out
+}
+
+// TestRosterDeltaCumulativeLimit checks that a second frame adding another 4096
+// entries under the same digest is dropped whole.
+func TestRosterDeltaCumulativeLimit(t *testing.T) {
+	const limit = 4096
+	fl, r, buf, p := linkedRosterTest(t, "t1")
+	d := digest([]byte("salt"), p, "t1")
+
+	fl.inject(p, topicpb.KindRosterDelta, deltaMsg(d, memberList(rosterMembersOf(limit)), nil, nil))
+	flushAll(t, fl)
+	if got := rosterEntryCount(r, p); got != limit {
+		t.Fatalf("after the first delta: %d entries, want %d", got, limit)
+	}
+
+	second := rosterMembersOf(limit)
+	for i := range second {
+		second[i].Ref = fmt.Sprintf("%06x", limit+i)
+	}
+	fl.inject(p, topicpb.KindRosterDelta, deltaMsg(d, memberList(second), nil, nil))
+	flushAll(t, fl)
+
+	if got := rosterEntryCount(r, p); got != limit {
+		t.Fatalf("after the oversized delta: %d entries, want %d; the second frame must be dropped", got, limit)
+	}
+	if logs := buf.String(); !strings.Contains(logs, `"reason":"roster_full"`) {
+		t.Fatalf("log has no reason=roster_full: %s", logs)
+	}
+}
+
+// TestRosterMemberNameLength checks that a 129-byte name is dropped as an
+// invalid entry while a 128-byte name is kept.
+func TestRosterMemberNameLength(t *testing.T) {
+	fl, r, buf, p := linkedRosterTest(t, "t1")
+	d := digest([]byte("salt"), p, "t1")
+
+	at := strings.Repeat("a", MaxMemberNameBytes)
+	over := strings.Repeat("b", MaxMemberNameBytes+1)
+	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{Digest: d[:], Members: []*topicpb.Member{
+		{Name: at, Ref: "aaaaaa"},
+		{Name: over, Ref: "bbbbbb"},
+	}})
+	flushAll(t, fl)
+
+	got := memberNames(r.RemoteMembers(p))
+	if len(got) != 1 || got[0] != at {
+		t.Fatalf("RemoteMembers names = %v, want only the 128-byte name", got)
+	}
+	if logs := buf.String(); !strings.Contains(logs, `"reason":"invalid_member"`) {
+		t.Fatalf("log has no reason=invalid_member: %s", logs)
+	}
+}
+
+// TestPeerRosterCumulativeLimit checks that entries are bounded across every
+// shared digest of one peer: the frame that would push the total past 16384 is
+// dropped whole.
+func TestPeerRosterCumulativeLimit(t *testing.T) {
+	const (
+		perDigest = 4096
+		digests   = 5
+	)
+	topics := make([]string, digests)
+	for i := range topics {
+		topics[i] = fmt.Sprintf("t%d", i+1)
+	}
+	fl, r, buf, p := linkedRosterTest(t, topics...)
+
+	for i := 0; i < digests; i++ {
+		d := digest([]byte("salt"), p, topics[i])
+		fl.inject(p, topicpb.KindRoster, &topicpb.Roster{Digest: d[:], Members: rosterMembersOf(perDigest)})
+		flushAll(t, fl)
+	}
+
+	if got := rosterEntryCount(r, p); got != 4*perDigest {
+		t.Fatalf("%d entries after five rosters, want %d; the fifth must be dropped", got, 4*perDigest)
+	}
+	if logs := buf.String(); !strings.Contains(logs, `"reason":"peer_roster_full"`) {
+		t.Fatalf("log has no reason=peer_roster_full: %s", logs)
+	}
+	if shared, ok := r.Visible("a", AgentRef{Peer: p, Ref: "000001"}); !ok || !slices.Equal(shared, topics[:4]) {
+		t.Fatalf("Visible = (%v, %v), want the first four topics", shared, ok)
+	}
+}
+
+// TestRosterResendSameDigestCountsReplacement checks that re-sending a full
+// Roster for a digest that already has entries counts the new list in place of
+// the old one rather than in addition to it.
+func TestRosterResendSameDigestCountsReplacement(t *testing.T) {
+	const perDigest = 4096
+	topics := []string{"t1", "t2", "t3", "t4"}
+	fl, r, _, p := linkedRosterTest(t, topics...)
+	salt := []byte("salt")
+
+	for _, name := range topics {
+		d := digest(salt, p, name)
+		fl.inject(p, topicpb.KindRoster, &topicpb.Roster{Digest: d[:], Members: rosterMembersOf(perDigest)})
+		flushAll(t, fl)
+	}
+	if got := rosterEntryCount(r, p); got != len(topics)*perDigest {
+		t.Fatalf("%d entries after four full rosters, want %d", got, len(topics)*perDigest)
+	}
+
+	// A disjoint replacement keeps the total at the limit, so counting the old
+	// list too would wrongly drop it.
+	replacement := rosterMembersOf(perDigest)
+	for i := range replacement {
+		replacement[i].Ref = fmt.Sprintf("%06x", perDigest+i)
+	}
+	marker := fmt.Sprintf("%06x", 2*perDigest-1)
+	d0 := digest(salt, p, topics[0])
+	fl.inject(p, topicpb.KindRoster, &topicpb.Roster{Digest: d0[:], Members: replacement})
+	flushAll(t, fl)
+
+	found := false
+	for _, m := range r.RemoteMembers(p) {
+		if m.Ref == marker {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("re-sending a roster for a digest already at its limit was dropped; the replacement was not stored")
+	}
+}
+
+func rosterEntryCount(r *Registry, peer link.Fingerprint) int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ps := r.peers[peer]
+	if ps == nil {
+		return 0
+	}
+	n := 0
+	for _, entries := range ps.rosters {
+		n += len(entries)
+	}
+	return n
+}
+
+func memberList(ms []*topicpb.Member) []Member {
+	out := make([]Member, len(ms))
+	for i, m := range ms {
+		out[i] = memberFromWire(m)
+	}
+	return out
+}
+
+func newReadyRegistry(t *testing.T, fl *fakeLink, retain bool) *Registry {
+	t.Helper()
+	r, _ := newReadyRegistryWithLog(t, fl, retain)
+	return r
+}
+
+func newReadyRegistryWithLog(t *testing.T, fl *fakeLink, retain bool) (*Registry, *syncBuffer) {
+	t.Helper()
+	buf := &syncBuffer{}
+	return New(fl, Options{
+		Logger:       slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Self:         fl.self,
+		RetainOnDown: retain,
+	}), buf
+}
+
+func mustReadyOpen(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	if ch == nil {
+		t.Fatalf("%s: RosterReady returned nil, want an open channel", what)
+	}
+	select {
+	case <-ch:
+		t.Fatalf("%s: channel is closed, want open", what)
+	default:
+	}
+}
+
+func mustReadyClosed(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	if ch == nil {
+		t.Fatalf("%s: RosterReady returned nil, want a closed channel", what)
+	}
+	select {
+	case <-ch:
+	default:
+		t.Fatalf("%s: channel is open, want closed", what)
+	}
+}
+
+// TestRosterReadyNilWithoutLink checks that RosterReady is nil before a link is
+// established and again after it goes down, and that the channel taken while the
+// link was up is not closed by the teardown.
+func TestRosterReadyNilWithoutLink(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r := newReadyRegistry(t, fl, retain)
+
+			if ch := r.RosterReady(p); ch != nil {
+				t.Fatalf("RosterReady before the link came up = %v, want nil", ch)
+			}
+
+			fl.up(p, []byte("salt-1"))
+			flushAll(t, fl)
+			ch := r.RosterReady(p)
+			mustReadyOpen(t, ch, "after the link came up")
+
+			fl.down(p)
+			flushAll(t, fl)
+			if got := r.RosterReady(p); got != nil {
+				t.Fatalf("RosterReady after the link went down = %v, want nil", got)
+			}
+			mustReadyOpen(t, ch, "the down link's channel after teardown")
+		})
+	}
+}
+
+// TestRosterReadyWaitsForDigestsAndRosters checks that the channel stays open
+// until TopicDigests and a Roster for every topic in the intersection have
+// arrived, then closes.
+func TestRosterReadyWaitsForDigestsAndRosters(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			salt := []byte("salt-1")
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r := newReadyRegistry(t, fl, retain)
+			seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, "t1", "t2")
+
+			fl.up(p, salt)
+			flushAll(t, fl)
+			ch := r.RosterReady(p)
+
+			mustReadyOpen(t, ch, "before TopicDigests")
+
+			d1 := digest(salt, p, "t1")
+			d2 := digest(salt, p, "t2")
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1, d2}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "after TopicDigests but before any Roster")
+
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d1, Member{Name: "one", Ref: "bbbbbb"}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "after one topic's Roster")
+
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d2, Member{Name: "two", Ref: "cccccc"}))
+			flushAll(t, fl)
+			mustReadyClosed(t, ch, "after every topic's Roster")
+		})
+	}
+}
+
+// TestRosterReadyDroppedRosterCounts checks that a Roster dropped for too many
+// members, with its digest known, counts as arrived.
+func TestRosterReadyDroppedRosterCounts(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			salt := []byte("salt-1")
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r := newReadyRegistry(t, fl, retain)
+			seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, "t1")
+
+			fl.up(p, salt)
+			flushAll(t, fl)
+			ch := r.RosterReady(p)
+
+			d1 := digest(salt, p, "t1")
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "after TopicDigests but before the dropped Roster")
+
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d1, testMemberList(maxInboundMembers+1)...))
+			flushAll(t, fl)
+			mustReadyClosed(t, ch, "after the Roster was dropped")
+		})
+	}
+}
+
+// TestRosterReadyEmptyIntersection checks that an empty intersection closes the
+// channel on the first TopicDigests.
+func TestRosterReadyEmptyIntersection(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r := newReadyRegistry(t, fl, retain)
+			seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, "t1")
+
+			fl.up(p, []byte("salt-1"))
+			flushAll(t, fl)
+			ch := r.RosterReady(p)
+			mustReadyOpen(t, ch, "before TopicDigests")
+
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg(nil))
+			flushAll(t, fl)
+			mustReadyClosed(t, ch, "after an empty intersection")
+		})
+	}
+}
+
+// TestRosterReadyLaterDigestsDelays checks that a topic entering the
+// intersection through a later peer TopicDigests is waited for until its Roster
+// arrives.
+func TestRosterReadyLaterDigestsDelays(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			salt := []byte("salt-1")
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r := newReadyRegistry(t, fl, retain)
+			seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, "t1", "t2")
+
+			fl.up(p, salt)
+			flushAll(t, fl)
+			ch := r.RosterReady(p)
+
+			d1 := digest(salt, p, "t1")
+			d2 := digest(salt, p, "t2")
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "after the first TopicDigests")
+
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1, d2}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "after a later TopicDigests added a topic")
+
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d1, Member{Name: "one", Ref: "bbbbbb"}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "after the first topic's Roster while the entered topic still lacks one")
+
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d2, Member{Name: "two", Ref: "cccccc"}))
+			flushAll(t, fl)
+			mustReadyClosed(t, ch, "after the entered topic's Roster")
+		})
+	}
+}
+
+// TestRosterReadyLocalJoinDelays checks that a topic entering the intersection
+// through a local join is waited for until its Roster arrives.
+func TestRosterReadyLocalJoinDelays(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			salt := []byte("salt-1")
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r := newReadyRegistry(t, fl, retain)
+			seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, "t1")
+
+			fl.up(p, salt)
+			flushAll(t, fl)
+			ch := r.RosterReady(p)
+
+			d1 := digest(salt, p, "t1")
+			d2 := digest(salt, p, "t2")
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1, d2}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "after TopicDigests")
+
+			if err := r.Join("a", "t2"); err != nil {
+				t.Fatalf("Join t2: %v", err)
+			}
+			mustReadyOpen(t, ch, "after the local join entered the intersection")
+
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d1, Member{Name: "one", Ref: "bbbbbb"}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "after the first topic's Roster while the joined topic still lacks one")
+
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d2, Member{Name: "two", Ref: "cccccc"}))
+			flushAll(t, fl)
+			mustReadyClosed(t, ch, "after the joined topic's Roster")
+		})
+	}
+}
+
+// TestRosterReadyLocalLeaveStopsWaiting checks that a topic leaving the
+// intersection no longer delays the channel.
+func TestRosterReadyLocalLeaveStopsWaiting(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			salt := []byte("salt-1")
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r := newReadyRegistry(t, fl, retain)
+			seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, "t1", "t2")
+
+			fl.up(p, salt)
+			flushAll(t, fl)
+			ch := r.RosterReady(p)
+
+			d1 := digest(salt, p, "t1")
+			d2 := digest(salt, p, "t2")
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1, d2}))
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d1, Member{Name: "one", Ref: "bbbbbb"}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "after one of two topics' Roster")
+
+			if err := r.Leave("a", "t2"); err != nil {
+				t.Fatalf("Leave t2: %v", err)
+			}
+			mustReadyClosed(t, ch, "after the unrostered topic left the intersection")
+		})
+	}
+}
+
+// TestRosterReadyStaysClosed checks that later frames and membership changes
+// leave a closed channel closed.
+func TestRosterReadyStaysClosed(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			salt := []byte("salt-1")
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r := newReadyRegistry(t, fl, retain)
+			seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, "t1", "t2")
+
+			fl.up(p, salt)
+			flushAll(t, fl)
+			ch := r.RosterReady(p)
+
+			d1 := digest(salt, p, "t1")
+			d2 := digest(salt, p, "t2")
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d1, Member{Name: "one", Ref: "bbbbbb"}))
+			flushAll(t, fl)
+			mustReadyClosed(t, ch, "after the intersection was fully rostered")
+
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1, d2}))
+			flushAll(t, fl)
+			mustReadyClosed(t, ch, "after a later TopicDigests added a topic")
+
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d2, Member{Name: "two", Ref: "cccccc"}))
+			flushAll(t, fl)
+			mustReadyClosed(t, ch, "after a later Roster")
+
+			if err := r.Leave("a", "t1"); err != nil {
+				t.Fatalf("Leave t1: %v", err)
+			}
+			mustReadyClosed(t, ch, "after a local leave")
+
+			if err := r.Join("a", "t1"); err != nil {
+				t.Fatalf("Join t1: %v", err)
+			}
+			mustReadyClosed(t, ch, "after a local join")
+		})
+	}
+}
+
+// TestRosterReadyNewLinkHasItsOwnChannel checks that a later link's channel is a
+// different one and that the down link's channel stays open.
+func TestRosterReadyNewLinkHasItsOwnChannel(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r := newReadyRegistry(t, fl, retain)
+			seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, "t1")
+
+			fl.up(p, []byte("salt-1"))
+			flushAll(t, fl)
+			ch1 := r.RosterReady(p)
+			mustReadyOpen(t, ch1, "the first link's channel")
+
+			fl.down(p)
+			flushAll(t, fl)
+
+			salt2 := []byte("salt-2")
+			fl.up(p, salt2)
+			flushAll(t, fl)
+			ch2 := r.RosterReady(p)
+			mustReadyOpen(t, ch2, "the second link's channel")
+			if ch1 == ch2 {
+				t.Fatal("the second link returned the first link's channel")
+			}
+
+			d1 := digest(salt2, p, "t1")
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d1, Member{Name: "one", Ref: "bbbbbb"}))
+			flushAll(t, fl)
+			mustReadyClosed(t, ch2, "the second link's channel after its exchange")
+			mustReadyOpen(t, ch1, "the first link's channel after the second link closed")
+		})
+	}
+}
+
+// TestRosterReadySecondOnUpWithoutDown checks that a second establishment
+// notification without a teardown starts a new link whose channel is its own.
+func TestRosterReadySecondOnUpWithoutDown(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			salt1 := []byte("salt-1")
+			salt2 := []byte("salt-2")
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r := newReadyRegistry(t, fl, retain)
+			seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, "t1")
+
+			fl.up(p, salt1)
+			flushAll(t, fl)
+			ch1 := r.RosterReady(p)
+			d1 := digest(salt1, p, "t1")
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d1, Member{Name: "one", Ref: "bbbbbb"}))
+			flushAll(t, fl)
+			mustReadyClosed(t, ch1, "the first link's channel")
+
+			fl.up(p, salt2)
+			flushAll(t, fl)
+			ch2 := r.RosterReady(p)
+			mustReadyOpen(t, ch2, "the second link's channel")
+			if ch1 == ch2 {
+				t.Fatal("the second establishment returned the first link's channel")
+			}
+			mustReadyClosed(t, ch1, "the first link's channel after the second establishment")
+
+			d1b := digest(salt2, p, "t1")
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1b}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch2, "the second link's channel before its Roster")
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d1b, Member{Name: "two", Ref: "cccccc"}))
+			flushAll(t, fl)
+			mustReadyClosed(t, ch2, "the second link's channel after its exchange")
+		})
+	}
+}
+
+// TestRosterReadySecondOnUpBeforeExchange checks that an establishment
+// notification that arrives while the first link's channel is still open leaves
+// that channel open: it belongs to the link that is already gone.
+func TestRosterReadySecondOnUpBeforeExchange(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r := newReadyRegistry(t, fl, retain)
+			seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, "t1")
+
+			fl.up(p, []byte("salt-1"))
+			flushAll(t, fl)
+			ch1 := r.RosterReady(p)
+			mustReadyOpen(t, ch1, "the first link's channel before its exchange")
+
+			fl.up(p, []byte("salt-2"))
+			flushAll(t, fl)
+			ch2 := r.RosterReady(p)
+			if ch1 == ch2 {
+				t.Fatal("the second establishment returned the first link's channel")
+			}
+			mustReadyOpen(t, ch1, "the first link's channel after the second establishment")
+			mustReadyOpen(t, ch2, "the second link's channel")
+		})
+	}
+}
+
+// TestRosterReadyDroppedDigestsStaysOpen checks that a TopicDigests frame
+// dropped before it is accepted leaves the link's channel open for a later one.
+func TestRosterReadyDroppedDigestsStaysOpen(t *testing.T) {
+	cases := []struct {
+		name   string
+		inject func(fl *fakeLink, p link.Fingerprint)
+	}{
+		{"decode", func(fl *fakeLink, p link.Fingerprint) {
+			injectRaw(fl, p, uint32(topicpb.KindTopicDigests), []byte{0xff})
+		}},
+		{"too_many_digests", func(fl *fakeLink, p link.Fingerprint) {
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg(make([][32]byte, maxInboundDigests+1)))
+		}},
+		{"digest_length", func(fl *fakeLink, p link.Fingerprint) {
+			fl.inject(p, topicpb.KindTopicDigests, &topicpb.TopicDigests{Digests: [][]byte{make([]byte, 31)}})
+		}},
+	}
+	for _, tc := range cases {
+		for _, retain := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/retain=%v", tc.name, retain), func(t *testing.T) {
+				p := fakeLinkFingerprint(2)
+				salt := []byte("salt-1")
+				fl := newFakeLink(t, fakeLinkFingerprint(1))
+				r := newReadyRegistry(t, fl, retain)
+				seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, "t1")
+
+				fl.up(p, salt)
+				flushAll(t, fl)
+				ch := r.RosterReady(p)
+				mustReadyOpen(t, ch, "before a dropped TopicDigests")
+
+				tc.inject(fl, p)
+				flushAll(t, fl)
+				mustReadyOpen(t, ch, "after a dropped TopicDigests")
+
+				d1 := digest(salt, p, "t1")
+				fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
+				fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d1, Member{Name: "one", Ref: "bbbbbb"}))
+				flushAll(t, fl)
+				mustReadyClosed(t, ch, "after a later valid TopicDigests and its Roster")
+			})
+		}
+	}
+}
+
+// TestRosterReadyPeerRosterFullDropped checks that a Roster dropped for the
+// peer-wide cap counts as arrived for the channel; while retention is on it
+// also deletes that topic's retained entries.
+func TestRosterReadyPeerRosterFullDropped(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			s1 := []byte("salt-1")
+			s2 := []byte("salt-2")
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r, buf := newReadyRegistryWithLog(t, fl, retain)
+			topics := []string{"t1", "t2", "t3", "t4", "t5"}
+			seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, topics...)
+
+			fl.up(p, s1)
+			flushAll(t, fl)
+			d5 := digest(s1, p, "t5")
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d5}))
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d5, Member{Name: "kept", Ref: "eeeeee"}))
+			flushAll(t, fl)
+
+			fl.down(p)
+			flushAll(t, fl)
+			fl.up(p, s2)
+			flushAll(t, fl)
+			ch := r.RosterReady(p)
+			mustReadyOpen(t, ch, "before TopicDigests")
+
+			digests2 := make([][32]byte, len(topics))
+			for i := range topics {
+				digests2[i] = digest(s2, p, topics[i])
+			}
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg(digests2))
+			flushAll(t, fl)
+			if retain {
+				retainMustVisible(t, r, "a", retainRef(p, "eeeeee"), "t5")
+			}
+
+			for i := 0; i < 3; i++ {
+				fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, digests2[i], retainMemberListFrom(i*maxInboundMembers, maxInboundMembers)...))
+				flushAll(t, fl)
+			}
+			// Two more entries leave room for the retained topic and still push
+			// the next Roster over the peer-wide cap.
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, digests2[3], retainMemberListFrom(3*maxInboundMembers, 2)...))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "before the dropped Roster")
+			if retain {
+				retainMustVisible(t, r, "a", retainRef(p, "eeeeee"), "t5")
+			}
+
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, digests2[4], retainMemberListFrom(4*maxInboundMembers, maxInboundMembers)...))
+			flushAll(t, fl)
+
+			mustReadyClosed(t, ch, "after the Roster dropped by the peer-wide cap")
+			if retain {
+				retainMustNotVisible(t, r, "a", retainRef(p, "eeeeee"))
+				r.mu.RLock()
+				_, kept := r.retained[p]["t5"]
+				r.mu.RUnlock()
+				if kept {
+					t.Fatal("the retained entries of t5 were not deleted with the dropped Roster")
+				}
+			}
+			if logs := buf.String(); !strings.Contains(logs, `"reason":"peer_roster_full"`) {
+				t.Fatalf("log has no reason=peer_roster_full: %s", logs)
+			}
+		})
+	}
+}
+
+// TestRosterReadyDigestLeaveDropsRostered checks that a digest leaving the
+// intersection loses its arrived mark, so re-entering it waits for a new
+// Roster.
+func TestRosterReadyDigestLeaveDropsRostered(t *testing.T) {
+	for _, retain := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retain=%v", retain), func(t *testing.T) {
+			p := fakeLinkFingerprint(2)
+			salt := []byte("salt-1")
+			fl := newFakeLink(t, fakeLinkFingerprint(1))
+			r := newReadyRegistry(t, fl, retain)
+			seedLocal(t, r, "a", Member{Name: "api", Ref: "aaaaaa", Status: "idle"}, "t1", "t2")
+
+			fl.up(p, salt)
+			flushAll(t, fl)
+			ch := r.RosterReady(p)
+
+			d1 := digest(salt, p, "t1")
+			d2 := digest(salt, p, "t2")
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1, d2}))
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d2, Member{Name: "two", Ref: "cccccc"}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "after one topic's Roster while the other lacks one")
+
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1}))
+			flushAll(t, fl)
+
+			fl.inject(p, topicpb.KindTopicDigests, digestsMsg([][32]byte{d1, d2}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "after the topic re-entered without a new Roster")
+
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d1, Member{Name: "one", Ref: "bbbbbb"}))
+			flushAll(t, fl)
+			mustReadyOpen(t, ch, "after the other topic's Roster while the re-entered one lacks a new one")
+
+			fl.inject(p, topicpb.KindRoster, retainRosterMsg(t, d2, Member{Name: "two", Ref: "dddddd"}))
+			flushAll(t, fl)
+			mustReadyClosed(t, ch, "after the re-entered topic's new Roster")
+		})
+	}
+}
+
+const eventTimeout = 30 * time.Second
+
+type wlEndpoint struct {
+	r *Registry
+	l *fakeLink
+}
+
+func wlNewEndpoint(t *testing.T, self link.Fingerprint) *wlEndpoint {
+	t.Helper()
+	l := newFakeLink(t, self)
+	return &wlEndpoint{r: New(l, Options{Self: self}), l: l}
+}
+
+func (e *wlEndpoint) introduce(t *testing.T, id AgentID, name, ref string) {
+	t.Helper()
+	e.r.AgentChanged(id, Member{Name: name, Ref: ref, Status: "idle"})
+}
+
+func (e *wlEndpoint) join(t *testing.T, id AgentID, name string) {
+	t.Helper()
+	if err := e.r.Join(id, name); err != nil {
+		t.Fatalf("Join(%q, %q): %v", id, name, err)
+	}
+}
+
+func wlMember(name, ref string) Member {
+	return Member{Name: name, Ref: ref, Status: "idle"}
+}
+
+func wlCheckMembers(t *testing.T, what string, got, want []Member) {
+	t.Helper()
+	if len(got) == 0 && len(want) == 0 {
+		return
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s = %+v, want %+v", what, got, want)
+	}
+}
+
+func wlCheckVisibleAgents(t *testing.T, what string, got, want []VisibleAgent) {
+	t.Helper()
+	if len(got) == 0 && len(want) == 0 {
+		return
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s = %+v, want %+v", what, got, want)
+	}
+}
+
+func wlHasMember(ms []Member, name string) bool {
+	for _, m := range ms {
+		if m.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func wlCheckNoSecretRoster(t *testing.T, frames []fakeFrame, d [32]byte) {
+	t.Helper()
+	for i, f := range frames {
+		var got []byte
+		switch f.Kind {
+		case topicpb.KindRoster:
+			got = decodeRoster(t, f).Digest
+		case topicpb.KindRosterDelta:
+			got = decodeDelta(t, f).Digest
+		default:
+			continue
+		}
+		if bytes.Equal(got, d[:]) {
+			t.Fatalf("frame %d (kind %d) carries the private topic's roster", i, f.Kind)
+		}
+	}
+}
+
+// TestWalkthrough checks the digest exchange, a new membership and a disconnect
+// between two linked Brokers.
+func TestWalkthrough(t *testing.T) {
+	const (
+		repo   = "github.com/org/repo"
+		secret = "secret-x"
+	)
+	salt := []byte("walkthrough-salt")
+
+	a := wlNewEndpoint(t, fakeLinkFingerprint(1))
+	b := wlNewEndpoint(t, fakeLinkFingerprint(2))
+
+	apiWorker := AgentID("api-worker")
+	frontend := AgentID("frontend")
+	dbWorker := AgentID("db-worker")
+
+	a.introduce(t, apiWorker, "api-worker", "aa0001")
+	a.join(t, apiWorker, repo)
+	a.join(t, apiWorker, secret)
+	b.introduce(t, frontend, "frontend", "ff0001")
+	b.join(t, frontend, repo)
+
+	connect(a.l, b.l, salt)
+	flushAll(t, a.l, b.l)
+
+	node := AgentRef{Peer: b.l.self, Ref: "ff0001"}
+	wlCheckVisibleAgents(t, "A.VisibleAgents(api-worker)", a.r.VisibleAgents(apiWorker), []VisibleAgent{{
+		Agent:  node,
+		Member: wlMember("frontend", "ff0001"),
+		Shared: []string{repo},
+	}})
+	wlCheckMembers(t, "B.RemoteMembers(A)", b.r.RemoteMembers(a.l.self), []Member{
+		wlMember("api-worker", "aa0001"),
+	})
+
+	wlCheckNoSecretRoster(t, a.l.sentFrames(b.l.self), digest(salt, a.l.self, secret))
+	for i, f := range a.l.sentFrames(b.l.self) {
+		if bytes.Contains(f.Payload, []byte(secret)) {
+			t.Fatalf("frame %d sent to B contains the private topic name", i)
+		}
+	}
+
+	b.introduce(t, dbWorker, "db-worker", "dd0001")
+	b.join(t, dbWorker, secret)
+	flushAll(t, a.l, b.l)
+
+	wlCheckMembers(t, "A.RemoteMembers(B)", a.r.RemoteMembers(b.l.self), []Member{
+		wlMember("db-worker", "dd0001"),
+		wlMember("frontend", "ff0001"),
+	})
+	wlCheckVisibleAgents(t, "B.VisibleAgents(db-worker)", b.r.VisibleAgents(dbWorker), []VisibleAgent{{
+		Agent:  AgentRef{Peer: a.l.self, Ref: "aa0001"},
+		Member: wlMember("api-worker", "aa0001"),
+		Shared: []string{secret},
+	}})
+
+	disconnect(a.l, b.l)
+	flushAll(t, a.l, b.l)
+
+	wlCheckMembers(t, "A.RemoteMembers(B) after disconnect", a.r.RemoteMembers(b.l.self), nil)
+	wlCheckMembers(t, "B.RemoteMembers(A) after disconnect", b.r.RemoteMembers(a.l.self), nil)
+	wlCheckVisibleAgents(t, "A.VisibleAgents(api-worker) after disconnect", a.r.VisibleAgents(apiWorker), nil)
+}
+
+// TestJoinNewNameNoApproval checks that joining a topic nobody has used succeeds
+// and that two agents in the same new name see each other on one Broker and
+// across Brokers.
+func TestJoinNewNameNoApproval(t *testing.T) {
+	const name = "never-used-before"
+
+	a := wlNewEndpoint(t, fakeLinkFingerprint(1))
+	b := wlNewEndpoint(t, fakeLinkFingerprint(2))
+	connect(a.l, b.l, []byte("salt"))
+	flushAll(t, a.l, b.l)
+
+	alpha := AgentID("alpha")
+	bravo := AgentID("bravo")
+	charlie := AgentID("charlie")
+
+	a.introduce(t, alpha, "alpha", "a10002")
+	if err := a.r.Join(alpha, name); err != nil {
+		t.Fatalf("Join(%q, %q) on an unused name: %v", alpha, name, err)
+	}
+	a.introduce(t, bravo, "bravo", "b10002")
+	a.join(t, bravo, name)
+
+	shared, ok := a.r.Visible(alpha, AgentRef{ID: bravo})
+	if !ok || !reflect.DeepEqual(shared, []string{name}) {
+		t.Fatalf("A.Visible(alpha, {ID: bravo}) = (%v, %v), want ([%s], true)", shared, ok, name)
+	}
+
+	b.introduce(t, charlie, "charlie", "c10002")
+	b.join(t, charlie, name)
+	flushAll(t, a.l, b.l)
+
+	if _, ok := a.r.Visible(alpha, AgentRef{Peer: b.l.self, Ref: "c10002"}); !ok {
+		t.Fatal("alpha does not see charlie across brokers after both joined the new name")
+	}
+	if _, ok := b.r.Visible(charlie, AgentRef{Peer: a.l.self, Ref: "a10002"}); !ok {
+		t.Fatal("charlie does not see alpha across brokers after both joined the new name")
+	}
+}
+
+// TestLeaveAcrossBrokers checks that an agent that leaves a topic stops being
+// visible and that the peer's view follows the remaining members.
+func TestLeaveAcrossBrokers(t *testing.T) {
+	const name = "t1"
+
+	a := wlNewEndpoint(t, fakeLinkFingerprint(1))
+	b := wlNewEndpoint(t, fakeLinkFingerprint(2))
+
+	alpha := AgentID("alpha")
+	bravo := AgentID("bravo")
+	charlie := AgentID("charlie")
+
+	a.introduce(t, alpha, "alpha", "a10002")
+	a.join(t, alpha, name)
+	a.introduce(t, bravo, "bravo", "b10002")
+	a.join(t, bravo, name)
+	b.introduce(t, charlie, "charlie", "c10002")
+	b.join(t, charlie, name)
+
+	connect(a.l, b.l, []byte("salt"))
+	flushAll(t, a.l, b.l)
+
+	if err := a.r.Leave(alpha, name); err != nil {
+		t.Fatalf("Leave(%q, %q): %v", alpha, name, err)
+	}
+	flushAll(t, a.l, b.l)
+
+	if _, ok := a.r.Visible(alpha, AgentRef{ID: bravo}); ok {
+		t.Fatal("alpha still sees bravo after leaving the only shared topic")
+	}
+	wlCheckMembers(t, "B.RemoteMembers(A) after alpha left", b.r.RemoteMembers(a.l.self), []Member{
+		wlMember("bravo", "b10002"),
+	})
+
+	if err := a.r.Leave(bravo, name); err != nil {
+		t.Fatalf("Leave(%q, %q): %v", bravo, name, err)
+	}
+	flushAll(t, a.l, b.l)
+
+	wlCheckMembers(t, "B.RemoteMembers(A) after both left", b.r.RemoteMembers(a.l.self), nil)
+}
+
+// TestLeaveAllAcrossBrokers checks that leaving everything removes every
+// membership and the agent's information while the peer still sees the other
+// agents.
+func TestLeaveAllAcrossBrokers(t *testing.T) {
+	const (
+		t1 = "t1"
+		t2 = "t2"
+	)
+
+	a := wlNewEndpoint(t, fakeLinkFingerprint(1))
+	b := wlNewEndpoint(t, fakeLinkFingerprint(2))
+
+	alpha := AgentID("alpha")
+	bravo := AgentID("bravo")
+	charlie := AgentID("charlie")
+
+	a.introduce(t, alpha, "alpha", "a10002")
+	a.join(t, alpha, t1)
+	a.join(t, alpha, t2)
+	a.introduce(t, bravo, "bravo", "b10002")
+	a.join(t, bravo, t2)
+	b.introduce(t, charlie, "charlie", "c10002")
+	b.join(t, charlie, t1)
+	b.join(t, charlie, t2)
+
+	connect(a.l, b.l, []byte("salt"))
+	flushAll(t, a.l, b.l)
+
+	a.r.LeaveAll(alpha)
+	flushAll(t, a.l, b.l)
+
+	got := b.r.RemoteMembers(a.l.self)
+	if wlHasMember(got, "alpha") {
+		t.Fatalf("B still sees alpha after LeaveAll: %+v", got)
+	}
+	wlCheckMembers(t, "B.RemoteMembers(A) after LeaveAll(alpha)", got, []Member{
+		wlMember("bravo", "b10002"),
+	})
+	if topics := a.r.TopicsOf(alpha); topics != nil {
+		t.Fatalf("A.TopicsOf(alpha) = %v after LeaveAll, want nil", topics)
+	}
+}
+
+// TestAgentChangedAcrossBrokers checks that a rename and the eventual clearing of
+// the previous name reach the peer's roster.
+func TestAgentChangedAcrossBrokers(t *testing.T) {
+	const name = "t1"
+
+	a := wlNewEndpoint(t, fakeLinkFingerprint(1))
+	b := wlNewEndpoint(t, fakeLinkFingerprint(2))
+
+	alpha := AgentID("alpha")
+	charlie := AgentID("charlie")
+
+	a.introduce(t, alpha, "api-worker", "aa0001")
+	a.join(t, alpha, name)
+	b.introduce(t, charlie, "charlie", "c10002")
+	b.join(t, charlie, name)
+
+	connect(a.l, b.l, []byte("salt"))
+	flushAll(t, a.l, b.l)
+
+	a.r.AgentChanged(alpha, Member{Name: "api-v2", Ref: "aa0001", Status: "busy", PrevName: "api-worker"})
+	flushAll(t, a.l, b.l)
+
+	wlCheckMembers(t, "B.RemoteMembers(A) after rename", b.r.RemoteMembers(a.l.self), []Member{{
+		Name:     "api-v2",
+		Ref:      "aa0001",
+		Status:   "busy",
+		PrevName: "api-worker",
+	}})
+
+	a.r.AgentChanged(alpha, Member{Name: "api-v2", Ref: "aa0001", Status: "busy"})
+	flushAll(t, a.l, b.l)
+
+	wlCheckMembers(t, "B.RemoteMembers(A) after clearing the previous name", b.r.RemoteMembers(a.l.self), []Member{{
+		Name:   "api-v2",
+		Ref:    "aa0001",
+		Status: "busy",
+	}})
+}
+
+// TestDeltaOnlyToSharingPeersAcrossBrokers checks that with three Brokers a
+// change on A reaches only the peer that shares the affected topic.
+func TestDeltaOnlyToSharingPeersAcrossBrokers(t *testing.T) {
+	a := wlNewEndpoint(t, fakeLinkFingerprint(1))
+	b := wlNewEndpoint(t, fakeLinkFingerprint(2))
+	c := wlNewEndpoint(t, fakeLinkFingerprint(3))
+
+	alpha := AgentID("alpha")
+	bravo := AgentID("bravo")
+	charlie := AgentID("charlie")
+	delta := AgentID("delta")
+
+	a.introduce(t, alpha, "alpha", "a10002")
+	a.join(t, alpha, "t1")
+	a.introduce(t, bravo, "bravo", "b10002")
+	a.join(t, bravo, "t1")
+	b.introduce(t, charlie, "charlie", "c10002")
+	b.join(t, charlie, "t1")
+	c.introduce(t, delta, "delta", "ref-delta")
+	c.join(t, delta, "t2")
+
+	connect(a.l, b.l, []byte("salt-ab"))
+	connect(a.l, c.l, []byte("salt-ac"))
+	flushAll(t, a.l, b.l, c.l)
+
+	wlCheckMembers(t, "C.RemoteMembers(A) before the change", c.r.RemoteMembers(a.l.self), nil)
+
+	a.l.clearSent(b.l.self)
+	a.l.clearSent(c.l.self)
+
+	a.r.AgentChanged(alpha, Member{Name: "alpha", Ref: "a10002", Status: "busy"})
+	flushAll(t, a.l, b.l, c.l)
+
+	toB := a.l.sentFrames(b.l.self)
+	if len(toB) != 1 || toB[0].Kind != topicpb.KindRosterDelta {
+		t.Fatalf("A sent %d frames to B, want one RosterDelta", len(toB))
+	}
+	if got := a.l.sentFrames(c.l.self); len(got) != 0 {
+		t.Fatalf("A sent %d frames to C, want none", len(got))
+	}
+	wlCheckMembers(t, "C.RemoteMembers(A) after the change", c.r.RemoteMembers(a.l.self), nil)
 }
