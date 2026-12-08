@@ -1337,6 +1337,52 @@ func TestSecretReloadFailureKeepsValueAndLogs(t *testing.T) {
 	}
 }
 
+// TestEmbeddedSecretAndGetDoNotReloadFile checks that a Secret or Get read on
+// an embedded Broker never reloads the persistence directory's file: a change
+// another writer makes during the run is not adopted, Secret returns the empty
+// string and the read logs no Error.
+func TestEmbeddedSecretAndGetDoNotReloadFile(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		persist bool
+	}{
+		{name: "without a persistence directory"},
+		{name: "with a persistence directory", persist: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installCoreForTest(t, nil)
+			t.Cleanup(Close)
+
+			handler := &recordHandler{}
+			opts := EmbeddedOptions{Logger: slog.New(handler)}
+			if tc.persist {
+				opts.PersistDir = t.TempDir()
+			}
+			if err := LoadEmbedded(opts); err != nil {
+				t.Fatalf("LoadEmbedded() error = %v", err)
+			}
+			if tc.persist {
+				body := "pairing:\n  static_key: 0123456789abcdef\nbroker:\n  listen: 127.0.0.1:0\n"
+				if err := os.WriteFile(filepath.Join(opts.PersistDir, "config.yaml"), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if got := Secret("pairing.static_key"); got != "" {
+				t.Errorf("Secret(pairing.static_key) = %q, want the empty string", got)
+			}
+			if v, err := Get("broker.listen"); err != nil || v.String != "" {
+				t.Errorf("Get(broker.listen) = %+v, %v; want the empty value", v, err)
+			}
+			for _, r := range handler.snapshot() {
+				if r.Level >= slog.LevelError {
+					t.Errorf("the read logged an Error record: %s", r.Message)
+				}
+			}
+		})
+	}
+}
+
 // TestSetRejectsWrongValueKind checks that a Set of the wrong value type is
 // refused without changing memory, the file or the audit log.
 func TestSetRejectsWrongValueKind(t *testing.T) {

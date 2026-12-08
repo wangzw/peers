@@ -271,6 +271,11 @@ func (c *core) secretLocked(key string) string {
 	if !ok || !spec.Secret {
 		return ""
 	}
+	// An embedded Broker has no pre-provisioned static key and no file watch, so
+	// a read returns the empty string without reloading the file.
+	if c.mode == ModeEmbedded {
+		return ""
+	}
 	if _, err := c.reloadLocked(); err != nil {
 		c.logger.Error("config: cannot refresh the configuration for a secret", "error", err)
 	}
