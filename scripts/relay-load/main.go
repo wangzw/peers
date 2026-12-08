@@ -84,7 +84,7 @@ type options struct {
 
 func parseOptions() (options, error) {
 	var o options
-	flag.StringVar(&o.relay, "relay", "", "relay address host:port (required)")
+	flag.StringVar(&o.relay, "relay", "", "relay host or host:port; the port defaults to 443 (required)")
 	flag.BoolVar(&o.trustSelfSigned, "trust-self-signed", false, "accept the relay's self-signed certificate; without it the certificate must verify against the system roots")
 	flag.StringVar(&o.apikey, "apikey", "", "one relay API key for every client")
 	flag.StringVar(&o.keysFile, "keys-file", "", "file with one relay API key per line, assigned round-robin")
@@ -125,7 +125,7 @@ func run() error {
 		raiseNofile()
 	}
 
-	address, err := relayaddr.Canonical(o.relay)
+	address, err := relayaddr.CanonicalInput(o.relay)
 	if err != nil {
 		return fmt.Errorf("relay address: %w", err)
 	}
