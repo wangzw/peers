@@ -59,11 +59,11 @@ An agent MUST be able to have the local Broker generate a one-time pairing key.
 
 ### REQ-broker-pairing-006
 
-A one-time pairing key MUST expire 10 minutes after generation.
+A one-time pairing key MUST expire when the validity chosen at its generation has passed: a duration greater than zero and at most 24 hours, and 10 minutes when none is chosen; the expiry time the result gives MUST be the generation time plus that validity. A chosen validity of zero, a negative one or one longer than 24 hours MUST be refused with an error that names these bounds, and no key is generated. The validity MUST NOT change that the key becomes invalid after one successful pairing (`REQ-broker-pairing-007`) or after `pairing.max_failures` failed verifications.
 
-- **Acceptance**: Pair with it at the ninth minute after generation and it succeeds; generate another and pair with it at the eleventh minute, and it returns a key expired error.
+- **Acceptance**: Generate a key without choosing a validity: pairing with it at the ninth minute after generation succeeds, and pairing with another such key at the eleventh minute returns a key expired error. Generate a key valid for 2 hours through `create_pairing_key` and a key valid for 24 hours through `peers key create`: each result gives an expiry time that validity after generation; pairing with the 2-hour key at 1 hour 59 minutes succeeds, and with another 2-hour key at 2 hours 1 minute returns a key expired error. A key valid for 24 hours is generated; a validity of 24 hours 1 second, of zero or of minus one minute is refused through both, with an error naming the bounds, and the Broker's audit log gains no `pairing_key_created` record. A key valid for 24 hours becomes invalid after one successful pairing, and another after `pairing.max_failures` failed verifications.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/pairing_keys_test.go` `TestPairingKeys/REQ-broker-pairing-006 key within validity`; the time limit half is covered by `TestREQBrokerPairing006_NineMinutesSucceedsElevenMinutesExpired` in `internal/pairing/pairkey_expired_test.go` and `TestREQBrokerPairing006_KeyExpiredAtElevenMinutes` in `internal/pairing/pairkey_test.go`
+- **E2E test**: `test/e2e/pairing_keys_test.go` `TestPairingKeys/REQ-broker-pairing-006 key within validity`, `TestPairingKeys/REQ-broker-pairing-006 chosen validity` and `TestPairingKeys/REQ-broker-pairing-006 refused validity`; the time limits and a long key's single use are covered by `TestREQBrokerPairing006_NineMinutesSucceedsElevenMinutesExpired` in `internal/pairing/pairkey_expired_test.go` and by `TestREQBrokerPairing006_KeyExpiredAtElevenMinutes`, `TestREQBrokerPairing006_ChosenLifetime`, `TestREQBrokerPairing006_LifetimeBounds`, `TestREQBrokerPairing006_LongKeyStillSingleUse` and `TestREQBrokerPairing006_LongKeyMaxFailures` in `internal/pairing/pairkey_test.go`
 
 ### REQ-broker-pairing-007
 
