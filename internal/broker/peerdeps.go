@@ -24,6 +24,12 @@ type PairingOps interface {
 	IsPeer(fp pairing.Fingerprint) bool
 	// Role returns this side's role in the pair with fp.
 	Role(fp pairing.Fingerprint) pairing.Role
+	// Peer returns the committed entry for fp; ok is false when fp is not a
+	// committed peer.
+	Peer(fp pairing.Fingerprint) (pairing.Peer, bool)
+	// RemoveEphemeral removes fp while it is still the ephemeral entry
+	// committed at pairedAt and reports whether it did.
+	RemoveEphemeral(fp pairing.Fingerprint, pairedAt time.Time) bool
 	// Connect dials address and completes the pairing handshake with the
 	// one-time key, returning the committed peer and the host name shown in the
 	// address.

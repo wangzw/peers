@@ -619,6 +619,501 @@ func TestReachabilityPromptRedial(t *testing.T) {
 	})
 }
 
+// removalCall is one call of the tracker's removal callback.
+type removalCall struct {
+	fp       pairing.Fingerprint
+	pairedAt time.Time
+}
+
+// removalRecorder collects the tracker's removal callbacks.
+type removalRecorder struct {
+	mu    sync.Mutex
+	calls []removalCall
+}
+
+func (r *removalRecorder) remove(fp pairing.Fingerprint, pairedAt time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, removalCall{fp: fp, pairedAt: pairedAt})
+}
+
+func (r *removalRecorder) recorded() []removalCall {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]removalCall(nil), r.calls...)
+}
+
+// ephemeralRig is a tracker wired for the ephemeral removal tests.
+type ephemeralRig struct {
+	tr      *reachabilityTracker
+	pairing *fakePairing
+	link    *fakeLinkEvents
+	roster  *fakeRoster
+	clock   *fakeClock
+	removal *removalRecorder
+}
+
+func newEphemeralRig(t *testing.T, grace func() time.Duration, peers ...pairing.Peer) *ephemeralRig {
+	t.Helper()
+	clock := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	p := &fakePairing{peers: peers}
+	link := newFakeLinkEvents()
+	roster := newFakeRoster()
+	removal := &removalRecorder{}
+	tr := newReachabilityTracker(reachabilityOptions{
+		Pairing:         p,
+		Link:            link,
+		Roster:          roster,
+		Clock:           clock,
+		Grace:           grace,
+		ReconnectMin:    func() time.Duration { return testReconnectMin },
+		removeEphemeral: removal.remove,
+	})
+	return &ephemeralRig{tr: tr, pairing: p, link: link, roster: roster, clock: clock, removal: removal}
+}
+
+// ephemeralTestPeer returns an ephemeral peer paired at pairedAt.
+func ephemeralTestPeer(pairedAt time.Time) pairing.Peer {
+	return pairing.Peer{
+		Fingerprint: fp(2),
+		Alias:       "hostB",
+		Role:        pairing.RoleDialer,
+		PairedAt:    pairedAt,
+		Ephemeral:   true,
+	}
+}
+
+// replacePeer replaces the fake's entry for peer's fingerprint.
+func replacePeer(p *fakePairing, peer pairing.Peer) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i := range p.peers {
+		if p.peers[i].Fingerprint == peer.Fingerprint {
+			p.peers[i] = peer
+			return
+		}
+	}
+	p.peers = append(p.peers, peer)
+}
+
+// TestReachabilityEphemeralRemovalAfterGrace checks that a downed ephemeral
+// peer's removal callback runs once, one grace period later, with the peer's
+// fingerprint and pairing time.
+func TestReachabilityEphemeralRemovalAfterGrace(t *testing.T) {
+	pairedAt := time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC)
+	peer := ephemeralTestPeer(pairedAt)
+	rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace }, peer)
+	rig.link.Up(peer.Fingerprint)
+	rig.link.Down(peer.Fingerprint)
+
+	rig.clock.Advance(testReconnectGrace - time.Second)
+	if got := rig.removal.recorded(); len(got) != 0 {
+		t.Fatalf("removal calls before the grace = %v, want none", got)
+	}
+	rig.clock.Advance(time.Second)
+
+	got := rig.removal.recorded()
+	if len(got) != 1 || got[0].fp != peer.Fingerprint || !got[0].pairedAt.Equal(pairedAt) {
+		t.Fatalf("removal calls = %v, want one for %v at %v", got, peer.Fingerprint, pairedAt)
+	}
+	if n := rig.clock.pendingTimers(); n != 0 {
+		t.Fatalf("pending timers = %d, want none after the removal", n)
+	}
+}
+
+// TestReachabilityEphemeralUpCancelsRemoval checks that an up event before the
+// grace cancels the removal.
+func TestReachabilityEphemeralUpCancelsRemoval(t *testing.T) {
+	peer := ephemeralTestPeer(time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC))
+	rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace }, peer)
+	rig.link.Up(peer.Fingerprint)
+	rig.link.Down(peer.Fingerprint)
+	rig.link.Up(peer.Fingerprint)
+
+	rig.clock.Advance(testReconnectGrace)
+
+	if got := rig.removal.recorded(); len(got) != 0 {
+		t.Fatalf("removal calls = %v, want none after an up", got)
+	}
+}
+
+// TestReachabilityEphemeralRemovalSurvivesUnreachable checks that a report that
+// makes the record unreachable before the grace does not cancel the removal.
+func TestReachabilityEphemeralRemovalSurvivesUnreachable(t *testing.T) {
+	tests := []struct {
+		name   string
+		report PeerFailureReport
+	}{
+		{name: "not a peer", report: PeerFailureReport{Failure: FailureNotAPeer}},
+		{name: "not registered", report: PeerFailureReport{NotRegisteredOnly: true}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			peer := ephemeralTestPeer(time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC))
+			rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace }, peer)
+			rig.link.Up(peer.Fingerprint)
+			rig.link.Down(peer.Fingerprint)
+
+			rig.link.Report(peer.Fingerprint, tt.report)
+
+			rig.clock.Advance(testReconnectGrace)
+			if got := rig.removal.recorded(); len(got) != 1 {
+				t.Fatalf("removal calls = %v, want one after the grace", got)
+			}
+		})
+	}
+}
+
+// TestReachabilityEphemeralRemovalTokenReplaced checks that a new commit or an
+// unpairing makes an earlier removal firing do nothing.
+func TestReachabilityEphemeralRemovalTokenReplaced(t *testing.T) {
+	pairedAt := time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC)
+	later := pairedAt.Add(time.Hour)
+
+	t.Run("new commit with an established link", func(t *testing.T) {
+		peer := ephemeralTestPeer(pairedAt)
+		rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace }, peer)
+		rig.link.Up(peer.Fingerprint)
+		rig.link.Down(peer.Fingerprint)
+
+		renewed := peer
+		renewed.PairedAt = later
+		replacePeer(rig.pairing, renewed)
+		rig.link.SetStatus(peer.Fingerprint, PeerLinkStatus{Phase: LinkEstablished})
+		rig.tr.PairingCommitted(renewed)
+
+		rig.clock.Advance(testReconnectGrace)
+		if got := rig.removal.recorded(); len(got) != 0 {
+			t.Fatalf("removal calls = %v, want none for the earlier entry", got)
+		}
+	})
+
+	t.Run("new commit without a link fires for the new entry", func(t *testing.T) {
+		peer := ephemeralTestPeer(pairedAt)
+		rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace }, peer)
+		rig.link.Up(peer.Fingerprint)
+		rig.link.Down(peer.Fingerprint)
+
+		renewed := peer
+		renewed.PairedAt = later
+		replacePeer(rig.pairing, renewed)
+		rig.tr.PairingCommitted(renewed)
+
+		rig.clock.Advance(testReconnectGrace)
+		got := rig.removal.recorded()
+		if len(got) != 1 || !got[0].pairedAt.Equal(later) {
+			t.Fatalf("removal calls = %v, want one for the new entry at %v", got, later)
+		}
+	})
+
+	t.Run("unpaired", func(t *testing.T) {
+		peer := ephemeralTestPeer(pairedAt)
+		rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace }, peer)
+		rig.link.Up(peer.Fingerprint)
+		rig.link.Down(peer.Fingerprint)
+
+		removePeer(rig.pairing, peer.Fingerprint)
+		rig.tr.PairingUnpaired(peer.Fingerprint)
+
+		rig.clock.Advance(testReconnectGrace)
+		if got := rig.removal.recorded(); len(got) != 0 {
+			t.Fatalf("removal calls = %v, want none for an unpaired peer", got)
+		}
+	})
+}
+
+// TestReachabilityEphemeralCommitWithoutLinkArmsRemoval checks that committing
+// an ephemeral peer whose link is not established arms the removal.
+func TestReachabilityEphemeralCommitWithoutLinkArmsRemoval(t *testing.T) {
+	pairedAt := time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC)
+	peer := ephemeralTestPeer(pairedAt)
+	rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace }, peer)
+
+	rig.tr.PairingCommitted(peer)
+
+	rig.clock.Advance(testReconnectGrace)
+	got := rig.removal.recorded()
+	if len(got) != 1 || got[0].fp != peer.Fingerprint || !got[0].pairedAt.Equal(pairedAt) {
+		t.Fatalf("removal calls = %v, want one for the commit", got)
+	}
+}
+
+// TestReachabilityPersistentPeerNoRemoval checks that a peer that is not
+// ephemeral never gets a removal timer, on a down or on a commit.
+func TestReachabilityPersistentPeerNoRemoval(t *testing.T) {
+	pairedAt := time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC)
+	peer := reachabilityTestPeer(pairing.RoleDialer)
+	peer.PairedAt = pairedAt
+	rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace }, peer)
+
+	rig.link.Up(peer.Fingerprint)
+	rig.link.Down(peer.Fingerprint)
+	rig.tr.PairingCommitted(peer)
+
+	rig.clock.Advance(testReconnectGrace)
+	if got := rig.removal.recorded(); len(got) != 0 {
+		t.Fatalf("removal calls = %v, want none for a persistent peer", got)
+	}
+}
+
+// TestReachabilityEphemeralGraceReadAtArmTime checks that a grace value changed
+// after the link went down does not move a timer already armed.
+func TestReachabilityEphemeralGraceReadAtArmTime(t *testing.T) {
+	peer := ephemeralTestPeer(time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC))
+	grace := testReconnectGrace
+	rig := newEphemeralRig(t, func() time.Duration { return grace }, peer)
+	rig.link.Up(peer.Fingerprint)
+	rig.link.Down(peer.Fingerprint)
+
+	grace = time.Second
+	rig.clock.Advance(2 * time.Second)
+	if got := rig.removal.recorded(); len(got) != 0 {
+		t.Fatalf("removal calls = %v, want none while the armed grace runs", got)
+	}
+
+	rig.clock.Advance(testReconnectGrace - 2*time.Second)
+	if got := rig.removal.recorded(); len(got) != 1 {
+		t.Fatalf("removal calls = %v, want one at the armed grace", got)
+	}
+}
+
+// TestReachabilityEphemeralLazyCommitArmsRemoval checks that the acceptor's
+// first record, committed when the tracker first meets a peer with no link,
+// arms the removal for an ephemeral entry.
+func TestReachabilityEphemeralLazyCommitArmsRemoval(t *testing.T) {
+	pairedAt := time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC)
+	peer := ephemeralTestPeer(pairedAt)
+	rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace })
+	addPeer(rig.pairing, peer)
+
+	if _, ok := rig.tr.Reachability(peer.Fingerprint); !ok {
+		t.Fatal("the tracker did not meet the committed peer")
+	}
+	rig.clock.Advance(testReconnectGrace)
+
+	got := rig.removal.recorded()
+	if len(got) != 1 || got[0].fp != peer.Fingerprint || !got[0].pairedAt.Equal(pairedAt) {
+		t.Fatalf("removal calls = %v, want one for %v at %v", got, peer.Fingerprint, pairedAt)
+	}
+}
+
+// TestReachabilityEphemeralFailureArmsRemoval checks that a failure report that
+// creates the first record for an ephemeral peer arms the removal.
+func TestReachabilityEphemeralFailureArmsRemoval(t *testing.T) {
+	pairedAt := time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC)
+	peer := ephemeralTestPeer(pairedAt)
+	rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace })
+	addPeer(rig.pairing, peer)
+
+	rig.link.Report(peer.Fingerprint, PeerFailureReport{Failure: FailureUnreachable})
+	rig.clock.Advance(testReconnectGrace)
+
+	got := rig.removal.recorded()
+	if len(got) != 1 || got[0].fp != peer.Fingerprint || !got[0].pairedAt.Equal(pairedAt) {
+		t.Fatalf("removal calls = %v, want one for %v at %v", got, peer.Fingerprint, pairedAt)
+	}
+}
+
+// TestReachabilityEphemeralFailureDuringCommitArmsRemoval checks that a failure
+// report landing between PairingCommitted's record snapshot and its lock still
+// arms the removal for the committed entry when the report creates the record.
+func TestReachabilityEphemeralFailureDuringCommitArmsRemoval(t *testing.T) {
+	pairedAt := time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC)
+	peer := ephemeralTestPeer(pairedAt)
+	base := newFakeLinkEvents()
+	link := &reachLinkStatusHook{fakeLinkEvents: base}
+	clock := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	p := &fakePairing{}
+	tr := newReachabilityTracker(reachabilityOptions{
+		Pairing:      p,
+		Link:         link,
+		Roster:       newFakeRoster(),
+		Clock:        clock,
+		Grace:        func() time.Duration { return testReconnectGrace },
+		ReconnectMin: func() time.Duration { return testReconnectMin },
+	})
+	addPeer(p, peer)
+	removal := &removalRecorder{}
+	tr.removeEphemeral = removal.remove
+
+	fired := false
+	link.hook = func() {
+		if fired {
+			return
+		}
+		fired = true
+		base.Report(peer.Fingerprint, PeerFailureReport{Failure: FailureUnreachable})
+	}
+
+	tr.PairingCommitted(peer)
+	clock.Advance(testReconnectGrace)
+
+	got := removal.recorded()
+	if len(got) != 1 || got[0].fp != peer.Fingerprint || !got[0].pairedAt.Equal(pairedAt) {
+		t.Fatalf("removal calls = %v, want one for the committed entry at %v", got, pairedAt)
+	}
+}
+
+// TestReachabilityEphemeralRepairDuringCommitUsesNewPairedAt checks that a
+// pairing that replaces an ephemeral entry while a link event lands between
+// PairingCommitted's record snapshot and its lock re-arms the removal for the
+// new entry, so the removal that fires belongs to it and removes it.
+func TestReachabilityEphemeralRepairDuringCommitUsesNewPairedAt(t *testing.T) {
+	pairedAt := time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC)
+	repairedAt := pairedAt.Add(time.Hour)
+	first := ephemeralTestPeer(pairedAt)
+	repaired := first
+	repaired.PairedAt = repairedAt
+
+	base := newFakeLinkEvents()
+	link := &reachLinkStatusHook{fakeLinkEvents: base}
+	clock := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	p := &fakePairing{peers: []pairing.Peer{first}}
+	tr := newReachabilityTracker(reachabilityOptions{
+		Pairing:      p,
+		Link:         link,
+		Roster:       newFakeRoster(),
+		Clock:        clock,
+		Grace:        func() time.Duration { return testReconnectGrace },
+		ReconnectMin: func() time.Duration { return testReconnectMin },
+	})
+	removal := &removalRecorder{}
+	// Broker's callback: the removal applies only while the entry is still the
+	// one the timer was armed for.
+	tr.removeEphemeral = func(fp pairing.Fingerprint, at time.Time) {
+		removal.remove(fp, at)
+		if p.RemoveEphemeral(fp, at) {
+			tr.removalUnpaired(fp)
+		}
+	}
+
+	// The constructor armed the removal for the startup record; take the link up
+	// and down so the record is a downed ephemeral peer with its timer armed.
+	base.Up(first.Fingerprint)
+	base.Down(first.Fingerprint)
+	replacePeer(p, repaired)
+
+	fired := false
+	link.hook = func() {
+		if fired {
+			return
+		}
+		fired = true
+		base.Report(first.Fingerprint, PeerFailureReport{Failure: FailureNotAPeer})
+	}
+
+	tr.PairingCommitted(repaired)
+	clock.Advance(testReconnectGrace)
+
+	got := removal.recorded()
+	if len(got) != 1 || !got[0].pairedAt.Equal(repairedAt) {
+		t.Fatalf("removal calls = %v, want one for the replacement entry at %v", got, repairedAt)
+	}
+	if p.IsPeer(first.Fingerprint) {
+		t.Fatal("the replacement ephemeral entry was not removed")
+	}
+}
+
+// TestReachabilityEphemeralDueRemovalGuarded checks that a removal callback that
+// is already due does nothing when an up, a commit or an unpairing replaced its
+// record or token.
+func TestReachabilityEphemeralDueRemovalGuarded(t *testing.T) {
+	pairedAt := time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name   string
+		cancel func(rig *ephemeralRig, peer pairing.Peer)
+	}{
+		{
+			name: "up",
+			cancel: func(rig *ephemeralRig, peer pairing.Peer) {
+				rig.link.Up(peer.Fingerprint)
+			},
+		},
+		{
+			name: "commit",
+			cancel: func(rig *ephemeralRig, peer pairing.Peer) {
+				renewed := peer
+				renewed.PairedAt = pairedAt.Add(time.Hour)
+				replacePeer(rig.pairing, renewed)
+				rig.link.SetStatus(peer.Fingerprint, PeerLinkStatus{Phase: LinkEstablished})
+				rig.tr.PairingCommitted(renewed)
+			},
+		},
+		{
+			name: "unpaired",
+			cancel: func(rig *ephemeralRig, peer pairing.Peer) {
+				removePeer(rig.pairing, peer.Fingerprint)
+				rig.tr.PairingUnpaired(peer.Fingerprint)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			peer := ephemeralTestPeer(pairedAt)
+			rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace }, peer)
+			// The cancel runs as a timer already due in the same Advance as the
+			// removal, after the removal timer was collected.
+			rig.clock.AfterFunc(testReconnectGrace, func() { tt.cancel(rig, peer) })
+			rig.link.Up(peer.Fingerprint)
+			rig.link.Down(peer.Fingerprint)
+
+			rig.clock.Advance(testReconnectGrace)
+
+			if got := rig.removal.recorded(); len(got) != 0 {
+				t.Fatalf("removal calls = %v, want none for a replaced record or token", got)
+			}
+		})
+	}
+}
+
+// TestReachabilityStopCancelsRemoval checks that stopping the tracker stops the
+// removal timers, so no removal fires after shutdown.
+func TestReachabilityStopCancelsRemoval(t *testing.T) {
+	peer := ephemeralTestPeer(time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC))
+	rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace }, peer)
+	rig.link.Up(peer.Fingerprint)
+	rig.link.Down(peer.Fingerprint)
+
+	rig.tr.stop()
+	rig.clock.Advance(testReconnectGrace)
+
+	if got := rig.removal.recorded(); len(got) != 0 {
+		t.Fatalf("removal calls after stop = %v, want none", got)
+	}
+	if n := rig.clock.pendingTimers(); n != 0 {
+		t.Fatalf("pending timers after stop = %d, want 0", n)
+	}
+}
+
+// TestReachabilityEphemeralRemovalCallbackReenters checks that the removal
+// callback may call the tracker back without deadlocking.
+func TestReachabilityEphemeralRemovalCallbackReenters(t *testing.T) {
+	peer := ephemeralTestPeer(time.Date(2025, 12, 31, 8, 0, 0, 0, time.UTC))
+	rig := newEphemeralRig(t, func() time.Duration { return testReconnectGrace }, peer)
+	reentered := false
+	rig.tr.removeEphemeral = func(fp pairing.Fingerprint, _ time.Time) {
+		rig.tr.PairingUnpaired(fp)
+		_, _ = rig.tr.Reachability(fp)
+		reentered = true
+	}
+	rig.link.Up(peer.Fingerprint)
+	rig.link.Down(peer.Fingerprint)
+
+	done := make(chan struct{})
+	go func() {
+		rig.clock.Advance(testReconnectGrace)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		t.Fatal("the removal callback deadlocked the tracker")
+	}
+	if !reentered {
+		t.Fatal("the removal callback did not run")
+	}
+}
+
 // TestReachabilityConcurrentEventsAndReads runs events, reads and prompts at once
 // to check the tracker's locking.
 func TestReachabilityConcurrentEventsAndReads(t *testing.T) {

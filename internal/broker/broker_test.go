@@ -1239,6 +1239,31 @@ func (f *fakePairing) Role(fp pairing.Fingerprint) pairing.Role {
 	return pairing.RoleUnknown
 }
 
+func (f *fakePairing) Peer(fp pairing.Fingerprint) (pairing.Peer, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordLocked("Peer")
+	for _, p := range f.peers {
+		if p.Fingerprint == fp {
+			return p, true
+		}
+	}
+	return pairing.Peer{}, false
+}
+
+func (f *fakePairing) RemoveEphemeral(fp pairing.Fingerprint, pairedAt time.Time) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordLocked("RemoveEphemeral")
+	for i, p := range f.peers {
+		if p.Fingerprint == fp && p.Ephemeral && p.PairedAt.Equal(pairedAt) {
+			f.peers = append(f.peers[:i], f.peers[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
 func (f *fakePairing) Connect(ctx context.Context, address, key string) (pairing.Peer, string, error) {
 	f.mu.Lock()
 	f.recordLocked("Connect " + address)

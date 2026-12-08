@@ -34,7 +34,8 @@ type Reachability struct {
 // peerReachability is the read side of the reachability tracker.
 type peerReachability interface {
 	// Reachability returns a snapshot of peer's record; ok is false when peer is
-	// not a committed peer.
+	// not a committed peer. After the tracker stops, ok is also false for a
+	// committed peer that has no record: no record is made after the stop.
 	Reachability(peer pairing.Fingerprint) (Reachability, bool)
 }
 
@@ -79,6 +80,9 @@ type peerSource interface {
 	Peers() []pairing.Peer
 	IsPeer(peer pairing.Fingerprint) bool
 	Role(peer pairing.Fingerprint) pairing.Role
+	// Peer returns the committed entry for peer; ok is false when peer is not a
+	// committed peer.
+	Peer(peer pairing.Fingerprint) (pairing.Peer, bool)
 }
 
 // reachabilityOptions builds a reachability tracker.
@@ -98,6 +102,9 @@ type reachabilityOptions struct {
 	Grace func() time.Duration
 	// ReconnectMin returns the minimum redial spacing, read at each prompt.
 	ReconnectMin func() time.Duration
+	// removeEphemeral removes an ephemeral peer whose link stayed down for the
+	// whole grace period; nil skips the removal.
+	removeEphemeral func(fp pairing.Fingerprint, pairedAt time.Time)
 }
 
 const (
@@ -119,6 +126,10 @@ type reachRecord struct {
 	// state does nothing.
 	gen   uint64
 	timer Timer
+	// removalToken is replaced each time the removal timer is armed or stopped,
+	// so a callback already due does nothing; removalTimer is that timer.
+	removalToken uint64
+	removalTimer Timer
 }
 
 func (r *reachRecord) snapshot() Reachability {
@@ -137,20 +148,33 @@ func (r *reachRecord) arm(t *reachabilityTracker, peer peerID, grace time.Durati
 	r.timer = t.clock.AfterFunc(grace, func() { t.graceExpired(peer, gen) })
 }
 
+// stopRemoval stops the removal timer and replaces its token, so a callback
+// already due does nothing.
+func (r *reachRecord) stopRemoval() {
+	if r.removalTimer != nil {
+		r.removalTimer.Stop()
+		r.removalTimer = nil
+	}
+	r.removalToken++
+}
+
 // reachabilityTracker holds one reachability record per peer. Its mutex is a
 // leaf: link, topic and a waiting send are never called while it is held.
 type reachabilityTracker struct {
-	mu        sync.Mutex
-	records   map[peerID]*reachRecord
-	unreachCh map[peerID]chan struct{}
-	prompted  map[peerID]time.Time
+	mu           sync.Mutex
+	records      map[peerID]*reachRecord
+	unreachCh    map[peerID]chan struct{}
+	prompted     map[peerID]time.Time
+	removalFired map[peerID]*reachRecord
+	stopped      bool
 
-	pairing      peerSource
-	link         reachabilityLink
-	roster       retainedRoster
-	clock        Clock
-	grace        func() time.Duration
-	reconnectMin func() time.Duration
+	pairing         peerSource
+	link            reachabilityLink
+	roster          retainedRoster
+	clock           Clock
+	grace           func() time.Duration
+	reconnectMin    func() time.Duration
+	removeEphemeral func(fp pairing.Fingerprint, pairedAt time.Time)
 }
 
 // newReachabilityTracker builds the tracker and records every committed peer as
@@ -168,24 +192,29 @@ func newReachabilityTracker(opts reachabilityOptions) *reachabilityTracker {
 		opts.ReconnectMin = func() time.Duration { return 0 }
 	}
 	t := &reachabilityTracker{
-		records:      make(map[peerID]*reachRecord),
-		unreachCh:    make(map[peerID]chan struct{}),
-		prompted:     make(map[peerID]time.Time),
-		pairing:      opts.Pairing,
-		link:         opts.Link,
-		roster:       opts.Roster,
-		clock:        clock,
-		grace:        opts.Grace,
-		reconnectMin: opts.ReconnectMin,
+		records:         make(map[peerID]*reachRecord),
+		unreachCh:       make(map[peerID]chan struct{}),
+		prompted:        make(map[peerID]time.Time),
+		removalFired:    make(map[peerID]*reachRecord),
+		pairing:         opts.Pairing,
+		link:            opts.Link,
+		roster:          opts.Roster,
+		clock:           clock,
+		grace:           opts.Grace,
+		reconnectMin:    opts.ReconnectMin,
+		removeEphemeral: opts.removeEphemeral,
 	}
 	if opts.Pairing != nil {
 		now := clock.Now()
+		grace := t.grace()
 		for _, peer := range opts.Pairing.Peers() {
-			t.records[peer.Fingerprint] = &reachRecord{
+			r := &reachRecord{
 				state:  ReachUnreachable,
 				since:  now,
 				reason: reachStartupReason,
 			}
+			t.records[peer.Fingerprint] = r
+			t.armRemovalForLocked(peer.Fingerprint, r, grace)
 		}
 	}
 	if opts.Link != nil {
@@ -196,7 +225,7 @@ func newReachabilityTracker(opts reachabilityOptions) *reachabilityTracker {
 }
 
 // Reachability returns a snapshot of peer's record; ok is false when peer is not
-// a committed peer.
+// a committed peer, and after a stop also when a committed peer has no record.
 func (t *reachabilityTracker) Reachability(peer peerID) (Reachability, bool) {
 	t.mu.Lock()
 	if r := t.records[peer]; r != nil {
@@ -221,7 +250,12 @@ func (t *reachabilityTracker) Reachability(peer peerID) (Reachability, bool) {
 	}
 	r := t.records[peer]
 	if r == nil {
+		if t.stopped {
+			t.mu.Unlock()
+			return Reachability{}, false
+		}
 		r = t.commitLocked(peer, st.Phase == LinkEstablished, now, commitReason(st), grace)
+		t.armRemovalForLocked(peer, r, grace)
 	}
 	out := r.snapshot()
 	t.mu.Unlock()
@@ -230,7 +264,8 @@ func (t *reachabilityTracker) Reachability(peer peerID) (Reachability, bool) {
 
 // PairingCommitted records a pairing this Broker just committed. An event that
 // lands between the status read and the commit is newer than that status and
-// keeps its own result.
+// keeps its own result, but the removal still belongs to the entry just
+// committed, so the event's timer, armed for an earlier entry, is replaced.
 func (t *reachabilityTracker) PairingCommitted(peer pairing.Peer) {
 	gen, exists := t.recordGen(peer.Fingerprint)
 	st := t.status(peer.Fingerprint)
@@ -238,10 +273,20 @@ func (t *reachabilityTracker) PairingCommitted(peer pairing.Peer) {
 	grace := t.grace()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if !sameRecord(t.records[peer.Fingerprint], gen, exists) {
+	if t.stopped {
 		return
 	}
-	t.commitLocked(peer.Fingerprint, st.Phase == LinkEstablished, now, commitReason(st), grace)
+	if !sameRecord(t.records[peer.Fingerprint], gen, exists) {
+		if r := t.records[peer.Fingerprint]; r != nil {
+			r.stopRemoval()
+			if r.state != ReachConnected {
+				t.armRemovalLocked(peer.Fingerprint, r, grace)
+			}
+		}
+		return
+	}
+	r := t.commitLocked(peer.Fingerprint, st.Phase == LinkEstablished, now, commitReason(st), grace)
+	t.armRemovalForLocked(peer.Fingerprint, r, grace)
 }
 
 // recordGen returns peer's record generation and whether it has a record, for a
@@ -269,6 +314,7 @@ func (t *reachabilityTracker) PairingUnpaired(peer peerID) {
 	t.mu.Lock()
 	if r := t.records[peer]; r != nil {
 		r.stopTimer()
+		r.stopRemoval()
 		delete(t.records, peer)
 	}
 	t.endWaitsLocked(peer)
@@ -326,12 +372,16 @@ func (t *reachabilityTracker) onUp(peer peerID, _ []byte) {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.stopped {
+		return
+	}
 	r := t.records[peer]
 	if r == nil {
 		r = &reachRecord{}
 		t.records[peer] = r
 	}
 	r.stopTimer()
+	r.stopRemoval()
 	r.gen++
 	r.state = ReachConnected
 	r.since = time.Time{}
@@ -352,13 +402,13 @@ func (t *reachabilityTracker) onDown(peer peerID) {
 	grace := t.grace()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.pairing == nil || !t.pairing.IsPeer(peer) {
+	if t.stopped || t.pairing == nil || !t.pairing.IsPeer(peer) {
 		return
 	}
 	r := t.records[peer]
 	switch {
 	case r == nil:
-		t.commitLocked(peer, false, now, reason, grace)
+		r = t.commitLocked(peer, false, now, reason, grace)
 	case r.state == ReachConnected:
 		r.stopTimer()
 		r.gen++
@@ -368,6 +418,7 @@ func (t *reachabilityTracker) onDown(peer peerID) {
 		r.refused = false
 		r.arm(t, peer, grace)
 	}
+	t.armRemovalForLocked(peer, r, grace)
 }
 
 func (t *reachabilityTracker) onFailure(peer peerID, report PeerFailureReport) {
@@ -392,7 +443,7 @@ func (t *reachabilityTracker) onFailure(peer peerID, report PeerFailureReport) {
 	grace := t.grace()
 	var discard bool
 	t.mu.Lock()
-	if t.pairing == nil || !t.pairing.IsPeer(peer) {
+	if t.stopped || t.pairing == nil || !t.pairing.IsPeer(peer) {
 		t.mu.Unlock()
 		return
 	}
@@ -416,6 +467,7 @@ func (t *reachabilityTracker) onFailure(peer peerID, report PeerFailureReport) {
 			r.reason = reason
 		}
 	}
+	t.armRemovalForLocked(peer, r, grace)
 	t.mu.Unlock()
 	if discard && t.roster != nil {
 		t.roster.DiscardRetained(peer)
@@ -427,7 +479,7 @@ func (t *reachabilityTracker) graceExpired(peer peerID, gen uint64) {
 	var discard bool
 	t.mu.Lock()
 	r := t.records[peer]
-	if r != nil && r.gen == gen && r.state == ReachReconnecting {
+	if !t.stopped && r != nil && r.gen == gen && r.state == ReachReconnecting {
 		r.timer = nil
 		r.gen++
 		r.state = ReachUnreachable
@@ -446,6 +498,7 @@ func (t *reachabilityTracker) commitLocked(peer peerID, established bool, now ti
 	gen := uint64(1)
 	if old := t.records[peer]; old != nil {
 		old.stopTimer()
+		old.stopRemoval()
 		gen = old.gen + 1
 	}
 	r := &reachRecord{gen: gen}
@@ -459,6 +512,95 @@ func (t *reachabilityTracker) commitLocked(peer peerID, established bool, now ti
 	r.reason = reason
 	r.arm(t, peer, grace)
 	return r
+}
+
+// armRemovalForLocked arms r's removal timer when r is not connected and has
+// none armed, so every path that leaves an ephemeral peer without a link owns
+// one timer. An armed timer keeps its deadline.
+func (t *reachabilityTracker) armRemovalForLocked(peer peerID, r *reachRecord, grace time.Duration) {
+	if r.state == ReachConnected || r.removalTimer != nil {
+		return
+	}
+	t.armRemovalLocked(peer, r, grace)
+}
+
+// armRemovalLocked arms peer's removal timer for grace when the committed entry
+// is ephemeral, keeping the entry's PairedAt so the removal applies to that
+// entry alone. It replaces any removal timer the record already had.
+func (t *reachabilityTracker) armRemovalLocked(peer peerID, r *reachRecord, grace time.Duration) {
+	if t.pairing == nil {
+		return
+	}
+	entry, ok := t.pairing.Peer(peer)
+	if !ok || !entry.Ephemeral {
+		return
+	}
+	r.stopRemoval()
+	token := r.removalToken
+	pairedAt := entry.PairedAt
+	r.removalTimer = t.clock.AfterFunc(grace, func() {
+		t.removalExpired(peer, r, token, pairedAt)
+	})
+}
+
+// removalExpired runs the removal callback of the record and token it was armed
+// for, after releasing the tracker's lock so the callback may call the tracker
+// back. It notes the record the callback acts on, so the callback removes only
+// that record even when a new pairing commits in between.
+func (t *reachabilityTracker) removalExpired(peer peerID, r *reachRecord, token uint64, pairedAt time.Time) {
+	t.mu.Lock()
+	if t.records[peer] != r || r.removalToken != token {
+		t.mu.Unlock()
+		return
+	}
+	r.removalTimer = nil
+	r.removalToken++
+	remove := t.removeEphemeral
+	t.removalFired[peer] = r
+	t.mu.Unlock()
+	if remove != nil {
+		remove(peer, pairedAt)
+	}
+	t.mu.Lock()
+	if t.removalFired[peer] == r {
+		delete(t.removalFired, peer)
+	}
+	t.mu.Unlock()
+}
+
+// removalUnpaired deletes the record whose removal timer fired, and only while
+// it is still that record: a pairing that committed since the firing keeps its
+// own record. It reports whether it deleted the record.
+func (t *reachabilityTracker) removalUnpaired(peer peerID) bool {
+	t.mu.Lock()
+	r := t.removalFired[peer]
+	if r == nil || t.records[peer] != r {
+		t.mu.Unlock()
+		return false
+	}
+	r.stopTimer()
+	r.stopRemoval()
+	delete(t.records, peer)
+	t.endWaitsLocked(peer)
+	delete(t.prompted, peer)
+	t.mu.Unlock()
+	if t.roster != nil {
+		t.roster.DiscardRetained(peer)
+	}
+	return true
+}
+
+// stop stops every timer and ignores later events, so no removal runs once the
+// Broker shuts down.
+func (t *reachabilityTracker) stop() {
+	t.mu.Lock()
+	t.stopped = true
+	for _, r := range t.records {
+		r.stopTimer()
+		r.gen++
+		r.stopRemoval()
+	}
+	t.mu.Unlock()
 }
 
 func (t *reachabilityTracker) transitionUnreachableLocked(peer peerID, r *reachRecord, since time.Time, reason string, refused bool) {
