@@ -15,15 +15,6 @@ internal/inbox/watch_repeated_zero_test.go
 internal/inbox/watch_shutdown_test.go
 internal/inbox/watch_startup_test.go
 internal/inbox/watch_unwatchable_recover_test.go
-internal/localclient/caller_test.go
-internal/localclient/conn_extra_test.go
-internal/localclient/fallback_base_test.go
-internal/localclient/fallback_socket_test.go
-internal/localclient/foreignpeer_test.go
-internal/localclient/helpers_test.go
-internal/localclient/paths_fallback_test.go
-internal/localclient/runtimeroot_release_test.go
-internal/localclient/select_more_test.go
 internal/relay/adoption_usage_test.go
 internal/relay/datadir_test.go
 internal/relay/helpers_test.go

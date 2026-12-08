@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/socktest"
+	"golang.org/x/sys/unix"
 )
 
 func recordingAfter() (func(time.Duration) <-chan time.Time, func() []time.Duration) {
@@ -474,4 +476,293 @@ func TestFindSystemRefusedRetries(t *testing.T) {
 		4*time.Second,
 		2250*time.Millisecond,
 	)
+}
+
+// TestProbePathUsesInspectSocketByDefault reports a missing socket through the
+// real inspection when no probe seam is set.
+func TestProbePathUsesInspectSocketByDefault(t *testing.T) {
+	path := filepath.Join(shortTempDir(t), "missing.sock")
+	s := &selector{}
+	got := s.probePath(context.Background(), path, KindUser)
+	if got.Outcome != probeMissing {
+		t.Fatalf("probePath = %+v, want probeMissing through inspectSocket", got)
+	}
+}
+
+// shortTempDir returns a temporary directory under /tmp, because a Unix socket
+// path is limited to 104 bytes on macOS and t.TempDir() is too long there.
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "peers-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func listenUnix(t *testing.T, path string) {
+	t.Helper()
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatalf("listen %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+}
+
+func holdAccountLock(t *testing.T, path string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatalf("open account lock %s: %v", path, err)
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = f.Close()
+		t.Fatalf("lock %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+}
+
+// TestFindUsesFallbackSocketAfterTakenDirDisappears checks that selection uses
+// the fallback socket when the occupying directory disappears but the Broker
+// still runs from the fallback location.
+func TestFindUsesFallbackSocketAfterTakenDirDisappears(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the fallback rule applies to non-root accounts")
+	}
+	base := shortTempDir(t)
+	preferred := filepath.Join(base, "preferred")
+	fallback := filepath.Join(base, "fallback")
+	target := filepath.Join(base, "target")
+	mkdir(t, target, 0o700)
+	symlink(t, target, preferred)
+	mkdir(t, fallback, 0o700)
+	withRuntimeDirs(t, preferred, fallback)
+
+	runDir := filepath.Join(fallback, "peers")
+	mkdir(t, runDir, 0o700)
+	sock := filepath.Join(runDir, "broker.sock")
+	listenUnix(t, sock)
+	holdAccountLock(t, filepath.Join(runDir, "broker.lock"))
+
+	if err := os.Remove(preferred); err != nil {
+		t.Fatalf("remove taken directory: %v", err)
+	}
+
+	got, err := productionSelector().Find(context.Background())
+	if err != nil {
+		t.Fatalf("Find after the taken directory disappeared: %v", err)
+	}
+	if got.Path != sock {
+		t.Errorf("Find selected %q, want the running fallback socket %q", got.Path, sock)
+	}
+}
+
+// TestFindPrefersTheSocketWithTheLiveBroker covers both locations answering the
+// probe: the account lock says which one is the running Broker.
+func TestFindPrefersTheSocketWithTheLiveBroker(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the fallback rule applies to non-root accounts")
+	}
+	base := shortTempDir(t)
+	preferred := filepath.Join(base, "preferred")
+	fallback := filepath.Join(base, "fallback")
+	mkdir(t, preferred, 0o700)
+	mkdir(t, fallback, 0o700)
+	withRuntimeDirs(t, preferred, fallback)
+
+	listenUnix(t, filepath.Join(preferred, "broker.sock"))
+	runDir := filepath.Join(fallback, "peers")
+	mkdir(t, runDir, 0o700)
+	fallbackSocket := filepath.Join(runDir, "broker.sock")
+	listenUnix(t, fallbackSocket)
+	holdAccountLock(t, filepath.Join(runDir, "broker.lock"))
+
+	got, err := productionSelector().Find(context.Background())
+	if err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	if got.Path != fallbackSocket {
+		t.Errorf("Find selected %q, want the socket whose Broker holds the account lock %q", got.Path, fallbackSocket)
+	}
+}
+
+// TestDialRefusesForeignPeer checks that Dial refuses a Broker socket taken
+// over by another account before Hello is sent.
+func TestDialRefusesForeignPeer(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+
+	old := peerUID
+	peerUID = func(net.Conn) (uint32, error) { return uint32(os.Geteuid()) + 1, nil }
+	t.Cleanup(func() { peerUID = old })
+
+	cc, client, err := Dial(Target{Path: path, Kind: KindUser})
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	defer func() { _ = cc.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	if _, err := Hello(ctx, client); err == nil {
+		t.Fatal("Hello connected to a Broker socket served by another account")
+	} else if !strings.Contains(err.Error(), "served by uid") {
+		t.Errorf("Hello error = %q, want it to name the peer uid", err)
+	}
+	for _, c := range srv.Calls() {
+		if c.Method == "Hello" {
+			t.Fatal("the fake Broker received Hello over a connection served by another account")
+		}
+	}
+}
+
+// TestLiveUserSocketFallsBackToFirst returns the first socket unless exactly one
+// runtime directory holds the lock.
+func TestLiveUserSocketFallsBackToFirst(t *testing.T) {
+	t.Run("no held lock", func(t *testing.T) {
+		s := &selector{lockHeld: func(string) bool { return false }}
+		if got := s.liveUserSocket([]string{"a", "b"}); got != "a" {
+			t.Fatalf("liveUserSocket = %q, want the first path a", got)
+		}
+	})
+	t.Run("two held locks", func(t *testing.T) {
+		s := &selector{lockHeld: func(string) bool { return true }}
+		if got := s.liveUserSocket([]string{"a", "b"}); got != "a" {
+			t.Fatalf("liveUserSocket = %q, want the first path a", got)
+		}
+	})
+	t.Run("one held lock", func(t *testing.T) {
+		s := &selector{lockHeld: func(dir string) bool { return strings.HasSuffix(dir, "b") }}
+		if got := s.liveUserSocket([]string{"/x/a/broker.sock", "/x/b/broker.sock"}); got != "/x/b/broker.sock" {
+			t.Fatalf("liveUserSocket = %q, want the locked path", got)
+		}
+	})
+}
+
+// TestUserLockHeldWithoutSeam reports the account lock as held while this
+// process holds it and free after unlocking.
+func TestUserLockHeldWithoutSeam(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "broker.lock")
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatalf("creating the lock file: %v", err)
+	}
+	defer func() { _ = f.Close() }()
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatalf("locking the file: %v", err)
+	}
+
+	s := &selector{}
+	if !s.userLockHeld(dir) {
+		t.Fatal("userLockHeld reported a held lock as free")
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_UN); err != nil {
+		t.Fatalf("unlocking the file: %v", err)
+	}
+	if s.userLockHeld(dir) {
+		t.Fatal("userLockHeld reported an unlocked file as held")
+	}
+}
+
+func neverAfter(time.Duration) <-chan time.Time { return make(chan time.Time) }
+
+// TestProbeSystemWithRetryReturnsContextError returns the context's error when it
+// ends before the first wait.
+func TestProbeSystemWithRetryReturnsContextError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	s := &selector{
+		systemSocket: filepath.Join(shortTempDir(t), "system.sock"),
+		after:        neverAfter,
+		probe: func(context.Context, string) probeInfo {
+			return probeInfo{Outcome: probeRefused}
+		},
+	}
+	ok, err := s.probeSystemWithRetry(ctx)
+	if ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("probeSystemWithRetry = (%v, %v), want (false, context.Canceled)", ok, err)
+	}
+}
+
+// TestProbeSystemWithRetryFinalWaitContextError returns the context's error when
+// it ends at the final wait.
+func TestProbeSystemWithRetryFinalWaitContextError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	after := func(time.Duration) <-chan time.Time {
+		calls++
+		if calls == len(systemRetryWaits)+1 {
+			cancel()
+			return make(chan time.Time)
+		}
+		ch := make(chan time.Time)
+		close(ch)
+		return ch
+	}
+
+	s := &selector{
+		systemSocket: filepath.Join(shortTempDir(t), "system.sock"),
+		after:        after,
+		probe: func(context.Context, string) probeInfo {
+			return probeInfo{Outcome: probeRefused}
+		},
+	}
+	ok, err := s.probeSystemWithRetry(ctx)
+	if ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("probeSystemWithRetry = (%v, %v), want (false, context.Canceled)", ok, err)
+	}
+}
+
+// TestProbeSystemWithRetryFindsBrokerOnFinalWait finds the Broker after the final
+// wait.
+func TestProbeSystemWithRetryFindsBrokerOnFinalWait(t *testing.T) {
+	after, wait := recordingAfter()
+
+	s := &selector{
+		systemSocket: filepath.Join(shortTempDir(t), "system.sock"),
+		after:        after,
+		probe: func(context.Context, string) probeInfo {
+			if len(wait()) <= len(systemRetryWaits) {
+				return probeInfo{Outcome: probeRefused}
+			}
+			return probeInfo{Outcome: probeOK, PeerUID: 0, PeerKnown: true}
+		},
+	}
+	ok, err := s.probeSystemWithRetry(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("probeSystemWithRetry = (%v, %v), want (true, nil)", ok, err)
+	}
+	if len(wait()) != len(systemRetryWaits)+1 {
+		t.Fatalf("waits = %v, want the five backoffs and the final rest", wait())
+	}
+}
+
+// TestAfterFuncDefaultsToTimeAfter checks that a nil after field schedules on
+// the real timer: a long request does not deliver at once and a short one fires.
+func TestAfterFuncDefaultsToTimeAfter(t *testing.T) {
+	t.Parallel()
+
+	after := (&selector{}).afterFunc()
+	select {
+	case <-after(time.Hour):
+		t.Fatal("the default after function fired before its duration")
+	default:
+	}
+	select {
+	case <-after(5 * time.Millisecond):
+	case <-time.After(5 * time.Second):
+		t.Fatal("the default after function did not fire")
+	}
+}
+
+// TestUserSocketPathIsABrokerSocket names a broker.sock inside a runtime
+// directory.
+func TestUserSocketPathIsABrokerSocket(t *testing.T) {
+	got := UserSocketPath()
+	if filepath.Base(got) != "broker.sock" || filepath.Dir(got) == "." {
+		t.Fatalf("UserSocketPath = %q, want a broker.sock inside a runtime directory", got)
+	}
 }
