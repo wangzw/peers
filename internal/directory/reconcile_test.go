@@ -530,9 +530,12 @@ func TestOnCardCalledWithKnownAddresses(t *testing.T) {
 		reconcileFutureAddr("r1"), reconcileDirectAddr("198.51.100.4:17443"))
 	reconcileInject(t, p, x)
 	p.d.broadcast([]*directorypb.RecordVersion{x.recordVersion()}, Fingerprint{})
-	reconcileAwait(t, net, "B to forward the card to C", func() bool {
+	reconcileAwait(t, net, "B to forward the card to C and call OnCard", func() bool {
+		mu.Lock()
+		n := len(calls)
+		mu.Unlock()
 		_, ok := reconcileLookup(c, x.id)
-		return ok
+		return ok && n >= 1
 	})
 
 	mu.Lock()
