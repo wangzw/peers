@@ -327,7 +327,7 @@ An account without write permission on the relay's users and keys file MUST NOT 
 
 - **Acceptance**: As an account without write permission on the users and keys file, creating a user, issuing a key, disabling, enabling or removing a user and revoking a key through `peers relay` are each refused, and the users and keys are unchanged afterward.
 - **Status**: Implemented
-- **E2E test**: `cmd/peers/relay_wire_test.go` `TestRelayWirePermissionDenied`
+- **E2E test**: `cmd/peers/relay_cmd_test.go` `TestRelayWirePermissionDenied`
 
 ### REQ-relay-043
 
@@ -479,7 +479,7 @@ Every `peers relay` command that changes relay users or relay API keys MUST stat
 
 - **Acceptance**: Run each command that creates, disables, enables or removes a relay user and each that issues or revokes a relay API key, once as root and once as an ordinary account with a user-level relay: each output names the level, system or user, and the path of the users and keys file whose content changed.
 - **Status**: Implemented
-- **E2E test**: `cmd/peers/relay_wire_test.go` `TestRelayWireCommandsOnTheFile`; `test/e2e/system/relay_service_admin_test.go` `TestRelayAdminByLevel/REQ-relay-065`
+- **E2E test**: `cmd/peers/relay_cmd_test.go` `TestRelayWireCommandsOnTheFile`; `test/e2e/system/relay_service_admin_test.go` `TestRelayAdminByLevel/REQ-relay-065`
 
 ### REQ-relay-066
 

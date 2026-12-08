@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -14,7 +17,204 @@ import (
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/service"
+	"github.com/wangzw/peers/internal/testkit/fakelocal"
 )
+
+type cliResult struct {
+	stdout string
+	stderr string
+	code   int
+}
+
+func runCLI(t *testing.T, sb *sandbox, timeout time.Duration, args ...string) cliResult {
+	t.Helper()
+
+	var stdout, stderr lockedBuffer
+	cmd := exec.Command(testBinary, args...)
+	cmd.Env = sb.env()
+	cmd.Dir = sb.home
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = waitDelay
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start peers %s: %v", strings.Join(args, " "), err)
+	}
+	done := make(chan struct{}, 1)
+	go func() {
+		_ = cmd.Wait()
+		done <- struct{}{}
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		_ = cmd.Process.Kill()
+		<-done
+		t.Fatalf("peers %s did not exit within %s (stdout %q, stderr %q)",
+			strings.Join(args, " "), timeout, stdout.String(), stderr.String())
+	}
+	return cliResult{stdout: stdout.String(), stderr: stderr.String(), code: cmd.ProcessState.ExitCode()}
+}
+
+func countCalls(calls []fakelocal.Call, method string) int {
+	n := 0
+	for _, c := range calls {
+		if c.Method == method {
+			n++
+		}
+	}
+	return n
+}
+
+// TestStatusThroughExplicitSocket checks that status reads the selected Broker
+// given by an explicit socket.
+func TestStatusThroughExplicitSocket(t *testing.T) {
+	t.Parallel()
+
+	sb := newSandbox(t)
+	sock := filepath.Join(sb.root, "x.sock")
+	fakelocal.Start(t, sock, fakelocal.SampleHandlers(nil, nil))
+	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+sock)
+
+	res := runCLI(t, sb, processTimeout, "service", "status")
+	if res.code != exitOK {
+		t.Fatalf("exit code = %d, want 0 (stderr %q)", res.code, res.stderr)
+	}
+	if want := fakelocal.SampleStatusText(); res.stdout != want {
+		t.Fatalf("stdout:\ngot  %q\nwant %q", res.stdout, want)
+	}
+	if res.stderr != "" {
+		t.Fatalf("stderr = %q, want empty", res.stderr)
+	}
+}
+
+// TestStatusExplicitSocketUnavailable checks that an unusable explicit socket
+// fails without falling back to the user Broker.
+func TestStatusExplicitSocketUnavailable(t *testing.T) {
+	t.Parallel()
+
+	sb := newSandbox(t)
+	missing := filepath.Join(sb.root, "missing.sock")
+
+	// A user Broker that would answer if the command fell back to it.
+	dir := sb.runtimeDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("create runtime directory: %v", err)
+	}
+	fake := fakelocal.Start(t, filepath.Join(dir, "broker.sock"), fakelocal.SampleHandlers(nil, nil))
+
+	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+missing)
+
+	res := runCLI(t, sb, processTimeout, "service", "status")
+	if res.code != exitFailure {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", res.code, exitFailure, res.stderr)
+	}
+	if !strings.Contains(res.stderr, "missing.sock") {
+		t.Fatalf("stderr = %q, want it to name %q", res.stderr, missing)
+	}
+	if !strings.Contains(res.stderr, "cannot reach the Broker") {
+		t.Fatalf("stderr = %q, want it to contain %q", res.stderr, "cannot reach the Broker")
+	}
+	if n := countCalls(fake.Calls(), "Status"); n != 0 {
+		t.Fatalf("the user fake served %d Status calls; the command must not fall back to it", n)
+	}
+}
+
+// TestStatusPrefersUserBroker checks that status uses this account's user
+// Broker when no socket is given.
+func TestStatusPrefersUserBroker(t *testing.T) {
+	t.Parallel()
+
+	sb := newSandbox(t)
+	dir := sb.runtimeDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("create runtime directory: %v", err)
+	}
+	fake := fakelocal.Start(t, filepath.Join(dir, "broker.sock"), fakelocal.SampleHandlers(nil, nil))
+
+	res := runCLI(t, sb, processTimeout, "service", "status")
+	if res.code != exitOK {
+		t.Fatalf("exit code = %d, want 0 (stderr %q)", res.code, res.stderr)
+	}
+	if want := fakelocal.SampleStatusText(); res.stdout != want {
+		t.Fatalf("stdout:\ngot  %q\nwant %q", res.stdout, want)
+	}
+	if n := countCalls(fake.Calls(), "Status"); n != 1 {
+		t.Fatalf("Status calls = %d, want 1", n)
+	}
+}
+
+// TestStatusDoesNotLaunchBroker checks that a status without a Broker writes
+// the state of the installed Broker services and exits 1 without launching one.
+func TestStatusDoesNotLaunchBroker(t *testing.T) {
+	t.Parallel()
+
+	sb := newSandbox(t)
+
+	res := runCLI(t, sb, processTimeout, "service", "status")
+	if res.code != exitFailure {
+		t.Fatalf("exit code = %d, want %d (stdout %q, stderr %q)", res.code, exitFailure, res.stdout, res.stderr)
+	}
+	if res.stderr != "" {
+		t.Fatalf("stderr = %q, want empty", res.stderr)
+	}
+	forms := []string{
+		"Broker service, user level\n  state:        installed, not running; start it with peers service start\n",
+		"Broker service, system level\n  state:        installed, not running; start it with sudo peers service start\n",
+		"No Broker service is installed at the user or system level; install one with peers service install.\n",
+		"No Broker service is installed at the system level; install one with peers service install.\n",
+	}
+	if !slices.Contains(forms, res.stdout) {
+		t.Fatalf("stdout = %q, want one of the no-Broker forms %q", res.stdout, forms)
+	}
+	assertNoBrokerFiles(t, sb.root)
+}
+
+// TestAuditThroughExplicitSocket checks that audit streams the log from the
+// selected Broker and passes the limit.
+func TestAuditThroughExplicitSocket(t *testing.T) {
+	t.Parallel()
+
+	sb := newSandbox(t)
+	sock := filepath.Join(sb.root, "x.sock")
+	reqs := &fakelocal.AuditRequests{}
+	fakelocal.Start(t, sock, fakelocal.SampleHandlers(reqs, nil))
+	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+sock)
+
+	res := runCLI(t, sb, processTimeout, "service", "audit", "--limit", "2")
+	if res.code != exitOK {
+		t.Fatalf("exit code = %d, want 0 (stderr %q)", res.code, res.stderr)
+	}
+	if want := fakelocal.SampleAuditText(2); res.stdout != want {
+		t.Fatalf("stdout:\ngot  %q\nwant %q", res.stdout, want)
+	}
+	if got := reqs.Limits(); len(got) != 1 || got[0] != 2 {
+		t.Fatalf("audit limits = %v, want [2]", got)
+	}
+}
+
+// TestAuditPermissionDenied checks that a caller without read permission gets a
+// permission error.
+func TestAuditPermissionDenied(t *testing.T) {
+	t.Parallel()
+
+	sb := newSandbox(t)
+	sock := filepath.Join(sb.root, "x.sock")
+	reqs := &fakelocal.AuditRequests{}
+	fakelocal.Start(t, sock, fakelocal.SampleHandlers(reqs, fakelocal.PermissionDenied("not allowed")))
+	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+sock)
+
+	res := runCLI(t, sb, processTimeout, "service", "audit")
+	if res.code != exitFailure {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", res.code, exitFailure, res.stderr)
+	}
+	if want := "peers service audit: permission_denied: not allowed\n"; res.stderr != want {
+		t.Fatalf("stderr = %q, want %q", res.stderr, want)
+	}
+	if res.stdout != "" {
+		t.Fatalf("stdout = %q, want empty", res.stdout)
+	}
+}
 
 type configGetCall struct {
 	key string

@@ -1,16 +1,279 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
+
+type lineResult struct {
+	line string
+	err  error
+}
+
+type mcpProc struct {
+	t      *testing.T
+	cmd    *exec.Cmd
+	stdin  *os.File
+	lines  chan lineResult
+	stderr *lockedBuffer
+
+	exited chan struct{}
+}
+
+func startMCP(t *testing.T, sb *sandbox) *mcpProc {
+	t.Helper()
+
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("create stdin pipe: %v", err)
+	}
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		t.Fatalf("create stdout pipe: %v", err)
+	}
+
+	stderr := &lockedBuffer{}
+	cmd := exec.Command(testBinary, "mcp", "--agent-type", "claude-code")
+	cmd.Env = sb.env()
+	cmd.Dir = sb.home
+	cmd.Stdin = inR
+	cmd.Stdout = outW
+	cmd.Stderr = stderr
+	cmd.WaitDelay = waitDelay
+
+	if err := cmd.Start(); err != nil {
+		_ = inR.Close()
+		_ = inW.Close()
+		_ = outR.Close()
+		_ = outW.Close()
+		t.Fatalf("start peers mcp: %v", err)
+	}
+	// The child holds the other ends; close the parent's copies so the reader
+	// sees EOF and the writer a broken pipe.
+	_ = inR.Close()
+	_ = outW.Close()
+
+	p := &mcpProc{
+		t:      t,
+		cmd:    cmd,
+		stdin:  inW,
+		lines:  make(chan lineResult, 16),
+		stderr: stderr,
+		exited: make(chan struct{}),
+	}
+	go func() {
+		reader := bufio.NewReader(outR)
+		for {
+			line, err := reader.ReadString('\n')
+			if line != "" {
+				p.lines <- lineResult{line: strings.TrimRight(line, "\r\n")}
+			}
+			if err != nil {
+				p.lines <- lineResult{err: err}
+				close(p.lines)
+				return
+			}
+		}
+	}()
+	go func() {
+		_ = cmd.Wait()
+		close(p.exited)
+	}()
+	t.Cleanup(func() {
+		_ = inW.Close()
+		_ = outR.Close()
+		p.killIfRunning()
+	})
+	return p
+}
+
+func (p *mcpProc) writeLine(line string) {
+	p.t.Helper()
+
+	if _, err := io.WriteString(p.stdin, line+"\n"); err != nil {
+		p.t.Fatalf("write to mcp stdin: %v (stderr: %s)", err, p.stderr.String())
+	}
+}
+
+func (p *mcpProc) nextLine(timeout time.Duration) string {
+	p.t.Helper()
+
+	select {
+	case r, ok := <-p.lines:
+		if !ok {
+			p.t.Fatalf("mcp stdout closed (stderr: %s)", p.stderr.String())
+		}
+		if r.err != nil {
+			p.t.Fatalf("read mcp stdout: %v (stderr: %s)", r.err, p.stderr.String())
+		}
+		return r.line
+	case <-time.After(timeout):
+		p.t.Fatalf("no output from mcp within %s (stderr: %s)", timeout, p.stderr.String())
+		return ""
+	}
+}
+
+func (p *mcpProc) initialize() {
+	p.t.Helper()
+
+	p.writeLine(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"cmdtest","version":"0"}}}`)
+	raw := p.nextLine(processTimeout)
+	var msg map[string]any
+	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+		p.t.Fatalf("initialize response is not JSON: %v (line %q)", err, raw)
+	}
+	if id, ok := msg["id"].(float64); !ok || id != 1 {
+		p.t.Fatalf("initialize response id = %v, want 1 (line %q)", msg["id"], raw)
+	}
+	if _, ok := msg["result"]; !ok {
+		p.t.Fatalf("initialize response has no result (line %q)", raw)
+	}
+}
+
+func (p *mcpProc) signal(sig os.Signal) {
+	p.t.Helper()
+
+	if err := p.cmd.Process.Signal(sig); err != nil {
+		p.t.Fatalf("signal mcp: %v", err)
+	}
+}
+
+func (p *mcpProc) wait(timeout time.Duration) int {
+	p.t.Helper()
+
+	select {
+	case <-p.exited:
+	case <-time.After(timeout):
+		p.t.Fatalf("mcp did not exit within %s (stderr: %s)", timeout, p.stderr.String())
+	}
+	return p.cmd.ProcessState.ExitCode()
+}
+
+func (p *mcpProc) killIfRunning() {
+	select {
+	case <-p.exited:
+		return
+	default:
+	}
+	_ = p.cmd.Process.Kill()
+	<-p.exited
+}
+
+// TestMCPUnsupportedAgentType checks that an unsupported --agent-type makes the
+// process exit 2 with an error naming the value and the supported values.
+func TestMCPUnsupportedAgentType(t *testing.T) {
+	t.Parallel()
+
+	res := runCLI(t, newSandbox(t), processTimeout, "mcp", "--agent-type", "opencode")
+	if res.code != exitUsage {
+		t.Fatalf("exit code = %d, want %d (stderr %q)", res.code, exitUsage, res.stderr)
+	}
+	for _, want := range []string{"opencode", "claude-code"} {
+		if !strings.Contains(res.stderr, want) {
+			t.Fatalf("stderr = %q, want it to name %q", res.stderr, want)
+		}
+	}
+	if res.stdout != "" {
+		t.Fatalf("stdout = %q, want empty", res.stdout)
+	}
+}
+
+// TestMCPHandshakeAndSignal checks that the MCP server answers the handshake
+// and exits 0 on SIGTERM.
+func TestMCPHandshakeAndSignal(t *testing.T) {
+	t.Parallel()
+
+	sb := newSandbox(t)
+	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+filepath.Join(sb.root, "none.sock"))
+
+	p := startMCP(t, sb)
+	p.initialize()
+
+	p.signal(syscall.SIGTERM)
+	if code := p.wait(processTimeout); code != 0 {
+		t.Fatalf("exit code after SIGTERM = %d, want 0 (stderr %s)", code, p.stderr.String())
+	}
+	assertNoBrokerFiles(t, sb.root)
+}
+
+// TestMCPSignalClosesRegistration checks that SIGTERM and SIGINT close the
+// registration stream and exit 0.
+func TestMCPSignalClosesRegistration(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name string
+		sig  os.Signal
+	}{
+		{"SIGTERM", syscall.SIGTERM},
+		{"SIGINT", os.Interrupt},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			sb := newSandbox(t)
+			sock := filepath.Join(sb.root, "x.sock")
+			fake := fakelocal.Start(t, sock, fakelocal.Handlers{})
+			// The registration opens on the first usable session record, so
+			// write the record whose socket the environment names.
+			session := fakesession.New(t, fakesession.Options{
+				NoBind:     true,
+				SocketPath: "/s",
+				Name:       "API Worker",
+				Status:     "idle",
+			})
+			sb.extraEnv = append(sb.extraEnv,
+				"PEERS_TEST_SOCKET="+sock,
+				"CLAUDE_CONFIG_DIR="+session.ConfigDir(),
+				"CLAUDE_CODE_MESSAGING_SOCKET=/s",
+			)
+
+			p := startMCP(t, sb)
+			p.initialize()
+
+			ctx, cancel := context.WithTimeout(context.Background(), processTimeout)
+			defer cancel()
+			conn, err := fake.NextAgent(ctx)
+			if err != nil {
+				t.Fatalf("NextAgent: %v (stderr: %s)", err, p.stderr.String())
+			}
+			if got := conn.First.GetRegistration().GetInboxSocketPath(); got != "/s" {
+				t.Fatalf("first RegisterAgent frame inbox socket = %q, want %q", got, "/s")
+			}
+			if err := conn.Complete("id1", "me@h", false); err != nil {
+				t.Fatalf("complete registration: %v", err)
+			}
+
+			p.signal(tt.sig)
+			if code := p.wait(processTimeout); code != 0 {
+				t.Fatalf("exit code after %s = %d, want 0 (stderr %s)", tt.name, code, p.stderr.String())
+			}
+
+			select {
+			case <-conn.Done():
+			case <-time.After(processTimeout):
+				t.Fatalf("the Register stream was still open after %s", tt.name)
+			}
+		})
+	}
+}
 
 func newMCPApp(s *stubDeps) (*app, *bytes.Buffer, *bytes.Buffer) {
 	stdout := new(bytes.Buffer)

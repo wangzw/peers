@@ -568,7 +568,7 @@ A send call MUST return success only after the target agent's adapter has report
 
 - **Acceptance**: Run `peers mcp --agent-type opencode`: it exits with a nonzero status, and its error states `opencode` and `claude-code`.
 - **Status**: Implemented
-- **E2E test**: `cmd/peers/cli_process_test.go` `TestMCPUnsupportedAgentType`
+- **E2E test**: `cmd/peers/mcp_cmd_test.go` `TestMCPUnsupportedAgentType`
 
 ### REQ-agent-messaging-069
 

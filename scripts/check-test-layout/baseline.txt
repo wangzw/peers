@@ -1,25 +1,6 @@
 # Test files that broke the <file>_test.go rule when it was adopted.
 # No file is added here; the check fails on an entry that names a missing
 # or conforming file, and the list goes away with its last entry.
-cmd/peers/broker_process_test.go
-cmd/peers/cli_process_test.go
-cmd/peers/internal_cmd_branch_test.go
-cmd/peers/level_selection_test.go
-cmd/peers/main_entry_test.go
-cmd/peers/postupdate_cmd_test.go
-cmd/peers/protoversion_release_test.go
-cmd/peers/reference_page_test.go
-cmd/peers/relay_process_test.go
-cmd/peers/relay_wire_test.go
-cmd/peers/service_control_cmd_test.go
-cmd/peers/termcmd_admin_cmd_test.go
-cmd/peers/testbin_self_test.go
-cmd/peers/testbin_test.go
-cmd/peers/uninstall_cmd_branch_test.go
-cmd/peers/uninstall_homedir_testenv_test.go
-cmd/peers/update_cmd_branch_test.go
-cmd/peers/update_probe_test.go
-cmd/peers/wire_branch_test.go
 internal/adapter/lookup_more_test.go
 internal/adapter/reference_page_test.go
 internal/broker/agentid_restart_test.go

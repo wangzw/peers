@@ -265,7 +265,7 @@ Starting a Broker MUST allow specifying the listen address, replacing the value 
 
 - **Acceptance**: Keep the configuration at default and start with the listen address `:17444`: the Broker listens on port 17444 on every local address, does not listen on port 17443, and the configuration file content is unchanged.
 - **Status**: Implemented
-- **E2E test**: `cmd/peers/broker_process_test.go`: `TestBrokerListenFlagOverridesConfig`
+- **E2E test**: `cmd/peers/broker_cmd_test.go`: `TestBrokerListenFlagOverridesConfig`
 
 ### REQ-broker-config-026
 
