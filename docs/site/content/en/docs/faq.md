@@ -79,7 +79,7 @@ One host must be able to reach the other directly, or both hosts must be able to
 
 ## Pairing says the key is invalid, but I copied it correctly
 
-First check the one-time key: it is valid for 10 minutes and for one pairing, so a key that has expired or was already used fails even when copied correctly. A one-time key that expired less than 24 hours ago reports `key expired; ask the other side to generate a new pairing key`; once 24 hours have passed it reports `pairing key is invalid`. Then check the versions: both Brokers must run v0.6.0 or newer, because an older Broker does not read the version field in the pairing request and reports `pairing key is invalid` for a correct key. [Pair two hosts]({{< relref "guides/pair-hosts.md" >}}) describes both.
+First check the one-time key: it is valid for 10 minutes, or for the validity chosen when it was created, and for one pairing, so a key that has expired or was already used fails even when copied correctly. A one-time key that expired less than 24 hours ago reports `key expired; ask the other side to generate a new pairing key`; once 24 hours have passed it reports `pairing key is invalid`. Then check the versions: both Brokers must run v0.6.0 or newer, because an older Broker does not read the version field in the pairing request and reports `pairing key is invalid` for a correct key. [Pair two hosts]({{< relref "guides/pair-hosts.md" >}}) describes both.
 
 ## What is a topic, and do I need to create one?
 

@@ -25,7 +25,7 @@ peers key create
 
 Either way the result gives:
 
-- a one-time key that expires after 10 minutes and stops working after one successful pairing;
+- a one-time key that expires after 10 minutes by default and stops working after one successful pairing; for a longer validity, up to 24 hours, say “Create a pairing key valid for 2 hours.” or run `peers key create --expires-in 2h`;
 - the Broker's advertised addresses, each shown with its host name in front: the machine's system host name, the name the operating system reports for the machine, with characters other than letters, digits, `.`, `-` and `_` replaced by `-`, not `broker.alias`;
 - a paste-ready connect prompt that names the key and the addresses.
 
@@ -58,7 +58,7 @@ The dialer re-establishes the link after a network interruption without any user
 
 ## Special cases
 
-- The key expired or was used. A one-time key is valid for 10 minutes and for one pairing. Using it later returns an error that the key is invalid or expired, and neither side stores the other's identity. Create a new key and start again.
+- The key expired or was used. A one-time key is valid for 10 minutes, or for the validity chosen when it was created, and for one pairing. Using it later returns an error that the key is invalid or expired, and neither side stores the other's identity. Create a new key and start again.
 - Pairing is refused as too frequent. A pairing request that matches no key is limited per source, requests through one relay have a further cap, and all sources together another; over any of these limits, the other side refuses with `try again later`. The limits are checked before the static key, so a request that holds the static key is refused the same way once one of them is reached. A request that matches the static key does not add to the count unless it arrives through a relay. The model sees `Not connected: try again later (code: pairing_rejected)`, and `peers broker connect` prints `peers broker connect: pairing_rejected: try again later`. Wait a minute and try again.
 - The two Brokers speak different link protocol versions. At the pairing stage the message names `the other Broker`, unlike the link-stage message below, which names `this peer`. The model sees `Not connected: link protocol version incompatible with the other Broker; upgrade the older Broker (code: pairing_rejected)`, and `peers broker connect` prints `peers broker connect: pairing_rejected: link protocol version incompatible with the other Broker; upgrade the older Broker`. Upgrade the older Broker so both sides use the same link protocol version. A Broker older than v0.6.0 that initiates against this Broker reports a protocol error, and this Broker records a `pairing_failed` event in the audit log whose `detail` is `version incompatible`. When this Broker connects to an older Broker instead, the older Broker reports `pairing key is invalid` even when the key is correct.
 - The shown address does not work. The addresses returned with the key may not be reachable from the other side, for example when the accepting host is behind port forwarding. When the prompt lists more than one address, its last line names the rest as replacements. Say “Connect to the Broker at `<address>` with the key `<key>`.” with an address that the other side can reach (the model calls `connect_broker`), or use it in `peers broker connect`.

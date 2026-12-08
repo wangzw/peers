@@ -79,7 +79,7 @@ Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已�
 
 ## 配对时报密钥无效，可是我是照着复制的
 
-先查一次性密钥：它 10 分钟内有效，只能用于一次配对，过期或已经用过的密钥即使复制无误也会失败。过期不到 24 小时的一次性密钥报 `key expired; ask the other side to generate a new pairing key`；超过 24 小时才报 `pairing key is invalid`。再查版本：两边的 Broker 都要是 v0.6.0 或更新，因为旧 Broker 不读取配对请求里的版本字段，密钥正确也会报 `pairing key is invalid`。两种情况见[两台主机配对]({{< relref "guides/pair-hosts.md" >}})。
+先查一次性密钥：它默认 10 分钟内有效，生成时另选了有效期的按所选有效期，只能用于一次配对，过期或已经用过的密钥即使复制无误也会失败。过期不到 24 小时的一次性密钥报 `key expired; ask the other side to generate a new pairing key`；超过 24 小时才报 `pairing key is invalid`。再查版本：两边的 Broker 都要是 v0.6.0 或更新，因为旧 Broker 不读取配对请求里的版本字段，密钥正确也会报 `pairing key is invalid`。两种情况见[两台主机配对]({{< relref "guides/pair-hosts.md" >}})。
 
 ## 什么是 topic？需要自己创建吗？
 
