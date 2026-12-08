@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -87,14 +88,25 @@ func (a *app) newKeyCommand() *cobra.Command {
 		Short:   "Manage the one-time pairing keys",
 		GroupID: groupPairing,
 	}
-	key.AddCommand(&cobra.Command{
+	create := &cobra.Command{
 		Use:   "create",
 		Short: "Create a one-time pairing key",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.deps.runPairingKeyCreate(cmd.Context(), a.stdout)
+			var lifetime time.Duration
+			if cmd.Flags().Changed("expires-in") {
+				raw, _ := cmd.Flags().GetString("expires-in")
+				parsed, err := termcmd.ParsePairingKeyLifetime(raw)
+				if err != nil {
+					return usageErrorf("invalid --expires-in %q: %v", raw, err)
+				}
+				lifetime = parsed
+			}
+			return a.deps.runPairingKeyCreate(cmd.Context(), lifetime, a.stdout)
 		},
-	})
+	}
+	create.Flags().String("expires-in", "10m", "how long the key stays valid, a `duration` greater than 0 and at most 24h, such as 30m, 2h or 24h")
+	key.AddCommand(create)
 	return key
 }
 

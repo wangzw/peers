@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
@@ -774,7 +775,7 @@ func TestRunPairingKeyCreate(t *testing.T) {
 			srv := fakelocal.Start(t, path, h)
 
 			var got bytes.Buffer
-			if err := RunPairingKeyCreate(t.Context(), fixedSelector(path), &got); err != nil {
+			if err := RunPairingKeyCreate(t.Context(), fixedSelector(path), 0, &got); err != nil {
 				t.Fatalf("RunPairingKeyCreate: %v", err)
 			}
 			if !strings.HasPrefix(got.String(), tc.first) {
@@ -808,7 +809,7 @@ func TestRunPairingKeyCreateNotListening(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err := RunPairingKeyCreate(t.Context(), fixedSelector(path), &got)
+	err := RunPairingKeyCreate(t.Context(), fixedSelector(path), 0, &got)
 	if err == nil {
 		t.Fatal("RunPairingKeyCreate returned nil, want an error")
 	}
@@ -817,6 +818,90 @@ func TestRunPairingKeyCreateNotListening(t *testing.T) {
 	}
 	if got.Len() != 0 {
 		t.Errorf("RunPairingKeyCreate wrote %q, want nothing", got.String())
+	}
+}
+
+// TestParsePairingKeyLifetime checks that the command line reaches the local
+// interface's lifetime bounds through this package and sees the same text.
+func TestParsePairingKeyLifetime(t *testing.T) {
+	got, err := ParsePairingKeyLifetime("30m")
+	if err != nil || got != 30*time.Minute {
+		t.Fatalf("ParsePairingKeyLifetime(30m) = (%v, %v), want (30m, nil)", got, err)
+	}
+	want := "want " + localpb.PairingKeyLifetimeRule
+	for _, in := range []string{"0s", "-1m", "24h1s", "abc", ""} {
+		got, err := ParsePairingKeyLifetime(in)
+		if err == nil {
+			t.Errorf("ParsePairingKeyLifetime(%q) = %v, want a refusal", in, got)
+			continue
+		}
+		if err.Error() != want {
+			t.Errorf("ParsePairingKeyLifetime(%q) error = %q, want %q", in, err.Error(), want)
+		}
+	}
+}
+
+// TestRunPairingKeyCreateLifetime checks that a chosen lifetime reaches the
+// Broker, that zero leaves the request field unset, and that an older Broker's
+// reply without a lifetime is reported after the key is written, except at the
+// default lifetime.
+func TestRunPairingKeyCreateLifetime(t *testing.T) {
+	expires := time.Date(2026, 11, 18, 10, 15, 0, 0, time.UTC)
+	olderBroker := "the Broker runs an earlier release and ignored --expires-in, so the key expires at " +
+		expires.UTC().Format(time.RFC3339) +
+		"; restart the Broker with this peers version to choose how long a key stays valid"
+
+	cases := []struct {
+		name         string
+		lifetime     time.Duration
+		respLifetime *durationpb.Duration
+		wantSent     *durationpb.Duration // nil means the request field is unset
+		wantErr      string
+	}{
+		{"zero leaves the field unset", 0, durationpb.New(localpb.DefaultPairingKeyLifetime), nil, ""},
+		{"zero is not an older Broker", 0, nil, nil, ""},
+		{"a chosen lifetime an older Broker ignores", 2 * time.Hour, nil, durationpb.New(2 * time.Hour), olderBroker},
+		{"the default lifetime", localpb.DefaultPairingKeyLifetime, nil, durationpb.New(localpb.DefaultPairingKeyLifetime), ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			var got *localpb.CreatePairingKeyRequest
+			fakelocal.Start(t, path, fakelocal.Handlers{
+				CreatePairingKey: func(_ context.Context, req *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+					got = req
+					return &localpb.CreatePairingKeyResponse{
+						Key:            "one-time-key",
+						ExpiresAt:      timestamppb.New(expires),
+						ShownAddresses: []string{"hostA:17443"},
+						Lifetime:       tc.respLifetime,
+					}, nil
+				},
+			})
+
+			var out bytes.Buffer
+			err := RunPairingKeyCreate(t.Context(), fixedSelector(path), tc.lifetime, &out)
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("RunPairingKeyCreate: %v", err)
+				}
+			} else if err == nil || err.Error() != tc.wantErr {
+				t.Fatalf("RunPairingKeyCreate error = %v, want %q", err, tc.wantErr)
+			}
+			if got == nil {
+				t.Fatal("the Broker received no CreatePairingKey request")
+			}
+			if tc.wantSent == nil {
+				if got.GetLifetime() != nil {
+					t.Errorf("request lifetime = %v, want unset", got.GetLifetime())
+				}
+			} else if got.GetLifetime() == nil || got.GetLifetime().AsDuration() != tc.wantSent.AsDuration() {
+				t.Errorf("request lifetime = %v, want %v", got.GetLifetime(), tc.wantSent.AsDuration())
+			}
+			if !strings.Contains(out.String(), "one-time-key") {
+				t.Errorf("output = %q, want the key written", out.String())
+			}
+		})
 	}
 }
 

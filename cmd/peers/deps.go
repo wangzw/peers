@@ -97,7 +97,7 @@ type deps struct {
 	sleep               func(time.Duration)
 	terminalInput       func(io.Reader) bool
 	readTerminalLine    func(io.Reader) (string, error)
-	runPairingKeyCreate func(ctx context.Context, stdout io.Writer) error
+	runPairingKeyCreate func(ctx context.Context, lifetime time.Duration, stdout io.Writer) error
 	runPeerList         func(ctx context.Context, stdout io.Writer) error
 	runPeerConnect      func(ctx context.Context, address, key string, stdout io.Writer) error
 	runPeerDisconnect   func(ctx context.Context, broker string, stdout io.Writer) error

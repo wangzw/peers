@@ -109,7 +109,9 @@ Or run this on the other host:
 
 每个地址单独一行，缩进两格。每个地址括号前的名称是机器的系统主机名，即操作系统为本机报告的名称，字母、数字、`.`、`-`、`_` 以外的字符替换为 `-`；每个地址都相同，不是 `broker.alias`，只用于显示。Broker 有可展示的地址时，命令会先空一行，再输出与 `create_pairing_key` 返回的 `connect_prompt` 相同的一段连接提示词：一句可以粘贴到对方主机上 Claude Code 会话里的请求，以及等价的 `peers broker connect` 命令。地址不止一个时，请求句列出全部地址，并说明任选一个对方主机能连上的地址（提示词里写作 `this host`，因为这句话是站在粘贴提示词的会话那边说的）；命令用第一个地址，随后一行 `If that address is not reachable from the other host, use … instead.` 给出其余地址。地址按本 Broker 对外地址的顺序列出，直连地址在中继地址之前；例外是监听中的 Broker 没有可直接到达的直连地址时，先列中继地址，好让命令使用的地址是对方主机能连上的一个。直连地址的 IP 地址是全局可路由的，或者它是域名且不是 `localhost`、不是单标签名称、也不在 `.localhost`、`.local`、`.home.arpa` 之下时，这个直连地址可直接到达；而 `192.168.1.10` 这类私有地址、回环地址、链路本地地址、唯一本地地址，以及 `100.64.0.0/10` 内的地址都不能。命令与这一行里的地址都按 shell 规则加引号，含括号等字符时用单引号。Broker 在监听但没有可展示的地址时不输出提示词。`broker.listen` 为空，启动时没有给 `--listen`，又没有中继注册时，Broker 不监听，会拒绝请求，命令以退出码 1 结束。
 
-除 `-h`/`--help` 外没有选项。需要 Broker 配置文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+- `--expires-in <duration>` 设定密钥的有效期，按 Go 的时长写法，例如 `30m`、`2h` 或 `24h`，须大于零且不超过 `24h`；不给这个选项时有效期为 `10m`。`Expires:` 和审计记录随所选有效期变化；无论有效期多长，密钥成功配对一次后，或验证失败达到 `pairing.max_failures` 次后，都会失效。其他取值，包括空值，都是用法错误，输出 `peers key create: invalid --expires-in "<value>": want a duration greater than 0 and at most 24h, such as 30m, 2h or 24h`，不会生成密钥。较早版本的 Broker 会忽略这个选项，生成有效期 10 分钟的密钥；所选有效期不是 10 分钟时，命令照常输出密钥，在标准错误写 `peers key create: the Broker runs an earlier release and ignored --expires-in, so the key expires at <time>; restart the Broker with this peers version to choose how long a key stays valid`，并以退出码 1 结束。
+
+需要 Broker 配置文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## Broker 管理命令
 

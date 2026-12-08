@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
@@ -55,6 +56,7 @@ type termcmdStub struct {
 	setOnlineCalls      []setOnlineCall
 	setOnlineErr        error
 	pairingKeyCalls     []io.Writer
+	pairingKeyLifetimes []time.Duration
 	pairingKeyErr       error
 	peerListCalls       []io.Writer
 	peerListErr         error
@@ -106,8 +108,9 @@ func (s *termcmdStub) deps() deps {
 			s.setOnlineCalls = append(s.setOnlineCalls, setOnlineCall{online: online, out: stdout})
 			return s.setOnlineErr
 		},
-		runPairingKeyCreate: func(_ context.Context, stdout io.Writer) error {
+		runPairingKeyCreate: func(_ context.Context, lifetime time.Duration, stdout io.Writer) error {
 			s.pairingKeyCalls = append(s.pairingKeyCalls, stdout)
+			s.pairingKeyLifetimes = append(s.pairingKeyLifetimes, lifetime)
 			return s.pairingKeyErr
 		},
 		runPeerList: func(_ context.Context, stdout io.Writer) error {

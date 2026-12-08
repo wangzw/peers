@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
@@ -172,9 +173,21 @@ func brokerStateLine(level localpb.ServiceLevel, online, changed bool) string {
 	return fmt.Sprintf("The %s is now %s.", levelBroker(level), state)
 }
 
+// ParsePairingKeyLifetime parses a one-time key lifetime written as a Go
+// duration and checks the bounds the local interface accepts. It returns the
+// local interface's error unchanged, so a caller shows the same text.
+func ParsePairingKeyLifetime(s string) (time.Duration, error) {
+	return localpb.ParsePairingKeyLifetime(s)
+}
+
 // RunPairingKeyCreate connects to the selected Broker, creates a one-time
-// pairing key and writes the key, its expiry and the addresses to dial.
-func RunPairingKeyCreate(ctx context.Context, sel Selector, w io.Writer) error {
+// pairing key valid for lifetime and writes the key, its expiry and the
+// addresses to dial. A lifetime of zero leaves the choice to the Broker, which
+// uses 10 minutes. A Broker of an earlier release ignores a chosen lifetime;
+// when one other than the default was chosen and the reply carries none, the
+// key is written as usual and an error says that the key expires at its
+// reported time.
+func RunPairingKeyCreate(ctx context.Context, sel Selector, lifetime time.Duration, w io.Writer) error {
 	client, level, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
@@ -184,11 +197,23 @@ func RunPairingKeyCreate(ctx context.Context, sel Selector, w io.Writer) error {
 	callCtx, cancel := context.WithTimeout(ctx, UnaryTimeout)
 	defer cancel()
 
-	resp, err := client.CreatePairingKey(callCtx, &localpb.CreatePairingKeyRequest{})
+	req := &localpb.CreatePairingKeyRequest{}
+	if lifetime != 0 {
+		req.Lifetime = durationpb.New(lifetime)
+	}
+	resp, err := client.CreatePairingKey(callCtx, req)
 	if err != nil {
 		return errors.New(pairingKeyErrorText(err))
 	}
-	return WritePairingKey(w, level, resp)
+	if err := WritePairingKey(w, level, resp); err != nil {
+		return err
+	}
+	if lifetime != 0 && lifetime != localpb.DefaultPairingKeyLifetime && resp.GetLifetime() == nil {
+		return errors.New("the Broker runs an earlier release and ignored --expires-in, so the key expires at " +
+			resp.GetExpiresAt().AsTime().UTC().Format(time.RFC3339) +
+			"; restart the Broker with this peers version to choose how long a key stays valid")
+	}
+	return nil
 }
 
 func pairingKeyErrorText(err error) string {

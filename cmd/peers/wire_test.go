@@ -219,7 +219,7 @@ func TestRealDepsCallTheirTermcmdFunction(t *testing.T) {
 		},
 		{
 			name: "runPairingKeyCreate", method: "CreatePairingKey", wantHead: "One-time pairing key of the Broker:\n",
-			run: func(w io.Writer) error { return d.runPairingKeyCreate(ctx, w) },
+			run: func(w io.Writer) error { return d.runPairingKeyCreate(ctx, 0, w) },
 		},
 		{
 			name: "runPeerList", method: "ListBrokers", wantHead: "Brokers: none\n",

@@ -75,7 +75,7 @@ func TestRunCommandsSelectorError(t *testing.T) {
 		{"RunConfigGet", func(w *bytes.Buffer) error { return RunConfigGet(t.Context(), sel, "k", w) }},
 		{"RunConfigSet", func(w *bytes.Buffer) error { return RunConfigSet(t.Context(), sel, "k", "v", w) }},
 		{"RunSetOnline", func(w *bytes.Buffer) error { return RunSetOnline(t.Context(), sel, true, w) }},
-		{"RunPairingKeyCreate", func(w *bytes.Buffer) error { return RunPairingKeyCreate(t.Context(), sel, w) }},
+		{"RunPairingKeyCreate", func(w *bytes.Buffer) error { return RunPairingKeyCreate(t.Context(), sel, 0, w) }},
 		{"RunPeerList", func(w *bytes.Buffer) error { return RunPeerList(t.Context(), sel, w) }},
 		{"RunPeerConnect", func(w *bytes.Buffer) error {
 			return RunPeerConnect(t.Context(), sel, "a", "k", w)

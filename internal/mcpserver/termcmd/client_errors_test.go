@@ -75,7 +75,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 				}}
 			},
 			run: func(ctx context.Context, sel Selector, w io.Writer) error {
-				return RunPairingKeyCreate(ctx, sel, w)
+				return RunPairingKeyCreate(ctx, sel, 0, w)
 			},
 		},
 		{

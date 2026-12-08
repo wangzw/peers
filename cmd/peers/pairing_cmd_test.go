@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -424,6 +426,61 @@ func TestPeerConnectExtraArgumentIsNotEchoed(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "position 2") {
 		t.Fatalf("stderr = %q, want the position of the extra argument", stderr.String())
+	}
+}
+
+// TestKeyCreateExpiresIn checks that key create passes the chosen lifetime to
+// the runner, leaves it zero when the option is absent, and refuses a malformed
+// value as a usage error before the runner is reached.
+func TestKeyCreateExpiresIn(t *testing.T) {
+	const rule = "a duration greater than 0 and at most 24h, such as 30m, 2h or 24h"
+	t.Run("absent", func(t *testing.T) {
+		stub := &termcmdStub{}
+		a, stdout, stderr := newTermcmdApp(stub)
+
+		if got := a.run(context.Background(), []string{"key", "create"}); got != exitOK {
+			t.Fatalf("run(key create) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+		}
+		if got := stub.pairingKeyLifetimes; len(got) != 1 || got[0] != 0 {
+			t.Fatalf("lifetimes = %v, want [0]", got)
+		}
+		if stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Fatalf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
+		}
+	})
+
+	t.Run("2h", func(t *testing.T) {
+		stub := &termcmdStub{}
+		a, _, stderr := newTermcmdApp(stub)
+
+		if got := a.run(context.Background(), []string{"key", "create", "--expires-in=2h"}); got != exitOK {
+			t.Fatalf("run(key create --expires-in=2h) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+		}
+		if got := stub.pairingKeyLifetimes; len(got) != 1 || got[0] != 2*time.Hour {
+			t.Fatalf("lifetimes = %v, want [2h]", got)
+		}
+	})
+
+	for _, value := range []string{"-1m", "0s", "24h1s", "abc", ""} {
+		t.Run("refused "+value, func(t *testing.T) {
+			stub := &termcmdStub{}
+			a, stdout, stderr := newTermcmdApp(stub)
+
+			if got := a.run(context.Background(), []string{"key", "create", "--expires-in=" + value}); got != exitUsage {
+				t.Fatalf("run(key create --expires-in=%q) = %d, want %d", value, got, exitUsage)
+			}
+			if calls := pairingCalls(stub); calls != 0 {
+				t.Fatalf("dependencies called %d times, want 0", calls)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+			want := fmt.Sprintf("peers key create: invalid --expires-in %q: want %s\nRun 'peers key create --help' for usage.\n",
+				value, rule)
+			if got := stderr.String(); got != want {
+				t.Fatalf("stderr = %q, want %q", got, want)
+			}
+		})
 	}
 }
 
