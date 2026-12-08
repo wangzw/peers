@@ -41,4 +41,4 @@ Claude Code v2.1.224 or later is required. See [known limitations]({{< relref "l
 
 ## Next steps
 
-To learn the vocabulary, continue with [Concepts]({{< relref "/docs/concepts" >}}). To set up a host, see the [Guides]({{< relref "/docs/guides" >}}); the [Reference]({{< relref "/docs/reference" >}}) lists tools, commands and configuration keys.
+To learn the vocabulary, continue with [Concepts]({{< relref "/docs/concepts" >}}). To set up a host, see the [Guides]({{< relref "/docs/guides" >}}); the [Reference]({{< relref "/docs/reference" >}}) lists tools, commands and configuration keys. To see how `peers` differs from Claude Code's built-in messaging, Remote Control and single-host MCP servers, read [Compared with other options]({{< relref "/docs/compare" >}}).

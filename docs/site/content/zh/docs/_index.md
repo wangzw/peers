@@ -41,4 +41,4 @@ peers 运行在 macOS 与 Linux 上，支持 amd64 和 arm64。不支持原生 W
 
 ## 下一步
 
-想先熟悉术语，接着看[概念]({{< relref "/docs/concepts" >}})；要在一台主机上装好并跑起来，看[使用指南]({{< relref "/docs/guides" >}})；[参考]({{< relref "/docs/reference" >}})列出了工具、命令与配置键。
+想先熟悉术语，接着看[概念]({{< relref "/docs/concepts" >}})；要在一台主机上装好并跑起来，看[使用指南]({{< relref "/docs/guides" >}})；[参考]({{< relref "/docs/reference" >}})列出了工具、命令与配置键。想了解 `peers` 与 Claude Code 内置消息、Remote Control 和单机 MCP 服务器有何不同，请看[与其他方案比较]({{< relref "/docs/compare" >}})。
