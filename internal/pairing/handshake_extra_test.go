@@ -271,7 +271,7 @@ func TestREQBrokerPairing011_ExpiredAndUsedKeysRejected(t *testing.T) {
 		accS.alias = "beta"
 		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-		key, _, _, err := accP.CreateOneTimeKey()
+		key, _, _, err := accP.CreateOneTimeKey(0)
 		if err != nil {
 			t.Fatalf("CreateOneTimeKey: %v", err)
 		}
@@ -293,7 +293,7 @@ func TestREQBrokerPairing011_ExpiredAndUsedKeysRejected(t *testing.T) {
 		accS.alias = "beta"
 		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-		key, _, _, err := accP.CreateOneTimeKey()
+		key, _, _, err := accP.CreateOneTimeKey(0)
 		if err != nil {
 			t.Fatalf("CreateOneTimeKey: %v", err)
 		}
@@ -360,7 +360,7 @@ func TestREQBrokerPairing014_OnlyConnectCallsPairDial(t *testing.T) {
 	tr := &hsTransport{}
 	p := hsNewPairing(t, s, tr, clk)
 
-	if _, _, _, err := p.CreateOneTimeKey(); err != nil {
+	if _, _, _, err := p.CreateOneTimeKey(0); err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
 	if tr.dials != 0 {
@@ -460,7 +460,7 @@ func TestPairDoneLostLeavesBothUnpaired(t *testing.T) {
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -499,7 +499,7 @@ func TestConcurrentHandshakesSameKeyOnlyOneSucceeds(t *testing.T) {
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -712,7 +712,7 @@ func TestRejectAuditUsesVerificationTime(t *testing.T) {
 		accS.alias = "beta"
 		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-		pairingKey, _, _, err := accP.CreateOneTimeKey()
+		pairingKey, _, _, err := accP.CreateOneTimeKey(0)
 		if err != nil {
 			t.Fatalf("CreateOneTimeKey: %v", err)
 		}

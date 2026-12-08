@@ -34,7 +34,7 @@ func TestOneTimeKeyNotListeningWithoutRelayRegistration(t *testing.T) {
 			p := hsNewPairing(t, s, &hsTransport{}, clk)
 			tc.install(p)
 
-			key, expires, shown, err := p.CreateOneTimeKey()
+			key, expires, shown, err := p.CreateOneTimeKey(0)
 			if !errors.Is(err, ErrNotListening) {
 				t.Fatalf("CreateOneTimeKey error = %v, want ErrNotListening", err)
 			}
@@ -66,7 +66,7 @@ func TestOneTimeKeyNotListeningWithRelayRegistration(t *testing.T) {
 	p := hsNewPairing(t, s, &hsTransport{}, clk)
 	p.SetRelayRegistered(func() bool { return true })
 
-	key, expires, shown, err := p.CreateOneTimeKey()
+	key, expires, shown, err := p.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -112,7 +112,7 @@ func TestOneTimeKeyListeningShowsDirectAndRelay(t *testing.T) {
 		return false
 	})
 
-	_, _, shown, err := p.CreateOneTimeKey()
+	_, _, shown, err := p.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -243,7 +243,7 @@ func TestREQBrokerPairing065_RelayAddressesFirstWithoutReachableDirect(t *testin
 				})
 			}
 
-			_, _, got, err := p.CreateOneTimeKey()
+			_, _, got, err := p.CreateOneTimeKey(0)
 			if err != nil {
 				t.Fatalf("CreateOneTimeKey: %v", err)
 			}
@@ -286,7 +286,7 @@ func TestOneTimeKeyRelayQueryRunsWithoutLock(t *testing.T) {
 		}
 		return true
 	})
-	if _, _, _, err := p.CreateOneTimeKey(); err != nil {
+	if _, _, _, err := p.CreateOneTimeKey(0); err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
 	if relayLockHeld {

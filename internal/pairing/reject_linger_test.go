@@ -246,11 +246,11 @@ func TestRejectAcceptorLingerCarriesTheReason(t *testing.T) {
 	t.Run("expired key", func(t *testing.T) {
 		clk := newHSClock()
 		accP := newRejectPairing(t, "acceptor", clk)
-		key, _, _, err := accP.CreateOneTimeKey()
+		key, _, _, err := accP.CreateOneTimeKey(0)
 		if err != nil {
 			t.Fatalf("CreateOneTimeKey: %v", err)
 		}
-		clk.Advance(oneTimeKeyLifetime + time.Minute)
+		clk.Advance(DefaultOneTimeKeyLifetime + time.Minute)
 		initP := newRejectPairing(t, "dialer", clk)
 
 		connectErr, acceptErr := runBufferedReject(t, accP, initP, key, true)

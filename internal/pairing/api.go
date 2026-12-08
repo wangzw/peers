@@ -96,6 +96,7 @@ var (
 	ErrStore           = errors.New("peer table error")
 	ErrPairingRejected = errors.New("pairing rejected")
 	ErrProtocol        = errors.New("protocol error")
+	ErrInvalidLifetime = errors.New("invalid key lifetime")
 
 	// ErrDialFailed marks an error caused by the dial itself: TCP connect, the
 	// TLS handshake or the dial deadline. Transport implementations wrap such

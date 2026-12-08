@@ -109,7 +109,7 @@ func TestREQBrokerPairing005_CreateOneTimeKeyReturnsKeyAndExpiry(t *testing.T) {
 	p := hsNewPairing(t, s, &hsTransport{}, clk)
 	now := clk.Now()
 
-	key, expires, shown, err := p.CreateOneTimeKey()
+	key, expires, shown, err := p.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestREQBrokerPairing005_KeyWorksForConnect(t *testing.T) {
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -167,7 +167,7 @@ func TestREQBrokerPairing006_KeyWorksAtNineMinutes(t *testing.T) {
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, expires, _, err := accP.CreateOneTimeKey()
+	key, expires, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -193,7 +193,7 @@ func TestREQBrokerPairing006_KeyExpiredAtExactlyTenMinutes(t *testing.T) {
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -229,7 +229,7 @@ func TestREQBrokerPairing006_KeyExpiredAtElevenMinutes(t *testing.T) {
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -256,6 +256,147 @@ func TestREQBrokerPairing006_KeyExpiredAtElevenMinutes(t *testing.T) {
 	}
 }
 
+// TestREQBrokerPairing006_ChosenLifetime checks that a key created with a
+// chosen lifetime expires exactly that long after generation, with no rounding,
+// and then answers KEY_EXPIRED.
+func TestREQBrokerPairing006_ChosenLifetime(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	key, expires, _, err := accP.CreateOneTimeKey(2 * time.Hour)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey(2h): %v", err)
+	}
+	if want := clk.Now().Add(2 * time.Hour); !expires.Equal(want) {
+		t.Fatalf("expires = %v, want %v", expires, want)
+	}
+
+	first, firstTr := newInitiatorPairing(t, clk)
+	clk.Advance(1*time.Hour + 59*time.Minute)
+	if _, connectErr, acceptErr := pairWithHello(t, first, accP, firstTr, key); connectErr != nil || acceptErr != nil {
+		t.Fatalf("pair at 1h59m: Connect=%v Accept=%v", connectErr, acceptErr)
+	}
+
+	second, expires2, _, err := accP.CreateOneTimeKey(2 * time.Hour)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey(2h): %v", err)
+	}
+	if want := clk.Now().Add(2 * time.Hour); !expires2.Equal(want) {
+		t.Fatalf("second expires = %v, want %v", expires2, want)
+	}
+	clk.Advance(2*time.Hour + time.Minute)
+
+	initiator, tr := newInitiatorPairing(t, clk)
+	_, _, connectErr, acceptErr := hsPair(t, initiator, accP, tr, second, func(ctx context.Context, raw PairConn) error {
+		return hsSendHello(raw)
+	})
+	assertRejectedReason(t, connectErr, ReasonKeyExpired)
+	if acceptErr == nil {
+		t.Fatal("Accept accepted a key at 2h1m of a 2h lifetime")
+	}
+}
+
+// TestREQBrokerPairing006_LifetimeBounds checks that the longest lifetime is
+// accepted, a lifetime above it or below zero is refused with
+// ErrInvalidLifetime and generates nothing, and zero selects the default.
+func TestREQBrokerPairing006_LifetimeBounds(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	key, expires, _, err := accP.CreateOneTimeKey(24 * time.Hour)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey(24h): %v", err)
+	}
+	if key == "" {
+		t.Fatal("CreateOneTimeKey(24h) generated no key")
+	}
+	if want := clk.Now().Add(24 * time.Hour); !expires.Equal(want) {
+		t.Fatalf("expires = %v, want %v", expires, want)
+	}
+
+	for _, lifetime := range []time.Duration{24*time.Hour + time.Second, -time.Minute} {
+		before := len(accP.keys.keys)
+		got, expires, shown, err := accP.CreateOneTimeKey(lifetime)
+		if !errors.Is(err, ErrInvalidLifetime) {
+			t.Fatalf("CreateOneTimeKey(%v) error = %v, want ErrInvalidLifetime", lifetime, err)
+		}
+		if got != "" || !expires.IsZero() || shown != nil {
+			t.Fatalf("CreateOneTimeKey(%v) returned key=%q expires=%v shown=%v on refusal", lifetime, got, expires, shown)
+		}
+		if len(accP.keys.keys) != before {
+			t.Fatalf("CreateOneTimeKey(%v) generated a key", lifetime)
+		}
+	}
+
+	_, expires, _, err = accP.CreateOneTimeKey(0)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey(0): %v", err)
+	}
+	if want := clk.Now().Add(DefaultOneTimeKeyLifetime); !expires.Equal(want) {
+		t.Fatalf("default expires = %v, want %v", expires, want)
+	}
+}
+
+// TestREQBrokerPairing006_LongKeyStillSingleUse checks that a key with the
+// longest lifetime still becomes invalid after one successful pairing.
+func TestREQBrokerPairing006_LongKeyStillSingleUse(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	key, _, _, err := accP.CreateOneTimeKey(24 * time.Hour)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey(24h): %v", err)
+	}
+
+	first, firstTr := newInitiatorPairing(t, clk)
+	if _, connectErr, acceptErr := pairWithHello(t, first, accP, firstTr, key); connectErr != nil || acceptErr != nil {
+		t.Fatalf("first use: Connect=%v Accept=%v", connectErr, acceptErr)
+	}
+
+	second, secondTr := newInitiatorPairing(t, clk)
+	_, _, connectErr, acceptErr := hsPair(t, second, accP, secondTr, key, func(ctx context.Context, raw PairConn) error {
+		return hsSendHello(raw)
+	})
+	assertRejectedReason(t, connectErr, ReasonKeyInvalid)
+	if acceptErr == nil {
+		t.Fatal("Accept accepted a 24h key for a second use")
+	}
+	if !accP.IsPeer(first.identity.fingerprint()) {
+		t.Fatal("the first successful pairing was lost")
+	}
+	if accP.IsPeer(second.identity.fingerprint()) {
+		t.Fatal("the acceptor committed the second use of a 24h key")
+	}
+}
+
+// TestREQBrokerPairing006_LongKeyMaxFailures checks that a key with the longest
+// lifetime stops after pairing.max_failures failed verifications.
+func TestREQBrokerPairing006_LongKeyMaxFailures(t *testing.T) {
+	clk := newHSClock()
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.maxFailures = 1
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	key, _, _, err := accP.CreateOneTimeKey(24 * time.Hour)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey(24h): %v", err)
+	}
+	if got := hsBadConfirmAttempt(t, accP, key); !errors.Is(got, ErrPairingRejected) {
+		t.Fatalf("failed verification error = %v, want a pairing rejection", got)
+	}
+	_ = hsRequestAttempt(t, accP, key, ReasonKeyInvalid)
+	if got := len(accP.keys.keys); got != 0 {
+		t.Fatalf("%d keys remain after the failure cap, want 0", got)
+	}
+}
+
 // TestREQBrokerPairing007_KeySucceedsOnceThenInvalid checks that a one-time key
 // works once and its second use is rejected as invalid.
 func TestREQBrokerPairing007_KeySucceedsOnceThenInvalid(t *testing.T) {
@@ -264,7 +405,7 @@ func TestREQBrokerPairing007_KeySucceedsOnceThenInvalid(t *testing.T) {
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -459,11 +600,11 @@ func TestREQBrokerPairing025_OnlyOneTimeKeysAreGenerated(t *testing.T) {
 	accS.staticKey = static
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	first, _, _, err := accP.CreateOneTimeKey()
+	first, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("first CreateOneTimeKey: %v", err)
 	}
-	second, _, _, err := accP.CreateOneTimeKey()
+	second, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("second CreateOneTimeKey: %v", err)
 	}
@@ -493,7 +634,7 @@ func TestREQBrokerPairing025_NoReusableKeyOnDisk(t *testing.T) {
 	accS.staticKey = static
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	oneTime, _, _, err := accP.CreateOneTimeKey()
+	oneTime, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -545,7 +686,7 @@ func TestREQBrokerPairing028_ShownAddressesOrderAndFormat(t *testing.T) {
 	)
 	p := hsNewPairing(t, s, &hsTransport{}, clk)
 
-	key, _, shown, err := p.CreateOneTimeKey()
+	key, _, shown, err := p.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -577,7 +718,7 @@ func TestREQBrokerPairing028_EmptyAdvertisedWhileListening(t *testing.T) {
 	setAdvertised(s)
 	p := hsNewPairing(t, s, &hsTransport{}, clk)
 
-	key, expires, shown, err := p.CreateOneTimeKey()
+	key, expires, shown, err := p.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -667,7 +808,7 @@ func TestREQBrokerPairing036_CreateKeyFailsWhenNotListening(t *testing.T) {
 	s.listen = ""
 	p := hsNewPairing(t, s, &hsTransport{}, clk)
 
-	key, expires, shown, err := p.CreateOneTimeKey()
+	key, expires, shown, err := p.CreateOneTimeKey(0)
 	if !errors.Is(err, ErrNotListening) {
 		t.Fatalf("CreateOneTimeKey error = %v, want ErrNotListening", err)
 	}

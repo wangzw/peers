@@ -20,7 +20,7 @@ func TestREQBrokerPairing006_NineMinutesSucceedsElevenMinutesExpired(t *testing.
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	firstKey, _, _, err := accP.CreateOneTimeKey()
+	firstKey, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -34,7 +34,7 @@ func TestREQBrokerPairing006_NineMinutesSucceedsElevenMinutesExpired(t *testing.
 		t.Fatalf("peer table after the first pairing = %d entries, want 1", len(before))
 	}
 
-	secondKey, _, _, err := accP.CreateOneTimeKey()
+	secondKey, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -66,7 +66,7 @@ func TestREQBrokerPairing006_ExpiredRecordDroppedAfter24Hours(t *testing.T) {
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -88,11 +88,11 @@ func TestREQBrokerPairing006_UnknownLookupTagStillKeyInvalid(t *testing.T) {
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	if _, _, _, err := accP.CreateOneTimeKey(); err != nil {
+	if _, _, _, err := accP.CreateOneTimeKey(0); err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
 	clk.Advance(11 * time.Minute)
-	if _, _, _, err := accP.CreateOneTimeKey(); err != nil {
+	if _, _, _, err := accP.CreateOneTimeKey(0); err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
 	if len(accP.keys.keys) != 1 || len(accP.keys.expired) != 1 {
@@ -115,7 +115,7 @@ func TestREQBrokerPairing006_ExpiredHitsNotCounted(t *testing.T) {
 	accS.maxAttempts = 1
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestREQBrokerPairing006_UsedAndDiscardedKeysAreNotExpired(t *testing.T) {
 		accS.alias = "beta"
 		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-		key, _, _, err := accP.CreateOneTimeKey()
+		key, _, _, err := accP.CreateOneTimeKey(0)
 		if err != nil {
 			t.Fatalf("CreateOneTimeKey: %v", err)
 		}
@@ -168,7 +168,7 @@ func TestREQBrokerPairing006_UsedAndDiscardedKeysAreNotExpired(t *testing.T) {
 		accS.maxFailures = 1
 		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-		key, _, _, err := accP.CreateOneTimeKey()
+		key, _, _, err := accP.CreateOneTimeKey(0)
 		if err != nil {
 			t.Fatalf("CreateOneTimeKey: %v", err)
 		}
@@ -209,7 +209,7 @@ func TestREQBrokerPairing006_ExpiredRecordLimit(t *testing.T) {
 
 	keys := make([]string, 0, maxExpiredKeyRecords+1)
 	for i := 0; i < maxExpiredKeyRecords+1; i++ {
-		key, _, _, err := accP.CreateOneTimeKey()
+		key, _, _, err := accP.CreateOneTimeKey(0)
 		if err != nil {
 			t.Fatalf("CreateOneTimeKey %d: %v", i, err)
 		}
@@ -234,7 +234,7 @@ func TestREQBrokerPairing006_KeyExpiresBetweenRequestAndConfirm(t *testing.T) {
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}

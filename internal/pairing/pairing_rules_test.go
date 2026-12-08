@@ -97,7 +97,7 @@ func TestRateLimitOrderingOneTimeKeyAfterCounterExhausted(t *testing.T) {
 		t.Fatalf("exhausting request error = %v", err)
 	}
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}

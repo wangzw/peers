@@ -15,9 +15,14 @@ import (
 )
 
 const (
-	oneTimeKeyLifetime = 10 * time.Minute
-	oneTimeKeyBytes    = 10
-	crockfordAlphabet  = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+	// DefaultOneTimeKeyLifetime is the validity of a one-time pairing key when
+	// its creator chooses none.
+	DefaultOneTimeKeyLifetime = 10 * time.Minute
+	// MaxOneTimeKeyLifetime is the longest validity a one-time pairing key may
+	// be given.
+	MaxOneTimeKeyLifetime = 24 * time.Hour
+	oneTimeKeyBytes       = 10
+	crockfordAlphabet     = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 	// The HMAC domain-separation labels, kept together: changing one breaks
 	// pairing with a Broker using the old value, and none has a NUL terminator.
 	pairHintLabel        = "peers pair hint"
@@ -101,11 +106,11 @@ func computeHint(key, ni []byte, initiator Fingerprint) []byte {
 	return mac.Sum(nil)[:lookupTagLength]
 }
 
-func (k *keyTable) add(key string, now time.Time) {
+func (k *keyTable) add(key string, now, expires time.Time) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	k.expireLocked(now)
-	k.keys = append(k.keys, oneTimeKey{key: key, expires: now.Add(oneTimeKeyLifetime)})
+	k.keys = append(k.keys, oneTimeKey{key: key, expires: expires})
 }
 
 // expireLocked must be called with k.mu held; it moves expired keys into the
@@ -301,9 +306,13 @@ func (k *keyTable) recordVerificationFailure(m keyMatch, maxFailures int, now ti
 	}
 }
 
-// CreateOneTimeKey generates a one-time pairing key and returns it with its
-// expiry and the display spellings of this Broker's advertised direct and relay
-// addresses, each as hostname(addr). The shown addresses follow the advertised
+// CreateOneTimeKey generates a one-time pairing key valid for lifetime and
+// returns it with its expiry and the display spellings of this Broker's
+// advertised direct and relay addresses, each as hostname(addr). A lifetime of
+// zero selects DefaultOneTimeKeyLifetime; a negative one or one above
+// MaxOneTimeKeyLifetime returns ErrInvalidLifetime and generates nothing. The
+// key expires exactly lifetime after creation, with no rounding. The shown
+// addresses follow the advertised
 // list's order, except that a Broker that listens, shows no directly reachable
 // direct address and shows a relay address lists its relay addresses first, so
 // that the first address, which the connect prompt's command uses, is one the
@@ -313,9 +322,15 @@ func (k *keyTable) recordVerificationFailure(m keyMatch, maxFailures int, now ti
 // returns ErrNotListening when no listen address is configured and no relay
 // registration is held, ErrNotOpen before Open, ErrStore when the settings
 // cannot be read, and the random source's error unchanged when entropy fails.
-func (p *Pairing) CreateOneTimeKey() (key string, expires time.Time, shown []string, err error) {
+func (p *Pairing) CreateOneTimeKey(lifetime time.Duration) (key string, expires time.Time, shown []string, err error) {
 	if p == nil || p.settings == nil || p.clock == nil || p.keys == nil {
 		return "", time.Time{}, nil, ErrNotOpen
+	}
+	if lifetime < 0 || lifetime > MaxOneTimeKeyLifetime {
+		return "", time.Time{}, nil, ErrInvalidLifetime
+	}
+	if lifetime == 0 {
+		lifetime = DefaultOneTimeKeyLifetime
 	}
 	listen, err := p.settings.ListenAddress()
 	if err != nil {
@@ -375,8 +390,8 @@ func (p *Pairing) CreateOneTimeKey() (key string, expires time.Time, shown []str
 	}
 
 	now := p.clock.Now()
-	expires = now.Add(oneTimeKeyLifetime)
-	p.keys.add(key, now)
+	expires = now.Add(lifetime)
+	p.keys.add(key, now, expires)
 	return key, expires, shown, nil
 }
 

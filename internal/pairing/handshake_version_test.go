@@ -142,7 +142,7 @@ func TestAcceptorRejectsProtocolVersionMismatch(t *testing.T) {
 			accS.maxAttempts = 1
 			accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-			key, _, _, err := accP.CreateOneTimeKey()
+			key, _, _, err := accP.CreateOneTimeKey(0)
 			if err != nil {
 				t.Fatalf("CreateOneTimeKey: %v", err)
 			}

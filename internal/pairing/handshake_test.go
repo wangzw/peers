@@ -685,7 +685,7 @@ func TestFailureLimitInvalidatesKey(t *testing.T) {
 	accS.staticKey = ""
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -949,7 +949,7 @@ func TestLookupTagReplayDoesNotConsumeOneTimeKey(t *testing.T) {
 	accS.maxFailures = 3
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -1017,7 +1017,7 @@ func TestLookupTagReplayAgainstExpiredRecordIsKeyInvalid(t *testing.T) {
 	accS.alias = "beta"
 	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-	key, _, _, err := accP.CreateOneTimeKey()
+	key, _, _, err := accP.CreateOneTimeKey(0)
 	if err != nil {
 		t.Fatalf("CreateOneTimeKey: %v", err)
 	}
@@ -1267,7 +1267,7 @@ func TestStaticKeyUnreadBeforeRateChecks(t *testing.T) {
 		accS.staticKey = "STATIC-KEY"
 		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-		key, _, _, err := accP.CreateOneTimeKey()
+		key, _, _, err := accP.CreateOneTimeKey(0)
 		if err != nil {
 			t.Fatalf("CreateOneTimeKey: %v", err)
 		}
@@ -1307,7 +1307,7 @@ func TestStaticKeyUnreadBeforeRateChecks(t *testing.T) {
 		accS.staticKey = "STATIC-KEY"
 		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
 
-		key, _, _, err := accP.CreateOneTimeKey()
+		key, _, _, err := accP.CreateOneTimeKey(0)
 		if err != nil {
 			t.Fatalf("CreateOneTimeKey: %v", err)
 		}

@@ -592,8 +592,8 @@ func TestRecordVerificationFailureSkipsOtherKeys(t *testing.T) {
 
 	now := identityTestTime()
 	table := &keyTable{}
-	table.add("first-key", now)
-	table.add("second-key", now)
+	table.add("first-key", now, now.Add(DefaultOneTimeKeyLifetime))
+	table.add("second-key", now, now.Add(DefaultOneTimeKeyLifetime))
 
 	table.recordVerificationFailure(keyMatch{key: "second-key", oneTime: true}, 5, now)
 	if got := table.keys[0].failures; got != 0 {
@@ -609,7 +609,7 @@ func TestRecordVerificationFailureSkipsOtherKeys(t *testing.T) {
 func TestCreateOneTimeKeyErrors(t *testing.T) {
 	t.Parallel()
 
-	if _, _, _, err := (&Pairing{}).CreateOneTimeKey(); !errors.Is(err, ErrNotOpen) {
+	if _, _, _, err := (&Pairing{}).CreateOneTimeKey(0); !errors.Is(err, ErrNotOpen) {
 		t.Fatalf("CreateOneTimeKey on a zero Pairing = %v, want ErrNotOpen", err)
 	}
 
@@ -632,7 +632,7 @@ func TestCreateOneTimeKeyErrors(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			p.settings = tc.s
-			_, _, _, err := p.CreateOneTimeKey()
+			_, _, _, err := p.CreateOneTimeKey(0)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("CreateOneTimeKey(%s error) = %v, want %v", tc.name, err, tc.want)
 			}
@@ -644,7 +644,7 @@ func TestCreateOneTimeKeyErrors(t *testing.T) {
 
 	p.settings = base
 	p.randRead = func([]byte) (int, error) { return 0, injected }
-	if _, _, _, err := p.CreateOneTimeKey(); !errors.Is(err, injected) {
+	if _, _, _, err := p.CreateOneTimeKey(0); !errors.Is(err, injected) {
 		t.Fatalf("CreateOneTimeKey with a failing random source = %v, want the injected error", err)
 	}
 }
