@@ -73,10 +73,11 @@ func (f *fakeFrontend) enter() {
 
 func (f *fakeFrontend) leave() { f.active.Add(-1) }
 
-func (f *fakeFrontend) record(name string) {
-	f.mu.Lock()
+// recordLocked appends an event; the caller holds f.mu. A recorder records its
+// event in the same critical section that updates its own state, so a snapshot
+// taken under f.mu sees both or neither.
+func (f *fakeFrontend) recordLocked(name string) {
 	f.events = append(f.events, name)
-	f.mu.Unlock()
 }
 
 func (f *fakeFrontend) started(name, id string, created bool) error {
@@ -84,8 +85,8 @@ func (f *fakeFrontend) started(name, id string, created bool) error {
 	defer f.leave()
 	f.mu.Lock()
 	f.startedName, f.startedID, f.startedCreated = name, id, created
+	f.recordLocked("started")
 	f.mu.Unlock()
-	f.record("started")
 	return nil
 }
 
@@ -94,8 +95,8 @@ func (f *fakeFrontend) replay(recs []Record, torn bool) error {
 	defer f.leave()
 	f.mu.Lock()
 	f.replays = append(f.replays, replayCall{records: recs, torn: torn})
+	f.recordLocked("replay")
 	f.mu.Unlock()
-	f.record("replay")
 	return nil
 }
 
@@ -105,8 +106,8 @@ func (f *fakeFrontend) state(s runState) error {
 	f.mu.Lock()
 	f.states = append(f.states, s)
 	err := f.stateErr
+	f.recordLocked("state")
 	f.mu.Unlock()
-	f.record("state")
 	return err
 }
 
@@ -115,14 +116,14 @@ func (f *fakeFrontend) message(from, text string, at time.Time) (bool, error) {
 	defer f.leave()
 	f.mu.Lock()
 	fn := f.messageFn
+	if fn == nil {
+		f.messages = append(f.messages, shownMessage{from: from, text: text, at: at})
+	}
+	f.recordLocked("message")
 	f.mu.Unlock()
-	f.record("message")
 	if fn != nil {
 		return fn(from, text, at)
 	}
-	f.mu.Lock()
-	f.messages = append(f.messages, shownMessage{from: from, text: text, at: at})
-	f.mu.Unlock()
 	return true, nil
 }
 
@@ -133,8 +134,8 @@ func (f *fakeFrontend) result(r opResult) error {
 	f.results = append(f.results, r)
 	err := f.resultErr
 	fn := f.resultFn
+	f.recordLocked("result")
 	f.mu.Unlock()
-	f.record("result")
 	if fn != nil {
 		fn(r)
 	}
@@ -147,8 +148,8 @@ func (f *fakeFrontend) warning(text string) error {
 	f.mu.Lock()
 	f.warnings = append(f.warnings, text)
 	err := f.warnErr
+	f.recordLocked("warning")
 	f.mu.Unlock()
-	f.record("warning")
 	return err
 }
 
@@ -158,8 +159,8 @@ func (f *fakeFrontend) noTopic(defaults []string) error {
 	f.mu.Lock()
 	f.noTopics = append(f.noTopics, append([]string(nil), defaults...))
 	err := f.noTopicErr
+	f.recordLocked("no_topic")
 	f.mu.Unlock()
-	f.record("no_topic")
 	return err
 }
 
