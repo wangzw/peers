@@ -510,7 +510,7 @@ When a Broker that listens has no directly reachable direct address, the result 
 A Broker MUST keep a peer that paired as an [ephemeral peer](../../glossary.md) only in memory, whichever side initiated the pairing.
 
 - **Acceptance**: Broker A pairs with ephemeral peer E, which initiates, with ephemeral peer G, which accepts through a relay, and with peer F, which is not ephemeral. Restart A: A's list of peers contains F and neither E nor G, and E's attempts to re-establish its link are refused as from a Broker A has not paired with.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-broker-pairing-067
