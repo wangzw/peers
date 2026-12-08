@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/mcpserver"
 )
 
@@ -66,7 +67,8 @@ func (a *app) mcpCmd(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 
-	if _, err := parseMCPEmbedded(embeddedBroker.value, persistDir, relaySpecs.specs, mcpProcessEnv); err != nil {
+	embeddedOpts, err := parseMCPEmbedded(embeddedBroker.value, persistDir, relaySpecs.specs, mcpProcessEnv)
+	if err != nil {
 		_, _ = fmt.Fprintf(a.stderr, "%s\npeers mcp: %s\n", mcpUsage, err)
 		return exitUsage
 	}
@@ -80,7 +82,26 @@ func (a *app) mcpCmd(ctx context.Context, args []string) int {
 		_, _ = fmt.Fprintf(a.stderr, "peers mcp: unsupported --agent-type %q; supported values: %s\n", agentType.value, supported)
 		return exitUsage
 	}
-	if err := a.deps.runMCP(ctx); err != nil {
+	local, link := a.deps.protocolVersions()
+	var embedded mcpEmbeddedBroker
+	if embeddedOpts.Enabled {
+		embedded = a.deps.startEmbedded(ctx, broker.EmbeddedOptions{
+			PersistDir:           embeddedOpts.PersistDir,
+			Relays:               embeddedOpts.Relays,
+			Version:              a.version,
+			LocalProtocolVersion: local,
+			LinkProtocolVersion:  link,
+			Invalid:              embeddedOpts.Invalid,
+		})
+		// The Broker outlives every tool call but not the server: Stop runs
+		// after Run returns, whether or not it returned an error.
+		defer embedded.Stop()
+	}
+	runOptions := mcpRunOptions{LocalProtocolVersion: local}
+	if embedded != nil {
+		runOptions.EmbeddedDial = embedded.DialLocal
+	}
+	if err := a.deps.runMCP(ctx, runOptions); err != nil {
 		_, _ = fmt.Fprintf(a.stderr, "peers mcp: %s\n", err)
 		return exitFailure
 	}

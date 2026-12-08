@@ -81,6 +81,12 @@ func TestRealDepsAllWired(t *testing.T) {
 	if d.classifyBrokerErr == nil {
 		t.Error("classifyBrokerErr is nil")
 	}
+	if d.protocolVersions == nil {
+		t.Error("protocolVersions is nil")
+	}
+	if d.startEmbedded == nil {
+		t.Error("startEmbedded is nil")
+	}
 	if d.runMCP == nil {
 		t.Error("runMCP is nil")
 	}

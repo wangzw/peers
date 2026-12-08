@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"io"
+	"net"
 	"time"
 
+	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/relay"
@@ -75,7 +77,15 @@ type deps struct {
 	runBroker         func(ctx context.Context, o brokerOptions) error
 	runRelay          func(ctx context.Context, version string) error
 	classifyBrokerErr func(err error) startFailure
-	runMCP            func(ctx context.Context) error
+
+	// protocolVersions is the local and link protocol version the handshake
+	// uses; the mcp command passes one local version to both the embedded
+	// Broker and the MCP server.
+	protocolVersions func() (local, link uint32)
+	// startEmbedded starts the embedded Broker; it returns at once, and its
+	// failures reach tool calls through DialLocal.
+	startEmbedded func(ctx context.Context, o broker.EmbeddedOptions) mcpEmbeddedBroker
+	runMCP        func(ctx context.Context, o mcpRunOptions) error
 
 	runStatus        func(ctx context.Context, stdout io.Writer) error
 	runAudit         func(ctx context.Context, stdout io.Writer, limit uint32) error
@@ -129,6 +139,20 @@ type deps struct {
 	relayUsage           func(paths relay.Paths) relay.UsageListing
 	relayWaitAdopted     func(ctx context.Context, req relay.AdoptionRequest) (relay.AdoptionResult, error)
 	relayRevokeKey       func(path, id string) (relayusers.Revoked, error)
+}
+
+// mcpRunOptions is what the mcp command hands the MCP server runner.
+type mcpRunOptions struct {
+	// EmbeddedDial reaches this process's embedded Broker; nil makes the
+	// server select a Broker.
+	EmbeddedDial         func(ctx context.Context) (net.Conn, error)
+	LocalProtocolVersion uint32
+}
+
+// mcpEmbeddedBroker is a started embedded Broker as the mcp command uses it.
+type mcpEmbeddedBroker interface {
+	DialLocal(ctx context.Context) (net.Conn, error)
+	Stop()
 }
 
 type relayUserRow struct {

@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"io"
+	"net"
 	"testing"
 
+	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/update"
 )
@@ -23,7 +25,9 @@ type stubDeps struct {
 	runBroker         func(ctx context.Context, o brokerOptions) error
 	runRelay          func(ctx context.Context, version string) error
 	classifyBrokerErr func(err error) startFailure
-	runMCP            func(ctx context.Context) error
+	protocolVersions  func() (local, link uint32)
+	startEmbedded     func(ctx context.Context, o broker.EmbeddedOptions) mcpEmbeddedBroker
+	runMCP            func(ctx context.Context, o mcpRunOptions) error
 	runStatus         func(ctx context.Context, stdout io.Writer) error
 	runAudit          func(ctx context.Context, stdout io.Writer, limit uint32) error
 	serviceInstalled  func(level service.Level) (bool, error)
@@ -41,13 +45,31 @@ type stubDeps struct {
 	runOutcome update.Outcome
 	runErr     error
 
-	brokerCalls []brokerOptions
-	relayCalls  []string
-	mcpCalls    int
-	statusCalls []stubStatusCall
-	auditCalls  []stubAuditCall
-	runCalls    []update.RunOptions
+	brokerCalls   []brokerOptions
+	relayCalls    []string
+	startCalls    []broker.EmbeddedOptions
+	mcpCalls      int
+	mcpRunOptions []mcpRunOptions
+	statusCalls   []stubStatusCall
+	auditCalls    []stubAuditCall
+	runCalls      []update.RunOptions
 }
+
+// stubEmbeddedBroker is the embedded Broker the start seam returns unless a
+// test supplies its own.
+type stubEmbeddedBroker struct {
+	dial    func(ctx context.Context) (net.Conn, error)
+	stopped bool
+}
+
+func (b *stubEmbeddedBroker) DialLocal(ctx context.Context) (net.Conn, error) {
+	if b.dial != nil {
+		return b.dial(ctx)
+	}
+	return nil, nil
+}
+
+func (b *stubEmbeddedBroker) Stop() { b.stopped = true }
 
 func (s *stubDeps) deps() deps {
 	return deps{
@@ -79,10 +101,24 @@ func (s *stubDeps) deps() deps {
 			}
 			return s.classifyResult
 		},
-		runMCP: func(ctx context.Context) error {
+		protocolVersions: func() (uint32, uint32) {
+			if s.protocolVersions != nil {
+				return s.protocolVersions()
+			}
+			return 0, 0
+		},
+		startEmbedded: func(ctx context.Context, o broker.EmbeddedOptions) mcpEmbeddedBroker {
+			s.startCalls = append(s.startCalls, o)
+			if s.startEmbedded != nil {
+				return s.startEmbedded(ctx, o)
+			}
+			return &stubEmbeddedBroker{}
+		},
+		runMCP: func(ctx context.Context, o mcpRunOptions) error {
 			s.mcpCalls++
+			s.mcpRunOptions = append(s.mcpRunOptions, o)
 			if s.runMCP != nil {
-				return s.runMCP(ctx)
+				return s.runMCP(ctx, o)
 			}
 			return s.mcpErr
 		},

@@ -82,11 +82,15 @@ func realDeps(version string) deps {
 			}
 			return relay.Run(ctx, relay.Options{Paths: paths, Version: version})
 		},
-		runMCP: func(ctx context.Context) error {
-			local, _ := protocolOverrides()
+		protocolVersions: protocolOverrides,
+		startEmbedded: func(ctx context.Context, o broker.EmbeddedOptions) mcpEmbeddedBroker {
+			return broker.StartEmbedded(ctx, o)
+		},
+		runMCP: func(ctx context.Context, o mcpRunOptions) error {
 			return mcpserver.Run(ctx, mcpserver.Options{
 				Version:              version,
-				LocalProtocolVersion: local,
+				LocalProtocolVersion: o.LocalProtocolVersion,
+				EmbeddedDial:         o.EmbeddedDial,
 			})
 		},
 		runStatus: func(ctx context.Context, stdout io.Writer) error {

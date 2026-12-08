@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/broker"
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 )
@@ -314,7 +317,7 @@ func TestMCPContextCancelledBySignalContext(t *testing.T) {
 
 	cancelled := make(chan struct{})
 	stub := &stubDeps{
-		runMCP: func(ctx context.Context) error {
+		runMCP: func(ctx context.Context, _ mcpRunOptions) error {
 			<-ctx.Done()
 			close(cancelled)
 			return nil
@@ -650,6 +653,149 @@ func TestMCPEmbeddedUsageErrors(t *testing.T) {
 				t.Errorf("stderr = %q, want exactly %q", stderr.String(), tc.exactStderr)
 			}
 		})
+	}
+}
+
+// recordingEmbeddedBroker records its dial and stop into a shared event list.
+type recordingEmbeddedBroker struct {
+	events *[]string
+}
+
+func (b recordingEmbeddedBroker) DialLocal(context.Context) (net.Conn, error) {
+	*b.events = append(*b.events, "dial")
+	return nil, nil
+}
+
+func (b recordingEmbeddedBroker) Stop() { *b.events = append(*b.events, "stop") }
+
+// TestMCPWithoutEmbeddedBrokerStartsNoBroker checks that the plain server
+// selects a Broker: nothing is started and the dialer handed to the server is
+// nil.
+func TestMCPWithoutEmbeddedBrokerStartsNoBroker(t *testing.T) {
+	stub := &stubDeps{}
+	a, _, stderr := newMCPApp(stub)
+
+	if got := a.mcpCmd(context.Background(), []string{"--agent-type", "claude-code"}); got != exitOK {
+		t.Fatalf("mcpCmd returned %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if len(stub.startCalls) != 0 {
+		t.Fatalf("startEmbedded called %d times, want 0", len(stub.startCalls))
+	}
+	if len(stub.mcpRunOptions) != 1 {
+		t.Fatalf("runMCP called %d times, want 1", len(stub.mcpRunOptions))
+	}
+	if stub.mcpRunOptions[0].EmbeddedDial != nil {
+		t.Fatal("EmbeddedDial is non-nil without --embedded-broker")
+	}
+}
+
+// TestMCPEmbeddedBrokerLifecycle checks that the Broker starts before the
+// server runs, the server gets the Broker's dialer, and the Broker stops after
+// the server returns.
+func TestMCPEmbeddedBrokerLifecycle(t *testing.T) {
+	var events []string
+	stub := &stubDeps{}
+	stub.startEmbedded = func(context.Context, broker.EmbeddedOptions) mcpEmbeddedBroker {
+		events = append(events, "start")
+		return recordingEmbeddedBroker{events: &events}
+	}
+	stub.runMCP = func(ctx context.Context, o mcpRunOptions) error {
+		events = append(events, "run")
+		if o.EmbeddedDial == nil {
+			t.Fatal("EmbeddedDial is nil with --embedded-broker")
+		}
+		if _, err := o.EmbeddedDial(ctx); err != nil {
+			t.Fatalf("EmbeddedDial: %v", err)
+		}
+		return nil
+	}
+	a, _, stderr := newMCPApp(stub)
+
+	if got := a.mcpCmd(context.Background(), []string{"--agent-type", "claude-code", "--embedded-broker"}); got != exitOK {
+		t.Fatalf("mcpCmd returned %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	want := []string{"start", "run", "dial", "stop"}
+	if len(events) != len(want) {
+		t.Fatalf("events = %q, want %q", events, want)
+	}
+	for i := range want {
+		if events[i] != want[i] {
+			t.Fatalf("events = %q, want %q", events, want)
+		}
+	}
+}
+
+// TestMCPEmbeddedBrokerStopsAfterRunError checks that the Broker is stopped
+// after a failing server run and the failure still exits 1.
+func TestMCPEmbeddedBrokerStopsAfterRunError(t *testing.T) {
+	embedded := &stubEmbeddedBroker{}
+	stub := &stubDeps{mcpErr: errors.New("boom")}
+	stub.startEmbedded = func(context.Context, broker.EmbeddedOptions) mcpEmbeddedBroker {
+		return embedded
+	}
+	a, _, stderr := newMCPApp(stub)
+
+	if got := a.mcpCmd(context.Background(), []string{"--agent-type", "claude-code", "--embedded-broker"}); got != exitFailure {
+		t.Fatalf("mcpCmd returned %d, want %d", got, exitFailure)
+	}
+	if !embedded.stopped {
+		t.Fatal("the embedded Broker was not stopped after a failing run")
+	}
+	if want := "peers mcp: boom\n"; stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+}
+
+// TestMCPEmbeddedBrokerProtocolVersions checks that the same local protocol
+// version goes to the embedded Broker and the MCP server, with the command's
+// version.
+func TestMCPEmbeddedBrokerProtocolVersions(t *testing.T) {
+	stub := &stubDeps{protocolVersions: func() (uint32, uint32) { return 7, 9 }}
+	a, _, stderr := newMCPApp(stub)
+
+	if got := a.mcpCmd(context.Background(), []string{"--agent-type", "claude-code", "--embedded-broker"}); got != exitOK {
+		t.Fatalf("mcpCmd returned %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if len(stub.startCalls) != 1 {
+		t.Fatalf("startEmbedded called %d times, want 1", len(stub.startCalls))
+	}
+	start := stub.startCalls[0]
+	if start.LocalProtocolVersion != 7 || start.LinkProtocolVersion != 9 {
+		t.Errorf("startEmbedded protocol versions = (%d, %d), want (7, 9)", start.LocalProtocolVersion, start.LinkProtocolVersion)
+	}
+	if start.Version != "test" {
+		t.Errorf("startEmbedded Version = %q, want %q", start.Version, "test")
+	}
+	if len(stub.mcpRunOptions) != 1 || stub.mcpRunOptions[0].LocalProtocolVersion != 7 {
+		t.Errorf("runMCP local protocol version = %+v, want 7", stub.mcpRunOptions)
+	}
+}
+
+// TestMCPEmbeddedBrokerInvalidReachesStart checks that a missing relay API key
+// variable becomes the embedded Broker's startup failure rather than a usage
+// error.
+func TestMCPEmbeddedBrokerInvalidReachesStart(t *testing.T) {
+	t.Setenv(config.RelayKeyVariable("ci"), "")
+	stub := &stubDeps{}
+	a, _, stderr := newMCPApp(stub)
+
+	if got := a.mcpCmd(context.Background(), []string{"--agent-type", "claude-code", "--embedded-broker", "--relay", "ci=relay.example"}); got != exitOK {
+		t.Fatalf("mcpCmd returned %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if len(stub.startCalls) != 1 {
+		t.Fatalf("startEmbedded called %d times, want 1", len(stub.startCalls))
+	}
+	invalid := stub.startCalls[0].Invalid
+	if invalid == nil {
+		t.Fatal("EmbeddedOptions.Invalid = nil, want the missing key failure")
+	}
+	for _, want := range []string{"PEERS_RELAY_API_KEY_CI", "--relay ci"} {
+		if !strings.Contains(invalid.Error(), want) {
+			t.Errorf("Invalid = %q, want it to name %q", invalid, want)
+		}
+	}
+	if stub.mcpCalls != 1 {
+		t.Errorf("runMCP called %d times, want 1", stub.mcpCalls)
 	}
 }
 
