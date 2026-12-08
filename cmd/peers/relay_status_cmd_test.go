@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -1116,4 +1117,24 @@ func TestRelayStatusReadsRecordsInEachState(t *testing.T) {
 			t.Errorf("stdout = %q, want a line %q", out, want)
 		}
 	})
+}
+
+// TestRelayStatusDefaultPortAddress checks that the address line drops :443 and
+// that the listen line keeps the bound address.
+func TestRelayStatusDefaultPortAddress(t *testing.T) {
+	record := relayStatusRecord()
+	record.Address = "relay.example.com:443"
+	var buf bytes.Buffer
+	a := &app{stdout: &buf}
+	a.printRelayServiceStatus(service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}, service.LevelUser)
+	out := buf.String()
+	if !strings.Contains(out, "  address:      relay.example.com\n") {
+		t.Errorf("stdout = %q, want the address line with the host alone", out)
+	}
+	if strings.Contains(out, "relay.example.com:443") {
+		t.Errorf("stdout = %q, want the address line without the port", out)
+	}
+	if !strings.Contains(out, "  listen:       "+record.Listen+"\n") {
+		t.Errorf("stdout = %q, want the listen line with %q", out, record.Listen)
+	}
 }

@@ -134,6 +134,7 @@ func TestFormatAddressesVariants(t *testing.T) {
 		{"address only", []*localpb.AdvertisedAddress{{Addr: "host:1"}}, "host:1"},
 		{"kind only", []*localpb.AdvertisedAddress{{Kind: "ssh"}}, "ssh"},
 		{"kind and address", []*localpb.AdvertisedAddress{{Kind: "ssh", Addr: "host:1"}}, "ssh host:1"},
+		{"relay address keeps its port", []*localpb.AdvertisedAddress{{Kind: "relay", Addr: "relay://relay.example.net:443/zz"}}, "relay relay://relay.example.net:443/zz"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

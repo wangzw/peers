@@ -180,8 +180,8 @@ func TestRelayServiceHooksUseTheRelayModule(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Listen(template): %v", err)
 	}
-	if listen != ":17444" {
-		t.Errorf("Listen(template) = %q, want %q", listen, ":17444")
+	if listen != ":443" {
+		t.Errorf("Listen(template) = %q, want %q", listen, ":443")
 	}
 
 	configured := write("configured.yaml", "relay:\n"+

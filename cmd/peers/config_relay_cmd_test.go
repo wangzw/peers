@@ -32,6 +32,60 @@ var relayCmdStart = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 
 const relayCmdHome = "relays:\n  home:\n    address: relay.example.net:17444\n    api_key: " + relayCmdSecret + "\n"
 
+// TestConfigRelayDefaultPortDisplay checks that the relay entry command lines
+// and the entries table write a relay on port 443 without the port, and that
+// the status lookup still compares the canonical form.
+func TestConfigRelayDefaultPortDisplay(t *testing.T) {
+	var buf bytes.Buffer
+	a := &app{stdout: &buf}
+	for _, verb := range []string{"add", "change", "remove"} {
+		buf.Reset()
+		if err := a.reportRelayWrite(verb, "home", "relay.example.net:443", relayTarget{level: "user", path: "/tmp/config.yaml"}); err != nil {
+			t.Fatalf("reportRelayWrite(%s): %v", verb, err)
+		}
+		if strings.Contains(buf.String(), "relay.example.net:443") {
+			t.Errorf("%s line keeps the port: %q", verb, buf.String())
+		}
+		if !strings.Contains(buf.String(), "relay.example.net") {
+			t.Errorf("%s line lost the host: %q", verb, buf.String())
+		}
+	}
+	buf.Reset()
+	if err := a.reportRelayWrite("add", "home", "relay.example.net:17444", relayTarget{level: "user", path: "/tmp/config.yaml"}); err != nil {
+		t.Fatalf("reportRelayWrite: %v", err)
+	}
+	if want := "Added relay entry home (relay.example.net:17444) to the user-level Broker's configuration file /tmp/config.yaml."; !strings.Contains(buf.String(), want) {
+		t.Errorf("line = %q, want %q", buf.String(), want)
+	}
+
+	buf.Reset()
+	entries := []config.RelayEntry{
+		{Name: "default", Address: "relay.example.net:443", APIKey: relayCmdSecret},
+		{Name: "other", Address: "relay.example.net:17444", APIKey: relayCmdSecret},
+	}
+	if err := writeRelayEntryTable(&buf, entries, relayTarget{}); err != nil {
+		t.Fatalf("writeRelayEntryTable: %v", err)
+	}
+	out := buf.String()
+	if strings.Contains(out, "relay.example.net:443") {
+		t.Errorf("the entries table keeps the default port: %q", out)
+	}
+	if !strings.Contains(out, "relay.example.net:17444") {
+		t.Errorf("the entries table lost the non-default port: %q", out)
+	}
+	if !strings.Contains(out, "default") {
+		t.Errorf("the entries table lost the default entry: %q", out)
+	}
+
+	statuses := []termcmd.RelayEntryStatus{{Name: "home", Address: "relay.example.net:443"}}
+	if got := relayStatusNamed(statuses, "home", "relay.example.net:443"); got == nil {
+		t.Error("relayStatusNamed did not match the canonical address")
+	}
+	if got := relayStatusNamed(statuses, "home", "relay.example.net"); got != nil {
+		t.Error("relayStatusNamed matched the display form, want the canonical form only")
+	}
+}
+
 const relayCmdBody = `# top comment
 relays:
   home:

@@ -794,6 +794,15 @@ func TestRelayConnectHint(t *testing.T) {
 				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
 		},
 		{
+			name:       "shown on port 443 keeps the port",
+			address:    "relay.example.test:443",
+			selfSigned: true,
+			wantHint: "This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +
+				"  peers config relay add relay --address relay.example.test:443 --key-file - --trust-self-signed\n" +
+				"and paste the key when it asks.\n" +
+				"The relay's certificate is self-signed; --trust-self-signed accepts it.\n",
+		},
+		{
 			name:    "shown tls off",
 			address: "relay.example.test:17444",
 			wantHint: "This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:\n" +

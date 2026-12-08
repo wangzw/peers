@@ -15,6 +15,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 const earlierReleaseRelayText = "the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again"
@@ -63,7 +64,7 @@ func (a *app) newConfigRelayAddCommand() *cobra.Command {
 			return a.runConfigRelayAdd(cmd.Context(), args[0], address, keyFile, register, trust)
 		},
 	}
-	cmd.Flags().String("address", "", "the relay's host:port")
+	cmd.Flags().String("address", "", "the relay's host or host:port; the port defaults to 443")
 	cmd.Flags().String("key-file", "", "a file holding the relay API key, or - for standard input")
 	cmd.Flags().Bool("register", true, "advertise the relay")
 	cmd.Flags().Bool("trust-self-signed", false, "accept the relay's self-signed certificate")
@@ -87,7 +88,7 @@ func (a *app) newConfigRelayChangeCommand() *cobra.Command {
 				trust, cmd.Flags().Changed("trust-self-signed"))
 		},
 	}
-	cmd.Flags().String("address", "", "the relay's host:port")
+	cmd.Flags().String("address", "", "the relay's host or host:port; the port defaults to 443")
 	cmd.Flags().String("key-file", "", "a file holding the new relay API key, or - for standard input")
 	cmd.Flags().Bool("register", false, "advertise the relay")
 	cmd.Flags().Bool("trust-self-signed", false, "accept the relay's self-signed certificate")
@@ -326,11 +327,11 @@ func (a *app) reportRelayWrite(verb, name, address string, target relayTarget) e
 	var line string
 	switch verb {
 	case "add":
-		line = fmt.Sprintf("Added relay entry %s (%s) to the %s-level Broker's configuration file %s.", name, address, target.level, target.path)
+		line = fmt.Sprintf("Added relay entry %s (%s) to the %s-level Broker's configuration file %s.", name, relayaddr.Display(address), target.level, target.path)
 	case "change":
-		line = fmt.Sprintf("Changed relay entry %s (%s) in the %s-level Broker's configuration file %s.", name, address, target.level, target.path)
+		line = fmt.Sprintf("Changed relay entry %s (%s) in the %s-level Broker's configuration file %s.", name, relayaddr.Display(address), target.level, target.path)
 	default:
-		line = fmt.Sprintf("Removed relay entry %s (%s) from the %s-level Broker's configuration file %s.", name, address, target.level, target.path)
+		line = fmt.Sprintf("Removed relay entry %s (%s) from the %s-level Broker's configuration file %s.", name, relayaddr.Display(address), target.level, target.path)
 	}
 	_, err := fmt.Fprintln(a.stdout, line)
 	return err
@@ -560,7 +561,7 @@ func writeRelayEntryTable(w io.Writer, entries []config.RelayEntry, target relay
 		}
 		row := []string{
 			entry.Name,
-			entry.Address,
+			relayaddr.Display(entry.Address),
 			strconv.FormatBool(entry.Register),
 			strconv.FormatBool(entry.TrustSelfSigned),
 			"set",

@@ -9,6 +9,7 @@ import (
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/service"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // describeRelayFn is the seam replacing the relay status read.
@@ -53,7 +54,7 @@ func (a *app) printRelayServiceStatus(view service.RelayView, level service.Leve
 		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "version:", "peers "+escapeRelayText(record.Version))
 		if view.Condition == service.RelayRunning {
 			if record.Address != "" {
-				_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "address:", escapeRelayText(record.Address))
+				_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "address:", escapeRelayText(relayaddr.Display(record.Address)))
 			}
 			if record.TLS != "" {
 				_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "tls:", relayTLSLine(record))

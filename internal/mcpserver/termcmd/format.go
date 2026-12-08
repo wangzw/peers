@@ -17,6 +17,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver/pairingprompt"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 const (
@@ -153,7 +154,7 @@ func writeRelays(w io.Writer, resp *localpb.StatusResponse) error {
 		}
 		rows = append(rows, []string{
 			cell(r.GetName()),
-			cell(r.GetAddress()),
+			cell(relayaddr.Display(r.GetAddress())),
 			cell(localpb.RelayStateName(r.GetState())),
 			user,
 			connections,
@@ -432,7 +433,7 @@ func brokerPath(b *localpb.BrokerInfo) string {
 	case localpb.LinkPath_LINK_PATH_DIRECT:
 		return "direct"
 	case localpb.LinkPath_LINK_PATH_RELAYED:
-		return "relay " + cell(b.GetRelayAddress())
+		return "relay " + cell(relayaddr.Display(b.GetRelayAddress()))
 	default:
 		return emptyCell
 	}
@@ -454,7 +455,7 @@ func WritePairingResult(w io.Writer, level localpb.ServiceLevel, resp *localpb.C
 	switch resp.GetLinkOutcome() {
 	case localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED:
 		if resp.GetLinkPath() == localpb.LinkPath_LINK_PATH_RELAYED {
-			line = fmt.Sprintf("Link established through relay %s.", cell(resp.GetRelayAddress()))
+			line = fmt.Sprintf("Link established through relay %s.", cell(relayaddr.Display(resp.GetRelayAddress())))
 		} else {
 			line = "Link established, direct."
 		}

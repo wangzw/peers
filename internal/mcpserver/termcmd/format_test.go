@@ -289,6 +289,44 @@ func TestWriteStatusRelays(t *testing.T) {
 	}
 }
 
+// TestWriteStatusRelayDefaultPort checks that the ADDRESS cell drops the port
+// of a relay on port 443 and keeps the port of one on another port.
+func TestWriteStatusRelayDefaultPort(t *testing.T) {
+	resp := &localpb.StatusResponse{Relays: []*localpb.RelayInfo{
+		{Name: "default", Address: "relay.example.net:443", State: localpb.RelayState_RELAY_STATE_REGISTERED},
+		{Name: "other", Address: "relay.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERED},
+	}}
+	var buf bytes.Buffer
+	if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+		t.Fatalf("WriteStatus: %v", err)
+	}
+	addresses := make(map[string]string)
+	for _, line := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
+		if cells := tableCells(line); len(cells) >= 2 {
+			addresses[cells[0]] = cells[1]
+		}
+	}
+	if got := addresses["default"]; got != "relay.example.net" {
+		t.Errorf("default ADDRESS = %q, want relay.example.net", got)
+	}
+	if got := addresses["other"]; got != "relay.example.net:17444" {
+		t.Errorf("other ADDRESS = %q, want relay.example.net:17444", got)
+	}
+}
+
+// TestBrokerPathDefaultPort checks the PATH cell for a relayed link on port 443
+// and on another port.
+func TestBrokerPathDefaultPort(t *testing.T) {
+	b := &localpb.BrokerInfo{LinkPath: localpb.LinkPath_LINK_PATH_RELAYED, RelayAddress: "relay.example.net:443"}
+	if got, want := brokerPath(b), "relay relay.example.net"; got != want {
+		t.Errorf("PATH = %q, want %q", got, want)
+	}
+	b.RelayAddress = "relay.example.net:17444"
+	if got, want := brokerPath(b), "relay relay.example.net:17444"; got != want {
+		t.Errorf("PATH = %q, want %q", got, want)
+	}
+}
+
 // TestFormatBytes checks the byte counts the Relays table writes: below 1 KiB
 // in bytes, otherwise one decimal in IEC units, moving up a unit when the value
 // would print as 1024.0.
@@ -1047,6 +1085,15 @@ func TestWritePairingResultLink(t *testing.T) {
 				RelayAddress: "relay.example.net:17444",
 			},
 			want: "Link established through relay relay.example.net:17444.\n",
+		},
+		{
+			name: "established through a relay on the default port",
+			resp: &localpb.ConnectResponse{
+				LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+				LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+				RelayAddress: "relay.example.net:443",
+			},
+			want: "Link established through relay relay.example.net.\n",
 		},
 		{
 			name: "failed",
