@@ -59,11 +59,12 @@ type core struct {
 
 	notify notifier
 
-	// auditMu guards the audit pointer. Audit and ReadAudit run without
-	// core.mu, while close clears the pointer, so the pointer needs its own
-	// lock.
-	auditMu sync.RWMutex
-	audit   *auditLog
+	// auditMu guards the audit pointer and auditClosed. Audit and ReadAudit run
+	// without core.mu, while close clears the pointer, so they need their own
+	// lock. auditClosed tells a late append that no log may be created again.
+	auditMu     sync.RWMutex
+	audit       *auditLog
+	auditClosed bool
 
 	watch *configWatcher
 
@@ -221,6 +222,7 @@ func (c *core) close() {
 	c.auditMu.Lock()
 	audit := c.audit
 	c.audit = nil
+	c.auditClosed = true
 	c.auditMu.Unlock()
 	c.mu.Unlock()
 

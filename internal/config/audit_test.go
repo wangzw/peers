@@ -2142,6 +2142,359 @@ func TestOpenAuditReportsFilesystemFailures(t *testing.T) {
 	}
 }
 
+func newMemoryAuditTest(t *testing.T) (*auditLog, *recordHandler, *auditTestClockControl, *auditTestTimers) {
+	t.Helper()
+	rec := &recordHandler{}
+	clock := &auditTestClockControl{now: auditTestClock(t)}
+	timers := &auditTestTimers{}
+	log := newMemoryAudit(clock.Now, slog.New(rec))
+	log.afterFunc = timers.afterFunc
+	t.Cleanup(func() { _ = log.close() })
+	return log, rec, clock, timers
+}
+
+func auditRunLogRecords(records []slog.Record) []slog.Record {
+	var audits []slog.Record
+	for _, record := range records {
+		if record.Message == auditRunLogMessage {
+			audits = append(audits, record)
+		}
+	}
+	return audits
+}
+
+// runlogReservedKeys are the keys internal/runlog owns: the record's time,
+// level and event name, and the message it moves aside when a string "event"
+// attribute names the line.
+var runlogReservedKeys = map[string]bool{"time": true, "level": true, "event": true, "message": true}
+
+// reservedRunLogAttrs returns the record's top-level attribute keys that runlog
+// reserves.
+func reservedRunLogAttrs(r slog.Record) []string {
+	var reserved []string
+	r.Attrs(func(a slog.Attr) bool {
+		if runlogReservedKeys[a.Key] {
+			reserved = append(reserved, a.Key)
+		}
+		return true
+	})
+	return reserved
+}
+
+// runlogLine rewrites a run-log record the way internal/runlog's handler does: a
+// top-level string "event" attribute names the line and moves the record's
+// message to "message", while the record's message otherwise becomes "event".
+func runlogLine(r slog.Record) map[string]any {
+	line := make(map[string]any, r.NumAttrs()+2)
+	event := r.Message
+	messageSet := false
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "" && a.Value.Kind() == slog.KindGroup {
+			for _, nested := range a.Value.Group() {
+				line[nested.Key] = nested.Value.Any()
+			}
+			return true
+		}
+		switch {
+		case a.Key == "event" && a.Value.Kind() == slog.KindString:
+			event = a.Value.String()
+		case a.Key == "event":
+			line["event_details"] = a.Value.Any()
+		case a.Key == "message":
+			messageSet = true
+			line["message"] = a.Value.Any()
+		default:
+			line[a.Key] = a.Value.Any()
+		}
+		return true
+	})
+	if !messageSet && event != r.Message {
+		line["message"] = r.Message
+	}
+	line["event"] = event
+	return line
+}
+
+func recordStringAttr(r slog.Record, key string) (string, bool) {
+	var out string
+	found := false
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == key && a.Value.Kind() == slog.KindString {
+			out, found = a.Value.String(), true
+			return false
+		}
+		return true
+	})
+	return out, found
+}
+
+func recordUintAttr(r slog.Record, key string) (uint64, bool) {
+	var out uint64
+	found := false
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == key && a.Value.Kind() == slog.KindUint64 {
+			out, found = a.Value.Uint64(), true
+			return false
+		}
+		return true
+	})
+	return out, found
+}
+
+func recordGroupAttr(r slog.Record, key string) (slog.Value, bool) {
+	var out slog.Value
+	found := false
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == key && a.Value.Kind() == slog.KindGroup {
+			out, found = a.Value, true
+			return false
+		}
+		return true
+	})
+	return out, found
+}
+
+func groupField(g slog.Value, key string) (slog.Value, bool) {
+	for _, attr := range g.Group() {
+		if attr.Key == key {
+			return attr.Value, true
+		}
+	}
+	return slog.Value{}, false
+}
+
+// TestEmbeddedAuditRunLogCarriesRecordFields checks that an in-memory audit log
+// writes each record as an INFO run-log event named audit carrying the record's
+// fields, its typed old and new values included. The audit kind goes under
+// audit_event, so runlog's rewriting leaves the line's event as audit.
+func TestEmbeddedAuditRunLogCarriesRecordFields(t *testing.T) {
+	log, rec, _, _ := newMemoryAuditTest(t)
+	base := auditTestClock(t)
+	oldValue := stringValue("old")
+	newValue := stringValue("new")
+	if err := log.append(Event{
+		Time:    base,
+		Event:   EventConfigSet,
+		Actor:   "hostA.ana/ana",
+		Account: "ana",
+		Key:     "broker.alias",
+		Old:     &oldValue,
+		New:     &newValue,
+	}); err != nil {
+		t.Fatalf("append config_set: %v", err)
+	}
+
+	records := auditRunLogRecords(rec.snapshot())
+	if len(records) != 1 {
+		t.Fatalf("run log holds %d audit events, want 1", len(records))
+	}
+	record := records[0]
+	if record.Level != slog.LevelInfo {
+		t.Errorf("level = %s, want INFO", record.Level)
+	}
+	if !record.Time.Equal(base) {
+		t.Errorf("time = %s, want the record's time %s", record.Time, base)
+	}
+	if record.Message != auditRunLogMessage {
+		t.Errorf("message = %q, want the event name %q", record.Message, auditRunLogMessage)
+	}
+	for key, want := range map[string]string{
+		"audit_event": string(EventConfigSet),
+		"actor":       "hostA.ana/ana",
+		"account":     "ana",
+		"key":         "broker.alias",
+	} {
+		if got, ok := recordStringAttr(record, key); !ok || got != want {
+			t.Errorf("%s attribute = %q (present %v), want %q", key, got, ok, want)
+		}
+	}
+	if reserved := reservedRunLogAttrs(record); len(reserved) != 0 {
+		t.Errorf("record fields use runlog's reserved keys: %v", reserved)
+	}
+	line := runlogLine(record)
+	if got := line["event"]; got != auditRunLogMessage {
+		t.Errorf("run-log line event = %v, want %q", got, auditRunLogMessage)
+	}
+	if got := line["audit_event"]; got != string(EventConfigSet) {
+		t.Errorf("run-log line audit_event = %v, want %q", got, EventConfigSet)
+	}
+	for _, name := range []string{"old", "new"} {
+		group, ok := recordGroupAttr(record, name)
+		if !ok {
+			t.Errorf("%s attribute is not a group", name)
+			continue
+		}
+		if kind, _ := groupField(group, "kind"); kind.Kind() != slog.KindString || kind.String() != "string" {
+			t.Errorf("%s kind = %v, want string", name, kind)
+		}
+		if value, _ := groupField(group, "value"); value.Kind() != slog.KindString {
+			t.Errorf("%s value = %v, want a string", name, value)
+		}
+	}
+}
+
+// TestEmbeddedAuditMergeWindowHoldsUntilExpiry checks that the in-memory audit
+// log merges repeated rejection events and writes one record only when the
+// window expires, with the first event's time and the merged count.
+func TestEmbeddedAuditMergeWindowHoldsUntilExpiry(t *testing.T) {
+	log, rec, clock, timers := newMemoryAuditTest(t)
+	base := auditTestClock(t)
+	for _, offset := range []time.Duration{0, time.Minute} {
+		if err := log.append(Event{
+			Time:     base.Add(offset),
+			Event:    EventConnectionRejected,
+			MergeKey: "source:203.0.113.7/32",
+			Detail:   "not a peer from 203.0.113.7/32",
+		}); err != nil {
+			t.Fatalf("append connection_rejected: %v", err)
+		}
+	}
+	if records := auditRunLogRecords(rec.snapshot()); len(records) != 0 {
+		t.Fatalf("run log holds %d audit events before the window expired, want 0", len(records))
+	}
+
+	clock.Advance(auditMergeWindow)
+	timers.fireAll()
+
+	records := auditRunLogRecords(rec.snapshot())
+	if len(records) != 1 {
+		t.Fatalf("run log holds %d audit events after expiry, want 1", len(records))
+	}
+	if count, _ := recordUintAttr(records[0], "count"); count != 2 {
+		t.Errorf("count = %d, want 2", count)
+	}
+	if !records[0].Time.Equal(base) {
+		t.Errorf("time = %s, want the first event's time %s", records[0].Time, base)
+	}
+	if event, _ := recordStringAttr(records[0], "audit_event"); event != string(EventConnectionRejected) {
+		t.Errorf("audit_event = %q, want %q", event, EventConnectionRejected)
+	}
+}
+
+// TestEmbeddedAuditFlushWritesWindowAndStaysOpen checks that flush writes an
+// open window at once, a later expiry writes nothing more, and an event after
+// it opens a new window that Close writes.
+func TestEmbeddedAuditFlushWritesWindowAndStaysOpen(t *testing.T) {
+	log, rec, _, timers := newMemoryAuditTest(t)
+	base := auditTestClock(t)
+	for _, offset := range []time.Duration{0, time.Minute} {
+		if err := log.append(Event{
+			Time:     base.Add(offset),
+			Event:    EventConnectionRejected,
+			MergeKey: "source:203.0.113.7/32",
+			Detail:   "not a peer from 203.0.113.7/32",
+		}); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+
+	log.flush()
+	records := auditRunLogRecords(rec.snapshot())
+	if len(records) != 1 {
+		t.Fatalf("flush wrote %d audit events, want 1", len(records))
+	}
+	if count, _ := recordUintAttr(records[0], "count"); count != 2 {
+		t.Errorf("flushed count = %d, want 2", count)
+	}
+
+	timers.fireAll()
+	if records := auditRunLogRecords(rec.snapshot()); len(records) != 1 {
+		t.Fatalf("a later expiry wrote another event; run log holds %d, want 1", len(records))
+	}
+
+	if err := log.append(Event{
+		Time:     base.Add(2 * time.Minute),
+		Event:    EventConnectionRejected,
+		MergeKey: "source:203.0.113.7/32",
+		Detail:   "not a peer from 203.0.113.7/32",
+	}); err != nil {
+		t.Fatalf("append after flush: %v", err)
+	}
+	if records := auditRunLogRecords(rec.snapshot()); len(records) != 1 {
+		t.Fatalf("an event after flush was written at once; run log holds %d, want 1", len(records))
+	}
+	if err := log.close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if records := auditRunLogRecords(rec.snapshot()); len(records) != 2 {
+		t.Fatalf("close wrote %d audit events, want 2", len(records))
+	}
+}
+
+// TestEmbeddedAuditReadReturnsNoRecord checks that an in-memory audit log reads
+// back no record.
+func TestEmbeddedAuditReadReturnsNoRecord(t *testing.T) {
+	log, _, _, _ := newMemoryAuditTest(t)
+	if err := log.append(Event{Time: auditTestClock(t), Event: EventConfigSet, Key: "broker.alias"}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	events, err := log.read(time.Time{})
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("read returned %d records, want none", len(events))
+	}
+}
+
+// TestEmbeddedAuditRunLogHidesSecretValues checks that a secret value never
+// reaches the run log.
+func TestEmbeddedAuditRunLogHidesSecretValues(t *testing.T) {
+	const sentinel = "SENTINEL-secret-value-0123456789"
+	var logs bytes.Buffer
+	log := newMemoryAudit(nil, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { _ = log.close() })
+
+	secret := Value{Kind: KindSecret, String: sentinel}
+	if err := log.append(Event{
+		Event: EventConfigSet,
+		Key:   auditTestSecretKey,
+		Old:   &secret,
+		New:   &secret,
+	}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	if strings.Contains(logs.String(), sentinel) {
+		t.Errorf("the run log carries the secret value: %q", logs.String())
+	}
+}
+
+// TestEmbeddedAuditCapSummaryWrittenByFlush checks that more sources than the
+// pending-window cap give ordinary windows plus one summary window, all written
+// by flush.
+func TestEmbeddedAuditCapSummaryWrittenByFlush(t *testing.T) {
+	log, rec, _, _ := newMemoryAuditTest(t)
+	base := auditTestClock(t)
+	for i := 0; i < auditMaxPendingWindows+1; i++ {
+		if err := log.append(Event{
+			Time:     base,
+			Event:    EventConnectionRejected,
+			MergeKey: fmt.Sprintf("source:203.0.113.%d/32", i),
+			Detail:   "not a peer",
+		}); err != nil {
+			t.Fatalf("append source %d: %v", i, err)
+		}
+	}
+
+	log.flush()
+	records := auditRunLogRecords(rec.snapshot())
+	if len(records) != auditMaxPendingWindows+1 {
+		t.Fatalf("flush wrote %d audit events, want %d", len(records), auditMaxPendingWindows+1)
+	}
+	summaries := 0
+	for _, record := range records {
+		if event, _ := recordStringAttr(record, "audit_event"); event != string(EventConnectionRejected) {
+			t.Errorf("audit_event = %q, want %q", event, EventConnectionRejected)
+		}
+		if detail, _ := recordStringAttr(record, "detail"); detail == auditOverflowDetail {
+			summaries++
+		}
+	}
+	if summaries != 1 {
+		t.Errorf("run log holds %d summary events, want 1", summaries)
+	}
+}
+
 // TestAuditAppendStripsSecretKindValues checks that a secret-kind value is
 // removed from an event that did not go through the key table.
 func TestAuditAppendStripsSecretKindValues(t *testing.T) {
@@ -2450,6 +2803,48 @@ func TestCoreAuditAppendWithoutOpenLogReportsToCoreLogger(t *testing.T) {
 	c.auditAppend(Event{Event: EventLinkUp})
 	if !strings.Contains(logs.String(), "config_audit_not_open") {
 		t.Fatalf("the core logger did not receive the report: %q", logs.String())
+	}
+}
+
+// TestCoreAuditAppendAfterCloseKeepsMemoryLogClosed checks that an event
+// appended through a core whose Close has run leaves the in-memory audit log
+// nil and is reported to the core's logger, so a late caller cannot reopen a
+// window the process will never flush.
+func TestCoreAuditAppendAfterCloseKeepsMemoryLogClosed(t *testing.T) {
+	rec := &recordHandler{}
+	c := newEmbeddedTestCore(t, slog.New(rec))
+	if err := c.loadEmbedded(EmbeddedOptions{Logger: slog.New(rec)}); err != nil {
+		t.Fatalf("loadEmbedded() error = %v", err)
+	}
+	installCoreForTest(t, c)
+	Close()
+
+	for _, e := range []Event{
+		{Event: EventConnectionRejected, MergeKey: "source:203.0.113.7/32"},
+		{Event: EventConfigSet, Key: "broker.alias"},
+	} {
+		c.auditAppend(e)
+	}
+
+	c.auditMu.RLock()
+	log := c.audit
+	c.auditMu.RUnlock()
+	if log != nil {
+		t.Fatalf("c.audit = %v after Close, want nil", log)
+	}
+	named := make(map[string]bool)
+	for _, r := range rec.snapshot() {
+		if r.Level != slog.LevelError {
+			continue
+		}
+		if event, ok := recordStringAttr(r, "audit_event"); ok {
+			named[event] = true
+		}
+	}
+	for _, want := range []string{string(EventConnectionRejected), string(EventConfigSet)} {
+		if !named[want] {
+			t.Errorf("no Error line names %q; error events = %v", want, named)
+		}
 	}
 }
 

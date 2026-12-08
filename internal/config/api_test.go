@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -635,4 +636,308 @@ func TestLoadEmbeddedModeFails(t *testing.T) {
 			t.Fatal("Load published a core after refusing ModeEmbedded")
 		}
 	})
+}
+
+// levelGateHandler records every record it is given but reports Enabled for no
+// level below min. An audit event written through Handle alone still reaches it.
+type levelGateHandler struct {
+	*recordHandler
+	min slog.Level
+}
+
+func (h levelGateHandler) Enabled(_ context.Context, level slog.Level) bool {
+	return level >= h.min
+}
+
+// TestEmbeddedInMemoryAuditIgnoresLogLevel checks that a Set on an embedded
+// Broker without a persistence directory reaches a logger that refuses INFO:
+// the audit event is passed to Handle directly, so log.level never filters it.
+func TestEmbeddedInMemoryAuditIgnoresLogLevel(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	rec := &recordHandler{}
+	logger := slog.New(levelGateHandler{recordHandler: rec, min: slog.LevelError})
+	if err := LoadEmbedded(EmbeddedOptions{Logger: logger}); err != nil {
+		t.Fatalf("LoadEmbedded() error = %v", err)
+	}
+	if _, err := Set(Actor{Account: "ana"}, "broker.alias", stringValue("embed.alias")); err != nil {
+		t.Fatalf("Set(broker.alias) error = %v", err)
+	}
+
+	records := auditRunLogRecords(rec.snapshot())
+	if len(records) != 1 {
+		t.Fatalf("run log holds %d audit events, want 1", len(records))
+	}
+	if event, _ := recordStringAttr(records[0], "audit_event"); event != string(EventConfigSet) {
+		t.Errorf("audit_event = %q, want %q", event, EventConfigSet)
+	}
+	if records[0].Message != auditRunLogMessage {
+		t.Errorf("message = %q, want %q", records[0].Message, auditRunLogMessage)
+	}
+	if key, _ := recordStringAttr(records[0], "key"); key != "broker.alias" {
+		t.Errorf("key = %q, want broker.alias", key)
+	}
+}
+
+// TestEmbeddedInMemoryReadAuditReturnsNoRecord checks that ReadAudit on an
+// embedded Broker without a persistence directory returns no record and no
+// error, before and after an audited change.
+func TestEmbeddedInMemoryReadAuditReturnsNoRecord(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	if err := LoadEmbedded(EmbeddedOptions{Logger: slog.New(&recordHandler{})}); err != nil {
+		t.Fatalf("LoadEmbedded() error = %v", err)
+	}
+	if events, err := ReadAudit(time.Time{}); err != nil || len(events) != 0 {
+		t.Fatalf("ReadAudit() before a change = %d records, %v; want none, nil", len(events), err)
+	}
+	if _, err := Set(Actor{Account: "ana"}, "broker.alias", stringValue("embed.alias")); err != nil {
+		t.Fatalf("Set(broker.alias) error = %v", err)
+	}
+	if events, err := ReadAudit(time.Time{}); err != nil || len(events) != 0 {
+		t.Fatalf("ReadAudit() after a change = %d records, %v; want none, nil", len(events), err)
+	}
+}
+
+// TestEmbeddedPersistAuditWrittenAtOnce checks that with a persistence
+// directory a config_set is a line of P/audit.log right after Set returns,
+// before FlushAudit or Close.
+func TestEmbeddedPersistAuditWrittenAtOnce(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	p := t.TempDir()
+	if err := LoadEmbedded(EmbeddedOptions{PersistDir: p, Logger: slog.New(&recordHandler{})}); err != nil {
+		t.Fatalf("LoadEmbedded() error = %v", err)
+	}
+	if _, err := Set(Actor{Account: "ana"}, "broker.alias", stringValue("embed.alias")); err != nil {
+		t.Fatalf("Set(broker.alias) error = %v", err)
+	}
+
+	data, err := os.ReadFile(Paths().AuditLog)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	for _, want := range []string{`"event":"config_set"`, `"key":"broker.alias"`} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("audit log = %q, want it to contain %q", data, want)
+		}
+	}
+	if bytes.Count(data, []byte("\n")) != 1 {
+		t.Errorf("audit log = %q, want exactly one record", data)
+	}
+}
+
+// TestEmbeddedInMemoryMergeWindowFlushedByFlushAudit checks that an embedded
+// Broker without a persistence directory merges two events of one source, writes
+// nothing before FlushAudit, then writes one run-log event with the merged count
+// and, after the window is gone, no further event.
+func TestEmbeddedInMemoryMergeWindowFlushedByFlushAudit(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	rec := &recordHandler{}
+	c := newEmbeddedTestCore(t, slog.New(rec))
+	if err := c.loadEmbedded(EmbeddedOptions{Logger: slog.New(rec)}); err != nil {
+		t.Fatalf("loadEmbedded() error = %v", err)
+	}
+	timers := &auditTestTimers{}
+	c.openMemoryAudit().afterFunc = timers.afterFunc
+	installCoreForTest(t, c)
+
+	base := c.now()
+	merge := "source:203.0.113.7/32"
+	for _, offset := range []time.Duration{0, time.Minute} {
+		Audit(Event{
+			Time:     base.Add(offset),
+			Event:    EventConnectionRejected,
+			MergeKey: merge,
+			Detail:   "not a peer from 203.0.113.7/32",
+		})
+	}
+	if records := auditRunLogRecords(rec.snapshot()); len(records) != 0 {
+		t.Fatalf("run log holds %d audit events before FlushAudit, want 0", len(records))
+	}
+	if events, err := ReadAudit(time.Time{}); err != nil || len(events) != 0 {
+		t.Fatalf("ReadAudit() = %d records, %v; want 0, nil", len(events), err)
+	}
+
+	FlushAudit()
+	records := auditRunLogRecords(rec.snapshot())
+	if len(records) != 1 {
+		t.Fatalf("FlushAudit wrote %d audit events, want 1", len(records))
+	}
+	if count, _ := recordUintAttr(records[0], "count"); count != 2 {
+		t.Errorf("flushed count = %d, want 2", count)
+	}
+
+	timers.fireAll()
+	if records := auditRunLogRecords(rec.snapshot()); len(records) != 1 {
+		t.Fatalf("a later expiry wrote another event; run log holds %d, want 1", len(records))
+	}
+}
+
+// TestEmbeddedPersistMergeWindowFlushedByFlushAudit checks that with a
+// persistence directory two mergeable events stay in memory until FlushAudit
+// writes one record, the log stays open, and Close writes a window opened after
+// the flush.
+func TestEmbeddedPersistMergeWindowFlushedByFlushAudit(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	p := t.TempDir()
+	rec := &recordHandler{}
+	c := newEmbeddedTestCore(t, slog.New(rec))
+	if err := c.loadEmbedded(EmbeddedOptions{PersistDir: p, Logger: slog.New(rec)}); err != nil {
+		t.Fatalf("loadEmbedded() error = %v", err)
+	}
+	timers := &auditTestTimers{}
+	c.auditMu.Lock()
+	c.audit.afterFunc = timers.afterFunc
+	c.auditMu.Unlock()
+	installCoreForTest(t, c)
+
+	path := filepath.Join(p, "audit.log")
+	base := c.now()
+	merge := "source:203.0.113.7/32"
+	for _, offset := range []time.Duration{0, time.Minute} {
+		Audit(Event{
+			Time:     base.Add(offset),
+			Event:    EventConnectionRejected,
+			MergeKey: merge,
+			Detail:   "not a peer from 203.0.113.7/32",
+		})
+	}
+	if records := auditFileRecords(t, path); len(records) != 0 {
+		t.Fatalf("the audit file holds %d records before FlushAudit, want 0", len(records))
+	}
+
+	FlushAudit()
+	records := auditFileRecords(t, path)
+	if len(records) != 1 {
+		t.Fatalf("FlushAudit wrote %d records, want 1", len(records))
+	}
+	if records[0].Count != 2 {
+		t.Errorf("flushed count = %d, want 2", records[0].Count)
+	}
+	events, err := ReadAudit(time.Time{})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("ReadAudit() = %d records, %v; want 1, nil", len(events), err)
+	}
+
+	Audit(Event{
+		Time:     base.Add(2 * time.Minute),
+		Event:    EventConnectionRejected,
+		MergeKey: merge,
+		Detail:   "not a peer from 203.0.113.7/32",
+	})
+	if records := auditFileRecords(t, path); len(records) != 1 {
+		t.Fatalf("the audit file holds %d records before Close, want the first flush's 1", len(records))
+	}
+	Close()
+	if records := auditFileRecords(t, path); len(records) != 2 {
+		t.Fatalf("Close wrote %d records, want 2", len(records))
+	}
+}
+
+// TestFlushAuditDoesNothingWhenUnloaded checks that FlushAudit is a no-op before
+// Load and after Close: it writes no audit event either time, while Close writes
+// the one window left open.
+func TestFlushAuditDoesNothingWhenUnloaded(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	rec := &recordHandler{}
+	FlushAudit()
+	if records := auditRunLogRecords(rec.snapshot()); len(records) != 0 {
+		t.Fatalf("FlushAudit before Load wrote %d audit events, want 0", len(records))
+	}
+
+	c := newEmbeddedTestCore(t, slog.New(rec))
+	if err := c.loadEmbedded(EmbeddedOptions{Logger: slog.New(rec)}); err != nil {
+		t.Fatalf("loadEmbedded() error = %v", err)
+	}
+	timers := &auditTestTimers{}
+	c.openMemoryAudit().afterFunc = timers.afterFunc
+	installCoreForTest(t, c)
+
+	Audit(Event{Event: EventConnectionRejected, MergeKey: "source:203.0.113.7/32", Detail: "not a peer"})
+	Close()
+	records := auditRunLogRecords(rec.snapshot())
+	if len(records) != 1 {
+		t.Fatalf("Close wrote %d audit events, want 1", len(records))
+	}
+
+	FlushAudit()
+	if records := auditRunLogRecords(rec.snapshot()); len(records) != 1 {
+		t.Fatalf("FlushAudit after Close wrote another event; run log holds %d, want 1", len(records))
+	}
+}
+
+// TestEmbeddedAuditCarriesNoRelayAPIKey checks that neither the audit file nor a
+// run-log line carries a relay API key's value.
+func TestEmbeddedAuditCarriesNoRelayAPIKey(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	p := t.TempDir()
+	apiKey := testRelayKey("home")
+	rec := &recordHandler{}
+	err := LoadEmbedded(EmbeddedOptions{
+		PersistDir: p,
+		Relays:     []RelayEntry{{Name: "home", Address: "relay.example.net", APIKey: apiKey, Register: true}},
+		Logger:     slog.New(rec),
+	})
+	if err != nil {
+		t.Fatalf("LoadEmbedded() error = %v", err)
+	}
+	if _, err := Set(Actor{Account: "ana"}, "broker.alias", stringValue("embed.alias")); err != nil {
+		t.Fatalf("Set(broker.alias) error = %v", err)
+	}
+
+	data, err := os.ReadFile(Paths().AuditLog)
+	if err != nil {
+		t.Fatalf("read audit log: %v", err)
+	}
+	if bytes.Contains(data, []byte(apiKey)) {
+		t.Errorf("the audit file carries a relay API key's value")
+	}
+	for _, record := range rec.snapshot() {
+		if recordContains(record, apiKey) {
+			t.Errorf("a run-log line carries a relay API key's value: %q", record.Message)
+		}
+	}
+}
+
+func recordContains(r slog.Record, needle string) bool {
+	if strings.Contains(r.Message, needle) {
+		return true
+	}
+	found := false
+	r.Attrs(func(a slog.Attr) bool {
+		if valueContains(a.Value, needle) {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
+func valueContains(v slog.Value, needle string) bool {
+	switch v.Kind() {
+	case slog.KindGroup:
+		for _, attr := range v.Group() {
+			if valueContains(attr.Value, needle) {
+				return true
+			}
+		}
+		return false
+	case slog.KindString:
+		return strings.Contains(v.String(), needle)
+	default:
+		return strings.Contains(fmt.Sprint(v.Any()), needle)
+	}
 }

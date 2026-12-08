@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"container/heap"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -100,7 +101,9 @@ func (h *auditExpiryHeap) Pop() any {
 // auditLog serializes access to the audit file with its own mutex, independent
 // of core.mu because Audit may run while a configuration change holds core.mu.
 type auditLog struct {
-	mu     sync.Mutex
+	mu sync.Mutex
+	// file is the audit file; nil for an embedded Broker without a persistence
+	// directory, whose records are written as run-log events instead.
 	file   *os.File
 	path   string
 	now    func() time.Time
@@ -161,6 +164,26 @@ func openAuditWithDirMode(path string, dirMode os.FileMode, now func() time.Time
 		pending:   make(map[string]*pendingAudit),
 		summary:   make(map[EventKind]*pendingAudit),
 	}, nil
+}
+
+// newMemoryAudit builds the audit log of an embedded Broker without a
+// persistence directory. It merges in the same windows as the file log and
+// writes each record, a window's summary included, as a run-log event instead of
+// a file line.
+func newMemoryAudit(now func() time.Time, logger *slog.Logger) *auditLog {
+	if now == nil {
+		now = time.Now
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &auditLog{
+		now:       now,
+		logger:    logger,
+		afterFunc: newRealAuditTimer,
+		pending:   make(map[string]*pendingAudit),
+		summary:   make(map[EventKind]*pendingAudit),
+	}
 }
 
 var auditCreateFile = createOrOpenAuditFile
@@ -333,6 +356,9 @@ func (a *auditLog) writePendingLocked(pending *pendingAudit) {
 
 func (a *auditLog) writeEventLocked(e Event) error {
 	e.MergeKey = ""
+	if a.file == nil {
+		return a.writeRunLogLocked(e)
+	}
 	line, err := encodeEvent(e)
 	if err != nil {
 		a.logger.Error("config_audit_encode_failed", "audit_event", string(e.Event), "err", err)
@@ -343,6 +369,79 @@ func (a *auditLog) writeEventLocked(e Event) error {
 		return err
 	}
 	return nil
+}
+
+// auditRunLogMessage is the run-log event an embedded Broker without a
+// persistence directory writes each audit record as.
+const auditRunLogMessage = "audit"
+
+// writeRunLogLocked reports e as a run-log event carrying the record's fields.
+// It calls the handler's Handle directly at INFO, without Enabled, so log.level
+// never filters an audit record out.
+func (a *auditLog) writeRunLogLocked(e Event) error {
+	record := slog.NewRecord(e.Time, slog.LevelInfo, auditRunLogMessage, 0)
+	record.AddAttrs(auditRunLogAttrs(e)...)
+	if err := a.logger.Handler().Handle(context.Background(), record); err != nil {
+		a.logger.Error("config_audit_runlog_failed", "audit_event", string(e.Event), "err", err)
+		return err
+	}
+	return nil
+}
+
+// auditRunLogAttrs returns the fields of e as run-log attributes, following the
+// audit file's field names. The audit kind goes under "audit_event" because
+// runlog takes a string "event" attribute as the line's own event name, and no
+// field uses a key runlog reserves: "time", "level", "event" or "message".
+func auditRunLogAttrs(e Event) []slog.Attr {
+	attrs := []slog.Attr{slog.String("audit_event", string(e.Event))}
+	if e.Actor != "" {
+		attrs = append(attrs, slog.String("actor", e.Actor))
+	}
+	if e.Account != "" {
+		attrs = append(attrs, slog.String("account", e.Account))
+	}
+	if e.Peer != nil {
+		peer := []any{slog.String("fingerprint", hex.EncodeToString(e.Peer.Fingerprint[:]))}
+		if e.Peer.Alias != "" {
+			peer = append(peer, slog.String("alias", e.Peer.Alias))
+		}
+		attrs = append(attrs, slog.Group("peer", peer...))
+	}
+	if e.Key != "" {
+		attrs = append(attrs, slog.String("key", e.Key))
+	}
+	if e.Old != nil {
+		attrs = append(attrs, auditRunLogValueAttr("old", *e.Old))
+	}
+	if e.New != nil {
+		attrs = append(attrs, auditRunLogValueAttr("new", *e.New))
+	}
+	if e.Count > 0 {
+		attrs = append(attrs, slog.Uint64("count", e.Count))
+	}
+	if e.Detail != "" {
+		attrs = append(attrs, slog.String("detail", e.Detail))
+	}
+	return attrs
+}
+
+func auditRunLogValueAttr(name string, v Value) slog.Attr {
+	var kind, value string
+	switch v.Kind {
+	case KindString:
+		kind, value = "string", v.String
+	case KindBool:
+		return slog.Group(name, slog.String("kind", "bool"), slog.Bool("value", v.Bool))
+	case KindInt:
+		return slog.Group(name, slog.String("kind", "int"), slog.Int64("value", v.Int))
+	case KindDuration:
+		kind, value = "duration", v.Duration.String()
+	case KindStringList:
+		return slog.Group(name, slog.String("kind", "string_list"), slog.Any("value", v.Strings))
+	default:
+		return slog.Group(name, slog.String("kind", "unset"))
+	}
+	return slog.Group(name, slog.String("kind", kind), slog.String("value", value))
 }
 
 func (a *auditLog) rescheduleLocked() {
@@ -420,6 +519,9 @@ func (a *auditLog) read(since time.Time) ([]Event, error) {
 	if a.closed {
 		return nil, errAuditClosed
 	}
+	if a.file == nil {
+		return nil, nil
+	}
 	if _, err := a.file.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("cannot seek in the audit log %s: %w", a.path, err)
 	}
@@ -481,7 +583,26 @@ func (a *auditLog) close() error {
 		a.deleteWindowKeyLocked(window)
 		a.writePendingLocked(window)
 	}
+	if a.file == nil {
+		return nil
+	}
 	return a.file.Close()
+}
+
+// flush writes every open merge window now, as its expiry would, and forgets
+// it. The log stays open, so a later mergeable event opens a new window.
+func (a *auditLog) flush() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed {
+		return
+	}
+	for len(a.expiry) > 0 {
+		window := heap.Pop(&a.expiry).(*pendingAudit)
+		a.deleteWindowKeyLocked(window)
+		a.writePendingLocked(window)
+	}
+	a.stopTimerLocked()
 }
 
 func auditMergeKey(e Event) (string, bool) {
@@ -711,12 +832,21 @@ func decodeValue(wire wireValue) (Value, error) {
 }
 
 // auditAppend may run while a configuration change holds core.mu, so it reads
-// the audit pointer under auditMu; Close clears that pointer under the same
-// lock.
+// the audit pointer and the closed mark under auditMu; Close clears the pointer
+// and sets the mark under the same lock, so an event that arrives after it is
+// reported instead of opening a fresh log.
 func (c *core) auditAppend(e Event) {
 	c.auditMu.RLock()
 	log := c.audit
+	closed := c.auditClosed
 	c.auditMu.RUnlock()
+	if closed {
+		c.loggerOr().Error("config_audit_closed", "audit_event", string(e.Event))
+		return
+	}
+	if log == nil && c.paths.InMemory {
+		log = c.openMemoryAudit()
+	}
 	if log == nil {
 		c.loggerOr().Error("config_audit_not_open", "audit_event", string(e.Event))
 		return
@@ -724,6 +854,23 @@ func (c *core) auditAppend(e Event) {
 	if err := log.append(e); errors.Is(err, errAuditClosed) {
 		c.loggerOr().Error("config_audit_closed", "audit_event", string(e.Event))
 	}
+}
+
+// openMemoryAudit returns the audit log of an embedded Broker without a
+// persistence directory, creating it on first use. Load opens no audit file
+// there, so the first record creates the log; later records reuse it and merge
+// in its windows. It returns nil once the core has closed, so a caller that
+// outlives Close cannot reopen a log the process will never flush.
+func (c *core) openMemoryAudit() *auditLog {
+	c.auditMu.Lock()
+	defer c.auditMu.Unlock()
+	if c.auditClosed {
+		return nil
+	}
+	if c.audit == nil {
+		c.audit = newMemoryAudit(c.now, c.loggerOr())
+	}
+	return c.audit
 }
 
 func (c *core) loggerOr() *slog.Logger {
@@ -734,6 +881,11 @@ func (c *core) loggerOr() *slog.Logger {
 }
 
 func (c *core) readAudit(since time.Time) ([]Event, error) {
+	// An embedded Broker without a persistence directory has no audit file, and
+	// its records are run-log events, so it reads back no record.
+	if c.paths.InMemory {
+		return nil, nil
+	}
 	c.auditMu.RLock()
 	log := c.audit
 	c.auditMu.RUnlock()
@@ -741,4 +893,15 @@ func (c *core) readAudit(since time.Time) ([]Event, error) {
 		return nil, ErrNotLoaded
 	}
 	return log.read(since)
+}
+
+// flushAudit writes every open merge window now and leaves the audit log open.
+func (c *core) flushAudit() {
+	c.auditMu.RLock()
+	log := c.audit
+	c.auditMu.RUnlock()
+	if log == nil {
+		return
+	}
+	log.flush()
 }

@@ -703,13 +703,26 @@ func AppendAudit(path string, e Event) error {
 }
 
 // ReadAudit returns the records at or after since in time order, including any
-// merge window still in memory.
+// merge window still in memory. An embedded Broker without a persistence
+// directory returns no record.
 func ReadAudit(since time.Time) ([]Event, error) {
 	c := currentCore()
 	if c == nil {
 		return nil, ErrNotLoaded
 	}
 	return c.readAudit(since)
+}
+
+// FlushAudit writes every open audit merge window now, as its expiry would, and
+// leaves the audit log open: a later mergeable event opens a new window. The
+// embedded Broker's Stop calls it first. It does nothing before Load or after
+// Close.
+func FlushAudit() {
+	c := currentCore()
+	if c == nil {
+		return
+	}
+	c.flushAudit()
 }
 
 func wrapInvalid(key, reason string) error {
