@@ -7,8 +7,11 @@ import (
 	"net"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
+	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"gopkg.in/yaml.v3"
 )
@@ -119,6 +122,110 @@ func TestRelayEntryCommandOutcomes(t *testing.T) {
 			t.Fatalf("the entry %q is set to register, want registration off", reoOffName)
 		}
 	})
+}
+
+// TestRelayEntryWaitsThroughRetries checks the acceptance of REQ-broker-config-134
+// that add waits through the Broker's retries: with the relay stopped, add keeps
+// waiting after a failed attempt, says once on standard error that it waits for
+// the next attempt, and reports the registration once the relay starts. Changing
+// the entry to registration off with a key the relay does not know reports the
+// stopped entry and exits 1 without waiting for the bound.
+func TestRelayEntryWaitsThroughRetries(t *testing.T) {
+	t.Parallel()
+
+	c := harness.Up(t, harness.TopoRelay(2, 1))
+	ca := c.CA(t)
+	c.TrustCA(t, "hostA", ca.CertPEM())
+
+	relay := c.StartRelayNode(t, "relay1", harness.RelayNodeSpec{Address: reoCanonical})
+	relay.AddUser(t, "alice")
+	key, _ := rcaIssueKey(t, relay, "alice")
+	rsWaitKeys(t, relay, 1)
+
+	hostA := c.Node("hostA")
+	goodKeyFile := filepath.Join(hostA.AccountHome(), "relay.key")
+	reoWriteKeyFile(t, hostA, goodKeyFile, key)
+
+	// The Broker runs with the default link timers, so the command waits through
+	// the retries a production Broker makes.
+	rpfStartBroker(t, hostA, harness.ConfigYAML("broker:\n  offline: false\n"))
+
+	relay.Stop(t, syscall.SIGTERM)
+
+	done := make(chan harness.ExecResult, 1)
+	go func() {
+		done <- hostA.ExecTimeout(t, []string{"/usr/local/bin/peers", "config", "relay", "add", "home",
+			"--address", reoCanonical, "--key-file", goodKeyFile}, nil, 90*time.Second)
+	}()
+
+	// Wait for a second failed attempt. The command reads Status every second, so
+	// by the time the next-attempt time has changed once it has seen a failure.
+	var firstNext time.Time
+	harness.Eventually(t, harness.EventTimeout, "the Broker to show a second failed attempt", func() (bool, string) {
+		resp, detail := hostA.Oracle().Status(t)
+		if detail != nil {
+			return false, detail.GetMessage()
+		}
+		var entry *localpb.RelayInfo
+		for _, info := range resp.GetRelays() {
+			if info.GetName() == "home" {
+				entry = info
+			}
+		}
+		if entry == nil {
+			return false, "the Broker lists no relay entry home"
+		}
+		state := localpb.RelayStateName(entry.GetState())
+		ts := entry.GetWaitingUntil()
+		if state != "registering" || entry.GetDetail() == "" || ts == nil {
+			return false, fmt.Sprintf("relay home is %s (%s) with next attempt %v", state, entry.GetDetail(), ts)
+		}
+		next := ts.AsTime()
+		if firstNext.IsZero() {
+			firstNext = next
+			return false, "the first failed attempt is showing"
+		}
+		return !next.Equal(firstNext), fmt.Sprintf("the next attempt is still at %v", next)
+	})
+
+	if start := relay.Start(t); !start.Running {
+		t.Fatalf("the relay did not start again: exit code %d: %s", start.ExitCode, start.StderrLast)
+	}
+
+	var addRes harness.ExecResult
+	select {
+	case addRes = <-done:
+	case <-time.After(100 * time.Second):
+		t.Fatal("peers config relay add did not return within 100 seconds")
+	}
+	if addRes.ExitCode != 0 {
+		t.Fatalf("peers config relay add exited %d, want 0: %s%s", addRes.ExitCode, addRes.Stdout, addRes.Stderr)
+	}
+	if !strings.Contains(addRes.Stdout, "The Broker adopted it; relay home is registered.") {
+		t.Fatalf("the command output %q does not state the registration", addRes.Stdout)
+	}
+	stderrLines := strings.Split(strings.TrimSuffix(addRes.Stderr, "\n"), "\n")
+	if strings.TrimSpace(addRes.Stderr) == "" || len(stderrLines) != 1 {
+		t.Fatalf("standard error = %q, want exactly one line", addRes.Stderr)
+	}
+	if !strings.HasPrefix(stderrLines[0], "An attempt to register at relay home failed: ") || !strings.HasSuffix(stderrLines[0], "; waiting for the next attempt.") {
+		t.Fatalf("the standard error line = %q, want the attempt-failed line", stderrLines[0])
+	}
+
+	// A key the relay does not know, with registration off, is refused on the
+	// probe: the Broker stops using the relay and the command reports it.
+	unknownKeyFile := filepath.Join(hostA.AccountHome(), "unknown.key")
+	reoWriteKeyFile(t, hostA, unknownKeyFile, rsUnissuedKey("z"))
+	res := hostA.ExecTimeout(t, []string{"/usr/local/bin/peers", "config", "relay", "change", "home",
+		"--register=false", "--key-file", unknownKeyFile}, nil, 30*time.Second)
+	if res.ExitCode != 1 {
+		t.Fatalf("peers config relay change exited %d, want 1: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	for _, want := range []string{"The Broker adopted it; relay home is registration off: ", "the relay does not know this key"} {
+		if !strings.Contains(res.Stdout, want) {
+			t.Fatalf("the command output %q does not state %q", res.Stdout, want)
+		}
+	}
 }
 
 // reoWriteKeyFile writes key to path on host with mode 0600 and checks the mode.
