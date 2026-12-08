@@ -146,6 +146,7 @@ type PairChallenge struct {
 	ResponderAlias      string                 `protobuf:"bytes,2,opt,name=responder_alias,json=responderAlias,proto3" json:"responder_alias,omitempty"`
 	AdvertisedAddresses []*AdvertisedAddress   `protobuf:"bytes,3,rep,name=advertised_addresses,json=advertisedAddresses,proto3" json:"advertised_addresses,omitempty"`
 	Proof               []byte                 `protobuf:"bytes,4,opt,name=proof,proto3" json:"proof,omitempty"`
+	Ephemeral           bool                   `protobuf:"varint,5,opt,name=ephemeral,proto3" json:"ephemeral,omitempty"` // the acceptor's declaration
 	unknownFields       protoimpl.UnknownFields
 	sizeCache           protoimpl.SizeCache
 }
@@ -208,10 +209,18 @@ func (x *PairChallenge) GetProof() []byte {
 	return nil
 }
 
+func (x *PairChallenge) GetEphemeral() bool {
+	if x != nil {
+		return x.Ephemeral
+	}
+	return false
+}
+
 type PairConfirm struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Proof          []byte                 `protobuf:"bytes,1,opt,name=proof,proto3" json:"proof,omitempty"`
 	InitiatorAlias string                 `protobuf:"bytes,2,opt,name=initiator_alias,json=initiatorAlias,proto3" json:"initiator_alias,omitempty"`
+	Ephemeral      bool                   `protobuf:"varint,3,opt,name=ephemeral,proto3" json:"ephemeral,omitempty"` // the initiator's declaration
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -258,6 +267,13 @@ func (x *PairConfirm) GetInitiatorAlias() string {
 		return x.InitiatorAlias
 	}
 	return ""
+}
+
+func (x *PairConfirm) GetEphemeral() bool {
+	if x != nil {
+		return x.Ephemeral
+	}
+	return false
 }
 
 type PairDone struct {
@@ -401,15 +417,17 @@ const file_internal_pairing_pairingpb_pairing_proto_rawDesc = "" +
 	"\x0finitiator_nonce\x18\x01 \x01(\fR\x0einitiatorNonce\x12\x1d\n" +
 	"\n" +
 	"lookup_tag\x18\x03 \x01(\fR\tlookupTag\x12)\n" +
-	"\x10protocol_version\x18\x04 \x01(\rR\x0fprotocolVersionJ\x04\b\x02\x10\x03R\x0finitiator_alias\"\xd9\x01\n" +
+	"\x10protocol_version\x18\x04 \x01(\rR\x0fprotocolVersionJ\x04\b\x02\x10\x03R\x0finitiator_alias\"\xf7\x01\n" +
 	"\rPairChallenge\x12'\n" +
 	"\x0fresponder_nonce\x18\x01 \x01(\fR\x0eresponderNonce\x12'\n" +
 	"\x0fresponder_alias\x18\x02 \x01(\tR\x0eresponderAlias\x12`\n" +
 	"\x14advertised_addresses\x18\x03 \x03(\v2-.internal.pairing.pairingpb.AdvertisedAddressR\x13advertisedAddresses\x12\x14\n" +
-	"\x05proof\x18\x04 \x01(\fR\x05proof\"L\n" +
+	"\x05proof\x18\x04 \x01(\fR\x05proof\x12\x1c\n" +
+	"\tephemeral\x18\x05 \x01(\bR\tephemeral\"j\n" +
 	"\vPairConfirm\x12\x14\n" +
 	"\x05proof\x18\x01 \x01(\fR\x05proof\x12'\n" +
-	"\x0finitiator_alias\x18\x02 \x01(\tR\x0einitiatorAlias\"\n" +
+	"\x0finitiator_alias\x18\x02 \x01(\tR\x0einitiatorAlias\x12\x1c\n" +
+	"\tephemeral\x18\x03 \x01(\bR\tephemeral\"\n" +
 	"\n" +
 	"\bPairDone\"U\n" +
 	"\n" +

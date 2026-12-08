@@ -19,11 +19,13 @@ message PairChallenge {
   string responder_alias = 2;
   repeated AdvertisedAddress advertised_addresses = 3;
   bytes proof = 4;
+  bool ephemeral = 5; // the acceptor's declaration
 }
 
 message PairConfirm {
   bytes proof = 1;
   string initiator_alias = 2;
+  bool ephemeral = 3; // the initiator's declaration
 }
 
 message PairDone {}
