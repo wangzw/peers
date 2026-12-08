@@ -249,25 +249,52 @@ func TestREQRelay025_HandshakeAndIdleTimeouts(t *testing.T) {
 	if joined.Answer.Kind != "joined" {
 		t.Fatalf("the dial answered %q (%s), want joined", joined.Answer.Kind, joined.Answer.Reason)
 	}
-	var acceptLeg string
-	for _, event := range rc.c.RelayClientEvents(t, "hostA", registered.Leg).Events {
-		if event.Kind == "dial" && event.AcceptLeg != "" {
-			acceptLeg = event.AcceptLeg
+	// The idle window is counted from the moment the dial joined; the wait for
+	// the accept leg below must not move that anchor.
+	joinedAt := time.Now()
+	// The node holds a pending dial event out of the registration's events until
+	// autoAccept records its outcome, so a read right after the dial joins can
+	// see no dial event at all. Wait for the dial event to carry either an
+	// accept leg or an accept error.
+	var acceptLeg, acceptErr string
+	harness.Eventually(t, harness.EventTimeout, "the AutoAccept registration to answer the dial", func() (bool, string) {
+		events := rc.c.RelayClientEvents(t, "hostA", registered.Leg)
+		var dials int
+		for _, event := range events.Events {
+			if event.Kind != "dial" {
+				continue
+			}
+			dials++
+			if event.AcceptLeg != "" {
+				acceptLeg = event.AcceptLeg
+				return true, ""
+			}
+			if event.AcceptErr != "" {
+				acceptErr = event.AcceptErr
+				return true, ""
+			}
 		}
-	}
+		return false, fmt.Sprintf("%d events, %d dial events", len(events.Events), dials)
+	})
 	if acceptLeg == "" {
-		t.Fatalf("the AutoAccept registration opened no accept leg")
+		t.Fatalf("the AutoAccept registration opened no accept leg: %q", acceptErr)
 	}
 	// Client pings flow on the relayed connection while it carries no payload
 	// byte and the relay answers them. They arrive late in the idle window, so a
 	// relay that let a ping reset the idle timer would keep the connection open
-	// past the bound below.
-	joinedAt := time.Now()
-	time.Sleep(2500 * time.Millisecond)
-	rc.c.RelayClientPing(t, "hostA", joined.Leg, 300*time.Millisecond, 2)
-	if pongs := rc.c.RelayClientPongs(t, "hostA", joined.Leg); pongs == 0 {
-		t.Errorf("the relay answered no ping while the connection carried no payload byte")
+	// past the bound below. The wait is against the dial's join, so the accept
+	// leg's own open time does not push the ping past the close.
+	if wait := time.Until(joinedAt.Add(2500 * time.Millisecond)); wait > 0 {
+		time.Sleep(wait)
 	}
+	rc.c.RelayClientPing(t, "hostA", joined.Leg, 300*time.Millisecond, 2)
+	// A pong recorded just after the ping call returns is still valid. The idle
+	// window bounds the wait, because the relay closes the connection when it
+	// ends.
+	harness.Eventually(t, time.Until(joinedAt.Add(3*time.Second)), "the relay to answer a ping while the connection carried no payload byte", func() (bool, string) {
+		pongs := rc.c.RelayClientPongs(t, "hostA", joined.Leg)
+		return pongs >= 1, fmt.Sprintf("%d pongs", pongs)
+	})
 	idleBound := time.Until(joinedAt.Add(4 * time.Second))
 	if idleBound <= 0 {
 		t.Fatalf("the pings used the whole idle window")
