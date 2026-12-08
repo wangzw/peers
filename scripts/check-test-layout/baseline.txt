@@ -3,7 +3,6 @@
 # or conforming file, and the list goes away with its last entry.
 internal/adapter/lookup_more_test.go
 internal/adapter/reference_page_test.go
-internal/broker/helperpb/helperpb_test.go
 internal/broker/localpb/registration_stream_test.go
 internal/chat/emulator_test.go
 internal/chat/interactive_cost_test.go
