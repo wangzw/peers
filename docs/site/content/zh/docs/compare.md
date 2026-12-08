@@ -1,7 +1,7 @@
 ---
 title: 与其他方案比较
 linkTitle: 比较
-weight: 9
+weight: 7
 description: "peers 与 Claude Code 内置的跨会话消息、Remote Control 和单机 MCP 服务器有何不同，以及什么时候该用它们。"
 ---
 

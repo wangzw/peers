@@ -1,7 +1,7 @@
 ---
 title: Compared with other options
 linkTitle: Comparison
-weight: 9
+weight: 7
 description: "How peers differs from Claude Code's built-in cross-session messaging, Remote Control and single-host MCP servers, and when to use one of those instead."
 ---
 

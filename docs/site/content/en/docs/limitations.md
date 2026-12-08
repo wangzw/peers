@@ -1,6 +1,6 @@
 ---
 title: Known limitations
-weight: 7
+weight: 8
 description: "peers sends plain-text messages only, stores nothing for a session that is not running and cannot talk to external A2A agents."
 ---
 

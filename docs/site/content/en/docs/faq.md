@@ -1,7 +1,7 @@
 ---
 title: FAQ
 faq: true
-weight: 8
+weight: 9
 description: "Answers cover installation and uninstall, the configuration file, supported platforms, pairing, topics, message delivery, permissions and updates."
 ---
 

@@ -1,6 +1,6 @@
 ---
 title: 已知限制
-weight: 7
+weight: 8
 description: "peers 只发送纯文本消息，不为未运行的会话保留消息，也不能与外部 A2A agent 交换消息。"
 ---
 
