@@ -1005,6 +1005,9 @@ func TestRunShutdownOnCancel(t *testing.T) {
 	if got := rt.cfg.CloseCount(); got != 1 {
 		t.Errorf("Config.Close called %d times, want 1", got)
 	}
+	if calls := rt.cfg.sourceCallOrder(); slices.Contains(calls, "FlushAudit") {
+		t.Errorf("config calls = %v, want Run's shutdown to call no FlushAudit", calls)
+	}
 }
 
 // TestRunLogIsJSON checks that the run log has one JSON object per line with
@@ -2900,5 +2903,37 @@ func TestRuntimeTimestampRefresherLockFailureDeduplicatesAndRecovers(t *testing.
 	}
 	if got := strings.Count(logs.String(), EvAccountLockTouchFailed); got != 1 {
 		t.Errorf("%s records = %d after recovery, want 1; logs = %q", EvAccountLockTouchFailed, got, logs.String())
+	}
+}
+
+// listenBoundComponent records its Start, the listen-bound address and its
+// AfterReady in an order log.
+type listenBoundComponent struct {
+	name  string
+	order *orderLog
+}
+
+func (c *listenBoundComponent) Name() string { return c.name }
+func (c *listenBoundComponent) Start(context.Context, *Broker) error {
+	c.order.add(c.name + ".Start")
+	return nil
+}
+func (c *listenBoundComponent) Stop() {}
+func (c *listenBoundComponent) listenBound(address string) {
+	c.order.add("listenBound " + address)
+}
+func (c *listenBoundComponent) AfterReady(context.Context) error {
+	c.order.add(c.name + ".AfterReady")
+	return nil
+}
+
+// TestNotifyListenBoundReportsToComponents checks that the listen-bound hook
+// reaches each component that implements it.
+func TestNotifyListenBoundReportsToComponents(t *testing.T) {
+	order := &orderLog{}
+	c := &listenBoundComponent{name: "lb", order: order}
+	notifyListenBound([]Component{c}, "127.0.0.1:17443")
+	if got, want := order.list(), []string{"listenBound 127.0.0.1:17443"}; !equalStrings(got, want) {
+		t.Fatalf("order = %v, want %v", got, want)
 	}
 }

@@ -30,17 +30,6 @@ func (l *blockingListener) Close() error {
 
 func (l *blockingListener) Addr() net.Addr { return &net.UnixAddr{Name: "stub", Net: "unix"} }
 
-// listenBoundComponent records the address the listen-bound hook reports to it.
-type listenBoundComponent struct {
-	name  string
-	order *orderLog
-}
-
-func (c *listenBoundComponent) Name() string                         { return c.name }
-func (c *listenBoundComponent) Start(context.Context, *Broker) error { return nil }
-func (c *listenBoundComponent) Stop()                                {}
-func (c *listenBoundComponent) listenBound(address string)           { c.order.add("listenBound " + address) }
-
 // beforeCloseComponent records both its shutdown hooks so a test can order them.
 type beforeCloseComponent struct {
 	name  string
@@ -196,17 +185,6 @@ func TestServeBrokerStartsLink(t *testing.T) {
 	}
 }
 
-// TestNotifyListenBoundReportsToComponents checks that the listen-bound hook
-// reaches each component that implements it.
-func TestNotifyListenBoundReportsToComponents(t *testing.T) {
-	order := &orderLog{}
-	c := &listenBoundComponent{name: "lb", order: order}
-	notifyListenBound([]Component{c}, "127.0.0.1:17443")
-	if got, want := order.list(), []string{"listenBound 127.0.0.1:17443"}; !equalStrings(got, want) {
-		t.Fatalf("order = %v, want %v", got, want)
-	}
-}
-
 // TestAfterReadyRunsInOrderAndStopsOnError checks that afterReadyComponents runs
 // the post-ready components in order and stops at the first failure.
 func TestAfterReadyRunsInOrderAndStopsOnError(t *testing.T) {
@@ -264,5 +242,17 @@ func TestShutdownBrokerRunsInOrder(t *testing.T) {
 	}
 	if b.ctx.Err() == nil {
 		t.Error("shutdown stopped no local server")
+	}
+}
+
+// TestRunShutdownDoesNotFlushAudit checks that the shared shutdown Run uses
+// never calls FlushAudit.
+func TestRunShutdownDoesNotFlushAudit(t *testing.T) {
+	order := &orderLog{}
+	cfg := &embeddedOrderConfig{fakeConfig: newFakeConfig(t.TempDir()), order: order}
+	b := newLifecycleTestBroker(t)
+	shutdownBroker(cfg, Deps{Logger: quietLogger()}, b, &Assembly{}, nil, nil)
+	if got := order.list(); !equalStrings(got, []string{"config.Close"}) {
+		t.Fatalf("shutdown calls = %v, want only config.Close", got)
 	}
 }
