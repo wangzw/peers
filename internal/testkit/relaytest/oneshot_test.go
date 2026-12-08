@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // TestRequestScriptsActOnce checks that each request-answer script affects the

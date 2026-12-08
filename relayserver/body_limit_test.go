@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // postChunked sends a POST whose body is sent with chunked transfer encoding,

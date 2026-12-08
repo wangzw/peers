@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 const bobKey = "prk_cccccccccccccccccccccccccccccccccccccccccccccccccccc"

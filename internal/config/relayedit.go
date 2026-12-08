@@ -17,7 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // The editor's seams. Tests replace them to state the caller's account, to make

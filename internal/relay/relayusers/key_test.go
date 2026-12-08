@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 const testAlphabet = "0123456789abcdefghjkmnpqrstvwxyz"

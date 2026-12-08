@@ -1,6 +1,6 @@
 # relayproto
 
-`relayproto` defines what a [relay](../../glossary.md) and a [Broker](../../glossary.md) must agree on for relay protocol version 2: the version and paths, the error codes and the error object, the bodies of the control-plane endpoints, the registration-stream events, the data-plane close codes, the token and relay API key forms, the registration statement, and the decoding of the values a Broker accepts from a relay. It is a root package, `github.com/wangzw/peers/relayproto`, at the repository root rather than under `internal/`, so that a program outside this module can import it. It holds no state and performs no I/O: every function is a pure function of its arguments, and the types are data.
+`relayproto` defines what a [relay](../../glossary.md) and a [Broker](../../glossary.md) must agree on for relay protocol version 2: the version and paths, the error codes and the error object, the bodies of the control-plane endpoints, the registration-stream events, the data-plane close codes, the token and relay API key forms, the registration statement, and the decoding of the values a Broker accepts from a relay. It is the package `github.com/wangzw/peers/pkg/relay/relayproto`, a subpackage of `pkg/relay` rather than a package under `internal/`, so that a program outside this module can import it. It holds no state and performs no I/O: every function is a pure function of its arguments, and the types are data.
 
 ## Responsibilities
 
@@ -102,7 +102,7 @@ Within version 2 the names and values are only added to. A change of meaning tak
 
 ## Dependencies
 
-The standard library and [relayaddr](design-relayaddr.md). No package under `internal/` is referenced, which the dependency check enforces for a root package.
+The standard library and [relayaddr](design-relayaddr.md). It references no package under `internal/` and not the engine `pkg/relay`, which the dependency check enforces.
 
 ## Core Data Structures
 
@@ -208,12 +208,12 @@ The form checks return a boolean. `CheckPublicKey` returns nil only for an accep
 
 | Capability | Status | Code |
 |---|---|---|
-| Protocol constants and paths | Implemented | `relayproto/codes.go` |
-| Error codes and their HTTP statuses | Implemented | `relayproto/codes.go` `Code.Status` |
-| Error object and control-plane bodies | Implemented | `relayproto/bodies.go` |
-| Registration-stream events | Implemented | `relayproto/events.go` |
-| Close codes and reason strings | Implemented | `relayproto/codes.go` `CloseCode.Reason` |
-| Token and relay API key forms | Implemented | `relayproto/forms.go` |
-| Registration statement and fingerprint | Implemented | `relayproto/statement.go` `RegistrationStatement`, `Fingerprint` |
-| Public-key check | Implemented | `relayproto/statement.go` `CheckPublicKey` |
-| Decoding of answers and events | Implemented | `relayproto/decode.go` `DecodeInfo`, `DecodeMe`, `DecodeNonce`, `DecodeDialResponse`, `DecodeAcceptResponse`, `DecodeErrorBody`, `DecodeEvent` |
+| Protocol constants and paths | Implemented | `pkg/relay/relayproto/codes.go` |
+| Error codes and their HTTP statuses | Implemented | `pkg/relay/relayproto/codes.go` `Code.Status` |
+| Error object and control-plane bodies | Implemented | `pkg/relay/relayproto/bodies.go` |
+| Registration-stream events | Implemented | `pkg/relay/relayproto/events.go` |
+| Close codes and reason strings | Implemented | `pkg/relay/relayproto/codes.go` `CloseCode.Reason` |
+| Token and relay API key forms | Implemented | `pkg/relay/relayproto/forms.go` |
+| Registration statement and fingerprint | Implemented | `pkg/relay/relayproto/statement.go` `RegistrationStatement`, `Fingerprint` |
+| Public-key check | Implemented | `pkg/relay/relayproto/statement.go` `CheckPublicKey` |
+| Decoding of answers and events | Implemented | `pkg/relay/relayproto/decode.go` `DecodeInfo`, `DecodeMe`, `DecodeNonce`, `DecodeDialResponse`, `DecodeAcceptResponse`, `DecodeErrorBody`, `DecodeEvent` |

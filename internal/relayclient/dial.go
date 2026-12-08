@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // dialRequestTimeout bounds a dial request, and opening the data connection

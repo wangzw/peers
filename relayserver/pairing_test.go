@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 	"github.com/wangzw/peers/pkg/relay/relayws"
-	"github.com/wangzw/peers/relayproto"
 )
 
 // TestRevocationDuringPairingWriteClosesKeyInvalid holds the first 101 write of

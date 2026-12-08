@@ -12,7 +12,7 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // liveResult is the outcome of a registration attempt and the live loop.

@@ -13,7 +13,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/relayclient"
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 func fingerprintBytes(b byte) []byte {

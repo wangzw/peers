@@ -14,7 +14,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/testkit/relaytest"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // acceptRoute and declineRoute are the route templates the fake relay scripts

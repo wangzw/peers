@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // serveOn starts the engine on a loopback listener.

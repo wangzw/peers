@@ -23,8 +23,8 @@ import (
 
 	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 	"github.com/wangzw/peers/pkg/relay/relayws"
-	"github.com/wangzw/peers/relayproto"
 )
 
 // relayClientTestAPIKey is a well-formed relay API key the faulty relay

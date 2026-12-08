@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // phase is a record's position in its registration loop.

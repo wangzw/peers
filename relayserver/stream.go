@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // streamDataLimit bounds one event's JSON data.

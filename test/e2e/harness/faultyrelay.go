@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 	"github.com/wangzw/peers/test/e2e/ctl"
 	e2enode "github.com/wangzw/peers/test/e2e/node"
 )

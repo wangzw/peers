@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 	"github.com/wangzw/peers/pkg/relay/relayws"
-	"github.com/wangzw/peers/relayproto"
 )
 
 // benchmarkRelayedConnections is the number of relayed connections the memory

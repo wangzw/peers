@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // writeHTTP writes one HTTP/1.1 request on a raw connection.

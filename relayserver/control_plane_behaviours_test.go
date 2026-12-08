@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 	"github.com/wangzw/peers/pkg/relay/relayws"
-	"github.com/wangzw/peers/relayproto"
 )
 
 // usageFor returns the snapshot record for user, or false.

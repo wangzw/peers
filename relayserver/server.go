@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // Deps are the engine's dependencies, supplied by the program.

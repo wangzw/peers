@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // writeChunkedRequest writes a POST with a chunked body over conn.

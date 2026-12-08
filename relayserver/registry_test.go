@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // regFixture is one Broker identity a test registers.

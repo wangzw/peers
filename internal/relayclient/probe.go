@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // probeTimeout bounds one GET /v2/me, so a stalled answer cannot park the

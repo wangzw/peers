@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // TestHoldNextDialAnswerActsOnce checks that only the next dial answer is held:

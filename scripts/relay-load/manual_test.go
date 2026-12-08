@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/testkit/relaytest"
-	"github.com/wangzw/peers/relayproto"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 // TestRelayLoadAgainstRelaytest is a manual harness, not part of the normal
