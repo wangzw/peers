@@ -464,12 +464,18 @@ message DisconnectResponse {}
 
 message CreatePairingKeyRequest {
   string agent_id = 1;
+  // lifetime is how long the key stays valid; unset means 10 minutes; a set
+  // value must be greater than zero and at most 24 hours.
+  google.protobuf.Duration lifetime = 2;
 }
 
 message CreatePairingKeyResponse {
   string key = 1;
   google.protobuf.Timestamp expires_at = 2;
   repeated string shown_addresses = 3;
+  // lifetime is the validity the key was created with; unset from a Broker of
+  // an earlier release.
+  google.protobuf.Duration lifetime = 4;
 }
 
 message GetConfigRequest {
