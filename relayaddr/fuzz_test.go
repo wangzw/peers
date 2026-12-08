@@ -21,6 +21,39 @@ func FuzzCanonical(f *testing.F) {
 	})
 }
 
+// FuzzCanonicalInput checks that CanonicalInput and Display never panic, and
+// that a canonical address survives the display and input round trip.
+func FuzzCanonicalInput(f *testing.F) {
+	for _, seed := range []string{
+		"relay.example.net",
+		"relay.example.net:17444",
+		"Relay.Example.NET.:0443",
+		"[2001:db8::1]",
+		"[2001:db8::1]:443",
+		"203.0.113.9:443",
+		"2001:db8::1",
+		"",
+		":443",
+		"bad host",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, input string) {
+		_ = Display(input)
+		canonical, err := CanonicalInput(input)
+		if err != nil {
+			return
+		}
+		got, err := CanonicalInput(Display(canonical))
+		if err != nil {
+			t.Fatalf("CanonicalInput(Display(%q)) returned error %v", canonical, err)
+		}
+		if got != canonical {
+			t.Fatalf("CanonicalInput(Display(%q)) = %q, want %q", canonical, got, canonical)
+		}
+	})
+}
+
 // FuzzParse checks that Parse and Matches never panic on any input.
 func FuzzParse(f *testing.F) {
 	for _, seed := range []string{

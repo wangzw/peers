@@ -8,6 +8,8 @@
 - Derive a Broker's rendezvous id at a relay from the relay's canonical `host:port` and the Broker's fingerprint, deterministically, so that it differs from one relay to another and stays the same across Broker restarts (`REQ-relay-010`, `REQ-relay-043`).
 - Format a relay address from a relay and a rendezvous id, and parse a relay address back into its relay and rendezvous id, rejecting every other spelling.
 - Decide whether a relay address names the Broker with a given fingerprint, which is the identity expectation a dialer checks inside the handshake on a pairing through a relay (`REQ-relay-003`).
+- Read a relay's host or host:port as a person writes it, a missing port meaning DefaultPort, 443, into the same canonical form (`REQ-relay-110`).
+- Write a canonical host:port for people without :443 (`REQ-relay-111`).
 
 ### Non-Responsibilities
 
@@ -19,7 +21,7 @@
 
 ## External Interface Contract
 
-Called by `config`, `link`, `pairing`, `directory`, `relayclient`, `relay` and [relayproto](design-relayproto.md). The functions and the formats they produce are stable: a relay address is stored in peer tables and broker cards and travels between Brokers of different releases, so a change to the canonical form or the derivation changes every relay address and is a breaking change of the link protocol's address items.
+Called by `config`, `link`, `pairing`, `directory`, `relayclient`, `relay` and [relayproto](design-relayproto.md), and, for `Display`, `broker`, `mcpserver` and `cmd/peers`. The functions and the formats they produce are stable: a relay address is stored in peer tables and broker cards and travels between Brokers of different releases, so a change to the canonical form or the derivation changes every relay address and is a breaking change of the link protocol's address items.
 
 ```go
 // Scheme is the prefix of every relay address.
@@ -28,9 +30,20 @@ const Scheme = "relay://"
 // IDLength is the length of a rendezvous id in characters.
 const IDLength = 32
 
+// DefaultPort is the port of a relay whose address a person writes without one.
+const DefaultPort = 443
+
 // Canonical returns the canonical form of a relay's host:port, or an error
 // naming what is wrong with it.
 func Canonical(hostport string) (string, error)
+
+// CanonicalInput returns the canonical form of a relay's host or host:port as
+// a person writes it, a missing port meaning DefaultPort; otherwise it is Canonical.
+func CanonicalInput(hostport string) (string, error)
+
+// Display returns hostport without its port when hostport is a canonical
+// host:port on DefaultPort, and hostport unchanged otherwise.
+func Display(hostport string) string
 
 // ValidHost reports whether host, written without brackets, is an IP address
 // or a host name the canonical form accepts.
@@ -81,7 +94,7 @@ Nothing else is part of a valid relay address: no user information, query, fragm
 
 `Canonical` splits at the last `:` (an IPv6 host must be bracketed), and then:
 
-1. The port must be a decimal number from 1 to 65535; leading zeros are dropped. A missing port is invalid: a relay has no default port in an address.
+1. The port must be a decimal number from 1 to 65535; leading zeros are dropped. A missing port is invalid to `Canonical`, so a relay address and every value on the wire name the port, 443 included. `CanonicalInput` is the entry for an address a person writes: it appends `:443` to a host without a port, after the brackets of an IPv6 host, and then applies these rules; an IPv6 address without brackets stays invalid, because its last group cannot be told from a port.
 2. An IP host is parsed with `netip`; an IPv4-mapped IPv6 address becomes the IPv4 address, and an IPv6 address with a zone is invalid. The host is printed in `netip`'s form, an IPv6 address in brackets.
 3. A host name is lowercased and one trailing `.` is dropped. It must then satisfy the dial-host rule the Broker applies to its own advertised addresses: labels of 1 to 63 characters from letters, digits, `-` and `_`, not beginning or ending with `-`, at most 253 characters in all. `ValidHost` implements this rule, and `config.ValidDialHost` applies the same one.
 
@@ -102,9 +115,13 @@ Because the id is a function of the relay's canonical `host:port` and the finger
 
 `Parse` requires the prefix `relay://` in any letter case, one `/` separating the relay part from the id, a relay part that `Canonical` accepts, and an id of exactly 32 characters from the alphabet, in either case. It returns the canonical relay and the id in lowercase; Crockford's decoding aliases (`i`, `l`, `o`, `u`) are not accepted. On the wire of relay protocol version 2 a rendezvous id is exactly 32 characters of the alphabet in lowercase, which `relayproto.ValidRendezvousID` checks; a Broker parses an id in either case from a relay address and sends the lowercase form `Parse` returns. `Matches` parses the address and compares its id with `ID(relay, fp)`; an address that fails to parse never matches.
 
+### Display Form
+
+`Display` leaves out `:443` from a canonical `host:port` and returns every other string unchanged, an IPv6 host keeping its brackets, so `CanonicalInput(Display(c))` is `c` and a displayed address can be typed back. Callers apply it to text written for people only, never to a command line printed to be run on another host. A relay address keeps its port wherever it is shown, because people copy it into `peers broker connect`, also on Brokers of releases that require the port; the canonical form keeps the port wherever it is stored or sent, so rendezvous ids, relay addresses, cards and pairing keys are the bytes the same address with `:443` gave before the default existed.
+
 ## Error and Failure Semantics
 
-Every function returns an error or `false` for invalid input and never panics on any string. `Canonical` names the defect: a missing or out-of-range port, a zoned IPv6 address, or a host that breaks the dial-host rule. `Parse` returns `ErrInvalidAddress` wrapping the defect. A caller that records advertised addresses skips an invalid relay item and keeps the rest of the list, as it does for an invalid direct item.
+Every function returns an error or `false` for invalid input and never panics on any string. `Canonical` names the defect: a missing or out-of-range port, a zoned IPv6 address, or a host that breaks the dial-host rule. `CanonicalInput` reports the same defects except a missing port. `Parse` returns `ErrInvalidAddress` wrapping the defect. A caller that records advertised addresses skips an invalid relay item and keeps the rest of the list, as it does for an invalid direct item.
 
 ## Implementation Status
 
@@ -113,3 +130,4 @@ Every function returns an error or `false` for invalid input and never panics on
 | Canonical form of a relay's `host:port` | Implemented | `relayaddr/relayaddr.go` `Canonical`, `ValidHost` |
 | Rendezvous id derivation | Implemented | `relayaddr/relayaddr.go` `ID` |
 | Formatting, parsing and matching relay addresses | Implemented | `relayaddr/relayaddr.go` `Format`, `Parse`, `Matches` |
+| Default port and display form | Implemented | `relayaddr/relayaddr.go` `DefaultPort`, `CanonicalInput`, `Display` |

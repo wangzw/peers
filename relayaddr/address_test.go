@@ -104,6 +104,9 @@ func TestMatches(t *testing.T) {
 	if !Matches(address, fp) {
 		t.Fatalf("Matches(%q) = false, want true", address)
 	}
+	if Matches("relay://relay.example.net/"+id, fp) {
+		t.Errorf("Matches accepted a relay address without a port")
+	}
 	otherSpelling := "RELAY://Relay.Example.NET.:017444/" + strings.ToUpper(id)
 	if !Matches(otherSpelling, fp) {
 		t.Fatalf("Matches(%q) = false, want true", otherSpelling)

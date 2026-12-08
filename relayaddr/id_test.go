@@ -35,6 +35,32 @@ func TestIDKnownAnswer(t *testing.T) {
 	}
 }
 
+// TestIDKnownAnswerDefaultPort checks that the address a person writes without
+// a port gives the id of the canonical address on the default port, against the
+// literal computed before the default existed.
+func TestIDKnownAnswerDefaultPort(t *testing.T) {
+	const want = "crynxrdqsy1ejqxscvp62g43qbmdjb8s"
+	fp := testFingerprint()
+	canonical, err := CanonicalInput("relay.example.net")
+	if err != nil {
+		t.Fatalf("CanonicalInput returned error %v", err)
+	}
+	fromCanonical, err := ID("relay.example.net:443", fp)
+	if err != nil {
+		t.Fatalf("ID(relay.example.net:443) returned error %v", err)
+	}
+	fromInput, err := ID(canonical, fp)
+	if err != nil {
+		t.Fatalf("ID(%q) returned error %v", canonical, err)
+	}
+	if fromCanonical != want {
+		t.Fatalf("ID(relay.example.net:443) = %q, want %q", fromCanonical, want)
+	}
+	if fromInput != want {
+		t.Fatalf("ID(%q) = %q, want %q", canonical, fromInput, want)
+	}
+}
+
 // TestIDEquivalentSpellings checks that equivalent spellings of one relay give
 // the same rendezvous id.
 func TestIDEquivalentSpellings(t *testing.T) {

@@ -24,6 +24,9 @@ const IDLength = 32
 // relay address.
 var ErrInvalidAddress = errors.New("relayaddr: not a valid relay address")
 
+// DefaultPort is the port of a relay whose address a person writes without one.
+const DefaultPort = 443
+
 const (
 	rendezvousPrefix = "peers relay rendezvous v1"
 	idAlphabet       = "0123456789abcdefghjkmnpqrstvwxyz"
@@ -75,6 +78,38 @@ func Canonical(hostport string) (string, error) {
 		return "", err
 	}
 	return net.JoinHostPort(host, strconv.Itoa(port)), nil
+}
+
+// CanonicalInput returns the canonical form of a relay's host or host:port as
+// a person writes it, a missing port meaning DefaultPort; otherwise it is Canonical.
+func CanonicalInput(hostport string) (string, error) {
+	if hostport == "" {
+		return "", errors.New("host must not be empty")
+	}
+	if strings.HasPrefix(hostport, "[") {
+		end := strings.IndexByte(hostport, ']')
+		if end >= 0 && hostport[end+1:] == "" {
+			return Canonical(hostport + ":" + strconv.Itoa(DefaultPort))
+		}
+		return Canonical(hostport)
+	}
+	if !strings.Contains(hostport, ":") {
+		return Canonical(hostport + ":" + strconv.Itoa(DefaultPort))
+	}
+	return Canonical(hostport)
+}
+
+// Display returns hostport without its port when hostport is a canonical
+// host:port on DefaultPort, and hostport unchanged otherwise.
+func Display(hostport string) string {
+	suffix := ":" + strconv.Itoa(DefaultPort)
+	if !strings.HasSuffix(hostport, suffix) {
+		return hostport
+	}
+	if canonical, err := Canonical(hostport); err != nil || canonical != hostport {
+		return hostport
+	}
+	return strings.TrimSuffix(hostport, suffix)
 }
 
 func canonicalBracketedHost(raw string) (string, error) {
