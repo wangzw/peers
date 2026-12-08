@@ -28,14 +28,27 @@ func sessionTestEnv(t *testing.T) BaseEnv {
 // MCP stub when E2E_NODE_STUB=mcp.
 func sessionTestCommand(t *testing.T) MCPCommand {
 	t.Helper()
+	return MCPCommand{Path: sessionTestExe(t)}
+}
+
+// sessionTestExe locates the test binary the stub re-executes.
+func sessionTestExe(t *testing.T) string {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("locating the test binary: %v", err)
 	}
-	return MCPCommand{Path: exe}
+	return exe
 }
 
 func startStubSession(t *testing.T, env BaseEnv, spec SessionSpec) *Session {
+	t.Helper()
+	return startStubSessionCommand(t, env, sessionTestCommand(t), spec)
+}
+
+// startStubSessionCommand is startStubSession with the MCP command spelled out,
+// so a test can give it the base arguments as well as the extras.
+func startStubSessionCommand(t *testing.T, env BaseEnv, mcp MCPCommand, spec SessionSpec) *Session {
 	t.Helper()
 	if spec.Env == nil {
 		spec.Env = make(map[string]string)
@@ -48,7 +61,7 @@ func startStubSession(t *testing.T, env BaseEnv, spec SessionSpec) *Session {
 		spec.Env["GORACE"] = "atexit_sleep_ms=0"
 	}
 	spec.StartMCP = true
-	s, err := StartSession(context.Background(), t, env, sessionTestCommand(t), spec)
+	s, err := StartSession(context.Background(), t, env, mcp, spec)
 	if err != nil {
 		t.Fatalf("starting session: %v", err)
 	}
@@ -56,8 +69,9 @@ func startStubSession(t *testing.T, env BaseEnv, spec SessionSpec) *Session {
 }
 
 type sessionTestEcho struct {
-	Env map[string]string `json:"env"`
-	Cwd string            `json:"cwd"`
+	Env  map[string]string `json:"env"`
+	Cwd  string            `json:"cwd"`
+	Args []string          `json:"args"`
 }
 
 func callEchoEnv(t *testing.T, ctx context.Context, proc interface {
@@ -138,6 +152,69 @@ func TestSessionChildEnvironmentIsExact(t *testing.T) {
 		out := callEchoEnv(t, ctx, s)
 		if got, ok := out.Env["CLAUDE_CONFIG_DIR"]; ok {
 			t.Errorf("CLAUDE_CONFIG_DIR = %q, want it absent", got)
+		}
+	})
+}
+
+// TestSessionExtraMCPArgsFollowBaseArgs checks that a session with
+// ExtraMCPArgs starts every MCP server process it runs, the first, an extra and
+// a restart, with the base arguments followed by the extras in order, that
+// MCPArgs reports the same list, and that a session without them starts with
+// the base arguments alone.
+func TestSessionExtraMCPArgsFollowBaseArgs(t *testing.T) {
+	ctx := context.Background()
+	base := []string{"mcp", "--agent-type", "claude-code"}
+	extras := []string{"--embedded-broker", "--relay", "r1=relay1:443"}
+	want := append(append([]string(nil), base...), extras...)
+	mcp := MCPCommand{Path: sessionTestExe(t), Args: base}
+
+	t.Run("without extras", func(t *testing.T) {
+		s := startStubSessionCommand(t, sessionTestEnv(t), mcp, SessionSpec{Name: "base-only"})
+		defer func() { _ = s.End() }()
+
+		if got := s.MCPArgs(); !slices.Equal(got, base) {
+			t.Errorf("MCPArgs() = %v, want %v", got, base)
+		}
+		if got := callEchoEnv(t, ctx, s).Args; !slices.Equal(got, base) {
+			t.Errorf("stub arguments = %v, want %v", got, base)
+		}
+	})
+
+	t.Run("extras on every process", func(t *testing.T) {
+		s := startStubSessionCommand(t, sessionTestEnv(t), mcp, SessionSpec{
+			Name:         "extras",
+			ExtraMCPArgs: extras,
+			Env:          map[string]string{"PEERS_RELAY_API_KEY_R1": "secret"},
+		})
+		defer func() { _ = s.End() }()
+
+		if got := s.MCPArgs(); !slices.Equal(got, want) {
+			t.Errorf("MCPArgs() = %v, want %v", got, want)
+		}
+		first := callEchoEnv(t, ctx, s)
+		if !slices.Equal(first.Args, want) {
+			t.Errorf("first process arguments = %v, want %v", first.Args, want)
+		}
+		if got := first.Env["PEERS_RELAY_API_KEY_R1"]; got != "secret" {
+			t.Errorf("PEERS_RELAY_API_KEY_R1 = %q, want %q", got, "secret")
+		}
+
+		extra, err := s.StartExtraMCP(ctx)
+		if err != nil {
+			t.Fatalf("starting an extra MCP server: %v", err)
+		}
+		if got := callEchoEnv(t, ctx, extra).Args; !slices.Equal(got, want) {
+			t.Errorf("extra process arguments = %v, want %v", got, want)
+		}
+
+		if _, err := s.StopMCP(syscall.SIGINT); err != nil {
+			t.Fatalf("stopping the MCP server: %v", err)
+		}
+		if err := s.RestartMCP(ctx); err != nil {
+			t.Fatalf("restarting the MCP server: %v", err)
+		}
+		if got := callEchoEnv(t, ctx, s).Args; !slices.Equal(got, want) {
+			t.Errorf("restarted process arguments = %v, want %v", got, want)
 		}
 	})
 }

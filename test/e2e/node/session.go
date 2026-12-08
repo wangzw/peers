@@ -86,6 +86,11 @@ type SessionSpec struct {
 	// session's BaseEnv.
 	Env map[string]string
 
+	// ExtraMCPArgs follow the mcp subcommand's own arguments on the MCP server
+	// command line, for example []string{"--embedded-broker", "--relay",
+	// "r1=relay1:443"}; nil adds none.
+	ExtraMCPArgs []string
+
 	// StartMCP starts the MCP server process together with the simulated
 	// session.
 	StartMCP bool
@@ -201,8 +206,14 @@ func StartSession(ctx context.Context, tb testing.TB, env BaseEnv, mcpCommand MC
 func (s *Session) Fake() *fakesession.Fake { return s.fake }
 
 // MCPArgs returns the arguments the session starts the MCP server with,
-// including those assigned by the harness from the release under test.
-func (s *Session) MCPArgs() []string { return append([]string(nil), s.mcp.Args...) }
+// including those assigned by the harness from the release under test and the
+// session's ExtraMCPArgs after them.
+func (s *Session) MCPArgs() []string {
+	args := make([]string, 0, len(s.mcp.Args)+len(s.spec.ExtraMCPArgs))
+	args = append(args, s.mcp.Args...)
+	args = append(args, s.spec.ExtraMCPArgs...)
+	return args
+}
 
 // MCPPID returns the process ID of the current MCP server process, or 0 when
 // there is none.
@@ -401,7 +412,7 @@ func (s *Session) startMCP(ctx context.Context) (*MCPProc, error) {
 		more[name] = value
 	}
 
-	cmd := exec.Command(s.mcp.Path, s.mcp.Args...)
+	cmd := exec.Command(s.mcp.Path, s.MCPArgs()...)
 	cmd.Dir = s.workdir
 	cmd.Env = s.env.Build(more)
 	cmd.Stderr = logFile

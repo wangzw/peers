@@ -42,8 +42,9 @@ func TestMain(m *testing.M) {
 }
 
 type stubEchoOut struct {
-	Env map[string]string `json:"env"`
-	Cwd string            `json:"cwd"`
+	Env  map[string]string `json:"env"`
+	Cwd  string            `json:"cwd"`
+	Args []string          `json:"args"`
 }
 
 func runMCPStub() int {
@@ -52,7 +53,7 @@ func runMCPStub() int {
 	server := mcp.NewServer(&mcp.Implementation{Name: "e2e-node-stub", Version: "0"}, nil)
 	mcp.AddTool[any, stubEchoOut](
 		server,
-		&mcp.Tool{Name: "echo_env", Description: "Returns the environment and working directory of the server process."},
+		&mcp.Tool{Name: "echo_env", Description: "Returns the arguments, environment and working directory of the server process."},
 		func(context.Context, *mcp.CallToolRequest, any) (*mcp.CallToolResult, stubEchoOut, error) {
 			env := make(map[string]string)
 			for _, entry := range os.Environ() {
@@ -63,7 +64,7 @@ func runMCPStub() int {
 			if err != nil {
 				return nil, stubEchoOut{}, err
 			}
-			return nil, stubEchoOut{Env: env, Cwd: cwd}, nil
+			return nil, stubEchoOut{Env: env, Cwd: cwd, Args: append([]string(nil), os.Args[1:]...)}, nil
 		},
 	)
 	mcp.AddTool[any, any](
