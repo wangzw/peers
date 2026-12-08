@@ -518,7 +518,7 @@ A Broker MUST keep a peer that paired as an [ephemeral peer](../../glossary.md) 
 A Broker MUST remove an ephemeral peer whose link has been down for longer than `link.reconnect_grace`, and, when it is that peer's dialer, MUST stop dialing it.
 
 - **Acceptance**: A is the acceptor of ephemeral peer E and the dialer of ephemeral peer G through relay R. Interrupt E's link for less than `link.reconnect_grace`: A still lists E once the link returns. Stop E's and G's processes: once `link.reconnect_grace` has passed, A's `list_brokers` lists neither, and R receives no further dial from A to G's relay address.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ### REQ-broker-pairing-068
@@ -526,7 +526,7 @@ A Broker MUST remove an ephemeral peer whose link has been down for longer than 
 `list_brokers` and `peers broker list` MUST show for each peer whether it is an ephemeral peer.
 
 - **Acceptance**: Broker A is paired with ephemeral peer E and with peer F, which is not ephemeral: both listings mark E as ephemeral and F as not ephemeral.
-- **Status**: Not implemented
+- **Status**: Implemented
 - **E2E test**: Not implemented
 
 ## Data Requirements
