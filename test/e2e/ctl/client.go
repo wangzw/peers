@@ -617,8 +617,14 @@ func (c *Client) RelayClientFragmentsEndless(ctx context.Context, req RelayClien
 	return c.do(ctx, "/v1/relayclient/fragments_endless", req, nil)
 }
 
-// Exec runs a one-off command as the node account.
+// Exec runs a one-off command as the node account. The request timeout gets
+// callTimeoutSlack beyond the command's own bound.
 func (c *Client) Exec(ctx context.Context, req ExecRequest) (ExecResult, error) {
+	if req.TimeoutMS > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.TimeoutMS)*time.Millisecond+callTimeoutSlack)
+		defer cancel()
+	}
 	var out ExecResult
 	err := c.do(ctx, "/v1/exec", req, &out)
 	return out, err

@@ -18,14 +18,32 @@ import (
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
+// relayAddOutcomeBound covers peers config relay add's own wait for a relay it
+// cannot verify: at most 10 s for the Broker to adopt the entry plus at most 60
+// more seconds for its outcome, 70 s in all, plus 20 s for the node's process
+// start and the ctl round trip. The harness's default exec bound of 30 s is
+// shorter than the command's own bound, so this step names its own.
+const relayAddOutcomeBound = 90 * time.Second
+
 // runRelayShell runs script in node with the caller's KEY variable, if any.
 func runRelayShell(t *testing.T, n *harness.Node, key, script string) harness.ExecResult {
+	t.Helper()
+	return runRelayShellWithin(t, n, key, script, 0)
+}
+
+// runRelayShellWithin is runRelayShell with an upper bound on the command; zero
+// uses the harness default.
+func runRelayShellWithin(t *testing.T, n *harness.Node, key, script string, timeout time.Duration) harness.ExecResult {
 	t.Helper()
 	env := map[string]string{"PATH": "/usr/local/bin:/usr/bin:/bin"}
 	if key != "" {
 		env["KEY"] = key
 	}
-	return n.Exec(t, []string{"sh", "-c", script}, env)
+	argv := []string{"sh", "-c", script}
+	if timeout > 0 {
+		return n.ExecTimeout(t, argv, env, timeout)
+	}
+	return n.Exec(t, argv, env)
 }
 
 // listBrokerRelays maps each relay list_brokers reports to its address, state
@@ -62,11 +80,18 @@ func relayCmdStatus(t *testing.T, n *harness.Node) map[string]string {
 // pipeRelayKey runs a peers command whose key comes from standard input.
 func pipeRelayKey(t *testing.T, n *harness.Node, key string, args ...string) harness.ExecResult {
 	t.Helper()
+	return pipeRelayKeyWithin(t, n, key, 0, args...)
+}
+
+// pipeRelayKeyWithin is pipeRelayKey with an upper bound on the command; zero
+// uses the harness default.
+func pipeRelayKeyWithin(t *testing.T, n *harness.Node, key string, timeout time.Duration, args ...string) harness.ExecResult {
+	t.Helper()
 	quoted := make([]string, len(args))
 	for i, arg := range args {
 		quoted[i] = relayShellQuote(arg)
 	}
-	return runRelayShell(t, n, key, "printf '%s\\n' \"$KEY\" | peers "+strings.Join(quoted, " "))
+	return runRelayShellWithin(t, n, key, "printf '%s\\n' \"$KEY\" | peers "+strings.Join(quoted, " "), timeout)
 }
 
 func relayShellQuote(arg string) string {
@@ -307,7 +332,7 @@ func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
 		KeyPEM:  leaf.KeyPEM,
 	})
 	selfKey, _ := rn.IssueKey(t, "alice")
-	res = pipeRelayKey(t, hostA, selfKey, "config", "relay", "add", "signed", "--address", selfSignedAddr, "--key-file", "-")
+	res = pipeRelayKeyWithin(t, hostA, selfKey, relayAddOutcomeBound, "config", "relay", "add", "signed", "--address", selfSignedAddr, "--key-file", "-")
 	if res.ExitCode != 1 {
 		t.Fatalf("config relay add against a self-signed relay: exit %d, want 1: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
