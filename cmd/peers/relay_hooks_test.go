@@ -77,6 +77,9 @@ func TestRelayServiceOptionsBindTheRelayHooks(t *testing.T) {
 			if hooks.Listen == nil {
 				t.Error("Listen hook is nil")
 			}
+			if hooks.DataDir == nil {
+				t.Error("DataDir hook is nil")
+			}
 			if hooks.ReadStatus == nil {
 				t.Error("ReadStatus hook is nil")
 			}
@@ -183,7 +186,8 @@ func TestRelayServiceHooksUseTheRelayModule(t *testing.T) {
 
 	configured := write("configured.yaml", "relay:\n"+
 		"  address: relay.example.test:17444\n"+
-		"  listen: \"127.0.0.1:20444\"\n")
+		"  listen: \"127.0.0.1:20444\"\n"+
+		"  data_dir: /srv/relay-data\n")
 	set, err = hooks.AddressSet(configured)
 	if err != nil {
 		t.Fatalf("AddressSet(configured): %v", err)
@@ -197,6 +201,12 @@ func TestRelayServiceHooksUseTheRelayModule(t *testing.T) {
 	}
 	if listen != "127.0.0.1:20444" {
 		t.Errorf("Listen(configured) = %q, want %q", listen, "127.0.0.1:20444")
+	}
+	if dir, set, err := hooks.DataDir(configured); err != nil || !set || dir != "/srv/relay-data" {
+		t.Errorf("DataDir(configured) = %q, %v, %v; want /srv/relay-data, true, nil", dir, set, err)
+	}
+	if dir, set, err := hooks.DataDir(template); err != nil || set || dir != "" {
+		t.Errorf("DataDir(template) = %q, %v, %v; want unset", dir, set, err)
 	}
 
 	// A file that parses without relay.address answers false, with no error,
@@ -325,6 +335,7 @@ func TestRelayServiceHooksReadStatus(t *testing.T) {
   "started_at": "2026-12-03T10:00:00Z",
   "updated_at": "2026-12-03T10:05:00Z",
   "listen": ":17444",
+  "data_dir": "/srv/relay-data",
   "address": "relay.example.com:17444",
   "tls": "self_signed",
   "self_signed_not_after": "2027-03-03T00:00:00Z",
@@ -388,6 +399,7 @@ func TestRelayServiceHooksReadStatus(t *testing.T) {
 		Version:                   "0.9.0",
 		AvailableVersion:          "0.9.1",
 		Listen:                    ":17444",
+		DataDir:                   "/srv/relay-data",
 		Address:                   "relay.example.com:17444",
 		TLS:                       "self_signed",
 		SelfSignedNotAfter:        time.Date(2027, 3, 3, 0, 0, 0, 0, time.UTC),

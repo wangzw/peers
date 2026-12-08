@@ -43,6 +43,9 @@ func relayServiceHooks(home string) service.RelayHooks {
 			}
 			return config.Listen(), nil
 		},
+		DataDir: func(configFile string) (string, bool, error) {
+			return relay.DataDirInFile(configFile)
+		},
 		ReadStatus: func(statusFile string) (service.RelayStatus, error) {
 			status, err := relay.ReadStatus(statusFile)
 			if err != nil {
@@ -116,6 +119,7 @@ func relayStatusForService(status relay.Status) service.RelayStatus {
 		StartedAt:                 status.StartedAt,
 		UpdatedAt:                 status.UpdatedAt,
 		Listen:                    status.Listen,
+		DataDir:                   status.DataDir,
 		Address:                   status.Address,
 		TLS:                       status.TLS,
 		SelfSignedNotAfter:        derefTime(status.SelfSignedNotAfter),

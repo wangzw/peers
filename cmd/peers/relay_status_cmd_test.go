@@ -975,6 +975,16 @@ func TestRelayStatusEscapesEachRecordField(t *testing.T) {
 			raw:  "\x07",
 		},
 		{
+			name: "data directory",
+			view: func() service.RelayView {
+				record := relayStatusRecord()
+				record.DataDir = "/srv/relay\x1b]x"
+				return service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}
+			},
+			want: "  data dir:     /srv/relay\\x1b]x\n",
+			raw:  "\x1b",
+		},
+		{
 			name: "reader error",
 			view: func() service.RelayView {
 				return service.RelayView{
@@ -997,6 +1007,25 @@ func TestRelayStatusEscapesEachRecordField(t *testing.T) {
 				t.Errorf("stdout = %q, want the raw control character escaped", out)
 			}
 		})
+	}
+}
+
+// TestRelayStatusPrintsTheDataDir checks that the block names the data
+// directory after listen when the record carries one and omits the line when it
+// does not.
+func TestRelayStatusPrintsTheDataDir(t *testing.T) {
+	record := relayStatusRecord()
+	view := service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: record}
+	if out := relayStatusOutput(t, view, 1000); strings.Contains(out, "data dir:") {
+		t.Errorf("output = %q, want no data dir line without the field", out)
+	}
+
+	record.DataDir = "/srv/peers-relay"
+	view.Record = record
+	out := relayStatusOutput(t, view, 1000)
+	want := "  listen:       :17444\n  data dir:     /srv/peers-relay\n"
+	if !strings.Contains(out, want) {
+		t.Errorf("output = %q, want the data dir line after listen %q", out, want)
 	}
 }
 

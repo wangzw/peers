@@ -59,6 +59,9 @@ func (a *app) printRelayServiceStatus(view service.RelayView, level service.Leve
 				_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "tls:", relayTLSLine(record))
 			}
 			_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "listen:", escapeRelayText(record.Listen))
+			if record.DataDir != "" {
+				_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "data dir:", escapeRelayText(record.DataDir))
+			}
 		}
 		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "started:", formatRelayTime(record.StartedAt))
 		if view.Condition == service.RelayRunning {

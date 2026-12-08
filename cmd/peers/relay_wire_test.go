@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/relay/relayusers"
@@ -503,7 +504,22 @@ func TestRelayWireUserListUsage(t *testing.T) {
 			d.relayPaths = func(int) (relay.Paths, error) {
 				return relay.Paths{Level: lvl, DataDir: dataDir, StatusFile: statusPath}, nil
 			}
-			d.relayUsage = relay.UsageForListing
+			// A system-level usage file must belong to the relay account, which a
+			// host that never installed the relay service does not have.
+			// internal/relay covers that owner rule, so at the system level this
+			// test hands the command the listing the usage file describes.
+			d.relayUsage = func(p relay.Paths) relay.UsageListing {
+				if lvl == relay.LevelSystem {
+					return relay.UsageListing{
+						SavedAt: time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC),
+						Users: map[string]relay.UserUsage{
+							"alice": {User: "alice", BytesSent: 245760},
+							"bob":   {User: "bob"},
+						},
+					}
+				}
+				return relay.UsageForListing(p)
+			}
 			stdout := new(bytes.Buffer)
 			stderr := new(bytes.Buffer)
 			a := &app{stdin: strings.NewReader(""), stdout: stdout, stderr: stderr, version: "dev", deps: d}
