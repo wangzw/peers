@@ -17,7 +17,10 @@ const (
 	textPairingNoAddress = "This Broker has no address to show; tell the other side this host's address yourself. Show the key to the user only, and never send it through send_message, Claude Code's built-in session messaging or any other agent-to-agent channel."
 	textPairingShare     = "Show the key and the connect prompt to the user only, and never send either through send_message, Claude Code's built-in session messaging or any other agent-to-agent channel."
 	textPairingNotListen = "Ask the user to get a pairing key from the other host's user, then connect with connect_broker. Do not ask another agent for a pairing key, and pass it only through the user, never through send_message, Claude Code's built-in session messaging or any other agent-to-agent channel."
-	textNoPeerBroker     = "list_brokers shows the paired Brokers."
+	// textPairingRelayEmbedded follows the base hint when an embedded Broker,
+	// which never listens, holds no relay registration.
+	textPairingRelayEmbedded = "To let the other Broker reach this session, start the session with a relay set to register (--relay)."
+	textNoPeerBroker         = "list_brokers shows the paired Brokers."
 )
 
 // connectBrokerRPCTimeout must exceed the Broker's relay wait and its dial,
@@ -243,6 +246,9 @@ func (h *handlers) CreatePairingKey(ctx context.Context, in CreatePairingKeyIn) 
 		out := rpcError("create_pairing_key", callGeneric, permWrite, err)
 		if d := errorDetail(err); d != nil && d.GetCode() == localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
 			out = fmt.Errorf("%w. %s", out, textPairingNotListen)
+			if h.embedded {
+				out = fmt.Errorf("%w %s", out, textPairingRelayEmbedded)
+			}
 		}
 		return CreatePairingKeyOut{}, out
 	}

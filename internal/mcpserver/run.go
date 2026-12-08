@@ -115,7 +115,13 @@ func Run(ctx context.Context, opts Options) error {
 		wait:       opts.topicWait,
 	}
 
-	h := &handlers{st: st, access: ctrl, log: log, sessionTopics: sessionTopics.get}
+	h := &handlers{
+		st:            st,
+		access:        ctrl,
+		log:           log,
+		embedded:      opts.EmbeddedDial != nil,
+		sessionTopics: sessionTopics.get,
+	}
 	server := newMCPServer(version, h, log)
 
 	// The update hint appends the available version to a tool result and never

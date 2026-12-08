@@ -1136,3 +1136,95 @@ func TestBrokerLinkStateNames(t *testing.T) {
 		}
 	}
 }
+
+// TestCreatePairingKeyEmbeddedRelaySentence checks that an embedded Broker's
+// invalid_argument refusal appends the base hint and then the --relay sentence,
+// and that a refusal of another code and a success keep their text.
+func TestCreatePairingKeyEmbeddedRelaySentence(t *testing.T) {
+	const description = "this embedded Broker holds no relay registration, so the other Broker cannot reach it"
+
+	for _, tc := range []struct {
+		name     string
+		embedded bool
+	}{
+		{"embedded", true},
+		{"not embedded", false},
+	} {
+		t.Run(tc.name+" refusal", func(t *testing.T) {
+			h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+				CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+					return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+						Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+						Message: description,
+					})
+				},
+			})
+			h.embedded = tc.embedded
+
+			_, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{})
+			if err == nil {
+				t.Fatal("CreatePairingKey returned no error")
+			}
+			text := err.Error()
+			atDescription := strings.Index(text, description)
+			atHint := strings.Index(text, textPairingNotListen)
+			atRelay := strings.Index(text, textPairingRelayEmbedded)
+			if atDescription < 0 || atHint < 0 {
+				t.Fatalf("error = %q, want the description and the base hint", text)
+			}
+			if atHint < atDescription {
+				t.Fatalf("error = %q, want the base hint after the description", text)
+			}
+			if !tc.embedded {
+				if atRelay >= 0 {
+					t.Fatalf("error = %q, want no --relay sentence without an embedded Broker", text)
+				}
+				return
+			}
+			if atRelay < atHint {
+				t.Fatalf("error = %q, want the --relay sentence after the base hint", text)
+			}
+			if want := textPairingNotListen + " " + textPairingRelayEmbedded; !strings.HasSuffix(text, want) {
+				t.Fatalf("error = %q, want it to end with %q", text, want)
+			}
+			if strings.Contains(text, "..") {
+				t.Fatalf("error = %q, must not contain a doubled period", text)
+			}
+			if !strings.Contains(err.Error(), "(code: invalid_argument)") {
+				t.Fatalf("error = %q, want code invalid_argument", text)
+			}
+		})
+	}
+
+	for _, embedded := range []bool{false, true} {
+		h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+			CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+				return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+					Code:    localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED,
+					Message: "the Broker is degraded",
+				})
+			},
+		})
+		h.embedded = embedded
+		_, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{})
+		if err == nil || strings.Contains(err.Error(), textPairingRelayEmbedded) {
+			t.Fatalf("embedded=%v degraded refusal = %v, want no --relay sentence", embedded, err)
+		}
+	}
+
+	for _, embedded := range []bool{false, true} {
+		h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+			CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+				return &localpb.CreatePairingKeyResponse{Key: "k", ShownAddresses: []string{"host:443"}}, nil
+			},
+		})
+		h.embedded = embedded
+		out, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{})
+		if err != nil {
+			t.Fatalf("embedded=%v CreatePairingKey: %v", embedded, err)
+		}
+		if strings.Contains(out.Note, textPairingRelayEmbedded) {
+			t.Fatalf("embedded=%v success note = %q, want no --relay sentence", embedded, out.Note)
+		}
+	}
+}

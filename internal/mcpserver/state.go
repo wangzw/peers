@@ -117,9 +117,12 @@ func withRPCTimeout(ctx context.Context, timeout, fallback time.Duration) (conte
 }
 
 type handlers struct {
-	st                *statusStore
-	access            registrationAccess
-	log               *slog.Logger
+	st     *statusStore
+	access registrationAccess
+	log    *slog.Logger
+	// embedded reports that this process reaches its own embedded Broker, so a
+	// pairing key refusal also names the --relay startup option.
+	embedded          bool
 	sessionTopics     func(context.Context) []string
 	rpcTimeout        time.Duration
 	listAgentsTimeout time.Duration
