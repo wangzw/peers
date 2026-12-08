@@ -83,11 +83,14 @@ func (s configSettings) auditValue(e config.Event) {
 }
 
 func (s configSettings) DataDir() (string, error) {
-	dir := s.pathSet().DataDir
-	if dir == "" {
+	paths := s.pathSet()
+	if paths.InMemory {
+		return "", nil
+	}
+	if paths.DataDir == "" {
 		return "", errNoDataDir
 	}
-	return dir, nil
+	return paths.DataDir, nil
 }
 
 func (s configSettings) Alias() (string, error) {

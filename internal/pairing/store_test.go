@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // TestWriteIfChanged checks that writeIfChanged leaves the file untouched when
@@ -97,5 +98,40 @@ func TestRealFileOpsAndReadErrors(t *testing.T) {
 	}
 	if _, missing, err := readFileOrNotExist(ops, dir); !errors.Is(err, syscall.EISDIR) || missing {
 		t.Fatalf("readFileOrNotExist(directory) = missing=%v, err=%v, want EISDIR", missing, err)
+	}
+}
+
+// TestNewMemoryPeerTableKeepsEntriesWithoutFile checks that a table with no
+// file keeps entries in memory through put, an observed alias and remove, and
+// performs no file operation.
+func TestNewMemoryPeerTableKeepsEntriesWithoutFile(t *testing.T) {
+	table := newMemoryPeerTable(noFileOps{t})
+	fp, pub := hsKey(t)
+	entry := peerEntry{
+		fingerprint: fp,
+		publicKey:   pub,
+		alias:       "peer",
+		role:        RoleAcceptor,
+		pairedAt:    time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC),
+	}
+	if _, err := table.put(entry); err != nil {
+		t.Fatalf("put on an in-memory table = %v, want nil", err)
+	}
+	if got, ok := table.get(fp); !ok || got.alias != "peer" {
+		t.Fatalf("get after put = %+v, %v, want the entry", got, ok)
+	}
+
+	if err := table.observeAlias(fp, "renamed"); err != nil {
+		t.Fatalf("observeAlias on an in-memory table = %v, want nil", err)
+	}
+	if got, ok := table.get(fp); !ok || got.alias != "renamed" {
+		t.Fatalf("get after observeAlias = %+v, %v, want the renamed entry", got, ok)
+	}
+
+	if _, existed, err := table.remove(fp); err != nil || !existed {
+		t.Fatalf("remove on an in-memory table = existed=%v, err=%v, want true, nil", existed, err)
+	}
+	if _, ok := table.get(fp); ok {
+		t.Fatal("the entry survived remove")
 	}
 }

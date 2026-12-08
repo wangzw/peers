@@ -883,3 +883,26 @@ func TestWriteIdentityFileAtomicRenameFailure(t *testing.T) {
 		t.Fatalf("content after a successful rename = %q, %v, want y", data, err)
 	}
 }
+
+// TestGenerateIdentityInMemory checks that an in-memory identity has a
+// fingerprint and that two calls generate different identities.
+func TestGenerateIdentityInMemory(t *testing.T) {
+	first, err := generateIdentityInMemory(identityTestTime)
+	if err != nil {
+		t.Fatalf("generateIdentityInMemory: %v", err)
+	}
+	if first.fingerprint().IsZero() {
+		t.Fatal("in-memory identity has a zero fingerprint")
+	}
+	if len(first.publicKey()) != ed25519.PublicKeySize {
+		t.Fatalf("public key length = %d, want %d", len(first.publicKey()), ed25519.PublicKeySize)
+	}
+
+	second, err := generateIdentityInMemory(identityTestTime)
+	if err != nil {
+		t.Fatalf("generateIdentityInMemory: %v", err)
+	}
+	if first.fingerprint() == second.fingerprint() {
+		t.Fatal("two in-memory identities share a fingerprint")
+	}
+}

@@ -555,8 +555,12 @@ func (t *peerTable) replaceLocked(fp Fingerprint, next *peerEntry) error {
 
 // writeLocked requires t.mu to be held. It writes the table only when what
 // peers.json holds changes, so a modification that touches only ephemeral
-// entries updates memory alone.
+// entries updates memory alone. A table with no file, whose path is empty,
+// writes nothing and keeps every entry in memory.
 func (t *peerTable) writeLocked(next map[Fingerprint]*peerEntry) error {
+	if t.path == "" {
+		return nil
+	}
 	data, err := marshalPeers(next)
 	if err != nil {
 		return fmt.Errorf("%w: encode peer table: %v", ErrStore, err)

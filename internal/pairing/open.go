@@ -8,11 +8,14 @@ import (
 const peersFileName = "peers.json"
 
 // Open loads the identity and the peer table and installs the transport. It
-// must be called once per data directory, after config.Load. Each call returns
-// an independent instance; a data directory should have only one. It returns
-// ErrNoTransport for a nil transport, ErrNotOpen when the data directory or the
-// alias cannot be read, ErrIdentity when the identity is rejected, and ErrStore
-// when the peer table cannot be read or parsed.
+// must be called once per data directory, after config is loaded. Each call
+// returns an independent instance; a data directory should have only one. When
+// the configuration keeps records in memory (config.Paths().InMemory), the
+// identity and the peer table stay in memory and nothing is written: the
+// identity is new at every call. It returns ErrNoTransport for a nil transport,
+// ErrNotOpen when the data directory or the alias cannot be read, ErrIdentity
+// when the identity is rejected, and ErrStore when the peer table cannot be
+// read or parsed.
 func Open(t Transport) (*Pairing, error) {
 	return newPairing(newConfigSettings(), t, realClock{}, realFileOps{}, nil)
 }
@@ -35,13 +38,23 @@ func newPairing(s settings, t Transport, c clock, ops fileOps, randRead func([]b
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNotOpen, err)
 	}
-	id, err := loadIdentity(dir, c.Now)
-	if err != nil {
-		return nil, err
-	}
-	table, err := loadPeerTable(filepath.Join(dir, peersFileName), ops)
-	if err != nil {
-		return nil, err
+	var id *identity
+	var table *peerTable
+	if s.Ephemeral() {
+		id, err = generateIdentityInMemory(c.Now)
+		if err != nil {
+			return nil, err
+		}
+		table = newMemoryPeerTable(ops)
+	} else {
+		id, err = loadIdentity(dir, c.Now)
+		if err != nil {
+			return nil, err
+		}
+		table, err = loadPeerTable(filepath.Join(dir, peersFileName), ops)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return &Pairing{
 		settings:  s,

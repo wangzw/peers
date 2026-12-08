@@ -154,6 +154,22 @@ func TestConfigSettingsEmptyDataDir(t *testing.T) {
 	}
 }
 
+// TestConfigSettingsDataDirInMemory checks that an in-memory PathSet answers an
+// empty directory with no error, while an empty PathSet keeps reporting
+// errNoDataDir.
+func TestConfigSettingsDataDirInMemory(t *testing.T) {
+	s := configSettings{paths: func() config.PathSet { return config.PathSet{InMemory: true} }}
+	dir, err := s.DataDir()
+	if err != nil || dir != "" {
+		t.Fatalf("DataDir() under InMemory = %q, %v, want empty and no error", dir, err)
+	}
+
+	empty := configSettings{paths: func() config.PathSet { return config.PathSet{} }}
+	if _, err := empty.DataDir(); !errors.Is(err, errNoDataDir) {
+		t.Fatalf("DataDir() under an empty PathSet error = %v, want errNoDataDir", err)
+	}
+}
+
 // TestConfigSettingsEphemeralFollowsPathSet checks that Ephemeral reports the
 // PathSet's InMemory flag, which is the declaration this Broker sends in the
 // handshake.

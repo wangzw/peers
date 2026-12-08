@@ -108,3 +108,10 @@ func readFileOrNotExist(ops fileOps, path string) (data []byte, missing bool, er
 	}
 	return nil, false, err
 }
+
+// newMemoryPeerTable returns an empty peer table that keeps every entry in
+// memory. Its empty path is what tells writeLocked that there is no file, so it
+// never reads or writes one.
+func newMemoryPeerTable(ops fileOps) *peerTable {
+	return &peerTable{ops: ops, peers: make(map[Fingerprint]*peerEntry)}
+}

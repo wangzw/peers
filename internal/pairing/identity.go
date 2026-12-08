@@ -127,6 +127,26 @@ func generateIdentity(dataDir string, now func() time.Time) (*identity, error) {
 	return installCertificate(dataDir, priv, certDER)
 }
 
+// generateIdentityInMemory builds a new identity without saving it, for an
+// instance that keeps every record in memory: each call returns a different
+// fingerprint and writes no file.
+func generateIdentityInMemory(now func() time.Time) (*identity, error) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("%w: generate Ed25519 key: %v", ErrIdentity, err)
+	}
+
+	certDER, err := createIdentityCertificate(priv.Public().(ed25519.PublicKey), priv, now)
+	if err != nil {
+		return nil, err
+	}
+	cert, err := x509.ParseCertificate(certDER)
+	if err != nil {
+		return nil, fmt.Errorf("%w: parse certificate: %v", ErrIdentity, err)
+	}
+	return newIdentity(priv, cert), nil
+}
+
 func generateCertificate(dataDir string, priv ed25519.PrivateKey, now func() time.Time) (*identity, error) {
 	certDER, err := createIdentityCertificate(priv.Public().(ed25519.PublicKey), priv, now)
 	if err != nil {

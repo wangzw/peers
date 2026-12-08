@@ -3,6 +3,7 @@ package pairing
 import (
 	"crypto/rand"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -184,4 +185,104 @@ func TestNewPairingSurfacesIdentityErrors(t *testing.T) {
 	if _, err := newPairing(s, &hsTransport{}, realClock{}, realFileOps{}, nil); !errors.Is(err, ErrIdentity) {
 		t.Fatalf("newPairing with a file data directory = %v, want ErrIdentity", err)
 	}
+}
+
+// noFileOps fails the test on any file operation; an in-memory instance must
+// perform none.
+type noFileOps struct{ t *testing.T }
+
+func (o noFileOps) unexpected(op string) error {
+	o.t.Errorf("unexpected file operation: %s", op)
+	return errors.New("unexpected file operation")
+}
+
+func (o noFileOps) WriteFile(string, []byte, os.FileMode) error { return o.unexpected("WriteFile") }
+func (o noFileOps) Rename(string, string) error                 { return o.unexpected("Rename") }
+func (o noFileOps) SyncDir(string) error                        { return o.unexpected("SyncDir") }
+func (o noFileOps) ReadFile(string) ([]byte, error)             { return nil, o.unexpected("ReadFile") }
+func (o noFileOps) Remove(string) error                         { return o.unexpected("Remove") }
+
+// requireNoFiles fails the test when dir holds any file or subdirectory.
+func requireNoFiles(t *testing.T, dir string) {
+	t.Helper()
+	err := filepath.WalkDir(dir, func(path string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path != dir {
+			t.Errorf("unexpected file created: %s", path)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", dir, err)
+	}
+}
+
+// TestNewPairingInMemory checks that an in-memory instance opens with a new
+// identity at every call, keeps its peer table in memory, and creates no file
+// under HOME or TMPDIR through pairing, observing, removal or unpairing.
+func TestNewPairingInMemory(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
+	tmp := filepath.Join(base, "tmp")
+	for _, dir := range []string{home, tmp} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", tmp)
+
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.dataDir = ""
+	initS.alias = "alpha"
+	initS.setEphemeral(true)
+	tr := &hsTransport{}
+	initP, err := newPairing(initS, tr, clk, noFileOps{t}, rand.Read)
+	if err != nil {
+		t.Fatalf("newPairing initiator: %v", err)
+	}
+
+	accS := newHSSettings(t)
+	accS.dataDir = ""
+	accS.staticKey = "STATIC-KEY"
+	accS.setEphemeral(true)
+	accP, err := newPairing(accS, &hsTransport{}, clk, noFileOps{t}, rand.Read)
+	if err != nil {
+		t.Fatalf("newPairing acceptor: %v", err)
+	}
+
+	if initP.Fingerprint().IsZero() || accP.Fingerprint().IsZero() {
+		t.Fatal("an in-memory instance has a zero fingerprint")
+	}
+	if initP.Fingerprint() == accP.Fingerprint() {
+		t.Fatal("two in-memory instances share a fingerprint")
+	}
+
+	peer, connectErr, acceptErr := pairWithHello(t, initP, accP, tr, "STATIC-KEY")
+	if connectErr != nil || acceptErr != nil {
+		t.Fatalf("pairing in memory: Connect=%v Accept=%v", connectErr, acceptErr)
+	}
+	if !peer.Ephemeral {
+		t.Fatal("the peer committed from an ephemeral declaration is not marked ephemeral")
+	}
+
+	initP.ObserveAlias(accP.Fingerprint(), "beta")
+	initP.ObserveConnected(accP.Fingerprint(), "127.0.0.1:17443")
+
+	accPeer, ok := accP.Peer(initP.Fingerprint())
+	if !ok {
+		t.Fatal("the acceptor did not commit the initiator")
+	}
+	if !accP.RemoveEphemeral(initP.Fingerprint(), accPeer.PairedAt) {
+		t.Fatal("RemoveEphemeral on an in-memory ephemeral entry returned false")
+	}
+	if err := initP.Unpair(accP.Fingerprint()); err != nil {
+		t.Fatalf("Unpair on an in-memory instance = %v, want nil", err)
+	}
+
+	requireNoFiles(t, home)
+	requireNoFiles(t, tmp)
 }
