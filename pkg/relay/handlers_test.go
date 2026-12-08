@@ -1,8 +1,12 @@
 package relay
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,29 +20,6 @@ const routingKey = "prk_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 func keyHash(key string) [32]byte {
 	return sha256.Sum256([]byte(key))
-}
-
-func newRoutingServer(t *testing.T) (*Server, *memUsers, *fakeClock, *recordingSink, *memoryUsageStore) {
-	t.Helper()
-	users := newMemUsers()
-	users.add(keyHash(routingKey), KeyInfo{User: "alice", KeyID: "abcd1234", State: KeyValid})
-	clock := newFakeClock(time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC))
-	sink := &recordingSink{}
-	store := &memoryUsageStore{}
-	cfg := validConfig()
-	deps := Deps{
-		Users:        users,
-		Limits:       fixedLimits{limits: DefaultLimits()},
-		Usage:        store,
-		Events:       sink,
-		DialerTagKey: [32]byte{1},
-		Clock:        clock,
-	}
-	srv, err := New(cfg, deps)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	return srv, users, clock, sink, store
 }
 
 func doRequest(h http.Handler, method, path, key string, body string, header map[string]string) *httptest.ResponseRecorder {
@@ -371,5 +352,143 @@ func TestRefusalSuppression(t *testing.T) {
 	}
 	if suppressed != 2 {
 		t.Fatalf("suppressed refusals = %d, want 2", suppressed)
+	}
+}
+
+// postChunked sends a POST whose body is sent with chunked transfer encoding,
+// so the request declares no length and the engine can learn the body is over
+// the bound only while it reads it.
+func postChunked(t *testing.T, ts *httptest.Server, path, key string, payload []byte) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, ts.URL+path, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.ContentLength = -1 // unknown length: the transport sends chunked.
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+key)
+	resp, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatalf("do request: %v", err)
+	}
+	return resp
+}
+
+// TestKeepaliveBodyTooLargeIs413 checks that a keepalive body that turns out
+// larger than 4 KiB while it is read is refused request_too_large, like the
+// other endpoints.
+func TestKeepaliveBodyTooLargeIs413(t *testing.T) {
+	srv, ts, _, _, _ := newDialServer(t)
+	defer ts.Close()
+	cfg := srv.config()
+	target := newRegFixture(t, cfg.Address, 105)
+	resp, reader := openTargetRegistration(t, srv, ts, bobKey, target)
+	defer func() { _ = resp.Body.Close() }()
+	registered := readSSEEvent(t, reader, relayproto.EventRegistered)
+	event, err := relayproto.DecodeEvent(relayproto.EventRegistered, registered)
+	if err != nil {
+		t.Fatalf("decode registered: %v", err)
+	}
+	id := event.(relayproto.Registered).RegistrationID
+
+	answer := postChunked(t, ts, relayproto.PathRegistrations+"/"+id+"/keepalive", bobKey, bytes.Repeat([]byte("x"), 5000))
+	defer func() { _ = answer.Body.Close() }()
+	if answer.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("keepalive status = %d, want 413", answer.StatusCode)
+	}
+}
+
+// TestAcceptBodyTooLargeIs413 checks that an accept with a chunked request body
+// over the 4 KiB bound is refused request_too_large while it is read, before the
+// dial is looked up.
+func TestAcceptBodyTooLargeIs413(t *testing.T) {
+	_, ts, _, _, _ := newDialServer(t)
+	defer ts.Close()
+	unknown := strings.Repeat("a", 22)
+	resp := postChunked(t, ts, relayproto.PathDials+"/"+unknown+"/accept", bobKey, bytes.Repeat([]byte("x"), 5000))
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("accept status = %d: %s", resp.StatusCode, body)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	decoded, err := relayproto.DecodeErrorBody(body)
+	if err != nil || decoded.Error.Code != relayproto.CodeRequestTooLarge {
+		t.Fatalf("accept code = %q (%v), want request_too_large", decoded.Error.Code, err)
+	}
+}
+
+// TestDeclineBodyTooLargeIs413 checks that a decline with a chunked request body
+// over the 4 KiB bound is refused request_too_large while it is read, before the
+// dial is looked up.
+func TestDeclineBodyTooLargeIs413(t *testing.T) {
+	_, ts, _, _, _ := newDialServer(t)
+	defer ts.Close()
+	unknown := strings.Repeat("a", 22)
+	resp := postChunked(t, ts, relayproto.PathDials+"/"+unknown+"/decline", bobKey, bytes.Repeat([]byte("x"), 5000))
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("decline status = %d: %s", resp.StatusCode, body)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	decoded, err := relayproto.DecodeErrorBody(body)
+	if err != nil || decoded.Error.Code != relayproto.CodeRequestTooLarge {
+		t.Fatalf("decline code = %q (%v), want request_too_large", decoded.Error.Code, err)
+	}
+}
+
+// TestDialsBodyTooLargeIs413 checks that a dial request body that turns out
+// larger than 4 KiB while it is read is refused request_too_large.
+func TestDialsBodyTooLargeIs413(t *testing.T) {
+	srv, _, _, _, _ := newRoutingServer(t)
+	addr, errCh := serveOn(t, srv)
+	defer shutdownServe(t, srv, errCh)
+	conn, br := dialServe(t, addr)
+	defer func() { _ = conn.Close() }()
+	writeChunkedRequest(t, conn, relayproto.PathDials, routingKey, bytes.Repeat([]byte("x"), 5000))
+	resp := readHTTP(t, br, http.MethodPost)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", resp.StatusCode)
+	}
+	body := decodeErrorBytes(t, drainResponse(t, resp))
+	if body.Error.Code != relayproto.CodeRequestTooLarge {
+		t.Fatalf("code = %q, want request_too_large", body.Error.Code)
+	}
+}
+
+// TestNoncesBodyTooLargeIs413 checks that a nonce request body over 4 KiB while
+// read is refused request_too_large.
+func TestNoncesBodyTooLargeIs413(t *testing.T) {
+	srv, _, _, _, _ := newRoutingServer(t)
+	addr, errCh := serveOn(t, srv)
+	defer shutdownServe(t, srv, errCh)
+	conn, br := dialServe(t, addr)
+	defer func() { _ = conn.Close() }()
+	writeChunkedRequest(t, conn, relayproto.PathNonces, routingKey, bytes.Repeat([]byte("x"), 5000))
+	resp := readHTTP(t, br, http.MethodPost)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want 413", resp.StatusCode)
+	}
+	body := decodeErrorBytes(t, drainResponse(t, resp))
+	if body.Error.Code != relayproto.CodeRequestTooLarge {
+		t.Fatalf("code = %q, want request_too_large", body.Error.Code)
+	}
+}
+
+// writeChunkedRequest writes a POST with a chunked body over conn.
+func writeChunkedRequest(t *testing.T, conn net.Conn, path, key string, payload []byte) {
+	t.Helper()
+	var b bytes.Buffer
+	fmt.Fprintf(&b, "POST %s HTTP/1.1\r\nHost: relay.example\r\n", path)
+	if key != "" {
+		fmt.Fprintf(&b, "Authorization: Bearer %s\r\n", key)
+	}
+	b.WriteString("Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n")
+	fmt.Fprintf(&b, "%x\r\n", len(payload))
+	b.Write(payload)
+	b.WriteString("\r\n0\r\n\r\n")
+	if _, err := conn.Write(b.Bytes()); err != nil {
+		t.Fatalf("write chunked request: %v", err)
 	}
 }

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -18,47 +17,6 @@ import (
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
-
-// regFixture is one Broker identity a test registers.
-type regFixture struct {
-	priv   ed25519.PrivateKey
-	pub    ed25519.PublicKey
-	pubB64 string
-	rid    string
-}
-
-func newRegFixture(t *testing.T, address string, seed byte) regFixture {
-	t.Helper()
-	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, ed25519.SeedSize))
-	pub := priv.Public().(ed25519.PublicKey)
-	rid, err := relayaddr.ID(address, relayproto.Fingerprint(pub))
-	if err != nil {
-		t.Fatalf("derive rendezvous id: %v", err)
-	}
-	return regFixture{priv: priv, pub: pub, pubB64: base64.RawURLEncoding.EncodeToString(pub), rid: rid}
-}
-
-// registrationBody builds the JSON body of a registration.
-func (f regFixture) registrationBody(t *testing.T, address, nonce, rid string) []byte {
-	t.Helper()
-	nonceBytes, ok := decodeNonce(nonce)
-	if !ok {
-		t.Fatalf("nonce %q is not decodable", nonce)
-	}
-	statement := relayproto.RegistrationStatement(nonceBytes, address, rid)
-	signature := ed25519.Sign(f.priv, statement)
-	body, err := json.Marshal(relayproto.RegistrationRequest{
-		PublicKey:    f.pubB64,
-		Address:      address,
-		RendezvousID: rid,
-		Nonce:        nonce,
-		Signature:    base64.RawURLEncoding.EncodeToString(signature),
-	})
-	if err != nil {
-		t.Fatalf("marshal registration: %v", err)
-	}
-	return body
-}
 
 // obtainNonce asks the relay for a nonce through the handler.
 func obtainNonce(t *testing.T, h http.Handler, key string) string {
@@ -392,53 +350,3 @@ func openRegistration(t *testing.T, ts *httptest.Server, key string, body []byte
 	}
 	return resp, bufio.NewReader(resp.Body)
 }
-
-// readSSEEvent reads one event from a stream, failing the test when it does not
-// arrive within sseReadTimeout.
-func readSSEEvent(t *testing.T, reader *bufio.Reader, want string) []byte {
-	t.Helper()
-	type read struct {
-		data []byte
-		err  error
-	}
-	done := make(chan read, 1)
-	go func() {
-		name := ""
-		var data []byte
-		for {
-			line, err := reader.ReadString('\n')
-			if err != nil {
-				done <- read{err: err}
-				return
-			}
-			line = strings.TrimRight(line, "\r\n")
-			switch {
-			case strings.HasPrefix(line, "event: "):
-				name = strings.TrimPrefix(line, "event: ")
-			case strings.HasPrefix(line, "data: "):
-				data = []byte(strings.TrimPrefix(line, "data: "))
-			case line == "":
-				if name == want {
-					done <- read{data: data}
-					return
-				}
-				name = ""
-				data = nil
-			}
-		}
-	}()
-	select {
-	case got := <-done:
-		if got.err != nil {
-			t.Fatalf("reading %s: %v", want, got.err)
-		}
-		return got.data
-	case <-time.After(sseReadTimeout):
-		t.Fatalf("no %s event within %v", want, sseReadTimeout)
-		return nil
-	}
-}
-
-// sseReadTimeout bounds one SSE event read, so a missing event fails the test
-// instead of blocking the package.
-const sseReadTimeout = 5 * time.Second
