@@ -226,6 +226,10 @@ type Error struct {
 	// noKeyEntry is the address of the entry that reaches Relay by another
 	// spelling, for the "no API key" text; empty otherwise.
 	noKeyEntry string
+	// source is where the client's entries came from, so the texts give the
+	// remedy that fits; the zero value is EntryFromConfigFile, which an *Error
+	// built outside the client keeps.
+	source EntrySource
 }
 
 // Error returns the failure's text: the reason of REQ-relay-016, then the
@@ -245,11 +249,27 @@ func (e *Error) text(label string) string {
 		keyStopTail   = "; this relay is not used until its entry changes, with peers config relay change "
 		resumeTail    = "; it is used again when its entry changes, with peers config relay change "
 		configFileEnd = " or in the configuration file, or the Broker restarts"
+		// replacementEnd ends every startup-option text that names a --relay
+		// option, because a --relay option replaces every stored entry (R19).
+		replacementEnd = "; a --relay option replaces every relay entry stored in the session's persistence directory"
 	)
+	startup := e.source == EntryFromStartupOption
 	switch e.Stopped {
 	case StoppedKeyRejected:
+		if startup {
+			return join("relay rejected the API key", label, keyRefusalText(e.KeyRefusal)) +
+				"; this relay is not used until the session restarts with a --relay option for it and a new key in " +
+				config.RelayKeyVariable(e.Name) + replacementEnd
+		}
 		return join("relay rejected the API key", label, keyRefusalText(e.KeyRefusal)) + keyStopTail + e.Name + configFileEnd
 	case StoppedSuperseded:
+		if startup {
+			superseded := "its registration was superseded by another registration under the same identity; it is used again when the session restarts"
+			if label == "" {
+				return superseded
+			}
+			return label + " is not used: " + superseded
+		}
 		superseded := "its registration was superseded by another registration under the same identity" + resumeTail + e.Name + configFileEnd
 		if label == "" {
 			return superseded
@@ -264,6 +284,14 @@ func (e *Error) text(label string) string {
 	case KeyRejected:
 		return join("relay rejected the API key", label, keyRefusalText(e.KeyRefusal))
 	case NoKey:
+		if startup {
+			text := "no API key for the relay named in the address: " + relayaddr.Display(e.Relay) +
+				" has no --relay option in the session's MCP server configuration"
+			if e.noKeyEntry != "" {
+				return text + "; the relay of entry " + e.Name + " (" + relayaddr.Display(e.noKeyEntry) + ") states that its address is " + relayaddr.Display(e.Relay) + ", and the addresses must match" + replacementEnd
+			}
+			return text + "; add one, with its key in its PEERS_RELAY_API_KEY_<NAME> variable, and restart the session" + replacementEnd
+		}
 		text := "no API key for the relay named in the address: " + relayaddr.Display(e.Relay) + " has no entry in the configuration file"
 		if e.noKeyEntry != "" {
 			return text + "; the relay of entry " + e.Name + " (" + relayaddr.Display(e.noKeyEntry) + ") states that its address is " + relayaddr.Display(e.Relay) + ", and the addresses must match"
@@ -339,6 +367,20 @@ func join(parts ...string) string {
 // and errors.Is.
 func (e *Error) Unwrap() error { return e.Cause }
 
+// EntrySource says where the relay entries come from, which decides the
+// remedy the texts give.
+type EntrySource uint8
+
+const (
+	// EntryFromConfigFile: entries come from the configuration file and the
+	// peers config relay commands; the default.
+	EntryFromConfigFile EntrySource = iota
+	// EntryFromStartupOption: entries of an embedded Broker, from the --relay
+	// options of its MCP server configuration or, without them, from its
+	// persistence directory, where only a --relay option replaces them.
+	EntryFromStartupOption
+)
+
 // Options configures New.
 type Options struct {
 	// Identity is the Broker's relay identity; required.
@@ -358,6 +400,9 @@ type Options struct {
 	Logger *slog.Logger
 	// Version is sent as the User-Agent version; empty means peers/dev.
 	Version string
+	// EntrySource selects the remedy texts; the zero value keeps the
+	// configuration-file texts.
+	EntrySource EntrySource
 	// OnRegistered is called with the entry's address each time a record
 	// becomes live; nil means no call.
 	OnRegistered func(relay string)

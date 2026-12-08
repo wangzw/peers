@@ -25,7 +25,7 @@ const maxDialWaits = 64
 func (c *Client) Dial(ctx context.Context, relay, id string) (net.Conn, error) {
 	canonical, err := relayaddr.Canonical(relay)
 	if err != nil {
-		return nil, &Error{Reason: NoKey, Relay: relay}
+		return nil, c.stamp(&Error{Reason: NoKey, Relay: relay})
 	}
 	if rec := c.find(canonical); rec != nil {
 		return rec.dial(ctx, canonical, strings.ToLower(id))
@@ -44,7 +44,7 @@ func (c *Client) noKeyError(canonical string) *Error {
 			break
 		}
 	}
-	return e
+	return c.stamp(e)
 }
 
 // learnedCanonicalIs reports whether the record has learned that its relay is
@@ -61,7 +61,7 @@ func (r *record) learnedCanonicalIs(canonical string) bool {
 // dial performs one dial through the relay without retrying.
 func (r *record) dial(ctx context.Context, relay, id string) (net.Conn, error) {
 	if !r.beginTracked() {
-		return nil, transportError(r.entry, context.Canceled)
+		return nil, r.client.stamp(transportError(r.entry, context.Canceled))
 	}
 	defer r.acceptWG.Done()
 	dctx, release := r.dialContext(ctx)
@@ -75,12 +75,12 @@ func (r *record) dial(ctx context.Context, relay, id string) (net.Conn, error) {
 		return nil, e
 	}
 	if r.dialWaitUntil.After(now) {
-		e := waitError(r.dialWaitErr, r.dialWaitUntil, now)
+		e := r.client.stamp(waitError(r.dialWaitErr, r.dialWaitUntil, now))
 		r.mu.Unlock()
 		return nil, e
 	}
 	if w, ok := r.dialWaits[id]; ok && w.until.After(now) {
-		e := waitError(w.err, w.until, now)
+		e := r.client.stamp(waitError(w.err, w.until, now))
 		r.mu.Unlock()
 		return nil, e
 	}
@@ -152,7 +152,7 @@ func (r *record) requestDial(ctx context.Context, id string) (relayproto.DialRes
 
 // stopErrorLocked returns the failure of a stopped record. r.mu must be held.
 func (r *record) stopErrorLocked() *Error {
-	e := &Error{Stopped: r.stop, Name: r.entry.Name, Relay: r.entry.Address}
+	e := r.client.stamp(&Error{Stopped: r.stop, Name: r.entry.Name, Relay: r.entry.Address})
 	if r.stop == StoppedKeyRejected {
 		e.Reason = KeyRejected
 		e.KeyRefusal = r.keyRefusal
@@ -189,6 +189,7 @@ func (r *record) learnCanonical(canonical string) {
 // refusal halts it, a stated wait sets the record's or the id's dial wait, and
 // a registration-off record shows the failure.
 func (r *record) applyDialFailure(id string, e *Error) {
+	e = r.client.stamp(e)
 	r.logRelayMessage(e)
 	if e.Reason == KeyRejected {
 		r.haltKey(e)

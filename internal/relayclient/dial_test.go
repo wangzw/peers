@@ -787,3 +787,132 @@ func TestDialWaitUntilWithoutWait(t *testing.T) {
 		})
 	}
 }
+
+// dialSourceCases pairs each entry source with a test name.
+var dialSourceCases = []struct {
+	name   string
+	source EntrySource
+}{
+	{"config file", EntryFromConfigFile},
+	{"startup option", EntryFromStartupOption},
+}
+
+// TestDialNoKeyRecordsEntrySource checks that a NoKey failure records where the
+// client's entries came from and gives that source's text.
+func TestDialNoKeyRecordsEntrySource(t *testing.T) {
+	want := map[EntrySource]string{
+		EntryFromConfigFile: "no API key for the relay named in the address: relay.example.test has no entry in the configuration file; add one with peers config relay add",
+		EntryFromStartupOption: "no API key for the relay named in the address: relay.example.test has no --relay option in the session's MCP server configuration; " +
+			"add one, with its key in its PEERS_RELAY_API_KEY_<NAME> variable, and restart the session; " +
+			"a --relay option replaces every relay entry stored in the session's persistence directory",
+	}
+	for _, tt := range dialSourceCases {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := New(Options{
+				Identity:    relaytest.NewIdentity(t),
+				Settings:    &fakeSettings{},
+				OnAccepted:  func(net.Conn) {},
+				EntrySource: tt.source,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			t.Cleanup(c.Close)
+			_, derr := c.Dial(context.Background(), "relay.example.test:443", "id")
+			e := asRelayError(t, derr)
+			if e.Reason != NoKey {
+				t.Fatalf("reason = %v, want NoKey", e.Reason)
+			}
+			if got := e.source; got != tt.source {
+				t.Errorf("source = %v, want %v", got, tt.source)
+			}
+			if got := e.Error(); got != want[tt.source] {
+				t.Errorf("text = %q, want %q", got, want[tt.source])
+			}
+		})
+	}
+}
+
+// TestDialStoppedRecordRecordsEntrySource checks that a key-rejected stop
+// records where the entries came from, and that Dial and the status detail give
+// that source's text.
+func TestDialStoppedRecordRecordsEntrySource(t *testing.T) {
+	for _, tt := range dialSourceCases {
+		t.Run(tt.name, func(t *testing.T) {
+			r := relaytest.New(t, relaytest.Options{})
+			entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+			c := newTestClientWithSource(t, r, entry, relaytest.NewIdentity(t), nil, tt.source)
+			registerOnce(t, c)
+			if !r.InjectEvent(relayproto.EventKeyInvalid, relayproto.KeyInvalid{Code: relayproto.CodeKeyRevoked}) {
+				t.Fatal("no open stream to inject key_invalid on")
+			}
+			waitFor(t, 5*time.Second, "registration failed", func() bool { return stateOf(c) == RegistrationFailed })
+			_, err := c.Dial(context.Background(), r.Addr(), "id")
+			e := asRelayError(t, err)
+			if e.Stopped != StoppedKeyRejected || e.Reason != KeyRejected {
+				t.Fatalf("error = %+v, want a key-rejected stop", e)
+			}
+			if got := e.source; got != tt.source {
+				t.Errorf("Dial error source = %v, want %v", got, tt.source)
+			}
+			label := "relay home (" + relayaddr.Display(r.Addr()) + ")"
+			tail := map[EntrySource]string{
+				EntryFromConfigFile:    "; this relay is not used until its entry changes, with peers config relay change home or in the configuration file, or the Broker restarts",
+				EntryFromStartupOption: "; this relay is not used until the session restarts with a --relay option for it and a new key in PEERS_RELAY_API_KEY_HOME; a --relay option replaces every relay entry stored in the session's persistence directory",
+			}[tt.source]
+			if got, want := e.Error(), "relay rejected the API key: "+label+": the key was revoked"+tail; got != want {
+				t.Errorf("Dial text = %q, want %q", got, want)
+			}
+			if got, want := c.States()[0].Detail, "relay rejected the API key: the key was revoked"+tail; got != want {
+				t.Errorf("status detail = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestDialSupersededRecordRecordsEntrySource checks that a stop after a
+// supersession records where the entries came from, and that Dial and the
+// status detail give that source's text.
+func TestDialSupersededRecordRecordsEntrySource(t *testing.T) {
+	for _, tt := range dialSourceCases {
+		t.Run(tt.name, func(t *testing.T) {
+			r := relaytest.New(t, relaytest.Options{})
+			identity := relaytest.NewIdentity(t)
+			entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+			c := newTestClientWithSource(t, r, entry, identity, nil, tt.source)
+			c.Start()
+			waitFor(t, 5*time.Second, "registered", func() bool { return stateOf(c) == Registered })
+			rendezvous, err := relayaddr.ID(entry.Address, identity.Fingerprint())
+			if err != nil {
+				t.Fatalf("derive the rendezvous id: %v", err)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for time.Now().Before(deadline) {
+				if r.Supersede(rendezvous) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			waitFor(t, 5*time.Second, "registration failed", func() bool { return stateOf(c) == RegistrationFailed })
+			_, err = c.Dial(context.Background(), r.Addr(), "id")
+			e := asRelayError(t, err)
+			if e.Stopped != StoppedSuperseded {
+				t.Fatalf("stopped = %v, want StoppedSuperseded", e.Stopped)
+			}
+			if got := e.source; got != tt.source {
+				t.Errorf("Dial error source = %v, want %v", got, tt.source)
+			}
+			detail := map[EntrySource]string{
+				EntryFromConfigFile:    "its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change home or in the configuration file, or the Broker restarts",
+				EntryFromStartupOption: "its registration was superseded by another registration under the same identity; it is used again when the session restarts",
+			}[tt.source]
+			label := "relay home (" + relayaddr.Display(r.Addr()) + ")"
+			if got, want := e.Error(), label+" is not used: "+detail; got != want {
+				t.Errorf("Dial text = %q, want %q", got, want)
+			}
+			if got := c.States()[0].Detail; got != detail {
+				t.Errorf("status detail = %q, want %q", got, detail)
+			}
+		})
+	}
+}

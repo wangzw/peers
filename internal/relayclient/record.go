@@ -319,6 +319,7 @@ func (r *record) sleep(d time.Duration) {
 // waitAfter schedules the next attempt after err and sleeps until it is due.
 // afterLoss reports that this wait follows a lost registration.
 func (r *record) waitAfter(err *Error, afterLoss bool) {
+	err = r.client.stamp(err)
 	now := r.client.clock.Now()
 	r.mu.Lock()
 	if afterLoss {
@@ -373,6 +374,7 @@ func (r *record) isHalted() bool {
 
 // haltKey stops the record after a key refusal.
 func (r *record) haltKey(err *Error) {
+	err = r.client.stamp(err)
 	r.mu.Lock()
 	r.halted = true
 	r.phase = phaseHalted
@@ -389,7 +391,7 @@ func (r *record) haltKey(err *Error) {
 
 // haltSuperseded stops the record after its registration was superseded.
 func (r *record) haltSuperseded() {
-	err := &Error{Stopped: StoppedSuperseded, Name: r.entry.Name, Relay: r.entry.Address}
+	err := r.client.stamp(&Error{Stopped: StoppedSuperseded, Name: r.entry.Name, Relay: r.entry.Address})
 	r.mu.Lock()
 	r.halted = true
 	r.phase = phaseHalted

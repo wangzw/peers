@@ -928,6 +928,13 @@ func TestLaterRegisteredEventIsProtocolError(t *testing.T) {
 // newTestClient builds a Client against the relay with one entry.
 func newTestClient(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, identity *relaytest.Identity, onRegistered func(string)) *Client {
 	t.Helper()
+	return newTestClientWithSource(t, r, entry, identity, onRegistered, EntryFromConfigFile)
+}
+
+// newTestClientWithSource builds a Client against the relay with one entry and
+// the given entry source.
+func newTestClientWithSource(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, identity *relaytest.Identity, onRegistered func(string), source EntrySource) *Client {
+	t.Helper()
 	settings := &fakeSettings{
 		relays: []config.RelayEntry{entry},
 		min:    40 * time.Millisecond,
@@ -942,6 +949,7 @@ func newTestClient(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, id
 		RootCAs:      r.RootCAs(),
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		OnRegistered: onRegistered,
+		EntrySource:  source,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

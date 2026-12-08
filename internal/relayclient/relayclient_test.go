@@ -1,6 +1,7 @@
 package relayclient
 
 import (
+	"context"
 	"errors"
 	"io"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/testkit/relaytest"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
@@ -186,6 +188,136 @@ func TestErrorTextDisplayForm(t *testing.T) {
 	if got, want := (&Error{Reason: TargetNotRegistered, Name: "home", Relay: "relay.example.net:443", Canonical: "relay2.example.net:443"}).Error(),
 		"target not registered at the relay: relay home (relay.example.net); the relay states that its address is relay2.example.net, and relay addresses must use the spelling of the relay's own address"; got != want {
 		t.Errorf("target text = %q, want %q", got, want)
+	}
+}
+
+// TestErrorTextStartupOption checks the texts for the key-refused stop, the
+// superseded stop and NoKey when the entries came from a startup option.
+func TestErrorTextStartupOption(t *testing.T) {
+	const (
+		relayAddr = "relay.example.net:17444"
+		entryName = "home"
+		relayText = "relay home (relay.example.net:17444)"
+		replace   = "; a --relay option replaces every relay entry stored in the session's persistence directory"
+	)
+	tests := []struct {
+		name string
+		err  *Error
+		want string
+	}{
+		{
+			name: "stopped after a key refusal",
+			err:  &Error{Reason: KeyRejected, Stopped: StoppedKeyRejected, Name: entryName, Relay: relayAddr, KeyRefusal: KeyUnknown, source: EntryFromStartupOption},
+			want: "relay rejected the API key: " + relayText + ": the relay does not know this key; this relay is not used until the session restarts with a --relay option for it and a new key in PEERS_RELAY_API_KEY_HOME" + replace,
+		},
+		{
+			name: "stopped after a revocation names the entry's key variable",
+			err:  &Error{Reason: KeyRejected, Stopped: StoppedKeyRejected, Name: "office-relay", Relay: relayAddr, KeyRefusal: KeyRevoked, source: EntryFromStartupOption},
+			want: "relay rejected the API key: relay office-relay (relay.example.net:17444): the key was revoked; this relay is not used until the session restarts with a --relay option for it and a new key in PEERS_RELAY_API_KEY_OFFICE_RELAY" + replace,
+		},
+		{
+			name: "stopped after a supersession",
+			err:  &Error{Stopped: StoppedSuperseded, Name: entryName, Relay: relayAddr, source: EntryFromStartupOption},
+			want: relayText + " is not used: its registration was superseded by another registration under the same identity; it is used again when the session restarts",
+		},
+		{
+			name: "no key",
+			err:  &Error{Reason: NoKey, Relay: relayAddr, source: EntryFromStartupOption},
+			want: "no API key for the relay named in the address: " + relayAddr + " has no --relay option in the session's MCP server configuration; add one, with its key in its PEERS_RELAY_API_KEY_<NAME> variable, and restart the session" + replace,
+		},
+		{
+			name: "no key but another spelling",
+			err:  &Error{Reason: NoKey, Name: "work", Relay: relayAddr, noKeyEntry: "203.0.113.9:17444", source: EntryFromStartupOption},
+			want: "no API key for the relay named in the address: " + relayAddr + " has no --relay option in the session's MCP server configuration; the relay of entry work (203.0.113.9:17444) states that its address is " + relayAddr + ", and the addresses must match" + replace,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.err.Error(); got != tt.want {
+				t.Errorf("Error() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestStartupOptionTextsNameNoConfigToolOrKey checks that no startup-option
+// text names peers config relay, a relays.<name> key or a configuration file,
+// and that a client whose entry carries an API key puts no key value in its
+// failures.
+func TestStartupOptionTextsNameNoConfigToolOrKey(t *testing.T) {
+	errs := []*Error{
+		{Reason: KeyRejected, Stopped: StoppedKeyRejected, Name: "home", Relay: "relay.example.net:17444", KeyRefusal: KeyRevoked, source: EntryFromStartupOption},
+		{Stopped: StoppedSuperseded, Name: "home", Relay: "relay.example.net:17444", source: EntryFromStartupOption},
+		{Reason: NoKey, Relay: "relay.example.net:17444", source: EntryFromStartupOption},
+		{Reason: NoKey, Name: "work", Relay: "relay.example.net:17444", noKeyEntry: "203.0.113.9:17444", source: EntryFromStartupOption},
+	}
+	for _, e := range errs {
+		for _, forbidden := range []string{"peers config relay", "relays.", "configuration file"} {
+			if strings.Contains(e.Error(), forbidden) {
+				t.Errorf("text %q contains %q", e.Error(), forbidden)
+			}
+		}
+	}
+
+	r := relaytest.New(t, relaytest.Options{})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+	c := newTestClientWithSource(t, r, entry, relaytest.NewIdentity(t), nil, EntryFromStartupOption)
+	registerOnce(t, c)
+	if !r.InjectEvent(relayproto.EventKeyInvalid, relayproto.KeyInvalid{Code: relayproto.CodeKeyRevoked}) {
+		t.Fatal("no open stream to inject key_invalid on")
+	}
+	waitFor(t, 5*time.Second, "registration failed", func() bool { return stateOf(c) == RegistrationFailed })
+	_, derr := c.Dial(context.Background(), r.Addr(), "id")
+	states := c.States()
+	if len(states) != 1 {
+		t.Fatalf("states = %d, want 1", len(states))
+	}
+	for _, text := range []string{asRelayError(t, derr).Error(), states[0].Detail} {
+		if strings.Contains(text, entry.APIKey) {
+			t.Errorf("text %q carries the entry's API key", text)
+		}
+	}
+}
+
+// TestErrorBuiltOutsideClientKeepsConfigFileTexts checks that an *Error built
+// outside the client, with no entry source set, keeps the configuration-file
+// texts.
+func TestErrorBuiltOutsideClientKeepsConfigFileTexts(t *testing.T) {
+	e := &Error{Reason: NoKey, Relay: "relay.example.net:17444"}
+	if got := e.source; got != EntryFromConfigFile {
+		t.Errorf("source = %v, want EntryFromConfigFile for an error built outside the client", got)
+	}
+	const want = "no API key for the relay named in the address: relay.example.net:17444 has no entry in the configuration file; add one with peers config relay add"
+	if got := e.Error(); got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+// TestEntrySourceChangesNoReasonOrStop checks that the entry source changes
+// neither the Reason nor the Stopped of the failure the client returns: a
+// startup-option client's key-rejected stop has the configuration-file
+// client's reason and stop.
+func TestEntrySourceChangesNoReasonOrStop(t *testing.T) {
+	keyRejectedStop := func(t *testing.T, source EntrySource) *Error {
+		t.Helper()
+		r := relaytest.New(t, relaytest.Options{})
+		entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+		c := newTestClientWithSource(t, r, entry, relaytest.NewIdentity(t), nil, source)
+		registerOnce(t, c)
+		if !r.InjectEvent(relayproto.EventKeyInvalid, relayproto.KeyInvalid{Code: relayproto.CodeKeyRevoked}) {
+			t.Fatal("no open stream to inject key_invalid on")
+		}
+		waitFor(t, 5*time.Second, "registration failed", func() bool { return stateOf(c) == RegistrationFailed })
+		_, err := c.Dial(context.Background(), r.Addr(), "id")
+		return asRelayError(t, err)
+	}
+	want := keyRejectedStop(t, EntryFromConfigFile)
+	got := keyRejectedStop(t, EntryFromStartupOption)
+	if got.Reason != want.Reason {
+		t.Errorf("Reason = %v, want the configuration-file client's %v", got.Reason, want.Reason)
+	}
+	if got.Stopped != want.Stopped {
+		t.Errorf("Stopped = %v, want the configuration-file client's %v", got.Stopped, want.Stopped)
 	}
 }
 

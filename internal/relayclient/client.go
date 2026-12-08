@@ -29,6 +29,9 @@ type Client struct {
 	onRegistered  func(relay string)
 	onAttemptWait func(when time.Time)
 	version       string
+	// source is where the entries came from; every *Error the client returns
+	// records it, so its texts give the remedy that fits.
+	source EntrySource
 
 	// attemptCh buffers the attempt times handed to onAttemptWait, so the
 	// record's loop never waits for the hook.
@@ -94,6 +97,7 @@ func New(opts Options) (*Client, error) {
 		onRegistered:  opts.OnRegistered,
 		onAttemptWait: opts.OnAttemptWait,
 		version:       opts.Version,
+		source:        opts.EntrySource,
 		ctx:           ctx,
 		cancel:        cancel,
 		rnd:           rnd,
@@ -118,6 +122,15 @@ func New(opts Options) (*Client, error) {
 		}()
 	}
 	return c, nil
+}
+
+// stamp records the client's entry source on e, so its texts give the remedy
+// that fits where the entries came from; nil passes through.
+func (c *Client) stamp(e *Error) *Error {
+	if e != nil {
+		e.source = c.source
+	}
+	return e
 }
 
 // attemptChanCap is the number of attempt times buffered before the oldest is

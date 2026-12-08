@@ -43,6 +43,34 @@ func TestNewRequiresOptions(t *testing.T) {
 	}
 }
 
+// TestNewKeepsEntrySource checks that the client keeps the entry source it was
+// built with, and that the zero value is EntryFromConfigFile.
+func TestNewKeepsEntrySource(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		source EntrySource
+	}{
+		{"config file", EntryFromConfigFile},
+		{"startup option", EntryFromStartupOption},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, err := New(Options{
+				Identity:    relaytest.NewIdentity(t),
+				Settings:    &fakeSettings{},
+				OnAccepted:  func(net.Conn) {},
+				EntrySource: tt.source,
+			})
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			t.Cleanup(c.Close)
+			if got := c.source; got != tt.source {
+				t.Errorf("source = %v, want %v", got, tt.source)
+			}
+		})
+	}
+}
+
 // TestCloseIsIdempotent checks that a second Close does nothing.
 func TestCloseIsIdempotent(t *testing.T) {
 	c, err := New(Options{
