@@ -38,7 +38,7 @@ The user or administrator writes the key into the Broker's configuration file; i
 
 ## Decision
 
-The reusable pairing key is a pre-provisioned static key taken only from the Broker's configuration file; it takes effect when it has a value, does not expire and has no use limit. The system does not generate it, does not save it separately and does not set it or return its value through a tool; the system only limits its length, and compares the value as it is.
+The reusable pairing key is a pre-provisioned static key taken only from the Broker's configuration file; it takes effect when it has a value, does not expire and has no use limit. The system does not generate it, does not save it separately and does not set it or return its value through a tool; the system only limits its length, and compares the value as it is. An [embedded Broker](../glossary.md) holds no pre-provisioned static key: it ignores one written into its persistence directory's configuration file and accepts pairing only with one-time pairing keys, while it initiates pairing with either kind of key the other side holds.
 
 ## Consequences
 

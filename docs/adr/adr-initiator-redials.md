@@ -20,7 +20,7 @@ At pairing the two roles are fixed: the side that initiates pairing is the diale
 
 ## Decision
 
-The side that initiates pairing is the dialer, responsible for establishing the link and establishing it again after a drop; the side that accepts pairing is the acceptor, which does not connect to the other side on its own and only waits for the dialer to connect in. The roles are fixed at pairing, and the same pair of Brokers fixes them again by the new initiator when it pairs again. When the acceptor receives a new connection from the same peer, it takes the new one and closes the old one.
+The side that initiates pairing is the dialer, responsible for establishing the link and establishing it again after a drop; the side that accepts pairing is the acceptor, which does not connect to the other side on its own and only waits for the dialer to connect in. The roles are fixed at pairing, and the same pair of Brokers fixes them again by the new initiator when it pairs again. When the acceptor receives a new connection from the same peer, it takes the new one and closes the old one. A dialer stops redialing an ephemeral peer when it removes that peer ([ADR-ephemeral-peer](adr-ephemeral-peer.md)).
 
 ## Consequences
 
@@ -31,7 +31,7 @@ A peer pair has only one link, and the two ends do not need a rule to choose bet
 - When the acceptor changes its address after the link drops and before it is re-established, and the dialer does not get the new address from a broker card, the dialer cannot reach it, the link cannot recover on its own and the pair has to pair again. When the acceptor's address changes, the link usually drops before the next enumeration of local addresses, so the new address is not told in time; an acceptor whose address changes has to configure its advertised address by domain name to avoid this.
 - The roles are fixed at pairing. When the side with the stable address is the dialer and the other side moves, the pair has to pair again to swap roles.
 - While the link is down, a message the acceptor sends can only wait within its send budget for the dialer to connect in.
-- When the dialer unpairs, the acceptor is not notified and still lists the other side as a peer, until the acceptor's user unpairs too.
+- When the dialer unpairs, the acceptor is not notified and still lists the other side as a peer, until the acceptor's user unpairs too, unless the dialer is an ephemeral peer, which the acceptor removes once its link has been down for longer than `link.reconnect_grace` ([ADR-ephemeral-peer](adr-ephemeral-peer.md)).
 - When the last step of the pairing handshake is lost, or two Brokers initiate pairing with each other at once using each other's keys, both may take themselves to be the dialer, the link cannot be established because the roles disagree, and the pair has to pair again.
 
 ## Invalidation Conditions

@@ -4,17 +4,17 @@
 
 While working in a session, the user needs to view and adjust a [Broker](../../glossary.md)'s configuration without leaving the session to edit files. Some configuration options affect security. Who can read and who can change them should agree with the operating system's permission on the configuration file, and operating through tools is only a convenience; what was changed must also be findable afterward.
 
-A Broker has two deployment forms. In production deployment an administrator runs it as a system service, and one Broker serves several accounts on the host; for personal use it runs under an ordinary account and serves only that account; after the user installs it as a service once, it starts at login and keeps running, without needing a manual start each time. Several Brokers on one host must not interfere with each other, and one account should not have two Brokers at once.
+A Broker has three deployment forms. In production deployment an administrator runs it as a system service, and one Broker serves several accounts on the host; for personal use it runs under an ordinary account and serves only that account; after the user installs it as a service once, it starts at login and keeps running, without needing a manual start each time. Several Brokers on one host must not interfere with each other, and one account should not have two system or user Brokers at once. A session that can use neither runs an embedded Broker, specified in [Embedded Broker](prd-embedded-broker.md).
 
 ## Scope
 
-This document covers the two deployment forms of a Broker and the service scope of each, a Broker's installation, startup, continuous running and uninstallation, degraded run, going offline and online, how the listen address and advertised addresses are determined, reading and modifying configuration and its permissions, the audit log, viewing status on the host, and the configuration of [relays](../../glossary.md) together with their [relay API keys](../../glossary.md). It also covers the relay service, a [peers service](../../glossary.md): installing and controlling it through `peers service` at system or user level, and uninstalling it together with the Broker service. Uninstallation covers an account's [chat sessions](../../glossary.md) as part of that account's peers data directory. It further covers which Broker a terminal command acts on, which level a service-management command and `peers service run` act on, the start command in a service definition, what `peers service status` shows about a peers service, and what the commands that change a peers service's state report.
+This document covers the system and user deployment forms of a Broker and the service scope of each, a Broker's installation, startup, continuous running and uninstallation, degraded run, going offline and online, how the listen address and advertised addresses are determined, reading and modifying configuration and its permissions, the audit log, viewing status on the host, and the configuration of [relays](../../glossary.md) together with their [relay API keys](../../glossary.md). It also covers the relay service, a [peers service](../../glossary.md): installing and controlling it through `peers service` at system or user level, and uninstalling it together with the Broker service. Uninstallation covers an account's [chat sessions](../../glossary.md) as part of that account's peers data directory. It further covers which Broker a terminal command acts on, which level a service-management command and `peers service run` act on, the start command in a service definition, what `peers service status` shows about a peers service, and what the commands that change a peers service's state report.
 
 ### Out of Scope
 
 - A second confirmation independent of Claude Code's permission mechanism. Whether a tool call needs user confirmation is decided by the Claude Code permission settings of its session; this is independent of the file-permission precondition this document specifies, and the call runs only when both are satisfied.
 - An administrator list or roles set up outside file permissions.
-- Running several Broker instances under one account.
+- Running several system or user Broker instances under one account.
 - Automatically switching to another address or port when the listen address is occupied.
 - A peer reading or modifying this Broker's configuration.
 - Distributed tracing and metrics export.
@@ -28,7 +28,7 @@ In this document, account means an operating-system account.
 
 | Actor | Authority |
 |---|---|
-| agent | Listing agents, listing topics, joining and leaving topics and sending messages require no permission on the configuration file. Reading configuration requires the owning account to have read permission on the Broker's configuration file; modifying configuration, generating pairing keys, initiating pairing and unpairing require write permission. |
+| agent | Listing agents, listing topics, joining and leaving topics and sending messages require no permission on the configuration file. Reading configuration requires the owning account to have read permission on the Broker's configuration file; modifying configuration, generating pairing keys, initiating pairing and unpairing require write permission. An embedded Broker requires none of these permissions (`REQ-embedded-broker-009`). |
 | User | Through Claude Code's permission settings, decides which tool calls need confirmation. For a user Broker under their own account, can directly edit the configuration file, view status and the audit log in the local terminal, install it as a service (started immediately after installation and starting at login), or start it manually in the terminal. |
 | Administrator | Installs and starts the system Broker, and by file permission decides which accounts may use it and which accounts may read or modify its configuration. |
 | Relay administrator | Defined in [Relay](prd-relay.md). On the relay host, installs, starts, stops, restarts and removes the relay service through `peers service`, at its own user level or, with sudo, at system level, and views its status. |
@@ -101,7 +101,7 @@ The audit log MUST NOT record pairing key values or message bodies.
 
 ### REQ-broker-config-009
 
-A user whose account has read permission on the Broker's configuration file MUST be able to view that Broker's audit log in the local terminal.
+A user whose account has read permission on the configuration file of a system or user Broker MUST be able to view that Broker's audit log in the local terminal.
 
 - **Acceptance**: Run the command to view the audit log in the terminal as an account with read permission and the output contains all audit records produced earlier; run it as an account without read permission and get an insufficient permission error.
 - **Status**: Implemented
@@ -125,7 +125,7 @@ A Broker MUST output its runtime log in a structured format.
 
 ### REQ-broker-config-038
 
-The MCP server process MUST NOT start any Broker. When a session finds no available Broker following the order of `REQ-broker-config-026`, a tool call MUST return an error stating how to start a Broker; when the Broker starts afterward, the session can use it without reconnecting the MCP service.
+The MCP server process MUST NOT start a system or user Broker, and starts an embedded Broker only when its configuration selects one (`REQ-embedded-broker-001`). When a session that has not selected an embedded Broker finds no available Broker following the order of `REQ-broker-config-026`, a tool call MUST return an error stating how to start a Broker; when the Broker starts afterward, the session can use it without reconnecting the MCP service.
 
 - **Acceptance**: Start a session with the tools enabled on a host with no Broker process; the error a tool call returns states that the service can be installed or the Broker started in the terminal, and no Broker process appears on the host; then start this account's Broker in the terminal, and without reconnecting the MCP service in Claude Code, the next agent listing succeeds.
 - **Status**: Implemented
@@ -133,7 +133,7 @@ The MCP server process MUST NOT start any Broker. When a session finds no availa
 
 ### REQ-broker-config-039
 
-A user MUST be able to perform every query and management operation of a Broker in the local terminal: view status, read the audit log, list Brokers, read configuration, modify configuration, set online and offline, generate one-time pairing keys, initiate pairing and unpair. A terminal command and the agent's corresponding operation follow the same permission rules, judged by the account running the command, and write the same audit records.
+A user MUST be able to perform every query and management operation of a system or user Broker in the local terminal: view status, read the audit log, list Brokers, read configuration, modify configuration, set online and offline, generate one-time pairing keys, initiate pairing and unpair. A terminal command and the agent's corresponding operation follow the same permission rules, judged by the account running the command, and write the same audit records. An embedded Broker is reached only through its session's tools (`REQ-embedded-broker-002`).
 
 - **Acceptance**: On a system Broker, an account without write permission on the configuration file generates a pairing key in a session and is refused; run the command to generate a pairing key in the terminal as the administrator and the output gives the key, the expiry time and the local advertised addresses, and another host initiates pairing in the terminal with this information and succeeds, and both sides listing Brokers in the terminal show the other as connected. Also as the administrator, read and modify one option in the terminal and unpair this peer, all succeeding, and the audit log records these operations and the accounts running them in order. Run the command to modify configuration as an account without write permission and it returns insufficient permission and gives the configuration file path.
 - **Status**: Implemented
@@ -165,7 +165,7 @@ A user MUST be able to install online from this project's GitHub official releas
 
 ### REQ-broker-config-013
 
-At most one Broker instance runs under one account. While an instance is running, starting another with any listen address or configuration MUST fail and state that an instance is already running.
+At most one system or user Broker instance runs under one account; [embedded Brokers](../../glossary.md) are not counted (`REQ-embedded-broker-013`). While an instance is running, starting another with any listen address or configuration MUST fail and state that an instance is already running.
 
 - **Acceptance**: On a host with no Broker process, run the command to start the Broker five times at once under the same account; only one Broker process under that account keeps running and the rest exit with an error stating that an instance is already running; then start five sessions with the tools enabled under that account, and all register with this Broker; then start a Broker manually under the same account with another listen address, and startup fails with an error stating that an instance is already running, and the existing Broker is unaffected.
 - **Status**: Implemented
@@ -197,7 +197,7 @@ When a session's MCP server process is incompatible with the version of the runn
 
 ### REQ-broker-config-017
 
-After the user directly modifies the Broker's configuration file, the Broker MUST adopt the valid new values without restarting, keep the original values for invalid options, and write one audit record for each option that adopted a new value; for a pre-provisioned static key, only that it changed is recorded, not the value. During a run where the listen address is given by a startup parameter, a change to the listen address option is not covered by this.
+After the user directly modifies the configuration file of a system or user Broker, the Broker MUST adopt the valid new values without restarting, keep the original values for invalid options, and write one audit record for each option that adopted a new value; for a pre-provisioned static key, only that it changed is recorded, not the value. During a run where the listen address is given by a startup parameter, a change to the listen address option is not covered by this. An embedded Broker watches no file; the configuration in its persistence directory is specified by `REQ-embedded-broker-015`.
 
 - **Acceptance**: While the Broker runs, change the alias to a new value in the configuration file; without restarting the Broker, reading configuration again gives the new value, and the audit log gains one record with the before and after values of this option; when the same modification changes the alias to a new value and another option to an invalid value, the alias adopts the new value and the other option keeps its original value. When running with the startup parameter specifying listen `:17444`, modify both the listen address and the alias in the configuration file: the Broker still listens on port 17444, and the audit log gains only the record for the alias.
 - **Status**: Implemented
@@ -229,7 +229,7 @@ A system Broker MUST refuse to register as an agent a session that does not belo
 
 ### REQ-broker-config-021
 
-Modifying configuration, setting online and offline, generating pairing keys, initiating pairing and unpairing can be performed only when the caller's account has write permission on the Broker's configuration file; without write permission it MUST return insufficient permission and change no state.
+On a system or user Broker, modifying configuration, setting online and offline, generating pairing keys, initiating pairing and unpairing can be performed only when the caller's account has write permission on the Broker's configuration file; without write permission it MUST return insufficient permission and change no state. An embedded Broker checks no permission (`REQ-embedded-broker-009`).
 
 - **Acceptance**: On a system Broker, an account without write permission on the configuration file calls these operations in turn, each returns insufficient permission, and the configuration, peers and valid pairing keys are unchanged; after the administrator grants write permission on the configuration file to the group the account belongs to, the same calls all succeed.
 - **Status**: Implemented
@@ -237,7 +237,7 @@ Modifying configuration, setting online and offline, generating pairing keys, in
 
 ### REQ-broker-config-022
 
-Reading configuration can return configuration content only when the caller's account has read permission on the Broker's configuration file; without read permission it MUST return insufficient permission.
+On a system or user Broker, reading configuration can return configuration content only when the caller's account has read permission on the Broker's configuration file; without read permission it MUST return insufficient permission. An embedded Broker checks no permission (`REQ-embedded-broker-009`).
 
 - **Acceptance**: On a system Broker, an account without read permission on the configuration file reads configuration, it returns insufficient permission and the result contains no option value; an account with read permission reads it and it returns the current configuration.
 - **Status**: Implemented
@@ -269,7 +269,7 @@ Starting a Broker MUST allow specifying the listen address, replacing the value 
 
 ### REQ-broker-config-026
 
-When a session has not yet selected a Broker and several Brokers are available, the MCP server process MUST pick the first available in this order: a running user Broker under this account; a system Broker this account is permitted to use.
+When a session whose configuration does not select an embedded Broker has not yet selected a Broker and several Brokers are available, the MCP server process MUST pick the first available in this order: a running user Broker under this account; a system Broker this account is permitted to use.
 
 - **Acceptance**: The host runs both a system Broker and account A's user Broker; the system Broker listens on `:17443` and A's user Broker on `:17444`. A's session registers with A's user Broker; after A's user Broker stops, a newly opened session registers with the system Broker; an account B without a user Broker has its session register with the system Broker. Setting an old removed variable `AGENT_PEER_SOCKET` in the session's environment does not affect the choice.
 - **Status**: Implemented
@@ -285,7 +285,7 @@ A system Broker's administrator MUST be able to limit by file permission which a
 
 ### REQ-broker-config-028
 
-Without configuration, a Broker MUST listen on port 17443 on every local address, including IPv6 addresses when IPv6 is enabled; when the listen address is configured empty it does not listen.
+Without configuration, a system or user Broker MUST listen on port 17443 on every local address, including IPv6 addresses when IPv6 is enabled; when the listen address is configured empty it does not listen. An embedded Broker listens on no address (`REQ-embedded-broker-003`).
 
 - **Acceptance**: On a host with IPv6 enabled, start a Broker with the default configuration, and another host can reach its port 17443 over both the host's IPv4 and IPv6 addresses; after configuring the listen address empty and restarting, it listens on no port and can still connect out to peers it paired with.
 - **Status**: Implemented
@@ -445,7 +445,7 @@ When the directory of its level's configuration file does not exist, `peers serv
 
 ### REQ-broker-config-133
 
-A tool, and `peers config set`, MUST NOT be able to add or remove a relay entry or change any item of one. Such a call MUST fail, naming for an existing entry `peers config relay change <name>` and `peers config relay remove <name>`, for a name with no entry `peers config relay add <name>`, and the configuration file, and MUST change neither the file nor the relays the Broker uses. Reading configuration through a tool MUST give each entry's name, address, self-signed trust setting and registration setting, and of its relay API key only whether it is set.
+A tool, and `peers config set`, MUST NOT be able to add or remove a relay entry or change any item of one. Such a call MUST fail, naming for an existing entry `peers config relay change <name>` and `peers config relay remove <name>`, for a name with no entry `peers config relay add <name>`, and the configuration file, and MUST change neither the file nor the relays the Broker uses. On an embedded Broker such a call fails as `REQ-embedded-broker-019` specifies. Reading configuration through a tool MUST give each entry's name, address, self-signed trust setting and registration setting, and of its relay API key only whether it is set.
 
 - **Acceptance**: With relay R configured, `set_config` in a session and `peers config set` each change R's address, set R's self-signed trust setting to true, set R's registration setting to false, add an entry S and remove R: each call fails, the calls on R naming `peers config relay change R`, `peers config relay remove R` and the configuration file, the call on S naming `peers config relay add S` and the configuration file; the configuration file is unchanged, and the `relays` item of `list_brokers` lists R with its state unchanged. `get_config` gives R's name, address, self-signed trust setting and registration setting, and states that its key is set.
 - **Status**: Implemented
@@ -645,7 +645,7 @@ When the precheck before registration finds the listen address occupied, `peers 
 
 ### REQ-broker-config-065
 
-A Broker's offline state MUST be saved in configuration, and after a Broker restart it keeps the state from before the restart.
+A system or user Broker's offline state MUST be saved in configuration, and after a Broker restart it keeps the state from before the restart. An embedded Broker is covered by `REQ-embedded-broker-022` instead.
 
 - **Acceptance**: Set the Broker offline and restart it; `peers service status` still reports offline, and a peer's send to its agents is still refused; change `broker.offline` to `false` in the configuration file without restarting, and the peer's send succeeds, and the audit log gains one record of this option's change.
 - **Status**: Implemented
@@ -717,7 +717,7 @@ The direct probe interval, at which the dialer of a [relayed link](../../glossar
 
 ### REQ-broker-config-075
 
-A relay API key MUST be settable only by editing the configuration file or through the terminal commands that add and change a relay entry (`REQ-broker-config-134`). Setting, changing or deleting it through a tool or through `peers config set` MUST fail with an error stating where it can be set, and MUST change neither the file nor the key the Broker uses.
+On a system or user Broker, a relay API key MUST be settable only by editing the configuration file or through the terminal commands that add and change a relay entry (`REQ-broker-config-134`), and setting, changing or deleting it through a tool or through `peers config set` MUST fail with an error stating where it can be set, and MUST change neither the file nor the key the Broker uses. An embedded Broker takes its relay entries and their relay API keys as `REQ-embedded-broker-006` specifies: with `--relay` options, the relay entries come only from those options and their relay API keys only from the environment variables of its MCP server process; with a persistence directory and no `--relay` option, the relay entries and their relay API keys come from the configuration stored in that directory. A tool call that sets, changes or deletes an embedded Broker's relay API key fails as `REQ-embedded-broker-019` specifies.
 
 - **Acceptance**: An account with write permission on the configuration file sets, changes and deletes a relay API key of entry R through `set_config` in a session and through `peers config set`: each attempt returns an error naming `peers config relay change R` and the configuration file, and the configuration file content and the key the Broker authenticates with are unchanged.
 - **Status**: Implemented
@@ -1109,11 +1109,11 @@ A system Broker MUST decide whether a caller's account may read or write the Bro
 
 ## Data Requirements
 
-A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and is not deleted by the system. A relay API key is stored in the Broker's configuration file, and any account that can read the configuration file can read it.
+A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and is not deleted by the system. A relay API key is stored in the Broker's configuration file, and any account that can read the configuration file can read it. An embedded Broker without a persistence directory keeps its configuration, relay API keys included, only in memory and writes its audit records to its run log; one with a persistence directory keeps them in that directory, readable only by the account running the session (`REQ-embedded-broker-010`, `REQ-embedded-broker-015`). An embedded Broker decides no permission by these files (`REQ-embedded-broker-009`).
 
 An account's peers data directory is `~/.peers` in that account's home directory. It holds the data of that account's user-level peers services and, under `~/.peers/chat/`, its chat sessions, whether or not the account has a user-level installation.
 
-Each Broker instance has its own configuration and audit log, and several Brokers on the same host share neither. The relay service of a level has its own configuration file, users and keys file and data directory, apart from the Broker's (`REQ-broker-config-090`); the admin group grants no permission on the relay's files (`REQ-relay-062`). A Broker's offline state is saved in the configuration file; what data uninstallation removes is specified by `REQ-broker-config-051` through `REQ-broker-config-054`, `REQ-broker-config-092`, `REQ-broker-config-093`, `REQ-broker-config-125`, `REQ-broker-config-127` and `REQ-broker-config-128`.
+Each Broker instance has its own configuration and audit records, and several Brokers on the same host share neither. The relay service of a level has its own configuration file, users and keys file and data directory, apart from the Broker's (`REQ-broker-config-090`); the admin group grants no permission on the relay's files (`REQ-relay-062`). A system or user Broker's offline state is saved in the configuration file, and an embedded Broker's as `REQ-embedded-broker-022` specifies; what data uninstallation removes is specified by `REQ-broker-config-051` through `REQ-broker-config-054`, `REQ-broker-config-092`, `REQ-broker-config-093`, `REQ-broker-config-125`, `REQ-broker-config-127` and `REQ-broker-config-128`.
 
 ## External Interface Requirements
 

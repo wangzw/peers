@@ -10,7 +10,7 @@ In this form, one account on the host can do three kinds of things to other acco
 - Impersonation: another account registers an agent with the same name as the owning account's, and the receiver sees a signature identical to the owning account's agent.
 - Identifier collision: the disambiguator is a prefix of the agent ID, at least 6 digits, and the agent ID is a SHA-256 over an input the registering account chooses: an inbox socket path it owns, or its uid with a stable identifier string of its choice ([ADR-agent-identity-from-stable-identifier](adr-agent-identity-from-stable-identifier.md)). With about 2^24 offline computations an account can make the 6-digit identifier equal the victim's, and after the victim leaves the old address uniquely matches the attacker.
 
-A user Broker serves one account, so none of these cases exists.
+A user Broker serves one account and an embedded Broker serves one session, so none of these cases exists.
 
 A unique address always carries the disambiguator, so ownership governs only the display address, the sender field and a target given without a disambiguator. [ADR-agent-identity-from-stable-identifier](adr-agent-identity-from-stable-identifier.md) requires a Claude Code agent's disambiguator to equal the identifier Claude Code shows for the session in its session list, and this decision does not overturn it.
 
@@ -49,7 +49,7 @@ Adopt name ownership by account for display addresses, sender fields and targets
 - When the name does not fit and the name part of the address must be shortened, the disambiguator is fixed to the first 12 digits of the agent identifier. When an address with a disambiguator is parsed, a shortened name matches only under this full identifier and only when the name in the address equals the name obtained by rendering the agent's display address or sender field at some legal alias length (1 to 24 bytes); the alias length is chosen by whoever rendered the address, so it is not required to equal the rendering under the local current view. An identifier shorter than 12 digits matches only an exactly identical name or the name-owning account's agent, and cannot use shortening to bypass ownership.
 - An address without a disambiguator resolves among the owning account's agents under the current rules. When the owning account has no visible same-named agent but another account has a visible same-named agent, return `not_found` with text saying the name belongs to another account, without giving the other account's agent address.
 - When no agent holds a name, it is released 7 days after the last holder leaves or renames; a held name is not released.
-- The owner table is persisted in `name-owners.json` in the data directory, at most 1024 entries per account, with every uid that has no account entry sharing one quota, and at most 65536 entries in all; when it overflows, the oldest unheld entries are evicted first.
+- The owner table is persisted in `name-owners.json` in the data directory, at most 1024 entries per account, with every uid that has no account entry sharing one quota, and at most 65536 entries in all; when it overflows, the oldest unheld entries are evicted first; an embedded Broker without a persistence directory keeps the table in memory only.
 - Each item of `list_agents` shows the account name of the registering account, for display only, and it takes no part in addressing or resolution.
 
 ## Consequences

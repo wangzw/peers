@@ -331,7 +331,7 @@ An account without write permission on the relay's users and keys file MUST NOT 
 
 ### REQ-relay-043
 
-A Broker's rendezvous id at a relay MUST stay the same across Broker restarts.
+A Broker's rendezvous id at a relay MUST stay the same across Broker restarts that keep its fingerprint.
 
 - **Acceptance**: A Broker configured with two relays shows a relay address at each. After the Broker restarts, both relay addresses are unchanged.
 - **Status**: Implemented
@@ -691,7 +691,7 @@ A relay MUST require `relay.address` and report it, in canonical form, to every 
 
 ### REQ-relay-110
 
-Where a person writes a relay's address, in `relays.<name>.address` of a Broker's configuration, in `--address` of `peers config relay add` and `peers config relay change`, and in the relay's `relay.address`, the port MAY be left out, and a missing port MUST mean port 443; an IPv6 address MUST be written in brackets, with or without a port. An address written without a port and the same address with port 443 MUST name the same relay, and the rendezvous id, the relay address in the advertised address list, in a card and in a one-time pairing key, the canonical address the relay reports, and the address that `peers config relay add` and `change` write to the configuration file MUST carry the port, 443 included, exactly as for the address written with `:443`.
+Where a person writes a relay's address, in `relays.<name>.address` of a Broker's configuration, in `--address` of `peers config relay add` and `peers config relay change`, and in the relay's `relay.address`, the port MAY be left out, and a missing port MUST mean port 443; an IPv6 address MUST be written in brackets, with or without a port. An address written without a port and the same address with port 443 MUST name the same relay, and the rendezvous id, the relay address in the advertised address list, in a card and in a one-time pairing key, the canonical address the relay reports, and the address that `peers config relay add` and `change` write to the configuration file MUST carry the port, 443 included, exactly as for the address written with `:443`. The `--relay` option of an [embedded Broker](../../glossary.md) is covered by `REQ-embedded-broker-021`.
 
 - **Acceptance**: A system-level relay R has `relay.address` set to `127.0.0.1` and no `relay.listen`. On the same host, `peers config relay add r --address 127.0.0.1 --key-file - --trust-self-signed` writes `127.0.0.1:443` as the entry's address, the Broker registers at R, and its advertised addresses include `relay://127.0.0.1:443/<rendezvous id>`; `peers config relay change r --address 127.0.0.1:443` leaves that relay address unchanged. An entry whose address is `[::1]` loads as `[::1]:443`, and one whose address is `::1` is refused, naming `relays.<name>.address` and stating that an IPv6 address must be written in brackets.
 - **Status**: Implemented

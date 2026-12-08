@@ -267,7 +267,7 @@ The actor is the runtime, acting for one registration handle.
 
 | State | What it means | What is happening | Mental image |
 |---|---|---|---|
-| connecting | No registration is in effect and none is refused | Selecting or dialing the Broker, or waiting out the backoff, then opening a stream with the statement; the state carries the last reason: no Broker, Broker unavailable, version mismatch, or the Broker's `quota_exceeded` or `internal` refusal | A tenant knocking on the door at growing intervals |
+| connecting | No registration is in effect and none is refused | Selecting or dialing the Broker, or waiting out the backoff, then opening a stream with the statement; the state carries the last reason: no Broker, Broker unavailable, the failure of an embedded Broker's startup, version mismatch, or the Broker's `quota_exceeded` or `internal` refusal | A tenant knocking on the door at growing intervals |
 | waiting | The Broker runs with diagnostics only and holds the stream open | Waiting for `registration_complete` on the same stream | The office is closed for repairs; the tenant waits in the lobby |
 | registered | `registration_complete` arrived; the agent exists | Dispatching deliveries and their reports, sending name and status reports, restoring and changing topic membership | The tenant has the keys and the mailbox |
 | refused | The Broker rejected this statement as invalid or as another account's | Nothing until the adapter states another name or closes the handle | The application was turned down; it needs different papers |

@@ -6,7 +6,7 @@ Before the [Brokers](../../glossary.md) on two hosts communicate, each user need
 
 ## Scope
 
-This document covers a Broker's identity and alias, the generation and use of pairing keys, pairing, keeping and restoring links, and unpairing, including pairing and links through a [relay](../../glossary.md) as a Broker takes part in them. The relay itself is specified in [Relay](prd-relay.md).
+This document covers a Broker's identity and alias, the generation and use of pairing keys, pairing, keeping and restoring links, unpairing, and how a Broker keeps and removes an [ephemeral peer](../../glossary.md), including pairing and links through a [relay](../../glossary.md) as a Broker takes part in them. The relay itself is specified in [Relay](prd-relay.md).
 
 ### Out of Scope
 
@@ -20,14 +20,14 @@ This document covers a Broker's identity and alias, the generation and use of pa
 | Actor | Authority |
 |---|---|
 | User | Decides which Broker to pair with, hands the local Broker's address and pairing key to the other user through a channel outside the system, and approves operations an agent initiates through Claude Code's permission confirmation. |
-| agent | On the user's request, generates pairing keys, initiates pairing and unpairs. These operations require that the agent's account has write permission on the Broker's configuration file, as `REQ-broker-config-021` specifies. |
+| agent | On the user's request, generates pairing keys, initiates pairing and unpairs. These operations require that the agent's account has write permission on the Broker's configuration file, as `REQ-broker-config-021` specifies, except on an embedded Broker, which checks no permission (`REQ-embedded-broker-009`). |
 | Peer | After pairing, keeps a link with this Broker. |
 
 ## Functional Requirements
 
 ### REQ-broker-pairing-001
 
-Every Broker MUST have a fingerprint as its identity, and the fingerprint MUST stay the same after the Broker restarts, changes its alias or changes its listen address.
+Every Broker MUST have a fingerprint as its identity, and the fingerprint MUST stay the same after the Broker restarts, changes its alias or changes its listen address; an embedded Broker without a persistence directory has a new fingerprint each time it starts (`REQ-embedded-broker-011`).
 
 - **Acceptance**: Record the Broker's fingerprint, then restart it, change its alias and change its listen address in turn; each time the fingerprint read afterward is the same as at the start.
 - **Status**: Implemented
@@ -147,7 +147,7 @@ After pairing completes, re-establishing a link between the two peers MUST NOT r
 
 ### REQ-broker-pairing-017
 
-A pairing relationship MUST survive a Broker restart.
+A pairing relationship with a peer that is not an [ephemeral peer](../../glossary.md) MUST survive a Broker restart, except a restart of an embedded Broker without a persistence directory, which keeps no peer across starts (`REQ-embedded-broker-010`, `REQ-embedded-broker-011`).
 
 - **Acceptance**: After pairing, restart one of the Brokers; after the restart, its result of listing peers still contains the other.
 - **Status**: Implemented
@@ -155,7 +155,7 @@ A pairing relationship MUST survive a Broker restart.
 
 ### REQ-broker-pairing-018
 
-After the link between peers goes down, the dialer MUST keep trying to re-establish it without user action. While the peer is reconnecting (`REQ-broker-pairing-062`), the first attempt MUST follow the loss after only a random offset and each later wait MUST be `link.reconnect_min`; otherwise the wait MUST start at `link.reconnect_min`, grow up to `link.reconnect_max` and return to `link.reconnect_min` once the link is established. Every wait MUST carry a random offset. The addresses an attempt tries are specified by `REQ-relay-014`, the relays it does not dial through by `REQ-relay-034`, and attempts started at once by `REQ-broker-pairing-063` and `REQ-broker-pairing-064`; retrying stops only where `REQ-broker-pairing-035` stops it.
+After the link between peers goes down, the dialer MUST keep trying to re-establish it without user action. While the peer is reconnecting (`REQ-broker-pairing-062`), the first attempt MUST follow the loss after only a random offset and each later wait MUST be `link.reconnect_min`; otherwise the wait MUST start at `link.reconnect_min`, grow up to `link.reconnect_max` and return to `link.reconnect_min` once the link is established. Every wait MUST carry a random offset. The addresses an attempt tries are specified by `REQ-relay-014`, the relays it does not dial through by `REQ-relay-034`, and attempts started at once by `REQ-broker-pairing-063` and `REQ-broker-pairing-064`; retrying stops only where `REQ-broker-pairing-035` or `REQ-broker-pairing-067` stops it.
 
 - **Acceptance**: Keep `link.reconnect_min` at `1s` and `link.reconnect_max` at `1m`, and set `link.reconnect_grace` to 20 seconds. Cut the direct path between the two hosts and keep it cut: the first attempt after the link goes down starts within 1 second; during the first 20 seconds every later wait between the dialer's attempts lies between 1 and 1.5 seconds; after that the waits grow, and they reach and then stay between 1 and 1.5 minutes. Restore the path at an arbitrary moment within the first 20 seconds: both sides show connected within `link.dial_timeout` plus 3 seconds of the restore, with no user action. Cut the path again and restore it after the waits reached `link.reconnect_max`: both sides show connected within 100 seconds of the restore, with no user action. Two dialers whose links are cut at the same moment do not make their attempts at the same instants.
 - **Status**: Implemented
@@ -275,7 +275,7 @@ After the acceptor's advertised address list changes while the link is up, the d
 
 ### REQ-broker-pairing-035
 
-A dialer unpaired by its peer MUST, after the peer rejects an attempt to re-establish the link, stop re-establishing the link and, when listing Brokers, mark that the peer has unpaired. The peer's record is kept until this side unpairs or pairs again.
+A dialer unpaired by its peer MUST, after the peer rejects an attempt to re-establish the link, stop re-establishing the link and, when listing Brokers, mark that the peer has unpaired. The peer's record is kept until this side unpairs or pairs again, or, for an ephemeral peer, until it is removed as `REQ-broker-pairing-067` specifies.
 
 - **Acceptance**: B initiates pairing with A's address and pairing key. After A unpairs from B, B's next attempt to re-establish the link is rejected by A; within the next 10 minutes B initiates no further connection to A, and in B's result of listing Brokers the entry for A marks that the peer has unpaired, and A stays listed until B unpairs from A.
 - **Status**: Implemented
@@ -283,7 +283,7 @@ A dialer unpaired by its peer MUST, after the peer rejects an attempt to re-esta
 
 ### REQ-broker-pairing-036
 
-A Broker whose listen address is empty and that holds no [relay registration](../../glossary.md) MUST fail to generate a pairing key, and the error MUST require the user to obtain a pairing key from the other host's user through a channel other than peers and then use `connect_broker` to initiate pairing, and MUST NOT ask other agents for a pairing key.
+A Broker whose listen address is empty and that holds no [relay registration](../../glossary.md) MUST fail to generate a pairing key, and the error MUST require the user to obtain a pairing key from the other host's user through a channel other than peers and then use `connect_broker` to initiate pairing, and MUST NOT ask other agents for a pairing key. An embedded Broker, which never listens, is covered by `REQ-embedded-broker-018` instead.
 
 - **Acceptance**: Configure the listen address empty and have the Broker generate a one-time pairing key; the call returns an error requiring the user to obtain a pairing key from the other host's user through a channel other than peers and then use `connect_broker` to initiate pairing, and states that other agents must not be asked for a pairing key; afterward initiating pairing with it using any string does not succeed.
 - **Status**: Implemented
@@ -505,9 +505,33 @@ When a Broker that listens has no directly reachable direct address, the result 
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_pairing_test.go` `TestRelayAddressFirstInPrompt`; the order for each kind of direct address, and the unchanged order when a direct address is directly reachable, when no relay address is shown and when the Broker does not listen, are covered by `TestREQBrokerPairing065_RelayAddressesFirstWithoutReachableDirect` in `internal/pairing/pairkey_test.go`
 
+### REQ-broker-pairing-066
+
+A Broker MUST keep a peer that paired as an [ephemeral peer](../../glossary.md) only in memory, whichever side initiated the pairing.
+
+- **Acceptance**: Broker A pairs with ephemeral peer E, which initiates, with ephemeral peer G, which accepts through a relay, and with peer F, which is not ephemeral. Restart A: A's list of peers contains F and neither E nor G, and E's attempts to re-establish its link are refused as from a Broker A has not paired with.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-067
+
+A Broker MUST remove an ephemeral peer whose link has been down for longer than `link.reconnect_grace`, and, when it is that peer's dialer, MUST stop dialing it.
+
+- **Acceptance**: A is the acceptor of ephemeral peer E and the dialer of ephemeral peer G through relay R. Interrupt E's link for less than `link.reconnect_grace`: A still lists E once the link returns. Stop E's and G's processes: once `link.reconnect_grace` has passed, A's `list_brokers` lists neither, and R receives no further dial from A to G's relay address.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-068
+
+`list_brokers` and `peers broker list` MUST show for each peer whether it is an ephemeral peer.
+
+- **Acceptance**: Broker A is paired with ephemeral peer E and with peer F, which is not ephemeral: both listings mark E as ephemeral and F as not ephemeral.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
-The Broker's identity key, peers' fingerprints and aliases, this side's role in each peer pair, and the advertised addresses of peers this side paired with are stored on the local disk and readable only by the account running the Broker. One-time pairing keys are kept only in memory. A pre-provisioned static key is stored in the Broker's configuration file, and any account that can read the configuration file can read it.
+The Broker's identity key, peers' fingerprints and aliases, this side's role in each peer pair, and the advertised addresses of peers this side paired with are stored on the local disk and readable only by the account running the Broker; an embedded Broker without a persistence directory keeps all of them only in memory (`REQ-embedded-broker-010`), and an ephemeral peer is kept only in memory (`REQ-broker-pairing-066`). One-time pairing keys are kept only in memory. A pre-provisioned static key is stored in the Broker's configuration file, and any account that can read the configuration file can read it.
 
 ## Assumptions and Dependencies
 
@@ -519,4 +543,4 @@ The Broker's identity key, peers' fingerprints and aliases, this side's role in 
 - When the acceptor changes its address after the link goes down and before it is re-established, and the dialer has not learned the new address from a card, the dialer cannot reach it, and the remedy is to pair again.
 - Pairing with a Broker means trusting its statements about the names and topic memberships of agents under it. The system does not verify facts on the peer host.
 - Other processes under the account running the Broker can read the data the Broker keeps on disk.
-- When the dialer unpairs, it only closes the link; the acceptor is not notified and sees only that the peer is not connected, and the record is kept; the acceptor's user removes this record themselves.
+- When the dialer unpairs, it only closes the link; the acceptor is not notified and sees only that the peer is not connected, and the record is kept; the acceptor's user removes this record themselves, unless the dialer is an ephemeral peer, which the acceptor removes as `REQ-broker-pairing-067` specifies.

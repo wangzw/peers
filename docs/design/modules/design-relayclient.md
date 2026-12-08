@@ -51,7 +51,10 @@ type Options struct {
     Version      string               // User-Agent version; empty means peers/dev
     OnRegistered func(relay string)   // called with the entry's address each time a record becomes live
     OnAttemptWait func(when time.Time) // called with the time of each registration attempt as it starts, on its own goroutine; never for a probe or registration-off wait
+    EntrySource  EntrySource          // where the entries come from, which decides the remedy the texts name; the zero value is EntryFromConfigFile
 }
+
+type EntrySource uint8 // EntryFromConfigFile, EntryFromStartupOption
 
 type Identity interface {
     PublicKey() []byte          // the Ed25519 identity public key
@@ -561,6 +564,17 @@ Every `<host:port>`, `<canonical>` and `<entry address>` in these texts is writt
 | stopped after a key refusal | `relay rejected the API key: relay <name> (<host:port>): <the refusal's sentence>; this relay is not used until its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts` |
 | stopped after a supersession | `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts` |
 
+`Options.EntrySource` says where the entries come from, which decides the remedy a text names: `EntryFromConfigFile`, the zero value, for the system Broker and a user Broker, whose texts are those above, and `EntryFromStartupOption` for an [embedded Broker](../../glossary.md), whose entries come from the `--relay` options of its session's MCP server configuration or, with a persistence directory and no `--relay` option, from `P/config.yaml`, and change only when the session restarts ([broker](design-broker.md)). An embedded Broker's entries carry `EntryFromStartupOption` wherever they were read from, because no tool or command changes a stored entry and a `--relay` option replaces them all. With `EntryFromStartupOption` the texts below replace the ones of the same case and name no `peers config relay` command and no configuration file, and each text that names a `--relay` option ends by stating that a `--relay` option replaces every relay entry stored in the session's persistence directory; every other text is the same:
+
+| Case | Text with `EntryFromStartupOption` |
+|---|---|
+| Self-signed leaf, control off | `the relay presents a self-signed certificate; if this relay is yours, add trust_self_signed=true to its --relay option in the session's MCP server configuration and restart the session; a --relay option replaces every relay entry stored in the session's persistence directory` |
+| No entry | `no API key for the relay named in the address: <host:port> has no --relay option in the session's MCP server configuration; add one, with its key in its PEERS_RELAY_API_KEY_<NAME> variable, and restart the session; a --relay option replaces every relay entry stored in the session's persistence directory` |
+| No entry, another spelling | `no API key for the relay named in the address: <host:port> has no --relay option in the session's MCP server configuration; the relay of entry <name> (<entry address>) states that its address is <host:port>, and the addresses must match; a --relay option replaces every relay entry stored in the session's persistence directory` |
+| stopped after a key refusal | `relay rejected the API key: relay <name> (<host:port>): <the refusal's sentence>; this relay is not used until the session restarts with a --relay option for it and a new key in <variable>; a --relay option replaces every relay entry stored in the session's persistence directory`, `<variable>` being the entry's `PEERS_RELAY_API_KEY_<NAME>` |
+| stopped after a supersession | `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when the session restarts` |
+| `registration failed` detail of a registration stop | `the relay states that its address is <canonical>; relay entry <name> names it <address>, and the two must match; check that <canonical> is the relay you intend, and only then change the address in its --relay option and restart the session; a --relay option replaces every relay entry stored in the session's persistence directory` |
+
 The limit names mapped from the wire `limit` are `registrations`, `relayed connections`, `attempts per minute`, `pending dials to one relay user`, `share of one relay user's relayed connections`, `control-plane connections`, `traffic quota` for `quota`, `relayed connections` for `max_relayed_connections` and `connections` for `max_connections`; `dial_rate_limited` is named `dials to this target per minute`. `Error.LimitName` returns this name, and an unknown value has none and is left out of the text; `Limit` keeps the wire value. The value is the one `GET /me` reported for that limit, left out when it reports none or has not answered. The share of another relay user's connections is always shown without a value.
 
 The detail shown with a relay state:
@@ -592,3 +606,4 @@ The client keeps one mutex for the record map, and each record keeps its own sta
 | Data connection | Implemented | `internal/relayclient/dataconn.go` |
 | HTTP clients and value checks | Implemented | `internal/relayclient/transport.go`, `internal/relayclient/values.go` |
 | Verifying the relay's certificate | Implemented | `internal/relayclient/verify.go` |
+| Remedy texts for entries from startup options (`EntrySource`) | Not implemented | — |

@@ -26,6 +26,7 @@ The procedure acts on exactly one level, the level of the account that runs it: 
 - It does not read or write any account's MCP registration (`REQ-update-026`).
 - It writes no audit record: neither the command nor a service records an update.
 - It does not update both levels in one run, a system package manager's installation, or a release that is not official.
+- It does not restart or find an [embedded Broker](../../glossary.md), which has no service definition and no local socket. It keeps running the binary it started with, and the next session that selects an embedded Broker starts the new binary ([ADR-broker-deployment-modes](../../adr/adr-broker-deployment-modes.md), `REQ-embedded-broker-020`, `REQ-update-003`).
 
 ## External Interface Contract
 
@@ -104,7 +105,7 @@ The Broker keeps the checker's result for `UpdateStatus` and `Status.available_v
 | `peers service status`, `peers service status --relay` | `Update: <available> available (running <current>); run [sudo ]peers update` |
 | First tool result of a session, once per available version ([mcpserver](design-mcpserver.md)) | ``peers <available> is available (this Broker runs <current>). To update, the user runs `[sudo ]peers update` in a terminal.`` |
 
-`sudo ` is written when the service is at the system level. Neither text names a tool (`REQ-update-003`).
+`sudo ` is written when the service is at the system level. An embedded Broker never reports the system level, so the hint a session shows with it names `peers update` without `sudo`. Neither text names a tool (`REQ-update-003`).
 
 ## Dependencies
 
@@ -271,7 +272,7 @@ Before step 8, `SIGINT`, `SIGTERM` and `SIGHUP` stop the command, the staged fil
 
 ### The Version Check
 
-The checker runs only in a release build. It waits 1 minute after start, checks, then checks every `update.check_interval` (default 24 hours, values below 1 hour invalid) while `update.check` is true (default true). A changed interval or switch takes effect from the next period; turning the check off clears the available version at once. A failed request or an unparsable reply is logged at Debug and keeps the previous result; nothing else in the process waits on the check. The result lives in memory only. The Broker reads both keys from its configuration file, the relay from the relay's configuration file, so each service's check is configured independently (`REQ-broker-config-091`, `REQ-update-033`, `REQ-update-034`).
+The checker runs only in a release build. It waits 1 minute after start, checks, then checks every `update.check_interval` (default 24 hours, values below 1 hour invalid) while `update.check` is true (default true). A changed interval or switch takes effect from the next period; turning the check off clears the available version at once. A failed request or an unparsable reply is logged at Debug and keeps the previous result; nothing else in the process waits on the check. The result lives in memory only. The Broker reads both keys from its configuration file, the relay from the relay's configuration file, so each service's check is configured independently (`REQ-broker-config-091`, `REQ-update-033`, `REQ-update-034`). An embedded Broker runs the same check, only in a release build, and reads both keys from the configuration its session's tools set (`set_config`) rather than from a file; its configuration is in memory unless a persistence directory is given ([config](design-config.md)), and a failed check affects nothing else. No startup option or environment variable sets either key: without a persistence directory every session starts with `update.check` true, so nothing set before a session starts prevents its first check, and `set_config update.check false` stops the checks that follow in that process; with a persistence directory the value is stored there and applies to the sessions started later with it (`REQ-embedded-broker-020`).
 
 ## Error and Failure Semantics
 
@@ -300,6 +301,7 @@ One update of a level runs at a time: the lock is an exclusive `flock` on the le
 | Release lookup and version comparison | Implemented | `internal/update/api.go` `Latest`, `internal/update/version.go` `Newer`, `IsReleaseVersion` |
 | Download, verification, staging and replacement | Implemented | `internal/update/apply.go` `Stage`, `Commit` |
 | Periodic version check | Implemented | `internal/update/checker.go` `Checker`, `NewChecker`, `internal/broker/updatecheck.go` `startUpdateChecks`, `internal/relay/versioncheck.go` `startVersionCheck` |
+| Version check and hint of an embedded Broker | Not implemented | — |
 | Hint texts naming `peers update` only | Partially implemented | `internal/mcpserver/termcmd/format.go` (`WriteStatus`), `internal/mcpserver/updatehint.go` `hintText` |
 | Question and `--yes` | Implemented | `cmd/peers/update_cmd.go`, `internal/update/run.go` |
 | Write permission check before any download | Implemented | `internal/update/run.go` (the identity step) |
