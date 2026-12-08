@@ -216,6 +216,130 @@ func TestOpenReadErrorFails(t *testing.T) {
 	}
 }
 
+// recordingFileOps records every file operation instead of touching the
+// filesystem. A read reports a missing file so a stray load would still record
+// the call.
+type recordingFileOps struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+var _ fileOps = (*recordingFileOps)(nil)
+
+func (o *recordingFileOps) record(call string) {
+	o.mu.Lock()
+	o.calls = append(o.calls, call)
+	o.mu.Unlock()
+}
+
+func (o *recordingFileOps) Calls() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.calls...)
+}
+
+func (o *recordingFileOps) WriteFile(path string, _ []byte, _ os.FileMode) error {
+	o.record("WriteFile " + path)
+	return nil
+}
+
+func (o *recordingFileOps) Rename(oldpath, newpath string) error {
+	o.record("Rename " + oldpath + " " + newpath)
+	return nil
+}
+
+func (o *recordingFileOps) SyncDir(dir string) error {
+	o.record("SyncDir " + dir)
+	return nil
+}
+
+func (o *recordingFileOps) ReadFile(path string) ([]byte, error) {
+	o.record("ReadFile " + path)
+	return nil, fs.ErrNotExist
+}
+
+func (o *recordingFileOps) Remove(path string) error {
+	o.record("Remove " + path)
+	return nil
+}
+
+// TestMemoryDirectoryNeverTouchesFiles checks that an empty data directory keeps
+// the directory only in memory: Open reads no file, issuing, accepting a peer's
+// record and Close write or remove none, and issued versions still rise.
+func TestMemoryDirectoryNeverTouchesFiles(t *testing.T) {
+	net := newFakeNet()
+	id := newTestIdentity(1)
+	self := id.Fingerprint()
+	peer := newTestIdentity(2).Fingerprint()
+	settings := newFakeSettings("")
+	ops := &recordingFileOps{}
+	logger, _ := newLogBuffer()
+
+	d, err := openWith(Deps{
+		Identity: id,
+		Peers:    newFakePeers(),
+		Links:    net.Endpoint(self),
+		Settings: settings,
+		Logger:   logger,
+	}, newFakeClock(dirTestNow()), ops)
+	if err != nil {
+		t.Fatalf("openWith: %v", err)
+	}
+	t.Cleanup(d.Close)
+
+	d.trackLinks()
+	net.Connect(self, peer)
+	net.Settle(t)
+
+	if calls := ops.Calls(); len(calls) != 0 {
+		t.Fatalf("Open called fileOps: %v", calls)
+	}
+	d.mu.RLock()
+	n := len(d.st.records)
+	d.mu.RUnlock()
+	if n != 0 {
+		t.Fatalf("started with %d records, want an empty directory", n)
+	}
+
+	settings.SetAlias("hostBefore")
+	if err := d.SetPublic(true); err != nil {
+		t.Fatalf("SetPublic(true): %v", err)
+	}
+	cardID := recordID{publisher: self, kind: recKindCard}
+	first, ok := scenarioHeld(d, cardID)
+	if !ok {
+		t.Fatal("SetPublic(true) issued no card")
+	}
+
+	settings.SetAlias("hostAfter")
+	d.Reissue()
+	second, ok := scenarioHeld(d, cardID)
+	if !ok {
+		t.Fatal("Reissue issued no card")
+	}
+	if second.version <= first.version {
+		t.Fatalf("the second card is version %d, want higher than %d", second.version, first.version)
+	}
+
+	peerRec := mustSignRecord(t, 2, recKindCard, "", 1, dirTestNow().Add(recordTTL), recTestCard("hostP"))
+	d.acceptBatch(peer, []*directorypb.Record{peerRec.wire()})
+	if _, ok := scenarioHeld(d, peerRec.id); !ok {
+		t.Fatal("the peer's record was not accepted")
+	}
+
+	d.Close()
+
+	if calls := ops.Calls(); len(calls) != 0 {
+		t.Fatalf("the memory-only directory called fileOps: %v", calls)
+	}
+	d.mu.RLock()
+	dirty := d.dirty
+	d.mu.RUnlock()
+	if dirty {
+		t.Fatal("dirty is still set after Close")
+	}
+}
+
 type zeroIdentity struct{}
 
 func (zeroIdentity) Fingerprint() Fingerprint { return Fingerprint{} }

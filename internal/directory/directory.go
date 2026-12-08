@@ -53,8 +53,10 @@ type Directory struct {
 	dataDir  string
 }
 
-// Open returns a Directory backed by deps, loading directory.json. It returns an
-// error when a dependency is missing, when the identity fingerprint is zero
+// Open returns a Directory backed by deps, loading directory.json when the
+// settings name a data directory. An empty data directory keeps the directory
+// only in memory: Open reads no file and no later flush writes one. It returns
+// an error when a dependency is missing, when the identity fingerprint is zero
 // (ErrNoIdentity), or when the data directory or the directory file cannot be
 // read; a directory file whose content does not parse or whose format is unknown
 // is logged and the Directory starts empty. It registers no frame handler and
@@ -98,13 +100,17 @@ func openWith(deps Deps, clk clock, ops fileOps) (*Directory, error) {
 		return nil, fmt.Errorf("cannot resolve the data directory: %w", err)
 	}
 
-	frs, highest, err := loadFile(ops, dataDir)
-	if err != nil {
-		if !errors.Is(err, errUnreadable) {
-			return nil, fmt.Errorf("cannot load the directory file: %w", err)
+	var frs []fileRecord
+	var highest uint64
+	if dataDir != "" {
+		frs, highest, err = loadFile(ops, dataDir)
+		if err != nil {
+			if !errors.Is(err, errUnreadable) {
+				return nil, fmt.Errorf("cannot load the directory file: %w", err)
+			}
+			logger.Error("directory file cannot be parsed; starting with an empty directory", "error", err)
+			frs, highest = nil, 0
 		}
-		logger.Error("directory file cannot be parsed; starting with an empty directory", "error", err)
-		frs, highest = nil, 0
 	}
 
 	recs, dropped := fromFileRecords(frs)
@@ -287,6 +293,11 @@ func (d *Directory) persistIfDirty() {
 
 	d.mu.Lock()
 	if !d.dirty {
+		d.mu.Unlock()
+		return
+	}
+	if d.dataDir == "" {
+		d.dirty = false
 		d.mu.Unlock()
 		return
 	}
