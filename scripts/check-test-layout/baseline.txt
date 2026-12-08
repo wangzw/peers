@@ -217,13 +217,6 @@ internal/testkit/relaytest/oneshot_stream_test.go
 internal/testkit/relaytest/oneshot_test.go
 internal/testkit/relaytest/proto_test.go
 internal/testkit/relaytest/splice_test.go
-internal/update/api_default_test.go
-internal/update/api_errors_test.go
-internal/update/apply_errors_test.go
-internal/update/apply_https_test.go
-internal/update/postupdate_errors_test.go
-internal/update/run_failure_test.go
-internal/update/run_protocol_test.go
 pkg/relay/body_limit_test.go
 pkg/relay/control_conn_test.go
 pkg/relay/control_plane_behaviours_test.go
