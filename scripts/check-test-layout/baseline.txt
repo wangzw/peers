@@ -65,9 +65,6 @@ internal/relayclient/round2_test.go
 internal/relayclient/selfsigned_test.go
 internal/relayclient/sentences_test.go
 internal/relayclient/transport_purpose_test.go
-internal/testkit/fakesession/faithful_test.go
-internal/testkit/fakesession/lookup_test.go
-internal/testkit/fakesession/waitframe_test.go
 internal/testkit/relaytest/acceptance_test.go
 internal/testkit/relaytest/limit_update_test.go
 internal/testkit/relaytest/oneshot_stream_test.go

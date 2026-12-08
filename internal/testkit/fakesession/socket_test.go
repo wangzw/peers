@@ -1,54 +1,59 @@
 package fakesession
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-func frameLineWithSessionID(t *testing.T, msgID, fromName, body, sessionID string) string {
-	t.Helper()
-	line := userFrameLine(t, msgID, fromName, body)
-	if sessionID == "" {
-		return line
-	}
-	var fields map[string]any
-	if err := json.Unmarshal([]byte(line), &fields); err != nil {
-		t.Fatalf("decoding frame: %v", err)
-	}
-	fields["session_id"] = sessionID
-	data, err := json.Marshal(fields)
+// TestSocketBinding checks that the generated socket is a 0600 socket in a 0700
+// directory.
+func TestSocketBinding(t *testing.T) {
+	f := New(t, Options{PID: 6400})
+
+	info, err := os.Stat(f.SocketPath())
 	if err != nil {
-		t.Fatalf("encoding frame: %v", err)
+		t.Fatalf("stat socket: %v", err)
 	}
-	return string(data)
+	if info.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("socket path mode = %v, want a socket", info.Mode())
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("socket permissions = %o, want 600", got)
+	}
+
+	dirInfo, err := os.Stat(filepath.Dir(f.SocketPath()))
+	if err != nil {
+		t.Fatalf("stat socket directory: %v", err)
+	}
+	if got := dirInfo.Mode().Perm(); got != 0o700 {
+		t.Errorf("socket directory permissions = %o, want 700", got)
+	}
 }
 
-// The fake records a frame before closing the connection, so once sendFrameLine
-// returns any recorded frame is already visible to Frames and WaitFrame.
-func sendFrameLine(t *testing.T, f *Fake, line string) {
-	t.Helper()
-	conn := dialFake(t, f)
-	writeAll(t, conn, line+"\n")
-	closeWrite(t, conn)
-	assertConnectionClosed(t, conn)
-}
+// TestRemoveSocket checks that RemoveSocket removes the socket, leaves the
+// record in place, and is idempotent.
+func TestRemoveSocket(t *testing.T) {
+	f := New(t, Options{PID: 7000})
+	path := f.SocketPath()
 
-func assertConnectionClosed(t *testing.T, conn *fakeConn) {
-	t.Helper()
-	if !conn.fake.waitClosedSince(conn.priorClose, eventTimeout) {
-		t.Fatal("the fake did not close the connection")
+	f.RemoveSocket()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("socket still present after RemoveSocket: %v", err)
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(eventTimeout)); err != nil {
-		t.Fatalf("setting read deadline: %v", err)
+	if _, err := net.Dial("unix", path); err == nil {
+		t.Fatal("dialing a removed socket succeeded")
 	}
-	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
-		t.Fatalf("reading after the frame = %v, want EOF", err)
+	if got := readRecord(t, f.RecordPath())["messagingSocketPath"]; got != path {
+		t.Errorf("messagingSocketPath = %v, want the original path %q", got, path)
 	}
+
+	f.RemoveSocket() // idempotent
 }
 
 // TestFrameSessionIDFiltering checks that frames with no session id or the
@@ -75,24 +80,6 @@ func TestFrameSessionIDFiltering(t *testing.T) {
 		if frames[i].MsgID != id {
 			t.Fatalf("frame %d msg id = %q, want %q", i+1, frames[i].MsgID, id)
 		}
-	}
-}
-
-// TestFrameWithMismatchedSessionIDIsDropped checks that a frame with a
-// mismatched session_id is neither recorded nor returned by WaitFrame.
-func TestFrameWithMismatchedSessionIDIsDropped(t *testing.T) {
-	f := New(t, Options{PID: 8002, SessionID: "current-session"})
-
-	conn := dialFake(t, f)
-	writeAll(t, conn, frameLineWithSessionID(t, "dropped", "sender", "hello", "other-session")+"\n")
-	closeWrite(t, conn)
-	assertConnectionClosed(t, conn)
-
-	if got := len(f.Frames()); got != 0 {
-		t.Fatalf("recorded %d frames, want 0", got)
-	}
-	if frame, ok := f.WaitFrame(20 * time.Millisecond); ok {
-		t.Fatalf("dropped frame surfaced from WaitFrame: %+v", frame)
 	}
 }
 
@@ -156,32 +143,5 @@ func TestNonJSONLineIsNotRecorded(t *testing.T) {
 	}
 	if frame, ok := f.WaitFrame(20 * time.Millisecond); ok {
 		t.Fatalf("non-frame line surfaced from WaitFrame: %+v", frame)
-	}
-}
-
-// TestWaitFrameReturnsFramesInOrder checks that repeated WaitFrame calls walk
-// the recorded frames in order.
-func TestWaitFrameReturnsFramesInOrder(t *testing.T) {
-	f := New(t, Options{PID: 8030})
-
-	sendFrameLine(t, f, userFrameLine(t, "first", "sender", "one"))
-	sendFrameLine(t, f, userFrameLine(t, "second", "sender", "two"))
-
-	first, ok := f.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatal("first frame not received")
-	}
-	if first.MsgID != "first" {
-		t.Fatalf("first frame msg id = %q, want first", first.MsgID)
-	}
-	second, ok := f.WaitFrame(eventTimeout)
-	if !ok {
-		t.Fatal("second frame not received")
-	}
-	if second.MsgID != "second" {
-		t.Fatalf("second frame msg id = %q, want second", second.MsgID)
-	}
-	if frame, ok := f.WaitFrame(20 * time.Millisecond); ok {
-		t.Fatalf("WaitFrame returned an extra frame: %+v", frame)
 	}
 }
