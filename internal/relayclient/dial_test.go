@@ -3,7 +3,10 @@ package relayclient
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -243,5 +246,544 @@ func TestDialCancelledContext(t *testing.T) {
 	cancel()
 	if _, err := c.Dial(ctx, r.Addr(), "id"); err == nil {
 		t.Fatal("Dial with a cancelled context returned no error")
+	}
+}
+
+// TestDialQuotaExhaustedSetsWaitUntilResetsAt checks that quota_exhausted waits
+// until resets_at (capped at ten minutes) and a second dial fails at once.
+func TestDialQuotaExhaustedSetsWaitUntilResetsAt(t *testing.T) {
+	t.Run("three minutes", func(t *testing.T) {
+		r := relaytest.New(t, relaytest.Options{})
+		c := dialerClient(t, r, "dialer")
+		resets := time.Now().Add(3 * time.Minute).UTC().Truncate(time.Second)
+		r.RefuseNext("/v2/dials", relayproto.ErrorBody{Error: relayproto.ErrorObject{
+			Code: relayproto.CodeQuotaExhausted, ResetsAt: &resets,
+		}})
+		_, err := c.Dial(context.Background(), r.Addr(), "id")
+		if e := asRelayError(t, err); e.Reason != QuotaExhausted {
+			t.Fatalf("reason = %v, want QuotaExhausted", e.Reason)
+		}
+		before := countRequests(r, "POST", "/v2/dials")
+		_, err = c.Dial(context.Background(), r.Addr(), "id")
+		if e := asRelayError(t, err); e.RetryAfter <= 0 {
+			t.Fatalf("second dial RetryAfter = %v, want a remaining wait", e.RetryAfter)
+		}
+		if got := countRequests(r, "POST", "/v2/dials"); got != before {
+			t.Fatalf("a dial request was sent during the quota wait")
+		}
+		if st := c.States()[0]; st.DialWaitUntil.IsZero() || st.DialWaitUntil.After(resets.Add(2*time.Second)) || st.DialWaitUntil.Before(resets.Add(-2*time.Second)) {
+			t.Fatalf("DialWaitUntil = %v, want about %v", st.DialWaitUntil, resets)
+		}
+	})
+	t.Run("capped at ten minutes", func(t *testing.T) {
+		r := relaytest.New(t, relaytest.Options{})
+		c := dialerClient(t, r, "dialer")
+		resets := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+		r.RefuseNext("/v2/dials", relayproto.ErrorBody{Error: relayproto.ErrorObject{
+			Code: relayproto.CodeQuotaExhausted, ResetsAt: &resets,
+		}})
+		_, err := c.Dial(context.Background(), r.Addr(), "id")
+		if e := asRelayError(t, err); e.Reason != QuotaExhausted {
+			t.Fatalf("reason = %v, want QuotaExhausted", e.Reason)
+		}
+		st := c.States()[0]
+		if st.DialWaitUntil.After(time.Now().Add(11 * time.Minute)) {
+			t.Fatalf("DialWaitUntil = %v, want the ten-minute cap", st.DialWaitUntil)
+		}
+	})
+}
+
+// TestDialTargetNotRegisteredChangesNothing checks that target_not_registered
+// sets no wait, so a later dial reaches the relay again.
+func TestDialTargetNotRegisteredChangesNothing(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	c := dialerClient(t, r, "dialer")
+	r.RefuseNext("/v2/dials", relayproto.ErrorBody{Error: relayproto.ErrorObject{Code: relayproto.CodeTargetNotRegistered}})
+	_, err := c.Dial(context.Background(), r.Addr(), "id")
+	if e := asRelayError(t, err); e.Reason != TargetNotRegistered {
+		t.Fatalf("reason = %v, want TargetNotRegistered", e.Reason)
+	}
+	before := countRequests(r, "POST", "/v2/dials")
+	_, _ = c.Dial(context.Background(), r.Addr(), "id")
+	if got := countRequests(r, "POST", "/v2/dials"); got != before+1 {
+		t.Fatalf("a later dial did not reach the relay: %d requests, want %d", got, before+1)
+	}
+}
+
+// TestDialStatedWaitOfADayIsCapped checks that a stated wait of one day is capped
+// at ten minutes.
+func TestDialStatedWaitOfADayIsCapped(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	c := dialerClient(t, r, "dialer")
+	retry := int64((24 * time.Hour) / time.Millisecond)
+	r.RefuseNext("/v2/dials", relayproto.ErrorBody{Error: relayproto.ErrorObject{
+		Code: relayproto.CodeUserLimit, Limit: relayproto.LimitRelayedConnections, RetryAfterMS: &retry,
+	}})
+	_, err := c.Dial(context.Background(), r.Addr(), "id")
+	e := asRelayError(t, err)
+	if e.Reason != UserLimit {
+		t.Fatalf("reason = %v, want UserLimit", e.Reason)
+	}
+	if e.RetryAfter != 10*time.Minute {
+		t.Fatalf("RetryAfter = %v, want the ten-minute cap", e.RetryAfter)
+	}
+	if st := c.States()[0]; st.DialWaitUntil.After(time.Now().Add(11 * time.Minute)) {
+		t.Fatalf("DialWaitUntil = %v, want the ten-minute cap", st.DialWaitUntil)
+	}
+}
+
+// TestDialRegistrationOffClearsFailureOnSuccess checks that a registration-off
+// entry shows its latest dial failure and clears it on a successful dial.
+func TestDialRegistrationOffClearsFailureOnSuccess(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	targetIdentity := relaytest.NewIdentity(t)
+	held := make(chan net.Conn, 1)
+	targetEntry := config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}
+	target := newAcceptClient(t, r, targetEntry, targetIdentity, func(c net.Conn) { held <- c }, nil)
+	registerOnce(t, target)
+	id, err := relayaddr.ID(r.Addr(), targetIdentity.Fingerprint())
+	if err != nil {
+		t.Fatalf("derive the rendezvous id: %v", err)
+	}
+	dialer := dialerClient(t, r, "dialer")
+
+	// A dial answer with no usable endpoint fails and is shown.
+	r.SetDialAnswerEndpoints(relayproto.Endpoint{Protocol: "unknown", URL: "wss://" + r.Addr() + relayproto.PathConnect})
+	if _, derr := dialer.Dial(context.Background(), r.Addr(), id); derr == nil {
+		t.Fatal("the failing dial returned no error")
+	}
+	waitFor(t, 3*time.Second, "the latest dial failure in the detail", func() bool {
+		st := dialer.States()
+		return len(st) == 1 && strings.Contains(st[0].Detail, "the latest dial through this relay failed")
+	})
+
+	// A successful dial clears it.
+	conn, derr := dialer.Dial(context.Background(), r.Addr(), id)
+	if derr != nil {
+		t.Fatalf("the successful Dial failed: %v", derr)
+	}
+	defer func() { _ = conn.Close() }()
+	select {
+	case targetConn := <-held:
+		defer func() { _ = targetConn.Close() }()
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnAccepted was not called for the successful dial")
+	}
+	waitFor(t, 3*time.Second, "the detail to be cleared", func() bool {
+		st := dialer.States()
+		return len(st) == 1 && st[0].Detail == ""
+	})
+}
+
+// TestDialCancelledWhileInFlight checks that cancelling the context while the
+// dial request is held ends the dial.
+func TestDialCancelledWhileInFlight(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	c := dialerClient(t, r, "dialer")
+	release := r.HoldNextDialAnswer()
+	t.Cleanup(release)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Dial(ctx, r.Addr(), "id")
+		done <- err
+	}()
+	waitFor(t, 3*time.Second, "the dial request in flight", func() bool { return countRequests(r, "POST", "/v2/dials") > 0 })
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Dial with a cancelled in-flight request returned no error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Dial did not return after its context was cancelled")
+	}
+	release()
+}
+
+// dialResult carries a Dial's outcome off the dialing goroutine.
+type dialResult struct {
+	conn net.Conn
+	err  error
+}
+
+// runHeldDial starts a Dial and waits until its request reaches held.
+func runHeldDial(t *testing.T, c *Client, r *relaytest.Relay, held *heldProbeTransport) <-chan dialResult {
+	t.Helper()
+	done := make(chan dialResult, 1)
+	go func() {
+		conn, err := c.Dial(context.Background(), r.Addr(), "dial-id")
+		done <- dialResult{conn: conn, err: err}
+	}()
+	select {
+	case <-held.entered:
+	case <-time.After(6 * time.Second):
+		t.Fatal("the dial did not reach the held transport")
+	}
+	return done
+}
+
+// heldDialTransport arms a held transport for POST /v2/dials, after the
+// watches that must see the connection it opens.
+func heldDialTransport(t *testing.T, rec *record) *heldProbeTransport {
+	t.Helper()
+	held := &heldProbeTransport{
+		base:    rec.http.request.Transport,
+		match:   func(req *http.Request) bool { return req.URL.Path == relayproto.PathDials },
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	rec.http.request.Transport = held
+	held.armed.Store(true)
+	return held
+}
+
+// waitCloseDone waits for a Close started by the test to return.
+func waitCloseDone(t *testing.T, done <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-done:
+	case <-time.After(6 * time.Second):
+		t.Fatalf("%s did not return", what)
+	}
+}
+
+// TestCloseClosesReplacedRecordDialPool checks that Close closes the connection
+// a dial opens through a record a Reconfigure replaced.
+func TestCloseClosesReplacedRecordDialPool(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a")}
+	c := clientWithRoots(t, entry, relaytest.NewIdentity(t), r.RootCAs(), 2*time.Second, nil)
+	rec := c.find(entry.Address)
+	if rec == nil {
+		t.Fatal("no record for the entry")
+	}
+	dialed := watchRequestDials(t, rec)
+	held := heldDialTransport(t, rec)
+	c.Start()
+	waitFor(t, 6*time.Second, "the record's first probe", func() bool {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		return rec.facts != nil
+	})
+	// Registered after the client, so this cleanup runs before Close; otherwise
+	// an early failure leaves the dial in flight and Close hangs.
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(held.release) }) }
+	t.Cleanup(release)
+	heldDial := runHeldDial(t, c, r, held)
+
+	reconfigured := make(chan struct{})
+	go func() {
+		c.Reconfigure(nil)
+		close(reconfigured)
+	}()
+	waitFor(t, 3*time.Second, "the replaced record stopping", func() bool { return rec.isStopping() })
+	closeDone := make(chan struct{})
+	go func() {
+		c.Close()
+		close(closeDone)
+	}()
+
+	release()
+	var res dialResult
+	select {
+	case res = <-heldDial:
+	case <-time.After(6 * time.Second):
+		t.Fatal("the dial did not return after its request was released")
+	}
+	if res.conn != nil {
+		t.Cleanup(func() { _ = res.conn.Close() })
+	}
+	waitCloseDone(t, reconfigured, "Reconfigure")
+	waitCloseDone(t, closeDone, "Close")
+	assertClosedConns(t, dialed(), "the replaced record's dial")
+}
+
+// TestCloseClosesHaltedRecordDialPool checks that Close closes the connection
+// a dial opens through a current record whose loop has exited after a
+// registration stop.
+func TestCloseClosesHaltedRecordDialPool(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+	c := clientWithRoots(t, entry, relaytest.NewIdentity(t), r.RootCAs(), 2*time.Second, nil)
+	rec := c.find(entry.Address)
+	if rec == nil {
+		t.Fatal("no record for the entry")
+	}
+	dialed := watchRequestDials(t, rec)
+	held := heldDialTransport(t, rec)
+	c.Start()
+	waitFor(t, 6*time.Second, "registered", func() bool { return stateOf(c) == Registered })
+	rec.setRegistrationStop("relay.invalid:443")
+	waitFor(t, 3*time.Second, "the halted record's loop to exit", func() bool {
+		return rec.isHalted() && !hasFrame("relayclient.(*record).run")
+	})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(held.release) }) }
+	t.Cleanup(release)
+	heldDial := runHeldDial(t, c, r, held)
+
+	closeDone := make(chan struct{})
+	go func() {
+		c.Close()
+		close(closeDone)
+	}()
+	// Release only once Close has returned or its goroutine is in the halted
+	// record's shutdown, where it waits for the dial before closing the pool;
+	// a release while Close is elsewhere would let a fix that never waits pass.
+	waitFor(t, 6*time.Second, "Close to return or wait in the halted record's shutdown", func() bool {
+		select {
+		case <-closeDone:
+			return true
+		default:
+			return closeParkedInShutdown()
+		}
+	})
+	release()
+	var res dialResult
+	select {
+	case res = <-heldDial:
+	case <-time.After(6 * time.Second):
+		t.Fatal("the dial did not return after its request was released")
+	}
+	if res.conn != nil {
+		t.Cleanup(func() { _ = res.conn.Close() })
+	}
+	waitCloseDone(t, closeDone, "Close")
+	assertClosedConns(t, dialed(), "the halted record's dial")
+}
+
+// TestDialCancelledByClose checks that Close cancels a dial in flight: Close
+// returns and the dial fails as a canceled request.
+func TestDialCancelledByClose(t *testing.T) {
+	checkDialCancelledByShutdown(t, true)
+}
+
+// TestDialCancelledByReconfigure checks that Reconfigure cancels a dial in
+// flight on the record it replaces: Reconfigure returns and the dial fails as a
+// canceled request.
+func TestDialCancelledByReconfigure(t *testing.T) {
+	checkDialCancelledByShutdown(t, false)
+}
+
+// checkDialCancelledByShutdown holds a dial's answer and shuts the record down,
+// by Close when byClose is set and by Reconfigure otherwise.
+func checkDialCancelledByShutdown(t *testing.T, byClose bool) {
+	r := relaytest.New(t, relaytest.Options{})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a")}
+	c := clientWithRoots(t, entry, relaytest.NewIdentity(t), r.RootCAs(), 2*time.Second, nil)
+	release := r.HoldNextDialAnswer()
+	t.Cleanup(release)
+	dialDone := make(chan error, 1)
+	go func() {
+		_, err := c.Dial(context.Background(), r.Addr(), "dial-id")
+		dialDone <- err
+	}()
+	waitFor(t, 6*time.Second, "the dial request in flight", func() bool {
+		return countRequests(r, "POST", relayproto.PathDials) > 0
+	})
+
+	done := make(chan struct{})
+	if byClose {
+		go func() {
+			c.Close()
+			close(done)
+		}()
+	} else {
+		go func() {
+			c.Reconfigure(nil)
+			close(done)
+		}()
+	}
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		if byClose {
+			t.Fatal("Close did not return while the dial was in flight")
+		}
+		t.Fatal("Reconfigure did not return while the dial was in flight")
+	}
+	select {
+	case err := <-dialDone:
+		if err == nil {
+			t.Fatal("the cancelled dial returned no error")
+		}
+		if e := asRelayError(t, err); e.Reason != Unreachable {
+			t.Fatalf("reason = %v, want Unreachable", e.Reason)
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("error %q does not wrap context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the dial did not return after the record's shutdown")
+	}
+}
+
+// TestDialOnStoppingRecordSendsNoRequest checks that a Dial on a record that is
+// shutting down fails as a canceled request would and sends no request.
+func TestDialOnStoppingRecordSendsNoRequest(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a")}
+	c := clientWithRoots(t, entry, relaytest.NewIdentity(t), r.RootCAs(), 2*time.Second, nil)
+	rec := c.find(entry.Address)
+	if rec == nil {
+		t.Fatal("no record for the entry")
+	}
+	held := &heldProbeTransport{
+		base:    rec.http.request.Transport,
+		match:   func(req *http.Request) bool { return req.URL.Path == relayproto.PathMe },
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	rec.http.request.Transport = held
+	held.armed.Store(true)
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(held.release) }) }
+	t.Cleanup(release)
+	c.Start()
+	select {
+	case <-held.entered:
+	case <-time.After(6 * time.Second):
+		t.Fatal("the record's probe did not reach the held transport")
+	}
+	closeDone := make(chan struct{})
+	go func() {
+		c.Close()
+		close(closeDone)
+	}()
+	waitFor(t, 3*time.Second, "the record stopping", func() bool { return rec.isStopping() })
+
+	_, err := c.Dial(context.Background(), r.Addr(), "dial-id")
+	if err == nil {
+		t.Fatal("Dial on a stopping record returned no error")
+	}
+	e := asRelayError(t, err)
+	if e.Reason != Unreachable {
+		t.Fatalf("reason = %v, want Unreachable, the failure of a canceled request", e.Reason)
+	}
+	if got := countPath(r, "POST", relayproto.PathDials); got != 0 {
+		t.Fatalf("the refused dial sent %d request(s)", got)
+	}
+
+	release()
+	waitCloseDone(t, closeDone, "Close")
+}
+
+// assertClosedConns fails for every connection that stayed open.
+func assertClosedConns(t *testing.T, conns []*dialedConn, what string) {
+	t.Helper()
+	if len(conns) == 0 {
+		t.Fatalf("%s opened no connection", what)
+	}
+	for i, conn := range conns {
+		if !conn.closed.Load() {
+			t.Fatalf("connection %d of %s stayed open after Close returned", i, what)
+		}
+	}
+}
+
+// TestDialWaitUntilRecordWait checks that a refusal that starts the record's
+// dial wait returns the wait's end, capped at ten minutes, and that a later
+// dial held by the wait returns the same instant.
+func TestDialWaitUntilRecordWait(t *testing.T) {
+	retry := int64((24 * time.Hour) / time.Millisecond)
+	within := time.Now().Add(3 * time.Minute).UTC().Truncate(time.Second)
+	beyond := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	cases := []struct {
+		name string
+		body relayproto.ErrorObject
+	}{
+		{"user_limit with a one-day wait", relayproto.ErrorObject{
+			Code: relayproto.CodeUserLimit, Limit: relayproto.LimitRelayedConnections, RetryAfterMS: &retry,
+		}},
+		{"quota_exhausted within the cap", relayproto.ErrorObject{
+			Code: relayproto.CodeQuotaExhausted, ResetsAt: &within,
+		}},
+		{"quota_exhausted beyond the cap", relayproto.ErrorObject{
+			Code: relayproto.CodeQuotaExhausted, ResetsAt: &beyond,
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := relaytest.New(t, relaytest.Options{})
+			c := dialerClient(t, r, "dialer")
+			r.RefuseNext(relayproto.PathDials, relayproto.ErrorBody{Error: tc.body})
+			refusedAt := time.Now()
+			_, err := c.Dial(context.Background(), r.Addr(), "id")
+			e := asRelayError(t, err)
+			if e.DialWaitUntil.IsZero() {
+				t.Fatalf("DialWaitUntil = %v, want the wait's end", e.DialWaitUntil)
+			}
+			if e.DialWaitUntil.After(refusedAt.Add(10*time.Minute + time.Second)) {
+				t.Fatalf("DialWaitUntil = %v, want no later than the refusal plus ten minutes", e.DialWaitUntil)
+			}
+			if held := c.States()[0].DialWaitUntil; !e.DialWaitUntil.Equal(held) {
+				t.Fatalf("error DialWaitUntil = %v, want the record's %v", e.DialWaitUntil, held)
+			}
+			_, err = c.Dial(context.Background(), r.Addr(), "id")
+			held := asRelayError(t, err)
+			if !held.DialWaitUntil.Equal(e.DialWaitUntil) {
+				t.Fatalf("held dial DialWaitUntil = %v, want %v", held.DialWaitUntil, e.DialWaitUntil)
+			}
+		})
+	}
+}
+
+// TestDialWaitUntilRendezvousIDWait checks that dial_rate_limited's per-id wait
+// carries its end in the refusal and in the next dial to that id, while the
+// record's own dial wait stays unset.
+func TestDialWaitUntilRendezvousIDWait(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	c := dialerClient(t, r, "dialer")
+	retry := int64(3000)
+	r.RefuseNext(relayproto.PathDials, relayproto.ErrorBody{Error: relayproto.ErrorObject{
+		Code: relayproto.CodeDialRateLimited, RetryAfterMS: &retry,
+	}})
+	refusedAt := time.Now()
+	_, err := c.Dial(context.Background(), r.Addr(), "idA")
+	e := asRelayError(t, err)
+	if e.DialWaitUntil.IsZero() {
+		t.Fatalf("DialWaitUntil = %v, want the id wait's end", e.DialWaitUntil)
+	}
+	if e.DialWaitUntil.After(refusedAt.Add(10*time.Minute + time.Second)) {
+		t.Fatalf("DialWaitUntil = %v, want no later than the refusal plus ten minutes", e.DialWaitUntil)
+	}
+	if st := c.States()[0]; !st.DialWaitUntil.IsZero() {
+		t.Fatalf("record DialWaitUntil = %v, want none for a per-id wait", st.DialWaitUntil)
+	}
+	_, err = c.Dial(context.Background(), r.Addr(), "idA")
+	held := asRelayError(t, err)
+	if !held.DialWaitUntil.Equal(e.DialWaitUntil) {
+		t.Fatalf("held dial DialWaitUntil = %v, want %v", held.DialWaitUntil, e.DialWaitUntil)
+	}
+}
+
+// TestDialWaitUntilWithoutWait checks that a refusal that sets no dial wait
+// leaves DialWaitUntil zero.
+func TestDialWaitUntilWithoutWait(t *testing.T) {
+	cases := []struct {
+		name string
+		body relayproto.ErrorObject
+	}{
+		{"user_limit without a stated wait", relayproto.ErrorObject{
+			Code: relayproto.CodeUserLimit, Limit: relayproto.LimitRelayedConnections,
+		}},
+		{"relay_full", relayproto.ErrorObject{
+			Code: relayproto.CodeRelayFull, Limit: relayproto.LimitMaxRelayedConnections,
+		}},
+		{"target_not_registered", relayproto.ErrorObject{Code: relayproto.CodeTargetNotRegistered}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := relaytest.New(t, relaytest.Options{})
+			c := dialerClient(t, r, "dialer")
+			r.RefuseNext(relayproto.PathDials, relayproto.ErrorBody{Error: tc.body})
+			_, err := c.Dial(context.Background(), r.Addr(), "id")
+			if e := asRelayError(t, err); !e.DialWaitUntil.IsZero() {
+				t.Fatalf("DialWaitUntil = %v, want zero", e.DialWaitUntil)
+			}
+		})
 	}
 }

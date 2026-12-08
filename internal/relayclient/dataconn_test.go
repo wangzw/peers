@@ -552,3 +552,39 @@ func readClientClose(nc net.Conn) (int, error) {
 	}
 	return int(binary.BigEndian.Uint16(payload[:2])), nil
 }
+
+// TestDataConnCloseUnblocksWrite checks that Close returns within a second and
+// unblocks a Write while the relay stops reading.
+func TestDataConnCloseUnblocksWrite(t *testing.T) {
+	release := make(chan struct{})
+	srv := startRawDataServer(t, true, func(nc net.Conn) { <-release })
+	releaseOnce := closeOnce(release)
+	t.Cleanup(releaseOnce)
+	conn := dialTestDataConn(t, srv, "", nil)
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := conn.Write(bytes.Repeat([]byte("a"), 8<<20))
+		writeDone <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	done := make(chan struct{})
+	start := time.Now()
+	go func() { _ = conn.Close(); close(done) }()
+	select {
+	case <-done:
+		if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
+			t.Fatalf("Close took %v, want under one second", elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close blocked behind the Write")
+	}
+	select {
+	case err := <-writeDone:
+		if err == nil {
+			t.Fatal("Close did not interrupt the blocked Write")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the Write did not unblock")
+	}
+	releaseOnce()
+}

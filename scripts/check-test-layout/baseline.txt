@@ -1,21 +1,6 @@
 # Test files that broke the <file>_test.go rule when it was adopted.
 # No file is added here; the check fails on an entry that names a missing
 # or conforming file, and the list goes away with its last entry.
-internal/relayclient/accept_acceptance_test.go
-internal/relayclient/attempt_test.go
-internal/relayclient/dial_acceptance_test.go
-internal/relayclient/dial_pool_test.go
-internal/relayclient/dialwait_test.go
-internal/relayclient/fixes_test.go
-internal/relayclient/helpers_test.go
-internal/relayclient/reconfigure_lock_test.go
-internal/relayclient/records_acceptance_test.go
-internal/relayclient/replaced_record_pool_test.go
-internal/relayclient/replaced_records_test.go
-internal/relayclient/round2_test.go
-internal/relayclient/selfsigned_test.go
-internal/relayclient/sentences_test.go
-internal/relayclient/transport_purpose_test.go
 pkg/relay/body_limit_test.go
 pkg/relay/control_conn_test.go
 pkg/relay/control_plane_behaviours_test.go

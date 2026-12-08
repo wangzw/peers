@@ -2,9 +2,12 @@ package relayclient
 
 import (
 	"errors"
+	"io"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
@@ -198,3 +201,43 @@ func TestErrorUnwrapsCause(t *testing.T) {
 		t.Errorf("Field = %q, want %q", field.Field, "body")
 	}
 }
+
+// TestFixedBrokerSentencesSurviveExtra checks that the Broker's own fixed
+// sentences reach the error text instead of extra()'s generic fallback.
+func TestFixedBrokerSentencesSurviveExtra(t *testing.T) {
+	entry := config.RelayEntry{Name: "home", Address: "relay.example.test:443"}
+	cases := []struct {
+		name string
+		err  *Error
+		want string
+	}{
+		{"silent registration", lostRegistrationError(entry), "no event arrived on the registration stream"},
+		{"stream closed", streamReadError(entry, io.EOF), "the registration stream closed"},
+	}
+	for _, tc := range cases {
+		if !strings.Contains(tc.err.Error(), tc.want) {
+			t.Errorf("%s text = %q, want %q", tc.name, tc.err.Error(), tc.want)
+		}
+	}
+}
+
+// fakeSettings is a Settings over a fixed set of entries and timings.
+type fakeSettings struct {
+	relays []config.RelayEntry
+	min    time.Duration
+	max    time.Duration
+	grace  time.Duration
+	dial   time.Duration
+}
+
+func (f *fakeSettings) Relays() []config.RelayEntry { return f.relays }
+
+func (f *fakeSettings) ReconnectMin() time.Duration { return f.min }
+
+func (f *fakeSettings) ReconnectMax() time.Duration { return f.max }
+
+func (f *fakeSettings) ReconnectGrace() time.Duration {
+	return f.grace
+}
+
+func (f *fakeSettings) DialTimeout() time.Duration { return f.dial }
