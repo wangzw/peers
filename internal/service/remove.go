@@ -221,6 +221,13 @@ func PurgeData(opts Options) (removed []string, err error) {
 		}
 	}
 
+	// Read the relay data directory relay.data_dir names before anything is
+	// removed, because the configuration file that names it is removed with the
+	// configuration directory below.
+	if entry := keptRelayDataDir(opts); entry != "" {
+		removed = append(removed, entry)
+	}
+
 	for _, path := range purgePaths(opts) {
 		entry, ok, err := removePurgePath(opts, path)
 		if err != nil {
@@ -429,6 +436,48 @@ func purgePaths(opts Options) []string {
 	// `peers uninstall --purge` purge again, so a failure on an earlier path
 	// leaves a rerun able to finish the purge.
 	return append(paths, filepath.Join(opts.Home, ".peers"))
+}
+
+// relayConfigFile returns the relay configuration file of opts' level.
+func relayConfigFile(opts Options) string {
+	if opts.Level == LevelSystem {
+		return filepath.Join(systemConfigDir, "relay.yaml")
+	}
+	return filepath.Join(opts.Home, ".peers", "relay.yaml")
+}
+
+// relayDefaultDataDir returns the relay's default data directory at opts'
+// level.
+func relayDefaultDataDir(opts Options) string {
+	if opts.Level == LevelSystem {
+		return "/var/lib/peers-relay"
+	}
+	return filepath.Join(opts.Home, ".peers", "relay")
+}
+
+// keptRelayDataDir reads relay.data_dir from the level's relay configuration
+// file and returns the entry that keeps a directory the purge does not remove.
+// It returns "" when the key is unset, names the default directory or lies under
+// a path the purge removes. A hook error becomes the entry that keeps every
+// directory the key could name.
+func keptRelayDataDir(opts Options) string {
+	if opts.Relay.DataDir == nil {
+		return ""
+	}
+	configFile := relayConfigFile(opts)
+	dir, set, err := opts.Relay.DataDir(rooted(opts, configFile))
+	if err != nil {
+		return fmt.Sprintf("kept any relay data directory relay.data_dir names: %s", err)
+	}
+	if !set || dir == relayDefaultDataDir(opts) {
+		return ""
+	}
+	for _, path := range purgePaths(opts) {
+		if dir == path || strings.HasPrefix(dir, path+string(filepath.Separator)) {
+			return ""
+		}
+	}
+	return fmt.Sprintf("kept the relay data directory %s: relay.data_dir in %s names it, and --purge removes only %s", dir, configFile, relayDefaultDataDir(opts))
 }
 
 // removePurgePath removes one purge target, removing only the link when the

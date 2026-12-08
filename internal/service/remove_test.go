@@ -880,3 +880,198 @@ func TestServiceBinaryReadsOnlyTheRelaySlot(t *testing.T) {
 		t.Errorf("ServiceBinary(relay) = %q, %v, want %q", got, ok, opts.Exe)
 	}
 }
+
+// isKeptRelayDataDir reports whether entry is a kept relay data directory
+// result.
+func isKeptRelayDataDir(entry string) bool {
+	return strings.HasPrefix(entry, "kept the relay data directory ") ||
+		strings.HasPrefix(entry, "kept any relay data directory ")
+}
+
+// TestPurgeDataKeepsANamedRelayDataDirectory checks that the purge reads
+// relay.data_dir before removing anything: a directory the purge does not
+// remove is kept and named, the default directory or one under a removed path
+// adds nothing, and a hook error keeps whatever the key could name while the
+// purge still removes its paths.
+func TestPurgeDataKeepsANamedRelayDataDirectory(t *testing.T) {
+	t.Run("user level", func(t *testing.T) {
+		const configPath = "/home/alice/.peers/relay.yaml"
+
+		t.Run("keeps a named directory", func(t *testing.T) {
+			opts := baseOptions(t)
+			writeFileUnder(t, opts.Root, configPath, "relay:\n  data_dir: /srv/relay-data\n")
+			writeFileUnder(t, opts.Root, "/home/alice/.peers/identity.key", "key")
+			named := filepath.Join(t.TempDir(), "named-data")
+			if err := os.Mkdir(named, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			var seen string
+			opts.Relay.DataDir = func(configFile string) (string, bool, error) {
+				seen = configFile
+				if _, err := os.Stat(configFile); err != nil {
+					t.Errorf("the configuration file is gone before the purge reads it: %v", err)
+				}
+				return named, true, nil
+			}
+
+			removed, err := PurgeData(opts)
+			if err != nil {
+				t.Fatalf("PurgeData: %v", err)
+			}
+			if want := filepath.Join(opts.Root, configPath); seen != want {
+				t.Errorf("DataDir read %q, want %q", seen, want)
+			}
+			want := "kept the relay data directory " + named + ": relay.data_dir in " + configPath + " names it, and --purge removes only /home/alice/.peers/relay"
+			if !slices.Contains(removed, want) {
+				t.Errorf("removed = %q, want the kept entry %q", removed, want)
+			}
+			if _, err := os.Stat(named); err != nil {
+				t.Errorf("the kept directory is gone: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(opts.Root, "/home/alice/.peers")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the purge did not remove the data directory: %v", err)
+			}
+		})
+
+		t.Run("the default directory adds nothing", func(t *testing.T) {
+			opts := baseOptions(t)
+			writeFileUnder(t, opts.Root, configPath, "relay: {}\n")
+			opts.Relay.DataDir = func(string) (string, bool, error) {
+				return "/home/alice/.peers/relay", true, nil
+			}
+			removed, err := PurgeData(opts)
+			if err != nil {
+				t.Fatalf("PurgeData: %v", err)
+			}
+			if slices.ContainsFunc(removed, isKeptRelayDataDir) {
+				t.Errorf("removed = %q, want no kept relay data directory", removed)
+			}
+			if _, err := os.Stat(filepath.Join(opts.Root, "/home/alice/.peers")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the purge did not remove the data directory: %v", err)
+			}
+		})
+
+		t.Run("a directory under a removed path adds nothing", func(t *testing.T) {
+			opts := baseOptions(t)
+			writeFileUnder(t, opts.Root, configPath, "relay: {}\n")
+			writeFileUnder(t, opts.Root, "/home/alice/.peers/relay-data/usage.json", "{}\n")
+			opts.Relay.DataDir = func(string) (string, bool, error) {
+				return "/home/alice/.peers/relay-data", true, nil
+			}
+			removed, err := PurgeData(opts)
+			if err != nil {
+				t.Fatalf("PurgeData: %v", err)
+			}
+			if slices.ContainsFunc(removed, isKeptRelayDataDir) {
+				t.Errorf("removed = %q, want no kept relay data directory", removed)
+			}
+			if _, err := os.Stat(filepath.Join(opts.Root, "/home/alice/.peers/relay-data")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the purge did not remove the directory under the data directory: %v", err)
+			}
+		})
+
+		t.Run("a hook error still purges", func(t *testing.T) {
+			opts := baseOptions(t)
+			writeFileUnder(t, opts.Root, configPath, "relay: {}\n")
+			writeFileUnder(t, opts.Root, "/home/alice/.peers/identity.key", "key")
+			opts.Relay.DataDir = func(string) (string, bool, error) {
+				return "", false, errors.New("cannot read relay.yaml")
+			}
+			removed, err := PurgeData(opts)
+			if err != nil {
+				t.Fatalf("PurgeData: %v", err)
+			}
+			want := "kept any relay data directory relay.data_dir names: cannot read relay.yaml"
+			if !slices.Contains(removed, want) {
+				t.Errorf("removed = %q, want the kept entry %q", removed, want)
+			}
+			if _, err := os.Stat(filepath.Join(opts.Root, "/home/alice/.peers")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the purge did not remove the data directory: %v", err)
+			}
+		})
+	})
+
+	t.Run("system level", func(t *testing.T) {
+		const configPath = "/etc/peers/relay.yaml"
+
+		newSystemOptions := func(t *testing.T) Options {
+			t.Helper()
+			opts := baseOptions(t)
+			opts.Level = LevelSystem
+			opts.EUID = 0
+			writeFileUnder(t, opts.Root, configPath, "relay: {}\n")
+			return opts
+		}
+
+		t.Run("keeps a named directory", func(t *testing.T) {
+			opts := newSystemOptions(t)
+			named := filepath.Join(t.TempDir(), "named-data")
+			if err := os.Mkdir(named, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			opts.Relay.DataDir = func(string) (string, bool, error) {
+				return named, true, nil
+			}
+			removed, err := PurgeData(opts)
+			if err != nil {
+				t.Fatalf("PurgeData: %v", err)
+			}
+			want := "kept the relay data directory " + named + ": relay.data_dir in " + configPath + " names it, and --purge removes only /var/lib/peers-relay"
+			if !slices.Contains(removed, want) {
+				t.Errorf("removed = %q, want the kept entry %q", removed, want)
+			}
+			if _, err := os.Stat(named); err != nil {
+				t.Errorf("the kept directory is gone: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(opts.Root, "/etc/peers")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the purge did not remove the configuration directory: %v", err)
+			}
+		})
+
+		t.Run("the default directory adds nothing", func(t *testing.T) {
+			opts := newSystemOptions(t)
+			opts.Relay.DataDir = func(string) (string, bool, error) {
+				return "/var/lib/peers-relay", true, nil
+			}
+			removed, err := PurgeData(opts)
+			if err != nil {
+				t.Fatalf("PurgeData: %v", err)
+			}
+			if slices.ContainsFunc(removed, isKeptRelayDataDir) {
+				t.Errorf("removed = %q, want no kept relay data directory", removed)
+			}
+		})
+
+		t.Run("a directory under a removed path adds nothing", func(t *testing.T) {
+			opts := newSystemOptions(t)
+			opts.Relay.DataDir = func(string) (string, bool, error) {
+				return "/var/lib/peers-relay/relay-data", true, nil
+			}
+			removed, err := PurgeData(opts)
+			if err != nil {
+				t.Fatalf("PurgeData: %v", err)
+			}
+			if slices.ContainsFunc(removed, isKeptRelayDataDir) {
+				t.Errorf("removed = %q, want no kept relay data directory", removed)
+			}
+		})
+
+		t.Run("a hook error still purges", func(t *testing.T) {
+			opts := newSystemOptions(t)
+			opts.Relay.DataDir = func(string) (string, bool, error) {
+				return "", false, errors.New("cannot read relay.yaml")
+			}
+			removed, err := PurgeData(opts)
+			if err != nil {
+				t.Fatalf("PurgeData: %v", err)
+			}
+			want := "kept any relay data directory relay.data_dir names: cannot read relay.yaml"
+			if !slices.Contains(removed, want) {
+				t.Errorf("removed = %q, want the kept entry %q", removed, want)
+			}
+			if _, err := os.Stat(filepath.Join(opts.Root, "/etc/peers")); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the purge did not remove the configuration directory: %v", err)
+			}
+		})
+	})
+}

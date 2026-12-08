@@ -10,14 +10,15 @@ import (
 // RelayHooks supplies the relay module's paths, names, templates, address
 // check, listen address and status readers.
 type RelayHooks struct {
-	Paths          func(euid int) RelayPaths                    // the relay files of an account
-	Account        func() (user, group string)                  // the relay account and its group
-	ConfigTemplate func() []byte                                // the relay configuration template
-	UsersTemplate  func() []byte                                // the relay users and keys template
-	AddressSet     func(configFile string) (bool, error)        // whether the configuration file sets relay.address; an error only when it cannot be read or does not parse
-	Listen         func(configFile string) (string, error)      // the effective relay.listen; when unset, :17444 with self_signed and 127.0.0.1:17444 with off
-	ReadStatus     func(statusFile string) (RelayStatus, error) // reads a relay status record; a missing record returns an error satisfying errors.Is(err, fs.ErrNotExist)
-	V1StatusFiles  func(level Level) []V1StatusFile             // the status records a relay of protocol version 1, or one holding under a version 1 definition, writes at the level
+	Paths          func(euid int) RelayPaths                                 // the relay files of an account
+	Account        func() (user, group string)                               // the relay account and its group
+	ConfigTemplate func() []byte                                             // the relay configuration template
+	UsersTemplate  func() []byte                                             // the relay users and keys template
+	AddressSet     func(configFile string) (bool, error)                     // whether the configuration file sets relay.address; an error only when it cannot be read or does not parse
+	Listen         func(configFile string) (string, error)                   // the effective relay.listen; when unset, :17444 with self_signed and 127.0.0.1:17444 with off
+	DataDir        func(configFile string) (dir string, set bool, err error) // the directory relay.data_dir names; a missing file sets none, and an unreadable or invalid one is an error
+	ReadStatus     func(statusFile string) (RelayStatus, error)              // reads a relay status record; a missing record returns an error satisfying errors.Is(err, fs.ErrNotExist)
+	V1StatusFiles  func(level Level) []V1StatusFile                          // the status records a relay of protocol version 1, or one holding under a version 1 definition, writes at the level
 }
 
 // V1StatusFile is a status record path a relay of relay protocol version 1, or
@@ -91,6 +92,7 @@ type RelayStatus struct {
 	StartedAt                 time.Time        // when the process started
 	UpdatedAt                 time.Time        // when the record was last written
 	Listen                    string           // the bound address; empty when the relay holds
+	DataDir                   string           // the data directory the serving relay uses; empty when it holds
 	Address                   string           // the address clients connect to; empty when relay.address is unset
 	TLS                       string           // the deployment mode: "self_signed" or "off"
 	SelfSignedNotAfter        time.Time        // when the generated self-signed certificate expires; zero in off mode
