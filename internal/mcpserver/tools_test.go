@@ -22,7 +22,7 @@ type stubToolSet struct {
 	listBrokers      func(context.Context, NoArgs) (ListBrokersOut, error)
 	connectBroker    func(context.Context, ConnectBrokerIn) (ConnectBrokerOut, error)
 	disconnectBroker func(context.Context, DisconnectBrokerIn) (DisconnectBrokerOut, error)
-	createPairingKey func(context.Context, NoArgs) (CreatePairingKeyOut, error)
+	createPairingKey func(context.Context, CreatePairingKeyIn) (CreatePairingKeyOut, error)
 	getConfig        func(context.Context, GetConfigIn) (GetConfigOut, error)
 	setConfig        func(context.Context, SetConfigIn) (SetConfigOut, error)
 	setBrokerOnline  func(context.Context, SetBrokerOnlineIn) (SetBrokerOnlineOut, error)
@@ -84,7 +84,7 @@ func (s *stubToolSet) DisconnectBroker(ctx context.Context, in DisconnectBrokerI
 	return s.disconnectBroker(ctx, in)
 }
 
-func (s *stubToolSet) CreatePairingKey(ctx context.Context, in NoArgs) (CreatePairingKeyOut, error) {
+func (s *stubToolSet) CreatePairingKey(ctx context.Context, in CreatePairingKeyIn) (CreatePairingKeyOut, error) {
 	if s.createPairingKey == nil {
 		return CreatePairingKeyOut{}, nil
 	}
@@ -332,7 +332,7 @@ func TestToolsList(t *testing.T) {
 		t.Errorf("connect_broker required = %v", required)
 	}
 
-	for _, name := range []string{"list_topics", "list_brokers", "create_pairing_key"} {
+	for _, name := range []string{"list_topics", "list_brokers"} {
 		props, required = schemaProps(t, tools[name])
 		if len(props) != 0 {
 			t.Errorf("%s properties = %v, want none", name, keys(props))
@@ -340,6 +340,21 @@ func TestToolsList(t *testing.T) {
 		if len(required) != 0 {
 			t.Errorf("%s required = %v, want none", name, required)
 		}
+	}
+
+	props, required = schemaProps(t, tools["create_pairing_key"])
+	if !equalStrings(keys(props), []string{"expires_in"}) {
+		t.Errorf("create_pairing_key properties = %v, want [expires_in]", keys(props))
+	}
+	if len(required) != 0 {
+		t.Errorf("create_pairing_key required = %v, want none", required)
+	}
+	expiresIn, ok := props["expires_in"].(map[string]any)
+	if !ok {
+		t.Fatalf("create_pairing_key expires_in schema is %T", props["expires_in"])
+	}
+	if got := expiresIn["description"]; got != "how long the key stays valid, a duration such as 30m, 2h or 24h, greater than 0 and at most 24h; omit it for 10m" {
+		t.Errorf("create_pairing_key expires_in description = %v", got)
 	}
 
 	props, _ = schemaProps(t, tools["set_config"])
@@ -449,7 +464,7 @@ func TestConfigToolDescriptions(t *testing.T) {
 // address carries no connect prompt.
 func TestCreatePairingKeyOmitsEmptyConnectPrompt(t *testing.T) {
 	ts := &stubToolSet{
-		createPairingKey: func(context.Context, NoArgs) (CreatePairingKeyOut, error) {
+		createPairingKey: func(context.Context, CreatePairingKeyIn) (CreatePairingKeyOut, error) {
 			return CreatePairingKeyOut{Key: "k", ExpiresAt: "2026-11-18T18:00:00Z", Note: "n"}, nil
 		},
 	}
@@ -650,7 +665,7 @@ func TestToolResultFieldNames(t *testing.T) {
 				LocalRole:   "dialer",
 			}}}, nil
 		},
-		createPairingKey: func(context.Context, NoArgs) (CreatePairingKeyOut, error) {
+		createPairingKey: func(context.Context, CreatePairingKeyIn) (CreatePairingKeyOut, error) {
 			return CreatePairingKeyOut{
 				Key:           "k",
 				ExpiresAt:     "2026-11-18T18:00:00Z",

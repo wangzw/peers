@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
@@ -742,7 +744,7 @@ func TestConnectBrokerManagementAgentID(t *testing.T) {
 	if _, err := h.DisconnectBroker(context.Background(), DisconnectBrokerIn{Broker: "peer"}); err != nil {
 		t.Fatalf("DisconnectBroker: %v", err)
 	}
-	if _, err := h.CreatePairingKey(context.Background(), NoArgs{}); err != nil {
+	if _, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{}); err != nil {
 		t.Fatalf("CreatePairingKey: %v", err)
 	}
 
@@ -810,7 +812,7 @@ func TestCreatePairingKey(t *testing.T) {
 		},
 	})
 
-	out, err := h.CreatePairingKey(context.Background(), NoArgs{})
+	out, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{})
 	if err != nil {
 		t.Fatalf("CreatePairingKey: %v", err)
 	}
@@ -854,7 +856,7 @@ func TestCreatePairingKeyNoAddress(t *testing.T) {
 		},
 	})
 
-	out, err := h.CreatePairingKey(context.Background(), NoArgs{})
+	out, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{})
 	if err != nil {
 		t.Fatalf("CreatePairingKey: %v", err)
 	}
@@ -879,7 +881,7 @@ func TestCreatePairingKeyNotListening(t *testing.T) {
 		},
 	})
 
-	_, err := h.CreatePairingKey(context.Background(), NoArgs{})
+	_, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{})
 	if err == nil {
 		t.Fatal("CreatePairingKey returned no error")
 	}
@@ -890,6 +892,119 @@ func TestCreatePairingKeyNotListening(t *testing.T) {
 	if !strings.Contains(err.Error(), "(code: invalid_argument)") {
 		t.Errorf("error = %q, want (code: invalid_argument)", err)
 	}
+}
+
+// TestCreatePairingKeyExpiresIn checks that expires_in reaches the Broker only
+// when given, that a malformed value is refused before any call, and that a
+// Broker of an earlier release is named in the note after the key is returned.
+func TestCreatePairingKeyExpiresIn(t *testing.T) {
+	expires := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	reply := func(lifetime *durationpb.Duration) *localpb.CreatePairingKeyResponse {
+		return &localpb.CreatePairingKeyResponse{
+			Key:            "key-123",
+			ExpiresAt:      timestamppb.New(expires),
+			ShownAddresses: []string{"host.example:17443"},
+			Lifetime:       lifetime,
+		}
+	}
+
+	t.Run("omitted and empty leave the field unset", func(t *testing.T) {
+		var got *localpb.CreatePairingKeyRequest
+		h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+			CreatePairingKey: func(_ context.Context, req *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+				got = req
+				return reply(durationpb.New(localpb.DefaultPairingKeyLifetime)), nil
+			},
+		})
+		for _, in := range []CreatePairingKeyIn{{}, {ExpiresIn: ""}} {
+			out, err := h.CreatePairingKey(context.Background(), in)
+			if err != nil {
+				t.Fatalf("CreatePairingKey(%+v): %v", in, err)
+			}
+			if got.GetLifetime() != nil {
+				t.Errorf("request lifetime = %v, want unset", got.GetLifetime())
+			}
+			if strings.Contains(out.Note, "earlier release") {
+				t.Errorf("note = %q, want no earlier-release prefix", out.Note)
+			}
+		}
+	})
+
+	t.Run("a default validity is not an older Broker", func(t *testing.T) {
+		h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+			CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+				return reply(nil), nil
+			},
+		})
+		for _, in := range []CreatePairingKeyIn{{ExpiresIn: "10m"}, {}} {
+			out, err := h.CreatePairingKey(context.Background(), in)
+			if err != nil {
+				t.Fatalf("CreatePairingKey(%+v): %v", in, err)
+			}
+			if strings.Contains(out.Note, "earlier release") {
+				t.Errorf("CreatePairingKey(%+v) note = %q, want no earlier-release prefix", in, out.Note)
+			}
+		}
+	})
+
+	t.Run("2h reaches the Broker", func(t *testing.T) {
+		var got *localpb.CreatePairingKeyRequest
+		h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+			CreatePairingKey: func(_ context.Context, req *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+				got = req
+				return reply(durationpb.New(2 * time.Hour)), nil
+			},
+		})
+		out, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{ExpiresIn: "2h"})
+		if err != nil {
+			t.Fatalf("CreatePairingKey: %v", err)
+		}
+		if got.GetLifetime() == nil || got.GetLifetime().AsDuration() != 2*time.Hour {
+			t.Errorf("request lifetime = %v, want 2h", got.GetLifetime())
+		}
+		if strings.Contains(out.Note, "earlier release") {
+			t.Errorf("note = %q, want no earlier-release prefix", out.Note)
+		}
+	})
+
+	for _, value := range []string{"-1m", "0s", "24h1s", "abc"} {
+		t.Run("refused "+value, func(t *testing.T) {
+			h, srv := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{})
+			_, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{ExpiresIn: value})
+			if err == nil {
+				t.Fatal("CreatePairingKey accepted a malformed expires_in")
+			}
+			want := fmt.Sprintf("create_pairing_key failed: invalid expires_in %q: want %s (code: invalid_argument)",
+				value, localpb.PairingKeyLifetimeRule)
+			if err.Error() != want {
+				t.Errorf("error = %q, want %q", err.Error(), want)
+			}
+			for _, call := range srv.Calls() {
+				if call.Method == "CreatePairingKey" {
+					t.Errorf("a refused expires_in still called the Broker")
+				}
+			}
+		})
+	}
+
+	t.Run("an older Broker is named in the note", func(t *testing.T) {
+		h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+			CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+				return reply(nil), nil
+			},
+		})
+		out, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{ExpiresIn: "2h"})
+		if err != nil {
+			t.Fatalf("CreatePairingKey: %v", err)
+		}
+		want := "The Broker runs an earlier release and ignored expires_in, so the key expires at " +
+			expires.UTC().Format(time.RFC3339) +
+			"; restarting the Broker with this peers version lets a key stay valid for the chosen time. " +
+			textPairingShare
+		if out.Note != want {
+			t.Errorf("note = %q, want %q", out.Note, want)
+		}
+	})
 }
 
 // TestBrokerToolCallTimeouts checks that the broker tools return a tool error
@@ -944,7 +1059,7 @@ func TestBrokerToolCallTimeouts(t *testing.T) {
 		h.rpcTimeout = handlerTimeoutSeam
 
 		elapsed, err := waitBoundedCall(t, "CreatePairingKey", func() error {
-			_, err := h.CreatePairingKey(context.Background(), NoArgs{})
+			_, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{})
 			return err
 		})
 		checkBoundedError(t, "CreatePairingKey", err, elapsed, "create_pairing_key failed", "(code: internal)")

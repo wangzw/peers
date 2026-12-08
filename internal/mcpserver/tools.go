@@ -225,6 +225,14 @@ type DisconnectBrokerOut struct {
 	Result string `json:"result"`
 }
 
+// CreatePairingKeyIn is the input of create_pairing_key. An empty ExpiresIn
+// leaves the key's validity at the Broker's default.
+type CreatePairingKeyIn struct {
+	// ExpiresIn is how long the key stays valid, as a Go duration; empty leaves
+	// the default of 10 minutes.
+	ExpiresIn string `json:"expires_in,omitempty" jsonschema:"how long the key stays valid, a duration such as 30m, 2h or 24h, greater than 0 and at most 24h; omit it for 10m"`
+}
+
 // CreatePairingKeyOut is the result of create_pairing_key. The addresses are
 // shown to the user but are not part of the key. ConnectPrompt is text for this
 // host's user, who passes it on outside peers; it is empty when no address can
@@ -307,7 +315,7 @@ type toolSet interface {
 	ListBrokers(ctx context.Context, in NoArgs) (ListBrokersOut, error)
 	ConnectBroker(ctx context.Context, in ConnectBrokerIn) (ConnectBrokerOut, error)
 	DisconnectBroker(ctx context.Context, in DisconnectBrokerIn) (DisconnectBrokerOut, error)
-	CreatePairingKey(ctx context.Context, in NoArgs) (CreatePairingKeyOut, error)
+	CreatePairingKey(ctx context.Context, in CreatePairingKeyIn) (CreatePairingKeyOut, error)
 	GetConfig(ctx context.Context, in GetConfigIn) (GetConfigOut, error)
 	SetConfig(ctx context.Context, in SetConfigIn) (SetConfigOut, error)
 	SetBrokerOnline(ctx context.Context, in SetBrokerOnlineIn) (SetBrokerOnlineOut, error)

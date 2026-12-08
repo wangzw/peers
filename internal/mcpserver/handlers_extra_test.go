@@ -83,7 +83,7 @@ func TestHandlerPreflightErrors(t *testing.T) {
 			return err
 		}, "Not connected"},
 		{"DisconnectBroker", func() error { _, err := h.DisconnectBroker(t.Context(), DisconnectBrokerIn{}); return err }, "disconnect_broker failed"},
-		{"CreatePairingKey", func() error { _, err := h.CreatePairingKey(t.Context(), NoArgs{}); return err }, "create_pairing_key failed"},
+		{"CreatePairingKey", func() error { _, err := h.CreatePairingKey(t.Context(), CreatePairingKeyIn{}); return err }, "create_pairing_key failed"},
 		{"GetConfig", func() error { _, err := h.GetConfig(t.Context(), GetConfigIn{}); return err }, "get_config failed"},
 		{"SetConfig", func() error { _, err := h.SetConfig(t.Context(), SetConfigIn{}); return err }, "set_config failed"},
 		{"SetBrokerOnline", func() error { _, err := h.SetBrokerOnline(t.Context(), SetBrokerOnlineIn{}); return err }, "set_broker_online failed"},

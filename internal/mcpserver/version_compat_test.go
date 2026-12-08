@@ -250,7 +250,7 @@ func TestToolCallBoundsOnDemandConnect(t *testing.T) {
 			return err
 		}},
 		{"create_pairing_key", func(h *handlers) error {
-			_, err := h.CreatePairingKey(context.Background(), NoArgs{})
+			_, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{})
 			return err
 		}},
 		{"get_config", func(h *handlers) error {

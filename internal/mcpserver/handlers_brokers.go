@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"google.golang.org/protobuf/types/known/durationpb"
+
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver/pairingprompt"
 )
@@ -208,15 +210,35 @@ func (h *handlers) DisconnectBroker(ctx context.Context, in DisconnectBrokerIn) 
 	return DisconnectBrokerOut{Result: "Unpaired " + in.Broker + "; the link is closed."}, nil
 }
 
-func (h *handlers) CreatePairingKey(ctx context.Context, in NoArgs) (CreatePairingKeyOut, error) {
+// CreatePairingKey creates a one-time key valid for expires_in, or for the
+// Broker's default when it is empty. A value that is not an accepted duration
+// is refused before the Broker is contacted, and a Broker of an earlier release
+// that ignored the value is named in the note after the key is returned.
+func (h *handlers) CreatePairingKey(ctx context.Context, in CreatePairingKeyIn) (CreatePairingKeyOut, error) {
 	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
 	defer cancel()
+
+	var lifetime time.Duration
+	if in.ExpiresIn != "" {
+		parsed, err := localpb.ParsePairingKeyLifetime(in.ExpiresIn)
+		if err != nil {
+			return CreatePairingKeyOut{}, toolError(openingPhrase("create_pairing_key", callGeneric),
+				fmt.Sprintf("invalid expires_in %q: %v", in.ExpiresIn, err),
+				localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT)
+		}
+		lifetime = parsed
+	}
+
 	st, err := h.preflight(ctx, "create_pairing_key", callGeneric, false)
 	if err != nil {
 		return CreatePairingKeyOut{}, err
 	}
 
-	resp, err := st.Client.CreatePairingKey(ctx, &localpb.CreatePairingKeyRequest{AgentId: st.AgentID})
+	req := &localpb.CreatePairingKeyRequest{AgentId: st.AgentID}
+	if in.ExpiresIn != "" {
+		req.Lifetime = durationpb.New(lifetime)
+	}
+	resp, err := st.Client.CreatePairingKey(ctx, req)
 	if err != nil {
 		out := rpcError("create_pairing_key", callGeneric, permWrite, err)
 		if d := errorDetail(err); d != nil && d.GetCode() == localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
@@ -235,6 +257,9 @@ func (h *handlers) CreatePairingKey(ctx context.Context, in NoArgs) (CreatePairi
 		out.Note = textPairingNoAddress
 	} else {
 		out.Note = textPairingShare
+	}
+	if in.ExpiresIn != "" && lifetime != localpb.DefaultPairingKeyLifetime && resp.GetLifetime() == nil {
+		out.Note = fmt.Sprintf("The Broker runs an earlier release and ignored expires_in, so the key expires at %s; restarting the Broker with this peers version lets a key stay valid for the chosen time. %s", out.ExpiresAt, out.Note)
 	}
 	return out, nil
 }
