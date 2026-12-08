@@ -112,6 +112,31 @@ func (c *fakeTimerClock) advance(d time.Duration) {
 	}
 }
 
+// waitArmedFor fails the test unless, within wait, at least count timers are
+// armed to fire exactly d after the clock's current time.
+func (c *fakeTimerClock) waitArmedFor(t *testing.T, count int, d, wait time.Duration) {
+	t.Helper()
+	giveUp := time.Now().Add(wait)
+	for {
+		c.mu.Lock()
+		want := c.current.Add(d)
+		armed := 0
+		for _, tm := range c.timers {
+			if !tm.stopped && !tm.fired && tm.at.Equal(want) {
+				armed++
+			}
+		}
+		c.mu.Unlock()
+		if armed >= count {
+			return
+		}
+		if time.Now().After(giveUp) {
+			t.Fatalf("frame timers rearmed for %v = %d, want %d: activity did not reset the frame timer", d, armed, count)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 type memoryDataConn struct {
 	mu          sync.Mutex
 	writes      [][]byte
@@ -1038,15 +1063,22 @@ func TestForwardBandwidthWaitHoldsIdle(t *testing.T) {
 // a message or an answer to the relay's Ping, resets its frame timer.
 func TestForwardFrameTimerResetsOnActivity(t *testing.T) {
 	t.Run("answered pings", func(t *testing.T) {
+		const (
+			frameTimeout = 120 * time.Millisecond
+			pingInterval = 50 * time.Millisecond
+			rounds       = 6 // six advances span two and a half frame timeouts
+		)
 		dialer := newMemoryDataConn()
 		target := newMemoryDataConn()
+		clock := newFakeTimerClock()
 		sides := sideInfo{
 			dialerUser:   "alice",
 			targetUser:   "bob",
 			idleTimeout:  func() time.Duration { return time.Hour },
-			pingInterval: 50 * time.Millisecond,
-			frameTimeout: 120 * time.Millisecond,
+			pingInterval: pingInterval,
+			frameTimeout: frameTimeout,
 			writeTimeout: time.Hour,
+			clock:        clock,
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -1055,81 +1087,76 @@ func TestForwardFrameTimerResetsOnActivity(t *testing.T) {
 
 		stop := make(chan struct{})
 		defer close(stop)
-		go func() {
+		answer := func(conn *memoryDataConn) {
 			for {
 				select {
 				case <-stop:
 					return
-				case <-dialer.pingCh:
-					dialer.send(testPong, nil)
+				case <-conn.pingCh:
+					conn.send(testPong, nil)
 				}
 			}
-		}()
-		go func() {
-			for {
-				select {
-				case <-stop:
-					return
-				case <-target.pingCh:
-					target.send(testPong, nil)
-				}
-			}
-		}()
+		}
+		go answer(dialer)
+		go answer(target)
 
-		time.Sleep(500 * time.Millisecond)
-		_, _, _, dialerCloses, _ := dialer.snapshot()
-		_, _, _, targetCloses, _ := target.snapshot()
-		if dialerCloses != 0 || targetCloses != 0 {
-			t.Fatalf("close calls = %d/%d after answering Pings for several frame timeouts, want 0/0", dialerCloses, targetCloses)
+		// A direction re-enters ReadMessage only after handling the frame it read,
+		// so consuming one read per round proves notePong ran before the next
+		// advance.
+		waitReadStarted(t, dialer, 1)
+		waitReadStarted(t, target, 1)
+		for round := 0; round < rounds; round++ {
+			clock.advance(pingInterval)
+			waitReadStarted(t, dialer, 1)
+			waitReadStarted(t, target, 1)
+			clock.waitArmedFor(t, 2, frameTimeout, 2*time.Second)
+			_, _, _, dialerCloses, _ := dialer.snapshot()
+			_, _, _, targetCloses, _ := target.snapshot()
+			if dialerCloses != 0 || targetCloses != 0 {
+				t.Fatalf("round %d: close calls = %d/%d after answering Pings for several frame timeouts, want 0/0", round, dialerCloses, targetCloses)
+			}
 		}
 		cancel()
 		waitForward(t, done)
 	})
 
 	t.Run("messages", func(t *testing.T) {
+		const (
+			frameTimeout = 60 * time.Millisecond
+			step         = 30 * time.Millisecond
+			rounds       = 8 // eight steps span four frame timeouts
+		)
 		dialer := newMemoryDataConn()
 		target := newMemoryDataConn()
+		clock := newFakeTimerClock()
 		sides := sideInfo{
 			dialerUser:   "alice",
 			targetUser:   "bob",
 			idleTimeout:  func() time.Duration { return time.Hour },
 			pingInterval: time.Hour,
-			frameTimeout: 60 * time.Millisecond,
+			frameTimeout: frameTimeout,
 			writeTimeout: time.Hour,
+			clock:        clock,
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		done := make(chan closeResult, 1)
 		go func() { done <- forward(ctx, dialer, target, sides, newFakeBandwidth(), testMeter()) }()
 
-		stop := make(chan struct{})
-		defer close(stop)
-		go func() {
-			for {
-				select {
-				case <-stop:
-					return
-				case <-time.After(10 * time.Millisecond):
-					dialer.send(testBinary, []byte("x"))
-				}
+		for round := 0; round < rounds; round++ {
+			clock.advance(step)
+			dialer.send(testBinary, []byte("x"))
+			target.send(testBinary, []byte("y"))
+			// Both writes returned, so this round's messages were read at this
+			// clock time; the wait below then observes this round's rearm.
+			waitForWrite(t, target, "the dialer's message")
+			waitForWrite(t, dialer, "the target's message")
+			clock.waitArmedFor(t, 2, frameTimeout, 2*time.Second)
+			_, _, _, dialerCloses, _ := dialer.snapshot()
+			_, _, _, targetCloses, _ := target.snapshot()
+			if dialerCloses != 0 || targetCloses != 0 {
+				t.Fatalf("round %d: close calls = %d/%d after sending messages for several frame timeouts, want 0/0", round, dialerCloses, targetCloses)
 			}
-		}()
-		go func() {
-			for {
-				select {
-				case <-stop:
-					return
-				case <-time.After(10 * time.Millisecond):
-					target.send(testBinary, []byte("y"))
-				}
-			}
-		}()
-
-		time.Sleep(300 * time.Millisecond)
-		_, _, _, dialerCloses, _ := dialer.snapshot()
-		_, _, _, targetCloses, _ := target.snapshot()
-		if dialerCloses != 0 || targetCloses != 0 {
-			t.Fatalf("close calls = %d/%d after sending messages for several frame timeouts, want 0/0", dialerCloses, targetCloses)
 		}
 		cancel()
 		waitForward(t, done)
