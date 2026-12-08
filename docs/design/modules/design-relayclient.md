@@ -606,4 +606,4 @@ The client keeps one mutex for the record map, and each record keeps its own sta
 | Data connection | Implemented | `internal/relayclient/dataconn.go` |
 | HTTP clients and value checks | Implemented | `internal/relayclient/transport.go`, `internal/relayclient/values.go` |
 | Verifying the relay's certificate | Implemented | `internal/relayclient/verify.go` |
-| Remedy texts for entries from startup options (`EntrySource`) | Not implemented | — |
+| Remedy texts for entries from startup options (`EntrySource`) | Implemented | `internal/relayclient/relayclient.go` `EntrySource`, `Error.text`, `internal/relayclient/values.go` `addressMismatchDetail`, `internal/relayclient/verify.go` `verifyRelayCertificate` |

@@ -100,7 +100,7 @@ func (r *record) dial(ctx context.Context, relay, id string) (net.Conn, error) {
 	}
 	connCtx, cancel := context.WithTimeout(dctx, dialRequestTimeout)
 	defer cancel()
-	conn, err := dialDataConn(connCtx, entry, answer.Token, "", r.client.rootCAs, r.client.settings.DialTimeout(), r.dataConnClosed)
+	conn, err := dialDataConn(connCtx, entry, answer.Token, "", r.client.rootCAs, r.client.source, r.client.settings.DialTimeout(), r.dataConnClosed)
 	if err != nil {
 		e := asError(err)
 		if e.Name == "" {

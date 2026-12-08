@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -19,9 +18,10 @@ func (e *certificateSentenceError) Error() string { return e.sentence }
 
 // verifyRelayCertificate judges the relay's certificate. It takes the peer
 // certificates of the handshake, the entry's name, the host of the entry's
-// address, whether the entry's trust control is on and the roots (nil means the
-// system roots), and returns nil or an error from which the client derives one
-// fixed sentence. It is the only place the relay certificate is judged.
+// address, whether the entry's trust control is on, the roots (nil means the
+// system roots) and where the entries came from, and returns nil or an error
+// from which the client derives one fixed sentence. It is the only place the
+// relay certificate is judged.
 //
 // A chain that verifies for the host is accepted whatever the control says.
 // Otherwise, with the control off a self-issued leaf signed by its own key is
@@ -29,7 +29,7 @@ func (e *certificateSentenceError) Error() string { return e.sentence }
 // verification's cause. With the control on a self-issued leaf signed by its own
 // key is accepted when it names the host and is within its validity period;
 // nothing about it is pinned, recorded or compared between connections.
-func verifyRelayCertificate(peerCerts []*x509.Certificate, name, host string, trustSelfSigned bool, roots *x509.CertPool) error {
+func verifyRelayCertificate(peerCerts []*x509.Certificate, name, host string, trustSelfSigned bool, roots *x509.CertPool, source EntrySource) error {
 	if len(peerCerts) == 0 {
 		return &certificateSentenceError{sentence: "the certificate could not be verified"}
 	}
@@ -41,7 +41,7 @@ func verifyRelayCertificate(peerCerts []*x509.Certificate, name, host string, tr
 	selfIssued := isSelfSignedLeaf(leaf)
 	if !trustSelfSigned {
 		if selfIssued {
-			return &certificateSentenceError{sentence: fmt.Sprintf("the relay presents a self-signed certificate; if this relay is yours, trust it with peers config relay change %s --trust-self-signed, or set relays.%s.trust_self_signed: true in the configuration file", name, name)}
+			return &certificateSentenceError{sentence: selfSignedRefusalSentence(name, source)}
 		}
 		return &certificateSentenceError{sentence: certificateCauseSentence(chainErr)}
 	}
@@ -56,6 +56,16 @@ func verifyRelayCertificate(peerCerts []*x509.Certificate, name, host string, tr
 		return &certificateSentenceError{sentence: "the relay's self-signed certificate has expired or is not yet valid"}
 	}
 	return nil
+}
+
+// selfSignedRefusalSentence returns the remedy for a self-signed relay whose
+// trust control is off, naming the option that sets the control where the
+// entries came from.
+func selfSignedRefusalSentence(name string, source EntrySource) string {
+	if source == EntryFromStartupOption {
+		return "the relay presents a self-signed certificate; if this relay is yours, add trust_self_signed=true to its --relay option in the session's MCP server configuration and restart the session" + replacementEnd
+	}
+	return "the relay presents a self-signed certificate; if this relay is yours, trust it with peers config relay change " + name + " --trust-self-signed, or set relays." + name + ".trust_self_signed: true in the configuration file"
 }
 
 // verifyChain verifies the chain against the roots for host, taking the

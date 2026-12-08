@@ -4,6 +4,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"fmt"
@@ -12,6 +13,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/testkit/relaytest"
 )
 
 // verifyCA is a test authority with its key and the pool that trusts it.
@@ -137,6 +141,35 @@ func selfSigned(t testing.TB, dns []string, ips []net.IP, notBefore, notAfter ti
 	return leaf
 }
 
+// selfSignedTLS creates a self-signed server certificate for ips with the key
+// that serves it.
+func selfSignedTLS(t testing.TB, ips []net.IP) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("verify: generate the self-signed key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(5),
+		Subject:               pkix.Name{CommonName: "verify test relay"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		IPAddresses:           ips,
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("verify: create the self-signed certificate: %v", err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("verify: parse the self-signed certificate: %v", err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
+}
+
 // tamperSignature flips one byte of the certificate's signature, so it stays
 // self-issued but its signature no longer verifies.
 func tamperSignature(t testing.TB, leaf *x509.Certificate) *x509.Certificate {
@@ -204,7 +237,7 @@ func TestVerifyRelayCertificateSentences(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := verifyRelayCertificate(tt.certs, "home", tt.host, tt.trust, ca.roots)
+			err := verifyRelayCertificate(tt.certs, "home", tt.host, tt.trust, ca.roots, EntryFromConfigFile)
 			if tt.wantNil {
 				if err != nil {
 					t.Fatalf("verifyRelayCertificate = %v, want nil", err)
@@ -231,12 +264,79 @@ func TestVerifyRelayCertificateSentenceHidesCertificateText(t *testing.T) {
 	leaf.Subject.Organization = []string{secret}
 
 	for _, trust := range []bool{false, true} {
-		err := verifyRelayCertificate([]*x509.Certificate{leaf}, "home", "relay.test", trust, nil)
+		err := verifyRelayCertificate([]*x509.Certificate{leaf}, "home", "relay.test", trust, nil, EntryFromConfigFile)
 		if err == nil {
 			t.Fatalf("control %v accepted a self-signed certificate naming another host", trust)
 		}
 		if strings.Contains(err.Error(), secret) {
 			t.Errorf("control %v sentence = %q, carries the certificate's text", trust, err.Error())
 		}
+	}
+}
+
+// selfSignedStartupSentence is the self-signed refusal for entries that came
+// from startup options.
+const selfSignedStartupSentence = "the relay presents a self-signed certificate; if this relay is yours, add trust_self_signed=true to its --relay option in the session's MCP server configuration and restart the session" + replacementEnd
+
+// TestVerifyRelayCertificateSelfSignedSentence checks the self-signed refusal
+// in both forms and that the startup-option form names no configuration file.
+func TestVerifyRelayCertificateSelfSignedSentence(t *testing.T) {
+	now := time.Now()
+	leaf := selfSigned(t, []string{"relay.test"}, nil, now.Add(-time.Hour), now.Add(time.Hour))
+	tests := []struct {
+		name   string
+		source EntrySource
+		want   string
+	}{
+		{"config file", EntryFromConfigFile, selfSignedSentence("home")},
+		{"startup option", EntryFromStartupOption, selfSignedStartupSentence},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := verifyRelayCertificate([]*x509.Certificate{leaf}, "home", "relay.test", false, nil, tt.source)
+			if err == nil {
+				t.Fatal("the self-signed leaf was accepted")
+			}
+			if got := err.Error(); got != tt.want {
+				t.Errorf("sentence = %q, want %q", got, tt.want)
+			}
+			if tt.source == EntryFromStartupOption {
+				for _, forbidden := range []string{"peers config relay", "relays.", "configuration file"} {
+					if strings.Contains(err.Error(), forbidden) {
+						t.Errorf("startup-option sentence %q contains %q", err.Error(), forbidden)
+					}
+				}
+			}
+		})
+	}
+}
+
+// TestSelfSignedRefusalShowsTheStartupOption checks that a client whose entries
+// came from startup options shows the startup-option self-signed remedy in the
+// status detail, and that the zero value keeps the configuration-file remedy.
+func TestSelfSignedRefusalShowsTheStartupOption(t *testing.T) {
+	tests := []struct {
+		name   string
+		source EntrySource
+		want   string
+	}{
+		{"startup option", EntryFromStartupOption, selfSignedStartupSentence},
+		{"config file", EntryFromConfigFile, selfSignedSentence("home")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := relaytest.New(t, relaytest.Options{SelfSigned: true})
+			identity := relaytest.NewIdentity(t)
+			entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+			c := newTestClientWithSource(t, r, entry, identity, nil, tt.source)
+			c.Start()
+			waitFor(t, 5*time.Second, "the certificate refusal", func() bool {
+				states := c.States()
+				return len(states) == 1 && strings.Contains(states[0].Detail, "relay certificate could not be verified")
+			})
+			if detail := c.States()[0].Detail; !strings.Contains(detail, tt.want) {
+				t.Errorf("detail = %q, want %q", detail, tt.want)
+			}
+		})
 	}
 }

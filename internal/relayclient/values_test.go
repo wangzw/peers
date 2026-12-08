@@ -599,19 +599,44 @@ func TestStopDetail(t *testing.T) {
 }
 
 // TestAddressMismatchDetail checks the registration-failed text of a relay
-// whose stated address differs from the entry's.
+// whose stated address differs from the entry's, in both forms.
 func TestAddressMismatchDetail(t *testing.T) {
-	got := addressMismatchDetail("home", testRelay, "relay2.example.net:443")
-	want := "the relay states that its address is relay2.example.net; relay entry home names it " + testRelay + ", and the two must match; check that relay2.example.net is the relay you intend, and only then change the entry with peers config relay change home --address relay2.example.net"
-	if got != want {
-		t.Errorf("addressMismatchDetail() = %q, want %q", got, want)
+	tests := []struct {
+		name         string
+		entryAddress string
+		canonical    string
+		source       EntrySource
+		want         string
+	}{
+		{
+			name:         "config file",
+			entryAddress: testRelay,
+			canonical:    "relay2.example.net:443",
+			source:       EntryFromConfigFile,
+			want:         "the relay states that its address is relay2.example.net; relay entry home names it " + testRelay + ", and the two must match; check that relay2.example.net is the relay you intend, and only then change the entry with peers config relay change home --address relay2.example.net",
+		},
+		{
+			name:         "config file names a :443 entry without its port",
+			entryAddress: "relay.example.net:443",
+			canonical:    "relay2.example.net:17444",
+			source:       EntryFromConfigFile,
+			want:         "the relay states that its address is relay2.example.net:17444; relay entry home names it relay.example.net, and the two must match; check that relay2.example.net:17444 is the relay you intend, and only then change the entry with peers config relay change home --address relay2.example.net:17444",
+		},
+		{
+			name:         "startup option",
+			entryAddress: testRelay,
+			canonical:    "relay2.example.net:443",
+			source:       EntryFromStartupOption,
+			want:         "the relay states that its address is relay2.example.net; relay entry home names it " + testRelay + ", and the two must match; check that relay2.example.net is the relay you intend, and only then change the address in its --relay option and restart the session" + replacementEnd,
+		},
 	}
-
-	// The entry's own address on port 443 is named without its port.
-	got = addressMismatchDetail("home", "relay.example.net:443", "relay2.example.net:17444")
-	want = "the relay states that its address is relay2.example.net:17444; relay entry home names it relay.example.net, and the two must match; check that relay2.example.net:17444 is the relay you intend, and only then change the entry with peers config relay change home --address relay2.example.net:17444"
-	if got != want {
-		t.Errorf("addressMismatchDetail() with a :443 entry = %q, want %q", got, want)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := addressMismatchDetail("home", tt.entryAddress, tt.canonical, tt.source)
+			if got != tt.want {
+				t.Errorf("addressMismatchDetail() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

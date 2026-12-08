@@ -244,13 +244,18 @@ func failureDetail(e *Error) string { return e.text("") }
 func stopDetail(e *Error) string { return e.text("") }
 
 // addressMismatchDetail returns the registration-failed detail for a relay that
-// states a canonical address other than the entry's.
-func addressMismatchDetail(name, entryAddress, canonical string) string {
+// states a canonical address other than the entry's, with the remedy that fits
+// where the entries came from.
+func addressMismatchDetail(name, entryAddress, canonical string, source EntrySource) string {
 	entryDisplay := relayaddr.Display(entryAddress)
 	canonicalDisplay := relayaddr.Display(canonical)
-	return "the relay states that its address is " + canonicalDisplay +
+	text := "the relay states that its address is " + canonicalDisplay +
 		"; relay entry " + name + " names it " + entryDisplay + ", and the two must match" +
-		"; check that " + canonicalDisplay + " is the relay you intend, and only then change the entry with peers config relay change " + name + " --address " + canonicalDisplay
+		"; check that " + canonicalDisplay + " is the relay you intend, and only then change "
+	if source == EntryFromStartupOption {
+		return text + "the address in its --relay option and restart the session" + replacementEnd
+	}
+	return text + "the entry with peers config relay change " + name + " --address " + canonicalDisplay
 }
 
 // dialFailureDetail returns a registration-off record's latest dial failure.

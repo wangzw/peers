@@ -249,9 +249,6 @@ func (e *Error) text(label string) string {
 		keyStopTail   = "; this relay is not used until its entry changes, with peers config relay change "
 		resumeTail    = "; it is used again when its entry changes, with peers config relay change "
 		configFileEnd = " or in the configuration file, or the Broker restarts"
-		// replacementEnd ends every startup-option text that names a --relay
-		// option, because a --relay option replaces every stored entry (R19).
-		replacementEnd = "; a --relay option replaces every relay entry stored in the session's persistence directory"
 	)
 	startup := e.source == EntryFromStartupOption
 	switch e.Stopped {
@@ -366,6 +363,8 @@ func join(parts ...string) string {
 // Unwrap returns the underlying cause, so it stays reachable through errors.As
 // and errors.Is.
 func (e *Error) Unwrap() error { return e.Cause }
+
+const replacementEnd = "; a --relay option replaces every relay entry stored in the session's persistence directory"
 
 // EntrySource says where the relay entries come from, which decides the
 // remedy the texts give.

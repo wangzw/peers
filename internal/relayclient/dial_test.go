@@ -2,9 +2,15 @@ package relayclient
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
 	"errors"
+	"io"
+	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -785,6 +791,75 @@ func TestDialWaitUntilWithoutWait(t *testing.T) {
 				t.Fatalf("DialWaitUntil = %v, want zero", e.DialWaitUntil)
 			}
 		})
+	}
+}
+
+// startCertSwitchServer starts a TLS server for 127.0.0.1 that presents a
+// trusted certificate, and a self-signed one for every handshake after it
+// answers a request with answer. It returns the server's address and the pool
+// that trusts the first certificate.
+func startCertSwitchServer(t testing.TB, answer func(http.ResponseWriter, *http.Request)) (string, *x509.CertPool) {
+	t.Helper()
+	ca := newVerifyCA(t)
+	trusted := ca.leafWithKey(t, []net.IP{net.ParseIP("127.0.0.1")})
+	self := selfSignedTLS(t, []net.IP{net.ParseIP("127.0.0.1")})
+	var mu sync.Mutex
+	cert := trusted
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		cert = self
+		mu.Unlock()
+		answer(w, r)
+	}))
+	ts.Config.ErrorLog = log.New(io.Discard, "", 0)
+	ts.TLS = &tls.Config{GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			NextProtos:   []string{"http/1.1"},
+		}, nil
+	}}
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+	return ts.Listener.Addr().String(), ca.roots
+}
+
+// TestDialDataConnRefusalNamesTheStartupOption checks that a data connection's
+// certificate refusal gives the startup-option remedy when the client's
+// entries came from startup options.
+func TestDialDataConnRefusalNamesTheStartupOption(t *testing.T) {
+	addr, roots := startCertSwitchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(relayproto.DialResponse{
+			DialID:      strings.Repeat("a", 22),
+			Token:       relayproto.TokenPrefix + strings.Repeat("a", 78),
+			ExpiresInMS: 60000,
+			Endpoints: []relayproto.Endpoint{{
+				Protocol: relayproto.ProtocolWebSocket,
+				URL:      "wss://" + r.Host + relayproto.PathConnect,
+			}},
+			Address: r.Host,
+		})
+	})
+	entry := config.RelayEntry{Name: "home", Address: addr, APIKey: validKey("a")}
+	c, err := New(Options{
+		Identity:    relaytest.NewIdentity(t),
+		Settings:    &fakeSettings{relays: []config.RelayEntry{entry}, dial: 2 * time.Second},
+		OnAccepted:  func(net.Conn) {},
+		RootCAs:     roots,
+		EntrySource: EntryFromStartupOption,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(c.Close)
+	_, derr := c.Dial(context.Background(), addr, "id")
+	e := asRelayError(t, derr)
+	if e.Reason != CertificateUnverified {
+		t.Fatalf("reason = %v, want CertificateUnverified: %v", e.Reason, derr)
+	}
+	if got := e.Error(); !strings.Contains(got, selfSignedStartupSentence) {
+		t.Errorf("text = %q, want the startup-option remedy %q", got, selfSignedStartupSentence)
 	}
 }
 

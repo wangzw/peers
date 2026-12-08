@@ -98,7 +98,7 @@ func (c *Client) newRecord(e config.RelayEntry, gen uint64) *record {
 		client:         c,
 		entry:          e,
 		gen:            gen,
-		http:           newHTTPClients(e, c.rootCAs, c.version, c.settings.DialTimeout()),
+		http:           newHTTPClients(e, c.rootCAs, c.version, c.settings.DialTimeout(), c.source),
 		ctx:            ctx,
 		cancel:         cancel,
 		phase:          phaseProbe,
@@ -408,7 +408,7 @@ func (r *record) haltSuperseded() {
 // setRegistrationStop stops registering because the relay's canonical address
 // differs from the entry's. Dialing stays possible, so the record is usable.
 func (r *record) setRegistrationStop(canonical string) {
-	detail := addressMismatchDetail(r.entry.Name, r.entry.Address, canonical)
+	detail := addressMismatchDetail(r.entry.Name, r.entry.Address, canonical, r.client.source)
 	r.mu.Lock()
 	r.halted = true
 	r.regStop = true

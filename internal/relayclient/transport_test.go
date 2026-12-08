@@ -117,7 +117,7 @@ func TestRequestCarriesUserAgentAndNoOrigin(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	entry := srv.entry()
-	clients := newHTTPClients(entry, srv.roots, "9.9.9", 5*time.Second)
+	clients := newHTTPClients(entry, srv.roots, "9.9.9", 5*time.Second, EntryFromConfigFile)
 	req := srv.getRequest(t, "/v2/me")
 	req.Header.Set("Origin", "https://evil.example")
 	body, err := doRequest(context.Background(), clients.request, entry, nil, req)
@@ -143,7 +143,7 @@ func TestRequestUserAgentDefaultsToDev(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	entry := srv.entry()
-	clients := newHTTPClients(entry, srv.roots, "", 5*time.Second)
+	clients := newHTTPClients(entry, srv.roots, "", 5*time.Second, EntryFromConfigFile)
 	if _, err := doRequest(context.Background(), clients.request, entry, nil, srv.getRequest(t, "/v2/me")); err != nil {
 		t.Fatalf("doRequest: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestHTTPSProxyHasNoEffect(t *testing.T) {
 		_, _ = io.WriteString(w, `{}`)
 	}))
 	entry := srv.entry()
-	clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second)
+	clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second, EntryFromConfigFile)
 	if _, err := doRequest(context.Background(), clients.request, entry, nil, srv.getRequest(t, "/v2/me")); err != nil {
 		t.Fatalf("doRequest reached no relay through the proxy variable: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestRedirectIsProtocolError(t *testing.T) {
 		http.Redirect(w, r, target.relayURL("/v2/me"), http.StatusTemporaryRedirect)
 	}))
 	entry := redirector.entry()
-	clients := newHTTPClients(entry, redirector.roots, "test", 5*time.Second)
+	clients := newHTTPClients(entry, redirector.roots, "test", 5*time.Second, EntryFromConfigFile)
 	_, err := doRequest(context.Background(), clients.request, entry, nil, redirector.getRequest(t, "/v2/me"))
 	if err == nil {
 		t.Fatal("doRequest followed a redirect without an error")
@@ -213,7 +213,7 @@ func TestResponseHeaderBound(t *testing.T) {
 				_, _ = io.WriteString(w, `{}`)
 			}))
 			entry := srv.entry()
-			clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second)
+			clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second, EntryFromConfigFile)
 			_, err := doRequest(context.Background(), clients.request, entry, nil, srv.getRequest(t, "/v2/me"))
 			if tt.wantErr {
 				if err == nil {
@@ -246,7 +246,7 @@ func TestResponseBodyBound(t *testing.T) {
 				_, _ = w.Write([]byte(strings.Repeat("a", tt.size)))
 			}))
 			entry := srv.entry()
-			clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second)
+			clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second, EntryFromConfigFile)
 			_, err := doRequest(context.Background(), clients.request, entry, nil, srv.getRequest(t, "/v2/me"))
 			if tt.wantErr {
 				if err == nil {
@@ -279,7 +279,7 @@ func TestOnlyHTTP11IsOffered(t *testing.T) {
 		}
 	})
 	entry := srv.entry()
-	clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second)
+	clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second, EntryFromConfigFile)
 	if _, err := doRequest(context.Background(), clients.request, entry, nil, srv.getRequest(t, "/v2/me")); err != nil {
 		t.Fatalf("doRequest: %v", err)
 	}
@@ -318,7 +318,7 @@ func TestIdleRequestConnectionClosedAfter30Seconds(t *testing.T) {
 		}
 	})
 	entry := srv.entry()
-	clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second)
+	clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second, EntryFromConfigFile)
 	if _, err := doRequest(context.Background(), clients.request, entry, nil, srv.getRequest(t, "/v2/me")); err != nil {
 		t.Fatalf("doRequest: %v", err)
 	}
@@ -346,7 +346,7 @@ func TestOpenStreamReturnsBodyAndMapsRefusal(t *testing.T) {
 			_, _ = io.WriteString(w, "event: registered\ndata: {}\n\n")
 		}))
 		entry := srv.entry()
-		clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second)
+		clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second, EntryFromConfigFile)
 		req, err := http.NewRequest(http.MethodPost, srv.relayURL("/v2/registrations"), strings.NewReader(`{}`))
 		if err != nil {
 			t.Fatalf("building the request: %v", err)
@@ -372,7 +372,7 @@ func TestOpenStreamReturnsBodyAndMapsRefusal(t *testing.T) {
 			_, _ = io.WriteString(w, `{"error":{"code":"key_unknown"}}`)
 		}))
 		entry := srv.entry()
-		clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second)
+		clients := newHTTPClients(entry, srv.roots, "test", 5*time.Second, EntryFromConfigFile)
 		req, err := http.NewRequest(http.MethodPost, srv.relayURL("/v2/registrations"), strings.NewReader(`{}`))
 		if err != nil {
 			t.Fatalf("building the request: %v", err)
@@ -583,7 +583,7 @@ func TestResponseHeadersBounded(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(srv.Certificate())
 	entry := config.RelayEntry{Name: "home", Address: strings.TrimPrefix(srv.URL, "https://"), APIKey: validKey("a")}
-	clients := newHTTPClients(entry, roots, "dev", 2*time.Second)
+	clients := newHTTPClients(entry, roots, "dev", 2*time.Second, EntryFromConfigFile)
 	reqCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "https://"+entry.Address+"/v2/me", nil)

@@ -822,3 +822,41 @@ func (c *acceptIDCatcher) dialID() string {
 	defer c.mu.Unlock()
 	return c.id
 }
+
+// TestAcceptDataConnRefusalNamesTheStartupOption checks that a data connection's
+// certificate refusal on the accept path gives the startup-option remedy when
+// the client's entries came from startup options.
+func TestAcceptDataConnRefusalNamesTheStartupOption(t *testing.T) {
+	addr, roots := startCertSwitchServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(relayproto.AcceptResponse{
+			Token:       relayproto.TokenPrefix + strings.Repeat("a", 78),
+			ExpiresInMS: 60000,
+			Endpoints: []relayproto.Endpoint{{
+				Protocol: relayproto.ProtocolWebSocket,
+				URL:      "wss://" + r.Host + relayproto.PathConnect,
+			}},
+		})
+	})
+	entry := config.RelayEntry{Name: "target", Address: addr, APIKey: validKey("b")}
+	logs := &lockedBuffer{}
+	c, err := New(Options{
+		Identity:    relaytest.NewIdentity(t),
+		Settings:    &fakeSettings{relays: []config.RelayEntry{entry}, dial: 2 * time.Second},
+		OnAccepted:  func(net.Conn) {},
+		RootCAs:     roots,
+		Logger:      slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		EntrySource: EntryFromStartupOption,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(c.Close)
+	rec := c.find(addr)
+	if rec == nil {
+		t.Fatal("no record for the entry")
+	}
+	rec.acceptDial(context.Background(), relayproto.Dial{DialID: strings.Repeat("a", 22), DialerTag: "tag"})
+	if got := logs.String(); !strings.Contains(got, selfSignedStartupSentence) {
+		t.Errorf("log = %q, want the startup-option remedy %q", got, selfSignedStartupSentence)
+	}
+}

@@ -297,6 +297,35 @@ func TestAddressMismatchStopsRegistration(t *testing.T) {
 	}
 }
 
+// TestAddressMismatchDetailShowsTheStartupOption checks that a client whose
+// entries came from startup options shows the startup-option mismatch detail in
+// the registration-failed status, and that the zero value keeps the
+// configuration-file detail.
+func TestAddressMismatchDetailShowsTheStartupOption(t *testing.T) {
+	tests := []struct {
+		name   string
+		source EntrySource
+		want   string
+	}{
+		{"startup option", EntryFromStartupOption, "check that relay.example.test is the relay you intend, and only then change the address in its --relay option and restart the session" + replacementEnd},
+		{"config file", EntryFromConfigFile, "check that relay.example.test is the relay you intend, and only then change the entry with peers config relay change home --address relay.example.test"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := relaytest.New(t, relaytest.Options{})
+			r.WrongFormNext("/v2/me", "address", "relay.example.test:443")
+			identity := relaytest.NewIdentity(t)
+			entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+			c := newTestClientWithSource(t, r, entry, identity, nil, tt.source)
+			c.Start()
+			waitFor(t, 5*time.Second, "registration failed", func() bool { return stateOf(c) == RegistrationFailed })
+			if detail := c.States()[0].Detail; !strings.Contains(detail, tt.want) {
+				t.Errorf("detail = %q, want %q", detail, tt.want)
+			}
+		})
+	}
+}
+
 // TestCloseReturns checks that Close returns after the record's goroutines exit.
 func TestCloseReturns(t *testing.T) {
 	r := relaytest.New(t, relaytest.Options{})

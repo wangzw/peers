@@ -42,8 +42,8 @@ type httpClients struct {
 // stream client holds one connection for the life of the registration stream;
 // the request client pools at most two idle connections for 30 seconds. Every
 // connection runs its TLS handshake within dialTimeout.
-func newHTTPClients(entry config.RelayEntry, roots *x509.CertPool, version string, dialTimeout time.Duration) *httpClients {
-	tlsConfig := relayTLSConfig(entry, roots)
+func newHTTPClients(entry config.RelayEntry, roots *x509.CertPool, version string, dialTimeout time.Duration, source EntrySource) *httpClients {
+	tlsConfig := relayTLSConfig(entry, roots, source)
 	newClient := func(purpose netdial.Purpose, pooled bool) *http.Client {
 		transport := &http.Transport{
 			// No proxy from the environment: a connection to a relay is made
@@ -194,8 +194,9 @@ func transportError(entry config.RelayEntry, err error) *Error {
 
 // relayTLSConfig returns the TLS configuration of every connection to the
 // relay: TLS 1.2 and 1.3, ALPN http/1.1 only, the host of the entry's address
-// as server name, and the certificate check of verifyRelayCertificate.
-func relayTLSConfig(entry config.RelayEntry, roots *x509.CertPool) *tls.Config {
+// as server name, and the certificate check of verifyRelayCertificate with the
+// source of the entries the client keeps.
+func relayTLSConfig(entry config.RelayEntry, roots *x509.CertPool, source EntrySource) *tls.Config {
 	host, _, err := net.SplitHostPort(entry.Address)
 	if err != nil {
 		host = entry.Address
@@ -210,7 +211,7 @@ func relayTLSConfig(entry config.RelayEntry, roots *x509.CertPool) *tls.Config {
 		// so the handshake's own chain check is off and runs there instead.
 		InsecureSkipVerify: true,
 		VerifyConnection: func(state tls.ConnectionState) error {
-			return verifyRelayCertificate(state.PeerCertificates, name, host, trustSelfSigned, roots)
+			return verifyRelayCertificate(state.PeerCertificates, name, host, trustSelfSigned, roots, source)
 		},
 	}
 }
