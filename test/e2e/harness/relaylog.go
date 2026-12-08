@@ -43,6 +43,7 @@ type RelayStatus struct {
 	StartedAt                 time.Time
 	UpdatedAt                 time.Time
 	Listen                    string
+	DataDir                   string
 	Address                   string
 	TLS                       string
 	SelfSignedNotAfter        time.Time
@@ -131,6 +132,9 @@ func ParseRelayStatus(data []byte) (RelayStatus, error) {
 		return RelayStatus{}, relayStatusError(err)
 	}
 	if status.Listen, err = relayString(fields, "listen", false); err != nil {
+		return RelayStatus{}, relayStatusError(err)
+	}
+	if status.DataDir, err = relayString(fields, "data_dir", false); err != nil {
 		return RelayStatus{}, relayStatusError(err)
 	}
 	if status.Address, err = relayString(fields, "address", false); err != nil {

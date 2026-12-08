@@ -88,6 +88,11 @@ type RelayNodeSpec struct {
 	Listen string
 	// ConfigYAML holds more relay configuration keys, merged last.
 	ConfigYAML string
+	// DataDir names the relay's data directory, a path under the node account's
+	// home or absolute; empty uses the level's default. When set, the harness
+	// creates it with mode 0700 as the node's account before the relay's first
+	// start and adds relay.data_dir to the configuration.
+	DataDir string
 	// Hosts lists further certificate names for the gateway's leaf beyond the
 	// node's address on net, its service name and the host of Address.
 	Hosts []string
@@ -116,6 +121,9 @@ type RelayNode struct {
 	address string
 	pid     int
 	gateway *TestGateway
+	// dataDir is the directory relay.data_dir names, empty when the spec sets
+	// none.
+	dataDir string
 }
 
 // StartRelayNode provisions the product relay on node and starts it: it writes
@@ -133,6 +141,15 @@ func (c *Cluster) StartRelayNode(t testing.TB, nodeName string, spec RelayNodeSp
 	home := c.Node(nodeName).AccountHome()
 	runtimeDir := runtimeDirFor(t, uid, spec.Env)
 	paths := relayNodePaths(home, runtimeDir)
+	dataDir := ""
+	if spec.DataDir != "" {
+		dataDir = spec.DataDir
+		if !filepath.IsAbs(dataDir) {
+			dataDir = filepath.Join(home, dataDir)
+		}
+		paths.DataDir = dataDir
+		paths.UsageFile = filepath.Join(dataDir, "usage.json")
+	}
 	nodeAddr := c.Addr(nodeName, "net")
 	address, listen, err := relayNodeAddrs(nodeAddr, mode, spec)
 	if err != nil {
@@ -148,6 +165,10 @@ func (c *Cluster) StartRelayNode(t testing.TB, nodeName string, spec RelayNodeSp
 		spec:    spec,
 		listen:  listen,
 		address: address,
+		dataDir: dataDir,
+	}
+	if dataDir != "" {
+		c.ensureRelayDataDir(t, nodeName, dataDir)
 	}
 	if _, missing, err := r.readFileMaybe(t, paths.UsersFile); err != nil {
 		t.Fatalf("harness: node %s: reading the relay users file: %v", nodeName, err)
@@ -506,10 +527,25 @@ func (r *RelayNode) awaitServing(t testing.TB) {
 }
 
 // writeConfig writes the base relay keys of the node's mode merged with
-// configYAML.
+// configYAML, and relay.data_dir when the spec names a directory. A key in
+// configYAML overrides the spec's directory.
 func (r *RelayNode) writeConfig(t testing.TB, configYAML string) {
 	t.Helper()
-	r.writeFile(t, r.paths.ConfigFile, []byte(relayNodeConfigYAML(r.mode, r.address, r.listen, configYAML)), 0o600)
+	extra := configYAML
+	if r.dataDir != "" {
+		extra = ConfigYAML(fmt.Sprintf("relay:\n  data_dir: %q\n", r.dataDir), configYAML)
+	}
+	r.writeFile(t, r.paths.ConfigFile, []byte(relayNodeConfigYAML(r.mode, r.address, r.listen, extra)), 0o600)
+}
+
+// ensureRelayDataDir creates dir as the node's account with mode 0700 before
+// the relay's first start.
+func (c *Cluster) ensureRelayDataDir(t testing.TB, nodeName, dir string) {
+	t.Helper()
+	res := c.Node(nodeName).Exec(t, []string{"mkdir", "-p", "-m", "0700", "--", dir}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("harness: node %s: creating the relay data directory %s: exit code %d: %s%s", nodeName, dir, res.ExitCode, res.Stdout, res.Stderr)
+	}
 }
 
 // writeFile writes path as the node account.
