@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 )
@@ -494,7 +496,14 @@ func relayOwnsOccupiedAddress(opts Options, domain, addr string) bool {
 	return false
 }
 
+// lowPortRemedy is the remedy a user-level relay gets when it cannot bind a
+// listen port below 1024 for lack of privilege.
+const lowPortRemedy = "a user-level relay cannot bind a port below 1024: install the relay service with sudo, or name a port of 1024 or above in relay.address or relay.listen"
+
 func relayListenError(opts Options, path, addr string, err error) error {
+	if lowPortBindFailure(opts.Level, addr, err) {
+		return fmt.Errorf("cannot bind relay.listen %q from %s: %w; %s, and run service install --relay again", addr, path, err, lowPortRemedy)
+	}
 	advice := "change relay.listen to another port and run service install --relay again"
 	if errors.Is(err, syscall.EADDRINUSE) {
 		msg := fmt.Sprintf("cannot use relay.listen %q from %s: the address is already in use", addr, path)
@@ -504,6 +513,23 @@ func relayListenError(opts Options, path, addr string, err error) error {
 		return fmt.Errorf("%s; %s", msg, advice)
 	}
 	return fmt.Errorf("cannot bind relay.listen %q from %s: %w; %s", addr, path, err, advice)
+}
+
+// lowPortBindFailure reports whether a user-level relay failed to bind a port
+// below 1024 for lack of privilege.
+func lowPortBindFailure(level Level, addr string, err error) bool {
+	if level != LevelUser {
+		return false
+	}
+	if !errors.Is(err, syscall.EACCES) && !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	_, port, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil {
+		return false
+	}
+	n, atoiErr := strconv.Atoi(port)
+	return atoiErr == nil && n > 0 && n < 1024
 }
 
 func finishRelayDisabled(opts Options, domain string, check listenCheck, res *Result, plistExisted bool, unit string) (Result, error) {

@@ -697,6 +697,71 @@ func TestInstallRelayRefusesOccupiedListenAddress(t *testing.T) {
 	}
 }
 
+// TestInstallRelayLowPortRemedy checks that a user-level relay whose listen
+// port below 1024 cannot be bound for lack of privilege gets the low-port
+// remedy, while the system level and an address in use keep today's texts.
+func TestInstallRelayLowPortRemedy(t *testing.T) {
+	bindErr := func(err error) func(string) error {
+		return func(string) error { return fmt.Errorf("bind: %w", err) }
+	}
+	t.Run("user level EACCES", func(t *testing.T) {
+		opts := relayOptions(t, LevelUser, "linux")
+		opts.Relay.Listen = func(string) (string, error) { return ":443", nil }
+		opts.ListenProbe = bindErr(syscall.EACCES)
+		_, err := Install(opts)
+		if err == nil {
+			t.Fatal("Install succeeded although the listen port cannot be bound")
+		}
+		for _, want := range []string{lowPortRemedy, ", and run service install --relay again"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not contain %q", err, want)
+			}
+		}
+		if strings.Contains(err.Error(), "change relay.listen to another port") {
+			t.Errorf("error keeps the advice to change the port: %v", err)
+		}
+	})
+	t.Run("user level EPERM", func(t *testing.T) {
+		opts := relayOptions(t, LevelUser, "linux")
+		opts.Relay.Listen = func(string) (string, error) { return "0.0.0.0:80", nil }
+		opts.ListenProbe = bindErr(syscall.EPERM)
+		_, err := Install(opts)
+		if err == nil || !strings.Contains(err.Error(), lowPortRemedy) {
+			t.Fatalf("Install = %v, want the low-port remedy", err)
+		}
+	})
+	t.Run("system level keeps today's text", func(t *testing.T) {
+		opts := relayOptions(t, LevelSystem, "linux")
+		opts.Relay.Listen = func(string) (string, error) { return ":443", nil }
+		opts.ListenProbe = bindErr(syscall.EACCES)
+		_, err := Install(opts)
+		if err == nil {
+			t.Fatal("Install succeeded although the listen port cannot be bound")
+		}
+		if strings.Contains(err.Error(), lowPortRemedy) {
+			t.Errorf("system-level error has the user-level remedy: %v", err)
+		}
+		if !strings.Contains(err.Error(), "change relay.listen to another port and run service install --relay again") {
+			t.Errorf("error = %v, want today's advice", err)
+		}
+	})
+	t.Run("address in use keeps today's text", func(t *testing.T) {
+		opts := relayOptions(t, LevelUser, "linux")
+		opts.Relay.Listen = func(string) (string, error) { return ":443", nil }
+		opts.ListenProbe = bindErr(syscall.EADDRINUSE)
+		_, err := Install(opts)
+		if err == nil {
+			t.Fatal("Install succeeded although the listen port cannot be bound")
+		}
+		if strings.Contains(err.Error(), lowPortRemedy) {
+			t.Errorf("address-in-use error has the low-port remedy: %v", err)
+		}
+		if !strings.Contains(err.Error(), "already in use") {
+			t.Errorf("error = %v, want the address-in-use text", err)
+		}
+	})
+}
+
 // TestInstallRelayDarwinPrecheckFailureRemovesTheNewPlist checks that a failed
 // precheck deletes only the plist this run wrote and bootstraps nothing.
 func TestInstallRelayDarwinPrecheckFailureRemovesTheNewPlist(t *testing.T) {

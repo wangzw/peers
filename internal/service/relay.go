@@ -15,7 +15,7 @@ type RelayHooks struct {
 	ConfigTemplate func() []byte                                             // the relay configuration template
 	UsersTemplate  func() []byte                                             // the relay users and keys template
 	AddressSet     func(configFile string) (bool, error)                     // whether the configuration file sets relay.address; an error only when it cannot be read or does not parse
-	Listen         func(configFile string) (string, error)                   // the effective relay.listen; when unset, :17444 with self_signed and 127.0.0.1:17444 with off
+	Listen         func(configFile string) (string, error)                   // the effective relay.listen; when unset, :443 with self_signed when relay.address names no port, :17444 with self_signed when it names one, and 127.0.0.1:17444 with off
 	DataDir        func(configFile string) (dir string, set bool, err error) // the directory relay.data_dir names; a missing file sets none, and an unreadable or invalid one is an error
 	ReadStatus     func(statusFile string) (RelayStatus, error)              // reads a relay status record; a missing record returns an error satisfying errors.Is(err, fs.ErrNotExist)
 	V1StatusFiles  func(level Level) []V1StatusFile                          // the status records a relay of protocol version 1, or one holding under a version 1 definition, writes at the level
