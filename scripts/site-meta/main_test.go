@@ -91,11 +91,38 @@ func classBase(cls class) string {
 	return ""
 }
 
-func homeJSONLD(cls class) string {
+// homeJSONLD is the SoftwareApplication of a home page in language lang.
+func homeJSONLD(cls class, lang string) string {
+	version := `,"softwareVersion":"0.6.2"`
 	if cls == classDev {
-		return `{"@context":"https://schema.org","@type":"SoftwareApplication","name":"peers"}`
+		version = ""
 	}
-	return `{"@context":"https://schema.org","@type":"SoftwareApplication","name":"peers","softwareVersion":"0.6.2"}`
+	return homeJSONLDWithAuthor(version, authorJSON(lang))
+}
+
+func homeJSONLDWithAuthor(version, author string) string {
+	return `{"@context":"https://schema.org","@type":"SoftwareApplication","name":"peers"` + version + author + `}`
+}
+
+func authorJSON(lang string) string {
+	return authorJSONWithName(lang, authorNameForLang(lang))
+}
+
+// authorNameForLang is the author's display name in each language, which the
+// Chinese page must not carry the English one.
+func authorNameForLang(lang string) string {
+	if lang == "zh" {
+		return "王占伟"
+	}
+	return "Zhanwei Wang"
+}
+
+func authorJSONWithName(lang, name string) string {
+	return authorJSONParts(name, "https://zhanwei.wang/"+lang+"/")
+}
+
+func authorJSONParts(name, link string) string {
+	return `,"author":{"@type":"Person","@id":"https://zhanwei.wang/#person","name":"` + name + `","url":"` + link + `"}`
 }
 
 func hreflangs(cls class) []string {
@@ -125,8 +152,11 @@ func validPage(rel string, cls class) pageSpec {
 		selector:            true,
 		banner:              cls.banner(),
 	}
-	if rel == "index.html" || rel == "zh/index.html" {
-		s.jsonLD = homeJSONLD(cls)
+	switch rel {
+	case "index.html":
+		s.jsonLD = homeJSONLD(cls, "en")
+	case "zh/index.html":
+		s.jsonLD = homeJSONLD(cls, "zh")
 	}
 	return s
 }
@@ -492,7 +522,7 @@ func TestTranslatedVersionLineInChinese(t *testing.T) {
 func TestSoftwareVersionMissingOnLatest(t *testing.T) {
 	files := validFiles(classLatest)
 	s := validPage("index.html", classLatest)
-	s.jsonLD = `{"@context":"https://schema.org","@type":"SoftwareApplication","name":"peers"}`
+	s.jsonLD = homeJSONLDWithAuthor("", authorJSON("en"))
 	files["index.html"] = renderPage(s)
 	wantProblems(t, checkSite(t, classLatest, files), `index.html: JSON-LD SoftwareApplication has no softwareVersion`)
 }
@@ -502,9 +532,63 @@ func TestSoftwareVersionMissingOnLatest(t *testing.T) {
 func TestSoftwareVersionPresentOnDev(t *testing.T) {
 	files := validFiles(classDev)
 	s := validPage("index.html", classDev)
-	s.jsonLD = homeJSONLD(classLatest)
+	s.jsonLD = homeJSONLD(classLatest, "en")
 	files["index.html"] = renderPage(s)
 	wantProblems(t, checkSite(t, classDev, files), `index.html: JSON-LD SoftwareApplication carries softwareVersion for class dev`)
+}
+
+// TestHomeAuthorOutsidePageLanguage checks that a home page whose
+// SoftwareApplication author links to the author's page in another language
+// is reported.
+func TestHomeAuthorOutsidePageLanguage(t *testing.T) {
+	for _, tc := range []struct{ rel, pageLang, urlLang string }{
+		{"index.html", "en", "zh"},
+		{"zh/index.html", "zh", "en"},
+	} {
+		t.Run(tc.rel, func(t *testing.T) {
+			files := validFiles(classLatest)
+			s := validPage(tc.rel, classLatest)
+			s.jsonLD = homeJSONLDWithAuthor(`,"softwareVersion":"0.6.2"`, authorJSONWithName(tc.urlLang, authorNameForLang(tc.pageLang)))
+			files[tc.rel] = renderPage(s)
+			wantProblems(t, checkSite(t, classLatest, files), tc.rel+`: JSON-LD SoftwareApplication author url "https://zhanwei.wang/`+tc.urlLang+`/" is not under /`+tc.pageLang+`/`)
+		})
+	}
+}
+
+// TestHomeAuthorName checks that a Chinese home page whose SoftwareApplication
+// names the author as the English page does, or by the account handle, is
+// reported.
+func TestHomeAuthorName(t *testing.T) {
+	for _, tc := range []struct{ caseName, authorName, want string }{
+		{"English name on the Chinese page", "Zhanwei Wang", `zh/index.html: JSON-LD SoftwareApplication author name "Zhanwei Wang" is the same as the English page's`},
+		{"account handle", "wangzw", `zh/index.html: JSON-LD SoftwareApplication author name "wangzw" is the account handle, not a display name`},
+	} {
+		t.Run(tc.caseName, func(t *testing.T) {
+			files := validFiles(classLatest)
+			s := validPage("zh/index.html", classLatest)
+			s.jsonLD = homeJSONLDWithAuthor(`,"softwareVersion":"0.6.2"`, authorJSONWithName("zh", tc.authorName))
+			files["zh/index.html"] = renderPage(s)
+			wantProblems(t, checkSite(t, classLatest, files), tc.want)
+		})
+	}
+}
+
+// TestHomeAuthorMissing checks that a home page SoftwareApplication without an
+// author name and url, without only one of them, is reported.
+func TestHomeAuthorMissing(t *testing.T) {
+	for _, tc := range []struct{ name, author string }{
+		{"both missing", ""},
+		{"url only missing", authorJSONParts("Zhanwei Wang", "")},
+		{"name only missing", authorJSONParts("", "https://zhanwei.wang/en/")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files := validFiles(classLatest)
+			s := validPage("index.html", classLatest)
+			s.jsonLD = homeJSONLDWithAuthor(`,"softwareVersion":"0.6.2"`, tc.author)
+			files["index.html"] = renderPage(s)
+			wantProblems(t, checkSite(t, classLatest, files), `index.html: JSON-LD SoftwareApplication has no author name and url`)
+		})
+	}
 }
 
 // TestSitemapPresentForOlder checks that a sitemap in a non-latest build is

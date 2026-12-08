@@ -5,7 +5,9 @@
 // the robots, canonical, og:url and hreflang signals, the version selector and
 // banner, the Markdown and llms Version lines, and the presence of a sitemap.
 // Every home page carries a SoftwareApplication JSON-LD object with a
-// softwareVersion that a dev build omits, every JSON-LD block is valid JSON,
+// softwareVersion that a dev build omits and an author whose url is in the
+// page's language and whose name on the Chinese page is the Chinese author's,
+// every JSON-LD block is valid JSON,
 // the robots meta and canonical link appear once, each home directory has an
 // llms.txt and an llms-full.txt, and every llms-full.txt has at least one
 // Source block.
@@ -19,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -141,6 +144,10 @@ func check(publicDir string, cls class, canonicalBase string) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
+	englishName, err := englishHomeAuthorName(publicDir, pages)
+	if err != nil {
+		return nil, err
+	}
 	llmsSet := map[string]bool{}
 	for _, p := range llms {
 		llmsSet[relSlash(publicDir, p)] = true
@@ -151,7 +158,7 @@ func check(publicDir string, cls class, canonicalBase string) ([]string, error) 
 		if err != nil {
 			return nil, err
 		}
-		found, app := checkPage(pp, cls, canonicalBase, rel)
+		found, app := checkPage(pp, cls, canonicalBase, rel, englishName)
 		for _, problem := range found {
 			problems = append(problems, rel+": "+problem)
 		}
@@ -436,7 +443,7 @@ func textContent(n *html.Node) string {
 
 // checkPage returns the problems of one page and whether it carries a
 // SoftwareApplication JSON-LD object.
-func checkPage(pp *parsedPage, cls class, canonicalBase, rel string) ([]string, bool) {
+func checkPage(pp *parsedPage, cls class, canonicalBase, rel, englishName string) ([]string, bool) {
 	if pp.redirect {
 		return nil, false
 	}
@@ -522,6 +529,7 @@ func checkPage(pp *parsedPage, cls class, canonicalBase, rel string) ([]string, 
 				continue
 			}
 			appFound = true
+			problems = append(problems, checkAuthor(obj, rel, englishName)...)
 			version, hasVersion := obj["softwareVersion"]
 			if cls == classDev {
 				if hasVersion {
@@ -536,6 +544,72 @@ func checkPage(pp *parsedPage, cls class, canonicalBase, rel string) ([]string, 
 		}
 	}
 	return problems, appFound
+}
+
+// checkAuthor reports a SoftwareApplication whose author has no name or url,
+// whose author url leads to the author's page in another language than the
+// page's own, or whose name on the Chinese page is not the Chinese author's.
+// The Chinese home page is under zh/, every other one is English. A name equal
+// to the English page's or the account handle "wangzw" names the English
+// author on the Chinese page.
+func checkAuthor(app map[string]any, rel, englishName string) []string {
+	author, _ := app["author"].(map[string]any)
+	name, _ := author["name"].(string)
+	link, _ := author["url"].(string)
+	if strings.TrimSpace(name) == "" || strings.TrimSpace(link) == "" {
+		return []string{"JSON-LD SoftwareApplication has no author name and url"}
+	}
+	lang := "en"
+	if strings.HasPrefix(rel, "zh/") {
+		lang = "zh"
+	}
+	var problems []string
+	u, err := url.Parse(link)
+	if err != nil || !strings.HasPrefix(u.Path, "/"+lang+"/") {
+		problems = append(problems, fmt.Sprintf("JSON-LD SoftwareApplication author url %q is not under /%s/", link, lang))
+	}
+	if lang == "zh" {
+		switch {
+		case name == "wangzw":
+			problems = append(problems, fmt.Sprintf("JSON-LD SoftwareApplication author name %q is the account handle, not a display name", name))
+		case englishName != "" && name == englishName:
+			problems = append(problems, fmt.Sprintf("JSON-LD SoftwareApplication author name %q is the same as the English page's", name))
+		}
+	}
+	return problems
+}
+
+// englishHomeAuthorName returns the SoftwareApplication author name of the
+// build's English home page, or "" when it has none. The Chinese home page's
+// name is compared against it.
+func englishHomeAuthorName(publicDir string, pages []string) (string, error) {
+	for _, p := range pages {
+		if relSlash(publicDir, p) != "index.html" {
+			continue
+		}
+		pp, err := parsePage(p)
+		if err != nil {
+			return "", err
+		}
+		if pp.redirect {
+			return "", nil
+		}
+		for _, raw := range pp.jsonLD {
+			if !json.Valid([]byte(raw)) {
+				continue
+			}
+			for _, obj := range decodeJSONLD(raw) {
+				if typ, _ := obj["@type"].(string); typ != "SoftwareApplication" {
+					continue
+				}
+				author, _ := obj["author"].(map[string]any)
+				name, _ := author["name"].(string)
+				return strings.TrimSpace(name), nil
+			}
+		}
+		return "", nil
+	}
+	return "", nil
 }
 
 func expectedCanonical(pp *parsedPage, cls class, canonicalBase, rel string) (string, bool) {
