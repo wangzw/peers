@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 // ErrUnknownEvent is returned by DecodeEvent for an event name this version

@@ -15,7 +15,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 const earlierReleaseRelayText = "the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again"

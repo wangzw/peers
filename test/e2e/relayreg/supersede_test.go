@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/netdial"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 

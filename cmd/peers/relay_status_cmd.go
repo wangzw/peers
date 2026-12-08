@@ -9,7 +9,7 @@ import (
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/service"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 // describeRelayFn is the seam replacing the relay status read.

@@ -4,7 +4,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 // orderCandidates returns the dial order for one round: every direct candidate

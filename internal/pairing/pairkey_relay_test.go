@@ -11,7 +11,7 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing/pairingpb"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 const relayTestRendezvousID = "0123456789abcdefghjkmnpqrstvwxyz"

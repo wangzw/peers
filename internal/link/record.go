@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/pairing"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 // record is the link state for one peer; every field is guarded by Link.mu.

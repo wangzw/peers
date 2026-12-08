@@ -14,7 +14,7 @@ import (
 	"github.com/wangzw/peers/internal/relayclient"
 	"github.com/wangzw/peers/internal/testkit/linktest"
 	"github.com/wangzw/peers/internal/testkit/relaylinktest"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 const (

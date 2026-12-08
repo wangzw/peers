@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 	"github.com/wangzw/peers/relayproto"
 	"github.com/wangzw/peers/relayws"
 )

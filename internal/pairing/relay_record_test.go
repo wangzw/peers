@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 // relayAddr returns a valid relay address on host whose rendezvous id differs by

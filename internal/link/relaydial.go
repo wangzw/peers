@@ -9,7 +9,7 @@ import (
 	"sync"
 
 	"github.com/wangzw/peers/internal/relayclient"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 // relayQuotaCloseCode is the relay close code that reports a used-up traffic

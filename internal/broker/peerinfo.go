@@ -13,7 +13,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/pairing"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 func advertisedAddresses(addrs []config.AdvertisedAddr) []*localpb.AdvertisedAddress {

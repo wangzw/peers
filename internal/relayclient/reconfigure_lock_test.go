@@ -9,7 +9,7 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/testkit/relaytest"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 // TestReconfigureDoesNotHoldTheClientLockWhileItWaits checks that Reconfigure

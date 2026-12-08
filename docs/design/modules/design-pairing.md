@@ -398,7 +398,7 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 | Showing relay addresses first when no shown direct address is directly reachable | Implemented | `internal/pairing/pairkey.go` (`CreateOneTimeKey`), `internal/pairing/scope.go` (`checkedPairingAddress`) |
 | Enabling, replacing and disabling the pre-provisioned static key | Implemented | `internal/pairing/pairkey.go` (`lookupAtRequest`, `verifyAtConfirm`) |
 | Pairing handshake | Implemented | `internal/pairing/handshake.go` (`Connect`, `Accept`, `rejectReasonFromPB`) |
-| Pairing with a relay address and returning the relay's failure reasons | Implemented | `internal/pairing/handshake.go` (`Connect`, `parseConnectAddress`, `dialerEntry`), `relayaddr/relayaddr.go` (`Parse`, `Format`) |
+| Pairing with a relay address and returning the relay's failure reasons | Implemented | `internal/pairing/handshake.go` (`Connect`, `parseConnectAddress`, `dialerEntry`), `pkg/relay/relayaddr/relayaddr.go` (`Parse`, `Format`) |
 | Card check inside the TLS handshake | Implemented | `internal/pairing/handshake.go` (`Connect`, `heldCards`, `cardFingerprints`, `cardMismatchError`), `internal/pairing/scope.go` (`checkedPairingAddress`), `internal/link/pairdial.go` (`PairDial`) |
 | Limiting pairing attempts | Implemented | `internal/pairing/pairkey.go` (`attemptWindow`, `lookupAtRequest`, `undoAttempt`) |
 | Counting the connections through a relay per relay and dialer tag under a limit per relay | Implemented | `internal/pairing/audit.go`, `internal/pairing/pairkey.go` (`sourcePrefix`, `auditSourceMergeKey`, `lookupAtRequest`, `relayOfSource`) |

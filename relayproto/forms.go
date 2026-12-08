@@ -3,7 +3,7 @@ package relayproto
 import (
 	"strings"
 
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 const (

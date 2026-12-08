@@ -1,6 +1,6 @@
 # relayaddr
 
-`relayaddr` defines the spellings that a [Broker](../../glossary.md) and a [relay](../../glossary.md) must compute identically: the canonical form of a relay's `host:port`, the [relay address](../../glossary.md) `relay://<host:port>/<rendezvous id>`, and the derivation of a [rendezvous id](../../glossary.md) from a relay's `host:port` and a Broker's [fingerprint](../../glossary.md). It is a leaf package that depends on the standard library only, so that [config](design-config.md), [link](design-link.md), [pairing](design-pairing.md), [directory](design-directory.md), [relayclient](design-relayclient.md) and the relay service [relay](design-relay.md) can all use it without a dependency between the Broker's packages and the relay's. It holds no state and does no I/O: every function is a pure function of its arguments. It is a root package, `github.com/wangzw/peers/relayaddr`, at the repository root rather than under `internal/`, so that programs outside this module can import it.
+`relayaddr` defines the spellings that a [Broker](../../glossary.md) and a [relay](../../glossary.md) must compute identically: the canonical form of a relay's `host:port`, the [relay address](../../glossary.md) `relay://<host:port>/<rendezvous id>`, and the derivation of a [rendezvous id](../../glossary.md) from a relay's `host:port` and a Broker's [fingerprint](../../glossary.md). It is a leaf package that depends on the standard library only, so that [config](design-config.md), [link](design-link.md), [pairing](design-pairing.md), [directory](design-directory.md), [relayclient](design-relayclient.md) and the relay service [relay](design-relay.md) can all use it without a dependency between the Broker's packages and the relay's. It holds no state and does no I/O: every function is a pure function of its arguments. It is the package `github.com/wangzw/peers/pkg/relay/relayaddr`, a subpackage of `pkg/relay` rather than a package under `internal/`, so that programs outside this module can import it.
 
 ## Responsibilities
 
@@ -72,7 +72,7 @@ In every advertised address list, a relay item has the kind `relay` and the valu
 
 ## Dependencies
 
-The standard library only (`crypto/sha256`, `net/netip`, `strconv`, `strings`). No package of this repository, so it sits below `config` and is a leaf of the module dependency graph like `procsig` and `accountdb`. Both the Broker's packages and the relay depend on it, and it depends on neither, which keeps the relay free of every Broker package. As a root package it may reference no package under `internal/`, which the dependency check enforces.
+The standard library only (`crypto/sha256`, `net/netip`, `strconv`, `strings`). No package of this repository, so it sits below `config` and is a leaf of the module dependency graph like `procsig` and `accountdb`. Both the Broker's packages and the relay depend on it, and it depends on neither, which keeps the relay free of every Broker package. As a package under `pkg/` it may reference no package under `internal/` and no other package under `pkg/`, which the dependency check enforces.
 
 ## Core Data Structures
 
@@ -127,7 +127,7 @@ Every function returns an error or `false` for invalid input and never panics on
 
 | Capability | Status | Code |
 |---|---|---|
-| Canonical form of a relay's `host:port` | Implemented | `relayaddr/relayaddr.go` `Canonical`, `ValidHost` |
-| Rendezvous id derivation | Implemented | `relayaddr/relayaddr.go` `ID` |
-| Formatting, parsing and matching relay addresses | Implemented | `relayaddr/relayaddr.go` `Format`, `Parse`, `Matches` |
-| Default port and display form | Implemented | `relayaddr/relayaddr.go` `DefaultPort`, `CanonicalInput`, `Display` |
+| Canonical form of a relay's `host:port` | Implemented | `pkg/relay/relayaddr/relayaddr.go` `Canonical`, `ValidHost` |
+| Rendezvous id derivation | Implemented | `pkg/relay/relayaddr/relayaddr.go` `ID` |
+| Formatting, parsing and matching relay addresses | Implemented | `pkg/relay/relayaddr/relayaddr.go` `Format`, `Parse`, `Matches` |
+| Default port and display form | Implemented | `pkg/relay/relayaddr/relayaddr.go` `DefaultPort`, `CanonicalInput`, `Display` |

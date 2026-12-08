@@ -18,7 +18,7 @@ import (
 	"github.com/wangzw/peers/internal/link/linkpb"
 	"github.com/wangzw/peers/internal/relayclient"
 	"github.com/wangzw/peers/internal/testkit/relaytest"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 // TestRelayDialerRootCAsFollowTheAgentEnvironment checks that the agent's relay

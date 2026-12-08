@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/mcpserver"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 

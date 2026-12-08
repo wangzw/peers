@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 // Fingerprint is SHA-256 over a certificate's DER SubjectPublicKeyInfo. It is

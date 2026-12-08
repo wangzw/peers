@@ -16,7 +16,7 @@ import (
 	"github.com/wangzw/peers/internal/directory/directorypb"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/pairing"
-	"github.com/wangzw/peers/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 	"github.com/wangzw/peers/test/e2e/fakepeer/fakerec"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
