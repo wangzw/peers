@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
@@ -104,6 +105,13 @@ func relayFailureReason(e *relayclient.Error) localpb.RelayFailureReason {
 
 func relayReasonName(r localpb.RelayFailureReason) string {
 	return strings.ToLower(strings.TrimPrefix(r.String(), "RELAY_FAILURE_REASON_"))
+}
+
+// invalidLifetimeError reports a refused pairing-key lifetime, naming the
+// received duration and the bounds.
+func invalidLifetimeError(d time.Duration) *Error {
+	return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+		"invalid lifetime %s: want %s", d, localpb.PairingKeyLifetimeRule)
 }
 
 func pairingKeyError(err error) *Error {

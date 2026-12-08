@@ -25,9 +25,10 @@ type fakePairing struct {
 	keyFn     func() (string, time.Time, []string, error)
 	unpairErr error
 
-	calls       []string
-	keys        []string // keys Connect received; kept out of calls so logs stay key-free
-	fingerprint pairing.Fingerprint
+	calls        []string
+	keys         []string // keys Connect received; kept out of calls so logs stay key-free
+	keyLifetimes []time.Duration
+	fingerprint  pairing.Fingerprint
 }
 
 func (f *fakePairing) recordLocked(call string) { f.calls = append(f.calls, call) }
@@ -97,9 +98,10 @@ func (f *fakePairing) Connect(ctx context.Context, address, key string) (pairing
 	return fn(ctx, address, key)
 }
 
-func (f *fakePairing) CreateOneTimeKey() (key string, expires time.Time, shown []string, err error) {
+func (f *fakePairing) CreateOneTimeKey(lifetime time.Duration) (key string, expires time.Time, shown []string, err error) {
 	f.mu.Lock()
 	f.recordLocked("CreateOneTimeKey")
+	f.keyLifetimes = append(f.keyLifetimes, lifetime)
 	fn := f.keyFn
 	f.mu.Unlock()
 	if fn == nil {

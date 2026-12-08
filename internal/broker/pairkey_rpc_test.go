@@ -2,10 +2,13 @@ package broker
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
@@ -24,6 +27,12 @@ func pairkeyCalls(p *fakePairing) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]string(nil), p.calls...)
+}
+
+func pairkeyLifetimes(p *fakePairing) []time.Duration {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]time.Duration(nil), p.keyLifetimes...)
 }
 
 func callCreatePairingKey(t *testing.T, tb *testBroker, req *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
@@ -168,6 +177,24 @@ func TestCreatePairingKeyBadAgentNoKey(t *testing.T) {
 	}
 }
 
+// TestCreatePairingKeyRefusesInvalidLifetimeFromPairing checks that an
+// ErrInvalidLifetime from pairing becomes invalid_argument naming the received
+// lifetime and the bounds.
+func TestCreatePairingKeyRefusesInvalidLifetimeFromPairing(t *testing.T) {
+	p := newKeyPairing("", time.Time{}, nil, pairing.ErrInvalidLifetime)
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
+
+	_, err := callCreatePairingKey(t, tb, &localpb.CreatePairingKeyRequest{Lifetime: durationpb.New(2 * time.Hour)})
+	detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT)
+	want := fmt.Sprintf("invalid lifetime %s: want %s", (2 * time.Hour).String(), localpb.PairingKeyLifetimeRule)
+	if detail.GetMessage() != want {
+		t.Errorf("message = %q, want %q", detail.GetMessage(), want)
+	}
+	if calls := pairkeyCalls(p); len(calls) != 1 || calls[0] != "CreateOneTimeKey" {
+		t.Errorf("pairing calls = %v, want exactly [CreateOneTimeKey]", calls)
+	}
+}
+
 // TestCreatePairingKeyWithoutPairing checks that a missing pairing returns
 // internal instead of panicking.
 func TestCreatePairingKeyWithoutPairing(t *testing.T) {
@@ -175,4 +202,86 @@ func TestCreatePairingKeyWithoutPairing(t *testing.T) {
 
 	_, err := callCreatePairingKey(t, tb, &localpb.CreatePairingKeyRequest{})
 	wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_INTERNAL)
+}
+
+// TestPairingKeyLifetimeConstantsAgree checks that the Broker and pairing agree
+// on the default and maximum one-time key lifetimes.
+func TestPairingKeyLifetimeConstantsAgree(t *testing.T) {
+	if pairing.DefaultOneTimeKeyLifetime != localpb.DefaultPairingKeyLifetime {
+		t.Errorf("pairing default = %v, want localpb %v", pairing.DefaultOneTimeKeyLifetime, localpb.DefaultPairingKeyLifetime)
+	}
+	if pairing.MaxOneTimeKeyLifetime != localpb.MaxPairingKeyLifetime {
+		t.Errorf("pairing maximum = %v, want localpb %v", pairing.MaxOneTimeKeyLifetime, localpb.MaxPairingKeyLifetime)
+	}
+}
+
+// TestCreatePairingKeyLifetime checks that the request's lifetime reaches
+// pairing, that the reply states the effective lifetime, and that an invalid
+// one is refused before pairing is called and without an audit record.
+func TestCreatePairingKeyLifetime(t *testing.T) {
+	expires := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
+	valid := []struct {
+		name    string
+		request *durationpb.Duration
+		want    time.Duration
+		sent    time.Duration
+	}{
+		{"unset", nil, pairing.DefaultOneTimeKeyLifetime, 0},
+		{"2h", durationpb.New(2 * time.Hour), 2 * time.Hour, 2 * time.Hour},
+		{"24h", durationpb.New(24 * time.Hour), 24 * time.Hour, 24 * time.Hour},
+	}
+	for _, tc := range valid {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newKeyPairing("K7QF-2M9X-HT4C-PWZ3", expires, nil, nil)
+			tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
+
+			req := &localpb.CreatePairingKeyRequest{}
+			if tc.request != nil {
+				req.Lifetime = tc.request
+			}
+			resp, err := callCreatePairingKey(t, tb, req)
+			if err != nil {
+				t.Fatalf("CreatePairingKey: %v", err)
+			}
+			if got := resp.GetLifetime().AsDuration(); got != tc.want {
+				t.Errorf("reply lifetime = %v, want %v", got, tc.want)
+			}
+			if got := pairkeyLifetimes(p); len(got) != 1 || got[0] != tc.sent {
+				t.Errorf("pairing lifetimes = %v, want [%v]", got, tc.sent)
+			}
+			if evs := auditsOf(tb.cfg, config.EventPairingKeyCreated); len(evs) != 1 {
+				t.Errorf("pairing_key_created events = %d, want 1", len(evs))
+			}
+		})
+	}
+
+	invalid := &durationpb.Duration{Seconds: 0, Nanos: 1_000_000_000}
+	refused := []struct {
+		name    string
+		request *durationpb.Duration
+	}{
+		{"zero", durationpb.New(0)},
+		{"negative", durationpb.New(-time.Minute)},
+		{"24h1s", durationpb.New(24*time.Hour + time.Second)},
+		{"invalid Duration", invalid},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newKeyPairing("K7QF-2M9X-HT4C-PWZ3", expires, nil, nil)
+			tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}))
+
+			_, err := callCreatePairingKey(t, tb, &localpb.CreatePairingKeyRequest{Lifetime: tc.request})
+			detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT)
+			want := fmt.Sprintf("invalid lifetime %s: want %s", tc.request.AsDuration().String(), localpb.PairingKeyLifetimeRule)
+			if detail.GetMessage() != want {
+				t.Errorf("message = %q, want %q", detail.GetMessage(), want)
+			}
+			if calls := pairkeyCalls(p); len(calls) != 0 {
+				t.Errorf("pairing calls = %v, want none", calls)
+			}
+			if evs := auditsOf(tb.cfg, config.EventPairingKeyCreated); len(evs) != 0 {
+				t.Errorf("pairing_key_created events = %d, want none", len(evs))
+			}
+		})
+	}
 }

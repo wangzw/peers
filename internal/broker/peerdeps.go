@@ -28,9 +28,10 @@ type PairingOps interface {
 	// one-time key, returning the committed peer and the host name shown in the
 	// address.
 	Connect(ctx context.Context, address, key string) (pairing.Peer, string, error)
-	// CreateOneTimeKey creates a one-time pairing key and returns it with its
-	// expiry and the local addresses to show.
-	CreateOneTimeKey() (key string, expires time.Time, shown []string, err error)
+	// CreateOneTimeKey creates a one-time pairing key valid for lifetime and
+	// returns it with its expiry and the local addresses to show. A lifetime of
+	// zero selects the default.
+	CreateOneTimeKey(lifetime time.Duration) (key string, expires time.Time, shown []string, err error)
 	// Unpair removes fp from the peer table and closes its link unless a new
 	// pairing replaced it.
 	Unpair(fp pairing.Fingerprint) error
