@@ -435,3 +435,29 @@ func TestPairingKeyCreatedEvent(t *testing.T) {
 		t.Fatalf("Peer = %+v, want nil", e.Peer)
 	}
 }
+
+// TestEphemeralRemovedEvent checks that the record of an ephemeral removal is an
+// unpaired record naming the peer and the reason, with no actor or account.
+func TestEphemeralRemovedEvent(t *testing.T) {
+	peer := fp(2)
+	e := ephemeralRemovedEvent(peer, "hostB")
+
+	if e.Event != config.EventUnpaired {
+		t.Fatalf("Event = %v, want unpaired", e.Event)
+	}
+	if e.Actor != "" || e.Account != "" {
+		t.Fatalf("actor = (%q, %q), want both empty", e.Actor, e.Account)
+	}
+	if e.Peer == nil {
+		t.Fatal("Peer = nil, want the removed peer's reference")
+	}
+	if e.Peer.Fingerprint != peer {
+		t.Fatalf("Peer.Fingerprint = %v, want %v", e.Peer.Fingerprint, peer)
+	}
+	if e.Peer.Alias != "hostB" {
+		t.Fatalf("Peer.Alias = %q, want %q", e.Peer.Alias, "hostB")
+	}
+	if want := "ephemeral peer removed after its link was down for longer than link.reconnect_grace"; e.Detail != want {
+		t.Fatalf("Detail = %q, want %q", e.Detail, want)
+	}
+}

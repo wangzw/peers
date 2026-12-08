@@ -205,18 +205,45 @@ func (deliveryAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 	// The tracker subscribes to the link before Run starts it, so no up, down or
 	// failure event is missed. Only the topic table can drop a retained roster.
 	roster, _ := deps.Topics.(rosterSource)
-	tracker := newReachabilityTracker(reachabilityOptions{
-		Pairing:      deps.Pairing,
-		Link:         peerLinkAdapter{l: asm.Link},
-		Roster:       roster,
-		Clock:        deps.Clock,
-		Grace:        settings.Grace,
-		ReconnectMin: settings.ReconnectMin,
+	var tracker *reachabilityTracker
+	var d *delivery
+	// removeEphemeral carries out an ephemeral peer's removal after its link
+	// stayed down for the whole grace period. The alias is read before
+	// RemoveEphemeral removes the entry, as Disconnect does; a false report means
+	// the removal no longer applies, so none of the later steps runs. The
+	// tracker's record step applies only while the tracker still holds the record
+	// the removal timer fired for, so a pairing that committed in the meantime
+	// keeps its record and timer; the removal itself happened, so the rest of the
+	// steps run and report it.
+	removeEphemeral := func(fingerprint pairing.Fingerprint, pairedAt time.Time) {
+		alias, _ := deps.Pairing.Alias(fingerprint)
+		if !deps.Pairing.RemoveEphemeral(fingerprint, pairedAt) {
+			return
+		}
+		tracker.removalUnpaired(fingerprint)
+		if d != nil {
+			d.inbound.dropPeer(fingerprint)
+		}
+		cfg.Audit(ephemeralRemovedEvent(fingerprint, alias))
+		logger := deps.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		logger.Info(EvPeerEphemeralRemoved, "fingerprint", fingerprint.String(), "alias", alias)
+	}
+	tracker = newReachabilityTracker(reachabilityOptions{
+		Pairing:         deps.Pairing,
+		Link:            peerLinkAdapter{l: asm.Link},
+		Roster:          roster,
+		Clock:           deps.Clock,
+		Grace:           settings.Grace,
+		ReconnectMin:    settings.ReconnectMin,
+		removeEphemeral: removeEphemeral,
 	})
 	deps.Reachability = tracker
 
 	agents := &agentTableAdapter{}
-	d := newDelivery(deliveryDeps{
+	d = newDelivery(deliveryDeps{
 		Agents:       agents,
 		Topics:       topicVisibility{deps.Topics},
 		Peers:        deps.Pairing,
@@ -229,7 +256,7 @@ func (deliveryAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 	})
 	d.register()
 	deps.Delivery = d
-	return []Component{&deliveryComponent{agents: agents, inbound: d.inbound, delivery: d}}, nil
+	return []Component{&deliveryComponent{agents: agents, inbound: d.inbound, delivery: d, tracker: tracker}}, nil
 }
 
 // brokerLookupAdapter answers Broker-reference questions from the Broker the
@@ -258,6 +285,7 @@ type deliveryComponent struct {
 	agents   *agentTableAdapter
 	inbound  *inboundLimiter
 	delivery *delivery
+	tracker  *reachabilityTracker
 }
 
 // Name is the component's name in startup errors.
@@ -281,9 +309,14 @@ func (c *deliveryComponent) Start(_ context.Context, b *Broker) error {
 	return nil
 }
 
-// Stop releases nothing: the handler and subscriptions live as long as the
-// process does.
-func (*deliveryComponent) Stop() {}
+// Stop stops the reachability tracker's timers: the link has already closed, so
+// its down events armed a removal timer that must not fire after shutdown. The
+// handler and subscriptions live as long as the process does.
+func (c *deliveryComponent) Stop() {
+	if c.tracker != nil {
+		c.tracker.stop()
+	}
+}
 
 var (
 	_ deliveryLink   = linkAdapter{}

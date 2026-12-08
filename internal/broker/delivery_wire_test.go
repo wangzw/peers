@@ -598,3 +598,442 @@ func TestDeliveryAssemblerRefusedLinkFailsSendAtOnce(t *testing.T) {
 		t.Fatalf("elapsed = %v, want the send to return at once", elapsed)
 	}
 }
+
+// removalSequence records the steps of an ephemeral peer's removal in the order
+// they happen.
+type removalSequence struct {
+	mu    sync.Mutex
+	steps []string
+}
+
+func (s *removalSequence) add(step string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.steps = append(s.steps, step)
+}
+
+func (s *removalSequence) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.steps = nil
+}
+
+func (s *removalSequence) list() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.steps...)
+}
+
+// recordingPairing records the removal of an ephemeral peer and may run
+// afterRemove before the removal callback's later steps.
+type recordingPairing struct {
+	*fakePairing
+	seq         *removalSequence
+	afterRemove func(fp pairing.Fingerprint)
+}
+
+func (p *recordingPairing) RemoveEphemeral(fp pairing.Fingerprint, pairedAt time.Time) bool {
+	removed := p.fakePairing.RemoveEphemeral(fp, pairedAt)
+	if p.seq != nil {
+		p.seq.add("RemoveEphemeral")
+	}
+	if p.afterRemove != nil {
+		p.afterRemove(fp)
+	}
+	return removed
+}
+
+// recordingConfig records audit writes in the removal sequence.
+type recordingConfig struct {
+	*wireConfig
+	seq *removalSequence
+}
+
+func (c *recordingConfig) Audit(e config.Event) {
+	c.wireConfig.Audit(e)
+	if c.seq != nil {
+		c.seq.add("audit")
+	}
+}
+
+// sequenceWriter records run-log writes in the removal sequence.
+type sequenceWriter struct {
+	inner io.Writer
+	seq   *removalSequence
+}
+
+func (w sequenceWriter) Write(p []byte) (int, error) {
+	if w.seq != nil {
+		w.seq.add("runlog")
+	}
+	return w.inner.Write(p)
+}
+
+// removalTopics reports the tracker's record step: removalUnpaired calls
+// DiscardRetained only after it has deleted the record the removal timer fired
+// for, so a discard while the record is gone is that step running. The grace
+// timer's own discard runs while the record is still there.
+type removalTopics struct {
+	*fakeTopics
+	seq     *removalSequence
+	present func(peer peerID) bool
+}
+
+func (t *removalTopics) DiscardRetained(peer peerID) {
+	if t.present != nil && !t.present(peer) {
+		t.seq.add("PairingUnpaired")
+	}
+}
+
+// RosterReady reports no wait: the removal tests never send to a live peer.
+func (t *removalTopics) RosterReady(peer peerID) <-chan struct{} { return nil }
+
+// ephemeralRemovalFixture is the delivery assembler's tracker and delivery built
+// around a fake pairing table that holds one ephemeral peer.
+type ephemeralRemovalFixture struct {
+	tracker    *reachabilityTracker
+	delivery   *delivery
+	components []Component
+	pairing    *fakePairing
+	hook       *recordingPairing
+	cfg        *recordingConfig
+	topics     *removalTopics
+	clock      *fakeClock
+	logs       *syncBuffer
+	seq        *removalSequence
+	peer       pairing.Fingerprint
+	pairedAt   time.Time
+	grace      time.Duration
+}
+
+func newEphemeralRemovalFixture(t *testing.T) *ephemeralRemovalFixture {
+	t.Helper()
+	clock := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	const grace = 10 * time.Second
+	seq := &removalSequence{}
+	cfg := newWireConfig(t)
+	cfg.setValue("link.reconnect_grace", config.Value{Kind: config.KindDuration, Duration: grace})
+	peer := fp(2)
+	pairedAt := clock.Now()
+	basePairing := &fakePairing{peers: []pairing.Peer{{
+		Fingerprint: peer,
+		Alias:       "hostB",
+		Role:        pairing.RoleDialer,
+		Ephemeral:   true,
+		PairedAt:    pairedAt,
+	}}}
+	hook := &recordingPairing{fakePairing: basePairing, seq: seq}
+	topics := &removalTopics{fakeTopics: newFakeTopics(), seq: seq}
+	logs := &syncBuffer{}
+	deps := &Deps{
+		Topics:  topics,
+		Pairing: hook,
+		Clock:   clock,
+		Logger:  runlog.NewLogger(sequenceWriter{inner: logs, seq: seq}, new(slog.LevelVar)),
+	}
+	_, ourLink, _, _ := newWireLinkPair(t)
+	recording := &recordingConfig{wireConfig: cfg, seq: seq}
+	components, err := newDeliveryAssembler().Assemble(context.Background(),
+		recording, deps, &Assembly{Link: ourLink})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	tracker, ok := deps.Reachability.(*reachabilityTracker)
+	if !ok {
+		t.Fatalf("deps.Reachability = %T, want the tracker the assembler builds", deps.Reachability)
+	}
+	if deps.Delivery == nil {
+		t.Fatal("Assemble did not fill deps.Delivery")
+	}
+	// Drive the inbound quota with the fake clock so a refill is exact.
+	deps.Delivery.inbound.now = clock.Now
+	f := &ephemeralRemovalFixture{
+		tracker:    tracker,
+		delivery:   deps.Delivery,
+		components: components,
+		pairing:    basePairing,
+		hook:       hook,
+		cfg:        recording,
+		topics:     topics,
+		clock:      clock,
+		logs:       logs,
+		seq:        seq,
+		peer:       peer,
+		pairedAt:   pairedAt,
+		grace:      grace,
+	}
+	topics.present = f.hasRecord
+	deps.Delivery.inbound.onDropPeer = func(peerID) { seq.add("buckets") }
+	return f
+}
+
+// hasRecord reports whether the tracker still holds a record for peer.
+func (f *ephemeralRemovalFixture) hasRecord(peer peerID) bool {
+	f.tracker.mu.Lock()
+	defer f.tracker.mu.Unlock()
+	_, ok := f.tracker.records[peer]
+	return ok
+}
+
+// hasBuckets reports whether the inbound limiter still holds a bucket for peer.
+func (f *ephemeralRemovalFixture) hasBuckets(peer peerID) bool {
+	f.delivery.inbound.mu.Lock()
+	defer f.delivery.inbound.mu.Unlock()
+	for key := range f.delivery.inbound.buckets {
+		if key.peer == peer {
+			return true
+		}
+	}
+	return false
+}
+
+// stopComponent stops the delivery component, as the Broker's shutdown does.
+func (f *ephemeralRemovalFixture) stopComponent(t *testing.T) {
+	t.Helper()
+	for _, c := range f.components {
+		if c.Name() == "delivery" {
+			c.Stop()
+			return
+		}
+	}
+	t.Fatal("the assembler returned no delivery component")
+}
+
+// spendInboundBurst spends every token of the peer's inbound bucket for one
+// target, so a later take succeeds only when the bucket was forgotten.
+func spendInboundBurst(t *testing.T, d *delivery, peer pairing.Fingerprint) {
+	t.Helper()
+	for i := 0; i < inboundLimitBurst; i++ {
+		if ok, _ := d.inbound.take(peer, "target"); !ok {
+			t.Fatalf("take %d failed, want a full burst", i)
+		}
+	}
+	if ok, _ := d.inbound.take(peer, "target"); ok {
+		t.Fatal("take after the burst succeeded, want a refusal before the removal")
+	}
+}
+
+// TestDeliveryAssemblerRemovesEphemeralPeerAfterGrace checks that once an
+// ephemeral peer's link has been down for the whole reconnect grace, the
+// assembler's tracker removes the peer and forgets everything that depended on
+// it, in the design's order: RemoveEphemeral, PairingUnpaired, the inbound
+// buckets, the audit record and the run-log event.
+func TestDeliveryAssemblerRemovesEphemeralPeerAfterGrace(t *testing.T) {
+	f := newEphemeralRemovalFixture(t)
+	spendInboundBurst(t, f.delivery, f.peer)
+	if !f.hasBuckets(f.peer) {
+		t.Fatal("the spent burst left no inbound bucket to forget")
+	}
+	// A send waiting on the peer registers a wait channel the removal must end.
+	f.tracker.Unreachable(f.peer)
+
+	f.tracker.onUp(f.peer, nil)
+	f.tracker.onDown(f.peer)
+	f.seq.reset()
+	f.clock.Advance(f.grace)
+
+	// The steps run in the design's order.
+	want := []string{"RemoveEphemeral", "PairingUnpaired", "buckets", "audit", "runlog"}
+	if got := f.seq.list(); strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("removal steps = %v, want %v", got, want)
+	}
+	if f.pairing.IsPeer(f.peer) {
+		t.Fatal("the ephemeral peer is still paired after the grace period")
+	}
+	if _, ok := f.tracker.Reachability(f.peer); ok {
+		t.Fatal("the tracker still holds a record after the removal")
+	}
+	f.tracker.mu.Lock()
+	_, waiting := f.tracker.unreachCh[f.peer]
+	f.tracker.mu.Unlock()
+	if waiting {
+		t.Fatal("the removal did not end the waits on the peer")
+	}
+	// The forgotten bucket starts full again: two takes in a row succeed.
+	if ok, _ := f.delivery.inbound.take(f.peer, "target"); !ok {
+		t.Fatal("the removal did not forget the peer's inbound buckets")
+	}
+	if ok, _ := f.delivery.inbound.take(f.peer, "target"); !ok {
+		t.Fatal("the forgotten bucket did not start full")
+	}
+
+	events := auditsOf(f.cfg.fakeConfig, config.EventUnpaired)
+	if len(events) != 1 {
+		t.Fatalf("unpaired audit events = %d, want 1", len(events))
+	}
+	e := events[0]
+	if e.Actor != "" || e.Account != "" {
+		t.Fatalf("actor = (%q, %q), want both empty", e.Actor, e.Account)
+	}
+	if e.Peer == nil || e.Peer.Fingerprint != f.peer || e.Peer.Alias != "hostB" {
+		t.Fatalf("Peer = %+v, want hostB with the peer's fingerprint", e.Peer)
+	}
+	if want := "ephemeral peer removed after its link was down for longer than link.reconnect_grace"; e.Detail != want {
+		t.Fatalf("Detail = %q, want %q", e.Detail, want)
+	}
+
+	logged := f.logs.String()
+	if !strings.Contains(logged, `"event":"peer_ephemeral_removed"`) {
+		t.Fatalf("run log %q does not record peer_ephemeral_removed", logged)
+	}
+	if !strings.Contains(logged, f.peer.String()) || !strings.Contains(logged, `"alias":"hostB"`) {
+		t.Fatalf("run log %q does not name the peer's fingerprint and alias", logged)
+	}
+
+	// A send to the removed peer's address fails as for a Broker that is not a
+	// peer.
+	b := &Broker{deps: Deps{Config: f.cfg.fakeConfig, Pairing: f.pairing}}
+	f.delivery.deps.Brokers = brokerLookupAdapter{b: b}
+	err := f.delivery.Send(context.Background(),
+		agentView{ID: "caller", Name: "api-worker", Ref: "1a2b3c"}, "frontend@hostB", "hi")
+	var sendErr *Error
+	if !errors.As(err, &sendErr) || sendErr.Code != localpb.ErrorCode_ERROR_CODE_NOT_FOUND {
+		t.Fatalf("send = %v, want not_found", err)
+	}
+	if !strings.Contains(sendErr.Message, `no Broker is known as "hostB"`) {
+		t.Fatalf("message = %q, want the unknown-Broker message", sendErr.Message)
+	}
+}
+
+// TestDeliveryAssemblerKeepsReplacedPeerAfterGrace checks that when
+// RemoveEphemeral reports false, because a pairing replaced the entry the timer
+// was armed for, none of the later removal steps runs.
+func TestDeliveryAssemblerKeepsReplacedPeerAfterGrace(t *testing.T) {
+	f := newEphemeralRemovalFixture(t)
+	spendInboundBurst(t, f.delivery, f.peer)
+	f.tracker.Unreachable(f.peer)
+
+	f.tracker.onUp(f.peer, nil)
+	f.tracker.onDown(f.peer)
+
+	// A pairing replaced the entry after the timer was armed.
+	f.pairing.mu.Lock()
+	f.pairing.peers = []pairing.Peer{{
+		Fingerprint: f.peer,
+		Alias:       "hostB",
+		Role:        pairing.RoleDialer,
+		Ephemeral:   true,
+		PairedAt:    f.pairedAt.Add(time.Second),
+	}}
+	f.pairing.mu.Unlock()
+
+	f.clock.Advance(f.grace)
+
+	if !f.pairing.IsPeer(f.peer) {
+		t.Fatal("the replaced peer was removed")
+	}
+	if _, ok := f.tracker.Reachability(f.peer); !ok {
+		t.Fatal("the tracker dropped the record of a peer the removal did not remove")
+	}
+	f.tracker.mu.Lock()
+	_, waiting := f.tracker.unreachCh[f.peer]
+	f.tracker.mu.Unlock()
+	if !waiting {
+		t.Fatal("the removal ended the waits on a peer it did not remove")
+	}
+	if events := auditsOf(f.cfg.fakeConfig, config.EventUnpaired); len(events) != 0 {
+		t.Fatalf("unpaired audit events = %d, want 0", len(events))
+	}
+	if logged := f.logs.String(); strings.Contains(logged, EvPeerEphemeralRemoved) {
+		t.Fatalf("run log %q records a removal that did not happen", logged)
+	}
+	// The bucket was not forgotten: the grace refilled exactly one token, so the
+	// first take succeeds and the second is refused.
+	if ok, _ := f.delivery.inbound.take(f.peer, "target"); !ok {
+		t.Fatal("the first take on the untouched bucket was refused, want the grace's refill")
+	}
+	if ok, _ := f.delivery.inbound.take(f.peer, "target"); ok {
+		t.Fatal("a failed removal forgot the peer's inbound buckets")
+	}
+}
+
+// TestDeliveryRemovalRepairedDuringRemovalIsAudited checks that a pairing that
+// commits between RemoveEphemeral and the tracker's record step keeps its record
+// and removal timer, while the removal that happened is still reported: only the
+// record-scoped tracker step is skipped, and the inbound buckets, the unpaired
+// audit record and the run-log event follow.
+func TestDeliveryRemovalRepairedDuringRemovalIsAudited(t *testing.T) {
+	f := newEphemeralRemovalFixture(t)
+	spendInboundBurst(t, f.delivery, f.peer)
+	f.tracker.Unreachable(f.peer)
+
+	f.tracker.onUp(f.peer, nil)
+	f.tracker.onDown(f.peer)
+
+	renewed := pairing.Peer{
+		Fingerprint: f.peer,
+		Alias:       "hostB",
+		Role:        pairing.RoleDialer,
+		Ephemeral:   true,
+		PairedAt:    f.pairedAt.Add(time.Minute),
+	}
+	f.hook.afterRemove = func(pairing.Fingerprint) {
+		replacePeer(f.pairing, renewed)
+		f.tracker.PairingCommitted(renewed)
+	}
+
+	f.clock.Advance(f.grace)
+
+	if !f.pairing.IsPeer(f.peer) {
+		t.Fatal("the removal dropped the re-paired entry")
+	}
+	if !f.hasRecord(f.peer) {
+		t.Fatal("the removal dropped the re-paired peer's record")
+	}
+	f.tracker.mu.Lock()
+	r := f.tracker.records[f.peer]
+	armed := r != nil && r.removalTimer != nil
+	f.tracker.mu.Unlock()
+	if !armed {
+		t.Fatal("the removal dropped the re-paired peer's removal timer")
+	}
+	events := auditsOf(f.cfg.fakeConfig, config.EventUnpaired)
+	if len(events) != 1 {
+		t.Fatalf("unpaired audit events = %d, want 1 for the removal that happened", len(events))
+	}
+	e := events[0]
+	if e.Peer == nil || e.Peer.Fingerprint != f.peer || e.Peer.Alias != "hostB" {
+		t.Fatalf("Peer = %+v, want hostB with the peer's fingerprint", e.Peer)
+	}
+	if want := "ephemeral peer removed after its link was down for longer than link.reconnect_grace"; e.Detail != want {
+		t.Fatalf("Detail = %q, want %q", e.Detail, want)
+	}
+	logged := f.logs.String()
+	if !strings.Contains(logged, `"event":"peer_ephemeral_removed"`) {
+		t.Fatalf("run log %q does not record peer_ephemeral_removed", logged)
+	}
+	if !strings.Contains(logged, f.peer.String()) || !strings.Contains(logged, `"alias":"hostB"`) {
+		t.Fatalf("run log %q does not name the peer's fingerprint and alias", logged)
+	}
+	f.delivery.inbound.mu.Lock()
+	buckets := len(f.delivery.inbound.buckets)
+	f.delivery.inbound.mu.Unlock()
+	if buckets != 0 {
+		t.Fatal("the removal did not forget the peer's inbound buckets")
+	}
+}
+
+// TestDeliveryRemovalStopsAfterShutdown checks that stopping the delivery
+// component stops the removal timers armed by the link's close, so no audit
+// record or run-log event appears after the Broker stops.
+func TestDeliveryRemovalStopsAfterShutdown(t *testing.T) {
+	f := newEphemeralRemovalFixture(t)
+	f.tracker.onUp(f.peer, nil)
+	f.tracker.onDown(f.peer)
+
+	f.stopComponent(t)
+	f.clock.Advance(f.grace)
+
+	if !f.pairing.IsPeer(f.peer) {
+		t.Fatal("a removal fired after shutdown")
+	}
+	if events := auditsOf(f.cfg.fakeConfig, config.EventUnpaired); len(events) != 0 {
+		t.Fatalf("unpaired audit events after stop = %d, want 0", len(events))
+	}
+	if logged := f.logs.String(); strings.Contains(logged, EvPeerEphemeralRemoved) {
+		t.Fatalf("run log %q records a removal after stop", logged)
+	}
+	if n := f.clock.pendingTimers(); n != 0 {
+		t.Fatalf("pending timers after stop = %d, want 0", n)
+	}
+}

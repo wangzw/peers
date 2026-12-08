@@ -132,3 +132,18 @@ func unpairedEvent(actor config.Actor, fp pairing.Fingerprint, alias string) con
 		Peer:    &config.PeerRef{Fingerprint: fp, Alias: alias},
 	}
 }
+
+// ephemeralRemovalDetail is the detail of the unpaired record written when an
+// ephemeral peer's link stayed down for the whole reconnect grace.
+const ephemeralRemovalDetail = "ephemeral peer removed after its link was down for longer than link.reconnect_grace"
+
+// ephemeralRemovedEvent is the audit record of an ephemeral peer removed after
+// its link stayed down for the whole reconnect grace. It carries no actor: no
+// caller caused the removal.
+func ephemeralRemovedEvent(fp pairing.Fingerprint, alias string) config.Event {
+	return config.Event{
+		Event:  config.EventUnpaired,
+		Peer:   &config.PeerRef{Fingerprint: fp, Alias: alias},
+		Detail: ephemeralRemovalDetail,
+	}
+}

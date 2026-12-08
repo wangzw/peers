@@ -27,6 +27,8 @@ type inboundLimiter struct {
 	mu      sync.Mutex
 	buckets map[inboundLimitKey]inboundLimitBucket
 	now     func() time.Time
+	// onDropPeer, when set by a test, runs after dropPeer forgets a peer.
+	onDropPeer func(peer peerID)
 }
 
 func newInboundLimiter(now func() time.Time) *inboundLimiter {
@@ -80,11 +82,15 @@ func (l *inboundLimiter) storeLocked(key inboundLimitKey, b inboundLimitBucket) 
 // or a reconnect would refresh the quota.
 func (l *inboundLimiter) dropPeer(peer peerID) {
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	for key := range l.buckets {
 		if key.peer == peer {
 			delete(l.buckets, key)
 		}
+	}
+	hook := l.onDropPeer
+	l.mu.Unlock()
+	if hook != nil {
+		hook(peer)
 	}
 }
 

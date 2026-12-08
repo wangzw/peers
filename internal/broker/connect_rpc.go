@@ -10,9 +10,10 @@ import (
 
 // Runtime log event names for the peer management calls.
 const (
-	EvPeerPaired    = "peer_paired"
-	EvPairingFailed = "pairing_failed"
-	EvPeerUnpaired  = "peer_unpaired"
+	EvPeerPaired           = "peer_paired"
+	EvPairingFailed        = "pairing_failed"
+	EvPeerUnpaired         = "peer_unpaired"
+	EvPeerEphemeralRemoved = "peer_ephemeral_removed"
 )
 
 const (
