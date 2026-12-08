@@ -205,43 +205,19 @@ func Run(ctx context.Context, opts RunOptions) error {
 	// On failure it undoes everything it acquired except the account lock, which
 	// the caller owns.
 	startOnce := func(reuseSock *LocalSocket, fallback config.PathSet, fallbackGroup, fallbackMode string) (*liveBroker, *startupFailure) {
-		d := baseDeps
 		failureAlias = ""
 		asm := &Assembly{System: system}
-		var (
-			started    []Component
-			assembled  []Component
-			runnerRan  bool
-			loaded     bool
-			startPhase bool
-			sock       = reuseSock
-			b          *Broker
-		)
-
-		cleanup := func() {
-			if d.Delivery != nil {
-				d.Delivery.stop()
-			}
-			if asm.Runner != nil && runnerRan {
-				asm.Runner.Close()
-			}
-			if startPhase {
-				stopComponents(started)
-			} else {
-				stopComponents(assembled)
-			}
+		asm.LinkProtocolVersion = opts.LinkProtocolVersion
+		lc := newBrokerLifecycle(cfg, baseDeps, asm)
+		sock := reuseSock
+		paths := fallback
+		group, mode := fallbackGroup, fallbackMode
+		failWith := func(step string, err error) *startupFailure {
+			lc.unwind()
 			if sock != nil && reuseSock == nil {
 				_ = sock.Close(true)
 				sock = nil
 			}
-			if loaded {
-				cfg.Close()
-			}
-		}
-		paths := fallback
-		group, mode := fallbackGroup, fallbackMode
-		failWith := func(step string, err error) *startupFailure {
-			cleanup()
 			return &startupFailure{step: step, err: err, system: system, paths: paths, socketGroup: group, socketMode: mode}
 		}
 
@@ -266,10 +242,10 @@ func Run(ctx context.Context, opts RunOptions) error {
 			default:
 				sf.err = fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 			}
-			cleanup()
+			lc.unwind()
 			return nil, sf
 		}
-		loaded = true
+		lc.loaded = true
 		paths = cfg.Paths()
 		if v, err := cfg.Get("broker.alias"); err == nil {
 			failureAlias = v.String
@@ -293,7 +269,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 
 		// SetConfig reads this to know whether the run started with --listen;
 		// set it only after Load accepted the value.
-		d.ListenOverride = opts.Listen
+		lc.deps.ListenOverride = opts.Listen
 
 		if v, err := cfg.Get("log.level"); err == nil && v.Kind == config.KindString {
 			if lv, err := runlog.ParseLogLevel(v.String); err == nil {
@@ -309,7 +285,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 				return
 			}
 			level.Set(lv)
-			d.Logger.Info(EvLogLevelChanged, "level", newVal.String)
+			deps.Logger.Info(EvLogLevelChanged, "level", newVal.String)
 		})
 
 		sockPath := filepath.Join(paths.RuntimeDir, "broker.sock")
@@ -324,60 +300,14 @@ func Run(ctx context.Context, opts RunOptions) error {
 			if err := checkSocketGroupAtStartup(cfg); err != nil {
 				return nil, failWith("config", err)
 			}
-			watchSocketPerms(cfg, applySocketPerms, d.Logger)
+			watchSocketPerms(cfg, applySocketPerms, deps.Logger)
 		}
 
-		assemblers := assemblersFor(opts, system)
-		asm.LinkProtocolVersion = opts.LinkProtocolVersion
-		for _, a := range assemblers {
-			comps, err := a.Assemble(ctx, cfg, &d, asm)
-			if err != nil {
-				return nil, failWith("assemblers", fmt.Errorf("%s: %w", a.Name(), err))
-			}
-			assembled = append(assembled, comps...)
+		if step, err := lc.assemble(ctx, assemblersFor(opts, system)); err != nil {
+			return nil, failWith(step, err)
 		}
-
-		// System mode fails closed: without the system assembler's checker every
-		// local call would be unguarded.
-		if system {
-			var wiringErr error
-			switch {
-			case !asm.configAssembled:
-				wiringErr = errSystemWiring("no config assembler ran; every local call would be unguarded")
-			case asm.Access == nil:
-				wiringErr = errSystemWiring("the system assembler installed no access checker")
-			case asm.effectiveAccess != asm.Access:
-				wiringErr = errSystemWiring("the effective access checker is not the system assembler's")
-			}
-			if wiringErr != nil {
-				return nil, failWith("assemblers", wiringErr)
-			}
-		}
-		components := make([]Component, 0, len(assembled)+len(opts.Components))
-		components = append(components, assembled...)
-		components = append(components, opts.Components...)
-
-		nb, err := New(d)
-		if err != nil {
-			return nil, failWith("broker", err)
-		}
-		b = nb
-
-		// A failed component stops the started ones and the remaining pending ones.
-		startPhase = true
-		pending := append([]Component(nil), components...)
-		for len(pending) > 0 {
-			c := pending[0]
-			if err := c.Start(ctx, b); err != nil {
-				startErr := fmt.Errorf("%s: %w", c.Name(), err)
-				stopComponents(started)
-				stopComponents(pending)
-				started = nil
-				pending = nil
-				return nil, failWith("components", startErr)
-			}
-			started = append(started, c)
-			pending = pending[1:]
+		if err := lc.startComponents(ctx, opts.Components); err != nil {
+			return nil, failWith("components", err)
 		}
 
 		var listenState *localpb.DegradedState
@@ -386,7 +316,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 			if err != nil {
 				return nil, failWith("config", fmt.Errorf("%w: %v", ErrInvalidConfig, err))
 			}
-			runnerRan = true
+			lc.runnerRan = true
 			if v.String != "" {
 				// The low-port rule is checked here, not in Load, so a refusal
 				// enters local-only degradation.
@@ -403,8 +333,8 @@ func Run(ctx context.Context, opts RunOptions) error {
 						step: "listen", err: wrapped, cause: err, addr: v.String, system: system,
 						paths: paths, socketGroup: group, socketMode: mode,
 					})
-					d.Logger.Error(EvStartupFailed, "error", wrapped.Error())
-					d.Logger.Info(EvDegradedEntered,
+					deps.Logger.Error(EvStartupFailed, "error", wrapped.Error())
+					deps.Logger.Info(EvDegradedEntered,
 						"level", localpb.DegradedLevelName(listenState.Level),
 						"step", listenState.Step,
 						"reason", listenState.Reason,
@@ -412,13 +342,13 @@ func Run(ctx context.Context, opts RunOptions) error {
 				}
 			}
 			if listenState == nil {
-				notifyListenBound(started, v.String)
+				notifyListenBound(lc.started, v.String)
 			}
 		}
 
 		// Only the account lock holder binds the local socket.
 		if sock == nil {
-			s, err := BindLocalSocket(sockPath, 0o600, d.Logger)
+			s, err := BindLocalSocket(sockPath, 0o600, deps.Logger)
 			if err != nil {
 				return nil, failWith("local socket", fmt.Errorf("%w: %v", ErrRuntimeDir, err))
 			}
@@ -435,12 +365,12 @@ func Run(ctx context.Context, opts RunOptions) error {
 		}
 
 		return &liveBroker{
-			b:        b,
+			b:        lc.broker,
 			sock:     sock,
-			started:  started,
+			started:  lc.started,
 			asm:      asm,
 			cfg:      cfg,
-			deps:     d,
+			deps:     lc.deps,
 			degraded: listenState,
 		}, nil
 	}
@@ -462,13 +392,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 		// bound.
 		writeReadyLine(opts.Ready, "ok")
 		deps.Logger.Info(EvBrokerStarted, "socket", sockPath, "pid", os.Getpid(), "version", opts.Version)
-		go serveLocal(b, sock.Listener(), deps.Logger)
-
-		// Link starts after the local socket is ready; a local-only Broker still
-		// starts it because it may be the dialing side of a peer.
-		if asm.Runner != nil {
-			asm.Runner.Start()
-		}
+		serveBroker(b, asm, deps.Logger, sock.Listener())
 
 		// While the retry owns binding, the config component must not bind the
 		// same address from its subscription.
@@ -583,42 +507,14 @@ func Run(ctx context.Context, opts RunOptions) error {
 			if retrier != nil {
 				retrier.stop()
 			}
-			// Close the relay client before link: it hands accepted connections
-			// to link.
-			notifyBeforeLinkClose(started)
-			// Cancel requests before link Close waits for its handlers, so a blocked
-			// inbox write does not hold shutdown open.
-			if liveDeps.Delivery != nil {
-				liveDeps.Delivery.stop()
-			}
-			if asm.Runner != nil {
-				asm.Runner.Close()
-			}
-			b.Stop()
-			stopComponents(started)
-			_ = sock.Close(true)
-			// The configuration must close after the link has stopped and its
-			// handlers returned: the offline reply reads broker.alias afresh and
-			// would see an empty string.
-			liveCfg.Close()
+			shutdownBroker(liveCfg, liveDeps, b, asm, started, func() { _ = sock.Close(true) })
 			lock.Release()
 		}
 
 		// Components that need the ready socket and the started link run now.
-		for _, c := range started {
-			pc, ok := c.(PostReadyComponent)
-			if !ok {
-				continue
-			}
-			if err := pc.AfterReady(ctx); err != nil {
-				deps.Logger.Error("after_ready_failed", "component", c.Name(), "error", err)
-				shutdown()
-				return err
-			}
-		}
-
-		if isReleaseVersion(deps.Version) {
-			b.startUpdateChecks(ctx)
+		if err := afterReadyComponents(ctx, ctx, b, liveDeps, started); err != nil {
+			shutdown()
+			return err
 		}
 
 		tick, ticker := checkTicks(opts.checkTick)

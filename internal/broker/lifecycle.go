@@ -1,0 +1,181 @@
+package broker
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"net"
+)
+
+// brokerLifecycle drives one Broker through the assemble, start and shutdown
+// sequences Run and Embedded.Stop share. It accumulates what a failed startup
+// must undo, so both callers unwind in one order.
+type brokerLifecycle struct {
+	cfg  ConfigSource
+	deps Deps
+	asm  *Assembly
+
+	broker    *Broker
+	assembled []Component // components the assemblers returned, in start order
+	started   []Component // components that started successfully
+	pending   []Component // components not started yet in the start sequence
+
+	startPhase bool // the start sequence began, so a failure stops started and pending
+	loaded     bool // the configuration loaded, so a failure closes it
+	runnerRan  bool // the link runner was asked to listen
+	failed     bool // the startup was already undone
+}
+
+// newBrokerLifecycle returns a lifecycle for a configuration the caller is
+// loading, with the dependencies the caller assembled and the Assembly the
+// assemblers fill. The assemblers may replace fields of deps through the
+// pointer assemble hands them.
+func newBrokerLifecycle(cfg ConfigSource, deps Deps, asm *Assembly) *brokerLifecycle {
+	return &brokerLifecycle{cfg: cfg, deps: deps, asm: asm}
+}
+
+// assemble runs the assemblers in order, checks the system wiring and builds
+// the Broker through New. It returns the step that failed, for the startup
+// failure, and the error; the caller unwinds the lifecycle on an error.
+func (l *brokerLifecycle) assemble(ctx context.Context, assemblers []Assembler) (string, error) {
+	for _, a := range assemblers {
+		comps, err := a.Assemble(ctx, l.cfg, &l.deps, l.asm)
+		if err != nil {
+			return "assemblers", fmt.Errorf("%s: %w", a.Name(), err)
+		}
+		l.assembled = append(l.assembled, comps...)
+	}
+	if l.asm.System {
+		if err := systemWiringError(l.asm); err != nil {
+			return "assemblers", err
+		}
+	}
+	b, err := New(l.deps)
+	if err != nil {
+		return "broker", err
+	}
+	l.broker = b
+	return "", nil
+}
+
+// startComponents starts the assembled components and extra in order. A failing
+// component stops the started ones and the remaining pending ones here, in
+// reverse, so each stops exactly once before the caller's unwind stops the
+// delivery handlers, as Run does.
+func (l *brokerLifecycle) startComponents(ctx context.Context, extra []Component) error {
+	components := make([]Component, 0, len(l.assembled)+len(extra))
+	components = append(components, l.assembled...)
+	components = append(components, extra...)
+	l.startPhase = true
+	l.pending = append([]Component(nil), components...)
+	for len(l.pending) > 0 {
+		c := l.pending[0]
+		if err := c.Start(ctx, l.broker); err != nil {
+			stopComponents(l.started)
+			stopComponents(l.pending)
+			l.started, l.pending = nil, nil
+			return fmt.Errorf("%s: %w", c.Name(), err)
+		}
+		l.started = append(l.started, c)
+		l.pending = l.pending[1:]
+	}
+	return nil
+}
+
+// unwind undoes a failed startup in Run's order: the delivery handlers, the link
+// runner when it listened, the components and the configuration. It runs once.
+func (l *brokerLifecycle) unwind() {
+	if l.failed {
+		return
+	}
+	l.failed = true
+	if l.deps.Delivery != nil {
+		l.deps.Delivery.stop()
+	}
+	if l.asm != nil && l.asm.Runner != nil && l.runnerRan {
+		l.asm.Runner.Close()
+	}
+	if l.startPhase {
+		stopComponents(l.started)
+	} else {
+		stopComponents(l.assembled)
+	}
+	l.started, l.pending, l.assembled = nil, nil, nil
+	if l.loaded {
+		l.cfg.Close()
+	}
+}
+
+// systemWiringError makes system mode fail closed: without the system
+// assembler's checker every local call would be unguarded.
+func systemWiringError(asm *Assembly) error {
+	switch {
+	case !asm.configAssembled:
+		return errSystemWiring("no config assembler ran; every local call would be unguarded")
+	case asm.Access == nil:
+		return errSystemWiring("the system assembler installed no access checker")
+	case asm.effectiveAccess != asm.Access:
+		return errSystemWiring("the effective access checker is not the system assembler's")
+	}
+	return nil
+}
+
+// serveBroker serves ln on the Broker's local interface and starts the link. It
+// reports no listen address: the caller that binds one reports it as soon as the
+// bind succeeds, before the local socket and the readiness line.
+func serveBroker(b *Broker, asm *Assembly, logger *slog.Logger, ln net.Listener) {
+	go serveLocal(b, ln, logger)
+	// Link starts after the local socket is ready; a local-only Broker still
+	// starts it because it may be the dialing side of a peer.
+	if asm != nil && asm.Runner != nil {
+		asm.Runner.Start()
+	}
+}
+
+// afterReadyComponents runs each started post-ready component's AfterReady in
+// order and, for a formal release, starts the update checker last. checkCtx is
+// the Broker's lifetime: ending it stops the periodic checks.
+func afterReadyComponents(ctx, checkCtx context.Context, b *Broker, deps Deps, components []Component) error {
+	for _, c := range components {
+		pc, ok := c.(PostReadyComponent)
+		if !ok {
+			continue
+		}
+		if err := pc.AfterReady(ctx); err != nil {
+			deps.Logger.Error("after_ready_failed", "component", c.Name(), "error", err)
+			return err
+		}
+	}
+	if isReleaseVersion(deps.Version) {
+		b.startUpdateChecks(checkCtx)
+	}
+	return nil
+}
+
+// shutdownBroker runs the shutdown order Run and Embedded.Stop share: the relay
+// client first, the deliveries, link, the local server, the components in
+// reverse start order and the configuration. closeLocal, when set, deletes the
+// local socket after the local server stops.
+func shutdownBroker(cfg ConfigSource, deps Deps, b *Broker, asm *Assembly, components []Component, closeLocal func()) {
+	// Close the relay client before link: it hands accepted connections to link.
+	notifyBeforeLinkClose(components)
+	// Cancel requests before link Close waits for its handlers, so a blocked
+	// inbox write does not hold shutdown open. This also answers each delivery
+	// whose adapter has already reported NOT_ACCEPTED as not delivered before
+	// the link that carries it closes.
+	if deps.Delivery != nil {
+		deps.Delivery.stop()
+	}
+	if asm != nil && asm.Runner != nil {
+		asm.Runner.Close()
+	}
+	b.Stop()
+	stopComponents(components)
+	if closeLocal != nil {
+		closeLocal()
+	}
+	// The configuration must close after the link has stopped and its handlers
+	// returned: the offline reply reads broker.alias afresh and would see an
+	// empty string.
+	cfg.Close()
+}
