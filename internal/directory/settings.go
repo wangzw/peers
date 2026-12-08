@@ -57,11 +57,14 @@ func (s configSettings) DataDir() (string, error) {
 	if paths == nil {
 		paths = config.Paths
 	}
-	dir := paths().DataDir
-	if dir == "" {
+	set := paths()
+	if set.InMemory {
+		return "", nil
+	}
+	if set.DataDir == "" {
 		return "", errors.New("the configuration has no data directory")
 	}
-	return dir, nil
+	return set.DataDir, nil
 }
 
 func (s configSettings) ReconcileInterval() time.Duration {

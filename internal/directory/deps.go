@@ -71,7 +71,8 @@ type Settings interface {
 	// HasRelayKey reports whether the Broker holds a relay API key for relay,
 	// taking the relay's canonical host:port.
 	HasRelayKey(relay string) bool
-	// DataDir returns the directory that holds directory.json.
+	// DataDir returns the directory that holds directory.json. It returns ""
+	// and a nil error when config.Paths().InMemory is set.
 	DataDir() (string, error)
 	// ReconcileInterval returns directory.reconcile_interval.
 	ReconcileInterval() time.Duration

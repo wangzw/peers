@@ -40,6 +40,21 @@ func TestConfigSettingsDefaultsWhenNotLoaded(t *testing.T) {
 	}
 }
 
+// TestConfigSettingsDataDirInMemory checks that an in-memory path set reports an
+// empty data directory with a nil error, while an empty path set without it is
+// still an error.
+func TestConfigSettingsDataDirInMemory(t *testing.T) {
+	inMemory := configSettings{paths: func() config.PathSet { return config.PathSet{InMemory: true} }}
+	if dir, err := inMemory.DataDir(); err != nil || dir != "" {
+		t.Errorf("DataDir() = %q, %v, want an empty path and a nil error for an in-memory path set", dir, err)
+	}
+
+	empty := configSettings{paths: func() config.PathSet { return config.PathSet{} }}
+	if dir, err := empty.DataDir(); err == nil || dir != "" {
+		t.Errorf("DataDir() = %q, %v, want an error and an empty path for an empty path set without InMemory", dir, err)
+	}
+}
+
 // TestConfigSettingsHasRelayKeyDefaultsToConfig checks that without a hook
 // HasRelayKey answers config.HasRelayKey, which is false in this test binary
 // because the config is not loaded.
