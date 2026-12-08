@@ -34,10 +34,6 @@ internal/mcpserver/handlers_extra_test.go
 internal/mcpserver/helpers_extra_test.go
 internal/mcpserver/reference_page_test.go
 internal/mcpserver/run_process_test.go
-internal/mcpserver/termcmd/client_errors_test.go
-internal/mcpserver/termcmd/client_more_test.go
-internal/mcpserver/termcmd/timeouts_test.go
-internal/mcpserver/termcmd/writer_errors_test.go
 internal/mcpserver/timeouts_test.go
 internal/mcpserver/updatehint_more_test.go
 internal/mcpserver/version_compat_test.go

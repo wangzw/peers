@@ -5,23 +5,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
-
-	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/localclient"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
-	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 func fixedSelector(path string) Selector {
@@ -1390,3 +1390,291 @@ func TestRunAuditCancel(t *testing.T) {
 		t.Fatalf("RunAudit did not return within %s after the context was cancelled", eventTimeout)
 	}
 }
+
+// TestRunCommandsReturnBrokerErrorsWithoutOutput checks that the config, pairing
+// key, broker list, connect and disconnect commands report a permission or
+// unavailable Broker error and write nothing.
+func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
+	kinds := []struct {
+		name       string
+		brokerErr  func() error
+		wantPrefix string
+	}{
+		{
+			name: "permission_denied",
+			brokerErr: func() error {
+				return fakelocal.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+					Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
+					Message: "the test account may not perform this operation",
+				})
+			},
+			wantPrefix: "permission_denied: ",
+		},
+		{
+			name:       "unavailable",
+			brokerErr:  func() error { return status.Error(codes.Unavailable, "the Broker is going away") },
+			wantPrefix: "cannot reach the Broker: ",
+		},
+	}
+
+	commands := []struct {
+		name     string
+		handlers func(err error) fakelocal.Handlers
+		run      func(ctx context.Context, sel Selector, w io.Writer) error
+	}{
+		{
+			name: "config get",
+			handlers: func(err error) fakelocal.Handlers {
+				return fakelocal.Handlers{GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+					return nil, err
+				}}
+			},
+			run: func(ctx context.Context, sel Selector, w io.Writer) error {
+				return RunConfigGet(ctx, sel, "directory.max_records", w)
+			},
+		},
+		{
+			name: "config set",
+			handlers: func(err error) fakelocal.Handlers {
+				return fakelocal.Handlers{SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
+					return nil, err
+				}}
+			},
+			run: func(ctx context.Context, sel Selector, w io.Writer) error {
+				return RunConfigSet(ctx, sel, "directory.max_records", "900", w)
+			},
+		},
+		{
+			name: "key create",
+			handlers: func(err error) fakelocal.Handlers {
+				return fakelocal.Handlers{CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+					return nil, err
+				}}
+			},
+			run: func(ctx context.Context, sel Selector, w io.Writer) error {
+				return RunPairingKeyCreate(ctx, sel, 0, w)
+			},
+		},
+		{
+			name: "broker list",
+			handlers: func(err error) fakelocal.Handlers {
+				return fakelocal.Handlers{ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+					return nil, err
+				}}
+			},
+			run: func(ctx context.Context, sel Selector, w io.Writer) error {
+				return RunPeerList(ctx, sel, w)
+			},
+		},
+		{
+			name: "broker connect",
+			handlers: func(err error) fakelocal.Handlers {
+				return fakelocal.Handlers{Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+					return nil, err
+				}}
+			},
+			run: func(ctx context.Context, sel Selector, w io.Writer) error {
+				return RunPeerConnect(ctx, sel, "hostb.example:17443", "one-time-key", w)
+			},
+		},
+		{
+			name: "peer disconnect",
+			handlers: func(err error) fakelocal.Handlers {
+				return fakelocal.Handlers{Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
+					return nil, err
+				}}
+			},
+			run: func(ctx context.Context, sel Selector, w io.Writer) error {
+				return RunPeerDisconnect(ctx, sel, "hostB", w)
+			},
+		},
+	}
+
+	for _, cmd := range commands {
+		for _, kind := range kinds {
+			t.Run(cmd.name+"/"+kind.name, func(t *testing.T) {
+				path := fakelocal.SocketPath(t)
+				fakelocal.Start(t, path, cmd.handlers(kind.brokerErr()))
+
+				var out bytes.Buffer
+				err := cmd.run(t.Context(), fixedSelector(path), &out)
+				if err == nil {
+					t.Fatalf("%s returned nil for %s, want an error", cmd.name, kind.name)
+				}
+				if !strings.HasPrefix(err.Error(), kind.wantPrefix) {
+					t.Errorf("%s error = %q, want it to start with %q", cmd.name, err, kind.wantPrefix)
+				}
+				if out.Len() != 0 {
+					t.Errorf("%s wrote %q to the output writer, want nothing", cmd.name, out.String())
+				}
+			})
+		}
+	}
+}
+
+// stubLocalClient answers only the calls a case overrides. The embedded nil
+// client makes an unexpected call panic instead of returning a zero answer.
+type stubLocalClient struct {
+	localpb.LocalClient
+	status    *localpb.StatusResponse
+	statusErr error
+	auditErr  error
+	list      *localpb.ListBrokersResponse
+	listErr   error
+}
+
+func (c *stubLocalClient) Hello(context.Context, *localpb.HelloRequest, ...grpc.CallOption) (*localpb.HelloResponse, error) {
+	return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion}, nil
+}
+
+func (c *stubLocalClient) Status(context.Context, *localpb.StatusRequest, ...grpc.CallOption) (*localpb.StatusResponse, error) {
+	return c.status, c.statusErr
+}
+
+func (c *stubLocalClient) Audit(context.Context, *localpb.AuditRequest, ...grpc.CallOption) (grpc.ServerStreamingClient[localpb.AuditEvent], error) {
+	return nil, c.auditErr
+}
+
+func (c *stubLocalClient) ListBrokers(context.Context, *localpb.ListBrokersRequest, ...grpc.CallOption) (*localpb.ListBrokersResponse, error) {
+	return c.list, c.listErr
+}
+
+func stubSelector(t *testing.T, client localpb.LocalClient) Selector {
+	t.Helper()
+	return func(context.Context) (string, Dialer, error) {
+		return "stub.sock", func() (*grpc.ClientConn, localpb.LocalClient, error) {
+			cc, err := grpc.NewClient("unix://"+fakelocal.SocketPath(t),
+				grpc.WithTransportCredentials(insecure.NewCredentials()))
+			if err != nil {
+				return nil, nil, err
+			}
+			return cc, client, nil
+		}, nil
+	}
+}
+
+// TestRunCommandsSelectorError reports a selector failure with the shared prefix
+// from every command and writes nothing.
+func TestRunCommandsSelectorError(t *testing.T) {
+	const noBroker = "no Broker is available for this account"
+	sel := func(context.Context) (string, Dialer, error) {
+		return "", nil, errors.New(noBroker)
+	}
+	want := "cannot reach the Broker: " + noBroker
+
+	tests := []struct {
+		name string
+		run  func(w *bytes.Buffer) error
+	}{
+		{"RunStatus", func(w *bytes.Buffer) error { return RunStatus(t.Context(), sel, w) }},
+		{"RunAudit", func(w *bytes.Buffer) error { return RunAudit(t.Context(), sel, 0, w) }},
+		{"RunConfigGet", func(w *bytes.Buffer) error { return RunConfigGet(t.Context(), sel, "k", w) }},
+		{"RunConfigSet", func(w *bytes.Buffer) error { return RunConfigSet(t.Context(), sel, "k", "v", w) }},
+		{"RunSetOnline", func(w *bytes.Buffer) error { return RunSetOnline(t.Context(), sel, true, w) }},
+		{"RunPairingKeyCreate", func(w *bytes.Buffer) error { return RunPairingKeyCreate(t.Context(), sel, 0, w) }},
+		{"RunPeerList", func(w *bytes.Buffer) error { return RunPeerList(t.Context(), sel, w) }},
+		{"RunPeerConnect", func(w *bytes.Buffer) error {
+			return RunPeerConnect(t.Context(), sel, "a", "k", w)
+		}},
+		{"RunPeerDisconnect", func(w *bytes.Buffer) error { return RunPeerDisconnect(t.Context(), sel, "b", w) }},
+		{"PeerNames", func(*bytes.Buffer) error {
+			_, err := PeerNames(t.Context(), sel)
+			return err
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := tt.run(&out)
+			if err == nil || err.Error() != want {
+				t.Fatalf("%s error = %v, want %q", tt.name, err, want)
+			}
+			if out.Len() != 0 {
+				t.Fatalf("%s wrote %q, want nothing", tt.name, out.String())
+			}
+		})
+	}
+}
+
+// TestRunStatusReturnsWriteError returns the writer's error.
+func TestRunStatusReturnsWriteError(t *testing.T) {
+	client := &stubLocalClient{status: &localpb.StatusResponse{}}
+	err := RunStatus(t.Context(), stubSelector(t, client), &failWriter{allow: 0})
+	if !errors.Is(err, errWriter) {
+		t.Fatalf("RunStatus error = %v, want %v", err, errWriter)
+	}
+}
+
+// TestRunAuditReturnsStreamStartError returns the Broker's error that refused the
+// audit stream and writes nothing.
+func TestRunAuditReturnsStreamStartError(t *testing.T) {
+	client := &stubLocalClient{auditErr: status.Error(codes.Unavailable, "audit unavailable")}
+	var out bytes.Buffer
+	err := RunAudit(t.Context(), stubSelector(t, client), 0, &out)
+	if err == nil || !strings.Contains(err.Error(), "audit unavailable") {
+		t.Fatalf("RunAudit error = %v, want the Broker's message", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("RunAudit wrote %q, want nothing", out.String())
+	}
+}
+
+// TestRunAuditReturnsWriteError returns the writer's error for an audit event.
+func TestRunAuditReturnsWriteError(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	event := sampleAuditEvents()[0]
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Audit: func(_ *localpb.AuditRequest, stream localpb.Local_AuditServer) error {
+			return stream.Send(event)
+		},
+	})
+	err := RunAudit(t.Context(), fixedSelector(path), 0, &failWriter{allow: 0})
+	if !errors.Is(err, errWriter) {
+		t.Fatalf("RunAudit error = %v, want %v", err, errWriter)
+	}
+}
+
+// TestRunPeerConnectReturnsWriteError returns the writer's error for the result
+// line.
+func TestRunPeerConnectReturnsWriteError(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.AdminHandlers())
+	err := RunPeerConnect(t.Context(), fixedSelector(path), "peer", "key", &failWriter{allow: 0})
+	if !errors.Is(err, errWriter) {
+		t.Fatalf("RunPeerConnect error = %v, want %v", err, errWriter)
+	}
+}
+
+// TestPeerNamesReturnsListError returns the Broker's list failure and no names.
+func TestPeerNamesReturnsListError(t *testing.T) {
+	client := &stubLocalClient{listErr: status.Error(codes.Unavailable, "list unavailable")}
+	names, err := PeerNames(t.Context(), stubSelector(t, client))
+	if err == nil || !strings.Contains(err.Error(), "list unavailable") {
+		t.Fatalf("PeerNames error = %v, want the Broker's message", err)
+	}
+	if names != nil {
+		t.Fatalf("PeerNames = %v, want nil on error", names)
+	}
+}
+
+// TestRunStatusReturnsDialerOpenError returns the dialer's error and writes
+// nothing.
+func TestRunStatusReturnsDialerOpenError(t *testing.T) {
+	sel := func(context.Context) (string, Dialer, error) {
+		return "stub.sock", func() (*grpc.ClientConn, localpb.LocalClient, error) {
+			return nil, nil, errors.New("the dialer refused")
+		}, nil
+	}
+	var out bytes.Buffer
+	err := RunStatus(t.Context(), sel, &out)
+	if err == nil || !strings.Contains(err.Error(), "the dialer refused") {
+		t.Fatalf("RunStatus error = %v, want the dialer's error", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("RunStatus wrote %q, want nothing", out.String())
+	}
+}
+
+// eventTimeout bounds a test's wait for an event that should arrive, so a wait
+// that never completes fails instead of hanging.
+const eventTimeout = 30 * time.Second
