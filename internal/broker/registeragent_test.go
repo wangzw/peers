@@ -4,21 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
-	"os"
-	"path/filepath"
-	"strings"
-	"testing"
-	"time"
-
+	"github.com/wangzw/peers/internal/accountdb"
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
-
-	"github.com/wangzw/peers/internal/accountdb"
-	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/testkit/socktest"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
 )
 
 const protocolRefusalText = "a registration stream starts with one registration and carries no other"
@@ -812,5 +814,1301 @@ func TestRegisterAgentAgentInTableBeforeRegistrationComplete(t *testing.T) {
 		}
 	case <-time.After(eventTimeout):
 		t.Fatal("RegisterAgent did not return after the stream ended")
+	}
+}
+
+// TestAgentIDStableAcrossRestartReq037 checks that the same registration
+// statement after a Broker restart gets the same agent ID, in both the plain and
+// the socket form, and that the socket form's ID is derived from the socket path.
+func TestAgentIDStableAcrossRestartReq037(t *testing.T) {
+	t.Run("plain form", func(t *testing.T) {
+		first := newTestBroker(t)
+		a := registerAgentAs(t, first, nil, "stable", withStableID("room-7"))
+		id1 := string(a.id)
+		if id1 == "" {
+			t.Fatal("the first Broker returned an empty agent id")
+		}
+
+		first.b.Stop()
+
+		second := newTestBroker(t)
+		b := registerAgentAs(t, second, nil, "stable", withStableID("room-7"))
+		if got := string(b.id); got != id1 {
+			t.Fatalf("agent id after the Broker restart = %q, want %q", got, id1)
+		}
+
+		other := registerAgentAs(t, second, nil, "other", withStableID("room-8"))
+		if got := string(other.id); got == id1 {
+			t.Fatalf("a different statement got the same agent id %q", got)
+		}
+	})
+
+	t.Run("socket form", func(t *testing.T) {
+		socket := testInboxSocket(t)
+
+		first := newTestBroker(t)
+		a := registerAgentAs(t, first, nil, "stable", withInboxSocket(socket))
+		id1 := string(a.id)
+		if id1 == "" {
+			t.Fatal("the first Broker returned an empty agent id")
+		}
+		if want := string(mustAgentID(t, socket)); id1 != want {
+			t.Fatalf("agent id = %q, want the ID derived from the socket path, %q", id1, want)
+		}
+
+		first.b.Stop()
+
+		second := newTestBroker(t)
+		b := registerAgentAs(t, second, nil, "stable", withInboxSocket(socket))
+		if got := string(b.id); got != id1 {
+			t.Fatalf("agent id after the Broker restart = %q, want %q", got, id1)
+		}
+
+		other := registerAgentAs(t, second, nil, "other", withInboxSocket(testInboxSocket(t)))
+		if got := string(other.id); got == id1 {
+			t.Fatalf("a different socket got the same agent id %q", got)
+		}
+	})
+}
+
+// testAdapterSeq keeps the default stable identifier of a test adapter unique
+// within the test binary.
+var testAdapterSeq atomic.Uint64
+
+// testAdapterOption changes the statement registerAgentAs sends.
+type testAdapterOption func(*testAdapterStatement)
+
+// testAdapterStatement is the registration statement a test adapter opens with.
+type testAdapterStatement struct {
+	stableID   string
+	socketPath string
+	status     *localpb.AgentStatus
+}
+
+// withStableID states the plain form's stable identifier string.
+func withStableID(id string) testAdapterOption {
+	return func(s *testAdapterStatement) { s.stableID = id }
+}
+
+// withInboxSocket states the socket form: the stable identifier string and the
+// inbox socket path are both path.
+func withInboxSocket(path string) testAdapterOption {
+	return func(s *testAdapterStatement) {
+		s.stableID = path
+		s.socketPath = path
+	}
+}
+
+// withStatus states the status the registration carries.
+func withStatus(status localpb.AgentStatus) testAdapterOption {
+	return func(s *testAdapterStatement) { s.status = &status }
+}
+
+// testAdapter is one adapter registration driven from a test: a pump is the only
+// Recv caller, routes each downstream frame, and answers deliveries from the
+// current answer.
+type testAdapter struct {
+	t      *testing.T
+	tb     *testBroker
+	stream localpb.Local_RegisterAgentClient
+	cancel context.CancelFunc
+
+	id      AgentID
+	address string
+
+	mu                 sync.Mutex
+	answer             localpb.DeliveryOutcome
+	detail             string
+	recordedDeliveries []*localpb.Delivery
+	deliveryRead       int
+	changes            []*localpb.AgentChangedEvent
+	changeRead         int
+
+	wakeDelivery chan struct{}
+	wakeChange   chan struct{}
+	complete     chan *localpb.RegistrationComplete
+	sendMu       sync.Mutex
+	errs         chan error
+}
+
+// registerAgentAs opens one RegisterAgent stream, sends a registration and
+// waits for registration_complete. client may be nil for tb.client; the
+// connection's account is the caller's, as Deps.ReadPeerCred gives it.
+func registerAgentAs(t *testing.T, tb *testBroker, client localpb.LocalClient, name string, opts ...testAdapterOption) *testAdapter {
+	t.Helper()
+	if client == nil {
+		client = tb.client
+	}
+	statement := testAdapterStatement{
+		stableID: fmt.Sprintf("adapter-%d", testAdapterSeq.Add(1)),
+	}
+	for _, opt := range opts {
+		opt(&statement)
+	}
+	reg := &localpb.Registration{
+		Name:            name,
+		StableId:        statement.stableID,
+		InboxSocketPath: statement.socketPath,
+		Status:          statement.status,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stream, err := client.RegisterAgent(ctx)
+	if err != nil {
+		cancel()
+		t.Fatalf("RegisterAgent: %v", err)
+	}
+	if err := stream.Send(&localpb.AgentUp{
+		Event: &localpb.AgentUp_Registration{Registration: reg},
+	}); err != nil {
+		cancel()
+		t.Fatalf("send the registration: %v", err)
+	}
+
+	a := &testAdapter{
+		t:            t,
+		tb:           tb,
+		stream:       stream,
+		cancel:       cancel,
+		answer:       localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED,
+		wakeDelivery: make(chan struct{}, 1),
+		wakeChange:   make(chan struct{}, 1),
+		complete:     make(chan *localpb.RegistrationComplete, 1),
+		errs:         make(chan error, 1),
+	}
+	go a.pump(ctx)
+	t.Cleanup(cancel)
+
+	select {
+	case complete := <-a.complete:
+		a.id = AgentID(complete.GetAgentId())
+		a.address = complete.GetAgentAddress()
+	case err := <-a.errs:
+		t.Fatalf("registration stream ended before registration_complete: %v", err)
+	case <-time.After(eventTimeout):
+		t.Fatalf("no registration_complete within %s", eventTimeout)
+	}
+	return a
+}
+
+// pump is the only Recv caller: it records deliveries and answers them, and
+// routes agent_changed events and the stream's end to the test.
+func (a *testAdapter) pump(ctx context.Context) {
+	for {
+		down, err := a.stream.Recv()
+		if err != nil {
+			select {
+			case a.errs <- err:
+			default:
+			}
+			return
+		}
+		switch {
+		case down.GetRegistrationComplete() != nil:
+			select {
+			case a.complete <- down.GetRegistrationComplete():
+			default:
+			}
+		case down.GetDelivery() != nil:
+			delivery := down.GetDelivery()
+			a.mu.Lock()
+			a.recordedDeliveries = append(a.recordedDeliveries, delivery)
+			outcome, detail := a.answer, a.detail
+			a.mu.Unlock()
+			notify(a.wakeDelivery)
+			if outcome == localpb.DeliveryOutcome_DELIVERY_OUTCOME_UNSPECIFIED {
+				continue
+			}
+			// A send failure means the stream is ending, which Recv reports; the
+			// report is not worth a fatal call from this goroutine.
+			_ = a.send(&localpb.AgentUp{
+				Event: &localpb.AgentUp_DeliveryReport{
+					DeliveryReport: &localpb.DeliveryReport{
+						DeliveryId: delivery.GetDeliveryId(),
+						Outcome:    outcome,
+						Detail:     detail,
+					},
+				},
+			})
+		case down.GetAgentChanged() != nil:
+			a.mu.Lock()
+			a.changes = append(a.changes, down.GetAgentChanged())
+			a.mu.Unlock()
+			notify(a.wakeChange)
+		}
+	}
+}
+
+// send writes one upstream frame, serialized with the pump's reports.
+func (a *testAdapter) send(up *localpb.AgentUp) error {
+	a.sendMu.Lock()
+	defer a.sendMu.Unlock()
+	return a.stream.Send(up)
+}
+
+// rename sends a name report.
+func (a *testAdapter) rename(name string) {
+	a.t.Helper()
+	if err := a.send(&localpb.AgentUp{
+		Event: &localpb.AgentUp_NameReport{NameReport: &localpb.NameReport{Name: name}},
+	}); err != nil {
+		a.t.Fatalf("send name_report: %v", err)
+	}
+}
+
+// setStatus sends a status report.
+func (a *testAdapter) setStatus(status localpb.AgentStatus) {
+	a.t.Helper()
+	if err := a.send(&localpb.AgentUp{
+		Event: &localpb.AgentUp_StatusReport{StatusReport: &localpb.StatusReport{Status: status}},
+	}); err != nil {
+		a.t.Fatalf("send status_report: %v", err)
+	}
+}
+
+// changed returns the next agent_changed event within d.
+func (a *testAdapter) changed(d time.Duration) *localpb.AgentChangedEvent {
+	a.t.Helper()
+	deadline := time.Now().Add(d)
+	for {
+		a.mu.Lock()
+		if a.changeRead < len(a.changes) {
+			event := a.changes[a.changeRead]
+			a.changeRead++
+			a.mu.Unlock()
+			return event
+		}
+		a.mu.Unlock()
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			a.t.Fatalf("no agent_changed event within %s", d)
+		}
+		select {
+		case <-a.wakeChange:
+		case err := <-a.errs:
+			a.t.Fatalf("registration stream ended: %v", err)
+		case <-time.After(wait):
+			a.t.Fatalf("no agent_changed event within %s", d)
+		}
+	}
+}
+
+// expectNoChange fails when an agent_changed event arrives within d.
+func (a *testAdapter) expectNoChange(d time.Duration) {
+	a.t.Helper()
+	deadline := time.Now().Add(d)
+	for {
+		a.mu.Lock()
+		pending := len(a.changes) - a.changeRead
+		a.mu.Unlock()
+		if pending > 0 {
+			a.t.Fatalf("unexpected agent_changed event")
+		}
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			return
+		}
+		select {
+		case <-a.wakeChange:
+		case err := <-a.errs:
+			a.t.Fatalf("registration stream ended unexpectedly: %v", err)
+		case <-time.After(wait):
+			return
+		}
+	}
+}
+
+// answerWith changes how later deliveries are answered. UNSPECIFIED sends no
+// report.
+func (a *testAdapter) answerWith(outcome localpb.DeliveryOutcome, detail string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.answer = outcome
+	a.detail = detail
+}
+
+// waitDelivery returns the next unread delivery within d.
+func (a *testAdapter) waitDelivery(d time.Duration) *localpb.Delivery {
+	a.t.Helper()
+	deadline := time.Now().Add(d)
+	for {
+		a.mu.Lock()
+		if a.deliveryRead < len(a.recordedDeliveries) {
+			delivery := a.recordedDeliveries[a.deliveryRead]
+			a.deliveryRead++
+			a.mu.Unlock()
+			return delivery
+		}
+		a.mu.Unlock()
+		wait := time.Until(deadline)
+		if wait <= 0 {
+			a.t.Fatalf("no delivery within %s", d)
+		}
+		select {
+		case <-a.wakeDelivery:
+		case err := <-a.errs:
+			a.t.Fatalf("registration stream ended: %v", err)
+		case <-time.After(wait):
+			a.t.Fatalf("no delivery within %s", d)
+		}
+	}
+}
+
+// deliveries returns every delivery recorded so far.
+func (a *testAdapter) deliveries() []*localpb.Delivery {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]*localpb.Delivery(nil), a.recordedDeliveries...)
+}
+
+// close ends the stream and returns once this registration has detached, which
+// is at once when another registration still holds the agent.
+func (a *testAdapter) close() {
+	a.t.Helper()
+	attached := a.registrationCount()
+	a.cancel()
+	waitForReg(a.t, "the registration to detach", func() bool {
+		a.tb.b.mu.Lock()
+		defer a.tb.b.mu.Unlock()
+		agent, ok := a.tb.b.agents[a.id]
+		return !ok || len(agent.regs) < attached
+	})
+}
+
+// registrationCount returns how many streams the agent holds.
+func (a *testAdapter) registrationCount() int {
+	a.tb.b.mu.Lock()
+	defer a.tb.b.mu.Unlock()
+	agent, ok := a.tb.b.agents[a.id]
+	if !ok {
+		return 0
+	}
+	return len(agent.regs)
+}
+
+// notify wakes a waiter without blocking.
+func notify(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// testInboxSocket returns a listening Unix socket owned by the test's account,
+// closed at cleanup.
+func testInboxSocket(t *testing.T) string {
+	t.Helper()
+	path := socktest.Path(t, "inbox.sock")
+	listener, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatalf("listen on %s: %v", path, err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	return path
+}
+
+// handTestAgent returns a delivery test's agent view for an adapter registered
+// with the plain statement: its ID, normalized name, six-character ref, account
+// and hand-off.
+func handTestAgent(name, stableID string, uid uint32, hand handoff) agentView {
+	id, _, err := checkStatement(uid, name, stableID, "")
+	if err != nil {
+		panic("handTestAgent: " + err.Error())
+	}
+	return agentView{
+		ID:   string(id),
+		Name: envelope.NormalizeName(name),
+		Ref:  string(id)[:6],
+		UID:  uid,
+		Hand: hand,
+	}
+}
+
+func waitForReg(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(eventTimeout)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func mustAgentID(t *testing.T, socketPath string) AgentID {
+	t.Helper()
+	id, _, err := AgentIDFor(socketPath)
+	if err != nil {
+		t.Fatalf("AgentIDFor(%q): %v", socketPath, err)
+	}
+	return id
+}
+
+func errorCode(err error) localpb.ErrorCode {
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Code
+	}
+	return localpb.ErrorCode_ERROR_CODE_UNSPECIFIED
+}
+
+func (tb *testBroker) lockedAgentCount() int {
+	tb.b.mu.Lock()
+	defer tb.b.mu.Unlock()
+	return len(tb.b.agents)
+}
+
+func drainNotify(ch chan struct{}) {
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
+	}
+}
+
+// TestAgentRegHelperRegistration checks that a plain registration completes and
+// its agent is in the table with the stated status and address.
+func TestAgentRegHelperRegistration(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "bot", withStableID("room-7"), withStatus(localpb.AgentStatus_AGENT_STATUS_BUSY))
+
+	if got := tb.lockedAgentCount(); got != 1 {
+		t.Fatalf("agent count = %d, want 1", got)
+	}
+	tb.b.mu.Lock()
+	tableAgent, ok := tb.b.agents[a.id]
+	name := ""
+	if ok {
+		name = tableAgent.name
+	}
+	tb.b.mu.Unlock()
+	if !ok {
+		t.Fatalf("agent %s is not in the table", a.id)
+	}
+	if got := name; got != "bot" {
+		t.Errorf("table name = %q, want bot", got)
+	}
+	if got := a.address; got != "bot@hostA" {
+		t.Errorf("address = %q, want bot@hostA", got)
+	}
+	entry := statusEntry(t, tb, string(a.id))
+	if entry == nil {
+		t.Fatal("Status lists no entry for the agent")
+	}
+	if got := entry.GetStatus(); got != localpb.AgentStatus_AGENT_STATUS_BUSY {
+		t.Errorf("status = %v, want busy", got)
+	}
+}
+
+// TestAgentRegHelperSocketForm checks that the socket form registers with the ID
+// the socket path derives and that testInboxSocket provides an owned socket.
+func TestAgentRegHelperSocketForm(t *testing.T) {
+	tb := newTestBroker(t)
+	socket := testInboxSocket(t)
+	a := registerAgentAs(t, tb, nil, "bot", withInboxSocket(socket))
+
+	if want := mustAgentID(t, socket); a.id != want {
+		t.Errorf("agent id = %q, want %q", a.id, want)
+	}
+	if got := tb.lockedAgentCount(); got != 1 {
+		t.Fatalf("agent count = %d, want 1", got)
+	}
+}
+
+// TestAgentRegHelperAnswers checks that answerWith reaches the Broker: ACCEPTED
+// succeeds, NOT_ACCEPTED ends as inbox_unwritable and UNCERTAIN as
+// delivery_unknown.
+func TestAgentRegHelperAnswers(t *testing.T) {
+	cases := []struct {
+		name    string
+		outcome localpb.DeliveryOutcome
+		code    localpb.ErrorCode
+		ok      bool
+	}{
+		{"accepted", localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED, localpb.ErrorCode_ERROR_CODE_UNSPECIFIED, true},
+		{"not accepted", localpb.DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED, localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE, false},
+		{"uncertain", localpb.DeliveryOutcome_DELIVERY_OUTCOME_UNCERTAIN, localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tb := newTestBroker(t)
+			attachTestDelivery(t, tb, adapterSettings())
+			caller := registerAgentAs(t, tb, nil, "api-worker", withStableID("caller-1"))
+			target := registerAgentAs(t, tb, nil, "frontend", withStableID("target-1"))
+			joinSameTopic(t, tb, string(caller.id), string(target.id))
+
+			target.answerWith(tc.outcome, "")
+			errs := startSend(t, tb, string(caller.id), "frontend@hostA", "hello")
+			delivery := target.waitDelivery(eventTimeout)
+			if got := delivery.GetText(); got != "hello" {
+				t.Errorf("delivery text = %q, want hello", got)
+			}
+			err := <-errs
+			if tc.ok {
+				if err != nil {
+					t.Fatalf("Send = %v, want success", err)
+				}
+				return
+			}
+			adapterSendError(t, err, tc.code, "")
+		})
+	}
+}
+
+// TestAgentRegHelperClose checks that close returns with the agent gone, and at
+// once when another registration still holds it.
+func TestAgentRegHelperClose(t *testing.T) {
+	t.Run("last registration", func(t *testing.T) {
+		tb := newTestBroker(t)
+		a := registerAgentAs(t, tb, nil, "bot", withStableID("room-1"))
+		a.close()
+		if got := tb.lockedAgentCount(); got != 0 {
+			t.Fatalf("agent count after close = %d, want 0", got)
+		}
+	})
+
+	t.Run("another registration holds the agent", func(t *testing.T) {
+		tb := newTestBroker(t)
+		first := registerAgentAs(t, tb, nil, "bot", withStableID("room-1"))
+		second := registerAgentAs(t, tb, nil, "bot", withStableID("room-1"))
+		first.close()
+		if got := tb.lockedAgentCount(); got != 1 {
+			t.Fatalf("agent count after one close = %d, want 1", got)
+		}
+		second.close()
+		if got := tb.lockedAgentCount(); got != 0 {
+			t.Fatalf("agent count after both closes = %d, want 0", got)
+		}
+	})
+}
+
+// TestAgentRegHelperChanged checks that a rename reaches agent_changed and a
+// status report sends no agent_changed.
+func TestAgentRegHelperChanged(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "bot", withStableID("room-1"))
+
+	a.rename("renamed")
+	changed := a.changed(eventTimeout)
+	if got := changed.GetAgentAddress(); got != "renamed@hostA" {
+		t.Errorf("agent_changed address = %q, want renamed@hostA", got)
+	}
+	if got := changed.GetPreviousName(); got != "bot" {
+		t.Errorf("agent_changed previous_name = %q, want bot", got)
+	}
+
+	a.setStatus(localpb.AgentStatus_AGENT_STATUS_BUSY)
+	a.expectNoChange(150 * time.Millisecond)
+}
+
+// TestAgentRegHelperHandTestAgentID checks that handTestAgent derives the
+// registration_complete ID for the same name, stable identifier and account.
+func TestAgentRegHelperHandTestAgentID(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "bot", withStableID("room-7"))
+
+	hand := newScriptedHandoff(handWritten)
+	view := handTestAgent("bot", "room-7", uint32(os.Geteuid()), hand)
+	if view.ID != string(a.id) {
+		t.Errorf("handTestAgent ID = %q, want %q", view.ID, a.id)
+	}
+	if got, want := view.Name, "bot"; got != want {
+		t.Errorf("handTestAgent name = %q, want %q", got, want)
+	}
+	if got, want := view.Ref, string(a.id)[:6]; got != want {
+		t.Errorf("handTestAgent ref = %q, want %q", got, want)
+	}
+	if got, want := view.UID, uint32(os.Geteuid()); got != want {
+		t.Errorf("handTestAgent UID = %d, want %d", got, want)
+	}
+	if view.Hand != hand {
+		t.Errorf("handTestAgent hand = %v, want the given hand-off", view.Hand)
+	}
+}
+
+func assertOverflowLog(t *testing.T, tb *testBroker, id AgentID) {
+	t.Helper()
+	var overflow map[string]any
+	for _, rec := range tb.logLines(t) {
+		if rec["event"] == EvRegisterEventsOverflow {
+			overflow = rec
+		}
+	}
+	if overflow == nil {
+		t.Fatalf("no %s record in the runtime log", EvRegisterEventsOverflow)
+	}
+	if got := overflow["uid"]; got != float64(os.Geteuid()) {
+		t.Fatalf("log uid = %v, want %d", got, os.Geteuid())
+	}
+	if got := overflow["agent"]; got != shortID(id) {
+		t.Fatalf("log agent = %v, want %q", got, shortID(id))
+	}
+	if got := overflow["level"]; got != "WARN" {
+		t.Fatalf("log level = %v, want WARN", got)
+	}
+}
+
+func adapterLimitMessage(account string, count int) string {
+	return fmt.Sprintf("cannot register: account %s already holds %d agents, the limit set by broker.max_agents_per_account", account, count)
+}
+
+// TestRegisterAgentLimitRefusesNewAdapterAgent checks that a new adapter agent
+// past the account's limit is refused with the shared text and one Warn.
+func TestRegisterAgentLimitRefusesNewAdapterAgent(t *testing.T) {
+	tb := newTestBroker(t)
+	setAgentLimit(tb, 1)
+	uid := uint32(os.Geteuid())
+
+	first := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "first", StableId: "stable-1"})
+	first.complete(eventTimeout)
+
+	second := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "second", StableId: "stable-2"})
+	err := second.closeErr(eventTimeout)
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("refusal: err = %v (code %v), want ResourceExhausted", err, status.Code(err))
+	}
+	assertAgentRefusal(t, err, localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, adapterLimitMessage(usernameFor(uid), 1))
+	if n := tb.lockedAgentCount(); n != 1 {
+		t.Fatalf("agents after the refusal = %d, want 1", n)
+	}
+
+	records := limitLogRecords(t, tb, registerLimitEventName)
+	if len(records) != 1 {
+		t.Fatalf("%s records = %d, want 1", registerLimitEventName, len(records))
+	}
+	rec := records[0]
+	if got := rec["level"]; got != "WARN" {
+		t.Errorf("record level = %v, want WARN", got)
+	}
+	if got := rec["uid"]; got != float64(uid) {
+		t.Errorf("record uid = %v, want %d", got, uid)
+	}
+	if got := rec["limit"]; got != float64(1) {
+		t.Errorf("record limit = %v, want 1", got)
+	}
+}
+
+// TestRegisterAgentLimitAttachesAtLimit checks that a registration attaching to
+// an agent the account already holds succeeds when the account is at its limit.
+func TestRegisterAgentLimitAttachesAtLimit(t *testing.T) {
+	tb := newTestBroker(t)
+	setAgentLimit(tb, 1)
+
+	reg := &localpb.Registration{Name: "bot", StableId: "stable-1"}
+	first := startAgentRegistration(t, tb.client, reg)
+	want := first.complete(eventTimeout).GetAgentId()
+
+	second := startAgentRegistration(t, tb.client, reg)
+	if got := second.complete(eventTimeout).GetAgentId(); got != want {
+		t.Fatalf("second registration agent = %q, want %q", got, want)
+	}
+	if n := tb.lockedAgentCount(); n != 1 {
+		t.Fatalf("agents = %d, want 1", n)
+	}
+}
+
+// TestRegisterAgentLimitUnknownAccountsShareCount checks that uids without an
+// account entry count under the shared unknown-account bucket.
+func TestRegisterAgentLimitUnknownAccountsShareCount(t *testing.T) {
+	stubAccountDB(t, map[uint32]string{})
+	tb := newTestBroker(t, func(d *Deps) {
+		d.AllowCaller = allowEveryCaller
+		d.ReadPeerCred = credSequence(t, 6001, 6002)
+	})
+	setAgentLimit(tb, 1)
+
+	first := startAgentRegistration(t, tb.newClient(t), &localpb.Registration{Name: "first", StableId: "stable-1"})
+	first.complete(eventTimeout)
+
+	second := startAgentRegistration(t, tb.newClient(t), &localpb.Registration{Name: "second", StableId: "stable-2"})
+	assertAgentRefusal(t, second.closeErr(eventTimeout),
+		localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, adapterLimitMessage("6002", 1))
+	if n := tb.lockedAgentCount(); n != 1 {
+		t.Fatalf("agents = %d, want the first agent only", n)
+	}
+}
+
+// TestRegisterAgentLimitLoweringAndRemoval checks that lowering the limit below
+// the current count keeps the agents and refuses only the next new one, and that
+// a freed slot admits a new agent.
+func TestRegisterAgentLimitLoweringAndRemoval(t *testing.T) {
+	tb := newTestBroker(t)
+	setAgentLimit(tb, 3)
+	uid := uint32(os.Geteuid())
+
+	first := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "first", StableId: "stable-1"})
+	first.complete(eventTimeout)
+	second := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "second", StableId: "stable-2"})
+	second.complete(eventTimeout)
+
+	setAgentLimit(tb, 1)
+	first.expectNoEvent(50 * time.Millisecond)
+	second.expectNoEvent(50 * time.Millisecond)
+	if n := tb.lockedAgentCount(); n != 2 {
+		t.Fatalf("agents after lowering = %d, want 2", n)
+	}
+
+	third := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "third", StableId: "stable-3"})
+	err := third.closeErr(eventTimeout)
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("next new agent: err = %v (code %v), want ResourceExhausted", err, status.Code(err))
+	}
+	if got := agentErrorDetail(t, err).GetMessage(); got != adapterLimitMessage(usernameFor(uid), 2) {
+		t.Fatalf("message = %q, want it to name the count 2", got)
+	}
+
+	first.cancel()
+	second.cancel()
+	waitForReg(t, "the agents to leave", func() bool { return tb.lockedAgentCount() == 0 })
+
+	fourth := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "fourth", StableId: "stable-4"})
+	fourth.complete(eventTimeout)
+	if n := tb.lockedAgentCount(); n != 1 {
+		t.Fatalf("agents after a freed slot = %d, want 1", n)
+	}
+}
+
+// TestRegisterAgentRenameUpdatesAddressAndPrevName checks that a name report
+// moves the stream address and the topic table to the new name while keeping
+// the previous one.
+func TestRegisterAgentRenameUpdatesAddressAndPrevName(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "api-worker",
+		withStableID("api-1"), withStatus(localpb.AgentStatus_AGENT_STATUS_UNSPECIFIED))
+	drainNotify(tb.topics.notify)
+
+	a.rename("api-v2")
+
+	event := a.changed(eventTimeout)
+	if got := event.GetAgentAddress(); got != "api-v2@hostA" {
+		t.Fatalf("agent_address = %q, want api-v2@hostA", got)
+	}
+	if got := event.GetPreviousName(); got != "api-worker" {
+		t.Fatalf("previous_name = %q, want api-worker", got)
+	}
+	if got := event.GetAgentId(); got != string(a.id) {
+		t.Fatalf("agent_id = %q, want %q", got, a.id)
+	}
+
+	call, ok := tb.topics.LastAgentChanged(a.id)
+	if !ok {
+		t.Fatal("the topic table did not see the rename")
+	}
+	if call.Name != "api-v2" || call.PrevName != "api-worker" || call.Status != "" {
+		t.Fatalf("AgentChanged = %+v, want name api-v2, prev api-worker, empty status", call)
+	}
+}
+
+// TestRegisterAgentRenameUpdatesTopicBeforeStreamEvent checks that the topic
+// table is updated with the rename before a registration can observe its
+// agent_changed: while the table's update is held back, no event arrives.
+func TestRegisterAgentRenameUpdatesTopicBeforeStreamEvent(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "api-worker",
+		withStableID("api-1"), withStatus(localpb.AgentStatus_AGENT_STATUS_UNSPECIFIED))
+	drainNotify(tb.topics.notify)
+
+	gate := make(chan struct{})
+	entered := make(chan struct{}, 2)
+	tb.topics.blockAgentChanged = gate
+	tb.topics.agentChangedEntered = entered
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+
+	a.rename("api-v2")
+
+	select {
+	case <-entered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the topic table never saw the rename")
+	}
+	// The table's update is still in progress, so the event that announces it
+	// must not have been sent.
+	a.expectNoChange(200 * time.Millisecond)
+	release()
+
+	event := a.changed(eventTimeout)
+	if got := event.GetAgentAddress(); got != "api-v2@hostA" {
+		t.Fatalf("agent_address = %q, want api-v2@hostA", got)
+	}
+	call, ok := tb.topics.LastAgentChanged(a.id)
+	if !ok || call.Name != "api-v2" || call.PrevName != "api-worker" {
+		t.Fatalf("AgentChanged = %+v, want name api-v2, prev api-worker", call)
+	}
+}
+
+// TestRegisterAgentPrevNameExpiresAfterTenMinutes checks that the previous name
+// is cleared and announced after the ten-minute retention window.
+func TestRegisterAgentPrevNameExpiresAfterTenMinutes(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "api-worker", withStableID("api-1"))
+	drainNotify(tb.topics.notify)
+
+	a.rename("api-v2")
+	a.changed(eventTimeout)
+
+	tb.clock.Advance(10*time.Minute - time.Nanosecond)
+	if snap, ok := tb.b.lookupAgent(a.id); !ok || snap.PrevName != "api-worker" {
+		t.Fatalf("previous name before the retention window ended = %q (present %v), want api-worker",
+			snap.PrevName, ok)
+	}
+
+	tb.clock.Advance(time.Nanosecond)
+	event := a.changed(eventTimeout)
+	if got := event.GetPreviousName(); got != "" {
+		t.Fatalf("previous_name after expiry = %q, want empty", got)
+	}
+	if got := event.GetAgentAddress(); got != "api-v2@hostA" {
+		t.Fatalf("agent_address after expiry = %q, want api-v2@hostA", got)
+	}
+
+	call, ok := tb.topics.LastAgentChanged(a.id)
+	if !ok || call.PrevName != "" {
+		t.Fatalf("AgentChanged after expiry = %+v, want an empty previous name", call)
+	}
+}
+
+// TestRegisterAgentSecondRenameRestartsPrevNameTimer checks that a second rename
+// replaces the previous name and restarts its retention timer.
+func TestRegisterAgentSecondRenameRestartsPrevNameTimer(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "a", withStableID("api-1"))
+
+	a.rename("b")
+	a.changed(eventTimeout)
+	tb.clock.Advance(5 * time.Minute)
+
+	a.rename("c")
+	event := a.changed(eventTimeout)
+	if got := event.GetPreviousName(); got != "b" {
+		t.Fatalf("previous_name = %q, want b", got)
+	}
+
+	// The timer of the first rename would fire here; the second must stop it.
+	tb.clock.Advance(5 * time.Minute)
+	if snap, ok := tb.b.lookupAgent(a.id); !ok || snap.PrevName != "b" {
+		t.Fatalf("previous name ten minutes after the first rename = %q, want b", snap.PrevName)
+	}
+	a.expectNoChange(200 * time.Millisecond)
+
+	tb.clock.Advance(5 * time.Minute)
+	if event := a.changed(eventTimeout); event.GetPreviousName() != "" {
+		t.Fatalf("previous_name after the second timer expired = %q, want empty", event.GetPreviousName())
+	}
+}
+
+// TestRegisterAgentIDAndRefStableAcrossRename checks that a rename leaves the
+// agent ID, ref, topic membership and status report path unchanged.
+func TestRegisterAgentIDAndRefStableAcrossRename(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "worker", withStableID("api-1"))
+
+	if err := tb.topics.Join(a.id, "t1"); err != nil {
+		t.Fatalf("Join: %v", err)
+	}
+	tb.b.mu.Lock()
+	ref := tb.b.agents[a.id].ref
+	tb.b.mu.Unlock()
+
+	a.rename("worker2")
+	a.changed(eventTimeout)
+	drainNotify(tb.topics.notify)
+
+	a.setStatus(localpb.AgentStatus_AGENT_STATUS_BUSY)
+
+	select {
+	case <-tb.topics.notify:
+	case <-time.After(eventTimeout):
+		t.Fatal("the status change did not reach the topic table")
+	}
+	call, ok := tb.topics.LastAgentChanged(a.id)
+	if !ok || call.Status != "busy" {
+		t.Fatalf("AgentChanged after a rename and a status change = %+v, want status busy", call)
+	}
+
+	// A status change alone moves neither the address nor the roster.
+	a.expectNoChange(300 * time.Millisecond)
+
+	snap, ok := tb.b.lookupAgent(a.id)
+	if !ok {
+		t.Fatal("the agent left the table")
+	}
+	if snap.ID != a.id {
+		t.Fatalf("agent id = %s, want %s", snap.ID, a.id)
+	}
+	if snap.Ref != ref {
+		t.Fatalf("ref = %q, want %q", snap.Ref, ref)
+	}
+	if snap.Name != "worker2" || snap.Address != "worker2@hostA" {
+		t.Fatalf("snapshot = name %q address %q, want worker2 and worker2@hostA", snap.Name, snap.Address)
+	}
+	if topics := tb.topics.TopicsOf(a.id); len(topics) != 1 || topics[0] != "t1" {
+		t.Fatalf("topics = %v, want [t1]", topics)
+	}
+}
+
+// TestRegisterAgentRenameNotifiesTopicOnce checks that a rename reaches the
+// topic table exactly once. A second notification would arrive after the
+// agent_changed event that announces the same rename, so a reader that waits for
+// the next notification could take the rename for a later status change.
+func TestRegisterAgentRenameNotifiesTopicOnce(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "worker", withStableID("api-1"))
+	tb.topics.ResetCalls()
+
+	a.rename("worker2")
+	a.changed(eventTimeout)
+
+	// One stream handles its reports in order, so once this status change
+	// reaches the table every notification of the earlier rename has been
+	// recorded.
+	a.setStatus(localpb.AgentStatus_AGENT_STATUS_BUSY)
+	waitForReg(t, "the status change to reach the topic table", func() bool {
+		call, ok := tb.topics.LastAgentChanged(a.id)
+		return ok && call.Status == "busy"
+	})
+
+	calls := tb.topics.AgentChangedCalls()
+	if len(calls) != 2 {
+		t.Fatalf("a rename and a status change made %d AgentChanged calls, want 2: %+v", len(calls), calls)
+	}
+	if calls[0].Name != "worker2" || calls[0].PrevName != "worker" {
+		t.Fatalf("rename AgentChanged = %+v, want name worker2 and previous name worker", calls[0])
+	}
+	if calls[1].Status != "busy" {
+		t.Fatalf("status AgentChanged = %+v, want status busy", calls[1])
+	}
+}
+
+// TestRegisterAgentRenameAndStatusChangeNotifyOnce checks that one update that
+// changes both the name and the status reaches the topic table once, carrying
+// the new name and the new status.
+func TestRegisterAgentRenameAndStatusChangeNotifyOnce(t *testing.T) {
+	tb := newTestBroker(t)
+	registerAgentAs(t, tb, nil, "worker", withStableID("api-1"))
+	tb.topics.ResetCalls()
+
+	// Re-registering the same stable identifier attaches to the same agent and
+	// applies the stated name and status as one update.
+	registerAgentAs(t, tb, nil, "worker2",
+		withStableID("api-1"), withStatus(localpb.AgentStatus_AGENT_STATUS_BUSY))
+
+	calls := tb.topics.AgentChangedCalls()
+	if len(calls) != 1 {
+		t.Fatalf("one update changing name and status made %d AgentChanged calls, want 1: %+v", len(calls), calls)
+	}
+	if calls[0].Name != "worker2" || calls[0].PrevName != "worker" || calls[0].Status != "busy" {
+		t.Fatalf("AgentChanged = %+v, want name worker2, previous name worker, status busy", calls[0])
+	}
+}
+
+// TestRegisterAgentRenameWithUnchangedAddressNotifiesTopic checks that a rename
+// whose rendered display address is unchanged, because two long names shorten
+// to the same address, still reaches the topic table once with the full new name
+// and the previous name.
+func TestRegisterAgentRenameWithUnchangedAddressNotifiesTopic(t *testing.T) {
+	tb := newTestBroker(t)
+	prefix := strings.Repeat("a", 60)
+	oldName := prefix + "-one"
+	newName := prefix + "-two"
+	a := registerAgentAs(t, tb, nil, oldName, withStableID("api-1"))
+
+	before, ok := tb.b.lookupAgent(a.id)
+	if !ok {
+		t.Fatal("the agent is not in the table")
+	}
+	tb.topics.ResetCalls()
+
+	a.rename(newName)
+	a.changed(eventTimeout)
+
+	// One stream handles its reports in order, so once this status change
+	// reaches the table every notification of the earlier rename has been
+	// recorded.
+	a.setStatus(localpb.AgentStatus_AGENT_STATUS_BUSY)
+	waitForReg(t, "the status change to reach the topic table", func() bool {
+		call, ok := tb.topics.LastAgentChanged(a.id)
+		return ok && call.Status == "busy"
+	})
+
+	after, ok := tb.b.lookupAgent(a.id)
+	if !ok {
+		t.Fatal("the agent left the table")
+	}
+	if after.Address != before.Address {
+		t.Fatalf("address after the rename = %q, want the unchanged %q", after.Address, before.Address)
+	}
+
+	calls := tb.topics.AgentChangedCalls()
+	if len(calls) != 2 {
+		t.Fatalf("the rename and the status change made %d AgentChanged calls, want 2: %+v", len(calls), calls)
+	}
+	if calls[0].Name != newName || calls[0].PrevName != oldName {
+		t.Fatalf("rename AgentChanged = %+v, want name %q and previous name %q", calls[0], newName, oldName)
+	}
+	if calls[1].Status != "busy" {
+		t.Fatalf("status AgentChanged = %+v, want status busy", calls[1])
+	}
+}
+
+// TestRegisterAgentStatusChangeNotifiesTopicOnce checks that a status change
+// alone reaches the topic table once.
+func TestRegisterAgentStatusChangeNotifiesTopicOnce(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "worker", withStableID("api-1"))
+	tb.topics.ResetCalls()
+
+	a.setStatus(localpb.AgentStatus_AGENT_STATUS_BUSY)
+	waitForReg(t, "the status change to reach the topic table", func() bool {
+		call, ok := tb.topics.LastAgentChanged(a.id)
+		return ok && call.Status == "busy"
+	})
+
+	calls := tb.topics.AgentChangedCalls()
+	if len(calls) != 1 {
+		t.Fatalf("a status change made %d AgentChanged calls, want 1: %+v", len(calls), calls)
+	}
+	if calls[0].Status != "busy" {
+		t.Fatalf("AgentChanged = %+v, want status busy", calls[0])
+	}
+}
+
+// TestRegisterAgentStatusChangeReachesTopic checks that a status report reaches
+// the topic table and that an unknown status becomes empty.
+func TestRegisterAgentStatusChangeReachesTopic(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "status", withStableID("api-1"))
+	drainNotify(tb.topics.notify)
+
+	a.setStatus(localpb.AgentStatus_AGENT_STATUS_BUSY)
+	select {
+	case <-tb.topics.notify:
+	case <-time.After(eventTimeout):
+		t.Fatal("the status change did not reach the topic table")
+	}
+	call, ok := tb.topics.LastAgentChanged(a.id)
+	if !ok || call.Status != "busy" {
+		t.Fatalf("AgentChanged = %+v, want status busy", call)
+	}
+	// A status change alone does not move the address, so no agent_changed.
+	a.expectNoChange(300 * time.Millisecond)
+
+	a.setStatus(localpb.AgentStatus(99))
+	select {
+	case <-tb.topics.notify:
+	case <-time.After(eventTimeout):
+		t.Fatal("the second status change did not reach the topic table")
+	}
+	if call, _ := tb.topics.LastAgentChanged(a.id); call.Status != "" {
+		t.Fatalf("AgentChanged status = %q, want empty for an unknown status", call.Status)
+	}
+}
+
+// TestRegisterAgentRenameChangesSiblingRefs checks that renaming one of two
+// same-named agents drops the sibling's ref and announces both changes.
+func TestRegisterAgentRenameChangesSiblingRefs(t *testing.T) {
+	tb := newTestBroker(t)
+	first := registerAgentAs(t, tb, nil, "w", withStableID("sibling-1"))
+	second := registerAgentAs(t, tb, nil, "w", withStableID("sibling-2"))
+
+	firstSnap, ok := tb.b.lookupAgent(first.id)
+	if !ok {
+		t.Fatal("the first agent is not in the table")
+	}
+	if firstSnap.Address == "w@hostA" {
+		t.Fatalf("first address = %q, want a ref because both agents are named w", firstSnap.Address)
+	}
+	secondSnap, ok := tb.b.lookupAgent(second.id)
+	if !ok {
+		t.Fatal("the second agent is not in the table")
+	}
+	if secondSnap.Address == "w@hostA" {
+		t.Fatalf("second address = %q, want a ref because both agents are named w", secondSnap.Address)
+	}
+
+	if event := first.changed(eventTimeout); event.GetAgentAddress() != firstSnap.Address {
+		t.Fatalf("agent_changed at the second registration = %q, want %q",
+			event.GetAgentAddress(), firstSnap.Address)
+	}
+
+	first.rename("v")
+
+	event := first.changed(eventTimeout)
+	if event.GetAgentAddress() != "v@hostA" || event.GetPreviousName() != "w" {
+		t.Fatalf("renamed event = address %q previous %q, want v@hostA and w",
+			event.GetAgentAddress(), event.GetPreviousName())
+	}
+
+	sibling := second.changed(eventTimeout)
+	if sibling.GetAgentAddress() != "w@hostA" {
+		t.Fatalf("sibling address = %q, want w@hostA after the other agent was renamed",
+			sibling.GetAgentAddress())
+	}
+	if sibling.GetPreviousName() != "" {
+		t.Fatalf("sibling previous_name = %q, want empty", sibling.GetPreviousName())
+	}
+}
+
+// TestRegisterAgentConcurrentRenamesAndDisconnect checks that a rename reaches
+// the adapter while a stream of further renames is still arriving and that
+// disconnecting mid-stream leaves no agent and drops its topics once.
+func TestRegisterAgentConcurrentRenamesAndDisconnect(t *testing.T) {
+	tb := newTestBroker(t)
+	a := registerAgentAs(t, tb, nil, "racing", withStableID("race-1"))
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// The disconnect ends the stream under this loop; the failed send is how
+		// the loop learns the stream is gone.
+		for i := 0; ; i++ {
+			err := a.send(&localpb.AgentUp{
+				Event: &localpb.AgentUp_NameReport{NameReport: &localpb.NameReport{Name: fmt.Sprintf("racing-%d", i)}},
+			})
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	// Wait for a rename to reach the adapter while the loop is still sending.
+	// Once the client cancels, the Broker discards the registration's unsent
+	// events, so an agent_changed raised around the disconnect need not arrive.
+	event := a.changed(eventTimeout)
+	if event.GetAgentId() != string(a.id) {
+		t.Fatalf("agent_changed agent_id = %q, want %q", event.GetAgentId(), a.id)
+	}
+	if event.GetPreviousName() == "" {
+		t.Fatalf("agent_changed after the renames began carries no previous name: %+v", event)
+	}
+
+	a.cancel()
+	<-done
+
+	waitForReg(t, "the agent to unregister under concurrent renames", func() bool {
+		return tb.lockedAgentCount() == 0
+	})
+	if calls := tb.topics.LeaveAllCalls(); len(calls) != 1 || calls[0].Agent != a.id {
+		t.Fatalf("LeaveAll calls = %v, want one for %s", calls, a.id)
+	}
+}
+
+// TestRegisterAgentRefusesSymlinkedInboxSocket checks that the socket ownership
+// check does not follow a symlink to a socket the caller's account owns.
+func TestRegisterAgentRefusesSymlinkedInboxSocket(t *testing.T) {
+	tb := newTestBroker(t)
+	target := testInboxSocket(t)
+	link := socktest.Path(t, "inbox.sock")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink %s -> %s: %v", link, target, err)
+	}
+
+	as := startAgentRegistration(t, tb.client, &localpb.Registration{
+		Name: "bot", StableId: link, InboxSocketPath: link,
+	})
+	assertAgentRefusal(t, as.closeErr(eventTimeout),
+		localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED, "the inbox socket does not belong to this account")
+}
+
+// TestRegisterAgentAutoJoinFromConfig checks that topics.auto_join sets the
+// registration_complete auto-join value of an adapter registration.
+func TestRegisterAgentAutoJoinFromConfig(t *testing.T) {
+	tb := newTestBroker(t)
+	tb.cfg.setValue("topics.auto_join", config.Value{Kind: config.KindBool, Bool: false})
+
+	as := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "manual", StableId: "manual-1"})
+	if as.complete(eventTimeout).GetAutoJoin() {
+		t.Fatal("auto_join = true, want false")
+	}
+}
+
+// TestRegisterAgentConcurrentAttachAndDisconnect checks that concurrent
+// registrations with one statement share one agent and that only the last one
+// ending removes it and leaves its topics once.
+func TestRegisterAgentConcurrentAttachAndDisconnect(t *testing.T) {
+	const n = 20
+	tb := newTestBroker(t)
+	streams := make([]*agentStream, n)
+	for i := range streams {
+		streams[i] = startAgentRegistration(t, tb.client, &localpb.Registration{Name: "crowd", StableId: "crowd-1"})
+	}
+
+	var id AgentID
+	for i, as := range streams {
+		complete := as.complete(eventTimeout)
+		if i == 0 {
+			id = AgentID(complete.GetAgentId())
+		}
+		if got := AgentID(complete.GetAgentId()); got != id {
+			t.Fatalf("registration %d agent id = %s, want %s", i, got, id)
+		}
+	}
+	if got := tb.lockedAgentCount(); got != 1 {
+		t.Fatalf("agent count with %d registrations = %d, want 1", n, got)
+	}
+	registrationCount := func() int {
+		tb.b.mu.Lock()
+		defer tb.b.mu.Unlock()
+		a, ok := tb.b.agents[id]
+		if !ok {
+			return 0
+		}
+		return len(a.regs)
+	}
+	waitForReg(t, "every registration to attach", func() bool { return registrationCount() == n })
+
+	streams[0].cancel()
+	waitForReg(t, "one registration to detach", func() bool { return registrationCount() == n-1 })
+	if got := tb.lockedAgentCount(); got != 1 {
+		t.Fatalf("agent count after one registration ended = %d, want 1", got)
+	}
+	if calls := tb.topics.LeaveAllCalls(); len(calls) != 0 {
+		t.Fatalf("LeaveAll calls while a registration holds the agent = %d, want 0", len(calls))
+	}
+
+	for _, as := range streams[1:] {
+		as.cancel()
+	}
+	waitForReg(t, "every registration to detach", func() bool { return tb.lockedAgentCount() == 0 })
+	if calls := tb.topics.LeaveAllCalls(); len(calls) != 1 {
+		t.Fatalf("LeaveAll calls = %d, want 1", len(calls))
+	}
+}
+
+// TestRegistrationCompleteCarriesUniqueAddress checks that a registering agent
+// receives its unique address next to the display address.
+func TestRegistrationCompleteCarriesUniqueAddress(t *testing.T) {
+	tb := newTestBroker(t, withSelfPairing())
+	as := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "api-worker", StableId: "stable-unique-complete"})
+
+	complete := as.complete(eventTimeout)
+	snap, ok := tb.b.lookupAgent(AgentID(complete.GetAgentId()))
+	if !ok {
+		t.Fatal("the registered agent is not in the table")
+	}
+	if want := FormatUnique("api-worker", snap.Ref, [32]byte(fp(0x01))); complete.GetAgentUniqueAddress() != want {
+		t.Fatalf("agent_unique_address = %q, want %q", complete.GetAgentUniqueAddress(), want)
+	}
+}
+
+// TestAgentChangedCarriesNewUniqueAddress checks that a rename sends the new
+// unique address.
+func TestAgentChangedCarriesNewUniqueAddress(t *testing.T) {
+	tb := newTestBroker(t, withSelfPairing())
+	as := startAgentRegistration(t, tb.client, &localpb.Registration{Name: "api-worker", StableId: "stable-unique-change"})
+	as.complete(eventTimeout)
+
+	as.sendName("api-v2")
+	event := as.changed(eventTimeout)
+
+	snap, ok := tb.b.lookupAgent(AgentID(event.GetAgentId()))
+	if !ok {
+		t.Fatal("the renamed agent is not in the table")
+	}
+	if want := FormatUnique("api-v2", snap.Ref, [32]byte(fp(0x01))); event.GetAgentUniqueAddress() != want {
+		t.Fatalf("agent_unique_address = %q, want %q", event.GetAgentUniqueAddress(), want)
 	}
 }

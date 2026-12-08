@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestAccountLockSecondAcquireFails checks that a second Acquire on a held
@@ -103,5 +104,43 @@ func TestAccountLockStillHeld(t *testing.T) {
 	}
 	if lock.StillHeld() {
 		t.Fatal("StillHeld() = true after a different file took the lock path")
+	}
+}
+
+// TestAccountLockTouchSetsModificationTime checks that Touch sets the lock
+// file's modification time.
+func TestAccountLockTouchSetsModificationTime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "broker.lock")
+	lock, err := AcquireAccountLock(path)
+	if err != nil {
+		t.Fatalf("AcquireAccountLock: %v", err)
+	}
+	defer lock.Release()
+
+	want := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	if err := lock.Touch(want); err != nil {
+		t.Fatalf("Touch: %v", err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(want) {
+		t.Errorf("modification time = %v after Touch, want %v", info.ModTime(), want)
+	}
+}
+
+// TestAccountLockTouchAfterReleaseFails checks that Touch on a released lock
+// returns an error.
+func TestAccountLockTouchAfterReleaseFails(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "broker.lock")
+	lock, err := AcquireAccountLock(path)
+	if err != nil {
+		t.Fatalf("AcquireAccountLock: %v", err)
+	}
+	lock.Release()
+
+	if err := lock.Touch(time.Now()); err == nil {
+		t.Fatal("Touch succeeded after Release, want an error")
 	}
 }

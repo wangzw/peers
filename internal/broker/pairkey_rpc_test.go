@@ -285,3 +285,36 @@ func TestCreatePairingKeyLifetime(t *testing.T) {
 		})
 	}
 }
+
+// TestCreatePairingKeyRefusedLocallyOnly checks that CreatePairingKey returns
+// broker_degraded in local-only degradation but not on a normal Broker.
+func TestCreatePairingKeyRefusedLocallyOnly(t *testing.T) {
+	b := degradedTestBroker(t)
+	state := &localpb.DegradedState{
+		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
+		Step:   "listen",
+		Reason: "listen address :17443 is unavailable: address already in use",
+		Fix:    "peers config set broker.listen <free address>",
+	}
+	b.setDegraded(state)
+
+	_, err := b.CreatePairingKey(context.Background(), &localpb.CreatePairingKeyRequest{})
+	detail := errorDetailOf(t, err)
+	if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED {
+		t.Errorf("code = %v, want broker_degraded", detail.GetCode())
+	}
+	for _, want := range []string{":17443", "broker.listen", "peers config set"} {
+		if !strings.Contains(detail.GetMessage(), want) {
+			t.Errorf("message %q does not contain %q", detail.GetMessage(), want)
+		}
+	}
+
+	b.setDegraded(nil)
+	_, err = b.CreatePairingKey(context.Background(), &localpb.CreatePairingKeyRequest{})
+	if err == nil {
+		t.Fatal("CreatePairingKey succeeded without a pairing backend")
+	}
+	if detail := errorDetailOf(t, err); detail.GetCode() == localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED {
+		t.Errorf("normal Broker answered broker_degraded: %+v", detail)
+	}
+}

@@ -3,18 +3,16 @@ package broker
 import (
 	"context"
 	"fmt"
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/runlog"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/connectivity"
+	"google.golang.org/grpc/credentials/insecure"
 	"io"
 	"log/slog"
 	"net"
 	"testing"
 	"time"
-
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/connectivity"
-	"google.golang.org/grpc/credentials/insecure"
-
-	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/runlog"
 )
 
 // startTestDegradedService binds a local socket, starts the diagnostics-only
@@ -396,4 +394,23 @@ func TestDegradedServiceDoesNotLimitRegisterAgentStreams(t *testing.T) {
 			t.Fatalf("registration %d reason = %v, want broker_degraded", i+1, problem.GetReason())
 		}
 	}
+}
+
+// TestDegradedServiceRefusesRegister checks that the diagnostics-only service
+// answers a Register stream with the same refusal.
+func TestDegradedServiceRefusesRegister(t *testing.T) {
+	state := &localpb.DegradedState{
+		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
+		Reason: "degraded",
+	}
+	path, _, _ := startTestDegradedService(t, state, "", false)
+	client, _ := degradedClient(t, path)
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	stream, err := client.Register(ctx)
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	_, err = stream.Recv()
+	assertRegisterRefusal(t, err)
 }

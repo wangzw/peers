@@ -2,15 +2,13 @@ package broker
 
 import (
 	"context"
-	"strings"
-	"sync/atomic"
-	"testing"
-
+	"github.com/wangzw/peers/internal/broker/localpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"strings"
+	"sync/atomic"
+	"testing"
 )
 
 func callTestHello(t *testing.T, client localpb.LocalClient, v uint32) (*localpb.HelloResponse, error) {
@@ -161,5 +159,22 @@ func TestServerOptionsApplied(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Fatalf("interceptor ran %d times, want 1", got)
+	}
+}
+
+// TestHelloZeroVersionRejected checks that an unset protocol version is a
+// mismatch, not a wildcard.
+func TestHelloZeroVersionRejected(t *testing.T) {
+	tb := newTestBroker(t)
+
+	_, err := callTestHello(t, tb.client, 0)
+	wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH)
+
+	resp, err := callTestHello(t, tb.newClient(t), localpb.ProtocolVersion)
+	if err != nil {
+		t.Fatalf("Hello{%d}: %v", localpb.ProtocolVersion, err)
+	}
+	if got := resp.GetProtocolVersion(); got != localpb.ProtocolVersion {
+		t.Fatalf("Hello{%d} answered version %d", localpb.ProtocolVersion, got)
 	}
 }

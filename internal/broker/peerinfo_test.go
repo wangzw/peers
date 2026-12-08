@@ -3,17 +3,22 @@ package broker
 import (
 	"bytes"
 	"context"
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/internal/testkit/linktest"
+	"github.com/wangzw/peers/internal/testkit/relaytest"
+	"github.com/wangzw/peers/pkg/relay/relayproto"
+	"google.golang.org/protobuf/proto"
+	"io"
+	"log/slog"
+	"net"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"google.golang.org/protobuf/proto"
-
-	"github.com/wangzw/peers/internal/broker/localpb"
-	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/pairing"
-	"github.com/wangzw/peers/internal/relayclient"
-	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
 func fingerprintBytes(b byte) []byte {
@@ -764,4 +769,567 @@ func aliasesOf(infos []*localpb.BrokerInfo) []string {
 
 func newPeerView(p PairingOps, l PeerLinks, c BrokerCatalog) peerView {
 	return peerView{p: p, l: l, catalog: func() BrokerCatalog { return c }}
+}
+
+// TestStatusDetailVersionWithoutPeerVersion checks that a version mismatch
+// explains the upgrade even without the peer's version.
+func TestStatusDetailVersionWithoutPeerVersion(t *testing.T) {
+	want := "link protocol version incompatible with this peer; upgrade the older Broker"
+	got := peerStatusDetail(PeerLinkStatus{Phase: LinkBackoff, Failure: FailureVersionIncompatible}, false)
+	if got != want {
+		t.Fatalf("status detail = %q, want %q", got, want)
+	}
+}
+
+// TestStatusDetailVersionWithPeerVersion checks that a version mismatch names
+// the peer's version when it is known.
+func TestStatusDetailVersionWithPeerVersion(t *testing.T) {
+	want := "link protocol version incompatible with this peer; upgrade the older Broker: peer speaks link protocol version 2"
+	got := peerStatusDetail(peerLinkStatus(link.LinkState{
+		Phase:       link.PhaseWaiting,
+		LastFailure: link.FailVersionIncompatible,
+		PeerVersion: 2,
+	}), false)
+	if got != want {
+		t.Fatalf("status detail = %q, want %q", got, want)
+	}
+}
+
+// TestListBrokersCarriesVersionDetail checks that ListBrokers shows the version
+// detail for a backing-off peer.
+func TestListBrokersCarriesVersionDetail(t *testing.T) {
+	want := "link protocol version incompatible with this peer; upgrade the older Broker: peer speaks link protocol version 2"
+	p := &fakePairing{peers: []pairing.Peer{
+		{Fingerprint: fp(5), Alias: "hostB", Role: pairing.RoleDialer},
+	}}
+	l := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+		fp(5): {
+			Phase:   LinkBackoff,
+			Failure: FailureVersionIncompatible,
+			Detail:  "peer speaks link protocol version 2",
+		},
+	}}
+	tb := newTestBroker(t, withPeers(p, l))
+
+	listed, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	peers := listBrokersPeers(listed.GetBrokers())
+	if len(peers) != 1 {
+		t.Fatalf("ListBrokers returned %d peers, want 1: %v", len(peers), listed.GetBrokers())
+	}
+	if got := peers[0].GetStatusDetail(); got != want {
+		t.Errorf("ListBrokers status_detail = %q, want %q", got, want)
+	}
+}
+
+// TestPeerStatusDetailQuotaCloseNotRepeated reproduces the defect:
+// a relayed link whose data connection the relay closed because the quota is
+// used up leaves a link failure with no reset time, while the relay's facts
+// carry one. The reachability reason is the quota text without the time; the
+// peer's status detail must give the quota text once, with the reset time, in
+// the reason's place.
+func TestPeerStatusDetailQuotaCloseNotRepeated(t *testing.T) {
+	const relay = "relay.example.net:17444"
+	peerFP := fp(9)
+	resets := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	quota := "relay " + relay + " refused: this relay user's traffic quota is used up"
+
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Pairing = &fakePairing{peers: []pairing.Peer{
+			{Fingerprint: peerFP, Alias: "peer", Role: pairing.RoleDialer},
+		}}
+		d.PeerLinks = &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+			peerFP: {
+				Phase:        LinkBackoff,
+				RelayFailure: RelayFailure{Reason: RelayFailureQuotaExhausted, Relay: relay},
+			},
+		}}
+		d.Relays = &fakeRelayStates{states: []relayclient.Status{{
+			Name:    "primary",
+			Address: relay,
+			State:   relayclient.Registered,
+			Facts: &relayclient.RelayFacts{
+				Canonical: relay,
+				Usage:     relayproto.MeUsage{QuotaResetsAt: &resets},
+			},
+		}}}
+		reach := newFakeReachabilityOps()
+		reach.records[peerFP] = Reachability{State: ReachReconnecting, Reason: quota}
+		d.Reachability = reach
+	})
+
+	list, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	var detail string
+	for _, info := range list.GetBrokers() {
+		if bytes.Equal(info.GetFingerprint(), peerFP[:]) {
+			detail = info.GetStatusDetail()
+			break
+		}
+	}
+	if got := strings.Count(detail, quota); got != 1 {
+		t.Fatalf("peer status detail = %q, gives the quota text %d times, want once", detail, got)
+	}
+	if want := quota + " until " + resets.UTC().Format(time.RFC3339); !strings.Contains(detail, want) {
+		t.Fatalf("peer status detail = %q, want it to contain %q", detail, want)
+	}
+}
+
+// TestPeerStatusDetailQuotaTextFollowsAnotherReason checks that a quota text
+// filled from the relay's facts follows a reason that is another text, once,
+// instead of replacing it.
+func TestPeerStatusDetailQuotaTextFollowsAnotherReason(t *testing.T) {
+	const relay = "relay.example.net:17444"
+	peerFP := fp(9)
+	resets := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	quota := "relay " + relay + " refused: this relay user's traffic quota is used up"
+	filled := quota + " until " + resets.UTC().Format(time.RFC3339)
+	const reason = "the connection was lost"
+
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Pairing = &fakePairing{peers: []pairing.Peer{
+			{Fingerprint: peerFP, Alias: "peer", Role: pairing.RoleDialer},
+		}}
+		d.PeerLinks = &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+			peerFP: {
+				Phase:        LinkBackoff,
+				RelayFailure: RelayFailure{Reason: RelayFailureQuotaExhausted, Relay: relay},
+			},
+		}}
+		d.Relays = &fakeRelayStates{states: []relayclient.Status{{
+			Name:    "primary",
+			Address: relay,
+			State:   relayclient.Registered,
+			Facts: &relayclient.RelayFacts{
+				Canonical: relay,
+				Usage:     relayproto.MeUsage{QuotaResetsAt: &resets},
+			},
+		}}}
+		reach := newFakeReachabilityOps()
+		reach.records[peerFP] = Reachability{State: ReachReconnecting, Reason: reason}
+		d.Reachability = reach
+	})
+
+	list, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	var detail string
+	for _, info := range list.GetBrokers() {
+		if bytes.Equal(info.GetFingerprint(), peerFP[:]) {
+			detail = info.GetStatusDetail()
+			break
+		}
+	}
+	if !strings.HasPrefix(detail, reason+"; "+filled) {
+		t.Fatalf("peer status detail = %q, want %q first", detail, reason+"; "+filled)
+	}
+	if n := strings.Count(detail, filled); n != 1 {
+		t.Fatalf("peer status detail = %q, gives the quota text %d times, want once", detail, n)
+	}
+}
+
+// TestPeerStatusDetailRelayLimitName reproduces the defect: a relay refuses a
+// dial with user_limit and limit relayed_connections, and the peer's status
+// detail, as ListBrokers gives it, must name the limit as the relay client's
+// text does, the Broker's name, not the wire value.
+func TestPeerStatusDetailRelayLimitName(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+
+	peerFP := fp(7)
+	cfg := newFakeConfig(t.TempDir())
+	cfg.setRelays([]config.RelayEntry{{
+		Name:     "home",
+		Address:  r.Addr(),
+		APIKey:   "prk_" + strings.Repeat("0", 52),
+		Register: false,
+	}})
+
+	client, err := relayclient.New(relayclient.Options{
+		Identity:   relaytest.NewIdentity(t),
+		Settings:   relaySettings{cfg: cfg, timings: linktest.NewFakeSettings("")},
+		OnAccepted: func(net.Conn) {},
+		RootCAs:    r.RootCAs(),
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("relayclient.New: %v", err)
+	}
+	t.Cleanup(client.Close)
+	client.Start()
+
+	peers := linktest.NewFakePeers(t)
+	peers.Add(peerFP, pairing.RoleDialer, "peer", "relay://"+r.Addr()+"/"+rendezvousID(r.Addr(), peerFP))
+	lk, err := link.New(link.Options{
+		Peers:    peers,
+		Settings: linktest.NewFakeSettings(""),
+		Clock:    link.RealClock(),
+		Relays:   client,
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("link.New: %v", err)
+	}
+	t.Cleanup(lk.Close)
+
+	waitForReg(t, "the relay's facts", func() bool {
+		st := client.States()
+		return len(st) == 1 && st[0].Facts != nil
+	})
+
+	// A stated wait holds the link back from redialing, so no later round
+	// overwrites the refusal before the detail is read; ten minutes is the cap.
+	retry := int64((24 * time.Hour) / time.Millisecond)
+	r.RefuseNext(relayproto.PathDials, relayproto.ErrorBody{Error: relayproto.ErrorObject{
+		Code: relayproto.CodeUserLimit, Limit: relayproto.LimitRelayedConnections, RetryAfterMS: &retry,
+	}})
+
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Pairing = &fakePairing{peers: []pairing.Peer{
+			{Fingerprint: peerFP, Alias: "peer", Role: pairing.RoleDialer},
+		}}
+		d.PeerLinks = peerLinkAdapter{lk}
+		d.Relays = client
+	})
+
+	lk.Start()
+
+	waitForReg(t, "the dialer's relay failure", func() bool {
+		return lk.State(peerFP).LastRelayFailure.Reason == link.RelayFailUserLimit
+	})
+
+	var value int64
+	waitForReg(t, "the relay's reported limit value", func() bool {
+		st := client.States()
+		if len(st) != 1 || st[0].Facts == nil {
+			return false
+		}
+		value = st[0].Facts.Limits.RelayedConnections
+		return value != 0
+	})
+
+	list, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	var detail string
+	for _, info := range list.GetBrokers() {
+		if bytes.Equal(info.GetFingerprint(), peerFP[:]) {
+			detail = info.GetStatusDetail()
+			break
+		}
+	}
+	want := "exceeded a limit: relayed connections (" + strconv.FormatInt(value, 10) + ")"
+	if !strings.Contains(detail, want) {
+		t.Fatalf("peer status detail = %q, want it to contain %q", detail, want)
+	}
+	if strings.Contains(detail, "relayed_connections") {
+		t.Fatalf("peer status detail = %q, names the wire limit", detail)
+	}
+}
+
+// TestPeerStatusDetailRelayDialWait reproduces the defect: a relay refuses a dial
+// with a stated wait, so the dialer waits before its next attempt through that
+// relay. The peer's status detail, as ListBrokers gives it, must say that it
+// waits and until when, naming the same time as the relay entry's own detail.
+func TestPeerStatusDetailRelayDialWait(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+
+	peerFP := fp(6)
+	cfg := newFakeConfig(t.TempDir())
+	cfg.setRelays([]config.RelayEntry{{
+		Name:     "home",
+		Address:  r.Addr(),
+		APIKey:   "prk_" + strings.Repeat("0", 52),
+		Register: false,
+	}})
+
+	client, err := relayclient.New(relayclient.Options{
+		Identity:   relaytest.NewIdentity(t),
+		Settings:   relaySettings{cfg: cfg, timings: linktest.NewFakeSettings("")},
+		OnAccepted: func(net.Conn) {},
+		RootCAs:    r.RootCAs(),
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("relayclient.New: %v", err)
+	}
+	t.Cleanup(client.Close)
+	client.Start()
+
+	peers := linktest.NewFakePeers(t)
+	peers.Add(peerFP, pairing.RoleDialer, "peer", "relay://"+r.Addr()+"/"+rendezvousID(r.Addr(), peerFP))
+	lk, err := link.New(link.Options{
+		Peers:    peers,
+		Settings: linktest.NewFakeSettings(""),
+		Clock:    link.RealClock(),
+		Relays:   client,
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("link.New: %v", err)
+	}
+	t.Cleanup(lk.Close)
+
+	waitForReg(t, "the relay's facts", func() bool {
+		st := client.States()
+		return len(st) == 1 && st[0].Facts != nil
+	})
+
+	// A one-day wait is capped at ten minutes, both by the relay client and in
+	// the text: the time the test requires is the one the relay entry shows.
+	retry := int64((24 * time.Hour) / time.Millisecond)
+	r.RefuseNext(relayproto.PathDials, relayproto.ErrorBody{Error: relayproto.ErrorObject{
+		Code: relayproto.CodeUserLimit, Limit: relayproto.LimitRelayedConnections, RetryAfterMS: &retry,
+	}})
+
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Pairing = &fakePairing{peers: []pairing.Peer{
+			{Fingerprint: peerFP, Alias: "peer", Role: pairing.RoleDialer},
+		}}
+		d.PeerLinks = peerLinkAdapter{lk}
+		d.Relays = client
+	})
+
+	lk.Start()
+
+	waitForReg(t, "the dialer's relay failure", func() bool {
+		return lk.State(peerFP).LastRelayFailure.Reason == link.RelayFailUserLimit
+	})
+
+	const prefix = "dials through this relay wait until "
+	const suffix = " as the relay asked"
+	var relayDetail string
+	waitForReg(t, "the relay entry's own dial wait", func() bool {
+		states := client.States()
+		if len(states) != 1 {
+			return false
+		}
+		relayDetail = states[0].Detail
+		return strings.HasPrefix(relayDetail, prefix) && strings.HasSuffix(relayDetail, suffix)
+	})
+	until := strings.TrimSuffix(strings.TrimPrefix(relayDetail, prefix), suffix)
+	untilTime, err := time.Parse(time.RFC3339, until)
+	if err != nil {
+		t.Fatalf("the relay detail's time %q is not RFC 3339: %v", until, err)
+	}
+	if now := time.Now(); untilTime.After(now.Add(11*time.Minute)) || !untilTime.After(now) {
+		t.Fatalf("the relay detail's time %v is not within the ten-minute cap from now %v", untilTime, now)
+	}
+
+	list, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	var detail string
+	for _, info := range list.GetBrokers() {
+		if bytes.Equal(info.GetFingerprint(), peerFP[:]) {
+			detail = info.GetStatusDetail()
+			break
+		}
+	}
+	want := prefix + until + suffix
+	if !strings.Contains(detail, want) {
+		t.Fatalf("peer status detail = %q, want it to contain %q", detail, want)
+	}
+}
+
+// brokerClockStart is the time newTestBroker starts its fake clock at.
+var brokerClockStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+func waitText(until time.Time) string {
+	return "dials through this relay wait until " + until.UTC().Format(time.RFC3339) + " as the relay asked"
+}
+
+// listPeerDetail composes peerFP's status_detail as ListBrokers gives it, with a
+// fixed link status and, when reachOK, a reachability record.
+func listPeerDetail(t *testing.T, peerFP pairing.Fingerprint, st PeerLinkStatus, rec Reachability, reachOK bool, advance time.Duration) string {
+	t.Helper()
+	tb := newTestBroker(t, func(d *Deps) {
+		d.Pairing = &fakePairing{peers: []pairing.Peer{
+			{Fingerprint: peerFP, Alias: "peer", Role: pairing.RoleDialer},
+		}}
+		d.PeerLinks = &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{peerFP: st}}
+		if reachOK {
+			reach := newFakeReachabilityOps()
+			reach.records[peerFP] = rec
+			d.Reachability = reach
+		}
+	})
+	if advance != 0 {
+		tb.clock.Advance(advance)
+	}
+	list, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	for _, info := range list.GetBrokers() {
+		if bytes.Equal(info.GetFingerprint(), peerFP[:]) {
+			return info.GetStatusDetail()
+		}
+	}
+	t.Fatalf("ListBrokers returned no entry for the peer")
+	return ""
+}
+
+// TestPeerStatusDetailRelayWaitText checks the wait clause of a peer's status
+// detail across the refusals that set a dial wait, and its absence at the wait's
+// end.
+func TestPeerStatusDetailRelayWaitText(t *testing.T) {
+	const relay = "relay.example.net:17444"
+	peerFP := fp(5)
+	until := brokerClockStart.Add(10 * time.Minute)
+
+	userLimit := PeerLinkStatus{
+		Phase: LinkBackoff,
+		RelayFailure: RelayFailure{
+			Reason: RelayFailureUserLimit, Relay: relay,
+			Limit: "relayed connections", LimitValue: 32, DialWaitUntil: until,
+		},
+	}
+	userLimitText := "relay " + relay + " refused: this relay user exceeded a limit: relayed connections (32)"
+
+	t.Run("user limit present before the wait ends", func(t *testing.T) {
+		got := listPeerDetail(t, peerFP, userLimit, Reachability{}, false, 0)
+		want := userLimitText + "; " + waitText(until)
+		if got != want {
+			t.Fatalf("status_detail = %q, want %q", got, want)
+		}
+	})
+	t.Run("absent at the wait's end", func(t *testing.T) {
+		got := listPeerDetail(t, peerFP, userLimit, Reachability{}, false, 10*time.Minute)
+		if got != userLimitText {
+			t.Fatalf("status_detail = %q, want %q at the wait's end", got, userLimitText)
+		}
+	})
+	t.Run("dial rate limited with its limit", func(t *testing.T) {
+		st := PeerLinkStatus{
+			Phase: LinkBackoff,
+			RelayFailure: RelayFailure{
+				Reason: RelayFailureUserLimit, Relay: relay,
+				Limit: "dials to this target per minute", LimitValue: 30, DialWaitUntil: until,
+			},
+		}
+		got := listPeerDetail(t, peerFP, st, Reachability{}, false, 0)
+		want := "relay " + relay + " refused: this relay user exceeded a limit: dials to this target per minute (30); " + waitText(until)
+		if got != want {
+			t.Fatalf("status_detail = %q, want %q", got, want)
+		}
+	})
+	t.Run("capped quota names its time", func(t *testing.T) {
+		resets := brokerClockStart.Add(time.Hour)
+		st := PeerLinkStatus{
+			Phase: LinkBackoff,
+			RelayFailure: RelayFailure{
+				Reason: RelayFailureQuotaExhausted, Relay: relay, Until: resets, DialWaitUntil: until,
+			},
+		}
+		got := listPeerDetail(t, peerFP, st, Reachability{}, false, 0)
+		want := "relay " + relay + " refused: this relay user's traffic quota is used up until " +
+			resets.UTC().Format(time.RFC3339) + "; " + waitText(until)
+		if got != want {
+			t.Fatalf("status_detail = %q, want %q", got, want)
+		}
+	})
+	t.Run("uncapped quota says then", func(t *testing.T) {
+		resets := brokerClockStart.Add(3 * time.Minute)
+		st := PeerLinkStatus{
+			Phase: LinkBackoff,
+			RelayFailure: RelayFailure{
+				Reason: RelayFailureQuotaExhausted, Relay: relay, Until: resets, DialWaitUntil: resets,
+			},
+		}
+		got := listPeerDetail(t, peerFP, st, Reachability{}, false, 0)
+		want := "relay " + relay + " refused: this relay user's traffic quota is used up until " +
+			resets.UTC().Format(time.RFC3339) + "; dials through this relay wait until then as the relay asked"
+		if got != want {
+			t.Fatalf("status_detail = %q, want %q", got, want)
+		}
+	})
+	t.Run("reconnecting reason is the refusal", func(t *testing.T) {
+		rec := Reachability{State: ReachReconnecting, Reason: userLimitText}
+		got := listPeerDetail(t, peerFP, userLimit, rec, true, 0)
+		want := userLimitText + "; " + waitText(until)
+		if got != want {
+			t.Fatalf("status_detail = %q, want %q", got, want)
+		}
+		if n := strings.Count(got, userLimitText); n != 1 {
+			t.Fatalf("status_detail = %q, gives the refusal %d times, want once", got, n)
+		}
+	})
+	t.Run("wait follows the reason directly", func(t *testing.T) {
+		st := PeerLinkStatus{
+			Phase:   LinkBackoff,
+			Failure: FailureInboundLimit,
+			RelayFailure: RelayFailure{
+				Reason: RelayFailureUserLimit, Relay: relay,
+				Limit: "relayed connections", LimitValue: 32, DialWaitUntil: until,
+			},
+		}
+		got := listPeerDetail(t, peerFP, st, Reachability{State: ReachReconnecting, Reason: userLimitText}, true, 0)
+		direct := userLimitText + "; " + waitText(until) + "; "
+		if !strings.HasPrefix(got, direct) {
+			t.Fatalf("status_detail = %q, want the wait right after the reason: %q", got, direct)
+		}
+	})
+	t.Run("a non-UTC wait is shown in UTC", func(t *testing.T) {
+		zone := time.FixedZone("UTC+8", 8*60*60)
+		local := time.Date(2026, 1, 1, 8, 10, 0, 0, zone)
+		st := PeerLinkStatus{
+			Phase: LinkBackoff,
+			RelayFailure: RelayFailure{
+				Reason: RelayFailureUserLimit, Relay: relay,
+				Limit: "relayed connections", LimitValue: 32, DialWaitUntil: local,
+			},
+		}
+		got := listPeerDetail(t, peerFP, st, Reachability{}, false, 0)
+		want := userLimitText + "; " + waitText(local)
+		if got != want {
+			t.Fatalf("status_detail = %q, want %q", got, want)
+		}
+	})
+	t.Run("reason without the reset time keeps the time", func(t *testing.T) {
+		resets := brokerClockStart.Add(time.Hour)
+		st := PeerLinkStatus{
+			Phase:        LinkBackoff,
+			RelayFailure: RelayFailure{Reason: RelayFailureQuotaExhausted, Relay: relay, Until: resets},
+		}
+		plain := "relay " + relay + " refused: this relay user's traffic quota is used up"
+		filled := plain + " until " + resets.UTC().Format(time.RFC3339)
+		got := listPeerDetail(t, peerFP, st, Reachability{State: ReachReconnecting, Reason: plain}, true, 0)
+		if got != filled {
+			t.Fatalf("peer status detail = %q, want %q", got, filled)
+		}
+		if n := strings.Count(got, plain); n != 1 {
+			t.Fatalf("peer status detail = %q, gives the quota text %d times, want once", got, n)
+		}
+	})
+	t.Run("reason carries no wait text", func(t *testing.T) {
+		if got := reasonText(userLimit); strings.Contains(got, "dials through this relay wait") {
+			t.Fatalf("reasonText = %q, want no wait text", got)
+		}
+	})
+}
+
+// TestPeerStatusDetailQuotaReasonWithTimeUnchanged checks that a reason that
+// already carries the reset time is unchanged: the text stands once, and no
+// second copy is added.
+func TestPeerStatusDetailQuotaReasonWithTimeUnchanged(t *testing.T) {
+	const relay = "relay.example.net:17444"
+	peerFP := fp(9)
+	resets := brokerClockStart.Add(3 * time.Minute)
+	filled := "relay " + relay + " refused: this relay user's traffic quota is used up until " +
+		resets.UTC().Format(time.RFC3339)
+
+	got := listPeerDetail(t, peerFP, PeerLinkStatus{
+		Phase:        LinkBackoff,
+		RelayFailure: RelayFailure{Reason: RelayFailureQuotaExhausted, Relay: relay, Until: resets},
+	}, Reachability{State: ReachReconnecting, Reason: filled}, true, 0)
+	if got != filled {
+		t.Fatalf("peer status detail = %q, want %q", got, filled)
+	}
 }

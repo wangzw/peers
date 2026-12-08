@@ -2,16 +2,15 @@ package broker
 
 import (
 	"context"
-	"testing"
-	"time"
-
-	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/relayclient"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+	"sync/atomic"
+	"testing"
+	"time"
 )
 
 func listBrokersPeers(brokers []*localpb.BrokerInfo) []*localpb.BrokerInfo {
@@ -619,5 +618,48 @@ func TestListBrokersReasonFirstDetail(t *testing.T) {
 		if got := byAlias[tc.alias].GetStatusDetail(); got != tc.want {
 			t.Fatalf("%s status_detail = %q, want %q", tc.alias, got, tc.want)
 		}
+	}
+}
+
+// TestOtherCallsNeverDial checks that only Connect reaches the network, while
+// list, disconnect and key creation never dial.
+func TestOtherCallsNeverDial(t *testing.T) {
+	var dials, connects atomic.Int32
+	p := &fakePairing{
+		peers: []pairing.Peer{
+			{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer},
+		},
+		connectFn: func(context.Context, string, string) (pairing.Peer, string, error) {
+			connects.Add(1)
+			return pairing.Peer{}, "", nil
+		},
+		keyFn: func() (string, time.Time, []string, error) {
+			return "K7QF-2M9X-HT4C-PWZ3", time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC), nil, nil
+		},
+	}
+	l := &fakePeerLinks{
+		status: map[pairing.Fingerprint]PeerLinkStatus{},
+		pairDialFn: func(context.Context, string, []pairing.Fingerprint, func(pairing.PairConn) error) error {
+			dials.Add(1)
+			return nil
+		},
+	}
+	tb := newTestBroker(t, withPeers(p, l))
+
+	if _, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{}); err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	if _, err := tb.client.Disconnect(context.Background(), &localpb.DisconnectRequest{Broker: "hostB"}); err != nil {
+		t.Fatalf("Disconnect: %v", err)
+	}
+	if _, err := tb.client.CreatePairingKey(context.Background(), &localpb.CreatePairingKeyRequest{}); err != nil {
+		t.Fatalf("CreatePairingKey: %v", err)
+	}
+
+	if got := dials.Load(); got != 0 {
+		t.Errorf("PairDial calls = %d, want 0", got)
+	}
+	if got := connects.Load(); got != 0 {
+		t.Errorf("Connect calls = %d, want 0", got)
 	}
 }

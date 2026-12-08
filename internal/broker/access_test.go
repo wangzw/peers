@@ -4,18 +4,16 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
-	"testing"
-
+	"github.com/wangzw/peers/internal/broker/helper"
+	"github.com/wangzw/peers/internal/broker/localpb"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/status"
-
-	"github.com/wangzw/peers/internal/broker/helper"
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"strings"
+	"testing"
 )
 
 const accessTestConfigPath = "/fake/config.yaml"

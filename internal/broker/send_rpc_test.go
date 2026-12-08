@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc/status"
@@ -162,3 +163,78 @@ func TestSendRPCRemotePeerError(t *testing.T) {
 		t.Fatalf("originating fingerprint = %x, want %x", detail.GetOriginatingBrokerFingerprint(), peer[:])
 	}
 }
+
+// TestPeerUnreachableReasonOnlyForAcceptor checks that only an acceptor-side
+// peer_unreachable gains the local-only degraded reason.
+func TestPeerUnreachableReasonOnlyForAcceptor(t *testing.T) {
+	b := degradedTestBroker(t)
+	newUnreachable := func() error {
+		return notSent(localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
+			"Broker %s has been unreachable since 2026-01-02T03:04:05Z; latest reason: none of its addresses could be reached", "hostA.peer")
+	}
+	usePeers := func(role pairing.Role, known bool) {
+		var peers []pairing.Peer
+		if known {
+			peers = []pairing.Peer{{Alias: "hostA.peer", Fingerprint: fp(7), Role: role}}
+		}
+		b.deps.Pairing = &fingerprintPairing{fakePairing: &fakePairing{peers: peers}, fingerprint: fp(1)}
+		b.deps.Delivery = &delivery{deps: deliveryDeps{Peers: fakeSendPeers{alias: "hostA.peer", role: role, known: known}}}
+	}
+
+	reason := "listen address :17443 is unavailable: address already in use"
+	b.setDegraded(&localpb.DegradedState{
+		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
+		Reason: reason,
+	})
+
+	usePeers(pairing.RoleAcceptor, true)
+	if got := b.decoratePeerUnreachable(newUnreachable(), "a1@hostA.peer").Error(); !strings.HasSuffix(got, reason) {
+		t.Fatalf("acceptor error %q does not end with the degraded reason %q", got, reason)
+	}
+
+	usePeers(pairing.RoleDialer, true)
+	if got := b.decoratePeerUnreachable(newUnreachable(), "a1@hostA.peer").Error(); strings.Contains(got, reason) {
+		t.Fatalf("dialer error gained the acceptor's degraded reason: %q", got)
+	}
+
+	usePeers(pairing.RoleAcceptor, false)
+	if got := b.decoratePeerUnreachable(newUnreachable(), "a1@hostA.peer").Error(); strings.Contains(got, reason) {
+		t.Fatalf("unknown alias gained the degraded reason: %q", got)
+	}
+	b.deps.Delivery = nil
+	if got := b.decoratePeerUnreachable(newUnreachable(), "a1@hostA.peer").Error(); strings.Contains(got, reason) {
+		t.Fatalf("no peer table gained the degraded reason: %q", got)
+	}
+
+	usePeers(pairing.RoleAcceptor, true)
+	b.setDegraded(nil)
+	if got := b.decoratePeerUnreachable(newUnreachable(), "a1@hostA.peer").Error(); strings.Contains(got, reason) {
+		t.Fatalf("normal run altered the error: %q", got)
+	}
+	b.setDegraded(&localpb.DegradedState{
+		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
+		Reason: reason,
+	})
+	if got := b.decoratePeerUnreachable(newUnreachable(), "a1@hostA.peer").Error(); strings.Contains(got, reason) {
+		t.Fatalf("diagnostics-only run altered the error: %q", got)
+	}
+
+	b.setDegraded(&localpb.DegradedState{
+		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
+		Reason: reason,
+	})
+	notFound := notSent(localpb.ErrorCode_ERROR_CODE_NOT_FOUND, "no Broker is known")
+	if got := b.decoratePeerUnreachable(notFound, "a1@hostA.peer").Error(); strings.Contains(got, reason) {
+		t.Fatalf("not_found gained the degraded reason: %q", got)
+	}
+}
+
+type fakeSendPeers struct {
+	alias string
+	role  pairing.Role
+	known bool
+}
+
+func (f fakeSendPeers) Alias(peerID) (string, bool) { return f.alias, f.known }
+
+func (f fakeSendPeers) Role(peerID) pairing.Role { return f.role }

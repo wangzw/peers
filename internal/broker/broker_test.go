@@ -2,14 +2,250 @@ package broker
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
-	"sort"
-	"sync"
-	"time"
-
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/runlog"
+	"github.com/wangzw/peers/internal/testkit/socktest"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
+	"log/slog"
+	"net"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
 )
+
+// TestNewRejectsServerOptionsCreds checks that New refuses Deps.ServerOptions
+// that replace the process-credential handshake, while accepting other options.
+func TestNewRejectsServerOptionsCreds(t *testing.T) {
+	for name, opt := range map[string]grpc.ServerOption{
+		"replacement": grpc.Creds(insecure.NewCredentials()),
+		"nil":         grpc.Creds(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := New(Deps{
+				Config:        newFakeConfig(t.TempDir()),
+				Topics:        newFakeTopics(),
+				ServerOptions: []grpc.ServerOption{opt},
+			})
+			if err == nil {
+				t.Fatal("New accepted Deps.ServerOptions containing grpc.Creds")
+			}
+			if !strings.Contains(err.Error(), "credentials") {
+				t.Errorf("New error = %q, want it to name the credentials option", err)
+			}
+		})
+	}
+
+	// Other options must still be accepted; the rejection targets credentials
+	// only.
+	b, err := New(Deps{
+		Config: newFakeConfig(t.TempDir()),
+		Topics: newFakeTopics(),
+		ServerOptions: []grpc.ServerOption{
+			grpc.ChainUnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+				return handler(ctx, req)
+			}),
+		},
+	})
+	if err != nil {
+		t.Fatalf("New rejected a non-credentials ServerOption: %v", err)
+	}
+	b.Stop()
+}
+
+func errorDetailOf(t *testing.T, err error) *localpb.ErrorDetail {
+	t.Helper()
+	if err == nil {
+		t.Fatal("errorDetailOf: nil error")
+	}
+	st, ok := status.FromError(err)
+	if !ok {
+		t.Fatalf("errorDetailOf: %v is not a gRPC status error", err)
+	}
+	var found []*localpb.ErrorDetail
+	for _, detail := range st.Details() {
+		if d, ok := detail.(*localpb.ErrorDetail); ok {
+			found = append(found, d)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("errorDetailOf: %v carries %d *localpb.ErrorDetail values, want exactly 1", err, len(found))
+	}
+	return found[0]
+}
+
+// TestFakeConfigSecretKey checks that the fake reports a secret key as set
+// without returning its value.
+func TestFakeConfigSecretKey(t *testing.T) {
+	f := newFakeConfig(t.TempDir())
+	f.secretKeys["pairing.static_key"] = true
+	f.values["pairing.static_key"] = config.Value{Kind: config.KindSecret, String: "K1"}
+
+	v, err := f.Get("pairing.static_key")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if v.Kind != config.KindSecret {
+		t.Errorf("Kind = %v, want KindSecret", v.Kind)
+	}
+	if !v.SecretIsSet {
+		t.Error("SecretIsSet = false, want true")
+	}
+	if v.String != "" {
+		t.Errorf("String = %q, want the secret value hidden", v.String)
+	}
+}
+
+// TestFakeConfigSetReturnsOld checks that the fake records the Set call and
+// returns the previous value.
+func TestFakeConfigSetReturnsOld(t *testing.T) {
+	f := newFakeConfig(t.TempDir())
+	actor := config.Actor{Account: "alice", Agent: "w@hostA"}
+	newValue := config.Value{Kind: config.KindString, String: "hostB"}
+
+	old, err := f.Set(actor, "broker.alias", newValue)
+	if err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	if old.String != "hostA" {
+		t.Errorf("old value = %q, want %q", old.String, "hostA")
+	}
+	if len(f.setCalls) == 0 {
+		t.Fatal("Set recorded no call")
+	}
+	last := f.setCalls[len(f.setCalls)-1]
+	if last.Actor != actor {
+		t.Errorf("recorded actor = %+v, want %+v", last.Actor, actor)
+	}
+	if last.Key != "broker.alias" {
+		t.Errorf("recorded key = %q, want %q", last.Key, "broker.alias")
+	}
+	if !reflect.DeepEqual(last.Value, newValue) {
+		t.Errorf("recorded value = %+v, want %+v", last.Value, newValue)
+	}
+
+	stored, err := f.Get("broker.alias")
+	if err != nil {
+		t.Fatalf("Get after Set: %v", err)
+	}
+	if stored.String != "hostB" {
+		t.Errorf("stored value = %q, want %q", stored.String, "hostB")
+	}
+}
+
+// TestFakeConfigSetErrShortCircuits checks that a failed Set is returned
+// without running subscribers or changing the value.
+func TestFakeConfigSetErrShortCircuits(t *testing.T) {
+	f := newFakeConfig(t.TempDir())
+	wantErr := errors.New("injected set failure")
+	f.setErr = wantErr
+	called := 0
+	f.Subscribe("broker.alias", func(old, new config.Value) { called++ })
+
+	_, err := f.Set(config.Actor{Account: "alice"}, "broker.alias",
+		config.Value{Kind: config.KindString, String: "hostB"})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("Set error = %v, want %v", err, wantErr)
+	}
+	if called != 0 {
+		t.Errorf("subscriber ran %d times, want 0", called)
+	}
+	stored, err := f.Get("broker.alias")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if stored.String != "hostA" {
+		t.Errorf("value after failed Set = %q, want %q", stored.String, "hostA")
+	}
+}
+
+// TestFakeConfigReadAuditSince checks that ReadAudit filters by time and
+// returns an injected read error.
+func TestFakeConfigReadAuditSince(t *testing.T) {
+	f := newFakeConfig(t.TempDir())
+	base := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ {
+		f.Audit(config.Event{Time: base.Add(time.Duration(i) * time.Minute), Event: config.EventConfigSet})
+	}
+
+	events, err := f.ReadAudit(base.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("ReadAudit: %v", err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("ReadAudit returned %d events, want 2", len(events))
+	}
+	if !events[0].Time.Equal(base.Add(time.Minute)) || !events[1].Time.Equal(base.Add(2*time.Minute)) {
+		t.Errorf("ReadAudit times = %v, %v, want the second and third events", events[0].Time, events[1].Time)
+	}
+
+	wantErr := errors.New("injected read failure")
+	f.readAuditErr = wantErr
+	events, err = f.ReadAudit(base)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("ReadAudit error = %v, want %v", err, wantErr)
+	}
+	if events != nil {
+		t.Errorf("ReadAudit returned %d events with an error, want none", len(events))
+	}
+}
+
+// TestFakeConfigFireHelpers checks that the fire helpers deliver old and new
+// values to subscribers without changing stored values.
+func TestFakeConfigFireHelpers(t *testing.T) {
+	f := newFakeConfig(t.TempDir())
+
+	var keyCalls [][2]config.Value
+	f.Subscribe("broker.alias", func(old, new config.Value) {
+		keyCalls = append(keyCalls, [2]config.Value{old, new})
+	})
+	var advertisedCalls [][2][]config.AdvertisedAddr
+	f.SubscribeAdvertised(func(old, new []config.AdvertisedAddr) {
+		advertisedCalls = append(advertisedCalls, [2][]config.AdvertisedAddr{old, new})
+	})
+
+	oldValue := config.Value{Kind: config.KindString, String: "old"}
+	newValue := config.Value{Kind: config.KindString, String: "new"}
+	f.fireKey("broker.alias", oldValue, newValue)
+
+	oldAddrs := []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "10.0.0.1:7000"}}
+	newAddrs := []config.AdvertisedAddr{{Kind: config.AdvertisedKindDirect, Addr: "10.0.0.2:7000"}}
+	f.fireAdvertised(oldAddrs, newAddrs)
+
+	if len(keyCalls) != 1 {
+		t.Fatalf("key callback ran %d times, want 1", len(keyCalls))
+	}
+	if !reflect.DeepEqual(keyCalls[0][0], oldValue) || !reflect.DeepEqual(keyCalls[0][1], newValue) {
+		t.Errorf("key callback saw %+v, want %+v then %+v", keyCalls[0], oldValue, newValue)
+	}
+	if len(advertisedCalls) != 1 {
+		t.Fatalf("advertised callback ran %d times, want 1", len(advertisedCalls))
+	}
+	if !reflect.DeepEqual(advertisedCalls[0][0], oldAddrs) || !reflect.DeepEqual(advertisedCalls[0][1], newAddrs) {
+		t.Errorf("advertised callback saw %+v, want %+v then %+v", advertisedCalls[0], oldAddrs, newAddrs)
+	}
+	if !reflect.DeepEqual(f.subscribedKeys, []string{"broker.alias"}) {
+		t.Errorf("subscribedKeys = %v, want [broker.alias]", f.subscribedKeys)
+	}
+
+	stored, err := f.Get("broker.alias")
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if stored.String != "hostA" {
+		t.Errorf("stored value after fireKey = %q, want %q", stored.String, "hostA")
+	}
+}
 
 func stringValue(s string) config.Value {
 	return config.Value{Kind: config.KindString, String: s}
@@ -841,3 +1077,442 @@ func (f *fakeDirectory) ResetCalls() {
 	defer f.mu.Unlock()
 	f.calls = nil
 }
+
+type testBroker struct {
+	b      *Broker
+	sock   string
+	conn   *grpc.ClientConn
+	client localpb.LocalClient
+	clock  *fakeClock
+	cfg    *fakeConfig
+	topics *fakeTopics
+	dir    *fakeDirectory
+	logs   *syncBuffer
+}
+
+func newTestBroker(t *testing.T, mutate ...func(*Deps)) *testBroker {
+	t.Helper()
+
+	dir := socktest.Dir(t)
+
+	clock := newFakeClock(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	cfg := newFakeConfig(dir)
+	topics := newFakeTopics()
+	directory := newFakeDirectory()
+	logs := &syncBuffer{}
+	level := new(slog.LevelVar)
+	level.Set(slog.LevelDebug)
+
+	deps := Deps{
+		Config:    cfg,
+		Topics:    topics,
+		Directory: directory,
+		Clock:     clock,
+		Logger:    runlog.NewLogger(logs, level),
+	}
+	for _, m := range mutate {
+		m(&deps)
+	}
+
+	b, err := New(deps)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	sock := filepath.Join(dir, "b.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen on %s: %v", sock, err)
+	}
+	go func() { _ = b.Serve(ln) }()
+
+	cc, err := grpc.NewClient("unix://"+sock, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	// Cleanups run last-in-first-out: the connection closes before the server
+	// stops, and the temporary directory goes away last.
+	t.Cleanup(b.Stop)
+	t.Cleanup(func() { _ = cc.Close() })
+
+	return &testBroker{
+		b:      b,
+		sock:   sock,
+		conn:   cc,
+		client: localpb.NewLocalClient(cc),
+		clock:  clock,
+		cfg:    cfg,
+		topics: topics,
+		dir:    directory,
+		logs:   logs,
+	}
+}
+
+func (tb *testBroker) newClient(t *testing.T) localpb.LocalClient {
+	t.Helper()
+	cc, err := grpc.NewClient("unix://"+tb.sock, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = cc.Close() })
+	return localpb.NewLocalClient(cc)
+}
+
+func (tb *testBroker) logLines(t *testing.T) []map[string]any {
+	t.Helper()
+	return decodeLogLines(t, tb.logs.String())
+}
+
+var (
+	_ PairingOps    = (*pairing.Pairing)(nil)
+	_ PairingOps    = (*fakePairing)(nil)
+	_ PeerLinks     = (*fakePeerLinks)(nil)
+	_ BrokerCatalog = (*fakeCatalog)(nil)
+)
+
+type fakePairing struct {
+	mu    sync.Mutex
+	peers []pairing.Peer
+
+	connectFn func(ctx context.Context, address, key string) (pairing.Peer, string, error)
+	keyFn     func() (string, time.Time, []string, error)
+	unpairErr error
+
+	calls        []string
+	keys         []string // keys Connect received; kept out of calls so logs stay key-free
+	keyLifetimes []time.Duration
+	fingerprint  pairing.Fingerprint
+}
+
+func (f *fakePairing) recordLocked(call string) { f.calls = append(f.calls, call) }
+
+func (f *fakePairing) Peers() []pairing.Peer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordLocked("Peers")
+	return append([]pairing.Peer(nil), f.peers...)
+}
+
+func (f *fakePairing) Fingerprint() pairing.Fingerprint {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordLocked("Fingerprint")
+	return f.fingerprint
+}
+
+func (f *fakePairing) Alias(fp pairing.Fingerprint) (string, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordLocked("Alias")
+	for _, p := range f.peers {
+		if p.Fingerprint == fp {
+			if p.Alias != "" {
+				return p.Alias, true
+			}
+			return FingerprintPrefix(fp), true
+		}
+	}
+	return "", false
+}
+
+func (f *fakePairing) IsPeer(fp pairing.Fingerprint) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordLocked("IsPeer")
+	for _, p := range f.peers {
+		if p.Fingerprint == fp {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakePairing) Role(fp pairing.Fingerprint) pairing.Role {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordLocked("Role")
+	for _, p := range f.peers {
+		if p.Fingerprint == fp {
+			return p.Role
+		}
+	}
+	return pairing.RoleUnknown
+}
+
+func (f *fakePairing) Connect(ctx context.Context, address, key string) (pairing.Peer, string, error) {
+	f.mu.Lock()
+	f.recordLocked("Connect " + address)
+	f.keys = append(f.keys, key)
+	fn := f.connectFn
+	f.mu.Unlock()
+	if fn == nil {
+		return pairing.Peer{}, "", pairing.ErrNotOpen
+	}
+	return fn(ctx, address, key)
+}
+
+func (f *fakePairing) CreateOneTimeKey(lifetime time.Duration) (key string, expires time.Time, shown []string, err error) {
+	f.mu.Lock()
+	f.recordLocked("CreateOneTimeKey")
+	f.keyLifetimes = append(f.keyLifetimes, lifetime)
+	fn := f.keyFn
+	f.mu.Unlock()
+	if fn == nil {
+		return "", time.Time{}, nil, pairing.ErrNotListening
+	}
+	return fn()
+}
+
+func (f *fakePairing) Unpair(fp pairing.Fingerprint) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.recordLocked("Unpair")
+	if f.unpairErr != nil {
+		return f.unpairErr
+	}
+	kept := f.peers[:0]
+	for _, p := range f.peers {
+		if p.Fingerprint != fp {
+			kept = append(kept, p)
+		}
+	}
+	f.peers = kept
+	return nil
+}
+
+type fakePeerLinks struct {
+	mu         sync.Mutex
+	status     map[pairing.Fingerprint]PeerLinkStatus
+	statusFn   func(fp pairing.Fingerprint) PeerLinkStatus
+	pairDialFn func(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error
+	calls      []string
+}
+
+func (f *fakePeerLinks) PairDial(ctx context.Context, address string, expect []pairing.Fingerprint, run func(pairing.PairConn) error) error {
+	f.mu.Lock()
+	fn := f.pairDialFn
+	f.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	return fn(ctx, address, expect, run)
+}
+
+func (f *fakePeerLinks) Drop(fp pairing.Fingerprint) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "Drop "+fp.String()[:8])
+}
+
+func (f *fakePeerLinks) Kick(fp pairing.Fingerprint) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, "Kick "+fp.String()[:8])
+}
+
+func (f *fakePeerLinks) Status(fp pairing.Fingerprint) PeerLinkStatus {
+	f.mu.Lock()
+	fn := f.statusFn
+	st, ok := f.status[fp]
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(fp)
+	}
+	if !ok {
+		return PeerLinkStatus{}
+	}
+	return st
+}
+
+type fakeCatalog struct {
+	cards    map[pairing.Fingerprint][]config.AdvertisedAddr
+	usable   func(config.AdvertisedAddr) bool
+	nonPeers []*localpb.BrokerInfo
+}
+
+func (f *fakeCatalog) CardAddresses(fp pairing.Fingerprint) []config.AdvertisedAddr {
+	addrs, ok := f.cards[fp]
+	if !ok {
+		return nil
+	}
+	return append([]config.AdvertisedAddr{}, addrs...)
+}
+
+// UsableAddress reports what usable says. Without one it counts a direct item
+// usable and a relay item not, like a directory with no relay API key.
+func (f *fakeCatalog) UsableAddress(addr config.AdvertisedAddr) bool {
+	if f.usable != nil {
+		return f.usable(addr)
+	}
+	return addr.Kind == config.AdvertisedKindDirect
+}
+
+func (f *fakeCatalog) NonPeers() []*localpb.BrokerInfo {
+	return append([]*localpb.BrokerInfo(nil), f.nonPeers...)
+}
+
+func auditsOf(cfg *fakeConfig, kind config.EventKind) []config.Event {
+	cfg.mu.Lock()
+	defer cfg.mu.Unlock()
+	var out []config.Event
+	for _, e := range cfg.audits {
+		if e.Event == kind {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func withPeers(p *fakePairing, l *fakePeerLinks) func(*Deps) {
+	return func(d *Deps) {
+		d.Pairing = p
+		d.PeerLinks = l
+	}
+}
+
+func fp(b byte) pairing.Fingerprint {
+	var f pairing.Fingerprint
+	for i := range f {
+		f[i] = b
+	}
+	return f
+}
+
+// fakeLinkEvents is the tracker's link seam: it records the callbacks the
+// tracker registers and the peers it kicks, and delivers events on request.
+type fakeLinkEvents struct {
+	mu        sync.Mutex
+	status    map[peerID]PeerLinkStatus
+	onUp      func(peerID, []byte)
+	onDown    func(peerID)
+	onFailure func(peerID, PeerFailureReport)
+	kicks     []peerID
+}
+
+func newFakeLinkEvents() *fakeLinkEvents {
+	return &fakeLinkEvents{status: make(map[peerID]PeerLinkStatus)}
+}
+
+func (f *fakeLinkEvents) Subscribe(onUp func(peerID, []byte), onDown func(peerID)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onUp, f.onDown = onUp, onDown
+}
+
+func (f *fakeLinkEvents) OnFailure(fn func(peerID, PeerFailureReport)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.onFailure = fn
+}
+
+func (f *fakeLinkEvents) Status(peer peerID) PeerLinkStatus {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status[peer]
+}
+
+func (f *fakeLinkEvents) Kick(peer peerID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.kicks = append(f.kicks, peer)
+}
+
+// SetStatus sets the status Status returns for peer.
+func (f *fakeLinkEvents) SetStatus(peer peerID, st PeerLinkStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status[peer] = st
+}
+
+// Up delivers an up event. It does nothing when the tracker never subscribed.
+func (f *fakeLinkEvents) Up(peer peerID) {
+	f.mu.Lock()
+	fn := f.onUp
+	f.mu.Unlock()
+	if fn != nil {
+		fn(peer, nil)
+	}
+}
+
+// Down delivers a down event. It does nothing when the tracker never subscribed.
+func (f *fakeLinkEvents) Down(peer peerID) {
+	f.mu.Lock()
+	fn := f.onDown
+	f.mu.Unlock()
+	if fn != nil {
+		fn(peer)
+	}
+}
+
+// Report delivers a failure report. It does nothing when the tracker never
+// subscribed.
+func (f *fakeLinkEvents) Report(peer peerID, r PeerFailureReport) {
+	f.mu.Lock()
+	fn := f.onFailure
+	f.mu.Unlock()
+	if fn != nil {
+		fn(peer, r)
+	}
+}
+
+// Kicks returns the peers Kick received.
+func (f *fakeLinkEvents) Kicks() []peerID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]peerID(nil), f.kicks...)
+}
+
+// fakeReachabilityOps records the hooks the Broker's peer management calls and
+// serves reads.
+type fakeReachabilityOps struct {
+	mu       sync.Mutex
+	records  map[peerID]Reachability
+	commits  []pairing.Peer
+	unpaired []peerID
+}
+
+func newFakeReachabilityOps() *fakeReachabilityOps {
+	return &fakeReachabilityOps{records: make(map[peerID]Reachability)}
+}
+
+func (f *fakeReachabilityOps) Reachability(peer peerID) (Reachability, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	r, ok := f.records[peer]
+	return r, ok
+}
+
+func (f *fakeReachabilityOps) PairingCommitted(peer pairing.Peer) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.commits = append(f.commits, peer)
+}
+
+func (f *fakeReachabilityOps) PairingUnpaired(peer peerID) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unpaired = append(f.unpaired, peer)
+}
+
+// Commits returns the peers PairingCommitted received.
+func (f *fakeReachabilityOps) Commits() []pairing.Peer {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]pairing.Peer(nil), f.commits...)
+}
+
+// Unpaired returns the peers PairingUnpaired received.
+func (f *fakeReachabilityOps) Unpaired() []peerID {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]peerID(nil), f.unpaired...)
+}
+
+var (
+	_ reachabilityOps  = (*fakeReachabilityOps)(nil)
+	_ reachabilityLink = (*fakeLinkEvents)(nil)
+)
+
+// eventTimeout bounds a wait that will never fail on its own: the success path
+// selects on the event and never spends this time.
+const eventTimeout = 30 * time.Second

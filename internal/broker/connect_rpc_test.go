@@ -1249,3 +1249,39 @@ func TestConnectWithoutPeerLinks(t *testing.T) {
 		t.Fatalf("pairing calls = %q, want none when the link is missing", got)
 	}
 }
+
+// TestConnectStatusDetailCarriesRelayWait checks that the Connect reply's
+// status_detail carries the wait text composed with Deps.Clock.
+func TestConnectStatusDetailCarriesRelayWait(t *testing.T) {
+	const relay = "relay.example.net:17444"
+	until := brokerClockStart.Add(time.Hour)
+	st := PeerLinkStatus{
+		Phase: LinkBackoff,
+		RelayFailure: RelayFailure{
+			Reason: RelayFailureUserLimit, Relay: relay,
+			Limit: "relayed connections", LimitValue: 32, DialWaitUntil: until,
+		},
+	}
+	links := &fakePeerLinks{statusFn: fixedStatus(st)}
+	p := &fakePairing{connectFn: connectFunc(connectSuccessPeer(), "hostA", nil)}
+	tb := newTestBroker(t, withPeers(p, links))
+	baseCreated := tb.clock.createdTimers()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := startConnect(tb, ctx)
+
+	waitForTimers(t, tb.clock, baseCreated+2)
+	tb.clock.Advance(16 * time.Second)
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatalf("Connect: %v", r.err)
+		}
+		if !strings.Contains(r.resp.GetStatusDetail(), waitText(until)) {
+			t.Fatalf("status_detail = %q, want it to contain %q", r.resp.GetStatusDetail(), waitText(until))
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("Connect did not return")
+	}
+}

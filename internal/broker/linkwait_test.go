@@ -369,3 +369,23 @@ func waitForRegistrations(t *testing.T, w *linkWaiter, p peerID, n int) {
 		runtime.Gosched()
 	}
 }
+
+// TestLoopbackReopenReportsBothEnds checks that a reopen reports the link up for
+// each end's peer. A send waits on the peer it dialed, so an up event that names
+// only the server's peer leaves that wait asleep until its budget runs out.
+func TestLoopbackReopenReportsBothEnds(t *testing.T) {
+	serverPeer, clientPeer := fakenetPeer(1), fakenetPeer(2)
+	link := newLoopbackLink(t, serverPeer, clientPeer)
+	waiter := newLinkWaiter(link, nil)
+
+	link.closeStream()
+	beforeClient, beforeServer := waiter.generation(clientPeer), waiter.generation(serverPeer)
+	link.reopen()
+
+	if got := waiter.generation(clientPeer); got <= beforeClient {
+		t.Fatalf("client-end generation after reopen = %d, want more than %d", got, beforeClient)
+	}
+	if got := waiter.generation(serverPeer); got <= beforeServer {
+		t.Fatalf("server-end generation after reopen = %d, want more than %d", got, beforeServer)
+	}
+}
