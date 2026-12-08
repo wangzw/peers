@@ -14,7 +14,7 @@ import (
 
 const (
 	// rlvHeartbeatInterval is relay.heartbeat_interval's default, 15s in
-	// relayserver.DefaultConfig, which the relay states in its registered
+	// relay.DefaultConfig, which the relay states in its registered
 	// event.
 	rlvHeartbeatInterval = 15 * time.Second
 	// rlvKeepaliveInterval is link.keepalive_interval's default, 15s: the
@@ -28,7 +28,7 @@ const (
 	// rlvStateBound is rlvLostAfter plus EventTimeout for scheduling slack.
 	rlvStateBound = rlvLostAfter + harness.EventTimeout
 	// rlvRegistrationTimeout is relay.registration_timeout's default, 45s in
-	// relayserver.DefaultConfig: the relay ends a registration that sends no
+	// relay.DefaultConfig: the relay ends a registration that sends no
 	// keepalive for this long, so a dial naming it is refused "target not
 	// registered at the relay" only after it.
 	rlvRegistrationTimeout = 45 * time.Second

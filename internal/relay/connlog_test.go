@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
-	"github.com/wangzw/peers/relayserver"
+	relayserver "github.com/wangzw/peers/pkg/relay"
 )
 
 // connLogDecode reads every JSON line in buf and resets it.

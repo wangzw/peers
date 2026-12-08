@@ -86,7 +86,7 @@ graph TD
     cmd --> service
     cmd --> update
     cmd --> localclient
-    cmd --> relayaddr
+    cmd --> relayaddr[pkg/relay/relayaddr]
     broker --> localpb
     broker --> deliverpb
     deliverpb --> localpb
@@ -95,7 +95,7 @@ graph TD
     broker --> link
     broker --> pairing
     broker --> relayclient
-    broker --> relayproto
+    broker --> relayproto[pkg/relay/relayproto]
     broker --> envelope
     broker --> update
     broker --> runlog
@@ -137,8 +137,8 @@ graph TD
     relayclient --> config
     relayclient --> relayaddr
     relayclient --> netdial
-    relayclient --> relayws
-    relayserver
+    relayclient --> relayws[pkg/relay/relayws]
+    relayserver[pkg/relay]
     relay --> relayproto
     relay --> relayserver
     relay --> relayaddr
@@ -162,7 +162,7 @@ graph TD
     relayws
 ```
 
-Arrows point from user to provider. Packages of this project reference only along the arrows; the standard library, external dependencies and vendored source under `third_party` are not subject to this. `envelope`, `relayaddr`, `relayws`, `runlog`, `accountdb`, `procsig` and `netdial` are leaves that reference only the standard library: `envelope` holds the name, signature and frame-size rules every agent and message share, `relayaddr` the relay address and rendezvous id spellings a Broker and a relay must compute identically, `relayws` the WebSocket framing of a relay's data connections, which dials nothing, `runlog` the run log handler the Broker and the relay share, `accountdb` the account-database lookup, `procsig` the checked process signal, and `netdial` the TCP dial every connection to another Broker or relay goes through. `relayaddr` and `relayproto` are root packages: they sit at the repository root, outside `internal/`, so that programs outside this module can import them, and they reference no package under `internal/`; `relayproto`, the wire contract of relay protocol version 2, references only `relayaddr`. `relayserver`, the relay engine, is a root package that references only the standard library, `relayproto`, `relayaddr` and `relayws`, and nothing under `internal/`. `config` references only `relayaddr`, `relayproto` and `accountdb`, to canonicalize relay addresses, to check the form of a relay API key and to obtain an account's home directory. `cmd/peers`, `broker` and `mcpserver` reference `relayaddr` only to write relay addresses for people without `:443`, through `relayaddr.Display`. Packages under `internal/testkit` are referenced only by `_test.go` files; a non-test file referencing one is rejected by the dependency check. `link` provides only an authenticated frame channel and does not parse topic or directory frames; `topic` and `directory` each register their own frame kinds with `link`.
+Arrows point from user to provider. Packages of this project reference only along the arrows; the standard library, external dependencies and vendored source under `third_party` are not subject to this. `envelope`, `relayaddr`, `relayws`, `runlog`, `accountdb`, `procsig` and `netdial` are leaves that reference only the standard library: `envelope` holds the name, signature and frame-size rules every agent and message share, `relayaddr` the relay address and rendezvous id spellings a Broker and a relay must compute identically, `relayws` the WebSocket framing of a relay's data connections, which dials nothing, `runlog` the run log handler the Broker and the relay share, `accountdb` the account-database lookup, `procsig` the checked process signal, and `netdial` the TCP dial every connection to another Broker or relay goes through. `relayserver`, `relayaddr`, `relayproto` and `relayws` are the reusable packages under `pkg/`, outside `internal/`, so that programs outside this module can import them, and they reference no package under `internal/`. `relayserver`, the relay engine, is the package `relay` at `pkg/relay` and references only the standard library, `relayproto`, `relayaddr` and `relayws`; those three are its subpackages under `pkg/relay/` and none references the engine; `relayproto`, the wire contract of relay protocol version 2, references only `relayaddr`. `relay` imports the engine under the name `relayserver`, because both packages are named `relay`. `config` references only `relayaddr`, `relayproto` and `accountdb`, to canonicalize relay addresses, to check the form of a relay API key and to obtain an account's home directory. `cmd/peers`, `broker` and `mcpserver` reference `relayaddr` only to write relay addresses for people without `:443`, through `relayaddr.Display`. Packages under `internal/testkit` are referenced only by `_test.go` files; a non-test file referencing one is rejected by the dependency check. `link` provides only an authenticated frame channel and does not parse topic or directory frames; `topic` and `directory` each register their own frame kinds with `link`.
 
 `localpb` and `deliverpb` are `broker`'s proto packages, listed as separate nodes in the graph. `deliverpb` carries cross-Broker delivery frames and is referenced only by `broker`. Adapters and terminal commands reference `localpb`, never the `broker` package; they run in other processes. `relayclient` references nothing of `relay`: it speaks relay protocol version 2 through `relayproto` and `relayws`, and `link` references `relayclient` only for its error type; `relayclient` references neither `link` nor `pairing`. `relay` references none of the Broker's runtime packages (`broker`, `link`, `pairing`, `directory`, `topic`, `relayclient`, adapters) and reads no Broker file; `update`, which it uses for the version check, brings `service` and `config` into its build without the relay reading a Broker configuration key. `service` references neither `broker` nor `relay`: `cmd/peers` injects the readiness probes and the relay's paths, templates, address check and status reader, since `relay` → `update` → `service` would otherwise close a cycle. The `lookupgate` subpackage inside the `broker` package is the account-database lookup gate shared by `broker` and the configuration access check, so that one process runs at most 4 getent lookups at a time; it depends only on the standard library and belongs to the `broker` node.
 

@@ -6,7 +6,7 @@ import (
 	"net/netip"
 	"time"
 
-	"github.com/wangzw/peers/relayserver"
+	relayserver "github.com/wangzw/peers/pkg/relay"
 )
 
 // connLogSink writes the relay engine's events as the connection log's lines.

@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
-	"github.com/wangzw/peers/relayserver"
+	relayserver "github.com/wangzw/peers/pkg/relay"
 )
 
 // usageStore implements relayserver.UsageStore over the usage file and its

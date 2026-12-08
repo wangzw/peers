@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
-	"github.com/wangzw/peers/relayserver"
+	relayserver "github.com/wangzw/peers/pkg/relay"
 )
 
 // usageExpectedSample is usageSample's snapshot as the engine sees it.

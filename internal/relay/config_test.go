@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	relayserver "github.com/wangzw/peers/pkg/relay"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
-	"github.com/wangzw/peers/relayserver"
 )
 
 func loadRelayConfig(t *testing.T, content string) Config {

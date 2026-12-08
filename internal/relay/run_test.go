@@ -21,9 +21,9 @@ import (
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/internal/testkit/relaydatatest"
+	relayserver "github.com/wangzw/peers/pkg/relay"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
-	"github.com/wangzw/peers/relayserver"
 )
 
 // relayConfig builds a configuration file body for the test relay.

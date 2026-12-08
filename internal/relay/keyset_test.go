@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
-	"github.com/wangzw/peers/relayserver"
+	relayserver "github.com/wangzw/peers/pkg/relay"
 )
 
 // The test keys must have the form relayproto.ValidAPIKey accepts, because the

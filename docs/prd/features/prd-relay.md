@@ -519,7 +519,7 @@ A relay MUST use, for each relayed connection, a fixed amount of forwarding memo
 
 - **Acceptance**: Transfer 1 GiB through one relayed connection: the relay allocates two forwarding buffers for it over the whole transfer. The page Run a relay and `peers service status` with the parameter that selects the relay service state the same memory per relayed connection for the relay's mode.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay095_PerConnectionMemory`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay095_MemoryInServiceStatus`; `relayserver` `TestForwardPassesMessages` for the two forwarding buffers
+- **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay095_PerConnectionMemory`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay095_MemoryInServiceStatus`; `pkg/relay` `TestForwardPassesMessages` for the two forwarding buffers
 
 ### REQ-relay-096
 
@@ -799,7 +799,7 @@ Against its bandwidth limits, a relay MUST charge each message a relayed connect
 
 - **Acceptance**: With relay user U's bandwidth limit at 64 KiB/s, a test client of U sends one-byte messages as fast as it can for 10 seconds: at most 1408 of them are forwarded (ten seconds at 128 messages per second, and the one second's worth the bucket holds), and U's cumulative bytes sent grow by the number forwarded. A test client sends a binary message with no payload: its data connection is closed with a protocol error. A test client sends one ping per second for a minute: it receives a pong for each, and its data connection stays open. A test client sends 100 pings within one second: it receives at most one pong for them, and its data connection is closed with a protocol error. A test client sends a message in two fragments, and another sends a message of empty fragments that never ends: each data connection is closed with a protocol error, and nothing of either message is forwarded.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/relayreg/bandwidth_test.go` `TestREQRelay092_BandwidthMinimumCost`; `relayserver` `TestLedgerBandwidthMinimumCost`
+- **E2E test**: `test/e2e/relayreg/bandwidth_test.go` `TestREQRelay092_BandwidthMinimumCost`; `pkg/relay` `TestLedgerBandwidthMinimumCost`
 
 ### REQ-relay-093
 

@@ -20,7 +20,7 @@ import (
 	"github.com/wangzw/peers/internal/accountdb"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/internal/runlog"
-	"github.com/wangzw/peers/relayserver"
+	relayserver "github.com/wangzw/peers/pkg/relay"
 )
 
 // shutdownTimeout bounds the engine's shutdown on stop. It is below the service

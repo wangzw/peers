@@ -18,9 +18,9 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
+	relayserver "github.com/wangzw/peers/pkg/relay"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
-	"github.com/wangzw/peers/relayserver"
 )
 
 // statusTestClock installs a fake clock and ticker for a status test and

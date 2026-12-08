@@ -128,7 +128,7 @@ relay.max_relayed_connections 512 and relay.max_connections 2048 need about 184 
 The check never refuses a start and never changes a configured value; lower the key the warning names, or give the relay more memory. The engine's benchmark holds the stated figures:
 
 ```sh
-go test -run '^$' -bench '^BenchmarkMemoryPerRelayedConnection$' -benchtime 1x ./relayserver/
+go test -run '^$' -bench '^BenchmarkMemoryPerRelayedConnection$' -benchtime 1x ./pkg/relay/
 ```
 
 ## See usage

@@ -18,7 +18,7 @@ import (
 
 	"github.com/wangzw/peers/internal/procsig"
 	"github.com/wangzw/peers/internal/relay/relayusers"
-	"github.com/wangzw/peers/relayserver"
+	relayserver "github.com/wangzw/peers/pkg/relay"
 )
 
 const (

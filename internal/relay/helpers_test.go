@@ -22,9 +22,9 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/relay/relayusers"
+	relayserver "github.com/wangzw/peers/pkg/relay"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
-	"github.com/wangzw/peers/relayserver"
 )
 
 // keyHash returns the SHA-256 of a key text, which is what a key set is keyed

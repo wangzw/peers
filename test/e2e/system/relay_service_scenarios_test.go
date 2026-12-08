@@ -264,7 +264,7 @@ const relayStatusMemoryEnv = "PEERS_E2E_RELAY_MEMORY_PER_CONN"
 // shows the status record's memory per relayed connection and that the figure is
 // the one the Run a relay pages state in English and in Chinese for the mode.
 // The transfer through one relayed connection and the two forwarding buffers
-// run in relayreg and relayserver.
+// run in relayreg and pkg/relay.
 func TestREQRelay095_MemoryInServiceStatus(t *testing.T) {
 	if !syscontainer.InContainer() {
 		// The host reads the pages, which the container does not carry, and

@@ -2,7 +2,7 @@ package relay
 
 import (
 	"github.com/wangzw/peers/internal/relay/relayusers"
-	"github.com/wangzw/peers/relayserver"
+	relayserver "github.com/wangzw/peers/pkg/relay"
 )
 
 // relayUserSource is the engine's UserSource over one users and keys file. Its

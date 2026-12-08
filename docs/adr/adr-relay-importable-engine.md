@@ -22,7 +22,7 @@ The engine, the wire contract and the WebSocket framing live in one package.
 
 ### An engine package, a wire-contract package and a WebSocket package
 
-The engine is a root package that holds the protocol server, admission, limits and forwarding and reads no file; the wire contract is a root package shared by the engine and the Broker's relay client; the WebSocket framing is a root package used by the engine and the tests.
+The engine is the package `pkg/relay`, which holds the protocol server, admission, limits and forwarding and reads no file; the wire contract is its subpackage `pkg/relay/relayproto`, shared by the engine and the Broker's relay client; the WebSocket framing is its subpackage `pkg/relay/relayws`, used by the engine and the tests.
 
 **Adopted** — see Decision.
 
@@ -34,7 +34,7 @@ Every exported name of the engine is stable from its first release.
 
 ## Decision
 
-Adopt an importable relay engine with its wire contract and WebSocket framing as separate root packages: `relayserver` serves relay protocol version 2 on a `net.Listener` or as an `http.Handler`, and takes its relay users, limits, usage store, event sink, dialer tag key, clock and randomness through interfaces; `relayproto` holds the protocol's paths, bodies, checks and decoders; `relayws` holds the WebSocket framing of a data connection. The product program in `internal/relay` supplies the files, the deployment modes, the certificate, the status record and the connection log, and binds the engine to them.
+Adopt an importable relay engine, the package `relay` at `pkg/relay` (the module `relayserver`), with its wire contract and WebSocket framing as its subpackages `pkg/relay/relayproto` and `pkg/relay/relayws`, beside the relay address package `pkg/relay/relayaddr`: `relayserver` serves relay protocol version 2 on a `net.Listener` or as an `http.Handler`, and takes its relay users, limits, usage store, event sink, dialer tag key, clock and randomness through interfaces; `relayproto` holds the protocol's paths, bodies, checks and decoders; `relayws` holds the WebSocket framing of a data connection. The product program in `internal/relay` supplies the files, the deployment modes, the certificate, the status record and the connection log, and binds the engine to them.
 
 `relayproto` follows the protocol's evolution rule: fields, events, endpoints and data-plane protocols are only added within version 2, and a change of meaning takes a new path prefix. `relayserver` and `relayws` are unstable: an incompatible change is allowed in a minor release and listed in `CHANGELOG.md`.
 

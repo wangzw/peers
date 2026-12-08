@@ -68,7 +68,7 @@ func newTestClient(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, id
 }
 
 // relaytestDialerTag returns the dialer tag the fake relay shows a target for a
-// dial from dialerUser to targetUser. relayserver.dialerTag derives it as the
+// dial from dialerUser to targetUser. relay.dialerTag derives it as the
 // first 16 HMAC-SHA256 bytes over the two users under the tag key, base64url;
 // relaytest supplies that key in its server. Both are unexported, so this
 // reproduces the derivation.

@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/relayserver"
+	relayserver "github.com/wangzw/peers/pkg/relay"
 )
 
 // TestDataDirKey checks that relay.data_dir accepts an absolute path, is

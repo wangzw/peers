@@ -128,7 +128,7 @@ relay.max_relayed_connections 512 and relay.max_connections 2048 need about 184 
 这项检查从不拒绝启动，也不会改动任何已配置的取值；把警告点出的键调低，或者给中继更多内存即可。引擎的基准测试守住这些数字：
 
 ```sh
-go test -run '^$' -bench '^BenchmarkMemoryPerRelayedConnection$' -benchtime 1x ./relayserver/
+go test -run '^$' -bench '^BenchmarkMemoryPerRelayedConnection$' -benchtime 1x ./pkg/relay/
 ```
 
 ## 查看用量

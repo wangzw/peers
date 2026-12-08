@@ -439,6 +439,8 @@ The two correction items are left out when they do not apply. Each `<error>` is 
 | fsnotify ([REF-fsnotify](../../references.md)) | watching the configuration file and the users and keys file |
 | the YAML library the Broker's configuration uses | parsing and rewriting the files through the node tree |
 
+`relay` imports the engine `pkg/relay` under the name `relayserver`: both packages are named `relay`, and both declare `Config`, `UserUsage` and `Warning`.
+
 `relay` imports neither `relayserver`'s wire protocol nor the Broker's packages (`broker`, `link`, `pairing`, `config`, `directory`, `topic`, `relayclient`, `mcpserver`), and only `cmd/peers` imports `relay`: it runs the relay and injects the account names and the paths, templates, address check and status readers into the service module, which does not import `relay` and receives the account names through `RelayHooks.Account`. `update`, which `relay` imports for the version checker, brings `service` and `config` into the relay's build; the relay calls neither and reads no Broker file or configuration key. `relay` reaches `relayserver` and `relayproto` along the module graph, and a relay therefore runs on a host with no Broker.
 
 ## UML Diagrams

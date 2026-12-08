@@ -22,8 +22,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/pkg/relay"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
-	"github.com/wangzw/peers/relayserver"
 )
 
 // defaultUser and defaultKeyID name the relay user and key every key is
@@ -58,7 +58,7 @@ type relayServer struct {
 	limits    *limitSource
 	usage     *memUsage
 	events    *recordingSink
-	engine    *relayserver.Server
+	engine    *relay.Server
 	httpSrv   *http.Server
 	ln        net.Listener
 
@@ -197,15 +197,15 @@ func (s *relayServer) startAt(t testing.TB, addr string) {
 	limits := s.limits
 	s.mu.Unlock()
 	listenAddr := ln.Addr().String()
-	cfg := relayserver.DefaultConfig()
+	cfg := relay.DefaultConfig()
 	cfg.Address = listenAddr
-	cfg.Mode = relayserver.ModeOff
+	cfg.Mode = relay.ModeOff
 	cfg.TLS = nil
 	applyDurations(&cfg, s.opts.Durations)
 	var tagKey [32]byte
 	copy(tagKey[:], "relaytest-dialer-tag-key")
 	users := newUserSource(usersList)
-	engine, err := relayserver.New(cfg, relayserver.Deps{
+	engine, err := relay.New(cfg, relay.Deps{
 		Users: users, Limits: limits, Usage: s.usage, Events: s.events, DialerTagKey: tagKey,
 	})
 	if err != nil {
@@ -297,7 +297,7 @@ func (s *relayServer) close() {
 }
 
 // applyDurations overrides the engine's timeouts with the non-zero durations.
-func applyDurations(cfg *relayserver.Config, d Durations) {
+func applyDurations(cfg *relay.Config, d Durations) {
 	if d.HeartbeatInterval > 0 {
 		cfg.HeartbeatInterval = d.HeartbeatInterval
 	}
@@ -321,13 +321,13 @@ func applyDurations(cfg *relayserver.Config, d Durations) {
 // userSource is the engine's in-memory UserSource.
 type userSource struct {
 	mu        sync.RWMutex
-	lookup    map[[32]byte]relayserver.KeyInfo
+	lookup    map[[32]byte]relay.KeyInfo
 	has       map[string]bool
 	acceptAll bool
 }
 
 func newUserSource(users []User) *userSource {
-	u := &userSource{lookup: map[[32]byte]relayserver.KeyInfo{}, has: map[string]bool{}}
+	u := &userSource{lookup: map[[32]byte]relay.KeyInfo{}, has: map[string]bool{}}
 	if len(users) == 0 {
 		u.acceptAll = true
 		return u
@@ -336,28 +336,28 @@ func newUserSource(users []User) *userSource {
 		u.has[user.Name] = true
 		for _, key := range user.Keys {
 			hash := sha256.Sum256([]byte(key.Secret))
-			u.lookup[hash] = relayserver.KeyInfo{User: user.Name, KeyID: key.ID, State: keyState(key.State)}
+			u.lookup[hash] = relay.KeyInfo{User: user.Name, KeyID: key.ID, State: keyState(key.State)}
 		}
 	}
 	return u
 }
 
-func keyState(s KeyState) relayserver.KeyState {
+func keyState(s KeyState) relay.KeyState {
 	switch s {
 	case KeyRevoked:
-		return relayserver.KeyRevoked
+		return relay.KeyRevoked
 	case UserDisabled:
-		return relayserver.UserDisabled
+		return relay.UserDisabled
 	default:
-		return relayserver.KeyValid
+		return relay.KeyValid
 	}
 }
 
-func (u *userSource) Lookup(hash [32]byte) (relayserver.KeyInfo, bool) {
+func (u *userSource) Lookup(hash [32]byte) (relay.KeyInfo, bool) {
 	u.mu.RLock()
 	defer u.mu.RUnlock()
 	if u.acceptAll {
-		return relayserver.KeyInfo{User: defaultUser, KeyID: defaultKeyID, State: relayserver.KeyValid}, true
+		return relay.KeyInfo{User: defaultUser, KeyID: defaultKeyID, State: relay.KeyValid}, true
 	}
 	info, ok := u.lookup[hash]
 	return info, ok
@@ -375,19 +375,19 @@ func (u *userSource) HasUser(user string) bool {
 // limitSource is the engine's in-memory LimitSource.
 type limitSource struct {
 	mu     sync.RWMutex
-	limits map[string]relayserver.Limits
+	limits map[string]relay.Limits
 }
 
 func newLimitSource(users []User) *limitSource {
-	l := &limitSource{limits: map[string]relayserver.Limits{}}
+	l := &limitSource{limits: map[string]relay.Limits{}}
 	for _, user := range users {
 		l.limits[user.Name] = convertLimits(user.Limits)
 	}
 	return l
 }
 
-func convertLimits(in Limits) relayserver.Limits {
-	return relayserver.Limits{
+func convertLimits(in Limits) relay.Limits {
+	return relay.Limits{
 		Registrations:           in.Registrations,
 		RelayedConnections:      in.RelayedConnections,
 		ControlConnections:      in.ControlConnections,
@@ -395,23 +395,23 @@ func convertLimits(in Limits) relayserver.Limits {
 		DialsPerTargetPerMinute: in.DialsPerTargetPerMinute,
 		Bandwidth:               in.Bandwidth,
 		Quota:                   in.Quota,
-		QuotaPeriod:             relayserver.QuotaPeriod(in.QuotaPeriod),
+		QuotaPeriod:             relay.QuotaPeriod(in.QuotaPeriod),
 	}
 }
 
-func (l *limitSource) LimitsFor(user string) relayserver.Limits {
+func (l *limitSource) LimitsFor(user string) relay.Limits {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	if limits, ok := l.limits[user]; ok {
 		return limits
 	}
-	return relayserver.Limits{}
+	return relay.Limits{}
 }
 
 // replace rebuilds the limits in place, so an engine that captured this source
 // sees the new set.
 func (l *limitSource) replace(users []User) {
-	next := map[string]relayserver.Limits{}
+	next := map[string]relay.Limits{}
 	for _, user := range users {
 		next[user.Name] = convertLimits(user.Limits)
 	}
@@ -423,16 +423,16 @@ func (l *limitSource) replace(users []User) {
 // memUsage is an in-memory UsageStore.
 type memUsage struct {
 	mu   sync.Mutex
-	snap relayserver.UsageSnapshot
+	snap relay.UsageSnapshot
 }
 
-func (u *memUsage) Load() (relayserver.UsageSnapshot, error) {
+func (u *memUsage) Load() (relay.UsageSnapshot, error) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.snap, nil
 }
 
-func (u *memUsage) Save(snap relayserver.UsageSnapshot) error {
+func (u *memUsage) Save(snap relay.UsageSnapshot) error {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.snap = snap
@@ -442,10 +442,10 @@ func (u *memUsage) Save(snap relayserver.UsageSnapshot) error {
 // recordingSink records the engine's events.
 type recordingSink struct {
 	mu     sync.Mutex
-	events []relayserver.Event
+	events []relay.Event
 }
 
-func (r *recordingSink) Event(ev relayserver.Event) {
+func (r *recordingSink) Event(ev relay.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, ev)
