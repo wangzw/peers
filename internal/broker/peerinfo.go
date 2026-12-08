@@ -329,6 +329,7 @@ func peerBrokerInfo(p pairing.Peer, st PeerLinkStatus, dirAddrs []config.Adverti
 		LinkState:           linkStateToProto(st.Phase),
 		LinkPath:            linkPath,
 		RelayAddress:        relayAddress,
+		Ephemeral:           p.Ephemeral,
 	}
 	if reachOK {
 		info.Reachability = reachStateToProto(rec.State)

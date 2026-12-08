@@ -74,6 +74,41 @@ func TestListBrokersReportsLocalOffline(t *testing.T) {
 	}
 }
 
+// TestListBrokersMarksEphemeralPeers checks that ListBrokers sets ephemeral
+// true for a peer that declared itself ephemeral, false for a non-ephemeral
+// peer and false for a Broker known only from a card, while local is unchanged.
+func TestListBrokersMarksEphemeralPeers(t *testing.T) {
+	p := &fakePairing{peers: []pairing.Peer{
+		{Fingerprint: fp(2), Alias: "hostB", Role: pairing.RoleDialer, Ephemeral: true},
+		{Fingerprint: fp(3), Alias: "hostC", Role: pairing.RoleAcceptor},
+	}}
+	l := &fakePeerLinks{status: map[pairing.Fingerprint]PeerLinkStatus{
+		fp(2): {Phase: LinkEstablished},
+	}}
+	catalog := &fakeCatalog{nonPeers: []*localpb.BrokerInfo{
+		{Alias: "hostD", Fingerprint: fingerprintBytes(4), Ephemeral: true},
+	}}
+	tb := newTestBroker(t, withPeers(p, l), func(d *Deps) { d.Catalog = catalog })
+
+	resp, err := tb.client.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	byAlias := brokerInfosByAlias(t, resp.GetBrokers())
+	if got := byAlias["hostB"].GetEphemeral(); !got {
+		t.Fatalf("hostB ephemeral = %v, want true for an ephemeral peer", got)
+	}
+	if got := byAlias["hostC"].GetEphemeral(); got {
+		t.Fatalf("hostC ephemeral = %v, want false for a non-ephemeral peer", got)
+	}
+	if got := byAlias["hostD"].GetEphemeral(); got {
+		t.Fatalf("hostD ephemeral = %v, want false for a Broker known only from a card", got)
+	}
+	if resp.GetLocal() == nil {
+		t.Fatal("local is unset")
+	}
+}
+
 // TestListBrokersNeedsNoAgent checks that ListBrokers works without an agent
 // identity or configuration permission.
 func TestListBrokersNeedsNoAgent(t *testing.T) {

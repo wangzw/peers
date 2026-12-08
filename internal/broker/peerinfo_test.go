@@ -95,6 +95,29 @@ func TestPeerInfoDialerConnected(t *testing.T) {
 	})
 }
 
+// TestPeerInfoEphemeral checks that a peer's entry carries the ephemeral mark
+// of its committed pairing entry, and that a peer without the mark does not.
+func TestPeerInfoEphemeral(t *testing.T) {
+	ephemeral := pairing.Peer{
+		Fingerprint: fp(2),
+		Alias:       "hostB",
+		Role:        pairing.RoleDialer,
+		Ephemeral:   true,
+	}
+	if got := peerBrokerInfo(ephemeral, PeerLinkStatus{Phase: LinkWaiting}, nil, nil, Reachability{}, false, time.Time{}); !got.GetEphemeral() {
+		t.Fatalf("ephemeral = %v, want true for a peer that declared itself ephemeral", got.GetEphemeral())
+	}
+
+	persistent := pairing.Peer{
+		Fingerprint: fp(3),
+		Alias:       "hostC",
+		Role:        pairing.RoleAcceptor,
+	}
+	if got := peerBrokerInfo(persistent, PeerLinkStatus{Phase: LinkWaiting}, nil, nil, Reachability{}, false, time.Time{}); got.GetEphemeral() {
+		t.Fatalf("ephemeral = %v, want false for a peer without the declaration", got.GetEphemeral())
+	}
+}
+
 // TestPeerInfoAcceptorWithoutCard checks that an acceptor without a card has no
 // addresses and is not directly reachable.
 func TestPeerInfoAcceptorWithoutCard(t *testing.T) {

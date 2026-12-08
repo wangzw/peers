@@ -45,6 +45,7 @@ func (b *Broker) ListBrokers(_ context.Context, _ *localpb.ListBrokersRequest) (
 			entry.RelayAddress = ""
 			entry.Reachability = localpb.PeerReachability_PEER_REACHABILITY_UNSPECIFIED
 			entry.ReachabilitySince = nil
+			entry.Ephemeral = false
 			out = append(out, entry)
 		}
 	}
