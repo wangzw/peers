@@ -1,6 +1,7 @@
 package directory
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"testing"
@@ -8,6 +9,58 @@ import (
 
 	"github.com/wangzw/peers/internal/directory/directorypb"
 )
+
+// TestFetchRequeuesANewerVersionAnnouncedWhileInFlight checks that a version
+// announced while an older request for the same identifier is in flight is
+// requested once more when that request ends, because the reply in flight
+// predates the announcement.
+func TestFetchRequeuesANewerVersionAnnouncedWhileInFlight(t *testing.T) {
+	net := newFakeNet()
+	b := newReconcileNode(t, net, 1)
+	p := newReconcileNode(t, net, 2)
+
+	net.Connect(p.fp, b.fp)
+	net.Settle(t)
+
+	requestKind := directorypb.KindRecordRequest
+	peerEndpoint := net.Endpoint(p.fp)
+	peerEndpoint.mu.Lock()
+	serve := peerEndpoint.requestHandlers[requestKind]
+	peerEndpoint.mu.Unlock()
+	if serve == nil {
+		t.Fatal("peer has no record request handler")
+	}
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	peerEndpoint.HandleRequest(requestKind, func(ctx context.Context, from Fingerprint, payload []byte) (uint32, []byte) {
+		// The reply is taken when the request arrives; a later announcement
+		// cannot change what this request carries.
+		kind, reply := serve(ctx, from, payload)
+		once.Do(func() { close(started) })
+		<-release
+		return kind, reply
+	})
+
+	v1 := reconcileCard(t, 200, 1, "hostX")
+	reconcileInject(t, p, v1)
+	b.d.handleRecordList(p.fp, reconcileListPayload(t, v1.recordVersion()))
+	select {
+	case <-started:
+	case <-time.After(eventTimeout):
+		t.Fatal("B never sent the record request")
+	}
+
+	v2 := reconcileCard(t, 200, 2, "hostX")
+	reconcileInject(t, p, v2)
+	b.d.handleRecordList(p.fp, reconcileListPayload(t, v2.recordVersion()))
+	close(release)
+
+	reconcileAwait(t, net, "B to request the newer version again", func() bool {
+		return refetchRequestsFor(t, b.ep, p.fp, v1.id) >= 2
+	})
+}
 
 func refetchClock(t *testing.T, n *reconcileNode) *fakeClock {
 	t.Helper()
@@ -365,5 +418,40 @@ func TestRefetchClearedOnUnpair(t *testing.T) {
 	net.Settle(t)
 	if got := refetchHeldVersion(b, v1.id); got != 1 {
 		t.Fatalf("held version = %d after unpair, want 1", got)
+	}
+}
+
+// TestReconcileRequestsInBatches checks that 600 identifiers are requested in
+// three requests of at most 256 each and all accepted.
+func TestReconcileRequestsInBatches(t *testing.T) {
+	net := newFakeNet()
+	b := newReconcileNode(t, net, 1)
+	p := newReconcileNode(t, net, 2)
+	p.set.SetMaxRecords(1000)
+	p.set.SetMaxRecordsPerLink(1000)
+	p.set.SetMaxTopicsPerPublisher(1000)
+
+	const count = 600
+	for i := 0; i < count; i++ {
+		r := reconcileAnnouncement(t, 200, fmt.Sprintf("news-%03d", i), "", 1)
+		reconcileInject(t, b, r)
+	}
+
+	clearReconcileSent(b.ep)
+	net.Connect(p.fp, b.fp)
+	reconcileAwait(t, net, "P to hold all 600 records", func() bool {
+		p.d.mu.RLock()
+		defer p.d.mu.RUnlock()
+		return len(p.d.st.records) == count
+	})
+
+	sizes := reconcileRequestBatchSizes(t, p.ep, b.fp)
+	if len(sizes) != 3 {
+		t.Fatalf("P sent %d record requests for 600 identifiers, want 3 (sizes %v)", len(sizes), sizes)
+	}
+	for i, n := range sizes {
+		if n > 256 {
+			t.Fatalf("request %d asked for %d identifiers, want at most 256", i, n)
+		}
 	}
 }

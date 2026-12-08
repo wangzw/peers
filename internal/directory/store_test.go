@@ -2,6 +2,7 @@ package directory
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 	"time"
 
@@ -461,5 +462,142 @@ func TestReplaceIntervalLimitsLinkReplacements(t *testing.T) {
 	}
 	if got := loaded.accept(rec(pub, card, "", 2, exp, link), now.Add(time.Second), lim); got != outcomeReplaced {
 		t.Fatalf("replace a record without a source = %v, want outcomeReplaced", got)
+	}
+}
+
+// TestPublisherLimitExcludesCard checks that a Broker card does not count
+// against the per-publisher limit.
+func TestPublisherLimitExcludesCard(t *testing.T) {
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	lim := limits{maxRecords: 100, maxPerLink: 100, maxTopicsPerPublisher: 16}
+	s := newStore(storeFP(99))
+	pub := storeFP(1)
+	link := storeFP(50)
+	exp := now.Add(recordTTL)
+	const (
+		card  = directorypb.RecordKind_RECORD_KIND_BROKER_CARD
+		topic = directorypb.RecordKind_RECORD_KIND_TOPIC_ANNOUNCEMENT
+	)
+
+	for i := 0; i < lim.maxTopicsPerPublisher; i++ {
+		if got := s.accept(rec(pub, topic, fmt.Sprintf("topic-%02d", i), 1, exp, link), now, lim); got != outcomeAccepted {
+			t.Fatalf("accept declaration %d = %v, want outcomeAccepted", i, got)
+		}
+	}
+	if got := s.accept(rec(pub, card, "", 1, exp, link), now, lim); got != outcomeAccepted {
+		t.Fatalf("accept the card at the declaration limit = %v, want outcomeAccepted", got)
+	}
+	if got := s.accept(rec(pub, topic, "one-too-many", 1, exp, link), now, lim); got != outcomeQuotaPublisher {
+		t.Fatalf("accept a declaration past the limit = %v, want outcomeQuotaPublisher", got)
+	}
+}
+
+// TestPublisherLimitCountsDeclarationsAndUnknownKinds checks that the
+// per-publisher limit counts public topic declarations and unknown kinds but
+// not cards or revocations, and never rejects a replacement.
+func TestPublisherLimitCountsDeclarationsAndUnknownKinds(t *testing.T) {
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	lim := limits{maxRecords: 10, maxPerLink: 10, maxTopicsPerPublisher: 2}
+	s := newStore(storeFP(99))
+	pub := storeFP(1)
+	other := storeFP(2)
+	link := storeFP(50)
+	exp := now.Add(recordTTL)
+	const (
+		card    = directorypb.RecordKind_RECORD_KIND_BROKER_CARD
+		topic   = directorypb.RecordKind_RECORD_KIND_TOPIC_ANNOUNCEMENT
+		unknown = directorypb.RecordKind(7)
+	)
+
+	if got := s.accept(rec(pub, card, "", 1, exp, link), now, lim); got != outcomeAccepted {
+		t.Fatalf("accept the card = %v, want outcomeAccepted", got)
+	}
+	if got := s.accept(rec(pub, topic, "a", 1, exp, link), now, lim); got != outcomeAccepted {
+		t.Fatalf("accept the first declaration = %v, want outcomeAccepted", got)
+	}
+	if got := s.accept(rec(pub, topic, "b", 1, exp, link), now, lim); got != outcomeAccepted {
+		t.Fatalf("accept the second declaration = %v, want outcomeAccepted", got)
+	}
+	if got := s.accept(rec(pub, unknown, "x", 1, exp, link), now, lim); got != outcomeQuotaPublisher {
+		t.Fatalf("accept an unknown kind at the limit = %v, want outcomeQuotaPublisher", got)
+	}
+	first := now.Add(directoryReplaceInterval())
+	second := first.Add(directoryReplaceInterval())
+	if got := s.accept(rec(pub, topic, "b", 2, exp, link), first, lim); got != outcomeReplaced {
+		t.Fatalf("replace a declaration at the limit = %v, want outcomeReplaced", got)
+	}
+	if got := s.accept(revocation(pub, topic, "a", 2, exp, link), first, lim); got != outcomeReplaced {
+		t.Fatalf("replace the declaration with a revocation = %v, want outcomeReplaced", got)
+	}
+	if got := s.accept(rec(pub, unknown, "x", 1, exp, link), first, lim); got != outcomeAccepted {
+		t.Fatalf("accept an unknown kind after a revocation freed a slot = %v, want outcomeAccepted", got)
+	}
+	if got := s.accept(revocation(pub, card, "", 2, exp, link), first, lim); got != outcomeReplaced {
+		t.Fatalf("replace the card with a revocation = %v, want outcomeReplaced", got)
+	}
+	if got := s.accept(rec(pub, card, "", 3, exp, link), second, lim); got != outcomeReplaced {
+		t.Fatalf("replace the card with a newer card = %v, want outcomeReplaced", got)
+	}
+	if got := s.accept(rec(pub, topic, "c", 1, exp, link), second, lim); got != outcomeQuotaPublisher {
+		t.Fatalf("accept a declaration when the limit is full again = %v, want outcomeQuotaPublisher", got)
+	}
+	if got := s.accept(rec(other, card, "", 1, exp, link), second, lim); got != outcomeAccepted {
+		t.Fatalf("accept a record from another publisher = %v, want outcomeAccepted", got)
+	}
+}
+
+// TestPublisherTopicLimitIgnoresRevocations checks that a revocation does not
+// occupy a per-publisher slot.
+func TestPublisherTopicLimitIgnoresRevocations(t *testing.T) {
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	lim := limits{maxRecords: 10, maxPerLink: 10, maxTopicsPerPublisher: 2}
+	s := newStore(storeFP(99))
+	pub := storeFP(1)
+	link := storeFP(50)
+	exp := now.Add(recordTTL)
+	const topic = directorypb.RecordKind_RECORD_KIND_TOPIC_ANNOUNCEMENT
+
+	if got := s.accept(rec(pub, topic, "a", 1, exp, link), now, lim); got != outcomeAccepted {
+		t.Fatalf("accept a = %v, want outcomeAccepted", got)
+	}
+	if got := s.accept(rec(pub, topic, "b", 1, exp, link), now, lim); got != outcomeAccepted {
+		t.Fatalf("accept b = %v, want outcomeAccepted", got)
+	}
+	if got := s.accept(rec(pub, topic, "c", 1, exp, link), now, lim); got != outcomeQuotaPublisher {
+		t.Fatalf("accept c at quota = %v, want outcomeQuotaPublisher", got)
+	}
+	if got := s.accept(revocation(pub, topic, "a", 2, exp, link), now.Add(directoryReplaceInterval()), lim); got != outcomeReplaced {
+		t.Fatalf("revoke a = %v, want outcomeReplaced", got)
+	}
+	if got := s.accept(rec(pub, topic, "c", 1, exp, link), now, lim); got != outcomeAccepted {
+		t.Fatalf("accept c after the revocation = %v, want outcomeAccepted", got)
+	}
+	if got := s.perPublisher[pub]; got != 2 {
+		t.Fatalf("perPublisher[pub] = %d, want 2", got)
+	}
+}
+
+// TestPublisherTopicLimitCardFirst checks that a card accepted before any
+// declaration does not take one of the publisher's slots.
+func TestPublisherTopicLimitCardFirst(t *testing.T) {
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	lim := limits{maxRecords: 10, maxPerLink: 10, maxTopicsPerPublisher: 2}
+	s := newStore(storeFP(99))
+	pub := storeFP(1)
+	link := storeFP(50)
+	exp := now.Add(recordTTL)
+	const (
+		card  = directorypb.RecordKind_RECORD_KIND_BROKER_CARD
+		topic = directorypb.RecordKind_RECORD_KIND_TOPIC_ANNOUNCEMENT
+	)
+
+	if got := s.accept(rec(pub, card, "", 1, exp, link), now, lim); got != outcomeAccepted {
+		t.Fatalf("accept the card = %v, want outcomeAccepted", got)
+	}
+	if got := s.accept(rec(pub, topic, "a", 1, exp, link), now, lim); got != outcomeAccepted {
+		t.Fatalf("accept the first declaration = %v, want outcomeAccepted", got)
+	}
+	if got := s.accept(rec(pub, topic, "b", 1, exp, link), now, lim); got != outcomeAccepted {
+		t.Fatalf("accept the second declaration = %v, want outcomeAccepted", got)
 	}
 }
