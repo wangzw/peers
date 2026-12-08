@@ -74,9 +74,18 @@ func (p *Pairing) SetCardIndex(ix CardIndex)
 // nil means it holds none. broker calls it during assembly.
 func (p *Pairing) SetRelayRegistered(f func() bool)
 
-// CreateOneTimeKey is the only interface that creates a pairing key; shown is the local
-// advertised addresses for display, empty when there is no showable address.
-func (p *Pairing) CreateOneTimeKey() (key string, expires time.Time, shown []string, err error)
+// DefaultOneTimeKeyLifetime is the validity when none is chosen; MaxOneTimeKeyLifetime is
+// the longest accepted.
+const (
+    DefaultOneTimeKeyLifetime = 10 * time.Minute
+    MaxOneTimeKeyLifetime     = 24 * time.Hour
+)
+
+// CreateOneTimeKey is the only interface that creates a pairing key; lifetime zero means
+// DefaultOneTimeKeyLifetime, and a negative value or one above MaxOneTimeKeyLifetime
+// returns ErrInvalidLifetime; shown is the local advertised addresses for display, empty
+// when there is no showable address.
+func (p *Pairing) CreateOneTimeKey(lifetime time.Duration) (key string, expires time.Time, shown []string, err error)
 // Connect initiates pairing by the other side's address, direct or relay, and pairing key;
 // shownHost is the hostname in address, for display only.
 func (p *Pairing) Connect(ctx context.Context, address, key string) (peer Peer, shownHost string, err error)
@@ -270,7 +279,7 @@ Any failure at A before it receives B's `Hello` leaves A's peer table unchanged.
 
 `CreateOneTimeKey` creates only a one-time pairing key, and this package creates no other key (`REQ-broker-pairing-025`). A Broker whose listen address is configured empty and that holds no relay registration cannot be dialed by the other side, creates no key and returns `ErrNotListening`, which `broker` maps to `invalid_argument`, and [mcpserver](design-mcpserver.md) adds a hint after the error, requiring the user to obtain the key from the other host's user outside peers and then initiate pairing with `connect_broker`, not requesting a key from another agent (`REQ-broker-pairing-036`). Whether a relay registration is held is the answer of the function installed by `SetRelayRegistered`, true when at least one configured relay is in the registered relay state; a Broker whose listen address is empty creates a key while that holds, and its `shown` then holds only relay items (`REQ-broker-pairing-041`). A Broker that listens creates a key whatever its relay states.
 
-A one-time pairing key expires 10 minutes after creation, a duration not configurable; an expired key is moved out of the key table into the expired-key records and kept for 24 hours then deleted. A key invalidated by one successful use or by reaching the verification-failure cap is deleted directly with no record kept. Several unexpired keys can coexist at one time.
+A one-time pairing key expires when the validity chosen at its generation has passed: 10 minutes when none is chosen, otherwise a duration greater than zero and at most 24 hours, with no rounding, so the expiry is exactly the generation time plus that validity. The validity is chosen per key and is not a configuration key (`REQ-broker-pairing-006`); `CreateOneTimeKey` returns `ErrInvalidLifetime` for a negative value or one above the maximum and generates nothing. An expired key is moved out of the key table into the expired-key records and kept for 24 hours then deleted. A key invalidated by one successful use or by reaching the verification-failure cap is deleted directly with no record kept. Several unexpired keys can coexist at one time.
 
 The display in the result comes from the advertised address list and system hostname `config` gives, see External Interface Contract. When the advertised address list is empty while the Broker is listening, that is neither an advertised address containing a host is configured, nor a default route exists, nor a relay is set to register, the key is created as usual with `shown` empty, and [mcpserver](design-mcpserver.md) says there is no showable address and the user must tell the other side the connection address (`REQ-broker-pairing-028`).
 
@@ -367,7 +376,7 @@ Raising the protocol version from 1 to 2 is the first meaning-changing raise and
 | `ErrStore` | `Open` fails to read `peers.json`, or writing the peer table's temporary file or renaming fails. |
 | `ErrNoTransport` | `Open` receives a nil `Transport`. |
 | `ErrNotOpen` | A method with an error return that needs the identity or transport is called before the instance has completed `Open`. |
-| `ErrInvalidAddress`, `ErrNotListening` | Invalid call parameters: the address spelling, or creating a key while the listen address is empty and no relay registration is held. |
+| `ErrInvalidAddress`, `ErrNotListening`, `ErrInvalidLifetime` | Invalid call parameters: the address spelling, creating a key while the listen address is empty and no relay registration is held, or creating a key with a lifetime below zero or above the maximum. |
 
 ## Concurrency and Transaction Boundaries
 
@@ -384,7 +393,7 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 | Capability | Status | Code |
 |---|---|---|
 | Identity generation and loading | Implemented | `internal/pairing/identity.go` (`loadIdentity`, `generateIdentity`) |
-| Creating, showing and invalidating a one-time pairing key | Implemented | `internal/pairing/pairkey.go` (`CreateOneTimeKey`, `keyTable`, `expireLocked`, `expiredKey`) |
+| Creating, showing and invalidating a one-time pairing key with a chosen validity | Implemented | `internal/pairing/pairkey.go` (`CreateOneTimeKey`, `keyTable`, `expireLocked`, `expiredKey`) |
 | Creating a pairing key while not listening and holding a relay registration, and showing relay addresses | Implemented | `internal/pairing/pairkey.go` (`CreateOneTimeKey`), `internal/pairing/relayreg.go` (`SetRelayRegistered`, `relayRegistered`) |
 | Showing relay addresses first when no shown direct address is directly reachable | Implemented | `internal/pairing/pairkey.go` (`CreateOneTimeKey`), `internal/pairing/scope.go` (`checkedPairingAddress`) |
 | Enabling, replacing and disabling the pre-provisioned static key | Implemented | `internal/pairing/pairkey.go` (`lookupAtRequest`, `verifyAtConfirm`) |
