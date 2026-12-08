@@ -279,6 +279,70 @@ func normalizeRelayField(name, field string, v Value) (Value, error) {
 	return Value{}, wrapInvalid(key, "unknown relay field")
 }
 
+// normalizeStartupRelayEntries checks the relay entries a session's --relay
+// options give an embedded Broker and returns them with canonical addresses in
+// option order. A failure names the offending --relay entry and never carries
+// the API key's value.
+func normalizeStartupRelayEntries(in []RelayEntry) ([]RelayEntry, error) {
+	entries := make([]RelayEntry, 0, len(in))
+	names := make(map[string]bool, len(in))
+	addresses := make(map[string]string, len(in))
+	registering := 0
+	for _, entry := range in {
+		if !ValidRelayName(entry.Name) {
+			return nil, fmt.Errorf("%w: --relay %s: the entry name must match [a-z0-9][a-z0-9-]{0,31}", ErrInvalidValue, entry.Name)
+		}
+		if names[entry.Name] {
+			return nil, fmt.Errorf("%w: --relay %s: the name is given by more than one --relay option", ErrInvalidValue, entry.Name)
+		}
+		names[entry.Name] = true
+		if !ValidRelayAPIKey(entry.APIKey) {
+			return nil, fmt.Errorf("%w: --relay %s: the relay API key in %s %s", ErrInvalidValue, entry.Name, RelayKeyVariable(entry.Name), relayAPIKeyForm)
+		}
+		canonical, err := relayaddr.CanonicalInput(entry.Address)
+		if err != nil {
+			return nil, fmt.Errorf("%w: --relay %s: %v", ErrInvalidValue, entry.Name, err)
+		}
+		if other, ok := addresses[canonical]; ok {
+			return nil, fmt.Errorf("%w: --relay %s: its address %s is also the address of --relay %s", ErrInvalidValue, entry.Name, relayaddr.Display(canonical), other)
+		}
+		addresses[canonical] = entry.Name
+		entry.Address = canonical
+		if entry.Register {
+			registering++
+			if registering > MaxRelayAdvertised {
+				return nil, fmt.Errorf("%w: --relay %s: %d entries are set to register; at most %d are allowed", ErrTooManyRelayAddresses, entry.Name, registering, MaxRelayAdvertised)
+			}
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+// setRelays replaces the document's relays section with entries, in order, and
+// records them as the document's relay entries.
+func (d *configDocument) setRelays(entries []RelayEntry) {
+	d.raw = nil
+	section, ok := relaySectionForAdd(d.root)
+	if !ok {
+		*d = emptyDocument()
+		section, _ = relaySectionForAdd(d.root)
+	}
+	section.Content = section.Content[:0]
+	for _, entry := range entries {
+		entryNode := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+		appendRelayField(entryNode, entry.Name, "address", stringValue(entry.Address))
+		appendRelayField(entryNode, entry.Name, "api_key", secretValue(entry.APIKey))
+		appendRelayField(entryNode, entry.Name, "register", boolValue(entry.Register))
+		appendRelayField(entryNode, entry.Name, "trust_self_signed", boolValue(entry.TrustSelfSigned))
+		key := &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: entry.Name}
+		section.Content = append(section.Content, key, entryNode)
+	}
+	d.relays = copyRelays(entries)
+	d.relaysObsolete = nil
+	d.relaysInvalid = nil
+}
+
 // checkRelayEntries applies the rules that span entries: distinct canonical
 // addresses and at most MaxRelayAdvertised entries set to register.
 func checkRelayEntries(entries []RelayEntry) error {

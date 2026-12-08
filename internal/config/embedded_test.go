@@ -335,3 +335,219 @@ func TestLoadEmbeddedUnreadableConfigIsDataUnavailable(t *testing.T) {
 		t.Fatalf("loadEmbedded() error = %v, want ErrDataUnavailable", err)
 	}
 }
+
+// TestLoadEmbeddedRelayOptionsInMemory checks that the startup options give the
+// relay entries, canonicalized and in option order, without a file.
+func TestLoadEmbeddedRelayOptionsInMemory(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	homeKey := testRelayKey("home")
+	backupKey := testRelayKey("backup")
+	err := LoadEmbedded(EmbeddedOptions{
+		Relays: []RelayEntry{
+			{Name: "home", Address: "Relay.Example.NET", APIKey: homeKey, Register: true},
+			{Name: "backup", Address: "192.0.2.10:17445", APIKey: backupKey},
+		},
+		Logger: slog.New(&recordHandler{}),
+	})
+	if err != nil {
+		t.Fatalf("LoadEmbedded() error = %v", err)
+	}
+	want := []RelayEntry{
+		{Name: "home", Address: "relay.example.net:443", APIKey: homeKey, Register: true},
+		{Name: "backup", Address: "192.0.2.10:17445", APIKey: backupKey},
+	}
+	if got := Relays(); !relaysEqual(got, want) {
+		t.Errorf("Relays() = %+v, want %+v", got, want)
+	}
+	if !Paths().InMemory {
+		t.Errorf("Paths() = %+v, want the in-memory set", Paths())
+	}
+}
+
+// TestLoadEmbeddedRelayOptionsCreateConfigFile checks that the options are
+// written to the persistence directory when it holds no configuration file,
+// with mode 0600.
+func TestLoadEmbeddedRelayOptionsCreateConfigFile(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	p := t.TempDir()
+	key := testRelayKey("new")
+	want := []RelayEntry{{Name: "new", Address: "new.example.net:443", APIKey: key, Register: true}}
+	err := LoadEmbedded(EmbeddedOptions{
+		PersistDir: p,
+		Relays:     []RelayEntry{{Name: "new", Address: "new.example.net", APIKey: key, Register: true}},
+		Logger:     slog.New(&recordHandler{}),
+	})
+	if err != nil {
+		t.Fatalf("LoadEmbedded() error = %v", err)
+	}
+	if got := Relays(); !relaysEqual(got, want) {
+		t.Errorf("Relays() = %+v, want %+v", got, want)
+	}
+	path := filepath.Join(p, "config.yaml")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("cannot stat the written configuration file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("configuration file mode = %o, want 0600", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("cannot read the written configuration file: %v", err)
+	}
+	back, err := parseConfigFile(data)
+	if err != nil {
+		t.Fatalf("parseConfigFile() error = %v", err)
+	}
+	if !relaysEqual(back.relays, want) {
+		t.Errorf("stored relays = %+v, want %+v", back.relays, want)
+	}
+}
+
+// TestLoadEmbeddedRelayOptionsReplaceStored checks that the options replace the
+// entries stored in the persistence directory as a whole, keeping the other
+// configuration keys.
+func TestLoadEmbeddedRelayOptionsReplaceStored(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	p := t.TempDir()
+	writeEmbeddedConfig(t, p, "broker:\n  public: true\nrelays:\n  old:\n    address: old.example.net:17444\n    api_key: "+testRelayKey("old")+"\n")
+	key := testRelayKey("new")
+	want := []RelayEntry{{Name: "new", Address: "new.example.net:443", APIKey: key, Register: true}}
+	err := LoadEmbedded(EmbeddedOptions{
+		PersistDir: p,
+		Relays:     []RelayEntry{{Name: "new", Address: "new.example.net", APIKey: key, Register: true}},
+		Logger:     slog.New(&recordHandler{}),
+	})
+	if err != nil {
+		t.Fatalf("LoadEmbedded() error = %v", err)
+	}
+	if got := Relays(); !relaysEqual(got, want) {
+		t.Errorf("Relays() = %+v, want %+v", got, want)
+	}
+	data, err := os.ReadFile(filepath.Join(p, "config.yaml"))
+	if err != nil {
+		t.Fatalf("cannot read the configuration file: %v", err)
+	}
+	back, err := parseConfigFile(data)
+	if err != nil {
+		t.Fatalf("parseConfigFile() error = %v", err)
+	}
+	if !relaysEqual(back.relays, want) {
+		t.Errorf("stored relays = %+v, want %+v", back.relays, want)
+	}
+	if v, err := Get("broker.public"); err != nil || !v.Bool {
+		t.Errorf("Get(broker.public) = %v, %v; want true", v, err)
+	}
+	info, err := os.Stat(filepath.Join(p, "config.yaml"))
+	if err != nil {
+		t.Fatalf("cannot stat the configuration file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("configuration file mode = %o, want 0600", info.Mode().Perm())
+	}
+}
+
+// TestLoadEmbeddedStoredRelays checks that empty options apply the entries and
+// keys the persistence directory stores.
+func TestLoadEmbeddedStoredRelays(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	p := t.TempDir()
+	key := testRelayKey("stored")
+	writeEmbeddedConfig(t, p, "relays:\n  home:\n    address: Relay.Example.Net.:17444\n    api_key: "+key+"\n    trust_self_signed: true\n")
+	if err := LoadEmbedded(EmbeddedOptions{PersistDir: p, Logger: slog.New(&recordHandler{})}); err != nil {
+		t.Fatalf("LoadEmbedded() error = %v", err)
+	}
+	want := []RelayEntry{{Name: "home", Address: "relay.example.net:17444", APIKey: key, Register: true, TrustSelfSigned: true}}
+	if got := Relays(); !relaysEqual(got, want) {
+		t.Errorf("Relays() = %+v, want %+v", got, want)
+	}
+}
+
+// TestLoadEmbeddedRelayOptionError checks that an invalid startup option fails
+// the load, naming the option and the API key variable without the key's value.
+func TestLoadEmbeddedRelayOptionError(t *testing.T) {
+	installCoreForTest(t, nil)
+
+	badKey := "prk_" + strings.Repeat("Z", 52)
+	err := LoadEmbedded(EmbeddedOptions{
+		Relays: []RelayEntry{{Name: "home", Address: "relay.example.net", APIKey: badKey}},
+		Logger: slog.New(&recordHandler{}),
+	})
+	if !errors.Is(err, ErrInvalidValue) {
+		t.Fatalf("LoadEmbedded() error = %v, want ErrInvalidValue", err)
+	}
+	for _, want := range []string{"--relay home", RelayKeyVariable("home")} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not name %q: %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), badKey) {
+		t.Errorf("the error text carries the relay API key: %v", err)
+	}
+	if currentCore() != nil {
+		t.Fatal("LoadEmbedded published a core after an invalid option")
+	}
+}
+
+// TestLoadEmbeddedStoredRelayInvalid checks that an invalid stored entry fails
+// the load naming its key and the configuration file.
+func TestLoadEmbeddedStoredRelayInvalid(t *testing.T) {
+	installCoreForTest(t, nil)
+
+	p := t.TempDir()
+	writeEmbeddedConfig(t, p, "relays:\n  home:\n    address: \"bad!host:17444\"\n    api_key: "+testRelayKey("home")+"\n")
+	err := LoadEmbedded(EmbeddedOptions{PersistDir: p, Logger: slog.New(&recordHandler{})})
+	if !errors.Is(err, ErrInvalidValue) {
+		t.Fatalf("LoadEmbedded() error = %v, want ErrInvalidValue", err)
+	}
+	for _, want := range []string{"relays.home.address", filepath.Join(p, "config.yaml")} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not name %q: %v", want, err)
+		}
+	}
+	if currentCore() != nil {
+		t.Fatal("LoadEmbedded published a core after an invalid stored entry")
+	}
+}
+
+// TestLoadEmbeddedPersistenceWriteFailuresAreDataUnavailable checks that a
+// failed write into the persistence directory reports a data availability
+// error, for the configuration file the startup relays go to and the audit log
+// opened for the run.
+func TestLoadEmbeddedPersistenceWriteFailuresAreDataUnavailable(t *testing.T) {
+	t.Run("the configuration file write fails", func(t *testing.T) {
+		rec := &recordHandler{}
+		c := newEmbeddedTestCore(t, slog.New(rec))
+		c.writeFile = func(string, []byte, Mode) error { return errors.New("disk full") }
+
+		err := c.loadEmbedded(EmbeddedOptions{
+			PersistDir: t.TempDir(),
+			Relays:     []RelayEntry{{Name: "home", Address: "relay.example.net", APIKey: testRelayKey("home"), Register: true}},
+			Logger:     slog.New(rec),
+		})
+		if !errors.Is(err, ErrDataUnavailable) {
+			t.Fatalf("loadEmbedded() error = %v, want ErrDataUnavailable", err)
+		}
+	})
+
+	t.Run("the audit log cannot be opened", func(t *testing.T) {
+		rec := &recordHandler{}
+		c := newEmbeddedTestCore(t, slog.New(rec))
+		previous := auditCreateFile
+		t.Cleanup(func() { auditCreateFile = previous })
+		auditCreateFile = func(string) (*os.File, error) { return nil, errors.New("disk full") }
+
+		err := c.loadEmbedded(EmbeddedOptions{PersistDir: t.TempDir(), Logger: slog.New(rec)})
+		if !errors.Is(err, ErrDataUnavailable) {
+			t.Fatalf("loadEmbedded() error = %v, want ErrDataUnavailable", err)
+		}
+	})
+}

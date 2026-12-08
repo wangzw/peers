@@ -96,6 +96,9 @@ func (c *core) loadEmbedded(o EmbeddedOptions) error {
 	if err := c.validateEmbeddedValues(); err != nil {
 		return err
 	}
+	if err := c.applyEmbeddedRelays(&doc, o.Relays); err != nil {
+		return err
+	}
 
 	if !paths.InMemory {
 		audit, err := openAudit(paths.AuditLog, c.now, c.logger)
@@ -175,15 +178,6 @@ func (c *core) adoptEmbeddedValues(doc *configDocument) error {
 		c.values[name] = defaultValue(spec, defaultContext{})
 	}
 
-	if doc.relaysInvalid != nil {
-		return doc.relaysInvalid
-	}
-	c.relays = copyRelays(doc.relays)
-	c.relaysObsolete = copyStrings(doc.relaysObsolete)
-	for _, key := range c.relaysObsolete {
-		c.logger.Warn(obsoleteKeyWarning(key))
-	}
-
 	if !c.explicitAlias {
 		spec, _ := lookupKey("broker.alias")
 		c.values["broker.alias"] = defaultValue(spec, defaultContext{
@@ -192,6 +186,53 @@ func (c *core) adoptEmbeddedValues(doc *configDocument) error {
 			account:  c.accountString(),
 		})
 	}
+	return nil
+}
+
+// applyEmbeddedRelays sets the relay entries of an embedded Broker: the startup
+// options when there are any, replacing the stored entries as a whole and, with
+// a persistence directory, written to its configuration file; otherwise the
+// entries stored there.
+func (c *core) applyEmbeddedRelays(doc *configDocument, options []RelayEntry) error {
+	if len(options) > 0 {
+		entries, err := normalizeStartupRelayEntries(options)
+		if err != nil {
+			return err
+		}
+		c.relays = entries
+		c.relaysObsolete = nil
+		if !c.paths.InMemory {
+			return c.writeEmbeddedRelays(doc, entries)
+		}
+		return nil
+	}
+	if doc.relaysInvalid != nil {
+		if c.paths.InMemory {
+			return doc.relaysInvalid
+		}
+		return fmt.Errorf("%s: %w", c.paths.ConfigFile, doc.relaysInvalid)
+	}
+	c.relays = copyRelays(doc.relays)
+	c.relaysObsolete = copyStrings(doc.relaysObsolete)
+	for _, key := range c.relaysObsolete {
+		c.logger.Warn(obsoleteKeyWarning(key))
+	}
+	return nil
+}
+
+// writeEmbeddedRelays replaces the relays section of the persistence
+// directory's configuration file with entries and writes it; a write failure is
+// a data availability error.
+func (c *core) writeEmbeddedRelays(doc *configDocument, entries []RelayEntry) error {
+	doc.setRelays(entries)
+	data, err := doc.bytes()
+	if err != nil {
+		return err
+	}
+	if err := c.writeFile(c.paths.ConfigFile, data, c.mode); err != nil {
+		return c.dataUnavailable(c.paths, err)
+	}
+	c.lastFileHash = sha256.Sum256(data)
 	return nil
 }
 

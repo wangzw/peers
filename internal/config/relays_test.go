@@ -1611,3 +1611,133 @@ func TestRelayKeyVariable(t *testing.T) {
 		seen[v] = name
 	}
 }
+
+// TestNormalizeStartupRelayEntries checks canonical addresses, the missing-port
+// default and option order.
+func TestNormalizeStartupRelayEntries(t *testing.T) {
+	homeKey := testRelayKey("home")
+	backupKey := testRelayKey("backup")
+	got, err := normalizeStartupRelayEntries([]RelayEntry{
+		{Name: "home", Address: "Relay.Example.NET", APIKey: homeKey, Register: true},
+		{Name: "backup", Address: "192.0.2.10:17445", APIKey: backupKey, Register: false, TrustSelfSigned: true},
+	})
+	if err != nil {
+		t.Fatalf("normalizeStartupRelayEntries() error = %v", err)
+	}
+	want := []RelayEntry{
+		{Name: "home", Address: "relay.example.net:443", APIKey: homeKey, Register: true},
+		{Name: "backup", Address: "192.0.2.10:17445", APIKey: backupKey, Register: false, TrustSelfSigned: true},
+	}
+	if !relaysEqual(got, want) {
+		t.Errorf("entries = %+v, want %+v", got, want)
+	}
+}
+
+// TestNormalizeStartupRelayEntriesRefuses checks each invalid --relay option:
+// the sentinel it wraps, the option it names and that no key value appears.
+func TestNormalizeStartupRelayEntriesRefuses(t *testing.T) {
+	key := testRelayKey("valid")
+	badKey := "prk_" + strings.Repeat("Z", 52)
+	five := make([]RelayEntry, 5)
+	for i, name := range []string{"one", "two", "three", "four", "five"} {
+		five[i] = RelayEntry{Name: name, Address: name + ".example.net:17444", APIKey: testRelayKey(name), Register: true}
+	}
+	cases := []struct {
+		name    string
+		in      []RelayEntry
+		tooMany bool
+		names   []string
+	}{
+		{
+			name:  "bad name",
+			in:    []RelayEntry{{Name: "Home", Address: "relay.example.net:17444", APIKey: key}},
+			names: []string{"--relay Home"},
+		},
+		{
+			name:  "bad key",
+			in:    []RelayEntry{{Name: "home", Address: "relay.example.net:17444", APIKey: badKey}},
+			names: []string{"--relay home", RelayKeyVariable("home")},
+		},
+		{
+			name: "duplicate name",
+			in: []RelayEntry{
+				{Name: "home", Address: "relay.example.net:17444", APIKey: key},
+				{Name: "home", Address: "other.example.net:17444", APIKey: testRelayKey("other")},
+			},
+			names: []string{"--relay home"},
+		},
+		{
+			name: "duplicate address",
+			in: []RelayEntry{
+				{Name: "home", Address: "relay.example.net", APIKey: key},
+				{Name: "backup", Address: "Relay.Example.NET:443", APIKey: testRelayKey("backup")},
+			},
+			names: []string{"--relay backup"},
+		},
+		{
+			name:  "bad address",
+			in:    []RelayEntry{{Name: "home", Address: "bad!host:17444", APIKey: key}},
+			names: []string{"--relay home"},
+		},
+		{
+			name:    "five registering",
+			in:      five,
+			tooMany: true,
+			names:   []string{"--relay five"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := normalizeStartupRelayEntries(tc.in)
+			if err == nil {
+				t.Fatal("normalizeStartupRelayEntries accepted an invalid option")
+			}
+			if tc.tooMany {
+				if !errors.Is(err, ErrTooManyRelayAddresses) {
+					t.Errorf("error = %v, want ErrTooManyRelayAddresses", err)
+				}
+			} else if !errors.Is(err, ErrInvalidValue) {
+				t.Errorf("error = %v, want ErrInvalidValue", err)
+			}
+			for _, name := range tc.names {
+				if !strings.Contains(err.Error(), name) {
+					t.Errorf("error does not name %q: %v", name, err)
+				}
+			}
+			for _, entry := range tc.in {
+				if entry.APIKey != "" && strings.Contains(err.Error(), entry.APIKey) {
+					t.Errorf("the error text carries the relay API key of %q: %v", entry.Name, err)
+				}
+			}
+		})
+	}
+}
+
+// TestDocumentSetRelaysReplacesSection checks that setRelays replaces the
+// relays section in order and that the encoded bytes round-trip with the other
+// keys kept.
+func TestDocumentSetRelaysReplacesSection(t *testing.T) {
+	doc, err := parseConfigFile([]byte("broker:\n  public: true\nrelays:\n  old:\n    address: old.example.net:17444\n    api_key: " + testRelayKey("old") + "\n"))
+	if err != nil {
+		t.Fatalf("parseConfigFile() error = %v", err)
+	}
+	entries := []RelayEntry{
+		{Name: "z", Address: "z.example.net:443", APIKey: testRelayKey("z"), Register: true},
+		{Name: "a", Address: "a.example.net:17445", APIKey: testRelayKey("a"), TrustSelfSigned: true},
+	}
+	doc.setRelays(entries)
+	data, err := doc.bytes()
+	if err != nil {
+		t.Fatalf("bytes() error = %v", err)
+	}
+	back, err := parseConfigFile(data)
+	if err != nil {
+		t.Fatalf("parseConfigFile(encoded) error = %v", err)
+	}
+	if !relaysEqual(back.relays, entries) {
+		t.Errorf("encoded relays = %+v, want %+v", back.relays, entries)
+	}
+	if v, ok := back.values["broker.public"]; !ok || !v.Bool {
+		t.Errorf("encoded broker.public = %+v, %v; want true", v, ok)
+	}
+}
