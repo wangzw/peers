@@ -19,6 +19,14 @@ type ConfigSource interface {
 	AccountLockCandidates() []string
 	// Load loads the configuration for the given mode.
 	Load(mode config.Mode, listenOverride string) error
+	// LoadEmbedded loads an embedded Broker's configuration.
+	LoadEmbedded(o config.EmbeddedOptions) error
+	// FlushAudit writes every open audit merge window at once and leaves the
+	// audit log open; the embedded Broker's Stop calls it as its first step.
+	FlushAudit()
+	// BrokerDataDirs returns the data directories of the system Broker and of
+	// the calling account's user Broker, without Load.
+	BrokerDataDirs() (system, user string, err error)
 	// Close releases the configuration singleton. It is idempotent.
 	Close()
 	// Paths returns the paths derived by Load; it returns the zero value
@@ -82,6 +90,14 @@ func (packageConfig) AccountLockCandidates() []string { return config.AccountLoc
 
 func (packageConfig) Load(mode config.Mode, listenOverride string) error {
 	return config.Load(mode, listenOverride)
+}
+
+func (packageConfig) LoadEmbedded(o config.EmbeddedOptions) error { return config.LoadEmbedded(o) }
+
+func (packageConfig) FlushAudit() { config.FlushAudit() }
+
+func (packageConfig) BrokerDataDirs() (system, user string, err error) {
+	return config.BrokerDataDirs()
 }
 
 func (packageConfig) Close() { config.Close() }

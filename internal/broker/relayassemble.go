@@ -102,6 +102,11 @@ func (a *relayAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 		sink = asm.Pairing
 	}
 
+	entrySource := relayclient.EntryFromConfigFile
+	if deps.Embedded {
+		entrySource = relayclient.EntryFromStartupOption
+	}
+
 	client, err := a.newClient(relayclient.Options{
 		Identity:     identity,
 		Settings:     relaySettings{cfg: cfg, timings: asm.Link.Settings()},
@@ -109,6 +114,7 @@ func (a *relayAssembler) Assemble(_ context.Context, cfg ConfigSource, deps *Dep
 		OnRegistered: asm.Link.KickRelay,
 		Logger:       deps.Logger,
 		Version:      deps.Version,
+		EntrySource:  entrySource,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("relay client: %w", err)

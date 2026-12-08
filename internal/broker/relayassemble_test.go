@@ -229,6 +229,9 @@ func TestRelayAssemblerOptions(t *testing.T) {
 	if got.Version != deps.Version {
 		t.Fatalf("Options.Version = %q, want deps.Version %q", got.Version, deps.Version)
 	}
+	if got.EntrySource != relayclient.EntryFromConfigFile {
+		t.Fatalf("Options.EntrySource = %v, want EntryFromConfigFile", got.EntrySource)
+	}
 
 	if fps := cfg.fingerprintCalls(); len(fps) != 1 || fps[0] != wantFingerprint {
 		t.Fatalf("SetLocalFingerprint calls = %x, want one call with %x", fps, wantFingerprint)
@@ -289,6 +292,38 @@ func TestRelayAssemblerOptions(t *testing.T) {
 
 	if out := logs.String(); strings.Contains(out, "k1") || strings.Contains(out, "k2") {
 		t.Fatalf("a log record carries a relay API key: %q", out)
+	}
+}
+
+// TestRelayAssemblerEntrySourceEmbedded checks that an embedded Broker's relay
+// client is built with EntryFromStartupOption even when the entries came from
+// its persistence directory rather than --relay options (R19).
+func TestRelayAssemblerEntrySourceEmbedded(t *testing.T) {
+	cfg, deps, _, asm := relayAssemblerFixture(t)
+	deps.Embedded = true
+	persistDir := t.TempDir()
+	if err := cfg.LoadEmbedded(config.EmbeddedOptions{PersistDir: persistDir, Logger: deps.Logger}); err != nil {
+		t.Fatalf("LoadEmbedded: %v", err)
+	}
+	cfg.setRelays([]config.RelayEntry{{
+		Name:     "home",
+		Address:  "relay.example.net:17444",
+		APIKey:   "k1",
+		Register: true,
+	}})
+
+	a := newRelayAssembler()
+	a.identity = fakeRelayIdentity{fp: [32]byte{1}}
+	var got relayclient.Options
+	a.newClient = func(opts relayclient.Options) (*relayclient.Client, error) {
+		got = opts
+		return relayclient.New(opts)
+	}
+	if _, err := a.Assemble(context.Background(), cfg, deps, asm); err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	if got.EntrySource != relayclient.EntryFromStartupOption {
+		t.Fatalf("Options.EntrySource = %v, want EntryFromStartupOption", got.EntrySource)
 	}
 }
 

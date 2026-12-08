@@ -56,15 +56,20 @@ func TestHelloSameVersion(t *testing.T) {
 // TestHelloReportsLevel checks that Hello names the form the Broker runs in.
 func TestHelloReportsLevel(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		system bool
-		want   localpb.ServiceLevel
+		name     string
+		system   bool
+		embedded bool
+		want     localpb.ServiceLevel
 	}{
-		{"user", false, localpb.ServiceLevel_SERVICE_LEVEL_USER},
-		{"system", true, localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM},
+		{"user", false, false, localpb.ServiceLevel_SERVICE_LEVEL_USER},
+		{"system", true, false, localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM},
+		{"embedded", false, true, localpb.ServiceLevel_SERVICE_LEVEL_EMBEDDED},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tb := newTestBroker(t, func(d *Deps) { d.System = tc.system })
+			tb := newTestBroker(t, func(d *Deps) {
+				d.System = tc.system
+				d.Embedded = tc.embedded
+			})
 
 			resp, err := callTestHello(t, tb.client, localpb.ProtocolVersion)
 			if err != nil {

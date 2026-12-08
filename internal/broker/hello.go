@@ -12,11 +12,14 @@ import (
 // version_mismatch, marks the connection rejected so every later call except
 // Hello fails, logs the mismatch and keeps the connection open.
 func (b *Broker) Hello(ctx context.Context, req *localpb.HelloRequest) (*localpb.HelloResponse, error) {
-	return answerHello(ctx, b.deps.LocalProtocolVersion, req.GetProtocolVersion(), helloLevel(b.deps.System), b.log)
+	return answerHello(ctx, b.deps.LocalProtocolVersion, req.GetProtocolVersion(), helloLevel(b.deps.System, b.deps.Embedded), b.log)
 }
 
 // helloLevel names the level a Broker of the given form reports in Hello.
-func helloLevel(system bool) localpb.ServiceLevel {
+func helloLevel(system, embedded bool) localpb.ServiceLevel {
+	if embedded {
+		return localpb.ServiceLevel_SERVICE_LEVEL_EMBEDDED
+	}
 	if system {
 		return localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM
 	}

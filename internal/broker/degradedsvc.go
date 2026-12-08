@@ -153,7 +153,7 @@ func (s *degradedService) Hello(ctx context.Context, req *localpb.HelloRequest) 
 	if v == 0 {
 		v = localpb.ProtocolVersion
 	}
-	return answerHello(ctx, v, req.GetProtocolVersion(), helloLevel(s.system), s.log)
+	return answerHello(ctx, v, req.GetProtocolVersion(), helloLevel(s.system, false), s.log)
 }
 
 func (s *degradedService) Status(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {

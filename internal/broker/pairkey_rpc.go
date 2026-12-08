@@ -55,7 +55,7 @@ func (b *Broker) CreatePairingKey(ctx context.Context, req *localpb.CreatePairin
 		if errors.Is(err, pairing.ErrInvalidLifetime) {
 			return nil, toStatus(invalidLifetimeError(chosen))
 		}
-		return nil, toStatus(pairingKeyError(err))
+		return nil, toStatus(pairingKeyError(err, b.deps.Embedded))
 	}
 
 	b.deps.Config.Audit(pairingKeyCreatedEvent(actor, expires))

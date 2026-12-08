@@ -323,7 +323,7 @@ func TestConnectErrorPairingReasonWinsWithoutRelayError(t *testing.T) {
 // nor holds a relay registration returns invalid_argument with the refusal
 // text naming both, and a store failure returns internal.
 func TestPairingKeyErrorNotListening(t *testing.T) {
-	got := pairingKeyError(pairing.ErrNotListening)
+	got := pairingKeyError(pairing.ErrNotListening, false)
 	if got == nil {
 		t.Fatal("pairingKeyError(ErrNotListening) = nil")
 	}
@@ -340,7 +340,7 @@ func TestPairingKeyErrorNotListening(t *testing.T) {
 		}
 	}
 
-	got = pairingKeyError(fmt.Errorf("write key: %w", pairing.ErrStore))
+	got = pairingKeyError(fmt.Errorf("write key: %w", pairing.ErrStore), false)
 	if got == nil {
 		t.Fatal("pairingKeyError(ErrStore) = nil")
 	}
@@ -349,6 +349,22 @@ func TestPairingKeyErrorNotListening(t *testing.T) {
 	}
 	if !strings.Contains(got.Message, "creating a pairing key failed") {
 		t.Errorf("Message = %q, want it to name the operation", got.Message)
+	}
+}
+
+// TestPairingKeyErrorNotListeningEmbedded checks that an embedded Broker's
+// refusal names the missing relay registration alone.
+func TestPairingKeyErrorNotListeningEmbedded(t *testing.T) {
+	got := pairingKeyError(pairing.ErrNotListening, true)
+	if got == nil {
+		t.Fatal("pairingKeyError(ErrNotListening, true) = nil")
+	}
+	if got.Code != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Errorf("Code = %v, want invalid_argument", got.Code)
+	}
+	want := "this embedded Broker holds no relay registration, so the other Broker cannot reach it"
+	if got.Message != want {
+		t.Errorf("Message = %q, want %q", got.Message, want)
 	}
 }
 

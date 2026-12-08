@@ -22,3 +22,14 @@ func TestConfigSourceRelaysMatchConfig(t *testing.T) {
 		t.Fatalf("PackageConfig().Relays() = %v, want config.Relays() %v", got, want)
 	}
 }
+
+// TestConfigSourceBrokerDataDirsMatchConfig checks that PackageConfig forwards
+// BrokerDataDirs to the config package.
+func TestConfigSourceBrokerDataDirsMatchConfig(t *testing.T) {
+	gotSystem, gotUser, gotErr := PackageConfig().BrokerDataDirs()
+	wantSystem, wantUser, wantErr := config.BrokerDataDirs()
+	if gotSystem != wantSystem || gotUser != wantUser || (gotErr == nil) != (wantErr == nil) {
+		t.Fatalf("PackageConfig().BrokerDataDirs() = (%q, %q, %v), want config's (%q, %q, %v)",
+			gotSystem, gotUser, gotErr, wantSystem, wantUser, wantErr)
+	}
+}

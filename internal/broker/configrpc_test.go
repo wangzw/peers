@@ -332,6 +332,71 @@ func TestSetConfigListenOverridden(t *testing.T) {
 	}
 }
 
+// TestSetConfigEmbeddedFixedKeys checks that an embedded Broker refuses each
+// fixed key with invalid_argument and config's exact text.
+func TestSetConfigEmbeddedFixedKeys(t *testing.T) {
+	ctx := auditCallerContext(uint32(os.Geteuid()), "alice")
+	cases := []struct {
+		key   string
+		value config.Value
+		text  string
+	}{
+		{"broker.listen", config.Value{Kind: config.KindString}, "127.0.0.1:17443"},
+		{"broker.advertise", config.Value{Kind: config.KindString}, "127.0.0.1:17443"},
+		{"broker.advertise_extra", config.Value{Kind: config.KindStringList}, "[]"},
+		{"broker.local_socket_group", config.Value{Kind: config.KindString}, "peers"},
+		{"broker.local_socket_mode", config.Value{Kind: config.KindString}, "0660"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.key, func(t *testing.T) {
+			tb := newTestBroker(t, func(d *Deps) { d.Embedded = true })
+			tb.cfg.values[tc.key] = tc.value
+			tb.cfg.setErr = fmt.Errorf("%w; %s cannot be set", config.ErrEmbeddedFixed, tc.key)
+
+			_, err := tb.b.SetConfig(ctx, &localpb.SetConfigRequest{Key: tc.key, Value: tc.text})
+			detail := errorDetailOf(t, err)
+			if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+				t.Errorf("code = %v, want INVALID_ARGUMENT", detail.GetCode())
+			}
+			want := config.ErrEmbeddedFixed.Error() + "; " + tc.key + " cannot be set"
+			if got := detail.GetMessage(); got != want {
+				t.Errorf("message = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestSetConfigEmbeddedKeepsConfigRefusals checks that on an embedded Broker
+// config's own descriptions for relay entry keys and the static pairing key
+// reach the client unchanged.
+func TestSetConfigEmbeddedKeepsConfigRefusals(t *testing.T) {
+	ctx := auditCallerContext(uint32(os.Geteuid()), "alice")
+	const relayText = "relay entries of an embedded Broker are set only by the --relay options of the session's MCP server configuration; change them there and restart the session"
+
+	relay := newTestBroker(t, func(d *Deps) { d.Embedded = true })
+	relay.cfg.setErr = relayReadOnlyError{text: relayText}
+	_, err := relay.b.SetConfig(ctx, &localpb.SetConfigRequest{Key: "relays.home.register", Value: "true"})
+	detail := errorDetailOf(t, err)
+	if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Errorf("relays.* code = %v, want INVALID_ARGUMENT", detail.GetCode())
+	}
+	if got := detail.GetMessage(); got != relayText {
+		t.Errorf("relays.* message = %q, want config's refusal %q", got, relayText)
+	}
+
+	secret := newTestBroker(t, func(d *Deps) { d.Embedded = true })
+	secret.cfg.secretKeys["pairing.static_key"] = true
+	secret.cfg.values["pairing.static_key"] = config.Value{Kind: config.KindSecret, String: "K1"}
+	_, err = secret.b.SetConfig(ctx, &localpb.SetConfigRequest{Key: "pairing.static_key", Value: "K2"})
+	detail = errorDetailOf(t, err)
+	if detail.GetCode() != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Errorf("pairing.static_key code = %v, want INVALID_ARGUMENT", detail.GetCode())
+	}
+	if !strings.Contains(detail.GetMessage(), "can only be set in the configuration file") {
+		t.Errorf("pairing.static_key message = %q, want config's refusal", detail.GetMessage())
+	}
+}
+
 // TestSetConfigListenUnavailable checks that a value the validator refuses as
 // unavailable is invalid-argument.
 func TestSetConfigListenUnavailable(t *testing.T) {

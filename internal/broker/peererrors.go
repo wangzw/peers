@@ -114,8 +114,12 @@ func invalidLifetimeError(d time.Duration) *Error {
 		"invalid lifetime %s: want %s", d, localpb.PairingKeyLifetimeRule)
 }
 
-func pairingKeyError(err error) *Error {
+func pairingKeyError(err error, embedded bool) *Error {
 	if errors.Is(err, pairing.ErrNotListening) {
+		if embedded {
+			return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+				"this embedded Broker holds no relay registration, so the other Broker cannot reach it")
+		}
 		return Errorf(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 			"this Broker neither listens (broker.listen is empty) nor holds a relay registration, so the other Broker cannot reach it")
 	}

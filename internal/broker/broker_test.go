@@ -434,6 +434,12 @@ type fakeConfig struct {
 	parseErr     error
 	readAuditErr error
 	closeCount   int
+
+	embeddedLoads []config.EmbeddedOptions
+	sourceCalls   []string
+	dataDirSystem string
+	dataDirUser   string
+	dataDirErr    error
 }
 
 var _ ConfigSource = (*fakeConfig)(nil)
@@ -481,6 +487,38 @@ func (f *fakeConfig) LoadCalls() []fakeLoadCall {
 	return append([]fakeLoadCall(nil), f.loads...)
 }
 
+func (f *fakeConfig) LoadEmbedded(o config.EmbeddedOptions) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.embeddedLoads = append(f.embeddedLoads, o)
+	f.sourceCalls = append(f.sourceCalls, "LoadEmbedded")
+	return f.loadErr
+}
+
+func (f *fakeConfig) embeddedLoadCalls() []config.EmbeddedOptions {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]config.EmbeddedOptions(nil), f.embeddedLoads...)
+}
+
+func (f *fakeConfig) FlushAudit() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sourceCalls = append(f.sourceCalls, "FlushAudit")
+}
+
+func (f *fakeConfig) BrokerDataDirs() (system, user string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.dataDirSystem, f.dataDirUser, f.dataDirErr
+}
+
+func (f *fakeConfig) sourceCallOrder() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.sourceCalls...)
+}
+
 func (f *fakeConfig) CloseCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -509,6 +547,7 @@ func (f *fakeConfig) Close() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.closeCount++
+	f.sourceCalls = append(f.sourceCalls, "Close")
 }
 
 func (f *fakeConfig) Paths() config.PathSet {

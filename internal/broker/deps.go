@@ -153,6 +153,11 @@ type Deps struct {
 	// user id.
 	System bool
 
+	// Embedded is true for an embedded Broker inside its MCP server's process.
+	// It reports the embedded service level and marks its relay entries as
+	// startup options.
+	Embedded bool
+
 	// Version is the version this process reports, without a leading v. It is
 	// empty in tests that do not care; UpdateStatus returns it and the
 	// periodic update check runs only when it is a formal release.

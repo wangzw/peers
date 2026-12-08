@@ -67,6 +67,16 @@ func (c *wireConfig) Get(key string) (config.Value, error) {
 	return c.fakeConfig.Get(key)
 }
 
+func (c *wireConfig) LoadEmbedded(o config.EmbeddedOptions) error {
+	return c.fakeConfig.LoadEmbedded(o)
+}
+
+func (c *wireConfig) FlushAudit() { c.fakeConfig.FlushAudit() }
+
+func (c *wireConfig) BrokerDataDirs() (system, user string, err error) {
+	return c.fakeConfig.BrokerDataDirs()
+}
+
 func (c *wireConfig) setValue(key string, v config.Value) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

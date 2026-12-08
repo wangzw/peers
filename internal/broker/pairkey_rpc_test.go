@@ -110,6 +110,23 @@ func TestCreatePairingKeyNotListening(t *testing.T) {
 	}
 }
 
+// TestCreatePairingKeyEmbeddedNoRelay checks that an embedded Broker without a
+// relay registration refuses with invalid_argument and the embedded text.
+func TestCreatePairingKeyEmbeddedNoRelay(t *testing.T) {
+	p := newKeyPairing("", time.Time{}, nil, pairing.ErrNotListening)
+	tb := newTestBroker(t, withPeers(p, &fakePeerLinks{}), func(d *Deps) { d.Embedded = true })
+
+	_, err := callCreatePairingKey(t, tb, &localpb.CreatePairingKeyRequest{})
+	detail := wantErrorDetail(t, err, localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT)
+	want := "this embedded Broker holds no relay registration, so the other Broker cannot reach it"
+	if got := detail.GetMessage(); got != want {
+		t.Errorf("message = %q, want %q", got, want)
+	}
+	if evs := auditsOf(tb.cfg, config.EventPairingKeyCreated); len(evs) != 0 {
+		t.Fatalf("audit events = %d, want none for a failed key creation", len(evs))
+	}
+}
+
 // TestCreatePairingKeyOnlyOneTimeKey checks that the handler asks pairing for
 // exactly one one-time key.
 func TestCreatePairingKeyOnlyOneTimeKey(t *testing.T) {

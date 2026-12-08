@@ -117,6 +117,7 @@ func configErrorCode(err error) localpb.ErrorCode {
 		errors.Is(err, config.ErrListenOverridden),
 		errors.Is(err, config.ErrInvalidValue),
 		errors.Is(err, config.ErrInvalidCombination),
+		errors.Is(err, config.ErrEmbeddedFixed),
 		errors.Is(err, config.ErrTooManyAddresses),
 		errors.Is(err, config.ErrTooManyRelayAddresses),
 		errors.Is(err, config.ErrUnknownRelay),
