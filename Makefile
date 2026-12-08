@@ -114,9 +114,10 @@ RELEASE_NOTES_VERSION ?= v0.9.0
 
 # Packages that hold a reference-page test, found from the tree so a new
 # reference page needs no edit here. A package is included when one of its test
-# files is named reference_page_test.go. scripts/release-check checks this list
-# against every package that defines a TestReferencePage test.
-REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.TestGoFiles}} {{.XTestGoFiles}}' ./... | awk '/reference_page_test\.go/ {print $$1}')
+# files defines a function whose name begins with TestReferencePage, whatever
+# the file is called. scripts/release-check checks this list against every
+# package that defines a TestReferencePage test.
+REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.Dir}}' ./... | while read -r pkg dir; do if grep -l '^func TestReferencePage' "$$dir"/*_test.go >/dev/null 2>&1; then echo "$$pkg"; fi; done)
 
 # govulncheck version for the vulncheck target, the latest release when the
 # target was added.
