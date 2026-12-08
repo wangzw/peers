@@ -81,6 +81,11 @@ type Server struct {
 
 	sessions *sessions
 
+	// warningsMu orders the warning changes against their events. It is held
+	// across the sink call so that a clear cannot be emitted before the raise
+	// it answers.
+	warningsMu sync.Mutex
+
 	// registry state, guarded by ledger.mu
 	nonces           map[string]*nonceEntry
 	refusalWindows   map[string]*refusalWindow
@@ -611,8 +616,11 @@ func (s *Server) endAcceptedDial(d *dial) {
 }
 
 // syncWarnings raises and clears the warnings the engine derives from its own
-// state.
+// state. One call runs at a time, so a change and its event cannot be split by
+// a concurrent call that derives the next change in between.
 func (s *Server) syncWarnings() {
+	s.warningsMu.Lock()
+	defer s.warningsMu.Unlock()
 	cfg := s.config()
 	current := map[string]string{}
 	if message := connectionCapsWarning(cfg); message != "" {

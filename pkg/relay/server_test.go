@@ -3247,6 +3247,102 @@ func TestWarningsRaisedAndCleared(t *testing.T) {
 	}
 }
 
+// gatedWarningSink holds the first connection_caps raise until released, so a
+// test can order another warning change against an event still being emitted.
+type gatedWarningSink struct {
+	mu       sync.Mutex
+	events   []Event
+	entered  chan struct{}
+	release  chan struct{}
+	heldOnce sync.Once
+}
+
+func (s *gatedWarningSink) Event(event Event) {
+	if raised, ok := event.(WarningRaised); ok && raised.Code == "connection_caps" {
+		s.heldOnce.Do(func() {
+			close(s.entered)
+			<-s.release
+		})
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.events = append(s.events, event)
+}
+
+func (s *gatedWarningSink) recorded() []Event {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]Event(nil), s.events...)
+}
+
+// TestReconfigureWaitsForEarlierWarningEvent checks that a Reconfigure whose
+// change clears a warning does not return while an earlier warning event is
+// still being emitted, and that the raise is recorded before its clear.
+func TestReconfigureWaitsForEarlierWarningEvent(t *testing.T) {
+	users := newMemUsers()
+	users.add(keyHash(routingKey), KeyInfo{User: "alice", KeyID: "abcd1234", State: KeyValid})
+	sink := &gatedWarningSink{entered: make(chan struct{}), release: make(chan struct{})}
+	var key [32]byte
+	key[0] = 1
+	srv, err := New(validConfig(), Deps{
+		Users:        users,
+		Limits:       fixedLimits{limits: DefaultLimits()},
+		Events:       sink,
+		DialerTagKey: key,
+		Clock:        newFakeClock(time.Date(2026, 12, 6, 10, 0, 0, 0, time.UTC)),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	bad := validConfig()
+	bad.MaxRelayedConnections = 2000
+	raised := make(chan error, 1)
+	go func() { raised <- srv.Reconfigure(bad) }()
+	<-sink.entered
+
+	good := validConfig()
+	cleared := make(chan error, 1)
+	go func() { cleared <- srv.Reconfigure(good) }()
+	returnedEarly := false
+	select {
+	case err := <-cleared:
+		if err != nil {
+			t.Fatalf("Reconfigure off: %v", err)
+		}
+		returnedEarly = true
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(sink.release)
+	if err := <-raised; err != nil {
+		t.Fatalf("Reconfigure on: %v", err)
+	}
+	if returnedEarly {
+		t.Fatalf("Reconfigure returned while the earlier warning event was still being emitted")
+	}
+	if err := <-cleared; err != nil {
+		t.Fatalf("Reconfigure off: %v", err)
+	}
+
+	var order []string
+	for _, event := range sink.recorded() {
+		switch e := event.(type) {
+		case WarningRaised:
+			if e.Code == "connection_caps" {
+				order = append(order, "raised")
+			}
+		case WarningCleared:
+			if e.Code == "connection_caps" {
+				order = append(order, "cleared")
+			}
+		}
+	}
+	if len(order) != 2 || order[0] != "raised" || order[1] != "cleared" {
+		t.Fatalf("connection_caps events = %v, want [raised cleared]", order)
+	}
+}
+
 func TestReconfigureApplies(t *testing.T) {
 	srv, _, _, _, _ := newRoutingServer(t)
 	changed := validConfig()

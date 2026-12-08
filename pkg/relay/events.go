@@ -7,7 +7,9 @@ import (
 
 // EventSink receives the events the engine reports about finished objects and
 // usage. Event is called from several goroutines; an implementation is safe
-// for concurrent use and returns without blocking for long. A nil EventSink
+// for concurrent use, returns without blocking for long, and does not call
+// back into the engine: a warning event is delivered while the warnings mutex
+// is held, so calling Reconfigure from it would deadlock. A nil EventSink
 // drops every event.
 type EventSink interface {
 	Event(Event)
