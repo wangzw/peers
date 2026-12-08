@@ -80,6 +80,9 @@ type Peer struct {
 	// AddressListRefused reports that the latest advertised address list the
 	// peer sent was refused whole. It is kept in memory only.
 	AddressListRefused bool
+	// Ephemeral reports an entry committed from the other side's ephemeral
+	// declaration; such an entry is kept only in memory.
+	Ephemeral bool
 }
 
 // Sentinel errors. Callers match them with errors.Is.

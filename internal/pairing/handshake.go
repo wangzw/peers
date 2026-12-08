@@ -154,7 +154,7 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 	}
 
 	proof := initiatorProof([]byte(key), ni, nr, p.identity.fingerprint(), acceptorFP)
-	confirm := &pairingpb.PairConfirm{Proof: proof, InitiatorAlias: ownAlias}
+	confirm := &pairingpb.PairConfirm{Proof: proof, InitiatorAlias: ownAlias, Ephemeral: p.settings.Ephemeral()}
 	if err := sendMessage(runCtx, conn, kindPairConfirm, confirm); err != nil {
 		return Peer{}, p.initiatorFrameError(conn, parent, runCtx, err)
 	}
@@ -172,7 +172,7 @@ func (p *Pairing) runInitiator(runCtx, parent context.Context, conn PairConn, ke
 	}
 
 	advertised := advertisedFromPB(challenge.GetAdvertisedAddresses())
-	entry := p.dialerEntry(acceptorFP, acceptorPub, challenge.GetResponderAlias(), dialAddr, advertised)
+	entry := p.dialerEntry(acceptorFP, acceptorPub, challenge.GetResponderAlias(), dialAddr, advertised, challenge.GetEphemeral())
 	replaced, err := p.peers.put(entry)
 	if err != nil {
 		return closeAndFail(conn, err)
@@ -327,6 +327,7 @@ func (p *Pairing) Accept(conn PairConn) error {
 		ResponderAlias:      ownAlias,
 		AdvertisedAddresses: advertisedToPB(advertised),
 		Proof:               responderProof([]byte(match.key), ni, nr, p.identity.fingerprint(), initiatorFP),
+		Ephemeral:           p.settings.Ephemeral(),
 	}
 	if err := sendMessage(ctx, conn, kindPairChallenge, challenge); err != nil {
 		return p.acceptFrameError(conn, ctx, initiatorFP, "", err)
@@ -372,6 +373,7 @@ func (p *Pairing) Accept(conn PairConn) error {
 		alias:       initiatorAlias,
 		role:        RoleAcceptor,
 		pairedAt:    p.clock.Now(),
+		ephemeral:   confirm.GetEphemeral(),
 	}
 
 	if err := sendMessage(ctx, conn, kindPairDone, &pairingpb.PairDone{}); err != nil {
@@ -398,7 +400,7 @@ func (p *Pairing) Accept(conn PairConn) error {
 	}
 
 	committedAt := p.clock.Now()
-	auditPairingSucceeded(p.settings, committedAt, initiatorFP, peerAlias)
+	auditPairingSucceeded(p.settings, committedAt, initiatorFP, peerAlias, pending.ephemeral)
 	return nil
 }
 
@@ -487,8 +489,8 @@ func displayAliasFor(fp Fingerprint, alias string) string {
 }
 
 // dialerEntry builds the committed entry for an initiator, refusing the acceptor's
-// list whole when it is over a cap.
-func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, dialAddr string, advertised []config.AdvertisedAddr) peerEntry {
+// list whole when it is over a cap. ephemeral is the acceptor's declaration.
+func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, dialAddr string, advertised []config.AdvertisedAddr, ephemeral bool) peerEntry {
 	entry := peerEntry{
 		fingerprint:   fp,
 		publicKey:     append([]byte(nil), pub...),
@@ -496,6 +498,7 @@ func (p *Pairing) dialerEntry(fp Fingerprint, pub []byte, alias, dialAddr string
 		role:          RoleDialer,
 		pairedAt:      p.clock.Now(),
 		lastConnected: dialAddr,
+		ephemeral:     ephemeral,
 	}
 	if prior, ok := p.peers.get(fp); ok {
 		entry.card = append([]config.AdvertisedAddr(nil), prior.card...)

@@ -154,6 +154,29 @@ func TestConfigSettingsEmptyDataDir(t *testing.T) {
 	}
 }
 
+// TestConfigSettingsEphemeralFollowsPathSet checks that Ephemeral reports the
+// PathSet's InMemory flag, which is the declaration this Broker sends in the
+// handshake.
+func TestConfigSettingsEphemeralFollowsPathSet(t *testing.T) {
+	cases := []struct {
+		name string
+		path config.PathSet
+		want bool
+	}{
+		{name: "persisted", path: config.PathSet{DataDir: "/var/lib/test-peers"}, want: false},
+		{name: "in memory", path: config.PathSet{InMemory: true}, want: true},
+		{name: "unset", path: config.PathSet{}, want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := configSettings{paths: func() config.PathSet { return tc.path }}
+			if got := s.Ephemeral(); got != tc.want {
+				t.Errorf("Ephemeral() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestConfigSettingsKindChecks checks that a value of the wrong kind is rejected
 // with an error.
 func TestConfigSettingsKindChecks(t *testing.T) {

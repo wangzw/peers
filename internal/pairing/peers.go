@@ -44,6 +44,10 @@ type peerEntry struct {
 	// refused is memory only: it is not written to peers.json, and a change of the
 	// mark alone writes nothing.
 	refused bool
+	// ephemeral reports an entry committed from the other side's ephemeral
+	// declaration. It is memory only: an ephemeral entry is not written to
+	// peers.json.
+	ephemeral bool
 }
 
 func (e *peerEntry) clone() peerEntry {
@@ -66,7 +70,8 @@ func sameEntry(a, b *peerEntry) bool {
 		slices.Equal(a.acceptor, b.acceptor) &&
 		slices.Equal(a.card, b.card) &&
 		a.pairingAddr == b.pairingAddr &&
-		a.lastConnected == b.lastConnected
+		a.lastConnected == b.lastConnected &&
+		a.ephemeral == b.ephemeral
 }
 
 // clonePeerMap returns a shallow copy of the table map; entries are shared, so
@@ -87,6 +92,7 @@ func (e *peerEntry) toPeer() Peer {
 		Role:               e.role,
 		PairedAt:           e.pairedAt,
 		AddressListRefused: e.refused,
+		Ephemeral:          e.ephemeral,
 	}
 	if e.role == RoleDialer {
 		p.Candidates = mergeCandidateList(e)

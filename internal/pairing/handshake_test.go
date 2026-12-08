@@ -36,6 +36,7 @@ type hsSettings struct {
 	listen         string
 	staticKey      string
 	staticKeyCalls int
+	ephemeral      bool
 	maxFailures    int
 	maxAttempts    int
 	audits         []config.Event
@@ -83,6 +84,17 @@ func (s *hsSettings) MaxAttemptsPerMinute() (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.maxAttempts, nil
+}
+func (s *hsSettings) Ephemeral() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ephemeral
+}
+
+func (s *hsSettings) setEphemeral(v bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ephemeral = v
 }
 func (s *hsSettings) Advertised() ([]config.AdvertisedAddr, error) {
 	s.mu.Lock()
@@ -299,13 +311,15 @@ func (c *hsConn) Close() error {
 
 type hsRecordingConn struct {
 	PairConn
-	mu    sync.Mutex
-	kinds []uint32
+	mu     sync.Mutex
+	kinds  []uint32
+	frames []hsFrame
 }
 
 func (r *hsRecordingConn) Send(ctx context.Context, kind uint32, payload []byte) error {
 	r.mu.Lock()
 	r.kinds = append(r.kinds, kind)
+	r.frames = append(r.frames, hsFrame{kind: kind, payload: append([]byte(nil), payload...)})
 	r.mu.Unlock()
 	return r.PairConn.Send(ctx, kind, payload)
 }
@@ -314,6 +328,18 @@ func (r *hsRecordingConn) sentKinds() []uint32 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return append([]uint32(nil), r.kinds...)
+}
+
+// sentFrame returns the first frame the connection sent with the given kind.
+func (r *hsRecordingConn) sentFrame(kind uint32) (hsFrame, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, f := range r.frames {
+		if f.kind == kind {
+			return f, true
+		}
+	}
+	return hsFrame{}, false
 }
 
 type hsTransport struct {
@@ -537,6 +563,237 @@ func TestPairingFrameOrderAndKinds(t *testing.T) {
 	if !initP.IsPeer(accP.identity.fingerprint()) {
 		t.Fatal("initiator did not commit the acceptor")
 	}
+}
+
+// hsPairRecording pairs initP with accP over fresh connections, recording every
+// frame each side sends, and returns the initiator's connected peer and the two
+// recording connections. Both sides must be configured so that a full handshake
+// succeeds.
+func hsPairRecording(t *testing.T, initP, accP *Pairing, initTr *hsTransport) (Peer, *hsRecordingConn, *hsRecordingConn) {
+	t.Helper()
+	aConn, bConn := hsConnPairFor(initP.identity.fingerprint(), initP.identity.publicKey(), accP.identity.fingerprint(), accP.identity.publicKey())
+	recA := &hsRecordingConn{PairConn: aConn}
+	recB := &hsRecordingConn{PairConn: bConn}
+	initTr.raw = aConn
+	initTr.runConn = recA
+	initTr.beforeRun = nil
+	initTr.afterRun = func(ctx context.Context, raw PairConn) error { return hsSendHello(raw) }
+
+	acceptErr := make(chan error, 1)
+	go func() { acceptErr <- accP.Accept(recB) }()
+
+	peer, _, err := initP.Connect(context.Background(), "127.0.0.1:17443", "STATIC-KEY")
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	if err := awaitAccept(acceptErr); err != nil {
+		t.Fatalf("Accept: %v", err)
+	}
+	return peer, recA, recB
+}
+
+// TestHandshakeEphemeralDeclarationCommitted checks, across all four combinations
+// of the two sides' declarations, that each side commits an entry whose Ephemeral
+// flag is the other side's declaration, that the two frames carry the sender's
+// declaration, and that the acceptor's pairing_succeeded record marks an
+// ephemeral peer.
+func TestHandshakeEphemeralDeclarationCommitted(t *testing.T) {
+	for _, initEph := range []bool{false, true} {
+		for _, accEph := range []bool{false, true} {
+			t.Run(fmt.Sprintf("initiator=%t/acceptor=%t", initEph, accEph), func(t *testing.T) {
+				clk := newHSClock()
+				initS := newHSSettings(t)
+				initS.alias = "alpha"
+				initS.ephemeral = initEph
+				accS := newHSSettings(t)
+				accS.alias = "beta"
+				accS.staticKey = "STATIC-KEY"
+				accS.ephemeral = accEph
+				initTr := &hsTransport{}
+				initP := hsNewPairing(t, initS, initTr, clk)
+				accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+				peer, recA, recB := hsPairRecording(t, initP, accP, initTr)
+
+				if peer.Ephemeral != accEph {
+					t.Errorf("connected peer Ephemeral = %t, want the acceptor's declaration %t", peer.Ephemeral, accEph)
+				}
+				if got := initP.Peers(); len(got) != 1 || got[0].Ephemeral != accEph {
+					t.Errorf("initiator entry = %+v, want one ephemeral=%t entry", got, accEph)
+				}
+				if got := accP.Peers(); len(got) != 1 || got[0].Ephemeral != initEph {
+					t.Errorf("acceptor entry = %+v, want one ephemeral=%t entry", got, initEph)
+				}
+
+				challengeFrame, ok := recB.sentFrame(kindPairChallenge)
+				if !ok {
+					t.Fatal("acceptor sent no PairChallenge")
+				}
+				var challenge pairingpb.PairChallenge
+				if err := proto.Unmarshal(challengeFrame.payload, &challenge); err != nil {
+					t.Fatalf("decode PairChallenge: %v", err)
+				}
+				if challenge.GetEphemeral() != accEph {
+					t.Errorf("PairChallenge ephemeral = %t, want %t", challenge.GetEphemeral(), accEph)
+				}
+				if got := hsHasField(challengeFrame.payload, 5); got != accEph {
+					t.Errorf("PairChallenge carries field 5 = %t, want %t", got, accEph)
+				}
+
+				confirmFrame, ok := recA.sentFrame(kindPairConfirm)
+				if !ok {
+					t.Fatal("initiator sent no PairConfirm")
+				}
+				var confirm pairingpb.PairConfirm
+				if err := proto.Unmarshal(confirmFrame.payload, &confirm); err != nil {
+					t.Fatalf("decode PairConfirm: %v", err)
+				}
+				if confirm.GetEphemeral() != initEph {
+					t.Errorf("PairConfirm ephemeral = %t, want %t", confirm.GetEphemeral(), initEph)
+				}
+				if got := hsHasField(confirmFrame.payload, 3); got != initEph {
+					t.Errorf("PairConfirm carries field 3 = %t, want %t", got, initEph)
+				}
+
+				wantDetail := ""
+				if initEph {
+					wantDetail = auditDetailEphemeral
+				}
+				var detail string
+				var found bool
+				for _, e := range accS.recorded() {
+					if e.Event == config.EventPairingSucceeded {
+						detail = e.Detail
+						found = true
+					}
+				}
+				if !found {
+					t.Fatal("acceptor wrote no pairing_succeeded record")
+				}
+				if detail != wantDetail {
+					t.Errorf("acceptor pairing_succeeded Detail = %q, want %q", detail, wantDetail)
+				}
+			})
+		}
+	}
+}
+
+// TestHandshakeAbsentEphemeralField checks that a frame without the declaration,
+// as a 0.9.0 peer sends, commits a non-ephemeral entry on the side that reads it.
+func TestHandshakeAbsentEphemeralField(t *testing.T) {
+	t.Run("initiator reads a challenge without the field", func(t *testing.T) {
+		clk := newHSClock()
+		initS := newHSSettings(t)
+		initS.alias = "alpha"
+		initS.ephemeral = true
+		tr := &hsTransport{}
+		initP := hsNewPairing(t, initS, tr, clk)
+		initFP := initP.identity.fingerprint()
+		responderFP, responderPub := hsKey(t)
+		aConn, bConn := hsConnPairFor(initFP, initP.identity.publicKey(), responderFP, responderPub)
+		tr.raw = aConn
+		tr.afterRun = func(ctx context.Context, raw PairConn) error { return hsSendHello(raw) }
+		recB := &hsRecordingConn{PairConn: bConn}
+		responder := scriptedAcceptor(recB, responderFP, initFP, "beta", nil, "STATIC-KEY", true)
+
+		peer, _, err := connectBounded(t, initP)
+		if err != nil {
+			t.Fatalf("Connect: %v", err)
+		}
+		if err := awaitError(responder); err != nil {
+			t.Fatalf("scripted acceptor: %v", err)
+		}
+		if peer.Ephemeral {
+			t.Fatal("the initiator committed an ephemeral peer from a challenge without the field")
+		}
+		if got := initP.Peers(); len(got) != 1 || got[0].Ephemeral {
+			t.Fatalf("initiator entry = %+v, want one non-ephemeral entry", got)
+		}
+
+		frame, ok := recB.sentFrame(kindPairChallenge)
+		if !ok {
+			t.Fatal("the scripted acceptor sent no PairChallenge")
+		}
+		if hsHasField(frame.payload, 5) {
+			t.Fatalf("a zero declaration was encoded on the wire: %x", frame.payload)
+		}
+	})
+
+	t.Run("acceptor reads a confirm without the field", func(t *testing.T) {
+		clk := newHSClock()
+		accS := newHSSettings(t)
+		accS.alias = "beta"
+		accS.staticKey = "STATIC-KEY"
+		accS.ephemeral = true
+		accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+		// A 0.9.0 initiator omits the field; encoding the zero value carries
+		// none, so a handshake that completes without it commits non-ephemeral.
+		zero, err := proto.Marshal(&pairingpb.PairConfirm{Proof: make([]byte, proofLength), InitiatorAlias: "alpha"})
+		if err != nil {
+			t.Fatalf("marshal PairConfirm: %v", err)
+		}
+		if hsHasField(zero, 3) {
+			t.Fatalf("a zero declaration was encoded on the wire: %x", zero)
+		}
+
+		initiatorFP, initiatorPub := hsKey(t)
+		aConn, bConn := hsConnPairFor(initiatorFP, initiatorPub, accP.identity.fingerprint(), accP.identity.publicKey())
+		if err := hsCompleteAsInitiator(t, accP, aConn, bConn, initiatorFP, "alpha", "STATIC-KEY"); err != nil {
+			t.Fatalf("Accept: %v", err)
+		}
+		if got := accP.Peers(); len(got) != 1 || got[0].Ephemeral {
+			t.Fatalf("acceptor entry = %+v, want one non-ephemeral entry", got)
+		}
+	})
+}
+
+// TestHandshakeEphemeralFlagReplacedOnRepair checks that pairing again with the
+// same fingerprint replaces the entry's ephemeral flag in both directions.
+func TestHandshakeEphemeralFlagReplacedOnRepair(t *testing.T) {
+	clk := newHSClock()
+	initS := newHSSettings(t)
+	initS.alias = "alpha"
+	accS := newHSSettings(t)
+	accS.alias = "beta"
+	accS.staticKey = "STATIC-KEY"
+	initTr := &hsTransport{}
+	initP := hsNewPairing(t, initS, initTr, clk)
+	accP := hsNewPairing(t, accS, &hsTransport{}, clk)
+
+	pair := func() {
+		t.Helper()
+		if _, _, ce, ae := hsPair(t, initP, accP, initTr, "STATIC-KEY", func(ctx context.Context, raw PairConn) error {
+			return hsSendHello(raw)
+		}); ce != nil || ae != nil {
+			t.Fatalf("pairing: Connect=%v Accept=%v", ce, ae)
+		}
+	}
+	assertFlags := func(initWant, accWant bool) {
+		t.Helper()
+		if got := initP.Peers(); len(got) != 1 || got[0].Ephemeral != initWant {
+			t.Fatalf("initiator entry = %+v, want Ephemeral %t", got, initWant)
+		}
+		if got := accP.Peers(); len(got) != 1 || got[0].Ephemeral != accWant {
+			t.Fatalf("acceptor entry = %+v, want Ephemeral %t", got, accWant)
+		}
+	}
+
+	pair()
+	assertFlags(false, false)
+
+	accS.setEphemeral(true)
+	pair()
+	assertFlags(true, false)
+
+	initS.setEphemeral(true)
+	pair()
+	assertFlags(true, true)
+
+	accS.setEphemeral(false)
+	initS.setEphemeral(false)
+	pair()
+	assertFlags(false, false)
 }
 
 // TestAcceptCommitsOnlyAfterHandoffFrame checks that the acceptor commits only

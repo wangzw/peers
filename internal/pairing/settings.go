@@ -20,6 +20,9 @@ type settings interface {
 	StaticKey() string
 	MaxFailures() (int, error)
 	MaxAttemptsPerMinute() (int, error)
+	// Ephemeral reports that this Broker declares itself ephemeral: it keeps
+	// its records in memory.
+	Ephemeral() bool
 	Audit(config.Event)
 }
 
@@ -117,6 +120,12 @@ func (s configSettings) MaxFailures() (int, error) {
 
 func (s configSettings) MaxAttemptsPerMinute() (int, error) {
 	return s.intValue("pairing.max_attempts_per_minute")
+}
+
+// Ephemeral is true when the configuration keeps records in memory, which is
+// the declaration this Broker sends in the handshake.
+func (s configSettings) Ephemeral() bool {
+	return s.pathSet().InMemory
 }
 
 func (s configSettings) Audit(e config.Event) {

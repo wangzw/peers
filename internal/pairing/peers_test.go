@@ -79,6 +79,7 @@ func (s *peerTestSettings) ListenAddress() (string, error)     { return "0.0.0.0
 func (s *peerTestSettings) StaticKey() string                  { return "" }
 func (s *peerTestSettings) MaxFailures() (int, error)          { return 5, nil }
 func (s *peerTestSettings) MaxAttemptsPerMinute() (int, error) { return 10, nil }
+func (s *peerTestSettings) Ephemeral() bool                    { return false }
 func (s *peerTestSettings) Advertised() ([]config.AdvertisedAddr, error) {
 	return nil, nil
 }
@@ -160,6 +161,31 @@ func mustPut(t *testing.T, table *peerTable, e peerEntry) bool {
 		t.Fatalf("put %s: %v", fingerprintHex(e.fingerprint), err)
 	}
 	return replaced
+}
+
+// TestPeerEntryEphemeralInMemory checks that the entry's ephemeral flag is
+// carried into the exported Peer and that two entries differing only in the flag
+// are not considered the same.
+func TestPeerEntryEphemeralInMemory(t *testing.T) {
+	table, _, _ := newPeerTestTable(t)
+	fp, pub := peerTestKey(t)
+	entry := peerTestEntry(fp, pub, "hostA", RoleDialer)
+	entry.ephemeral = true
+	mustPut(t, table, entry)
+
+	peers := table.snapshot()
+	if len(peers) != 1 {
+		t.Fatalf("snapshot has %d peers, want 1", len(peers))
+	}
+	if !peers[0].Ephemeral {
+		t.Fatal("Peer.Ephemeral = false, want true from the entry")
+	}
+
+	other := entry
+	other.ephemeral = false
+	if sameEntry(&entry, &other) {
+		t.Fatal("sameEntry treats two entries differing only in the ephemeral flag as equal")
+	}
 }
 
 // TestREQBrokerPairing017_PeersSurviveReopen checks that role, reported alias,

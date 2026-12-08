@@ -21,10 +21,16 @@ const (
 
 	// The fixed detail of a refused advertised address list.
 	auditDetailAddressListRefused = "advertised address list exceeds 8 direct or 4 relay items"
+	// The fixed detail of a pairing whose peer declared itself ephemeral.
+	auditDetailEphemeral = "ephemeral"
 )
 
-func auditPairingSucceeded(s settings, now time.Time, fp Fingerprint, alias string) {
-	s.Audit(newPairingAuditEvent(config.EventPairingSucceeded, now, fp, alias, "", ""))
+func auditPairingSucceeded(s settings, now time.Time, fp Fingerprint, alias string, ephemeral bool) {
+	detail := ""
+	if ephemeral {
+		detail = auditDetailEphemeral
+	}
+	s.Audit(newPairingAuditEvent(config.EventPairingSucceeded, now, fp, alias, detail, ""))
 }
 
 func auditPairingFailed(s settings, now time.Time, fp Fingerprint, alias, reason, mergeKey string) {

@@ -21,6 +21,7 @@ func (s *auditTestSettings) ListenAddress() (string, error)               { retu
 func (s *auditTestSettings) StaticKey() string                            { return "" }
 func (s *auditTestSettings) MaxFailures() (int, error)                    { return 5, nil }
 func (s *auditTestSettings) MaxAttemptsPerMinute() (int, error)           { return 10, nil }
+func (s *auditTestSettings) Ephemeral() bool                              { return false }
 func (s *auditTestSettings) Audit(e config.Event)                         { s.events = append(s.events, e) }
 
 func auditTestFingerprint(fill byte) Fingerprint {
@@ -38,7 +39,7 @@ func TestAuditPairingSucceeded(t *testing.T) {
 	fp := auditTestFingerprint(0xab)
 	s := &auditTestSettings{}
 
-	auditPairingSucceeded(s, now, fp, "hostB-1")
+	auditPairingSucceeded(s, now, fp, "hostB-1", false)
 
 	if len(s.events) != 1 {
 		t.Fatalf("recorded %d events, want 1", len(s.events))
@@ -64,6 +65,42 @@ func TestAuditPairingSucceeded(t *testing.T) {
 	}
 	if e.Peer.Alias != "hostB-1" {
 		t.Errorf("Peer.Alias = %q, want hostB-1", e.Peer.Alias)
+	}
+}
+
+// TestAuditPairingSucceededEphemeralDetail checks that a pairing_succeeded record
+// carries the detail "ephemeral" exactly when the peer declared itself
+// ephemeral.
+func TestAuditPairingSucceededEphemeralDetail(t *testing.T) {
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	fp := auditTestFingerprint(0xcd)
+
+	cases := []struct {
+		name      string
+		ephemeral bool
+		want      string
+	}{
+		{name: "declared", ephemeral: true, want: "ephemeral"},
+		{name: "not declared", ephemeral: false, want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &auditTestSettings{}
+			auditPairingSucceeded(s, now, fp, "hostB", tc.ephemeral)
+			if len(s.events) != 1 {
+				t.Fatalf("recorded %d events, want 1", len(s.events))
+			}
+			e := s.events[0]
+			if e.Event != config.EventPairingSucceeded {
+				t.Errorf("Event = %q, want %q", e.Event, config.EventPairingSucceeded)
+			}
+			if e.Detail != tc.want {
+				t.Errorf("Detail = %q, want %q", e.Detail, tc.want)
+			}
+			if e.Peer == nil || e.Peer.Alias != "hostB" {
+				t.Errorf("Peer = %+v, want the peer reference with alias hostB", e.Peer)
+			}
+		})
 	}
 }
 
