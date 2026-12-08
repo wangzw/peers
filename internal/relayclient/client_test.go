@@ -509,17 +509,41 @@ func TestTLSHandshakeBounded(t *testing.T) {
 }
 
 // TestLiveProbeKeepsStreamRunning checks that a held live-phase probe leaves
-// keepalives and silence detection running.
+// keepalives and silence detection running. Both the silence deadline and the
+// wait before the client's next attempt run on the client clock, so the test
+// advances a fake clock rather than waiting the three heartbeat intervals out in
+// real time, and does not advance it after the loss, so the client cannot
+// re-register before the test has seen the loss. The keepalive cadence runs on a
+// real ticker, so the real waits below only bound how long the test waits for a
+// keepalive that ticker makes due, not a correctness margin.
 func TestLiveProbeKeepsStreamRunning(t *testing.T) {
+	const heartbeat = 5 * time.Second
+	silent := 3 * heartbeat
 	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
-		HeartbeatInterval:   5 * time.Second,
+		HeartbeatInterval:   heartbeat,
 		RegistrationTimeout: 10 * time.Second,
 	}})
-	identity := relaytest.NewIdentity(t)
+	clk := newFakeClock()
 	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
-	c := clientWithRoots(t, entry, identity, r.RootCAs(), 2*time.Second, nil)
-	c.Start()
-	waitFor(t, 6*time.Second, "registered", func() bool { return stateOf(c) == Registered })
+	c := newTestClientWithClock(t, r, entry, relaytest.NewIdentity(t), nil, clk)
+	registerOnce(t, c)
+
+	// Stall the stream before the probe is held, so no heartbeat can move the
+	// silence deadline once the fake clock moves. Wait one real keepalive interval
+	// first: it proves the registration live and lets any heartbeat already
+	// written reach the client, so the last stream event sits at the clock's start.
+	r.StallRegistrations()
+	beforeDrain := countPath(r, "POST", "/v2/registrations/")
+	waitFor(t, 2*heartbeat, "a keepalive after the stall", func() bool {
+		return countPath(r, "POST", "/v2/registrations/") > beforeDrain
+	})
+
+	// The silence deadline is three heartbeats after the last event; the held
+	// probe's timeout is 15 s after the probe starts. Move the fake clock one
+	// heartbeat past the last event before the probe starts, so the two deadlines
+	// fall at different fake times and the silence deadline stays one heartbeat
+	// short of the probe's timeout.
+	clk.Advance(heartbeat)
 
 	release := r.HoldNextAnswer("/v2/me")
 	t.Cleanup(release)
@@ -530,13 +554,17 @@ func TestLiveProbeKeepsStreamRunning(t *testing.T) {
 
 	// Keepalives keep flowing while the probe answer is held.
 	beforeKeepalive := countPath(r, "POST", "/v2/registrations/")
-	waitFor(t, 7*time.Second, "a keepalive while the probe is held", func() bool {
+	waitFor(t, 2*heartbeat, "a keepalive while the probe is held", func() bool {
 		return countPath(r, "POST", "/v2/registrations/") > beforeKeepalive
 	})
 
-	// Silence detection still fires while the probe answer is held.
-	r.StallRegistrations()
-	waitFor(t, 20*time.Second, "the registration loss while the probe is held", func() bool {
+	// Advance the rest of the way to the silence deadline, which with the one
+	// heartbeat head start is now one heartbeat short of the probe's timeout, so
+	// the loss is declared while the probe answer is still held. The wait before
+	// the next attempt is on the same fake clock, so the client cannot re-register
+	// until the clock moves again and the lost state stays observable.
+	clk.Advance(silent - heartbeat + time.Second)
+	waitFor(t, 5*time.Second, "the registration loss while the probe is held", func() bool {
 		return stateOf(c) != Registered
 	})
 	release()
