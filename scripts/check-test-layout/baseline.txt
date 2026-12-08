@@ -23,12 +23,6 @@ internal/relayclient/round2_test.go
 internal/relayclient/selfsigned_test.go
 internal/relayclient/sentences_test.go
 internal/relayclient/transport_purpose_test.go
-internal/testkit/relaytest/acceptance_test.go
-internal/testkit/relaytest/limit_update_test.go
-internal/testkit/relaytest/oneshot_stream_test.go
-internal/testkit/relaytest/oneshot_test.go
-internal/testkit/relaytest/proto_test.go
-internal/testkit/relaytest/splice_test.go
 pkg/relay/body_limit_test.go
 pkg/relay/control_conn_test.go
 pkg/relay/control_plane_behaviours_test.go
