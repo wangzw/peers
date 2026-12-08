@@ -2,6 +2,7 @@ package node
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -243,6 +244,41 @@ func TestAgentChat(t *testing.T) {
 	}
 	if _, err := agent.ChatLines("missing"); err == nil {
 		t.Fatal("an unknown chat identifier was accepted")
+	}
+}
+
+// TestChatWaitDrainsTerminalOutput runs a command whose last line arrives while
+// the terminal reader is still copying the line before it, and checks that Wait
+// returns the whole output. The reader delay stands in for a loaded machine
+// that deschedules the reader while the command exits.
+func TestChatWaitDrainsTerminalOutput(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("pseudo-terminals are only available on Linux")
+	}
+	script := writeChatScript(t, "printf 'ready\\n'; sleep 0.1; printf 'got:secret\\n'; exit 3\n")
+	env := chatTestEnv(t)
+	cmd := exec.Command(script)
+	cmd.Env = env.Build(nil)
+	cmd.Dir = env.Home
+	cmd.SysProcAttr = &syscall.SysProcAttr{}
+	proc, err := startChatCmd(cmd, true, 300*time.Millisecond)
+	if err != nil {
+		t.Fatalf("starting the stand-in on a terminal: %v", err)
+	}
+	defer proc.Kill()
+
+	code, _, err := proc.Wait(10 * time.Second)
+	if err != nil {
+		t.Fatalf("waiting for the exit: %v", err)
+	}
+	if code != 3 {
+		t.Fatalf("exit code = %d, want 3", code)
+	}
+	output := strings.Join(proc.Lines(), "\n")
+	for _, want := range []string{"ready", "got:secret"} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("Lines() = %q, want it to contain %q", output, want)
+		}
 	}
 }
 

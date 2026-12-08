@@ -62,6 +62,10 @@ type ChatProc struct {
 	waitErr    error
 	exit       int
 
+	// readerDelay delays the terminal reader before it records each line. Tests
+	// set it so a command can exit while the reader still lags behind its output.
+	readerDelay time.Duration
+
 	mu       sync.Mutex
 	reaped   bool
 	cursor   int
@@ -97,16 +101,23 @@ func StartChat(env BaseEnv, command ChatCommand, spec ChatSpec) (*ChatProc, erro
 // caller's SysProcAttr, so a command built with an account credential keeps it.
 // The caller closes the returned process with Kill when the test ends.
 func StartChatCmd(cmd *exec.Cmd, terminal bool) (*ChatProc, error) {
+	return startChatCmd(cmd, terminal, 0)
+}
+
+// startChatCmd is StartChatCmd with a delay for the terminal reader, which only
+// tests set.
+func startChatCmd(cmd *exec.Cmd, terminal bool, readerDelay time.Duration) (*ChatProc, error) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	setDeathSignal(cmd.SysProcAttr)
 
 	c := &ChatProc{
-		sink:       newChatLines(),
-		stderr:     &chatStderr{},
-		done:       make(chan struct{}),
-		readerDone: make(chan struct{}),
+		sink:        newChatLines(),
+		stderr:      &chatStderr{},
+		done:        make(chan struct{}),
+		readerDone:  make(chan struct{}),
+		readerDelay: readerDelay,
 	}
 	cmd.Stderr = c.stderr
 
@@ -320,14 +331,17 @@ func (c *ChatProc) Kill() {
 func (c *ChatProc) reap() {
 	c.waitErr = c.cmd.Wait()
 	if c.master != nil {
-		c.termMu.Lock()
-		c.termClosed = true
-		_ = c.master.Close()
-		c.termMu.Unlock()
+		// Let the reader consume every byte the command wrote before it exited.
+		// Closing the master first would discard whatever the reader had not
+		// yet taken.
 		select {
 		case <-c.readerDone:
 		case <-time.After(chatReaderBound):
 		}
+		c.termMu.Lock()
+		c.termClosed = true
+		_ = c.master.Close()
+		c.termMu.Unlock()
 	}
 	c.mu.Lock()
 	c.reaped = true
@@ -342,6 +356,9 @@ func (c *ChatProc) readTerminal(reader io.Reader) {
 	for {
 		line, err := input.ReadString('\n')
 		if len(line) > 0 {
+			if c.readerDelay > 0 {
+				time.Sleep(c.readerDelay)
+			}
 			_, _ = c.sink.Write([]byte(line))
 		}
 		if err != nil {
