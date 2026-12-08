@@ -1093,7 +1093,7 @@ func TestStatusWriterUsageDropsUnadoptedUsers(t *testing.T) {
 // condition and never quoting the file's content.
 func assertUsageRefused(t *testing.T, path, condition, content string) {
 	t.Helper()
-	_, err := ReadUsage(path)
+	_, err := ReadUsage(LevelUser, path)
 	assertUsageErrorRefused(t, path, err, condition, content)
 }
 
@@ -1123,7 +1123,7 @@ func TestReadUsage(t *testing.T) {
 	t.Run("reads a saved usage file", func(t *testing.T) {
 		dir := t.TempDir()
 		usageSaveSnapshot(t, dir, usageExpectedSample())
-		got, err := ReadUsage(filepath.Join(dir, usageName))
+		got, err := ReadUsage(LevelUser, filepath.Join(dir, usageName))
 		if err != nil {
 			t.Fatalf("ReadUsage: %v", err)
 		}
@@ -1147,7 +1147,7 @@ func TestReadUsage(t *testing.T) {
 	})
 
 	t.Run("missing file", func(t *testing.T) {
-		_, err := ReadUsage(filepath.Join(t.TempDir(), usageName))
+		_, err := ReadUsage(LevelUser, filepath.Join(t.TempDir(), usageName))
 		if !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("ReadUsage(missing) = %v, want fs.ErrNotExist", err)
 		}
@@ -1201,7 +1201,7 @@ func TestReadUsageRefusesUnsafeFiles(t *testing.T) {
 		}
 		done := make(chan error, 1)
 		go func() {
-			_, err := ReadUsage(path)
+			_, err := ReadUsage(LevelUser, path)
 			done <- err
 		}()
 		select {
@@ -1399,23 +1399,20 @@ func TestUsageForListing(t *testing.T) {
 	})
 }
 
-// TestUsageRecordOwner checks that a usage record in the system-level relay's
-// data directory must belong to the relay account, and one elsewhere to the
-// account reading it.
+// TestUsageRecordOwner checks that a system-level relay's usage file must
+// belong to the relay account wherever relay.data_dir places it, and a
+// user-level one to the account reading it, even at the system path.
 func TestUsageRecordOwner(t *testing.T) {
 	previousLookup := lookupRelayAccountRule
 	lookupRelayAccountRule = func() (uint32, uint32, error) { return 997, 998, nil }
 	t.Cleanup(func() { lookupRelayAccountRule = previousLookup })
 
 	user, _ := Account()
-	uid, text, err := usageRecordOwner("/var/lib/peers-relay/usage.json")
+	uid, text, err := usageRecordOwner(LevelSystem, "/srv/relay-data/usage.json")
 	if err != nil || uid != 997 || text != "the relay account "+user {
 		t.Errorf("usageRecordOwner(system) = (%d, %q, %v), want the relay account %s", uid, text, err, user)
 	}
-	if isSystemRelayDataPath("/home/alice/.peers/relay/usage.json") {
-		t.Error("a user-level usage file is treated as the system level")
-	}
-	uid, _, err = usageRecordOwner("/home/alice/.peers/relay/usage.json")
+	uid, _, err = usageRecordOwner(LevelUser, "/var/lib/peers-relay/usage.json")
 	if err != nil || uid != uint32(os.Geteuid()) {
 		t.Errorf("usageRecordOwner(user) = (%d, %v), want the reading account", uid, err)
 	}
@@ -1429,12 +1426,12 @@ func TestUsageRecordOwner(t *testing.T) {
 		fileOwner = asOwner(uint32(os.Geteuid()) + 1)
 		t.Cleanup(func() { fileOwner = previousOwner })
 		previous := usageRecordOwner
-		usageRecordOwner = func(string) (uint32, string, error) {
+		usageRecordOwner = func(Level, string) (uint32, string, error) {
 			return uint32(os.Geteuid()), "the relay account peers-relay", nil
 		}
 		t.Cleanup(func() { usageRecordOwner = previous })
 
-		_, err := readCheckedFile(path, "usage file", 1<<20)
+		_, err := readCheckedFile(LevelSystem, path, "usage file", 1<<20)
 		if err == nil || !strings.Contains(err.Error(), "the relay account peers-relay") {
 			t.Fatalf("readCheckedFile = %v, want a refusal naming the relay account", err)
 		}
@@ -1450,12 +1447,12 @@ func TestUsageRecordOwner(t *testing.T) {
 		fileOwner = asOwner(other)
 		t.Cleanup(func() { fileOwner = previousOwner })
 		previous := usageRecordOwner
-		usageRecordOwner = func(string) (uint32, string, error) {
+		usageRecordOwner = func(Level, string) (uint32, string, error) {
 			return other, "the relay account peers-relay", nil
 		}
 		t.Cleanup(func() { usageRecordOwner = previous })
 
-		if _, err := ReadUsage(path); err != nil {
+		if _, err := ReadUsage(LevelSystem, path); err != nil {
 			t.Fatalf("ReadUsage = %v, want the owner rule's account to read it", err)
 		}
 	})

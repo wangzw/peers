@@ -306,6 +306,18 @@ func dirSymlinkText(path string, r dirRule) string {
 	return fmt.Sprintf("%s is a symbolic link; the %s", path, fileNeedText(ruleOfDir(r), "a directory", 0o700))
 }
 
+// dataDirMissingText returns the refusal of a directory relay.data_dir names
+// that does not exist. The owner and group are those the level's rule requires,
+// the group spelled as ownerModeText spells it: by name when the rule names one,
+// and as the running account's group id otherwise.
+func dataDirMissingText(path string, r dirRule) string {
+	group := r.Group
+	if !r.HasGroup {
+		group = strconv.FormatUint(uint64(os.Getegid()), 10)
+	}
+	return fmt.Sprintf("%s does not exist; relay.data_dir names it, and the %s-level relay needs a directory there with owner %s, group %s and mode 0700", path, levelName(r.Level), r.User, group)
+}
+
 // aclText returns the refusal of a file whose access control list grants more
 // than its mode, with remedy naming the command that removes the list.
 func aclText(path string, r permsRule, need os.FileMode, gid uint32, remedy string) string {

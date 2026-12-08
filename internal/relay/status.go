@@ -301,11 +301,12 @@ func isSystemStatusPath(path string) bool {
 }
 
 // usageRecordOwner returns the account a usage record at path must belong to:
-// the relay account for a record in the system-level relay's data directory,
-// because the relay writes it as that account, and the account reading it
-// otherwise. Tests replace it.
-var usageRecordOwner = func(path string) (uint32, string, error) {
-	if isSystemRelayDataPath(path) {
+// the relay account for a system-level relay's usage file, because the relay
+// writes it as that account, and the account reading it at the user level. The
+// level decides it, because relay.data_dir can place a system-level usage file
+// outside /var/lib/peers-relay/. Tests replace it.
+var usageRecordOwner = func(level Level, path string) (uint32, string, error) {
+	if level == LevelSystem {
 		uid, _, err := lookupRelayAccountRule()
 		if err != nil {
 			return 0, "", err
@@ -315,12 +316,6 @@ var usageRecordOwner = func(path string) (uint32, string, error) {
 	}
 	euid := uint32(os.Geteuid())
 	return euid, fmt.Sprintf("the account reading it (%d)", euid), nil
-}
-
-// isSystemRelayDataPath reports whether path lies in a serving system-level
-// relay's data directory.
-func isSystemRelayDataPath(path string) bool {
-	return strings.HasPrefix(filepath.Clean(path), "/var/lib/peers-relay/")
 }
 
 // readStatusOwnedBy opens and decodes the record at path, requiring a regular
@@ -371,11 +366,12 @@ func ReadV1SystemStatus(path string) (Status, error) {
 // readCheckedFile reads a relay record file at path with the checks the status
 // record and the usage file share: no symbolic link is followed, the file is a
 // regular file of the required owner, granting group and others no write
-// permission and no larger than maxSize. kind names the file in a refusal,
-// which never quotes the content. A missing file returns an error for which
-// errors.Is(err, fs.ErrNotExist) holds.
-func readCheckedFile(path, kind string, maxSize int64) ([]byte, error) {
-	owner, ownerText, err := usageRecordOwner(path)
+// permission and no larger than maxSize. The level decides the required owner of
+// a usage file. kind names the file in a refusal, which never quotes the
+// content. A missing file returns an error for which errors.Is(err,
+// fs.ErrNotExist) holds.
+func readCheckedFile(level Level, path, kind string, maxSize int64) ([]byte, error) {
+	owner, ownerText, err := usageRecordOwner(level, path)
 	if err != nil {
 		return nil, err
 	}
@@ -411,13 +407,13 @@ func readCheckedFile(path, kind string, maxSize int64) ([]byte, error) {
 
 // ReadUsage reads the usage file at path. It opens the file without following
 // a symbolic link and accepts only a regular file owned by the account running
-// the command, or by the relay account for a file in the system data directory,
+// the command, or by the relay account for a system-level relay's usage file,
 // granting group and others no write permission and no larger than 16 MiB; a
 // refusal names the path and the condition and never quotes the file's content.
 // A missing file returns an error for which errors.Is(err, fs.ErrNotExist)
 // holds. The counters are the persisted ones, with the held counts zero.
-func ReadUsage(path string) (SavedUsage, error) {
-	data, err := readCheckedFile(path, "usage file", usageMaxSize)
+func ReadUsage(level Level, path string) (SavedUsage, error) {
+	data, err := readCheckedFile(level, path, "usage file", usageMaxSize)
 	if err != nil {
 		return SavedUsage{}, err
 	}
@@ -465,7 +461,7 @@ func UsageForListing(p Paths) UsageListing {
 	} else if set {
 		dir = named
 	}
-	saved, err := ReadUsage(filepath.Join(dir, usageName))
+	saved, err := ReadUsage(p.Level, filepath.Join(dir, usageName))
 	switch {
 	case err == nil:
 		return UsageListing{SavedAt: saved.SavedAt, Users: saved.Users}

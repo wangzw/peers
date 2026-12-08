@@ -301,7 +301,7 @@ func Run(ctx context.Context, opts Options) error {
 	uw := startUsersWatch(ctx, prog, opts.Paths, log)
 	waitVersionCheck := startVersionCheck(ctx, prog, st, opts.Version, log)
 	w := startConfigWatch(ctx, prog, opts.Paths, log, levelVar)
-	certDone := startCertificateCheck(ctx, prog, opts.Paths, log)
+	certDone := startCertificateCheck(ctx, prog, log)
 
 	if opts.onServer != nil {
 		opts.onServer(prog.server)
@@ -614,16 +614,8 @@ func checkPaths(fileRule fileRule, dirRule dirRule, paths Paths, namedDataDir bo
 	if namedDataDir {
 		// relay.data_dir names a directory the operator made; the relay never
 		// creates it, so a missing one stops the start with the fix.
-		if _, err := os.Stat(paths.DataDir); errors.Is(err, os.ErrNotExist) {
-			level := "user"
-			owner := "owner " + dirRule.User
-			if dirRule.Level == LevelSystem {
-				level = "system"
-				if dirRule.HasGroup {
-					owner += ", group " + dirRule.Group
-				}
-			}
-			return fmt.Errorf("%s does not exist; relay.data_dir names it, and the %s-level relay needs a directory there with %s and mode 0700", paths.DataDir, level, owner)
+		if _, err := os.Lstat(paths.DataDir); errors.Is(err, os.ErrNotExist) {
+			return errors.New(dataDirMissingText(paths.DataDir, dirRule))
 		}
 	} else if err := ensureDataDir(paths.DataDir); err != nil {
 		return err
@@ -812,7 +804,7 @@ func shutdownEngine(s *relayserver.Server) {
 // startCertificateCheck checks the self-signed certificate once a day and
 // presents a renewed pair on handshakes that start afterwards. Outside
 // self_signed mode it does nothing.
-func startCertificateCheck(ctx context.Context, prog *program, paths Paths, log *slog.Logger) func() {
+func startCertificateCheck(ctx context.Context, prog *program, log *slog.Logger) func() {
 	if prog.mode != relayserver.ModeSelfSigned {
 		return func() {}
 	}
@@ -827,9 +819,9 @@ func startCertificateCheck(ctx context.Context, prog *program, paths Paths, log 
 			case <-ctx.Done():
 				return
 			case <-ticker.C():
-				cert, notAfter, generated, err := loadOrCreateSelfSigned(paths.DataDir, host, certificateCheckNow())
+				cert, notAfter, generated, err := loadOrCreateSelfSigned(prog.dataDir, host, certificateCheckNow())
 				if err != nil {
-					log.Error("relay: cannot check the self-signed certificate", "path", filepath.Join(paths.DataDir, selfSignedDir), "error", err)
+					log.Error("relay: cannot check the self-signed certificate", "path", filepath.Join(prog.dataDir, selfSignedDir), "error", err)
 					continue
 				}
 				// The generated line comes before the pair in use changes, so a
