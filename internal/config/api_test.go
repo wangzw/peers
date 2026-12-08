@@ -558,3 +558,81 @@ func TestConfigLoadOnlyOnce(t *testing.T) {
 		t.Fatalf("second Load error = %v, want ErrAlreadyLoaded", err)
 	}
 }
+
+// TestErrEmbeddedFixedText checks the text of the sentinel a Set matches when
+// an embedded Broker holds the key fixed.
+func TestErrEmbeddedFixedText(t *testing.T) {
+	want := "an embedded Broker listens on no address and has no local socket"
+	if got := ErrEmbeddedFixed.Error(); got != want {
+		t.Fatalf("ErrEmbeddedFixed.Error() = %q, want %q", got, want)
+	}
+}
+
+// TestLoadEmbeddedModeFails checks that Load refuses ModeEmbedded with an error
+// naming the embedded mode and creates no path.
+func TestLoadEmbeddedModeFails(t *testing.T) {
+	t.Run("occupied runtime directory", func(t *testing.T) {
+		installCoreForTest(t, nil)
+		base := t.TempDir()
+		preferred := filepath.Join(base, "preferred")
+		mkdir(t, filepath.Join(base, "target"), 0o700)
+		symlink(t, filepath.Join(base, "target"), preferred)
+		missingBase := filepath.Join(base, "missing")
+		oldRoot, oldFallback := runtimeRoot, runtimeFallbackBase
+		runtimeRoot = func(int) string { return preferred }
+		runtimeFallbackBase = func(int) (string, error) { return missingBase, nil }
+		t.Cleanup(func() {
+			runtimeRoot = oldRoot
+			runtimeFallbackBase = oldFallback
+		})
+		if err := takeAccountInitErr(); err != nil {
+			t.Fatalf("a previous test left an account-init error: %v", err)
+		}
+
+		err := Load(ModeEmbedded, "")
+		if err == nil {
+			t.Fatal("Load(ModeEmbedded) = nil, want an error naming the embedded mode")
+		}
+		if !strings.Contains(err.Error(), "embedded") {
+			t.Fatalf("Load(ModeEmbedded) error = %q, want it to name the embedded mode", err)
+		}
+		if c := currentCore(); c != nil {
+			t.Fatal("Load published a core after refusing ModeEmbedded")
+		}
+	})
+
+	t.Run("creates no path", func(t *testing.T) {
+		installCoreForTest(t, nil)
+		base := t.TempDir()
+		runtimeDir := filepath.Join(base, "runtime")
+		home := filepath.Join(base, "home")
+		oldRoot := runtimeRoot
+		oldHome := homeDirSource
+		runtimeRoot = func(int) string { return runtimeDir }
+		homeDirSource = func() (string, error) { return home, nil }
+		t.Cleanup(func() {
+			runtimeRoot = oldRoot
+			homeDirSource = oldHome
+		})
+		if err := takeAccountInitErr(); err != nil {
+			t.Fatalf("a previous test left an account-init error: %v", err)
+		}
+
+		err := Load(ModeEmbedded, "")
+		if err == nil {
+			t.Fatal("Load(ModeEmbedded) = nil, want an error naming the embedded mode")
+		}
+		if !strings.Contains(err.Error(), "embedded") {
+			t.Fatalf("Load(ModeEmbedded) error = %q, want it to name the embedded mode", err)
+		}
+		if _, statErr := os.Stat(runtimeDir); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("Load(ModeEmbedded) created the runtime directory: stat error = %v", statErr)
+		}
+		if _, statErr := os.Stat(home); !errors.Is(statErr, os.ErrNotExist) {
+			t.Errorf("Load(ModeEmbedded) created the home directory: stat error = %v", statErr)
+		}
+		if c := currentCore(); c != nil {
+			t.Fatal("Load published a core after refusing ModeEmbedded")
+		}
+	})
+}

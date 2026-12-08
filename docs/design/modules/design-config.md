@@ -192,6 +192,16 @@ type KeepOwnerError struct {
 // form is defined once by relayproto.ValidAPIKey.
 func ValidRelayAPIKey(key string) bool
 
+// ValidRelayName reports whether name is a relay entry name, matching
+// [a-z0-9][a-z0-9-]{0,31}; the file parser, an embedded Broker's loader and
+// cmd/peers share this one grammar check.
+func ValidRelayName(name string) bool
+
+// RelayKeyVariable returns the environment variable that holds the API key of the
+// relay entry name: "PEERS_RELAY_API_KEY_" followed by name in upper case with "-"
+// replaced by "_".
+func RelayKeyVariable(name string) string
+
 // FilePath returns the configuration file a Broker of the mode uses for the
 // calling account, computed as Load computes PathSet.ConfigFile.
 func FilePath(mode Mode) (string, error)

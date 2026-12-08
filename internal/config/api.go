@@ -19,6 +19,9 @@ const (
 	ModeUser Mode = iota
 	// ModeSystem is a Broker serving every account on the host.
 	ModeSystem
+	// ModeEmbedded is an embedded Broker inside a peers mcp process; only
+	// LoadEmbedded loads it.
+	ModeEmbedded
 )
 
 // ValueKind is the type of a configuration value.
@@ -112,6 +115,20 @@ type RelayEntry struct {
 	// period, when the certificate does not verify against the public
 	// certificate authorities.
 	TrustSelfSigned bool
+}
+
+// EmbeddedOptions configures LoadEmbedded.
+type EmbeddedOptions struct {
+	// PersistDir is empty or an absolute path that broker has already created,
+	// checked and locked.
+	PersistDir string
+	// Relays are the session's --relay entries in option order, with their API
+	// keys. Address is as given on the command line; LoadEmbedded canonicalizes
+	// it. A non-empty Relays replaces the stored entries as a whole.
+	Relays []RelayEntry
+	// Logger receives every run-log line and, without PersistDir, every audit
+	// record of this instance; required.
+	Logger *slog.Logger
 }
 
 // PeerRef identifies a peer Broker.
@@ -209,6 +226,9 @@ type PathSet struct {
 	DataDir string
 	// AuditLog is the audit log's path.
 	AuditLog string
+	// InMemory reports an embedded Broker without a persistence directory:
+	// every path is empty and every record stays in memory.
+	InMemory bool
 }
 
 // RuntimeDirFallback describes the preferred runtime directory that another
@@ -252,6 +272,10 @@ var (
 	// only instead of exiting.
 	ErrDataUnavailable = errors.New("the data directory or audit log is unavailable")
 )
+
+// ErrEmbeddedFixed reports a Set of a key an embedded Broker holds at a fixed
+// empty value.
+var ErrEmbeddedFixed = errors.New("an embedded Broker listens on no address and has no local socket")
 
 // DataUnavailableError is a failed Load whose cause is the data directory or
 // the audit log. Every other startup check has passed, so a system Broker can

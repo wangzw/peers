@@ -29,6 +29,9 @@ func userHomeDir(src func() (string, error)) (string, error) {
 }
 
 func (c *core) resolvePaths() (PathSet, error) {
+	if c.mode == ModeEmbedded {
+		return PathSet{}, fmt.Errorf("deployment mode %d is the embedded mode, which only LoadEmbedded loads", c.mode)
+	}
 	euid := c.euid()
 	choice, err := chooseRuntimeDir(euid)
 	if err != nil {

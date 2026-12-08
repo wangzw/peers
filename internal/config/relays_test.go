@@ -1543,3 +1543,71 @@ func TestRelayParseTrustSelfSigned(t *testing.T) {
 		t.Fatalf("ParseValue(trust_self_signed, maybe) error = %v, want ErrInvalidValue", err)
 	}
 }
+
+// TestValidRelayName checks the relay entry name grammar at both ends of the
+// length bound and at each character rule.
+func TestValidRelayName(t *testing.T) {
+	valid := []string{
+		"a",
+		"0",
+		"z9",
+		"r1",
+		"ci-relay",
+		"a-b-c",
+		"a-",
+		"a--b",
+		"0123456789",
+		strings.Repeat("a", 32),
+	}
+	for _, name := range valid {
+		if !ValidRelayName(name) {
+			t.Errorf("ValidRelayName(%q) = false, want true", name)
+		}
+	}
+	invalid := []string{
+		"",
+		"-",
+		"-a",
+		strings.Repeat("a", 33),
+		"A",
+		"`",
+		"{",
+		"é",
+		"a_b",
+		"a b",
+		"a.b",
+	}
+	for _, name := range invalid {
+		if ValidRelayName(name) {
+			t.Errorf("ValidRelayName(%q) = true, want false", name)
+		}
+	}
+}
+
+// TestRelayKeyVariable checks the environment variable name of a relay entry's
+// API key and that distinct valid names never share one.
+func TestRelayKeyVariable(t *testing.T) {
+	cases := []struct {
+		name string
+		want string
+	}{
+		{"r1", "PEERS_RELAY_API_KEY_R1"},
+		{"ci-relay", "PEERS_RELAY_API_KEY_CI_RELAY"},
+		{strings.Repeat("a", 32), "PEERS_RELAY_API_KEY_" + strings.Repeat("A", 32)},
+	}
+	for _, tc := range cases {
+		if got := RelayKeyVariable(tc.name); got != tc.want {
+			t.Errorf("RelayKeyVariable(%q) = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+
+	names := []string{"r1", "ci-relay", "a-b", "a-b-c", "ab-c", "a-bc", "0", strings.Repeat("a", 32)}
+	seen := make(map[string]string, len(names))
+	for _, name := range names {
+		v := RelayKeyVariable(name)
+		if other, ok := seen[v]; ok {
+			t.Errorf("RelayKeyVariable(%q) and RelayKeyVariable(%q) both give %q", other, name, v)
+		}
+		seen[v] = name
+	}
+}

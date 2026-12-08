@@ -35,7 +35,7 @@ func parseRelayKey(key string) (name, field string, ok bool) {
 		return "", "", false
 	}
 	name, field = rest[:dot], rest[dot+1:]
-	if !validRelayName(name) || !isRelayField(field) {
+	if !ValidRelayName(name) || !isRelayField(field) {
 		return "", "", false
 	}
 	return name, field, true
@@ -64,8 +64,8 @@ func isRelayField(field string) bool {
 	return false
 }
 
-// validRelayName reports whether name matches [a-z0-9][a-z0-9-]{0,31}.
-func validRelayName(name string) bool {
+// ValidRelayName reports whether name matches [a-z0-9][a-z0-9-]{0,31}.
+func ValidRelayName(name string) bool {
 	if len(name) == 0 || len(name) > 32 {
 		return false
 	}
@@ -79,6 +79,13 @@ func validRelayName(name string) bool {
 		}
 	}
 	return true
+}
+
+// RelayKeyVariable returns the environment variable that holds the API key of
+// the relay entry name: "PEERS_RELAY_API_KEY_" + name in upper case with "-"
+// replaced by "_".
+func RelayKeyVariable(name string) string {
+	return "PEERS_RELAY_API_KEY_" + strings.ToUpper(strings.ReplaceAll(name, "-", "_"))
 }
 
 // relayFieldKind is the ValueKind of a relay field.
@@ -167,7 +174,7 @@ func parseRelaysSection(n *yaml.Node) ([]RelayEntry, []string, error) {
 			return nil, nil, wrapInvalid("relays", "entry names must be YAML scalars")
 		}
 		name := nameNode.Value
-		if !validRelayName(name) {
+		if !ValidRelayName(name) {
 			return nil, nil, wrapInvalid("relays."+name, "the entry name must match [a-z0-9][a-z0-9-]{0,31}")
 		}
 		entry, hasObsolete, err := parseRelayEntry(name, resolveAliasNode(n.Content[i+1]))
