@@ -3,6 +3,7 @@ package localpb
 import (
 	"testing"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
@@ -210,6 +211,88 @@ func TestRegistrationStreamDescriptor(t *testing.T) {
 		}
 		if got, want := Local_RegisterAgent_FullMethodName, "/internal.broker.localpb.Local/RegisterAgent"; got != want {
 			t.Errorf("full method name = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestServiceLevelEmbeddedAndBrokerInfoEphemeral checks the embedded service
+// level value and that BrokerInfo's ephemeral mark is a plain bool decoding as
+// false when the field is absent from the wire.
+func TestServiceLevelEmbeddedAndBrokerInfoEphemeral(t *testing.T) {
+	t.Run("service_level", func(t *testing.T) {
+		ed := File_internal_broker_localpb_local_proto.Enums().ByName("ServiceLevel")
+		if ed == nil {
+			t.Fatal("enum ServiceLevel not found")
+		}
+		want := []struct {
+			name   protoreflect.Name
+			number protoreflect.EnumNumber
+		}{
+			{"SERVICE_LEVEL_UNSPECIFIED", 0},
+			{"SERVICE_LEVEL_USER", 1},
+			{"SERVICE_LEVEL_SYSTEM", 2},
+			{"SERVICE_LEVEL_EMBEDDED", 3},
+		}
+		values := ed.Values()
+		if got := values.Len(); got != len(want) {
+			t.Fatalf("value count = %d, want %d", got, len(want))
+		}
+		for _, w := range want {
+			vd := values.ByName(w.name)
+			if vd == nil {
+				t.Errorf("enum value %s not found", w.name)
+				continue
+			}
+			if got := vd.Number(); got != w.number {
+				t.Errorf("%s number = %d, want %d", w.name, got, w.number)
+			}
+		}
+		if got, want := ServiceLevel_SERVICE_LEVEL_EMBEDDED, ServiceLevel(3); got != want {
+			t.Errorf("ServiceLevel_SERVICE_LEVEL_EMBEDDED = %d, want %d", got, want)
+		}
+	})
+
+	t.Run("broker_info_field", func(t *testing.T) {
+		fields := (&BrokerInfo{}).ProtoReflect().Descriptor().Fields()
+		fd := fields.ByNumber(13)
+		if fd == nil {
+			t.Fatal("BrokerInfo field 13 not found")
+		}
+		if got, want := fd.Name(), protoreflect.Name("ephemeral"); got != want {
+			t.Errorf("field 13 name = %s, want %s", got, want)
+		}
+		if got, want := fd.Kind(), protoreflect.BoolKind; got != want {
+			t.Errorf("field 13 kind = %s, want %s", got, want)
+		}
+		if got, want := fd.Number(), protoreflect.FieldNumber(13); got != want {
+			t.Errorf("field ephemeral number = %d, want %d", got, want)
+		}
+		if fd.HasPresence() {
+			t.Error("field 13 should not have presence")
+		}
+		if oneof := fd.ContainingOneof(); oneof != nil {
+			t.Errorf("field 13 belongs to oneof %s, want none", oneof.Name())
+		}
+		if got, want := fd.Cardinality(), protoreflect.Optional; got != want {
+			t.Errorf("field 13 cardinality = %s, want optional", got)
+		}
+		if fd.IsList() || fd.IsMap() {
+			t.Error("field 13 should not be repeated or a map")
+		}
+	})
+
+	t.Run("absent_decodes_false", func(t *testing.T) {
+		before := &BrokerInfo{Alias: "peer"}
+		encoded, err := proto.Marshal(before)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		var after BrokerInfo
+		if err := proto.Unmarshal(encoded, &after); err != nil {
+			t.Fatalf("Unmarshal: %v", err)
+		}
+		if after.GetEphemeral() {
+			t.Fatal("BrokerInfo without field 13 decoded with GetEphemeral() true")
 		}
 	})
 }

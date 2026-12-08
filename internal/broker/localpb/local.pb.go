@@ -30,6 +30,7 @@ const (
 	ServiceLevel_SERVICE_LEVEL_UNSPECIFIED ServiceLevel = 0 // answered by a Broker of an earlier release
 	ServiceLevel_SERVICE_LEVEL_USER        ServiceLevel = 1
 	ServiceLevel_SERVICE_LEVEL_SYSTEM      ServiceLevel = 2
+	ServiceLevel_SERVICE_LEVEL_EMBEDDED    ServiceLevel = 3 // an embedded Broker; seen only inside its own MCP server process
 )
 
 // Enum value maps for ServiceLevel.
@@ -38,11 +39,13 @@ var (
 		0: "SERVICE_LEVEL_UNSPECIFIED",
 		1: "SERVICE_LEVEL_USER",
 		2: "SERVICE_LEVEL_SYSTEM",
+		3: "SERVICE_LEVEL_EMBEDDED",
 	}
 	ServiceLevel_value = map[string]int32{
 		"SERVICE_LEVEL_UNSPECIFIED": 0,
 		"SERVICE_LEVEL_USER":        1,
 		"SERVICE_LEVEL_SYSTEM":      2,
+		"SERVICE_LEVEL_EMBEDDED":    3,
 	}
 )
 
@@ -2812,6 +2815,7 @@ type BrokerInfo struct {
 	// reachability_since is the time the reconnecting or unreachable state
 	// began; unset for connected.
 	ReachabilitySince *timestamppb.Timestamp `protobuf:"bytes,12,opt,name=reachability_since,json=reachabilitySince,proto3" json:"reachability_since,omitempty"`
+	Ephemeral         bool                   `protobuf:"varint,13,opt,name=ephemeral,proto3" json:"ephemeral,omitempty"` // true only for a peer that declared itself ephemeral
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -2928,6 +2932,13 @@ func (x *BrokerInfo) GetReachabilitySince() *timestamppb.Timestamp {
 		return x.ReachabilitySince
 	}
 	return nil
+}
+
+func (x *BrokerInfo) GetEphemeral() bool {
+	if x != nil {
+		return x.Ephemeral
+	}
+	return false
 }
 
 // RelayInfo is one configured relay's state, as the relay client reports it.
@@ -5046,7 +5057,7 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x06relays\x18\x03 \x03(\v2\".internal.broker.localpb.RelayInfoR\x06relays\"p\n" +
 	"\x10LocalBrokerState\x12\x18\n" +
 	"\aoffline\x18\x01 \x01(\bR\aoffline\x12B\n" +
-	"\bdegraded\x18\x02 \x01(\v2&.internal.broker.localpb.DegradedStateR\bdegraded\"\x99\x05\n" +
+	"\bdegraded\x18\x02 \x01(\v2&.internal.broker.localpb.DegradedStateR\bdegraded\"\xb7\x05\n" +
 	"\n" +
 	"BrokerInfo\x12\x14\n" +
 	"\x05alias\x18\x01 \x01(\tR\x05alias\x12 \n" +
@@ -5062,7 +5073,8 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\rrelay_address\x18\n" +
 	" \x01(\tR\frelayAddress\x12M\n" +
 	"\freachability\x18\v \x01(\x0e2).internal.broker.localpb.PeerReachabilityR\freachability\x12I\n" +
-	"\x12reachability_since\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\x11reachabilitySince\"\xd4\x03\n" +
+	"\x12reachability_since\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\x11reachabilitySince\x12\x1c\n" +
+	"\tephemeral\x18\r \x01(\bR\tephemeral\"\xd4\x03\n" +
 	"\tRelayInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x129\n" +
@@ -5211,11 +5223,12 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\frelay_reason\x18\x04 \x01(\x0e2+.internal.broker.localpb.RelayFailureReasonR\vrelayReason\";\n" +
 	"\x11AdvertisedAddress\x12\x12\n" +
 	"\x04kind\x18\x01 \x01(\tR\x04kind\x12\x12\n" +
-	"\x04addr\x18\x02 \x01(\tR\x04addr*_\n" +
+	"\x04addr\x18\x02 \x01(\tR\x04addr*{\n" +
 	"\fServiceLevel\x12\x1d\n" +
 	"\x19SERVICE_LEVEL_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12SERVICE_LEVEL_USER\x10\x01\x12\x18\n" +
-	"\x14SERVICE_LEVEL_SYSTEM\x10\x02*\x95\x01\n" +
+	"\x14SERVICE_LEVEL_SYSTEM\x10\x02\x12\x1a\n" +
+	"\x16SERVICE_LEVEL_EMBEDDED\x10\x03*\x95\x01\n" +
 	"\x0fDeliveryOutcome\x12 \n" +
 	"\x1cDELIVERY_OUTCOME_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19DELIVERY_OUTCOME_ACCEPTED\x10\x01\x12!\n" +

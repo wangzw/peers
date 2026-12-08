@@ -44,6 +44,7 @@ enum ServiceLevel {
   SERVICE_LEVEL_UNSPECIFIED = 0; // answered by a Broker of an earlier release
   SERVICE_LEVEL_USER = 1;
   SERVICE_LEVEL_SYSTEM = 2;
+  SERVICE_LEVEL_EMBEDDED = 3; // an embedded Broker; seen only inside its own MCP server process
 }
 
 message RegisterRequest {
@@ -300,6 +301,7 @@ message BrokerInfo {
   // reachability_since is the time the reconnecting or unreachable state
   // began; unset for connected.
   google.protobuf.Timestamp reachability_since = 12;
+  bool ephemeral = 13; // true only for a peer that declared itself ephemeral
 }
 
 // RelayInfo is one configured relay's state, as the relay client reports it.
