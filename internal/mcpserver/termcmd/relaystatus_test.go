@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
@@ -47,6 +50,38 @@ func TestReadRelayStatusMapsAndCleans(t *testing.T) {
 	}
 	if second := st.Relays[1]; second.State != "registration failed" || second.Detail != "" || second.User != "" {
 		t.Errorf("second relay = %+v, want an empty user", second)
+	}
+}
+
+// TestReadRelayStatusWaitingUntilAndStopped checks that the next attempt time and
+// the stopped mark reach the entry, and stay zero and false when the Broker sends
+// neither.
+func TestReadRelayStatusWaitingUntilAndStopped(t *testing.T) {
+	next := time.Date(2026, 12, 6, 12, 0, 30, 0, time.UTC)
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
+			return &localpb.StatusResponse{
+				Relays: []*localpb.RelayInfo{
+					{Name: "home", Address: "relay.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERING, Detail: "an attempt failed", WaitingUntil: timestamppb.New(next), Stopped: true},
+					{Name: "spare", Address: "relay2.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERING},
+				},
+			}, nil
+		},
+	})
+
+	st, err := ReadRelayStatus(t.Context(), fixedSelector(path))
+	if err != nil {
+		t.Fatalf("ReadRelayStatus: %v", err)
+	}
+	if len(st.Relays) != 2 {
+		t.Fatalf("relays = %+v, want two", st.Relays)
+	}
+	if first := st.Relays[0]; !first.WaitingUntil.Equal(next) || !first.Stopped {
+		t.Errorf("first relay = %+v, want the next attempt time and stopped", first)
+	}
+	if second := st.Relays[1]; !second.WaitingUntil.IsZero() || second.Stopped {
+		t.Errorf("second relay = %+v, want a zero time and not stopped", second)
 	}
 }
 

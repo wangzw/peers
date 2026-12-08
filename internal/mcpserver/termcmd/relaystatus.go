@@ -2,6 +2,7 @@ package termcmd
 
 import (
 	"context"
+	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 )
@@ -9,13 +10,18 @@ import (
 // RelayEntryStatus is one relay entry and its Broker state, as ReadRelayStatus
 // reports it. Name, Address, Detail and User are cleaned for the terminal; State
 // is the relay state's display name. User is the relay user the entry's key
-// belongs to, empty until the relay answered.
+// belongs to, empty until the relay answered. WaitingUntil is the time of the
+// next registration attempt, zero when none is scheduled. Stopped reports that
+// the Broker has stopped using the relay until its entry changes or the Broker
+// restarts.
 type RelayEntryStatus struct {
-	Name    string
-	Address string
-	State   string
-	Detail  string
-	User    string
+	Name         string
+	Address      string
+	State        string
+	Detail       string
+	User         string
+	WaitingUntil time.Time
+	Stopped      bool
 }
 
 // RelayStatus is one Broker's level, the configuration digest it adopted and its
@@ -50,12 +56,18 @@ func ReadRelayStatus(ctx context.Context, sel Selector) (RelayStatus, error) {
 		ConfigDigest: sanitizeText(resp.GetConfigDigest()),
 	}
 	for _, r := range resp.GetRelays() {
+		var waitingUntil time.Time
+		if ts := r.GetWaitingUntil(); ts != nil {
+			waitingUntil = ts.AsTime()
+		}
 		out.Relays = append(out.Relays, RelayEntryStatus{
-			Name:    sanitizeText(r.GetName()),
-			Address: sanitizeText(r.GetAddress()),
-			State:   localpb.RelayStateName(r.GetState()),
-			Detail:  sanitizeText(r.GetDetail()),
-			User:    sanitizeText(r.GetRelayUser().GetName()),
+			Name:         sanitizeText(r.GetName()),
+			Address:      sanitizeText(r.GetAddress()),
+			State:        localpb.RelayStateName(r.GetState()),
+			Detail:       sanitizeText(r.GetDetail()),
+			User:         sanitizeText(r.GetRelayUser().GetName()),
+			WaitingUntil: waitingUntil,
+			Stopped:      r.GetStopped(),
 		})
 	}
 	return out, nil

@@ -2955,7 +2955,10 @@ type RelayInfo struct {
 	// relay_user is the relay user the entry's key belongs to, with its limits and
 	// usage as the relay last reported them; unset until the relay has answered.
 	// Filled in Status only.
-	RelayUser     *RelayUser `protobuf:"bytes,9,opt,name=relay_user,json=relayUser,proto3" json:"relay_user,omitempty"`
+	RelayUser *RelayUser `protobuf:"bytes,9,opt,name=relay_user,json=relayUser,proto3" json:"relay_user,omitempty"`
+	// stopped is set while the Broker has stopped using the relay until its entry
+	// changes or the Broker restarts. Filled in Status only.
+	Stopped       bool `protobuf:"varint,10,opt,name=stopped,proto3" json:"stopped,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3051,6 +3054,13 @@ func (x *RelayInfo) GetRelayUser() *RelayUser {
 		return x.RelayUser
 	}
 	return nil
+}
+
+func (x *RelayInfo) GetStopped() bool {
+	if x != nil {
+		return x.Stopped
+	}
+	return false
 }
 
 // RelayUser is the relay user an entry's key belongs to, from the relay's
@@ -5032,7 +5042,7 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\rrelay_address\x18\n" +
 	" \x01(\tR\frelayAddress\x12M\n" +
 	"\freachability\x18\v \x01(\x0e2).internal.broker.localpb.PeerReachabilityR\freachability\x12I\n" +
-	"\x12reachability_since\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\x11reachabilitySince\"\xba\x03\n" +
+	"\x12reachability_since\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\x11reachabilitySince\"\xd4\x03\n" +
 	"\tRelayInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x129\n" +
@@ -5043,7 +5053,9 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x12dial_waiting_until\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\x10dialWaitingUntil\x12\x16\n" +
 	"\x06notice\x18\b \x01(\tR\x06notice\x12A\n" +
 	"\n" +
-	"relay_user\x18\t \x01(\v2\".internal.broker.localpb.RelayUserR\trelayUser\"\xe0\x01\n" +
+	"relay_user\x18\t \x01(\v2\".internal.broker.localpb.RelayUserR\trelayUser\x12\x18\n" +
+	"\astopped\x18\n" +
+	" \x01(\bR\astopped\"\xe0\x01\n" +
 	"\tRelayUser\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12<\n" +

@@ -327,6 +327,9 @@ message RelayInfo {
   // usage as the relay last reported them; unset until the relay has answered.
   // Filled in Status only.
   RelayUser relay_user = 9;
+  // stopped is set while the Broker has stopped using the relay until its entry
+  // changes or the Broker restarts. Filled in Status only.
+  bool stopped = 10;
 }
 
 // RelayUser is the relay user an entry's key belongs to, from the relay's
