@@ -5,7 +5,8 @@
 // the robots, canonical, og:url and hreflang signals, the version selector and
 // banner, the Markdown and llms Version lines, and the presence of a sitemap.
 // Every home page carries a SoftwareApplication JSON-LD object with a
-// softwareVersion that a dev build omits, every JSON-LD block is valid JSON,
+// softwareVersion that a dev build omits and an author whose url is in the
+// page's language, every JSON-LD block is valid JSON,
 // the robots meta and canonical link appear once, each home directory has an
 // llms.txt and an llms-full.txt, and every llms-full.txt has at least one
 // Source block.
@@ -19,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -522,6 +524,7 @@ func checkPage(pp *parsedPage, cls class, canonicalBase, rel string) ([]string, 
 				continue
 			}
 			appFound = true
+			problems = append(problems, checkAuthor(obj, rel)...)
 			version, hasVersion := obj["softwareVersion"]
 			if cls == classDev {
 				if hasVersion {
@@ -536,6 +539,27 @@ func checkPage(pp *parsedPage, cls class, canonicalBase, rel string) ([]string, 
 		}
 	}
 	return problems, appFound
+}
+
+// checkAuthor reports a SoftwareApplication whose author has no name or url,
+// or whose author url leads to the author's page in another language than the
+// page's own: the Chinese home page is under zh/, every other one is English.
+func checkAuthor(app map[string]any, rel string) []string {
+	author, _ := app["author"].(map[string]any)
+	name, _ := author["name"].(string)
+	link, _ := author["url"].(string)
+	if strings.TrimSpace(name) == "" || strings.TrimSpace(link) == "" {
+		return []string{"JSON-LD SoftwareApplication has no author name and url"}
+	}
+	lang := "en"
+	if strings.HasPrefix(rel, "zh/") {
+		lang = "zh"
+	}
+	u, err := url.Parse(link)
+	if err != nil || !strings.HasPrefix(u.Path, "/"+lang+"/") {
+		return []string{fmt.Sprintf("JSON-LD SoftwareApplication author url %q is not under /%s/", link, lang)}
+	}
+	return nil
 }
 
 func expectedCanonical(pp *parsedPage, cls class, canonicalBase, rel string) (string, bool) {

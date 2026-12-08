@@ -5,6 +5,9 @@
   built from its own headings and answers, and every docs page gets a
   BreadcrumbList. The FAQ page is also a docs page, so it gets both.
 
+  The author is the same Person as on zhanwei.wang (same @id), named and
+  linked in the page's language from params.projectAuthor in hugo.yaml.
+
   The SoftwareApplication url and the BreadcrumbList items are the page's
   canonical URL. In class latest-copy that is the same path under
   canonicalBaseURL, so structured data points at the root copy, not at the
@@ -35,9 +38,10 @@
     "author" (dict
       "@type" "Person"
       "@id" "https://zhanwei.wang/#person"
-      "name" "wangzw"
-      "url" "https://zhanwei.wang/en/"
-      "sameAs" (slice "https://github.com/wangzw"))
+      "name" .Site.Params.projectAuthor.name
+      "alternateName" .Site.Params.projectAuthor.alternateName
+      "url" .Site.Params.projectAuthor.url
+      "sameAs" (slice "https://github.com/wangzw" "https://www.linkedin.com/in/wangzw/"))
   -}}
   {{- if ne $version.class "dev" -}}
     {{- $app = merge $app (dict "softwareVersion" $version.release) -}}

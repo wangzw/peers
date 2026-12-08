@@ -156,6 +156,10 @@ languages:
     title: peers
     params:
       description: peers lets Claude Code sessions running on different hosts discover each other and exchange text messages.
+      projectAuthor:
+        name: Zhanwei Wang
+        url: https://zhanwei.wang/en/
+        alternateName: [王占伟, wangzw]
       images:
         - images/social-card-en.png
       llms:
@@ -190,6 +194,10 @@ languages:
     title: peers
     params:
       description: peers 让运行在不同主机上的 Claude Code 会话互相发现，并交换文本消息。
+      projectAuthor:
+        name: 王占伟
+        url: https://zhanwei.wang/zh/
+        alternateName: [Zhanwei Wang, wangzw]
       images:
         - images/social-card-zh.png
       llms:
