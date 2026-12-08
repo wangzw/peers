@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -786,4 +787,191 @@ func relayInstallLevel(account string) string {
 		return "system"
 	}
 	return "user"
+}
+
+// TestRelayDefaultPortSystemLevel checks REQ-relay-067's derived listen port
+// and the REQ-relay-110 and REQ-relay-111 acceptance: a system relay whose
+// relay.address names no port listens on port 443, a port-less relay entry is
+// stored and reported with port 443, and text for people writes it without the
+// port.
+func TestRelayDefaultPortSystemLevel(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-088"))
+		return
+	}
+
+	const (
+		account   = "peer"
+		host      = "127.0.0.1"
+		canonical = "127.0.0.1:443"
+	)
+	exe := syscontainer.PeersBinary()
+	env := relayUserEnv(t, account)
+
+	version := relayInstallVersion(t, "root", nil)
+	configureRelayV2(t, "root", host)
+
+	installed := runWithEnv(t, "root", nil, exe, "service", "install", "--relay")
+	if installed.ExitCode != 0 {
+		t.Fatalf("service install --relay as root: exit %d\nstdout: %s\nstderr: %s",
+			installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
+	}
+	waitRelayRunning(t, "root", version)
+
+	key := issueRelayKey(t, "root", "relayadmin")
+	syscontainer.StartUserBroker(t, account)
+
+	t.Run("REQ-relay-067", func(t *testing.T) {
+		status, ok := readRelayStatus(t, "root")
+		if !ok {
+			t.Fatalf("the relay wrote no status record")
+		}
+		if !strings.HasSuffix(status.Listen, ":443") {
+			t.Errorf("the relay status record names listen %q, want port 443", status.Listen)
+		}
+		relayInstallWaitListening(t, canonical)
+	})
+
+	t.Run("REQ-relay-110", func(t *testing.T) {
+		added := runWithStdin(t, account, env, key+"\n", exe,
+			"config", "relay", "add", "r", "--address", host, "--key-file", "-", "--trust-self-signed")
+		if added.ExitCode != 0 {
+			t.Fatalf("config relay add: exit %d\nstdout: %s\nstderr: %s", added.ExitCode, added.Stdout, added.Stderr)
+		}
+		want := fmt.Sprintf("Added relay entry r (%s) to the user-level Broker's configuration file %s.", host, brokerConfigFile(t, account))
+		if !strings.Contains(added.Stdout, want) {
+			t.Errorf("config relay add output = %q, want it to contain %q", added.Stdout, want)
+		}
+		if got := relayDefaultPortConfigGet(t, account, env, "relays.r.address"); got != canonical {
+			t.Errorf("relays.r.address = %q, want %q", got, canonical)
+		}
+		// peers config get normalizes; the stored file is read directly too.
+		data, readErr := os.ReadFile(brokerConfigFile(t, account))
+		if readErr != nil {
+			t.Fatalf("read the Broker configuration file: %v", readErr)
+		}
+		if !strings.Contains(string(data), "address: 127.0.0.1:443") {
+			t.Errorf("the Broker configuration file does not store address: 127.0.0.1:443:\n%s", data)
+		}
+		waitRelayState(t, account, "r", "registered", "")
+		before := relayDefaultPortAdvertised(t, account, env)
+		mustRun(t, account, env, exe, "config", "relay", "change", "r", "--address", canonical)
+		if got := relayDefaultPortConfigGet(t, account, env, "relays.r.address"); got != canonical {
+			t.Errorf("relays.r.address after the change = %q, want %q", got, canonical)
+		}
+		if after := relayDefaultPortAdvertised(t, account, env); after != before {
+			t.Errorf("the relay address changed from %q to %q", before, after)
+		}
+	})
+
+	t.Run("REQ-relay-111", func(t *testing.T) {
+		listed := mustRun(t, account, env, exe, "config", "relay", "list")
+		if got := relayDefaultPortField(t, listed.Stdout, "r", "ADDRESS"); got != host {
+			t.Errorf("config relay list ADDRESS = %q, want %q", got, host)
+		}
+
+		status := mustRun(t, account, env, exe, "service", "status")
+		if got := relayDefaultPortField(t, status.Stdout, "r", "ADDRESS"); got != host {
+			t.Errorf("the Relays table ADDRESS = %q, want %q", got, host)
+		}
+		advertised := relayDefaultPortAdvertised(t, account, env)
+		if !strings.HasPrefix(advertised, "relay://"+canonical+"/") {
+			t.Errorf("the advertised relay address = %q, want it to start with relay://%s/", advertised, canonical)
+		}
+
+		relayStatus := mustRun(t, "root", nil, exe, "service", "status", "--relay")
+		found := false
+		for _, line := range strings.Split(relayStatus.Stdout, "\n") {
+			if !strings.Contains(line, "address:") {
+				continue
+			}
+			found = true
+			if !strings.Contains(line, host) || strings.Contains(line, canonical) {
+				t.Errorf("the relay service status address line = %q, want %q without the port", line, host)
+			}
+		}
+		if !found {
+			t.Errorf("the relay service status has no address line:\n%s", relayStatus.Stdout)
+		}
+
+		if got := relayDefaultPortConfigGet(t, account, env, "relays.r.address"); got != canonical {
+			t.Errorf("config get relays.r.address = %q, want %q", got, canonical)
+		}
+	})
+}
+
+// relayDefaultPortConfigGet returns the value peers config get prints.
+func relayDefaultPortConfigGet(t *testing.T, account string, env []string, key string) string {
+	t.Helper()
+
+	// peers config get prints one "<key> = <value>" line per key.
+	line := strings.TrimSpace(mustRun(t, account, env, syscontainer.PeersBinary(), "config", "get", key).Stdout)
+	_, value, found := strings.Cut(line, " = ")
+	if !found {
+		t.Fatalf("config get %s output = %q, want a key = value line", key, line)
+	}
+	return value
+}
+
+// relayDefaultPortAdvertised returns the relay address advertised through the
+// default port, read from peers service status.
+func relayDefaultPortAdvertised(t *testing.T, account string, env []string) string {
+	t.Helper()
+
+	res := mustRun(t, account, env, syscontainer.PeersBinary(), "service", "status")
+	for _, field := range strings.Fields(res.Stdout) {
+		if strings.HasPrefix(field, "relay://127.0.0.1:443/") {
+			return field
+		}
+	}
+	t.Fatalf("service status names no relay address relay://127.0.0.1:443/...:\n%s", res.Stdout)
+	return ""
+}
+
+// relayDefaultPortField returns the column of the table row named name whose
+// header is header, in a table command's output.
+func relayDefaultPortField(t *testing.T, output, name, header string) string {
+	t.Helper()
+
+	index := -1
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if index < 0 {
+			for i, field := range fields {
+				if field == header {
+					index = i
+					break
+				}
+			}
+			continue
+		}
+		if len(fields) > index && fields[0] == name {
+			return fields[index]
+		}
+	}
+	t.Fatalf("output has no %s cell for row %q:\n%s", header, name, output)
+	return ""
+}
+
+// runWithStdin runs name with args as account, with stdin as its standard
+// input, and returns its result.
+func runWithStdin(t *testing.T, account string, env []string, stdin, name string, args ...string) syscontainer.Result {
+	t.Helper()
+
+	cmd := syscontainer.Command(account, env, name, args...)
+	cmd.Stdin = strings.NewReader(stdin)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	res := syscontainer.Result{Stdout: stdout.String(), Stderr: stderr.String()}
+	if err == nil {
+		return res
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("running %s as %s: %v", name, account, err)
+	}
+	res.ExitCode = exitErr.ExitCode()
+	return res
 }

@@ -15,7 +15,7 @@ import (
 
 // The relay's canonical address in this test is the relay node's own name on
 // the test network with the gateway's port. The acceptance of REQ-relay-080
-// spells it relay.example.test:443, but the test network resolves only the
+// spells it relay.example.test, but the test network resolves only the
 // node's Compose name, and the second half of the requirement registers through
 // the canonical spelling, so the test uses a name the network resolves. What
 // the case needs is a spelling that differs from the entry's first one, which

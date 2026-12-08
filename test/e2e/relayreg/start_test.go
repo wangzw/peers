@@ -101,8 +101,8 @@ func TestREQRelay060_StartFailures(t *testing.T) {
 	t.Run("holds and names the configuration file's mode", func(t *testing.T) {
 		startHolding(t, "relay: {}\n", 0o644, []string{"relay.address", paths.ConfigFile, "0644", "0600"})
 	})
-	t.Run("refuses relay.address without a port", func(t *testing.T) {
-		refuse(t, "relay:\n  address: \"relay.example.test\"\n", 0o600, 0o600, []string{"relay.address", "missing port"})
+	t.Run("refuses relay.address with port 0", func(t *testing.T) {
+		refuse(t, "relay:\n  address: \"relay.example.test:0\"\n", 0o600, 0o600, []string{"relay.address", "between 1 and 65535"})
 	})
 	t.Run("refuses a writable users file", func(t *testing.T) {
 		refuse(t, "relay:\n  address: \""+relayAddr+"\"\n", 0o600, 0o664, []string{paths.UsersFile, "0664", "0600"})
@@ -143,12 +143,15 @@ func TestREQRelay067_ListenPort(t *testing.T) {
 	})
 	rn := rc.relay(t, "relay1")
 
-	// The relay listens on 17444 by default: start it on a configuration that
-	// does not set relay.listen, so the port is the product's default rather than
-	// one the harness wrote, and check the port and the listener.
+	// The relay listens on 17444 by default when relay.address names a port:
+	// start it on a configuration that sets the address on another port and
+	// leaves relay.listen unset, so the listen port is the product's default
+	// rather than one the harness wrote.
 	rn.Stop(t, syscall.SIGTERM)
 	configPath := rc.paths["relay1"].ConfigFile
-	defaultConfig := fmt.Sprintf("relay:\n  address: %q\n  tls: self_signed\n", rn.Address())
+	address := net.JoinHostPort(rc.c.Addr("relay1", "net"), "17447")
+	listen := net.JoinHostPort(rc.c.Addr("relay1", "net"), "17444")
+	defaultConfig := fmt.Sprintf("relay:\n  address: %q\n  tls: self_signed\n", address)
 	replaceFileAsAccount(t, rc.c.Node("relay1").Exec, configPath, []byte(defaultConfig), 0o600)
 	if res := rc.c.Node("relay1").Exec(t, []string{"grep", "-q", "listen:", configPath}, nil); res.ExitCode == 0 {
 		t.Fatalf("the default listen configuration still sets relay.listen")
@@ -165,8 +168,8 @@ func TestREQRelay067_ListenPort(t *testing.T) {
 	if port := listenPort(t, status.Listen); port != "17444" {
 		t.Errorf("the default listen port is %q, want 17444", port)
 	}
-	if !rc.c.TCPReachable(t, "hostA", rn.Address(), harness.EventTimeout) {
-		t.Errorf("the default listen address %s is not reachable", rn.Address())
+	if !rc.c.TCPReachable(t, "hostA", listen, harness.EventTimeout) {
+		t.Errorf("the default listen address %s is not reachable", listen)
 	}
 
 	if res := rc.c.Node("relay1").Exec(t, []string{"sh", "-c", `ss -ltn | grep -q ':17445 '`}, nil); res.ExitCode == 0 {
