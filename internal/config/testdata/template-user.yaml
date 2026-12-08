@@ -41,8 +41,8 @@ pairing:
 
 # relays:
 #   home:
-#     # The relay's host:port; the port is required.
-#     address: relay.example.net:7443
+#     # The relay's host or host:port; the port defaults to 443.
+#     address: relay.example.net
 #     # The relay API key this Broker presents: prk_ followed by 52 characters; replace the placeholder with a real key.
 #     api_key: REPLACE-WITH-RELAY-API-KEY
 #     # Whether this Broker keeps a relay registration at the relay.

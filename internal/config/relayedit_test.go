@@ -167,6 +167,46 @@ func TestEditRelayEntriesChangeKeepsComments(t *testing.T) {
 	}
 }
 
+// TestEditRelayEntriesDefaultPort checks that Add and Change write a port-less
+// address in canonical form on port 443, and that a hand-written port-less
+// value survives a change of another field.
+func TestEditRelayEntriesDefaultPort(t *testing.T) {
+	path := writeEditorConfig(t, editorBody, 0o600)
+	if _, err := EditRelayEntries(path, func(r *RelayEntries) error {
+		return r.Add(RelayEntry{Name: "office", Address: "office.example.net", APIKey: relayTestSecret, Register: true})
+	}); err != nil {
+		t.Fatalf("EditRelayEntries(Add): %v", err)
+	}
+	if got := editorEntries(t, path)["office"].Address; got != "office.example.net:443" {
+		t.Errorf("added address = %q, want office.example.net:443", got)
+	}
+	requireContains(t, path, "address: office.example.net:443")
+
+	if _, err := EditRelayEntries(path, func(r *RelayEntries) error {
+		return r.Change("home", RelayChange{Address: ptrString("new.example.net")})
+	}); err != nil {
+		t.Fatalf("EditRelayEntries(Change): %v", err)
+	}
+	if got := editorEntries(t, path)["home"].Address; got != "new.example.net:443" {
+		t.Errorf("changed address = %q, want new.example.net:443", got)
+	}
+	requireContains(t, path, "address: new.example.net:443")
+
+	handwritten := writeEditorConfig(t, "relays:\n  home:\n    address: hand.example.net\n    api_key: "+relayTestSecret+"\n", 0o600)
+	if _, err := EditRelayEntries(handwritten, func(r *RelayEntries) error {
+		return r.Change("home", RelayChange{Register: ptrBool(false)})
+	}); err != nil {
+		t.Fatalf("EditRelayEntries(Change register): %v", err)
+	}
+	if got := editorEntries(t, handwritten)["home"].Address; got != "hand.example.net:443" {
+		t.Errorf("loaded hand-written address = %q, want hand.example.net:443", got)
+	}
+	requireContains(t, handwritten, "address: hand.example.net")
+	if data := string(readConfigBytes(t, handwritten)); strings.Contains(data, "address: hand.example.net:443") {
+		t.Errorf("the hand-written address was rewritten:\n%s", data)
+	}
+}
+
 // TestEditRelayEntriesRemoveKeepsFile checks that Remove drops only the named
 // entry and keeps the rest of the file.
 func TestEditRelayEntriesRemoveKeepsFile(t *testing.T) {

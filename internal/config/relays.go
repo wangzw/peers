@@ -256,7 +256,7 @@ func normalizeRelayField(name, field string, v Value) (Value, error) {
 		if v.Kind != KindString {
 			return Value{}, wrapInvalid(key, "must be a YAML string")
 		}
-		canonical, err := relayaddr.Canonical(v.String)
+		canonical, err := relayaddr.CanonicalInput(v.String)
 		if err != nil {
 			return Value{}, wrapInvalid(key, err.Error())
 		}
@@ -279,7 +279,7 @@ func checkRelayEntries(entries []RelayEntry) error {
 	registering := 0
 	for _, entry := range entries {
 		if other, ok := seen[entry.Address]; ok {
-			return wrapInvalid("relays", fmt.Sprintf("entries %q and %q have the same address %s", other, entry.Name, entry.Address))
+			return wrapInvalid("relays", fmt.Sprintf("entries %q and %q have the same address %s", other, entry.Name, relayaddr.Display(entry.Address)))
 		}
 		seen[entry.Address] = entry.Name
 		if entry.Register {

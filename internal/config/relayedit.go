@@ -314,7 +314,7 @@ func (r *RelayEntries) Add(e RelayEntry) error {
 		if _, _, ok := findRelayEntryNode(doc.root, e.Name); ok {
 			return &relayEntryExistsError{name: e.Name, path: r.path}
 		}
-		canonical, err := relayaddr.Canonical(e.Address)
+		canonical, err := relayaddr.CanonicalInput(e.Address)
 		if err != nil {
 			return wrapInvalid("relays."+e.Name+".address", err.Error())
 		}
@@ -343,7 +343,7 @@ func (r *RelayEntries) Change(name string, c RelayChange) error {
 		}
 		removeObsoleteRelayFields(entry)
 		if c.Address != nil {
-			canonical, err := relayaddr.Canonical(*c.Address)
+			canonical, err := relayaddr.CanonicalInput(*c.Address)
 			if err != nil {
 				return wrapInvalid("relays."+name+".address", err.Error())
 			}

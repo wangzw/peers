@@ -94,8 +94,8 @@ func TestTemplateRelayExampleIsOneEntry(t *testing.T) {
 		if got.Name != "home" {
 			t.Errorf("entry name = %q, want %q", got.Name, "home")
 		}
-		if got.Address != "relay.example.net:7443" {
-			t.Errorf("entry address = %q, want %q", got.Address, "relay.example.net:7443")
+		if got.Address != "relay.example.net:443" {
+			t.Errorf("entry address = %q, want %q", got.Address, "relay.example.net:443")
 		}
 		if got.APIKey != testRelayKey("example") {
 			t.Errorf("the example API key is not the substituted key")

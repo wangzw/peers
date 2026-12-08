@@ -204,7 +204,6 @@ relays:
 		{name: "empty key", body: "\nrelays:\n  home:\n    address: relay.example.net:17444\n    api_key: \"\"\n", wantKey: "relays.home.api_key", expectErr: true},
 		{name: "numeric key", body: "\nrelays:\n  home:\n    address: relay.example.net:17444\n    api_key: 12345\n", wantKey: "relays.home.api_key", expectErr: true},
 		{name: "bad host", body: withAddress("\"bad!host:17444\""), wantKey: "relays.home.address", expectErr: true},
-		{name: "missing port", body: withAddress("relay.example.net"), wantKey: "relays.home.address", expectErr: true},
 		{name: "port zero", body: withAddress("relay.example.net:0"), wantKey: "relays.home.address", expectErr: true},
 		{name: "non-bool trust_self_signed", body: withExtra("    trust_self_signed: maybe\n"), wantKey: "relays.home.trust_self_signed", expectErr: true},
 		{name: "ill-formed key", body: "\nrelays:\n  home:\n    address: relay.example.net:17444\n    api_key: not-a-key\n", wantKey: "relays.home.api_key", expectErr: true},
@@ -244,6 +243,64 @@ relays:
 			}
 		})
 	}
+}
+
+// TestRelayAddressDefaultPort checks that an entry written without a port loads
+// on port 443, that a bracketed IPv6 address takes the same default and a bare
+// one is refused, and that two spellings of one address are one relay.
+func TestRelayAddressDefaultPort(t *testing.T) {
+	body := func(address string) string {
+		return "\nrelays:\n  home:\n    address: \"" + address + "\"\n    api_key: " + relayTestSecret + "\n"
+	}
+	for _, tt := range []struct {
+		name    string
+		address string
+		want    string
+	}{
+		{"host without a port", "relay.example.net", "relay.example.net:443"},
+		{"bracketed IPv6 without a port", "[::1]", "[::1]:443"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			entries, _, err := parseRelaysSection(relaySectionNode(t, body(tt.address)))
+			if err != nil {
+				t.Fatalf("parseRelaysSection error = %v, want nil", err)
+			}
+			if len(entries) != 1 || entries[0].Address != tt.want {
+				t.Fatalf("entries = %+v, want one entry with address %q", entries, tt.want)
+			}
+		})
+	}
+	t.Run("bare IPv6", func(t *testing.T) {
+		_, _, err := parseRelaysSection(relaySectionNode(t, body("::1")))
+		if err == nil {
+			t.Fatal("parseRelaysSection accepted a bare IPv6 address")
+		}
+		if !errors.Is(err, ErrInvalidValue) {
+			t.Errorf("error = %v, want ErrInvalidValue", err)
+		}
+		for _, want := range []string{"relays.home.address", "brackets"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not name %q", err, want)
+			}
+		}
+	})
+	t.Run("same address in two spellings", func(t *testing.T) {
+		two := "\nrelays:\n  home:\n    address: relay.example.net\n    api_key: " + relayTestSecret +
+			"\n  backup:\n    address: relay.example.net:443\n    api_key: " + relayTestSecret + "\n"
+		_, _, err := parseRelaysSection(relaySectionNode(t, two))
+		if err == nil {
+			t.Fatal("parseRelaysSection accepted two entries for one relay")
+		}
+		if !errors.Is(err, ErrInvalidValue) || !strings.Contains(err.Error(), "relays") {
+			t.Errorf("error = %v, want an ErrInvalidValue naming relays", err)
+		}
+		if !strings.Contains(err.Error(), "same address relay.example.net") {
+			t.Errorf("error %q does not name the address in display form", err)
+		}
+		if strings.Contains(err.Error(), ":443") {
+			t.Errorf("error %q names the canonical address with its port", err)
+		}
+	})
 }
 
 // TestNormalizeRelayField checks the stored forms and the refusal of api_key.
