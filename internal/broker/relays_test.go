@@ -48,6 +48,42 @@ func assertRelays(t *testing.T, got []*localpb.RelayInfo, want []relayclient.Sta
 	}
 }
 
+// TestStatusCarriesRelayStopped checks that Status marks a stopped relay and
+// leaves a relay in use unmarked, and that ListBrokers carries no stop mark.
+func TestStatusCarriesRelayStopped(t *testing.T) {
+	states := []relayclient.Status{
+		{Name: "home", Address: "relay.example.net:17444", State: relayclient.RegistrationFailed, Stopped: relayclient.StoppedKeyRejected},
+		{Name: "spare", Address: "relay2.example.net:17444", State: relayclient.Registering, Stopped: relayclient.NotStopped},
+	}
+	fake := &fakeRelayStates{states: states}
+	tb := newTestBroker(t, func(d *Deps) { d.Relays = fake })
+
+	status, err := tb.b.Status(context.Background(), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	relays := status.GetRelays()
+	if len(relays) != 2 {
+		t.Fatalf("Status relays = %v, want two", relays)
+	}
+	if !relays[0].GetStopped() {
+		t.Errorf("home stopped = false, want true")
+	}
+	if relays[1].GetStopped() {
+		t.Errorf("spare stopped = true, want false")
+	}
+
+	list, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	for _, r := range list.GetRelays() {
+		if r.GetStopped() {
+			t.Errorf("ListBrokers relay %q stopped = true, want false", r.GetName())
+		}
+	}
+}
+
 // TestStatusAndListBrokersRelays checks that Status and ListBrokers carry every
 // configured relay in configuration order, map each state and leave the details
 // unchanged; an unknown state is UNSPECIFIED and no relay client gives none.

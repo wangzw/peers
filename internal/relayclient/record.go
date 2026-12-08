@@ -430,6 +430,7 @@ func (r *record) status() Status {
 		Address:     r.entry.Address,
 		State:       r.stateLocked(),
 		Detail:      detail,
+		Stopped:     r.stop,
 		NextAttempt: r.nextAttempt,
 		RelayAsked:  r.relayAsked,
 		Capped:      r.capped,

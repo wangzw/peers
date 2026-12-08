@@ -53,6 +53,7 @@ func relaysInfo(states []relayclient.Status) []*localpb.RelayInfo {
 			DialWaitingUntil: timestampOrNil(s.DialWaitUntil),
 			Notice:           s.Notice,
 			RelayUser:        relayUserInfo(s.Facts),
+			Stopped:          s.Stopped != relayclient.NotStopped,
 		})
 	}
 	return out

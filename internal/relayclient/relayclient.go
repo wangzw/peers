@@ -29,6 +29,9 @@ type Status struct {
 	State State
 	// Detail is the text of the latest failure or stop shown with the state.
 	Detail string
+	// Stopped is why the Broker stopped using the relay; NotStopped while the
+	// relay is in use.
+	Stopped StopCause
 	// RegisteredSince is when the current registration began; zero unless the
 	// record is registered.
 	RegisteredSince time.Time

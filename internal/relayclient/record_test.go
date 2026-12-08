@@ -107,8 +107,69 @@ func TestKeyRefusalHalts(t *testing.T) {
 	if !strings.Contains(st.Detail, "the key was revoked") {
 		t.Errorf("detail = %q, want the revocation cause", st.Detail)
 	}
+	if st.Stopped != StoppedKeyRejected {
+		t.Errorf("stopped = %v, want StoppedKeyRejected", st.Stopped)
+	}
 	if c.Usable(entry.Address) {
 		t.Error("Usable = true for a stopped record")
+	}
+}
+
+// TestKeyRefusalOnRegistrationAttemptHalts checks that a key refusal on the
+// registration request, after the probe succeeded, stops the record with the
+// stop cause.
+func TestKeyRefusalOnRegistrationAttemptHalts(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	r.RefuseNext("/v2/registrations", relayproto.ErrorBody{Error: relayproto.ErrorObject{Code: relayproto.CodeKeyRevoked}})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+	c := newTestClient(t, r, entry, relaytest.NewIdentity(t), nil)
+	c.Start()
+	waitFor(t, 5*time.Second, "registration failed", func() bool { return stateOf(c) == RegistrationFailed })
+	st := c.States()[0]
+	if st.Stopped != StoppedKeyRejected {
+		t.Errorf("stopped = %v, want StoppedKeyRejected", st.Stopped)
+	}
+	if !strings.Contains(st.Detail, "the key was revoked") {
+		t.Errorf("detail = %q, want the revocation cause", st.Detail)
+	}
+}
+
+// TestRegistrationOffKeyRefusalStops checks that a key refusal on the probe of an
+// entry with registration off stops the record and reports the stop.
+func TestRegistrationOffKeyRefusalStops(t *testing.T) {
+	key := validKey("a")
+	r := relaytest.New(t, relaytest.Options{Users: []relaytest.User{{
+		Name: "home", Keys: []relaytest.Key{{ID: "aaaaaaaa", Secret: key, State: relaytest.KeyRevoked}},
+	}}})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: key, Register: false}
+	c := newTestClient(t, r, entry, relaytest.NewIdentity(t), nil)
+	c.Start()
+	waitFor(t, 5*time.Second, "the stopped off entry", func() bool {
+		st := c.States()
+		return len(st) == 1 && st[0].Stopped == StoppedKeyRejected
+	})
+	st := c.States()[0]
+	if st.State != RegistrationOff {
+		t.Errorf("state = %v, want registration off", st.State)
+	}
+	if !strings.Contains(st.Detail, "the key was revoked") {
+		t.Errorf("detail = %q, want the revocation cause", st.Detail)
+	}
+}
+
+// TestUnreachableRelayIsNotStopped checks that a relay that cannot be reached
+// keeps retrying without reporting a stop.
+func TestUnreachableRelayIsNotStopped(t *testing.T) {
+	r := relaytest.New(t, relaytest.Options{})
+	entry := config.RelayEntry{Name: "home", Address: "127.0.0.1:1", APIKey: validKey("a"), Register: true}
+	c := newTestClient(t, r, entry, relaytest.NewIdentity(t), nil)
+	c.Start()
+	waitFor(t, 10*time.Second, "a failed attempt that keeps retrying", func() bool {
+		st := c.States()
+		return len(st) == 1 && st[0].State == Registering && st[0].Detail != ""
+	})
+	if st := c.States()[0]; st.Stopped != NotStopped {
+		t.Errorf("stopped = %v, want NotStopped for an unreachable relay", st.Stopped)
 	}
 }
 
@@ -203,6 +264,9 @@ func TestSupersededHalts(t *testing.T) {
 	if detail := c.States()[0].Detail; !strings.Contains(detail, "superseded") {
 		t.Errorf("detail = %q, want the supersession text", detail)
 	}
+	if stopped := c.States()[0].Stopped; stopped != StoppedSuperseded {
+		t.Errorf("stopped = %v, want StoppedSuperseded", stopped)
+	}
 }
 
 // TestAddressMismatchStopsRegistration checks that a canonical address other
@@ -217,6 +281,9 @@ func TestAddressMismatchStopsRegistration(t *testing.T) {
 	waitFor(t, 5*time.Second, "registration failed", func() bool { return stateOf(c) == RegistrationFailed })
 	if detail := c.States()[0].Detail; !strings.Contains(detail, "the two must match") {
 		t.Errorf("detail = %q, want the address-mismatch text", detail)
+	}
+	if stopped := c.States()[0].Stopped; stopped != NotStopped {
+		t.Errorf("stopped = %v, want NotStopped for an address mismatch", stopped)
 	}
 	if !c.Usable(entry.Address) {
 		t.Error("Usable = false after only a registration stop")
