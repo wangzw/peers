@@ -75,6 +75,9 @@ type AgentSessionSpec struct {
 	NoSocketEnv bool
 	// Env adds variables to the MCP server environment, on top of the BaseEnv.
 	Env map[string]string
+	// ExtraMCPArgs follow the mcp subcommand's own arguments on the MCP server
+	// command line.
+	ExtraMCPArgs []string
 	// StartMCP starts a real MCP server process with the session.
 	StartMCP bool
 }
@@ -505,6 +508,7 @@ func (a *Agent) startSession(spec AgentSessionSpec) AgentSessionInfo {
 		SocketPath:      spec.SocketPath,
 		NoSocketEnv:     spec.NoSocketEnv,
 		Env:             spec.Env,
+		ExtraMCPArgs:    spec.ExtraMCPArgs,
 		StartMCP:        spec.StartMCP,
 	})
 	if err != nil {

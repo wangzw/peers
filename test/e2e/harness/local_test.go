@@ -471,6 +471,44 @@ func TestSessionStartAllowsSlowMCPLaunch(t *testing.T) {
 	}
 }
 
+// TestLocalSessionExtraMCPArgs checks that a local-backend session carries extra
+// MCP arguments to its MCP server through StartSession and TryStartSession, after
+// the arguments its release selects.
+func TestLocalSessionExtraMCPArgs(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locating the test binary: %v", err)
+	}
+	host := NewLocalHost(t, LocalOptions{Name: "local-args", Binary: executable, Release: "v0.6.3"})
+
+	extras := []string{"--embedded-broker", "--relay", "r1=relay1:443"}
+	want := append(append([]string(nil), node.MCPArgs("v0.6.3")...), extras...)
+	env := map[string]string{"E2E_HARNESS_STUB": "mcp", "GORACE": "atexit_sleep_ms=0"}
+
+	started := host.StartSession(t, SessionSpec{
+		Name:         "start-session",
+		StartMCP:     true,
+		Env:          env,
+		ExtraMCPArgs: extras,
+	})
+	if got := callEchoArgs(t, started); !slices.Equal(got, want) {
+		t.Errorf("StartSession stub arguments = %v, want %v", got, want)
+	}
+
+	tried, err := host.TryStartSession(SessionSpec{
+		Name:         "try-start-session",
+		StartMCP:     true,
+		Env:          env,
+		ExtraMCPArgs: extras,
+	})
+	if err != nil {
+		t.Fatalf("TryStartSession: %v", err)
+	}
+	if got := callEchoArgs(t, tried); !slices.Equal(got, want) {
+		t.Errorf("TryStartSession stub arguments = %v, want %v", got, want)
+	}
+}
+
 // fakeBrokerScript writes a stand-in Broker binary that records its arguments
 // and fails with the given line on standard error.
 func fakeBrokerScript(t *testing.T, dir, failure string) (script, record string) {

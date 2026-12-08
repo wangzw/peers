@@ -78,6 +78,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			SocketPath:      req.SocketPath,
 			NoSocketEnv:     req.NoSocketEnv,
 			Env:             req.Env,
+			ExtraMCPArgs:    req.ExtraMCPArgs,
 			StartMCP:        req.StartMCP,
 		})
 		if err != nil {

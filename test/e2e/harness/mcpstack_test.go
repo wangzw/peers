@@ -28,6 +28,10 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+type harnessStubEcho struct {
+	Args []string `json:"args"`
+}
+
 func runHarnessMCPStub() int {
 	// STUB_BUSY_LOOPS starts goroutines that Linux crash mode must show and
 	// GOTRACEBACK=system reports only as "stack unavailable"; the watchdog test
@@ -47,6 +51,13 @@ func runHarnessMCPStub() int {
 			}
 			<-ctx.Done()
 			return nil, nil, ctx.Err()
+		},
+	)
+	mcp.AddTool[any, harnessStubEcho](
+		server,
+		&mcp.Tool{Name: "echo_args", Description: "Returns the server process arguments."},
+		func(context.Context, *mcp.CallToolRequest, any) (*mcp.CallToolResult, harnessStubEcho, error) {
+			return nil, harnessStubEcho{Args: append([]string(nil), os.Args[1:]...)}, nil
 		},
 	)
 	if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {

@@ -114,6 +114,7 @@ func (r *remoteNode) startSession(tb testing.TB, spec SessionSpec) *Session {
 		SocketPath:      spec.SocketPath,
 		NoSocketEnv:     spec.NoSocketEnv,
 		Env:             spec.Env,
+		ExtraMCPArgs:    spec.ExtraMCPArgs,
 		StartMCP:        spec.StartMCP,
 	})
 	if err != nil {
@@ -140,6 +141,7 @@ func (r *remoteNode) tryStartSession(spec SessionSpec) (*Session, error) {
 		SocketPath:      spec.SocketPath,
 		NoSocketEnv:     spec.NoSocketEnv,
 		Env:             spec.Env,
+		ExtraMCPArgs:    spec.ExtraMCPArgs,
 		StartMCP:        spec.StartMCP,
 	})
 	if err != nil {

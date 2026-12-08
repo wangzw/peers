@@ -50,6 +50,8 @@ type SessionStartRequest struct {
 	NoSocketEnv bool `json:"no_socket_env,omitempty"`
 	// Env adds environment variables to the MCP server process.
 	Env map[string]string `json:"env,omitempty"`
+	// ExtraMCPArgs follow the mcp subcommand's own arguments.
+	ExtraMCPArgs []string `json:"extra_mcp_args,omitempty"`
 	// StartMCP starts an MCP server process with the session.
 	StartMCP bool `json:"start_mcp,omitempty"`
 }

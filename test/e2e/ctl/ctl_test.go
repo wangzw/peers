@@ -39,15 +39,16 @@ func TestMain(m *testing.M) {
 }
 
 type stubEchoOut struct {
-	Env map[string]string `json:"env"`
-	Cwd string            `json:"cwd"`
+	Env  map[string]string `json:"env"`
+	Cwd  string            `json:"cwd"`
+	Args []string          `json:"args"`
 }
 
 func runMCPStub() int {
 	server := mcp.NewServer(&mcp.Implementation{Name: "ctl-stub", Version: "0"}, nil)
 	mcp.AddTool[any, stubEchoOut](
 		server,
-		&mcp.Tool{Name: "echo_env", Description: "Returns the process environment and working directory."},
+		&mcp.Tool{Name: "echo_env", Description: "Returns the process arguments, environment and working directory."},
 		func(context.Context, *mcp.CallToolRequest, any) (*mcp.CallToolResult, stubEchoOut, error) {
 			env := make(map[string]string)
 			for _, entry := range os.Environ() {
@@ -58,7 +59,7 @@ func runMCPStub() int {
 			if err != nil {
 				return nil, stubEchoOut{}, err
 			}
-			return nil, stubEchoOut{Env: env, Cwd: cwd}, nil
+			return nil, stubEchoOut{Env: env, Cwd: cwd, Args: append([]string(nil), os.Args[1:]...)}, nil
 		},
 	)
 	mcp.AddTool[any, any](
@@ -529,5 +530,80 @@ func TestCtlFilePathConfined(t *testing.T) {
 	}
 	if !slices.Contains(listed.Names, "value.txt") {
 		t.Errorf("names = %v, want value.txt", listed.Names)
+	}
+}
+
+// TestCtlSessionExtraMCPArgs checks that the control protocol carries extra MCP
+// arguments to the session's MCP server, after its base arguments, including
+// when Path overrides the binary.
+func TestCtlSessionExtraMCPArgs(t *testing.T) {
+	_, agent, client := newTestAgentWithNode(t)
+	agent.SetRelease("v0.6.3")
+	ctx := context.Background()
+
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locating the test binary: %v", err)
+	}
+	extras := []string{"--embedded-broker", "--relay", "r1=relay1:443"}
+	stubEnv := map[string]string{"E2E_NODE_STUB": "mcp", "GORACE": "atexit_sleep_ms=0"}
+
+	for _, tc := range []struct {
+		name string
+		path string
+		want []string
+	}{
+		{name: "node binary", want: append([]string{"mcp"}, extras...)},
+		{name: "path override", path: executable, want: append([]string{"mcp", "--agent-type", "claude-code"}, extras...)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info, err := client.StartSession(ctx, ctl.SessionStartRequest{
+				Name:         tc.name,
+				Mode:         "close-after-read",
+				Path:         tc.path,
+				StartMCP:     true,
+				Env:          stubEnv,
+				ExtraMCPArgs: extras,
+			})
+			if err != nil {
+				t.Fatalf("starting a session: %v", err)
+			}
+			defer func() { _ = client.End(context.Background(), ctl.SessionIDRequest{ID: info.ID}) }()
+
+			result, err := client.Call(ctx, ctl.SessionCallRequest{ID: info.ID, Tool: "echo_env"})
+			if err != nil {
+				t.Fatalf("calling echo_env: %v", err)
+			}
+			if result.IsError {
+				t.Fatalf("echo_env returned a tool error: %s", result.Text)
+			}
+			var echo stubEchoOut
+			if err := json.Unmarshal(result.Structured, &echo); err != nil {
+				t.Fatalf("decoding echo_env: %v", err)
+			}
+			if !slices.Equal(echo.Args, tc.want) {
+				t.Errorf("stub arguments = %v, want %v", echo.Args, tc.want)
+			}
+		})
+	}
+}
+
+// TestSessionStartRequestExtraMCPArgsJSON checks that a request encodes
+// extra_mcp_args only when it carries extra MCP arguments.
+func TestSessionStartRequestExtraMCPArgsJSON(t *testing.T) {
+	empty, err := json.Marshal(ctl.SessionStartRequest{Name: "no-extras"})
+	if err != nil {
+		t.Fatalf("encoding a request without extra MCP arguments: %v", err)
+	}
+	if strings.Contains(string(empty), "extra_mcp_args") {
+		t.Errorf("a request without extra MCP arguments encodes %s", empty)
+	}
+
+	with, err := json.Marshal(ctl.SessionStartRequest{Name: "extras", ExtraMCPArgs: []string{"--embedded-broker"}})
+	if err != nil {
+		t.Fatalf("encoding a request with extra MCP arguments: %v", err)
+	}
+	if !strings.Contains(string(with), `"extra_mcp_args":["--embedded-broker"]`) {
+		t.Errorf("a request with extra MCP arguments encodes %s", with)
 	}
 }
