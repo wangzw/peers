@@ -740,3 +740,44 @@ func TestEmbeddedUpdateCheckerOutlivesTheCallerContext(t *testing.T) {
 	clock.Advance(2 * time.Minute)
 	expectCheck(t, calls, true)
 }
+
+// TestEmbeddedUpdateCheckDisabledStopsLookups checks that set_config
+// update.check=false stops the running embedded Broker's periodic release
+// lookup for the rest of its run.
+func TestEmbeddedUpdateCheckDisabledStopsLookups(t *testing.T) {
+	clock := newFakeClock(time.Now())
+	latest, calls := updateCheckCalls()
+	cfg := newFakeConfig(t.TempDir())
+	cfg.setValue("update.check", config.Value{Kind: config.KindBool, Bool: true})
+	e := startEmbedded(context.Background(), EmbeddedOptions{Version: "0.9.0"},
+		embeddedSeams{Config: cfg, Assemblers: []Assembler{&embeddedAssembler{}},
+			Deps: Deps{Clock: clock, LatestRelease: latest}})
+	t.Cleanup(e.Stop)
+
+	conn := waitEmbeddedDial(t, e)
+	_ = conn.Close()
+	cc, err := grpc.NewClient("passthrough:///embedded",
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return e.DialLocal(ctx)
+		}))
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = cc.Close() })
+	client := localpb.NewLocalClient(cc)
+	ctx, cancel := context.WithTimeout(context.Background(), embeddedWait)
+	t.Cleanup(cancel)
+
+	// One check runs after the initial delay; the agent then turns the check
+	// off through set_config, and the next period must make no lookup.
+	clock.Advance(time.Minute)
+	expectCheck(t, calls, true)
+	if _, err := client.SetConfig(ctx, &localpb.SetConfigRequest{Key: "update.check", Value: "false"}); err != nil {
+		t.Fatalf("SetConfig update.check=false: %v", err)
+	}
+	clock.Advance(24 * time.Hour)
+	expectCheck(t, calls, false)
+	clock.Advance(24 * time.Hour)
+	expectCheck(t, calls, false)
+}

@@ -711,6 +711,26 @@ func TestREQBrokerPairing028_ShownAddressesOrderAndFormat(t *testing.T) {
 	}
 }
 
+// TestREQEmbeddedBroker021_PairingKeyCarriesPort443 checks that a one-time key
+// shows a relay address with port 443, the port included.
+func TestREQEmbeddedBroker021_PairingKeyCarriesPort443(t *testing.T) {
+	const id = "0123456789abcdefghjkmnpqrstvwxyz"
+	clk := newHSClock()
+	s := newHSSettings(t)
+	s.hostname = "nodeA"
+	setAdvertised(s, config.AdvertisedAddr{Kind: config.AdvertisedKindRelay, Addr: "relay://127.0.0.1:443/" + id})
+	p := hsNewPairing(t, s, &hsTransport{}, clk)
+
+	_, _, shown, err := p.CreateOneTimeKey(0)
+	if err != nil {
+		t.Fatalf("CreateOneTimeKey: %v", err)
+	}
+	want := "nodeA(relay://127.0.0.1:443/" + id + ")"
+	if len(shown) != 1 || shown[0] != want {
+		t.Fatalf("shown = %v, want [%q]", shown, want)
+	}
+}
+
 // TestREQBrokerPairing028_EmptyAdvertisedWhileListening checks that a key is
 // still created with an empty shown list when listening with no advertised
 // address.
