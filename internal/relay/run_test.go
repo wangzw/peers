@@ -1511,7 +1511,7 @@ func TestCheckPathsSystemRules(t *testing.T) {
 	t.Run("accepts the required owners, group and modes", func(t *testing.T) {
 		paths := newPaths(t)
 		setOwner(t, fakeOwner(0, 998, 0o640))
-		if err := checkPaths(fileRule, dirRule, paths); err != nil {
+		if err := checkPaths(fileRule, dirRule, paths, false); err != nil {
 			t.Fatalf("checkPaths = %v, want nil", err)
 		}
 	})
@@ -1519,7 +1519,7 @@ func TestCheckPathsSystemRules(t *testing.T) {
 	t.Run("refuses a file mode other than 0640", func(t *testing.T) {
 		paths := newPaths(t)
 		setOwner(t, fakeOwner(0, 998, 0o644))
-		err := checkPaths(fileRule, dirRule, paths)
+		err := checkPaths(fileRule, dirRule, paths, false)
 		if err == nil || !strings.Contains(err.Error(), "0640") || !strings.Contains(err.Error(), "peers-relay") {
 			t.Fatalf("checkPaths = %v, want a refusal naming the group and mode 0640", err)
 		}
@@ -1528,7 +1528,7 @@ func TestCheckPathsSystemRules(t *testing.T) {
 	t.Run("refuses a group-writable file mode 0660", func(t *testing.T) {
 		paths := newPaths(t)
 		setOwner(t, fakeOwner(0, 998, 0o660))
-		err := checkPaths(fileRule, dirRule, paths)
+		err := checkPaths(fileRule, dirRule, paths, false)
 		if err == nil || !strings.Contains(err.Error(), "0640") {
 			t.Fatalf("checkPaths = %v, want a refusal naming mode 0640", err)
 		}
@@ -1537,7 +1537,7 @@ func TestCheckPathsSystemRules(t *testing.T) {
 	t.Run("refuses a file group other than the relay group", func(t *testing.T) {
 		paths := newPaths(t)
 		setOwner(t, fakeOwner(0, 999, 0o640))
-		err := checkPaths(fileRule, dirRule, paths)
+		err := checkPaths(fileRule, dirRule, paths, false)
 		if err == nil || !strings.Contains(err.Error(), "peers-relay") {
 			t.Fatalf("checkPaths = %v, want a refusal naming the relay group", err)
 		}
@@ -1553,7 +1553,7 @@ func TestCheckPathsSystemRules(t *testing.T) {
 			return 0, 998, 0o640, nil
 		}
 		t.Cleanup(func() { fileOwner = previous })
-		err := checkPaths(fileRule, dirRule, paths)
+		err := checkPaths(fileRule, dirRule, paths, false)
 		if err == nil || !strings.Contains(err.Error(), "peers-relay") {
 			t.Fatalf("checkPaths = %v, want a refusal naming the relay account", err)
 		}

@@ -4,7 +4,7 @@ weight: 6
 description: "中继读取一个 YAML 配置文件，每个键的类型、默认值与含义都有说明。未设置 relay.address 时中继不提供任何服务。"
 ---
 
-中继读取一个 YAML 文件：用户级为 `~/.peers/relay.yaml`，系统级为 `/etc/peers/relay.yaml`。文件属于运行用户级中继的账户，权限为 0600；系统级中继的文件属于 root，属组为 `peers-relay`，权限为 0640。表中没有的键会让文件无效，所以拼错的限制项不会悄悄沿用默认值。未设置 `relay.address` 时中继不提供任何服务，并在日志和状态记录里说明这一点：此时，无效的键，或文件上完整规则会拒绝的组或权限，都不会让中继停止，而是记在同一条警告里。`relay.address`、`relay.tls` 与 `relay.listen` 在下次启动时生效，其余每个键在中继运行期间生效。这个文件只能通过编辑修改，`peers config` 不管理它。
+中继读取一个 YAML 文件：用户级为 `~/.peers/relay.yaml`，系统级为 `/etc/peers/relay.yaml`。文件属于运行用户级中继的账户，权限为 0600；系统级中继的文件属于 root，属组为 `peers-relay`，权限为 0640。表中没有的键会让文件无效，所以拼错的限制项不会悄悄沿用默认值。未设置 `relay.address` 时中继不提供任何服务，并在日志和状态记录里说明这一点：此时，无效的键，或文件上完整规则会拒绝的组或权限，都不会让中继停止，而是记在同一条警告里。`relay.address`、`relay.tls`、`relay.listen` 与 `relay.data_dir` 在下次启动时生效，其余每个键在中继运行期间生效。这个文件只能通过编辑修改，`peers config` 不管理它。
 
 ## 配置键
 
@@ -13,6 +13,7 @@ description: "中继读取一个 YAML 配置文件，每个键的类型、默认
 | `relay.address` | 字符串：`host:port`，Broker 书写的中继公开地址 | 空 | 下次启动时 | Broker 用来访问本中继的地址。中继要提供服务，必须设置它。 |
 | `relay.tls` | 字符串：`self_signed` 或 `off` | `self_signed` | 下次启动时 | 中继监听套接字上的 TLS 如何终止。 |
 | `relay.listen` | 字符串：`host:port`，主机部分为空表示本机全部地址 | 推导得出 | 下次启动时 | 中继绑定的地址与端口。未设置时，`self_signed` 推导为 `:17444`，`off` 推导为 `127.0.0.1:17444`。 |
+| `relay.data_dir` | 字符串：目录的绝对路径 | 推导得出 | 下次启动时 | 中继的数据目录，存放计算拨号方标签所用的密钥、用量文件，以及 `self_signed` 模式下的证书。未设置时，用户级推导为 `~/.peers/relay`，系统级推导为 `/var/lib/peers-relay`；指定的目录必须已经存在，属主与权限要求与默认目录相同。 |
 | `relay.trusted_gateways` | IP 地址或前缀的列表；只写地址等于 /32 或 /128 | 空 | 立即 | 转发头可信的网关。 |
 | `relay.client_address_header` | 字符串：HTTP 头名 | `X-Forwarded-For` | 立即 | 可信网关用来写入客户端地址的头。 |
 | `relay.max_connections` | 整数，至少 1 | `2048` | 立即 | 各类 TCP 连接的总数上限。已登记的 Broker 占两条：登记的事件流，以及一条用于保活与周期探测的请求连接；一条中继连接两端各占一条。按已登记的 Broker 数的两倍，加上中继连接数的两倍来定；中继连接数以 `relay.max_relayed_connections` 为上限。 |
@@ -57,10 +58,25 @@ description: "中继读取一个 YAML 配置文件，每个键的类型、默认
 
 `relay.tls_cert_file` 与 `relay.tls_key_file` 不再使用。设置了其中任意一个的文件仍能启动：中继忽略其取值，并在日志和状态里为每个键给出警告。每次启动以及每次采纳该文件，都会为每个键写一行 `relay: configuration key no longer used and ignored`。生成的模板里没有它们。中继不认识的其它键仍会让文件无效。
 
+## 数据目录
+
+中继的数据目录存放计算拨号方标签所用的密钥、用量文件，以及 `self_signed` 模式下的证书：用户级为 `~/.peers/relay`，系统级为 `/var/lib/peers-relay`。`relay.data_dir` 指定另一个目录，中继在下次启动时使用它。指定的目录不会由中继创建，必须已经存在，属主为中继的账户（系统级为中继账户 `peers-relay` 与组 `peers-relay`），权限 0700，例如 `sudo install -d -o peers-relay -g peers-relay -m 0700 /srv/peers-relay`；在 macOS 上账户与组为 `_peers-relay`。目录不存在、是符号链接、属主或权限不对，都会让中继停止启动并指明该目录。
+
+此前使用的目录中的文件不会自动搬移。要搬数据，先停中继，手工搬移 `dialer-tag.key`、`usage.json`、`usage.json.bak` 与 `tls/`，再启动。启动时缺少 `dialer-tag.key` 的中继会新建一个，所有拨号方标签随之改变。在 macOS 上，系统级中继的运行时目录（存放锁与状态记录）无论 `relay.data_dir` 指向哪里，都保留在 `/var/lib/peers-relay/run/` 下。`relay.data_dir` 指定在 purge 删除路径之外的目录会保留，命令会说明该目录；位于这些路径之内的目录（例如系统级 `/etc/peers` 下、用户级 `~/.peers` 下的目录）会随它们一起删除。
+
+在 Linux 上，系统级中继的服务单元只允许中继写 `/var/lib/peers-relay`：它设置了 `ProtectSystem=strict`、`ProtectHome=yes` 与 `ReadWritePaths=/var/lib/peers-relay`。指定在别处的目录对中继是只读的，要先用 drop-in 加上它；位于 `/home`、`/root` 或 `/run/user` 下的目录则完全不可见。要使用别处的目录，添加一个 drop-in，例如 `/etc/systemd/system/peers-relay.service.d/data-dir.conf`：
+
+```ini
+[Service]
+ReadWritePaths=/srv/peers-relay
+```
+
+然后运行 `systemctl daemon-reload`。不用 systemd 的容器不需要这些。
+
 ## 自签名证书
 
 在 `self_signed` 模式下，中继在数据目录里保存一对密钥和证书，位于 `<data dir>/tls/key.pem` 与 `<data dir>/tls/cert.pem`，权限为 0600。文件缺失或无法解析、密钥与证书不匹配、证书没有写明 `relay.address` 的主机，或证书在 30 天内到期时，中继会生成新的一对；运行期间每天检查一次。证书不做固定，也没有指纹：中继条目打开了自签名信任控制的 Broker 会接受它。在 `off` 模式下，中继不读写 `tls/` 下的任何内容。
 
 ## 生成的配置文件
 
-`peers service install --relay` 只在文件不存在时写入模板，已存在的文件不改。模板每个键列出一次，每个键上方有一行说明。有固定默认值的键直接写出取值；`relay.address`、`relay.listen`、`relay.trusted_gateways`、`limits.control_connections` 和一个 `user_limits` 条目写成注释并附示例。模板的开头注释说明，未设置 `relay.address` 时中继不提供任何服务，并且除 `relay.tls` 或 `relay.listen` 另有说明外，以自签名证书监听 17444 端口。不再使用的键和流量配额相关的键不在模板里。
+`peers service install --relay` 只在文件不存在时写入模板，已存在的文件不改。模板每个键列出一次，每个键上方有一行说明。有固定默认值的键直接写出取值；`relay.address`、`relay.listen`、`relay.data_dir`、`relay.trusted_gateways`、`limits.control_connections` 和一个 `user_limits` 条目写成注释并附示例。模板的开头注释说明，未设置 `relay.address` 时中继不提供任何服务，并且除 `relay.tls` 或 `relay.listen` 另有说明外，以自签名证书监听 17444 端口。不再使用的键和流量配额相关的键不在模板里。

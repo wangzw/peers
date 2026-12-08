@@ -78,6 +78,7 @@ type program struct {
 
 	configPath string
 	usersPath  string
+	dataDir    string
 	listen     string
 	mode       relayserver.Mode
 	// fileRule is the rule a serving relay checks its configuration and users
@@ -397,7 +398,11 @@ func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Lis
 		}
 		fileRule, dirRule = systemFile, systemDir
 	}
-	if err := checkPaths(fileRule, dirRule, paths); err != nil {
+	namedDir, namedSet := cfg.DataDir()
+	if namedSet {
+		paths.DataDir = namedDir
+	}
+	if err := checkPaths(fileRule, dirRule, paths, namedSet); err != nil {
 		return nil, nil, err
 	}
 	if level == LevelSystem {
@@ -427,6 +432,7 @@ func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Lis
 		log:            log,
 		configPath:     paths.ConfigFile,
 		usersPath:      paths.UsersFile,
+		dataDir:        paths.DataDir,
 		mode:           cfg.tls,
 		startCfg:       cfg,
 		fileRule:       fileRule,
@@ -597,7 +603,7 @@ func (p *program) releaseLock() {
 
 // checkPaths checks the configuration and users files and the data directory
 // against the rules of the level.
-func checkPaths(fileRule fileRule, dirRule dirRule, paths Paths) error {
+func checkPaths(fileRule fileRule, dirRule dirRule, paths Paths, namedDataDir bool) error {
 	for _, path := range []string{paths.ConfigFile, paths.UsersFile} {
 		f, err := openAndCheck(path, fileRule)
 		if err != nil {
@@ -605,7 +611,21 @@ func checkPaths(fileRule fileRule, dirRule dirRule, paths Paths) error {
 		}
 		_ = f.Close()
 	}
-	if err := ensureDataDir(paths.DataDir); err != nil {
+	if namedDataDir {
+		// relay.data_dir names a directory the operator made; the relay never
+		// creates it, so a missing one stops the start with the fix.
+		if _, err := os.Stat(paths.DataDir); errors.Is(err, os.ErrNotExist) {
+			level := "user"
+			owner := "owner " + dirRule.User
+			if dirRule.Level == LevelSystem {
+				level = "system"
+				if dirRule.HasGroup {
+					owner += ", group " + dirRule.Group
+				}
+			}
+			return fmt.Errorf("%s does not exist; relay.data_dir names it, and the %s-level relay needs a directory there with %s and mode 0700", paths.DataDir, level, owner)
+		}
+	} else if err := ensureDataDir(paths.DataDir); err != nil {
 		return err
 	}
 	return checkDataDir(paths.DataDir, dirRule)

@@ -230,6 +230,7 @@ type Status struct {
 	StartedAt                 time.Time   `json:"started_at"`
 	UpdatedAt                 time.Time   `json:"updated_at"`
 	Listen                    string      `json:"listen"`
+	DataDir                   string      `json:"data_dir,omitempty"`
 	Address                   string      `json:"address"`
 	TLS                       string      `json:"tls"`
 	SelfSignedNotAfter        *time.Time  `json:"self_signed_not_after,omitempty"`
@@ -458,7 +459,13 @@ func UsageForListing(p Paths) UsageListing {
 	case err != nil && !errors.Is(err, fs.ErrNotExist):
 		return UsageListing{Unavailable: err.Error()}
 	}
-	saved, err := ReadUsage(filepath.Join(p.DataDir, usageName))
+	dir := p.DataDir
+	if named, set, derr := DataDirInFile(p.ConfigFile); derr != nil {
+		return UsageListing{Unavailable: derr.Error()}
+	} else if set {
+		dir = named
+	}
+	saved, err := ReadUsage(filepath.Join(dir, usageName))
 	switch {
 	case err == nil:
 		return UsageListing{SavedAt: saved.SavedAt, Users: saved.Users}
@@ -655,6 +662,7 @@ func (w *statusWriter) snapshot(now time.Time) Status {
 		StartedAt:                 w.startedAt,
 		UpdatedAt:                 now,
 		Listen:                    w.prog.listen,
+		DataDir:                   w.prog.dataDir,
 		Address:                   w.prog.startCfg.address,
 		TLS:                       string(w.prog.mode),
 		ProtocolVersions:          []int{2},

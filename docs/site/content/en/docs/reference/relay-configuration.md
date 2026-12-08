@@ -4,7 +4,7 @@ weight: 6
 description: "The relay reads one YAML configuration file, and each key is documented with its type, default and meaning. The relay serves nothing until relay.address is set."
 ---
 
-The relay reads one YAML file: `~/.peers/relay.yaml` at the user level and `/etc/peers/relay.yaml` at the system level. The file belongs to the account that runs the user-level relay, with mode 0600; at the system level it belongs to root with group `peers-relay` and mode 0640. A key that is not in the table below makes the file invalid, so a misspelt limit cannot silently leave its default in force. The relay serves nothing until `relay.address` is set, and says so in its log and in its status record: while the address is not set, an invalid key or a group or mode of the file that the full rules refuse does not stop the relay and is named in the same warning. `relay.address`, `relay.tls` and `relay.listen` apply at the next start; every other key applies while the relay runs. The file is changed only by editing it; `peers config` does not manage it.
+The relay reads one YAML file: `~/.peers/relay.yaml` at the user level and `/etc/peers/relay.yaml` at the system level. The file belongs to the account that runs the user-level relay, with mode 0600; at the system level it belongs to root with group `peers-relay` and mode 0640. A key that is not in the table below makes the file invalid, so a misspelt limit cannot silently leave its default in force. The relay serves nothing until `relay.address` is set, and says so in its log and in its status record: while the address is not set, an invalid key or a group or mode of the file that the full rules refuse does not stop the relay and is named in the same warning. `relay.address`, `relay.tls`, `relay.listen` and `relay.data_dir` apply at the next start; every other key applies while the relay runs. The file is changed only by editing it; `peers config` does not manage it.
 
 ## Keys
 
@@ -13,6 +13,7 @@ The relay reads one YAML file: `~/.peers/relay.yaml` at the user level and `/etc
 | `relay.address` | string: `host:port`, the relay's public address as Brokers write it | empty | at the next start | The address Brokers use to reach this relay. Required for the relay to serve. |
 | `relay.tls` | string: `self_signed` or `off` | `self_signed` | at the next start | How TLS is terminated on the relay's listener. |
 | `relay.listen` | string: `host:port`, an empty host means every local address | derived | at the next start | The address and port the relay binds. Derived as `:17444` with `self_signed` and `127.0.0.1:17444` with `off` unless set. |
+| `relay.data_dir` | string: an absolute directory path | derived | at the next start | The relay's data directory, which holds its dialer tag key, its usage file and, in `self_signed` mode, its certificate. Derived as `~/.peers/relay` at user level and `/var/lib/peers-relay` at system level unless set; a directory it names must already exist, with the owner and mode the default one needs. |
 | `relay.trusted_gateways` | list of IP addresses or prefixes; a bare address is a /32 or /128 | empty | at once | Gateways whose forwarding headers are trusted. |
 | `relay.client_address_header` | string: an HTTP header name | `X-Forwarded-For` | at once | The header a trusted gateway sets with the client's address. |
 | `relay.max_connections` | integer, at least 1 | `2048` | at once | Open TCP connections of every kind. A registered Broker holds two, its registration event stream and a request connection for keepalives and periodic probes, and a relayed connection holds one at each end, so size it at about twice the number of registered Brokers plus twice the number of relayed connections, the latter bounded by `relay.max_relayed_connections`. |
@@ -57,10 +58,25 @@ The rules that span two keys make the file invalid and name both: `relay.max_una
 
 `relay.tls_cert_file` and `relay.tls_key_file` are no longer used. A file that sets either still starts: the relay ignores the value and warns, in its log and in its status, naming each key. Every start and every adoption of the file writes one line `relay: configuration key no longer used and ignored` per key. The generated template does not contain them. Any other key the relay does not know still makes the file invalid.
 
+## The data directory
+
+The relay keeps its dialer tag key, its usage file and, in `self_signed` mode, its certificate in its data directory: `~/.peers/relay` at the user level and `/var/lib/peers-relay` at the system level. `relay.data_dir` names another directory, and the relay uses it at the next start. A named directory is never created: it must already exist, owned by the relay's account — at the system level the relay account `peers-relay` and group `peers-relay` — with mode 0700, for example `sudo install -d -o peers-relay -g peers-relay -m 0700 /srv/peers-relay`; on macOS the account and group are `_peers-relay`. A missing directory, a symbolic link, a wrong owner or a wrong mode stops the start and names the directory.
+
+Nothing is moved from a directory used before. To move the data, stop the relay, move `dialer-tag.key`, `usage.json`, `usage.json.bak` and `tls/` by hand, and start it. A relay that starts without `dialer-tag.key` creates a new one, and every dialer tag changes. On macOS, a system-level relay keeps its runtime directory, holding the lock and the status record, under `/var/lib/peers-relay/run/` whatever `relay.data_dir` names. A directory `relay.data_dir` names outside the paths `peers uninstall --purge` removes is kept, and the purge names it; one inside them, such as a directory under `/etc/peers` at the system level or under `~/.peers` at the user level, is removed with them.
+
+On Linux, the system-level relay's service unit lets the relay write only `/var/lib/peers-relay`: it sets `ProtectSystem=strict`, `ProtectHome=yes` and `ReadWritePaths=/var/lib/peers-relay`. A named directory elsewhere is read-only to the relay until a drop-in adds it, and a directory under `/home`, `/root` or `/run/user` is not visible at all. To use a directory elsewhere, add a drop-in such as `/etc/systemd/system/peers-relay.service.d/data-dir.conf`:
+
+```ini
+[Service]
+ReadWritePaths=/srv/peers-relay
+```
+
+Then run `systemctl daemon-reload`. A container without systemd needs none of this.
+
 ## The self-signed certificate
 
 In `self_signed` mode the relay keeps one key pair and certificate in its data directory, at `<data dir>/tls/key.pem` and `<data dir>/tls/cert.pem`, mode 0600. It generates them when they are missing or do not parse, when the key does not match the certificate, when the certificate does not name the host of `relay.address`, or when the certificate expires within 30 days, and it checks them once a day while it runs. The certificate is not pinned and has no fingerprint: a Broker whose relay entry has the self-signed trust control on accepts it. With `off`, the relay reads and writes nothing under `tls/`.
 
 ## The generated file
 
-`peers service install --relay` writes the template when the file does not exist; an existing file is left unchanged. The template lists every key once, with one line of explanation above each. A key with a fixed default is written out with that value; `relay.address`, `relay.listen`, `relay.trusted_gateways`, `limits.control_connections` and one `user_limits` entry are written as comments with an example. Its opening comment says that the relay serves nothing until `relay.address` is set, and that it listens with a self-signed certificate on port 17444 unless `relay.tls` or `relay.listen` says otherwise. The obsolete keys and the traffic quota keys are not in it.
+`peers service install --relay` writes the template when the file does not exist; an existing file is left unchanged. The template lists every key once, with one line of explanation above each. A key with a fixed default is written out with that value; `relay.address`, `relay.listen`, `relay.data_dir`, `relay.trusted_gateways`, `limits.control_connections` and one `user_limits` entry are written as comments with an example. Its opening comment says that the relay serves nothing until `relay.address` is set, and that it listens with a self-signed certificate on port 17444 unless `relay.tls` or `relay.listen` says otherwise. The obsolete keys and the traffic quota keys are not in it.

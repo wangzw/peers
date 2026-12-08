@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +33,8 @@ type Config struct {
 	tls         relayserver.Mode
 	listen      string // the effective relay.listen value
 	listenSet   bool
+	dataDir     string // the effective relay.data_dir value
+	dataDirSet  bool
 	trusted     []netip.Prefix
 	header      string
 	maxConns    int
@@ -84,6 +88,7 @@ const (
 	formatInt
 	formatDuration
 	formatBool
+	formatDataDir
 )
 
 // configKey is one key of the relay configuration file. def is the default as
@@ -125,6 +130,7 @@ var configKeyTable = []configKey{
 	{name: "relay.address", format: formatAddress, empty: true},
 	{name: "relay.tls", format: formatTLSMode, def: string(relayserver.ModeSelfSigned)},
 	{name: "relay.listen", format: formatListen, derived: true},
+	{name: "relay.data_dir", format: formatDataDir, derived: true},
 	{name: "relay.trusted_gateways", format: formatGatewayList, empty: true},
 	{name: "relay.client_address_header", format: formatHeader, def: relayserver.DefaultConfig().ClientAddressHeader},
 	{name: "relay.max_connections", format: formatInt, def: strconv.Itoa(relayserver.DefaultConfig().MaxConnections), minInt: 1},
@@ -229,6 +235,32 @@ func AddressSetInFile(path string) (bool, error) {
 	}
 	cfg, _ := decodeRelayConfigCollecting(path, root)
 	return cfg.AddressSet(), nil
+}
+
+// DataDirInFile reads relay.data_dir from the relay configuration file at
+// path. A missing file sets no directory; a file that cannot be read or
+// parsed, or an invalid value, gives an error naming the file or the key.
+// Other keys are not validated.
+func DataDirInFile(path string) (string, bool, error) {
+	data, err := readRelayConfigFile(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	root, err := parseRelayConfig(data)
+	if err != nil {
+		return "", false, fmt.Errorf("%s: %w", path, err)
+	}
+	cfg, errs := decodeRelayConfigCollecting(path, root)
+	for _, err := range errs {
+		if strings.Contains(err.Error(), "relay.data_dir") {
+			return "", false, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	dir, set := cfg.DataDir()
+	return dir, set, nil
 }
 
 // decodeRelayConfig parses and validates data as the configuration file at
@@ -437,6 +469,10 @@ func relayConfigPathError(path string, err error) error {
 
 // AddressSet reports whether the configuration file sets relay.address.
 func (c Config) AddressSet() bool { return c.addressSet }
+
+// DataDir returns the data directory relay.data_dir names and whether the
+// file sets it.
+func (c Config) DataDir() (string, bool) { return c.dataDir, c.dataDirSet }
 
 // Listen returns the effective relay.listen value: the value the file sets, or
 // the mode-dependent default.
@@ -836,6 +872,13 @@ func (c *Config) setKey(spec *configKey, line int, node *yaml.Node) error {
 		}
 		c.listen = value
 		c.listenSet = true
+	case formatDataDir:
+		value, err := parseConfigString(spec, line, node)
+		if err != nil || value == "" || value[0] != '/' {
+			return keyError(spec.name, line, "must be an absolute path")
+		}
+		c.dataDir = filepath.Clean(value)
+		c.dataDirSet = true
 	case formatGatewayList:
 		prefixes, err := parseGatewayList(spec, line, node)
 		if err != nil {
@@ -1104,6 +1147,10 @@ relay:
   tls: self_signed
   # Address and port to listen on; an empty host means every local address.
   # listen: ":17444"
+  # The data directory relay.data_dir names must already exist, with owner the
+  # relay's account, group the relay's group and mode 0700; without it the
+  # level's data directory is used.
+  # data_dir: /srv/peers-relay
   # Gateways whose forwarding headers are trusted, as IP addresses or prefixes.
   # trusted_gateways:
   #   - 127.0.0.1

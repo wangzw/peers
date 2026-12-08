@@ -367,6 +367,9 @@ func changedNextStartKeys(old, now Config) []string {
 	if old.Listen() != now.Listen() {
 		keys = append(keys, "relay.listen")
 	}
+	if old.dataDirSet != now.dataDirSet || old.dataDir != now.dataDir {
+		keys = append(keys, "relay.data_dir")
+	}
 	return keys
 }
 
