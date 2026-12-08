@@ -3,13 +3,6 @@
 # or conforming file, and the list goes away with its last entry.
 internal/adapter/lookup_more_test.go
 internal/adapter/reference_page_test.go
-internal/broker/helper/access_failure_test.go
-internal/broker/helper/access_limits_test.go
-internal/broker/helper/access_root_linux_test.go
-internal/broker/helper/pipe_ownership_test.go
-internal/broker/helper/privilege_linux_test.go
-internal/broker/helper/process_test.go
-internal/broker/helper/wire_errors_test.go
 internal/broker/helperpb/helperpb_test.go
 internal/broker/localpb/registration_stream_test.go
 internal/chat/emulator_test.go
