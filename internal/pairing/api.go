@@ -6,6 +6,8 @@ import (
 	"errors"
 	"sync"
 	"time"
+
+	"github.com/wangzw/peers/relayaddr"
 )
 
 // Fingerprint is SHA-256 over a certificate's DER SubjectPublicKeyInfo. It is
@@ -148,7 +150,7 @@ type EndpointMismatchError struct {
 // Error implements error.
 func (e *EndpointMismatchError) Error() string {
 	if e.Relay != "" {
-		return "the endpoint reached through relay " + e.Relay + " is not the Broker the address names; it presented fingerprint " + e.Presented.String()
+		return "the endpoint reached through relay " + relayaddr.Display(e.Relay) + " is not the Broker the address names; it presented fingerprint " + e.Presented.String()
 	}
 	return "the endpoint presented fingerprint " + e.Presented.String() + ", which is not an expected identity"
 }

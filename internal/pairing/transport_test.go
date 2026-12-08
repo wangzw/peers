@@ -135,6 +135,11 @@ func TestEndpointMismatchErrorText(t *testing.T) {
 			err:  &EndpointMismatchError{Presented: fp, Relay: "relay.example.net:17444"},
 			want: "the endpoint reached through relay relay.example.net:17444 is not the Broker the address names; it presented fingerprint " + fp.String(),
 		},
+		{
+			name: "relay on the default port",
+			err:  &EndpointMismatchError{Presented: fp, Relay: "relay.example.net:443"},
+			want: "the endpoint reached through relay relay.example.net is not the Broker the address names; it presented fingerprint " + fp.String(),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

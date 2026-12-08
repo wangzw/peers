@@ -411,6 +411,14 @@ func TestPeerStatusDetailTable(t *testing.T) {
 			want: "the endpoint reached through relay relay.example.net:17444 is not the Broker the address names",
 		},
 		{
+			name: "wrong endpoint through a relay on the default port",
+			st: PeerLinkStatus{RelayFailure: RelayFailure{
+				Reason: RelayFailureWrongEndpoint,
+				Relay:  "relay.example.net:443",
+			}},
+			want: "the endpoint reached through relay relay.example.net is not the Broker the address names",
+		},
+		{
 			name: "user limit at a relay",
 			st: PeerLinkStatus{RelayFailure: RelayFailure{
 				Reason: RelayFailureUserLimit,

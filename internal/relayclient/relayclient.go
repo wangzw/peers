@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/relayproto"
 )
 
@@ -230,7 +231,7 @@ type Error struct {
 // Error returns the failure's text: the reason of REQ-relay-016, then the
 // entry and relay, then the specifics of P3 §11.
 func (e *Error) Error() string {
-	return e.text("relay " + e.Name + " (" + e.Relay + ")")
+	return e.text("relay " + e.Name + " (" + relayaddr.Display(e.Relay) + ")")
 }
 
 // LimitName returns the Broker's name for the limit the failure names, the
@@ -263,15 +264,15 @@ func (e *Error) text(label string) string {
 	case KeyRejected:
 		return join("relay rejected the API key", label, keyRefusalText(e.KeyRefusal))
 	case NoKey:
-		text := "no API key for the relay named in the address: " + e.Relay + " has no entry in the configuration file"
+		text := "no API key for the relay named in the address: " + relayaddr.Display(e.Relay) + " has no entry in the configuration file"
 		if e.noKeyEntry != "" {
-			return text + "; the relay of entry " + e.Name + " (" + e.noKeyEntry + ") states that its address is " + e.Relay + ", and the addresses must match"
+			return text + "; the relay of entry " + e.Name + " (" + relayaddr.Display(e.noKeyEntry) + ") states that its address is " + relayaddr.Display(e.Relay) + ", and the addresses must match"
 		}
 		return text + "; add one with peers config relay add"
 	case TargetNotRegistered:
 		text := join("target not registered at the relay", label, "")
 		if e.Canonical != "" {
-			text += "; the relay states that its address is " + e.Canonical + ", and relay addresses must use the spelling of the relay's own address"
+			text += "; the relay states that its address is " + relayaddr.Display(e.Canonical) + ", and relay addresses must use the spelling of the relay's own address"
 		}
 		return text
 	case UserLimit:

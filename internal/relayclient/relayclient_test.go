@@ -84,7 +84,7 @@ func TestErrorText(t *testing.T) {
 		{
 			name: "target not registered with a learned canonical address",
 			err:  &Error{Reason: TargetNotRegistered, Name: entryName, Relay: relayAddr, Canonical: "relay2.example.net:443"},
-			want: "target not registered at the relay: " + relayText + "; the relay states that its address is relay2.example.net:443, and relay addresses must use the spelling of the relay's own address",
+			want: "target not registered at the relay: " + relayText + "; the relay states that its address is relay2.example.net, and relay addresses must use the spelling of the relay's own address",
 		},
 		{
 			name: "user limit without a value or wait",
@@ -158,6 +158,31 @@ func TestErrorText(t *testing.T) {
 				t.Errorf("Error() = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestErrorTextDisplayForm checks that a relay on port 443 is named without its
+// port in the failure texts and a relay on another port keeps it.
+func TestErrorTextDisplayForm(t *testing.T) {
+	if got, want := (&Error{Reason: Unreachable, Name: "home", Relay: "relay.example.net:443", Cause: errors.New("boom")}).Error(),
+		"relay unreachable: relay home (relay.example.net): the connection to the relay failed"; got != want {
+		t.Errorf("443 text = %q, want %q", got, want)
+	}
+	if got, want := (&Error{Reason: Unreachable, Name: "home", Relay: "relay.example.net:17444", Cause: errors.New("boom")}).Error(),
+		"relay unreachable: relay home (relay.example.net:17444): the connection to the relay failed"; got != want {
+		t.Errorf("17444 text = %q, want %q", got, want)
+	}
+	if got, want := (&Error{Reason: NoKey, Name: "work", Relay: "relay.example.net:443", noKeyEntry: "relay.example.net:17444"}).Error(),
+		"no API key for the relay named in the address: relay.example.net has no entry in the configuration file; the relay of entry work (relay.example.net:17444) states that its address is relay.example.net, and the addresses must match"; got != want {
+		t.Errorf("no-key text = %q, want %q", got, want)
+	}
+	if got, want := (&Error{Reason: NoKey, Name: "work", Relay: "relay.example.net:443", noKeyEntry: "relay-two.example.net:443"}).Error(),
+		"no API key for the relay named in the address: relay.example.net has no entry in the configuration file; the relay of entry work (relay-two.example.net) states that its address is relay.example.net, and the addresses must match"; got != want {
+		t.Errorf("no-key text with a :443 entry = %q, want %q", got, want)
+	}
+	if got, want := (&Error{Reason: TargetNotRegistered, Name: "home", Relay: "relay.example.net:443", Canonical: "relay2.example.net:443"}).Error(),
+		"target not registered at the relay: relay home (relay.example.net); the relay states that its address is relay2.example.net, and relay addresses must use the spelling of the relay's own address"; got != want {
+		t.Errorf("target text = %q, want %q", got, want)
 	}
 }
 

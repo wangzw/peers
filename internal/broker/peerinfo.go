@@ -13,6 +13,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/relayaddr"
 )
 
 func advertisedAddresses(addrs []config.AdvertisedAddr) []*localpb.AdvertisedAddress {
@@ -101,21 +102,22 @@ func linkStateToProto(ph LinkPhase) localpb.LinkState {
 // relayFailureText returns the status detail for a peer's latest attempt through
 // a relay, or the empty string when no reported attempt failed.
 func relayFailureText(f RelayFailure) string {
+	relay := relayaddr.Display(f.Relay)
 	switch f.Reason {
 	case RelayFailureWrongEndpoint:
-		return fmt.Sprintf("the endpoint reached through relay %s is not the Broker the address names", f.Relay)
+		return fmt.Sprintf("the endpoint reached through relay %s is not the Broker the address names", relay)
 	case RelayFailureTargetNotRegistered:
-		return fmt.Sprintf("target not registered at the relay %s", f.Relay)
+		return fmt.Sprintf("target not registered at the relay %s", relay)
 	case RelayFailureRelayFull:
-		return fmt.Sprintf("relay %s is full", f.Relay)
+		return fmt.Sprintf("relay %s is full", relay)
 	case RelayFailureQuotaExhausted:
-		text := fmt.Sprintf("relay %s refused: this relay user's traffic quota is used up", f.Relay)
+		text := fmt.Sprintf("relay %s refused: this relay user's traffic quota is used up", relay)
 		if !f.Until.IsZero() {
 			text += " until " + f.Until.UTC().Format(time.RFC3339)
 		}
 		return text
 	case RelayFailureUserLimit:
-		text := fmt.Sprintf("relay %s refused: this relay user exceeded a limit", f.Relay)
+		text := fmt.Sprintf("relay %s refused: this relay user exceeded a limit", relay)
 		if f.Limit != "" {
 			text += ": " + f.Limit
 			if f.LimitValue != 0 {
@@ -124,7 +126,7 @@ func relayFailureText(f RelayFailure) string {
 		}
 		return text
 	case RelayFailureCannotJoin:
-		return fmt.Sprintf("relay %s cannot join the connection at this time", f.Relay)
+		return fmt.Sprintf("relay %s cannot join the connection at this time", relay)
 	default:
 		return ""
 	}

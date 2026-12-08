@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/relayaddr"
 	"github.com/wangzw/peers/relayproto"
 )
 
@@ -127,7 +128,7 @@ func refusalError(entry config.RelayEntry, obj relayproto.ErrorObject, facts *Re
 		// error text keeps P1 §7's sentence in case it is shown.
 		e.Reason = Unreachable
 		e.Canonical = obj.CanonicalAddress
-		e.sentence = "relay names itself " + obj.CanonicalAddress + "; relay entry " + entry.Name + " names it " + entry.Address + ", and the two must match"
+		e.sentence = "relay names itself " + relayaddr.Display(obj.CanonicalAddress) + "; relay entry " + entry.Name + " names it " + relayaddr.Display(entry.Address) + ", and the two must match"
 	default:
 		e.Reason = Unreachable
 		e.Cause = &relayproto.FieldError{Field: string(obj.Code)}
@@ -245,9 +246,11 @@ func stopDetail(e *Error) string { return e.text("") }
 // addressMismatchDetail returns the registration-failed detail for a relay that
 // states a canonical address other than the entry's.
 func addressMismatchDetail(name, entryAddress, canonical string) string {
-	return "the relay states that its address is " + canonical +
-		"; relay entry " + name + " names it " + entryAddress + ", and the two must match" +
-		"; check that " + canonical + " is the relay you intend, and only then change the entry with peers config relay change " + name + " --address " + canonical
+	entryDisplay := relayaddr.Display(entryAddress)
+	canonicalDisplay := relayaddr.Display(canonical)
+	return "the relay states that its address is " + canonicalDisplay +
+		"; relay entry " + name + " names it " + entryDisplay + ", and the two must match" +
+		"; check that " + canonicalDisplay + " is the relay you intend, and only then change the entry with peers config relay change " + name + " --address " + canonicalDisplay
 }
 
 // dialFailureDetail returns a registration-off record's latest dial failure.

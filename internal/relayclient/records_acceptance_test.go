@@ -428,7 +428,7 @@ func TestAddressMismatchFromRegistration(t *testing.T) {
 		st := c.States()
 		return len(st) == 1 && st[0].State == RegistrationFailed &&
 			strings.Contains(st[0].Detail, "the two must match") &&
-			strings.Contains(st[0].Detail, "relay.example.test:443")
+			strings.Contains(st[0].Detail, "address is relay.example.test;")
 	})
 }
 

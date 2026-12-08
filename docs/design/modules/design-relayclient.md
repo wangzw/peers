@@ -540,6 +540,8 @@ Every connection goes through `netdial`, and a binary built with the `peers_test
 
 `Error()` begins with the reason of `REQ-relay-016`, so each reason is distinguishable in a tool result and in `peers broker connect`'s output, then names the entry and the relay, then the specifics. No relay message text appears; the texts come from the Broker's sentences and the values a value check accepted.
 
+Every `<host:port>`, `<canonical>` and `<entry address>` in these texts is written in `relayaddr.Display` form, a relay on port 443 without the port (`REQ-relay-111`).
+
 | Case | Message |
 |---|---|
 | Unreachable | `relay unreachable: relay <name> (<host:port>): <cause>` |

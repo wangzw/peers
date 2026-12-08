@@ -85,7 +85,7 @@ func TestRefusalCodes(t *testing.T) {
 			code:       "address_mismatch",
 			obj:        map[string]any{"code": "address_mismatch", "canonical_address": "relay2.example.net:443"},
 			wantReason: Unreachable,
-			wantText:   "relay unreachable: relay home (" + testRelay + "): relay names itself relay2.example.net:443; relay entry home names it " + testRelay + ", and the two must match",
+			wantText:   "relay unreachable: relay home (" + testRelay + "): relay names itself relay2.example.net; relay entry home names it " + testRelay + ", and the two must match",
 		},
 		{
 			code:       "bad_request",
@@ -248,6 +248,19 @@ func TestRefusalCodes(t *testing.T) {
 				t.Errorf("Error() = %q, want %q", got.Error(), tt.wantText)
 			}
 		})
+	}
+
+	// An address mismatch whose entry address is canonical on port 443 names
+	// the entry without its port.
+	mismatch443 := failureFromAnswer(config.RelayEntry{Name: "home", Address: "relay.example.net:443"},
+		relayproto.Code("address_mismatch").Status(),
+		refusalBody(t, map[string]any{"code": "address_mismatch", "canonical_address": "relay2.example.net:443"}), nil)
+	if mismatch443 == nil {
+		t.Fatal("failureFromAnswer(address_mismatch) = nil")
+	}
+	if got, want := mismatch443.Error(),
+		"relay unreachable: relay home (relay.example.net): relay names itself relay2.example.net; relay entry home names it relay.example.net, and the two must match"; got != want {
+		t.Errorf("address_mismatch text with a :443 entry = %q, want %q", got, want)
 	}
 
 	quota := failureFromAnswer(testEntry(), 403, refusalBody(t, map[string]any{"code": "quota_exhausted", "resets_at": "2026-12-06T12:00:00Z"}), nil)
@@ -541,7 +554,7 @@ func TestFailureDetail(t *testing.T) {
 		{
 			name: "target not registered",
 			err:  &Error{Reason: TargetNotRegistered, Name: "home", Relay: testRelay, Canonical: "relay2.example.net:443"},
-			want: "target not registered at the relay; the relay states that its address is relay2.example.net:443, and relay addresses must use the spelling of the relay's own address",
+			want: "target not registered at the relay; the relay states that its address is relay2.example.net, and relay addresses must use the spelling of the relay's own address",
 		},
 	}
 	for _, tt := range tests {
@@ -589,9 +602,16 @@ func TestStopDetail(t *testing.T) {
 // whose stated address differs from the entry's.
 func TestAddressMismatchDetail(t *testing.T) {
 	got := addressMismatchDetail("home", testRelay, "relay2.example.net:443")
-	want := "the relay states that its address is relay2.example.net:443; relay entry home names it " + testRelay + ", and the two must match; check that relay2.example.net:443 is the relay you intend, and only then change the entry with peers config relay change home --address relay2.example.net:443"
+	want := "the relay states that its address is relay2.example.net; relay entry home names it " + testRelay + ", and the two must match; check that relay2.example.net is the relay you intend, and only then change the entry with peers config relay change home --address relay2.example.net"
 	if got != want {
 		t.Errorf("addressMismatchDetail() = %q, want %q", got, want)
+	}
+
+	// The entry's own address on port 443 is named without its port.
+	got = addressMismatchDetail("home", "relay.example.net:443", "relay2.example.net:17444")
+	want = "the relay states that its address is relay2.example.net:17444; relay entry home names it relay.example.net, and the two must match; check that relay2.example.net:17444 is the relay you intend, and only then change the entry with peers config relay change home --address relay2.example.net:17444"
+	if got != want {
+		t.Errorf("addressMismatchDetail() with a :443 entry = %q, want %q", got, want)
 	}
 }
 
