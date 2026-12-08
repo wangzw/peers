@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -389,7 +390,7 @@ func TestRunStartErrors(t *testing.T) {
 		requireUserLevel(t)
 		dir := t.TempDir()
 		usersPath := writeTestUsers(t, dir)
-		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.example.test\"\n")
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.example.test:0\"\n")
 		err := Run(context.Background(), Options{Paths: testPaths(dir, configPath, usersPath)})
 		if err == nil || !strings.Contains(err.Error(), "relay.address") {
 			t.Fatalf("Run = %v, want an error naming relay.address", err)
@@ -1424,6 +1425,66 @@ func TestMemoryCheckStartOrder(t *testing.T) {
 	if _, statErr := os.Stat(paths.StatusFile); !errors.Is(statErr, os.ErrNotExist) {
 		t.Errorf("a status record was written although the bind failed: %v", statErr)
 	}
+}
+
+// TestNeedsLowPortRemedy checks the condition of the low-port remedy: a user
+// level, a port below 1024 and a permission error.
+func TestNeedsLowPortRemedy(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		level  Level
+		listen string
+		err    error
+		want   bool
+	}{
+		{"user level low port EACCES", LevelUser, "0.0.0.0:443", syscall.EACCES, true},
+		{"user level low port EPERM", LevelUser, "0.0.0.0:80", syscall.EPERM, true},
+		{"system level low port EACCES", LevelSystem, "0.0.0.0:443", syscall.EACCES, false},
+		{"user level high port EACCES", LevelUser, "0.0.0.0:17444", syscall.EACCES, false},
+		{"user level low port address in use", LevelUser, "0.0.0.0:443", syscall.EADDRINUSE, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := needsLowPortRemedy(tt.level, tt.listen, tt.err); got != tt.want {
+				t.Fatalf("needsLowPortRemedy(%v, %q, %v) = %v, want %v", tt.level, tt.listen, tt.err, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRunLowPortRemedy checks that a user-level bind failure below 1024 for
+// lack of privilege adds the remedy, and another bind failure does not.
+func TestRunLowPortRemedy(t *testing.T) {
+	requireUserLevel(t)
+	t.Run("EACCES below 1024", func(t *testing.T) {
+		err := runWithBindError(t, "127.0.0.1:80", syscall.EACCES)
+		if err == nil || !strings.Contains(err.Error(), lowPortRemedy) {
+			t.Fatalf("Run = %v, want the low-port remedy", err)
+		}
+	})
+	t.Run("address in use below 1024", func(t *testing.T) {
+		err := runWithBindError(t, "127.0.0.1:80", syscall.EADDRINUSE)
+		if err == nil || !strings.Contains(err.Error(), "relay.listen") {
+			t.Fatalf("Run = %v, want a relay.listen error", err)
+		}
+		if strings.Contains(err.Error(), lowPortRemedy) {
+			t.Fatalf("Run = %v, want no low-port remedy", err)
+		}
+	})
+}
+
+// runWithBindError runs the relay with listen and an injected bind error.
+func runWithBindError(t *testing.T, listen string, bindErr error) error {
+	t.Helper()
+	stubRelayMemory(t)
+	dir := t.TempDir()
+	usersPath := writeTestUsers(t, dir)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfigBody("relay.example.test:443", "off", listen, "update:\n  check: false\n"))
+	previous := listenTCP
+	listenTCP = func(network, address string) (net.Listener, error) {
+		return nil, &net.OpError{Op: "listen", Net: network, Err: bindErr}
+	}
+	t.Cleanup(func() { listenTCP = previous })
+	return Run(context.Background(), Options{Paths: testPaths(dir, configPath, usersPath)})
 }
 
 // TestRunRefusesRootWithAddress checks that a run as effective user id 0 with

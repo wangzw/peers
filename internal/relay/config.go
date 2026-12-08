@@ -28,20 +28,21 @@ const maxRelayConfigFileBytes = 1 << 20
 
 // Config is a parsed relay configuration file.
 type Config struct {
-	address     string // relay.address in canonical form, empty when unset
-	addressSet  bool
-	tls         relayserver.Mode
-	listen      string // the effective relay.listen value
-	listenSet   bool
-	dataDir     string // the effective relay.data_dir value
-	dataDirSet  bool
-	trusted     []netip.Prefix
-	header      string
-	maxConns    int
-	maxUnauth   int
-	maxUnAuthPS int
-	maxRelayed  int
-	bandwidth   int64
+	address        string // relay.address in canonical form, empty when unset
+	addressSet     bool
+	addressHasPort bool // relay.address names a port, not only a host
+	tls            relayserver.Mode
+	listen         string // the effective relay.listen value
+	listenSet      bool
+	dataDir        string // the effective relay.data_dir value
+	dataDirSet     bool
+	trusted        []netip.Prefix
+	header         string
+	maxConns       int
+	maxUnauth      int
+	maxUnAuthPS    int
+	maxRelayed     int
+	bandwidth      int64
 
 	handshake         time.Duration
 	heartbeat         time.Duration
@@ -483,12 +484,17 @@ func (c Config) Listen() string {
 	return c.defaultListen()
 }
 
-// defaultListen returns the mode-dependent default listen address.
+// defaultListen returns the mode-dependent default listen address. With TLS it
+// is :443 when relay.address names no port, and :17444 when it names one, so a
+// configuration written for a release that required the port keeps its listener.
 func (c Config) defaultListen() string {
 	if c.tls == relayserver.ModeOff {
 		return "127.0.0.1:17444"
 	}
-	return ":17444"
+	if c.addressHasPort {
+		return ":17444"
+	}
+	return ":443"
 }
 
 // limitsFor returns the limits that apply to one relay user: the limits block
@@ -846,10 +852,12 @@ func (c *Config) setKey(spec *configKey, line int, node *yaml.Node) error {
 		if err != nil {
 			return err
 		}
-		canonical, err := relayaddr.Canonical(value)
+		canonical, err := relayaddr.CanonicalInput(value)
 		if err != nil {
 			return keyError(spec.name, line, err.Error())
 		}
+		_, portErr := relayaddr.Canonical(value)
+		c.addressHasPort = portErr == nil
 		c.address = canonical
 	case formatTLSMode:
 		value, err := parseConfigString(spec, line, node)
@@ -1135,14 +1143,15 @@ func ConfigTemplate() []byte {
 
 const relayConfigTemplate = `# peers relay configuration file.
 #
-# The relay serves nothing until relay.address is set; set it to the host:port
-# Brokers use to reach this relay, then start the relay. It listens with a
-# self-signed certificate on port 17444 unless relay.tls or relay.listen says
+# The relay serves nothing until relay.address is set; set it to the host or
+# host:port Brokers use to reach this relay, then start the relay. It listens
+# with a self-signed certificate on port 443 when relay.address names no port
+# and on port 17444 when it names one, unless relay.tls or relay.listen says
 # otherwise. Change this file only by editing it; peers config does not manage it.
 
 relay:
-  # The address Brokers use to reach this relay, as host:port.
-  # address: relay.example.test:17444
+  # The address Brokers use to reach this relay, as host or host:port; the port defaults to 443.
+  # address: relay.example.test
   # How TLS is terminated on the listener: self_signed or off.
   tls: self_signed
   # Address and port to listen on; an empty host means every local address.

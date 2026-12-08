@@ -108,8 +108,8 @@ func TestConfigDefaults(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			checkDefaults(t, loadRelayConfig(t, content))
-			if got := loadRelayConfig(t, content).Listen(); got != ":17444" {
-				t.Errorf("Listen = %q, want :17444", got)
+			if got := loadRelayConfig(t, content).Listen(); got != ":443" {
+				t.Errorf("Listen = %q, want :443", got)
 			}
 		})
 	}
@@ -124,11 +124,31 @@ func TestConfigListen(t *testing.T) {
 			t.Errorf("Listen = %q, want 127.0.0.1:17444", got)
 		}
 	})
-	t.Run("self_signed default", func(t *testing.T) {
-		if got := loadRelayConfig(t, "relay:\n  tls: self_signed\n").Listen(); got != ":17444" {
-			t.Errorf("Listen = %q, want :17444", got)
+	t.Run("self_signed default without an address", func(t *testing.T) {
+		if got := loadRelayConfig(t, "relay:\n  tls: self_signed\n").Listen(); got != ":443" {
+			t.Errorf("Listen = %q, want :443", got)
 		}
 	})
+	t.Run("self_signed default with a port-less address", func(t *testing.T) {
+		cfg := loadRelayConfig(t, "relay:\n  address: \"relay.example.test\"\n")
+		if got := cfg.Listen(); got != ":443" {
+			t.Errorf("Listen = %q, want :443", got)
+		}
+	})
+	t.Run("self_signed default with a bracketed IPv6 host", func(t *testing.T) {
+		cfg := loadRelayConfig(t, "relay:\n  address: \"[::1]\"\n")
+		if got := cfg.Listen(); got != ":443" {
+			t.Errorf("Listen = %q, want :443", got)
+		}
+	})
+	for _, address := range []string{"relay.example.test:17444", "relay.example.test:8443", "relay.example.test:443"} {
+		t.Run("self_signed default with the address "+address, func(t *testing.T) {
+			cfg := loadRelayConfig(t, "relay:\n  address: \""+address+"\"\n")
+			if got := cfg.Listen(); got != ":17444" {
+				t.Errorf("Listen = %q, want :17444", got)
+			}
+		})
+	}
 	for _, value := range []string{":17444", "127.0.0.1:0", "localhost:9000", "[::1]:17444", "0.0.0.0:17444"} {
 		t.Run("set "+value, func(t *testing.T) {
 			cfg := loadRelayConfig(t, "relay:\n  listen: \""+value+"\"\n")
@@ -136,6 +156,32 @@ func TestConfigListen(t *testing.T) {
 				t.Errorf("Listen = %q, want %q", got, value)
 			}
 		})
+	}
+	t.Run("set listen wins over a port-less address", func(t *testing.T) {
+		cfg := loadRelayConfig(t, "relay:\n  address: \"relay.example.test\"\n  listen: \"127.0.0.1:18080\"\n")
+		if got := cfg.Listen(); got != "127.0.0.1:18080" {
+			t.Errorf("Listen = %q, want 127.0.0.1:18080", got)
+		}
+	})
+}
+
+// TestConfigAddressDefaultPort checks that a port-less relay.address is
+// accepted and recorded on port 443, and that an address naming a port is
+// marked as naming one.
+func TestConfigAddressDefaultPort(t *testing.T) {
+	cfg := loadRelayConfig(t, "relay:\n  address: \"Relay.Example.Test\"\n")
+	if !cfg.AddressSet() {
+		t.Fatal("AddressSet = false, want true")
+	}
+	if cfg.address != "relay.example.test:443" {
+		t.Errorf("address = %q, want relay.example.test:443", cfg.address)
+	}
+	if cfg.addressHasPort {
+		t.Error("addressHasPort = true for an address that names no port")
+	}
+	cfg = loadRelayConfig(t, "relay:\n  address: \"relay.example.test:443\"\n")
+	if !cfg.addressHasPort {
+		t.Error("addressHasPort = false for an address that names a port")
 	}
 }
 
@@ -234,7 +280,7 @@ func TestConfigValueRules(t *testing.T) {
 		{"short check interval", "update:\n  check_interval: 59m\n", "update.check_interval", "must be at least 1h"},
 		{"zero idle", "relay:\n  idle_timeout: 0s\n", "relay.idle_timeout", "must be greater than 0"},
 		{"invalid tls", "relay:\n  tls: maybe\n", "relay.tls", "must be self_signed or off"},
-		{"invalid address", "relay:\n  address: \"not-an-address\"\n", "relay.address", "missing port"},
+		{"invalid address", "relay:\n  address: \"relay.example.test:0\"\n", "relay.address", "between 1 and 65535"},
 		{"port too large", "relay:\n  listen: \":65536\"\n", "relay.listen", "between 0 and 65535"},
 		{"invalid header", "relay:\n  client_address_header: \"bad header\"\n", "relay.client_address_header", "must be an HTTP header name"},
 		{"gateways not a list", "relay:\n  trusted_gateways: 192.0.2.10\n", "relay.trusted_gateways", "must be a YAML list"},
@@ -551,7 +597,7 @@ func TestAddressSetInFile(t *testing.T) {
 
 // TestConfigTemplate checks that the installer's template names every key of
 // the table once, holds no obsolete key and no quota key, loads with no
-// address, and does not mention port 443.
+// address, and states the default listen port and the address example.
 func TestConfigTemplate(t *testing.T) {
 	template := string(ConfigTemplate())
 	cfg, err := LoadConfig(writeRelayConfig(t, template))
@@ -571,8 +617,14 @@ func TestConfigTemplate(t *testing.T) {
 			t.Errorf("the template holds %q", absent)
 		}
 	}
-	if strings.Contains(template, "443") {
-		t.Error("the template mentions port 443")
+	for _, want := range []string{
+		"# address: relay.example.test\n",
+		"# The address Brokers use to reach this relay, as host or host:port; the port defaults to 443.",
+		"with a self-signed certificate on port 443 when relay.address names no port\n# and on port 17444 when it names one",
+	} {
+		if !strings.Contains(template, want) {
+			t.Errorf("the template does not hold %q", want)
+		}
 	}
 }
 

@@ -18,6 +18,17 @@ func TestReadConnectSettings(t *testing.T) {
 		}
 	})
 
+	t.Run("address without a port", func(t *testing.T) {
+		settings, err := ReadConnectSettings(writeRelayConfig(t, "relay:\n  address: relay.example.test\n"))
+		if err != nil {
+			t.Fatalf("ReadConnectSettings: %v", err)
+		}
+		want := ConnectSettings{Address: "relay.example.test:443", SelfSigned: true}
+		if settings != want {
+			t.Errorf("settings = %+v, want %+v", settings, want)
+		}
+	})
+
 	t.Run("tls self_signed", func(t *testing.T) {
 		settings, err := ReadConnectSettings(writeRelayConfig(t,
 			"relay:\n  address: relay.example.test:17444\n  tls: self_signed\n"))

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/wangzw/peers/internal/accountdb"
@@ -34,6 +35,14 @@ var afterShutdown func()
 // geteuid returns the effective user id. Tests replace it to exercise the
 // system level without running as root; production code never replaces it.
 var geteuid = os.Geteuid
+
+// listenTCP binds the relay's listener. Production code never replaces it; a
+// test replaces it to inject a bind error.
+var listenTCP = net.Listen
+
+// lowPortRemedy is appended to a bind failure a user-level relay cannot
+// overcome for lack of privilege.
+const lowPortRemedy = "a user-level relay cannot bind a port below 1024: install the relay service with sudo, or name a port of 1024 or above in relay.address or relay.listen"
 
 // certificateCheckInterval is how often the relay checks its self-signed
 // certificate while running.
@@ -484,9 +493,12 @@ func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Lis
 	// listener is bound.
 	prog.setMemory(memoryCheck(cfg, cfg.tls, log))
 
-	listener, err := net.Listen("tcp", cfg.Listen())
+	listener, err := listenTCP("tcp", cfg.Listen())
 	if err != nil {
 		lock.release()
+		if needsLowPortRemedy(level, cfg.Listen(), err) {
+			return nil, nil, fmt.Errorf("relay.listen %s: %w; %s", cfg.Listen(), err, lowPortRemedy)
+		}
 		return nil, nil, fmt.Errorf("relay.listen %s: %w", cfg.Listen(), err)
 	}
 	prog.listen = listener.Addr().String()
@@ -496,6 +508,23 @@ func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Lis
 	// holds users_checked_at rather than writing it as null.
 	prog.setUsersCheckedAt(usersWatchNow())
 	return prog, listener, nil
+}
+
+// needsLowPortRemedy reports whether a failed bind needs the low-port remedy: a
+// user-level relay's port below 1024 refused for lack of privilege.
+func needsLowPortRemedy(level Level, listen string, err error) bool {
+	if level != LevelUser {
+		return false
+	}
+	if !errors.Is(err, syscall.EACCES) && !errors.Is(err, syscall.EPERM) {
+		return false
+	}
+	_, port, splitErr := net.SplitHostPort(listen)
+	if splitErr != nil {
+		return false
+	}
+	n, atoiErr := strconv.Atoi(port)
+	return atoiErr == nil && n > 0 && n < 1024
 }
 
 // runHolding runs the relay in the holding state until ctx ends: it takes the
