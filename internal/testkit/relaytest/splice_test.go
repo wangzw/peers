@@ -3,7 +3,7 @@ package relaytest
 import (
 	"testing"
 
-	"github.com/wangzw/peers/relayws"
+	"github.com/wangzw/peers/pkg/relay/relayws"
 )
 
 // TestSpliceCarriesBytesBothWays checks that the relay joins two data

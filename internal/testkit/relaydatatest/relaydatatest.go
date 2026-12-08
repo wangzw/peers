@@ -12,8 +12,8 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/wangzw/peers/pkg/relay/relayws"
 	"github.com/wangzw/peers/relayproto"
-	"github.com/wangzw/peers/relayws"
 )
 
 // readTimeout bounds how long ReadBinary waits for the binary message.

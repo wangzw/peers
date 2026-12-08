@@ -14,8 +14,8 @@ import (
 
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/netdial"
+	"github.com/wangzw/peers/pkg/relay/relayws"
 	"github.com/wangzw/peers/relayproto"
-	"github.com/wangzw/peers/relayws"
 )
 
 // closeProtocolError is the WebSocket close code for a framing fault (RFC 6455

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/pkg/relay/relayws"
 	"github.com/wangzw/peers/relayproto"
-	"github.com/wangzw/peers/relayws"
 )
 
 // gateConn is a net.Conn whose writes block while blocked is set, until a write

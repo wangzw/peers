@@ -1,6 +1,6 @@
 # relayws
 
-`relayws` is the minimal WebSocket implementation ([REF-websocket](../../references.md)) used by a [relay](../../glossary.md)'s data connections: the opening handshake on both sides and the framing of binary messages, Ping, Pong and close. It is the importable package `github.com/wangzw/peers/relayws` at the module root, shared by the relay server and [relayclient](design-relayclient.md), and it imports the standard library only. It applies none of the protocol's rules about what a frame means: it reads each frame into a buffer the caller supplies and reports it, and the caller decides which frames close the connection and with which code. It dials nothing.
+`relayws` is the minimal WebSocket implementation ([REF-websocket](../../references.md)) used by a [relay](../../glossary.md)'s data connections: the opening handshake on both sides and the framing of binary messages, Ping, Pong and close. It is the importable package `github.com/wangzw/peers/pkg/relay/relayws`, a subpackage of `pkg/relay`, shared by the relay server and [relayclient](design-relayclient.md), and it imports the standard library only. It applies none of the protocol's rules about what a frame means: it reads each frame into a buffer the caller supplies and reports it, and the caller decides which frames close the connection and with which code. It dials nothing.
 
 ## Responsibilities
 
@@ -140,8 +140,8 @@ One goroutine calls `NextFrame` at a time. The write methods may be called from 
 
 | Capability | Status | Code |
 |---|---|---|
-| Server handshake | Implemented | `relayws/server.go` `Accept`, `(*Conn).Complete`, `(*Conn).Refuse` |
-| Client handshake | Implemented | `relayws/client.go` `Client` |
-| Frame reading | Implemented | `relayws/frame.go` `(*Conn).NextFrame` |
-| Frame writing | Implemented | `relayws/frame.go` `(*Conn).WriteBinary`, `(*Conn).WritePing`, `(*Conn).WritePong`, `(*Conn).WriteClose` |
-| Connection control | Implemented | `relayws/conn.go` `(*Conn).SetReadDeadline`, `(*Conn).SetWriteDeadline`, `(*Conn).Close` |
+| Server handshake | Implemented | `pkg/relay/relayws/server.go` `Accept`, `(*Conn).Complete`, `(*Conn).Refuse` |
+| Client handshake | Implemented | `pkg/relay/relayws/client.go` `Client` |
+| Frame reading | Implemented | `pkg/relay/relayws/frame.go` `(*Conn).NextFrame` |
+| Frame writing | Implemented | `pkg/relay/relayws/frame.go` `(*Conn).WriteBinary`, `(*Conn).WritePing`, `(*Conn).WritePong`, `(*Conn).WriteClose` |
+| Connection control | Implemented | `pkg/relay/relayws/conn.go` `(*Conn).SetReadDeadline`, `(*Conn).SetWriteDeadline`, `(*Conn).Close` |

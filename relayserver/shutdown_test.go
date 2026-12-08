@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/pkg/relay/relayws"
 	"github.com/wangzw/peers/relayproto"
-	"github.com/wangzw/peers/relayws"
 )
 
 // serveDialEnv is a served engine with an alice (dialer) and a bob (target) key.

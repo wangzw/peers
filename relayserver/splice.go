@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/wangzw/peers/pkg/relay/relayws"
 	"github.com/wangzw/peers/relayproto"
-	"github.com/wangzw/peers/relayws"
 )
 
 // bearerCredential returns the bearer credential of an Authorization header

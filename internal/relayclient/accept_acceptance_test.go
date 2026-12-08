@@ -11,8 +11,8 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/testkit/relaytest"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
+	"github.com/wangzw/peers/pkg/relay/relayws"
 	"github.com/wangzw/peers/relayproto"
-	"github.com/wangzw/peers/relayws"
 )
 
 // declineReasons returns the reasons of the decline requests the relay received.

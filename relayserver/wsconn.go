@@ -5,8 +5,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/wangzw/peers/pkg/relay/relayws"
 	"github.com/wangzw/peers/relayproto"
-	"github.com/wangzw/peers/relayws"
 )
 
 // closeFrameGrace bounds how long Close waits for a close frame that a stalled
