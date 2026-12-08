@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -281,5 +282,213 @@ func TestUnreadIsReturnedFirst(t *testing.T) {
 	}
 	if got.GetKind() != 200 || string(got.GetPayload()) != "y" {
 		t.Fatalf("recv got kind=%d payload=%q, want kind=200 payload=y", got.GetKind(), got.GetPayload())
+	}
+}
+
+// TestRecvDeliversBufferedFrameWhenClosed checks that recv still delivers a
+// frame buffered after the connection closed.
+func TestRecvDeliversBufferedFrameWhenClosed(t *testing.T) {
+	// Pin one processor, park recv in its select, land the close, then deliver
+	// the frame through an unbuffered in; reorder it and the drain is no longer
+	// the only path that can surface the frame.
+	old := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(old)
+
+	c := newConn(nil, nil, peerIdentity{}, 4)
+	c.in = make(chan *linkpb.Frame)
+
+	want := &linkpb.Frame{Kind: 300, Payload: []byte("buffered")}
+	got := make(chan *linkpb.Frame, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		f, err := c.recv(context.Background())
+		if err != nil {
+			errCh <- err
+			return
+		}
+		got <- f
+	}()
+
+	runtime.Gosched()
+
+	close(c.closed)
+
+	sendTimer := time.NewTimer(2 * time.Second)
+	defer sendTimer.Stop()
+	select {
+	case c.in <- want:
+	case <-sendTimer.C:
+	}
+
+	recvTimer := time.NewTimer(2 * time.Second)
+	defer recvTimer.Stop()
+	select {
+	case f := <-got:
+		if f != want {
+			t.Fatalf("recv returned %v, want the buffered frame", f)
+		}
+	case err := <-errCh:
+		t.Fatalf("recv reported %v after close with a buffered frame", err)
+	case <-recvTimer.C:
+		t.Fatal("recv did not return")
+	}
+}
+
+// TestPreAuthBacklogAtMostOneFrame checks that a connection that never
+// authenticates buffers at most one frame before its Reject.
+func TestPreAuthBacklogAtMostOneFrame(t *testing.T) {
+	h := newHandshakeHarness(t)
+	peer := Fingerprint{0xF5}
+	c, _, p := h.newConn(t, peer)
+	res := h.serve(c, nil)
+
+	hsSend(t, p, encodeHello(linkpb.ProtocolVersion, "stranger", hsNonce(13), nil))
+	for i := 0; i < connInQueueSize; i++ {
+		hsSend(t, p, &linkpb.Frame{Kind: 200})
+	}
+
+	rej := hsRecv(t, p)
+	if rej.GetKind() != linkpb.KindReject {
+		t.Fatalf("first reply kind = %d, want reject", rej.GetKind())
+	}
+	if n := len(c.in); n > 1 {
+		t.Fatalf("pre-authentication input backlog = %d frames, want at most 1", n)
+	}
+
+	h.clock.Advance(h.l.rejectLinger)
+	hsWaitClosed(t, c)
+	if r := waitHSResult(t, res); r.ok {
+		t.Fatal("unknown fingerprint was installed")
+	}
+}
+
+var errPipeClosed = errors.New("link: pipe closed")
+
+// pipeBuffer is how many frames one direction of a pipe buffers before Send
+// blocks.
+const pipeBuffer = 64
+
+type pipeEnd struct {
+	in  chan *linkpb.Frame
+	out chan *linkpb.Frame
+
+	mu         sync.Mutex
+	sentFrames []*linkpb.Frame
+
+	blockSend chan struct{}
+
+	closed    chan struct{}
+	closeOnce *sync.Once
+
+	recvWait chan struct{}
+	recvOnce *sync.Once
+}
+
+func newPipe(t testing.TB) (a, b *pipeEnd) {
+	t.Helper()
+	ab := make(chan *linkpb.Frame, pipeBuffer)
+	ba := make(chan *linkpb.Frame, pipeBuffer)
+	closed := make(chan struct{})
+	closeOnce := new(sync.Once)
+	a = &pipeEnd{
+		in: ba, out: ab,
+		closed: closed, closeOnce: closeOnce,
+		recvWait: make(chan struct{}), recvOnce: new(sync.Once),
+	}
+	b = &pipeEnd{
+		in: ab, out: ba,
+		closed: closed, closeOnce: closeOnce,
+		recvWait: make(chan struct{}), recvOnce: new(sync.Once),
+	}
+	t.Cleanup(a.closeBoth)
+	return a, b
+}
+
+// Send records f and hands it to the peer, blocking while blockSend is set and
+// not closed and while the peer's buffer is full.
+func (p *pipeEnd) Send(f *linkpb.Frame) error {
+	if p.blockSend != nil {
+		select {
+		case <-p.blockSend:
+		case <-p.closed:
+			return errPipeClosed
+		}
+	}
+	select {
+	case <-p.closed:
+		return errPipeClosed
+	default:
+	}
+	p.mu.Lock()
+	p.sentFrames = append(p.sentFrames, cloneFrame(f))
+	p.mu.Unlock()
+	select {
+	case p.out <- f:
+		return nil
+	case <-p.closed:
+		return errPipeClosed
+	}
+}
+
+// Recv returns the next frame from the peer and closes recvWaiting once a
+// goroutine has to wait for one.
+func (p *pipeEnd) Recv() (*linkpb.Frame, error) {
+	select {
+	case f := <-p.in:
+		return f, nil
+	default:
+	}
+	p.recvOnce.Do(func() { close(p.recvWait) })
+	select {
+	case f := <-p.in:
+		return f, nil
+	case <-p.closed:
+		return nil, errPipeClosed
+	}
+}
+
+// closeBoth closes both ends; it is safe to call more than once.
+func (p *pipeEnd) closeBoth() {
+	p.closeOnce.Do(func() { close(p.closed) })
+}
+
+func (p *pipeEnd) sent() []*linkpb.Frame {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := make([]*linkpb.Frame, len(p.sentFrames))
+	copy(out, p.sentFrames)
+	return out
+}
+
+func (p *pipeEnd) recvWaiting() <-chan struct{} {
+	return p.recvWait
+}
+
+// cloneFrame copies a frame so a test can inspect it after it was handed to the
+// stream.
+func cloneFrame(f *linkpb.Frame) *linkpb.Frame {
+	if f == nil {
+		return nil
+	}
+	return &linkpb.Frame{
+		Kind:      f.GetKind(),
+		RequestId: f.GetRequestId(),
+		IsReply:   f.GetIsReply(),
+		Payload:   append([]byte(nil), f.GetPayload()...),
+	}
+}
+
+// TestSendLatestAfterClose checks that a latest send on a closed connection
+// returns an error even when a slot of that key is still in the map, matching
+// Send's behaviour.
+func TestSendLatestAfterClose(t *testing.T) {
+	a, _ := newPipe(t)
+	c := newConn(a, func() {}, peerIdentity{fp: Fingerprint{1}, pub: make([]byte, 32)}, 8)
+	if _, err := c.enqueueLatest("d:test", &linkpb.Frame{Kind: 200, Payload: []byte("x")}); err != nil {
+		t.Fatalf("enqueueLatest before close: %v", err)
+	}
+	c.closeAsync(FailConnectionLost)
+	if _, err := c.enqueueLatest("d:test", &linkpb.Frame{Kind: 200, Payload: []byte("y")}); err == nil {
+		t.Fatal("enqueueLatest after close returned nil, want an error")
 	}
 }

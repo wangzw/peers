@@ -3,10 +3,13 @@ package link_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +21,9 @@ import (
 	"github.com/wangzw/peers/internal/link/linkpb"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/testkit/linktest"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/protobuf/proto"
 )
 
 // eventTimeout is the package-wide fallback for every wait. It must not be
@@ -1022,5 +1028,512 @@ func TestPairDialRunsInstalledConnAfterDropCancelsLoop(t *testing.T) {
 	}
 	if failed {
 		t.FailNow()
+	}
+}
+
+// TestREQBrokerPairing027_AcceptorNeverDialsWithCandidates checks that the
+// accepting side never dials after a teardown even when its peer table holds a
+// candidate address.
+func TestREQBrokerPairing027_AcceptorNeverDialsWithCandidates(t *testing.T) {
+	acceptor := newNode(t, "acceptor")
+	dialer := newNode(t, "dialer")
+	dials := newDialRecorder()
+	link.SetTestKnobs(acceptor.Link, link.TestKnobs{OnDial: dials.dial})
+
+	addr := listenAt(t, acceptor)
+	proxy := linktest.NewProxy(t, addr)
+	connectVia(t, dialer, acceptor, proxy.Addr())
+
+	fpDialer := dialer.Peers.Fingerprint()
+	if got := dials.n(); got != 0 {
+		t.Fatalf("acceptor dialed %d times before the link broke", got)
+	}
+
+	// Register the dialer as RoleDialer because FakePeers offers candidates only
+	// to such an entry, and only after the link is up: the established record
+	// keeps its acceptor role.
+	acceptor.Peers.Add(fpDialer, pairing.RoleDialer, "dialer", "127.0.0.1:1")
+
+	proxy.CloseConns()
+	acceptor.waitDown(t, fpDialer, 1)
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		acceptor.Clock.Advance(2 * time.Minute)
+		if dials.n() > 0 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	if got := dials.n(); got != 0 {
+		t.Fatalf("acceptor dialed %d times after the link broke", got)
+	}
+	if st := acceptor.State(fpDialer); st.Phase != link.PhaseWaiting || st.Role != pairing.RoleAcceptor || !st.NextDial.IsZero() {
+		t.Fatalf("acceptor state after the teardown = %+v, want a waiting acceptor with no next dial", st)
+	}
+}
+
+// lingerStubServerCreds performs the TLS handshake itself because the real
+// dialer offers no ALPN protocol, which grpc's standard TLS credentials refuse.
+type lingerStubServerCreds struct {
+	id linktest.Identity
+}
+
+func (c lingerStubServerCreds) ServerHandshake(raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	tc := tls.Server(raw, c.id.TLSConfig())
+	if err := tc.Handshake(); err != nil {
+		_ = tc.Close()
+		return nil, nil, err
+	}
+	return tc, lingerStubAuthInfo{}, nil
+}
+
+func (lingerStubServerCreds) ClientHandshake(context.Context, string, net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	return nil, nil, errors.New("stub: server credentials cannot dial")
+}
+
+func (lingerStubServerCreds) Info() credentials.ProtocolInfo {
+	return credentials.ProtocolInfo{SecurityProtocol: "tls"}
+}
+
+func (c lingerStubServerCreds) Clone() credentials.TransportCredentials { return c }
+
+func (lingerStubServerCreds) OverrideServerName(string) error { return nil }
+
+type lingerStubAuthInfo struct{}
+
+func (lingerStubAuthInfo) AuthType() string { return "stub" }
+
+// lingerStubAcceptor answers the dialer's Hello with a newer protocol version
+// and then pauses before reading, so a dialer that closes early loses the
+// Reject.
+type lingerStubAcceptor struct {
+	linkpb.UnimplementedLinkServer
+
+	version   uint32
+	readDelay time.Duration
+	frames    chan *linkpb.Frame
+	ended     chan error
+}
+
+func (s *lingerStubAcceptor) Connect(stream grpc.BidiStreamingServer[linkpb.Frame, linkpb.Frame]) error {
+	first, err := stream.Recv()
+	if err != nil {
+		s.ended <- fmt.Errorf("read the dialer's Hello: %w", err)
+		return nil
+	}
+	if first.GetKind() != linkpb.KindHello {
+		s.ended <- fmt.Errorf("first frame kind %d, want Hello", first.GetKind())
+		return nil
+	}
+	hello := new(linkpb.Hello)
+	if err := proto.Unmarshal(first.GetPayload(), hello); err != nil {
+		s.ended <- fmt.Errorf("decode the dialer's Hello: %w", err)
+		return nil
+	}
+	if got := hello.GetProtocolVersion(); got != linkpb.ProtocolVersion {
+		s.ended <- fmt.Errorf("dialer version %d, want %d", got, linkpb.ProtocolVersion)
+		return nil
+	}
+
+	payload, err := proto.Marshal(&linkpb.Hello{
+		ProtocolVersion: s.version,
+		Alias:           "stub",
+		Nonce:           make([]byte, 32),
+	})
+	if err != nil {
+		s.ended <- fmt.Errorf("encode the stub Hello: %w", err)
+		return nil
+	}
+	if err := stream.Send(&linkpb.Frame{Kind: linkpb.KindHello, Payload: payload}); err != nil {
+		s.ended <- fmt.Errorf("send the stub Hello: %w", err)
+		return nil
+	}
+
+	time.Sleep(s.readDelay)
+
+	for {
+		f, err := stream.Recv()
+		if err != nil {
+			s.ended <- err
+			return nil
+		}
+		s.frames <- f
+	}
+}
+
+// TestDialerRejectReachesAcceptorBeforeClose checks that the dialer's Reject for
+// a version mismatch is written to the stream before the dialer closes it.
+func TestDialerRejectReachesAcceptorBeforeClose(t *testing.T) {
+	id := linktest.NewIdentity(t)
+	stub := &lingerStubAcceptor{
+		version:   linkpb.ProtocolVersion + 1,
+		readDelay: 250 * time.Millisecond,
+		frames:    make(chan *linkpb.Frame, 4),
+		ended:     make(chan error, 1),
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := grpc.NewServer(grpc.Creds(lingerStubServerCreds{id: id}))
+	linkpb.RegisterLinkServer(srv, stub)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(srv.Stop)
+
+	dialer := newNode(t, "dialer")
+	dialer.Peers.Add(id.Fingerprint, pairing.RoleDialer, "stub", ln.Addr().String())
+	dialer.Start()
+
+	select {
+	case f := <-stub.frames:
+		if f.GetKind() != linkpb.KindReject {
+			t.Fatalf("the dialer sent frame kind %d after the Hello, want Reject", f.GetKind())
+		}
+		reject := new(linkpb.Reject)
+		if err := proto.Unmarshal(f.GetPayload(), reject); err != nil {
+			t.Fatalf("decode the dialer's Reject: %v", err)
+		}
+		if got := reject.GetReason(); got != linkpb.RejectReason_REJECT_REASON_PROTOCOL_VERSION_INCOMPATIBLE {
+			t.Fatalf("reject reason = %v, want PROTOCOL_VERSION_INCOMPATIBLE", got)
+		}
+	case err := <-stub.ended:
+		t.Fatalf("the accepting side never received the dialer's Reject: %v", err)
+	case <-time.After(eventTimeout):
+		t.Fatal("the accepting side never received the dialer's Reject")
+	}
+
+	waitState(t, dialer.Link, id.Fingerprint, "dialer to back off with version_incompatible", func(st link.LinkState) bool {
+		return st.Phase == link.PhaseBackoff && st.LastFailure == link.FailVersionIncompatible && st.PeerVersion == linkpb.ProtocolVersion+1
+	})
+	if got := dialer.upCount(id.Fingerprint); got != 0 {
+		t.Fatalf("dialer reported the link up %d times, want never", got)
+	}
+}
+
+// TestAuthenticatedLinkAcceptsLargeFrameAfterHello checks that the acceptor
+// leaves the pre-authentication read budget before a 1 MiB frame arrives after
+// its Hello.
+func TestAuthenticatedLinkAcceptsLargeFrameAfterHello(t *testing.T) {
+	helloSent := make(chan struct{})
+	release := make(chan struct{})
+	readPastBudget := make(chan struct{})
+	var readOnce sync.Once
+
+	acceptor := newNode(t, "acceptor")
+	link.SetTestKnobs(acceptor.Link, link.TestKnobs{
+		AfterHelloSent: func() {
+			close(helloSent)
+			<-release
+		},
+		OnUnauthenticatedRead: func(total int64) {
+			if total > 64<<10 {
+				readOnce.Do(func() { close(readPastBudget) })
+			}
+		},
+	})
+	dialer := newNode(t, "dialer")
+
+	payload := bytes.Repeat([]byte("p"), 1<<20)
+	received := make(chan []byte, 1)
+	acceptor.HandleState(200, func(_ link.Fingerprint, f link.Frame) {
+		received <- append([]byte(nil), f.Payload...)
+	})
+
+	addr := listenAt(t, acceptor)
+	linktest.Introduce(dialer.Peers, acceptor.Peers, dialer.Settings.Alias(), acceptor.Settings.Alias(), addr)
+	dialer.Start()
+	acceptor.Start()
+	fpAcceptor := acceptor.Peers.Fingerprint()
+
+	dialer.waitUp(t, fpAcceptor, 1)
+	select {
+	case <-helloSent:
+	case <-time.After(eventTimeout):
+		t.Fatal("the acceptor never sent its Hello")
+	}
+
+	if err := dialer.Send(fpAcceptor, link.Frame{Kind: 200, Payload: payload}); err != nil {
+		t.Fatalf("Send a 1 MiB frame after the Hello: %v", err)
+	}
+
+	// The observer runs after the budget check, so when it fires the outcome is
+	// already decided.
+	select {
+	case <-readPastBudget:
+	case <-time.After(eventTimeout):
+		t.Fatal("the accepting side never read the frame past the pre-authentication budget")
+	}
+	close(release)
+
+	select {
+	case got := <-received:
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("acceptor received %d bytes, want the 1 MiB payload", len(got))
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("acceptor did not receive the 1 MiB state frame")
+	}
+	if st := acceptor.State(dialer.Peers.Fingerprint()); st.Phase != link.PhaseEstablished {
+		t.Fatalf("acceptor link state = %+v, want established", st)
+	}
+}
+
+// TestPairingHandshakeStaysWithinReadBudget checks that an ordinary pairing
+// handshake stays below the 64 KiB pre-authentication read budget.
+func TestPairingHandshakeStaysWithinReadBudget(t *testing.T) {
+	var logs syncBuffer
+	acceptor := newNode(t, "acceptor", func(o *link.Options) {
+		o.Logger = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	})
+	dialer := newNode(t, "dialer")
+	addr := listenAt(t, acceptor)
+	acceptor.Start()
+	dialer.Start()
+
+	fpAcceptor := acceptor.Peers.Fingerprint()
+	fpDialer := dialer.Peers.Fingerprint()
+	acceptor.Peers.SetAccept(linktest.FakePairAccept(acceptor.Peers, "dialer"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	if err := dialer.PairDial(ctx, addr, nil, linktest.FakePairRun(dialer.Peers, "acceptor")); err != nil {
+		t.Fatalf("PairDial: %v", err)
+	}
+
+	dialer.waitUp(t, fpAcceptor, 1)
+	acceptor.waitUp(t, fpDialer, 1)
+
+	if strings.Contains(logs.String(), `"cause":"byte_budget"`) {
+		t.Fatalf("a normal pairing handshake hit the pre-authentication read budget:\n%s", logs.String())
+	}
+}
+
+// TestLinkVersionAcceptorNewer checks that a newer accepting side leaves the
+// dialer backing off with version incompatible and records the version on the
+// waiting side.
+func TestLinkVersionAcceptorNewer(t *testing.T) {
+	acceptor := newNode(t, "b", func(o *link.Options) { o.ProtocolVersion = linkpb.ProtocolVersion + 1 })
+	dialer := newNode(t, "a")
+	addr := listenAt(t, acceptor)
+	linktest.Introduce(dialer.Peers, acceptor.Peers, "a", "b", addr)
+	startAcceptorThenDialer(acceptor, dialer)
+
+	fpAcceptor := acceptor.Peers.Fingerprint()
+	fpDialer := dialer.Peers.Fingerprint()
+
+	waitState(t, dialer.Link, fpAcceptor, "dialer to back off with version_incompatible", func(st link.LinkState) bool {
+		return st.Phase == link.PhaseBackoff && st.LastFailure == link.FailVersionIncompatible
+	})
+
+	waitState(t, acceptor.Link, fpDialer, "acceptor to record the dialer's version", func(st link.LinkState) bool {
+		return st.Phase == link.PhaseWaiting && st.LastFailure == link.FailVersionIncompatible && st.PeerVersion == linkpb.ProtocolVersion
+	})
+	if got := acceptor.upCount(fpDialer); got != 0 {
+		t.Fatalf("acceptor reported the link up %d times, want never", got)
+	}
+	if got := dialer.upCount(fpAcceptor); got != 0 {
+		t.Fatalf("dialer reported the link up %d times, want never", got)
+	}
+}
+
+// TestLinkVersionDialerNewer checks that the accepting side rejects a newer
+// dialer's Hello and waits with the dialer's recorded version while the dialer
+// backs off as version incompatible and the link never comes up.
+func TestLinkVersionDialerNewer(t *testing.T) {
+	dialer := newNode(t, "b", func(o *link.Options) { o.ProtocolVersion = linkpb.ProtocolVersion + 1 })
+	acceptor := newNode(t, "a")
+	addr := listenAt(t, acceptor)
+	linktest.Introduce(dialer.Peers, acceptor.Peers, "b", "a", addr)
+	startAcceptorThenDialer(acceptor, dialer)
+
+	fpAcceptor := acceptor.Peers.Fingerprint()
+	fpDialer := dialer.Peers.Fingerprint()
+
+	waitState(t, acceptor.Link, fpDialer, "acceptor to record the dialer's version", func(st link.LinkState) bool {
+		return st.Phase == link.PhaseWaiting && st.LastFailure == link.FailVersionIncompatible && st.PeerVersion == linkpb.ProtocolVersion+1
+	})
+	waitState(t, dialer.Link, fpAcceptor, "dialer to back off after the reject", func(st link.LinkState) bool {
+		return st.Phase == link.PhaseBackoff && st.LastFailure == link.FailVersionIncompatible
+	})
+	if got := acceptor.upCount(fpDialer); got != 0 {
+		t.Fatalf("acceptor reported the link up %d times, want never", got)
+	}
+	if got := dialer.upCount(fpAcceptor); got != 0 {
+		t.Fatalf("dialer reported the link up %d times, want never", got)
+	}
+}
+
+// stubServerCreds performs the TLS handshake itself because the real dialer
+// offers no ALPN protocol, which grpc's standard TLS credentials refuse.
+type stubServerCreds struct {
+	id linktest.Identity
+}
+
+func (c stubServerCreds) ServerHandshake(raw net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	tc := tls.Server(raw, c.id.TLSConfig())
+	if err := tc.Handshake(); err != nil {
+		_ = tc.Close()
+		return nil, nil, err
+	}
+	return tc, stubAuthInfo{}, nil
+}
+
+func (stubServerCreds) ClientHandshake(context.Context, string, net.Conn) (net.Conn, credentials.AuthInfo, error) {
+	return nil, nil, errors.New("stub: server credentials cannot dial")
+}
+
+func (stubServerCreds) Info() credentials.ProtocolInfo {
+	return credentials.ProtocolInfo{SecurityProtocol: "tls"}
+}
+
+func (c stubServerCreds) Clone() credentials.TransportCredentials { return c }
+
+func (stubServerCreds) OverrideServerName(string) error { return nil }
+
+type stubAuthInfo struct{}
+
+func (stubAuthInfo) AuthType() string { return "stub" }
+
+// stubAcceptor answers the dialer's Hello with a newer protocol version and
+// records the frames the dialer sends after it.
+type stubAcceptor struct {
+	linkpb.UnimplementedLinkServer
+
+	version uint32
+	frames  chan *linkpb.Frame
+	ended   chan error
+}
+
+func (s *stubAcceptor) Connect(stream grpc.BidiStreamingServer[linkpb.Frame, linkpb.Frame]) error {
+	first, err := stream.Recv()
+	if err != nil {
+		s.ended <- fmt.Errorf("read the dialer's Hello: %w", err)
+		return nil
+	}
+	if first.GetKind() != linkpb.KindHello {
+		s.ended <- fmt.Errorf("first frame kind %d, want Hello", first.GetKind())
+		return nil
+	}
+	hello := new(linkpb.Hello)
+	if err := proto.Unmarshal(first.GetPayload(), hello); err != nil {
+		s.ended <- fmt.Errorf("decode the dialer's Hello: %w", err)
+		return nil
+	}
+	if got := hello.GetProtocolVersion(); got != linkpb.ProtocolVersion {
+		s.ended <- fmt.Errorf("dialer version %d, want %d", got, linkpb.ProtocolVersion)
+		return nil
+	}
+
+	payload, err := proto.Marshal(&linkpb.Hello{
+		ProtocolVersion: s.version,
+		Alias:           "stub",
+		Nonce:           make([]byte, 32),
+	})
+	if err != nil {
+		s.ended <- fmt.Errorf("encode the stub Hello: %w", err)
+		return nil
+	}
+	if err := stream.Send(&linkpb.Frame{Kind: linkpb.KindHello, Payload: payload}); err != nil {
+		s.ended <- fmt.Errorf("send the stub Hello: %w", err)
+		return nil
+	}
+
+	for {
+		f, err := stream.Recv()
+		if err != nil {
+			s.ended <- err
+			return nil
+		}
+		s.frames <- f
+	}
+}
+
+// TestDialerRejectsAcceptorHello checks that a dialer rejects a Hello with a
+// newer version, sends Reject, ends the stream and never reports the link up.
+func TestDialerRejectsAcceptorHello(t *testing.T) {
+	id := linktest.NewIdentity(t)
+	stub := &stubAcceptor{version: linkpb.ProtocolVersion + 1, frames: make(chan *linkpb.Frame, 4), ended: make(chan error, 1)}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := grpc.NewServer(grpc.Creds(stubServerCreds{id: id}))
+	linkpb.RegisterLinkServer(srv, stub)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(srv.Stop)
+
+	dialer := newNode(t, "dialer")
+	dialer.Peers.Add(id.Fingerprint, pairing.RoleDialer, "stub", ln.Addr().String())
+	dialer.Start()
+
+	waitState(t, dialer.Link, id.Fingerprint, "dialer to back off with version_incompatible after the newer Hello", func(st link.LinkState) bool {
+		return st.Phase == link.PhaseBackoff && st.LastFailure == link.FailVersionIncompatible && st.PeerVersion == linkpb.ProtocolVersion+1
+	})
+
+	select {
+	case f := <-stub.frames:
+		if f.GetKind() != linkpb.KindReject {
+			t.Fatalf("the dialer sent frame kind %d after the Hello, want Reject", f.GetKind())
+		}
+		reject := new(linkpb.Reject)
+		if err := proto.Unmarshal(f.GetPayload(), reject); err != nil {
+			t.Fatalf("decode the dialer's Reject: %v", err)
+		}
+		if got := reject.GetReason(); got != linkpb.RejectReason_REJECT_REASON_PROTOCOL_VERSION_INCOMPATIBLE {
+			t.Fatalf("reject reason = %v, want PROTOCOL_VERSION_INCOMPATIBLE", got)
+		}
+	case <-time.After(eventTimeout):
+		select {
+		case err := <-stub.ended:
+			t.Fatalf("the dialer sent no Reject after the version mismatch (stream ended: %v)", err)
+		default:
+			t.Fatal("the dialer sent no Reject after the version mismatch")
+		}
+	}
+	select {
+	case f := <-stub.frames:
+		t.Fatalf("the dialer sent an extra frame after the Reject: kind %d", f.GetKind())
+	case err := <-stub.ended:
+		t.Logf("the dialer ended the stream after the Reject: %v", err)
+	case <-time.After(eventTimeout):
+		t.Fatalf("the dialer did not end the stream within %v", eventTimeout)
+	}
+	if got := dialer.upCount(id.Fingerprint); got != 0 {
+		t.Fatalf("dialer reported the link up %d times, want never", got)
+	}
+}
+
+// TestLinkVersionRecoversAfterUpgrade checks that the dialer establishes the
+// link once the accepting side runs the same version.
+func TestLinkVersionRecoversAfterUpgrade(t *testing.T) {
+	acceptor := newNode(t, "b", func(o *link.Options) { o.ProtocolVersion = linkpb.ProtocolVersion + 1 })
+	dialer := newNode(t, "a")
+	addr := listenAt(t, acceptor)
+	linktest.Introduce(dialer.Peers, acceptor.Peers, "a", "b", addr)
+	dialer.Start()
+	acceptor.Start()
+
+	fpAcceptor := acceptor.Peers.Fingerprint()
+	waitState(t, dialer.Link, fpAcceptor, "dialer to back off with version_incompatible", func(st link.LinkState) bool {
+		return st.Phase == link.PhaseBackoff && st.LastFailure == link.FailVersionIncompatible
+	})
+
+	acceptor.Close()
+	upgraded := newNodeFrom(t, acceptor.Peers, acceptor.Settings, linktest.NewFakeClock(time.Unix(1_700_000_000, 0)))
+	if err := upgraded.Listen(addr); err != nil {
+		t.Fatalf("restarted Listen(%s): %v", addr, err)
+	}
+	upgraded.Start()
+	dialer.Kick(fpAcceptor)
+
+	dialer.waitUp(t, fpAcceptor, 1)
+	st := dialer.State(fpAcceptor)
+	if st.LastFailure != link.FailNone {
+		t.Fatalf("last failure after the upgrade = %v, want none", st.LastFailure)
+	}
+	if st.PeerVersion != 0 {
+		t.Fatalf("peer version after the upgrade = %d, want 0", st.PeerVersion)
 	}
 }

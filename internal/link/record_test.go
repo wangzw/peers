@@ -1,13 +1,20 @@
 package link
 
 import (
+	"context"
+	"errors"
+	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/link/linkpb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/internal/relayclient"
 	"github.com/wangzw/peers/internal/testkit/linktest"
+	"github.com/wangzw/peers/internal/testkit/relaylinktest"
 )
 
 var (
@@ -767,4 +774,1036 @@ func (c *atomicCount) get() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.n
+}
+
+type failureRecord struct {
+	peer   Fingerprint
+	report FailureReport
+}
+
+// failureRecorder collects the reports delivered to one OnFailure callback.
+type failureRecorder struct {
+	ch chan failureRecord
+}
+
+func newFailureRecorder() *failureRecorder {
+	return &failureRecorder{ch: make(chan failureRecord, 32)}
+}
+
+func (r *failureRecorder) onFailure(peer Fingerprint, report FailureReport) {
+	r.ch <- failureRecord{peer: peer, report: report}
+}
+
+func (r *failureRecorder) next(t *testing.T) failureRecord {
+	t.Helper()
+	select {
+	case rec := <-r.ch:
+		return rec
+	case <-time.After(eventTimeout):
+		t.Fatal("no failure report was delivered")
+		return failureRecord{}
+	}
+}
+
+func (r *failureRecorder) none(t *testing.T, d time.Duration) {
+	t.Helper()
+	select {
+	case rec := <-r.ch:
+		t.Fatalf("unexpected failure report: peer %s, %+v", rec.peer, rec.report)
+	case <-time.After(d):
+	}
+}
+
+// waitLinkWorkers waits until every goroutine the Link started has exited. A
+// dial round posts its report before its loop exits, and the notifier delivers
+// in posting order, so a sentinel posted after this returns follows any report
+// of that round.
+func waitLinkWorkers(t *testing.T, l *Link) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		l.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(eventTimeout):
+		t.Fatalf("the Link's goroutines did not exit within %v", eventTimeout)
+	}
+}
+
+// assertNoFailureReported checks that no report has been posted. The sentinel
+// it posts is queued behind anything posted earlier, and reports are delivered
+// in posting order; real reports never set NotRegisteredOnly.
+func assertNoFailureReported(t *testing.T, l *Link, r *failureRecorder, peer Fingerprint) {
+	t.Helper()
+	l.postFailure(peer, FailureReport{LastFailure: FailVersionIncompatible, NotRegisteredOnly: true})
+	got := r.next(t)
+	if got.peer != peer || !got.report.NotRegisteredOnly {
+		t.Fatalf("unexpected failure report: peer %s, %+v", got.peer, got.report)
+	}
+}
+
+func TestOnFailureReportsUnreachableRound(t *testing.T) {
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	rec := newFailureRecorder()
+	dialer.OnFailure(rec.onFailure)
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", failingDirectAddr(t))
+	dialer.Start()
+
+	got := rec.next(t)
+	if got.peer != fp {
+		t.Fatalf("report peer = %s, want %s", got.peer, fp)
+	}
+	if got.report.LastFailure != FailUnreachable {
+		t.Fatalf("LastFailure = %v, want unreachable", got.report.LastFailure)
+	}
+	if got.report.LastRelayFailure != (RelayFailure{}) {
+		t.Fatalf("LastRelayFailure = %+v, want none", got.report.LastRelayFailure)
+	}
+	if got.report.NotRegisteredOnly {
+		t.Fatal("NotRegisteredOnly = true, want false")
+	}
+	rec.none(t, 200*time.Millisecond)
+}
+
+func TestOnFailureReportsHelloFailure(t *testing.T) {
+	t.Run("role mismatch", func(t *testing.T) {
+		acceptor, addr := newListeningAcceptor(t, "a")
+		dialer := newAcceptTestLink(t, "b", nil)
+		rec := newFailureRecorder()
+		dialer.OnFailure(rec.onFailure)
+		acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleDialer, "b")
+		dialer.peers.Add(acceptor.peers.Fingerprint(), pairing.RoleDialer, "a", addr)
+		dialer.Start()
+
+		got := rec.next(t)
+		if got.report.LastFailure != FailRoleMismatch {
+			t.Fatalf("LastFailure = %v, want role mismatch", got.report.LastFailure)
+		}
+		rec.none(t, 200*time.Millisecond)
+	})
+
+	t.Run("version incompatible", func(t *testing.T) {
+		acceptor := newAcceptTestLink(t, "a", nil)
+		acceptor.protocolVersion = linkpb.ProtocolVersion + 1
+		dialer := newAcceptTestLink(t, "b", nil)
+		dialerRec := newFailureRecorder()
+		acceptorRec := newFailureRecorder()
+		dialer.OnFailure(dialerRec.onFailure)
+		acceptor.OnFailure(acceptorRec.onFailure)
+		// The acceptor holds the dialer as an acceptor-side peer before Start, so
+		// the refused Hello finds a link record and posts a report.
+		acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "b")
+		acceptor.Start()
+		if err := acceptor.Listen("127.0.0.1:0"); err != nil {
+			t.Fatalf("Listen: %v", err)
+		}
+		addr := acceptor.Addr().String()
+		dialer.peers.Add(acceptor.peers.Fingerprint(), pairing.RoleDialer, "a", addr)
+		dialer.Start()
+
+		if got := dialerRec.next(t); got.report.LastFailure != FailVersionIncompatible {
+			t.Fatalf("dialer LastFailure = %v, want version incompatible", got.report.LastFailure)
+		}
+		if got := acceptorRec.next(t); got.report.LastFailure != FailVersionIncompatible {
+			t.Fatalf("acceptor LastFailure = %v, want version incompatible", got.report.LastFailure)
+		}
+		dialerRec.none(t, 200*time.Millisecond)
+		acceptorRec.none(t, 200*time.Millisecond)
+	})
+
+	t.Run("not a peer", func(t *testing.T) {
+		acceptor, addr := newListeningAcceptor(t, "a")
+		dialer := newAcceptTestLink(t, "b", nil)
+		rec := newFailureRecorder()
+		dialer.OnFailure(rec.onFailure)
+		dialer.peers.Add(acceptor.peers.Fingerprint(), pairing.RoleDialer, "a", addr)
+		dialer.Start()
+
+		got := rec.next(t)
+		if got.report.LastFailure != FailNotAPeer {
+			t.Fatalf("LastFailure = %v, want not a peer", got.report.LastFailure)
+		}
+		waitFor(t, func() bool { return dialer.State(got.peer).Phase == PhaseRejected })
+		rec.none(t, 200*time.Millisecond)
+	})
+}
+
+func TestOnFailureReportsPairDialHelloFailure(t *testing.T) {
+	acceptor, addr := newListeningAcceptor(t, "a")
+	dialer := newAcceptTestLink(t, "b", nil)
+	dialer.settings.SetReconnect(time.Hour, time.Hour)
+	rec := newFailureRecorder()
+	dialer.OnFailure(rec.onFailure)
+	// Start the notifier before pairing, as the Broker does; no peer is in the
+	// table yet, so Start starts no dial loop.
+	dialer.Start()
+
+	fpAcceptor := acceptor.peers.Fingerprint()
+	acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleDialer, "b")
+	dialer.peers.Add(fpAcceptor, pairing.RoleDialer, "a", addr)
+
+	if err := dialer.PairDial(context.Background(), addr, nil, func(pairing.PairConn) error { return nil }); err != nil {
+		t.Fatalf("PairDial: %v", err)
+	}
+
+	got := rec.next(t)
+	if got.peer != fpAcceptor {
+		t.Fatalf("report peer = %s, want %s", got.peer, fpAcceptor)
+	}
+	if got.report.LastFailure != FailRoleMismatch {
+		t.Fatalf("LastFailure = %v, want role mismatch", got.report.LastFailure)
+	}
+	rec.none(t, 200*time.Millisecond)
+}
+
+func TestOnFailureCarriesRelayFailure(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	dialer := newAcceptTestLink(t, "b", relays)
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	relays.SetDialError(roundRelayOne, &relayclient.Error{Reason: relayclient.UserLimit, Relay: roundRelayOne})
+	rec := newFailureRecorder()
+	dialer.OnFailure(rec.onFailure)
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", relayCandidateFor(t, roundRelayOne, fp))
+	dialer.Start()
+
+	got := rec.next(t)
+	if got.report.LastFailure != FailUnreachable {
+		t.Fatalf("LastFailure = %v, want unreachable", got.report.LastFailure)
+	}
+	want := RelayFailure{Reason: RelayFailUserLimit, Relay: roundRelayOne}
+	if got.report.LastRelayFailure != want {
+		t.Fatalf("LastRelayFailure = %+v, want %+v", got.report.LastRelayFailure, want)
+	}
+}
+
+// TestOnFailureIncomingVersionFailureNeedsNoConnection checks that an incoming
+// Hello refused for an incompatible version is reported only when the peer has
+// no installed connection: with one installed it describes no failed attempt to
+// establish a link.
+func TestOnFailureIncomingVersionFailureNeedsNoConnection(t *testing.T) {
+	h := newHandshakeHarness(t)
+	peer := Fingerprint{0xE2}
+	hsAddAcceptor(h.peers, peer, "peer")
+	h.l.mu.Lock()
+	h.l.ensureRecord(peer, pairing.RoleAcceptor, PhaseWaiting)
+	h.l.mu.Unlock()
+
+	rec := newFailureRecorder()
+	h.l.OnFailure(rec.onFailure)
+
+	refuse := func() {
+		c, _, p := h.newConn(t, peer)
+		res := h.serve(c, nil)
+		hsSend(t, p, encodeHello(linkpb.ProtocolVersion+1, "peer", hsNonce(0x31), nil))
+		reason, err := decodeReject(hsRecv(t, p))
+		if err != nil {
+			t.Fatalf("decode reject: %v", err)
+		}
+		if reason != linkpb.RejectReason_REJECT_REASON_PROTOCOL_VERSION_INCOMPATIBLE {
+			t.Fatalf("reject reason = %v, want version incompatible", reason)
+		}
+		if r := waitHSResult(t, res); r.ok {
+			t.Fatal("version mismatch was installed")
+		}
+		h.clock.Advance(h.l.rejectLinger)
+	}
+
+	// No connection installed: the refused Hello is a failed attempt to
+	// establish a link, so it is reported.
+	refuse()
+	got := rec.next(t)
+	if got.peer != peer {
+		t.Fatalf("report peer = %s, want %s", got.peer, peer)
+	}
+	if got.report.LastFailure != FailVersionIncompatible {
+		t.Fatalf("LastFailure = %v, want version incompatible", got.report.LastFailure)
+	}
+
+	// A connection is installed: the refused Hello is not reported.
+	installed, _, _ := h.newConn(t, peer)
+	gen := h.l.dropGeneration(peer)
+	delivered, ok := h.l.install(peer, pairing.RoleAcceptor, installed, []byte{0x01}, gen)
+	if !ok {
+		t.Fatal("installing the connection failed")
+	}
+	<-delivered
+
+	refuse()
+	assertNoFailureReported(t, h.l, rec, peer)
+}
+
+func TestOnFailurePostsNoneOnDroppedRecord(t *testing.T) {
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	rec := newFailureRecorder()
+	dialer.OnFailure(rec.onFailure)
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	dialer.dialContext = func(context.Context, string, string) (net.Conn, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return nil, errors.New("connection refused")
+	}
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", "127.0.0.1:9")
+	dialer.Start()
+
+	select {
+	case <-started:
+	case <-time.After(eventTimeout):
+		t.Fatal("the dial round never started")
+	}
+	dialer.Drop(fp)
+	close(release)
+	waitLinkWorkers(t, dialer.Link)
+	assertNoFailureReported(t, dialer.Link, rec, fp)
+}
+
+func TestOnFailurePostsNoneOnClosedLink(t *testing.T) {
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	rec := newFailureRecorder()
+	dialer.OnFailure(rec.onFailure)
+
+	started := make(chan struct{}, 1)
+	dialer.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", "127.0.0.1:9")
+	dialer.Start()
+
+	select {
+	case <-started:
+	case <-time.After(eventTimeout):
+		t.Fatal("the dial round never started")
+	}
+	dialer.Close()
+	rec.none(t, 300*time.Millisecond)
+}
+
+func TestOnFailurePostsNoneOnCanceledLoop(t *testing.T) {
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	rec := newFailureRecorder()
+	dialer.OnFailure(rec.onFailure)
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	dialer.dialContext = func(context.Context, string, string) (net.Conn, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return nil, errors.New("connection refused")
+	}
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", "127.0.0.1:9")
+	dialer.Start()
+
+	select {
+	case <-started:
+	case <-time.After(eventTimeout):
+		t.Fatal("the dial round never started")
+	}
+	dialer.mu.Lock()
+	if r := dialer.records[fp]; r != nil && r.cancelLoop != nil {
+		r.cancelLoop()
+	}
+	dialer.mu.Unlock()
+	close(release)
+	waitLinkWorkers(t, dialer.Link)
+	assertNoFailureReported(t, dialer.Link, rec, fp)
+}
+
+func TestOnFailurePostsNoneOnFailedDirectProbe(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	dialer := newProbeNode(t, "dialer", relays)
+	acceptor := newProbeNode(t, "acceptor", relays)
+	establishRelayed(t, dialer, acceptor, relays)
+
+	rec := newFailureRecorder()
+	dialer.OnFailure(rec.onFailure)
+	var dials atomic.Int32
+	dialer.onDial = func(string) { dials.Add(1) }
+
+	dialer.clock.Advance(dialer.settings.DirectProbeInterval())
+	waitFor(t, func() bool { return dials.Load() >= 1 })
+	waitProbeArmed(t, dialer, dialer.settings.DirectProbeInterval())
+	rec.none(t, 300*time.Millisecond)
+}
+
+func TestOnFailureReportBeforeUp(t *testing.T) {
+	acceptor, addr := newListeningAcceptor(t, "a")
+	dialer := newAcceptTestLink(t, "b", nil)
+	dialer.settings.SetReconnect(time.Second, time.Minute)
+	fpAcceptor := acceptor.peers.Fingerprint()
+	acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "b")
+	dialer.peers.Add(fpAcceptor, pairing.RoleDialer, "a", addr)
+
+	var first atomic.Bool
+	dialer.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if first.CompareAndSwap(false, true) {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("connection refused")}
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+
+	var mu sync.Mutex
+	var order []string
+	dialer.OnFailure(func(peer Fingerprint, _ FailureReport) {
+		// A callback that runs under Link.mu would deadlock here.
+		_ = dialer.State(peer)
+		mu.Lock()
+		order = append(order, "report")
+		mu.Unlock()
+	})
+	up := make(chan struct{}, 1)
+	dialer.Subscribe(func(Fingerprint, []byte) {
+		mu.Lock()
+		order = append(order, "up")
+		mu.Unlock()
+		select {
+		case up <- struct{}{}:
+		default:
+		}
+	}, func(Fingerprint) {})
+
+	dialer.Start()
+	st := waitBackoff(t, dialer.Link, fpAcceptor, dialer.clock, time.Second)
+	dialer.clock.Advance(st.NextDial.Sub(dialer.clock.Now()))
+
+	select {
+	case <-up:
+	case <-time.After(eventTimeout):
+		t.Fatal("the link never came up")
+	}
+	mu.Lock()
+	got := append([]string(nil), order...)
+	mu.Unlock()
+	if len(got) < 2 || got[0] != "report" || got[1] != "up" {
+		t.Fatalf("delivery order = %v, want the report before up", got)
+	}
+}
+
+// TestOnFailureReportHoldsTheUpEvent checks that the report is delivered on the
+// notifier goroutine: with the report callback blocked, the next round still
+// establishes and queues the up event, no onUp runs, and once the callback
+// returns the order is report then up.
+func TestOnFailureReportHoldsTheUpEvent(t *testing.T) {
+	acceptor, addr := newListeningAcceptor(t, "a")
+	dialer := newAcceptTestLink(t, "b", nil)
+	dialer.settings.SetReconnect(time.Second, time.Minute)
+	fpAcceptor := acceptor.peers.Fingerprint()
+	acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "b")
+	dialer.peers.Add(fpAcceptor, pairing.RoleDialer, "a", addr)
+
+	var first atomic.Bool
+	dialer.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if first.CompareAndSwap(false, true) {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("connection refused")}
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, address)
+	}
+	dials := make(chan struct{}, 8)
+	dialer.onDial = func(string) {
+		select {
+		case dials <- struct{}{}:
+		default:
+		}
+	}
+
+	reportEntered := make(chan struct{})
+	releaseReport := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseReport) }) }
+	t.Cleanup(release)
+	var mu sync.Mutex
+	var order []string
+	dialer.OnFailure(func(peer Fingerprint, _ FailureReport) {
+		mu.Lock()
+		order = append(order, "report")
+		mu.Unlock()
+		close(reportEntered)
+		<-releaseReport
+	})
+	up := make(chan struct{}, 1)
+	dialer.Subscribe(func(Fingerprint, []byte) {
+		mu.Lock()
+		order = append(order, "up")
+		mu.Unlock()
+		select {
+		case up <- struct{}{}:
+		default:
+		}
+	}, func(Fingerprint) {})
+
+	dialer.Start()
+
+	select {
+	case <-dials:
+	case <-time.After(eventTimeout):
+		t.Fatal("the first round never dialed")
+	}
+	select {
+	case <-reportEntered:
+	case <-time.After(eventTimeout):
+		t.Fatal("the report callback never ran")
+	}
+
+	// The backoff for the next round is armed while the report callback still
+	// blocks, so the report did not run on the dial goroutine.
+	dialer.clock.WaitPending(t, 1)
+	dialer.clock.Advance(time.Second)
+	select {
+	case <-dials:
+	case <-time.After(eventTimeout):
+		t.Fatal("the next round did not start while the report callback was blocked")
+	}
+
+	// The up event of that round is queued behind the blocked report.
+	waitFor(t, func() bool {
+		dialer.notifier.mu.Lock()
+		defer dialer.notifier.mu.Unlock()
+		for _, ev := range dialer.notifier.queue {
+			if ev.up && ev.peer == fpAcceptor {
+				return true
+			}
+		}
+		return false
+	})
+	select {
+	case <-up:
+		t.Fatal("onUp ran while the report callback was still blocked")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	release()
+	select {
+	case <-up:
+	case <-time.After(eventTimeout):
+		t.Fatal("onUp never ran after the report callback was released")
+	}
+	mu.Lock()
+	got := append([]string(nil), order...)
+	mu.Unlock()
+	if len(got) != 2 || got[0] != "report" || got[1] != "up" {
+		t.Fatalf("delivery order = %v, want report then up", got)
+	}
+}
+
+// TestOnFailureReportsOncePerRoundWithSeveralCandidates checks that a round
+// that fails at every one of several candidate addresses delivers one report,
+// not one per attempt.
+func TestOnFailureReportsOncePerRoundWithSeveralCandidates(t *testing.T) {
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	rec := newFailureRecorder()
+	dialer.OnFailure(rec.onFailure)
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", failingDirectAddr(t), failingDirectAddr(t))
+	dialer.Start()
+
+	got := rec.next(t)
+	if got.peer != fp {
+		t.Fatalf("report peer = %s, want %s", got.peer, fp)
+	}
+	if got.report.LastFailure != FailUnreachable {
+		t.Fatalf("LastFailure = %v, want unreachable", got.report.LastFailure)
+	}
+	rec.none(t, 200*time.Millisecond)
+}
+
+const kickRedialTimeout = 10 * time.Second
+
+// holdFirstDial replaces l's dialer with one that blocks the first attempt until
+// release is called, then runs after. It reports when that attempt started.
+func holdFirstDial(l *Link, after func(context.Context, string, string) (net.Conn, error)) (<-chan struct{}, func()) {
+	held := make(chan struct{})
+	release := make(chan struct{})
+	var once atomic.Bool
+	l.dialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if once.CompareAndSwap(false, true) {
+			close(held)
+			<-release
+		}
+		return after(ctx, network, address)
+	}
+	return held, func() { close(release) }
+}
+
+func dialRefused(context.Context, string, string) (net.Conn, error) {
+	return nil, &net.OpError{Op: "dial", Err: errors.New("connection refused")}
+}
+
+// waitDialWithoutAdvancing waits for h to dial want times while the fake clock
+// stays still, and fails with reason when the next round does not start.
+func waitDialWithoutAdvancing(t *testing.T, h *dialHarness, want int, reason string) {
+	t.Helper()
+	now := h.clock.Now()
+	deadline := time.Now().Add(kickRedialTimeout)
+	for h.dialCount() < want {
+		if !h.clock.Now().Equal(now) {
+			t.Fatalf("the clock advanced from %v to %v before the next round dialed", now, h.clock.Now())
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s (dialed %d times, want %d, with the clock still at %v)", reason, h.dialCount(), want, now)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !h.clock.Now().Equal(now) {
+		t.Fatalf("the next round dialed only after the clock advanced from %v to %v", now, h.clock.Now())
+	}
+}
+
+// waitHeldDial waits for the first dial of a held round and checks that the
+// record reports the round in progress.
+func waitHeldDial(t *testing.T, h *dialHarness, held <-chan struct{}, fp Fingerprint) {
+	t.Helper()
+	select {
+	case <-held:
+	case <-time.After(eventTimeout):
+		t.Fatal("the first dial did not start")
+	}
+	if st := h.state(fp); st.Phase != PhaseDialing {
+		t.Fatalf("phase of the held round = %v, want dialing", st.Phase)
+	}
+}
+
+// TestKickDuringDialingEndsTheWaitAfterTheRound checks that a Kick that arrives
+// while a dial round holds the record in PhaseDialing is kept for the wait after
+// that round, so the next round starts without the clock advancing.
+func TestKickDuringDialingEndsTheWaitAfterTheRound(t *testing.T) {
+	dialer := newDialHarness(t)
+	fp := linktest.NewIdentity(t).Fingerprint
+	dialer.peers.Add(fp, pairing.RoleDialer, "peer", unreachableAddr)
+	held, release := holdFirstDial(dialer.l, dialRefused)
+	dialer.start()
+
+	waitHeldDial(t, dialer, held, fp)
+	dialer.l.Kick(fp)
+	release()
+
+	waitDialWithoutAdvancing(t, dialer, 2,
+		"a Kick during the round did not start the next round at once; the wait after the round ignored it")
+}
+
+// TestPairDialHelloFailureThenKickEndsTheWaitAfterTheRound checks that a Kick
+// right after PairDial's Hello exchange fails, as Broker.Connect sends it, starts
+// the first redial without the clock advancing.
+func TestPairDialHelloFailureThenKickEndsTheWaitAfterTheRound(t *testing.T) {
+	acceptor := newDialHarness(t)
+	addr := serveAcceptor(t, acceptor)
+	acceptor.peers.SetAccept(linktest.FakePairAccept(acceptor.peers, "dialer"))
+	dialer := newDialHarness(t)
+	// A protocol version the acceptor does not speak fails the Hello exchange and
+	// leaves a dial loop that backs off.
+	dialer.l.protocolVersion = linkpb.ProtocolVersion + 1
+	acceptorFP := acceptor.peers.Fingerprint()
+	// The acceptor must know the dialer, or it rejects with not-a-peer and PairDial
+	// starts no dial loop.
+	acceptor.peers.Add(dialer.peers.Fingerprint(), pairing.RoleAcceptor, "dialer")
+	SetTestKnobs(dialer.l, TestKnobs{OnDial: dialer.recordDial})
+	// The pairing records the acceptor without an address; keep the address for
+	// the redial inside run, before PairDial returns.
+	run := func(pc pairing.PairConn) error {
+		if err := linktest.FakePairRun(dialer.peers, "acceptor")(pc); err != nil {
+			return err
+		}
+		dialer.peers.SetCandidates(pc.PeerFingerprint(), []string{addr}, "")
+		return nil
+	}
+
+	if err := dialer.l.PairDial(context.Background(), addr, nil, run); err != nil {
+		t.Fatalf("PairDial: %v", err)
+	}
+	before := dialer.dialCount()
+	dialer.l.Kick(acceptorFP)
+
+	waitDialWithoutAdvancing(t, dialer, before+1,
+		"a Kick right after the pairing's Hello failed did not start the next round at once")
+}
+
+// TestKickDuringEstablishedRoundLeavesTheTeardownWaitUnchanged checks that a
+// Kick that arrives while a round is in progress is discarded when that round
+// establishes the link, so the wait after a later teardown is the one the same
+// scenario gives with no Kick.
+func TestKickDuringEstablishedRoundLeavesTheTeardownWaitUnchanged(t *testing.T) {
+	withKick := teardownWaitAfterHeldRound(t, true)
+	withoutKick := teardownWaitAfterHeldRound(t, false)
+	if withKick != withoutKick {
+		t.Fatalf("wait after the teardown = %v with a Kick during the round, %v without it", withKick, withoutKick)
+	}
+}
+
+// teardownWaitAfterHeldRound holds a round open, optionally Kicks it, lets the
+// round establish, tears the link down and returns the wait it published.
+func teardownWaitAfterHeldRound(t *testing.T, kick bool) time.Duration {
+	t.Helper()
+	dialer := newDialHarness(t)
+	acceptor := newDialHarness(t)
+	proxy := linktest.NewProxy(t, serveAcceptor(t, acceptor))
+	acceptorFP := acceptor.peers.Fingerprint()
+	dialerFP := dialer.peers.Fingerprint()
+	dialer.peers.Add(acceptorFP, pairing.RoleDialer, "acceptor", proxy.Addr())
+	acceptor.peers.Add(dialerFP, pairing.RoleAcceptor, "dialer")
+
+	// Both runs must draw the same offset to compare the teardown waits.
+	SetTestKnobs(dialer.l, TestKnobs{Offset: halfOffset})
+	held, release := holdFirstDial(dialer.l, (&net.Dialer{}).DialContext)
+	dialer.start()
+	waitHeldDial(t, dialer, held, acceptorFP)
+	if kick {
+		dialer.l.Kick(acceptorFP)
+	}
+	release()
+
+	dialer.waitUp(t, acceptorFP)
+	acceptor.waitUp(t, dialerFP)
+
+	proxy.CloseConns()
+	waitFor(t, func() bool { return dialer.downCount(acceptorFP) >= 1 })
+	st := dialer.waitState(t, acceptorFP, "backoff after the teardown", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.After(dialer.clock.Now())
+	})
+
+	// A kept prompt would end this wait without the clock advancing and redial
+	// through the proxy, which still listens.
+	dialed := dialer.dialCount()
+	time.Sleep(100 * time.Millisecond)
+	if got := dialer.dialCount(); got != dialed {
+		t.Fatalf("redialed %d times without the clock advancing after the teardown; the Kick from the established round was kept", got-dialed)
+	}
+	return st.NextDial.Sub(dialer.clock.Now())
+}
+
+// TestTwoKicksDuringOneRoundSkipOneWait checks that a second Kick during a round
+// is dropped, so only the wait after that round is skipped and the wait after
+// the next failed round is the usual one.
+func TestTwoKicksDuringOneRoundSkipOneWait(t *testing.T) {
+	dialer := newDialHarness(t)
+	fp := linktest.NewIdentity(t).Fingerprint
+	dialer.peers.Add(fp, pairing.RoleDialer, "peer", unreachableAddr)
+	// A zero offset keeps the wait after the second round exact.
+	SetTestKnobs(dialer.l, TestKnobs{Offset: zeroOffset})
+	held, release := holdFirstDial(dialer.l, dialRefused)
+	dialer.start()
+
+	waitHeldDial(t, dialer, held, fp)
+	dialer.l.Kick(fp)
+	dialer.l.Kick(fp)
+	release()
+
+	// The single kept prompt skips the wait after the first round.
+	waitDialWithoutAdvancing(t, dialer, 2,
+		"the kept Kick did not skip the wait after the first round")
+
+	st := dialer.waitState(t, fp, "backoff after the second round", func(st LinkState) bool {
+		return st.Phase == PhaseBackoff && st.NextDial.After(dialer.clock.Now())
+	})
+	want := backoffDelay(1, dialer.settings.ReconnectMin(), dialer.settings.ReconnectMax())
+	if got := st.NextDial.Sub(dialer.clock.Now()); got != want {
+		t.Fatalf("wait after the second round = %v, want the usual %v; a second Kick from the first round was kept", got, want)
+	}
+}
+
+func TestKickRelayEndsMatchingBackoff(t *testing.T) {
+	fpKick := linktest.NewFakePeers(t).Fingerprint()
+	fpOther := linktest.NewFakePeers(t).Fingerprint()
+	fpAcceptor := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	dialer.peers.Add(fpKick, pairing.RoleDialer, "kick", unreachableAddr, relayCandidateFor(t, roundRelayOne, fpKick))
+	dialer.peers.Add(fpOther, pairing.RoleDialer, "other", unreachableAddr, relayCandidateFor(t, roundRelayTwo, fpOther))
+	dialer.peers.Add(fpAcceptor, pairing.RoleAcceptor, "acceptor")
+	dialer.Start()
+
+	kickState := waitBackoff(t, dialer.Link, fpKick, dialer.clock, time.Second)
+	otherState := waitBackoff(t, dialer.Link, fpOther, dialer.clock, time.Second)
+
+	SetTestKnobs(dialer.Link, TestKnobs{Offset: halfOffset})
+	dialer.KickRelay(roundRelayOne)
+
+	// Every offset is below link.reconnect_min/2, so advancing half the minimum
+	// fires the kick of any matching record.
+	dialer.clock.Advance(time.Second / 2)
+
+	waitFor(t, func() bool {
+		st := dialer.State(fpKick)
+		return st.Phase == PhaseBackoff && st.NextDial.After(kickState.NextDial)
+	})
+	if got := dialer.State(fpOther); got.Phase != PhaseBackoff || !got.NextDial.Equal(otherState.NextDial) {
+		t.Fatalf("peer with another relay = %+v, want its original backoff at %v", got, otherState.NextDial)
+	}
+	if got := dialer.State(fpAcceptor); got.Phase != PhaseWaiting {
+		t.Fatalf("acceptor peer = %+v, want still waiting", got)
+	}
+}
+
+func TestKickRelayLeavesDialerNotInBackoff(t *testing.T) {
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", unreachableAddr, relayCandidateFor(t, roundRelayOne, fp))
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	dialer.dialContext = func(context.Context, string, string) (net.Conn, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		return nil, errors.New("connection refused")
+	}
+	var dials atomic.Int32
+	second := make(chan struct{}, 1)
+	dialer.onDial = func(string) {
+		if dials.Add(1) >= 2 {
+			select {
+			case second <- struct{}{}:
+			default:
+			}
+		}
+	}
+	dialer.Start()
+
+	select {
+	case <-started:
+	case <-time.After(eventTimeout):
+		t.Fatal("the dial round never started")
+	}
+	// The peer is dialing, not in backoff, so KickRelay does not select it.
+	dialer.KickRelay(roundRelayOne)
+	close(release)
+
+	waitBackoff(t, dialer.Link, fp, dialer.clock, time.Second)
+	dialer.clock.Advance(time.Second / 2)
+	select {
+	case <-second:
+		t.Fatal("a peer that was not in backoff was kicked")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+func TestKickRelaySkipsPeerThatLeftBackoff(t *testing.T) {
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", unreachableAddr, relayCandidateFor(t, roundRelayOne, fp))
+
+	dialer.Start()
+
+	waitBackoff(t, dialer.Link, fp, dialer.clock, time.Second)
+	// Any dial after this point starts a round the relay kick caused: the wait
+	// is published only after the first round finished.
+	second := make(chan struct{}, 1)
+	dialer.onDial = func(string) {
+		select {
+		case second <- struct{}{}:
+		default:
+		}
+	}
+	// A non-zero offset keeps the kick pending past the phase change below; a
+	// zero offset runs its timer in another goroutine at once.
+	SetTestKnobs(dialer.Link, TestKnobs{Offset: halfOffset})
+	dialer.KickRelay(roundRelayOne)
+
+	// Simulate the peer starting a round before the kick's offset elapses.
+	dialer.mu.Lock()
+	dialer.records[fp].phase = PhaseDialing
+	dialer.mu.Unlock()
+
+	dialer.clock.Advance(time.Second / 2)
+	select {
+	case <-second:
+		t.Fatal("a peer that left backoff was kicked")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// TestKickRelayEndsBackoffAtItsOffset checks that the kick waits an offset from
+// the replaceable source, below half of link.reconnect_min, before it ends the
+// backoff.
+func TestKickRelayEndsBackoffAtItsOffset(t *testing.T) {
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", unreachableAddr, relayCandidateFor(t, roundRelayOne, fp))
+	dialer.Start()
+	waitBackoff(t, dialer.Link, fp, dialer.clock, time.Second)
+
+	dials := make(chan struct{}, 8)
+	dialer.onDial = func(string) {
+		select {
+		case dials <- struct{}{}:
+		default:
+		}
+	}
+	// halfOffset halves the bound, so the kick waits link.reconnect_min/4.
+	SetTestKnobs(dialer.Link, TestKnobs{Offset: halfOffset})
+	dialer.KickRelay(roundRelayOne)
+
+	dialer.clock.Advance(time.Second/4 - time.Millisecond)
+	select {
+	case <-dials:
+		t.Fatal("the backoff ended before the kick's offset")
+	case <-time.After(200 * time.Millisecond):
+	}
+	dialer.clock.Advance(time.Millisecond)
+	select {
+	case <-dials:
+	case <-time.After(eventTimeout):
+		t.Fatal("the backoff did not end at the kick's offset")
+	}
+}
+
+// TestKickRelaySkipsAReplacedRecord checks that the kick acts only on the record
+// it selected: a record recreated for the same peer before the offset elapses
+// keeps its backoff.
+func TestKickRelaySkipsAReplacedRecord(t *testing.T) {
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", unreachableAddr, relayCandidateFor(t, roundRelayOne, fp))
+	dialer.Start()
+	waitBackoff(t, dialer.Link, fp, dialer.clock, time.Second)
+
+	SetTestKnobs(dialer.Link, TestKnobs{Offset: halfOffset})
+	dialer.KickRelay(roundRelayOne)
+
+	// Replace the record with a new one in backoff before the offset elapses.
+	dialer.Drop(fp)
+	dialer.mu.Lock()
+	rec := dialer.ensureRecord(fp, pairing.RoleDialer, PhaseBackoff)
+	dialer.mu.Unlock()
+
+	// A timer at the same deadline is registered after the kick timer, so its
+	// firing means the kick callback has run.
+	fired := make(chan struct{})
+	dialer.clock.AfterFunc(time.Second/4, func() { close(fired) })
+	dialer.clock.Advance(time.Second / 4)
+	select {
+	case <-fired:
+	case <-time.After(eventTimeout):
+		t.Fatal("the kick timer never fired")
+	}
+	select {
+	case <-rec.kick:
+		t.Fatal("a record that replaced the armed one was kicked")
+	default:
+	}
+}
+
+// TestKickRelayKicksTheSameRecordBackInBackoff checks that a record that ran a
+// whole round and published a new backoff between the kick and its offset is
+// still kicked: the timer acts on the record, not on the wait it was in when
+// the kick was armed.
+func TestKickRelayKicksTheSameRecordBackInBackoff(t *testing.T) {
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", unreachableAddr, relayCandidateFor(t, roundRelayOne, fp))
+	dialer.Start()
+	st := waitBackoff(t, dialer.Link, fp, dialer.clock, time.Second)
+
+	// halfOffset makes the kick wait link.reconnect_min/4.
+	SetTestKnobs(dialer.Link, TestKnobs{Offset: halfOffset})
+	dialer.KickRelay(roundRelayOne)
+
+	var dials atomic.Int32
+	dialer.onDial = func(string) { dials.Add(1) }
+	// End the wait the record is in now and let it run a round: the failed dial
+	// publishes a new backoff, later than the one the kick saw.
+	dialer.Kick(fp)
+	waitFor(t, func() bool {
+		next := dialer.State(fp)
+		return dials.Load() >= 1 && next.Phase == PhaseBackoff && next.NextDial.After(st.NextDial)
+	})
+
+	// The kick's offset is far below the new backoff, so only the kick ends it.
+	dialer.clock.Advance(time.Second / 4)
+	waitFor(t, func() bool { return dials.Load() >= 2 })
+}
+
+// TestKickRelayActsOnTheRecordItSelected checks that the kick is armed on the
+// record KickRelay selected: a record that replaces it for the same peer before
+// the offset is armed keeps its backoff.
+func TestKickRelayActsOnTheRecordItSelected(t *testing.T) {
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", unreachableAddr, relayCandidateFor(t, roundRelayOne, fp))
+	dialer.Start()
+	waitBackoff(t, dialer.Link, fp, dialer.clock, time.Second)
+
+	// Hold the offset draw to replace the record between the selection and the
+	// arming.
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	SetTestKnobs(dialer.Link, TestKnobs{Offset: func(bound time.Duration) time.Duration {
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return bound / 2
+	}})
+	kicked := make(chan struct{})
+	go func() {
+		dialer.KickRelay(roundRelayOne)
+		close(kicked)
+	}()
+	select {
+	case <-entered:
+	case <-time.After(eventTimeout):
+		t.Fatal("KickRelay did not draw its offset")
+	}
+
+	dialer.Drop(fp)
+	dialer.mu.Lock()
+	rec := dialer.ensureRecord(fp, pairing.RoleDialer, PhaseBackoff)
+	dialer.mu.Unlock()
+	close(release)
+	select {
+	case <-kicked:
+	case <-time.After(eventTimeout):
+		t.Fatal("KickRelay did not return")
+	}
+
+	// A timer at the same deadline is registered after the kick timer, so its
+	// firing means the kick callback has run.
+	fired := make(chan struct{})
+	dialer.clock.AfterFunc(time.Second/4, func() { close(fired) })
+	dialer.clock.Advance(time.Second / 4)
+	select {
+	case <-fired:
+	case <-time.After(eventTimeout):
+		t.Fatal("the kick timer never fired")
+	}
+	select {
+	case <-rec.kick:
+		t.Fatal("a record that replaced the selected one was kicked")
+	default:
+	}
+}
+
+func TestKickRelayAfterCloseDoesNothing(t *testing.T) {
+	fp := linktest.NewFakePeers(t).Fingerprint()
+	dialer := newAcceptTestLink(t, "b", nil)
+	dialer.peers.Add(fp, pairing.RoleDialer, "a", unreachableAddr, relayCandidateFor(t, roundRelayOne, fp))
+	dialer.Start()
+
+	waitBackoff(t, dialer.Link, fp, dialer.clock, time.Second)
+	// A non-zero offset keeps the timer pending until after Close; a zero offset
+	// would run it before Close.
+	SetTestKnobs(dialer.Link, TestKnobs{Offset: halfOffset})
+	dialer.KickRelay(roundRelayOne)
+	dialer.Close()
+
+	// The timer armed before Close fires after it; it must do nothing.
+	dialer.clock.Advance(time.Second / 2)
+	dialer.KickRelay(roundRelayOne)
 }

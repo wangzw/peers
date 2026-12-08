@@ -360,3 +360,45 @@ func TestRecordTracksViaAndRelayFailure(t *testing.T) {
 		}
 	})
 }
+
+// TestRelayedLinkQuotaCloseSetsFailure checks that a relayed dialer link the
+// relay closes with code 4003 keeps a quota-exhausted failure with no reset
+// time, and that other codes and the acceptor leave no failure.
+func TestRelayedLinkQuotaCloseSetsFailure(t *testing.T) {
+	t.Run("code 4003", func(t *testing.T) {
+		relays := newClosingRelays(4003)
+		dialer, _, _, fpAcceptor := newRelayedPairWith(t, relays)
+		relays.SetUsable(roundRelayOne, false)
+		relays.closeAll()
+
+		want := RelayFailure{Reason: RelayFailQuotaExhausted, Relay: roundRelayOne}
+		waitFor(t, func() bool { return dialer.State(fpAcceptor).LastRelayFailure == want })
+		if got := dialer.State(fpAcceptor).LastRelayFailure; !got.Until.IsZero() {
+			t.Fatalf("Until = %v, want the zero time", got.Until)
+		}
+	})
+
+	t.Run("code 4002", func(t *testing.T) {
+		relays := newClosingRelays(4002)
+		dialer, _, _, fpAcceptor := newRelayedPairWith(t, relays)
+		relays.SetUsable(roundRelayOne, false)
+		relays.closeAll()
+
+		waitFor(t, func() bool { return dialer.State(fpAcceptor).Phase != PhaseEstablished })
+		if got := dialer.State(fpAcceptor).LastRelayFailure; got != (RelayFailure{}) {
+			t.Fatalf("LastRelayFailure = %+v, want none", got)
+		}
+	})
+
+	t.Run("acceptor record", func(t *testing.T) {
+		relays := newClosingRelays(4003)
+		_, acceptor, fpDialer, _ := newRelayedPairWith(t, relays)
+		relays.SetUsable(roundRelayOne, false)
+		relays.closeAll()
+
+		waitFor(t, func() bool { return acceptor.State(fpDialer).Phase != PhaseEstablished })
+		if got := acceptor.State(fpDialer).LastRelayFailure; got != (RelayFailure{}) {
+			t.Fatalf("acceptor LastRelayFailure = %+v, want none", got)
+		}
+	})
+}

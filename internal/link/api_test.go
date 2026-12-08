@@ -1,6 +1,8 @@
 package link
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -176,5 +178,93 @@ func TestSendLatestConcurrentWithWriter(t *testing.T) {
 	case <-arrived:
 	case <-time.After(eventTimeout):
 		t.Fatal("the connection stopped carrying frames")
+	}
+}
+
+func oversizedFrame() Frame {
+	return Frame{Kind: 200, Payload: make([]byte, MaxMessageSize)}
+}
+
+// TestSendOversizedFrame checks that Send refuses an oversized frame before it
+// reaches the transport and leaves the link usable for the next frame.
+func TestSendOversizedFrame(t *testing.T) {
+	h := newDispatchHarness(t)
+	dc := h.attach(Fingerprint{1}, pairing.RoleAcceptor)
+	dc.awaitUp(t)
+
+	if err := h.l.Send(dc.fp, oversizedFrame()); !errors.Is(err, ErrFrameTooLarge) {
+		t.Fatalf("Send of an oversized frame = %v, want ErrFrameTooLarge", err)
+	}
+
+	if err := h.l.Send(dc.fp, Frame{Kind: 200, Payload: []byte("small")}); err != nil {
+		t.Fatalf("Send after the oversized frame: %v", err)
+	}
+	f := dc.recvPeer(t)
+	if f.GetKind() != 200 || string(f.GetPayload()) != "small" {
+		t.Fatalf("next frame = kind %d payload %q, want kind 200 payload small", f.GetKind(), f.GetPayload())
+	}
+}
+
+// TestRequestOversizedFrame checks that Request refuses an oversized frame with
+// sent false and does not wrap ErrNotEstablished.
+func TestRequestOversizedFrame(t *testing.T) {
+	h := newDispatchHarness(t)
+	dc := h.attach(Fingerprint{1}, pairing.RoleAcceptor)
+	dc.awaitUp(t)
+
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	_, sent, err := h.l.Request(ctx, dc.fp, oversizedFrame())
+	if !errors.Is(err, ErrFrameTooLarge) || sent {
+		t.Fatalf("Request of an oversized frame = (sent %v, err %v), want (false, ErrFrameTooLarge)", sent, err)
+	}
+	if errors.Is(err, ErrNotEstablished) {
+		t.Fatalf("ErrFrameTooLarge wraps ErrNotEstablished: %v", err)
+	}
+
+	if err := h.l.Send(dc.fp, Frame{Kind: 200, Payload: []byte("small")}); err != nil {
+		t.Fatalf("Send after the oversized request: %v", err)
+	}
+	if f := dc.recvPeer(t); string(f.GetPayload()) != "small" {
+		t.Fatalf("next frame payload = %q, want small", f.GetPayload())
+	}
+}
+
+// TestSendLatestOversizedFrame checks that SendLatest refuses an oversized
+// frame before it reaches the transport and leaves the link usable.
+func TestSendLatestOversizedFrame(t *testing.T) {
+	h := newDispatchHarness(t)
+	dc := h.attach(Fingerprint{1}, pairing.RoleAcceptor)
+	dc.awaitUp(t)
+
+	if err := h.l.SendLatest(dc.fp, oversizedFrame()); !errors.Is(err, ErrFrameTooLarge) {
+		t.Fatalf("SendLatest of an oversized frame = %v, want ErrFrameTooLarge", err)
+	}
+
+	if err := h.l.Send(dc.fp, Frame{Kind: 200, Payload: []byte("small")}); err != nil {
+		t.Fatalf("Send after the oversized frame: %v", err)
+	}
+	if f := dc.recvPeer(t); f.GetKind() != 200 || string(f.GetPayload()) != "small" {
+		t.Fatalf("next frame = kind %d payload %q, want kind 200 payload small", f.GetKind(), f.GetPayload())
+	}
+}
+
+// TestSendLatestKeyOversizedFrame checks that SendLatestKey refuses an
+// oversized frame the same way.
+func TestSendLatestKeyOversizedFrame(t *testing.T) {
+	h := newDispatchHarness(t)
+	dc := h.attach(Fingerprint{1}, pairing.RoleAcceptor)
+	dc.awaitUp(t)
+
+	replaced, err := h.l.SendLatestKey(dc.fp, "d:test", oversizedFrame())
+	if !errors.Is(err, ErrFrameTooLarge) || replaced {
+		t.Fatalf("SendLatestKey of an oversized frame = (replaced %v, err %v), want (false, ErrFrameTooLarge)", replaced, err)
+	}
+
+	if err := h.l.Send(dc.fp, Frame{Kind: 200, Payload: []byte("small")}); err != nil {
+		t.Fatalf("Send after the oversized frame: %v", err)
+	}
+	if f := dc.recvPeer(t); string(f.GetPayload()) != "small" {
+		t.Fatalf("next frame payload = %q, want small", f.GetPayload())
 	}
 }

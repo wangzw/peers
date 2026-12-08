@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -17,7 +18,10 @@ import (
 	"github.com/wangzw/peers/internal/link/linkpb"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/pairing/pairingpb"
+	"github.com/wangzw/peers/internal/relayclient"
 	"github.com/wangzw/peers/internal/testkit/linktest"
+	"github.com/wangzw/peers/internal/testkit/relaylinktest"
+	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
 func pairHarness(t *testing.T) (dialer, acceptor *dialHarness, addr string) {
@@ -527,4 +531,364 @@ func pairExpect(ctx context.Context, conn pairing.PairConn, want uint32) error {
 		return fmt.Errorf("pairing frame kind %d, want %d", kind, want)
 	}
 	return nil
+}
+
+const pairRelay = "r1.example:17444"
+
+// newRelayPairingAcceptor returns a listening Link whose pairing handshake
+// accepts the dialer, and the listener's address.
+func newRelayPairingAcceptor(t *testing.T, alias string) (*acceptTestLink, string) {
+	t.Helper()
+	acceptor, addr := newListeningAcceptor(t, alias)
+	acceptor.peers.SetAccept(linktest.FakePairAccept(acceptor.peers, "dialer"))
+	return acceptor, addr
+}
+
+// TestPairDialThroughRelayPairs checks that a relay address whose id matches the
+// endpoint pairs and establishes the link through the relay.
+func TestPairDialThroughRelayPairs(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	dialer := newAcceptTestLink(t, "b", relays)
+	acceptor, addr := newRelayPairingAcceptor(t, "a")
+
+	fpAcceptor := acceptor.peers.Fingerprint()
+	id := relayIDFor(t, pairRelay, fpAcceptor)
+	address := relayaddr.Format(pairRelay, id)
+	registerProxy(t, relays, pairRelay, id, addr)
+
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	if err := dialer.PairDial(ctx, address, nil, linktest.FakePairRun(dialer.peers, "acceptor")); err != nil {
+		t.Fatalf("PairDial: %v", err)
+	}
+	waitEstablished(t, acceptor.Link, dialer.peers.Fingerprint())
+
+	st := waitEstablished(t, dialer.Link, fpAcceptor)
+	if st.Via != pairRelay {
+		t.Fatalf("Via = %q, want %q", st.Via, pairRelay)
+	}
+	obs := dialer.peers.Observed(fpAcceptor)
+	if len(obs.Connected) == 0 || obs.Connected[len(obs.Connected)-1] != address {
+		t.Fatalf("ObserveConnected = %v, want the relay address last", obs.Connected)
+	}
+	if got := relays.UsableCount(pairRelay); got != 0 {
+		t.Fatalf("Usable asked %d times, want 0", got)
+	}
+}
+
+// TestPairDialThroughRelayExpectation checks that a matching id with an
+// expectation the endpoint does not meet is a mismatch with the relay set.
+func TestPairDialThroughRelayExpectation(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	dialer := newAcceptTestLink(t, "b", relays)
+	acceptor, addr := newRelayPairingAcceptor(t, "a")
+
+	fpAcceptor := acceptor.peers.Fingerprint()
+	id := relayIDFor(t, pairRelay, fpAcceptor)
+	address := relayaddr.Format(pairRelay, id)
+	registerProxy(t, relays, pairRelay, id, addr)
+
+	expect := []pairing.Fingerprint{linktest.NewFakePeers(t).Fingerprint()}
+	runCalled := false
+	err := dialer.PairDial(context.Background(), address, expect, func(pairing.PairConn) error {
+		runCalled = true
+		return nil
+	})
+	var mismatch *pairing.EndpointMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("PairDial error = %v, want *pairing.EndpointMismatchError", err)
+	}
+	if mismatch.Presented != fpAcceptor || mismatch.Relay != pairRelay {
+		t.Fatalf("mismatch = %+v, want presented %s and relay %q", mismatch, fpAcceptor, pairRelay)
+	}
+	if errors.Is(err, pairing.ErrDialFailed) {
+		t.Fatalf("mismatch error wrapped pairing.ErrDialFailed")
+	}
+	if runCalled {
+		t.Fatal("PairDial called run after a mismatched endpoint")
+	}
+	if got := relays.UsableCount(pairRelay); got != 0 {
+		t.Fatalf("Usable asked %d times, want 0", got)
+	}
+}
+
+// TestPairDialThroughRelayWrongEndpoint checks REQ-relay-003: the relay joins
+// the dial to another endpoint, which is a mismatch with the relay set and gets
+// no client certificate.
+func TestPairDialThroughRelayWrongEndpoint(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	dialer := newAcceptTestLink(t, "b", relays)
+	fpTarget := linktest.NewFakePeers(t).Fingerprint()
+	id := relayIDFor(t, pairRelay, fpTarget)
+	address := relayaddr.Format(pairRelay, id)
+
+	recorder := &relayTLSRecorder{id: linktest.NewIdentity(t)}
+	relays.Register(pairRelay, id, func(c net.Conn) {
+		recorder.serve(newBufferedWriteConn(c))
+	})
+
+	runCalled := false
+	err := dialer.PairDial(context.Background(), address, nil, func(pairing.PairConn) error {
+		runCalled = true
+		return nil
+	})
+	var mismatch *pairing.EndpointMismatchError
+	if !errors.As(err, &mismatch) {
+		t.Fatalf("PairDial error = %v, want *pairing.EndpointMismatchError", err)
+	}
+	if mismatch.Presented != recorder.id.Fingerprint || mismatch.Relay != pairRelay {
+		t.Fatalf("mismatch = %+v, want the impostor and relay %q", mismatch, pairRelay)
+	}
+	if errors.Is(err, pairing.ErrDialFailed) {
+		t.Fatalf("mismatch error wrapped pairing.ErrDialFailed")
+	}
+	if runCalled {
+		t.Fatal("PairDial called run after a mismatched endpoint")
+	}
+	waitFor(t, func() bool { return recorder.finished.Load() >= 1 })
+	if got := recorder.clientCerts.Load(); got != 0 {
+		t.Fatalf("impostor saw %d client certificates, want 0", got)
+	}
+}
+
+// TestPairDialThroughRelayDialError checks that a relay client error is wrapped
+// with pairing.ErrDialFailed but stays reachable through errors.As, and that the
+// call does not retry.
+func TestPairDialThroughRelayDialError(t *testing.T) {
+	relays := relaylinktest.NewFakeRelays()
+	dialer := newAcceptTestLink(t, "b", relays)
+	fpTarget := linktest.NewFakePeers(t).Fingerprint()
+	id := relayIDFor(t, pairRelay, fpTarget)
+	address := relayaddr.Format(pairRelay, id)
+
+	want := &relayclient.Error{Reason: relayclient.KeyRejected, Relay: pairRelay}
+	relays.SetDialError(pairRelay, want)
+
+	runCalled := false
+	err := dialer.PairDial(context.Background(), address, nil, func(pairing.PairConn) error {
+		runCalled = true
+		return nil
+	})
+	if !errors.Is(err, pairing.ErrDialFailed) {
+		t.Fatalf("PairDial error = %v, want pairing.ErrDialFailed", err)
+	}
+	var relayErr *relayclient.Error
+	if !errors.As(err, &relayErr) || relayErr != want {
+		t.Fatalf("PairDial error = %v, want the *relayclient.Error unchanged", err)
+	}
+	if runCalled {
+		t.Fatal("PairDial called run after a relay dial error")
+	}
+	if got := relays.DialCount(pairRelay); got != 1 {
+		t.Fatalf("relay dialed %d times, want 1", got)
+	}
+}
+
+// TestPairDialRejectsUnreachableRelayAddress checks that an unconfigured relay
+// client and an unparseable relay address fail without connecting, wrapped with
+// pairing.ErrDialFailed.
+func TestPairDialRejectsUnreachableRelayAddress(t *testing.T) {
+	fpTarget := linktest.NewFakePeers(t).Fingerprint()
+	valid := relayaddr.Format(pairRelay, relayIDFor(t, pairRelay, fpTarget))
+
+	t.Run("no relay client", func(t *testing.T) {
+		dialer := newAcceptTestLink(t, "b", nil)
+		err := dialer.PairDial(context.Background(), valid, nil, func(pairing.PairConn) error {
+			t.Error("run called without a relay client")
+			return nil
+		})
+		if !errors.Is(err, pairing.ErrDialFailed) {
+			t.Fatalf("PairDial error = %v, want pairing.ErrDialFailed", err)
+		}
+		if want := "no relay client is available to dial " + valid; !strings.Contains(err.Error(), want) {
+			t.Fatalf("PairDial error = %q, want it to contain %q", err, want)
+		}
+	})
+
+	t.Run("unparseable relay address", func(t *testing.T) {
+		relays := relaylinktest.NewFakeRelays()
+		dialer := newAcceptTestLink(t, "b", relays)
+		err := dialer.PairDial(context.Background(), "relay://r1.example:17444/short", nil, func(pairing.PairConn) error {
+			t.Error("run called for an unparseable relay address")
+			return nil
+		})
+		if !errors.Is(err, pairing.ErrDialFailed) {
+			t.Fatalf("PairDial error = %v, want pairing.ErrDialFailed", err)
+		}
+		if got := relays.TotalDials(); got != 0 {
+			t.Fatalf("relay dialed %d times in total, want 0", got)
+		}
+	})
+}
+
+const relayedLinkRelay = "r1.example:17444"
+
+// relayedLinkPair joins two Links that never listen on TCP through one fake
+// relay, pairing them with PairDial.
+type relayedLinkPair struct {
+	dialer   *acceptTestLink
+	acceptor *acceptTestLink
+
+	fpDialer   Fingerprint
+	fpAcceptor Fingerprint
+
+	mu    sync.Mutex
+	conns []net.Conn
+}
+
+func newRelayedLinkPair(t *testing.T) *relayedLinkPair {
+	t.Helper()
+	relays := relaylinktest.NewFakeRelays()
+	dialer := newAcceptTestLink(t, "b", relays)
+	acceptor := newAcceptTestLink(t, "a", relays)
+	acceptor.peers.SetAccept(linktest.FakePairAccept(acceptor.peers, "dialer"))
+	acceptor.Start()
+	dialer.Start()
+
+	p := &relayedLinkPair{
+		dialer:     dialer,
+		acceptor:   acceptor,
+		fpDialer:   dialer.peers.Fingerprint(),
+		fpAcceptor: acceptor.peers.Fingerprint(),
+	}
+	id := relayIDFor(t, relayedLinkRelay, p.fpAcceptor)
+	relays.Register(relayedLinkRelay, id, func(c net.Conn) {
+		p.mu.Lock()
+		p.conns = append(p.conns, c)
+		p.mu.Unlock()
+		acceptor.AcceptRelayed(c)
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
+	defer cancel()
+	address := relayaddr.Format(relayedLinkRelay, id)
+	if err := dialer.PairDial(ctx, address, nil, linktest.FakePairRun(dialer.peers, "acceptor")); err != nil {
+		t.Fatalf("PairDial through the relay: %v", err)
+	}
+	p.waitEstablished(t)
+	return p
+}
+
+func (p *relayedLinkPair) waitEstablished(t *testing.T) {
+	t.Helper()
+	waitFor(t, func() bool {
+		return p.dialer.State(p.fpAcceptor).Phase == PhaseEstablished &&
+			p.acceptor.State(p.fpDialer).Phase == PhaseEstablished
+	})
+}
+
+func (p *relayedLinkPair) requireVia(t *testing.T) {
+	t.Helper()
+	if got := p.dialer.State(p.fpAcceptor).Via; got != relayedLinkRelay {
+		t.Fatalf("dialer Via = %q, want %q", got, relayedLinkRelay)
+	}
+	if got := p.acceptor.State(p.fpDialer).Via; got != relayedLinkRelay {
+		t.Fatalf("acceptor Via = %q, want %q", got, relayedLinkRelay)
+	}
+}
+
+func (p *relayedLinkPair) closeFirstConn() {
+	p.mu.Lock()
+	c := p.conns[0]
+	p.mu.Unlock()
+	_ = c.Close()
+}
+
+func (p *relayedLinkPair) connCount() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.conns)
+}
+
+// TestRelayedLinkEstablishes checks that pairing through the relay establishes
+// the link with Via the relay on both sides and no relay failure recorded.
+func TestRelayedLinkEstablishes(t *testing.T) {
+	p := newRelayedLinkPair(t)
+	p.requireVia(t)
+
+	if got := p.dialer.State(p.fpAcceptor).LastRelayFailure; got != (RelayFailure{}) {
+		t.Fatalf("dialer LastRelayFailure = %+v, want none", got)
+	}
+}
+
+// TestRelayedLinkReEstablishes checks that the dialer re-establishes a relayed
+// link after it goes down, with no user action, and that the acceptor audits
+// link_up and link_down.
+func TestRelayedLinkReEstablishes(t *testing.T) {
+	p := newRelayedLinkPair(t)
+	if ev := p.acceptor.settings.WaitEvent(t, config.EventLinkUp); ev.Peer == nil || ev.Peer.Fingerprint != p.fpDialer {
+		t.Fatalf("first link_up peer = %+v, want the dialer", ev.Peer)
+	}
+
+	p.closeFirstConn()
+	if ev := p.acceptor.settings.WaitEvent(t, config.EventLinkDown); ev.Peer == nil || ev.Peer.Fingerprint != p.fpDialer {
+		t.Fatalf("link_down peer = %+v, want the dialer", ev.Peer)
+	}
+	// The first wait after the interruption is only the offset, zero in this
+	// harness, so the dialer redials at once.
+	p.waitEstablished(t)
+	p.requireVia(t)
+
+	if got := p.dialer.State(p.fpAcceptor).LastRelayFailure; got != (RelayFailure{}) {
+		t.Fatalf("LastRelayFailure after re-establishment = %+v, want none", got)
+	}
+	if got := p.connCount(); got < 2 {
+		t.Fatalf("relay joined %d connections, want at least 2", got)
+	}
+	waitFor(t, func() bool { return eventCount(p.acceptor.settings, config.EventLinkUp) >= 2 })
+}
+
+func eventCount(s *linktest.FakeSettings, kind config.EventKind) int {
+	n := 0
+	for _, e := range s.Events() {
+		if e.Event == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// TestRelayedLinkFramesInOrder checks that frames sent each way arrive in order
+// over the relayed link.
+func TestRelayedLinkFramesInOrder(t *testing.T) {
+	p := newRelayedLinkPair(t)
+
+	const (
+		toAcceptor FrameKind = 300
+		toDialer   FrameKind = 301
+	)
+	acceptorGot := make(chan string, 3)
+	dialerGot := make(chan string, 3)
+	p.acceptor.HandleState(toAcceptor, func(_ Fingerprint, f Frame) {
+		acceptorGot <- string(f.Payload)
+	})
+	p.dialer.HandleState(toDialer, func(_ Fingerprint, f Frame) {
+		dialerGot <- string(f.Payload)
+	})
+
+	for i := 0; i < 3; i++ {
+		if err := p.dialer.Send(p.fpAcceptor, Frame{Kind: toAcceptor, Payload: []byte(fmt.Sprintf("d%d", i))}); err != nil {
+			t.Fatalf("dialer Send %d: %v", i, err)
+		}
+		if err := p.acceptor.Send(p.fpDialer, Frame{Kind: toDialer, Payload: []byte(fmt.Sprintf("a%d", i))}); err != nil {
+			t.Fatalf("acceptor Send %d: %v", i, err)
+		}
+	}
+
+	assertOrdered(t, acceptorGot, []string{"d0", "d1", "d2"})
+	assertOrdered(t, dialerGot, []string{"a0", "a1", "a2"})
+}
+
+func assertOrdered(t *testing.T, got <-chan string, want []string) {
+	t.Helper()
+	for _, w := range want {
+		select {
+		case g := <-got:
+			if g != w {
+				t.Fatalf("received %q, want %q", g, w)
+			}
+		case <-time.After(eventTimeout):
+			t.Fatalf("timed out waiting for %q", w)
+		}
+	}
 }
