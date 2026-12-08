@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/grpc/codes"
 
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/broker/localpb"
@@ -904,4 +905,54 @@ func TestRunEmbeddedUpdateHintNamesNoSudo(t *testing.T) {
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
+}
+
+// TestRunEmbeddedInstructionsAndRelaySentence checks that Run wires EmbeddedDial
+// into the session's usage instructions and the pairing-key refusal.
+func TestRunEmbeddedInstructionsAndRelaySentence(t *testing.T) {
+	const description = "this embedded Broker holds no relay registration, so the other Broker cannot reach it"
+	refuse := func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+		return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+			Message: description,
+		})
+	}
+
+	t.Run("embedded", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		_, env := runSession(t, "API Worker", "idle")
+		opts := runTestOptions(t, env)
+		opts.target = nil
+		opts.EmbeddedDial = embeddedDialerTo(path)
+		fakelocal.Start(t, path, fakelocal.Handlers{CreatePairingKey: refuse})
+		h := startRunClient(t, opts)
+
+		if got := h.cs.InitializeResult().Instructions; got != instructionsFor(true) {
+			t.Fatalf("Instructions = %q, want the embedded instructions", got)
+		}
+		text := textContent(t, callTool(t, h.cs, "create_pairing_key", map[string]any{}))
+		if want := textPairingNotListen + " " + textPairingRelayEmbedded; !strings.HasSuffix(text, want) {
+			t.Fatalf("create_pairing_key error = %q, want it to end with %q", text, want)
+		}
+		if strings.Contains(text, "..") {
+			t.Fatalf("create_pairing_key error = %q, must not contain a doubled period", text)
+		}
+	})
+
+	t.Run("not embedded", func(t *testing.T) {
+		sock := fakelocal.SocketPath(t)
+		_, env := runSession(t, "API Worker", "idle")
+		opts := runTestOptions(t, env)
+		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+		fakelocal.Start(t, sock, fakelocal.Handlers{CreatePairingKey: refuse})
+		h := startRunClient(t, opts)
+
+		if got := h.cs.InitializeResult().Instructions; got != instructions {
+			t.Fatalf("Instructions = %q, want the base instructions", got)
+		}
+		text := textContent(t, callTool(t, h.cs, "create_pairing_key", map[string]any{}))
+		if strings.Contains(text, textPairingRelayEmbedded) {
+			t.Fatalf("create_pairing_key error = %q, want no --relay sentence", text)
+		}
+	})
 }

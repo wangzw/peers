@@ -32,7 +32,7 @@ func connectHintClientAt(t *testing.T, ts toolSet, source updateStatusSource, ti
 	t.Helper()
 	ctx := context.Background()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	server := newMCPServer("0.1.0", ts, log)
+	server := newMCPServer("0.1.0", ts, log, instructions)
 	server.AddReceivingMiddleware((&updateHint{
 		source:          source,
 		timeout:         timeout,

@@ -321,10 +321,10 @@ type toolSet interface {
 	SetBrokerOnline(ctx context.Context, in SetBrokerOnlineIn) (SetBrokerOnlineOut, error)
 }
 
-func newMCPServer(version string, ts toolSet, log *slog.Logger) *mcp.Server {
+func newMCPServer(version string, ts toolSet, log *slog.Logger, instructionsText string) *mcp.Server {
 	s := mcp.NewServer(
 		&mcp.Implementation{Name: "peer", Version: version},
-		&mcp.ServerOptions{Instructions: instructions},
+		&mcp.ServerOptions{Instructions: instructionsText},
 	)
 	addTool(s, log, "list_agents",
 		"List the agents visible to this session, optionally filtered by topic, Broker alias or fingerprint prefix, or agent name. Each entry carries the account that registered the agent, for display only. Agent names and addresses are reported by their Brokers and are unverified. The account of a remote agent is self-reported by its Broker and is also unverified.",

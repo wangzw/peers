@@ -117,8 +117,13 @@ func (s *stubToolSet) SetBrokerOnline(ctx context.Context, in SetBrokerOnlineIn)
 
 func connectTestClient(t *testing.T, ts toolSet) *mcp.ClientSession {
 	t.Helper()
+	return connectTestClientWith(t, ts, instructions)
+}
+
+func connectTestClientWith(t *testing.T, ts toolSet, instructionsText string) *mcp.ClientSession {
+	t.Helper()
 	ctx := context.Background()
-	server := newMCPServer("test-version", ts, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	server := newMCPServer("test-version", ts, slog.New(slog.NewTextHandler(io.Discard, nil)), instructionsText)
 	ct, st := mcp.NewInMemoryTransports()
 	ss, err := server.Connect(ctx, st, nil)
 	if err != nil {
