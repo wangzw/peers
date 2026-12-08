@@ -120,7 +120,11 @@ type BrokerOut struct {
 	// Addresses lists the addresses the Broker advertises.
 	Addresses []AddressOut `json:"advertised_addresses"`
 	// IsPeer reports whether this Broker is paired with the answering Broker.
-	IsPeer    bool   `json:"is_peer"`
+	IsPeer bool `json:"is_peer"`
+	// Ephemeral reports whether this Broker is a peer that declared itself an
+	// ephemeral peer; it is false for every other entry, including a Broker of
+	// an earlier release.
+	Ephemeral bool   `json:"ephemeral"`
 	Status    string `json:"status"`               // connected, connectable, not_directly_reachable
 	LocalRole string `json:"role,omitempty"`       // peers only: dialer or acceptor (this Broker's role)
 	LinkState string `json:"link_state,omitempty"` // dialing, waiting, handshaking, established, backoff, rejected

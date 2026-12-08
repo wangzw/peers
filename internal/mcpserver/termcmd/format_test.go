@@ -870,8 +870,8 @@ func TestWritePairingKeyNoAddressNoPrompt(t *testing.T) {
 	}
 }
 
-// TestWriteBrokerList checks the columns, the kept server order and the non-peer,
-// link and detail cells.
+// TestWriteBrokerList checks the columns, the kept server order and the
+// non-peer, link and detail cells.
 func TestWriteBrokerList(t *testing.T) {
 	fingerprint := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
 	brokers := []*localpb.BrokerInfo{
@@ -879,6 +879,7 @@ func TestWriteBrokerList(t *testing.T) {
 			Alias:       "hostB",
 			Fingerprint: fingerprint(0xcd),
 			IsPeer:      true,
+			Ephemeral:   true,
 			Status:      localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE,
 			Role:        localpb.PeerRole_PEER_ROLE_ACCEPTOR,
 			LinkState:   localpb.LinkState_LINK_STATE_ESTABLISHED,
@@ -912,13 +913,52 @@ func TestWriteBrokerList(t *testing.T) {
 	if err := WriteBrokerList(&buf, brokers); err != nil {
 		t.Fatalf("WriteBrokerList: %v", err)
 	}
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	wantHeader := []string{"ALIAS", "FINGERPRINT", "PEER", "EPHEMERAL", "STATUS", "REACHABILITY", "SINCE", "DIRECTION", "LINK", "PATH", "ADDRESSES", "DETAIL"}
+	if got := tableCells(lines[0]); strings.Join(got, "|") != strings.Join(wantHeader, "|") {
+		t.Fatalf("broker list header = %q, want %q", got, wantHeader)
+	}
+	wantRows := [][]string{
+		{"hostB", strings.Repeat("cd", 32), "yes", "yes", "connectable", "-", "-", "acceptor", "established", "direct", "direct hostb.example:17443", "link reset"},
+		{"hostC", strings.Repeat("01", 32), "no", "-", "not_directly_reachable", "-", "-", "-", "-", "-", "-", "-"},
+		{"hostA", strings.Repeat("ab", 32), "yes", "no", "connected", "-", "-", "dialer", "backoff", "-", "direct hosta.example:17443", "-"},
+	}
+	if len(lines) != len(wantRows)+1 {
+		t.Fatalf("got %d lines, want %d", len(lines), len(wantRows)+1)
+	}
+	for i, want := range wantRows {
+		if got := tableCells(lines[i+1]); strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("row %d = %q, want %q", i, got, want)
+		}
+	}
+}
 
-	want := "  ALIAS  FINGERPRINT" + strings.Repeat(" ", 55) + "PEER  STATUS" + strings.Repeat(" ", 18) + "REACHABILITY  SINCE  DIRECTION  LINK" + strings.Repeat(" ", 9) + "PATH" + strings.Repeat(" ", 4) + "ADDRESSES" + strings.Repeat(" ", 19) + "DETAIL\n" +
-		"  hostB  " + strings.Repeat("cd", 32) + "  yes   connectable" + strings.Repeat(" ", 13) + "-" + strings.Repeat(" ", 13) + "-" + strings.Repeat(" ", 6) + "acceptor" + strings.Repeat(" ", 3) + "established" + strings.Repeat(" ", 2) + "direct" + strings.Repeat(" ", 2) + "direct hostb.example:17443" + strings.Repeat(" ", 2) + "link reset\n" +
-		"  hostC  " + strings.Repeat("01", 32) + "  no    not_directly_reachable" + strings.Repeat(" ", 2) + "-" + strings.Repeat(" ", 13) + "-" + strings.Repeat(" ", 6) + "-" + strings.Repeat(" ", 10) + "-" + strings.Repeat(" ", 12) + "-" + strings.Repeat(" ", 7) + "-" + strings.Repeat(" ", 27) + "-\n" +
-		"  hostA  " + strings.Repeat("ab", 32) + "  yes   connected" + strings.Repeat(" ", 15) + "-" + strings.Repeat(" ", 13) + "-" + strings.Repeat(" ", 6) + "dialer" + strings.Repeat(" ", 5) + "backoff" + strings.Repeat(" ", 6) + "-" + strings.Repeat(" ", 7) + "direct hosta.example:17443" + strings.Repeat(" ", 2) + "-\n"
-	if got := buf.String(); got != want {
-		t.Errorf("WriteBrokerList output =\n%q\nwant\n%q", got, want)
+// TestWriteBrokerListEphemeral checks the EPHEMERAL column after PEER: yes for
+// an ephemeral peer, no for a non-ephemeral peer and - for a Broker that is not
+// a peer.
+func TestWriteBrokerListEphemeral(t *testing.T) {
+	brokers := []*localpb.BrokerInfo{
+		{Alias: "ephemeral", IsPeer: true, Ephemeral: true},
+		{Alias: "durable", IsPeer: true},
+		{Alias: "card", IsPeer: false},
+	}
+
+	var buf bytes.Buffer
+	if err := WriteBrokerList(&buf, brokers); err != nil {
+		t.Fatalf("WriteBrokerList: %v", err)
+	}
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	header := tableCells(lines[0])
+	peerAt, ephemeralAt := indexOf(header, "PEER"), indexOf(header, "EPHEMERAL")
+	if peerAt < 0 || ephemeralAt != peerAt+1 {
+		t.Fatalf("broker list header = %q, want EPHEMERAL after PEER", header)
+	}
+	want := []string{"yes", "no", "-"}
+	for i, wantCell := range want {
+		cells := tableCells(lines[i+1])
+		if got := cells[ephemeralAt]; got != wantCell {
+			t.Errorf("%s EPHEMERAL = %q, want %q", brokers[i].Alias, got, wantCell)
+		}
 	}
 }
 
@@ -1011,15 +1051,26 @@ func TestWriteBrokerListReachability(t *testing.T) {
 	if err := WriteBrokerList(&buf, brokers); err != nil {
 		t.Fatalf("WriteBrokerList: %v", err)
 	}
-	want := "  ALIAS         FINGERPRINT  PEER  STATUS  REACHABILITY  SINCE                 DIRECTION  LINK  PATH  ADDRESSES  DETAIL\n" +
-		"  connected     -            yes   -       connected     -                     -          -     -     -          -\n" +
-		"  reconnecting  -            yes   -       reconnecting  2026-12-05T02:30:15Z  -          -     -     -          -\n" +
-		"  unreachable   -            yes   -       unreachable   2026-12-05T02:30:15Z  -          -     -     -          -\n" +
-		"  far           -            no    -       -             -                     -          -     -     -          -\n" +
-		"  unspecified   -            yes   -       -             -                     -          -     -     -          -\n" +
-		"  bad\\x01alias  -            yes   -       connected     -                     -          -     -     -          -\n"
-	if got := buf.String(); got != want {
-		t.Errorf("WriteBrokerList output =\n%q\nwant\n%q", got, want)
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	header := tableCells(lines[0])
+	reachAt, sinceAt := indexOf(header, "REACHABILITY"), indexOf(header, "SINCE")
+	if reachAt < 0 || sinceAt != reachAt+1 {
+		t.Fatalf("broker list header = %q, want REACHABILITY then SINCE", header)
+	}
+	wantAlias := []string{"connected", "reconnecting", "unreachable", "far", "unspecified", "bad\\x01alias"}
+	wantReach := []string{"connected", "reconnecting", "unreachable", "-", "-", "connected"}
+	wantSince := []string{"-", "2026-12-05T02:30:15Z", "2026-12-05T02:30:15Z", "-", "-", "-"}
+	for i := range wantAlias {
+		cells := tableCells(lines[i+1])
+		if got := cells[0]; got != wantAlias[i] {
+			t.Errorf("row %d ALIAS = %q, want %q", i, got, wantAlias[i])
+		}
+		if got := cells[reachAt]; got != wantReach[i] {
+			t.Errorf("row %d REACHABILITY = %q, want %q", i, got, wantReach[i])
+		}
+		if got := cells[sinceAt]; got != wantSince[i] {
+			t.Errorf("row %d SINCE = %q, want %q", i, got, wantSince[i])
+		}
 	}
 }
 

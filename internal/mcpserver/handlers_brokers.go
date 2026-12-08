@@ -88,6 +88,7 @@ func brokerOut(b *localpb.BrokerInfo) BrokerOut {
 		Fingerprint:  hex.EncodeToString(b.GetFingerprint()),
 		Addresses:    make([]AddressOut, 0, len(b.GetAdvertisedAddresses())),
 		IsPeer:       b.GetIsPeer(),
+		Ephemeral:    b.GetEphemeral(),
 		Status:       brokerStatusName(b.GetStatus()),
 		StatusDetail: b.GetStatusDetail(),
 	}

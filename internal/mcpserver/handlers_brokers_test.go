@@ -133,6 +133,52 @@ func TestListBrokers(t *testing.T) {
 	}
 }
 
+// TestListBrokersEphemeral checks that every Broker entry carries the
+// ephemeral key: true for a peer that declared itself ephemeral, false for a
+// non-ephemeral peer, a non-peer and an answer without the field.
+func TestListBrokersEphemeral(t *testing.T) {
+	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}, Brokers: []*localpb.BrokerInfo{
+				{Alias: "ephemeral", IsPeer: true, Ephemeral: true},
+				{Alias: "durable", IsPeer: true},
+				{Alias: "card", IsPeer: false},
+				{Alias: "earlier", IsPeer: true},
+			}}, nil
+		},
+	})
+
+	out, err := h.ListBrokers(context.Background(), NoArgs{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	want := []bool{true, false, false, false}
+	if len(out.Brokers) != len(want) {
+		t.Fatalf("got %d brokers, want %d", len(out.Brokers), len(want))
+	}
+	for i, b := range out.Brokers {
+		if b.Ephemeral != want[i] {
+			t.Errorf("%s Ephemeral = %v, want %v", b.Alias, b.Ephemeral, want[i])
+		}
+		encoded, err := json.Marshal(b)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", b.Alias, err)
+		}
+		var fields map[string]any
+		if err := json.Unmarshal(encoded, &fields); err != nil {
+			t.Fatalf("unmarshal %s: %v", b.Alias, err)
+		}
+		got, ok := fields["ephemeral"]
+		if !ok {
+			t.Errorf("%s JSON has no ephemeral key: %s", b.Alias, encoded)
+			continue
+		}
+		if got != want[i] {
+			t.Errorf("%s JSON ephemeral = %v, want %v", b.Alias, got, want[i])
+		}
+	}
+}
+
 // TestListBrokersLinkPath checks that link_path and relay_address appear only
 // for an established peer link, relay_address only for a relayed one.
 func TestListBrokersLinkPath(t *testing.T) {
