@@ -13,7 +13,7 @@ This directory records the architecture decisions in force in peers whose reason
 | Decision |
 |---|
 | [Use direct links between Brokers only](adr-direct-links-only.md) |
-| [Deploy a Broker in two forms, system and user](adr-broker-deployment-modes.md) |
+| [Deploy a Broker as a system service, a user service or inside one session](adr-broker-deployment-modes.md) |
 | [Take the level and the Broker a command acts on from the account that runs it](adr-level-from-account.md) |
 | [Install system files without an ownership check](adr-system-install-without-ownership-check.md) |
 | [Derive the default alias from the hostname and account](adr-default-alias-host-and-account.md) |
@@ -53,6 +53,7 @@ This directory records the architecture decisions in force in peers whose reason
 | [Default the advertised address to the default route's interface address](adr-advertised-address.md) |
 | [Fail a pairing whose endpoint matches no held card for a globally unique address](adr-card-mismatch-fails-pairing.md) |
 | [Let the side that initiates pairing re-establish the link](adr-initiator-redials.md) |
+| [Keep a peer that declares itself ephemeral only in memory](adr-ephemeral-peer.md) |
 | [Limit unauthenticated connections by source](adr-unauthenticated-connection-limits.md) |
 | [Limit authenticated peers by source](adr-peer-resource-limits.md) |
 

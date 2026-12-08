@@ -323,7 +323,7 @@ For a peer that is reconnecting or unreachable, `status_detail` in `list_brokers
 
 ## Data Requirements
 
-The directory is stored on the local disk and can still be listed after the Broker restarts. A card carries only a fingerprint, an alias and an advertised address list, and no agents, topic membership or configuration.
+The directory is stored on the local disk and can still be listed after the Broker restarts; an embedded Broker keeps it in its persistence directory, or only in memory when it has none (`REQ-embedded-broker-010`). A card carries only a fingerprint, an alias and an advertised address list, and no agents, topic membership or configuration.
 
 ## Assumptions and Dependencies
 

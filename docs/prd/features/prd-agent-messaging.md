@@ -300,9 +300,9 @@ After the user disables this system's MCP service in a session, that session's a
 
 ### REQ-agent-messaging-035
 
-A call a subagent initiates through this system's tools MUST be made under the agent identity of its main session, and a subagent MUST NOT become an independent agent.
+A call a subagent initiates through this system's tools MUST be made under the agent identity of its main session, and a subagent MUST NOT become an independent agent, unless the subagent's definition declares this system's MCP service and that MCP server process and the main session's reach different Brokers, as when either of them selects an [embedded Broker](../../glossary.md).
 
-- **Acceptance**: A subagent in a session calls send, and the sender field the target session sees is that of the main session's agent; while the subagent runs, other agents' lists have only one entry for that session. The same holds when a subagent's definition declares this system's MCP service itself.
+- **Acceptance**: A subagent in a session calls send, and the sender field the target session sees is that of the main session's agent; while the subagent runs, other agents' lists have only one entry for that session. The same holds when a subagent's definition declares this system's MCP service itself and neither it nor the main session's MCP server configuration selects an embedded Broker.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-035 second MCP process`
 
@@ -884,7 +884,7 @@ When the link with the target's Broker is established and that Broker's roster f
 
 ## Data Requirements
 
-A message body exists in a Broker's memory only during delivery; neither the Broker nor a [relay](../../glossary.md) writes it to disk. The [command-line client](../../glossary.md) keeps a [chat session](../../glossary.md)'s message record (`REQ-human-channel-021`). An agent's registration is kept only while its adapter holds it. Name ownership is kept in the Broker's data directory until the name is released.
+A message body exists in a Broker's memory only during delivery; neither the Broker nor a [relay](../../glossary.md) writes it to disk. The [command-line client](../../glossary.md) keeps a [chat session](../../glossary.md)'s message record (`REQ-human-channel-021`). An agent's registration is kept only while its adapter holds it. Name ownership is kept in the Broker's data directory until the name is released; an embedded Broker without a persistence directory keeps it only in memory.
 
 ## External Interface Requirements
 
@@ -903,7 +903,8 @@ A message body exists in a Broker's memory only during delivery; neither the Bro
 - An adapter runs on its Broker's host and is trusted as the Broker is. The system uses the account as its isolation boundary: any process under an account can act as an adapter, register agents under that account, including any of that account's Claude Code sessions, and call under those agents' identities.
 - A message sent by an agent on an offline Broker is delivered as usual, and the other side's reply is refused; for two-way communication, come online first.
 - A peer can learn that this Broker is offline only through `broker_offline`; link status, the directory and the result of `list_brokers` do not reflect going offline.
-- Send rate limiting, dropping of duplicate messages and the queue cap for pending messages are the receiving side's Claude Code's responsibility, and the system does not change these behaviors. The rules are as follows, and Claude Code may adjust the numbers: the receiver rate-limits and de-duplicates per sender, and when a written message has no reply address it identifies the sender by the writing process; each sender's budget is at most 30, recovering 0.5 per second; when the same sender sends a message identical to the previous one within 30 seconds, the latter is dropped; at most 50 unprocessed cross-session messages are queued; a message enqueued during a turn ends as `remove` when the turn ends and does not become a user record, so the queue cap can only be observed by queue depth. There are these consequences:
+- Send rate limiting, dropping of duplicate messages and the queue cap for pending messages are the receiving side's Claude Code's responsibility, and the system does not change these behaviors. The rules are as follows, and Claude Code may adjust the numbers: the receiver rate-limits and de-duplicates per sender, and when a written message has no reply address it identifies the sender by the writing process; each sender's budget is at most 30, recovering 0.5 per second; when the same sender sends a message identical to the previous one within 30 seconds, the latter is dropped; at most 50 unprocessed cross-session messages are queued; a message enqueued during a turn does not become a user record: it enters that turn at its next tool result, where the model reads it, so the queue cap can only be observed by queue depth. There are these consequences:
   - All messages written into the same session by its MCP adapter, regardless of which agent they come from, belong to the same sender on the receiving side and share one budget.
   - When the same agent sends two identical messages in a row to the same session within 30 seconds, the latter is dropped by the receiver while the send has already returned success. Different sender fields make different content, so different agents do not cause each other's messages to be dropped this way.
   - Claude Code's built-in message loop detection does not apply to this system's messages, and only the rate limiting above constrains messages that go back and forth between agents.
+- A session that runs a single prompt, such as `claude -p` with the prompt as an argument, reads a message only at the next tool result of its running turn: to wait for a reply, its model runs a blocking command such as `sleep` and reads a reply that arrived meanwhile in the same run. Once such a session has written its result, a message written to it is not accepted, its send reports not sent, and the session starts no further turn.

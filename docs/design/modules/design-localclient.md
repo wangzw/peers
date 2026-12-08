@@ -1,14 +1,15 @@
 # localclient
 
-`localclient` is the client side of the Broker's [local interface](../../glossary.md) that every local caller shares: it selects which running [Broker](../../glossary.md) serves the calling account, connects to that Broker's local socket only after checking which account answers on it, compares the local protocol version, and turns each way the connection can fail into one classified state with a sentence for the user. The [adapter](design-adapter.md) runtime, and through it the [MCP adapter](design-mcpserver.md) and the [command-line client](../../glossary.md), use it to reach their Broker; the terminal commands that talk to a running Broker use the same selection. It never starts a Broker and never decides anything on a Broker's behalf. The mental model is a switchboard operator for one account: find the right Broker once, then keep ringing that same Broker until it answers.
+`localclient` is the client side of the Broker's [local interface](../../glossary.md) that every local caller shares: it selects which running [Broker](../../glossary.md) serves the calling account, connects to that Broker's local socket only after checking which account answers on it, compares the local protocol version, and turns each way the connection can fail into one classified state with a sentence for the user. The [adapter](design-adapter.md) runtime, and through it the [MCP adapter](design-mcpserver.md) and the [command-line client](../../glossary.md), use it to reach their Broker; the terminal commands that talk to a running Broker use the same selection. When the caller supplies an in-process dialer, it connects to the session's [embedded Broker](../../glossary.md) through that dialer and selects and probes nothing. It never starts a Broker and never decides anything on a Broker's behalf. The mental model is a switchboard operator for one account: find the right Broker once, then keep ringing that same Broker until it answers.
 
 ## Responsibilities
 
 - Select the Broker that serves the calling account: a running [user Broker](../../glossary.md) of the account when one answers, otherwise the [system Broker](../../glossary.md) when the account may connect to it; run as root, the system Broker (`REQ-broker-config-026`).
 - Check the process credentials of the process answering on a local socket before sending any byte to it, and refuse a socket answered by an account that may not serve a Broker at that path.
 - Exchange `Hello` and report whether the Broker speaks the caller's local protocol version, together with the level the Broker reports, so the caller can stop and explain a version mismatch (`REQ-broker-config-016`).
-- After a connection to the selected Broker is lost, connect again only to the same socket, never to another Broker, and never start one (`REQ-broker-config-037`).
-- Classify every failure to select, connect or say `Hello` into a state with a sentence that says what is wrong and how to start or reach a Broker (`REQ-broker-config-038`, `REQ-agent-messaging-038`).
+- When the caller supplies an embedded dialer, fix the target to the embedded Broker, never run the selection, and connect to it only through that dialer (`REQ-embedded-broker-001`, `REQ-embedded-broker-002`).
+- After a connection to the selected Broker is lost, connect again only to the same socket or, for an embedded Broker, the same dialer, never to another Broker, and never start one (`REQ-broker-config-037`).
+- Classify every failure to select, connect or say `Hello` into a state with a sentence that says what is wrong and how to start or reach a Broker, or, when an embedded Broker did not start, what failed (`REQ-broker-config-038`, `REQ-agent-messaging-038`).
 
 ### Non-Responsibilities
 
@@ -23,14 +24,15 @@ The interface is called by `internal/adapter`, `internal/mcpserver`, `internal/m
 
 ```go
 // Kind is the kind of Broker a target names.
-type Kind int // KindUser, KindSystem
+type Kind int // KindUser, KindSystem, KindEmbedded
 
 type Target struct {
-    Path string // the local socket
+    Path string // the local socket; empty for KindEmbedded
     Kind Kind
 }
 
-// Find selects the Broker that serves the calling account; it never starts one.
+// Find selects the Broker that serves the calling account; it never starts one
+// and never returns a KindEmbedded target.
 // It returns ErrNoBroker when no Broker answers, a *NoPermissionError that also
 // matches ErrNoBroker when this account may not connect to the system socket,
 // and a *PeerMismatchError when a socket is answered by an account that may not
@@ -70,7 +72,7 @@ type HelloResult struct {
 }
 
 // Phase classifies why a Connector returned no connection.
-type Phase int // PhaseNoBroker, PhaseUnavailable, PhaseRejected, PhaseVersionMismatch
+type Phase int // PhaseNoBroker, PhaseUnavailable, PhaseRejected, PhaseVersionMismatch, PhaseEmbeddedFailed
 
 // Connector selects a Broker on its first Connect and dials only that target
 // afterwards.
@@ -87,6 +89,7 @@ type ConnectorOptions struct {
     Target          *Target // non-nil: the selection is already made; the Connector dials only this target
     ProtocolVersion uint32  // sent in Hello and named in a mismatch; 0 means localpb.ProtocolVersion
     Caller          string  // the name of a non-MCP calling program; empty keeps every text as it is
+    EmbeddedDial    func(context.Context) (net.Conn, error) // non-nil: the target is Target{Kind: KindEmbedded}; every connection comes from this function
 }
 
 // Connect returns a connection whose Hello succeeded and was compatible, or an
@@ -102,7 +105,7 @@ type Conn struct {
 }
 
 type Unavailable struct {
-    Phase  Phase  // PhaseNoBroker, PhaseUnavailable, PhaseRejected, PhaseVersionMismatch
+    Phase  Phase  // PhaseNoBroker, PhaseUnavailable, PhaseRejected, PhaseVersionMismatch, PhaseEmbeddedFailed
     Detail string // what is wrong, for the user
     Remedy string // what to do, for the user; may be empty
 }
@@ -126,6 +129,8 @@ func UserSocketPath() string
 ```
 
 `Unavailable.Detail` and `Unavailable.Remedy` are complete sentences an adapter shows as they are: the MCP adapter returns them as the explanation of a tool error, and the command-line client shows them as its state line. `Phase` decides the error code the MCP adapter attaches: `version_mismatch` for `PhaseVersionMismatch` and `internal` for the others. When `ConnectorOptions.Caller` is set, the texts name that calling program instead of this session and this MCP server and drop the clauses about a Claude Code session; an empty `Caller` keeps every text unchanged.
+
+When `EmbeddedDial` is set, the Connector fixes its target to `Target{Kind: KindEmbedded}` and never calls `Find`; it probes no socket and checks no answering uid, because the Broker side reads the process credentials of the connection. It dials through `grpc.NewClient("passthrough:///embedded", grpc.WithContextDialer(...))` with the injected function, runs `Hello` and the version check as for any target, and reconnects only to that target. The function may block until the embedded Broker has started. It receives gRPC's per-attempt connect context, not the context of `Connect`, and `Connect` stops waiting after the 3-second `Hello` bound (`helloTimeout`). A startup still running at that point yields `PhaseUnavailable` and the next `Connect` dials again; a startup that failed makes the function return its failure at once. gRPC dials lazily and reports a failed dial as an `Unavailable` status wrapping the text, so the Connector wraps `EmbeddedDial`, keeps the last error the function returned, and, when `Hello` on the embedded target fails, classifies that error as `PhaseEmbeddedFailed` instead of formatting the gRPC status. The MCP adapter maps `PhaseEmbeddedFailed` to its "embedded Broker failed" state ([mcpserver](design-mcpserver.md)). `EmbeddedDial` uses standard-library types only, so a caller that supplies it references no part of `broker`.
 
 ## Dependencies
 
@@ -165,13 +170,15 @@ flowchart TD
 
 An account has a user Broker exactly when one runs under it: a user Broker that is installed but not running does not count, and the account's callers then use the system Broker. Root's user socket and the system socket are the same path, so root always selects the system Broker, and the path is probed once.
 
-Whether a Broker is available is judged by whether its local socket can be connected: a missing socket, a socket this account has no right to connect to and a refused connection all count as unavailable. Both user candidates are probed because another account may occupy the preferred runtime directory, delete it and create it again; as soon as one candidate passes the process-credentials check it is usable, and the other failing does not change the choice. An administrator restricts which accounts may use the system Broker with the system socket's file permission (`REQ-broker-config-027`); an account with no right to connect falls to the third step, with an error that still matches `ErrNoBroker` and is a `*NoPermissionError` naming the socket, so a command can say the account may not connect instead of reporting that the Broker is not running.
+Whether a Broker is available is judged by whether its local socket can be connected: a missing socket, a socket this account has no right to connect to and a refused connection all count as unavailable. An embedded Broker is never a candidate: it has no socket to probe, and a Connector with `EmbeddedDial` skips this selection entirely, so no selection reaches an embedded Broker and an embedded Broker never affects which Broker a terminal command selects ([ADR-broker-deployment-modes](../../adr/adr-broker-deployment-modes.md)).
+
+Both user candidates are probed because another account may occupy the preferred runtime directory, delete it and create it again; as soon as one candidate passes the process-credentials check it is usable, and the other failing does not change the choice. An administrator restricts which accounts may use the system Broker with the system socket's file permission (`REQ-broker-config-027`); an account with no right to connect falls to the third step, with an error that still matches `ErrNoBroker` and is a `*NoPermissionError` naming the socket, so a command can say the account may not connect instead of reporting that the Broker is not running.
 
 When the system socket exists and this account may connect but the connection is refused, `Find` retries with backoff for up to 10 seconds; a connection within that time selects the system Broker, and after 10 seconds without an answer it is unavailable. A Broker restart is exactly when another account may take over the socket, so when any probe during the retries finds the socket answered by an account that may not serve the system Broker, `Find` returns the mismatch at once instead of waiting out the 10 seconds.
 
 ### Checking the Answering Account
 
-After connecting to a socket and before sending any byte, `localclient` reads the process credentials of the process on the other end and checks its effective uid: for this account's user socket it must equal the caller's effective uid, for the system socket it must be 0. A socket that fails the check is treated as unavailable, and the error names the path and the uid that answered. `Dial` performs the same check on every underlying connection gRPC opens, so a socket another account takes over after selection is never used. A mismatch on a user socket is reported as it is: starting another Broker could not bind that path either.
+After connecting to a socket and before sending any byte, `localclient` reads the process credentials of the process on the other end and checks its effective uid: for this account's user socket it must equal the caller's effective uid, for the system socket it must be 0. A socket that fails the check is treated as unavailable, and the error names the path and the uid that answered. `Dial` performs the same check on every underlying connection gRPC opens, so a socket another account takes over after selection is never used. A mismatch on a user socket is reported as it is: starting another Broker could not bind that path either. No such check applies to an embedded target: the connection is one end of a socket pair inside the calling process, and the Broker side reads the process credentials of that process ([broker](design-broker.md)).
 
 ### Version Check
 
@@ -196,6 +203,8 @@ When `Find` selects nothing, `Connect` returns `PhaseNoBroker` with a text that 
 | The socket answers with the right account but `Hello` fails otherwise | `PhaseUnavailable` | The Broker is running but not answering, followed by the original error; the connection is retried, and for a system Broker the administrator is asked to check it when it persists |
 | This account may not connect to the selected socket, or the probe fails another way | `PhaseUnavailable` | `cannot reach the system Broker at <path>: <error>` for a system Broker, the same form with `the Broker` for a user Broker; it does not claim the Broker is running |
 | The versions differ | `PhaseVersionMismatch` | Both protocol versions, with the remedy of "Version Check" |
+| The embedded dialer has not returned when the 3-second `Hello` bound ends, because the embedded Broker is still starting | `PhaseUnavailable` | `the embedded Broker is still starting; retry shortly`, with no remedy that names starting or installing a Broker or `peers service` |
+| The embedded dialer returns an error | `PhaseEmbeddedFailed` | `the embedded Broker did not start: <cause>`, with no remedy that names starting or installing a Broker or `peers service` |
 
 When a socket is missing or refuses the connection, the text never states that a Broker is running, because a Broker killed without removing its socket file looks the same. The sentence "Broker unavailable" appears once per text, followed by the original error.
 
@@ -217,4 +226,5 @@ When a socket is missing or refuses the connection, the text never states that a
 | Version check | Implemented | `internal/localclient/conn.go` `Hello`; `internal/localclient/connector.go` `Connect`, `WaitMismatchEnd` |
 | Level reported by `Hello` | Implemented | `internal/localclient/conn.go` `Hello` |
 | Reconnecting to the selected Broker only | Implemented | `internal/localclient/connector.go` `Connector` |
+| Embedded target through an injected dialer | Not implemented | |
 | Classified failure states and texts | Implemented | `internal/localclient/connector.go` `Connect`, `Lost`; `internal/localclient/texts.go` |

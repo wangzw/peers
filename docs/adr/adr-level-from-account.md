@@ -35,7 +35,7 @@ Adopt taking the level and the target Broker from the effective identity of the 
 
 ## Consequences
 
-Each account has one answer to "which Broker", shared by its sessions and its terminal commands, and each service-management command has one answer to "which level", the one `sudo` already expresses. Definitions carry no level, so a definition cannot contradict the identity it runs under.
+Each account has one answer to "which Broker", shared by its terminal commands and by its sessions that do not select an embedded Broker; an embedded Broker has no level and no command reaches it, so it does not change that answer, and each service-management command has one answer to "which level", the one `sudo` already expresses. Definitions carry no level, so a definition cannot contradict the identity it runs under.
 
 **Costs accepted:**
 
@@ -47,4 +47,4 @@ Each account has one answer to "which Broker", shared by its sessions and its te
 
 ## Invalidation Conditions
 
-An account needs to manage both levels without changing identity, or a host needs more than one Broker per account; the identity then no longer determines a single target.
+An account needs to manage both levels without changing identity, or a host needs more than one system or user Broker per account; the identity then no longer determines a single target.

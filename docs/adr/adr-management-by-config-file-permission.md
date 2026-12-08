@@ -26,11 +26,11 @@ The Broker determines the caller's account from the process credentials that the
 
 ## Decision
 
-A management operation on a Broker is gated by the caller account's access permission on the Broker's configuration file: write permission is needed to change configuration, generate pairing keys, initiate pairing and unpair, and read permission is needed to read configuration. The caller's account comes from the process credentials the kernel provides. Operations that do not change the Broker's state and involve only the caller's own agents require no file permission.
+A management operation on a Broker is gated by the caller account's access permission on the Broker's configuration file: write permission is needed to change configuration, generate pairing keys, initiate pairing and unpair, and read permission is needed to read configuration. The caller's account comes from the process credentials the kernel provides. Operations that do not change the Broker's state and involve only the caller's own agents require no file permission. An embedded Broker, reached only by the MCP server process that runs it, checks no permission, whether or not it keeps a `config.yaml` in its persistence directory ([ADR-broker-deployment-modes](adr-broker-deployment-modes.md)).
 
 ## Consequences
 
-What can be done through the tools does not exceed what the account can do by operating the file directly. An administrator delegates management with the means the operating system already provides: grant write permission on the configuration file to a group, and accounts in that group can manage the Broker through the tools. A user Broker's configuration file belongs to the account, so this rule is satisfied naturally for it, and a user Broker makes no judgment.
+What can be done through the tools does not exceed what the account can do by operating the file directly. An administrator delegates management with the means the operating system already provides: grant write permission on the configuration file to a group, and accounts in that group can manage the Broker through the tools. A user Broker's configuration file belongs to the account, so this rule is satisfied naturally for it, and a user Broker makes no judgment; neither does an embedded Broker.
 
 **Costs accepted:**
 

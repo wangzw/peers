@@ -17,6 +17,7 @@ This documentation set describes the behavior peers must have as seen from outsi
 | Discover and connect to a public Broker | [Discover and connect to a public Broker](journeys/journey-connect-public-broker.md) |
 | Pair two hosts through a relay | [Pair two hosts through a relay](journeys/journey-pair-through-relay.md) |
 | Message agents as a human | [Message agents as a human](journeys/journey-message-agents-as-human.md) |
+| Pair a session's embedded Broker through a relay | [Pair a session's embedded Broker through a relay](journeys/journey-pair-embedded-broker-through-relay.md) |
 
 ### Capabilities
 
@@ -27,6 +28,7 @@ This documentation set describes the behavior peers must have as seen from outsi
 | Broker pairing and connection | [Broker pairing and connection](features/prd-broker-pairing.md) |
 | Broker discovery | [Broker discovery](features/prd-broker-discovery.md) |
 | Broker configuration, audit and operation | [Broker configuration, audit and operation](features/prd-broker-config.md) |
+| Embedded Broker | [Embedded Broker](features/prd-embedded-broker.md) |
 | Automatic updates | [Automatic updates](features/prd-update.md) |
 | Relay | [Relay](features/prd-relay.md) |
 | Human channel | [Human channel](features/prd-human-channel.md) |

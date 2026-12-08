@@ -50,7 +50,7 @@ Adopt one hash over two input forms: the agent ID is the lowercase hexadecimal S
 
 ## Consequences
 
-A Claude Code agent's disambiguator equals, or is a prefix of, the identifier Claude Code shows, and survives renames and clears; several MCP server processes of one session state the same socket and belong to one agent. Any other adapter's agent keeps its ID across restarts and cannot be taken by another account, because the input of the plain form contains the uid, and the input of the socket form is a path only the owning account can bind a socket at. The two forms cannot produce the same input: a cleaned absolute path starts with `/`, a plain input with `acct/`. An agent's unique address always carries its disambiguator ([ADR-two-agent-addresses](adr-two-agent-addresses.md)).
+A Claude Code agent's disambiguator equals, or is a prefix of, the identifier Claude Code shows, and survives renames and clears; several MCP server processes of one session that reach the same Broker state the same socket and belong to one agent. Any other adapter's agent keeps its ID across restarts and cannot be taken by another account, because the input of the plain form contains the uid, and the input of the socket form is a path only the owning account can bind a socket at. The two forms cannot produce the same input: a cleaned absolute path starts with `/`, a plain input with `acct/`. An agent's unique address always carries its disambiguator ([ADR-two-agent-addresses](adr-two-agent-addresses.md)).
 
 **Costs accepted:**
 
