@@ -2929,3 +2929,190 @@ relays:
 extra:
   keep: value
 `
+
+// newEmbeddedSetCore builds an embedded core, loads it with persistDir and
+// installs it, so the exported Set runs against it.
+func newEmbeddedSetCore(t *testing.T, persistDir string) *core {
+	t.Helper()
+	logger := slog.New(&recordHandler{})
+	c := newEmbeddedTestCore(t, logger)
+	if err := c.loadEmbedded(EmbeddedOptions{PersistDir: persistDir, Logger: logger}); err != nil {
+		t.Fatalf("loadEmbedded() error = %v", err)
+	}
+	installCoreForTest(t, c)
+	return c
+}
+
+// TestEmbeddedSetRefusesFixedKeys checks that Set refuses each address and
+// local socket key of an embedded Broker with ErrEmbeddedFixed and the design's
+// text, leaving memory and every file untouched.
+func TestEmbeddedSetRefusesFixedKeys(t *testing.T) {
+	c := newEmbeddedSetCore(t, "")
+	writes := 0
+	c.writeFile = func(string, []byte, Mode) error {
+		writes++
+		return errors.New("an in-memory embedded Broker writes no file")
+	}
+	before := All()
+
+	for _, key := range embeddedFixedKeys {
+		_, err := Set(Actor{Account: "ana", Agent: "hostA/ana"}, key, embeddedFixedValue(key))
+		if !errors.Is(err, ErrEmbeddedFixed) {
+			t.Fatalf("Set(%s) error = %v, want ErrEmbeddedFixed", key, err)
+		}
+		want := ErrEmbeddedFixed.Error() + "; " + key + " cannot be set"
+		if err.Error() != want {
+			t.Errorf("Set(%s) error text = %q, want %q", key, err.Error(), want)
+		}
+	}
+
+	if writes != 0 {
+		t.Errorf("Set called the write seam %d times, want 0", writes)
+	}
+	after := All()
+	if !slices.EqualFunc(before, after, func(a, b Entry) bool { return a.Key == b.Key && valueEqual(a.Value, b.Value) }) {
+		t.Errorf("the configuration changed after the refused Sets")
+	}
+}
+
+// TestEmbeddedSetRefusesStaticKey checks that Set still refuses the
+// pre-provisioned static key with ErrSecretKey on an embedded Broker.
+func TestEmbeddedSetRefusesStaticKey(t *testing.T) {
+	newEmbeddedSetCore(t, "")
+
+	_, err := Set(Actor{}, "pairing.static_key", secretValue("abcdefghijklmnop"))
+	if !errors.Is(err, ErrSecretKey) {
+		t.Fatalf("Set(pairing.static_key) error = %v, want ErrSecretKey", err)
+	}
+	if errors.Is(err, ErrEmbeddedFixed) {
+		t.Errorf("Set(pairing.static_key) matches ErrEmbeddedFixed, want only ErrSecretKey")
+	}
+	if v, err := Get("pairing.static_key"); err != nil || v.SecretIsSet {
+		t.Errorf("Get(pairing.static_key) = %+v, %v; want the key unset", v, err)
+	}
+}
+
+// TestEmbeddedSetInMemoryCommitsWithoutFile checks that an in-memory Set
+// commits in memory, notifies the subscriber and touches no file.
+func TestEmbeddedSetInMemoryCommitsWithoutFile(t *testing.T) {
+	c := newEmbeddedSetCore(t, "")
+	c.writeFile = func(string, []byte, Mode) error {
+		t.Error("an in-memory embedded Broker must write no file")
+		return errors.New("no file")
+	}
+	c.readFile = func(string) ([]byte, error) {
+		t.Error("an in-memory embedded Broker must read no file")
+		return nil, errors.New("no file")
+	}
+
+	notified := make(chan Value, 1)
+	Subscribe("broker.alias", func(_, new Value) { notified <- new })
+
+	if _, err := Set(Actor{}, "broker.alias", stringValue("mine")); err != nil {
+		t.Fatalf("Set(broker.alias) error = %v", err)
+	}
+	if v, err := Get("broker.alias"); err != nil || v.String != "mine" {
+		t.Errorf("Get(broker.alias) = %+v, %v; want mine", v, err)
+	}
+	select {
+	case v := <-notified:
+		if v.String != "mine" {
+			t.Errorf("notification value = %+v, want mine", v)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("no broker.alias notification arrived")
+	}
+	if got := ConfigDigest(); got != "" {
+		t.Errorf("ConfigDigest() = %q, want empty", got)
+	}
+}
+
+// TestEmbeddedSetPersistDirWritesFile checks that a Set with a persistence
+// directory writes P/config.yaml and a later load reads the value back.
+func TestEmbeddedSetPersistDirWritesFile(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	p := t.TempDir()
+	logger := slog.New(&recordHandler{})
+	if err := LoadEmbedded(EmbeddedOptions{PersistDir: p, Logger: logger}); err != nil {
+		t.Fatalf("LoadEmbedded() error = %v", err)
+	}
+	if _, err := Set(Actor{Account: "ana"}, "broker.public", boolValue(true)); err != nil {
+		t.Fatalf("Set(broker.public) error = %v", err)
+	}
+	if v, err := Get("broker.public"); err != nil || !v.Bool {
+		t.Errorf("Get(broker.public) = %+v, %v; want true", v, err)
+	}
+
+	path := filepath.Join(p, "config.yaml")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("cannot stat the written configuration file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("configuration file mode = %o, want 0600", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("cannot read the written configuration file: %v", err)
+	}
+	stored, err := parseConfigFile(data)
+	if err != nil {
+		t.Fatalf("parseConfigFile() error = %v", err)
+	}
+	if !stored.present["broker.public"] || !stored.values["broker.public"].Bool {
+		t.Errorf("the stored broker.public = %+v, present %v; want true", stored.values["broker.public"], stored.present["broker.public"])
+	}
+	if got := ConfigDigest(); got != "" {
+		t.Errorf("ConfigDigest() after Set = %q, want empty", got)
+	}
+
+	Close()
+	if err := LoadEmbedded(EmbeddedOptions{PersistDir: p, Logger: logger}); err != nil {
+		t.Fatalf("second LoadEmbedded() error = %v", err)
+	}
+	if v, err := Get("broker.public"); err != nil || !v.Bool {
+		t.Errorf("Get(broker.public) after reloading = %+v, %v; want true", v, err)
+	}
+}
+
+// TestEmbeddedSetDoesNotAdoptExternalChange checks that a change another writer
+// makes to the persistence directory's file during the run is not adopted by a
+// later Set.
+func TestEmbeddedSetDoesNotAdoptExternalChange(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+
+	p := t.TempDir()
+	logger := slog.New(&recordHandler{})
+	if err := LoadEmbedded(EmbeddedOptions{PersistDir: p, Logger: logger}); err != nil {
+		t.Fatalf("LoadEmbedded() error = %v", err)
+	}
+	if v, err := Get("broker.public"); err != nil || v.Bool {
+		t.Fatalf("Get(broker.public) = %+v, %v; want the default false", v, err)
+	}
+
+	if err := os.WriteFile(filepath.Join(p, "config.yaml"), []byte("broker:\n  public: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Set(Actor{}, "broker.alias", stringValue("mine")); err != nil {
+		t.Fatalf("Set(broker.alias) error = %v", err)
+	}
+	if v, err := Get("broker.public"); err != nil || v.Bool {
+		t.Errorf("Set adopted the external broker.public: %+v, %v; want false", v, err)
+	}
+}
+
+// TestEmbeddedSetAddressCheckIntervalStartsNoTicker checks that setting the
+// address check interval on an embedded Broker starts no address ticker.
+func TestEmbeddedSetAddressCheckIntervalStartsNoTicker(t *testing.T) {
+	c := newEmbeddedSetCore(t, "")
+
+	if _, err := Set(Actor{}, "broker.address_check_interval", durationValue(2*time.Minute)); err != nil {
+		t.Fatalf("Set(broker.address_check_interval) error = %v", err)
+	}
+	if c.addrTicker != nil || c.addrTickerDone != nil {
+		t.Fatalf("addrTicker = %v, addrTickerDone = %v after Set, want both nil", c.addrTicker, c.addrTickerDone)
+	}
+}

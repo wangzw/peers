@@ -129,16 +129,25 @@ func (e *unknownRelayError) Error() string {
 
 func (e *unknownRelayError) Unwrap() error { return ErrUnknownRelay }
 
+// embeddedRelayReadOnlyText refuses every relay key of an embedded Broker; the
+// entries are fixed by the --relay options of the MCP server configuration.
+const embeddedRelayReadOnlyText = "relay entries of an embedded Broker are set only by the --relay options of the session's MCP server configuration; change them there and restart the session"
+
 // relayEntryReadOnlyError refuses a Set of a relay entry key. add chooses the
 // text for a name with no entry; its text names the commands a terminal offers
-// and the configuration file, and matches ErrRelayEntryReadOnly.
+// and the configuration file, and matches ErrRelayEntryReadOnly. embedded
+// chooses the text of an embedded Broker, whose entries no file or command sets.
 type relayEntryReadOnlyError struct {
-	name string
-	path string
-	add  bool
+	name     string
+	path     string
+	add      bool
+	embedded bool
 }
 
 func (e *relayEntryReadOnlyError) Error() string {
+	if e.embedded {
+		return embeddedRelayReadOnlyText
+	}
 	if e.add {
 		return fmt.Sprintf("relay entries cannot be added through set_config or peers config set; add one with peers config relay add %s at a terminal, or in the configuration file %s", e.name, e.path)
 	}

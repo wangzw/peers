@@ -1741,3 +1741,35 @@ func TestDocumentSetRelaysReplacesSection(t *testing.T) {
 		t.Errorf("encoded broker.public = %+v, %v; want true", v, ok)
 	}
 }
+
+// TestEmbeddedRelaySetRefused checks that Set refuses every relay key of an
+// embedded Broker with the embedded text, changing no entry and writing no file.
+func TestEmbeddedRelaySetRefused(t *testing.T) {
+	c := newEmbeddedSetCore(t, "")
+	writes := 0
+	c.writeFile = func(string, []byte, Mode) error {
+		writes++
+		return errors.New("an in-memory embedded Broker writes no file")
+	}
+	before := Relays()
+
+	for _, key := range []string{"relays.r1.address", "relays.home.register", "relays.r1"} {
+		_, err := Set(Actor{Account: "ana", Agent: "hostA/ana"}, key, stringValue("relay.example.net:443"))
+		if !errors.Is(err, ErrRelayEntryReadOnly) {
+			t.Fatalf("Set(%s) error = %v, want ErrRelayEntryReadOnly", key, err)
+		}
+		if errors.Is(err, ErrSecretKey) || errors.Is(err, ErrInvalidValue) {
+			t.Errorf("Set(%s) matches another sentinel, want only ErrRelayEntryReadOnly", key)
+		}
+		if err.Error() != embeddedRelayReadOnlyText {
+			t.Errorf("Set(%s) refusal = %q, want %q", key, err.Error(), embeddedRelayReadOnlyText)
+		}
+	}
+
+	if writes != 0 {
+		t.Errorf("Set called the write seam %d times, want 0", writes)
+	}
+	if got := Relays(); !relaysEqual(got, before) {
+		t.Errorf("Relays() = %+v, want %+v", got, before)
+	}
+}

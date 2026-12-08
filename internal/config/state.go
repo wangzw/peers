@@ -287,8 +287,12 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 		return Value{}, ErrNotLoaded
 	}
 	// Every key that begins with relays. is refused before the file is read and
-	// whatever the value is; the text names the terminal commands a person uses.
+	// whatever the value is; the text names the terminal commands a person uses,
+	// or, for an embedded Broker, the --relay options that set the entries.
 	if name, relayKey := relayEntryName(key); relayKey {
+		if c.mode == ModeEmbedded {
+			return Value{}, &relayEntryReadOnlyError{embedded: true}
+		}
 		_, found := c.relayEntryLocked(name)
 		return Value{}, &relayEntryReadOnlyError{name: name, path: c.paths.ConfigFile, add: !found}
 	}
@@ -298,6 +302,11 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 	}
 	if spec.Secret {
 		return Value{}, fmt.Errorf("%w: %s", ErrSecretKey, key)
+	}
+	// An embedded Broker holds the address and local socket keys at a fixed
+	// empty value, so none of them can change.
+	if c.mode == ModeEmbedded && isEmbeddedFixedKey(key) {
+		return Value{}, fmt.Errorf("%w; %s cannot be set", ErrEmbeddedFixed, key)
 	}
 	if c.listenOverride && key == "broker.listen" {
 		return Value{}, fmt.Errorf("%w: %s", ErrListenOverridden, key)
@@ -312,12 +321,23 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 	}
 	// Adopt the pending external change first, by the reload rules and with its
 	// audits, so validation starts from the values on disk. The bytes read here
-	// are reused by the write-back and the restore after a failed write.
-	read, err := c.reloadLocked()
-	if err != nil {
-		// A read failure is internal, not invalid_argument: the caller's value
-		// is fine and the file cannot be read for reasons outside its control.
-		return Value{}, fmt.Errorf("cannot read %s: %w", c.paths.ConfigFile, err)
+	// are reused by the write-back and the restore after a failed write. An
+	// embedded Broker adopts no change another writer makes to its file: it
+	// reads the bytes only to rewrite them with the one key, and an in-memory
+	// instance has no file to read.
+	var read configBytes
+	if !c.paths.InMemory {
+		var err error
+		if c.mode == ModeEmbedded {
+			read, err = c.readConfigData()
+		} else {
+			read, err = c.reloadLocked()
+		}
+		if err != nil {
+			// A read failure is internal, not invalid_argument: the caller's value
+			// is fine and the file cannot be read for reasons outside its control.
+			return Value{}, fmt.Errorf("cannot read %s: %w", c.paths.ConfigFile, err)
+		}
 	}
 	if v.Kind != valueKindForSpec(spec) {
 		return Value{}, wrapInvalid(key, "type does not match the key")
@@ -368,24 +388,33 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 		}
 	}
 
-	// The bytes read by the reload above feed both parsing and the restore
-	// after a failed write, so a concurrent external write cannot enter the
-	// file unadopted.
-	original := read.data
-	existed := read.exists
-	doc, err := parseConfigFile(original)
-	if err != nil {
-		return Value{}, fmt.Errorf("%w: %s: config file cannot be parsed", ErrInvalidValue, key)
-	}
-	if err := doc.setKey(key, v); err != nil {
-		return Value{}, err
-	}
-	data, err := doc.bytes()
-	if err != nil {
-		return Value{}, err
-	}
-	if err := c.writeConfigBytes(data, original, existed); err != nil {
-		return Value{}, err
+	// The bytes read above feed both parsing and the restore after a failed
+	// write, so a concurrent external write cannot enter the file unadopted. An
+	// in-memory instance commits without touching any file.
+	var (
+		doc   configDocument
+		data  []byte
+		wrote bool
+	)
+	if !c.paths.InMemory {
+		original := read.data
+		existed := read.exists
+		parsed, err := parseConfigFile(original)
+		if err != nil {
+			return Value{}, fmt.Errorf("%w: %s: config file cannot be parsed", ErrInvalidValue, key)
+		}
+		if err := parsed.setKey(key, v); err != nil {
+			return Value{}, err
+		}
+		data, err = parsed.bytes()
+		if err != nil {
+			return Value{}, err
+		}
+		if err := c.writeConfigBytes(data, original, existed); err != nil {
+			return Value{}, err
+		}
+		doc = parsed
+		wrote = true
 	}
 
 	oldAlias := c.values["broker.alias"]
@@ -406,8 +435,10 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 	if inGroup {
 		c.advertised = c.composeAdvertised(newAdvertised)
 	}
-	c.file = &doc
-	c.lastFileHash = sha256.Sum256(data)
+	if wrote {
+		c.file = &doc
+		c.lastFileHash = sha256.Sum256(data)
+	}
 
 	if key == "broker.address_check_interval" {
 		c.startAddressTickerLocked(v.Duration)
@@ -430,7 +461,10 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 	if inGroup && !sameAddresses(oldAdvertised, c.advertised) {
 		c.notifyAdvertisedLocked(oldAdvertised, c.advertised)
 	}
-	c.enqueueDigestLocked(data)
+	// An embedded Broker adopts no file, so its digest stays empty.
+	if wrote && c.mode != ModeEmbedded {
+		c.enqueueDigestLocked(data)
+	}
 	return old, nil
 }
 
@@ -558,7 +592,8 @@ type tickerExitReporter interface {
 }
 
 func (c *core) startAddressTickerLocked(d time.Duration) {
-	if c.noBackground {
+	// An embedded Broker has no address-check ticker.
+	if c.noBackground || c.mode == ModeEmbedded {
 		return
 	}
 	if c.addrTicker != nil {
