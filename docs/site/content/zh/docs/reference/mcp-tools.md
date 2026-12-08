@@ -79,6 +79,28 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 
 `<latest>` 是最新版本，`<installed>` 是已安装版本。使用系统级 Broker 的会话，提示里写的是 `sudo peers update`。同一个版本在一个会话中只提示一次；会话开着期间出了新版本，之后的工具调用会再提示一次。以工具错误结束的调用同样附带。查询失败或超时，或 `update.check` 关闭时，不附提示，工具结果保持原样。查询失败不计入查询间隔，下一次工具调用会重新查询。
 
+## 嵌入式 Broker
+
+以 `peers mcp --embedded-broker` 启动的会话在本 MCP 服务进程内运行一个 Broker，取代对本账户用户级或系统级 Broker 的选择（见 [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp)）。工具的行为与连到任何 Broker 时相同，差别如下。
+
+嵌入式 Broker 在 MCP 握手进行的同时于后台启动，所以第一次工具调用可能在它准备好之前到达。启动尚未结束时到达的调用返回 `<tool> failed: the embedded Broker is still starting; retry shortly (code: internal)`；启动完成后，之后的调用就能连上它。需要本会话 Agent 身份的工具调用（例如 `list_agents`、`send_message`）则可能返回 `<tool> failed: the connection to the Broker is still being set up; retry shortly (code: internal)`，因为本会话的注册要等嵌入式 Broker 就绪。启动失败时，需要 Broker 的每个工具都返回 `<tool> failed: the embedded Broker did not start: <cause> (code: internal)`，其中 `<cause>` 说明失败原因，例如中继 API 密钥变量未设置、持久化目录已被占用、证书无法验证；这类失败在会话重启之前不会消失。嵌入式 Broker 接受过连接、随后连接丢失时，返回 `<tool> failed: the embedded Broker is stopping (code: internal)`。与别处一样，`send_message` 用 `Not sent`、`connect_broker` 用 `Not connected` 开头，代替 `<tool> failed`。
+
+嵌入式 Broker 没有中继注册时，`create_pairing_key` 返回错误码 `invalid_argument`，因为对方 Broker 没有能到达它的地址。说明为 `this embedded Broker holds no relay registration, so the other Broker cannot reach it`，随后是照例提示用户向对方主机的用户要一个密钥，再接 `To let the other Broker reach this session, start the session with a relay set to register (--relay).` 设为 register 的中继要等嵌入式 Broker 在中继上完成注册，对方才能经它到达。
+
+嵌入式 Broker 把 `broker.listen`、`broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 与 `broker.local_socket_mode` 这五个键固定为空值，`set_config` 修改它们时返回 `an embedded Broker listens on no address and has no local socket; <key> cannot be set`，错误码为 `invalid_argument`。修改 relay 条目的任何键 `relays.<name>.*` 时返回 `relay entries of an embedded Broker are set only by the --relay options of the session's MCP server configuration; change them there and restart the session`，错误码同样是 `invalid_argument`。接受的改动立即生效，但别的写入方对持久化目录里配置文件的改动不会被采用。
+
+嵌入式 Broker 的任何工具都不做配置文件权限检查，因为只有本会话自己的 Agent 能到达它。
+
+中继失败给出补救办法时，嵌入式 Broker 用会话 MCP 服务配置里的 `--relay` 选项，以及密钥对应的变量 `PEERS_RELAY_API_KEY_<NAME>`，取代 `peers config relay` 与配置文件，下文的 `<variable>` 就是这个变量。这些文字中，提到 `--relay` 选项的都以 `; a --relay option replaces every relay entry stored in the session's persistence directory` 结尾，条目是从持久化目录读出而非由 `--relay` 选项给出时也一样。具体情形如下：
+
+- 中继使用自签名证书而本 Broker 不信任它：`the relay presents a self-signed certificate; if this relay is yours, add trust_self_signed=true to its --relay option in the session's MCP server configuration and restart the session; a --relay option replaces every relay entry stored in the session's persistence directory`。
+- 地址写明了某个中继，却没有对应的 `--relay` 条目：`no API key for the relay named in the address: <host:port> has no --relay option in the session's MCP server configuration; add one, with its key in its PEERS_RELAY_API_KEY_<NAME> variable, and restart the session; a --relay option replaces every relay entry stored in the session's persistence directory`；另一个条目的地址就是同一个中继时，改为说明这一点：`no API key for the relay named in the address: <host:port> has no --relay option in the session's MCP server configuration; the relay of entry <name> (<entry address>) states that its address is <host:port>, and the addresses must match; a --relay option replaces every relay entry stored in the session's persistence directory`。
+- 中继拒绝了条目的密钥：`relay rejected the API key: relay <name> (<host:port>): <the refusal's sentence>; this relay is not used until the session restarts with a --relay option for it and a new key in <variable>; a --relay option replaces every relay entry stored in the session's persistence directory`。
+- 中继上的登记被同一身份下的另一次登记取代：`relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when the session restarts`。
+- 中继自报的地址与条目不同：`the relay states that its address is <canonical>; relay entry <name> names it <address>, and the two must match; check that <canonical> is the relay you intend, and only then change the address in its --relay option and restart the session; a --relay option replaces every relay entry stored in the session's persistence directory`。
+
+更新提示里写的是 `peers update`，不带 `sudo`，因为嵌入式 Broker 永远不是系统级 Broker。
+
 ## 配置文件权限
 
 表中的“无”“读”“写”指调用方账户对 Broker 配置文件的访问级别。账户取自操作系统为本机 socket 另一端进程提供的凭据，不采信调用方的陈述。

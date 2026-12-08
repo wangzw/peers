@@ -86,6 +86,8 @@ pairing:
 
 未设置 `broker.alias` 时，系统级 Broker 取系统主机名的第一段，即第一个 `.` 之前的部分；用户级 Broker 取这一段、`.` 和运行它的账户名，例如 `workstation` 与 `workstation.alice`。别名与监听地址、监听端口和对外地址都无关。不在别名字符集内的字符换成 `-`。账户名查不到或为空时用十进制 uid 代替，例如 `workstation.1000`。主机名读不到或为空时，主机名部分取 `broker`。别名超过 24 个字符时先截短主机名部分，主机名部分至少保留 1 个字符，仍然超长再截短账户名部分。截短后去掉末尾的 `.` 与 `-`；账户名部分改用 uid 时即截短 uid。想自选别名，就设置 `broker.alias`。
 
+嵌入式 Broker 是 `peers mcp --embedded-broker` 进程内的 Broker（见 [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp)），不读取任何部署级别的配置文件，也不监视文件变化。它把 `broker.listen`、`broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 与 `broker.local_socket_mode` 固定为空值，因为它不监听任何地址，只在自身进程内提供一对本地套接字；持久化目录里写了其中任何一个键都会被忽略，并给出一条点出该键的警告，`set_config` 修改它们时返回 `an embedded Broker listens on no address and has no local socket; <key> cannot be set`。它没有预置静态密钥：持久化目录里写了 `pairing.static_key` 会被忽略，并给出一条点出该键的警告。给出 `--persist-dir` 时，它在启动时读取该目录的 `config.yaml` 一次，其余各键取那里的值，`--relay` 选项替换中继条目时也写回这个文件；此后别的写入方对文件的改动不会被采用。不给持久化目录时，每个键取默认值或 `set_config` 设下的值，所有记录都留在内存里。
+
 ## 类型与约束
 
 - 时长写成 Go 时长语法，例如 `10m`、`500ms`、`1s` 或 `1h30m`。时长必须大于零，`link.direct_probe_interval` 例外，可以取 `0` 关闭直连探测。
