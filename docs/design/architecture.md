@@ -466,7 +466,7 @@ The extension points reserved in the design are below, with the rules in the own
 | [chat](modules/design-chat.md) | Implemented |
 | [topic](modules/design-topic.md) | Partially implemented |
 | [link](modules/design-link.md) | Implemented |
-| [pairing](modules/design-pairing.md) | Partially implemented |
+| [pairing](modules/design-pairing.md) | Implemented |
 | [directory](modules/design-directory.md) | Partially implemented |
 | [config](modules/design-config.md) | Partially implemented |
 | [relayaddr](modules/design-relayaddr.md) | Implemented |

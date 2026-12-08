@@ -431,6 +431,6 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 | Recording each peer's reported alias, with no local aliases | Implemented | `internal/pairing/peers.go` (`peerTable.alias`, `(*peerTable).observeAlias`, `(*peerEntry).toRecord`), `internal/pairing/api.go` (`Alias`) |
 | Unpairing | Implemented | `internal/pairing/peers.go` (`Unpair`) |
 | Signing and verification | Implemented | `internal/pairing/queries.go`, `internal/pairing/api.go` (`PublicKey`, `Sign`, `Verify`, `FingerprintOf`) |
-| Ephemeral declaration | Not implemented | — |
-| Memory-only ephemeral peers and `RemoveEphemeral` | Not implemented | — |
-| Memory-only identity and peer table | Not implemented | — |
+| Ephemeral declaration | Implemented | `internal/pairing/settings.go` (`Ephemeral`), `internal/pairing/handshake.go` (`Connect`, `runInitiator`, `Accept`), `internal/pairing/audit.go` (`auditPairingSucceeded`) |
+| Memory-only ephemeral peers and `RemoveEphemeral` | Implemented | `internal/pairing/peers.go` (`Peer`, `RemoveEphemeral`, `removeEphemeral`, `marshalPeers`, `writeLocked`) |
+| Memory-only identity and peer table | Implemented | `internal/pairing/settings.go` (`DataDir`), `internal/pairing/open.go` (`newPairing`), `internal/pairing/identity.go` (`generateIdentityInMemory`), `internal/pairing/store.go` (`newMemoryPeerTable`) |
