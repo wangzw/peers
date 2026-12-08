@@ -1457,3 +1457,88 @@ func TestUsageRecordOwner(t *testing.T) {
 		}
 	})
 }
+
+// TestUsageForListingNamedDataDir checks that a stopped relay's usage is read
+// from the directory relay.data_dir names, that an unreadable configuration is
+// reported as Unavailable, and that a system-level usage file must belong to
+// the relay account wherever the directory lies.
+func TestUsageForListingNamedDataDir(t *testing.T) {
+	savedAt := time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC)
+
+	t.Run("reads the named directory", func(t *testing.T) {
+		dir := t.TempDir()
+		named := filepath.Join(dir, "named-data")
+		if err := os.Mkdir(named, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		usageSaveSnapshot(t, named, relayserver.UsageSnapshot{
+			SavedAt: savedAt,
+			Users:   map[string]relayserver.UserUsage{"alice": {BytesSent: 42}},
+		})
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  data_dir: "+named+"\n")
+		paths := Paths{
+			Level:      LevelUser,
+			StatusFile: filepath.Join(dir, "absent.json"),
+			ConfigFile: configPath,
+			DataDir:    filepath.Join(dir, "default"),
+		}
+		got := UsageForListing(paths)
+		if got.Unavailable != "" || got.NoneSaved || !got.SavedAt.Equal(savedAt) {
+			t.Fatalf("listing = %+v, want the named directory's usage", got)
+		}
+		if alice := got.Users["alice"]; alice.BytesSent != 42 {
+			t.Errorf("alice = %+v, want the named directory's counters", alice)
+		}
+	})
+
+	t.Run("reports an unreadable configuration", func(t *testing.T) {
+		dir := t.TempDir()
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  data_dir: relative\n")
+		got := UsageForListing(Paths{
+			Level:      LevelUser,
+			StatusFile: filepath.Join(dir, "absent.json"),
+			ConfigFile: configPath,
+			DataDir:    filepath.Join(dir, "default"),
+		})
+		if got.Unavailable == "" || !strings.Contains(got.Unavailable, "relay.data_dir") {
+			t.Fatalf("listing = %+v, want Unavailable naming relay.data_dir", got)
+		}
+		if got.Running || got.NoneSaved || len(got.Users) != 0 {
+			t.Errorf("listing = %+v, want no users and no fallback", got)
+		}
+	})
+
+	t.Run("system level applies the relay account rule to a named directory", func(t *testing.T) {
+		const relayUID = 997
+		previousLookup := lookupRelayAccountRule
+		lookupRelayAccountRule = func() (uint32, uint32, error) { return relayUID, 998, nil }
+		t.Cleanup(func() { lookupRelayAccountRule = previousLookup })
+
+		dir := t.TempDir()
+		named := filepath.Join(dir, "named-data")
+		if err := os.Mkdir(named, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		usageSaveSnapshot(t, named, relayserver.UsageSnapshot{
+			SavedAt: savedAt,
+			Users:   map[string]relayserver.UserUsage{"alice": {BytesSent: 42}},
+		})
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  data_dir: "+named+"\n")
+		previousOwner := fileOwner
+		fileOwner = asOwner(relayUID)
+		t.Cleanup(func() { fileOwner = previousOwner })
+
+		got := UsageForListing(Paths{
+			Level:      LevelSystem,
+			StatusFile: filepath.Join(dir, "absent.json"),
+			ConfigFile: configPath,
+			DataDir:    "/var/lib/peers-relay",
+		})
+		if got.Unavailable != "" || got.NoneSaved {
+			t.Fatalf("listing = %+v, want the relay account's usage file read", got)
+		}
+		if alice := got.Users["alice"]; alice.BytesSent != 42 {
+			t.Errorf("alice = %+v, want the named directory's counters", alice)
+		}
+	})
+}

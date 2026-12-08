@@ -1,13 +1,6 @@
 # Test files that broke the <file>_test.go rule when it was adopted.
 # No file is added here; the check fails on an entry that names a missing
 # or conforming file, and the list goes away with its last entry.
-internal/relay/adoption_usage_test.go
-internal/relay/datadir_test.go
-internal/relay/helpers_test.go
-internal/relay/reference_page_test.go
-internal/relay/run_checked_test.go
-internal/relay/runlog_test.go
-internal/relay/usersprobe_test.go
 internal/relayclient/accept_acceptance_test.go
 internal/relayclient/attempt_test.go
 internal/relayclient/dial_acceptance_test.go

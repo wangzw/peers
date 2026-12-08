@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"crypto/sha256"
 	"reflect"
 	"strings"
 	"testing"
@@ -26,6 +27,10 @@ const (
 	carolKeyID   = "9p4p1z6s"
 	revokedKeyID = "6j1l8w3p"
 )
+
+// keyHash returns the SHA-256 of a key text, which is what a key set is keyed
+// by.
+func keyHash(key string) [32]byte { return sha256.Sum256([]byte(key)) }
 
 // testKeyFile returns a users file with a valid key, a revoked key, a disabled
 // user's key and another valid key.

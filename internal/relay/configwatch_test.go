@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -765,4 +766,39 @@ func TestMemoryRecordCarriesConnectionCaps(t *testing.T) {
 		t.Errorf("memory_caps = %v, want none with 4 GiB available", st.Warnings)
 	}
 	run.stop(t)
+}
+
+// decodedLines decodes the JSON run-log lines in data.
+func decodedLines(data []byte) []map[string]any {
+	var lines []map[string]any
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	for {
+		var line map[string]any
+		if err := dec.Decode(&line); err != nil {
+			return lines
+		}
+		lines = append(lines, line)
+	}
+}
+
+// countLines counts the lines whose msg is msg and whose fields match want.
+func countLines(lines []map[string]any, msg string, want map[string]string) int {
+	count := 0
+	for _, line := range lines {
+		if got, _ := line["msg"].(string); got != msg {
+			continue
+		}
+		matched := true
+		for key, value := range want {
+			if got, _ := line[key].(string); got != value {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			count++
+		}
+	}
+	return count
 }
