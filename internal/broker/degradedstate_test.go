@@ -15,6 +15,7 @@ func TestDegradedFixHints(t *testing.T) {
 	paths := config.PathSet{
 		RuntimeDir: "/run/peers",
 		ConfigFile: "/etc/peers/config.yaml",
+		RelaysFile: "/etc/peers/relays.yaml",
 		DataDir:    "/var/lib/peers",
 		AuditLog:   "/var/log/peers/audit.log",
 	}
@@ -88,6 +89,22 @@ func TestDegradedFixHints(t *testing.T) {
 				},
 			},
 			want: "check the owner and permissions of /var/log/peers/audit.log, then run peers service restart; otherwise the Broker retries every minute",
+		},
+		{
+			name: "invalid configuration value",
+			f: &startupFailure{
+				step: "config", paths: paths,
+				err: errors.Join(ErrInvalidConfig, config.ErrInvalidValue, errors.New(`config: invalid value: broker.advertise: contains an invalid character`)),
+			},
+			want: "edit /etc/peers/config.yaml, correct the invalid value, and save the file; the Broker retries automatically",
+		},
+		{
+			name: "invalid relay entry",
+			f: &startupFailure{
+				step: "config", paths: paths,
+				err: errors.Join(ErrInvalidConfig, config.ErrInvalidValue, errors.New(`config: invalid value: relays.home.address: contains an invalid character`)),
+			},
+			want: "edit /etc/peers/relays.yaml, correct the invalid value, and save the file; the Broker retries automatically",
 		},
 		{
 			name: "audit log system",

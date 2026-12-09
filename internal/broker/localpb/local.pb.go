@@ -4234,9 +4234,18 @@ type StatusResponse struct {
 	// the configuration file bytes this Broker last adopted. It is given only to
 	// a caller with read permission on the configuration file; it is empty
 	// otherwise and in diagnostics only.
-	ConfigDigest  string `protobuf:"bytes,12,opt,name=config_digest,json=configDigest,proto3" json:"config_digest,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ConfigDigest string `protobuf:"bytes,12,opt,name=config_digest,json=configDigest,proto3" json:"config_digest,omitempty"`
+	// relays_digest is "sha256:" followed by 64 lowercase hexadecimal digits of
+	// the relays.yaml bytes this Broker last adopted. It is given under the same
+	// read decision as config_digest; it is empty otherwise and in diagnostics
+	// only.
+	RelaysDigest string `protobuf:"bytes,13,opt,name=relays_digest,json=relaysDigest,proto3" json:"relays_digest,omitempty"`
+	// ignored_relays_section is the configuration file whose relays section is
+	// ignored because relay entries are read only from relays.yaml; empty when
+	// there is none.
+	IgnoredRelaysSection string `protobuf:"bytes,14,opt,name=ignored_relays_section,json=ignoredRelaysSection,proto3" json:"ignored_relays_section,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *StatusResponse) Reset() {
@@ -4342,6 +4351,20 @@ func (x *StatusResponse) GetObsoleteKeys() []string {
 func (x *StatusResponse) GetConfigDigest() string {
 	if x != nil {
 		return x.ConfigDigest
+	}
+	return ""
+}
+
+func (x *StatusResponse) GetRelaysDigest() string {
+	if x != nil {
+		return x.RelaysDigest
+	}
+	return ""
+}
+
+func (x *StatusResponse) GetIgnoredRelaysSection() string {
+	if x != nil {
+		return x.IgnoredRelaysSection
 	}
 	return ""
 }
@@ -5177,7 +5200,7 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x11SetConfigResponse\x12A\n" +
 	"\told_value\x18\x01 \x01(\v2$.internal.broker.localpb.ConfigValueR\boldValue\x12A\n" +
 	"\tnew_value\x18\x02 \x01(\v2$.internal.broker.localpb.ConfigValueR\bnewValue\"\x0f\n" +
-	"\rStatusRequest\"\xb1\x04\n" +
+	"\rStatusRequest\"\x8c\x05\n" +
 	"\x0eStatusResponse\x12A\n" +
 	"\x06agents\x18\x01 \x03(\v2).internal.broker.localpb.AgentStatusEntryR\x06agents\x12+\n" +
 	"\x11available_version\x18\x03 \x01(\tR\x10availableVersion\x12'\n" +
@@ -5190,7 +5213,9 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\x06relays\x18\n" +
 	" \x03(\v2\".internal.broker.localpb.RelayInfoR\x06relays\x12#\n" +
 	"\robsolete_keys\x18\v \x03(\tR\fobsoleteKeys\x12#\n" +
-	"\rconfig_digest\x18\f \x01(\tR\fconfigDigestJ\x04\b\x02\x10\x03R\x05peers\"\x8b\x01\n" +
+	"\rconfig_digest\x18\f \x01(\tR\fconfigDigest\x12#\n" +
+	"\rrelays_digest\x18\r \x01(\tR\frelaysDigest\x124\n" +
+	"\x16ignored_relays_section\x18\x0e \x01(\tR\x14ignoredRelaysSectionJ\x04\b\x02\x10\x03R\x05peers\"\x8b\x01\n" +
 	"\rDegradedState\x12<\n" +
 	"\x05level\x18\x01 \x01(\x0e2&.internal.broker.localpb.DegradedLevelR\x05level\x12\x12\n" +
 	"\x04step\x18\x02 \x01(\tR\x04step\x12\x16\n" +

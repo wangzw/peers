@@ -74,6 +74,12 @@ type ConfigSource interface {
 	// ConfigDigest returns the digest of the configuration bytes this Broker
 	// last adopted, in config.ConfigDigest's form.
 	ConfigDigest() string
+	// RelaysDigest returns the digest of the relays.yaml bytes this Broker last
+	// adopted, in config.RelaysDigest's form.
+	RelaysDigest() string
+	// IgnoredRelaysSection returns the configuration file whose relays section
+	// is ignored, or the empty string when there is none.
+	IgnoredRelaysSection() string
 }
 
 type packageConfig struct{}
@@ -152,3 +158,7 @@ func (packageConfig) ReadAudit(since time.Time, limit int) ([]config.Event, erro
 }
 
 func (packageConfig) ConfigDigest() string { return config.ConfigDigest() }
+
+func (packageConfig) RelaysDigest() string { return config.RelaysDigest() }
+
+func (packageConfig) IgnoredRelaysSection() string { return config.IgnoredRelaysSection() }

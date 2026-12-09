@@ -130,10 +130,10 @@ func degradedStateFor(f *startupFailure) *localpb.DegradedState {
 		case f.step == "config":
 			// The raw error can quote the configured value.
 			reason = configReason(f.err)
-			fix = genericFix(f.step, f.paths, f.system)
+			fix = genericFix(f.step, f.err, f.paths, f.system)
 		default:
 			reason = f.err.Error()
-			fix = genericFix(f.step, f.paths, f.system)
+			fix = genericFix(f.step, f.err, f.paths, f.system)
 		}
 	}
 
@@ -203,12 +203,17 @@ func listenFix(err error, paths config.PathSet, system bool) string {
 	return sudo + "peers config set broker.listen <free address>"
 }
 
-func genericFix(step string, paths config.PathSet, system bool) string {
+func genericFix(step string, err error, paths config.PathSet, system bool) string {
 	restart := restartCommand(system)
 	switch step {
 	case "config":
-		if paths.ConfigFile != "" {
-			return fmt.Sprintf("edit %s, correct the invalid value, and save the file; the Broker retries automatically", paths.ConfigFile)
+		// A relay entry key lives in relays.yaml, so the repair edits that file.
+		file := paths.ConfigFile
+		if key := invalidValueKey(err.Error()); strings.HasPrefix(key, "relays.") && paths.RelaysFile != "" {
+			file = paths.RelaysFile
+		}
+		if file != "" {
+			return fmt.Sprintf("edit %s, correct the invalid value, and save the file; the Broker retries automatically", file)
 		}
 		return "correct the configuration file, then run " + restart
 	default:

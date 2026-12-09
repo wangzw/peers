@@ -24,11 +24,12 @@ type RelayEntryStatus struct {
 	Stopped      bool
 }
 
-// RelayStatus is one Broker's level, the configuration digest it adopted and its
-// configured relays.
+// RelayStatus is one Broker's level, the configuration and relays digests it
+// adopted and its configured relays.
 type RelayStatus struct {
 	Level        string
 	ConfigDigest string
+	RelaysDigest string
 	Relays       []RelayEntryStatus
 }
 
@@ -54,6 +55,7 @@ func ReadRelayStatus(ctx context.Context, sel Selector) (RelayStatus, error) {
 	out := RelayStatus{
 		Level:        levelName(level),
 		ConfigDigest: sanitizeText(resp.GetConfigDigest()),
+		RelaysDigest: sanitizeText(resp.GetRelaysDigest()),
 	}
 	for _, r := range resp.GetRelays() {
 		var waitingUntil time.Time

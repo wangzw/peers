@@ -713,7 +713,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 		return fatalDegraded(err)
 	}
 
-	watch := startConfigDirWatch(diagPaths.ConfigFile, deps.Logger)
+	watch := startConfigDirWatch(diagPaths.ConfigFile, diagPaths.RelaysFile, deps.Logger)
 	tick, ticker := checkTicks(opts.checkTick)
 	if ticker != nil {
 		defer ticker.Stop()

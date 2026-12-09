@@ -579,6 +579,61 @@ func TestStatusConfigDigestNeedsReadAccess(t *testing.T) {
 	}
 }
 
+// TestStatusRelaysDigestNeedsReadAccess checks that Status reports the relays
+// digest only to a caller with read permission on the configuration file, while
+// the ignored relays section reaches every caller.
+func TestStatusRelaysDigestNeedsReadAccess(t *testing.T) {
+	tb := newTestBroker(t)
+	digest := "sha256:" + strings.Repeat("ef", 32)
+	const ignored = "/home/alice/.peers/config.yaml"
+	tb.cfg.setDigests("sha256:"+strings.Repeat("ab", 32), digest, ignored)
+
+	granted, err := tb.b.Status(withReadGranted(accessCallerContext(1000, "alice"), true), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status with read access: %v", err)
+	}
+	if got := granted.GetRelaysDigest(); got != digest {
+		t.Errorf("relays_digest with read access = %q, want %q", got, digest)
+	}
+	if got := granted.GetIgnoredRelaysSection(); got != ignored {
+		t.Errorf("ignored_relays_section with read access = %q, want %q", got, ignored)
+	}
+
+	denied, err := tb.b.Status(withReadGranted(accessCallerContext(1000, "alice"), false), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status without read access: %v", err)
+	}
+	if got := denied.GetRelaysDigest(); got != "" {
+		t.Errorf("relays_digest without read access = %q, want empty", got)
+	}
+	if got := denied.GetIgnoredRelaysSection(); got != ignored {
+		t.Errorf("ignored_relays_section without read access = %q, want %q", got, ignored)
+	}
+}
+
+// TestStatusRelaysDigestEmptyInDiagnosticsOnly checks that a diagnostics-only
+// Broker reports no relays digest but still names an ignored relays section.
+func TestStatusRelaysDigestEmptyInDiagnosticsOnly(t *testing.T) {
+	b := degradedTestBroker(t)
+	const ignored = "/etc/peers/config.yaml"
+	b.deps.Config.(*fakeConfig).setDigests("", "sha256:"+strings.Repeat("ef", 32), ignored)
+	b.setDegraded(&localpb.DegradedState{
+		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
+		Reason: "cannot read identity.key",
+	})
+
+	resp, err := b.Status(withReadGranted(context.Background(), true), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if got := resp.GetRelaysDigest(); got != "" {
+		t.Errorf("relays_digest in diagnostics only = %q, want empty", got)
+	}
+	if got := resp.GetIgnoredRelaysSection(); got != ignored {
+		t.Errorf("ignored_relays_section in diagnostics only = %q, want %q", got, ignored)
+	}
+}
+
 // TestStatusRelaysWithoutReadAccess checks that a caller without read
 // permission gets the same relays as one with it.
 func TestStatusRelaysWithoutReadAccess(t *testing.T) {

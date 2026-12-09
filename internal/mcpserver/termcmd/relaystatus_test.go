@@ -26,6 +26,7 @@ func TestReadRelayStatusMapsAndCleans(t *testing.T) {
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return &localpb.StatusResponse{
 				ConfigDigest: "sha256:abc",
+				RelaysDigest: "sha256:def",
 				Relays: []*localpb.RelayInfo{
 					{Name: "home\n", Address: "relay.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERED, Detail: "tab\there", RelayUser: &localpb.RelayUser{Name: "alice\n"}},
 					{Name: "backup", Address: "backup.example.net:17446", State: localpb.RelayState_RELAY_STATE_REGISTRATION_FAILED, Detail: ""},
@@ -38,8 +39,8 @@ func TestReadRelayStatusMapsAndCleans(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadRelayStatus: %v", err)
 	}
-	if st.Level != "system" || st.ConfigDigest != "sha256:abc" {
-		t.Errorf("status header = %+v, want level system and the digest", st)
+	if st.Level != "system" || st.ConfigDigest != "sha256:abc" || st.RelaysDigest != "sha256:def" {
+		t.Errorf("status header = %+v, want level system and both digests", st)
 	}
 	if len(st.Relays) != 2 {
 		t.Fatalf("relays = %+v, want two", st.Relays)
