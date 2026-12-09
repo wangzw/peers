@@ -137,6 +137,20 @@ func TestRealDepsAllWired(t *testing.T) {
 	}
 }
 
+// TestRealDepsRunMCPPassesAgentType checks that the MCP runner realDeps builds
+// hands Run the agent type it receives, so an unknown value is refused by name.
+func TestRealDepsRunMCPPassesAgentType(t *testing.T) {
+	t.Parallel()
+
+	err := realDeps("v").runMCP(context.Background(), mcpRunOptions{AgentType: "gemini"})
+	if err == nil {
+		t.Fatal("runMCP accepted an unknown agent type")
+	}
+	if !strings.Contains(err.Error(), "gemini") {
+		t.Fatalf("runMCP error = %q, want it to name the value", err)
+	}
+}
+
 // TestChatCommandError checks that a reported chat failure becomes a silent
 // failure exit and every other error is returned unchanged.
 func TestChatCommandError(t *testing.T) {

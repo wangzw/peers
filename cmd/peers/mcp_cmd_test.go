@@ -301,6 +301,9 @@ func TestMCPWritesNothingToStdout(t *testing.T) {
 	if stub.mcpCalls != 1 {
 		t.Fatalf("runMCP called %d times, want 1", stub.mcpCalls)
 	}
+	if len(stub.mcpRunOptions) != 1 || stub.mcpRunOptions[0].AgentType != "claude-code" {
+		t.Fatalf("runMCP options = %+v, want agent type claude-code", stub.mcpRunOptions)
+	}
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
