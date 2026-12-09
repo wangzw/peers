@@ -171,7 +171,8 @@ lint:
 	@files="$$(find . -type f -name '*.go' \
 		-not -path './third_party/*' \
 		-not -path './.git/*' \
-		-not -path './.claude/*')"; \
+		-not -path './.claude/*' \
+		-not -path './.workflow/*')"; \
 	if [ -n "$$files" ]; then \
 		unformatted="$$(gofmt -l $$files)"; \
 		if [ -n "$$unformatted" ]; then \

@@ -1,11 +1,13 @@
 version: v2
 modules:
   - path: .
-    # Claude Code keeps git worktrees under .claude/worktrees. Each one holds a
+    # Claude Code keeps git worktrees under .claude/worktrees and scratch
+    # copies of the repository under the gitignored .workflow. Each one holds a
     # full copy of the repository, including its .proto files, and a buf run
     # from the main repository root must not scan them.
     excludes:
       - .claude/worktrees
+      - .workflow
 lint:
   use:
     - STANDARD

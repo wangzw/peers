@@ -49,6 +49,7 @@ const (
 var skipDirs = map[string]bool{
 	".git":         true,
 	".claude":      true,
+	".workflow":    true,
 	"third_party":  true,
 	"vendor":       true,
 	"node_modules": true,
