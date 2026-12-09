@@ -506,7 +506,7 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
   While a Broker answers the document is:
 
   ```json
-  {"format":1,"service":"broker","level":"user","state":"running","version":"0.10.0","alias":"host-a","fingerprint":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","advertised_addresses":[{"kind":"direct","addr":"host-a.example:17443"}],"offline":false,"agents":[],"relays":[],"obsolete_keys":[],"available_version":"0.11.0"}
+  {"format":1,"service":"broker","level":"user","state":"running","version":"{{< release >}}","alias":"host-a","fingerprint":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","advertised_addresses":[{"kind":"direct","addr":"host-a.example:17443"}],"offline":false,"agents":[],"relays":[],"obsolete_keys":[],"available_version":"0.11.0"}
   ```
 
   | Member | Type | When present | Meaning |
@@ -611,6 +611,34 @@ Update: <available> available (running <version>); run [sudo ]peers update
 `note:` appears only when the record's `updated_at` is more than 30 seconds old and gives that time. `address:` appears only when the record carries an address, and `tls:` only when it carries a deployment mode: `self_signed`, with the date until which the generated certificate is valid when the record carries one, or `off` behind a gateway. `listen:` is the bound address. `data dir:` is the data directory the running relay uses: the directory `relay.data_dir` names, or the level's default. `pending restart:` appears only when `pending_restart` is not empty and names the changed keys that take effect at the next start, in record order, joined by `, `. `Warnings:` appears after a blank line only when the record carries warnings, one message per line in record order. `Update:` appears after a blank line only when the relay reports an available version. Only a serving relay prints `address:`, `tls:`, `listen:` and the counts; a holding relay prints only `note:`, `version:`, `started:`, `Warnings:` and `Update:`; an unreadable record prints nothing else.
 
 Text the relay supplies is printed with the same escapes as text the Broker supplies, described above. The output names no certificate fingerprint, has no `Agents` or `Peers` table and names no relay user or key. Times are written in RFC 3339 UTC.
+
+With `--json`, the relay form writes one document instead of the text above, one compact line on standard output whose first member is `format` 1, under the rules the flag's paragraph gives above:
+
+```json
+{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":2048,"relayed_connections_opened":0,"throttled_ms":0}],"warnings":[]}}
+```
+
+| Member | Type | When present | Meaning |
+|---|---|---|---|
+| `format` | integer | always | 1. |
+| `service` | string | always | `relay`. |
+| `level` | string | always | `user` or `system`, the level the text names. |
+| `state` | string | always | `running`, `holding`, `starting`, `record_unreadable`, `not_running` or `not_installed`. |
+| `pid` | integer | when the state carries one | The relay's process id: `running`, `holding`, `starting` and `record_unreadable`. |
+| `stale` | boolean | while a record describes the relay | Whether the record is more than 30 seconds old. |
+| `detail` | string | `record_unreadable` | The reason the record cannot be read. |
+| `record` | object | while a record describes the relay | The record's fields the text shows, named as the [status record file]({{< relref "docs/reference/files" >}}) names them, with `warnings`, `usage` and `available_version`; the fields that belong only to a serving relay are left out for a holding one, as the text leaves them out. |
+
+`record.usage` is one item per relay user in the record's order, with the members the status record file names, and `record.warnings` is one item per warning with `code` and `message`. A list with no items is `[]`, and a member whose value does not apply is left out.
+
+A relay that is not running or not installed writes one of these documents, nothing to standard error and exits with code 1:
+
+```json
+{"format":1,"service":"relay","level":"user","state":"not_running"}
+{"format":1,"service":"relay","level":"user","state":"not_installed"}
+```
+
+A `record_unreadable` document names the reason in `detail`, and a `holding` document carries its `pid` and `record`; both exit 1. `running` and `starting` exit 0. A user-level run that finds the relay only at the system level fails on standard error with empty standard output, as without the flag. Without `--json` the output is the text described here, byte for byte.
 
 With no relay service at the level the command prints `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`, or the `sudo` hint of the control commands when the caller is not root and the system level has one. With `--relay` the command exits with code 0 when the relay is running or starting, 1 when it holds, its record cannot be read, it is not running or no relay service is installed, and 2 for a usage error.
 

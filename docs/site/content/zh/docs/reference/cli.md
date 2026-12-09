@@ -506,7 +506,7 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
   Broker 应答时，文档如下：
 
   ```json
-  {"format":1,"service":"broker","level":"user","state":"running","version":"0.10.0","alias":"host-a","fingerprint":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","advertised_addresses":[{"kind":"direct","addr":"host-a.example:17443"}],"offline":false,"agents":[],"relays":[],"obsolete_keys":[],"available_version":"0.11.0"}
+  {"format":1,"service":"broker","level":"user","state":"running","version":"{{< release >}}","alias":"host-a","fingerprint":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","advertised_addresses":[{"kind":"direct","addr":"host-a.example:17443"}],"offline":false,"agents":[],"relays":[],"obsolete_keys":[],"available_version":"0.11.0"}
   ```
 
   | 成员 | 类型 | 出现时机 | 含义 |
@@ -611,6 +611,34 @@ Update: <available> available (running <version>); run [sudo ]peers update
 `note:` 一行只在记录的 `updated_at` 已超过 30 秒时出现，并给出该时间。`address:` 只在记录带有地址时出现，`tls:` 只在记录带有部署模式时出现：`self_signed`，记录带有有效期时附上生成证书的有效期截止时间；放在网关后面时为 `off`。`listen:` 是绑定的地址。`data dir:` 是运行中的中继所用的数据目录：`relay.data_dir` 指定的目录，或该级别的默认目录。`pending restart:` 只在 `pending_restart` 非空时出现，按记录顺序列出将在下次启动时生效的改动键，各键以 `, ` 连接。`Warnings:` 只在记录带有警告时出现，前面空一行，每条警告一行，按记录顺序排列。`Update:` 只在有可用版本时出现，前面空一行。只有对外提供服务的中继会打印 `address:`、`tls:`、`listen:` 和各计数；运行但不提供服务的中继只打印 `note:`、`version:`、`started:`、`Warnings:` 与 `Update:`；记录读不出来时不打印其余任何行。
 
 中继提供的文字与 Broker 提供的文字按上面的规则同样转义。输出不含证书指纹，没有 `Agents` 或 `Peers` 表，也不列出任何中继用户或密钥。时间按 RFC 3339 UTC 写出。
+
+带 `--json` 时，中继形式改为写出一个文档，替代上面的文字：标准输出上一行紧凑 JSON，第一个成员为值为 1 的 `format`，遵循上面该标志条目给出的规则：
+
+```json
+{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":2048,"relayed_connections_opened":0,"throttled_ms":0}],"warnings":[]}}
+```
+
+| 成员 | 类型 | 出现时机 | 含义 |
+|---|---|---|---|
+| `format` | 整数 | 始终 | 1。 |
+| `service` | 字符串 | 始终 | `relay`。 |
+| `level` | 字符串 | 始终 | `user` 或 `system`，即文字所指的级别。 |
+| `state` | 字符串 | 始终 | `running`、`holding`、`starting`、`record_unreadable`、`not_running` 或 `not_installed`。 |
+| `pid` | 整数 | 该状态带有进程号时 | 中继的进程号：`running`、`holding`、`starting` 与 `record_unreadable`。 |
+| `stale` | 布尔值 | 记录描述该中继时 | 记录是否已超过 30 秒未更新。 |
+| `detail` | 字符串 | `record_unreadable` | 记录读不出来的原因。 |
+| `record` | 对象 | 记录描述该中继时 | 记录中文字会显示的各字段，按[状态记录文件]({{< relref "docs/reference/files" >}})的字段名命名，另加 `warnings`、`usage` 与 `available_version`；只属于对外提供服务的中继的字段，在中继运行而不提供服务时略去，与文字一致。 |
+
+`record.usage` 按记录顺序每个中继用户一项，成员名与状态记录文件一致；`record.warnings` 每条警告一项，给出 `code` 与 `message`。没有项目的列表写作 `[]`，值不适用的成员略去。
+
+中继未在运行或根本没有安装时，写出下面之一，标准错误为空，以退出码 1 结束：
+
+```json
+{"format":1,"service":"relay","level":"user","state":"not_running"}
+{"format":1,"service":"relay","level":"user","state":"not_installed"}
+```
+
+`record_unreadable` 文档在 `detail` 中给出原因，`holding` 文档带有 `pid` 与 `record`，两者都以退出码 1 结束；`running` 与 `starting` 以退出码 0 结束。用户级别的运行若只在系统级别找到中继，则如不带该标志时一样，标准输出为空、在标准错误上失败。不带 `--json` 时，输出即本节所述的文字，逐字节相同。
 
 该级别没有中继服务时，命令输出 `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`；调用者不是 root 而系统级有一个时，改为输出控制命令的 `sudo` 提示。带 `--relay` 时，中继正在运行或正在启动时命令以退出码 0 结束；中继运行但不提供服务、记录读不出来、未在运行，或者根本没有中继服务时，以退出码 1 结束；用法错误以退出码 2 结束。
 

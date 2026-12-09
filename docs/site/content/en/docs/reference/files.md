@@ -119,6 +119,7 @@ The relay writes the status record file once its listener is bound and removes i
 | `level` | `user` or `system`. |
 | `started_at`, `updated_at` | When the process started; when this record was written. |
 | `listen` | The bound listen address. |
+| `data_dir` | The data directory the relay uses: the directory `relay.data_dir` names, or the level's default. |
 | `address` | The canonical `relay.address` in force. |
 | `tls` | `off` or `self_signed`. |
 | `self_signed_not_after` | The expiry of the certificate in use; only in `self_signed` mode. |

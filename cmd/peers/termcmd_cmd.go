@@ -35,7 +35,7 @@ func (a *app) serviceStatusCommand() *cobra.Command {
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if relay {
-				return a.relayServiceStatus()
+				return a.relayServiceStatus(asJSON)
 			}
 			if err := a.deps.runStatus(cmd.Context(), a.stdout, asJSON); err != nil {
 				// The status already names the cause and the repair, so a

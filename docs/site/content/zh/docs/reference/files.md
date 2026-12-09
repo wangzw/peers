@@ -119,6 +119,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `level` | `user` 或 `system`。 |
 | `started_at`、`updated_at` | 进程启动的时间；写入这条记录的时间。 |
 | `listen` | 绑定的监听地址。 |
+| `data_dir` | 中继使用的数据目录：`relay.data_dir` 指定的目录，或该级别的默认目录。 |
 | `address` | 生效的规范 `relay.address`。 |
 | `tls` | `off` 或 `self_signed`。 |
 | `self_signed_not_after` | 当前使用证书的到期时间；仅在 `self_signed` 模式下出现。 |

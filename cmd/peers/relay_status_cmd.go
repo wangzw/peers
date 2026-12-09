@@ -15,9 +15,10 @@ import (
 // describeRelayFn is the seam replacing the relay status read.
 var describeRelayFn = service.DescribeRelay
 
-// relayServiceStatus prints the relay service of the caller's level. It exits 0
-// for a running or starting relay and 1 otherwise.
-func (a *app) relayServiceStatus() error {
+// relayServiceStatus prints the relay service of the caller's level. It writes
+// the text lines, or the JSON document when asJSON is set, and exits 0 for a
+// running or starting relay and 1 otherwise.
+func (a *app) relayServiceStatus(asJSON bool) error {
 	level := service.LevelOf(a.deps.euid())
 	opts, err := relayServiceOptions(level)
 	if err != nil {
@@ -26,6 +27,15 @@ func (a *app) relayServiceStatus() error {
 	view, err := describeRelayFn(opts)
 	if err != nil {
 		return err
+	}
+	if asJSON {
+		if err := writeRelayStatusDocument(a.stdout, view, level); err != nil {
+			return err
+		}
+		if view.Condition == service.RelayRunning || view.Condition == service.RelayStarting {
+			return nil
+		}
+		return commandResult(exitFailure)
 	}
 	if view.Condition == service.RelayNotInstalled {
 		_, _ = fmt.Fprintf(a.stdout, "No relay service is installed at the %s level; install one with %speers service install --relay.\n", level, sudoPrefix(level))
