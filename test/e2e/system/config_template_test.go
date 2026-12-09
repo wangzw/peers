@@ -73,6 +73,8 @@ var cteKeys = []cteKey{
 	{"link.keepalive_timeout", "duration"},
 	{"link.direct_probe_interval", "duration"},
 	{"log.level", "string"},
+	{"log.audit_max_mib", "int"},
+	{"log.audit_keep", "int"},
 	{"update.check", "bool"},
 	{"update.check_interval", "duration"},
 }

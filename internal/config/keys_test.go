@@ -18,7 +18,7 @@ import (
 // TestKeyTableCompleteAndDefaults checks that every key's type and default
 // match the table and that no entry is missing.
 func TestKeyTableCompleteAndDefaults(t *testing.T) {
-	if got, want := len(keyTable), 35; got != want {
+	if got, want := len(keyTable), 37; got != want {
 		t.Fatalf("key table has %d keys, want %d", got, want)
 	}
 	type expectation struct {
@@ -59,6 +59,8 @@ func TestKeyTableCompleteAndDefaults(t *testing.T) {
 		"link.keepalive_interval":            {keyDuration, durationValue(15 * time.Second)},
 		"link.keepalive_timeout":             {keyDuration, durationValue(10 * time.Second)},
 		"log.level":                          {keyString, stringValue("info")},
+		"log.audit_max_mib":                  {keyInt, intValue(10)},
+		"log.audit_keep":                     {keyInt, intValue(5)},
 		"update.check":                       {keyBool, boolValue(true)},
 		"update.check_interval":              {keyDuration, durationValue(24 * time.Hour)},
 	}
@@ -183,6 +185,16 @@ func TestValidateValueBoundaries(t *testing.T) {
 		{"log.level", stringValue("info"), true},
 		{"log.level", stringValue("DEBUG"), false},
 		{"log.level", stringValue("trace"), false},
+		{"log.audit_max_mib", intValue(0), true},
+		{"log.audit_max_mib", intValue(10), true},
+		{"log.audit_max_mib", intValue(1024), true},
+		{"log.audit_max_mib", intValue(-1), false},
+		{"log.audit_max_mib", intValue(1025), false},
+		{"log.audit_keep", intValue(1), true},
+		{"log.audit_keep", intValue(5), true},
+		{"log.audit_keep", intValue(100), true},
+		{"log.audit_keep", intValue(0), false},
+		{"log.audit_keep", intValue(101), false},
 		{"update.check", boolValue(true), true},
 		{"update.check", boolValue(false), true},
 		{"update.check_interval", durationValue(time.Hour), true},

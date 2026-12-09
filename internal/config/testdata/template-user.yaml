@@ -103,5 +103,9 @@ update:
   check_interval: 24h
 
 log:
+  # Number of rotated audit log generations to keep.
+  audit_keep: 5
+  # Size in MiB past which the audit log rotates; 0 turns rotation off.
+  audit_max_mib: 10
   # Runtime log level.
   level: info

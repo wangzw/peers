@@ -309,6 +309,16 @@ var keyTable = map[string]*keySpec{
 			return nil
 		},
 	},
+	"log.audit_max_mib": {
+		Name: "log.audit_max_mib", Kind: keyInt, Default: intValue(10),
+		Doc:      "Size in MiB past which the audit log rotates; 0 turns rotation off.",
+		Validate: intBetween(0, 1024),
+	},
+	"log.audit_keep": {
+		Name: "log.audit_keep", Kind: keyInt, Default: intValue(5),
+		Doc:      "Number of rotated audit log generations to keep.",
+		Validate: intBetween(1, 100),
+	},
 	"update.check": {
 		Name: "update.check", Kind: keyBool, Default: boolValue(true),
 		Doc: "Periodically check GitHub for a newer release.",
