@@ -182,7 +182,7 @@ After connecting to a socket and before sending any byte, `localclient` reads th
 
 ### Version Check
 
-After connecting, the caller sends `Hello` with its `localpb.ProtocolVersion`. The Broker answers with its own version and level; when the versions differ the Broker keeps the connection open but answers every later call except `Hello` with `version_mismatch`. `Hello` is bounded only by the caller's context; a `Connector` bounds its own `Hello` at 3 seconds so that a Broker that stops answering cannot hold up `Connect`, and a terminal command bounds it at the 10 seconds a unary call has ([broker](design-broker.md) "External Interface Contract"). `Connect` then returns `PhaseVersionMismatch`, keeps the connection until it leaves the READY state (the Broker exited or restarted), and only then lets the caller connect again, so it neither polls a mismatched Broker nor loses the moment the Broker restarts. The remedy names what to restart: for a user Broker, restart this account's Broker with the same peers version, by `peers service install` as a user service or `peers service run` in a terminal; for a system Broker, ask the administrator to restart the system service with the same version.
+After connecting, the caller sends `Hello` with its `localpb.ProtocolVersion`. The Broker answers with its own version and level; when the versions differ the Broker keeps the connection open but answers every later call except `Hello` with `version_mismatch`. `Hello` is bounded only by the caller's context; a `Connector` bounds its own `Hello` at 3 seconds so that a Broker that stops answering cannot hold up `Connect`, and a terminal command bounds it at the 10 seconds a unary call has ([broker](design-broker.md) "External Interface Contract"). `Connect` then returns `PhaseVersionMismatch`, keeps the connection until it leaves the READY state (the Broker exited or restarted), and only then lets the caller connect again, so it neither polls a mismatched Broker nor loses the moment the Broker restarts. The remedy names what to restart: for a user Broker, restart this account's Broker with the same peers version, by `peers-broker install` as a user service or `peers-broker run` in a terminal; for a system Broker, ask the administrator to restart the system service with the same version.
 
 ### Reconnecting
 
@@ -190,7 +190,7 @@ A `Connector` selects once. After a target has been selected, every later `Conne
 
 ### No Broker Available
 
-When `Find` selects nothing, `Connect` returns `PhaseNoBroker` with a text that first says that, if the host has a system Broker, the administrator should be asked to start it, and then gives the two ways to start a user Broker: install and start it as a user service with `peers service install`, or run `peers service run` in a terminal (`REQ-broker-config-038`). After the user starts a Broker, or moves it to a free listen address and restarts it, the next `Connect` selects it (`REQ-broker-config-024`).
+When `Find` selects nothing, `Connect` returns `PhaseNoBroker` with a text that first says that, if the host has a system Broker, the administrator should be asked to start it, and then gives the two ways to start a user Broker: install and start it as a user service with `peers-broker install`, or run `peers-broker run` in a terminal (`REQ-broker-config-038`). After the user starts a Broker, or moves it to a free listen address and restarts it, the next `Connect` selects it (`REQ-broker-config-024`).
 
 ### Classifying a Lost or Failed Connection
 

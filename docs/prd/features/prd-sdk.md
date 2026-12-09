@@ -39,7 +39,7 @@ A Go program outside this module MUST be able to register agents, send and recei
 
 The SDK MUST select this account's Broker by the rules the terminal commands use (`REQ-broker-config-038`), and when none is available MUST return an error saying so and how to start one.
 
-- **Acceptance**: With no Broker running, the error says no Broker is available for this account and names `peers service install`.
+- **Acceptance**: With no Broker running, the error says no Broker is available for this account and names `peers-broker install`.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
