@@ -193,9 +193,9 @@ func selfUpdateSetupUserServiceFrom(t *testing.T, account, artifact string) (str
 	}
 	waitUserManager(t, uid)
 
-	install := runWithEnv(t, account, userEnv, target, "service", "install")
+	install := runProgramAs(t, account, userEnv, target, brokerProgram, "install")
 	if install.ExitCode != 0 {
-		t.Fatalf("peers service install as %s: exit %d\nstdout: %s\nstderr: %s\njournal:\n%s",
+		t.Fatalf("peers-broker install as %s: exit %d\nstdout: %s\nstderr: %s\njournal:\n%s",
 			account, install.ExitCode, strings.TrimSpace(install.Stdout), strings.TrimSpace(install.Stderr),
 			selfUpdateUserJournal(t, account, userEnv))
 	}
@@ -210,6 +210,34 @@ func selfUpdateSetupUserServiceFrom(t *testing.T, account, artifact string) (str
 			account, selfUpdateUserJournal(t, account, userEnv))
 	}
 	return target, userEnv
+}
+
+// selfUpdateStopAndRemoveServices stops and removes the account's relay and
+// Broker services from the binary at path. It tries the program names first and
+// the old service command second, because path holds a working-tree build after
+// one subtest and an earlier release after another.
+func selfUpdateStopAndRemoveServices(t *testing.T, account string, env []string, path string) {
+	t.Helper()
+
+	if _, err := os.Stat(path); err != nil {
+		return
+	}
+	steps := []struct {
+		prog string
+		new  []string
+		old  []string
+	}{
+		{relayProgram, []string{"stop"}, []string{"service", "stop", "--relay"}},
+		{brokerProgram, []string{"stop"}, []string{"service", "stop"}},
+		{relayProgram, []string{"remove"}, []string{"service", "remove", "--relay"}},
+		{brokerProgram, []string{"remove"}, []string{"service", "remove"}},
+	}
+	for _, step := range steps {
+		if runProgramAs(t, account, env, path, step.prog, step.new...).ExitCode == 0 {
+			continue
+		}
+		_ = runWithEnv(t, account, env, path, step.old...)
+	}
 }
 
 func selfUpdateUserJournal(t *testing.T, account string, userEnv []string) string {

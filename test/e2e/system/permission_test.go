@@ -122,7 +122,7 @@ func TestREQBrokerConfig021_WriteNeedsConfigWritePermission(t *testing.T) {
 	}
 
 	for _, command := range []string{"offline", "online"} {
-		res := syscontainer.RunAs(t, "adminmember", nil, "service", command)
+		res := syscontainer.RunAsProgram(t, "adminmember", nil, brokerProgram, command)
 		if res.ExitCode == 0 {
 			t.Errorf("peers %s as other without write permission succeeded: %s", command, res.Stdout)
 			continue
@@ -201,7 +201,7 @@ func TestREQBrokerConfig021_WriteNeedsConfigWritePermission(t *testing.T) {
 
 	var audit string
 	harness.Eventually(t, harness.EventTimeout, "the system Broker's audit log to record the pairing", func() (bool, string) {
-		res := syscontainer.RunAs(t, "root", nil, "service", "audit")
+		res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "audit")
 		if res.ExitCode != 0 {
 			return false, res.Stderr
 		}
@@ -355,7 +355,7 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 	// known; peer's agent reports none, so that member must be left out.
 	other.Fake.SetBusy(true)
 	harness.Eventually(t, harness.EventTimeout, "other's agent to report busy in the status", func() (bool, string) {
-		status := syscontainer.RunAs(t, "root", nil, "service", "status")
+		status := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status")
 		return strings.Contains(status.Stdout, "otheragent@") && strings.Contains(status.Stdout, " busy"),
 			status.Stdout
 	})
@@ -378,7 +378,7 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 	}
 
 	harness.Eventually(t, harness.EventTimeout, "the root status to list both agents and broker list the connected peer", func() (bool, string) {
-		status := syscontainer.RunAs(t, "root", nil, "service", "status")
+		status := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status")
 		list := syscontainer.RunAs(t, "root", nil, "broker", "list")
 		if status.ExitCode != 0 {
 			return false, status.Stderr
@@ -401,7 +401,7 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 	peerBroker.Stop(t)
 
 	harness.Eventually(t, harness.EventTimeout, "other's status to show its own agent and broker list the disconnected peer", func() (bool, string) {
-		status := syscontainer.RunAs(t, "other", nil, "service", "status")
+		status := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "status")
 		list := syscontainer.RunAs(t, "other", nil, "broker", "list")
 		if status.ExitCode != 0 {
 			return false, status.Stderr
@@ -423,7 +423,7 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 
 	// Both agents are registered already, so a one-second observation is enough.
 	harness.Consistently(t, time.Second, "other's status never shows peer's agent and broker list keeps the disconnected peer", func() (bool, string) {
-		status := syscontainer.RunAs(t, "other", nil, "service", "status")
+		status := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "status")
 		list := syscontainer.RunAs(t, "other", nil, "broker", "list")
 		if status.ExitCode != 0 {
 			return false, status.Stderr
@@ -444,7 +444,7 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 	// REQ-broker-config-143: the same runs in JSON. other reaches the socket but
 	// cannot read the root-owned configuration file, so its document leaves out
 	// peer's agent; root's document carries every agent's fields.
-	otherJSON := brokerStatusJSONDoc(t, syscontainer.RunAs(t, "other", nil, "service", "status", "--json"), 0)
+	otherJSON := brokerStatusJSONDoc(t, syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "status", "--json"), 0)
 	for member, want := range map[string]string{"service": "broker", "level": "system", "state": "running"} {
 		if got := brokerStatusJSONMemberString(t, otherJSON, member); got != want {
 			t.Errorf("status --json as other: %s = %q, want %q", member, got, want)
@@ -474,10 +474,10 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 		t.Errorf("status --json as other lists peer's agent: %s", otherJSON["agents"])
 	}
 
-	rootJSON := syscontainer.RunAs(t, "root", nil, "service", "status", "--json")
+	rootJSON := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status", "--json")
 	var addresses []brokerStatusJSONAddress
 	harness.Eventually(t, harness.EventTimeout, "the Broker to advertise an address", func() (bool, string) {
-		rootJSON = syscontainer.RunAs(t, "root", nil, "service", "status", "--json")
+		rootJSON = syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status", "--json")
 		if rootJSON.ExitCode != 0 {
 			return false, fmt.Sprintf("status --json exited %d: %s", rootJSON.ExitCode, rootJSON.Stderr)
 		}
@@ -530,7 +530,7 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 
 	permGrantAdmins(t, "0640")
 	harness.Eventually(t, harness.EventTimeout, "the member's status to list both agents and broker list the disconnected peer", func() (bool, string) {
-		status := syscontainer.RunAs(t, "adminmember", nil, "service", "status")
+		status := syscontainer.RunAsProgram(t, "adminmember", nil, brokerProgram, "status")
 		list := syscontainer.RunAs(t, "adminmember", nil, "broker", "list")
 		if status.ExitCode != 0 {
 			return false, status.Stderr
@@ -553,7 +553,7 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 	// A renamed agent carries previous_name, and only a renamed one does.
 	other.Fake.Rename("otheragent-v2")
 	harness.Eventually(t, harness.EventTimeout, "the JSON document to name other's previous name", func() (bool, string) {
-		res := syscontainer.RunAs(t, "root", nil, "service", "status", "--json")
+		res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status", "--json")
 		if res.ExitCode != 0 {
 			return false, fmt.Sprintf("status --json exited %d: %s", res.ExitCode, res.Stderr)
 		}
@@ -620,7 +620,7 @@ func TestREQBrokerConfig009_AuditNeedsReadPermissionOnSystemBroker(t *testing.T)
 		return ok, fmt.Sprintf("%d records", len(events))
 	})
 
-	denied := syscontainer.RunAs(t, "other", nil, "service", "audit")
+	denied := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "audit")
 	if denied.ExitCode == 0 {
 		t.Errorf("audit as other without read permission succeeded:\n%s", denied.Stdout)
 	}
@@ -630,13 +630,13 @@ func TestREQBrokerConfig009_AuditNeedsReadPermissionOnSystemBroker(t *testing.T)
 
 	permGrantAdmins(t, "0640")
 
-	res := syscontainer.RunAs(t, "adminmember", nil, "service", "audit")
+	res := syscontainer.RunAsProgram(t, "adminmember", nil, brokerProgram, "audit")
 	if res.ExitCode != 0 {
-		t.Fatalf("peers service audit as adminmember exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		t.Fatalf("peers-broker audit as adminmember exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	lines := permNonEmptyLines(res.Stdout)
 	if len(lines) != len(events) {
-		t.Fatalf("peers service audit printed %d lines for %d audit records:\n%s", len(lines), len(events), res.Stdout)
+		t.Fatalf("peers-broker audit printed %d lines for %d audit records:\n%s", len(lines), len(events), res.Stdout)
 	}
 	for i, event := range events {
 		if name := permAuditKindName(event.GetEvent()); !strings.Contains(lines[i], name) {
@@ -644,7 +644,7 @@ func TestREQBrokerConfig009_AuditNeedsReadPermissionOnSystemBroker(t *testing.T)
 		}
 	}
 
-	peerDenied := syscontainer.RunAs(t, "peer", nil, "service", "audit")
+	peerDenied := syscontainer.RunAsProgram(t, "peer", nil, brokerProgram, "audit")
 	if peerDenied.ExitCode == 0 {
 		t.Errorf("audit as peer without read permission succeeded:\n%s", peerDenied.Stdout)
 	}

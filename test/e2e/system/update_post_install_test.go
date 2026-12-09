@@ -98,7 +98,7 @@ func TestREQUpdate009_UpdateRewritesServiceUnitInNewFormat(t *testing.T) {
 	if !strings.Contains(afterUnit, postUpdateNextUnitMarker) {
 		t.Fatalf("the unit was not rewritten in the next version's format:\n%s", afterUnit)
 	}
-	if want := "ExecStart=" + selfUpdateBinary + " service run --allow-degraded"; !strings.Contains(afterUnit, want) {
+	if want := "ExecStart=" + releaseBroker + " run --allow-degraded"; !strings.Contains(afterUnit, want) {
 		t.Fatalf("the rewritten unit does not contain %q:\n%s", want, afterUnit)
 	}
 	if got := postUpdateReadFile(t, postUpdateDropInPath); got != beforeDropIn {
@@ -234,11 +234,11 @@ func postUpdateBuildNextVersion(t *testing.T) string {
 		t.Fatalf("reading %s: %v", unitsPath, err)
 	}
 
-	header := "[Service]\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\n"
+	header := "[Service]\nType=simple\nExecStart=%s run --allow-degraded\nRestart=always\nRestartSec=5\n"
 	modified := string(data)
 	for _, umask := range []string{"0022", "0077"} {
 		original := header + "UMask=" + umask
-		replacement := "[Service]\nEnvironment=\"" + postUpdateNextUnitEnv + "\"\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=" + umask
+		replacement := "[Service]\nEnvironment=\"" + postUpdateNextUnitEnv + "\"\nType=simple\nExecStart=%s run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=" + umask
 		if got := strings.Count(modified, original); got != 1 {
 			t.Fatalf("%s has %d matches of the units with UMask=%s, want exactly 1; the next-version build cannot change the unit format", unitsPath, got, umask)
 		}

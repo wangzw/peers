@@ -283,9 +283,9 @@ func aaStatus(t *testing.T, account string, system bool) syscontainer.Result {
 	if system {
 		runAs = "root"
 	}
-	result := syscontainer.RunAs(t, runAs, nil, "service", "status")
+	result := syscontainer.RunAsProgram(t, runAs, nil, brokerProgram, "status")
 	if result.ExitCode != 0 {
-		t.Fatalf("peers service status as %s: exit %d\n%s\n%s", runAs, result.ExitCode, result.Stdout, result.Stderr)
+		t.Fatalf("peers-broker status as %s: exit %d\n%s\n%s", runAs, result.ExitCode, result.Stdout, result.Stderr)
 	}
 	return result
 }

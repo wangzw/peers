@@ -58,13 +58,13 @@ func TestREQBrokerConfig130_InstallWithoutServiceManager(t *testing.T) {
 		if !strings.Contains(first.Stdout, reason) {
 			t.Errorf("stdout does not contain %q:\n%s", reason, first.Stdout)
 		}
-		if want := installUserPrefix + " service run"; installSummaryStart(t, first.Stdout) != want {
+		if want := filepath.Join(filepath.Dir(installUserPrefix), brokerProgram) + " run"; installSummaryStart(t, first.Stdout) != want {
 			t.Errorf("start line = %q, want %q", installSummaryStart(t, first.Stdout), want)
 		}
 		if _, err := os.Stat(installUserUnitPath); !os.IsNotExist(err) {
 			t.Errorf("a user unit file exists at %s: %v", installUserUnitPath, err)
 		}
-		if procs := syscontainer.Pids("peers", "service", "run"); len(procs) != 0 {
+		if procs := syscontainer.Pids(brokerProgram, "run"); len(procs) != 0 {
 			t.Errorf("a Broker runs after the install: %v", procs)
 		}
 		assertInstallVersion(t, installAccount, installUserEnv(), installUserPrefix)
@@ -121,12 +121,12 @@ func TestREQBrokerConfig130_InstallWithoutServiceManager(t *testing.T) {
 
 		start := installSummaryStart(t, first.Stdout)
 		fields := strings.Fields(start)
-		if len(fields) != 3 || fields[1] != "service" || fields[2] != "run" {
-			t.Fatalf("start command = %q, want \"<binary> service run\"", start)
+		if len(fields) != 2 || fields[1] != "run" {
+			t.Fatalf("start command = %q, want \"<binary> run\"", start)
 		}
 		broker := syscontainer.StartUserBrokerPath(t, fields[0], installAccount, installUserEnv())
-		harness.Eventually(t, 10*time.Second, "peers service status to report the Broker running", func() (bool, string) {
-			res := runWithEnv(t, installAccount, installUserEnv(), installUserPrefix, "service", "status")
+		harness.Eventually(t, 10*time.Second, "peers-broker status to report the Broker running", func() (bool, string) {
+			res := runWithEnv(t, installAccount, installUserEnv(), filepath.Join(filepath.Dir(installUserPrefix), brokerProgram), "status")
 			return res.ExitCode == 0 && strings.Contains(res.Stdout, "Broker service, user level"),
 				fmt.Sprintf("status exit %d: %s", res.ExitCode, strings.TrimSpace(res.Stdout+res.Stderr))
 		})

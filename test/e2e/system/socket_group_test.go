@@ -66,7 +66,7 @@ func TestREQBrokerConfig027_GroupRestrictsUse(t *testing.T) {
 		if !isError {
 			return false, "list_agents succeeded without a Broker"
 		}
-		for _, want := range []string{"no Broker is available", "peers service install", "peers service run"} {
+		for _, want := range []string{"no Broker is available", "peers-broker install", "peers-broker run"} {
 			if !strings.Contains(text, want) {
 				return false, text
 			}
@@ -92,14 +92,14 @@ func TestREQBrokerConfig027_GroupRestrictsUse(t *testing.T) {
 	}
 
 	syscontainer.WaitFor(t, "the system Broker to list peer's agent", func() bool {
-		res := syscontainer.RunAs(t, "root", nil, "service", "status")
+		res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status")
 		return res.ExitCode == 0 && strings.Contains(res.Stdout, "alpha@")
 	})
 
 	// Registration has just completed, so one second is ample for a leaked
 	// registration to appear.
 	harness.Consistently(t, time.Second, "the system Broker never lists other's agent", func() (bool, string) {
-		res := syscontainer.RunAs(t, "root", nil, "service", "status")
+		res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status")
 		if res.ExitCode != 0 {
 			return false, "status failed: " + res.Stderr
 		}
@@ -145,8 +145,8 @@ func TestSystemSocketGroupReappliedOnReload(t *testing.T) {
 	})
 
 	sgAssertNotPermitted(t, "other", sgSocketPath)
-	if res := syscontainer.RunAs(t, "peer",
-		[]string{"PEERS_TEST_SOCKET=" + sgSocketPath}, "service", "status"); res.ExitCode != 0 {
+	if res := syscontainer.RunAsProgram(t, "peer",
+		[]string{"PEERS_TEST_SOCKET=" + sgSocketPath}, brokerProgram, "status"); res.ExitCode != 0 {
 		t.Errorf("status as peer through the reloaded system socket: exit %d\n%s", res.ExitCode, res.Stderr)
 	}
 }
@@ -163,7 +163,7 @@ func TestSystemSocketGroupUnknownRejected(t *testing.T) {
 	// Broker at a time.
 	sgWriteSystemConfig(t, "broker:\n  local_socket_group: no-such-group\n")
 	res := sgRun(t, 5*time.Second,
-		syscontainer.Command("root", nil, sgBinary, "service", "run"))
+		syscontainer.CommandProgram("root", nil, sgBinary, brokerProgram, "run"))
 	if res.ExitCode == 0 {
 		t.Fatalf("the system Broker started with an unknown broker.local_socket_group; stdout:\n%s", res.Stdout)
 	}
@@ -234,7 +234,7 @@ func TestREQBrokerConfig027_DeniedSystemSocketReportsNoPermission(t *testing.T) 
 
 	// other is not in peers-users, has no user Broker and names no test socket,
 	// so selection reaches the system socket and the connect is refused.
-	res := syscontainer.RunAs(t, "other", nil, "service", "status")
+	res := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "status")
 	if res.ExitCode != 1 {
 		t.Fatalf("status as other: exit %d, want 1\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
@@ -271,7 +271,7 @@ func TestREQBrokerConfig027_DeniedSystemSocketReportsNoPermission(t *testing.T) 
 // failure alone would not prove the group check produced it.
 func sgAssertNotPermitted(t *testing.T, account, path string) {
 	t.Helper()
-	res := syscontainer.RunAs(t, account, []string{"PEERS_TEST_SOCKET=" + path}, "service", "status")
+	res := syscontainer.RunAsProgram(t, account, []string{"PEERS_TEST_SOCKET=" + path}, brokerProgram, "status")
 	if res.ExitCode == 0 {
 		t.Errorf("status as %s through the system socket succeeded; stdout:\n%s", account, res.Stdout)
 		return
@@ -370,7 +370,7 @@ func sgWaitConnected(t *testing.T, session *syscontainer.Session) {
 }
 
 func sgHasUserBroker(uid uint32) bool {
-	for _, proc := range syscontainer.Pids("peers", "service", "run") {
+	for _, proc := range syscontainer.Pids(brokerProgram, "run") {
 		if proc.UID == uid {
 			return true
 		}

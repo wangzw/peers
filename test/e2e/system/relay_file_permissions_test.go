@@ -23,11 +23,11 @@ func TestRelayUsersFileReplacedSystemLevel(t *testing.T) {
 
 	// The Broker service creates the admin group the last check needs.
 	writeSystemListenConfig(t, relayControlSystemListen)
-	mustRun(t, "root", nil, syscontainer.PeersBinary(), "service", "install")
+	mustRun(t, "root", nil, releaseBroker, "install")
 	configureRelayV2(t, "root", relayInstallDefaultAddress)
-	installed := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
+	installed := runWithEnv(t, "root", nil, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as root: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as root: exit %d\nstdout: %s\nstderr: %s",
 			installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	waitRelayRunning(t, "root", relayInstallVersion(t, "root", nil))
@@ -73,9 +73,9 @@ func TestRelayFilePermissionsSystemLevel(t *testing.T) {
 	}
 
 	configureRelayV2(t, "root", relayInstallDefaultAddress)
-	installed := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
+	installed := runWithEnv(t, "root", nil, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as root: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as root: exit %d\nstdout: %s\nstderr: %s",
 			installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	version := relayInstallVersion(t, "root", nil)
@@ -85,7 +85,7 @@ func TestRelayFilePermissionsSystemLevel(t *testing.T) {
 	_, relayGID := accountIDs(t, "peers-relay")
 	restartExpectingFailure := func(t *testing.T, want ...string) {
 		t.Helper()
-		res := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "restart", "--relay")
+		res := runWithEnv(t, "root", nil, releaseRelay, "restart")
 		if res.ExitCode == 0 {
 			t.Fatalf("the relay restarted although its files were refused")
 		}

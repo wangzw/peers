@@ -22,13 +22,17 @@ const (
 	systemConfigPath = "/etc/peers/config.yaml"
 	systemSocket     = "/run/peers/broker.sock"
 	releaseBinary    = "/usr/local/bin/peers"
+	releaseBroker    = "/usr/local/bin/peers-broker"
+	releaseRelay     = "/usr/local/bin/peers-relay"
+	brokerProgram    = "peers-broker"
+	relayProgram     = "peers-relay"
 	systemAdminGroup = "peers"
 )
 
 // systemBrokerProcs returns the running system Broker processes. A user Broker
 // runs the same command without a level flag, so only uid 0 counts.
 func systemBrokerProcs() []syscontainer.ProcInfo {
-	procs := syscontainer.Pids("peers", "service", "run")
+	procs := syscontainer.Pids(brokerProgram, "run")
 	system := procs[:0]
 	for _, proc := range procs {
 		if proc.UID == 0 {
@@ -51,7 +55,7 @@ func TestServiceInstall(t *testing.T) {
 	// configuration is kept" leaves a rewritten file that a later template
 	// subtest would fail on.
 	t.Run("root without a level flag installs the system installation", func(t *testing.T) {
-		res := runCommandAs(t, "root", releaseBinary, "service", "install")
+		res := runCommandAs(t, "root", releaseBroker, "install")
 		if res.ExitCode != 0 {
 			t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, res.Stdout, res.Stderr)
@@ -60,7 +64,7 @@ func TestServiceInstall(t *testing.T) {
 			t.Errorf("summary does not report the system installation:\n%s", res.Stdout)
 		}
 		if content := readFile(t, systemUnitPath); !strings.Contains(content,
-			"ExecStart="+releaseBinary+" service run --allow-degraded") {
+			"ExecStart="+releaseBroker+" run --allow-degraded") {
 			t.Errorf("the installed unit is not the system one:\n%s", content)
 		}
 	})
@@ -70,7 +74,7 @@ func TestServiceInstall(t *testing.T) {
 
 		content := readFile(t, systemUnitPath)
 		for _, want := range []string{
-			"ExecStart=" + releaseBinary + " service run --allow-degraded",
+			"ExecStart=" + releaseBroker + " run --allow-degraded",
 			"Restart=always",
 			"RestartSec=5",
 			"NoNewPrivileges=yes",
@@ -172,7 +176,7 @@ func TestServiceInstall(t *testing.T) {
 		dst := filepath.Join(t.TempDir(), "peers")
 		copyBinary(t, dst)
 
-		res := runCommandAs(t, "root", dst, "service", "install")
+		res := runCommandProgram(t, syscontainer.CommandProgram("root", nil, dst, brokerProgram, "install"))
 		if res.ExitCode == 0 {
 			t.Fatalf("service install accepted a binary under %s", os.TempDir())
 		}
@@ -197,12 +201,12 @@ func TestServiceInstall(t *testing.T) {
 		}
 		t.Cleanup(func() { removeSystemService(t) })
 
-		res := runCommandAs(t, "root", dst, "service", "install")
+		res := runCommandProgram(t, syscontainer.CommandProgram("root", nil, dst, brokerProgram, "install"))
 		if res.ExitCode != 0 {
 			t.Fatalf("service install refused a binary another account owns: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		if content := readFile(t, systemUnitPath); !strings.Contains(content, "ExecStart="+dst+" service run") {
+		if content := readFile(t, systemUnitPath); !strings.Contains(content, "ExecStart="+filepath.Join(dir, "peers-broker")+" run --allow-degraded") {
 			t.Errorf("the installed unit does not name the binary:\n%s", content)
 		}
 	})
@@ -216,18 +220,19 @@ func TestServiceInstall(t *testing.T) {
 		}
 		t.Cleanup(func() { removeSystemService(t) })
 
-		res := runCommandAs(t, "root", dst, "service", "install")
+		res := runCommandProgram(t, syscontainer.CommandProgram("root", nil, dst, brokerProgram, "install"))
 		if res.ExitCode != 0 {
 			t.Fatalf("service install refused a group-writable binary: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		if content := readFile(t, systemUnitPath); !strings.Contains(content, "ExecStart="+dst+" service run") {
+		if content := readFile(t, systemUnitPath); !strings.Contains(content, "ExecStart="+filepath.Join(dir, "peers-broker")+" run --allow-degraded") {
 			t.Errorf("the installed unit does not name the binary:\n%s", content)
 		}
 	})
 }
 
-// TestServiceUnitsVerify checks that the product's user-unit install leaves
+// TestServiceUnitsVerify checks that the product's user-unit install writes a
+// definition that starts the Broker through the program-name link and leaves
 // systemd recording the unit as enabled and accepting it.
 func TestServiceUnitsVerify(t *testing.T) {
 	if !syscontainer.InContainer() {
@@ -244,14 +249,27 @@ func TestServiceUnitsVerify(t *testing.T) {
 
 	waitUserManager(t, peerUID)
 
-	install := runWithEnv(t, "peer", userEnv, "peers", "service", "install")
+	install := runWithEnv(t, "peer", userEnv, releaseBroker, "install")
 	if install.ExitCode != 0 {
-		t.Fatalf("peers service install as peer: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker install as peer: exit %d\nstdout: %s\nstderr: %s",
 			install.ExitCode, strings.TrimSpace(install.Stdout), strings.TrimSpace(install.Stderr))
 	}
 
 	assertUserUnitEnabled(t, userEnv)
 	assertUserUnitVerifies(t, userEnv)
+
+	unit := readFile(t, userUnitPath(t))
+	if want := "ExecStart=" + releaseBroker + " run --allow-degraded"; !strings.Contains(unit, want) {
+		t.Errorf("the user-level Broker definition does not start through the link, want %q in:\n%s", want, unit)
+	}
+
+	// Start the installed service through the link and wait until the user Broker
+	// answers with this build's version, so a definition that cannot start fails.
+	if res := runWithEnv(t, "peer", userEnv, releaseBroker, "start"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker start as peer: exit %d\nstdout: %s\nstderr: %s",
+			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+	selfUpdateWaitUserBrokerVersion(t, "peer", relayInstallVersion(t, "peer", userEnv))
 }
 
 // TestSystemServiceUninstall checks that service remove stops the
@@ -277,7 +295,7 @@ func TestSystemServiceUninstall(t *testing.T) {
 		t.Fatalf("chown %s: %v", systemConfigPath, err)
 	}
 
-	install := syscontainer.RunAs(t, "root", nil, "service", "install")
+	install := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "install")
 	if install.ExitCode != 0 {
 		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s",
 			install.ExitCode, strings.TrimSpace(install.Stdout), strings.TrimSpace(install.Stderr))
@@ -287,7 +305,7 @@ func TestSystemServiceUninstall(t *testing.T) {
 		return err == nil
 	})
 
-	res := syscontainer.RunAs(t, "root", nil, "service", "remove")
+	res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "remove")
 	if res.ExitCode != 0 {
 		t.Fatalf("service remove: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -307,7 +325,7 @@ func TestSystemServiceUninstall(t *testing.T) {
 		t.Errorf("configuration after uninstall = %q, want %q", got, configYAML)
 	}
 
-	again := syscontainer.RunAs(t, "root", nil, "service", "remove")
+	again := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "remove")
 	if again.ExitCode != 0 {
 		t.Fatalf("second service remove: exit %d\nstdout: %s\nstderr: %s",
 			again.ExitCode, strings.TrimSpace(again.Stdout), strings.TrimSpace(again.Stderr))
@@ -332,7 +350,7 @@ func TestSystemServiceUninstallAfterUnitFileRemoved(t *testing.T) {
 		_ = os.Remove(systemUnitPath)
 	})
 
-	install := syscontainer.RunAs(t, "root", nil, "service", "install")
+	install := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "install")
 	if install.ExitCode != 0 {
 		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s",
 			install.ExitCode, strings.TrimSpace(install.Stdout), strings.TrimSpace(install.Stderr))
@@ -361,7 +379,7 @@ func TestSystemServiceUninstallAfterUnitFileRemoved(t *testing.T) {
 		t.Fatal("system Broker is not running after the unit file was removed; uninstall would have nothing to stop")
 	}
 
-	res := syscontainer.RunAs(t, "root", nil, "service", "remove")
+	res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "remove")
 	t.Logf("uninstall: exit=%d stdout=%q stderr=%q", res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	if res.ExitCode != 0 {
 		t.Fatalf("service remove: exit %d\nstdout: %s\nstderr: %s",
@@ -400,7 +418,7 @@ func TestUserServiceUninstall(t *testing.T) {
 
 	waitUserManager(t, peerUID)
 
-	install := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "install")
+	install := runWithEnv(t, "peer", userEnv, releaseBroker, "install")
 	if install.ExitCode != 0 {
 		t.Fatalf("service install as peer: exit %d\nstdout: %s\nstderr: %s",
 			install.ExitCode, strings.TrimSpace(install.Stdout), strings.TrimSpace(install.Stderr))
@@ -410,7 +428,7 @@ func TestUserServiceUninstall(t *testing.T) {
 		return err == nil
 	})
 
-	res := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "remove")
+	res := runWithEnv(t, "peer", userEnv, releaseBroker, "remove")
 	if res.ExitCode != 0 {
 		t.Fatalf("service remove as peer: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -430,7 +448,7 @@ func TestUserServiceUninstall(t *testing.T) {
 		t.Errorf("configuration after uninstall = %q, want %q", got, configYAML)
 	}
 
-	again := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "remove")
+	again := runWithEnv(t, "peer", userEnv, releaseBroker, "remove")
 	if again.ExitCode != 0 {
 		t.Fatalf("second service remove as peer: exit %d\nstdout: %s\nstderr: %s",
 			again.ExitCode, strings.TrimSpace(again.Stdout), strings.TrimSpace(again.Stderr))
@@ -442,9 +460,9 @@ func TestUserServiceUninstall(t *testing.T) {
 
 func installSystemService(t *testing.T) syscontainer.Result {
 	t.Helper()
-	res := syscontainer.RunAs(t, "root", nil, "service", "install")
+	res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "install")
 	if res.ExitCode != 0 {
-		t.Fatalf("peers service install: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker install: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	return res
@@ -453,9 +471,9 @@ func installSystemService(t *testing.T) syscontainer.Result {
 // removeSystemService removes the system service so a later subtest sees none.
 func removeSystemService(t *testing.T) {
 	t.Helper()
-	res := runCommandAs(t, "root", releaseBinary, "service", "remove")
+	res := runCommandAs(t, "root", releaseBroker, "remove")
 	if res.ExitCode != 0 {
-		t.Fatalf("peers service remove: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker remove: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 }
@@ -475,6 +493,27 @@ func runCommandAs(t *testing.T, account, name string, args ...string) syscontain
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
 		t.Fatalf("running %s as %s: %v", name, account, err)
+	}
+	result.ExitCode = exitErr.ExitCode()
+	return result
+}
+
+// runCommandProgram runs a command built by syscontainer.CommandProgram, whose
+// argv[0] names a program other than the executable's base name.
+func runCommandProgram(t *testing.T, cmd *exec.Cmd) syscontainer.Result {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+
+	result := syscontainer.Result{Stdout: stdout.String(), Stderr: stderr.String()}
+	if err == nil {
+		return result
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("running %s: %v", strings.Join(cmd.Args, " "), err)
 	}
 	result.ExitCode = exitErr.ExitCode()
 	return result

@@ -31,7 +31,7 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 		}
 	})
 
-	res := syscontainer.RunAs(t, "root", nil, "service", "install")
+	res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "install")
 	if res.ExitCode != 0 {
 		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -41,9 +41,9 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 		"config:":    systemConfigPath + " (generated)",
 		"run log:":   "journalctl -u peers.service",
 		"audit log:": systemAuditPath,
-		"start:":     "sudo peers service start",
-		"stop:":      "sudo peers service stop",
-		"restart:":   "sudo peers service restart",
+		"start:":     "sudo peers-broker start",
+		"stop:":      "sudo peers-broker stop",
+		"restart:":   "sudo peers-broker restart",
 		"uninstall:": "sudo peers uninstall",
 	})
 
@@ -57,7 +57,7 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 		}
 	}
 
-	again := syscontainer.RunAs(t, "root", nil, "service", "install")
+	again := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "install")
 	if again.ExitCode != 0 {
 		t.Fatalf("reinstalling service: exit %d\nstdout: %s\nstderr: %s",
 			again.ExitCode, strings.TrimSpace(again.Stdout), strings.TrimSpace(again.Stderr))
@@ -68,13 +68,13 @@ func TestREQBrokerConfig050_SystemServiceInstallPrintsSummary(t *testing.T) {
 
 	t.Run("the printed commands run as printed", func(t *testing.T) {
 		for _, label := range []string{"start:", "stop:", "restart:", "uninstall:"} {
-			args := printedCommandArgs(t, summaryValue(t, again.Stdout, label))
+			prog, args := printedCommandArgs(t, summaryValue(t, again.Stdout, label))
 			// The summary prints "peers uninstall" for a person at a terminal;
 			// the test passes --yes to skip the question.
 			if label == "uninstall:" {
 				args = append(args, "--yes")
 			}
-			res := syscontainer.RunAs(t, "root", nil, args...)
+			res := syscontainer.RunAsProgram(t, "root", nil, prog, args...)
 			if res.ExitCode != 0 {
 				t.Fatalf("%s command from the summary: exit %d\nstdout: %s\nstderr: %s",
 					strings.TrimSuffix(label, ":"), res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -104,10 +104,10 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 
 	waitUserManager(t, peerUID)
 	t.Cleanup(func() {
-		_ = runWithEnv(t, "peer", userEnv, releaseBinary, "service", "remove")
+		_ = runWithEnv(t, "peer", userEnv, releaseBroker, "remove")
 	})
 
-	res := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "install")
+	res := runWithEnv(t, "peer", userEnv, releaseBroker, "install")
 	if res.ExitCode != 0 {
 		t.Fatalf("service install as peer: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -117,9 +117,9 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 		"config:":    configPath + " (generated)",
 		"run log:":   "journalctl --user -u peers.service",
 		"audit log:": auditPath,
-		"start:":     "peers service start",
-		"stop:":      "peers service stop",
-		"restart:":   "peers service restart",
+		"start:":     "peers-broker start",
+		"stop:":      "peers-broker stop",
+		"restart:":   "peers-broker restart",
 		"uninstall:": "peers uninstall",
 	})
 
@@ -133,7 +133,7 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 		}
 	}
 
-	again := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "install")
+	again := runWithEnv(t, "peer", userEnv, releaseBroker, "install")
 	if again.ExitCode != 0 {
 		t.Fatalf("reinstalling the user service: exit %d\nstdout: %s\nstderr: %s",
 			again.ExitCode, strings.TrimSpace(again.Stdout), strings.TrimSpace(again.Stderr))
@@ -144,13 +144,17 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 
 	t.Run("the printed commands run as printed", func(t *testing.T) {
 		for _, label := range []string{"start:", "stop:", "restart:", "uninstall:"} {
-			args := printedCommandArgs(t, summaryValue(t, again.Stdout, label))
+			prog, args := printedCommandArgs(t, summaryValue(t, again.Stdout, label))
 			// The summary prints "peers uninstall" for a person at a terminal;
 			// the test passes --yes to skip the question.
 			if label == "uninstall:" {
 				args = append(args, "--yes")
 			}
-			res := runWithEnv(t, "peer", userEnv, "peers", args...)
+			exe := releaseBinary
+			if prog == brokerProgram {
+				exe = releaseBroker
+			}
+			res := runWithEnv(t, "peer", userEnv, exe, args...)
 			if res.ExitCode != 0 {
 				t.Fatalf("%s command from the summary: exit %d\nstdout: %s\nstderr: %s",
 					strings.TrimSuffix(label, ":"), res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -189,7 +193,7 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 		t.Fatalf("replacing %s with a directory: %v", systemAuditPath, err)
 	}
 
-	res := syscontainer.RunAs(t, "root", nil, "service", "install")
+	res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "install")
 	if res.ExitCode != 3 {
 		t.Fatalf("reinstalling with an unusable audit log: exit %d, want 3\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -207,7 +211,7 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 		t.Errorf("the binary %s is missing after the degraded reinstall: %v", releaseBinary, err)
 	}
 
-	if want, got := "The Broker is running degraded; run sudo peers service status to see why and how to fix it.\n", res.Stderr; got != want {
+	if want, got := "The Broker is running degraded; run sudo peers-broker status to see why and how to fix it.\n", res.Stderr; got != want {
 		t.Errorf("install stderr = %q, want %q", got, want)
 	}
 
@@ -216,14 +220,14 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 		t.Errorf("systemctl is-active peers.service = %q after the degraded reinstall, want %q\nstderr: %s",
 			state, "active", strings.TrimSpace(active.Stderr))
 	}
-	status := syscontainer.RunAs(t, "root", nil, "service", "status")
+	status := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status")
 	if status.ExitCode == 0 {
-		t.Errorf("peers service status exited 0 for a diagnostics-only Broker\nstdout: %s\nstderr: %s",
+		t.Errorf("peers-broker status exited 0 for a diagnostics-only Broker\nstdout: %s\nstderr: %s",
 			strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 	}
-	for _, want := range []string{"degraded (diagnostics only)", "audit", systemAuditPath, "peers service restart"} {
+	for _, want := range []string{"degraded (diagnostics only)", "audit", systemAuditPath, "peers-broker restart"} {
 		if combined := status.Stdout + status.Stderr; !strings.Contains(combined, want) {
-			t.Errorf("peers service status output = %q, want it to contain %q", combined, want)
+			t.Errorf("peers-broker status output = %q, want it to contain %q", combined, want)
 		}
 	}
 }
@@ -272,19 +276,20 @@ func assertInstallSummary(t *testing.T, stdout, level, start string, requireFirs
 	}
 }
 
-// printedCommandArgs splits a summary command into the arguments after its binary,
-// dropping the sudo prefix because callers run the command as root.
-func printedCommandArgs(t *testing.T, command string) []string {
+// printedCommandArgs splits a summary command into the program it names and the
+// arguments after it, dropping the sudo prefix because callers run the command
+// as root.
+func printedCommandArgs(t *testing.T, command string) (string, []string) {
 	t.Helper()
 
 	words := strings.Fields(command)
 	if len(words) > 0 && words[0] == "sudo" {
 		words = words[1:]
 	}
-	if len(words) == 0 || words[0] != "peers" {
-		t.Fatalf("summary command = %q, want it to name peers", command)
+	if len(words) == 0 || (words[0] != "peers" && words[0] != brokerProgram && words[0] != relayProgram) {
+		t.Fatalf("summary command = %q, want it to name a peers program", command)
 	}
-	return words[1:]
+	return words[0], words[1:]
 }
 
 func summaryValue(t *testing.T, output, label string) string {

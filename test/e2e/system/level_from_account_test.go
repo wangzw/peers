@@ -30,7 +30,7 @@ const (
 	levelTestUserAccount  = "peer"
 
 	// levelTestCommandBound bounds one peers invocation, so a build that still
-	// accepts a level flag cannot leave "service run" running forever.
+	// accepts a level flag cannot leave a service run running forever.
 	levelTestCommandBound = 60 * time.Second
 )
 
@@ -65,14 +65,14 @@ func TestLevelFromAccount(t *testing.T) {
 		systemUnit := levelTestRead(t, levelTestSystemUnit)
 
 		for _, command := range []string{"start", "stop", "restart", "remove"} {
-			res := levelTestPeers(t, levelTestUserAccount, nil, "service", command)
+			res := levelTestBroker(t, levelTestUserAccount, nil, command)
 			if res.ExitCode != 1 {
 				t.Errorf("service %s as %s: exit %d, want 1\nstdout: %s\nstderr: %s",
 					command, levelTestUserAccount, res.ExitCode,
 					strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 				continue
 			}
-			for _, want := range []string{"installed at the system level", "sudo peers service " + command} {
+			for _, want := range []string{"installed at the system level", "sudo peers-broker " + command} {
 				if !strings.Contains(res.Stderr, want) {
 					t.Errorf("service %s stderr = %q, want it to contain %q",
 						command, strings.TrimSpace(res.Stderr), want)
@@ -105,7 +105,7 @@ func TestLevelFromAccount(t *testing.T) {
 			if res.ExitCode != 0 {
 				t.Fatalf("%s systemctl show: exit %d\nstderr: %s", level, res.ExitCode, strings.TrimSpace(res.Stderr))
 			}
-			if !strings.Contains(res.Stdout, "service run --allow-degraded") {
+			if !strings.Contains(res.Stdout, releaseBroker+" run --allow-degraded") {
 				t.Errorf("the %s ExecStart does not start the Broker without a level:\n%s", level, res.Stdout)
 			}
 			for _, flag := range []string{"--system", "--user"} {
@@ -135,15 +135,15 @@ func TestLevelFromAccount(t *testing.T) {
 		}
 		t.Cleanup(func() {
 			_ = os.RemoveAll(levelTestSystemAudit)
-			_ = levelTestPeers(t, "root", nil, "service", "restart")
+			_ = levelTestBroker(t, "root", nil, "restart")
 		})
 
-		res := levelTestPeers(t, "root", nil, "service", "install")
+		res := levelTestBroker(t, "root", nil, "install")
 		levelTestRequireDegraded(t, res, "install")
 		if !strings.Contains(res.Stdout, "installed (system level, starts at boot)") {
 			t.Errorf("install stdout does not name the system installation:\n%s", res.Stdout)
 		}
-		status := levelTestPeers(t, "root", nil, "service", "status")
+		status := levelTestBroker(t, "root", nil, "status")
 		for _, want := range []string{"degraded", "Fix:", "audit"} {
 			if !strings.Contains(status.Stdout+status.Stderr, want) {
 				t.Errorf("service status output does not contain %q:\nstdout: %s\nstderr: %s",
@@ -155,13 +155,13 @@ func TestLevelFromAccount(t *testing.T) {
 		if err := os.RemoveAll(levelTestSystemAudit); err != nil {
 			t.Fatalf("removing %s: %v", levelTestSystemAudit, err)
 		}
-		if restart := levelTestPeers(t, "root", nil, "service", "restart"); restart.ExitCode != 0 {
+		if restart := levelTestBroker(t, "root", nil, "restart"); restart.ExitCode != 0 {
 			t.Fatalf("service restart after restoring the audit log: exit %d\nstderr: %s",
 				restart.ExitCode, strings.TrimSpace(restart.Stderr))
 		}
 
 		// Setup of REQ-broker-config-102: stop the service and occupy its port.
-		if stop := levelTestPeers(t, "root", nil, "service", "stop"); stop.ExitCode != 0 {
+		if stop := levelTestBroker(t, "root", nil, "stop"); stop.ExitCode != 0 {
 			t.Fatalf("service stop before taking the port: exit %d\nstderr: %s",
 				stop.ExitCode, strings.TrimSpace(stop.Stderr))
 		}
@@ -175,14 +175,14 @@ func TestLevelFromAccount(t *testing.T) {
 		}
 		t.Cleanup(func() {
 			_ = listener.Close()
-			_ = levelTestPeers(t, "root", nil, "service", "restart")
+			_ = levelTestBroker(t, "root", nil, "restart")
 		})
 
-		start := levelTestPeers(t, "root", nil, "service", "start")
+		start := levelTestBroker(t, "root", nil, "start")
 		levelTestRequireDegraded(t, start, "start")
-		restart := levelTestPeers(t, "root", nil, "service", "restart")
+		restart := levelTestBroker(t, "root", nil, "restart")
 		levelTestRequireDegraded(t, restart, "restart")
-		status = levelTestPeers(t, "root", nil, "service", "status")
+		status = levelTestBroker(t, "root", nil, "status")
 		for _, want := range []string{"Broker: degraded (local only):", "Fix:"} {
 			if !strings.Contains(status.Stdout+status.Stderr, want) {
 				t.Errorf("service status output does not contain %q:\nstdout: %s\nstderr: %s",
@@ -194,7 +194,7 @@ func TestLevelFromAccount(t *testing.T) {
 	t.Run("REQ-broker-config-107", func(t *testing.T) {
 		// Installed at the user level: the removal lines must match.
 		levelTestInstallUser(t, userEnv)
-		removed := levelTestPeers(t, levelTestUserAccount, userEnv, "service", "remove")
+		removed := levelTestBroker(t, levelTestUserAccount, userEnv, "remove")
 		if removed.ExitCode != 0 {
 			t.Fatalf("service remove as %s: exit %d\nstderr: %s",
 				levelTestUserAccount, removed.ExitCode, strings.TrimSpace(removed.Stderr))
@@ -209,14 +209,14 @@ func TestLevelFromAccount(t *testing.T) {
 
 		// Nothing installed at the user level. The system service must go too,
 		// or service remove refuses with the system-level hint (REQ-101).
-		if res := levelTestPeers(t, "root", nil, "service", "remove"); res.ExitCode != 0 {
+		if res := levelTestBroker(t, "root", nil, "remove"); res.ExitCode != 0 {
 			t.Fatalf("service remove as root: exit %d\nstderr: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 		}
 		t.Cleanup(func() {
-			_ = levelTestPeers(t, "root", nil, "service", "install")
+			_ = levelTestBroker(t, "root", nil, "install")
 		})
 
-		nothing := levelTestPeers(t, levelTestUserAccount, userEnv, "service", "remove")
+		nothing := levelTestBroker(t, levelTestUserAccount, userEnv, "remove")
 		nothingLine := levelTestRemovalLine(t, nothing.Stdout)
 		levelTestPlantUserInstallation(t)
 		uninstalledNothing := levelTestRun(t, levelTestUserAccount, userEnv,
@@ -247,7 +247,7 @@ func TestLevelFromAccount(t *testing.T) {
 			}
 			for _, command := range levelTestServiceCommands {
 				for _, flag := range []string{"--system", "--user"} {
-					res := levelTestPeers(t, account, env, "service", command, flag)
+					res := levelTestBroker(t, account, env, command, flag)
 					if res.ExitCode != 2 {
 						t.Errorf("service %s %s as %s: exit %d, want 2\nstdout: %s\nstderr: %s",
 							command, flag, account, res.ExitCode,
@@ -263,12 +263,22 @@ func TestLevelFromAccount(t *testing.T) {
 			}
 		}
 
-		help := [][]string{{"--help"}, {"service", "--help"}, {"mcp", "--help"}}
+		clientHelp := [][]string{{"--help"}, {"mcp", "--help"}}
+		brokerHelp := [][]string{{"--help"}}
 		for _, command := range levelTestServiceCommands {
-			help = append(help, []string{"service", command, "--help"})
+			brokerHelp = append(brokerHelp, []string{command, "--help"})
 		}
-		for _, args := range help {
+		for _, args := range clientHelp {
 			res := levelTestPeers(t, levelTestUserAccount, userEnv, args...)
+			for _, flag := range []string{"--system", "--user"} {
+				if strings.Contains(res.Stdout+res.Stderr, flag) {
+					t.Errorf("help of %s lists %s:\nstdout: %s\nstderr: %s",
+						strings.Join(args, " "), flag, res.Stdout, res.Stderr)
+				}
+			}
+		}
+		for _, args := range brokerHelp {
+			res := levelTestBroker(t, levelTestUserAccount, userEnv, args...)
 			for _, flag := range []string{"--system", "--user"} {
 				if strings.Contains(res.Stdout+res.Stderr, flag) {
 					t.Errorf("help of %s lists %s:\nstdout: %s\nstderr: %s",
@@ -341,7 +351,7 @@ func TestLevelFromAccount(t *testing.T) {
 			{"restart", "The user-level Broker service has restarted.\n"},
 			{"remove", "Removed the user-level Broker service (peers.service).\n"},
 		} {
-			res := levelTestPeers(t, levelTestUserAccount, userEnv, "service", step.command)
+			res := levelTestBroker(t, levelTestUserAccount, userEnv, step.command)
 			if res.ExitCode != 0 {
 				t.Errorf("service %s as %s: exit %d\nstdout: %s\nstderr: %s",
 					step.command, levelTestUserAccount, res.ExitCode,
@@ -372,7 +382,7 @@ func TestLevelFromAccount(t *testing.T) {
 			{"restart", "The system-level Broker service has restarted.\n"},
 			{"remove", "Removed the system-level Broker service (peers.service).\n"},
 		} {
-			res := levelTestPeers(t, "root", nil, "service", step.command)
+			res := levelTestBroker(t, "root", nil, step.command)
 			if res.ExitCode != 0 {
 				t.Errorf("service %s as root: exit %d\nstdout: %s\nstderr: %s",
 					step.command, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -400,7 +410,7 @@ func levelTestRequireDegraded(t *testing.T, res syscontainer.Result, command str
 		t.Fatalf("service %s left a degraded Broker: exit %d, want 3\nstdout: %s\nstderr: %s",
 			command, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
-	want := "The Broker is running degraded; run sudo peers service status to see why and how to fix it."
+	want := "The Broker is running degraded; run sudo peers-broker status to see why and how to fix it."
 	if got := strings.TrimSpace(res.Stderr); got != want {
 		t.Errorf("service %s stderr = %q, want exactly %q", command, got, want)
 	}
@@ -555,12 +565,12 @@ func levelTestUserSocket(t *testing.T) string {
 
 func levelTestInstallSystem(t *testing.T) {
 	t.Helper()
-	levelTestRequire(t, levelTestPeers(t, "root", nil, "service", "install"), "service install as root")
+	levelTestRequire(t, levelTestBroker(t, "root", nil, "install"), "service install as root")
 }
 
 func levelTestInstallUser(t *testing.T, env []string) {
 	t.Helper()
-	levelTestRequire(t, levelTestPeers(t, levelTestUserAccount, env, "service", "install"),
+	levelTestRequire(t, levelTestBroker(t, levelTestUserAccount, env, "install"),
 		"service install as "+levelTestUserAccount)
 }
 
@@ -663,6 +673,44 @@ func levelTestRequire(t *testing.T, res syscontainer.Result, what string) {
 func levelTestPeers(t *testing.T, account string, env []string, args ...string) syscontainer.Result {
 	t.Helper()
 	return levelTestRun(t, account, env, levelTestBinary, args...)
+}
+
+// levelTestBroker runs a peers-broker command as account, with the same bound
+// as levelTestPeers.
+func levelTestBroker(t *testing.T, account string, env []string, args ...string) syscontainer.Result {
+	t.Helper()
+	cmd := syscontainer.CommandProgram(account, env, levelTestBinary, brokerProgram, args...)
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("running peers-broker %s as %s: %v", strings.Join(args, " "), account, err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	var err error
+	select {
+	case err = <-done:
+	case <-time.After(levelTestCommandBound):
+		_ = cmd.Process.Kill()
+		if waitErr := <-done; waitErr == nil {
+			t.Fatalf("peers-broker %s as %s exited as it exceeded %s", strings.Join(args, " "), account, levelTestCommandBound)
+		}
+		t.Fatalf("peers-broker %s as %s did not exit within %s", strings.Join(args, " "), account, levelTestCommandBound)
+	}
+
+	result := syscontainer.Result{Stdout: stdout.String(), Stderr: stderr.String()}
+	if err == nil {
+		return result
+	}
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("running peers-broker %s as %s: %v", strings.Join(args, " "), account, err)
+	}
+	result.ExitCode = exitErr.ExitCode()
+	return result
 }
 
 // levelTestRun runs a command as account and returns its output; a command
