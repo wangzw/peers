@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -328,12 +329,12 @@ func (r *RelayNode) Entry(name, apiKey string, register bool) RelayEntry {
 	return entry
 }
 
-// AddUser creates a relay user with peers relay user add.
+// AddUser creates a relay user with peers-relay user add.
 func (r *RelayNode) AddUser(t testing.TB, user string) {
 	t.Helper()
 	res := r.Command(t, "user", "add", user)
 	if res.ExitCode != 0 {
-		t.Fatalf("harness: node %s: peers relay user add %s: exit code %d: %s%s", r.node, user, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("harness: node %s: peers-relay user add %s: exit code %d: %s%s", r.node, user, res.ExitCode, res.Stdout, res.Stderr)
 	}
 }
 
@@ -350,7 +351,7 @@ func (r *RelayNode) IssueKey(t testing.TB, user string) (key, id string) {
 	t.Helper()
 	res := r.Command(t, "key", "issue", user)
 	if res.ExitCode != 0 {
-		t.Fatalf("harness: node %s: peers relay key issue %s: exit code %d: %s%s", r.node, user, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("harness: node %s: peers-relay key issue %s: exit code %d: %s%s", r.node, user, res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		line = strings.TrimSpace(line)
@@ -363,7 +364,7 @@ func (r *RelayNode) IssueKey(t testing.TB, user string) (key, id string) {
 		}
 	}
 	if key == "" || id == "" {
-		t.Fatalf("harness: node %s: peers relay key issue %s printed no key and id: %q", r.node, user, res.Stdout)
+		t.Fatalf("harness: node %s: peers-relay key issue %s printed no key and id: %q", r.node, user, res.Stdout)
 	}
 	waitKeyAdopted(t, EventTimeout, time.Second, func() RelayProbeResult {
 		return r.cluster.ProbeRelay(t, r.node, RelayProbe{
@@ -424,12 +425,11 @@ func relayKeyAdopted(res RelayProbeResult) (bool, string) {
 	}
 }
 
-// Command runs the node's peers binary with relay <args> on the node as its
-// account.
+// Command runs peers-relay <args> on the node as its account.
 func (r *RelayNode) Command(t testing.TB, args ...string) ExecResult {
 	t.Helper()
 	n := r.cluster.Node(r.node)
-	return n.Exec(t, append([]string{n.binaryPath(), "relay"}, args...), nil)
+	return n.ExecProgram(t, append([]string{n.binaryPath()}, args...), progname.Relay, nil)
 }
 
 // WriteConfig rewrites the relay configuration file: the base keys of the

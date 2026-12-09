@@ -1376,6 +1376,9 @@ type RelayClientFragmentsEndlessRequest struct {
 type ExecRequest struct {
 	// Argv is the command and its arguments.
 	Argv []string `json:"argv"`
+	// Program, when set, is the command's argv[0], so the binary at Argv[0]
+	// runs under a program name; empty keeps Argv[0].
+	Program string `json:"program,omitempty"`
 	// Env adds environment variables to the command.
 	Env map[string]string `json:"env,omitempty"`
 	// TimeoutMS bounds the command; zero uses the agent's default.

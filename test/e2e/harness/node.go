@@ -386,6 +386,7 @@ type backend interface {
 	startChat(t testing.TB, spec ChatSpec) *Chat
 	startTestAdapter(t testing.TB) *TestAdapter
 	exec(t testing.TB, argv []string, env map[string]string) ExecResult
+	execProgram(t testing.TB, argv []string, program string, env map[string]string) ExecResult
 	execWithin(t testing.TB, argv []string, env map[string]string, timeout time.Duration) ExecResult
 	binaryPath() string
 	terminalRun(t testing.TB, spec TerminalRunSpec) TerminalRunResult
@@ -468,6 +469,13 @@ func (n *Node) StartTestAdapter(t testing.TB) *TestAdapter {
 func (n *Node) Exec(t testing.TB, argv []string, env map[string]string) ExecResult {
 	t.Helper()
 	return n.impl.exec(t, argv, env)
+}
+
+// ExecProgram is Exec with the command's argv[0] replaced by program, so the
+// binary at argv[0] runs under a program name.
+func (n *Node) ExecProgram(t testing.TB, argv []string, program string, env map[string]string) ExecResult {
+	t.Helper()
+	return n.impl.execProgram(t, argv, program, env)
 }
 
 // ExecTimeout is Exec with an upper bound on the command. A command that does

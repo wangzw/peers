@@ -4,6 +4,7 @@ package system
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/darwinservice/sysfixture"
 )
@@ -24,7 +26,18 @@ import (
 // helper drops to the account it serves.
 func runAs(t *testing.T, acct sysfixture.Account, name string, args ...string) dsutil.Result {
 	t.Helper()
-	cmd := exec.Command(name, args...)
+	return runCmdAs(t, acct, name, args, exec.Command(name, args...))
+}
+
+// runAsProgram is runAs with name's argv[0] set to prog, so the binary selects
+// prog's command tree without a link.
+func runAsProgram(t *testing.T, acct sysfixture.Account, name, prog string, args ...string) dsutil.Result {
+	t.Helper()
+	return runCmdAs(t, acct, name, args, progname.Command(context.Background(), name, prog, args...))
+}
+
+func runCmdAs(t *testing.T, acct sysfixture.Account, name string, args []string, cmd *exec.Cmd) dsutil.Result {
+	t.Helper()
 	cmd.Env = accountEnv(acct)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{
 		Uid:    uint32(acct.UID),
