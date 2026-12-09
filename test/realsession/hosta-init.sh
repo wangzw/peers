@@ -4,7 +4,7 @@
 # the container IP.
 set -eu
 
-# The container runs as an ordinary account, so `peers service run` starts a
+# The container runs as an ordinary account, so `peers-broker run` starts a
 # user Broker: it reads $HOME/.peers/config.yaml and keeps its runtime
 # directory at /tmp/peers-<uid>, not the system /etc/peers and /run/peers.
 CONFIG_DIR="${HOME:?HOME must be set}/.peers"
@@ -26,7 +26,7 @@ cat >/rs/work/.peers.yaml <<'EOF'
 topics: [rs-probe]
 EOF
 
-peers service run >/rs/broker.log 2>&1 &
+peers-broker run >/rs/broker.log 2>&1 &
 broker_pid=$!
 
 # Wait for the socket: the Broker announces readiness only on standard error,
