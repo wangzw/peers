@@ -28,6 +28,7 @@ This directory records the architecture decisions in force in peers whose reason
 |---|
 | [Make an agent a registration held by an adapter, and deliver through that adapter](adr-agents-as-adapter-registrations.md) |
 | [Register a session as an agent through its MCP adapter, which reads the session's own record](adr-register-through-mcp-server-process.md) |
+| [Register an agent on the first tool call that carries its identity](adr-register-on-first-tool-call.md) |
 | [Derive an agent's identity from the account and a stable identifier string, in one hash with Claude Code's](adr-agent-identity-from-stable-identifier.md) |
 | [Offer a Go SDK by moving the local interface's contract, client and adapter runtime under pkg/](adr-agent-sdk-under-pkg.md) |
 | [Leave an SDK agent's persistence to the program through a store interface](adr-sdk-persistence-by-program.md) |
@@ -40,6 +41,7 @@ This directory records the architecture decisions in force in peers whose reason
 | [Hold each peer as connected, reconnecting or unreachable](adr-peer-reachability-grace.md) |
 | [Count a message as sent once the target's adapter accepts it](adr-inbox-write-is-success.md) |
 | [Write into a Claude Code session from its own MCP adapter, with the child token when present](adr-inbox-write-by-mcp-adapter.md) |
+| [Deliver into a Codex session through the app-server control socket](adr-codex-delivery-through-control-socket.md) |
 | [Do not rate-limit or detect message loops in the Broker](adr-no-broker-rate-limiting.md) |
 | [Reuse A2A's Message structure as the link message body](adr-a2a-message-body.md) |
 | [Refuse peer delivery while the Broker is offline](adr-offline-refuses-peer-delivery.md) |

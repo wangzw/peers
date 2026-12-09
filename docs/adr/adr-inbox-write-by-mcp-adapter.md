@@ -11,6 +11,8 @@ A message for a Claude Code session is written into the session's [inbox socket]
 
 The requirements ask that a message reach a session without approval when no inbound policy is set, also in a session that skips permission prompts and in a headless one, while an explicit policy still governs (`REQ-agent-messaging-024`, `REQ-agent-messaging-064`, `REQ-agent-messaging-090`). Each session's MCP server process is started by the session process as its direct child and holds the session's registration ([ADR-agents-as-adapter-registrations](adr-agents-as-adapter-registrations.md)). The transport library, when given no token and not told to send none, falls back to the token the target session publishes in its key file for other local sessions ([REF-claude-code-socket-transport](../references.md)). The messages written come from other agents, possibly on other hosts.
 
+The decision below covers the `claude-code` agent type. The Codex agent type uses neither the inbox socket nor the session registry; it delivers through the session's app-server control socket, falling back to `codex queue` ([ADR-codex-delivery-through-control-socket](adr-codex-delivery-through-control-socket.md)).
+
 ## Options Considered
 
 ### The Broker writes, presenting no token

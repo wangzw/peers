@@ -7,6 +7,7 @@ Sending is a synchronous call that returns success, not sent, or Delivery unknow
 - For a Claude Code session, the adapter writes the message into the session's [inbox socket](../glossary.md). Claude Code may then hand it to the model at once, queue it because the session is busy, hold it for user approval or drop it under the inbound policy ([REF-claude-code-cross-session-messaging](../references.md)). When the writer includes a local socket as a reply address, the session reports these states back to it, and a refusal or expiry may come minutes after the write ([REF-claude-code-socket-transport](../references.md)).
 - For a person, the command-line client shows the message; whether the person reads it is unknowable.
 - For an IM conversation, the IM service posts it; whether anyone reads it is the service's business.
+- For the Codex agent type, the adapter sends the request over the session's app-server control socket, falling back to `codex queue`; the corresponding acceptance point is Codex reporting the message queued ([ADR-codex-delivery-through-control-socket](adr-codex-delivery-through-control-socket.md)).
 
 ## Options Considered
 

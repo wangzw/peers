@@ -7,7 +7,7 @@ A [Broker](../glossary.md) must tell its agents apart, keep each agent's identit
 Facts and constraints in play:
 
 - The identifier Claude Code shows in square brackets in its session list is the first 12 hexadecimal digits of the SHA-256 of `session:` followed by the session's inbox socket path, cut to the shortest prefix of at least 6 digits that distinguishes it among all candidates (observed on Claude Code v2.1.327). It does not change when the session is renamed or its conversation is cleared, while the session identifier does change on a clear. A Claude Code agent's disambiguator must use the same algorithm, so that the address matches what the user sees (`REQ-agent-messaging-006`).
-- Every other adapter supplies a string of its own that it states again whenever it registers the agent, such as a chat session's identifier or an IM conversation's identifier. The disambiguator is derived from the caller's account together with that string, has the format and length of a Claude Code agent's, and stays the same across the adapter's restarts (`REQ-agent-messaging-070`, `REQ-agent-messaging-071`).
+- Every other adapter supplies a string of its own that it states again whenever it registers the agent, such as a chat session's identifier, an IM conversation's identifier or a Codex thread id. The disambiguator is derived from the caller's account together with that string, has the format and length of a Claude Code agent's, and stays the same across the adapter's restarts (`REQ-agent-messaging-070`, `REQ-agent-messaging-071`).
 - The account is the isolation boundary: an agent's identity must not be obtainable by another account, also while that agent is absent, because other agents keep its address.
 - The Broker learns the caller's account from the process credentials on the local socket and can check that a socket the caller names is owned by that account.
 - Claude Code binds a session's inbox socket inside a directory that belongs to the session's account and that no other account can write, so no other account can create a socket at that path, also after the session ends.
@@ -46,7 +46,7 @@ An agent registered with an inbox socket the caller's account owns takes the soc
 
 ## Decision
 
-Adopt one hash over two input forms: the agent ID is the lowercase hexadecimal SHA-256 of `session:` followed by the cleaned inbox socket path when the adapter states a socket its account owns, and followed by `acct/<uid>/<stable identifier string>` otherwise; the disambiguator is the shortest prefix, of 6 to 12 digits, that distinguishes the ID among the Broker's agents. An agent's name is what its adapter states; for a Claude Code session it is the session name normalized by Claude Code's matching rules, and a session whose normalized name is unusable does not register, with no substitute name.
+Adopt one hash over two input forms: the agent ID is the lowercase hexadecimal SHA-256 of `session:` followed by the cleaned inbox socket path when the adapter states a socket its account owns, and followed by `acct/<uid>/<stable identifier string>` otherwise; the disambiguator is the shortest prefix, of 6 to 12 digits, that distinguishes the ID among the Broker's agents. An agent's name is what its adapter states; for a Claude Code session it is the session name normalized by Claude Code's matching rules, and a session whose normalized name is unusable does not register, with no substitute name. A Codex session takes the plain form, its stable identifier string being `codex:` followed by its thread id.
 
 ## Consequences
 
