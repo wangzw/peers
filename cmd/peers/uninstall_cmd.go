@@ -98,20 +98,11 @@ func mcpPeerCommand(account, exe string) bool {
 	if reg.command == "" {
 		return false
 	}
-	if reg.command == exe {
+	if mcpCommandNames(reg.command, exe) {
 		return true
 	}
-	client := exe
-	if resolved, err := progname.ClientBinary(exe); err == nil {
-		client = resolved
-	}
-	if reg.command == client {
-		return true
-	}
-	// The executable may be reached through any symbolic link, not only a
-	// program-name one; the registration names the file it resolves to.
-	target, err := uninstallEvalSymlinksFn(exe)
-	return err == nil && reg.command == target
+	client, err := progname.ClientBinary(exe)
+	return err == nil && mcpCommandNames(reg.command, client)
 }
 
 func installationBinary(opts service.Options, account, exe string) (string, bool) {

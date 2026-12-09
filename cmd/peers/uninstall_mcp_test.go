@@ -3,7 +3,9 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -407,5 +409,104 @@ func TestRemoveCodexRegistrationForAnotherAccount(t *testing.T) {
 				t.Errorf("calls = %q, want %q", fake.calls, remove)
 			}
 		})
+	}
+}
+
+// writeInstalledBinary writes an executable named peers into a fresh directory
+// and returns the directory and the binary's resolved path.
+func writeInstalledBinary(t *testing.T) (dir, binary string) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary = filepath.Join(dir, "peers")
+	if err := os.WriteFile(binary, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir, binary
+}
+
+// symlinkedPrefix returns a path that is a symbolic link to dir.
+func symlinkedPrefix(t *testing.T, dir string) string {
+	t.Helper()
+	prefix := filepath.Join(t.TempDir(), "prefix")
+	if err := os.Symlink(dir, prefix); err != nil {
+		t.Fatal(err)
+	}
+	return prefix
+}
+
+// TestRemoveMCPRegistrationResolvesASymlinkedPrefix checks that a registration
+// naming the client binary through a symbolic-linked install prefix is
+// removed; the binary list holds the resolved client path, as the path with no
+// service definition does.
+func TestRemoveMCPRegistrationResolvesASymlinkedPrefix(t *testing.T) {
+	dir, binary := writeInstalledBinary(t)
+	command := filepath.Join(symlinkedPrefix(t, dir), "peers")
+	withUninstallSeams(t, uninstallSeams{evalSymlinks: filepath.EvalSymlinks})
+	fake := &mcpFakeRun{output: map[string]string{
+		"claude mcp get peer":            "peer:\n  Command: " + command + "\n",
+		"claude mcp remove -s user peer": "removed\n",
+	}}
+	outcome, err := removeMCPRegistration(fake.run, "", []string{binary})
+	if err != nil {
+		t.Fatalf("removeMCPRegistration: %v", err)
+	}
+	if outcome != "removed the peer MCP registration" {
+		t.Errorf("outcome = %q", outcome)
+	}
+	if !slices.Contains(fake.calls, "claude mcp remove -s user peer") {
+		t.Errorf("calls = %q, want the registration removed", fake.calls)
+	}
+}
+
+// TestRemoveMCPRegistrationLeavesAnotherProgramBehindASymlinkedPrefix checks
+// that a registration naming another program through a symbolic-linked install
+// prefix is left unchanged.
+func TestRemoveMCPRegistrationLeavesAnotherProgramBehindASymlinkedPrefix(t *testing.T) {
+	dir, binary := writeInstalledBinary(t)
+	if err := os.WriteFile(filepath.Join(dir, "other"), []byte("other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	command := filepath.Join(symlinkedPrefix(t, dir), "other")
+	withUninstallSeams(t, uninstallSeams{evalSymlinks: filepath.EvalSymlinks})
+	fake := &mcpFakeRun{output: map[string]string{
+		"claude mcp get peer": "peer:\n  Command: " + command + "\n",
+	}}
+	outcome, err := removeMCPRegistration(fake.run, "", []string{binary})
+	if err != nil {
+		t.Fatalf("removeMCPRegistration: %v", err)
+	}
+	if !strings.Contains(outcome, "left unchanged") {
+		t.Errorf("outcome = %q, want left unchanged", outcome)
+	}
+	for _, call := range fake.calls {
+		if strings.Contains(call, "mcp remove") {
+			t.Errorf("removed a registration that points elsewhere: %q", call)
+		}
+	}
+}
+
+// TestRemoveMCPRegistrationLeavesAMissingCommand checks that a registration
+// whose command does not resolve is left unchanged.
+func TestRemoveMCPRegistrationLeavesAMissingCommand(t *testing.T) {
+	dir, binary := writeInstalledBinary(t)
+	command := filepath.Join(dir, "gone", "peers")
+	withUninstallSeams(t, uninstallSeams{evalSymlinks: filepath.EvalSymlinks})
+	fake := &mcpFakeRun{output: map[string]string{
+		"claude mcp get peer": "peer:\n  Command: " + command + "\n",
+	}}
+	outcome, err := removeMCPRegistration(fake.run, "", []string{binary})
+	if err != nil {
+		t.Fatalf("removeMCPRegistration: %v", err)
+	}
+	if !strings.Contains(outcome, "left unchanged") {
+		t.Errorf("outcome = %q, want left unchanged", outcome)
+	}
+	for _, call := range fake.calls {
+		if strings.Contains(call, "mcp remove") {
+			t.Errorf("removed a registration whose command does not exist: %q", call)
+		}
 	}
 }
