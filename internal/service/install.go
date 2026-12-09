@@ -95,6 +95,7 @@ type Options struct {
 	Chown                func(path string, uid, gid int) error                       // ownership setter for the configuration file; nil uses os.Chown in production
 	Chmod                func(path string, mode fs.FileMode) error                   // permission setter for the configuration file; nil uses os.Chmod
 	EvalSymlinks         func(path string) (string, error)                           // filepath.EvalSymlinks
+	EnsureLinks          func(client string) error                                   // create the program-name links beside client; nil uses progname.EnsureLinks
 	Probe                func(socketPath string) (pid int, answering bool)           // peer pid of the Broker answering on the local socket
 	ListenProbe          func(addr string) error                                     // whether the service's listen address can be bound; nil uses config.ProbeListen
 	Ready                func(ctx context.Context, mainPID int) (ReadyState, error)  // service readiness probe; nil makes the readiness wait fail
@@ -219,6 +220,15 @@ func defaultOptions(level Level, home string) (Options, error) {
 	}, nil
 }
 
+// ensureLinks makes the program-name links beside client through the
+// EnsureLinks seam, defaulting to progname.EnsureLinks under the test root.
+func (opts Options) ensureLinks(client string) error {
+	if opts.EnsureLinks != nil {
+		return opts.EnsureLinks(client)
+	}
+	return progname.EnsureLinks(rooted(opts, client))
+}
+
 // Install performs the installation; on error the Result lists what was
 // already done.
 func Install(opts Options) (Result, error) {
@@ -261,6 +271,12 @@ func Install(opts Options) (Result, error) {
 		if err != nil {
 			return res, err
 		}
+	}
+	// The links sit beside the final client binary, before any state changes:
+	// a refused link leaves no group, configuration file, definition or command
+	// behind.
+	if err := opts.ensureLinks(opts.Exe); err != nil {
+		return res, fmt.Errorf("cannot install the service: %w", err)
 	}
 	if opts.Kind == KindRelay {
 		return installRelay(opts, domain, installStart)
