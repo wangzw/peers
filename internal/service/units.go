@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode"
+
+	"github.com/wangzw/peers/internal/progname"
 )
 
 const (
@@ -21,7 +23,7 @@ Documentation=https://github.com/wangzw/peers
 
 [Service]
 Type=simple
-ExecStart=%s service run --allow-degraded
+ExecStart=%s run --allow-degraded
 Restart=always
 RestartSec=5
 UMask=0077
@@ -38,7 +40,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%s service run --allow-degraded
+ExecStart=%s run --allow-degraded
 Restart=always
 RestartSec=5
 UMask=0022
@@ -65,7 +67,6 @@ const launchAgentTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 	<key>ProgramArguments</key>
 	<array>
 		<string>%s</string>
-		<string>service</string>
 		<string>run</string>
 		<string>--allow-degraded</string>
 	</array>
@@ -99,7 +100,6 @@ const launchDaemonTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 	<key>ProgramArguments</key>
 	<array>
 		<string>%s</string>
-		<string>service</string>
 		<string>run</string>
 		<string>--allow-degraded</string>
 	</array>
@@ -130,7 +130,7 @@ Documentation=https://github.com/wangzw/peers
 
 [Service]
 Type=simple
-ExecStart=%s service run --relay
+ExecStart=%s run
 Restart=always
 RestartSec=5
 UMask=0077
@@ -150,7 +150,7 @@ After=network-online.target
 Type=simple
 User=%s
 Group=%s
-ExecStart=%s service run --relay
+ExecStart=%s run
 Restart=always
 RestartSec=5
 UMask=0077
@@ -181,9 +181,7 @@ const relayLaunchAgentTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 	<key>ProgramArguments</key>
 	<array>
 		<string>%s</string>
-		<string>service</string>
 		<string>run</string>
-		<string>--relay</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
@@ -225,9 +223,7 @@ const relayLaunchDaemonTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 	<key>ProgramArguments</key>
 	<array>
 		<string>%s</string>
-		<string>service</string>
 		<string>run</string>
-		<string>--relay</string>
 	</array>
 	<key>UserName</key>
 	<string>%s</string>
@@ -263,9 +259,10 @@ const relayLaunchDaemonTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 `
 
 // SystemdUserUnit returns the systemd user unit that starts the Broker when
-// the account logs in.
+// the account logs in. The unit runs the Broker through the peers-broker link
+// beside exe.
 func SystemdUserUnit(exe string) (string, error) {
-	exec, err := systemdExecStart(exe)
+	exec, err := systemdExecStart(progname.Path(exe, progname.Broker))
 	if err != nil {
 		return "", err
 	}
@@ -273,9 +270,10 @@ func SystemdUserUnit(exe string) (string, error) {
 }
 
 // SystemdSystemUnit returns the systemd system unit that starts the system
-// Broker when the machine boots.
+// Broker when the machine boots. The unit runs the Broker through the
+// peers-broker link beside exe.
 func SystemdSystemUnit(exe string) (string, error) {
-	exec, err := systemdExecStart(exe)
+	exec, err := systemdExecStart(progname.Path(exe, progname.Broker))
 	if err != nil {
 		return "", err
 	}
@@ -283,32 +281,36 @@ func SystemdSystemUnit(exe string) (string, error) {
 }
 
 // LaunchAgentPlist returns the launchd agent that starts the Broker when the
-// account logs in. Standard output and standard error go to logPath.
+// account logs in, through the peers-broker link beside exe. Standard output
+// and standard error go to logPath.
 func LaunchAgentPlist(exe, logPath string) (string, error) {
-	if err := validatePath("executable", exe); err != nil {
+	link := progname.Path(exe, progname.Broker)
+	if err := validatePath("executable", link); err != nil {
 		return "", err
 	}
 	if err := validatePath("log path", logPath); err != nil {
 		return "", err
 	}
-	escapedExe := escapeXML(exe)
+	escapedExe := escapeXML(link)
 	escapedLog := escapeXML(logPath)
 	return fmt.Sprintf(launchAgentTemplate, escapedExe, escapedLog, escapedLog, escapedLog), nil
 }
 
 // LaunchDaemonPlist returns the launchd daemon that starts the system Broker
-// when the machine boots.
+// when the machine boots, through the peers-broker link beside exe.
 func LaunchDaemonPlist(exe string) (string, error) {
-	if err := validatePath("executable", exe); err != nil {
+	link := progname.Path(exe, progname.Broker)
+	if err := validatePath("executable", link); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(launchDaemonTemplate, escapeXML(exe)), nil
+	return fmt.Sprintf(launchDaemonTemplate, escapeXML(link)), nil
 }
 
 // RelaySystemdUserUnit returns the systemd user unit that starts the relay when
-// the account logs in.
+// the account logs in. The unit runs the relay through the peers-relay link
+// beside exe.
 func RelaySystemdUserUnit(exe string) (string, error) {
-	exec, err := systemdExecStart(exe)
+	exec, err := systemdExecStart(progname.Path(exe, progname.Relay))
 	if err != nil {
 		return "", err
 	}
@@ -342,9 +344,9 @@ func RelaySystemdSystemUnit(exe string) (string, error) {
 }
 
 // relaySystemdSystemUnit renders the system unit that starts the relay as user
-// and group.
+// and group, through the peers-relay link beside exe.
 func relaySystemdSystemUnit(exe, user, group string) (string, error) {
-	exec, err := systemdExecStart(exe)
+	exec, err := systemdExecStart(progname.Path(exe, progname.Relay))
 	if err != nil {
 		return "", err
 	}
@@ -352,15 +354,17 @@ func relaySystemdSystemUnit(exe, user, group string) (string, error) {
 }
 
 // RelayLaunchAgentPlist returns the launchd agent that starts the relay when the
-// account logs in. Standard output and standard error go to logPath.
+// account logs in, through the peers-relay link beside exe. Standard output and
+// standard error go to logPath.
 func RelayLaunchAgentPlist(exe, logPath string) (string, error) {
-	if err := validatePath("executable", exe); err != nil {
+	link := progname.Path(exe, progname.Relay)
+	if err := validatePath("executable", link); err != nil {
 		return "", err
 	}
 	if err := validatePath("log path", logPath); err != nil {
 		return "", err
 	}
-	escapedExe := escapeXML(exe)
+	escapedExe := escapeXML(link)
 	escapedLog := escapeXML(logPath)
 	return fmt.Sprintf(relayLaunchAgentTemplate, escapedExe, escapedLog, escapedLog, escapedLog), nil
 }
@@ -372,12 +376,13 @@ func RelayLaunchDaemonPlist(exe string) (string, error) {
 }
 
 // relayLaunchDaemonPlist renders the daemon that starts the relay as user and
-// group.
+// group, through the peers-relay link beside exe.
 func relayLaunchDaemonPlist(exe, user, group string) (string, error) {
-	if err := validatePath("executable", exe); err != nil {
+	link := progname.Path(exe, progname.Relay)
+	if err := validatePath("executable", link); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf(relayLaunchDaemonTemplate, escapeXML(exe), escapeXML(user), escapeXML(group)), nil
+	return fmt.Sprintf(relayLaunchDaemonTemplate, escapeXML(link), escapeXML(user), escapeXML(group)), nil
 }
 
 func validatePath(kind, path string) error {

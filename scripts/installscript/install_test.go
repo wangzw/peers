@@ -3391,6 +3391,18 @@ func (f *fixture) newServiceDirectory(t *testing.T, name string) (dir, binary st
 	return dir, filepath.Join(dir, "peers")
 }
 
+// linkProgramNames adds the peers-broker and peers-relay links beside a client
+// binary, as installing a service leaves them, so a definition that starts one
+// names a file that exists.
+func linkProgramNames(t *testing.T, dir string) {
+	t.Helper()
+	for _, name := range []string{"peers-broker", "peers-relay"} {
+		if err := os.Symlink("peers", filepath.Join(dir, name)); err != nil {
+			t.Fatalf("linking %s: %v", name, err)
+		}
+	}
+}
+
 // TestInstallScriptSystemKeepsServiceDirectory covers a system install without
 // --prefix when the installed system service definition runs a binary outside
 // the default directory.
@@ -3800,7 +3812,8 @@ func TestInstallScriptReportsRegisteredCommandInAnotherFile(t *testing.T) {
 // binary.
 func TestInstallScriptIgnoresBinaryOwnedByAnotherAccount(t *testing.T) {
 	f := newFixture(t)
-	_, binary := f.newServiceDirectory(t, "shared-bin")
+	dir, binary := f.newServiceDirectory(t, "shared-bin")
+	linkProgramNames(t, dir)
 	const original = "another account's binary\n"
 	if err := os.WriteFile(binary, []byte(original), 0o755); err != nil {
 		t.Fatalf("writing %s: %v", binary, err)
@@ -3842,6 +3855,7 @@ func TestInstallScriptOwnerCheckFallsBackToBSDStat(t *testing.T) {
 	if err := os.WriteFile(binary, []byte("installed binary\n"), 0o755); err != nil {
 		t.Fatalf("writing %s: %v", binary, err)
 	}
+	linkProgramNames(t, dir)
 	unit, err := service.SystemdUserUnit(binary)
 	if err != nil {
 		t.Fatalf("building the user unit: %v", err)
@@ -3870,10 +3884,11 @@ func TestInstallScriptOwnerCheckFallsBackToBSDStat(t *testing.T) {
 // default directory.
 func TestInstallScriptFallsBackWhenOwnerCannotBeRead(t *testing.T) {
 	f := newFixture(t)
-	_, binary := f.newServiceDirectory(t, "opt-bin")
+	dir, binary := f.newServiceDirectory(t, "opt-bin")
 	if err := os.WriteFile(binary, []byte("installed binary\n"), 0o755); err != nil {
 		t.Fatalf("writing %s: %v", binary, err)
 	}
+	linkProgramNames(t, dir)
 	unit, err := service.SystemdUserUnit(binary)
 	if err != nil {
 		t.Fatalf("building the user unit: %v", err)

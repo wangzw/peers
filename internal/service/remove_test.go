@@ -28,7 +28,8 @@ func writeFileUnder(t *testing.T, root, path, content string) string {
 }
 
 // TestServiceBinaryReadsSystemdUnits checks that ServiceBinary returns the
-// ExecStart binary of user and system units, including unescaped systemd sigils.
+// ExecStart binary of user and system units, the program-name link the
+// definition starts, including unescaped systemd sigils.
 func TestServiceBinaryReadsSystemdUnits(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -38,10 +39,11 @@ func TestServiceBinaryReadsSystemdUnits(t *testing.T) {
 		expect string
 	}{
 		{
-			name: "user unit",
-			opts: func(t *testing.T) Options { return baseOptions(t) },
-			exe:  "/opt/peer tools/bin/peers",
-			unit: SystemdUserUnit,
+			name:   "user unit",
+			opts:   func(t *testing.T) Options { return baseOptions(t) },
+			exe:    "/opt/peer tools/bin/peers",
+			unit:   SystemdUserUnit,
+			expect: "/opt/peer tools/bin/peers-broker",
 		},
 		{
 			name: "system unit",
@@ -50,14 +52,16 @@ func TestServiceBinaryReadsSystemdUnits(t *testing.T) {
 				opts.Level = LevelSystem
 				return opts
 			},
-			exe:  "/usr/local/bin/peers",
-			unit: SystemdSystemUnit,
+			exe:    "/usr/local/bin/peers",
+			unit:   SystemdSystemUnit,
+			expect: "/usr/local/bin/peers-broker",
 		},
 		{
-			name: "systemd sigils are unescaped",
-			opts: func(t *testing.T) Options { return baseOptions(t) },
-			exe:  "/opt/100%/a$b",
-			unit: SystemdUserUnit,
+			name:   "systemd sigils are unescaped",
+			opts:   func(t *testing.T) Options { return baseOptions(t) },
+			exe:    "/opt/100%/a$b/peers",
+			unit:   SystemdUserUnit,
+			expect: "/opt/100%/a$b/peers-broker",
 		},
 		{
 			name: "relay user unit",
@@ -66,8 +70,9 @@ func TestServiceBinaryReadsSystemdUnits(t *testing.T) {
 				opts.Kind = KindRelay
 				return opts
 			},
-			exe:  "/usr/local/bin/peers",
-			unit: RelaySystemdUserUnit,
+			exe:    "/usr/local/bin/peers",
+			unit:   RelaySystemdUserUnit,
+			expect: "/usr/local/bin/peers-relay",
 		},
 		{
 			name: "relay system unit",
@@ -77,8 +82,9 @@ func TestServiceBinaryReadsSystemdUnits(t *testing.T) {
 				opts.Level = LevelSystem
 				return opts
 			},
-			exe:  "/usr/local/bin/peers",
-			unit: RelaySystemdSystemUnit,
+			exe:    "/usr/local/bin/peers",
+			unit:   RelaySystemdSystemUnit,
+			expect: "/usr/local/bin/peers-relay",
 		},
 	}
 	for _, tc := range cases {
@@ -101,21 +107,23 @@ func TestServiceBinaryReadsSystemdUnits(t *testing.T) {
 			if !ok {
 				t.Fatal("ServiceBinary reported no definition")
 			}
-			if got != tc.exe {
-				t.Errorf("ServiceBinary = %q, want %q", got, tc.exe)
+			if got != tc.expect {
+				t.Errorf("ServiceBinary = %q, want %q", got, tc.expect)
 			}
 		})
 	}
 }
 
 // TestServiceBinaryReadsLaunchdPlists checks that ServiceBinary returns the
-// first ProgramArguments item of user and system plists.
+// first ProgramArguments item of user and system plists, the program-name link
+// the definition starts.
 func TestServiceBinaryReadsLaunchdPlists(t *testing.T) {
 	cases := []struct {
-		name string
-		opts func(t *testing.T) Options
-		exe  string
-		unit func(string) (string, error)
+		name   string
+		opts   func(t *testing.T) Options
+		exe    string
+		unit   func(string) (string, error)
+		expect string
 	}{
 		{
 			name: "user plist",
@@ -129,6 +137,7 @@ func TestServiceBinaryReadsLaunchdPlists(t *testing.T) {
 			unit: func(exe string) (string, error) {
 				return LaunchAgentPlist(exe, "/Users/alice/Library/Logs/peers/broker.log")
 			},
+			expect: "/Users/alice/bin/peers-broker",
 		},
 		{
 			name: "system plist",
@@ -139,8 +148,9 @@ func TestServiceBinaryReadsLaunchdPlists(t *testing.T) {
 				opts.Level = LevelSystem
 				return opts
 			},
-			exe:  "/usr/local/bin/peers",
-			unit: LaunchDaemonPlist,
+			exe:    "/usr/local/bin/peers",
+			unit:   LaunchDaemonPlist,
+			expect: "/usr/local/bin/peers-broker",
 		},
 		{
 			name: "relay user plist",
@@ -155,6 +165,7 @@ func TestServiceBinaryReadsLaunchdPlists(t *testing.T) {
 			unit: func(exe string) (string, error) {
 				return RelayLaunchAgentPlist(exe, "/Users/alice/Library/Logs/peers/relay.log")
 			},
+			expect: "/Users/alice/bin/peers-relay",
 		},
 		{
 			name: "relay system plist",
@@ -166,8 +177,9 @@ func TestServiceBinaryReadsLaunchdPlists(t *testing.T) {
 				opts.Level = LevelSystem
 				return opts
 			},
-			exe:  "/usr/local/bin/peers",
-			unit: RelayLaunchDaemonPlist,
+			exe:    "/usr/local/bin/peers",
+			unit:   RelayLaunchDaemonPlist,
+			expect: "/usr/local/bin/peers-relay",
 		},
 	}
 	for _, tc := range cases {
@@ -190,8 +202,8 @@ func TestServiceBinaryReadsLaunchdPlists(t *testing.T) {
 			if !ok {
 				t.Fatal("ServiceBinary reported no definition")
 			}
-			if got != tc.exe {
-				t.Errorf("ServiceBinary = %q, want %q", got, tc.exe)
+			if got != tc.expect {
+				t.Errorf("ServiceBinary = %q, want %q", got, tc.expect)
 			}
 		})
 	}
@@ -977,8 +989,8 @@ func TestServiceBinaryReadsOnlyTheRelaySlot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ServiceBinary(relay): %v", err)
 	}
-	if !ok || got != opts.Exe {
-		t.Errorf("ServiceBinary(relay) = %q, %v, want %q", got, ok, opts.Exe)
+	if want := "/usr/local/bin/peers-relay"; !ok || got != want {
+		t.Errorf("ServiceBinary(relay) = %q, %v, want %q", got, ok, want)
 	}
 }
 

@@ -27,28 +27,28 @@ func TestUnitsMatchGolden(t *testing.T) {
 		suffix string
 		render func() (string, error)
 	}{
-		{"systemd-user", "systemd-user.golden", false, "service run --allow-degraded", func() (string, error) {
+		{"systemd-user", "systemd-user.golden", false, "peers-broker run --allow-degraded", func() (string, error) {
 			return SystemdUserUnit(goldenExe)
 		}},
-		{"systemd-system", "systemd-system.golden", false, "service run --allow-degraded", func() (string, error) {
+		{"systemd-system", "systemd-system.golden", false, "peers-broker run --allow-degraded", func() (string, error) {
 			return SystemdSystemUnit(goldenExe)
 		}},
-		{"launch-agent", "launch-agent.golden", true, "service run --allow-degraded", func() (string, error) {
+		{"launch-agent", "launch-agent.golden", true, "peers-broker run --allow-degraded", func() (string, error) {
 			return LaunchAgentPlist(goldenExe, goldenLogPath)
 		}},
-		{"launch-daemon", "launch-daemon.golden", true, "service run --allow-degraded", func() (string, error) {
+		{"launch-daemon", "launch-daemon.golden", true, "peers-broker run --allow-degraded", func() (string, error) {
 			return LaunchDaemonPlist(goldenExe)
 		}},
-		{"relay-systemd-user", "relay-systemd-user.golden", false, "service run --relay", func() (string, error) {
+		{"relay-systemd-user", "relay-systemd-user.golden", false, "peers-relay run", func() (string, error) {
 			return RelaySystemdUserUnit(goldenExe)
 		}},
-		{"relay-systemd-system", "relay-systemd-system.golden", false, "service run --relay", func() (string, error) {
+		{"relay-systemd-system", "relay-systemd-system.golden", false, "peers-relay run", func() (string, error) {
 			return RelaySystemdSystemUnit(goldenExe)
 		}},
-		{"relay-launch-agent", "relay-launch-agent.golden", true, "service run --relay", func() (string, error) {
+		{"relay-launch-agent", "relay-launch-agent.golden", true, "peers-relay run", func() (string, error) {
 			return RelayLaunchAgentPlist(goldenExe, goldenRelayLogPath)
 		}},
-		{"relay-launch-daemon", "relay-launch-daemon.golden", true, "service run --relay", func() (string, error) {
+		{"relay-launch-daemon", "relay-launch-daemon.golden", true, "peers-relay run", func() (string, error) {
 			return RelayLaunchDaemonPlist(goldenExe)
 		}},
 	}
@@ -206,8 +206,11 @@ func TestSystemdExecStartEscaping(t *testing.T) {
 		exe  string
 		want string
 	}{
-		{"/opt/my apps/agent%peer", `ExecStart="/opt/my apps/agent%%peer" service run --allow-degraded`},
-		{"/opt/a$b/peers", `ExecStart=/opt/a$$b/peers service run --allow-degraded`},
+		{"/opt/my apps/agent%peer", `ExecStart="/opt/my apps/peers-broker" run --allow-degraded`},
+		{"/opt/a%b/peers", `ExecStart=/opt/a%%b/peers-broker run --allow-degraded`},
+		{"/opt/a$b/peers", `ExecStart=/opt/a$$b/peers-broker run --allow-degraded`},
+		{`/opt/a"b/peers`, `ExecStart="/opt/a\"b/peers-broker" run --allow-degraded`},
+		{`/opt/a\b/peers`, `ExecStart="/opt/a\\b/peers-broker" run --allow-degraded`},
 	}
 	for _, tc := range cases {
 		out, err := SystemdUserUnit(tc.exe)
@@ -227,11 +230,11 @@ func TestPlistEscaping(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LaunchAgentPlist: %v", err)
 	}
-	const want = "<string>/Users/a&amp;b/bin/peers</string>"
+	const want = "<string>/Users/a&amp;b/bin/peers-broker</string>"
 	if !strings.Contains(out, want) {
 		t.Errorf("plist does not contain %q:\n%s", want, out)
 	}
-	if strings.Contains(out, "/Users/a&b/bin/peers") {
+	if strings.Contains(out, "/Users/a&b/bin/peers-broker") {
 		t.Errorf("plist contains the unescaped executable path:\n%s", out)
 	}
 	const wantEnv = "<key>PEERS_RUN_LOG</key>\n\t\t<string>/tmp/a&amp;b/peers.log</string>"
@@ -257,7 +260,7 @@ func TestPlistEscaping(t *testing.T) {
 // TestUnitsRejectRelativeOrControlChars checks that every renderer rejects a
 // relative path and a control character.
 func TestUnitsRejectRelativeOrControlChars(t *testing.T) {
-	bad := []string{"peers", "/usr/bin/a\nb"}
+	bad := []string{"peers", "/usr/bin/a\nb/peers"}
 	for _, exe := range bad {
 		if _, err := SystemdUserUnit(exe); err == nil {
 			t.Errorf("SystemdUserUnit(%q) accepted an invalid path", exe)

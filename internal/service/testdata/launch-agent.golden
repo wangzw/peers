@@ -6,8 +6,7 @@
 	<string>io.github.wangzw.peers</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/local/bin/peers</string>
-		<string>service</string>
+		<string>/usr/local/bin/peers-broker</string>
 		<string>run</string>
 		<string>--allow-degraded</string>
 	</array>
