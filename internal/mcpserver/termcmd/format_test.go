@@ -490,7 +490,7 @@ func TestWriteStatusObsoleteKeys(t *testing.T) {
 // agents section for each combination.
 func TestWriteStatusBrokerState(t *testing.T) {
 	const reason = "listen address :17443 is unavailable: address already in use"
-	const fix = "peers config set broker.listen <free address>"
+	const fix = "peers-broker config set broker.listen <free address>"
 	const header = "Broker service, user level\n" +
 		"  version:      peers 0.7.0\n" +
 		"  alias:        -\n" +

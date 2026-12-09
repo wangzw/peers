@@ -188,7 +188,7 @@ func TestRunStatusDiagnosticsOnly(t *testing.T) {
 // TestRunStatusSelectorError checks that a selector failure is returned as
 // cannot reach the Broker and nothing is written.
 func TestRunStatusSelectorError(t *testing.T) {
-	const noBroker = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers service install`, or run `peers service run` in a terminal outside the Claude Code session (a Broker started inside the session exits with code 6)"
+	const noBroker = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers-broker install`, or run `peers-broker run` in a terminal outside the Claude Code session (a Broker started inside the session exits with code 6)"
 	want := "cannot reach the Broker: " + noBroker
 	var got bytes.Buffer
 	err := RunStatus(t.Context(), func(context.Context) (string, Dialer, error) {
@@ -1212,7 +1212,7 @@ func TestRunPeerListIgnoresLocalState(t *testing.T) {
 					Degraded: &localpb.DegradedState{
 						Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
 						Reason: "listen address :17443 is unavailable",
-						Fix:    "peers config set broker.listen <free address>",
+						Fix:    "peers-broker config set broker.listen <free address>",
 					},
 				},
 				Brokers: brokers,
@@ -1372,7 +1372,7 @@ func TestRunPeerListJSONIgnoresLocalState(t *testing.T) {
 					Degraded: &localpb.DegradedState{
 						Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
 						Reason: "listen address :17443 is unavailable",
-						Fix:    "peers config set broker.listen <free address>",
+						Fix:    "peers-broker config set broker.listen <free address>",
 					},
 				},
 				Brokers: []*localpb.BrokerInfo{{Alias: "peer1", IsPeer: true}},

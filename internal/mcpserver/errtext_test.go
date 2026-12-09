@@ -75,7 +75,7 @@ func TestPreflight(t *testing.T) {
 	const unavailableDetail = "the Broker is unavailable: " + detail + "; retrying in the background."
 	const mismatchDetail = "the running Broker speaks local protocol version 2; this MCP server speaks version 1"
 	const remedy = "restart the Broker of this account with the same peers version as this MCP server; this session reconnects by itself"
-	const noBroker = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers service install`, or run `peers service run` in a terminal outside the Claude Code session (a Broker started inside the session exits with code 6)"
+	const noBroker = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers-broker install`, or run `peers-broker run` in a terminal outside the Claude Code session (a Broker started inside the session exits with code 6)"
 	const noSystemBroker = "the system Broker is unavailable; ask the administrator to start it"
 
 	tests := []struct {
@@ -130,10 +130,10 @@ func TestPreflight(t *testing.T) {
 		},
 		{
 			name:   "no system Broker as root",
-			status: Status{Phase: PhaseNoBroker, Detail: "the system Broker is unavailable; start it with `peers service start`"},
+			status: Status{Phase: PhaseNoBroker, Detail: "the system Broker is unavailable; start it with `peers-broker start`"},
 			tool:   "list_agents",
 			kind:   callGeneric,
-			want:   "list_agents failed: the system Broker is unavailable; start it with `peers service start` (code: internal)",
+			want:   "list_agents failed: the system Broker is unavailable; start it with `peers-broker start` (code: internal)",
 		},
 		{
 			name: "Broker rejected the registration",

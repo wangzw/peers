@@ -289,7 +289,7 @@ func TestFindNoBroker(t *testing.T) {
 	if !errors.Is(err, ErrNoBroker) {
 		t.Fatalf("Find error = %v, want ErrNoBroker", err)
 	}
-	for _, want := range []string{"ask the administrator", "peers service install", "peers service run", "code 6"} {
+	for _, want := range []string{"ask the administrator", "peers-broker install", "peers-broker run", "code 6"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("error = %q, want it to contain %q", err, want)
 		}
