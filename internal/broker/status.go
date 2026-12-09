@@ -10,19 +10,21 @@ import (
 // Status returns the local part of the process status: every local agent with
 // its membership and this Broker's own header, never another Broker. A caller
 // without read permission on the configuration file gets only its own agents
-// and no config_digest; the rest of the header stays complete for every caller.
-// In diagnostics-only degradation it returns the version, the fault and the
-// effective alias only. Status needs no agent identity and does not reread
-// session records.
+// and neither digest; the rest of the header stays complete for every caller,
+// the ignored relays section included. In diagnostics-only degradation it
+// returns the version, the fault, the effective alias and the ignored relays
+// section only. Status needs no agent identity and does not reread session
+// records.
 func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 	current := b.deps.Version
 	if degraded := b.degradedState(); degraded != nil &&
 		degraded.Level == localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY {
 		return &localpb.StatusResponse{
-			CurrentVersion: current,
-			Degraded:       degraded,
-			Alias:          b.effectiveAlias(),
-			ObsoleteKeys:   b.obsoleteKeys(),
+			CurrentVersion:       current,
+			Degraded:             degraded,
+			Alias:                b.effectiveAlias(),
+			ObsoleteKeys:         b.obsoleteKeys(),
+			IgnoredRelaysSection: b.ignoredRelaysSection(),
 		}, nil
 	}
 
@@ -66,21 +68,24 @@ func (b *Broker) Status(ctx context.Context, req *localpb.StatusRequest) (*local
 		available = ""
 	}
 	resp := &localpb.StatusResponse{
-		Agents:              agents,
-		Alias:               b.effectiveAlias(),
-		Fingerprint:         b.ownFingerprint(),
-		AdvertisedAddresses: b.advertisedAddresses(),
-		Relays:              b.configuredRelays(),
-		ObsoleteKeys:        b.obsoleteKeys(),
-		AvailableVersion:    available,
-		CurrentVersion:      current,
-		Degraded:            b.degradedState(),
-		Offline:             b.offline(),
+		Agents:               agents,
+		Alias:                b.effectiveAlias(),
+		Fingerprint:          b.ownFingerprint(),
+		AdvertisedAddresses:  b.advertisedAddresses(),
+		Relays:               b.configuredRelays(),
+		ObsoleteKeys:         b.obsoleteKeys(),
+		AvailableVersion:     available,
+		CurrentVersion:       current,
+		Degraded:             b.degradedState(),
+		Offline:              b.offline(),
+		IgnoredRelaysSection: b.ignoredRelaysSection(),
 	}
-	// The digest follows the adoption of the configuration file, which only a
-	// caller with read permission on the file can see.
+	// The digests follow the adoption of the configuration file and relays.yaml,
+	// which only a caller with read permission on the configuration file can
+	// see.
 	if granted {
 		resp.ConfigDigest = b.deps.Config.ConfigDigest()
+		resp.RelaysDigest = b.deps.Config.RelaysDigest()
 	}
 	return resp, nil
 }
@@ -92,6 +97,15 @@ func (b *Broker) obsoleteKeys() []string {
 		return nil
 	}
 	return b.deps.Config.ObsoleteKeys()
+}
+
+// ignoredRelaysSection returns the configuration file whose relays section is
+// ignored, or the empty string when the Broker has no configuration source.
+func (b *Broker) ignoredRelaysSection() string {
+	if b.deps.Config == nil {
+		return ""
+	}
+	return b.deps.Config.IgnoredRelaysSection()
 }
 
 // effectiveAlias returns the effective broker.alias; a failed read is logged

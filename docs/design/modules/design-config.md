@@ -615,7 +615,7 @@ This package does not handle file changes while it writes the file itself; after
 
 When this run's listen address comes from a startup parameter, `broker.listen` does not take part in comparison or validation: its value changing in the file is not adopted, writes no audit record, and is recorded once in the run log; other keys reload as usual (`REQ-broker-config-017`).
 
-When `Load` fails, this package does not start watching. A Broker in degraded run watches the configuration file's directory itself, re-runs the startup steps when the file changes, and after `Load` succeeds this package watches as usual ("Degraded Run" of [broker](design-broker.md)).
+When `Load` fails, this package does not start watching. A Broker in degraded run watches the directory of the configuration file and `relays.yaml`, re-runs the startup steps when either file changes, and after `Load` succeeds this package watches as usual ("Degraded Run" of [broker](design-broker.md)).
 
 ### A Relays Section Left in the Configuration File
 

@@ -58,17 +58,30 @@ func newConfigDirWatch(source configDirSource, log *slog.Logger, clock Clock) *c
 	}
 }
 
-// startConfigDirWatch watches dir for changes to configFile. A watcher that
-// cannot be created is logged and inert; the minute retry still runs.
-func startConfigDirWatch(configFile string, log *slog.Logger) *configDirWatch {
+// startConfigDirWatch watches the directory holding the configuration file and
+// relays.yaml for changes to either file. A watcher that cannot be created is
+// logged and inert; the minute retry still runs.
+func startConfigDirWatch(configFile, relaysFile string, log *slog.Logger) *configDirWatch {
 	w := newConfigDirWatch(nil, log, nil)
 	if configFile == "" {
 		close(w.done)
 		return w
 	}
+	names := map[string]bool{baseName(configFile): true}
+	dirs := []string{filepath.Dir(configFile)}
+	if relaysFile != "" {
+		names[baseName(relaysFile)] = true
+		if relayDir := filepath.Dir(relaysFile); relayDir != dirs[0] {
+			dirs = append(dirs, relayDir)
+		}
+	}
 	fsw, err := fsnotify.NewWatcher()
 	if err == nil {
-		err = fsw.Add(filepath.Dir(configFile))
+		for _, dir := range dirs {
+			if err = fsw.Add(dir); err != nil {
+				break
+			}
+		}
 	}
 	if err != nil {
 		if log != nil {
@@ -81,13 +94,13 @@ func startConfigDirWatch(configFile string, log *slog.Logger) *configDirWatch {
 		return w
 	}
 	w.source = fsnotifySource{fsw}
-	go w.run(baseName(configFile))
+	go w.run(names)
 	return w
 }
 
 func baseName(path string) string { return filepath.Base(path) }
 
-func (w *configDirWatch) run(name string) {
+func (w *configDirWatch) run(names map[string]bool) {
 	defer close(w.done)
 	var (
 		timer  Timer
@@ -113,7 +126,7 @@ func (w *configDirWatch) run(name string) {
 			if !ok {
 				return
 			}
-			if baseName(ev.Name) != name {
+			if !names[baseName(ev.Name)] {
 				continue
 			}
 			if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {

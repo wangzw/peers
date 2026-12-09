@@ -167,6 +167,42 @@ func TestWriteStatusLayout(t *testing.T) {
 	}
 }
 
+// TestWriteStatusIgnoredRelaysSection checks the line for a relays section left
+// in the configuration file, written after the Relays table, and that no line
+// appears when the Broker reports none.
+func TestWriteStatusIgnoredRelaysSection(t *testing.T) {
+	resp := &localpb.StatusResponse{
+		CurrentVersion:       "0.9.0",
+		IgnoredRelaysSection: "/etc/peers/config.yaml",
+	}
+	var buf bytes.Buffer
+	if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+		t.Fatalf("WriteStatus: %v", err)
+	}
+	line := "ignored: the relays section of /etc/peers/config.yaml; relay entries are read only from /etc/peers/relays.yaml; move the entries there and remove the section from /etc/peers/config.yaml\n"
+	want := "Broker service, user level\n" +
+		"  version:      peers 0.9.0\n" +
+		"  alias:        -\n" +
+		"  fingerprint:  -\n" +
+		"  addresses:    -\n" +
+		"\n" +
+		"Agents: none\n" +
+		"\n" +
+		"Relays: none\n" +
+		line
+	if got := buf.String(); got != want {
+		t.Errorf("WriteStatus output =\n%q\nwant\n%q", got, want)
+	}
+
+	var empty bytes.Buffer
+	if err := WriteStatus(&empty, localpb.ServiceLevel_SERVICE_LEVEL_USER, &localpb.StatusResponse{CurrentVersion: "0.9.0"}); err != nil {
+		t.Fatalf("WriteStatus: %v", err)
+	}
+	if strings.Contains(empty.String(), "ignored:") {
+		t.Errorf("WriteStatus wrote an ignored line with no ignored section: %q", empty.String())
+	}
+}
+
 // TestWriteStatusRelays checks the relays table: its position between the agents
 // section and the update line, the seven columns in reply order, the state
 // spellings, the relay user with its connections and bytes sent, the empty

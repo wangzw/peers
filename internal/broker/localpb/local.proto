@@ -552,6 +552,15 @@ message StatusResponse {
   // a caller with read permission on the configuration file; it is empty
   // otherwise and in diagnostics only.
   string config_digest = 12;
+  // relays_digest is "sha256:" followed by 64 lowercase hexadecimal digits of
+  // the relays.yaml bytes this Broker last adopted. It is given under the same
+  // read decision as config_digest; it is empty otherwise and in diagnostics
+  // only.
+  string relays_digest = 13;
+  // ignored_relays_section is the configuration file whose relays section is
+  // ignored because relay entries are read only from relays.yaml; empty when
+  // there is none.
+  string ignored_relays_section = 14;
 }
 
 // DegradedState describes why a Broker started with --allow-degraded is not

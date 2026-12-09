@@ -436,6 +436,8 @@ type fakeConfig struct {
 	subscribedKeys []string
 	configFile     string
 	digest         string
+	relaysDigest   string
+	ignoredRelays  string
 
 	loads        []fakeLoadCall
 	loadErr      error
@@ -776,6 +778,26 @@ func (f *fakeConfig) ConfigDigest() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.digest
+}
+
+func (f *fakeConfig) RelaysDigest() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.relaysDigest
+}
+
+func (f *fakeConfig) IgnoredRelaysSection() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ignoredRelays
+}
+
+func (f *fakeConfig) setDigests(configDigest, relaysDigest, ignoredRelays string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.digest = configDigest
+	f.relaysDigest = relaysDigest
+	f.ignoredRelays = ignoredRelays
 }
 
 func (f *fakeConfig) ReadAudit(since time.Time, limit int) ([]config.Event, error) {

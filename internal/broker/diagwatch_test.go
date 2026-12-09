@@ -37,7 +37,7 @@ func TestConfigDirWatchReportsChanges(t *testing.T) {
 	if err := os.WriteFile(configFile, []byte("broker: {}\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	w := startConfigDirWatch(configFile, testWatchLogger())
+	w := startConfigDirWatch(configFile, filepath.Join(dir, "relays.yaml"), testWatchLogger())
 	t.Cleanup(w.stopNow)
 
 	if err := os.WriteFile(configFile, []byte("broker:\n  listen: ''\n"), 0o600); err != nil {
@@ -50,17 +50,40 @@ func TestConfigDirWatchReportsChanges(t *testing.T) {
 	}
 }
 
+// TestConfigDirWatchReportsRelaysChanges checks that a write to relays.yaml
+// wakes the diagnostics-only retry.
+func TestConfigDirWatchReportsRelaysChanges(t *testing.T) {
+	dir := t.TempDir()
+	configFile := filepath.Join(dir, "config.yaml")
+	relaysFile := filepath.Join(dir, "relays.yaml")
+	if err := os.WriteFile(configFile, []byte("broker: {}\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	w := startConfigDirWatch(configFile, relaysFile, testWatchLogger())
+	t.Cleanup(w.stopNow)
+
+	if err := os.WriteFile(relaysFile, []byte("relays:\n  home:\n    address: relay.example\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	select {
+	case <-w.events:
+	case <-time.After(eventTimeout):
+		t.Fatal("the relays.yaml write did not wake the retry")
+	}
+}
+
 // TestConfigDirWatchDebouncesBurst checks that changes inside one debounce
 // window wake the retry once and a later change starts a new window.
 func TestConfigDirWatchDebouncesBurst(t *testing.T) {
 	const name = "config.yaml"
+	names := map[string]bool{name: true}
 	clock := newFakeClock(time.Now())
 	source := &fakeConfigDirSource{
 		events: make(chan fsnotify.Event),
 		errors: make(chan error),
 	}
 	w := newConfigDirWatch(source, testWatchLogger(), clock)
-	go w.run(name)
+	go w.run(names)
 	t.Cleanup(w.stopNow)
 
 	// noWake fails on a wake left in the buffer; call it after a send to the
@@ -157,7 +180,7 @@ func TestConfigDirWatchStopClosesCleanly(t *testing.T) {
 	if err := os.WriteFile(configFile, []byte("broker: {}\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
-	w := startConfigDirWatch(configFile, testWatchLogger())
+	w := startConfigDirWatch(configFile, filepath.Join(dir, "relays.yaml"), testWatchLogger())
 	w.stopNow()
 	select {
 	case <-w.done:
@@ -179,7 +202,7 @@ func TestConfigDirWatchStopClosesCleanly(t *testing.T) {
 // TestConfigDirWatchWithoutConfigFileIsInert checks that a Load failure with no
 // configuration path leaves the watcher inert while the minute tick retries.
 func TestConfigDirWatchWithoutConfigFileIsInert(t *testing.T) {
-	w := startConfigDirWatch("", testWatchLogger())
+	w := startConfigDirWatch("", "", testWatchLogger())
 	select {
 	case <-w.done:
 	default:

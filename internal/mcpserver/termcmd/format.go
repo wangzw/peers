@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -62,6 +63,9 @@ func WriteStatus(w io.Writer, level localpb.ServiceLevel, resp *localpb.StatusRe
 		return err
 	}
 	if err := writeObsoleteKeys(w, resp); err != nil {
+		return err
+	}
+	if err := writeIgnoredRelaysSection(w, resp); err != nil {
 		return err
 	}
 
@@ -210,6 +214,20 @@ func writeObsoleteKeys(w io.Writer, resp *localpb.StatusResponse) error {
 		}
 	}
 	return nil
+}
+
+// writeIgnoredRelaysSection writes the line for a relays section left in the
+// configuration file, after the obsolete-key lines; it writes nothing when the
+// Broker reports none.
+func writeIgnoredRelaysSection(w io.Writer, resp *localpb.StatusResponse) error {
+	config := resp.GetIgnoredRelaysSection()
+	if config == "" {
+		return nil
+	}
+	relays := filepath.Join(filepath.Dir(config), "relays.yaml")
+	_, err := fmt.Fprintf(w, "ignored: the relays section of %s; relay entries are read only from %s; move the entries there and remove the section from %s\n",
+		sanitizeText(config), sanitizeText(relays), sanitizeText(config))
+	return err
 }
 
 // obsoleteKeyName returns the entry name inside a relay key of the grammar
