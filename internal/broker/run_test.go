@@ -2,6 +2,7 @@ package broker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -1045,6 +1047,113 @@ func TestRunLogIsJSON(t *testing.T) {
 	if !sawStopping {
 		t.Error("the log has no broker_stopping event")
 	}
+}
+
+// TestRunLogFileDoesNotEngageForGivenOutput checks that a given LogOutput
+// receives the events unchanged and rotates no file, even when PEERS_RUN_LOG
+// names one, because that writer is not the process's standard error.
+func TestRunLogFileDoesNotEngageForGivenOutput(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "broker.log")
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatalf("write run log: %v", err)
+	}
+	t.Setenv("PEERS_RUN_LOG", logPath)
+
+	rt := newRunTest(t)
+	rt.start()
+	if got := rt.readyLine(); got != "ok\n" {
+		t.Fatalf("readiness line = %q", got)
+	}
+	rt.cancel()
+	if err := rt.waitErr(); err != nil {
+		t.Fatalf("Run error = %v, want nil", err)
+	}
+	if !logsHaveEvent(t, rt.logs.String(), EvBrokerStarted) {
+		t.Fatalf("the given LogOutput has no broker_started: %s", rt.logs.String())
+	}
+	if _, err := os.Stat(logPath + ".1"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a given LogOutput created the generation %s.1", logPath)
+	}
+}
+
+// brokerRunLogChild marks the re-executed child of
+// TestRunLogFileEngagesForNilOutput.
+const brokerRunLogChild = "PEERS_RUNLOG_BROKER_CHILD"
+
+// TestRunLogFileEngagesForNilOutput checks in a subprocess, where descriptor 2
+// is a file, that Run with a nil LogOutput engages the rotating writer: a file
+// already at the cap rotates when the first record is written. The in-process
+// test above only exercises the inert case, because go test gives the process a
+// pipe as standard error.
+func TestRunLogFileEngagesForNilOutput(t *testing.T) {
+	if os.Getenv(brokerRunLogChild) == "1" {
+		captured := make(chan *Broker, 1)
+		rt := newRunTest(t, func(rt *runTest) {
+			rt.opts.LogOutput = nil
+			rt.opts.Components = []Component{&orderComponent{name: "C", order: &orderLog{}, captured: captured}}
+		})
+		rt.start()
+		if got := rt.readyLine(); got != "ok\n" {
+			t.Fatalf("readiness line = %q, want ok", got)
+		}
+		var b *Broker
+		select {
+		case b = <-captured:
+		case <-time.After(eventTimeout):
+			t.Fatal("the component Start was not called")
+		}
+		b.Logger().Info("run-log-child-probe")
+		rt.cancel()
+		if err := rt.waitErr(); err != nil {
+			t.Fatalf("Run after cancel: %v", err)
+		}
+		os.Exit(0)
+	}
+
+	logPath := filepath.Join(t.TempDir(), "broker.log")
+	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o640)
+	if err != nil {
+		t.Fatalf("open run log: %v", err)
+	}
+	defer func() { _ = logFile.Close() }()
+	// Start the child with the file already at the cap, so its first record
+	// rotates the file launchd (here, the parent) created.
+	if err := logFile.Truncate(10 << 20); err != nil {
+		t.Fatalf("fill run log: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRunLogFileEngagesForNilOutput$")
+	cmd.Env = append(childRunLogEnvironment(), brokerRunLogChild+"=1", "PEERS_RUN_LOG="+logPath)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("child with a nil LogOutput failed: %v", err)
+	}
+	if _, err := os.Stat(logPath + ".1"); err != nil {
+		t.Fatalf("the nil LogOutput did not engage the rotating writer: stat %s.1: %v", logPath, err)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", logPath, err)
+	}
+	if !bytes.Contains(data, []byte("run-log-child-probe")) && !bytes.Contains(data, []byte(EvBrokerStarted)) {
+		t.Fatalf("the current file carries neither the child's record nor broker_started: %s", data)
+	}
+}
+
+// childRunLogEnvironment drops the run-log variables the parent may carry so
+// the child sees only the ones the test sets.
+func childRunLogEnvironment() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "PEERS_RUN_LOG=") || strings.HasPrefix(kv, brokerRunLogChild+"=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
 }
 
 // TestRunLogLevelFollowsConfig checks that a log.level change takes effect.

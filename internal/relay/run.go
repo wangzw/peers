@@ -909,7 +909,7 @@ func logLevelValue(name string) slog.Level {
 // level.
 func runLogger(given *slog.Logger, level *slog.LevelVar) *slog.Logger {
 	if given == nil {
-		return runlog.NewLogger(os.Stderr, level)
+		return runlog.NewLogger(runlog.ServiceOutput(os.Stderr), level)
 	}
 	return slog.New(levelGate{inner: given.Handler(), level: level})
 }
