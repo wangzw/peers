@@ -24,15 +24,17 @@ const earlierReleaseRelayText = "the running Broker is of an earlier release and
 // after the Broker adopted the change.
 const relayOutcomeBound = 60 * time.Second
 
-// relayTarget is the Broker and configuration file a relay entry command acts
-// on.
+// relayTarget is the Broker and relays file a relay entry command acts on.
 type relayTarget struct {
 	status  termcmd.RelayStatus
 	running bool
 	level   string
 	mode    config.Mode
-	path    string
+	files   config.RelayFiles
 }
+
+// relaysPath returns the path every output line names.
+func (t relayTarget) relaysPath() string { return t.files.RelaysFile }
 
 func (a *app) newConfigRelayCommand() *cobra.Command {
 	cmd := &cobra.Command{
@@ -147,7 +149,7 @@ func (a *app) relayTargetAt(status termcmd.RelayStatus, running bool) (relayTarg
 	case status.Level == "system", status.Level == "" && a.deps.euid() == 0:
 		mode = config.ModeSystem
 	}
-	path, err := a.deps.configFilePath(mode)
+	files, err := a.deps.relayFiles(mode)
 	if err != nil {
 		return relayTarget{}, err
 	}
@@ -155,7 +157,7 @@ func (a *app) relayTargetAt(status termcmd.RelayStatus, running bool) (relayTarg
 	if mode == config.ModeSystem {
 		level = "system"
 	}
-	return relayTarget{status: status, running: running, level: level, mode: mode, path: path}, nil
+	return relayTarget{status: status, running: running, level: level, mode: mode, files: files}, nil
 }
 
 func (a *app) runConfigRelayAdd(ctx context.Context, name, address, keyFile string, register, trust bool) error {
@@ -168,13 +170,13 @@ func (a *app) runConfigRelayAdd(ctx context.Context, name, address, keyFile stri
 		return err
 	}
 	var entry config.RelayEntry
-	digest, err := a.editRelay(target.path, "add", func(r *config.RelayEntries) error {
+	digest, err := a.editRelay(target.files, "add", func(r *config.RelayEntries) error {
 		if err := r.Add(config.RelayEntry{Name: name, Address: address, APIKey: key, Register: register, TrustSelfSigned: trust}); err != nil {
 			return err
 		}
 		found := relayEntryNamed(r, name)
 		if found == nil {
-			return fmt.Errorf("relay entry %q is missing from %s after the change", name, target.path)
+			return fmt.Errorf("relay entry %q is missing from %s after the change", name, target.relaysPath())
 		}
 		entry = *found
 		return nil
@@ -196,7 +198,7 @@ func (a *app) runConfigRelayChange(ctx context.Context, name, address string, ad
 		return err
 	}
 	if !addressSet && !keyFileSet && !registerSet && !trustSet {
-		entries, err := a.deps.relayRead(target.path)
+		entries, err := a.deps.relayRead(target.files)
 		if err != nil {
 			return err
 		}
@@ -225,13 +227,13 @@ func (a *app) runConfigRelayChange(ctx context.Context, name, address string, ad
 		change.TrustSelfSigned = &trust
 	}
 	var entry config.RelayEntry
-	digest, err := a.editRelay(target.path, "change", func(r *config.RelayEntries) error {
+	digest, err := a.editRelay(target.files, "change", func(r *config.RelayEntries) error {
 		if err := r.Change(name, change); err != nil {
 			return err
 		}
 		found := relayEntryNamed(r, name)
 		if found == nil {
-			return fmt.Errorf("relay entry %q is missing from %s after the change", name, target.path)
+			return fmt.Errorf("relay entry %q is missing from %s after the change", name, target.relaysPath())
 		}
 		entry = *found
 		return nil
@@ -253,7 +255,7 @@ func (a *app) runConfigRelayRemove(ctx context.Context, name string) error {
 		return err
 	}
 	address := ""
-	digest, err := a.editRelay(target.path, "remove", func(r *config.RelayEntries) error {
+	digest, err := a.editRelay(target.files, "remove", func(r *config.RelayEntries) error {
 		if entry := relayEntryNamed(r, name); entry != nil {
 			address = entry.Address
 		}
@@ -322,7 +324,7 @@ func (a *app) runConfigRelayList(ctx context.Context, asJSON bool) error {
 	if err != nil {
 		return err
 	}
-	entries, err := a.deps.relayRead(target.path)
+	entries, err := a.deps.relayRead(target.files)
 	if err != nil {
 		return err
 	}
@@ -331,7 +333,7 @@ func (a *app) runConfigRelayList(ctx context.Context, asJSON bool) error {
 		return termcmd.WriteJSON(a.stdout, relayListDocumentOf(target, entries, list))
 	}
 	if len(list) == 0 {
-		_, err := fmt.Fprintf(a.stdout, "No relay entry in %s.\n", target.path)
+		_, err := fmt.Fprintf(a.stdout, "No relay entry in %s.\n", target.relaysPath())
 		return err
 	}
 	if err := writeRelayEntryTable(a.stdout, list, target); err != nil {
@@ -363,8 +365,8 @@ func relayEntryNamed(entries *config.RelayEntries, name string) *config.RelayEnt
 // editRelay applies edit and turns config's owner error into the terminal text
 // naming the subcommand. The digest the editor returns beside an error means
 // the file holds the edit, so the caller reports the write it did make.
-func (a *app) editRelay(path, verb string, edit func(*config.RelayEntries) error) (string, error) {
-	digest, err := a.deps.relayEdit(path, edit)
+func (a *app) editRelay(files config.RelayFiles, verb string, edit func(*config.RelayEntries) error) (string, error) {
+	digest, err := a.deps.relayEdit(files, edit)
 	if err == nil {
 		return digest, nil
 	}
@@ -380,11 +382,11 @@ func (a *app) reportRelayWrite(verb, name, address string, target relayTarget) e
 	var line string
 	switch verb {
 	case "add":
-		line = fmt.Sprintf("Added relay entry %s (%s) to the %s-level Broker's configuration file %s.", name, relayaddr.Display(address), target.level, target.path)
+		line = fmt.Sprintf("Added relay entry %s (%s) to the %s-level Broker's relay entries file %s.", name, relayaddr.Display(address), target.level, target.relaysPath())
 	case "change":
-		line = fmt.Sprintf("Changed relay entry %s (%s) in the %s-level Broker's configuration file %s.", name, relayaddr.Display(address), target.level, target.path)
+		line = fmt.Sprintf("Changed relay entry %s (%s) in the %s-level Broker's relay entries file %s.", name, relayaddr.Display(address), target.level, target.relaysPath())
 	default:
-		line = fmt.Sprintf("Removed relay entry %s (%s) from the %s-level Broker's configuration file %s.", name, relayaddr.Display(address), target.level, target.path)
+		line = fmt.Sprintf("Removed relay entry %s (%s) from the %s-level Broker's relay entries file %s.", name, relayaddr.Display(address), target.level, target.relaysPath())
 	}
 	_, err := fmt.Fprintln(a.stdout, line)
 	return err
@@ -426,8 +428,15 @@ func (a *app) waitRelayAdoption(ctx context.Context, digest string) error {
 		if !now().Before(deadline) {
 			return errors.New("the running Broker has not adopted the change within 10 seconds; its run log gives the reason")
 		}
-		if status, err := a.relayStatusBefore(ctx, deadline); err == nil && status.ConfigDigest == digest {
-			return nil
+		if status, err := a.relayStatusBefore(ctx, deadline); err == nil {
+			if status.RelaysDigest == digest {
+				return nil
+			}
+			// A Broker that reports no relays digest but a configuration digest
+			// predates this relays file and cannot adopt the change.
+			if status.RelaysDigest == "" && status.ConfigDigest != "" {
+				return errors.New(earlierReleaseRelayText)
+			}
 		}
 		sleep(time.Second)
 	}

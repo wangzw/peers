@@ -110,7 +110,7 @@ func realDeps(version string) deps {
 		},
 		relayRead:        config.ReadRelayEntries,
 		relayEdit:        config.EditRelayEntries,
-		configFilePath:   config.FilePath,
+		relayFiles:       config.RelayFilesFor,
 		now:              time.Now,
 		sleep:            time.Sleep,
 		terminalInput:    isTerminal,

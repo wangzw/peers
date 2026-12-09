@@ -33,9 +33,17 @@ var (
 	removeRelayFile    = os.Remove
 )
 
-// RelayEntries is the relay section of one configuration file, as
-// ReadRelayEntries reads it and EditRelayEntries hands to its edit callback. It
-// is opaque and keeps the file order of the entries.
+// RelayFiles names the files a relay entry command works with: the relays file
+// it reads and edits, and the configuration file whose owner, group and mode a
+// newly created relays file copies.
+type RelayFiles struct {
+	ConfigFile string
+	RelaysFile string
+}
+
+// RelayEntries is the relay section of one relays file, as ReadRelayEntries
+// reads it and EditRelayEntries hands to its edit callback. It is opaque and
+// keeps the file order of the entries.
 type RelayEntries struct {
 	path    string
 	raw     []byte
@@ -77,14 +85,14 @@ func (e *relayEntryExistsError) Error() string {
 
 func (e *relayEntryExistsError) Unwrap() error { return ErrRelayEntryExists }
 
-// ReadRelayEntries reads the relay entries of the configuration file at path
-// without writing it. A missing file reads as no entry.
-func ReadRelayEntries(path string) (*RelayEntries, error) {
-	data, _, err := readRelayFile(path)
+// ReadRelayEntries reads the relay entries of f.RelaysFile without writing it.
+// A missing file reads as no entry; the configuration file is not read.
+func ReadRelayEntries(f RelayFiles) (*RelayEntries, error) {
+	data, _, err := readRelayFile(f.RelaysFile)
 	if err != nil {
 		return nil, err
 	}
-	return newRelayEntries(path, data)
+	return newRelayEntries(f.RelaysFile, data)
 }
 
 func newRelayEntries(path string, data []byte) (*RelayEntries, error) {
@@ -139,13 +147,15 @@ func symlinkRefusal(path string) error {
 	return fmt.Errorf("%s is a symbolic link; peers config relay changes only a regular file", path)
 }
 
-// EditRelayEntries applies edit to the relay entries of the configuration file
-// at path and returns the digest, in ConfigDigest's form, of the bytes now in
-// the file. A missing file is created when the edit adds an entry. When the
-// bytes are in the file but a later step fails, such as the directory sync, it
-// returns their digest together with the error, so a caller can report the
-// write it did make.
-func EditRelayEntries(path string, edit func(*RelayEntries) error) (digest string, err error) {
+// EditRelayEntries applies edit to the relay entries of f.RelaysFile and
+// returns the digest, in ConfigDigest's form, of the bytes now in the file. A
+// missing file is created when the edit adds an entry, with f.ConfigFile's
+// owner, group and mode, or 0600 and the caller as owner when that file is
+// missing. When the bytes are in the file but a later step fails, such as the
+// directory sync, it returns their digest together with the error, so a caller
+// can report the write it did make.
+func EditRelayEntries(f RelayFiles, edit func(*RelayEntries) error) (digest string, err error) {
+	path := f.RelaysFile
 	info, err := os.Lstat(path)
 	missing := false
 	if err != nil {
@@ -194,7 +204,7 @@ func EditRelayEntries(path string, edit func(*RelayEntries) error) (digest strin
 	}
 	digest = digestString(next)
 	if missing {
-		written, err := createRelayFile(path, next)
+		written, err := createRelayFile(path, f.ConfigFile, next)
 		if err != nil {
 			if written {
 				return digest, err
@@ -371,20 +381,27 @@ func (r *RelayEntries) Remove(name string) error {
 // form is defined once by relayproto.ValidAPIKey.
 func ValidRelayAPIKey(key string) bool { return relayproto.ValidAPIKey(key) }
 
-// FilePath returns the configuration file a Broker of the mode uses for the
-// calling account, computed as Load computes PathSet.ConfigFile.
-func FilePath(mode Mode) (string, error) {
+// RelayFilesFor returns the files a Broker of the mode uses for the calling
+// account, computed as Load computes PathSet.ConfigFile and PathSet.RelaysFile.
+func RelayFilesFor(mode Mode) (RelayFiles, error) {
 	switch mode {
 	case ModeUser:
 		home, err := userHomeDir(homeDirSource)
 		if err != nil {
-			return "", err
+			return RelayFiles{}, err
 		}
-		return filepath.Join(home, ".peers", "config.yaml"), nil
+		dir := filepath.Join(home, ".peers")
+		return RelayFiles{
+			ConfigFile: filepath.Join(dir, "config.yaml"),
+			RelaysFile: filepath.Join(dir, "relays.yaml"),
+		}, nil
 	case ModeSystem:
-		return "/etc/peers/config.yaml", nil
+		return RelayFiles{
+			ConfigFile: "/etc/peers/config.yaml",
+			RelaysFile: "/etc/peers/relays.yaml",
+		}, nil
 	default:
-		return "", fmt.Errorf("unknown deployment mode %d", mode)
+		return RelayFiles{}, fmt.Errorf("unknown deployment mode %d", mode)
 	}
 }
 
@@ -443,15 +460,23 @@ func removeObsoleteRelayFields(entry *yaml.Node) {
 }
 
 // createRelayFile writes data to a new file at path, creating its directory,
-// with mode 0600 and the caller as owner. It links the temporary file to path,
-// which fails when another writer created the file first, so that writer's
-// bytes are kept. written reports that path now holds data.
-func createRelayFile(path string, data []byte) (written bool, err error) {
+// with configFile's owner, group and mode, or mode 0600 and the caller as owner
+// when configFile is missing. It links the temporary file to path, which fails
+// when another writer created the file first, so that writer's bytes are kept.
+// written reports that path now holds data.
+func createRelayFile(path, configFile string, data []byte) (written bool, err error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, editorDirMode(path)); err != nil {
 		return false, fmt.Errorf("cannot create %s: %w", dir, err)
 	}
-	tmp, err := os.CreateTemp(dir, ".peers-config-*")
+	uid, gid, mode := os.Geteuid(), os.Getegid(), os.FileMode(0o600)
+	if cinfo, cerr := statRelaysOwnerFile(configFile); cerr == nil {
+		if st, ok := cinfo.Sys().(*syscall.Stat_t); ok {
+			uid, gid = int(st.Uid), int(st.Gid)
+		}
+		mode = cinfo.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(dir, ".peers-relays-*")
 	if err != nil {
 		return false, fmt.Errorf("cannot create a file in %s: %w", dir, err)
 	}
@@ -460,7 +485,11 @@ func createRelayFile(path string, data []byte) (written bool, err error) {
 		_ = tmp.Close()
 		_ = os.Remove(name)
 	}
-	if err := tmp.Chmod(0o600); err != nil {
+	if err := editorChown(tmp, uid, gid); err != nil {
+		cleanup()
+		return false, keepOwnerError(path, uid, gid, mode)
+	}
+	if err := tmp.Chmod(mode.Perm()); err != nil {
 		cleanup()
 		return false, err
 	}
@@ -570,7 +599,7 @@ func syncEditorDir(dir string) error {
 // editorDirMode returns the directory mode the Broker's own first write uses for
 // path.
 func editorDirMode(path string) os.FileMode {
-	if filepath.Clean(path) == "/etc/peers/config.yaml" {
+	if filepath.Clean(path) == "/etc/peers/relays.yaml" {
 		return configFileDirMode(ModeSystem)
 	}
 	return configFileDirMode(ModeUser)
