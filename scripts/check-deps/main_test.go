@@ -73,6 +73,10 @@ func TestCheckEdge(t *testing.T) {
 			from: project("internal/mcpserver"), to: project("internal/broker/localpb"),
 		},
 		{
+			name: "mcpserver may import netdial",
+			from: project("internal/mcpserver"), to: project("internal/netdial"),
+		},
+		{
 			name:    "mcpserver may not import broker itself",
 			from:    project("internal/mcpserver"),
 			to:      project("internal/broker"),

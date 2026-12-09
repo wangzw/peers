@@ -2,17 +2,22 @@ package mcpserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/internal/netdial"
 )
 
 // opencodeAgentType is the --agent-type value for an opencode session.
@@ -270,4 +275,207 @@ func checkOpencodeServiceURL(raw string) error {
 		return fmt.Errorf("%w: %s", errServiceNotLoopback, host)
 	}
 	return nil
+}
+
+// opencodeAuthUsername is the Basic authentication user the background service
+// expects on its API.
+const opencodeAuthUsername = "opencode"
+
+const (
+	// opencodeSessionLookupTimeout bounds the session lookup request.
+	opencodeSessionLookupTimeout = 2 * time.Second
+	// opencodeSessionBodyMaxBytes bounds the session lookup response body.
+	opencodeSessionBodyMaxBytes = 64 << 10
+)
+
+var (
+	// errOpencodeSubagent reports a session the background service records with
+	// a parentID: a subagent, whose calls register nothing.
+	errOpencodeSubagent = errors.New("the opencode session is a subagent")
+	// errOpencodeSessionLookup reports that the record cannot be loaded or the
+	// service does not answer, so the session is treated as not reachable.
+	errOpencodeSessionLookup = errors.New("the opencode service did not answer the session lookup")
+)
+
+// opencodeSessionLookup asks the background service whether a session is a
+// subagent, once per session id, and keeps each definite answer for the life
+// of the process. Concurrent lookups of one session id share one request, and
+// lookups of different ids run at the same time.
+type opencodeSessionLookup struct {
+	source  serviceRecordSource
+	client  *http.Client
+	timeout time.Duration
+	mu      sync.Mutex
+	cache   map[string]error
+	calls   map[string]*opencodeLookupCall
+}
+
+// opencodeLookupCall is one in-flight lookup of a session id; every lookup of
+// that id waits for its result.
+type opencodeLookupCall struct {
+	done chan struct{}
+	err  error
+}
+
+// newOpencodeSessionLookup returns the lookup for this process, reading the
+// service record from the environment.
+func newOpencodeSessionLookup(env typeEnv) *opencodeSessionLookup {
+	return &opencodeSessionLookup{
+		source:  newOpencodeServiceRecordSource(env),
+		client:  newOpencodeLookupClient(),
+		timeout: opencodeSessionLookupTimeout,
+		cache:   make(map[string]error),
+		calls:   make(map[string]*opencodeLookupCall),
+	}
+}
+
+// newOpencodeLookupClient returns the HTTP client of the session lookup: every
+// connection dials through netdial, no proxy is used, and a redirect is not
+// followed.
+func newOpencodeLookupClient() *http.Client {
+	transport := &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			return netdial.DialContext(ctx, network, address)
+		},
+		MaxResponseHeaderBytes: opencodeSessionBodyMaxBytes,
+		ResponseHeaderTimeout:  opencodeSessionLookupTimeout,
+		DisableCompression:     true,
+	}
+	return &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// sessionCheck returns the check I14's resolve takes for sessionID: it runs the
+// lookup and reports errOpencodeSubagent for a subagent or the lookup error for
+// a session that cannot be reached.
+func (l *opencodeSessionLookup) sessionCheck(sessionID string) func() error {
+	return func() error { return l.lookup(sessionID) }
+}
+
+// lookup returns nil for a session the service reports as the main session,
+// errOpencodeSubagent for a session it reports with a parentID, and another
+// error when the record cannot be loaded or the service does not answer. A
+// definite answer, nil or errOpencodeSubagent, is kept for the life of the
+// lookup; a failed lookup is not kept, so the next call on that session id
+// asks again. The probe runs outside the lock, so lookups of different session
+// ids do not wait for one another.
+func (l *opencodeSessionLookup) lookup(sessionID string) error {
+	l.mu.Lock()
+	if err, ok := l.cache[sessionID]; ok {
+		l.mu.Unlock()
+		return err
+	}
+	if call, ok := l.calls[sessionID]; ok {
+		l.mu.Unlock()
+		<-call.done
+		return call.err
+	}
+	call := &opencodeLookupCall{done: make(chan struct{})}
+	l.calls[sessionID] = call
+	l.mu.Unlock()
+
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		// The probe panicked: release the waiters with a not-reachable answer
+		// instead of leaving them blocked on a call that will never finish.
+		l.mu.Lock()
+		delete(l.calls, sessionID)
+		call.err = fmt.Errorf("%w: the probe panicked", errOpencodeSessionLookup)
+		close(call.done)
+		l.mu.Unlock()
+	}()
+
+	err := l.probe(sessionID)
+
+	l.mu.Lock()
+	delete(l.calls, sessionID)
+	if err == nil || errors.Is(err, errOpencodeSubagent) {
+		l.cache[sessionID] = err
+	}
+	call.err = err
+	close(call.done)
+	completed = true
+	l.mu.Unlock()
+	return err
+}
+
+// probe loads the service record and asks it about one session.
+func (l *opencodeSessionLookup) probe(sessionID string) error {
+	svc, err := l.source.load()
+	if err != nil {
+		return err
+	}
+	return l.askSession(svc, sessionID)
+}
+
+// askSession performs GET /api/session/<id> with the record's password and
+// reports errOpencodeSubagent when the answer carries a parentID. The password
+// travels only in the Authorization header and is never logged.
+func (l *opencodeSessionLookup) askSession(svc opencodeService, sessionID string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), l.timeout)
+	defer cancel()
+	endpoint := strings.TrimRight(svc.URL, "/") + "/api/session/" + url.PathEscape(sessionID)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errOpencodeSessionLookup, err)
+	}
+	req.SetBasicAuth(opencodeAuthUsername, svc.Password)
+	resp, err := l.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errOpencodeSessionLookup, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return fmt.Errorf("%w: the service answered %s", errOpencodeSessionLookup, resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, opencodeSessionBodyMaxBytes+1))
+	if err != nil {
+		return fmt.Errorf("%w: %v", errOpencodeSessionLookup, err)
+	}
+	if len(body) > opencodeSessionBodyMaxBytes {
+		return fmt.Errorf("%w: the answer is too large", errOpencodeSessionLookup)
+	}
+	var answer struct {
+		Data *struct {
+			ParentID string `json:"parentID"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return fmt.Errorf("%w: %v", errOpencodeSessionLookup, err)
+	}
+	if answer.Data == nil {
+		return fmt.Errorf("%w: the answer names no session", errOpencodeSessionLookup)
+	}
+	if answer.Data.ParentID != "" {
+		return errOpencodeSubagent
+	}
+	return nil
+}
+
+// opencodeLookupText returns the not_registered text for a failed session
+// lookup: the subagent text for a subagent, and the not-reachable text for any
+// other failure.
+func opencodeLookupText(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, errOpencodeSubagent):
+		return textOpencodeSubagent
+	default:
+		return textOpencodeNotReachable
+	}
+}
+
+// opencodeSessionID returns the session id of an opencode stable identifier
+// string, that is, the part after "opencode:".
+func opencodeSessionID(stableID string) string {
+	return strings.TrimPrefix(stableID, opencodeAgentType+":")
 }

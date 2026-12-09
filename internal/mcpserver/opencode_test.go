@@ -3,10 +3,14 @@ package mcpserver
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 // TestOpencodeIdentityFromCall checks that a valid session id becomes the
@@ -171,8 +175,8 @@ func TestOpencodeServiceRecordLoad(t *testing.T) {
 		{"pid not an integer", `{"url":"http://127.0.0.1:1","pid":4242.5,"password":"pw-5ecret"}`, `field "pid" is not an integer`, nil, ""},
 		{"missing password", `{"url":"http://127.0.0.1:1","pid":4242}`, `field "password" is missing`, nil, ""},
 		{"password not a string", `{"url":"http://127.0.0.1:1","pid":4242,"password":7}`, `field "password" is not a string`, nil, ""},
-		{"malformed JSON", `{"url":`, "not a JSON object", nil, ""},
-		{"array", `[]`, "not a JSON object", nil, ""},
+		{"malformed JSON", `{"url":`, "not a JSON object", errNoServiceRecord, ""},
+		{"array", `[]`, "not a JSON object", errNoServiceRecord, ""},
 	}
 
 	for _, tt := range tests {
@@ -347,5 +351,467 @@ func TestOpencodeReachabilityCheck(t *testing.T) {
 	src.parentPID = func() int { return parent + 1 }
 	if err := src.reachabilityCheck()(); !errors.Is(err, errServiceNotParent) {
 		t.Fatalf("reachabilityCheck = %v, want errServiceNotParent", err)
+	}
+}
+
+// newOpencodeTestLookup returns a lookup whose record is the given URL and pid,
+// with the record written under a test state directory.
+func newOpencodeTestLookup(t *testing.T, recordURL string, parent int) *opencodeSessionLookup {
+	t.Helper()
+	stateDir := t.TempDir()
+	env := typeEnv{getenv: func(key string) string {
+		if key == "XDG_STATE_HOME" {
+			return stateDir
+		}
+		return ""
+	}}
+	path := filepath.Join(stateDir, "opencode", "service.json")
+	writeOpencodeRecord(t, path, opencodeTestRecord(recordURL, parent))
+	lookup := newOpencodeSessionLookup(env)
+	lookup.source.parentPID = func() int { return parent }
+	return lookup
+}
+
+// TestOpencodeSessionLookup checks the three answers of the session lookup, its
+// Basic authentication, its per-id cache of definite answers and that no
+// request URL or error carries the password.
+func TestOpencodeSessionLookup(t *testing.T) {
+	const parent = 4242
+
+	var mu sync.Mutex
+	hits := map[string]int{}
+	var seenURLs []string
+	var authUser, authPassword string
+	var authOK bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := strings.TrimPrefix(r.URL.Path, "/api/session/")
+		user, password, ok := r.BasicAuth()
+		mu.Lock()
+		hits[id]++
+		seenURLs = append(seenURLs, r.URL.String())
+		authUser, authPassword, authOK = user, password, ok
+		mu.Unlock()
+		switch id {
+		case "ses_main":
+			_, _ = fmt.Fprint(w, `{"data":{"id":"ses_main"}}`)
+		case "ses_child":
+			_, _ = fmt.Fprint(w, `{"data":{"id":"ses_child","parentID":"ses_main"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	lookup := newOpencodeTestLookup(t, srv.URL, parent)
+
+	if err := lookup.sessionCheck("ses_main")(); err != nil {
+		t.Fatalf("sessionCheck of the main session = %v, want the session to register", err)
+	}
+
+	err := lookup.lookup("ses_child")
+	if !errors.Is(err, errOpencodeSubagent) {
+		t.Fatalf("lookup of the subagent = %v, want errOpencodeSubagent", err)
+	}
+	if got := opencodeLookupText(err); got != textOpencodeSubagent {
+		t.Errorf("subagent text = %q, want %q", got, textOpencodeSubagent)
+	}
+
+	err = lookup.lookup("ses_missing")
+	if err == nil || errors.Is(err, errOpencodeSubagent) {
+		t.Fatalf("lookup of a missing session = %v, want a not-reachable error", err)
+	}
+	if got := opencodeLookupText(err); got != textOpencodeNotReachable {
+		t.Errorf("missing-session text = %q, want the not-reachable text", got)
+	}
+	if strings.Contains(err.Error(), opencodeTestPassword) {
+		t.Errorf("error %q carries the password", err)
+	}
+
+	mu.Lock()
+	user, password, ok := authUser, authPassword, authOK
+	for _, raw := range seenURLs {
+		if strings.Contains(raw, opencodeTestPassword) {
+			t.Errorf("request URL %q carries the password", raw)
+		}
+	}
+	mu.Unlock()
+	if !ok || user != opencodeAuthUsername || password != opencodeTestPassword {
+		t.Errorf("Basic auth = (%q, %q, %v), want (%q, %q, true)", user, password, ok, opencodeAuthUsername, opencodeTestPassword)
+	}
+
+	// A second lookup of a session with a definite answer sends no request:
+	// nil and errOpencodeSubagent are kept for the life of the lookup.
+	mu.Lock()
+	mainBefore, childBefore := hits["ses_main"], hits["ses_child"]
+	mu.Unlock()
+	_ = lookup.lookup("ses_main")
+	_ = lookup.lookup("ses_child")
+	mu.Lock()
+	mainAfter, childAfter := hits["ses_main"], hits["ses_child"]
+	mu.Unlock()
+	if mainAfter != mainBefore || childAfter != childBefore {
+		t.Errorf("a second lookup of a definite answer sent a request, want the cache to answer")
+	}
+
+	// A failed lookup is not kept: the second lookup of the missing session
+	// asks again.
+	mu.Lock()
+	missingBefore := hits["ses_missing"]
+	mu.Unlock()
+	_ = lookup.lookup("ses_missing")
+	mu.Lock()
+	missingAfter := hits["ses_missing"]
+	mu.Unlock()
+	if missingAfter != missingBefore+1 {
+		t.Errorf("a second lookup of a failed session sent %d requests, want it tried again", missingAfter-missingBefore)
+	}
+}
+
+// TestOpencodeSessionLookupRetriesFailure checks that a failed lookup is not
+// cached: the service answers an error on the first call and the session's
+// record on the second, and the second call registers the session.
+func TestOpencodeSessionLookupRetriesFailure(t *testing.T) {
+	const parent = 4242
+	var mu sync.Mutex
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		requests++
+		n := requests
+		mu.Unlock()
+		if n == 1 {
+			http.Error(w, "temporary failure", http.StatusInternalServerError)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"data":{"id":"ses_main"}}`)
+	}))
+	defer srv.Close()
+
+	lookup := newOpencodeTestLookup(t, srv.URL, parent)
+
+	err := lookup.sessionCheck("ses_main")()
+	if !errors.Is(err, errOpencodeSessionLookup) {
+		t.Fatalf("first lookup = %v, want errOpencodeSessionLookup", err)
+	}
+	if got := opencodeLookupText(err); got != textOpencodeNotReachable {
+		t.Errorf("first lookup text = %q, want the not-reachable text", got)
+	}
+
+	if err := lookup.sessionCheck("ses_main")(); err != nil {
+		t.Fatalf("second lookup = %v, want the session to register", err)
+	}
+
+	mu.Lock()
+	got := requests
+	mu.Unlock()
+	if got != 2 {
+		t.Errorf("requests = %d, want 2", got)
+	}
+}
+
+// TestOpencodeSessionLookupConcurrentIDs checks that a lookup of one session id
+// does not hold up the lookup of another: both requests are in flight at once.
+func TestOpencodeSessionLookupConcurrentIDs(t *testing.T) {
+	const parent = 4242
+	arrived := make(chan struct{}, 2)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case arrived <- struct{}{}:
+		case <-time.After(5 * time.Second):
+		}
+		select {
+		case <-release:
+		case <-time.After(2 * time.Second):
+			http.Error(w, "the other lookup did not run at once", http.StatusInternalServerError)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/api/session/")
+		_, _ = fmt.Fprintf(w, `{"data":{"id":%q}}`, id)
+	}))
+	defer srv.Close()
+
+	lookup := newOpencodeTestLookup(t, srv.URL, parent)
+
+	ids := []string{"ses_one", "ses_two"}
+	errs := make([]error, len(ids))
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			errs[i] = lookup.sessionCheck(id)()
+		}(i, id)
+	}
+
+	for range ids {
+		select {
+		case <-arrived:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the two lookups did not run at once")
+		}
+	}
+	close(release)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("lookup of %q = %v, want the session to register", ids[i], err)
+		}
+	}
+}
+
+// TestOpencodeSessionLookupSingleFlight checks that concurrent lookups of one
+// session id share one request.
+func TestOpencodeSessionLookupSingleFlight(t *testing.T) {
+	const parent = 4242
+	var mu sync.Mutex
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		requests++
+		mu.Unlock()
+		time.Sleep(100 * time.Millisecond)
+		_, _ = fmt.Fprint(w, `{"data":{"id":"ses_main"}}`)
+	}))
+	defer srv.Close()
+
+	lookup := newOpencodeTestLookup(t, srv.URL, parent)
+
+	errs := make([]error, 2)
+	var wg sync.WaitGroup
+	for i := range errs {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = lookup.sessionCheck("ses_main")()
+		}(i)
+	}
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("lookup %d = %v, want the session to register", i, err)
+		}
+	}
+	mu.Lock()
+	got := requests
+	mu.Unlock()
+	if got != 1 {
+		t.Errorf("requests = %d, want one shared request", got)
+	}
+}
+
+// TestOpencodeSessionLookupProbePanicReleasesWaiters checks that a panic in the
+// single-flight leader's probe removes the in-flight call and closes its done
+// channel, releasing a waiter with a not-reachable answer instead of leaving it
+// blocked forever.
+func TestOpencodeSessionLookupProbePanicReleasesWaiters(t *testing.T) {
+	lookup := newOpencodeTestLookup(t, "http://127.0.0.1:1", 4242)
+
+	var captured *opencodeLookupCall
+	lookup.source.readFile = func(string) ([]byte, error) {
+		lookup.mu.Lock()
+		captured = lookup.calls["ses_main"]
+		lookup.mu.Unlock()
+		panic("probe panic")
+	}
+
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("lookup returned without panicking, want the test's panic to reach it")
+			}
+		}()
+		_ = lookup.lookup("ses_main")
+	}()
+
+	if captured == nil {
+		t.Fatal("the in-flight call was not registered, want the test to observe it")
+	}
+	select {
+	case <-captured.done:
+	case <-time.After(time.Second):
+		t.Fatal("the in-flight call's done channel stayed open, want the leader's panic to close it")
+	}
+	if captured.err == nil {
+		t.Error("the released call carries nil, want a not-reachable answer")
+	}
+	lookup.mu.Lock()
+	_, still := lookup.calls["ses_main"]
+	lookup.mu.Unlock()
+	if still {
+		t.Error("the in-flight call stayed in the map after the panic")
+	}
+}
+
+// TestOpencodeSessionLookupFailure checks that a record that cannot be loaded
+// or a service that does not answer is treated as not reachable, and that no
+// error carries the password.
+func TestOpencodeSessionLookupFailure(t *testing.T) {
+	const parent = 4242
+
+	t.Run("no record", func(t *testing.T) {
+		stateDir := t.TempDir()
+		env := typeEnv{getenv: func(string) string { return stateDir }}
+		lookup := newOpencodeSessionLookup(env)
+		lookup.source.parentPID = func() int { return parent }
+		err := lookup.lookup("ses_main")
+		if !errors.Is(err, errNoServiceRecord) {
+			t.Fatalf("lookup = %v, want errNoServiceRecord", err)
+		}
+		if got := opencodeLookupText(err); got != textOpencodeNotReachable {
+			t.Errorf("text = %q, want the not-reachable text", got)
+		}
+	})
+
+	t.Run("service does not answer", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+		recordURL := srv.URL
+		srv.Close()
+		lookup := newOpencodeTestLookup(t, recordURL, parent)
+		err := lookup.lookup("ses_main")
+		if !errors.Is(err, errOpencodeSessionLookup) {
+			t.Fatalf("lookup = %v, want errOpencodeSessionLookup", err)
+		}
+		if got := opencodeLookupText(err); got != textOpencodeNotReachable {
+			t.Errorf("text = %q, want the not-reachable text", got)
+		}
+		if strings.Contains(err.Error(), opencodeTestPassword) {
+			t.Errorf("error %q carries the password", err)
+		}
+	})
+
+	t.Run("answer names no session", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprint(w, `{"data":null}`)
+		}))
+		defer srv.Close()
+		lookup := newOpencodeTestLookup(t, srv.URL, parent)
+		if err := lookup.lookup("ses_main"); !errors.Is(err, errOpencodeSessionLookup) {
+			t.Fatalf("lookup = %v, want errOpencodeSessionLookup", err)
+		}
+	})
+
+	t.Run("another parent pid", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprint(w, `{"data":{"id":"ses_main"}}`)
+		}))
+		defer srv.Close()
+		lookup := newOpencodeTestLookup(t, srv.URL, parent+1)
+		lookup.source.parentPID = func() int { return parent }
+		if err := lookup.lookup("ses_main"); !errors.Is(err, errServiceNotParent) {
+			t.Fatalf("lookup = %v, want errServiceNotParent", err)
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		// The handler answers the header at once and then holds the body open
+		// until the client gives up, so only the request context bounds the
+		// call; with the context timeout in place the 50 ms seam fires.
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		}))
+		defer srv.Close()
+		defer srv.CloseClientConnections()
+		lookup := newOpencodeTestLookup(t, srv.URL, parent)
+		lookup.timeout = 50 * time.Millisecond
+
+		result := make(chan error, 1)
+		go func() { result <- lookup.lookup("ses_main") }()
+		select {
+		case err := <-result:
+			if !errors.Is(err, errOpencodeSessionLookup) {
+				t.Fatalf("lookup = %v, want errOpencodeSessionLookup", err)
+			}
+			if got := opencodeLookupText(err); got != textOpencodeNotReachable {
+				t.Errorf("text = %q, want the not-reachable text", got)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("the lookup stayed blocked for a second, want the 50 ms timeout to bound it")
+		}
+	})
+
+	t.Run("answer too large", func(t *testing.T) {
+		// The answer is a valid main-session record, so it parses and reports
+		// the session as reachable when the body limit is not enforced.
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			pad := strings.Repeat("x", opencodeSessionBodyMaxBytes)
+			_, _ = fmt.Fprintf(w, `{"data":{"id":"ses_main","pad":%q}}`, pad)
+		}))
+		defer srv.Close()
+		lookup := newOpencodeTestLookup(t, srv.URL, parent)
+		if err := lookup.lookup("ses_main"); !errors.Is(err, errOpencodeSessionLookup) {
+			t.Fatalf("lookup = %v, want errOpencodeSessionLookup", err)
+		}
+	})
+
+	t.Run("redirect", func(t *testing.T) {
+		var mu sync.Mutex
+		requests := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			requests++
+			mu.Unlock()
+			if r.URL.Path == "/elsewhere" {
+				_, _ = fmt.Fprint(w, `{"data":{"id":"ses_main"}}`)
+				return
+			}
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+		}))
+		defer srv.Close()
+		lookup := newOpencodeTestLookup(t, srv.URL, parent)
+		if err := lookup.lookup("ses_main"); !errors.Is(err, errOpencodeSessionLookup) {
+			t.Fatalf("lookup = %v, want errOpencodeSessionLookup", err)
+		}
+		mu.Lock()
+		got := requests
+		mu.Unlock()
+		if got != 1 {
+			t.Errorf("the server saw %d requests, want exactly one: the redirect is not followed", got)
+		}
+	})
+}
+
+// TestOpencodeLookupText checks the text chosen for a lookup result.
+func TestOpencodeLookupText(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"registers", nil, ""},
+		{"subagent", errOpencodeSubagent, textOpencodeSubagent},
+		{"wrapped subagent", fmt.Errorf("lookup: %w", errOpencodeSubagent), textOpencodeSubagent},
+		{"not reachable", errOpencodeSessionLookup, textOpencodeNotReachable},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := opencodeLookupText(tc.err); got != tc.want {
+				t.Fatalf("opencodeLookupText(%v) = %q, want %q", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestOpencodeSessionID checks the session id derived from a stable identifier
+// string.
+func TestOpencodeSessionID(t *testing.T) {
+	cases := []struct {
+		stableID string
+		want     string
+	}{
+		{"opencode:ses_a", "ses_a"},
+		{"opencode:", ""},
+		{"other:ses_a", "other:ses_a"},
+	}
+	for _, tc := range cases {
+		if got := opencodeSessionID(tc.stableID); got != tc.want {
+			t.Errorf("opencodeSessionID(%q) = %q, want %q", tc.stableID, got, tc.want)
+		}
 	}
 }

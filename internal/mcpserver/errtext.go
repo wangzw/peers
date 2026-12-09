@@ -54,10 +54,11 @@ const (
 
 	textNoDefaultTopic = "this session has no default topic; pass a topic in `name` to choose one"
 
-	// The opencode agent type's two not_registered texts. Neither is given to a
+	// The opencode agent type's three not_registered texts. None is given to a
 	// session until the spec's table entry exists.
 	textOpencodeNoCallIdentity = "opencode sent no session id with this tool call, so this session cannot register; peers needs opencode 2.5.0 or later"
 	textOpencodeNotReachable   = "this opencode session is served by a private server (started with --standalone, by opencode serve without --service, or through --server), which other agents cannot reach; start opencode without these options to receive messages"
+	textOpencodeSubagent       = "this opencode session is a subagent; peers tools work only in the main session, so this session is not registered"
 )
 
 func openingPhrase(tool string, kind callKind) string {
