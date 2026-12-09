@@ -255,7 +255,7 @@ func TestRelayStatusJSONNotInstalledErrorKeepsStandardError(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
-	want := "peers-relay status: no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service status --relay\n"
+	want := "peers-relay status: no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers-relay status\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
