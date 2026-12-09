@@ -1651,3 +1651,49 @@ type GatewayPoolRequest struct {
 	// Size is the pool size; zero turns the pool off.
 	Size int `json:"size"`
 }
+
+// ConnectProxyStartRequest starts a user-space HTTP CONNECT proxy on a node
+// under an id.
+type ConnectProxyStartRequest struct {
+	// ID names the proxy on this node; starting an id already in use fails.
+	ID string `json:"id"`
+	// Listen is the TCP address the proxy accepts clients on; port 0 picks one.
+	Listen string `json:"listen"`
+	// RequireAuth is the user:password the proxy requires; empty requires none.
+	RequireAuth string `json:"require_auth,omitempty"`
+	// Status answers every CONNECT with this code instead of tunneling; 0
+	// tunnels.
+	Status int `json:"status,omitempty"`
+	// Redirect maps a CONNECT target host:port to another upstream host:port.
+	Redirect map[string]string `json:"redirect,omitempty"`
+}
+
+// ConnectProxyStartResult reports the proxy's listen address.
+type ConnectProxyStartResult struct {
+	// Addr is the address the proxy listens on.
+	Addr string `json:"addr"`
+}
+
+// ConnectProxyIDRequest names a connect proxy.
+type ConnectProxyIDRequest struct {
+	// ID names the proxy.
+	ID string `json:"id"`
+}
+
+// ConnectProxyConnect is one CONNECT a connect proxy received. It never carries
+// a credential's value.
+type ConnectProxyConnect struct {
+	// Target is the host:port the client asked to reach.
+	Target string `json:"target"`
+	// Status is the code the proxy answered; 200 for a tunnel.
+	Status int `json:"status"`
+	// HasCredentials reports whether the request carried a Proxy-Authorization
+	// header.
+	HasCredentials bool `json:"has_credentials"`
+}
+
+// ConnectProxyConnectsResult lists the CONNECT records of a connect proxy.
+type ConnectProxyConnectsResult struct {
+	// Connects are the records in arrival order.
+	Connects []ConnectProxyConnect `json:"connects"`
+}

@@ -1349,6 +1349,47 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		}
 		return struct{}{}, nil
 
+	case "/v1/connectproxy/start":
+		req, err := decode[ConnectProxyStartRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		addr, err := h.agent.StartConnectProxy(req.ID, node.ConnectProxyConfig{
+			Listen:      req.Listen,
+			RequireAuth: req.RequireAuth,
+			Status:      req.Status,
+			Redirect:    req.Redirect,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return ConnectProxyStartResult{Addr: addr}, nil
+
+	case "/v1/connectproxy/stop":
+		req, err := decode[ConnectProxyIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		if err := h.agent.StopConnectProxy(req.ID); err != nil {
+			return nil, err
+		}
+		return struct{}{}, nil
+
+	case "/v1/connectproxy/connects":
+		req, err := decode[ConnectProxyIDRequest](body)
+		if err != nil {
+			return nil, err
+		}
+		records, err := h.agent.ConnectProxyConnects(req.ID)
+		if err != nil {
+			return nil, err
+		}
+		connects := make([]ConnectProxyConnect, 0, len(records))
+		for _, record := range records {
+			connects = append(connects, ConnectProxyConnect{Target: record.Target, Status: record.Status, HasCredentials: record.HasCredentials})
+		}
+		return ConnectProxyConnectsResult{Connects: connects}, nil
+
 	case "/v1/shutdown":
 		if _, err := decode[struct{}](body); err != nil {
 			return nil, err
