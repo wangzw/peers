@@ -129,7 +129,7 @@ REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.Dir}}' ./... | whil
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint test test-as-root e2e e2e-darwin e2e-darwin-system cover-report cover-check docs-check check site site-check release-check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root e2e e2e-darwin e2e-darwin-system cover-report cover-check docs-check check site site-check release-check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -236,6 +236,17 @@ vulncheck:
 proto-lint:
 	buf lint
 
+# Refuse a gate whose effective temporary directory lies inside the repository:
+# a run that writes its build and test scratch under the checkout leaves files
+# the next one trips over, and such a run made #473's gate repeat four times.
+# scripts/check-tmpdir resolves TMPDIR the way os.TempDir does and compares it
+# with $(CURDIR). The caller's environment is passed through unchanged, so the
+# refusal names the directory that is in force. A TMPDIR that does not exist yet
+# fails in go run's own work-directory setup before the guard starts; the gate
+# still stops before any work, with go naming the directory.
+tmpdir-check:
+	go run ./scripts/check-tmpdir '$(CURDIR)'
+
 # The peers_testenv round discovers what to run instead of naming it. A
 # package is included when its .GoFiles or .TestGoFiles differ under the tag,
 # and a test function is included when it is declared in a file whose
@@ -249,6 +260,7 @@ proto-lint:
 # go test under scripts/tempdir-run, which owns the runtime root and home the
 # tests write, and removes its scratch files by name.
 test:
+	+$(MAKE) --no-print-directory tmpdir-check
 	go build ./...
 	@$(call COVER_ROUND_PREP,unit)tmp="$$(mktemp -d)"; \
 	cleanup() { rm -f "$${tmp:?}/vet.log" "$${tmp:?}/testreport"; rmdir "$$tmp" || true; }; \
@@ -359,6 +371,7 @@ SYSTEMD_REBUILD_LEDGER ?= /tmp/ape2e-systemd-rebuilds.log
 # the gate tier the recipe prints the full-tier list it skips and passes -skip
 # with the regex scripts/e2e-shards prints; in the full tier it runs every test.
 e2e:
+	+$(MAKE) --no-print-directory tmpdir-check
 	@status=0; \
 	tier='$(E2E_TIER)'; \
 	case "$$tier" in full|gate) ;; *) echo "e2e: E2E_TIER must be full or gate, not '$$tier'" >&2; exit 2 ;; esac; \
@@ -529,15 +542,16 @@ release-check:
 	@$(MAKE) --no-print-directory site-check SITE_AS_RELEASE='$(VERSION)' JOBS='$(JOBS)' || { status=$$?; echo "release-check: site-check failed" >&2; exit $$status; }
 
 # Run every gate in a fixed order. Each gate is a separate recursive make so
-# the order also holds when the caller passes -j. The guard runs before any
-# gate: an empty CHECK_COVER_DIR means the caller passed COVER_DIR=, and a
-# relative one would otherwise fail in the test round only after lint,
-# proto-lint and gen-check; both are rejected here, and so is an E2E_TIER other
-# than full or gate. The test and e2e runs
-# collect coverage into CHECK_COVER_DIR, which cover-check then enforces with
-# the locked defaults; that collection makes them need setfacl from the acl
-# package. The guard line carries '+' so make -n executes it too.
+# the order also holds when the caller passes -j. The temporary-directory guard
+# runs first, then the COVER_DIR guard: an empty CHECK_COVER_DIR means the
+# caller passed COVER_DIR=, and a relative one would otherwise fail in the test
+# round only after lint, proto-lint and gen-check; both are rejected here, and so
+# is an E2E_TIER other than full or gate. The test and e2e runs collect coverage
+# into CHECK_COVER_DIR, which cover-check then enforces with the locked
+# defaults; that collection makes them need setfacl from the acl package. Both
+# guard lines carry '+' so make -n executes them too.
 check:
+	+$(MAKE) --no-print-directory tmpdir-check
 	+@if [ -z '$(CHECK_COVER_DIR)' ]; then echo "check: COVER_DIR is empty; make check collects coverage and needs a directory, so pass an absolute COVER_DIR or leave COVER_DIR unset to use $(CURDIR)/.cover" >&2; exit 2; fi; \
 	case '$(CHECK_COVER_DIR)' in /*) ;; *) echo "check: COVER_DIR must name an absolute path (got '$(CHECK_COVER_DIR)')" >&2; exit 2 ;; esac; \
 	case '$(CHECK_E2E_TIER)' in full|gate) ;; *) echo "check: E2E_TIER must be full or gate, not '$(CHECK_E2E_TIER)'" >&2; exit 2 ;; esac
