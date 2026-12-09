@@ -46,7 +46,7 @@ Installation creates the account and its group, and it is the only thing that do
 - `cannot use the existing account peers-relay as the relay account: its primary group peers-relay does not exist`
 - `cannot use the existing account peers-relay as the relay account: its primary group id is <id>, not the relay group peers-relay (<id>)`
 - `cannot use the existing group peers-relay as the relay group: it has members other than peers-relay: <names>; a member of the relay group reads the relay's configuration and key hashes`
-- `cannot create the relay account: groupadd and useradd were not found; create the group peers-relay and the account peers-relay with peers-relay as its primary group and a user id other than 0, then run sudo peers service install --relay again`
+- `cannot create the relay account: groupadd and useradd were not found; create the group peers-relay and the account peers-relay with peers-relay as its primary group and a user id other than 0, then run sudo peers-relay install again`
 
 The account has a user id other than 0, no password and a login shell that refuses logins. On Linux installation runs `groupadd` and `useradd`; when either tool is missing it fails before writing anything. On macOS it runs a `dscl` sequence and takes the first id from 200 to 400 that is free as both the user id and the group id.
 

@@ -502,9 +502,9 @@ const lowPortRemedy = "a user-level relay cannot bind a port below 1024: install
 
 func relayListenError(opts Options, path, addr string, err error) error {
 	if lowPortBindFailure(opts.Level, addr, err) {
-		return fmt.Errorf("cannot bind relay.listen %q from %s: %w; %s, and run service install --relay again", addr, path, err, lowPortRemedy)
+		return fmt.Errorf("cannot bind relay.listen %q from %s: %w; %s, and run peers-relay install again", addr, path, err, lowPortRemedy)
 	}
-	advice := "change relay.listen to another port and run service install --relay again"
+	advice := "change relay.listen to another port and run peers-relay install again"
 	if errors.Is(err, syscall.EADDRINUSE) {
 		msg := fmt.Sprintf("cannot use relay.listen %q from %s: the address is already in use", addr, path)
 		if occupants := findListenOccupant(opts, addr); len(occupants) > 0 {

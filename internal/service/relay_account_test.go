@@ -308,7 +308,7 @@ func TestEnsureRelayAccountRefusesMissingTools(t *testing.T) {
 			}
 
 			_, err := EnsureRelayAccount(context.Background(), opts)
-			want := "cannot create the relay account: groupadd and useradd were not found; create the group peers-relay and the account peers-relay with peers-relay as its primary group and a user id other than 0, then run sudo peers service install --relay again"
+			want := "cannot create the relay account: groupadd and useradd were not found; create the group peers-relay and the account peers-relay with peers-relay as its primary group and a user id other than 0, then run sudo peers-relay install again"
 			if err == nil || err.Error() != want {
 				t.Fatalf("EnsureRelayAccount error = %v, want %q", err, want)
 			}

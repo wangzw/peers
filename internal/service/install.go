@@ -574,7 +574,7 @@ func stopBound(opts Options) time.Duration {
 }
 
 func listenError(opts Options, path, addr string, err error) error {
-	advice := "change broker.listen to another port, or leave it empty to run without a TCP listener, and run service install again"
+	advice := "change broker.listen to another port, or leave it empty to run without a TCP listener, and run peers-broker install again"
 	if errors.Is(err, syscall.EADDRINUSE) {
 		msg := fmt.Sprintf("cannot use broker.listen %q from %s: the address is already in use", addr, path)
 		if occupants := findListenOccupant(opts, addr); len(occupants) > 0 {
@@ -911,7 +911,7 @@ func abandonInstall(opts Options, domain string, res *Result, stopped bool, caus
 	default:
 		msg += "; the service was stopped and disabled"
 	}
-	msg += "; fix the problem and run " + installHint(opts) + " again"
+	msg += "; fix the problem and run " + installProgramHint(opts) + " again"
 	return errors.New(msg)
 }
 
@@ -1071,7 +1071,7 @@ func abandonLaunchd(opts Options, domain, plistPath string, res *Result, plistEx
 		msg += "; the old service was unloaded and no " + opts.Kind.String() + " is running now"
 		if plistExisted {
 			if recovery := recoveryCommand(opts, domain); recovery != "" {
-				msg += "; run `" + installHint(opts) + "` again, or load the kept plist with `" + recovery + "`"
+				msg += "; run `" + installProgramHint(opts) + "` again, or load the kept plist with `" + recovery + "`"
 			}
 		}
 	case unloaded:
@@ -1089,7 +1089,7 @@ func abandonLaunchd(opts Options, domain, plistPath string, res *Result, plistEx
 	default:
 		msg += "; the plist could not be removed and may start automatically at the next login"
 	}
-	msg += "; fix the problem and run service install again"
+	msg += "; fix the problem and run " + installProgramHint(opts) + " again"
 	return errors.New(msg)
 }
 
@@ -1169,17 +1169,6 @@ func firstLine(s string) string {
 		return strings.TrimSpace(s[:i])
 	}
 	return s
-}
-
-func installHint(opts Options) string {
-	hint := "peers service install"
-	if opts.Kind == KindRelay {
-		hint += " --relay"
-	}
-	if opts.Level == LevelSystem {
-		return "sudo " + hint
-	}
-	return hint
 }
 
 func privileged(opts Options, cmd string) string {

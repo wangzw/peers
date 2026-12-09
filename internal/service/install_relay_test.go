@@ -712,7 +712,7 @@ func TestInstallRelayLowPortRemedy(t *testing.T) {
 		if err == nil {
 			t.Fatal("Install succeeded although the listen port cannot be bound")
 		}
-		for _, want := range []string{lowPortRemedy, ", and run service install --relay again"} {
+		for _, want := range []string{lowPortRemedy, ", and run peers-relay install again"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not contain %q", err, want)
 			}
@@ -741,7 +741,7 @@ func TestInstallRelayLowPortRemedy(t *testing.T) {
 		if strings.Contains(err.Error(), lowPortRemedy) {
 			t.Errorf("system-level error has the user-level remedy: %v", err)
 		}
-		if !strings.Contains(err.Error(), "change relay.listen to another port and run service install --relay again") {
+		if !strings.Contains(err.Error(), "change relay.listen to another port and run peers-relay install again") {
 			t.Errorf("error = %v, want today's advice", err)
 		}
 	})
@@ -934,7 +934,7 @@ func TestInstallRelayReadinessTimeout(t *testing.T) {
 			"the relay service did not report itself ready within",
 			"journalctl --user -u peers-relay.service",
 			"stopped and disabled",
-			"peers service install --relay again",
+			"peers-relay install again",
 		} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not contain %q", err, want)

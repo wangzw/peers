@@ -1031,7 +1031,7 @@ func TestRestartDarwinRefusesAMissingPlist(t *testing.T) {
 	if err == nil {
 		t.Fatal("Restart succeeded although the plist is missing")
 	}
-	for _, want := range []string{"plist", "service install"} {
+	for _, want := range []string{"plist", "peers-broker install"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error = %q, want it to mention %q", err, want)
 		}
@@ -1196,7 +1196,7 @@ func TestStartAndRestartDarwinWithoutAGuiDomainReportTheGraphicalSession(t *test
 					t.Errorf("error = %q, want it to contain %q", err, want)
 				}
 			}
-			for _, unwanted := range []string{"service install"} {
+			for _, unwanted := range []string{"peers-broker install"} {
 				if strings.Contains(err.Error(), unwanted) {
 					t.Errorf("error = %q, want no installation wording such as %q", err, unwanted)
 				}
@@ -1218,8 +1218,8 @@ func TestStopAndRestartDarwinUnloadTimeoutAdvice(t *testing.T) {
 		run   func(Options) (Result, error)
 		again string
 	}{
-		{"Stop", Stop, "run service stop again"},
-		{"Restart", Restart, "run service restart again"},
+		{"Stop", Stop, "run peers-broker stop again"},
+		{"Restart", Restart, "run peers-broker restart again"},
 	}
 	for _, verb := range verbs {
 		t.Run(verb.name, func(t *testing.T) {
@@ -1886,7 +1886,7 @@ func TestStartAndRestartSystemRelayRefuseWithoutTheAccount(t *testing.T) {
 			}
 
 			err := tc.run(opts)
-			want := fmt.Sprintf("cannot %s the service: the relay account peers-relay does not exist; run sudo peers service install --relay to create it", tc.command)
+			want := fmt.Sprintf("cannot %s the service: the relay account peers-relay does not exist; run sudo peers-relay install to create it", tc.command)
 			if err == nil || err.Error() != want {
 				t.Fatalf("error = %v, want %q", err, want)
 			}
@@ -2016,7 +2016,7 @@ func TestStartDarwinSystemRelayRefusesWithoutTheAccount(t *testing.T) {
 	}
 
 	_, err := Start(opts)
-	want := "cannot start the service: the relay account _peers-relay does not exist; run sudo peers service install --relay to create it"
+	want := "cannot start the service: the relay account _peers-relay does not exist; run sudo peers-relay install to create it"
 	if err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
 	}
