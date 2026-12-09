@@ -171,7 +171,7 @@ The download, verification and replacement of the binary in an update MUST be pe
 
 `peers update` MUST NOT stop, restart or modify any peers service at the level it does not update, also when that service runs the binary file that the update replaces.
 
-- **Acceptance**: On a host with a system-level Broker service and relay service running, account U has a user-level Broker service running whose service definition runs the system installation's binary file. Root runs `peers update` and confirms: U's user-level Broker service keeps its process id, its service definition is unchanged, and `peers service status` run by U shows the old version (`REQ-update-019`); after U restarts that service, it shows the new version. Separately, U updates a user-level installation of its own while both system-level services run: each system-level service keeps its process id, its service definition and the version it runs.
+- **Acceptance**: On a host with a system-level Broker service and relay service running, account U has a user-level Broker service running whose service definition runs the system installation's binary file with the old command path (`<system bin> service run --allow-degraded`). Root runs `peers update` and confirms: U's user-level Broker service keeps its process id, its service definition is unchanged, and `peers-broker status` run by U shows the old version (`REQ-update-019`); restarting that service fails, because the new binary refuses the old command path, until U reinstalls it with `peers-broker install`, after which it runs the new version through the program-name link. Separately, U updates a user-level installation of its own while both system-level services run: each system-level service keeps its process id, its service definition and the version it runs.
 - **Status**: Implemented
 - **E2E test**: `TestREQUpdate031_OtherLevelUntouched`, `test/e2e/system/relay_service_update_test.go` `TestRelayUpdateOtherLevelUntouched`
 
@@ -276,8 +276,8 @@ A `peers update` that succeeds MUST remove every `.peers-rollback-*` link and ev
 Updating a level installed by a release before the program names MUST complete without a rollback and without action by the user; afterwards both links exist beside the binary, every service definition of the level starts its program through its link, and each service that was running runs the new release.
 
 - **Acceptance**: With 0.10.0 installed and its Broker service and relay service running, at user level and at system level on Linux and at user level on macOS, run `peers update` to the new release: the command reports success and is not rolled back, `peers-broker` and `peers-relay` exist beside the binary as symbolic links, each definition's start command names its link, and both services run the new release. The relay's definition, except its start command, is unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/update_from_0_10_0_test.go` `TestREQUpdate044_UpdateFrom0100UserLevel`, `TestREQUpdate044_UpdateFrom0100SystemLevel` (Linux) and `test/e2e/darwinservice/update_from_0_10_0_test.go` `TestREQUpdate044_UpdateFrom0100LaunchAgent` (macOS)
 
 ### REQ-update-045
 
