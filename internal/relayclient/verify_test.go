@@ -180,7 +180,7 @@ func tamperSignature(t testing.TB, leaf *x509.Certificate) *x509.Certificate {
 }
 
 func selfSignedSentence(name string) string {
-	return fmt.Sprintf("the relay presents a self-signed certificate; if this relay is yours, trust it with peers config relay change %s --trust-self-signed, or set relays.%s.trust_self_signed: true in the configuration file", name, name)
+	return fmt.Sprintf("the relay presents a self-signed certificate; if this relay is yours, trust it with peers config relay change %s --trust-self-signed, or set relays.%s.trust_self_signed: true in relays.yaml", name, name)
 }
 
 // TestVerifyRelayCertificateSentences checks every row of the fixed-sentence

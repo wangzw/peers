@@ -537,7 +537,7 @@ Every connection to a relay, control plane or data plane, runs a TLS client hand
 
 | Cause | Sentence |
 |---|---|
-| Self-signed leaf, control off | `the relay presents a self-signed certificate; if this relay is yours, trust it with peers config relay change <name> --trust-self-signed, or set relays.<name>.trust_self_signed: true in the configuration file` |
+| Self-signed leaf, control off | `the relay presents a self-signed certificate; if this relay is yours, trust it with peers config relay change <name> --trust-self-signed, or set relays.<name>.trust_self_signed: true in relays.yaml` |
 | Name mismatch | `the certificate does not name this host` |
 | Unknown authority | `the certificate is signed by an untrusted authority` |
 | Expired or not yet valid | `the certificate has expired or is not yet valid` |
@@ -576,8 +576,8 @@ Every `<host:port>`, `<canonical>` and `<entry address>` in these texts is writt
 | `key_unknown` | `relay rejected the API key: relay <name> (<host:port>): the relay does not know this key` |
 | `key_revoked` | `relay rejected the API key: relay <name> (<host:port>): the key was revoked` |
 | `user_disabled` | `relay rejected the API key: relay <name> (<host:port>): the relay user of this key is disabled` |
-| No entry | `no API key for the relay named in the address: <host:port> has no entry in the configuration file; add one with peers config relay add` |
-| No entry, another spelling | `no API key for the relay named in the address: <host:port> has no entry in the configuration file; the relay of entry <name> (<entry address>) states that its address is <host:port>, and the addresses must match` |
+| No entry | `no API key for the relay named in the address: <host:port> has no entry in relays.yaml; add one with peers config relay add` |
+| No entry, another spelling | `no API key for the relay named in the address: <host:port> has no entry in relays.yaml; the relay of entry <name> (<entry address>) states that its address is <host:port>, and the addresses must match` |
 | Target not registered | `target not registered at the relay: relay <name> (<host:port>)`, adding `; the relay states that its address is <canonical>, and relay addresses must use the spelling of the relay's own address` when the learned address differs |
 | `user_limit` | `relay refused: this relay user exceeded a limit: relay <name> (<host:port>): <limit> (<value>)`, the value left out when unknown, adding `; retry after <duration>` when stated |
 | `dial_rate_limited` | `relay refused: this relay user exceeded a limit: relay <name> (<host:port>): dials to this target per minute (<value>); retry after <duration>`, the value left out when `GET /me` has not answered |
@@ -585,10 +585,10 @@ Every `<host:port>`, `<canonical>` and `<entry address>` in these texts is writt
 | `relay_full` | `relay is full: relay <name> (<host:port>) carries as many connections as it allows` |
 | `target_unavailable` | `relay cannot join the connection at this time: relay <name> (<host:port>): the target <is at a limit of its relay user / did not answer / declined>` |
 | `token_expired`, `token_used`, `pair_timeout` | `relay cannot join the connection at this time: relay <name> (<host:port>): <the data connection started too late / the data connection was already taken / the other side did not connect>` |
-| stopped after a key refusal | `relay rejected the API key: relay <name> (<host:port>): <the refusal's sentence>; this relay is not used until its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts` |
-| stopped after a supersession | `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts` |
+| stopped after a key refusal | `relay rejected the API key: relay <name> (<host:port>): <the refusal's sentence>; this relay is not used until its entry changes, with peers config relay change <name> or in relays.yaml, or the Broker restarts` |
+| stopped after a supersession | `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change <name> or in relays.yaml, or the Broker restarts` |
 
-`Options.EntrySource` says where the entries come from, which decides the remedy a text names: `EntryFromConfigFile`, the zero value, for the system Broker and a user Broker, whose texts are those above, and `EntryFromStartupOption` for an [embedded Broker](../../glossary.md), whose entries come from the `--relay` options of its session's MCP server configuration or, with a persistence directory and no `--relay` option, from `P/config.yaml`, and change only when the session restarts ([broker](design-broker.md)). An embedded Broker's entries carry `EntryFromStartupOption` wherever they were read from, because no tool or command changes a stored entry and a `--relay` option replaces them all. With `EntryFromStartupOption` the texts below replace the ones of the same case and name no `peers config relay` command and no configuration file, and each text that names a `--relay` option ends by stating that a `--relay` option replaces every relay entry stored in the session's persistence directory; every other text is the same:
+`Options.EntrySource` says where the entries come from, which decides the remedy a text names: `EntryFromConfigFile`, the zero value, for the system Broker and a user Broker, whose texts are those above, and `EntryFromStartupOption` for an [embedded Broker](../../glossary.md), whose entries come from the `--relay` options of its session's MCP server configuration or, with a persistence directory and no `--relay` option, from `P/relays.yaml`, and change only when the session restarts ([broker](design-broker.md)). An embedded Broker's entries carry `EntryFromStartupOption` wherever they were read from, because no tool or command changes a stored entry and a `--relay` option replaces them all. With `EntryFromStartupOption` the texts below replace the ones of the same case and name no `peers config relay` command and no configuration file, and each text that names a `--relay` option ends by stating that a `--relay` option replaces every relay entry stored in the session's persistence directory; every other text is the same:
 
 | Case | Text with `EntryFromStartupOption` |
 |---|---|
