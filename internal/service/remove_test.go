@@ -418,6 +418,89 @@ func TestPurgeDataLinuxSystem(t *testing.T) {
 	}
 }
 
+// TestPurgeDataLinuxSystemRemovesRotatedAuditGenerations checks that the Linux
+// system purge removes each rotated audit file by name, leaves near-miss names,
+// and prunes the log directory only when nothing remains.
+func TestPurgeDataLinuxSystemRemovesRotatedAuditGenerations(t *testing.T) {
+	const logDir = "/var/log/peers"
+
+	t.Run("keeps the directory while a near-miss file remains", func(t *testing.T) {
+		opts := baseOptions(t)
+		opts.Level = LevelSystem
+		opts.EUID = 0
+		writeFileUnder(t, opts.Root, logDir+"/audit.log", "audit\n")
+		for _, name := range []string{"audit.log.1", "audit.log.2", "audit.log.3"} {
+			writeFileUnder(t, opts.Root, logDir+"/"+name, name+"\n")
+		}
+		nearMisses := []string{"audit.log.0", "audit.log.01", "audit.log.1x", "audit.log.bak"}
+		for _, name := range nearMisses {
+			writeFileUnder(t, opts.Root, logDir+"/"+name, "keep\n")
+		}
+		target := writeFileUnder(t, opts.Root, "/srv/kept.log", "target\n")
+		link := filepath.Join(opts.Root, logDir, "audit.log.4")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatalf("create the generation link: %v", err)
+		}
+
+		removed, err := PurgeData(opts)
+		if err != nil {
+			t.Fatalf("PurgeData: %v", err)
+		}
+		for _, name := range []string{"audit.log", "audit.log.1", "audit.log.2", "audit.log.3"} {
+			if !slices.Contains(removed, logDir+"/"+name) {
+				t.Errorf("removed = %q, want %s", removed, logDir+"/"+name)
+			}
+			if _, err := os.Lstat(filepath.Join(opts.Root, logDir, name)); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("%s still exists: %v", name, err)
+			}
+		}
+		linkRemoved := false
+		for _, entry := range removed {
+			if strings.HasPrefix(entry, "link "+logDir+"/audit.log.4") {
+				linkRemoved = true
+			}
+		}
+		if !linkRemoved {
+			t.Errorf("removed = %q, want the audit.log.4 link", removed)
+		}
+		if _, err := os.Lstat(link); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("the generation link still exists: %v", err)
+		}
+		if _, err := os.Stat(target); err != nil {
+			t.Errorf("the link target was removed: %v", err)
+		}
+		for _, name := range nearMisses {
+			if _, err := os.Lstat(filepath.Join(opts.Root, logDir, name)); err != nil {
+				t.Errorf("near-miss %s was removed: %v", name, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(opts.Root, logDir)); err != nil {
+			t.Errorf("%s was pruned while a near-miss file remains: %v", logDir, err)
+		}
+	})
+
+	t.Run("prunes the directory when only generations were there", func(t *testing.T) {
+		opts := baseOptions(t)
+		opts.Level = LevelSystem
+		opts.EUID = 0
+		writeFileUnder(t, opts.Root, logDir+"/audit.log", "audit\n")
+		writeFileUnder(t, opts.Root, logDir+"/audit.log.1", "gen\n")
+
+		removed, err := PurgeData(opts)
+		if err != nil {
+			t.Fatalf("PurgeData: %v", err)
+		}
+		for _, want := range []string{logDir + "/audit.log", logDir + "/audit.log.1", logDir} {
+			if !slices.Contains(removed, want) {
+				t.Errorf("removed = %q, want %s", removed, want)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(opts.Root, logDir)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s was not pruned: %v", logDir, err)
+		}
+	})
+}
+
 // TestPurgeDataDarwinUser checks that a darwin user purge removes the data
 // directory and the log directory, including the relay's files in each.
 func TestPurgeDataDarwinUser(t *testing.T) {

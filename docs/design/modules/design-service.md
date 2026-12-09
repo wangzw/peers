@@ -505,7 +505,7 @@ The module keeps no state between commands; concurrent commands on the same slot
 | Relay service kind: definitions, install, install without `relay.address`, control, removal | Implemented | `internal/service/units.go` (relay renderers), `internal/service/install_relay.go`, `internal/service/control.go`, `cmd/peers/service_cmd.go` |
 | `peers service status --relay` of the version 2 status record, a holding relay included | Implemented | `internal/service/relay.go` `DescribeRelay`, `internal/service/relaystatus.go`, `cmd/peers/relay_status_cmd.go` |
 | Rotating the macOS run logs in the writing process | Implemented | `internal/runlog/rotate.go` `ServiceOutput`, `internal/runlog/dup_*.go`, `internal/runlog/rotatecap_*.go`, `internal/service/units.go`, `internal/broker/run.go`, `internal/relay/run.go` |
-| Removing the rotated audit generations in the Linux system purge | Not implemented | — |
+| Removing the rotated audit generations in the Linux system purge | Implemented | `internal/service/remove.go` (`removeSystemAuditGenerations`, `isAuditGenerationName`) |
 | Not-installed errors with the `sudo` hint for `remove`, shared removal wording, level in output | Implemented | `internal/service` `NotInstalledError`, `cmd/peers/service_cmd.go`, `cmd/peers/uninstall_cmd.go` |
 | Post-update step without arguments, rewriting the installed definitions of the level, a relay's only while its configuration sets `relay.address` | Implemented | `internal/service/postupdate.go` `RewriteDefinitions`, `cmd/peers/internal_cmd.go` |
 | Broker configuration file without a service, `peers internal write-config` | Implemented | `internal/service/install.go` `CreateConfig`; `cmd/peers/internal_cmd.go` |

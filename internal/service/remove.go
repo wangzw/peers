@@ -238,6 +238,11 @@ func PurgeData(opts Options) (removed []string, err error) {
 		}
 	}
 	if opts.GOOS == "linux" && opts.Level == LevelSystem {
+		generations, err := removeSystemAuditGenerations(opts)
+		if err != nil {
+			return removed, err
+		}
+		removed = append(removed, generations...)
 		if pruned, err := pruneEmptyDir(opts, systemLogDir); err != nil {
 			return removed, err
 		} else if pruned {
@@ -478,6 +483,53 @@ func keptRelayDataDir(opts Options) string {
 		}
 	}
 	return fmt.Sprintf("kept the relay data directory %s: relay.data_dir in %s names it, and --purge removes only %s", dir, configFile, relayDefaultDataDir(opts))
+}
+
+// removeSystemAuditGenerations removes each rotated audit file beside the
+// system audit log, recognized by the exact name pattern, and describes each
+// one as removePurgePath does.
+func removeSystemAuditGenerations(opts Options) ([]string, error) {
+	dir := rooted(opts, systemLogDir)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("cannot inspect %s: %w", systemLogDir, err)
+	}
+	var removed []string
+	for _, entry := range entries {
+		if entry.IsDir() || !isAuditGenerationName(entry.Name()) {
+			continue
+		}
+		entryText, ok, err := removePurgePath(opts, filepath.Join(systemLogDir, entry.Name()))
+		if err != nil {
+			return removed, err
+		}
+		if ok {
+			removed = append(removed, entryText)
+		}
+	}
+	return removed, nil
+}
+
+// isAuditGenerationName reports whether name is audit.log followed by a
+// generation number without a leading zero.
+func isAuditGenerationName(name string) bool {
+	const prefix = "audit.log."
+	if !strings.HasPrefix(name, prefix) {
+		return false
+	}
+	digits := name[len(prefix):]
+	if digits == "" || digits[0] == '0' {
+		return false
+	}
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // removePurgePath removes one purge target, removing only the link when the

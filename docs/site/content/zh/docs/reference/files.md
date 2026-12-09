@@ -219,6 +219,8 @@ install.sh: warning: could not write the man pages <page>, <page> into <dir>; co
 
 Broker 把运行日志写到标准错误，把审计日志写到上面的审计文件。
 
+`peers uninstall --purge` 连同轮转出的各代一起删除审计日志：用户级与 macOS 的系统级删除存放它们的目录，Linux 的系统级按名字逐个删除 `audit.log` 与每个 `audit.log.<n>` 代。
+
 - Linux 服务把日志写入 systemd journal：用户级服务用 `journalctl --user -u peers.service`，系统级服务用 `journalctl -u peers.service`。
 - macOS 用户级服务写入 `~/Library/Logs/peers/broker.log`，系统级守护进程写入 `/var/log/peers/broker.log`；每个文件到 10 MiB 轮换为 `broker.log.1` 到 `broker.log.3`，轮换出的文件保持运行日志的权限和属主。
 - 在终端里启动的 Broker，运行日志写进那个终端。

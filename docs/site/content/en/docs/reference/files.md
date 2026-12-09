@@ -219,6 +219,8 @@ A user installation writes into its own directories the same way, without walkin
 
 The Broker writes its run log to standard error and the audit log to the audit file above.
 
+`peers uninstall --purge` removes the audit log with its rotated generations: the user level and the macOS system level remove the directory that holds them, and the Linux system level removes `audit.log` and each `audit.log.<n>` generation by name.
+
 - A Linux service logs to the systemd journal: `journalctl --user -u peers.service` for the user service, or `journalctl -u peers.service` for the system service.
 - The macOS user service writes to `~/Library/Logs/peers/broker.log` and the system daemon to `/var/log/peers/broker.log`; each rotates at 10 MiB to `broker.log.1` through `broker.log.3`, and the rotated files keep the run log's mode and owner.
 - A Broker started in a terminal writes its run log to that terminal.
