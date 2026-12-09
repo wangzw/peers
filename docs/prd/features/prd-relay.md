@@ -6,7 +6,7 @@ Two [Brokers](../../glossary.md) that cannot connect to each other directly, for
 
 ## Scope
 
-This document covers the [relay](../../glossary.md): its [relay users](../../glossary.md) and [relay API keys](../../glossary.md) and their administration, [relay registrations](../../glossary.md) and how a Broker retries them, [rendezvous ids](../../glossary.md), the [relay address](../../glossary.md), the relay control plane and data plane, relay tokens, admission before authentication, the bounds on authenticated connections, the relay-wide limits, memory, usage and the traffic quota, the relay account of a system-level relay, how a Broker dials and verifies the other end through a relay, falling back to a [relayed link](../../glossary.md) and returning from it to a direct connection, the failure reasons a user sees when pairing through a relay, pairing through a relay the Broker has stopped using, the relay's limits and log, the relay's TLS, canonical address and listen port, who owns the relay's files and which files `peers relay` acts on, how the relay is provided, and the machine-readable `--json` output of `peers relay user list` and `peers relay key list`. A relay is not a Broker. Relay configuration on the Broker, and installing and controlling the relay service as a [peers service](../../glossary.md), are specified in [Broker configuration, audit and operation](prd-broker-config.md), updating the relay service in [Automatic updates](prd-update.md), pairing through a relay in [Broker pairing and connection](prd-broker-pairing.md), and what listings show about relays in [Broker discovery](prd-broker-discovery.md).
+This document covers the [relay](../../glossary.md): its [relay users](../../glossary.md) and [relay API keys](../../glossary.md) and their administration, [relay registrations](../../glossary.md) and how a Broker retries them, [rendezvous ids](../../glossary.md), the [relay address](../../glossary.md), the relay control plane and data plane, relay tokens, admission before authentication, the bounds on authenticated connections, the relay-wide limits, memory, usage and the traffic quota, the relay account of a system-level relay, how a Broker dials and verifies the other end through a relay, falling back to a [relayed link](../../glossary.md) and returning from it to a direct connection, the failure reasons a user sees when pairing through a relay, pairing through a relay the Broker has stopped using, the relay's limits and log, the relay's TLS, canonical address and listen port, who owns the relay's files and which files `peers relay` acts on, how the relay is provided, reaching a relay through an HTTP proxy named by environment variables, and the machine-readable `--json` output of `peers relay user list` and `peers relay key list`. A relay is not a Broker. Relay configuration on the Broker, and installing and controlling the relay service as a [peers service](../../glossary.md), are specified in [Broker configuration, audit and operation](prd-broker-config.md), updating the relay service in [Automatic updates](prd-update.md), pairing through a relay in [Broker pairing and connection](prd-broker-pairing.md), and what listings show about relays in [Broker discovery](prd-broker-discovery.md).
 
 ### Out of Scope
 
@@ -25,7 +25,6 @@ This document covers the [relay](../../glossary.md): its [relay users](../../glo
 - Pinning the relay's certificate, a certificate authority file per relay, and trust on first use.
 - A raw TCP data plane.
 - Interoperation with a relay or a Broker that speaks relay protocol version 1.
-- Reaching a relay through an HTTP proxy, including one named by environment variables.
 - Reading or modifying the relay's configuration through `peers config` or a tool, and modifying it through `peers relay`. The relay's configuration is changed by editing the relay's configuration file.
 - An admin group for the relay. Access to the relay's files is decided by their owner and mode (`REQ-relay-062`, `REQ-relay-063`).
 
@@ -897,13 +896,133 @@ A valid `peers-relay config set` MUST replace the relay's configuration file ato
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
+### REQ-relay-118
+
+Every connection a Broker makes to a relay MUST go through the HTTP proxy the environment names for that relay, whether it is a control request, a registration stream or a data connection. The proxy for a relay MUST be the one `HTTPS_PROXY` or `https_proxy` names for `https://<relay host:port>`, and `NO_PROXY` or `no_proxy` MUST bypass it, as Go's proxy-selection rules decide the match ([REF-httpproxy](../../references.md)).
+
+- **Acceptance**: With `HTTPS_PROXY` naming a user-space CONNECT proxy, the proxy sees the control requests, the registration stream and the data connections of one relayed link and no other connection of the Broker. With `NO_PROXY` naming the relay's host, the proxy sees none.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-119
+
+`HTTP_PROXY` MUST NOT select the proxy for a relay.
+
+- **Acceptance**: With only `HTTP_PROXY` set to a user-space CONNECT proxy and `HTTPS_PROXY` unset, the proxy sees none of the Broker's relay connections, and every relay connection is direct.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-120
+
+A relay whose host is a loopback address or `localhost` MUST be reached directly, whatever the proxy variables name.
+
+- **Acceptance**: With `HTTPS_PROXY` naming a user-space CONNECT proxy and the relay entry naming `127.0.0.1:<port>`, and separately `localhost:<port>`, the proxy sees no connection and the relay is reached directly.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-121
+
+The Broker MUST read the proxy environment once when the process starts, so a changed proxy variable takes effect only after a restart.
+
+- **Acceptance**: Changing `HTTPS_PROXY` while the Broker runs changes nothing until it restarts, after which its connections go through the new proxy.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-122
+
+Every dial that is not a connection to a relay MUST stay direct, a direct link between Brokers and a pairing dial to a direct address alike.
+
+- **Acceptance**: With `HTTPS_PROXY` naming a user-space CONNECT proxy, a direct link between two Brokers and a pairing dial to a Broker's direct address reach the peer without the proxy, which sees no connection.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-123
+
+To reach a relay through a proxy, the Broker MUST open an HTTP `CONNECT <relay host:port>` tunnel ([REF-rfc9110-connect](../../references.md)) through which TLS to the relay runs end to end, when the proxy URL's scheme is `http` or `https`.
+
+- **Acceptance**: A user-space CONNECT proxy sees one `CONNECT <relay host:port>` for a relay connection and then the TLS handshake to the relay, which completes inside the tunnel. A proxy URL with the `https` scheme works.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-124
+
+TLS to an `https` proxy MUST be verified against the client's root certificate set, the system roots in production.
+
+- **Acceptance**: A proxy URL with the `https` scheme whose certificate the client does not trust fails the relay connection; with the test authority added to the roots the connection completes.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-125
+
+A user and password in the proxy URL MUST be sent as `Proxy-Authorization: Basic`.
+
+- **Acceptance**: A proxy that requires credentials accepts a proxy URL carrying the matching user and password, and the request it receives carries `Proxy-Authorization: Basic`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-126
+
+The Broker's check of the relay's certificate inside the tunnel MUST be exactly that of a direct connection (`REQ-relay-006`, `REQ-relay-078`), so the relay API key and relay tokens MUST NOT be sent over a connection whose relay certificate fails it, and a proxy that intercepts TLS MUST fail that check.
+
+- **Acceptance**: A CONNECT proxy that presents its own certificate in place of the relay's gives "relay certificate could not be verified", and the proxy sees no request carrying the relay API key.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-127
+
+A proxy URL with a scheme other than `http` or `https` MUST make every relay dial fail, with a detail naming the environment variable that carried it.
+
+- **Acceptance**: A proxy URL with the `socks5` scheme makes a relay dial fail with a detail naming the environment variable that carried it.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-128
+
+A failed proxy step of a relay connection MUST be reported as the relay being unreachable, with a detail that states which step failed: the proxy could not be reached, the proxy refused the `CONNECT` with its status code, the proxy requires authentication, answering 407, TLS to an `https` proxy failed verification, or the proxy URL's scheme is unsupported. The detail MUST appear wherever that relay's failure appears: in the relay state detail of `peers service status`, in the `relays` item of `list_brokers`, and in the reason of a failed pairing (`REQ-relay-016`).
+
+- **Acceptance**: Build one case for each detail: an unreachable proxy, a `CONNECT` refused with a status code, a 407 answer, a proxy TLS verification failure and an unsupported scheme. Each appears in the relay state detail of `peers service status`, in the `relays` item of `list_brokers` and in the reason a pairing through the relay fails.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-129
+
+For a relay reached through a proxy, `peers service status` MUST write one line `relay <name>: reached through proxy <host:port>` below the Relays table, naming the proxy's host and port.
+
+- **Acceptance**: With `HTTPS_PROXY` naming a proxy, `peers service status` writes `relay <name>: reached through proxy <host:port>` for each relay reached through it, in table order.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-130
+
+With `--json`, each item of `relays` in the `peers service status` document MUST give `proxy`, the `host:port` of the proxy through which that relay is reached, when the environment selects one. The member is additive within format 1.
+
+- **Acceptance**: `peers service status --json` parses as one object with `format` 1; each relay reached through a proxy gives `proxy` as that proxy's host and port, and a relay reached directly omits it.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-131
+
+No output MUST name the proxy's user or password: not `peers service status`, its `--json` document, the `relays` item of `list_brokers`, a pairing failure, or the run log.
+
+- **Acceptance**: The proxy's password occurs in no standard output, tool result or run-log line.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-132
+
+When a relay is reached through a proxy, the run log MUST record that relay entry and the proxy's host and port, and MUST NOT record the proxy's user or password.
+
+- **Acceptance**: With a run log at the default level, the run log has one line naming the entry and the proxy's host and port for each relay reached through a proxy, and the proxy's password occurs in no line.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 A relay keeps relay registrations, nonces, dials and relay tokens in memory only, so after a restart it holds none until Brokers register again. It stores no message content. It stores its relay users and a hash of each relay API key (`REQ-relay-023`), with each key's note, in its users and keys file; write permission on that file decides who administers relay users and keys (`REQ-relay-042`). The users and keys file keeps a revoked key's hash, marked revoked. The users and keys file, the relay's configuration file and its data directory belong to the relay service and are apart from the Broker's (`REQ-broker-config-090`). At system level the configuration file and the users and keys file are root's alone (`REQ-relay-062`); at user level they belong to the account whose relay it is (`REQ-relay-063`). Write permission on the relay's configuration file decides who changes the relay's configuration, which is done by editing that file. In its data directory the relay keeps the certificate and key it generates in `self_signed` mode and the secret from which it computes dialer tags. Its log holds one line per relayed connection (`REQ-relay-027`). A Broker keeps the fact that it has stopped connecting to a relay (`REQ-relay-034`) only in memory; a restart clears it.
 
 ## External Interface Requirements
 
-Public certificate authorities: a Broker verifies the certificate of a relay or its gateway against them (`REQ-relay-006`), unless the entry's self-signed trust control accepts the relay's self-signed certificate (`REQ-relay-078`). Gateway: when one is deployed, it forwards HTTP/1.1 including WebSocket upgrades, streams event responses without buffering, keeps an idle timeout of at least 30 seconds on streamed responses and WebSocket connections, appends the client's address to `relay.client_address_header` or writes over it on every request, and does not log the `Authorization` header.
+Public certificate authorities: a Broker verifies the certificate of a relay or its gateway against them (`REQ-relay-006`), unless the entry's self-signed trust control accepts the relay's self-signed certificate (`REQ-relay-078`). Gateway: when one is deployed, it forwards HTTP/1.1 including WebSocket upgrades, streams event responses without buffering, keeps an idle timeout of at least 30 seconds on streamed responses and WebSocket connections, appends the client's address to `relay.client_address_header` or writes over it on every request, and does not log the `Authorization` header. HTTP proxy: when the environment names one for a relay, the Broker reaches the relay through an HTTP CONNECT tunnel (`REQ-relay-123`).
 
 ## Assumptions and Dependencies
 

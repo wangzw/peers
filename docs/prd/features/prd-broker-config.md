@@ -1235,6 +1235,30 @@ After taking its account lock, or for an embedded Broker the lock of its persist
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
+### REQ-broker-config-157
+
+`peers service install`, run again over an installed service, MUST keep the proxy variables an administrator put in a systemd drop-in directory or in a launchd plist's `EnvironmentVariables` dictionary, at both levels and on both platforms, so the Broker service and the relay service still see them after the reinstall. The installation MUST NOT touch a systemd drop-in directory, and MUST carry a plist's `EnvironmentVariables` into the rewritten plist. This requirement does not cover a variable written into the generated systemd unit file, which installation regenerates.
+
+- **Acceptance**: On Linux, set `HTTPS_PROXY` in a drop-in and run `peers service install` again: `systemctl show -p Environment` still carries it, and the Broker still reaches its relay through the proxy. On macOS, set `HTTPS_PROXY` in a plist `EnvironmentVariables` dictionary, keeping `PEERS_RUN_LOG`, and run `peers service install` again: the plist still carries it.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-158
+
+`peers update` MUST keep the proxy variables an administrator put in a systemd drop-in directory or in a launchd plist's `EnvironmentVariables` dictionary, at both levels and on both platforms, so the Broker service and the relay service still see them after the update. The post-update rewrite MUST NOT touch a systemd drop-in directory, and MUST carry a plist's `EnvironmentVariables` into the rewritten plist. This requirement does not cover a variable written into the generated systemd unit file, which update regenerates.
+
+- **Acceptance**: On Linux, set `HTTPS_PROXY` in a drop-in and run `peers update` to a new binary: `systemctl show -p Environment` still carries it, and the Broker still reaches its relay through the proxy. On macOS, set `HTTPS_PROXY` in a plist `EnvironmentVariables` dictionary, keeping `PEERS_RUN_LOG`, and run `peers update`: the plist still carries it.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-159
+
+An embedded Broker MUST take its proxy variables from the environment of the MCP server process, which inherits the session's environment.
+
+- **Acceptance**: An embedded Broker started with `HTTPS_PROXY` in the session's environment reaches its relay through the proxy.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and no record is rewritten; the system removes records only by dropping the oldest rotated generation beyond `log.audit_keep`, so `log.audit_keep: 2` leaves `audit.log`, `audit.log.1` and `audit.log.2` (`REQ-broker-config-138`), or by an uninstallation that removes the data. A relay API key is stored in the Broker's configuration file, and any account that can read the configuration file can read it. An embedded Broker without a persistence directory keeps its configuration, relay API keys included, only in memory and writes its audit records to its run log; one with a persistence directory keeps them in that directory, readable only by the account running the session (`REQ-embedded-broker-010`, `REQ-embedded-broker-015`). An embedded Broker decides no permission by these files (`REQ-embedded-broker-009`).
