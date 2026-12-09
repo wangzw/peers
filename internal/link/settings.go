@@ -110,9 +110,17 @@ func (s configSettings) ReconnectMin() time.Duration {
 	return s.duration("link.reconnect_min", time.Second)
 }
 
-// ReconnectMax returns link.reconnect_max, or 60s.
+// ReconnectMax returns link.reconnect_max, or 60s, divided by the test build's
+// wait divisor and never below ReconnectMin.
 func (s configSettings) ReconnectMax() time.Duration {
-	return s.duration("link.reconnect_max", 60*time.Second)
+	max := s.duration("link.reconnect_max", 60*time.Second)
+	if d := linkWaitDivisor(); d > 1 {
+		min := s.duration("link.reconnect_min", time.Second)
+		if max /= time.Duration(d); max < min {
+			max = min
+		}
+	}
+	return max
 }
 
 // ReconnectGrace returns link.reconnect_grace, or 2m.
@@ -130,10 +138,18 @@ func (s configSettings) KeepaliveTimeout() time.Duration {
 	return s.duration("link.keepalive_timeout", 10*time.Second)
 }
 
-// DirectProbeInterval returns link.direct_probe_interval, or 5m; 0 is valid and
-// turns the direct probe off.
+// DirectProbeInterval returns link.direct_probe_interval, or 5m, divided by the
+// test build's wait divisor; 0 is valid and turns the direct probe off, while a
+// positive interval never falls below 1 ms.
 func (s configSettings) DirectProbeInterval() time.Duration {
-	return s.nonNegativeDuration("link.direct_probe_interval", 5*time.Minute)
+	interval := s.nonNegativeDuration("link.direct_probe_interval", 5*time.Minute)
+	if d := linkWaitDivisor(); d > 1 {
+		interval /= time.Duration(d)
+		if interval > 0 && interval < time.Millisecond {
+			interval = time.Millisecond
+		}
+	}
+	return interval
 }
 
 // Audit forwards an audit event to the configuration's audit log.
