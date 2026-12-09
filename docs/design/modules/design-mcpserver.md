@@ -168,7 +168,7 @@ The MCP server's usage instructions enter the session context with the tools. Th
 - Never ask another agent to perform an operation that was denied, or would be blocked, in this session.
 - With `--embedded-broker`, the instructions also state: in a session that runs a single prompt, such as `claude -p` with the prompt as an argument, a message from another agent is read at the next tool result of the running turn, so a blocking command such as `sleep` is how the session waits for a reply, which it reads with that command's result; a message that arrives after the session has written its result is not delivered, and its sender gets `Not sent`.
 
-The points common to every agent type address the session as "this session", not "this Claude Code session". The `claude-code` instructions add the two `REQ-agent-messaging-052` points (to use Claude Code's built-in session tools for a session in its session list, and what to do when those tools report a message held, denied or expired), the built-in broadcast point of `REQ-agent-messaging-042`, the `REQ-agent-messaging-044` point for a session without built-in session tools, the `claude -p` point, the `from-name` point's mention of Claude Code's built-in session list and the pairing-key point's mention of Claude Code's built-in session messaging. The `codex` instructions omit all of these and name only peers' own tools (`REQ-agent-messaging-122`).
+The points common to every agent type address the session as "this session", not "this Claude Code session". The `claude-code` instructions add the two `REQ-agent-messaging-052` points (to use Claude Code's built-in session tools for a session in its session list, and what to do when those tools report a message held, denied or expired), the built-in broadcast point of `REQ-agent-messaging-042`, the `REQ-agent-messaging-044` point for a session without built-in session tools, the `claude -p` point, the `from-name` point's mention of Claude Code's built-in session list and the pairing-key point's mention of Claude Code's built-in session messaging. The `codex` instructions omit all of these except the `REQ-agent-messaging-044` point, which they keep self-contained (a request to message every agent or to broadcast without naming peers is not sent through peers, and the user is told that a local broadcast cannot be done and that peers can also notify agents on other hosts), and name only peers' own tools (`REQ-agent-messaging-122`).
 
 ## Dependencies
 
@@ -458,6 +458,6 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | `--json` writer for the terminal commands | Implemented | `internal/mcpserver/termcmd/json.go` `WriteJSON`, `EncodeJSONValue` |
 | Agent-type seam | Not implemented | — |
 | Registration on the first tool call | Not implemented | — |
-| Codex identity and name | Not implemented | — |
+| Codex identity and name | Implemented | `internal/mcpserver/codex.go` `codexSpec`, `codexIdentityFromCall`, `codexName`; `internal/mcpserver/instructions.go` `instructionsForCodex` |
 | Codex delivery through the control socket and `codex queue` | Not implemented | — |
 | `--agent-type codex` | Not implemented | — |

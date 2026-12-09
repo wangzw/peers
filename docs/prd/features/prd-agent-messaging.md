@@ -1008,8 +1008,8 @@ A Codex agent MUST stay in the local list and in the lists of connected peers af
 The MCP instructions given to a session of an agent type whose agent program has no built-in cross-session send tool MUST NOT mention Claude Code's built-in session tools.
 
 - **Acceptance**: The instructions declared for `--agent-type codex` contain no mention of Claude Code's built-in session tools, and contain the broadcast statement of `REQ-agent-messaging-044`.
-- **Status**: Not implemented
-- **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
+- **Status**: Implemented
+- **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go` and by `TestInstructionsForCodex` in `internal/mcpserver/instructions_test.go`
 
 ### REQ-agent-messaging-123
 
