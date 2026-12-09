@@ -1447,7 +1447,7 @@ func TestInstallDarwinBootoutFailure(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "bootout") {
 		t.Fatalf("Install error = %v, want the bootout failure", err)
 	}
-	for _, want := range []string{"could not be unloaded", "label was disabled", "run service install again"} {
+	for _, want := range []string{"could not be unloaded", "label was disabled", "run peers-broker install again"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not contain %q", err, want)
 		}
@@ -2978,7 +2978,7 @@ func TestInstallDisablesAfterAReadinessFailure(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "cannot reach the Broker") {
 			t.Fatalf("Install error = %v, want the readiness timeout", err)
 		}
-		for _, want := range []string{"stopped and disabled", "run peers service install again"} {
+		for _, want := range []string{"stopped and disabled", "run peers-broker install again"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not contain %q", err, want)
 			}
@@ -3856,7 +3856,7 @@ func TestInstallDarwinReinstallBootstrapFailureKeepsThePlist(t *testing.T) {
 	for _, want := range []string{
 		"the old service was unloaded",
 		"no Broker is running",
-		"peers service install",
+		"peers-broker install",
 		"launchctl enable gui/501/io.github.wangzw.peers && launchctl bootstrap gui/501 /Users/alice/Library/LaunchAgents/io.github.wangzw.peers.plist",
 	} {
 		if !strings.Contains(err.Error(), want) {
@@ -5170,17 +5170,6 @@ func TestLaunchctlDetail(t *testing.T) {
 				t.Errorf("launchctlDetail = %q, want %q", got, tc.want)
 			}
 		})
-	}
-}
-
-// TestInstallHintForTheSystemLevel checks the install hint for the system and
-// user levels.
-func TestInstallHintForTheSystemLevel(t *testing.T) {
-	if got, want := installHint(Options{Level: LevelSystem}), "sudo peers service install"; got != want {
-		t.Errorf("installHint(system) = %q, want %q", got, want)
-	}
-	if got, want := installHint(Options{}), "peers service install"; got != want {
-		t.Errorf("installHint(user) = %q, want %q", got, want)
 	}
 }
 
