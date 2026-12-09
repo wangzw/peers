@@ -172,12 +172,12 @@ func realDeps(version string) deps {
 				Stderr: o.Stderr,
 			}))
 		},
-		chatList: func(stdout, stderr io.Writer) error {
+		chatList: func(stdout, stderr io.Writer, asJSON bool) error {
 			dir, err := config.ChatDir()
 			if err != nil {
 				return err
 			}
-			return chat.List(dir, stdout, stderr)
+			return runChatList(dir, stdout, stderr, asJSON)
 		},
 		chatRename: func(nameOrID, newName string) error {
 			dir, err := config.ChatDir()

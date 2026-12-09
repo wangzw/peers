@@ -436,4 +436,4 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 | Line mode | Implemented | `internal/chat/linemode.go` (`newLineMode`, `lineMode.started`, `lineMode.replay`, `lineMode.state`, `lineMode.message`, `lineMode.result`, `lineMode.warning`, `lineMode.serve`) |
 | Registration through the SDK | Not implemented | — |
 | Session files as the Store | Not implemented | — |
-| `peers chat list --json` | Not implemented | — |
+| `peers chat list --json` | Implemented | `internal/chat/manage.go` (`ListSessions`), `cmd/peers/chat_cmd.go` (`runChatList`, `writeChatListJSON`), `cmd/peers/wire.go` (`realDeps`) |

@@ -118,7 +118,7 @@ type deps struct {
 
 	chatNew    func(ctx context.Context, name string, o chatIO) error
 	chatResume func(ctx context.Context, nameOrID string, o chatIO) error
-	chatList   func(stdout, stderr io.Writer) error
+	chatList   func(stdout, stderr io.Writer, asJSON bool) error
 	chatRename func(nameOrID, newName string) error
 	chatDelete func(nameOrID string) error
 

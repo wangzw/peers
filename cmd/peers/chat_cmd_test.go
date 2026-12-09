@@ -3,12 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/wangzw/peers/internal/chat"
 )
 
 type chatNewCall struct {
@@ -35,6 +40,7 @@ type chatStub struct {
 
 	listStdout io.Writer
 	listStderr io.Writer
+	listAsJSON bool
 
 	newErr    error
 	resumeErr error
@@ -55,10 +61,11 @@ func newChatDispatchApp(t *testing.T) (*app, *bytes.Buffer, *bytes.Buffer, *chat
 		stub.resumeCalls = append(stub.resumeCalls, chatResumeCall{nameOrID: nameOrID, io: o})
 		return stub.resumeErr
 	}
-	a.deps.chatList = func(out, errOut io.Writer) error {
+	a.deps.chatList = func(out, errOut io.Writer, asJSON bool) error {
 		stub.listCalls++
 		stub.listStdout = out
 		stub.listStderr = errOut
+		stub.listAsJSON = asJSON
 		return stub.listErr
 	}
 	a.deps.chatRename = func(nameOrID, newName string) error {
@@ -171,6 +178,255 @@ func TestChatListPassesItsWriters(t *testing.T) {
 	if stub.listStdout != a.stdout || stub.listStderr != a.stderr {
 		t.Error("the writers passed are not the app's stdout and stderr")
 	}
+	if stub.listAsJSON {
+		t.Error("asJSON = true without --json, want false")
+	}
+}
+
+// TestChatListPassesTheJSONChoice checks that chat list --json tells the wired
+// function to write the JSON document.
+func TestChatListPassesTheJSONChoice(t *testing.T) {
+	a, _, stderr, stub := newChatDispatchApp(t)
+
+	if got := a.run(context.Background(), []string{"chat", "list", "--json"}); got != exitOK {
+		t.Fatalf("run(chat list --json) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if stub.listCalls != 1 || !stub.listAsJSON {
+		t.Fatalf("chatList calls = %d, asJSON %v, want one call and true", stub.listCalls, stub.listAsJSON)
+	}
+}
+
+func testListed(name, id string, running bool, created time.Time) chat.Listed {
+	return chat.Listed{Session: chat.Session{Name: name, ID: id, CreatedAt: created}, Running: running}
+}
+
+// TestWriteChatListJSONDocument checks the document's exact bytes and that it
+// is one object with nothing following it.
+func TestWriteChatListJSONDocument(t *testing.T) {
+	listed := []chat.Listed{
+		testListed("alice", "id-alice", true, time.Date(2026, 12, 9, 8, 7, 6, 0, time.UTC)),
+		testListed("bob", "id-bob", false, time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)),
+	}
+
+	var out bytes.Buffer
+	if err := writeChatListJSON(&out, listed); err != nil {
+		t.Fatalf("writeChatListJSON: %v", err)
+	}
+	want := `{"format":1,"sessions":[{"name":"alice","id":"id-alice","running":true,"created_at":"2026-12-09T08:07:06Z"},{"name":"bob","id":"id-bob","running":false,"created_at":"2025-01-02T03:04:05Z"}]}` + "\n"
+	if got := out.String(); got != want {
+		t.Fatalf("document = %q, want %q", got, want)
+	}
+
+	dec := json.NewDecoder(strings.NewReader(out.String()))
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		t.Fatalf("decode the document: %v", err)
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		t.Fatalf("something follows the document: %v", err)
+	}
+}
+
+// TestWriteChatListJSONEmptyDocument checks that an empty store gives an empty
+// array, never null.
+func TestWriteChatListJSONEmptyDocument(t *testing.T) {
+	var out bytes.Buffer
+	if err := writeChatListJSON(&out, nil); err != nil {
+		t.Fatalf("writeChatListJSON: %v", err)
+	}
+	if got, want := out.String(), `{"format":1,"sessions":[]}`+"\n"; got != want {
+		t.Fatalf("document = %q, want %q", got, want)
+	}
+}
+
+// TestWriteChatListJSONEscapesControlCharacters checks that a control or
+// format character survives exactly and reaches the terminal escaped.
+func TestWriteChatListJSONEscapesControlCharacters(t *testing.T) {
+	sep := string(rune(0x2028))
+	listed := []chat.Listed{
+		testListed("ali\x01ce", "id"+sep+"x", true, time.Date(2026, 12, 9, 8, 7, 6, 0, time.UTC)),
+	}
+
+	var out bytes.Buffer
+	if err := writeChatListJSON(&out, listed); err != nil {
+		t.Fatalf("writeChatListJSON: %v", err)
+	}
+	raw := out.String()
+	if strings.ContainsRune(raw, '\x01') || strings.Contains(raw, sep) {
+		t.Fatalf("the document carries a raw control or format character: %q", raw)
+	}
+	if !strings.Contains(raw, `\`+"u0001") || !strings.Contains(raw, `\`+"u2028") {
+		t.Fatalf("the document does not escape the characters: %q", raw)
+	}
+
+	var doc chatListDocument
+	if err := json.Unmarshal(out.Bytes(), &doc); err != nil {
+		t.Fatalf("decode the document: %v", err)
+	}
+	if got := doc.Sessions[0]; got.Name != "ali\x01ce" || got.ID != "id"+sep+"x" {
+		t.Fatalf("decoded entry = %+v, want the characters back exactly", got)
+	}
+}
+
+// TestRunChatListJSONDocumentFromStore checks the JSON path against a real
+// store with one running and one stopped session.
+func TestRunChatListJSONDocumentFromStore(t *testing.T) {
+	dir, store := openChatStore(t)
+	alice, err := store.Create("alice", nil, nil)
+	if err != nil {
+		t.Fatalf("Create(alice): %v", err)
+	}
+	t.Cleanup(func() { _ = alice.Close() })
+	aliceID := alice.Session().ID
+	bob, err := store.Create("bob", nil, nil)
+	if err != nil {
+		t.Fatalf("Create(bob): %v", err)
+	}
+	bobID := bob.Session().ID
+	if err := bob.Close(); err != nil {
+		t.Fatalf("Close(bob): %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := runChatList(dir, &stdout, &stderr, true); err != nil {
+		t.Fatalf("runChatList: %v", err)
+	}
+	if !strings.HasSuffix(stdout.String(), "\n") || strings.Count(strings.TrimSuffix(stdout.String(), "\n"), "\n") != 0 {
+		t.Fatalf("document is not one line: %q", stdout.String())
+	}
+	var doc chatListDocument
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("decode the document: %v", err)
+	}
+	if doc.Format != 1 || len(doc.Sessions) != 2 {
+		t.Fatalf("document = %+v, want format 1 and two sessions", doc)
+	}
+	if got := doc.Sessions[0]; got.Name != "alice" || got.ID != aliceID || !got.Running {
+		t.Fatalf("sessions[0] = %+v, want alice %s running", got, aliceID)
+	}
+	if got := doc.Sessions[1]; got.Name != "bob" || got.ID != bobID || got.Running {
+		t.Fatalf("sessions[1] = %+v, want bob %s stopped", got, bobID)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
+// TestRunChatListUnreadableSessionKeepsTheDocument checks that an unreadable
+// session is reported on stderr while the complete document still goes out.
+func TestRunChatListUnreadableSessionKeepsTheDocument(t *testing.T) {
+	dir, store := openChatStore(t)
+	alice, err := store.Create("alice", nil, nil)
+	if err != nil {
+		t.Fatalf("Create(alice): %v", err)
+	}
+	if err := alice.Close(); err != nil {
+		t.Fatalf("Close(alice): %v", err)
+	}
+	aliceID := alice.Session().ID
+	zoe, err := store.Create("zoe", nil, nil)
+	if err != nil {
+		t.Fatalf("Create(zoe): %v", err)
+	}
+	zoeID := zoe.Session().ID
+	if err := zoe.Close(); err != nil {
+		t.Fatalf("Close(zoe): %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, zoeID, "session.json"), []byte(`{"format":1`), 0o600); err != nil {
+		t.Fatalf("corrupt the session file: %v", err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if err := runChatList(dir, &stdout, &stderr, true); err != nil {
+		t.Fatalf("runChatList: %v", err)
+	}
+	var doc chatListDocument
+	if err := json.Unmarshal(stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("decode the document: %v", err)
+	}
+	if len(doc.Sessions) != 1 || doc.Sessions[0].ID != aliceID {
+		t.Fatalf("document = %+v, want alice %s only", doc, aliceID)
+	}
+	wantPrefix := "cannot read chat session " + zoeID + ": "
+	if !strings.HasPrefix(stderr.String(), wantPrefix) {
+		t.Fatalf("stderr = %q, want a prefix %q", stderr.String(), wantPrefix)
+	}
+	if strings.Count(stderr.String(), "\n") != 1 {
+		t.Fatalf("stderr = %q, want one line", stderr.String())
+	}
+}
+
+// TestRunChatListOpenFailureWritesNothing checks that an unopenable store
+// fails both forms with the same error and no output.
+func TestRunChatListOpenFailureWritesNothing(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "chat")
+	if err := os.Mkdir(dir, 0o750); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	if err := os.Chmod(dir, 0o750); err != nil {
+		t.Fatalf("Chmod: %v", err)
+	}
+	want := dir + " must not be accessible to other accounts; fix it with chmod 700 " + dir
+
+	for _, asJSON := range []bool{false, true} {
+		var stdout, stderr bytes.Buffer
+		err := runChatList(dir, &stdout, &stderr, asJSON)
+		if err == nil || err.Error() != want {
+			t.Fatalf("runChatList(asJSON=%v) = %v, want %q", asJSON, err, want)
+		}
+		if stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Fatalf("runChatList(asJSON=%v) wrote %q and %q, want nothing", asJSON, stdout.String(), stderr.String())
+		}
+	}
+}
+
+// TestRunChatListTextOutputIsUnchanged checks that the text form matches
+// chat.List byte for byte.
+func TestRunChatListTextOutputIsUnchanged(t *testing.T) {
+	dir, store := openChatStore(t)
+	for _, name := range []string{"alice", "bob"} {
+		running, err := store.Create(name, nil, nil)
+		if err != nil {
+			t.Fatalf("Create(%s): %v", name, err)
+		}
+		if err := running.Close(); err != nil {
+			t.Fatalf("Close(%s): %v", name, err)
+		}
+	}
+
+	var gotOut, gotErr, wantOut, wantErr bytes.Buffer
+	if err := runChatList(dir, &gotOut, &gotErr, false); err != nil {
+		t.Fatalf("runChatList: %v", err)
+	}
+	if err := chat.List(dir, &wantOut, &wantErr); err != nil {
+		t.Fatalf("chat.List: %v", err)
+	}
+	if gotOut.String() != wantOut.String() || gotErr.String() != wantErr.String() {
+		t.Fatalf("runChatList wrote %q and %q, want chat.List's %q and %q",
+			gotOut.String(), gotErr.String(), wantOut.String(), wantErr.String())
+	}
+}
+
+// TestChatListHelpDescribesTheJSONFlag checks the flag's help text.
+func TestChatListHelpDescribesTheJSONFlag(t *testing.T) {
+	a, stdout, stderr, _ := newChatDispatchApp(t)
+
+	if got := a.run(context.Background(), []string{"chat", "list", "--help"}); got != exitOK {
+		t.Fatalf("run(chat list --help) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "print the result as one JSON document") {
+		t.Fatalf("help does not describe --json:\n%s", stdout.String())
+	}
+}
+
+func openChatStore(t *testing.T) (string, *chat.Store) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "chat")
+	store, err := chat.Open(dir)
+	if err != nil {
+		t.Fatalf("chat.Open: %v", err)
+	}
+	return dir, store
 }
 
 // TestChatRenamePassesItsArguments checks that chat rename passes both names to
@@ -210,12 +466,12 @@ func TestChatUsageErrorsExitTwo(t *testing.T) {
 		{"chat", "new", "a", "b"},
 		{"chat", "resume"},
 		{"chat", "list", "x"},
+		{"chat", "list", "--json", "x"},
 		{"chat", "rename", "a"},
 		{"chat", "rename", "a", "b", "c"},
 		{"chat", "delete"},
 		{"chat", "new", "a", "--bogus"},
 		{"chat", "resume", "a", "--topic", "t1"},
-		{"chat", "list", "--json"},
 	}
 	for _, args := range cases {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {

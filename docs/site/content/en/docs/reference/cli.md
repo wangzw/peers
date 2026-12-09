@@ -758,7 +758,26 @@ An argument that matches no session fails with `this account has no chat session
 peers chat list [flags]
 ```
 
-Prints a table with the columns `NAME`, `ID`, `RUNNING` (`yes` or `no`) and `CREATED` (UTC, RFC 3339), one row per session, ordered by name. It needs no Broker. A session is `RUNNING` when its run lock is held. A session whose file cannot be read is reported on standard error and left out of the table; the command still exits with code 0. With no session it prints the header only.
+Prints a table with the columns `NAME`, `ID`, `RUNNING` (`yes` or `no`) and `CREATED` (UTC, RFC 3339), one row per session, ordered by name. It needs no Broker. A session is `RUNNING` when its run lock is held. A session whose file cannot be read is reported on standard error and left out of the output; the command still exits with code 0. With no session it prints the header only.
+
+- `--json` prints the result as one JSON document on standard output instead of the table.
+
+The document is one object on one line:
+
+```json
+{"format":1,"sessions":[{"name":"alice","id":"0f3c1a2b9d8e","running":true,"created_at":"2026-12-09T08:07:06Z"}]}
+```
+
+| Field | Type | When present | Meaning |
+|---|---|---|---|
+| `format` | number | always | The document format, `1`. |
+| `sessions` | array | always | One entry per listed session, ordered by name; an empty store gives `[]`. |
+| `name` | string | every session | The session's name. |
+| `id` | string | every session | The session's identifier. |
+| `running` | boolean | every session | Whether a program holds the session's run lock. |
+| `created_at` | string | every session | The creation time, UTC in RFC 3339 to the second. |
+
+Without `--json` the table, its header-only empty case, its standard error lines and its exit codes are unchanged.
 
 ## peers chat rename
 
