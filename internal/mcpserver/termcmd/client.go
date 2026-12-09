@@ -183,12 +183,12 @@ func ParsePairingKeyLifetime(s string) (time.Duration, error) {
 
 // RunPairingKeyCreate connects to the selected Broker, creates a one-time
 // pairing key valid for lifetime and writes the key, its expiry and the
-// addresses to dial. A lifetime of zero leaves the choice to the Broker, which
-// uses 10 minutes. A Broker of an earlier release ignores a chosen lifetime;
-// when one other than the default was chosen and the reply carries none, the
-// key is written as usual and an error says that the key expires at its
-// reported time.
-func RunPairingKeyCreate(ctx context.Context, sel Selector, lifetime time.Duration, w io.Writer) error {
+// addresses to dial, or with asJSON one JSON document. A lifetime of zero leaves
+// the choice to the Broker, which uses 10 minutes. A Broker of an earlier
+// release ignores a chosen lifetime; when one other than the default was chosen
+// and the reply carries none, the key is written as usual and an error says that
+// the key expires at its reported time.
+func RunPairingKeyCreate(ctx context.Context, sel Selector, lifetime time.Duration, w io.Writer, asJSON bool) error {
 	client, level, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
@@ -206,7 +206,20 @@ func RunPairingKeyCreate(ctx context.Context, sel Selector, lifetime time.Durati
 	if err != nil {
 		return errors.New(pairingKeyErrorText(err))
 	}
-	if err := WritePairingKey(w, level, resp); err != nil {
+	if asJSON {
+		out := mcpserver.PairingKeyOutOf(resp)
+		doc := pairingKeyJSON{
+			Format:         1,
+			Level:          levelName(level),
+			Key:            out.Key,
+			ExpiresAt:      out.ExpiresAt,
+			ShownAddresses: out.Addresses,
+			ConnectPrompt:  out.ConnectPrompt,
+		}
+		if err := WriteJSON(w, doc); err != nil {
+			return err
+		}
+	} else if err := WritePairingKey(w, level, resp); err != nil {
 		return err
 	}
 	if lifetime != 0 && lifetime != localpb.DefaultPairingKeyLifetime && resp.GetLifetime() == nil {
@@ -215,6 +228,17 @@ func RunPairingKeyCreate(ctx context.Context, sel Selector, lifetime time.Durati
 			"; restart the Broker with this peers version to choose how long a key stays valid")
 	}
 	return nil
+}
+
+// pairingKeyJSON is the `peers key create --json` document. It carries the
+// create_pairing_key members except note, which is an instruction for a model.
+type pairingKeyJSON struct {
+	Format         int      `json:"format"`
+	Level          string   `json:"level,omitempty"`
+	Key            string   `json:"key"`
+	ExpiresAt      string   `json:"expires_at"`
+	ShownAddresses []string `json:"shown_addresses"`
+	ConnectPrompt  string   `json:"connect_prompt,omitempty"`
 }
 
 func pairingKeyErrorText(err error) string {

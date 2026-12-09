@@ -777,7 +777,7 @@ func TestRunPairingKeyCreate(t *testing.T) {
 			srv := fakelocal.Start(t, path, h)
 
 			var got bytes.Buffer
-			if err := RunPairingKeyCreate(t.Context(), fixedSelector(path), 0, &got); err != nil {
+			if err := RunPairingKeyCreate(t.Context(), fixedSelector(path), 0, &got, false); err != nil {
 				t.Fatalf("RunPairingKeyCreate: %v", err)
 			}
 			if !strings.HasPrefix(got.String(), tc.first) {
@@ -811,7 +811,7 @@ func TestRunPairingKeyCreateNotListening(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err := RunPairingKeyCreate(t.Context(), fixedSelector(path), 0, &got)
+	err := RunPairingKeyCreate(t.Context(), fixedSelector(path), 0, &got, false)
 	if err == nil {
 		t.Fatal("RunPairingKeyCreate returned nil, want an error")
 	}
@@ -882,7 +882,7 @@ func TestRunPairingKeyCreateLifetime(t *testing.T) {
 			})
 
 			var out bytes.Buffer
-			err := RunPairingKeyCreate(t.Context(), fixedSelector(path), tc.lifetime, &out)
+			err := RunPairingKeyCreate(t.Context(), fixedSelector(path), tc.lifetime, &out, false)
 			if tc.wantErr == "" {
 				if err != nil {
 					t.Fatalf("RunPairingKeyCreate: %v", err)
@@ -904,6 +904,137 @@ func TestRunPairingKeyCreateLifetime(t *testing.T) {
 				t.Errorf("output = %q, want the key written", out.String())
 			}
 		})
+	}
+}
+
+// TestRunPairingKeyCreateJSON checks that with asJSON RunPairingKeyCreate
+// writes one document whose members other than format and level are the
+// create_pairing_key result without its note, for one address, several and none.
+func TestRunPairingKeyCreateJSON(t *testing.T) {
+	expires := time.Date(2026, 11, 18, 10, 15, 0, 0, time.UTC)
+	cases := []struct {
+		name      string
+		addresses []string
+	}{
+		{"one address", []string{"hostA:17443"}},
+		{"several addresses keep the relay port", []string{"hostA:17443", "relay.example:443:17444"}},
+		{"no address", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			resp := &localpb.CreatePairingKeyResponse{
+				Key:            "one-time-key",
+				ExpiresAt:      timestamppb.New(expires),
+				ShownAddresses: tc.addresses,
+			}
+			fakelocal.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_USER, fakelocal.Handlers{
+				CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+					return resp, nil
+				},
+			}))
+
+			var got bytes.Buffer
+			if err := RunPairingKeyCreate(t.Context(), fixedSelector(path), 0, &got, true); err != nil {
+				t.Fatalf("RunPairingKeyCreate: %v", err)
+			}
+			if n := strings.Count(got.String(), "\n"); n != 1 {
+				t.Fatalf("the document has %d newlines, want one: %q", n, got.String())
+			}
+			body := strings.TrimSuffix(got.String(), "\n")
+			if !strings.HasPrefix(body, `{"format":1,"level":"user"`) {
+				t.Errorf("the document does not start with format 1 and level: %q", body)
+			}
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(body), &doc); err != nil {
+				t.Fatalf("the document does not parse: %v\n%s", err, body)
+			}
+			if string(doc["format"]) != "1" {
+				t.Errorf("format = %s, want 1", doc["format"])
+			}
+			if string(doc["level"]) != `"user"` {
+				t.Errorf("level = %s, want user", doc["level"])
+			}
+			if _, ok := doc["note"]; ok {
+				t.Errorf("the document carries a note: %s", body)
+			}
+			want := mcpserver.PairingKeyOutOf(resp)
+			if want.Note != "" {
+				t.Fatalf("PairingKeyOutOf note = %q, want empty", want.Note)
+			}
+			wantJSON, err := json.Marshal(want)
+			if err != nil {
+				t.Fatalf("marshal the tool result: %v", err)
+			}
+			var wantMap map[string]json.RawMessage
+			if err := json.Unmarshal(wantJSON, &wantMap); err != nil {
+				t.Fatalf("unmarshal the tool result: %v", err)
+			}
+			for k, v := range wantMap {
+				if string(doc[k]) != string(v) {
+					t.Errorf("member %q = %s, want %s", k, doc[k], v)
+				}
+			}
+			if len(doc) != len(wantMap)+2 {
+				t.Errorf("the document has %d members, want %d", len(doc), len(wantMap)+2)
+			}
+			if tc.addresses == nil {
+				if _, ok := doc["connect_prompt"]; ok {
+					t.Errorf("the document carries a connect_prompt without an address: %s", body)
+				}
+			}
+		})
+	}
+}
+
+// TestRunPairingKeyCreateJSONEarlierRelease checks that a Broker that ignored
+// --expires-in still gets its document written before the error is returned.
+func TestRunPairingKeyCreateJSONEarlierRelease(t *testing.T) {
+	expires := time.Date(2026, 11, 18, 10, 15, 0, 0, time.UTC)
+	wantText := "the Broker runs an earlier release and ignored --expires-in, so the key expires at " +
+		expires.UTC().Format(time.RFC3339) +
+		"; restart the Broker with this peers version to choose how long a key stays valid"
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+			return &localpb.CreatePairingKeyResponse{
+				Key:            "one-time-key",
+				ExpiresAt:      timestamppb.New(expires),
+				ShownAddresses: []string{"hostA:17443"},
+			}, nil
+		},
+	})
+
+	var got bytes.Buffer
+	err := RunPairingKeyCreate(t.Context(), fixedSelector(path), 2*time.Hour, &got, true)
+	if err == nil || err.Error() != wantText {
+		t.Fatalf("RunPairingKeyCreate error = %v, want %q", err, wantText)
+	}
+	if !strings.Contains(got.String(), `"key":"one-time-key"`) {
+		t.Errorf("the document was not written before the error: %q", got.String())
+	}
+}
+
+// TestRunPairingKeyCreateJSONNotListening checks that a Broker that rejects the
+// request leaves standard output empty.
+func TestRunPairingKeyCreateJSONNotListening(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+			return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+				Message: "this Broker is not listening (broker.listen is empty), so the other Broker cannot dial it",
+			})
+		},
+	})
+
+	var got bytes.Buffer
+	err := RunPairingKeyCreate(t.Context(), fixedSelector(path), 0, &got, true)
+	if err == nil {
+		t.Fatal("RunPairingKeyCreate returned nil, want an error")
+	}
+	if got.Len() != 0 {
+		t.Errorf("RunPairingKeyCreate wrote %q, want nothing", got.String())
 	}
 }
 
@@ -1859,7 +1990,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 				}}
 			},
 			run: func(ctx context.Context, sel Selector, w io.Writer) error {
-				return RunPairingKeyCreate(ctx, sel, 0, w)
+				return RunPairingKeyCreate(ctx, sel, 0, w, false)
 			},
 		},
 		{
@@ -1978,7 +2109,7 @@ func TestRunCommandsSelectorError(t *testing.T) {
 		{"RunConfigGet", func(w *bytes.Buffer) error { return RunConfigGet(t.Context(), sel, "k", w) }},
 		{"RunConfigSet", func(w *bytes.Buffer) error { return RunConfigSet(t.Context(), sel, "k", "v", w) }},
 		{"RunSetOnline", func(w *bytes.Buffer) error { return RunSetOnline(t.Context(), sel, true, w) }},
-		{"RunPairingKeyCreate", func(w *bytes.Buffer) error { return RunPairingKeyCreate(t.Context(), sel, 0, w) }},
+		{"RunPairingKeyCreate", func(w *bytes.Buffer) error { return RunPairingKeyCreate(t.Context(), sel, 0, w, false) }},
 		{"RunPeerList", func(w *bytes.Buffer) error { return RunPeerList(t.Context(), sel, w, false) }},
 		{"RunPeerConnect", func(w *bytes.Buffer) error {
 			return RunPeerConnect(t.Context(), sel, "a", "k", w, false)

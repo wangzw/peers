@@ -575,6 +575,65 @@ func TestKeyCreateExpiresIn(t *testing.T) {
 	}
 }
 
+// TestKeyCreateJSONFlag checks that key create registers --json with its help
+// text and passes it to the runner as true and false.
+func TestKeyCreateJSONFlag(t *testing.T) {
+	stub := &termcmdStub{}
+	a, _, _ := newTermcmdApp(stub)
+
+	cmd := findCommand(t, a, "key", "create")
+	flag := cmd.Flags().Lookup("json")
+	if flag == nil {
+		t.Fatal("key create has no --json flag")
+	}
+	if flag.Usage != "print the result as one JSON document" {
+		t.Errorf("--json usage = %q, want the shared help text", flag.Usage)
+	}
+
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"key", "create"}, false},
+		{[]string{"key", "create", "--json"}, true},
+	} {
+		stub := &termcmdStub{}
+		a, stdout, stderr := newTermcmdApp(stub)
+		if got := a.run(context.Background(), tc.args); got != exitOK {
+			t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
+		}
+		if len(stub.pairingKeyJSON) != 1 {
+			t.Fatalf("runPairingKeyCreate called %d times, want 1", len(stub.pairingKeyJSON))
+		}
+		if stub.pairingKeyJSON[0] != tc.want {
+			t.Errorf("run(%q) reached the runner with asJSON %v, want %v", tc.args, stub.pairingKeyJSON[0], tc.want)
+		}
+		if stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Errorf("run(%q) wrote stdout %q and stderr %q, want both empty", tc.args, stdout.String(), stderr.String())
+		}
+	}
+}
+
+// TestKeyCreateJSONInvalidExpiresIn checks that --json with an invalid
+// --expires-in stays a usage error with empty standard output.
+func TestKeyCreateJSONInvalidExpiresIn(t *testing.T) {
+	stub := &termcmdStub{}
+	a, stdout, stderr := newTermcmdApp(stub)
+
+	if got := a.run(context.Background(), []string{"key", "create", "--json", "--expires-in=0s"}); got != exitUsage {
+		t.Fatalf("run(key create --json --expires-in=0s) = %d, want %d", got, exitUsage)
+	}
+	if calls := pairingCalls(stub); calls != 0 {
+		t.Fatalf("dependencies called %d times, want 0", calls)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "invalid --expires-in") {
+		t.Fatalf("stderr = %q, want the invalid --expires-in usage text", stderr.String())
+	}
+}
+
 // TestPairingHelp checks that each broker and key command prints its usage on
 // -h or --help.
 func TestPairingHelp(t *testing.T) {

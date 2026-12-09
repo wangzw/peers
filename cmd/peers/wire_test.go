@@ -280,16 +280,30 @@ func TestRealDepsCallTheirTermcmdFunction(t *testing.T) {
 		},
 		{
 			name: "runPairingKeyCreate", method: "CreatePairingKey", wantHead: "One-time pairing key of the Broker:\n",
-			run: func(w io.Writer) error { return d.runPairingKeyCreate(ctx, 0, w) },
+			run: func(w io.Writer) error { return d.runPairingKeyCreate(ctx, 0, w, false) },
+		},
+		{
+			name: "runPairingKeyCreate as JSON", method: "CreatePairingKey", wantHead: `{"format":1,`,
+			run: func(w io.Writer) error { return d.runPairingKeyCreate(ctx, 0, w, true) },
 		},
 		{
 			name: "runPeerList", method: "ListBrokers", wantHead: "Brokers: none\n",
 			run: func(w io.Writer) error { return d.runPeerList(ctx, w, false) },
 		},
 		{
+			name: "runPeerList as JSON", method: "ListBrokers", wantHead: `{"format":1,"brokers":[]}`,
+			run: func(w io.Writer) error { return d.runPeerList(ctx, w, true) },
+		},
+		{
 			name: "runPeerConnect", method: "Connect", wantHead: "Paired the Broker with hostB (",
 			run: func(w io.Writer) error {
 				return d.runPeerConnect(ctx, "hostb.example:17443", "one-time-key", w, false)
+			},
+		},
+		{
+			name: "runPeerConnect as JSON", method: "Connect", wantHead: `{"format":1,`,
+			run: func(w io.Writer) error {
+				return d.runPeerConnect(ctx, "hostb.example:17443", "one-time-key", w, true)
 			},
 		},
 		{

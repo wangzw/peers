@@ -162,6 +162,25 @@ Each address is printed on its own line, indented by two spaces. The name before
 
 - `--expires-in <duration>` sets how long the key stays valid, written as a Go duration such as `30m`, `2h` or `24h`, greater than zero and at most `24h`; without the option the key is valid for `10m`. `Expires:` and the audit record follow the chosen validity, and whatever the validity, the key stops working after one successful pairing or after `pairing.max_failures` failed verifications. Any other value, an empty one included, is a usage error, `peers key create: invalid --expires-in "<value>": want a duration greater than 0 and at most 24h, such as 30m, 2h or 24h`, and no key is created. A Broker of an earlier release ignores the option and creates a key valid for 10 minutes; when another validity was chosen, the command then prints the key as usual, writes `peers key create: the Broker runs an earlier release and ignored --expires-in, so the key expires at <time>; restart the Broker with this peers version to choose how long a key stays valid` to standard error and exits with code 1.
 
+- `--json` prints the key as one JSON document instead of the text (below).
+
+With `--json` the command writes `level`, `key`, `expires_at`, `shown_addresses` and `connect_prompt`, named and valued as `create_pairing_key` gives them, and never the tool's `note`. `shown_addresses` is `[]` when the Broker has no address to show, and `connect_prompt` is then left out. For example:
+
+```json
+{"format":1,"level":"user","key":"4F2A-9C1E-7B3D-5086","expires_at":"2026-11-22T09:30:00Z","shown_addresses":["workstation(203.0.113.10:17443)"],"connect_prompt":"To pair, paste this into a Claude Code session on the other host:\n  Connect to the peers Broker at workstation(203.0.113.10:17443) using the one-time pairing key 4F2A-9C1E-7B3D-5086.\nOr run this on the other host:\n  peers broker connect 'workstation(203.0.113.10:17443)' --key 4F2A-9C1E-7B3D-5086"}
+```
+
+The document gives `format` and, when known, `level` (`user` or `system`); the other members are:
+
+| Member | Type | Present | Meaning |
+|---|---|---|---|
+| `key` | string | always | the one-time pairing key |
+| `expires_at` | string | always | the expiry time, in RFC 3339 UTC to the second |
+| `shown_addresses` | array | always | the addresses shown to the user, `[]` when none |
+| `connect_prompt` | string | when an address is shown | the ready-to-paste connect prompt |
+
+When the Broker runs an earlier release that ignored a chosen `--expires-in`, the document is written and the command then exits with code 1 with the earlier-release line on standard error, as without `--json`.
+
 Requires write permission on the Broker's configuration file. A usage error exits with code 2; any other failure exits with code 1.
 
 ## Broker administration commands

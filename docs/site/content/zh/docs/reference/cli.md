@@ -162,6 +162,25 @@ Or run this on the other host:
 
 - `--expires-in <duration>` 设定密钥的有效期，按 Go 的时长写法，例如 `30m`、`2h` 或 `24h`，须大于零且不超过 `24h`；不给这个选项时有效期为 `10m`。`Expires:` 和审计记录随所选有效期变化；无论有效期多长，密钥成功配对一次后，或验证失败达到 `pairing.max_failures` 次后，都会失效。其他取值，包括空值，都是用法错误，输出 `peers key create: invalid --expires-in "<value>": want a duration greater than 0 and at most 24h, such as 30m, 2h or 24h`，不会生成密钥。较早版本的 Broker 会忽略这个选项，生成有效期 10 分钟的密钥；所选有效期不是 10 分钟时，命令照常输出密钥，在标准错误写 `peers key create: the Broker runs an earlier release and ignored --expires-in, so the key expires at <time>; restart the Broker with this peers version to choose how long a key stays valid`，并以退出码 1 结束。
 
+- `--json` 把密钥作为一份 JSON 文档输出，而不是文本（见下）。
+
+带 `--json` 时，命令输出 `level`、`key`、`expires_at`、`shown_addresses` 与 `connect_prompt`，名称与取值都和 `create_pairing_key` 一致，而且从不输出工具结果里的 `note`。Broker 没有可展示的地址时 `shown_addresses` 为 `[]`，这时省略 `connect_prompt`。例如：
+
+```json
+{"format":1,"level":"user","key":"4F2A-9C1E-7B3D-5086","expires_at":"2026-11-22T09:30:00Z","shown_addresses":["workstation(203.0.113.10:17443)"],"connect_prompt":"To pair, paste this into a Claude Code session on the other host:\n  Connect to the peers Broker at workstation(203.0.113.10:17443) using the one-time pairing key 4F2A-9C1E-7B3D-5086.\nOr run this on the other host:\n  peers broker connect 'workstation(203.0.113.10:17443)' --key 4F2A-9C1E-7B3D-5086"}
+```
+
+文档给出 `format`，以及已知时的 `level`（`user` 或 `system`）；其余成员为：
+
+| 成员 | 类型 | 何时出现 | 含义 |
+|---|---|---|---|
+| `key` | 字符串 | 总是 | 一次性配对密钥 |
+| `expires_at` | 字符串 | 总是 | 失效时刻，按 RFC 3339 UTC 精确到秒 |
+| `shown_addresses` | 数组 | 总是 | 展示给用户的地址，没有时为 `[]` |
+| `connect_prompt` | 字符串 | 有地址可展示时 | 可直接粘贴的连接提示词 |
+
+Broker 是较早版本、忽略了所选的 `--expires-in` 时，先写出文档，命令随后以退出码 1 结束，并在标准错误输出那行较早版本的提示，与不带 `--json` 时相同。
+
 需要 Broker 配置文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## Broker 管理命令

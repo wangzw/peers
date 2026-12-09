@@ -257,6 +257,7 @@ type termcmdStub struct {
 	setOnlineCalls      []setOnlineCall
 	setOnlineErr        error
 	pairingKeyCalls     []io.Writer
+	pairingKeyJSON      []bool
 	pairingKeyLifetimes []time.Duration
 	pairingKeyErr       error
 	peerListCalls       []io.Writer
@@ -310,8 +311,9 @@ func (s *termcmdStub) deps() deps {
 			s.setOnlineCalls = append(s.setOnlineCalls, setOnlineCall{online: online, out: stdout})
 			return s.setOnlineErr
 		},
-		runPairingKeyCreate: func(_ context.Context, lifetime time.Duration, stdout io.Writer) error {
+		runPairingKeyCreate: func(_ context.Context, lifetime time.Duration, stdout io.Writer, asJSON bool) error {
 			s.pairingKeyCalls = append(s.pairingKeyCalls, stdout)
+			s.pairingKeyJSON = append(s.pairingKeyJSON, asJSON)
 			s.pairingKeyLifetimes = append(s.pairingKeyLifetimes, lifetime)
 			return s.pairingKeyErr
 		},

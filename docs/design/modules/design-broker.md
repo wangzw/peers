@@ -984,7 +984,7 @@ How a message reaches an agent not on the local host is a second extension point
 | Configuration read/write and audit local calls | Implemented | `internal/broker/configrpc.go`, `internal/broker/auditrpc.go`, `internal/broker/configsource.go` (`packageConfig.LoadEmbedded`, `packageConfig.FlushAudit`, `packageConfig.BrokerDataDirs`) |
 | Passing the audit `limit` through to `config.ReadAudit` without trimming | Implemented | `internal/broker/auditrpc.go` (`Audit`), `internal/config/audit.go` (`auditLog.read`, `auditGenerationPathsLocked`) |
 | Terminal commands that call the local interface, with the level in their output | Partially implemented | `internal/mcpserver/termcmd/client.go` (`RunStatus`, `RunPeerList`, `RunSetOnline`, `RunConfigSet`, `RunPairingKeyCreate`, `RunPeerConnect`, `RunPeerDisconnect`, `dial`), `internal/mcpserver/termcmd/format.go` (`WriteStatus`, `WriteBrokerList`), `cmd/peers/termcmd_cmd.go` (`serviceStatusCommand`) |
-| `--json` for `broker list`, `broker connect` and `key create` | Not implemented | — |
+| `--json` for `broker list`, `broker connect` and `key create` | Implemented | `internal/mcpserver/termcmd/client.go` (`RunPeerList`, `RunPeerConnect`, `RunPairingKeyCreate`); `internal/mcpserver/handlers_brokers.go` (`BrokerOutOf`, `ConnectBrokerOutOf`, `PairingKeyOutOf`) |
 | `--json` for `config list`, `config get`, `config relay list` and `service audit` | Not implemented | — |
 | `--json` for the Broker form of `service status` | Not implemented | — |
 | Version check and `UpdateStatus` | Implemented | `internal/broker/updatecheck.go` (`startUpdateChecks`, `UpdateStatus`), `internal/update/checker.go` (`Checker`) |

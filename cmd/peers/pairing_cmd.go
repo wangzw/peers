@@ -107,10 +107,12 @@ func (a *app) newKeyCommand() *cobra.Command {
 				}
 				lifetime = parsed
 			}
-			return a.deps.runPairingKeyCreate(cmd.Context(), lifetime, a.stdout)
+			asJSON, _ := cmd.Flags().GetBool("json")
+			return a.deps.runPairingKeyCreate(cmd.Context(), lifetime, a.stdout, asJSON)
 		},
 	}
 	create.Flags().String("expires-in", "10m", "how long the key stays valid, a `duration` greater than 0 and at most 24h, such as 30m, 2h or 24h")
+	create.Flags().Bool("json", false, "print the result as one JSON document")
 	key.AddCommand(create)
 	return key
 }
