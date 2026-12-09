@@ -1,9 +1,13 @@
 # Build gates for peers.
 #
 # Every parallel-capable target takes its job count from JOBS, which the caller
-# sets explicitly (default 4). Nothing here probes the host's CPU count.
+# sets explicitly (default 4). The unit and testenv rounds of test read
+# TEST_JOBS and the e2e run reads E2E_JOBS, both defaulting to JOBS. Nothing
+# here probes the host's CPU count.
 
 JOBS ?= 4
+TEST_JOBS ?= $(JOBS)
+E2E_JOBS ?= $(JOBS)
 
 # Statement coverage for the two test rounds, off by default. When COVER_DIR
 # names an absolute directory, each round moves the previous round aside into a
@@ -271,7 +275,7 @@ test:
 	status=0; \
 	if ! go build -o "$$tmp/testreport" ./scripts/testreport; then status=1; fi; \
 	if [ $$status -eq 0 ]; then \
-		bash -o pipefail -c 'go test -race -count=1 -json -p $(JOBS) -parallel $(JOBS)$(COVER_GO_FLAGS) ./...$(call COVER_GO_ARGS,unit) | '"$$tmp"'/testreport -label test -' || status=$$?; \
+		bash -o pipefail -c 'go test -race -count=1 -json -p $(TEST_JOBS) -parallel $(TEST_JOBS)$(COVER_GO_FLAGS) ./...$(call COVER_GO_ARGS,unit) | '"$$tmp"'/testreport -label test -' || status=$$?; \
 	fi; \
 	wait "$$vetpid"; vetstatus=$$?; \
 	cat "$$tmp/vet.log"; \
@@ -298,13 +302,13 @@ test:
 	echo "test: peers_testenv packages:$$pkgs"; \
 	echo "test: peers_testenv tests:^($$tests)$$"; \
 	go run ./scripts/tempdir-run -env PEERS_TEST_RUNTIME_ROOT -env PEERS_TEST_HOME -- \
-		go test -race -count=1 -json -tags peers_testenv -p $(JOBS) -parallel $(JOBS)$(COVER_GO_FLAGS_TESTENV) \
+		go test -race -count=1 -json -tags peers_testenv -p $(TEST_JOBS) -parallel $(TEST_JOBS)$(COVER_GO_FLAGS_TESTENV) \
 			-run "^($$tests)$$" $$pkgs$(call COVER_GO_ARGS,testenv) > "$$scratch/testenv.json"; \
 	status=$$?; \
 	go run ./scripts/testreport -label test-env "$$scratch/testenv.json" || cleanup $$?; \
 	cleanup $$status
 	@if [ "$$(go env GOOS)" = darwin ]; then \
-		go -C $(CURDIR)/third_party/fsnotify test -race -count=1 -p $(JOBS) -parallel $(JOBS) -run '^Test(KqueueCloseDoesNotCloseAReusedDescriptor|AddWatchKeepsAnExistingDescriptorWhenReregisterFails|WriteAfterCreateIsReported|KqueueInternalReregisterKeepsUserFlags|KqueueInternalReregisterAfterUserAddKeepsFlags|KqueueUserAddSerializedAgainstInternalRegister|KqueueRemoveDuringCommitDoesNotRecordStaleDescriptor|KqueueUserAddFailsWhenRetriesAreExhausted|KqueueRetryAfterCloseReturnsErrClosed)$$' ./; \
+		go -C $(CURDIR)/third_party/fsnotify test -race -count=1 -p $(TEST_JOBS) -parallel $(TEST_JOBS) -run '^Test(KqueueCloseDoesNotCloseAReusedDescriptor|AddWatchKeepsAnExistingDescriptorWhenReregisterFails|WriteAfterCreateIsReported|KqueueInternalReregisterKeepsUserFlags|KqueueInternalReregisterAfterUserAddKeepsFlags|KqueueUserAddSerializedAgainstInternalRegister|KqueueRemoveDuringCommitDoesNotRecordStaleDescriptor|KqueueUserAddFailsWhenRetriesAreExhausted|KqueueRetryAfterCloseReturnsErrClosed)$$' ./; \
 	else \
 		echo "skipping the kqueue backend tests: GOOS is not darwin"; \
 	fi
@@ -401,7 +405,7 @@ e2e:
 	fi; \
 	runarg=""; \
 	if [ -n '$(E2E_RUN)' ]; then runarg="-run '$(E2E_RUN)'"; fi; \
-	bash -o pipefail -c 'go test -tags e2e -count=1 -timeout $(E2E_TIMEOUT) -json -p $(JOBS) -parallel $(JOBS) '"$$runarg"' '"$$skiparg"' $(E2E_PKGS) | go run ./scripts/testreport -label e2e -progress -' || status=$$?; \
+	bash -o pipefail -c 'go test -tags e2e -count=1 -timeout $(E2E_TIMEOUT) -json -p $(E2E_JOBS) -parallel $(E2E_JOBS) '"$$runarg"' '"$$skiparg"' $(E2E_PKGS) | go run ./scripts/testreport -label e2e -progress -' || status=$$?; \
 	if [ -s $(SYSTEMD_REBUILD_LEDGER) ]; then \
 		echo "e2e: systemd container rebuilds:"; \
 		cat $(SYSTEMD_REBUILD_LEDGER); \

@@ -235,6 +235,148 @@ func TestRunNamesForSplitPackage(t *testing.T) {
 	}
 }
 
+// moduleRoot walks up from the test's working directory to the directory that
+// holds go.mod.
+func moduleRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("get current directory: %v", err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatalf("no go.mod above %s", dir)
+		}
+		dir = parent
+	}
+}
+
+// makeDryRun runs make -n at the module root and returns its combined output.
+// extraEnv is added to the environment, replacing any value already there and
+// dropping the make variables a nested make cannot use.
+func makeDryRun(t *testing.T, extraEnv []string, args ...string) string {
+	t.Helper()
+	overridden := map[string]bool{}
+	for _, kv := range extraEnv {
+		name, _, _ := strings.Cut(kv, "=")
+		overridden[name] = true
+	}
+	env := make([]string, 0, len(os.Environ())+len(extraEnv))
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		switch {
+		case name == "MAKEFLAGS", name == "MFLAGS", name == "MAKELEVEL":
+			continue
+		case overridden[name]:
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, extraEnv...)
+	cmd := exec.Command("make", append([]string{"-n"}, args...)...)
+	cmd.Dir = moduleRoot(t)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return string(out)
+}
+
+// goTestLines returns the lines of a make -n output that run an instrumented
+// go test. A line without -json is a build-only or residue-cleanup run, which
+// takes no job count.
+func goTestLines(t *testing.T, out string) []string {
+	t.Helper()
+	var lines []string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "go test ") && strings.Contains(line, "-json") {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// TestMakeTestUsesTestJobs checks that both go test rounds of make test take
+// their -p and -parallel from TEST_JOBS, which defaults to JOBS and yields to
+// it, and that go vet keeps its own settings.
+func TestMakeTestUsesTestJobs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "default", args: []string{"test"}, want: "-p 4 -parallel 4"},
+		{name: "jobs", args: []string{"test", "JOBS=8"}, want: "-p 8 -parallel 8"},
+		{name: "test jobs", args: []string{"test", "TEST_JOBS=16"}, want: "-p 16 -parallel 16"},
+		{name: "test jobs over jobs", args: []string{"test", "JOBS=8", "TEST_JOBS=16"}, want: "-p 16 -parallel 16"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := makeDryRun(t, nil, tc.args...)
+			lines := goTestLines(t, out)
+			if len(lines) != 2 {
+				t.Fatalf("make -n %s printed %d go test commands, want the unit and testenv rounds:\n%s", strings.Join(tc.args, " "), len(lines), out)
+			}
+			for _, line := range lines {
+				if !strings.Contains(line, tc.want) {
+					t.Errorf("go test command does not contain %q:\n%s", tc.want, line)
+				}
+			}
+			for _, line := range strings.Split(out, "\n") {
+				if strings.Contains(line, "go vet ") && (strings.Contains(line, "-p ") || strings.Contains(line, "-parallel")) {
+					t.Errorf("go vet took a job count:\n%s", line)
+				}
+			}
+		})
+	}
+}
+
+// TestMakeE2EUsesE2EJobs checks that make e2e takes its -p and -parallel from
+// E2E_JOBS, which defaults to JOBS and yields to it.
+func TestMakeE2EUsesE2EJobs(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{name: "default", args: []string{"e2e"}, want: "-p 4 -parallel 4"},
+		{name: "jobs", args: []string{"e2e", "JOBS=8"}, want: "-p 8 -parallel 8"},
+		{name: "e2e jobs over jobs", args: []string{"e2e", "JOBS=8", "E2E_JOBS=6"}, want: "-p 6 -parallel 6"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := makeDryRun(t, nil, tc.args...)
+			lines := goTestLines(t, out)
+			if len(lines) != 1 {
+				t.Fatalf("make -n %s printed %d go test commands, want the e2e run:\n%s", strings.Join(tc.args, " "), len(lines), out)
+			}
+			if !strings.Contains(lines[0], tc.want) {
+				t.Errorf("go test command does not contain %q:\n%s", tc.want, lines[0])
+			}
+		})
+	}
+}
+
+// TestMakeE2EPassesShardSelectionFromEnvironment checks that the E2E_PKGS and
+// E2E_RUN values CI exports reach make e2e unchanged.
+func TestMakeE2EPassesShardSelectionFromEnvironment(t *testing.T) {
+	env := []string{"E2E_PKGS=./test/e2e/system ./test/e2e/ctl", "E2E_RUN=^TestUsage$"}
+	out := makeDryRun(t, env, "e2e", "JOBS=4")
+	if !strings.Contains(out, `runarg="-run '^TestUsage$'"`) {
+		t.Errorf("make -n e2e did not use E2E_RUN as the -run value:\n%s", out)
+	}
+	lines := goTestLines(t, out)
+	if len(lines) != 1 {
+		t.Fatalf("make -n e2e printed %d go test commands, want the e2e run:\n%s", len(lines), out)
+	}
+	if !strings.Contains(lines[0], " ./test/e2e/system ./test/e2e/ctl ") {
+		t.Errorf("go test command does not run E2E_PKGS:\n%s", lines[0])
+	}
+}
+
 func TestRunNamesForRejectsUnknownDeclaredTest(t *testing.T) {
 	const system = "example.com/peers/test/e2e/system"
 	owners := map[string][]string{system: {"system", "system-b"}}
