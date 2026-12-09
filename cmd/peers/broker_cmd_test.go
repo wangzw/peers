@@ -150,7 +150,7 @@ func TestBrokerWithoutListenLeavesConfigInCharge(t *testing.T) {
 		t.Errorf("Listen = %q, want empty", got)
 	}
 	if len(stub.relayCalls) != 0 {
-		t.Errorf("runRelay called %d times without --relay, want 0", len(stub.relayCalls))
+		t.Errorf("runRelay called %d times for the Broker kind, want 0", len(stub.relayCalls))
 	}
 }
 

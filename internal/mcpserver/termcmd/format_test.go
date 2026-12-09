@@ -322,7 +322,7 @@ func TestWriteStatusRelays(t *testing.T) {
 		}
 	}
 	wantIgnored := []string{
-		"ignored: relays.primary.fingerprint is no longer used; remove it with peers config relay change primary",
+		"ignored: relays.primary.fingerprint is no longer used; remove it with peers relay change primary",
 	}
 	ignoredAt := noticeAt + len(wantNotices)
 	for i, want := range wantIgnored {
@@ -443,8 +443,8 @@ func TestWriteStatusObsoleteKeys(t *testing.T) {
 			t.Fatalf("WriteStatus output = %q, want the relays row", out)
 		}
 		want := []string{
-			"ignored: relays.home.fingerprint is no longer used; remove it with peers config relay change home",
-			"ignored: relays.office.fingerprint is no longer used; remove it with peers config relay change office",
+			"ignored: relays.home.fingerprint is no longer used; remove it with peers relay change home",
+			"ignored: relays.office.fingerprint is no longer used; remove it with peers relay change office",
 		}
 		if row+len(want) >= len(lines) {
 			t.Fatalf("WriteStatus output = %q, want %d lines after the relays row", out, len(want))
@@ -469,7 +469,7 @@ func TestWriteStatusObsoleteKeys(t *testing.T) {
 
 	t.Run("a key after Relays: none", func(t *testing.T) {
 		out := write(t, &localpb.StatusResponse{ObsoleteKeys: []string{"relays.home.fingerprint"}})
-		want := "Relays: none\nignored: relays.home.fingerprint is no longer used; remove it with peers config relay change home\n"
+		want := "Relays: none\nignored: relays.home.fingerprint is no longer used; remove it with peers relay change home\n"
 		if !strings.Contains(out, want) {
 			t.Errorf("WriteStatus output = %q, want it to contain %q", out, want)
 		}
@@ -498,7 +498,7 @@ func TestWriteStatusBrokerState(t *testing.T) {
 		"  addresses:    -\n"
 	const degradedLocal = "Broker: degraded (local only): " + reason + "\nFix: " + fix + "\n"
 	const degradedDiagnostics = "Broker: degraded (diagnostics only): " + reason + "\nFix: " + fix + "\n"
-	const offline = "Broker: offline; messages from other hosts are refused. Run peers service online to accept them.\n"
+	const offline = "Broker: offline; messages from other hosts are refused. Run peers-broker online to accept them.\n"
 	const agents = "\nAgents: none\n\nRelays: none\n"
 
 	cases := []struct {

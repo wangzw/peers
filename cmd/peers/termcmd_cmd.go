@@ -70,8 +70,8 @@ func (a *app) serviceStatusRelayCommand() *cobra.Command {
 	return cmd
 }
 
-// brokerStatusDocument is the document service status --json writes while no
-// Broker answered: the service, the level the text names and the state.
+// brokerStatusDocument is the document peers-broker status --json writes while
+// no Broker answered: the service, the level the text names and the state.
 type brokerStatusDocument struct {
 	Format  int    `json:"format"`
 	Service string `json:"service"`
@@ -132,7 +132,7 @@ func (a *app) reportBrokerServices(asJSON bool) error {
 				return a.reportBrokerState(level, brokerStateNotRunning)
 			}
 			_, _ = fmt.Fprintf(a.stdout, "Broker service, %s level\n", level)
-			_, _ = fmt.Fprint(a.stdout, "  state:        installed, not running; start it with peers service start\n")
+			_, _ = fmt.Fprint(a.stdout, "  state:        installed, not running; start it with peers-broker start\n")
 			return commandResult(exitFailure)
 		}
 	}
@@ -145,16 +145,16 @@ func (a *app) reportBrokerServices(asJSON bool) error {
 			return a.reportBrokerState(service.LevelSystem, brokerStateNotRunning)
 		}
 		_, _ = fmt.Fprintf(a.stdout, "Broker service, %s level\n", service.LevelSystem)
-		_, _ = fmt.Fprint(a.stdout, "  state:        installed, not running; start it with sudo peers service start\n")
+		_, _ = fmt.Fprint(a.stdout, "  state:        installed, not running; start it with sudo peers-broker start\n")
 		return commandResult(exitFailure)
 	}
 	if asJSON {
 		return a.reportBrokerState(level, brokerStateNotInstalled)
 	}
 	if level == service.LevelSystem {
-		_, _ = fmt.Fprint(a.stdout, "No Broker service is installed at the system level; install one with peers service install.\n")
+		_, _ = fmt.Fprint(a.stdout, "No Broker service is installed at the system level; install one with peers-broker install.\n")
 	} else {
-		_, _ = fmt.Fprint(a.stdout, "No Broker service is installed at the user or system level; install one with peers service install.\n")
+		_, _ = fmt.Fprint(a.stdout, "No Broker service is installed at the user or system level; install one with peers-broker install.\n")
 	}
 	return commandResult(exitFailure)
 }

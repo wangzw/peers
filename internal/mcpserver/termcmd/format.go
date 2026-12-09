@@ -29,7 +29,7 @@ const (
 
 const emptyCell = "-"
 
-const brokerOfflineLine = "Broker: offline; messages from other hosts are refused. Run peers service online to accept them.\n"
+const brokerOfflineLine = "Broker: offline; messages from other hosts are refused. Run peers-broker online to accept them.\n"
 
 // WriteStatus writes resp as the status command's terminal output: the header
 // with the Broker's level and identity, the degraded and offline lines when they
@@ -216,7 +216,7 @@ func formatBytes(n int64) string {
 func writeObsoleteKeys(w io.Writer, resp *localpb.StatusResponse) error {
 	for _, key := range resp.GetObsoleteKeys() {
 		name := obsoleteKeyName(key)
-		if _, err := fmt.Fprintf(w, "ignored: %s is no longer used; remove it with peers config relay change %s\n",
+		if _, err := fmt.Fprintf(w, "ignored: %s is no longer used; remove it with peers relay change %s\n",
 			sanitizeText(key), sanitizeText(name)); err != nil {
 			return err
 		}

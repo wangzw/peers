@@ -1454,7 +1454,7 @@ func TestRunPeerListJSONDiagnosticsOnly(t *testing.T) {
 
 	var got bytes.Buffer
 	err = RunPeerList(t.Context(), fixedSelector(path), &got, true)
-	want := "the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix"
+	want := "the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers-broker status for the reason and the fix"
 	if err == nil || err.Error() != want {
 		t.Fatalf("RunPeerList error = %v, want %q", err, want)
 	}
@@ -1512,7 +1512,7 @@ func TestPeerNamesOmitsSharedAlias(t *testing.T) {
 }
 
 // TestRunPeerListBrokerDegraded checks that RunPeerList points a diagnostics-only
-// refusal at peers service status and writes nothing.
+// refusal at peers-broker status and writes nothing.
 func TestRunPeerListBrokerDegraded(t *testing.T) {
 	path := fakelocal.SocketPath(t)
 	fail, err := status.New(codes.FailedPrecondition, "config parse failed").WithDetails(&localpb.ErrorDetail{
@@ -1530,7 +1530,7 @@ func TestRunPeerListBrokerDegraded(t *testing.T) {
 
 	var got bytes.Buffer
 	err = RunPeerList(t.Context(), fixedSelector(path), &got, false)
-	want := "the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix"
+	want := "the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers-broker status for the reason and the fix"
 	if err == nil || err.Error() != want {
 		t.Fatalf("RunPeerList error = %v, want %q", err, want)
 	}

@@ -24,7 +24,7 @@ const (
 	relayStateNotInstalled     = "not_installed"
 )
 
-// relayStatusDocument is the document peers service status --relay --json
+// relayStatusDocument is the document peers-relay status --json
 // writes. The "record" member appears only while a status record describes the
 // relay.
 type relayStatusDocument struct {

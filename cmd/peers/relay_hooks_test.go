@@ -30,7 +30,7 @@ func withRelayOptionsEUID(t *testing.T, euid int) {
 
 // TestRelayServiceOptionsBindTheRelayHooks checks that the relay options carry
 // the relay kind, the level, every hook and a readiness probe, and that the
-// Paths hook returns the very files peers service run --relay uses.
+// Paths hook returns the very files the relay run uses.
 func TestRelayServiceOptionsBindTheRelayHooks(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	cases := []struct {
