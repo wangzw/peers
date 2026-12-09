@@ -28,10 +28,10 @@ When the relay's configuration file does not set `relay.address`, the install re
 
 ```text
 The relay service was not started: /home/alice/.peers/relay.yaml does not set relay.address.
-Set relay.address there to the host:port Brokers use to reach this relay, then run peers service start --relay.
+Set relay.address there to the host:port Brokers use to reach this relay, then run peers-relay start.
 ```
 
-At system level the second line ends `then run sudo peers service start --relay.`
+At system level the second line ends `then run sudo peers-relay start.`
 
 ## Set the relay's address
 
@@ -44,7 +44,7 @@ peers service start --relay
 A relay started without `relay.address` keeps running and serves nothing. It writes a `relay: warning` record at level `warn` whose `message` field is:
 
 ```text
-relay.address is not set in /home/alice/.peers/relay.yaml, so the relay serves nothing: set it to the host:port Brokers use to reach this relay, update the Brokers that use this relay to this release, then run peers service install --relay
+relay.address is not set in /home/alice/.peers/relay.yaml, so the relay serves nothing: set it to the host:port Brokers use to reach this relay, update the Brokers that use this relay to this release, then run peers-relay install
 ```
 
 The same warning is in the status record, under `warnings`. When another key of the file would be refused once `relay.address` is set, the message names that key, or both keys of a rule that spans two, before the command. At the user level it also names the file when its mode is not `0600`. At the system level it names no group or mode for a file that is root's with mode `0600`, the state the installation adopts, or root with the relay group and mode `0640`. For another state it names the file's owner, group and mode and the state to reach: the full rule's root, relay group and mode `0640` when the relay group exists, and otherwise root's with mode `0600`, which the installation then adopts and gives the relay group and mode `0640`. Starting the relay without the address is what keeps a relay updated from an earlier release running until its configuration is corrected.
