@@ -1289,26 +1289,157 @@ func TestConfigRelayListNoBroker(t *testing.T) {
 		t.Fatalf("list returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
 	}
 	out := env.stdout.String()
-	for _, want := range []string{"NAME", "ADDRESS", "REGISTER", "TRUST-SELF-SIGNED", "API-KEY", "STATE", "DETAIL", "home", "relay.example.net:17444", "backup", "backup.example.net:17446", "true", "false", "set"} {
+	for _, want := range []string{"NAME", "ADDRESS", "REGISTER", "TRUST-SELF-SIGNED", "API-KEY", "STATE", "USER", "CONNECTIONS", "DETAIL", "home", "relay.example.net:17444", "backup", "backup.example.net:17446", "true", "false", "set"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("list output does not contain %q:\n%s", want, out)
 		}
 	}
+	// With no Broker running every live column is "-".
+	for _, name := range []string{"home", "backup"} {
+		row := relayCmdRow(t, out, name)
+		if got := row[len(row)-4:]; len(got) != 4 || got[0] != "-" || got[1] != "-" || got[2] != "-" || got[3] != "-" {
+			t.Errorf("%s live cells = %v, want four - cells", name, got)
+		}
+	}
 	requireRelayCmdLine(t, out, "ignored: relays.home.fingerprint is no longer used; remove it with peers config relay change home")
+	requireRelayCmdLine(t, out, "No Broker is running; the relay entries are shown with no state.")
 	if strings.Contains(out, relayCmdSecret) {
 		t.Error("the list shows the API key")
 	}
 }
 
-// TestConfigRelayListWithBroker checks that a matching relay supplies STATE and
-// DETAIL and that an entry without a matching relay shows "-".
+// TestConfigRelayListUnreadableFile checks that an account that may use the
+// Broker but may not read relays.yaml still gets each relay's live columns plus
+// one line naming the file and the missing permission, exit 0, with the file
+// columns and the ignored lines left out.
+func TestConfigRelayListUnreadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a permission denial is only observable from an unprivileged account")
+	}
+	env := newRelayCmdEnv(t, relayCmdBody, nil)
+	env.status = func(int) (termcmd.RelayStatus, error) {
+		return termcmd.RelayStatus{
+			Level: "system",
+			Relays: []termcmd.RelayEntryStatus{
+				{Name: "home", Address: "relay.example.net:17444", State: "registered", Answered: true, User: "alice", Connections: 1, ConnectionLimit: 32},
+				{Name: "backup", Address: "backup.example.net:17446", State: "registration off", Detail: "dialing through this relay has stopped: gone"},
+			},
+		}, nil
+	}
+	if err := os.Chmod(env.path, 0o000); err != nil {
+		t.Fatalf("remove read permission from the relays file: %v", err)
+	}
+
+	if code := env.run("list"); code != exitOK {
+		t.Fatalf("list returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	out := env.stdout.String()
+	header := strings.Fields(strings.Split(out, "\n")[0])
+	if got, want := strings.Join(header, " "), "NAME ADDRESS STATE USER CONNECTIONS DETAIL"; got != want {
+		t.Errorf("header = %q, want %q", got, want)
+	}
+	home := relayCmdRow(t, out, "home")
+	if len(home) != 6 || home[2] != "registered" || home[3] != "alice" || home[4] != "1/32" || home[5] != "-" {
+		t.Errorf("home row = %v, want the live columns of the matching relay", home)
+	}
+	for _, want := range []string{"backup", "registration off", "dialing through this relay has stopped: gone"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the live table does not carry %q:\n%s", want, out)
+		}
+	}
+	requireRelayCmdLine(t, out, "Cannot read "+env.path+": permission denied; showing the running Broker's relays only.")
+	if strings.Contains(out, "ignored:") {
+		t.Errorf("the list printed an ignored line without reading the file:\n%s", out)
+	}
+	if strings.Contains(out, relayCmdSecret) {
+		t.Error("the list shows the API key")
+	}
+}
+
+// TestConfigRelayListUnreadableNoBroker checks that an account without read
+// permission on relays.yaml fails as peers broker list does when no Broker
+// runs, writing no table and exiting 1.
+func TestConfigRelayListUnreadableNoBroker(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a permission denial is only observable from an unprivileged account")
+	}
+	env := newRelayCmdEnv(t, relayCmdBody, nil)
+	if err := os.Chmod(env.path, 0o000); err != nil {
+		t.Fatalf("remove read permission from the relays file: %v", err)
+	}
+
+	if code := env.run("list"); code != exitFailure {
+		t.Fatalf("list returned %d, want %d (stderr %q)", code, exitFailure, env.stderr.String())
+	}
+	if env.stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", env.stdout.String())
+	}
+	if !strings.Contains(env.stderr.String(), "no Broker is available for this account") {
+		t.Errorf("stderr = %q, want the no-Broker text", env.stderr.String())
+	}
+}
+
+// TestConfigRelayListJSONUnreadableFile checks that the document written
+// without read permission on relays.yaml carries the live members only and
+// leaves out the file members.
+func TestConfigRelayListJSONUnreadableFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("a permission denial is only observable from an unprivileged account")
+	}
+	env := newRelayCmdEnv(t, relayCmdBody, nil)
+	env.status = func(int) (termcmd.RelayStatus, error) {
+		return termcmd.RelayStatus{
+			Level: "system",
+			Relays: []termcmd.RelayEntryStatus{
+				{Name: "home", Address: "relay.example.net:17444", State: "registered", Answered: true, User: "alice", Connections: 1, ConnectionLimit: 32},
+			},
+		}, nil
+	}
+	if err := os.Chmod(env.path, 0o000); err != nil {
+		t.Fatalf("remove read permission from the relays file: %v", err)
+	}
+
+	if code := env.run("list", "--json"); code != exitOK {
+		t.Fatalf("list --json returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	var doc struct {
+		Level   string           `json:"level"`
+		File    string           `json:"file"`
+		Entries []map[string]any `json:"entries"`
+	}
+	if err := json.Unmarshal(env.stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("decode document: %v\n%s", err, env.stdout.String())
+	}
+	if doc.Level != "system" || doc.File != env.path {
+		t.Errorf("document level or file = %q, %q, want system and %q", doc.Level, doc.File, env.path)
+	}
+	if len(doc.Entries) != 1 {
+		t.Fatalf("entries = %+v, want one", doc.Entries)
+	}
+	entry := doc.Entries[0]
+	for _, member := range []string{"register", "trust_self_signed", "api_key_set", "obsolete_fields"} {
+		if _, ok := entry[member]; ok {
+			t.Errorf("entry carries %q without read permission: %+v", member, entry)
+		}
+	}
+	if entry["name"] != "home" || entry["state"] != "registered" || entry["user"] != "alice" {
+		t.Errorf("entry = %+v, want the live members", entry)
+	}
+	if strings.Contains(env.stdout.String(), relayCmdSecret) {
+		t.Error("the document carries the API key")
+	}
+}
+
+// TestConfigRelayListWithBroker checks that a matching relay supplies STATE,
+// USER, CONNECTIONS and DETAIL, that an entry without a matching relay shows
+// "-" in all four live columns, and that neither output carries the key.
 func TestConfigRelayListWithBroker(t *testing.T) {
 	env := newRelayCmdEnv(t, relayCmdBody, nil)
 	env.status = func(int) (termcmd.RelayStatus, error) {
 		return termcmd.RelayStatus{
 			Level: "system",
 			Relays: []termcmd.RelayEntryStatus{
-				{Name: "home", Address: "relay.example.net:17444", State: "registration failed", Detail: "the relay rejected the key"},
+				{Name: "home", Address: "relay.example.net:17444", State: "registration failed", Detail: "the relay rejected the key", Answered: true, User: "alice", Connections: 1, ConnectionLimit: 32},
 				{Name: "other", Address: "other.example.net:17445", State: "registered"},
 				{Name: "backup", Address: "backup.example.net:19999", State: "registered"},
 			},
@@ -1319,7 +1450,7 @@ func TestConfigRelayListWithBroker(t *testing.T) {
 		t.Fatalf("list returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
 	}
 	out := env.stdout.String()
-	for _, want := range []string{"registration failed", "the relay rejected the key", "backup.example.net:17446"} {
+	for _, want := range []string{"registration failed", "alice", "1/32", "the relay rejected the key", "backup.example.net:17446"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("list output does not contain %q:\n%s", want, out)
 		}
@@ -1328,21 +1459,122 @@ func TestConfigRelayListWithBroker(t *testing.T) {
 		t.Errorf("mode = %v, want system", env.mode)
 	}
 	// backup has no relay with its name and address; the relay the Broker
-	// reports under the same name has another address, so both cells stay "-".
+	// reports under the same name has another address, so all four live cells
+	// stay "-".
 	backup := relayCmdRow(t, out, "backup")
-	if got := backup[len(backup)-2:]; len(got) != 2 || got[0] != "-" || got[1] != "-" {
-		t.Errorf("backup STATE and DETAIL = %v, want - and -", got)
+	if got := backup[len(backup)-4:]; len(got) != 4 || got[0] != "-" || got[1] != "-" || got[2] != "-" || got[3] != "-" {
+		t.Errorf("backup live cells = %v, want four - cells", got)
+	}
+	if strings.Contains(out, relayCmdSecret) {
+		t.Error("the list shows the API key")
+	}
+	if strings.Contains(out, "No Broker is running") {
+		t.Errorf("the list with a running Broker prints the not-running line:\n%s", out)
+	}
+
+	env.stdout.Reset()
+	if code := env.run("list", "--json"); code != exitOK {
+		t.Fatalf("list --json returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	var doc struct {
+		Entries []struct {
+			Name            string `json:"name"`
+			State           string `json:"state"`
+			User            string `json:"user"`
+			Connections     *int64 `json:"connections"`
+			ConnectionLimit *int64 `json:"connection_limit"`
+			Detail          string `json:"detail"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(env.stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("decode document: %v\n%s", err, env.stdout.String())
+	}
+	if len(doc.Entries) != 2 {
+		t.Fatalf("entries = %+v, want two", doc.Entries)
+	}
+	home, backupJSON := doc.Entries[0], doc.Entries[1]
+	if home.Name != "home" || home.State != "registration failed" || home.User != "alice" || home.Detail != "the relay rejected the key" {
+		t.Errorf("home = %+v, want the matching relay's live members", home)
+	}
+	if home.Connections == nil || *home.Connections != 1 || home.ConnectionLimit == nil || *home.ConnectionLimit != 32 {
+		t.Errorf("home connections = %v/%v, want 1/32", home.Connections, home.ConnectionLimit)
+	}
+	if backupJSON.State != "" || backupJSON.User != "" || backupJSON.Connections != nil || backupJSON.ConnectionLimit != nil || backupJSON.Detail != "" {
+		t.Errorf("backup = %+v, want no live members", backupJSON)
+	}
+	if strings.Contains(env.stdout.String(), relayCmdSecret) {
+		t.Error("the document carries the API key")
 	}
 }
 
-// TestConfigRelayListEmpty checks the empty-file line.
+// TestConfigRelayListAnsweredWithoutUser checks that a relay that answered with
+// an empty user name still gives the live members, so the list and
+// peers-broker status agree: the table shows "-" for the name but 0/0 for the
+// connections, and the document carries user, connections and connection_limit.
+func TestConfigRelayListAnsweredWithoutUser(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdBody, nil)
+	env.status = func(int) (termcmd.RelayStatus, error) {
+		return termcmd.RelayStatus{
+			Level: "user",
+			Relays: []termcmd.RelayEntryStatus{
+				{Name: "home", Address: "relay.example.net:17444", State: "registered", Answered: true},
+			},
+		}, nil
+	}
+
+	if code := env.run("list"); code != exitOK {
+		t.Fatalf("list returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	home := relayCmdRow(t, env.stdout.String(), "home")
+	if len(home) != 9 {
+		t.Fatalf("home row = %v, want nine cells", home)
+	}
+	if got := home[6]; got != "-" {
+		t.Errorf("USER cell = %q, want -", got)
+	}
+	if got := home[7]; got != "0/0" {
+		t.Errorf("CONNECTIONS cell = %q, want 0/0", got)
+	}
+
+	env.stdout.Reset()
+	if code := env.run("list", "--json"); code != exitOK {
+		t.Fatalf("list --json returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	var doc struct {
+		Entries []struct {
+			Name            string  `json:"name"`
+			User            *string `json:"user"`
+			Connections     *int64  `json:"connections"`
+			ConnectionLimit *int64  `json:"connection_limit"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(env.stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("decode document: %v\n%s", err, env.stdout.String())
+	}
+	if len(doc.Entries) != 2 || doc.Entries[0].Name != "home" {
+		t.Fatalf("entries = %+v, want home first", doc.Entries)
+	}
+	homeJSON := doc.Entries[0]
+	if homeJSON.User == nil || *homeJSON.User != "" {
+		t.Errorf("home user = %v, want a present empty name", homeJSON.User)
+	}
+	if homeJSON.Connections == nil || *homeJSON.Connections != 0 {
+		t.Errorf("home connections = %v, want a present zero", homeJSON.Connections)
+	}
+	if homeJSON.ConnectionLimit == nil || *homeJSON.ConnectionLimit != 0 {
+		t.Errorf("home connection_limit = %v, want a present zero", homeJSON.ConnectionLimit)
+	}
+}
+
+// TestConfigRelayListEmpty checks the empty-file lines with no Broker running.
 func TestConfigRelayListEmpty(t *testing.T) {
 	env := newRelayCmdEnv(t, "", nil)
 
 	if code := env.run("list"); code != exitOK {
 		t.Fatalf("list returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
 	}
-	if got, want := env.stdout.String(), fmt.Sprintf("No relay entry in %s.\n", env.path); got != want {
+	want := fmt.Sprintf("No relay entry in %s.\nNo Broker is running; the relay entries are shown with no state.\n", env.path)
+	if got := env.stdout.String(); got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
 }
@@ -1356,8 +1588,8 @@ func TestConfigRelayListJSON(t *testing.T) {
 		t.Fatalf("list --json returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
 	}
 	want := fmt.Sprintf(`{"format":1,"level":"user","file":%q,"entries":[`+
-		`{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"obsolete_fields":["relays.home.fingerprint"]},`+
-		`{"name":"backup","address":"backup.example.net:17446","register":false,"trust_self_signed":false,"api_key_set":true}]}`+"\n", env.path)
+		`{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"state":"","detail":"","obsolete_fields":["relays.home.fingerprint"]},`+
+		`{"name":"backup","address":"backup.example.net:17446","register":false,"trust_self_signed":false,"api_key_set":true,"state":"","detail":""}]}`+"\n", env.path)
 	if got := env.stdout.String(); got != want {
 		t.Errorf("document = %s\nwant %s", got, want)
 	}
@@ -1422,7 +1654,8 @@ func TestConfigRelayListJSONDefaultPort(t *testing.T) {
 }
 
 // TestConfigRelayListJSONRunningBroker checks that a running system Broker sets
-// the level while the entry members come from the file alone.
+// the level, that the file members come from the file and that the live members
+// come from the matching relay.
 func TestConfigRelayListJSONRunningBroker(t *testing.T) {
 	env := newRelayCmdEnv(t, relayCmdHome, nil)
 	env.status = func(int) (termcmd.RelayStatus, error) {
@@ -1436,7 +1669,7 @@ func TestConfigRelayListJSONRunningBroker(t *testing.T) {
 		t.Fatalf("list --json returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
 	}
 	want := fmt.Sprintf(`{"format":1,"level":"system","file":%q,"entries":[`+
-		`{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true}]}`+"\n", env.path)
+		`{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"state":"registered","detail":""}]}`+"\n", env.path)
 	if got := env.stdout.String(); got != want {
 		t.Errorf("document = %s\nwant %s", got, want)
 	}

@@ -246,12 +246,14 @@ Removes the named relay entry and waits for the Broker to adopt the change. It p
 peers relay list [flags]
 ```
 
-Prints one row per entry in file order with the columns NAME, ADDRESS, REGISTER, TRUST-SELF-SIGNED, API-KEY, STATE and DETAIL. REGISTER and TRUST-SELF-SIGNED are `true` or `false`, and API-KEY is always `set`. STATE and DETAIL come from the running Broker's relay of the same name and address and are `-` when no Broker runs or no such relay exists; an empty detail is `-`. Below the table it prints one line per obsolete field, `ignored: relays.<name>.fingerprint is no longer used; remove it with peers relay change <name>`. A file with no entry prints `No relay entry in <path>.`
+Prints one row per entry in file order with the columns NAME, ADDRESS, REGISTER, TRUST-SELF-SIGNED, API-KEY, STATE, USER, CONNECTIONS and DETAIL. REGISTER and TRUST-SELF-SIGNED are `true` or `false`, and API-KEY is always `set`. STATE, USER, CONNECTIONS and DETAIL come from the running Broker's relay of the same name and address and are `-` when no Broker runs or no such relay exists; CONNECTIONS is its relayed connections as used/limit, an empty state or detail is `-`, and the USER and CONNECTIONS cells are the ones the Relays table of `peers-broker status` prints. Below the table it prints one line per obsolete field, `ignored: relays.<name>.fingerprint is no longer used; remove it with peers relay change <name>`. A file with no entry prints `No relay entry in <path>.`
 
-- `--json` prints the result as one JSON document instead of the table: `{"format":1,"level":...,"file":...,"entries":[...]}`, `format` first. `level` is the level whose relay entries file was read, `file` is that file's path, relays.yaml, and `entries` lists the entries in file order. Each entry has `name`, `address` (canonical, with its port), `register`, `trust_self_signed` and `api_key_set`, which is always `true`; no key is ever printed. Where the table prints an `ignored:` line for an entry, that entry also has `obsolete_fields`, the key names those lines report. A file with no entry gives `"entries":[]`. For example:
+An account without read permission on `relays.yaml` sees only the live columns, NAME, ADDRESS, STATE, USER, CONNECTIONS and DETAIL, read from the running Broker, with the registration, trust and key columns and the `ignored:` lines left out, and the line `Cannot read <path>: permission denied; showing the running Broker's relays only.`; the command exits 0. With no Broker running, an account with read permission gets the file's entries with every live column `-` and the line `No Broker is running; the relay entries are shown with no state.`, and an account without that permission fails as `peers broker list` does with no Broker. No relay API key is printed.
+
+- `--json` prints the result as one JSON document instead of the table: `{"format":1,"level":...,"file":...,"entries":[...]}`, `format` first. `level` is the level whose relay entries file was read, `file` is that file's path, relays.yaml, and `entries` lists the entries in file order. Each entry has `name`, `address` (canonical, with its port), `register`, `trust_self_signed` and `api_key_set`, which is always `true`; no key is ever printed. It also has `state` and `detail` from the running Broker's relay of the same name and address, empty when no Broker runs or no such relay exists, and, once that relay has answered, `user`, `connections` and `connection_limit`, named as the relays of `peers-broker status` name them. Where the table prints an `ignored:` line for an entry, that entry also has `obsolete_fields`, the key names those lines report. An account without read permission on `relays.yaml` gets the live members only: `name`, `address`, `state`, `detail` and, once the relay has answered, `user`, `connections` and `connection_limit`, with `register`, `trust_self_signed`, `api_key_set` and `obsolete_fields` left out; with no Broker running it writes no document and fails as the text does. A file with no entry gives `"entries":[]`. For example:
 
 ```json
-{"format":1,"level":"user","file":"/home/user/.peers/relays.yaml","entries":[{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"obsolete_fields":["relays.home.fingerprint"]}]}
+{"format":1,"level":"user","file":"/home/user/.peers/relays.yaml","entries":[{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"state":"registered","user":"alice","connections":1,"connection_limit":32,"detail":"","obsolete_fields":["relays.home.fingerprint"]}]}
 ```
 
 | Member | Type | When present | Meaning |
@@ -262,12 +264,17 @@ Prints one row per entry in file order with the columns NAME, ADDRESS, REGISTER,
 | `entries` | array | always | the entries in file order; empty when the file has none |
 | `entries[].name` | string | always | the entry's name |
 | `entries[].address` | string | always | the relay's canonical `host:port` |
-| `entries[].register` | boolean | always | whether this Broker advertises the relay |
-| `entries[].trust_self_signed` | boolean | always | whether the Broker accepts the relay's self-signed certificate |
-| `entries[].api_key_set` | boolean | always | whether the entry has an API key; always `true`, and the key is never printed |
-| `entries[].obsolete_fields` | array of strings | an entry the text prints `ignored:` lines for | the key names those lines report |
+| `entries[].register` | boolean | an account with read permission on relays.yaml | whether this Broker advertises the relay |
+| `entries[].trust_self_signed` | boolean | an account with read permission on relays.yaml | whether the Broker accepts the relay's self-signed certificate |
+| `entries[].api_key_set` | boolean | an account with read permission on relays.yaml | whether the entry has an API key; always `true`, and the key is never printed |
+| `entries[].state` | string | always | the matching relay's state, empty when no Broker runs or none matches |
+| `entries[].user` | string | a matching relay that has answered | the relay user's name |
+| `entries[].connections` | integer | a matching relay that has answered | the user's relayed connections |
+| `entries[].connection_limit` | integer | a matching relay that has answered | the user's limit on relayed connections |
+| `entries[].detail` | string | always | the matching relay's detail, empty when there is none |
+| `entries[].obsolete_fields` | array of strings | an account with read permission on relays.yaml, for an entry the text prints `ignored:` lines for | the key names those lines report |
 
-Requires read permission on `relays.yaml`. The text output, the standard error and the exit codes are the same without `--json`. A usage error exits with code 2; any failure exits with code 1.
+The text output, the standard error and the exit codes are the same without `--json`. A usage error exits with code 2; any failure exits with code 1.
 
 ## peers chat
 

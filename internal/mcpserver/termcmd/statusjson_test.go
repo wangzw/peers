@@ -109,6 +109,45 @@ func TestWriteStatusDocumentGolden(t *testing.T) {
 	}
 }
 
+// TestWriteStatusDocumentAnsweredWithoutUser checks that a relay that answered
+// with an empty user name still carries the relay-user members, zero values
+// included, which is what tells a reader it answered.
+func TestWriteStatusDocumentAnsweredWithoutUser(t *testing.T) {
+	resp := &localpb.StatusResponse{Relays: []*localpb.RelayInfo{{
+		Name:      "home",
+		Address:   "relay.example.net:17444",
+		State:     localpb.RelayState_RELAY_STATE_REGISTERED,
+		RelayUser: &localpb.RelayUser{},
+	}}}
+	var got bytes.Buffer
+	if err := writeStatusDocument(&got, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+		t.Fatalf("writeStatusDocument: %v", err)
+	}
+	var doc struct {
+		Relays []struct {
+			User            *string `json:"user"`
+			Connections     *int64  `json:"connections"`
+			ConnectionLimit *int64  `json:"connection_limit"`
+		} `json:"relays"`
+	}
+	if err := json.Unmarshal(got.Bytes(), &doc); err != nil {
+		t.Fatalf("decode document: %v\n%s", err, got.String())
+	}
+	if len(doc.Relays) != 1 {
+		t.Fatalf("relays = %+v, want one", doc.Relays)
+	}
+	relay := doc.Relays[0]
+	if relay.User == nil || *relay.User != "" {
+		t.Errorf("user = %v, want a present empty name", relay.User)
+	}
+	if relay.Connections == nil || *relay.Connections != 0 {
+		t.Errorf("connections = %v, want a present zero", relay.Connections)
+	}
+	if relay.ConnectionLimit == nil || *relay.ConnectionLimit != 0 {
+		t.Errorf("connection_limit = %v, want a present zero", relay.ConnectionLimit)
+	}
+}
+
 // TestWriteStatusDocumentLocalOnlyDegraded checks the document of a local-only
 // degraded Broker: the degraded object is present and the agents, relays and
 // offline flag are still reported.
