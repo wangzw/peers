@@ -7,7 +7,7 @@ description: "运行一台中继，把两个无法直接到达的 Broker 连接�
 
 中继（relay）把两个无法互相直接到达的 Broker 连接起来，在它们之间转发字节，而自己读不懂这些字节。它不是 Broker：不承载 agent，不保存对端，也不信任任何一方。它只转发一条加密连接，所以两个 Broker 仍然像在直接连接上一样，按各自的指纹互相信任。
 
-一台主机可以运行中继服务（relay service）、Broker 服务，或者两者都运行，既可以是某个账户的用户级服务，也可以是整台主机的系统级服务。中继由 `peers` 二进制运行，没有单独的中继程序。
+一台主机可以运行中继服务（relay service）、Broker 服务，或者两者都运行，既可以是某个账户的用户级服务，也可以是整台主机的系统级服务。中继由 `peers-relay` 程序运行；它是与 `peers` 同一二进制、位于其旁的符号链接，程序名决定使用中继的命令树。
 
 ## 开始之前
 
@@ -19,10 +19,10 @@ description: "运行一台中继，把两个无法直接到达的 Broker 连接�
 用将来拥有中继的账户运行安装命令；系统级服务则用 `sudo` 运行：
 
 ```sh
-peers service install --relay
+peers-relay install
 ```
 
-用户级安装写入 `~/.peers/relay.yaml` 和 `~/.peers/relay-users.yaml`（属主为该账户，权限 `0600`），并创建 `~/.peers/relay/`（权限 `0700`）。系统级安装写入 `/etc/peers/relay.yaml` 和 `/etc/peers/relay-users.yaml`（属主为 root，属组为中继账户的组 `peers-relay`，权限 `0640`），并创建 `/var/lib/peers-relay/`（属主为中继账户，权限 `0700`）。安装会创建中继账户及其组 `peers-relay`（macOS 上为 `_peers-relay`），除非它们已经存在；已有账户只有在它的用户 id 不为 0、且中继组是它的主组时才会被复用，已有组只有在除该账户外没有其他成员时才会被复用。中继以该账户运行；在 Linux 上只拥有绑定 1024 以下端口的能力。系统级下用 `peers relay` 管理需要 `sudo`。不要向中继组添加成员，因为组内成员能读到中继的配置与密钥哈希。系统级安装还会接管已存在、属主为 root 且权限为 `0600` 的配置文件与用户和密钥文件，例如从 v0.8.0 升级上来的中继留下的文件：安装把它交给中继组，权限设为 `0640`。
+用户级安装写入 `~/.peers/relay.yaml` 和 `~/.peers/relay-users.yaml`（属主为该账户，权限 `0600`），并创建 `~/.peers/relay/`（权限 `0700`）。系统级安装写入 `/etc/peers/relay.yaml` 和 `/etc/peers/relay-users.yaml`（属主为 root，属组为中继账户的组 `peers-relay`，权限 `0640`），并创建 `/var/lib/peers-relay/`（属主为中继账户，权限 `0700`）。安装会创建中继账户及其组 `peers-relay`（macOS 上为 `_peers-relay`），除非它们已经存在；已有账户只有在它的用户 id 不为 0、且中继组是它的主组时才会被复用，已有组只有在除该账户外没有其他成员时才会被复用。中继以该账户运行；在 Linux 上只拥有绑定 1024 以下端口的能力。系统级下用 `peers-relay` 管理需要 `sudo`。不要向中继组添加成员，因为组内成员能读到中继的配置与密钥哈希。系统级安装还会接管已存在、属主为 root 且权限为 `0600` 的配置文件与用户和密钥文件，例如从 v0.8.0 升级上来的中继留下的文件：安装把它交给中继组，权限设为 `0640`。
 
 中继的配置文件没有设置 `relay.address` 时，安装只注册服务，不会启动它，并在安装汇总的最后打印：
 
@@ -35,10 +35,10 @@ Set relay.address there to the host:port Brokers use to reach this relay, then r
 
 ## 设置中继地址
 
-把 `relay.address` 设置为 Broker 访问中继所用的主机名，Broker 不通过 443 端口访问时再加上 `:<port>`，并使用中继报告的规范写法。这个键只能直接编辑中继的配置文件来设置，`peers config` 既不读取也不修改中继的配置。然后启动中继：
+把 `relay.address` 设置为 Broker 访问中继所用的主机名，Broker 不通过 443 端口访问时再加上 `:<port>`，并使用中继报告的规范写法。直接编辑中继的配置文件，或者用 `peers-relay config set` 修改一个键；`peers-broker config` 既不读取也不修改中继的配置，`peers-relay config` 也不读取、不修改 Broker 的配置。然后启动中继：
 
 ```sh
-peers service start --relay
+peers-relay start
 ```
 
 没有设置 `relay.address` 就启动的中继会继续运行，但不提供任何服务。它输出一条 `warn` 级别的 `relay: warning` 记录，其中 `message` 字段是：
@@ -48,6 +48,10 @@ relay.address is not set in /home/alice/.peers/relay.yaml, so the relay serves n
 ```
 
 状态记录里的 `warnings` 也有同一条警告。设置 `relay.address` 之后会被拒绝的其他键也会写进这条消息：写出该键，跨两个键的规则写出两个键，都写在命令之前。用户级下，文件权限不是 `0600` 时也会写出该文件。系统级下，属主为 root、权限为 `0600` 的文件（安装接管的状态），以及属主为 root、属组为中继组、权限为 `0640` 的文件，都不写组或权限项。其他状态才写出文件的属主、属组和权限以及应改成的状态：中继组已存在时是完整规则要求的属主 root、中继组和权限 `0640`；中继组尚不存在时是属主 root、权限 `0600`，安装随后会接管该文件，把它交给中继组、权限设为 `0640`。正是这个不设置地址也能运行的状态，让从旧版本升级上来的中继在配置改正之前不会停掉。
+
+## 修改中继配置
+
+`peers-relay config list` 和 `peers-relay config get <key>` 读取中继的配置文件，需要对该文件的读权限；`peers-relay config set <key> <value>` 修改一个键，需要写权限，系统级下只有 root 拥有写权限。`set` 在写入前用中继自己的加载器校验改动后的整份配置，所以中继会拒绝的取值不会写进文件；随后以原子方式写入，保留文件的属主、属组和权限，并编辑 YAML 节点，使文件里的注释和键的顺序保持不变。只在下次启动时生效的键会如实标注；正在运行的中继像采用任何一次编辑那样采用这次改动。`list` 和 `get` 显示的地址是带端口的规范写法；文件不存在时以提示运行 `peers-relay install` 结束。[中继配置]({{< relref "/docs/reference/relay-configuration" >}})列出全部键及其默认值。
 
 ## 选择部署方式
 
@@ -70,7 +74,7 @@ relay.address is not set in /home/alice/.peers/relay.yaml, so the relay serves n
 使用中继的每个 Broker 都要为它的条目打开自签名信任控制：
 
 ```sh
-peers config relay change <name> --trust-self-signed
+peers relay change <name> --trust-self-signed
 ```
 
 ## 选择端口
@@ -82,18 +86,18 @@ peers config relay change <name> --trust-self-signed
 每个使用中继的 Broker 都用一把发给某个中继用户（relay user）的中继 API 密钥认证。在中继主机上用一步创建用户并签发密钥：
 
 ```sh
-peers relay user add alice --issue-key
+peers-relay user add alice --issue-key
 ```
 
-分两步也可以：`peers relay user add alice` 再 `peers relay key issue alice`。
+分两步也可以：`peers-relay user add alice` 再 `peers-relay key issue alice`。
 
-密钥只显示一次，随后是一条 `peers config relay add` 命令，在 Broker 所在的主机上运行它，就能用这个密钥把该 Broker 连到本中继；命令里的地址取自 `relay.address`，`relay.tls` 为 `self_signed` 时还带上 `--trust-self-signed`。请通过 `peers` 之外的可信途径把密钥交给对应的 Broker 用户，像交付配对密钥一样。带 `--key-file <path>` 时，`key issue` 与 `user add --issue-key` 把密钥写入一个模式为 0600 的新文件而不显示它。
+密钥只显示一次，随后是一条 `peers relay add` 命令，在 Broker 所在的主机上运行它，就能用这个密钥把该 Broker 连到本中继；命令里的地址取自 `relay.address`，`relay.tls` 为 `self_signed` 时还带上 `--trust-self-signed`。请通过 `peers` 之外的可信途径把密钥交给对应的 Broker 用户，像交付配对密钥一样。带 `--key-file <path>` 时，`key issue` 与 `user add --issue-key` 把密钥写入一个模式为 0600 的新文件而不显示它。
 
-`peers relay key issue`、`peers relay key revoke`、`peers relay user disable`、`peers relay user enable`、`peers relay user remove` 与 `peers relay user add --issue-key` 在正在运行的中继采用改动之后才返回，所以命令返回时改动即可使用。没有运行中的中继，或者中继处于没有地址的持守状态时，改动在中继启动并开始提供服务时生效。中继在 10 秒内没有确认改动时，命令说明原因，并以退出码 1 结束。
+`peers-relay key issue`、`peers-relay key revoke`、`peers-relay user disable`、`peers-relay user enable`、`peers-relay user remove` 与 `peers-relay user add --issue-key` 在正在运行的中继采用改动之后才返回，所以命令返回时改动即可使用。没有运行中的中继，或者中继处于没有地址的持守状态时，改动在中继启动并开始提供服务时生效。中继在 10 秒内没有确认改动时，命令说明原因，并以退出码 1 结束。
 
-`peers relay user list` 列出用户及其状态与密钥数量。`peers relay user disable` 和 `peers relay user enable` 分别停用和启用一个用户的密钥，`peers relay user remove` 删除用户及其全部密钥。`peers relay key list` 列出某个用户的密钥，`peers relay key revoke` 把其中一把标记为已撤销；它仍会以已撤销状态列出。每次改动都立即生效，无需重启；以已失效的密钥认证的连接会立即关闭。中继监视不了用户与密钥文件时，每 2 秒读取一次，`peers service status --relay` 会输出 `Warnings:` 一行，说明监视失败及其原因。
+`peers-relay user list` 列出用户及其状态与密钥数量。`peers-relay user disable` 和 `peers-relay user enable` 分别停用和启用一个用户的密钥，`peers-relay user remove` 删除用户及其全部密钥。`peers-relay key list` 列出某个用户的密钥，`peers-relay key revoke` 把其中一把标记为已撤销；它仍会以已撤销状态列出。每次改动都立即生效，无需重启；以已失效的密钥认证的连接会立即关闭。中继监视不了用户与密钥文件时，每 2 秒读取一次，`peers-relay status` 会输出 `Warnings:` 一行，说明监视失败及其原因。
 
-`peers relay` 作用于哪个级别，取决于运行它的账户：root 与中继账户作用于系统级中继的用户与密钥文件（users and keys file），其中只有 root 能改它；其他账户作用于自己的用户级文件。每条命令都会说明它改动的是哪个级别、哪个文件。能否改动取决于对该文件的写权限，中继没有管理组。完整的命令与选项见[命令行]({{< relref "/docs/reference/cli" >}})。
+`peers-relay` 作用于哪个级别，取决于运行它的账户：root 与中继账户作用于系统级中继的用户与密钥文件（users and keys file），其中只有 root 能改它；其他账户作用于自己的用户级文件。每条命令都会说明它改动的是哪个级别、哪个文件。能否改动取决于对该文件的写权限，中继没有管理组。完整的命令与选项见[命令行]({{< relref "/docs/reference/cli-relay" >}})。
 
 ## 设置上限
 
@@ -119,7 +123,7 @@ peers relay user add alice --issue-key
 
 可用内存取中继所在控制组（cgroup）的上限，没有这样的上限时取系统的内存；`GOMEMLIMIT` 给出的字节数比它小时，以 `GOMEMLIMIT` 为准。上限来自控制组且没有设置 `GOMEMLIMIT` 时，中继把 Go 运行时的软内存上限设为可用内存的 90%。
 
-连接上限需要的内存超过可用内存的一半时，中继在日志里写一行 `relay: configured caps may exceed memory`，并在 `peers service status --relay` 的 `Warnings:` 之下给出一条 `memory_caps` 警告。警告会点出在需要内存里占比更大的那个键，以及把它调到多少能让需要量落到一半以内：
+连接上限需要的内存超过可用内存的一半时，中继在日志里写一行 `relay: configured caps may exceed memory`，并在 `peers-relay status` 的 `Warnings:` 之下给出一条 `memory_caps` 警告。警告会点出在需要内存里占比更大的那个键，以及把它调到多少能让需要量落到一半以内：
 
 ```text
 relay.max_relayed_connections 512 and relay.max_connections 2048 need about 184 MiB, more than half of the 320 MiB available to the relay (cgroup); lower relay.max_relayed_connections to 292 or give the relay more memory
@@ -133,9 +137,9 @@ go test -run '^$' -bench '^BenchmarkMemoryPerRelayedConnection$' -benchtime 1x .
 
 ## 查看用量
 
-中继为每个中继用户累计几项数据：经中继发出的载荷字节数、打开的中继连接数、等待带宽的时间，以及从何时开始计数。中继在运行时，`peers service status --relay` 与 `peers relay user list` 会显示每个中继用户的注册数、打开的中继连接数与发出的字节数；中继没在运行时，`peers relay user list` 显示上次保存的发出字节数。等待带宽的时间写进用量日志，开始计数的时间写进已保存的用量与状态记录；命令的表格里不显示这两项。
+中继为每个中继用户累计几项数据：经中继发出的载荷字节数、打开的中继连接数、等待带宽的时间，以及从何时开始计数。中继在运行时，`peers-relay status` 与 `peers-relay user list` 会显示每个中继用户的注册数、打开的中继连接数与发出的字节数；中继没在运行时，`peers-relay user list` 显示上次保存的发出字节数。等待带宽的时间写进用量日志，开始计数的时间写进已保存的用量与状态记录；命令的表格里不显示这两项。
 
-在 `peers service status --relay` 的输出里，中继连接那一行之后是两行，分别给出中继已转发的字节数和一条中继连接占用的内存；警告之后是一节 `Usage`，每个中继用户占一行：
+在 `peers-relay status` 的输出里，中继连接那一行之后是两行，分别给出中继已转发的字节数和一条中继连接占用的内存；警告之后是一节 `Usage`，每个中继用户占一行：
 
 ```text
   bytes forwarded: 1.2 MiB
@@ -149,7 +153,7 @@ Usage (2):
 
 `REGISTRATIONS` 是该中继用户持有的中继注册数，`CONNECTIONS` 是它打开着的中继连接数，`SENT` 是它已发出的载荷字节数。这一版还不能设置流量配额，所以 `QUOTA` 固定为 `-`。`bytes forwarded:` 行、`memory:` 行与 `Usage` 一节只在中继运行时出现；没有中继用户时，这一节写作 `Usage: none`。
 
-`peers relay user list` 的表格增加了 `REGISTRATIONS`、`CONNECTIONS`、`SENT` 与 `QUOTA` 四列。中继运行时，首行为 `Relay users in the <level>-level relay's users file <path>:`，各项计数来自正在运行的中继；记录里没有列出的中继用户，这三列都写 `-`：
+`peers-relay user list` 的表格增加了 `REGISTRATIONS`、`CONNECTIONS`、`SENT` 与 `QUOTA` 四列。中继运行时，首行为 `Relay users in the <level>-level relay's users file <path>:`，各项计数来自正在运行的中继；记录里没有列出的中继用户，这三列都写 `-`：
 
 ```text
 Relay users in the <level>-level relay's users file <path>:
@@ -178,7 +182,7 @@ Relay users in the <level>-level relay's users file <path> (usage not shown: <re
 
 ## 检查中继
 
-运行 `peers service status --relay`，系统级服务加 `sudo`。输出描述正在运行的中继：
+运行 `peers-relay status`，系统级服务加 `sudo`。输出描述正在运行的中继：
 
 ```text
 Relay service, <level> level
@@ -248,11 +252,11 @@ curl --insecure https://<host>:<port>/v2/info
 
 ## 停止、重启和移除
 
-运行 `peers service stop --relay`、`peers service restart --relay` 和 `peers service remove --relay`，系统级服务加 `sudo`。`remove` 停止并注销服务，只删除服务定义；配置、用户与密钥、数据和日志都会保留。重启（包括 `peers update` 执行的那次重启）会断开这台中继上的全部中继注册、中继连接和中继令牌；Broker 会自行重新注册、重新建立链路，无需任何人通知它们。
+运行 `peers-relay stop`、`peers-relay restart` 和 `peers-relay remove`，系统级服务加 `sudo`。`remove` 停止并注销服务，只删除服务定义；配置、用户与密钥、数据和日志都会保留。重启（包括 `peers update` 执行的那次重启）会断开这台中继上的全部中继注册、中继连接和中继令牌；Broker 会自行重新注册、重新建立链路，无需任何人通知它们。
 
 ## 从协议版本 1 升级中继
 
-v0.8.0 及更早版本的中继和 Broker 说的是中继协议版本 1，两者都不能使用本版本的中继或 Broker。在这样的中继主机上运行 `peers update`，更新照常完成：Broker 服务运行新发行版，中继服务继续运行但不提供任何服务，因为它的配置没有设置 `relay.address`。它的日志和 `[sudo ]peers service status --relay` 会带上[设置中继地址](#设置中继地址)引用的那条警告，并点名设置地址后中继会拒绝的其他事项。
+v0.8.0 及更早版本的中继和 Broker 说的是中继协议版本 1，两者都不能使用本版本的中继或 Broker。在这样的中继主机上运行 `peers update`，更新照常完成：Broker 服务运行新发行版，中继服务继续运行但不提供任何服务，因为它的配置没有设置 `relay.address`。它的日志和 `[sudo ]peers-relay status` 会带上[设置中继地址](#设置中继地址)引用的那条警告，并点名设置地址后中继会拒绝的其他事项。
 
 要让中继按中继协议版本 2 提供服务，按以下顺序操作：
 
@@ -260,10 +264,10 @@ v0.8.0 及更早版本的中继和 Broker 说的是中继协议版本 1，两者
 2. 设置 `relay.tls`：没有网关时用 `self_signed`（默认），有网关时用 `off`，网关的地址写进 `relay.trusted_gateways`。
 3. 删除 `relay.tls_cert_file` 和 `relay.tls_key_file`。本版本的中继不使用它们；留着的话中继会忽略它们并给出一条警告。
 4. 改正警告点名的每一项，设置 `relay.address` 后中继会拒绝这些：其他每个键，例如低于 `relay.max_unauthenticated` 的 `relay.max_connections`，以及用户级下权限不是 `0600` 的配置文件。系统级下，版本 1 留下的配置文件属主为 root、权限为 `0600`，本版本在等待状态下接受它，所以警告不为它写组或权限项；下一步的安装会把中继组和 `0640` 交给它。
-5. 运行 `[sudo ]peers service install --relay`。系统级会创建中继账户和组，把配置文件和用户与密钥文件交给中继组、模式设为 `0640`，创建 `/var/lib/peers-relay/`，并重写服务定义，让中继以中继账户运行，见[安装中继服务](#安装中继服务)。它重启中继，中继随后按版本 2 提供服务。
-6. 用 `[sudo ]peers service status --relay` 检查，输出里有 `address` 和 `tls`。
+5. 运行 `[sudo ]peers-relay install`。系统级会创建中继账户和组，把配置文件和用户与密钥文件交给中继组、模式设为 `0640`，创建 `/var/lib/peers-relay/`，并重写服务定义，让中继以中继账户运行，见[安装中继服务](#安装中继服务)。它重启中继，中继随后按版本 2 提供服务。
+6. 用 `[sudo ]peers-relay status` 检查，输出里有 `address` 和 `tls`。
 
-使用这个中继的每个 Broker 也要更新到本发行版。中继用 `self_signed` 模式时，每个 Broker 用 `peers config relay change <name> --trust-self-signed` 确认中继的证书。
+使用这个中继的每个 Broker 也要更新到本发行版。中继用 `self_signed` 模式时，每个 Broker 用 `peers relay change <name> --trust-self-signed` 确认中继的证书。
 
 较早版本的中继用过的目录 `/var/lib/peers/relay/` 里，没有本版本中继使用的文件；它一直保留，直到 `peers uninstall --purge` 删除它。
 

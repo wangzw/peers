@@ -14,7 +14,7 @@ Use a relay when neither host can reach the other directly, for example when bot
 ## Before you start
 
 - Both Brokers are running and are not yet paired. Each runs a release that supports relays; a Broker from a release without relay support cannot pair through one.
-- Each user holds a relay API key for the same relay. The relay's administrator creates the user with `peers relay user add <user>` and issues the key with `peers relay key issue <user>`; the key is shown once, so the administrator hands it over outside `peers`. A user who runs the relay too does both on the relay host. [Create relay users and keys]({{< relref "run-relay.md" >}}#create-relay-users-and-keys) covers the commands.
+- Each user holds a relay API key for the same relay. The relay's administrator creates the user with `peers-relay user add <user>` and issues the key with `peers-relay key issue <user>`; the key is shown once, so the administrator hands it over outside `peers`. A user who runs the relay too does both on the relay host. [Create relay users and keys]({{< relref "run-relay.md" >}}#create-relay-users-and-keys) covers the commands.
 - Each Broker's `relays.yaml` names that relay with the user's key, as the next section describes. Both entries name the same relay; the entry names themselves are local labels and need not match.
 - Both hosts can reach the relay. Neither host needs to reach the other.
 - The account running each session or command has write permission on its Broker's `relays.yaml`.
@@ -23,7 +23,7 @@ Use a relay when neither host can reach the other directly, for example when bot
 
 ## Add a relay entry
 
-Add the entry with `peers relay add`, which edits the Broker's relay entries file for you. That file is `relays.yaml` beside the configuration file: `~/.peers/relays.yaml` for a user Broker and `/etc/peers/relays.yaml` for a system Broker, written by root or a member of the admin group ([Manage a Broker by file permission]({{< relref "management-permissions.md" >}}) covers that group). Run, as the account that may write that file:
+Add the entry with `peers relay add`, which edits the Broker's relay entries file for you. That file is `relays.yaml` beside the configuration file: `~/.peers/relays.yaml` for a user Broker and `/etc/peers/relays.yaml` for a system Broker, and it keeps the configuration file's owner, group and mode; a system Broker's belongs to root, with the admin group able to write it ([Manage a Broker by file permission]({{< relref "management-permissions.md" >}}) covers that group). The command writes the file directly, so run it as root or as the file's owner; an admin group member edits the file by hand instead:
 
 ```sh
 peers relay add home --address relay.example.net --key-file -
@@ -122,7 +122,7 @@ A `--relay` entry that fails at startup makes every tool call that needs the Bro
 
 ## Check the registration
 
-On the side that should be reachable through the relay, check that `register` is `true` and that the relay state settles. The Relays table of `peers-broker status` lists each configured relay with its NAME, ADDRESS, STATE, USER, CONNECTIONS, SENT and DETAIL, the middle three being the relay user of the entry's key, its relayed connections against its limit and the bytes it has sent, as the relay last reported them; the `relays` item of `list_brokers` carries `name`, `address`, `state` and `detail`. The state is one of four:
+On the side that should be reachable through the relay, check that `register` is `true` and that the relay state settles. The Relays table of `peers-broker status` lists each configured relay with its NAME, ADDRESS, STATE, USER, CONNECTIONS, SENT and DETAIL, the middle three being the relay user of the entry's key, its relayed connections against its limit and the bytes it has sent, as the relay last reported them. `peers relay list` lists the same entries with their state, and, to an account with read permission on `relays.yaml`, their file settings; the `relays` item of `list_brokers` carries `name`, `address`, `state` and `detail`. The state is one of four:
 
 - `registered`: the Broker holds a relay registration at the relay, so a dialer can reach it there. DETAIL is empty.
 - `registering`: the Broker is set to register and does not hold a registration yet; it keeps trying. DETAIL gives the latest failure without the relay's name and address, for example `relay unreachable: <cause>`, `relay certificate could not be verified: <sentence>`, or `relay refused: this relay user exceeded a limit: <limit> (<value>)`, and while the Broker waits it ends with `; next attempt at <time>`, or with `; the relay asked to wait until <time>; next attempt at <time>` when the relay asked for a wait, adding ` (the wait the relay asked for is capped at 10 minutes)` when the relay asked for more than 10 minutes. It is empty before the first failure.
