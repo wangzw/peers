@@ -137,8 +137,9 @@ func writeAgents(w io.Writer, resp *localpb.StatusResponse) error {
 }
 
 // writeRelays writes the relays section: the heading and its table, or
-// "Relays: none", then one line for each relay that refused a dial to this
-// Broker within the last hour.
+// "Relays: none", then one line for each relay reached through an HTTP proxy,
+// then one line for each relay that refused a dial to this Broker within the
+// last hour.
 func writeRelays(w io.Writer, resp *localpb.StatusResponse) error {
 	relays := resp.GetRelays()
 	if len(relays) == 0 {
@@ -169,6 +170,13 @@ func writeRelays(w io.Writer, resp *localpb.StatusResponse) error {
 	header := []string{"NAME", "ADDRESS", "STATE", "USER", "CONNECTIONS", "SENT", "DETAIL"}
 	if err := writeTable(w, header, rows); err != nil {
 		return err
+	}
+	for _, r := range relays {
+		if proxy := r.GetProxy(); proxy != "" {
+			if _, err := fmt.Fprintf(w, "relay %s: reached through proxy %s\n", cell(r.GetName()), sanitizeText(proxy)); err != nil {
+				return err
+			}
+		}
 	}
 	for _, r := range relays {
 		if notice := r.GetNotice(); notice != "" {

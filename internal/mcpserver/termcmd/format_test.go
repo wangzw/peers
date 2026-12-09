@@ -206,8 +206,9 @@ func TestWriteStatusIgnoredRelaysSection(t *testing.T) {
 // TestWriteStatusRelays checks the relays table: its position between the agents
 // section and the update line, the seven columns in reply order, the state
 // spellings, the relay user with its connections and bytes sent, the empty
-// detail, and the notice lines below the table in table order before the
-// ignored lines.
+// detail, one "reached through proxy" line for each proxied relay below the
+// table and before the notice lines, and the notice lines below the table in
+// table order before the ignored lines.
 func TestWriteStatusRelays(t *testing.T) {
 	relays := []*localpb.RelayInfo{
 		{
@@ -219,9 +220,10 @@ func TestWriteStatusRelays(t *testing.T) {
 				Limits: &localpb.RelayLimits{RelayedConnections: 32},
 				Usage:  &localpb.RelayUsage{RelayedConnections: 1, BytesSent: 1536},
 			},
+			Proxy:  "proxy.example.net:3128",
 			Notice: "a dial to this Broker was refused at 2026-12-06T09:00:00Z because this relay user is at its relayed connections limit",
 		},
-		{Name: "backup", Address: "relay2.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTRATION_FAILED, Detail: "key rejected"},
+		{Name: "backup", Address: "relay2.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTRATION_FAILED, Detail: "key rejected", Proxy: "proxy2.example.net:8193"},
 		{Name: "spare", Address: "relay3.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTRATION_OFF, Notice: "another notice"},
 	}
 	resp := &localpb.StatusResponse{
@@ -289,12 +291,28 @@ func TestWriteStatusRelays(t *testing.T) {
 			t.Errorf("relays row %d = %q, want %q", i, got, want)
 		}
 	}
+	wantProxies := []string{
+		"relay primary: reached through proxy proxy.example.net:3128",
+		"relay backup: reached through proxy proxy2.example.net:8193",
+	}
+	proxyAt := headerLine + 1 + len(wantRows)
+	for i, want := range wantProxies {
+		at := proxyAt + i
+		if at >= len(lines) {
+			t.Errorf("proxy line %d is missing, want %q", i, want)
+			continue
+		}
+		if got := lines[at]; got != want {
+			t.Errorf("proxy line %d = %q, want %q", i, got, want)
+		}
+	}
 	wantNotices := []string{
 		"relay primary: " + relays[0].GetNotice(),
 		"relay spare: another notice",
 	}
+	noticeAt := proxyAt + len(wantProxies)
 	for i, want := range wantNotices {
-		at := headerLine + 1 + len(wantRows) + i
+		at := noticeAt + i
 		if at >= len(lines) {
 			t.Errorf("notice line %d is missing, want %q", i, want)
 			continue
@@ -306,7 +324,7 @@ func TestWriteStatusRelays(t *testing.T) {
 	wantIgnored := []string{
 		"ignored: relays.primary.fingerprint is no longer used; remove it with peers config relay change primary",
 	}
-	ignoredAt := headerLine + 1 + len(wantRows) + len(wantNotices)
+	ignoredAt := noticeAt + len(wantNotices)
 	for i, want := range wantIgnored {
 		at := ignoredAt + i
 		got := ""
@@ -1462,6 +1480,7 @@ func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 			Address: "relay.example.net:17444" + evil,
 			State:   localpb.RelayState_RELAY_STATE_REGISTERING,
 			Detail:  "line\nnext\ttab" + string(bidi),
+			Proxy:   "proxy.example.net:3128" + evil,
 			Notice:  "notice" + string(esc) + string(bel),
 			RelayUser: &localpb.RelayUser{
 				Name: "user" + evil,
@@ -1475,6 +1494,9 @@ func TestTerminalOutputNeutralizesControlCharacters(t *testing.T) {
 		assertNoControlCharacters(t, out, esc, bel, bidi)
 		if want := "line next tab" + escapeForTest(bidi); !strings.Contains(out, want) {
 			t.Errorf("relay detail = %q, want %q", out, want)
+		}
+		if want := "relay primary" + escapeForTest(esc) + "]52;c;AAAA" + escapeForTest(bel) + "x" + escapeForTest(bidi) + "y: reached through proxy proxy.example.net:3128" + escapeForTest(esc) + "]52;c;AAAA" + escapeForTest(bel) + "x" + escapeForTest(bidi) + "y"; !strings.Contains(out, want) {
+			t.Errorf("relay proxy line = %q, want %q", out, want)
 		}
 		if want := "relay primary" + escapeForTest(esc) + "]52;c;AAAA" + escapeForTest(bel) + "x" + escapeForTest(bidi) + "y: notice" + escapeForTest(esc) + escapeForTest(bel); !strings.Contains(out, want) {
 			t.Errorf("relay notice line = %q, want %q", out, want)
