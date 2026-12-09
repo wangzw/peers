@@ -354,23 +354,46 @@ func (w *configWatcher) adopt(cfg Config, digest string) {
 	w.firstAdopt = false
 }
 
+// nextStartKeys are the keys that apply only at the next start, in the status
+// record's order.
+var nextStartKeys = []string{"relay.address", "relay.tls", "relay.listen", "relay.data_dir"}
+
+// isNextStartKey reports whether name applies only at the next start.
+func isNextStartKey(name string) bool {
+	for _, key := range nextStartKeys {
+		if key == name {
+			return true
+		}
+	}
+	return false
+}
+
 // changedNextStartKeys returns the next-start keys whose effective value differs
 // between old and now, in the status record's order.
 func changedNextStartKeys(old, now Config) []string {
 	var keys []string
-	if old.addressSet != now.addressSet || old.address != now.address {
-		keys = append(keys, "relay.address")
-	}
-	if old.tls != now.tls {
-		keys = append(keys, "relay.tls")
-	}
-	if old.Listen() != now.Listen() {
-		keys = append(keys, "relay.listen")
-	}
-	if old.dataDirSet != now.dataDirSet || old.dataDir != now.dataDir {
-		keys = append(keys, "relay.data_dir")
+	for _, name := range nextStartKeys {
+		if nextStartKeyDiffers(name, old, now) {
+			keys = append(keys, name)
+		}
 	}
 	return keys
+}
+
+// nextStartKeyDiffers reports whether one next-start key's effective value
+// differs between old and now.
+func nextStartKeyDiffers(name string, old, now Config) bool {
+	switch name {
+	case "relay.address":
+		return old.addressSet != now.addressSet || old.address != now.address
+	case "relay.tls":
+		return old.tls != now.tls
+	case "relay.listen":
+		return old.Listen() != now.Listen()
+	case "relay.data_dir":
+		return old.dataDirSet != now.dataDirSet || old.dataDir != now.dataDir
+	}
+	return false
 }
 
 // pendingRestartKeys returns the next-start keys that differ from the values in
