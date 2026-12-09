@@ -32,7 +32,12 @@ RUN if ! getent group "${GID}" >/dev/null; then groupadd --gid "${GID}" peer; fi
 COPY peers /usr/local/bin/peers
 COPY e2e-node /usr/local/bin/e2e-node
 COPY fakeopencode /usr/local/bin/fakeopencode
-RUN chmod 0755 /usr/local/bin/peers /usr/local/bin/e2e-node /usr/local/bin/fakeopencode
+# The program-name links let the command trees run from the image as install.sh
+# would create them; a scenario that tests creating or removing a link starts
+# without them.
+RUN chmod 0755 /usr/local/bin/peers /usr/local/bin/e2e-node /usr/local/bin/fakeopencode \
+ && ln -s peers /usr/local/bin/peers-broker \
+ && ln -s peers /usr/local/bin/peers-relay
 
 WORKDIR /home/peer
 USER peer

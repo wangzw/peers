@@ -11,6 +11,11 @@ FROM ${BASE}
 # services as root.
 USER root
 
+# The program-name links the base image carries; a scenario that tests creating,
+# replacing or removing a link starts without them.
+RUN ln -sfn peers /usr/local/bin/peers-broker \
+ && ln -sfn peers /usr/local/bin/peers-relay
+
 ENV LANG=C.UTF-8
 ENV DEBIAN_FRONTEND=noninteractive
 
