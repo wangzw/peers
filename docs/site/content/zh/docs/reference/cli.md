@@ -310,10 +310,31 @@ peers config relay remove <name>
 ## peers config relay list
 
 ```
-peers config relay list
+peers config relay list [flags]
 ```
 
-按文件顺序每个条目输出一行，列为 NAME、ADDRESS、REGISTER、TRUST-SELF-SIGNED、API-KEY、STATE 与 DETAIL。REGISTER 与 TRUST-SELF-SIGNED 为 `true` 或 `false`，API-KEY 一律为 `set`。STATE 与 DETAIL 取自正在运行的 Broker 中名称和地址都相同的 relay，没有 Broker 运行或没有对应 relay 时为 `-`；DETAIL 为空时也为 `-`。表格下面每个已停用字段输出一行 `ignored: relays.<name>.fingerprint is no longer used; remove it with peers config relay change <name>`。文件里没有条目时输出 `No relay entry in <path>.`。不接受任何选项。需要配置文件的读权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+按文件顺序每个条目输出一行，列为 NAME、ADDRESS、REGISTER、TRUST-SELF-SIGNED、API-KEY、STATE 与 DETAIL。REGISTER 与 TRUST-SELF-SIGNED 为 `true` 或 `false`，API-KEY 一律为 `set`。STATE 与 DETAIL 取自正在运行的 Broker 中名称和地址都相同的 relay，没有 Broker 运行或没有对应 relay 时为 `-`；DETAIL 为空时也为 `-`。表格下面每个已停用字段输出一行 `ignored: relays.<name>.fingerprint is no longer used; remove it with peers config relay change <name>`。文件里没有条目时输出 `No relay entry in <path>.`
+
+- `--json` 打印一个 JSON 文档代替表格：`{"format":1,"level":...,"file":...,"entries":[...]}`，`format` 在最前。`level` 是读取配置文件的层级，`file` 是该文件的路径，`entries` 按文件顺序列出条目。每个条目有 `name`、`address`（规范形式，带端口）、`register`、`trust_self_signed` 与 `api_key_set`，后者一律为 `true`；任何密钥都不会打印。表格为该条目打印 `ignored:` 行时，该条目还有 `obsolete_fields`，即那些行报告的键名。文件里没有条目时给出 `"entries":[]`。例如：
+
+```json
+{"format":1,"level":"user","file":"/home/user/.peers/config.yaml","entries":[{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"obsolete_fields":["relays.home.fingerprint"]}]}
+```
+
+| 成员 | 类型 | 何时出现 | 含义 |
+|---|---|---|---|
+| `format` | 整数 | 总是 | 文档格式，`1` |
+| `level` | 字符串 | 总是 | `user` 或 `system`，即读取文件的层级 |
+| `file` | 字符串 | 总是 | 存放条目的配置文件路径 |
+| `entries` | 数组 | 总是 | 按文件顺序的条目；文件没有条目时为空 |
+| `entries[].name` | 字符串 | 总是 | 条目名称 |
+| `entries[].address` | 字符串 | 总是 | 中继的规范 `host:port` |
+| `entries[].register` | 布尔 | 总是 | 本 Broker 是否通告该中继 |
+| `entries[].trust_self_signed` | 布尔 | 总是 | Broker 是否接受该中继的自签名证书 |
+| `entries[].api_key_set` | 布尔 | 总是 | 条目是否有 API 密钥；一律为 `true`，密钥不会打印 |
+| `entries[].obsolete_fields` | 字符串数组 | 表格为其打印 `ignored:` 行的条目 | 那些行报告的键名 |
+
+需要配置文件的读权限。不带 `--json` 时文本输出、标准错误与退出码完全相同。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers service run
 

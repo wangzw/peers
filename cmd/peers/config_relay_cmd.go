@@ -107,14 +107,17 @@ func (a *app) newConfigRelayRemoveCommand() *cobra.Command {
 }
 
 func (a *app) newConfigRelayListCommand() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List the relay entries and their state",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.runConfigRelayList(cmd.Context())
+			return a.runConfigRelayList(cmd.Context(), asJSON)
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
+	return cmd
 }
 
 // relayTarget resolves the Broker and the configuration file. requireLevel makes
@@ -267,7 +270,54 @@ func (a *app) runConfigRelayRemove(ctx context.Context, name string) error {
 	return a.finishRelayChange(ctx, target, digest, name, address, false, "remove")
 }
 
-func (a *app) runConfigRelayList(ctx context.Context) error {
+// relayListFormatVersion is the value of the format member of the document
+// `peers config relay list --json` writes.
+const relayListFormatVersion = 1
+
+// relayListDocument is the document `peers config relay list --json` writes.
+type relayListDocument struct {
+	Format  int                  `json:"format"`
+	Level   string               `json:"level"`
+	File    string               `json:"file"`
+	Entries []relayListEntryJSON `json:"entries"`
+}
+
+// relayListEntryJSON is one entry of a relay list document. APIKeySet is always
+// true because every entry the document reads carries a key, and the key itself
+// is never read into the document.
+type relayListEntryJSON struct {
+	Name            string   `json:"name"`
+	Address         string   `json:"address"`
+	Register        bool     `json:"register"`
+	TrustSelfSigned bool     `json:"trust_self_signed"`
+	APIKeySet       bool     `json:"api_key_set"`
+	ObsoleteFields  []string `json:"obsolete_fields,omitempty"`
+}
+
+// relayListDocumentOf builds the document from the file's entries in file
+// order. Address is the canonical host:port the file holds, not the display
+// form the table writes.
+func relayListDocumentOf(target relayTarget, entries *config.RelayEntries, list []config.RelayEntry) relayListDocument {
+	doc := relayListDocument{
+		Format:  relayListFormatVersion,
+		Level:   target.level,
+		File:    target.path,
+		Entries: make([]relayListEntryJSON, 0, len(list)),
+	}
+	for _, entry := range list {
+		doc.Entries = append(doc.Entries, relayListEntryJSON{
+			Name:            entry.Name,
+			Address:         entry.Address,
+			Register:        entry.Register,
+			TrustSelfSigned: entry.TrustSelfSigned,
+			APIKeySet:       true,
+			ObsoleteFields:  entries.ObsoleteFields(entry.Name),
+		})
+	}
+	return doc
+}
+
+func (a *app) runConfigRelayList(ctx context.Context, asJSON bool) error {
 	target, err := a.relayTarget(ctx, false)
 	if err != nil {
 		return err
@@ -277,6 +327,9 @@ func (a *app) runConfigRelayList(ctx context.Context) error {
 		return err
 	}
 	list := entries.Entries()
+	if asJSON {
+		return termcmd.WriteJSON(a.stdout, relayListDocumentOf(target, entries, list))
+	}
 	if len(list) == 0 {
 		_, err := fmt.Fprintf(a.stdout, "No relay entry in %s.\n", target.path)
 		return err

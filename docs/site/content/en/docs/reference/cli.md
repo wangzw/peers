@@ -310,10 +310,31 @@ Removes the named relay entry and waits for the Broker to adopt the change. It p
 ## peers config relay list
 
 ```
-peers config relay list
+peers config relay list [flags]
 ```
 
-Prints one row per entry in file order with the columns NAME, ADDRESS, REGISTER, TRUST-SELF-SIGNED, API-KEY, STATE and DETAIL. REGISTER and TRUST-SELF-SIGNED are `true` or `false`, and API-KEY is always `set`. STATE and DETAIL come from the running Broker's relay of the same name and address and are `-` when no Broker runs or no such relay exists; an empty detail is `-`. Below the table it prints one line per obsolete field, `ignored: relays.<name>.fingerprint is no longer used; remove it with peers config relay change <name>`. A file with no entry prints `No relay entry in <path>.` It takes no flag. Requires read permission on the configuration file. A usage error exits with code 2; any failure exits with code 1.
+Prints one row per entry in file order with the columns NAME, ADDRESS, REGISTER, TRUST-SELF-SIGNED, API-KEY, STATE and DETAIL. REGISTER and TRUST-SELF-SIGNED are `true` or `false`, and API-KEY is always `set`. STATE and DETAIL come from the running Broker's relay of the same name and address and are `-` when no Broker runs or no such relay exists; an empty detail is `-`. Below the table it prints one line per obsolete field, `ignored: relays.<name>.fingerprint is no longer used; remove it with peers config relay change <name>`. A file with no entry prints `No relay entry in <path>.`
+
+- `--json` prints the result as one JSON document instead of the table: `{"format":1,"level":...,"file":...,"entries":[...]}`, `format` first. `level` is the level whose configuration file was read, `file` is that file's path, and `entries` lists the entries in file order. Each entry has `name`, `address` (canonical, with its port), `register`, `trust_self_signed` and `api_key_set`, which is always `true`; no key is ever printed. Where the table prints an `ignored:` line for an entry, that entry also has `obsolete_fields`, the key names those lines report. A file with no entry gives `"entries":[]`. For example:
+
+```json
+{"format":1,"level":"user","file":"/home/user/.peers/config.yaml","entries":[{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"obsolete_fields":["relays.home.fingerprint"]}]}
+```
+
+| Member | Type | When present | Meaning |
+|---|---|---|---|
+| `format` | integer | always | the document format, `1` |
+| `level` | string | always | `user` or `system`, the level whose file was read |
+| `file` | string | always | the path of the file that holds the entries |
+| `entries` | array | always | the entries in file order; empty when the file has none |
+| `entries[].name` | string | always | the entry's name |
+| `entries[].address` | string | always | the relay's canonical `host:port` |
+| `entries[].register` | boolean | always | whether this Broker advertises the relay |
+| `entries[].trust_self_signed` | boolean | always | whether the Broker accepts the relay's self-signed certificate |
+| `entries[].api_key_set` | boolean | always | whether the entry has an API key; always `true`, and the key is never printed |
+| `entries[].obsolete_fields` | array of strings | an entry the text prints `ignored:` lines for | the key names those lines report |
+
+Requires read permission on the configuration file. The text output, the standard error and the exit codes are the same without `--json`. A usage error exits with code 2; any failure exits with code 1.
 
 ## peers service run
 

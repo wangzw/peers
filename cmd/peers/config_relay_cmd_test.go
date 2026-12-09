@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1285,6 +1286,136 @@ func TestConfigRelayListEmpty(t *testing.T) {
 	}
 	if got, want := env.stdout.String(), fmt.Sprintf("No relay entry in %s.\n", env.path); got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
+	}
+}
+
+// TestConfigRelayListJSON checks the document's members, the file order, the
+// obsolete fields and that no key text reaches standard output.
+func TestConfigRelayListJSON(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdBody, nil)
+
+	if code := env.run("list", "--json"); code != exitOK {
+		t.Fatalf("list --json returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	want := fmt.Sprintf(`{"format":1,"level":"user","file":%q,"entries":[`+
+		`{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"obsolete_fields":["relays.home.fingerprint"]},`+
+		`{"name":"backup","address":"backup.example.net:17446","register":false,"trust_self_signed":false,"api_key_set":true}]}`+"\n", env.path)
+	if got := env.stdout.String(); got != want {
+		t.Errorf("document = %s\nwant %s", got, want)
+	}
+	if strings.Contains(env.stdout.String(), relayCmdSecret) {
+		t.Error("the document carries the API key")
+	}
+	if env.stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", env.stderr.String())
+	}
+	if !strings.HasPrefix(env.stdout.String(), `{"format":1,`) {
+		t.Errorf("format is not the first member: %s", env.stdout.String())
+	}
+}
+
+// TestConfigRelayListJSONDefaultPort checks that a relay on port 443 keeps its
+// port in the document, unlike the table's display form.
+func TestConfigRelayListJSONDefaultPort(t *testing.T) {
+	body := "relays:\n  default:\n    address: Relay.Example.Net.:443\n    api_key: " + relayCmdSecret + "\n"
+	env := newRelayCmdEnv(t, body, nil)
+
+	if code := env.run("list", "--json"); code != exitOK {
+		t.Fatalf("list --json returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	var doc struct {
+		Entries []struct {
+			Name    string `json:"name"`
+			Address string `json:"address"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(env.stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("decode document: %v\n%s", err, env.stdout.String())
+	}
+	if len(doc.Entries) != 1 || doc.Entries[0].Address != "relay.example.net:443" {
+		t.Errorf("entries = %+v, want one entry with address relay.example.net:443", doc.Entries)
+	}
+}
+
+// TestConfigRelayListJSONRunningBroker checks that a running system Broker sets
+// the level while the entry members come from the file alone.
+func TestConfigRelayListJSONRunningBroker(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdHome, nil)
+	env.status = func(int) (termcmd.RelayStatus, error) {
+		return termcmd.RelayStatus{
+			Level:  "system",
+			Relays: []termcmd.RelayEntryStatus{{Name: "home", Address: "relay.example.net:17444", State: "registered"}},
+		}, nil
+	}
+
+	if code := env.run("list", "--json"); code != exitOK {
+		t.Fatalf("list --json returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	want := fmt.Sprintf(`{"format":1,"level":"system","file":%q,"entries":[`+
+		`{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true}]}`+"\n", env.path)
+	if got := env.stdout.String(); got != want {
+		t.Errorf("document = %s\nwant %s", got, want)
+	}
+	if env.mode != config.ModeSystem {
+		t.Errorf("mode = %v, want system", env.mode)
+	}
+}
+
+// TestConfigRelayListJSONEmpty checks that a file with no entry gives an empty
+// list rather than null.
+func TestConfigRelayListJSONEmpty(t *testing.T) {
+	env := newRelayCmdEnv(t, "", nil)
+
+	if code := env.run("list", "--json"); code != exitOK {
+		t.Fatalf("list --json returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	want := fmt.Sprintf(`{"format":1,"level":"user","file":%q,"entries":[]}`+"\n", env.path)
+	if got := env.stdout.String(); got != want {
+		t.Errorf("document = %s\nwant %s", got, want)
+	}
+}
+
+// TestConfigRelayListJSONFailures checks that a permission denial and an
+// unreadable file leave standard output empty and exit 1 with the text's error.
+func TestConfigRelayListJSONFailures(t *testing.T) {
+	t.Run("permission denied", func(t *testing.T) {
+		env := newRelayCmdEnv(t, relayCmdHome, nil)
+		env.status = relayStatusError(&localclient.NoPermissionError{Path: "/run/peers/broker.sock", Kind: localclient.KindSystem})
+
+		if code := env.run("list", "--json"); code != exitFailure {
+			t.Fatalf("list --json returned %d, want %d", code, exitFailure)
+		}
+		if env.stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", env.stdout.String())
+		}
+		if !strings.Contains(env.stderr.String(), "permission denied") {
+			t.Errorf("stderr = %q, want the permission error", env.stderr.String())
+		}
+	})
+
+	t.Run("unreadable file", func(t *testing.T) {
+		env := newRelayCmdEnv(t, relayCmdHome, nil)
+		env.app.deps.relayRead = func(string) (*config.RelayEntries, error) {
+			return nil, errors.New("cannot read the configuration file")
+		}
+
+		if code := env.run("list", "--json"); code != exitFailure {
+			t.Fatalf("list --json returned %d, want %d", code, exitFailure)
+		}
+		if env.stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", env.stdout.String())
+		}
+		if !strings.Contains(env.stderr.String(), "cannot read the configuration file") {
+			t.Errorf("stderr = %q, want the read error", env.stderr.String())
+		}
+	})
+}
+
+// TestConfigRelayListJSONFlagLocal checks that --json belongs to list alone.
+func TestConfigRelayListJSONFlagLocal(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdHome, nil)
+	if code := env.run("add", "home", "--json"); code != exitUsage {
+		t.Fatalf("add --json returned %d, want %d (stderr %q)", code, exitUsage, env.stderr.String())
 	}
 }
 
