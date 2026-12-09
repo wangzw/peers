@@ -1,6 +1,6 @@
 # localclient
 
-`localclient` is the client side of the Broker's [local interface](../../glossary.md) that every local caller shares: it selects which running [Broker](../../glossary.md) serves the calling account, connects to that Broker's local socket only after checking which account answers on it, compares the local protocol version, and turns each way the connection can fail into one classified state with a sentence for the user. The [adapter](design-adapter.md) runtime, and through it the [MCP adapter](design-mcpserver.md) and the [command-line client](../../glossary.md), use it to reach their Broker; the terminal commands that talk to a running Broker use the same selection. When the caller supplies an in-process dialer, it connects to the session's [embedded Broker](../../glossary.md) through that dialer and selects and probes nothing. It never starts a Broker and never decides anything on a Broker's behalf. The mental model is a switchboard operator for one account: find the right Broker once, then keep ringing that same Broker until it answers.
+`localclient` is the client side of the Broker's [local interface](../../glossary.md) that every local caller shares: it selects which running [Broker](../../glossary.md) serves the calling account, connects to that Broker's local socket only after checking which account answers on it, compares the local protocol version, and turns each way the connection can fail into one classified state with a sentence for the user. The [SDK](design-sdk.md), and through it the [MCP adapter](design-mcpserver.md) and the [command-line client](../../glossary.md), use it to reach their Broker; the terminal commands that talk to a running Broker use the same selection. When the caller supplies an in-process dialer, it connects to the session's [embedded Broker](../../glossary.md) through that dialer and selects and probes nothing. It never starts a Broker and never decides anything on a Broker's behalf. The mental model is a switchboard operator for one account: find the right Broker once, then keep ringing that same Broker until it answers. The package is `pkg/peers/localclient`.
 
 ## Responsibilities
 
@@ -13,14 +13,14 @@
 
 ### Non-Responsibilities
 
-- Does not register agents, hold registration streams or decide when to retry them; [adapter](design-adapter.md) owns the registration lifecycle and its backoff.
+- Does not register agents, hold registration streams or decide when to retry them; the [SDK](design-sdk.md) owns the registration lifecycle and its backoff.
 - Does not start, install or restart a Broker. A system Broker is started by its service manager; a user Broker by the user service manager or by the user in a terminal.
 - Does not decide permission. Which calls an account may make is decided by [broker](design-broker.md) from the process credentials on its side of the socket.
 - Does not compute where a Broker keeps its configuration or data; only the runtime directory and the local socket path, whose rules are listed in [config](design-config.md), matter here.
 
 ## External Interface Contract
 
-The interface is called by `internal/adapter`, `internal/mcpserver`, `internal/mcpserver/termcmd` and `cmd/peers`. The signatures are stable inside the repository; the texts are the stable part users see.
+The interface is called by the [SDK](design-sdk.md), by [mcpserver](design-mcpserver.md) and its `termcmd`, and by `cmd/peers`. The signatures are stable inside the repository; the texts are the stable part users see. The package is unstable: an incompatible change is allowed only in a minor release and is listed in the changelog.
 
 ```go
 // Kind is the kind of Broker a target names.
@@ -134,7 +134,7 @@ When `EmbeddedDial` is set, the Connector fixes its target to `Target{Kind: Kind
 
 ## Dependencies
 
-`localclient` references `internal/broker/localpb` for the client and messages of the local interface, and [config](design-config.md) only for the rules that name the runtime directory and the local socket; it does not reference the `broker` package, matching the module dependency graph, because the Broker and its clients run in different processes. Process credentials are read with `SO_PEERCRED` on Linux and `LOCAL_PEERCRED` on macOS.
+`localclient` references `pkg/peers/localpb` for the client and messages of the local interface. It names the runtime directory and the local socket by the same rules as [config](design-config.md) without referencing it, because a package under `pkg/` references nothing under `internal/`. It does not reference the `broker` package, matching the module dependency graph, because the Broker and its clients run in different processes. Process credentials are read with `SO_PEERCRED` on Linux and `LOCAL_PEERCRED` on macOS.
 
 ## UML Diagrams
 
@@ -223,6 +223,7 @@ When a socket is missing or refuses the connection, the text never states that a
 | Capability | Status | Code |
 |---|---|---|
 | Package `internal/localclient` | Implemented | `internal/localclient` |
+| Package `pkg/peers/localclient` | Not implemented | — |
 | Selecting the Broker by account | Implemented | `internal/localclient/select.go` `Find` |
 | Checking the answering account | Implemented | `internal/localclient/select.go` `Dial`; `internal/localclient/conn.go` `inspectSocket`; `internal/localclient/peercred.go` `systemPeerUID` |
 | Version check | Implemented | `internal/localclient/conn.go` `Hello`; `internal/localclient/connector.go` `Connect`, `WaitMismatchEnd` |

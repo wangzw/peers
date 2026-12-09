@@ -1,6 +1,6 @@
 # envelope
 
-`envelope` holds the pure rules that every [agent](../../glossary.md) and every message share, whatever [adapter](../../glossary.md) holds the agent: how a name is normalized, when a name is compliant, how a receiver cleans a signature, and how many bytes a message encodes to. These rules are derived from how Claude Code matches session names and reads cross-session frames, and they apply to every agent because a message from any agent may reach a Claude Code session and an agent of any adapter may receive a reply addressed by its signature. The package performs no I/O and references nothing but the Go standard library, so the [broker](design-broker.md), [topic](design-topic.md), [inbox](design-inbox.md), the [adapter](design-adapter.md) runtime and every adapter use the same functions. It can be thought of as the shared dictionary of what an agent name and a message frame may look like.
+`envelope` holds the pure rules that every [agent](../../glossary.md) and every message share, whatever [adapter](../../glossary.md) holds the agent: how a name is normalized, when a name is compliant, how a receiver cleans a signature, how many bytes a message encodes to, and what makes a topic name legal. These rules are derived from how Claude Code matches session names and reads cross-session frames, and they apply to every agent because a message from any agent may reach a Claude Code session and an agent of any adapter may receive a reply addressed by its signature. The package performs no I/O and references nothing but the Go standard library, so the [broker](design-broker.md), [topic](design-topic.md), [inbox](design-inbox.md), [chat](design-chat.md), the [SDK](design-sdk.md) and every adapter use the same functions. It can be thought of as the shared dictionary of what an agent name, a message frame and a topic name may look like. The package is `pkg/peers/envelope`.
 
 ## Responsibilities
 
@@ -9,17 +9,18 @@
 - Compute the signature a receiving Claude Code session sees after cleaning, so the Broker can tell when a display address or sender field needs its disambiguator (`REQ-agent-messaging-029`, `REQ-agent-messaging-037`).
 - Decide whether a signature passes unchanged through the receiver's and the transport library's cleaning, so a signature that would be altered is never written.
 - Escape the envelope tags in a message body, and compute the number of bytes a message and its signature encode to as one inbox frame, so the Broker enforces the 1 000 000-byte cap before any delivery is attempted (`REQ-agent-messaging-023`, `REQ-agent-messaging-026`).
+- Decide whether a topic name is legal, so the Broker's topic registry and a chat session share one rule for what a topic may be called.
 
 ### Non-Responsibilities
 
 - Does not compose a sender field or an agent address; [broker](design-broker.md) composes both from the alias and fingerprint of the sender's Broker.
 - Does not write a frame or read the session registry; [inbox](design-inbox.md) owns all I/O against Claude Code's formats.
 - Does not decide whether a name belongs to an account or whether an agent with that name exists; [broker](design-broker.md) owns name ownership and the agent table.
-- Does not validate topic names; [topic](design-topic.md) owns `ValidateName`.
+- Does not map an invalid topic name to the Broker's error or manage topic membership; [topic](design-topic.md) applies this rule in `ValidateName` and returns `ErrInvalidTopic`, and [chat](design-chat.md) applies it when a session is created.
 
 ## External Interface Contract
 
-Every function is pure and safe for concurrent use. The signatures are stable; the rules behind them change only when Claude Code's name matching or frame reading changes.
+Every function is pure and safe for concurrent use. The package is unstable: an incompatible change is allowed only in a minor release and is listed in the changelog. The rules behind the functions change only when Claude Code's name matching or frame reading changes, or when the topic-name rule changes.
 
 ```go
 // MaxNameBytes is the longest agent name, in bytes, that a Broker registers,
@@ -59,13 +60,17 @@ func EscapeBody(body string) string
 // FrameSize returns the number of bytes sig and text encode to as one inbox
 // frame, the terminating newline excluded.
 func FrameSize(sig, text string) int
+
+// ValidTopicName reports whether name is a legal topic name: non-empty UTF-8,
+// at most 256 bytes, containing no control character, compared case-sensitively.
+func ValidTopicName(name string) bool
 ```
 
 `NameError.Error()` is `the name ` followed by `Rule`. A caller that speaks of a particular kind of name prefixes its own subject to `Rule` instead: the MCP adapter writes `the session name ` and the rule, and [broker](design-broker.md) and the command-line client use `Error()` as is. `Rule` never contains the name itself, so a refusal does not echo text the caller supplied.
 
 ## Dependencies
 
-`envelope` references only the Go standard library. [broker](design-broker.md), [topic](design-topic.md), [inbox](design-inbox.md), [mcpserver](design-mcpserver.md), [adapter](design-adapter.md) and the command-line client reference it; it references none of them, so it sits at the bottom of the module dependency graph.
+`envelope` references only the Go standard library. [broker](design-broker.md), [topic](design-topic.md), [inbox](design-inbox.md), [mcpserver](design-mcpserver.md), [chat](design-chat.md), the [SDK](design-sdk.md) and every adapter reference it; it references none of them, so it sits at the bottom of the module dependency graph.
 
 ## Core Algorithms and Flows
 
@@ -105,6 +110,10 @@ When cleaning changes a signature, the receiver does not recognize the wrapper a
 
 The receiving session disconnects when a line exceeds 1 MiB without a newline ([REF-claude-code-socket-transport](../../references.md)). `FrameSize` escapes the body as `EscapeBody` does, wraps it in the signature envelope exactly as the transport library does for a message without a reply address, and encodes the frame as the library encodes it: the JSON field order of the library's user frame, `<`, `>`, `&`, quotes, backslashes and control characters at their escaped length, other characters at their UTF-8 length, and the message id counted as a 36-byte canonical UUID. The result equals the bytes the library writes for that message, without the terminating newline. [broker](design-broker.md) compares `FrameSize` of the longest signature a delivery could carry with `MaxFrameBytes` before it attempts any delivery, whatever adapter holds the target, so the cap is the same for every agent (`REQ-agent-messaging-026`). The cost is linear in the length of the body.
 
+### Topic Name Rule
+
+A topic name is legal when it is non-empty, valid UTF-8, at most 256 bytes long, contains no control character, and is compared case-sensitively. `ValidTopicName` tests these conditions in that order. Two names that differ only in case are different topics. [topic](design-topic.md) applies the rule in `ValidateName` and returns `ErrInvalidTopic` for a name it refuses; [chat](design-chat.md) applies it to the topics named when a session is created.
+
 ## Error and Failure Semantics
 
 `CheckName` is the only function that reports a failure; it returns a `*NameError` and never any other error. The remaining functions return a value for every input.
@@ -114,9 +123,11 @@ The receiving session disconnects when a line exceeds 1 MiB without a newline ([
 | Capability | Status | Code |
 |---|---|---|
 | Standard-library-only package `internal/envelope` holding these rules | Implemented | `internal/envelope` |
+| Package `pkg/peers/envelope` | Not implemented | — |
 | Name normalization | Implemented | `internal/envelope/name.go` `NormalizeName`, `MaxNameBytes` |
 | Name compliance check with the first failing rule | Implemented | `internal/envelope/name.go` `CheckName`, `NameError` |
 | Signature cleaning | Implemented | `internal/envelope/signature.go` `CleanSignature` |
 | Intact-signature check | Implemented | `internal/envelope/signature.go` `SignatureIntact` |
 | Body escaping | Implemented | `internal/envelope/frame.go` `EscapeBody` |
 | Frame size | Implemented | `internal/envelope/frame.go` `FrameSize`, `MaxFrameBytes` |
+| Topic-name rule | Not implemented | — |

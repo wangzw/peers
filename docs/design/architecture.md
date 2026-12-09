@@ -2,7 +2,7 @@
 
 ## Overview
 
-peers is a Go program compiled into a single binary `peers`. By subcommand it runs as the Broker service, as the relay service, as an adapter, or as a command a user runs in a terminal. An [adapter](../glossary.md) holds [agents](../glossary.md) on the local interface of the Broker that serves its account: the MCP adapter `peers mcp --agent-type claude-code`, one per Claude Code session, and the command-line client `peers chat`, one per running chat session. The Broker does the rest: it keeps the agent table its adapters fill, maintains topic membership, keeps links with peers, exchanges directory records and rosters, and hands each message for a local agent to the adapter holding it. Two Brokers that cannot reach each other link through a relay, a separate service that joins their connections and copies bytes without seeing what a link carries ([ADR-connection-layer-relay](../adr/adr-connection-layer-relay.md)). Each kind of peers service runs at two levels, system and user; the code is the same, and the account a process runs as decides its level, its files and, for the Broker, the accounts it serves. A Broker also runs as an [embedded Broker](../glossary.md) inside the MCP adapter of one Claude Code session when `peers mcp` is started with `--embedded-broker`; it serves that session's agent alone and ends with the session ([ADR-broker-deployment-modes](../adr/adr-broker-deployment-modes.md), [ADR-level-from-account](../adr/adr-level-from-account.md)).
+peers is a Go program compiled into a single binary `peers`. By subcommand it runs as the Broker service, as the relay service, as an adapter, or as a command a user runs in a terminal. An [adapter](../glossary.md) holds [agents](../glossary.md) on the local interface of the Broker that serves its account: the MCP adapter `peers mcp --agent-type claude-code`, one per Claude Code session, the command-line client `peers chat`, one per running chat session, and a program built on the [SDK](../glossary.md) with its own agents. The Broker does the rest: it keeps the agent table its adapters fill, maintains topic membership, keeps links with peers, exchanges directory records and rosters, and hands each message for a local agent to the adapter holding it. Two Brokers that cannot reach each other link through a relay, a separate service that joins their connections and copies bytes without seeing what a link carries ([ADR-connection-layer-relay](../adr/adr-connection-layer-relay.md)). Each kind of peers service runs at two levels, system and user; the code is the same, and the account a process runs as decides its level, its files and, for the Broker, the accounts it serves. A Broker also runs as an [embedded Broker](../glossary.md) inside the MCP adapter of one Claude Code session when `peers mcp` is started with `--embedded-broker`; it serves that session's agent alone and ends with the session ([ADR-broker-deployment-modes](../adr/adr-broker-deployment-modes.md), [ADR-level-from-account](../adr/adr-level-from-account.md)).
 
 ### Core Concepts
 
@@ -22,11 +22,11 @@ The concepts below are ordered by dependency; their definitions are in the [glos
 | relay | A peers service that Brokers authenticate to with relay API keys over its HTTP control plane, relay protocol version 2, either behind a gateway that terminates TLS or with a certificate it generates itself; it joins a dial to the Broker registered under the dialed rendezvous id by splicing two data connections | Its users and keys are a file on its host; registrations and relayed connections exist only in its memory and end when it restarts |
 | relay registration | Bound by a statement signed with the Broker's identity key over a relay nonce, the relay's canonical address and the rendezvous id, and lasting as long as its registration stream | Exists while the registration stream lasts; the Broker registers again after a loss, and stops only after a rejected key or a supersession until that relay's entry changes or the Broker restarts |
 | directory | The broker cards and public topic declarations this Broker holds, each signed by its publisher | Written to disk by a system or user Broker, kept in memory or in the persistence directory by an embedded Broker; deleted when a record expires or is withdrawn |
-| message | From one agent to another, over at most one link | Exists in memory only for the duration of one send call; only a chat session records the messages its agent sent and received |
+| message | From one agent to another, over at most one link | Exists in memory only for the duration of one send call; only an adapter's program records the messages its agents sent and received, through the storage it gives the [SDK](../glossary.md), and the command-line client records them into its session's record |
 
 ```mermaid
 flowchart TB
-    program[agent program: Claude Code session, or a person at peers chat] -->|represented by| adapter[adapter]
+    program[agent program: Claude Code session, a person at peers chat, or a program built on the SDK] -->|represented by| adapter[adapter]
     adapter -->|holds a registration of| agent[agent]
     agent -->|belongs to| broker[Broker]
     agent -->|joins| topic[topic]
@@ -55,6 +55,7 @@ Only the identity key, the peer table, the name-owner table, the configuration, 
 | Problem | Mechanism | Where it is specified |
 |---|---|---|
 | Reach agents of different kinds without the Broker knowing what program an agent is | An agent is a registration an adapter holds on the local interface; the Broker hands each message to that adapter over the same stream and maps the adapter's report of accepted, not accepted or uncertain onto success, not delivered or unknown ([ADR-agents-as-adapter-registrations](../adr/adr-agents-as-adapter-registrations.md), [ADR-inbox-write-is-success](../adr/adr-inbox-write-is-success.md)) | [adapter](modules/design-adapter.md), [broker](modules/design-broker.md) |
+| Let a program outside the module become an adapter without reimplementing the runtime | The local interface's contract, client and adapter runtime move under `pkg/peers`, the runtime becoming the SDK, with persistence left to the program through a store interface ([ADR-agent-sdk-under-pkg](../adr/adr-agent-sdk-under-pkg.md), [ADR-sdk-persistence-by-program](../adr/adr-sdk-persistence-by-program.md)) | [sdk](modules/design-sdk.md), [adapter](modules/design-adapter.md) |
 | Keep an agent's identity across restarts of its adapter, and make a Claude Code agent's disambiguator the identifier Claude Code displays | The agent ID is one hash over the caller's account and the stable identifier string, or over an inbox socket path the caller's account owns, the same input Claude Code hashes ([ADR-agent-identity-from-stable-identifier](../adr/adr-agent-identity-from-stable-identifier.md)) | [broker](modules/design-broker.md), [adapter](modules/design-adapter.md) |
 | Know a Claude Code session's name, status and end without the Broker reading any account's files | The session's own MCP adapter reads its record in the session registry, reports the normalized name and the status, and ends its registration when the session ends ([ADR-register-through-mcp-server-process](../adr/adr-register-through-mcp-server-process.md)) | [mcpserver](modules/design-mcpserver.md), [inbox](modules/design-inbox.md) |
 | Deliver into a Claude Code session that does not know this system exists, and let an idle session start processing on its own | The session's own MCP adapter, a child of the session, writes one signed frame into the session's inbox socket, presenting the child token when its environment has one ([ADR-inbox-write-by-mcp-adapter](../adr/adr-inbox-write-by-mcp-adapter.md)) | [mcpserver](modules/design-mcpserver.md), [inbox](modules/design-inbox.md) |
@@ -84,13 +85,14 @@ graph TD
     cmd[cmd/peers] --> broker
     cmd --> mcpserver
     cmd --> chat
+    cmd --> sdk[pkg/peers]
     cmd --> relay
     cmd --> service
     cmd --> update
-    cmd --> localclient
+    cmd --> localclient[pkg/peers/localclient]
     cmd --> relayaddr[pkg/relay/relayaddr]
     cmd --> config
-    broker --> localpb
+    broker --> localpb[pkg/peers/localpb]
     broker --> deliverpb
     deliverpb --> localpb
     broker --> topic
@@ -99,19 +101,21 @@ graph TD
     broker --> pairing
     broker --> relayclient
     broker --> relayproto[pkg/relay/relayproto]
-    broker --> envelope
+    broker --> envelope[pkg/peers/envelope]
     broker --> update
     broker --> runlog
     broker --> config
     broker --> accountdb
     broker --> procsig
     broker --> relayaddr
+    mcpserver --> sdk
     mcpserver --> adapter
     mcpserver --> localclient
     mcpserver --> inbox
     mcpserver --> envelope
     mcpserver --> localpb
     mcpserver --> relayaddr
+    chat --> sdk
     chat --> adapter
     chat --> localclient
     chat --> envelope
@@ -120,8 +124,11 @@ graph TD
     adapter --> localclient
     adapter --> localpb
     adapter --> envelope
+    sdk --> localclient
+    sdk --> localpb
+    sdk --> envelope
     localclient --> localpb
-    localclient --> config
+    peerstest[pkg/peers/peerstest] --> localpb
     inbox --> envelope
     topic --> link
     topic --> envelope
@@ -165,13 +172,13 @@ graph TD
     relayws
 ```
 
-Arrows point from user to provider. Packages of this project reference only along the arrows; the standard library, external dependencies and vendored source under `third_party` are not subject to this. `envelope`, `relayaddr`, `relayws`, `runlog`, `accountdb`, `procsig` and `netdial` are leaves that reference only the standard library: `envelope` holds the name, signature and frame-size rules every agent and message share, `relayaddr` the relay address and rendezvous id spellings a Broker and a relay must compute identically, `relayws` the WebSocket framing of a relay's data connections, which dials nothing, `runlog` the run log handler the Broker and the relay share, `accountdb` the account-database lookup, `procsig` the checked process signal, and `netdial` the TCP dial every connection to another Broker or relay goes through. `relayserver`, `relayaddr`, `relayproto` and `relayws` are the reusable packages under `pkg/`, outside `internal/`, so that programs outside this module can import them, and they reference no package under `internal/`. `relayserver`, the relay engine, is the package `relay` at `pkg/relay` and references only the standard library, `relayproto`, `relayaddr` and `relayws`; those three are its subpackages under `pkg/relay/` and none references the engine; `relayproto`, the wire contract of relay protocol version 2, references only `relayaddr`. `relay` imports the engine under the name `relayserver`, because both packages are named `relay`. `config` references only `relayaddr`, `relayproto` and `accountdb`, to canonicalize relay addresses, to check the form of a relay API key and to obtain an account's home directory. `cmd/peers`, `broker` and `mcpserver` reference `relayaddr` only to write relay addresses for people without `:443`, through `relayaddr.Display`. Packages under `internal/testkit` are referenced only by `_test.go` files; a non-test file referencing one is rejected by the dependency check. `link` provides only an authenticated frame channel and does not parse topic or directory frames; `topic` and `directory` each register their own frame kinds with `link`.
+Arrows point from user to provider. Packages of this project reference only along the arrows; the standard library, external dependencies and vendored source under `third_party` are not subject to this. `envelope`, `relayaddr`, `relayws`, `runlog`, `accountdb`, `procsig` and `netdial` are leaves that reference only the standard library: `envelope` holds the name, signature and frame-size rules every agent and message share, `relayaddr` the relay address and rendezvous id spellings a Broker and a relay must compute identically, `relayws` the WebSocket framing of a relay's data connections, which dials nothing, `runlog` the run log handler the Broker and the relay share, `accountdb` the account-database lookup, `procsig` the checked process signal, and `netdial` the TCP dial every connection to another Broker or relay goes through. `relayserver`, `relayaddr`, `relayproto` and `relayws`, and the SDK `sdk` with its subpackages `localpb`, `localclient`, `envelope` and `peerstest`, are the reusable packages under `pkg/`, outside `internal/`, so that programs outside this module can import them, and they reference no package under `internal/`. `envelope` stays a leaf, and so does `localpb`. No package has an arrow to `peerstest`: it is a test-only package, which any package's test files may import and no non-test file may, as for the testkit, and the dependency check tests test imports against this rule. `relayserver`, the relay engine, is the package `relay` at `pkg/relay` and references only the standard library, `relayproto`, `relayaddr` and `relayws`; those three are its subpackages under `pkg/relay/` and none references the engine; `relayproto`, the wire contract of relay protocol version 2, references only `relayaddr`. `relay` imports the engine under the name `relayserver`, because both packages are named `relay`. `config` references only `relayaddr`, `relayproto` and `accountdb`, to canonicalize relay addresses, to check the form of a relay API key and to obtain an account's home directory. `cmd/peers`, `broker` and `mcpserver` reference `relayaddr` only to write relay addresses for people without `:443`, through `relayaddr.Display`. Packages under `internal/testkit` are referenced only by `_test.go` files; a non-test file referencing one is rejected by the dependency check. `link` provides only an authenticated frame channel and does not parse topic or directory frames; `topic` and `directory` each register their own frame kinds with `link`.
 
-`localpb` and `deliverpb` are `broker`'s proto packages, listed as separate nodes in the graph. `deliverpb` carries cross-Broker delivery frames and is referenced only by `broker`. Adapters and terminal commands reference `localpb`, never the `broker` package; they run in other processes, except that `cmd/peers` runs an embedded Broker inside `peers mcp`. `relayclient` references nothing of `relay`: it speaks relay protocol version 2 through `relayproto` and `relayws`, and `link` references `relayclient` only for its error type; `relayclient` references neither `link` nor `pairing`. `relay` references none of the Broker's runtime packages (`broker`, `link`, `pairing`, `directory`, `topic`, `relayclient`, adapters) and reads no Broker file; `update`, which it uses for the version check, brings `service` and `config` into its build without the relay reading a Broker configuration key. `service` references neither `broker` nor `relay`: `cmd/peers` injects the readiness probes and the relay's paths, templates, address check and status reader, since `relay` → `update` → `service` would otherwise close a cycle. The `lookupgate` subpackage inside the `broker` package is the account-database lookup gate shared by `broker` and the configuration access check, so that one process runs at most 4 getent lookups at a time; it depends only on the standard library and belongs to the `broker` node.
+`localpb` and `deliverpb` are `broker`'s proto packages, listed as separate nodes in the graph; `localpb` is at `pkg/peers/localpb` and is the local interface's contract. `deliverpb` carries cross-Broker delivery frames and is referenced only by `broker`. Adapters and terminal commands reference `localpb`, never the `broker` package; they run in other processes, except that `cmd/peers` runs an embedded Broker inside `peers mcp`. `relayclient` references nothing of `relay`: it speaks relay protocol version 2 through `relayproto` and `relayws`, and `link` references `relayclient` only for its error type; `relayclient` references neither `link` nor `pairing`. `relay` references none of the Broker's runtime packages (`broker`, `link`, `pairing`, `directory`, `topic`, `relayclient`, adapters) and reads no Broker file; `update`, which it uses for the version check, brings `service` and `config` into its build without the relay reading a Broker configuration key. `service` references neither `broker` nor `relay`: `cmd/peers` injects the readiness probes and the relay's paths, templates, address check and status reader, since `relay` → `update` → `service` would otherwise close a cycle. The `lookupgate` subpackage inside the `broker` package is the account-database lookup gate shared by `broker` and the configuration access check, so that one process runs at most 4 getent lookups at a time; it depends only on the standard library and belongs to the `broker` node.
 
 Collaboration that has no arrow in the graph but is needed at run time is done by `broker` through interface injection or forwarding. Interface injection is used for `pairing`: initiating a handshake requires dialing and unpairing requires closing a link, which `link` implements and `broker` hands to `pairing` as an interface during assembly; `broker` also gives `pairing` the directory's cards by address for the card check and the relay client's "a relay registration is held" query. The relay client and `link` reference each other through `broker`: the relay client is `link`'s relay dialer through `link.RelayDialer`, and the accepted relayed connections reach `link.AcceptRelayed` through a callback bound late. The other collaborations are forwarding: `broker` subscribes to configuration changes and notifies `link`, `directory` and the relay client; the advertised address list a card carries is passed by `broker` to `pairing` to record as candidate addresses, and a change in the local advertised address list is announced by `broker` to `link` and `directory`; public topic declarations are calls `broker` makes to the relevant packages in turn.
 
-`cmd/peers` assembles the embedded Broker inside `peers mcp` and hands `mcpserver` an injected in-process dialer, which `mcpserver` passes to `localclient`, so `mcpserver` still references no part of `broker` and the graph gains no arrow for it; the relay entries the embedded Broker takes are `config` values that `cmd/peers` builds over its existing arrow to `config`, which `peers config relay` and the command wiring already use ([broker](modules/design-broker.md), [mcpserver](modules/design-mcpserver.md)).
+`cmd/peers` assembles the embedded Broker inside `peers mcp` and hands `mcpserver` an injected in-process dialer, which `mcpserver` passes to `localclient` through the SDK's `ClientOptions.Dial`, so `mcpserver` still references no part of `broker` and the graph gains no arrow for it; the relay entries the embedded Broker takes are `config` values that `cmd/peers` builds over its existing arrow to `config`, which `peers config relay` and the command wiring already use ([broker](modules/design-broker.md), [mcpserver](modules/design-mcpserver.md)).
 
 `cmd/peers` is the assembly entry point and has no design document of its own; the commands are specified where their behaviour is: `peers service run`, the Broker-facing terminal commands and their exit codes in [broker](modules/design-broker.md), service installation and control and `peers uninstall` in [service](modules/design-service.md), `peers update` in [update](modules/design-update.md), `peers relay` in [relay](modules/design-relay.md), `peers chat` in [chat](modules/design-chat.md) and `peers mcp` in [mcpserver](modules/design-mcpserver.md). The `service status` and `service audit` clients live in `termcmd`, a subpackage of `mcpserver` that selects the Broker through `localclient`, and `pairingprompt`, which generates the pairing connection prompt, is also its subpackage, without changing the dependency graph. The terminal commands write each `--json` document through `termcmd.WriteJSON`, the single writer, and `termcmd` imports its parent `mcpserver` for the `BrokerOut` shape that `broker list` reuses; both sit inside one module node, so the graph gains no arrow, and `mcpserver` does not import `termcmd`. The command line is built with cobra, which generates the command tree, help groups, usage and shell completion ([ADR-cli-framework](../adr/adr-cli-framework.md)); cobra is an external dependency of `cmd/peers` and does not appear in the project package dependency graph.
 
@@ -301,7 +308,7 @@ Error codes are a closed set:
 
 ### Interface Contract Conventions
 
-Cross-module binary interfaces are fixed by the proto definitions of each package. The proto packages are `internal/broker/localpb`, `internal/broker/deliverpb`, `internal/link/linkpb`, `internal/pairing/pairingpb`, `internal/topic/topicpb` and `internal/directory/directorypb`; one proto per directory, the proto package name being the directory path relative to the repository root separated by dots (such as `internal.link.linkpb`), and the generated Go code is placed in the same directory as the proto and committed to the repository. Proto packages reference each other only along the module dependency direction; there is no shared address package: `localpb`, `linkpb`, `pairingpb` and `directorypb`, which carry advertised addresses, each define an `AdvertisedAddress` message, while `topicpb` and `deliverpb` do not. A directory record's payload is the `RecordBody` message defined by `directorypb`, the record's `raw` is its serialized result, and the signature is computed over `raw`.
+Cross-module binary interfaces are fixed by the proto definitions of each package. The proto packages are `pkg/peers/localpb`, `internal/broker/deliverpb`, `internal/link/linkpb`, `internal/pairing/pairingpb`, `internal/topic/topicpb` and `internal/directory/directorypb`; one proto per directory, the proto package name being the directory path relative to the repository root separated by dots (such as `internal.link.linkpb`), with one exception: `localpb` sits at `pkg/peers/localpb` and keeps the proto package `internal.broker.localpb`, because the gRPC method paths carry it. The generated Go code is placed in the same directory as the proto and committed to the repository. Proto packages reference each other only along the module dependency direction; there is no shared address package: `localpb`, `linkpb`, `pairingpb` and `directorypb`, which carry advertised addresses, each define an `AdvertisedAddress` message, while `topicpb` and `deliverpb` do not. A directory record's payload is the `RecordBody` message defined by `directorypb`, the record's `raw` is its serialized result, and the signature is computed over `raw`.
 
 Frame `kind` values are divided into numbered ranges by package, and the allocation is closed:
 
@@ -420,14 +427,14 @@ A registered Broker can be probed for presence by the relay's other users at the
 
 The extension points reserved in the design are below, with the rules in the owning module:
 
-- A new kind of agent joins as a new adapter on the local interface, with no change to the Broker; an IM adapter is described in [adapter](modules/design-adapter.md).
+- A new kind of agent joins as a new adapter through the [sdk](modules/design-sdk.md), with no change to the Broker; an IM adapter built on the SDK is described in [adapter](modules/design-adapter.md).
 - A new agent type of the MCP adapter, see [adapter](modules/design-adapter.md) and [mcpserver](modules/design-mcpserver.md).
 - How a message reaches an agent not on the local host, see [broker](modules/design-broker.md).
 - The source of a peer roster, see [topic](modules/design-topic.md).
 
 ## Architecture Invariants
 
-- A message body is written to no persistent storage of a Broker or a relay, including the run log and the audit log; only the command-line client writes the messages of its own chat session, into that session's record.
+- A message body is written to no persistent storage of a Broker or a relay, including the run log and the audit log; only an adapter's program records the messages of its own agents, through the storage it gives the [SDK](../glossary.md), and the command-line client records them into its session's record.
 - The system has no message queue of its own: after a send call returns, no Broker initiates a new delivery.
 - A message passes over at most one link. When a Broker handles a delivery request, a request whose sender is not in the roster of that link's peer is always refused, and a received message is not sent to another link ([ADR-direct-links-only](../adr/adr-direct-links-only.md)).
 - A peer pair has exactly one link, established only by the side that initiated pairing; the acceptor never dials the other side, and the connections it opens to a relay serve only its own registration and the dials the relay notifies to it.
@@ -460,9 +467,10 @@ The extension points reserved in the design are below, with the rules in the own
 | Module | Status |
 |---|---|
 | [broker](modules/design-broker.md) | Partially implemented |
-| [adapter](modules/design-adapter.md) | Partially implemented |
-| [localclient](modules/design-localclient.md) | Implemented |
-| [envelope](modules/design-envelope.md) | Implemented |
+| [adapter](modules/design-adapter.md) | Implemented |
+| [sdk](modules/design-sdk.md) | Partially implemented |
+| [localclient](modules/design-localclient.md) | Partially implemented |
+| [envelope](modules/design-envelope.md) | Partially implemented |
 | [mcpserver](modules/design-mcpserver.md) | Partially implemented |
 | [inbox](modules/design-inbox.md) | Implemented |
 | [chat](modules/design-chat.md) | Partially implemented |

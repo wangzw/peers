@@ -18,7 +18,7 @@ What each side sends is the digest set of the topics it currently has members in
 
 ### Non-Responsibilities
 
-- Does not decide the default topic or restore membership after an agent registers again; the [adapter](design-adapter.md) holding the agent determines the default topic, remembers what it joined and joins through `broker` calls. An agent that has no default topic is refused by `broker` before this package is called.
+- Does not decide the default topic or restore membership after an agent registers again; [adapter](design-adapter.md) determines the default topic, the [SDK](design-sdk.md) remembers what an agent joined and joins through `broker` calls. An agent that has no default topic is refused by `broker` before this package is called.
 - Does not publish or propagate public topic declarations; [directory](design-directory.md) owns those. A public declaration at join time is handed by [broker](design-broker.md) to `directory` first, and only after success does it call this package to join. All topics in this package are treated as not public (`REQ-topics-008`).
 - Does not send a roster beyond the link that produced it; the system has no such forwarding ([ADR-direct-links-only](../../adr/adr-direct-links-only.md)).
 - Does not read the configuration and does not assemble agent addresses. Aliases and addresses are handled by `broker`.
@@ -83,7 +83,7 @@ type Transport interface {
 
 `VisibleAgent` is a visible agent and its shared topics. When `Agent` names a local agent, `Peer` is the zero value and `ID` is filled; when it names a remote agent, `Peer` and `Ref` are filled; `Member` is the agent's current entry; `Shared` is the shared topics' names, ascending.
 
-`ValidateName` validates a topic name: nil when legal, otherwise `ErrInvalidTopic`. `Join` and `Leave` use it; broker and public topic declarations use it too. A topic name is a non-empty UTF-8 string no longer than 256 bytes, containing no control characters, case-sensitive.
+`ValidateName` validates a topic name: nil when legal, otherwise `ErrInvalidTopic`. It applies [envelope](design-envelope.md)'s `ValidTopicName`, whose rule is a non-empty UTF-8 string no longer than 256 bytes, containing no control characters, case-sensitive.
 
 `ErrInvalidTopic` means the topic name is invalid, which `broker` maps to `invalid_argument`. `ErrUnknownAgent` means `Join`'s agent has not been introduced by `AgentChanged`, or has been deleted by `LeaveAll`, a broker defect mapped to `internal`.
 
@@ -97,7 +97,7 @@ While `RetainOnDown` is set, `Visible`, `VisibleAgents` and `RemoteMembers` also
 
 ## Dependencies
 
-`topic` references `link` to send and receive its own frame types and to subscribe to link establishment and teardown, and [envelope](design-envelope.md) for the longest name a member entry may carry, so a local agent's name and a peer's member name share one limit; it references no other package, matching the module dependency graph's direction.
+`topic` references `link` to send and receive its own frame types and to subscribe to link establishment and teardown, and [envelope](design-envelope.md) for the longest name a member entry may carry and for the topic-name rule, so a local agent's name and a peer's member name share one limit; it references no other package, matching the module dependency graph's direction.
 
 ## UML Diagrams
 

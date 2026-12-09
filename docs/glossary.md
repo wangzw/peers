@@ -86,3 +86,4 @@
 | directory receive limit | The cap on the directory records a Broker accepts: the records accepted over one link may not exceed `directory.max_records_per_link`, and the total may not exceed `directory.max_records`. |
 | lookup tag | The value computed from a pairing key, the initiator's nonce and the initiator's fingerprint, by which an acceptor identifies which key the initiator used. |
 | self-reported card | A broker card whose content its publisher reports about itself and other Brokers cannot verify, so a value it carries, such as a fingerprint, is confirmed with the other side before it is relied on. |
+| SDK | The Go packages under `pkg/peers` that a program imports to become an adapter: it registers agents, sends and receives their messages and keeps their topics, and leaves storage to the program. |

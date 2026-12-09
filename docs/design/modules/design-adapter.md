@@ -1,8 +1,8 @@
 # adapter
 
-An [adapter](../../glossary.md) is a process on a [Broker](../../glossary.md)'s host that holds [agents](../../glossary.md) on the Broker's [local interface](../../glossary.md) and represents them: it states each agent's name and [stable identifier string](../../glossary.md), reports its status, accepts the messages the Broker hands it for each agent and reports whether it accepted each one. This document owns that contract, the registration stream as every adapter sees it, and `internal/adapter`, the runtime every adapter in this repository is built on: the [MCP adapter](design-mcpserver.md), the [command-line client](design-chat.md) and the test adapter of the end-to-end tests. The Broker's side of the same stream, the agent table and how a delivery result reaches the sender are in [broker](design-broker.md). The mental model is a tenancy: an agent exists exactly as long as an adapter keeps a registration stream open for it, and everything addressed to the agent arrives on that stream and is answered on it.
+An [adapter](../../glossary.md) is a process on a [Broker](../../glossary.md)'s host that holds [agents](../../glossary.md) on the Broker's [local interface](../../glossary.md) and represents them: it states each agent's name and [stable identifier string](../../glossary.md), reports its status, accepts the messages the Broker hands it for each agent and reports whether it accepted each one. This document owns that contract, the registration stream as every adapter sees it, and the default-topic rules of `internal/adapter`. The runtime every adapter in this repository is built on, the registration lifecycle, delivery dispatch, topic memory and state machine, is the [SDK](design-sdk.md): the [MCP adapter](design-mcpserver.md), the [command-line client](design-chat.md) and the test adapter of the end-to-end tests use it. The Broker's side of the same stream, the agent table and how a delivery result reaches the sender are in [broker](design-broker.md). The mental model is a tenancy: an agent exists exactly as long as an adapter keeps a registration stream open for it, and everything addressed to the agent arrives on that stream and is answered on it.
 
-Reading guide: Core Concepts, then the registration stream under External Interface Contract, then the Worked Example give the model; the remaining contract tables, the runtime API and the flows are reference for implementers. Extension Points describes an IM adapter built on the same contract.
+Reading guide: Core Concepts, the registration stream under External Interface Contract, and Determining the Default Topic give the model; the contract tables, the project configuration file and the address normalization are reference for implementers. The runtime that carries the stream is [sdk](design-sdk.md).
 
 ## Core Concepts
 
@@ -14,30 +14,24 @@ An agent's identity is derived by the Broker from the caller's account and the s
 
 ## Responsibilities
 
-The responsibilities below are the runtime's; the duties of every adapter are stated as rules of the registration stream under External Interface Contract.
-
-- Open one registration stream per agent over a connection that [localclient](design-localclient.md) selects and checks, and state the agent's name, stable identifier string, optional inbox socket path and optional status (`REQ-agent-messaging-054`, `REQ-agent-messaging-055`).
-- Hold several registrations in one process, opening further connections to the same Broker when one connection's stream limit is reached (`REQ-agent-messaging-057`).
-- After a stream is lost, register again with the same statement on the same Broker, with backoff, and rejoin the topics the registration remembers (`REQ-broker-config-037`, `REQ-topics-022`, `REQ-topics-034`).
-- Dispatch each delivery to the adapter's handler and send exactly one report for it within the delivery's time limit, reporting uncertain when the handler does not finish in time (`REQ-agent-messaging-058`, `REQ-agent-messaging-065`, `REQ-agent-messaging-066`).
-- Send name and status reports for an agent when its adapter asks (`REQ-agent-messaging-072`).
-- Remember, per registration, the topics joined with their public declaration and description, and tell the adapter after each successful join or leave so an adapter that persists membership can store it.
-- Determine the default topic of a working directory by the project configuration file and the repository's `origin` ([ADR-default-topic-from-repository](../../adr/adr-default-topic-from-repository.md), `REQ-topics-015` to `REQ-topics-021`, `REQ-topics-032`).
-- End a registration when its adapter closes it, so the Broker removes the agent (`REQ-agent-messaging-056`).
+- State the registration-stream contract every adapter follows: the frame layout, and the rules on the name, the stable identifier string, the inbox socket path, the status, the name report, the delivery report, the three outcomes, the message body and the agent type, together with the refusals the Broker sends.
+- Determine the default topics of a working directory: the project configuration file's topic list, else the normalized repository origin, else none; and state whether the project configuration file turns automatic joining off (`REQ-topics-015` to `REQ-topics-021`, `REQ-topics-032`, `REQ-topics-033`).
+- Read the project configuration file from a working directory upward, following links and checking ownership, and give an undecided answer when the repository lookup times out.
+- Normalize a repository address to a topic name by its spelling (`REQ-topics-017`).
 
 ### Non-Responsibilities
 
-- Does not select or reach the Broker itself, and does not check the account answering on the socket; [localclient](design-localclient.md) owns both.
+- Does not select or reach the Broker, and does not check the account answering on the socket; [localclient](design-localclient.md) owns both.
+- Does not register agents, dispatch deliveries, keep topic memory, register again after a loss or back off; the [SDK](design-sdk.md) owns the runtime.
 - Does not decide whether to join a default topic, or when; each adapter decides with the Broker's `auto_join` and the project file's `auto_join` (the MCP adapter on its first registration, the command-line client when a session is created).
-- Does not write a message anywhere. The adapter's handler hands a delivery on; the runtime only carries the handler's outcome back.
-- Does not persist anything. Topic membership survives a lost stream only in memory; an adapter that keeps it across process restarts, such as the command-line client, stores it itself.
+- Does not write a message anywhere or persist anything; the adapter's handler hands a delivery on, the SDK carries the outcome back, and the program's store keeps what it chooses.
 - Does not decide name compliance; [envelope](design-envelope.md) owns the rule and the Broker enforces it.
 
 ## External Interface Contract
 
 ### Registration Stream
 
-Every adapter, inside or outside this repository, registers through one RPC of the local interface. The message definitions are part of `internal/broker/localpb`; the Broker's handling of them is in [broker](design-broker.md).
+Every adapter, inside or outside this repository, registers through one RPC of the local interface. The message definitions are part of `pkg/peers/localpb`; the Broker's handling of them is in [broker](design-broker.md).
 
 ```proto
 service Local {
@@ -110,7 +104,7 @@ The rules every adapter follows on the stream:
 | Accepted | The adapter has handed the message on in the way its kind defines and is answerable for it; the sender's send succeeds (`REQ-agent-messaging-066`). |
 | Not accepted | Reported only when the message has certainly not been handed on; the Broker may hand the same message again, to this or another registration of the agent, within the send's time budget (`REQ-agent-messaging-089`). |
 | Uncertain | Anything else; the sender's result is Delivery unknown, and the Broker does not hand the message again (`REQ-agent-messaging-065`). |
-| Message body | Kept in memory only; an adapter writes no body to disk, except the command-line client's record of its own chat session (`REQ-human-channel-021`). |
+| Message body | Kept in memory only; an adapter writes no body to disk, except a program that supplies a store to the [SDK](design-sdk.md) and records its own agents' messages there (`REQ-human-channel-021`). |
 | Agent type | Nothing on the stream states what kind of program the agent is, so nothing another agent sees can show it (`REQ-agent-messaging-060`). |
 
 The Broker hands a delivery to the registration of the agent that attached earliest and is still open, at most 64 unreported deliveries per registration, and sets `time_limit_ms` to the attempt's duration minus 250 milliseconds; an attempt lasts at most `send.inbox_timeout` (5 seconds by default) and never beyond the send's own deadline. `sender` is the signature the Broker composes for the receiving side: it passes [envelope](design-envelope.md)'s `SignatureIntact`, and the body travels in a separate field, so no body text can change it (`REQ-agent-messaging-078`, `REQ-agent-messaging-079`).
@@ -133,66 +127,9 @@ The account limit counts agents, across all of the account's adapters, and defau
 
 A topic call with an empty name (`JoinTopic`, `LeaveTopic`) is answered with `invalid_argument` and the text `this agent has no default topic; pass a topic name`. An adapter that has a default topic expands a call without a name into calls by name itself; an adapter without a working directory passes the empty name and gets this error (`REQ-topics-033`).
 
-### Runtime API
+### Default Topics
 
 ```go
-// Client holds every registration of one adapter process with one Broker.
-func NewClient(conn *localclient.Connector, log *slog.Logger) *Client
-
-type Statement struct {
-    Name            string
-    StableID        string
-    InboxSocketPath string               // empty for the plain form
-    Status          *localpb.AgentStatus // nil: none reported
-}
-
-type Handler interface {
-    // Deliver hands one message on; ctx ends at the delivery's time limit.
-    Deliver(ctx context.Context, d Delivery) Outcome
-    // State is called on every change of the registration's state.
-    State(s State)
-}
-
-type Delivery struct{ ID uint64; MessageID, Sender, Text string }
-type Outcome int // Accepted, NotAccepted, Uncertain
-
-type Phase int
-const (
-    Connecting Phase = iota + 1 // no registration in effect and none refused
-    Waiting                     // the Broker runs with diagnostics only and holds the stream open
-    Registered                  // registration_complete arrived; the agent exists
-    Refused                     // the Broker refused the statement with invalid_argument or permission_denied
-)
-type State struct {
-    Phase       Phase
-    Unavailable *localclient.Unavailable    // Connecting: why the last attempt had no usable Broker connection; nil otherwise
-    Refusal     *localpb.ErrorDetail        // Connecting: the Broker's refusal with a code other than invalid_argument and permission_denied, or the runtime's version_mismatch for an earlier Broker; Refused: the Broker's refusal; nil otherwise
-    Problem     *localpb.RegistrationProblem // Waiting: the Broker's not_registered event; nil otherwise
-    AgentID     string                      // Registered: from registration_complete
-    Address     string                      // Registered: from registration_complete, replaced by each agent_changed
-    AutoJoin    bool                        // Registered: from registration_complete
-}
-
-type Options struct {
-    Topics       []Topic                 // memory to restore on the first completion
-    OnComplete   func(ctx context.Context, r *Registration, first bool, autoJoin bool)
-    OnMembership func(topics []Topic)    // after each change of the topic memory
-    OnDropped    func(name string, err error) // restoration removed the topic on a definite refusal; before OnMembership reports it
-}
-
-func (c *Client) Open(st Statement, h Handler, opts Options) *Registration
-
-func (r *Registration) AgentID() (string, bool)
-func (r *Registration) Local() localpb.LocalClient
-func (r *Registration) ReportName(name string) error
-func (r *Registration) ReportStatus(s localpb.AgentStatus) error
-func (r *Registration) Join(ctx context.Context, name string, public bool, description string) ([]string, error)
-func (r *Registration) JoinIf(ctx context.Context, name string, public bool, description string, cond func() bool) (bool, error)
-func (r *Registration) Leave(ctx context.Context, name string) ([]string, error)
-func (r *Registration) Close()
-
-type Topic struct{ Name string; Public bool; Description string }
-
 // DefaultTopics returns the default topics of dir and whether the project file
 // turns automatic joining off; Settled is false when a transient failure, such as
 // a git timeout, left the answer undecided. log receives the warnings of
@@ -209,72 +146,13 @@ type DefaultTopicsResult struct {
 func (r DefaultTopicsResult) Automatic(brokerAutoJoin bool) []string
 ```
 
-`ReportName` with a name `CheckName` refuses returns the `*NameError` without sending anything; the adapter decides whether to close the registration. A refused registration (`invalid_argument` or `permission_denied`) stays refused until its adapter calls `ReportName` with another name, which opens it again with the new name. `Join` and `Leave` go to the Broker with the registration's agent ID and update the memory only on success. `JoinIf` is `Join` with a condition consulted under the per-registration lock after the lock is held and before the Broker call; when the condition returns false nothing is sent, the memory is unchanged, and it returns false with a nil error. The condition must not call back into the adapter and must not block.
+The rule behind `DefaultTopics` and the meaning of an unsettled result are in "Determining the Default Topic".
 
 ## Dependencies
 
-`adapter` references [localclient](design-localclient.md) for selecting and dialing the Broker, `internal/broker/localpb` for the messages of the local interface, [envelope](design-envelope.md) for the name rule, and the system's `git` command to read a repository's `origin`. It does not reference the `broker` package, which runs in another process. The MCP adapter, the command-line client and the end-to-end test adapter reference it; it references none of them.
-
-## UML Diagrams
-
-The sequence below is one registration's life on the stream: statement, completion, a delivery and its report, a lost stream and the registration made again. A delivery is answered on the stream it arrived on, and the Broker's send waits for that report, not for anything the receiving program does afterwards.
-
-```mermaid
-sequenceDiagram
-    participant H as Handler (adapter)
-    participant R as adapter runtime
-    participant B as Broker
-    R->>B: RegisterAgent: registration{name, stable_id, status?}
-    B-->>R: registration_complete{agent_id, agent_address, agent_unique_address, auto_join}
-    R->>H: State(registered)
-    R->>B: JoinTopic(agent_id, t1)
-    B-->>R: delivery{1, message_id, sender, text, time_limit_ms}
-    R->>H: Deliver(ctx bounded by time_limit_ms)
-    H-->>R: Accepted
-    R->>B: delivery_report{1, ACCEPTED}
-    Note over B: the sender's Send returns success
-    Note over R,B: the Broker restarts and the stream ends
-    R->>H: State(connecting)
-    R->>B: RegisterAgent: the same registration
-    B-->>R: registration_complete{same agent_id}
-    R->>B: JoinTopic(agent_id, t1)
-```
-
-The state diagram below is one `Registration` handle in the runtime. Only `Close` leaves the diagram; a refusal waits for its adapter to restate the name, and every other loss returns to connecting.
-
-```mermaid
-stateDiagram-v2
-    [*] --> connecting: Open
-    connecting --> waiting: not_registered (broker_degraded)
-    connecting --> registered: registration_complete
-    waiting --> registered: registration_complete
-    registered --> connecting: stream lost, or refused with quota_exceeded or internal
-    waiting --> connecting: stream lost
-    connecting --> refused: refused with invalid_argument or permission_denied
-    registered --> refused: refused with invalid_argument or permission_denied
-    refused --> connecting: ReportName with another name
-    connecting --> [*]: Close
-    waiting --> [*]: Close
-    registered --> [*]: Close
-    refused --> [*]: Close
-```
+`adapter` reads the repository through the system's `git` command and today references `localclient`, `localpb` and `envelope`, as the dependency graph shows. The registration-stream and default-topic rules it states are enforced by [broker](design-broker.md) and [envelope](design-envelope.md), which run in other packages, and the runtime that carries the stream is [sdk](design-sdk.md). The MCP adapter and the command-line client depend on this package for the default-topic rules and on the SDK for the runtime; the adapter's references to the three packages go when the runtime moves to the SDK ([sdk](design-sdk.md)).
 
 ## Core Data Structures
-
-### State at a Glance
-
-The actor is the runtime, acting for one registration handle.
-
-| State | What it means | What is happening | Mental image |
-|---|---|---|---|
-| connecting | No registration is in effect and none is refused | Selecting or dialing the Broker, or waiting out the backoff, then opening a stream with the statement; the state carries the last reason: no Broker, Broker unavailable, the failure of an embedded Broker's startup, version mismatch, or the Broker's `quota_exceeded` or `internal` refusal | A tenant knocking on the door at growing intervals |
-| waiting | The Broker runs with diagnostics only and holds the stream open | Waiting for `registration_complete` on the same stream | The office is closed for repairs; the tenant waits in the lobby |
-| registered | `registration_complete` arrived; the agent exists | Dispatching deliveries and their reports, sending name and status reports, restoring and changing topic membership | The tenant has the keys and the mailbox |
-| refused | The Broker rejected this statement as invalid or as another account's | Nothing until the adapter states another name or closes the handle | The application was turned down; it needs different papers |
-
-### Topic Memory
-
-Each registration remembers the topics joined through it, each with the public declaration and the description given at join time. The memory is filled from `Options.Topics` when the handle is opened and changed by successful `Join` and `Leave` calls and by restoration, which removes a topic the Broker refused definitely and clears the public declaration of a topic it rejoins without one; it lives as long as the handle and is never written to disk by the runtime. `OnMembership` receives a copy after every change, and `OnDropped` receives the name of each topic restoration removes, with the Broker's error, before that change.
 
 ### Project Configuration File
 
@@ -288,36 +166,6 @@ auto_join: true                               # false joins nothing automaticall
 An empty `topics` list counts as no declaration. A file that cannot be read or does not parse makes the working directory's default topics empty and stops the search there.
 
 ## Core Algorithms and Flows
-
-### Worked Example
-
-A test adapter process of account `u` (uid 1001) on host B, whose Broker's alias is `hostB`, registers one agent `bot` with the stable identifier string `room-7`.
-
-| Step | Event | Handle state | Topic memory | The Broker's agent table |
-|---|---|---|---|---|
-| 1 | `Open` with `{name: bot, stable_id: room-7}`; `localclient` selects u's user Broker; the runtime opens a stream and sends the registration | connecting | empty | empty |
-| 2 | The Broker forms the identity input `acct/1001/room-7`, computes the agent ID as the SHA-256 of `session:acct/1001/room-7`, adds the agent with no reported status and answers `registration_complete{agent_id, bot@hostB, agent_unique_address: bot [<ref>]@<B's fingerprint prefix>, auto_join: true}` | registered | empty | `bot`, idle, one registration |
-| 3 | The adapter calls `Join(t1)`; the Broker adds the agent to `t1` | registered | `t1` | `bot` in `t1` |
-| 4 | `alice@hostA` sends `hi`; the Broker sends `delivery{1, …, sender: alice@hostA#<A's fingerprint prefix>, time_limit_ms: 4750}`; the handler records the message and returns `Accepted`; the runtime reports `ACCEPTED` and alice's send succeeds | registered | `t1` | unchanged |
-| 5 | The Broker restarts; the stream ends; the new Broker process starts with no agent | connecting | `t1` | empty |
-| 6 | After 250 ms, then 500 ms, the runtime reaches the new Broker and sends the same registration; the same input gives the same agent ID; on `registration_complete` the runtime rejoins `t1` from memory | registered | `t1` | `bot` in `t1`, same agent ID |
-| 7 | The adapter calls `Close`; the stream ends; it was the agent's only registration, so the Broker removes `bot` from `t1` and from every list | — | discarded | empty |
-
-Step 6 is what `REQ-topics-034` requires: an adapter that kept running across a Broker restart is back in its topics without any action by its user.
-
-### Registering Again After a Lost Stream
-
-After a stream ends without a refusal of the statement, the runtime connects again through the same `localclient.Connector`, which dials only the Broker selected first, and states the current name and status. The wait before an attempt starts at 250 milliseconds and doubles after each failure up to 5 seconds; it resets only when `registration_complete` arrives, so a Broker that accepts `Hello` but keeps refusing registrations does not reset it. A refusal with `quota_exceeded` or `internal` is retried the same way, so a registration beyond the account's limit succeeds once another of the account's agents ends. A refusal with `invalid_argument` or `permission_denied` cannot change while the statement is the same, so the handle stays refused.
-
-### Restoring Topic Membership
-
-After each `registration_complete`, the first included when `Options.Topics` is not empty, the runtime rejoins every remembered topic with its original public declaration and description, one call at a time. A topic whose public declaration the Broker refuses because the topic is no longer public is joined without the declaration. A join refused with `quota_exceeded` does not mean the topic is wrong: it is either the topic change rate limit or a count cap (at most 512 topics with local members, at most 128 per account on a system Broker), and the two share one error code. Such a topic stays in memory and goes into a deferred set; the round continues with the remaining topics, and after the round the deferred set is retried as a whole, for as long as the registration lasts. The wait between rounds starts at 250 milliseconds and doubles up to 30 seconds, with random jitter truncated to the same bounds so that several registrations of one account do not retry in step. A round is one loop over the topics, so one topic blocked by a cap does not hold up the others. A refusal with any other code (an invalid name, for example) is definite: the runtime calls `OnDropped` with the topic's name and the Broker's error, removes the topic from memory and logs a warning; an error without `ErrorDetail` stops the round and keeps the topic. So does a refusal with `not_registered`: the registration is ending, and the next completion restores the topic. After several failures in a row for one topic, one warning is logged. The restoring loop belongs to one completion: a new `registration_complete` or `not_registered` on the stream stops the running round and starts the next at once. The round works from the topic memory as it stood when the completion arrived, so a topic joined through `OnComplete` during that same completion is not part of it.
-
-`OnComplete` runs after the restoring round has taken its topics and been started, with `first` true for the first completion of the handle; the MCP adapter joins its default topics there, and the command-line client joins the stored default topic of a new session.
-
-### Dispatching Deliveries
-
-Each delivery runs in its own goroutine with a context that ends at `time_limit_ms` after the delivery arrived. The runtime sends the handler's outcome as the report; when the handler has not returned when the context ends, the runtime reports `UNCERTAIN` at once and discards the handler's later outcome. A delivery that arrives while the handle is closing is reported `NOT_ACCEPTED` without calling the handler. Reports are written on the stream in the order the handlers finish.
 
 ### Determining the Default Topic
 
@@ -343,35 +191,19 @@ Leading and trailing `/` and a trailing `.git` are removed from the path, and th
 
 ## Error and Failure Semantics
 
-The runtime never ends an adapter's process. Every failure becomes a handle state with its reason, delivered through `Handler.State`:
-
-| Failure | Handle state | Reason carried |
-|---|---|---|
-| No Broker answers, or the selected Broker cannot be reached | connecting | `localclient.Unavailable` |
-| The Broker speaks another protocol version | connecting | `localclient.Unavailable` with `PhaseVersionMismatch` |
-| The Broker answers `RegisterAgent` with `Unimplemented`: it runs an earlier release | connecting | `version_mismatch` with `the running Broker is an older peers than this adapter; restart it with the installed peers` |
-| The Broker runs with diagnostics only | waiting | The `broker_degraded` detail |
-| The Broker refuses with `quota_exceeded` or `internal` | connecting | The Broker's `ErrorDetail` |
-| The Broker refuses with `invalid_argument` or `permission_denied` | refused | The Broker's `ErrorDetail` |
-| The stream ends without `ErrorDetail` | connecting | `localclient`'s classification of the probe that follows |
-
-`Join` and `Leave` on a handle that is not registered return `not_registered` without calling the Broker. A delivery whose handler panics is reported `UNCERTAIN`, and the panic is logged.
-
-## Concurrency and Transaction Boundaries
-
-A `Client` serializes opening and closing streams; each registration has one goroutine reading the stream and one writing it, fed by a queue, so reports from concurrent deliveries never interleave on the wire. Topic calls of one registration, including the restoring round, are serialized by a per-registration lock, so a user's `Leave` cannot race the restoring round into rejoining the topic. A conditional `JoinIf` consults its condition under that lock, so the decision and the Broker call are one ordered step against a `Leave` or another join. `OnMembership` and `OnDropped` run under that lock, so they must not call `Join`, `JoinIf` or `Leave` on the same handle. `Handler.State` is called from one goroutine per registration, in the order the changes happen. Handlers of different deliveries run concurrently and must be safe for that.
+The default-topic lookup never ends an adapter's process; it returns a result whose caller decides. A project configuration file that cannot be read or does not parse makes the default topics empty and stops the search at that file, which the adapter logs as a warning. A `git` read that times out, or a repository whose `origin` cannot be normalized, leaves no default topic; a timeout additionally leaves `Settled` false, so the caller may ask again once the repository answers. A working directory that is not a git repository and has no project configuration file gives no default topic.
 
 ## Extension Points
 
 ### IM Adapters
 
-An [IM adapter](../../glossary.md) is the model for any long-running adapter that represents several parties at once; peers provides none. It is a process its user starts on a host that runs a Broker, built on this contract alone:
+An [IM adapter](../../glossary.md) is the model for any long-running adapter that represents several parties at once; peers provides none. It is a process its user starts on a host that runs a Broker, built on the [SDK](design-sdk.md) and this contract:
 
-- It opens one registration per IM conversation, in the plain form: the conversation's identifier as the stable identifier string, no inbox socket path, and a compliant name it derives itself from the conversation. A non-compliant name is refused, never rewritten, so the adapter normalizes before stating.
+- It registers one agent per IM conversation, in the plain form: the conversation's identifier as the stable identifier string, no inbox socket path, and a compliant name it derives itself from the conversation. A non-compliant name is refused, never rewritten, so the adapter normalizes before stating.
 - It has no working directory, so it has no default topic: a topic call without a name returns `this agent has no default topic; pass a topic name`. It joins topics by name, for example from its own configuration.
 - It posts each delivery to the conversation and reports `ACCEPTED` once the IM service has taken the post, `NOT_ACCEPTED` when the service refused it before posting, and `UNCERTAIN` on a timeout after sending.
-- It sends what the conversation says with the local interface's `Send`, using that conversation's agent ID, and ends the registration when the conversation ends.
-- The IM service keeps the conversations and their history; the adapter keeps no chat sessions and writes no message to disk.
+- It sends what the conversation says through the agent, and ends the agent when the conversation ends.
+- The IM service keeps the conversations and their history; the adapter supplies no store and writes no message to disk.
 - It is bound by the account rules of every adapter (`REQ-agent-messaging-059`, `REQ-agent-messaging-075`) and by the account's limit on agents, so the number of conversations it can hold at once is at most `broker.max_agents_per_account` minus the account's other agents. Beyond 64 conversations it opens further connections.
 
 ### Agent Types of the MCP Adapter
@@ -384,9 +216,5 @@ A new agent program served through MCP is added as an agent type of [mcpserver](
 |---|---|---|
 | `RegisterAgent` messages on the local interface | Implemented | `internal/broker/localpb/local.proto` (`RegisterAgent`, `AgentUp`, `AgentDown`) |
 | Refusing the earlier `Register` call with the reconnect text | Implemented | `internal/broker/register.go` |
-| Runtime: registrations, re-registration and backoff | Implemented | `internal/adapter/client.go` `Client`, `acquire`, `release`; `internal/adapter/registration.go` `Registration`, `Open`, `run`, `serveStream`, `nextRegistrationBackoff` |
-| Runtime: delivery dispatch and reports | Implemented | `internal/adapter/delivery.go` `Delivery`, `Outcome`, `dispatcher`; `internal/adapter/registration.go` `streamState.reportDelivery` |
-| Runtime: name and status reports | Implemented | `internal/adapter/registration.go` `ReportName`, `ReportStatus` |
-| Topic memory and restoration after registration | Implemented | `internal/adapter/topics.go` `topicMemory`, `newTopicMemory`, `join`, `joinIf`, `leave`, `restore`; `internal/adapter/registration.go` `Options.OnDropped` |
 | Default topic of a working directory | Implemented | `internal/adapter/defaulttopic.go` `DefaultTopics`, `gitOrigin`; `internal/adapter/project.go` `findProjectConfig`, `checkProjectConfigOwner` |
 | Repository address normalization | Implemented | `internal/adapter/remote.go` `normalizeRemote` |

@@ -15,6 +15,7 @@ peers lets agents on different hosts, Claude Code sessions and people among them
 |---|---|
 | `broker` | [broker](modules/design-broker.md) |
 | `adapter` | [adapter](modules/design-adapter.md) |
+| `sdk` | [sdk](modules/design-sdk.md) |
 | `localclient` | [localclient](modules/design-localclient.md) |
 | `envelope` | [envelope](modules/design-envelope.md) |
 | `mcpserver` | [mcpserver](modules/design-mcpserver.md) |

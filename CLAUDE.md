@@ -67,7 +67,7 @@ Supplements the `commit-convention` skill.
 
 ### Scopes
 
-- a module name, such as `broker`, `link` or `relayaddr`: the module's Go package, under `internal/` or `pkg/`, and its design document `docs/design/modules/design-<module>.md`. The module table in `docs/design/README.md` defines which modules exist. A module's name is its package's name, except `relayserver`, the relay engine `pkg/relay`, whose package name `relay` the module `relay` (`internal/relay`) already holds.
+- a module name, such as `broker`, `link` or `relayaddr`: the module's Go package, under `internal/` or `pkg/`, and its design document `docs/design/modules/design-<module>.md`. The module table in `docs/design/README.md` defines which modules exist. A module's name is its package's name, except `relayserver`, the relay engine `pkg/relay`, whose package name `relay` the module `relay` (`internal/relay`) already holds, and `sdk`, the SDK `pkg/peers`, whose package name `peers` no other module holds.
 - `cmd`: `cmd/peers`, the entry point and the command wiring that belongs to no module
 - `e2e`: `test/e2e/`, the end-to-end tests and their container topologies
 - `realsession`: `test/realsession/`, the probes that run real Claude Code sessions, and their workflow `.github/workflows/real-session.yml`
@@ -82,9 +82,9 @@ Supplements the `commit-convention` skill.
 - `design`: cross-cutting changes
 - `repo`: repository-level configuration, such as `CLAUDE.md`, `.claude/`, `.github/`, `Makefile`, `scripts/`, `.golangci.yml`, the `buf` configuration and `.gitignore`
 
-Shared test support under `internal/testkit/` takes the scope of the module it simulates; `internal/testkit/refpage`, which reads the website's reference pages, takes `site`.
+Shared test support under `internal/testkit/` takes the scope of the module it simulates; `internal/testkit/refpage`, which reads the website's reference pages, takes `site`. `pkg/peers/peerstest` takes `sdk`, and `pkg/peers/localpb` takes `broker`, whose document specifies the local interface.
 
 ### Rules
 
-- A change is breaking when it removes, renames or changes the meaning of an MCP tool name or parameter, a configuration key, the one-time pairing key format, a link frame, the local interface version, a requirement id, a JSON output of a terminal command (a member removed, renamed, changed in type, unit or meaning, or always present before and left out), or a glossary term used by an interface.
+- A change is breaking when it removes, renames or changes the meaning of an MCP tool name or parameter, a configuration key, the one-time pairing key format, a link frame, the local interface version, the exported API of a package under `pkg/peers`, a requirement id, a JSON output of a terminal command (a member removed, renamed, changed in type, unit or meaning, or always present before and left out), or a glossary term used by an interface.
 - Within a JSON output `format` version, a release only adds members, enum words and state values.

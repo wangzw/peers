@@ -32,3 +32,4 @@ This documentation set describes the behavior peers must have as seen from outsi
 | Automatic updates | [Automatic updates](features/prd-update.md) |
 | Relay | [Relay](features/prd-relay.md) |
 | Human channel | [Human channel](features/prd-human-channel.md) |
+| Go SDK | [Go SDK](features/prd-sdk.md) |
