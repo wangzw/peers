@@ -165,19 +165,19 @@ reg_call_error() {
 reg_broker_pid() {
 	if [[ "$REG_OS" == Darwin ]]; then
 		local pid
-		pid="$(pgrep -f -- "$R/bin/peers service run" 2>/dev/null | sed -n '1p')" || true
+		pid="$(pgrep -f -- "$R/bin/peers-broker run" 2>/dev/null | sed -n '1p')" || true
 		[[ -n "$pid" ]] || return 1
 		printf '%s\n' "$pid"
 		return 0
 	fi
-	local proc exe second third
+	local proc exe cmd0 arg1
 	for proc in /proc/[0-9]*; do
 		exe="$(readlink "$proc/exe" 2>/dev/null)" || continue
 		[[ "$exe" == "$R/bin/peers" ]] || continue
 		[[ -r "$proc/cmdline" ]] || continue
-		second="$(tr '\0' '\n' <"$proc/cmdline" | sed -n '2p')"
-		third="$(tr '\0' '\n' <"$proc/cmdline" | sed -n '3p')"
-		if [[ "$second" == service && "$third" == run ]]; then
+		cmd0="$(tr '\0' '\n' <"$proc/cmdline" | sed -n '1p')"
+		arg1="$(tr '\0' '\n' <"$proc/cmdline" | sed -n '2p')"
+		if [[ "${cmd0##*/}" == "peers-broker" && "$arg1" == "run" ]]; then
 			printf '%s\n' "${proc#/proc/}"
 			return 0
 		fi

@@ -240,18 +240,18 @@ usage_total() {
 }
 
 # find_broker_pid prints the pid of the user Broker rs_start_broker started. It
-# matches the executable and the first two arguments ("service run") rather than
-# a command-line substring, so another Broker's arguments cannot make the choice
-# ambiguous.
+# matches the program name and the first argument ("peers-broker run") rather
+# than a command-line substring, so another Broker's arguments cannot make the
+# choice ambiguous.
 find_broker_pid() {
-	local proc exe second third
+	local proc exe cmd0 arg1
 	for proc in /proc/[0-9]*; do
 		exe="$(readlink "$proc/exe" 2>/dev/null)" || continue
 		[[ "$exe" == "$R/bin/peers" ]] || continue
 		[[ -r "$proc/cmdline" ]] || continue
-		second="$(tr '\0' '\n' <"$proc/cmdline" | sed -n '2p')"
-		third="$(tr '\0' '\n' <"$proc/cmdline" | sed -n '3p')"
-		if [[ "$second" == service && "$third" == run ]]; then
+		cmd0="$(tr '\0' '\n' <"$proc/cmdline" | sed -n '1p')"
+		arg1="$(tr '\0' '\n' <"$proc/cmdline" | sed -n '2p')"
+		if [[ "${cmd0##*/}" == "peers-broker" && "$arg1" == "run" ]]; then
 			printf '%s\n' "${proc#/proc/}"
 			return 0
 		fi
@@ -362,7 +362,7 @@ rs_excerpt 'inb-first@hostB' step1-list-agents-record.jsonl
 
 broker_pid="$(find_broker_pid || true)"
 if [[ -z "$broker_pid" ]]; then
-	rs_obs "no peers service run process was found after inb-first started"
+	rs_obs "no peers-broker run process was found after inb-first started"
 	exit 1
 fi
 ps -o pid=,ppid=,sid=,uid=,comm=,args= -p "$broker_pid" >"$OUT/broker-ps.txt" 2>/dev/null || true

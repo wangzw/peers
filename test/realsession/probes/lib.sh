@@ -843,7 +843,7 @@ rs_start_broker() {
 	local sock deadline owner
 	sock="/tmp/peers-$(id -u)/broker.sock"
 	mkdir -p "$OUT"
-	"$R/run" peers service run >>"$log" 2>&1 &
+	"$R/run" peers-broker run >>"$log" 2>&1 &
 	RS_BROKER_PID=$!
 	if ((RS_BROKER_HOOKED == 0)); then
 		rs_on_exit rs_stop_broker
