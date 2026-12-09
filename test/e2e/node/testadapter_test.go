@@ -433,49 +433,109 @@ func TestTestAdapterDeliveryDelay(t *testing.T) {
 	}
 }
 
-// TestTestAdapterDeliveryHoldAndRelease checks that Release ends the oldest
-// hold first and reports false when nothing is held.
+// TestTestAdapterDeliveryHoldAndRelease checks that the deliveries of one
+// registration reach the handler one at a time in order: the second stays
+// queued until the first is released, and one whose time limit passes while it
+// waits is reported not accepted without reaching the handler.
 func TestTestAdapterDeliveryHoldAndRelease(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
-	a := startTestAdapter(t, path)
-	handle, conn := openRegisteredAdapter(t, a, s, AdapterAgentSpec{
-		Name: "bot", StableID: "room-7", Mode: DeliveryMode{Outcome: "accepted", Hold: true},
-	}, "agent-1", "bot@hostB")
+	t.Run("the next delivery waits for the release", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		a := startTestAdapter(t, path)
+		handle, conn := openRegisteredAdapter(t, a, s, AdapterAgentSpec{
+			Name: "bot", StableID: "room-7", Mode: DeliveryMode{Outcome: "accepted", Hold: true},
+		}, "agent-1", "bot@hostB")
 
-	for _, id := range []uint64{1, 2} {
-		if err := conn.Deliver(completeDelivery(id, "held", 5000)); err != nil {
-			t.Fatalf("Deliver %d: %v", id, err)
+		if err := conn.Deliver(completeDelivery(1, "first", 5000)); err != nil {
+			t.Fatalf("Deliver first: %v", err)
 		}
-	}
-	got, err := a.Deliveries(handle, 2, testAdapterWait)
-	if err != nil || !got.OK {
-		t.Fatalf("Deliveries = %+v, %v, want two held", got, err)
-	}
+		if got, err := a.Deliveries(handle, 1, testAdapterWait); err != nil || !got.OK {
+			t.Fatalf("Deliveries = %+v, %v, want the first handed and held", got, err)
+		}
 
-	released, err := a.Release(handle)
-	if err != nil || !released {
-		t.Fatalf("first Release = %v, %v, want true", released, err)
-	}
-	waitDeliveryOutcome(t, a, handle, 0, "accepted")
-	got, err = a.Deliveries(handle, 0, 0)
-	if err != nil {
-		t.Fatalf("Deliveries: %v", err)
-	}
-	if got.Deliveries[1].Outcome != "" {
-		t.Errorf("second delivery answered before its Release: %+v", got.Deliveries[1])
-	}
+		if err := conn.Deliver(completeDelivery(2, "second", 5000)); err != nil {
+			t.Fatalf("Deliver second: %v", err)
+		}
+		// While the first is held the second stays queued, so the handle records
+		// only the first; a handed-off second would appear at once.
+		got, err := a.Deliveries(handle, 2, 200*time.Millisecond)
+		if err != nil {
+			t.Fatalf("Deliveries: %v", err)
+		}
+		if got.OK || len(got.Deliveries) != 1 {
+			t.Fatalf("deliveries while the first is held = %+v, want only the first", got)
+		}
 
-	released, err = a.Release(handle)
-	if err != nil || !released {
-		t.Fatalf("second Release = %v, %v, want true", released, err)
-	}
-	waitDeliveryOutcome(t, a, handle, 1, "accepted")
+		if released, err := a.Release(handle); err != nil || !released {
+			t.Fatalf("first Release = %v, %v, want true", released, err)
+		}
+		if rep := recvDeliveryReport(t, conn); rep.GetDeliveryId() != 1 || rep.GetOutcome() != localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED {
+			t.Errorf("first report = %+v, want delivery 1 ACCEPTED", rep)
+		}
+		got, err = a.Deliveries(handle, 2, testAdapterWait)
+		if err != nil || !got.OK {
+			t.Fatalf("Deliveries after the first Release = %+v, %v, want the second handed", got, err)
+		}
+		if got.Deliveries[1].Text != "second" || got.Deliveries[1].Outcome != "" {
+			t.Errorf("second delivery = %+v, want it handed and held after the first Release", got.Deliveries[1])
+		}
 
-	released, err = a.Release(handle)
-	if err != nil || released {
-		t.Fatalf("third Release = %v, %v, want false with none held", released, err)
-	}
+		if released, err := a.Release(handle); err != nil || !released {
+			t.Fatalf("second Release = %v, %v, want true", released, err)
+		}
+		if rep := recvDeliveryReport(t, conn); rep.GetDeliveryId() != 2 || rep.GetOutcome() != localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED {
+			t.Errorf("second report = %+v, want delivery 2 ACCEPTED", rep)
+		}
+		waitDeliveryOutcome(t, a, handle, 1, "accepted")
+
+		if released, err := a.Release(handle); err != nil || released {
+			t.Fatalf("third Release = %v, %v, want false with none held", released, err)
+		}
+	})
+
+	t.Run("a delivery that waited past its time limit is not accepted", func(t *testing.T) {
+		path := fakelocal.SocketPath(t)
+		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		a := startTestAdapter(t, path)
+		handle, conn := openRegisteredAdapter(t, a, s, AdapterAgentSpec{
+			Name: "bot", StableID: "room-7", Mode: DeliveryMode{Outcome: "accepted", Hold: true},
+		}, "agent-1", "bot@hostB")
+
+		if err := conn.Deliver(completeDelivery(1, "first", 5000)); err != nil {
+			t.Fatalf("Deliver first: %v", err)
+		}
+		if got, err := a.Deliveries(handle, 1, testAdapterWait); err != nil || !got.OK {
+			t.Fatalf("Deliveries = %+v, %v, want the first handed and held", got, err)
+		}
+
+		// A zero time limit has already passed when the dispatcher reaches the
+		// queued delivery, so the outcome does not depend on a clock.
+		if err := conn.Deliver(completeDelivery(2, "late", 0)); err != nil {
+			t.Fatalf("Deliver late: %v", err)
+		}
+
+		if released, err := a.Release(handle); err != nil || !released {
+			t.Fatalf("Release = %v, %v, want true", released, err)
+		}
+		if rep := recvDeliveryReport(t, conn); rep.GetDeliveryId() != 1 || rep.GetOutcome() != localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED {
+			t.Errorf("first report = %+v, want delivery 1 ACCEPTED", rep)
+		}
+		rep := recvDeliveryReport(t, conn)
+		if rep.GetDeliveryId() != 2 || rep.GetOutcome() != localpb.DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED {
+			t.Errorf("late report = %+v, want delivery 2 NOT_ACCEPTED", rep)
+		}
+		if detail := rep.GetDetail(); !strings.Contains(detail, "waited past its time limit") {
+			t.Errorf("late report detail = %q, want it to say the delivery waited past its time limit", detail)
+		}
+
+		got, err := a.Deliveries(handle, 0, 0)
+		if err != nil {
+			t.Fatalf("Deliveries: %v", err)
+		}
+		if len(got.Deliveries) != 1 || got.Deliveries[0].ID != 1 {
+			t.Errorf("the handler saw %+v, want only the first delivery", got.Deliveries)
+		}
+	})
 }
 
 // TestTestAdapterDeliveryTimeLimit checks that a hold past the delivery's time
