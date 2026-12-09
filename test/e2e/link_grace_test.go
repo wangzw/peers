@@ -23,15 +23,27 @@ const (
 
 	lgrGrace        = 20 * time.Second
 	lgrReconnectMin = time.Second
-	lgrReconnectMax = time.Minute
+	// lgrDivisor is the test build's divisor of link.reconnect_max, so the
+	// configured one minute takes effect as fifteen seconds. The wait before the
+	// cap stays eight seconds at this divisor, and 1.5 times it stays below the
+	// divided cap by more than the tolerance, so a backoff that stops at eight
+	// seconds is not mistaken for one that reaches the cap.
+	lgrDivisor      = 4
+	lgrReconnectMax = time.Minute / lgrDivisor
 
 	lgrFirstAttemptBound = time.Second
-	// lgrGrowthBound covers the 20 s grace and the growth after it: intervals
-	// 1, 2, 4, 8, 16, 32, 60 and 60 s plus at most half of each in its offset.
-	lgrGrowthBound = 6 * time.Minute
-	// lgrMaxRestoreBound is REQ-broker-pairing-018's 100 s bound after a restore
+	// lgrRestoreBoundCap is REQ-broker-pairing-018's 100 s bound after a restore
 	// once the waits reached link.reconnect_max.
-	lgrMaxRestoreBound = 100 * time.Second
+	lgrRestoreBoundCap = 100 * time.Second
+	// lgrRestoreMargin is the five seconds that bound leaves above one and a half
+	// waits at the maximum and link.dial_timeout: at the release values, one and
+	// a half minutes at the capped wait, five seconds of dial and five seconds of
+	// margin make the requirement's 100 seconds.
+	lgrRestoreMargin = 5 * time.Second
+	// lgrGrowthMargin is the slack today's six-minute growth bound had above the
+	// growth formula at the release values. It is kept as an absolute margin so
+	// the bound is that formula's value plus it, whatever the divisor.
+	lgrGrowthMargin = 65*time.Second + 500*time.Millisecond
 	// lgrFixedRestoreDelay is the fixed moment of the short-grace restore: 10 s
 	// after the cut, inside the 20 s grace.
 	lgrFixedRestoreDelay = 10 * time.Second
@@ -60,6 +72,51 @@ const (
 	lgrRecoveryMargin = 3 * time.Second
 )
 
+// lgrTestEnv is the environment that divides link.reconnect_max in the test
+// build.
+var lgrTestEnv = map[string]string{"PEERS_TEST_LINK_WAIT_DIVISOR": fmt.Sprint(lgrDivisor)}
+
+// lgrGrowthWaits returns the waits the backoff produces after the grace period:
+// link.reconnect_min doubling up to link.reconnect_max, then two waits at the
+// maximum.
+func lgrGrowthWaits() []time.Duration {
+	var waits []time.Duration
+	for interval := lgrReconnectMin; ; interval *= 2 {
+		wait := interval
+		if wait > lgrReconnectMax {
+			wait = lgrReconnectMax
+		}
+		waits = append(waits, wait)
+		if wait == lgrReconnectMax {
+			return append(waits, lgrReconnectMax)
+		}
+	}
+}
+
+// lgrGrowthBound is how long the dialer may take to reach two waits at
+// link.reconnect_max: the grace period, then each growth wait plus at most half
+// of it again in its offset, plus the absolute slack the original bound kept
+// above that formula.
+var lgrGrowthBound = func() time.Duration {
+	bound := lgrGrace + lgrGrowthMargin
+	for _, wait := range lgrGrowthWaits() {
+		bound += wait + wait/2
+	}
+	return bound
+}()
+
+// lgrMaxRestoreBoundFor is REQ-broker-pairing-018's bound after a restore once
+// the waits reached link.reconnect_max: one and a half waits at the maximum,
+// link.dial_timeout and lgrRestoreMargin, never above the 100 s the requirement
+// states.
+func lgrMaxRestoreBoundFor(dialTimeout time.Duration) time.Duration {
+	bound := 3*lgrReconnectMax/2 + dialTimeout + lgrRestoreMargin
+	if bound > lgrRestoreBoundCap {
+		return lgrRestoreBoundCap
+	}
+	return bound
+}
+
 // TestLinkGraceRedial checks REQ-broker-pairing-018: after a link goes down the
 // dialer tries again after only an offset and then waits link.reconnect_min for
 // link.reconnect_grace, its waits grow to link.reconnect_max afterwards, a path
@@ -70,7 +127,7 @@ func TestLinkGraceRedial(t *testing.T) {
 	aNode, bNode, cNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
 	config := harness.ConfigYAML("link:\n  reconnect_min: 1s\n  reconnect_max: 1m\n  reconnect_grace: 20s\n")
 	for _, node := range []*harness.Node{aNode, bNode, cNode} {
-		lkStartBroker(t, node, config)
+		lkStartBroker(t, node, config, lgrTestEnv)
 	}
 	opA, opB, opC := lkOperator(t, aNode), lkOperator(t, bNode), lkOperator(t, cNode)
 	defer opA.End(t)
@@ -96,6 +153,7 @@ func TestLinkGraceRedial(t *testing.T) {
 
 	dialTimeout := lgrConfigDuration(t, "B", bNode, "link.dial_timeout")
 	recoveryBound := dialTimeout + lgrRecoveryMargin
+	maxRestoreBound := lgrMaxRestoreBoundFor(dialTimeout)
 	bProxy, cProxy := c.DialProxy(t, "hostB"), c.DialProxy(t, "hostC")
 
 	// The long cut: the first attempt, the waits of the grace period and the
@@ -105,7 +163,7 @@ func TestLinkGraceRedial(t *testing.T) {
 	attempts := lgrWaitForTwoMaxWaits(t, bProxy, cutAt, addrA)
 	lgrAssertRedialWaits(t, attempts, cutAt)
 	c.Restore(t)
-	harness.Eventually(t, lgrMaxRestoreBound, "B and A reconnect after the restore past the maximum", func() (bool, string) {
+	harness.Eventually(t, maxRestoreBound, "B and A reconnect after the restore past the maximum", func() (bool, string) {
 		b := lkStatus(t, bNode, "hostA.peer")
 		a := lkStatus(t, aNode, "hostB.peer")
 		return b == localpb.BrokerStatus_BROKER_STATUS_CONNECTED && a == localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
@@ -151,10 +209,7 @@ func TestLinkGraceRedial(t *testing.T) {
 // faster than link.reconnect_min must fail.
 func TestLinkGraceRedialWaitBound(t *testing.T) {
 	cutAt := time.Now()
-	growth := []time.Duration{
-		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second,
-		16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
-	}
+	growth := lgrGrowthWaits()
 	constantGrace := func() []time.Duration {
 		waits := make([]time.Duration, 16)
 		for i := range waits {

@@ -23,11 +23,24 @@ const (
 	// bytes sent are the message's.
 	rusMessageBytes = 64 * 1024
 
+	// rusProbeInterval is the relay probe interval the test build uses in place
+	// of the product's five minutes.
+	rusProbeInterval = 5 * time.Second
+
 	// rusUsageRefreshBound is how long the Relays table may take to show the
-	// relay user's usage. The product refreshes it at least every five minutes,
-	// and the acceptance allows that long (REQ-broker-config-136).
-	rusUsageRefreshBound = 5 * time.Minute
+	// relay user's usage. It stands in for REQ-broker-config-136's five minutes
+	// through the test hook: one shortened probe interval plus one event timeout.
+	rusUsageRefreshBound = rusProbeInterval + harness.EventTimeout
 )
+
+// rusStartBroker starts a Broker with env added to its environment.
+func rusStartBroker(t *testing.T, host *harness.Node, config string, env map[string]string) {
+	t.Helper()
+	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, Env: env})
+	if !start.Running {
+		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
+	}
+}
 
 // TestRelayUsageInStatus checks REQ-broker-config-136: a Broker's relay entry
 // holds a key of relay user alice, whose limit is 32 relayed connections, and
@@ -57,8 +70,9 @@ func TestRelayUsageInStatus(t *testing.T) {
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	// A holds alice's key and registers; B, the dialer, holds bob's key, so the
 	// one relayed connection is counted for both relay users separately.
-	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: key, Register: true})))
+	rusStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: key, Register: true})),
+		map[string]string{"PEERS_TEST_RELAY_CLIENT_PROBE_INTERVAL": rusProbeInterval.String()})
 	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyB, Register: false})))
 	rsWaitRegistered(t, relay, 1)
