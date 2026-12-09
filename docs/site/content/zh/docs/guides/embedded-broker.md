@@ -5,7 +5,9 @@ weight: 8
 description: "嵌入式 Broker 在一个会话的 MCP 服务进程里运行，主机上无需安装任何 Broker；它不监听任何地址，只经中继接受配对，不给持久化目录就不留下任何文件。"
 ---
 
-嵌入式 Broker（embedded Broker）在一个 Claude Code 会话的 MCP 服务进程里运行，只服务这个会话的 Agent。它不监听任何 TCP 地址，不向其他进程提供本机 socket，随会话结束而结束。主机上不必安装或启动任何 Broker 服务。
+嵌入式 Broker（embedded Broker）在一个会话的 MCP 服务进程里运行，只服务这个会话的 Agent。它不监听任何 TCP 地址，不向其他进程提供本机 socket，随它的 MCP 服务进程结束而结束。主机上不必安装或启动任何 Broker 服务。
+
+Codex 会话也能这样运行；它的 MCP 服务进程可能比终端活得更久，见[在 Codex 里使用 `peers`]({{< relref "codex.md" >}})。
 
 ## 何时使用
 
@@ -13,7 +15,7 @@ description: "嵌入式 Broker 在一个会话的 MCP 服务进程里运行，�
 
 ## 在 MCP 服务配置里选择它
 
-Claude Code 依据会话的 MCP 服务配置启动 `peers mcp`。`--embedded-broker` 是选择嵌入式 Broker 的唯一方式。`--persist-dir` 指定持久化目录，必须是绝对路径；每个 `--relay` 添加一个中继条目：
+agent 程序依据会话的 MCP 服务配置启动 `peers mcp`。`--embedded-broker` 是选择嵌入式 Broker 的唯一方式。`--persist-dir` 指定持久化目录，必须是绝对路径；每个 `--relay` 添加一个中继条目：
 
 ```text
 --relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]
@@ -35,11 +37,11 @@ Claude Code 依据会话的 MCP 服务配置启动 `peers mcp`。`--embedded-bro
 }
 ```
 
-如上所示，密钥通过 Claude Code 的环境变量展开传入，不要写进会被提交的配置文件。选项语法见 [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp)，工具在嵌入式 Broker 上的行为见 [MCP 工具]({{< relref "/docs/reference/mcp-tools" >}}#嵌入式-broker)。
+如上所示，密钥通过 agent 程序的环境变量展开传入，不要写进会被提交的配置文件。选项语法见 [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp)，工具在嵌入式 Broker 上的行为见 [MCP 工具]({{< relref "/docs/reference/mcp-tools" >}}#嵌入式-broker)。
 
 ## 用法错误只出现在 MCP 服务日志里
 
-用法错误是命令行自身就能看出的误用：缺少或不支持的 `--agent-type`；未知选项或参数；没带 `--embedded-broker`（或带 `--embedded-broker=false`）却给了 `--persist-dir` 或 `--relay`；`--persist-dir` 是相对路径或重复给出；`--relay` 规格格式不对。这类错误在 MCP 握手之前就以退出码 2 结束。它的文字只写入 Claude Code 的 MCP 服务日志，会话的模型只看到这个服务的工具不见了。同一条命令行每次启动都会以同样方式失败，只能在 MCP 服务配置里改正。
+用法错误是命令行自身就能看出的误用：缺少或不支持的 `--agent-type`；未知选项或参数；没带 `--embedded-broker`（或带 `--embedded-broker=false`）却给了 `--persist-dir` 或 `--relay`；`--persist-dir` 是相对路径或重复给出；`--relay` 规格格式不对。这类错误在 MCP 握手之前就以退出码 2 结束。它的文字只写入 agent 程序的 MCP 服务日志，会话的模型只看到这个服务的工具不见了。同一条命令行每次启动都会以同样方式失败，只能在 MCP 服务配置里改正。
 
 启动失败则不同，它取决于进程启动时看到的情况。它会出现在每次需要 Broker 的工具调用里，见[启动失败时](#启动失败时)。
 
@@ -97,7 +99,7 @@ P 是符号链接、不是目录、属于其他账户、给组或其他账户任
 
 ## 单提示运行
 
-在用单个提示运行的会话里，例如以参数给出提示的 `claude -p`，另一个 Agent 发来的消息要到本轮下一个工具结果时才被读到。会话靠 `sleep` 这类阻塞命令等待回复，并从该命令的结果里读到回复。会话写出结果之后才到达的消息不会送达，发送方会收到 `Not sent`。
+在用单个提示运行的会话里，例如 Claude Code 会话以参数给出提示的 `claude -p`，另一个 Agent 发来的消息要到本轮下一个工具结果时才被读到。会话靠 `sleep` 这类阻塞命令等待回复，并从该命令的结果里读到回复。会话写出结果之后才到达的消息不会送达，发送方会收到 `Not sent`。
 
 ## 结束
 

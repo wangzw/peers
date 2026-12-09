@@ -9,7 +9,7 @@ A system Broker runs as a service with root privileges and serves agents of seve
 
 ## Install and enable it
 
-Install the binary and the service as root. The install command does both and puts the binary in `/usr/local/bin` by default: answer y to its level question. Run it from the account whose Claude Code should use the system Broker. The install registers the MCP server only for the account that ran it, including when it re-runs itself through `sudo`. It starts the Broker immediately, and the Broker starts at boot from then on.
+Install the binary and the service as root. The install command does both and puts the binary in `/usr/local/bin` by default: answer y to its level question. Run it from the account whose sessions should use the system Broker. The install registers the MCP server only for the account that ran it, including when it re-runs itself through `sudo`. It starts the Broker immediately, and the Broker starts at boot from then on.
 
 ```sh
 curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh | sh

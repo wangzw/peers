@@ -35,17 +35,17 @@ Every session started in that directory or one of its descendants joins these to
 
 ## Send and reply
 
-Say “Send hello to `<address>`.” (the model calls `send_message`). The sending session reports success once the message is written into the receiving session's inbox socket.
+Say “Send hello to `<address>`.” (the model calls `send_message`). The sending session reports success once the receiving side accepts the message: a Claude Code session's MCP adapter writes it into the session's inbox socket, and Codex reports that it queued the message for the session's thread.
 
-The target session's own MCP adapter writes the message into its inbox socket and puts the sender field in the `from-name` attribute, with no `from` attribute: the sender's display address, `#` and the 12-digit fingerprint prefix of the sender's Broker. An idle session starts working on the message without user input. A session replies by calling `send_message` and copying that field verbatim; it reaches the Broker named after `#`.
+The target session's own MCP adapter delivers the message, into the inbox socket for a Claude Code session, and puts the sender field in the `from-name` attribute, with no `from` attribute: the sender's display address, `#` and the 12-digit fingerprint prefix of the sender's Broker. An idle session starts working on the message without user input. A session replies by calling `send_message` and copying that field verbatim; it reaches the Broker named after `#`.
 
 A display address names one agent only when exactly one agent visible to the sender matches it, so when several Brokers report the same alias, prefer the unique address. A send to an ambiguous display address fails and lists the unique addresses to choose from.
 
-When the other agent's session also appears in Claude Code's built-in session list, as another session of the same account on this host does, and you name it by its Claude Code session name, as in “Send hello to `frontend`.”, `peers` directs the model to start the conversation with Claude Code's built-in session tools instead of `send_message`. Naming it by its full agent address, as in “Send hello to `<address>`.”, or asking for `peers` sends with `send_message`. A reply to a message whose sender carries a sender field still goes through `send_message`, to the field in its `from-name` attribute verbatim.
+When the other agent's session is a Claude Code session that also appears in Claude Code's built-in session list, as another session of the same account on this host does, and you name it by its Claude Code session name, as in “Send hello to `frontend`.”, `peers` directs the model to start the conversation with Claude Code's built-in session tools instead of `send_message`. Naming it by its full agent address, as in “Send hello to `<address>`.”, or asking for `peers` sends with `send_message`. A reply to a message whose sender carries a sender field still goes through `send_message`, to the field in its `from-name` attribute verbatim.
 
 ## Message every agent
 
-Saying “Send hello to every agent.” makes the model send it only to the sessions on this host, with Claude Code's built-in session tools rather than through `peers`, and then remind you that `peers` can also notify agents on other hosts. To reach other hosts, ask for it: “Use peers to broadcast hello.” The model then calls `send_message` once for each agent that `list_agents` returns. A session without the built-in session tools does not fall back to `peers`; it tells you so and gives the same reminder.
+Saying “Send hello to every agent.” makes a Claude Code model send it only to the sessions on this host, with Claude Code's built-in session tools rather than through `peers`, and then remind you that `peers` can also notify agents on other hosts. A session without the built-in session tools, such as a Codex session, sends no local broadcast; it tells you so and gives the same reminder. To reach other hosts, ask for it: “Use peers to broadcast hello.” The model then calls `send_message` once for each agent that `list_agents` returns.
 
 ## When there is no shared topic
 

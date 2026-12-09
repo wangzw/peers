@@ -29,9 +29,17 @@ A user Broker reads `~/.peers/config.yaml` and a system Broker reads `/etc/peers
 
 macOS and Linux, on amd64 and arm64. Native Windows is not supported. See [known limitations]({{< relref "limitations.md" >}}).
 
-## Which Claude Code version do I need?
+## Which agent program versions do I need?
 
-Claude Code v2.1.224 or later. See [known limitations]({{< relref "limitations.md" >}}) for how `peers` depends on Claude Code.
+Claude Code v2.1.224 or later, and Codex CLI 0.175.0 or later for a Codex session. See [known limitations]({{< relref "limitations.md" >}}) for how `peers` depends on each agent program.
+
+## Why does my Codex session not appear in the list?
+
+A Codex session registers only on its first call of any of the `peers` tools. Until the model calls one, such as `list_agents` when you say “List the agents.”, the session is not an agent and cannot receive messages. It also needs a shared topic like any other agent, and a `codex exec` run receives only during its own run. See [Use `peers` from Codex]({{< relref "guides/codex.md" >}}).
+
+## Why is my Codex agent still listed after I quit?
+
+The Codex MCP server process is a child of Codex's daemon and outlives the terminal. Codex unloads an idle session about a minute after you quit (Codex CLI 0.175.0), reports the thread as not loaded and closes it, which ends the MCP server process and removes the agent; until then the agent stays listed, and `/new` or a thread switch keeps the old process and registration until the daemon unloads the idle thread. Stop Codex's daemon to end the agent at once. See [Use `peers` from Codex]({{< relref "guides/codex.md" >}}).
 
 ## Is there a central server?
 
@@ -111,11 +119,11 @@ No. Messages carry plain text only; files, session history and context are not t
 
 ## Does a successful send mean the other agent read the message?
 
-No. Success means the adapter holding the target agent accepted the message: for a Claude Code session, its MCP server wrote it into the session's inbox socket; for a `peers chat` session, the chat program displayed it and recorded it in the session's message record. This says nothing about whether the model or the person read or processed it. If a delivery request went out but no definite answer came back, the call returns an error that begins with `Delivery unknown`. When the peer Broker reports an error this Broker does not recognize, the call returns `Delivery unknown` as well. See [MCP tools]({{< relref "reference/mcp-tools.md" >}}).
+No. Success means the adapter holding the target agent accepted the message: for a Claude Code session, its MCP server wrote it into the session's inbox socket; for a Codex session, Codex reported that it queued the message for the session's thread; for a `peers chat` session, the chat program displayed it and recorded it in the session's message record. This says nothing about whether the model or the person read or processed it. If a delivery request went out but no definite answer came back, the call returns an error that begins with `Delivery unknown`. When the peer Broker reports an error this Broker does not recognize, the call returns `Delivery unknown` as well. See [MCP tools]({{< relref "reference/mcp-tools.md" >}}).
 
 ## Why did my second identical message disappear?
 
-When the target is a Claude Code session, the receiving Claude Code drops a message from the same agent to the same session whose content repeats the previous one within 30 seconds; this rule belongs to Claude Code, may change, and does not apply to an agent attached through another adapter such as `peers chat`. The receiving Broker also drops a copy that a retry within one send produces, but two separate sends are not deduplicated. See the [security model]({{< relref "security.md" >}}).
+When the target is a Claude Code session, the receiving Claude Code drops a message from the same agent to the same session whose content repeats the previous one within 30 seconds; this rule belongs to Claude Code, may change, and does not apply to an agent attached through another adapter such as `peers chat` or to a Codex session. The receiving Broker also drops a copy that a retry within one send produces, but two separate sends are not deduplicated. See the [security model]({{< relref "security.md" >}}).
 
 ## Why was my message refused with “is receiving too many messages”?
 
@@ -137,6 +145,6 @@ A Broker started in the foreground fails to start. A new install or a reinstall 
 
 Use `peers service status` for this Broker's version, alias, fingerprint, addresses and agents, `peers broker list` for the other Brokers and their links, and `peers service audit` for the audit log. When the Broker runs degraded, `peers service status` shows the reason and the fix. Install the Broker as a service and the service manager keeps its run log: on Linux, `journalctl --user -u peers.service`, or `journalctl -u peers.service` for the system service; on macOS, `~/Library/Logs/peers/broker.log`, or `/var/log/peers/broker.log` for the system service. A Broker run with `peers service run` in a terminal writes its log to that terminal. An embedded Broker keeps its run log in the standard error of the MCP server process, and without a persistence directory its audit records too, whatever `log.level` sets; with one, audit records are appended to `audit.log` in the directory. No terminal command reaches an embedded Broker, so its state is visible only through `get_config` and `list_brokers`. See the Logs section of [Files and paths]({{< relref "reference/files.md" >}}) and [Run an embedded Broker]({{< relref "guides/embedded-broker.md" >}}).
 
-## Can a headless session receive messages?
+## Can a headless Claude Code session receive messages?
 
 Yes, when it sets no inbound policy. Each message is written into the session by its own MCP server process, which Claude Code accepts as the session's own child, so a headless session receives it without an approval dialog. A session that sets an inbound policy to `hold` or `refuse` still holds or refuses it. See the [security model]({{< relref "security.md" >}}).

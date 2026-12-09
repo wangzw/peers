@@ -9,7 +9,7 @@ description: "系统级 Broker 以 root 身份运行，服务一台主机上多�
 
 ## 安装并启用
 
-以 root 安装二进制和服务。安装命令会一次完成这两件事，并默认把二进制装进 `/usr/local/bin`：对它的级别询问回答 y。请在需要使用系统级 Broker 的 Claude Code 所属的账户下执行。安装只为执行安装的账户注册 MCP 服务，即使它经 `sudo` 重新执行自己也是这个账户。安装会立即启动 Broker，此后它随开机启动。
+以 root 安装二进制和服务。安装命令会一次完成这两件事，并默认把二进制装进 `/usr/local/bin`：对它的级别询问回答 y。请在需要使用系统级 Broker 的会话所属的账户下执行。安装只为执行安装的账户注册 MCP 服务，即使它经 `sudo` 重新执行自己也是这个账户。安装会立即启动 Broker，此后它随开机启动。
 
 ```sh
 curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh | sh

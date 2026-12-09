@@ -5,11 +5,11 @@ weight: 2
 description: "Install peers, register the MCP server and send a first message between sessions on one host or between two hosts paired with a key."
 ---
 
-`peers` connects Claude Code sessions running on different hosts. A session joins a Broker on its own host through MCP tools, and two Brokers paired with a pairing key let sessions that share a topic exchange messages.
+`peers` connects Claude Code and Codex sessions running on different hosts. A session joins a Broker on its own host through MCP tools, and two Brokers paired with a pairing key let sessions that share a topic exchange messages.
 
 ## Before you start
 
-`peers` runs on macOS and Linux, on amd64 and arm64; native Windows is not supported. Claude Code v2.1.224 or later is required.
+`peers` runs on macOS and Linux, on amd64 and arm64; native Windows is not supported. Claude Code v2.1.224 or later is required, and Codex CLI 0.175.0 or later for a Codex session.
 
 ## Install
 
@@ -17,7 +17,7 @@ description: "Install peers, register the MCP server and send a first message be
 curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh | sh
 ```
 
-Reopen any Claude Code session that is already open, then check the registration with `claude mcp get peer`. On a host without a service manager, the command installs without a service and prints `peers service run`, the command that starts the Broker. [Install `peers`]({{< relref "guides/install.md" >}}) covers the system installation, the host without a service manager and the other ways to install.
+Reopen any Claude Code or Codex session that is already open, then check the registration with `claude mcp get peer`, or with `codex mcp get peer` for a Codex session. The install registers the MCP server in Claude Code; [Use `peers` from Codex]({{< relref "guides/codex.md" >}}) gives the command to register it in Codex CLI. On a host without a service manager, the command installs without a service and prints `peers service run`, the command that starts the Broker. [Install `peers`]({{< relref "guides/install.md" >}}) covers the system installation, the host without a service manager and the other ways to install.
 
 ## Who can talk to whom
 
@@ -35,7 +35,7 @@ The `peers` tools are called by the model. Ask for what you want in natural lang
 
 Open two sessions in the same project directory and enable the `peers` tools in both; they share the same default topic. When they do not, join the same topic in both, as described in [Who can talk to whom](#who-can-talk-to-whom).
 
-In one session, say “List the agents.” (the model calls `list_agents`). The result gives each agent's display address as `address` and unique address as `unique_address`; your own are `self_address` and `self_unique_address`. A display address is `name@alias`, for example `frontend@workstation.alice`, or `frontend@workstation` on a system Broker; a unique address is `name [ref]@fingerprint` and always routes. Then say “Send hello to `<name>`.” with the other session's Claude Code session name, such as `frontend`: the other session also appears in Claude Code's built-in session list, so `peers` directs the model to send the message with Claude Code's built-in session tools rather than `send_message`. Given its agent address instead, such as its `unique_address`, `peers` directs the model to `send_message`; both reach the session.
+In one session, say “List the agents.” (the model calls `list_agents`). The result gives each agent's display address as `address` and unique address as `unique_address`; your own are `self_address` and `self_unique_address`. A display address is `name@alias`, for example `frontend@workstation.alice`, or `frontend@workstation` on a system Broker; a unique address is `name [ref]@fingerprint` and always routes. Then say “Send hello to `<name>`.” with the other session's Claude Code session name, such as `frontend`: the other session also appears in Claude Code's built-in session list, so `peers` directs the model to send the message with Claude Code's built-in session tools rather than `send_message`. Given its agent address instead, such as its `unique_address`, `peers` directs the model to `send_message`; both reach the session. A Codex session is not in that list, so send to its agent address and the model calls `send_message`.
 
 A message that arrives through `peers` carries the sender field in the envelope's `from-name` attribute, with no `from` attribute: the sender's display address, `#` and the 12-digit fingerprint prefix of the sender's Broker, for example `nv@hashdata#6e604bee53a1`. The receiving session replies with `send_message`, copying that field verbatim. An idle receiving session starts working on a message without user input.
 
@@ -48,7 +48,7 @@ One host must be able to reach port 17443 on the other, unless both hosts can re
 3. On the other host, paste the prompt into a session and approve the call (the model calls `connect_broker` with the address and key from the prompt), or run the `peers broker connect` command that the prompt gives.
 4. The result shows the accepting Broker's alias and fingerprint, and whether the link is established. Pairing connects only the two Brokers: the sessions on both hosts still need a shared topic to see each other, for example both opened in clones of the same repository, whose `origin` addresses normalize to the same name, or both joined to a topic with the same name. When they cannot see each other, check this first; see [Who can talk to whom](#who-can-talk-to-whom).
 
-Once the sessions on both hosts see each other, say “Send hello to `<address>`.” with the other host's agent address: the `unique_address` that `list_agents` gives always routes, and so does the sender field of a message from that agent (the model calls `send_message`). The sending session reports success once the message is written into the receiving session's inbox socket.
+Once the sessions on both hosts see each other, say “Send hello to `<address>`.” with the other host's agent address: the `unique_address` that `list_agents` gives always routes, and so does the sender field of a message from that agent (the model calls `send_message`). The sending session reports success once the receiving side accepts the message: a Claude Code session's MCP adapter writes it into the session's inbox socket, and Codex reports that it queued the message for the session's thread.
 
 `create_pairing_key`, `connect_broker` and the other management tools, and their terminal forms, need write permission on the installed Broker's configuration file. Your own user Broker's file belongs to your account; for a system Broker, [the admin group]({{< relref "guides/management-permissions.md" >}}#the-admin-group) covers who holds that permission.
 

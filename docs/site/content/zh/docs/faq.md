@@ -29,9 +29,17 @@ curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh |
 
 macOS 与 Linux，支持 amd64 与 arm64。不支持原生 Windows。见[已知限制]({{< relref "limitations.md" >}})。
 
-## 需要哪个版本的 Claude Code？
+## 各个 agent 程序需要什么版本？
 
-Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已知限制]({{< relref "limitations.md" >}})。
+Claude Code v2.1.224 或更高版本；使用 Codex 会话时还需要 Codex CLI 0.175.0 或更高版本。peers 怎样依赖各个 agent 程序，见[已知限制]({{< relref "limitations.md" >}})。
+
+## 为什么我的 Codex 会话不出现在列表里？
+
+Codex 会话只在第一次调用 `peers` 的任一工具时登记。在模型调用之前（例如你说“列出 Agent。”时它调用的 `list_agents`），这个会话还不是 Agent，也收不到消息。它和其他 Agent 一样需要同一个 topic；`codex exec` 也只在本次运行期间收到消息。见[在 Codex 里使用 `peers`]({{< relref "guides/codex.md" >}})。
+
+## 退出 Codex 后，为什么我的 Codex Agent 还在列表里？
+
+Codex 的 MCP 服务进程是 Codex 守护进程的子进程，存活时间长于终端。退出约一分钟后（Codex CLI 0.175.0），Codex 卸载这个空闲会话，把 thread 报告为未加载并关闭它，这会结束 MCP 服务进程并移除 Agent。在那之前 Agent 留在列表里；`/new` 或切换 thread 也会保留旧进程和登记，直到守护进程卸载空闲的旧 thread。要立刻结束 Agent，就停掉 Codex 的守护进程。见[在 Codex 里使用 `peers`]({{< relref "guides/codex.md" >}})。
 
 ## 有中心服务器吗？
 
@@ -111,11 +119,11 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 
 ## 发送成功就代表对方读到了吗？
 
-不代表。成功只表示持有目标 Agent 的适配器接受了消息：目标会话是 Claude Code 会话时，是该会话的 MCP 服务把消息写进了它的 inbox socket；目标会话是 `peers chat` 会话时，是聊天程序把消息显示出来，并记进该会话的消息记录。这并不能说明模型或人有没有读、有没有处理。投递请求发出后没有收到明确答复时，返回以 `Delivery unknown` 开头的错误。对端 Broker 报来本 Broker 认不出的错误时，同样按 `Delivery unknown` 处理。见[MCP 工具]({{< relref "reference/mcp-tools.md" >}})。
+不代表。成功只表示持有目标 Agent 的适配器接受了消息：目标会话是 Claude Code 会话时，是该会话的 MCP 服务把消息写进了它的 inbox socket；是 Codex 会话时，是 Codex 报告已把消息排进该会话的 thread；是 `peers chat` 会话时，是聊天程序把消息显示出来，并记进该会话的消息记录。这并不能说明模型或人有没有读、有没有处理。投递请求发出后没有收到明确答复时，返回以 `Delivery unknown` 开头的错误。对端 Broker 报来本 Broker 认不出的错误时，同样按 `Delivery unknown` 处理。见[MCP 工具]({{< relref "reference/mcp-tools.md" >}})。
 
 ## 为什么重复发送的同一条消息不见了？
 
-目标会话是 Claude Code 会话时，接收端的 Claude Code 会丢弃同一个 Agent 在 30 秒内发给同一个会话、与上一条内容完全相同的消息；这条规则属于 Claude Code，可能改动，也不适用于经其他适配器（例如 `peers chat`）接入的 Agent。接收端的 Broker 还会丢弃同一次发送中重试产生的副本，但两次分开的发送不会被去重。见[安全模型]({{< relref "security.md" >}})。
+目标会话是 Claude Code 会话时，接收端的 Claude Code 会丢弃同一个 Agent 在 30 秒内发给同一个会话、与上一条内容完全相同的消息；这条规则属于 Claude Code，可能改动，也不适用于经其他适配器（例如 `peers chat`）接入的 Agent 和 Codex 会话。接收端的 Broker 还会丢弃同一次发送中重试产生的副本，但两次分开的发送不会被去重。见[安全模型]({{< relref "security.md" >}})。
 
 ## 消息为什么被拒，报错里说“is receiving too many messages”？
 
@@ -137,6 +145,6 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 
 用 `peers service status` 查看本 Broker 的版本、别名、指纹、地址与 Agent，用 `peers broker list` 查看其他 Broker 及其链路，用 `peers service audit` 查看审计日志。Broker 处于降级运行时，`peers service status` 会给出原因与修复方法。把 Broker 安装为服务，运行日志由服务管理器保存：Linux 上用 `journalctl --user -u peers.service`，系统级服务用 `journalctl -u peers.service`；macOS 上用户级服务写入 `~/Library/Logs/peers/broker.log`，系统级写入 `/var/log/peers/broker.log`。在终端运行 `peers service run`，日志就留在那个终端里。嵌入式 Broker 的运行日志写到 MCP 服务进程的标准错误，没有持久化目录时审计记录也写到这里，无论 `log.level` 设成什么都不影响；有目录时，审计记录追加到该目录下的 `audit.log`。没有任何终端命令能到达嵌入式 Broker，它的状态只能经 `get_config` 与 `list_brokers` 看到。见[文件与路径]({{< relref "reference/files.md" >}})的“日志”一节与[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})。
 
-## 无界面会话能收到消息吗？
+## 无界面的 Claude Code 会话能收到消息吗？
 
 能，只要没有设置入站策略。消息由会话自己的 MCP 服务进程写入会话，Claude Code 把它当作会话的子进程，所以无界面会话无需弹出批准对话框就能收到。会话把入站策略设为 `hold` 或 `refuse` 时，仍然会暂扣或拒绝。见[安全模型]({{< relref "security.md" >}})。

@@ -66,7 +66,7 @@ chgrp peers /etc/peers/config.yaml && chmod 0660 /etc/peers/config.yaml
 
 ## 其他前提
 
-- Claude Code 自己的权限设置决定一次工具调用是否需要你批准，这只管工具；终端命令不经过 Claude Code 的权限确认。文件权限检查与此独立，工具调用要文件权限检查和会话里的批准都允许才会执行。
+- Claude Code 自己的权限设置决定一次工具调用是否需要你批准，这只管工具；终端命令不经过 Claude Code 的权限确认。Codex 会话自己的设置起同样的作用，默认情况下 Codex 要求批准每次 MCP 工具调用。文件权限检查与此独立，工具调用要文件权限检查和会话里的批准都允许才会执行。
 - 工具和终端命令都不能设置 `pairing.static_key`，也不能读取它的取值。`get_config` 与 `peers config list` 只报告它是否已设置，`set_config` 与 `peers config set` 对它总是失败。要设置、更换或删除它，直接编辑配置文件；Broker 无需重启就会采用改动。
 - 权限不足的错误不会改变任何状态：配置、对端和有效的配对密钥都保持原样。终端命令权限不足时，Broker 给出的错误会写到标准错误，其中包含所操作文件的路径，命令以退出码 1 结束。
 - 配置文件权限检查在单独的进程里执行，槽位数量固定。槽位全部占用时，需要检查的命令会失败：`peers config set` 把 `peers config set: quota_exceeded: Too many configuration access checks are running; try again shortly.` 写到标准错误，以退出码 1 结束。稍后重试即可。

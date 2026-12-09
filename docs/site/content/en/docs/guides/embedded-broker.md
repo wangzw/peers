@@ -5,7 +5,9 @@ weight: 8
 description: "An embedded Broker runs inside one session's MCP server process, with no Broker installed on the host; it listens on no address, accepts pairing only through a relay, and leaves nothing behind unless you give it a persistence directory."
 ---
 
-An embedded Broker runs inside the MCP server process of one Claude Code session and serves that session's agent alone. It listens on no TCP address, offers no local socket to another process, and ends with the session. No Broker service needs to be installed or started on the host.
+An embedded Broker runs inside the MCP server process of one session and serves that session's agent alone. It listens on no TCP address, offers no local socket to another process, and ends with its MCP server process. No Broker service needs to be installed or started on the host.
+
+A Codex session can run one the same way; its MCP server process can outlive the terminal, as [Use `peers` from Codex]({{< relref "codex.md" >}}) describes.
 
 ## When to use it
 
@@ -13,7 +15,7 @@ Use an embedded Broker on a CI runner, in a container, on a host with no service
 
 ## Select it in the MCP server configuration
 
-Claude Code starts `peers mcp` from the session's MCP server configuration. `--embedded-broker` is the only selector of an embedded Broker. `--persist-dir` names a persistence directory, which must be an absolute path, and each `--relay` adds one relay entry:
+The agent program starts `peers mcp` from the session's MCP server configuration. `--embedded-broker` is the only selector of an embedded Broker. `--persist-dir` names a persistence directory, which must be an absolute path, and each `--relay` adds one relay entry:
 
 ```text
 --relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]
@@ -35,11 +37,11 @@ A session that uses a relay and keeps its data across sessions:
 }
 ```
 
-Write the key through Claude Code's environment variable expansion, as above, rather than into a configuration file that is committed. [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp) gives the option syntax, and [MCP tools]({{< relref "/docs/reference/mcp-tools" >}}#embedded-broker) lists how the tools behave on an embedded Broker.
+Write the key through the agent program's environment variable expansion, as above, rather than into a configuration file that is committed. [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp) gives the option syntax, and [MCP tools]({{< relref "/docs/reference/mcp-tools" >}}#embedded-broker) lists how the tools behave on an embedded Broker.
 
 ## A usage error shows only in the MCP server log
 
-A usage error is a misuse the command line shows by itself: a missing or unsupported `--agent-type`, an unknown option or argument, `--persist-dir` or `--relay` without `--embedded-broker` or with `--embedded-broker=false`, a relative or repeated `--persist-dir`, or a malformed `--relay` spec. It exits with code 2 before the MCP handshake. Its text reaches only Claude Code's MCP server log, and the session's model sees only that the server's tools are missing. The same command line fails the same way at every start and is corrected only in the MCP server configuration.
+A usage error is a misuse the command line shows by itself: a missing or unsupported `--agent-type`, an unknown option or argument, `--persist-dir` or `--relay` without `--embedded-broker` or with `--embedded-broker=false`, a relative or repeated `--persist-dir`, or a malformed `--relay` spec. It exits with code 2 before the MCP handshake. Its text reaches only the agent program's MCP server log, and the session's model sees only that the server's tools are missing. The same command line fails the same way at every start and is corrected only in the MCP server configuration.
 
 A startup failure instead depends on what the process finds when it starts. It reaches every tool call that needs the Broker, as [When the Broker fails to start](#when-the-broker-fails-to-start) describes.
 
@@ -97,7 +99,7 @@ The run log goes to the standard error of the MCP server process. Without a pers
 
 ## Single-prompt runs
 
-In a session that runs a single prompt, such as `claude -p` with the prompt as an argument, a message from another agent is read at the next tool result of the running turn. A blocking command such as `sleep` is how the session waits for a reply, and it reads the reply with that command's result. A message that arrives after the session has written its result is not delivered, and its sender gets `Not sent`.
+In a session that runs a single prompt, such as `claude -p` for a Claude Code session with the prompt as an argument, a message from another agent is read at the next tool result of the running turn. A blocking command such as `sleep` is how the session waits for a reply, and it reads the reply with that command's result. A message that arrives after the session has written its result is not delivered, and its sender gets `Not sent`.
 
 ## Ending
 

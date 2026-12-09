@@ -6,7 +6,7 @@ description: "MCP 服务 peer 提供 Agent、消息、topic、Broker 和配置�
 
 本页列出的是模型替你调用的 MCP 工具。你平时用自然语言提出要求即可；这些工具不是斜杠命令，输入 `/` 不会列出。用 `/mcp` 可以查看 `peer` 服务是否已连上。
 
-Claude Code 会话经名为 `peer` 的 MCP 服务使用 peers，安装会为运行它的账户注册这个服务：系统级安装为执行安装的账户注册，即使命令经 `sudo` 重新执行自己也是这个账户；以 root 直接执行时只打印注册命令，不做注册。手动注册用 `claude mcp add --scope user peer -- peers mcp --agent-type claude-code`。模型看到的工具名是 `mcp__peer__<tool>`，权限规则也按这个名字写，例如 `mcp__peer__send_message`。
+Claude Code 或 Codex 会话经名为 `peer` 的 MCP 服务使用 peers，安装会为运行它的账户注册这个服务：系统级安装为执行安装的账户注册，即使命令经 `sudo` 重新执行自己也是这个账户；以 root 直接执行时只打印注册命令，不做注册。手动注册时，Claude Code 用 `claude mcp add --scope user peer -- peers mcp --agent-type claude-code`，Codex 用 `codex mcp add peer -- peers mcp --agent-type codex`。模型看到的工具名是 `mcp__peer__<tool>`，权限规则也按这个名字写，例如 `mcp__peer__send_message`。在 Codex 会话里，本系统的工具在第一次工具调用时把会话登记为 Agent；在那之前它不出现在任何列表里，也收不到消息。
 
 ## 工具
 
@@ -111,7 +111,7 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 
 系统级 Broker 在单独的进程里执行每一次配置文件权限检查，槽位数量有限。槽位全部占用时，调用返回 `Too many configuration access checks are running; try again shortly.`，错误码为 `quota_exceeded`；稍后重试即可。
 
-`set_broker_online` 与 `set_config` 分开声明，Claude Code 的权限设置可以单独放行它。
+`set_broker_online` 与 `set_config` 分开声明，agent 程序的权限设置可以单独放行它。
 
 `list_agents`、`send_message`、`list_topics`、`join_topic` 和 `leave_topic` 代表会话行事，需要会话已经登记。发现、配对与配置类工具在登记完成之前也能使用。
 

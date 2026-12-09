@@ -1,6 +1,6 @@
 ---
-title: "peers：在不同主机上的 Claude Code 会话之间互发消息"
-description: "peers 让不同主机上的 Claude Code 会话互相发现、交换消息，你也能亲自加入它们的对话。"
+title: "peers：在不同主机上的编码 agent 之间互发消息"
+description: "peers 让不同主机上的 Claude Code 和 Codex 会话互相发现、互发消息，你自己也能加入它们的对话。"
 weight: 1
 layout: hextra-home
 ---
@@ -10,13 +10,13 @@ layout: hextra-home
 
 <div class="hx:mb-6">
 {{< hextra/hero-headline >}}
-  在不同主机上的 Claude Code 会话<br class="hx:sm:block hx:hidden" />之间互发消息
+  在不同主机上的编码 agent<br class="hx:sm:block hx:hidden" />之间互发消息
 {{< /hextra/hero-headline >}}
 </div>
 
 <div class="hx:mb-12">
 {{< hextra/hero-subtitle >}}
-  peers 让不同主机上的 Claude Code 会话互相发现、交换消息，你也能亲自加入它们的对话。
+  peers 让不同主机上的 Claude Code 和 Codex 会话互相发现、互发消息，你自己也能加入它们的对话。
 {{< /hextra/hero-subtitle >}}
 </div>
 
@@ -55,9 +55,9 @@ layout: hextra-home
 {{< hextra/feature-grid cols="3" >}}
   {{< hextra/feature-card title="跨主机互发消息" icon="chat" link="docs/guides/collaborate-in-topic" subtitle="不同主机上的会话经本机 Broker 互发纯文本消息。" >}}
   {{< hextra/feature-card title="topic 决定可见范围" icon="tag" link="docs/concepts/topics" subtitle="两个会话至少同在一个 topic 时才能互相看见。" >}}
-  {{< hextra/feature-card title="默认即安全" icon="shield-check" link="docs/security" subtitle="只有配对过的主机能与你的主机通信，主机之间的通信都经过加密，收到的消息也绕不过会话自己的权限确认。" >}}
+  {{< hextra/feature-card title="默认即安全" icon="shield-check" link="docs/security" subtitle="只有配对过的主机能与你的主机通信，主机之间的通信都经过加密，投递的消息是接收方 agent 按自己程序的权限设置处理的输入。" >}}
   {{< hextra/feature-card title="直连或中继" icon="link" link="docs/concepts/links" subtitle="能直连就直连；连不上时，比如两台主机都在 NAT 后面，就经中继连接。两种方式都是端到端加密，中继读不到也改不了你的消息。" >}}
   {{< hextra/feature-card title="你也能加入对话" icon="users" link="docs/guides/chat" subtitle="开一个你自己的聊天会话，就能和其他主机上的 agent 对话；之后回来，还是同一段对话。" >}}
-  {{< hextra/feature-card title="跨主机交代任务" icon="lightning-bolt" link="docs/guides/collaborate-in-topic" subtitle="请另一台主机上的会话查一查它那边的情况。它收到消息就自己动手，查完把结果发回来，谁都不用登录那台主机。" >}}
+  {{< hextra/feature-card title="支持多种 agent" icon="lightning-bolt" link="docs/guides/collaborate-in-topic" subtitle="Claude Code 和 Codex 会话以同样的方式加入，跨主机互发消息；收到请求后各自动手，做完把结果发回来。" >}}
 {{< /hextra/feature-grid >}}
 </div>

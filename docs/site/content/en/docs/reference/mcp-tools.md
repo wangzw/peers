@@ -6,7 +6,7 @@ description: "The MCP server peer exposes tools for agents, messages, topics, Br
 
 This page lists the MCP tools that the model calls on your behalf. You ask for what you want in natural language; the tools are not slash commands, and typing `/` does not list them. Use `/mcp` to check that the `peer` server is connected.
 
-A Claude Code session reaches `peers` through the MCP server `peer`, which the install registers for the account that runs it; the system installation registers it for the account that ran the install, including when the command re-runs itself through `sudo`, and prints the command instead of registering when run as root without `sudo`. To register it by hand, run `claude mcp add --scope user peer -- peers mcp --agent-type claude-code`. The model then sees the tools as `mcp__peer__<tool>`, and permission rules use that name, for example `mcp__peer__send_message`.
+A Claude Code or Codex session reaches `peers` through the MCP server `peer`, which the install registers for the account that runs it; the system installation registers it for the account that ran the install, including when the command re-runs itself through `sudo`, and prints the command instead of registering when run as root without `sudo`. To register it by hand, run `claude mcp add --scope user peer -- peers mcp --agent-type claude-code`, or for Codex, `codex mcp add peer -- peers mcp --agent-type codex`. The model then sees the tools as `mcp__peer__<tool>`, and permission rules use that name, for example `mcp__peer__send_message`. In a Codex session, this system's tools register the session as an agent on its first tool call; before that call the session appears in no list and cannot receive a message.
 
 ## Tools
 
@@ -111,7 +111,7 @@ The permission column in the table names the level of access the calling account
 
 A system Broker runs each configuration-file permission check in a separate process with a limited number of slots. When every slot is busy, the call returns `Too many configuration access checks are running; try again shortly.` with the code `quota_exceeded`; retrying shortly is enough.
 
-`set_broker_online` is declared separately from `set_config`, so Claude Code's permission settings can allow it on its own.
+`set_broker_online` is declared separately from `set_config`, so the agent program's permission settings can allow it on its own.
 
 `list_agents`, `send_message`, `list_topics`, `join_topic` and `leave_topic` act for the session and need a registered session. The discovery, pairing and configuration tools also work while registration is still pending.
 

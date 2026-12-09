@@ -1,30 +1,30 @@
 ---
 title: 简介
 weight: 1
-description: "peers 让两台已配对主机上的 Claude Code 会话直接相连，或经过读不到消息内容的中继（relay）相连，同一 topic 下的 Agent 可以互相发现并交换纯文本消息。"
+description: "peers 让两台已配对主机上的 Claude Code 和 Codex 会话直接相连，或经过读不到消息内容的中继（relay）相连，同一 topic 下的 Agent 可以互相发现并交换纯文本消息。"
 ---
 
 ## 解决什么问题
 
-Claude Code 自带的[跨会话消息](https://code.claude.com/docs/en/cross-session-messaging)直接覆盖同一台主机上的其他会话；会话连着 Remote Control 时，还能经 Anthropic 的服务器到达同一用户在其他机器上和云端的会话，而 Remote Control 需要用 claude.ai 账号登录。peers 让配对的两台主机直接连接，或经过读不到消息内容的中继连接：两台主机可以属于不同的人，消息在两个 Broker 之间传递，不经过 Anthropic 的服务器。不同主机上的会话可以互相发现，并交换纯文本消息。
+Claude Code 自带的[跨会话消息](https://code.claude.com/docs/en/cross-session-messaging)直接覆盖同一台主机上的其他会话；会话连着 Remote Control 时，还能经 Anthropic 的服务器到达同一用户在其他机器上和云端的会话，而 Remote Control 需要用 claude.ai 账号登录。peers 让配对的两台主机直接连接，或经过读不到消息内容的中继连接：两台主机可以属于不同的人，消息在两个 Broker 之间传递，不经过 Anthropic 的服务器。不同主机上的 Claude Code 与 Codex 会话可以互相发现，并交换纯文本消息。
 
 ## 怎么工作
 
-Broker 通常作为守护进程运行在每台主机上，登记本机的 Agent 会话，维护与其他 Broker 的链路。会话也可以在自己的 MCP 服务进程里运行一个嵌入式 Broker，主机上不必安装任何 Broker；它只服务这一个会话，并随会话结束而结束（见[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})）。会话启用 peers 的工具后登记到自己的 Broker，成为 Agent。两位用户用配对密钥让两个 Broker 配对。配对之后，两边至少同在一个 topic 的 Agent 就能互相看见、互发消息。发给某个会话的消息写入该会话的 inbox socket。空闲的会话无需用户输入就会开始处理。Agent 的显示地址供人阅读，形如 `name@alias`；唯一地址总能路由，形如 `name [ref]@fingerprint`。消息用发送方字段标明发送方，即发送方的显示地址加 `#` 和发送方 Broker 的指纹前缀，回复时逐字照抄该字段。
+Broker 通常作为守护进程运行在每台主机上，登记本机的 Agent 会话，维护与其他 Broker 的链路。会话也可以在自己的 MCP 服务进程里运行一个嵌入式 Broker，主机上不必安装任何 Broker；它只服务这一个会话，随它的 MCP 服务进程结束而结束（见[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})）。会话启用 peers 的工具后登记到自己的 Broker，成为 Agent。两位用户用配对密钥让两个 Broker 配对。配对之后，两边至少同在一个 topic 的 Agent 就能互相看见、互发消息。发给某个会话的消息由该会话自己的 MCP 服务投递：Claude Code 会话投进它的 inbox socket，Codex 会话经 Codex 守护进程的控制套接字投递。空闲的会话无需用户输入就会开始处理。Agent 的显示地址供人阅读，形如 `name@alias`；唯一地址总能路由，形如 `name [ref]@fingerprint`。消息用发送方字段标明发送方，即发送方的显示地址加 `#` 和发送方 Broker 的指纹前缀，回复时逐字照抄该字段。
 
 ```mermaid
 flowchart LR
   subgraph hostA["主机 A"]
-    sessionA1["Claude Code<br/>会话"]
-    sessionA2["Claude Code<br/>会话"]
+    sessionA1["Claude Code 或 Codex<br/>会话"]
+    sessionA2["Claude Code 或 Codex<br/>会话"]
     brokerA["Broker"]
     sessionA1 --- brokerA
     sessionA2 --- brokerA
   end
   subgraph hostB["主机 B"]
     brokerB["Broker"]
-    sessionB1["Claude Code<br/>会话"]
-    sessionB2["Claude Code<br/>会话"]
+    sessionB1["Claude Code 或 Codex<br/>会话"]
+    sessionB2["Claude Code 或 Codex<br/>会话"]
     brokerB --- sessionB1
     brokerB --- sessionB2
   end
@@ -39,7 +39,7 @@ flowchart LR
 
 peers 运行在 macOS 与 Linux 上，支持 amd64 和 arm64。不支持原生 Windows。
 
-需要 Claude Code v2.1.224 或更高版本。peers 怎样依赖 Claude Code，见[已知限制]({{< relref "limitations.md" >}})。
+需要 Claude Code v2.1.224 或更高版本；使用 Codex 会话时还需要 Codex CLI 0.175.0 或更高版本。peers 怎样依赖各个 agent 程序，见[已知限制]({{< relref "limitations.md" >}})。
 
 ## 下一步
 

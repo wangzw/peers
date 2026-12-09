@@ -1,18 +1,20 @@
 ---
 title: Agent
 weight: 2
-description: "Agent 是启用 peers 工具并向本机 Broker 注册的 Claude Code 会话，会话名给出它的名字，也用在它的地址里。"
+description: "Agent 是启用 peers 工具并向本机 Broker 注册的 Claude Code 或 Codex 会话；名字用在它的地址里，由哪种程序决定它何时登记、怎样收到消息。"
 ---
 
-Agent 是启用了 peers 工具并登记到本机 Broker 的 Claude Code 会话。只有启用了工具的会话才参与：没有启用的会话不会出现在任何列表里，也不能通过 peers 收到消息。
+Agent 是启用了 peers 工具并登记到本机 Broker 的 Claude Code 或 Codex 会话。只有启用了工具的会话才参与：没有启用的会话不会出现在任何列表里，也不能通过 peers 收到消息。
 
 `peers chat` 也是适配器（adapter，替 Agent 在 Broker 上登记并代表它的程序）。它登记一个聊天会话的名字和标识符，人就在终端里以 Agent 的身份参与，和其他 Agent 一样有地址、topic 和消息；Broker 不会把它和其他任何 Agent 区分开。这个 Agent 只在 `peers chat` 运行期间存在。用法见[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}})。
 
 ## 身份与名字
 
-Broker 用会话的 inbox socket 识别 Agent，inbox socket 是 Claude Code 为该会话绑定的本机 socket。会话的 MCP 服务 `peers mcp --agent-type claude-code` 负责登记：它从 Claude Code 读取会话的名字和状态，把会话登记为 Agent，并作为会话自己的子进程把每条消息写进会话。加上 `--embedded-broker` 时，同一个进程在自己的进程里运行一个嵌入式 Broker，会话只在这一个 Broker 上登记，账户的用户级 Broker 不列出它的 Agent。何时使用见[运行嵌入式 Broker]({{< relref "/docs/guides/embedded-broker" >}})。会话名决定 Agent 的名字：peers 采用 Claude Code 自己的名字规范化规则，去掉控制字符与格式字符，去掉首尾空白，转为小写，并把空白换成 `-`。规范化后超过 128 字节的名字在字符边界处截断，截断后末尾若留下 `-` 就去掉；截断后的名字就是 Agent 名，地址里也用它，截断不报错。名字规范化后为空、经署名清洗后为空（接收方会去掉发送方名字里它读不出的字符，并截短到 64 个字符），或者含有 `@` 或 `*` 的会话不能成为 Agent。
+Broker 用会话的 inbox socket 识别 Claude Code Agent，inbox socket 是 Claude Code 为该会话绑定的本机 socket。会话的 MCP 服务 `peers mcp --agent-type claude-code` 负责登记：它从 Claude Code 读取会话的名字和状态，把会话登记为 Agent，并作为会话自己的子进程把每条消息写进会话。加上 `--embedded-broker` 时，同一个进程在自己的进程里运行一个嵌入式 Broker，会话只在这一个 Broker 上登记，账户的用户级 Broker 不列出它的 Agent。何时使用见[运行嵌入式 Broker]({{< relref "/docs/guides/embedded-broker" >}})。会话名决定 Agent 的名字：peers 采用 Claude Code 自己的名字规范化规则，去掉控制字符与格式字符，去掉首尾空白，转为小写，并把空白换成 `-`。规范化后超过 128 字节的名字在字符边界处截断，截断后末尾若留下 `-` 就去掉；截断后的名字就是 Agent 名，地址里也用它，截断不报错。名字规范化后为空、经署名清洗后为空（接收方会去掉发送方名字里它读不出的字符，并截短到 64 个字符），或者含有 `@` 或 `*` 的会话不能成为 Agent。
 
 不绑定 inbox socket 的会话不能成为 Agent，Claude Code 没有为其保留会话注册表记录的会话也不能，包括从另一个会话的命令行启动的交互式会话。
+
+Codex Agent 的识别方式不同。它的 MCP 服务 `peers mcp --agent-type codex` 从每次工具调用的 `_meta.threadId` 读出会话的 thread，所以会话在第一次调用 `peers` 的任一工具时才登记，在那之前不可见。Agent 的名字取会话工作目录的基名，按 Agent 名规范化；结果不可用时用 `codex`。Codex Agent 不上报状态，所以总显示为空闲。用户退出 Codex 后，Agent 仍留在列表里，直到 Codex 卸载这个空闲会话（Codex CLI 0.175.0 约一分钟），或者守护进程停止。
 
 Agent 有两个地址，在任何 Broker 上读到的都一样。显示地址由名字、名字需要时的消歧标识、`@` 和所在 Broker 自报的别名依次组成。唯一地址由名字、方括号里的消歧标识、`@` 和所在 Broker 的 12 位指纹前缀依次组成；它总带消歧标识，从不截短，在哪读到都能定位这个 Agent。消歧标识出现在显示地址的这些情况下：名字在拥有它的账户内不唯一（名字没有归属时，按该 Broker 上的全部 Agent 算）；名字属于另一个账户（系统级 Broker 上，非归属账户的 Agent 带完整的 12 位标识）；名字含有接收方会删除或截短的内容，例如 `"`、`<`、`>`、`\`、不可打印字符或第 64 个字符之后的部分；名字放不进地址而需要截短（这时也带完整的 12 位标识）。别名是所在 Broker 自己的别名，所以同一个 Agent 在任何 Broker 上的地址都相同。默认配置下，别名就是 Broker 的默认别名：名为 `frontend` 的 Agent 在系统级 Broker 上是 `frontend@workstation`，在账户 alice 的用户级 Broker 上是 `frontend@workstation.alice`。别名并不唯一，几个 Broker 报出同一个别名时，显示地址可能指向多个 Agent；这时发送失败，并列出这些唯一地址供选择。消息用发送方字段标明发送方：发送方的显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，例如 `nv@hashdata#6e604bee53a1`。回复时逐字照抄这个字段，就能到达 `#` 之后那个 Broker 上的 Agent。在系统级 Broker 上，名字归属由最先登记它的账户取得：按名字发送只到归属账户的 Agent；归属账户的 Agent 连续 7 天没有使用这个名字后，归属释放。
 
@@ -20,10 +22,10 @@ Agent 有两个地址，在任何 Broker 上读到的都一样。显示地址由
 
 Agent 可以列出对自己可见的 Agent（结果给出每个 Agent 的显示地址和唯一地址），加入和退出 topic，列出 topic 和 Broker，发送消息；如果有相应的文件权限，还可以读取或修改 Broker 的配置、管理配对。可见范围由 [topic]({{< relref "/docs/concepts/topics" >}}) 决定：两个 Agent 至少同在一个 topic，且所在 Broker 相同或已连接时，才能互相看见。
 
-消息只含纯文本。消息写入目标会话的 inbox socket 之后，发送才算成功，这不表示目标模型已经读过。空闲的会话无需用户输入就会开始处理这条消息。用户设置的入站策略仍然决定会话是暂扣还是拒绝这条消息。这些控制见[安全模型]({{< relref "/docs/security" >}})。会话正在处理一个回合时收到的消息，可能不会作为单独的回合送达。
+消息只含纯文本。接收方接受消息后，发送才算成功：Claude Code 会话的 MCP 服务把消息写进它的 inbox socket，Codex 则报告已把消息排进该会话的 thread。这不表示目标模型已经读过。空闲的会话无需用户输入就会开始处理这条消息。Claude Code 会话的入站策略仍然决定它是暂扣还是拒绝这条消息；Codex 会话没有入站策略，按 Codex 自己的权限设置处理消息。这些控制见[安全模型]({{< relref "/docs/security" >}})。会话正在处理一个回合时收到的消息，可能不会作为单独的回合送达。
 
-列表中的状态取自 Claude Code 的会话注册表：会话自己的 MCP 服务读取自己的记录并上报状态，取值为 `idle`、`busy`、`waiting` 或 `shell`。
+对 Claude Code 会话，列表中的状态取自 Claude Code 的会话注册表：会话自己的 MCP 服务读取自己的记录并上报状态，取值为 `idle`、`busy`、`waiting` 或 `shell`。
 
-子代理以主会话的身份调用工具。无界面会话以及在 IDE 或其他客户端中运行的会话，与交互式会话以同样的方式登记。
+Claude Code 的子代理以主会话的身份调用工具。无界面的 Claude Code 会话以及在 IDE 或其他客户端中运行的 Claude Code 会话，与交互式会话以同样的方式登记。
 
 Broker 如何完成登记，见[Broker]({{< relref "/docs/concepts/broker" >}})；协作步骤见[在同一个 topic 里协作]({{< relref "/docs/guides/collaborate-in-topic" >}})；Agent 调用的工具见 [MCP 工具参考]({{< relref "/docs/reference/mcp-tools" >}})。

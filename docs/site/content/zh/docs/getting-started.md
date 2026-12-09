@@ -5,11 +5,11 @@ weight: 2
 description: "安装 peers、注册 MCP 服务，并在同一主机或两台已配对主机上的会话之间发出第一条消息。"
 ---
 
-peers 让运行在不同主机上的 Claude Code 会话互相连接。会话通过 MCP 工具登记到本机的一个 Broker；两个 Broker 凭配对密钥完成配对后，处在同一个 topic 里的会话就能互发消息。
+peers 让运行在不同主机上的 Claude Code 和 Codex 会话互相连接。会话通过 MCP 工具登记到本机的一个 Broker；两个 Broker 凭配对密钥完成配对后，处在同一个 topic 里的会话就能互发消息。
 
 ## 开始之前
 
-peers 运行在 macOS 与 Linux 上，支持 amd64 和 arm64；不支持原生 Windows。需要 Claude Code v2.1.224 或更高版本。
+peers 运行在 macOS 与 Linux 上，支持 amd64 和 arm64；不支持原生 Windows。需要 Claude Code v2.1.224 或更高版本；使用 Codex 会话时还需要 Codex CLI 0.175.0 或更高版本。
 
 ## 安装
 
@@ -17,7 +17,7 @@ peers 运行在 macOS 与 Linux 上，支持 amd64 和 arm64；不支持原生 W
 curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh | sh
 ```
 
-重开已经打开的 Claude Code 会话，再用 `claude mcp get peer` 检查注册结果。主机没有服务管理器时，这条命令不安装服务，并打印启动 Broker 的命令 `peers service run`。[安装 peers]({{< relref "guides/install.md" >}})介绍系统级安装、没有服务管理器的主机以及其他安装方式。
+重开已经打开的 Claude Code 或 Codex 会话，再用 `claude mcp get peer` 检查注册结果，Codex 会话用 `codex mcp get peer` 检查。安装为 Claude Code 注册 MCP 服务；在 Codex CLI 里注册的命令见[在 Codex 里使用 `peers`]({{< relref "guides/codex.md" >}})。主机没有服务管理器时，这条命令不安装服务，并打印启动 Broker 的命令 `peers service run`。[安装 peers]({{< relref "guides/install.md" >}})介绍系统级安装、没有服务管理器的主机以及其他安装方式。
 
 ## 谁能和谁通信
 
@@ -35,7 +35,7 @@ peers 的工具由模型调用，用自然语言提出要求即可；它们不�
 
 在同一个项目目录里打开两个会话，都启用 peers 工具，两个会话就在同一个默认 topic 里。不是这样时，按[谁能和谁通信](#谁能和谁通信)里的办法，在两边加入同一个 topic。
 
-在一个会话里说“列出 Agent。”（模型会调用 `list_agents`）。结果会给出每个 Agent 的显示地址 `address` 和唯一地址 `unique_address`；你自己的是 `self_address` 和 `self_unique_address`。显示地址形如 `name@alias`，例如 `frontend@workstation.alice`，系统级 Broker 上是 `frontend@workstation`；唯一地址形如 `name [ref]@fingerprint`，总能路由。再说“给 `<name>` 发送 hello。”，其中 `<name>` 是对方会话的 Claude Code 会话名，例如 `frontend`：对方会话也出现在 Claude Code 内置的会话列表里，所以 `peers` 会让模型用 Claude Code 内置的会话工具发送这条消息，而不是 `send_message`。换成它的 Agent 地址，例如唯一地址，`peers` 会让模型用 `send_message` 发送；两种方式都能把消息送到对方会话。
+在一个会话里说“列出 Agent。”（模型会调用 `list_agents`）。结果会给出每个 Agent 的显示地址 `address` 和唯一地址 `unique_address`；你自己的是 `self_address` 和 `self_unique_address`。显示地址形如 `name@alias`，例如 `frontend@workstation.alice`，系统级 Broker 上是 `frontend@workstation`；唯一地址形如 `name [ref]@fingerprint`，总能路由。再说“给 `<name>` 发送 hello。”，其中 `<name>` 是对方会话的 Claude Code 会话名，例如 `frontend`：对方会话也出现在 Claude Code 内置的会话列表里，所以 `peers` 会让模型用 Claude Code 内置的会话工具发送这条消息，而不是 `send_message`。换成它的 Agent 地址，例如唯一地址，`peers` 会让模型用 `send_message` 发送；两种方式都能把消息送到对方会话。Codex 会话不在这个列表里，所以要用它的 Agent 地址发送，模型会调用 `send_message`。
 
 通过 peers 到达的消息把发送方字段写在信封的 `from-name` 属性里，不带 `from` 属性：发送方的显示地址、`#` 和发送方 Broker 的 12 位指纹前缀，例如 `nv@hashdata#6e604bee53a1`。接收方会话用 `send_message` 逐字照抄这个字段回复。空闲的接收会话无需用户输入就会开始处理。
 
@@ -48,7 +48,7 @@ peers 的工具由模型调用，用自然语言提出要求即可；它们不�
 3. 在另一台主机的会话里粘贴这段提示词并批准这次调用（模型会调用 `connect_broker`，地址与密钥取自提示词），或者运行提示词给出的 `peers broker connect` 命令。
 4. 结果显示接受方 Broker 的别名与指纹，以及链路是否已建立。配对只连通两台 Broker；两边的会话还要在同一个 topic 里才能互相看见，例如都开在同一仓库的克隆里（`origin` 规范化后相同），或者都加入了同名 topic。看不到对方时，先检查这一点，见[谁能和谁通信](#谁能和谁通信)。
 
-两边的会话能互相看见之后，用另一台主机的 Agent 地址说“给 `<address>` 发送 hello。”（模型会调用 `send_message`）。`list_agents` 给出的 `unique_address` 总能路由，照抄对方消息里的发送方字段也可以。消息写入接收方会话的 inbox socket 后，发送方会话报告成功。
+两边的会话能互相看见之后，用另一台主机的 Agent 地址说“给 `<address>` 发送 hello。”（模型会调用 `send_message`）。`list_agents` 给出的 `unique_address` 总能路由，照抄对方消息里的发送方字段也可以。接收方接受了消息后，发送方会话报告成功：Claude Code 会话的 MCP 服务把消息写进它的 inbox socket，Codex 则报告已把消息排进该会话的 thread。
 
 `create_pairing_key`、`connect_broker` 等管理工具以及对应的终端命令，要求对已安装 Broker 的配置文件有写权限。你自己的用户级 Broker 的配置文件属于你的账户；系统级 Broker 上，谁拥有这个权限见[管理组]({{< relref "guides/management-permissions.md" >}}#管理组)。
 

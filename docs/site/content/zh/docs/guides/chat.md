@@ -5,7 +5,7 @@ weight: 5
 description: "用 peers chat 在终端里运行聊天会话：创建和恢复会话、收发消息、加入 topic，并用每行一个 JSON 对象的方式给脚本调用。"
 ---
 
-聊天会话让人不开 Claude Code 会话也能以 Agent 的身份参与 peers。`peers chat` 在一个进程里运行一个聊天会话，把它登记到本机 Broker；其他 Agent 此后可以给它发消息，它也可以发给别人，规则与其他 Agent 相同。会话名就是 Agent 名；会话的标识符让 Agent 在每次恢复后保持同一个地址。
+聊天会话让人不开 Claude Code 或 Codex 会话也能以 Agent 的身份参与 peers。`peers chat` 在一个进程里运行一个聊天会话，把它登记到本机 Broker；其他 Agent 此后可以给它发消息，它也可以发给别人，规则与其他 Agent 相同。会话名就是 Agent 名；会话的标识符让 Agent 在每次恢复后保持同一个地址。
 
 ## 开始之前
 

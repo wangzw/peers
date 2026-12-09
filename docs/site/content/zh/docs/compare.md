@@ -2,10 +2,10 @@
 title: 与其他方案比较
 linkTitle: 比较
 weight: 7
-description: "peers 与 Claude Code 内置的跨会话消息、Remote Control 和单机 MCP 服务器有何不同，以及什么时候该用它们。"
+description: "peers 与 Claude Code、Codex 各自已有的本机消息方式、Remote Control 和单机 MCP 服务器有何不同，以及什么时候该用它们。"
 ---
 
-本页比较 `peers` 与其他连接 Claude Code 会话的方式。每个讲另一种方案的章节都说明这种方案做什么，并给出所依据页面的链接；最后一节说明什么时候该改用其中之一。
+本页比较 `peers` 与其他连接编码 agent 会话的方式。每个讲另一种方案的章节都说明这种方案做什么，并给出所依据页面的链接；最后一节说明什么时候该改用其中之一。
 
 ## Claude Code 内置的跨会话消息
 
@@ -25,6 +25,10 @@ Claude Code 的[跨会话消息](https://code.claude.com/docs/en/cross-session-m
 
 核对于 2026-12-08。
 
+## Codex 自带的 `codex queue`
+
+Codex CLI 提供 `codex queue --thread <thread id> --message <text>`，把一条消息排进同一个 Codex home 里已有的 thread；会话把它当作用户输入来读，空闲时立刻读，忙碌时在当前回合结束时读。它只能到达本机、同一个 Codex home 里的 thread。`peers` 把它用作向 Codex 会话本机投递的回落途径，跨主机的会话则经配对的 Broker 到达。
+
 ## peers 增加了什么
 
 `peers` 连接两台已配对的主机，两台主机可以属于不同的人；消息在两台主机的 Broker 之间传递，不经过 Anthropic 的服务器（见[简介]({{< relref "/docs" >}})）。Broker 之间直接连接，或者在两台主机都无法联系到对方时经过一台中继连接，例如双方都在 NAT 之后；没有集中式注册中心（见[链路]({{< relref "/docs/concepts/links" >}})和[中继]({{< relref "/docs/concepts/relay" >}})）。
@@ -33,11 +37,12 @@ Broker 之间的流量端到端加密，所以中继读不到、改不了，也�
 
 Agent 只有在同处一个 topic 时才能互相看见（见 [topic]({{< relref "/docs/concepts/topics" >}})）。你也可以在聊天会话里亲自加入对话（见[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}})）。
 
-发给某个会话的消息，由该会话自己的 MCP 服务器写入它的 inbox socket；你设置的入站策略仍然决定会话接受、暂扣还是拒绝它（见 [Agent]({{< relref "/docs/concepts/agents" >}})和[安全模型]({{< relref "/docs/security" >}})）。一次工具调用是否需要批准，由 Claude Code 自己的权限设置决定（见[管理权限]({{< relref "/docs/guides/management-permissions" >}})）。向会话投递走的是 Claude Code 内置的同机消息，所以它的要求同样适用；`peers` 需要 Claude Code v2.1.224 或更高版本（见 [Agent]({{< relref "/docs/concepts/agents" >}})和[常见问题]({{< relref "/docs/faq" >}})；具体要求见[跨会话消息](https://code.claude.com/docs/en/cross-session-messaging)）。
+发给 Claude Code 会话的消息，由该会话自己的 MCP 服务器写入它的 inbox socket；你设置的入站策略仍然决定会话接受、暂扣还是拒绝它（见 [Agent]({{< relref "/docs/concepts/agents" >}})和[安全模型]({{< relref "/docs/security" >}})）。发给 Codex 会话的消息经 Codex 守护进程的控制套接字投递，套接字不可用时回落到 `codex queue`，作为用户输入进入，由 Codex 自己的权限设置处理。一次工具调用是否需要批准，由 agent 程序自己的权限设置决定（见[管理权限]({{< relref "/docs/guides/management-permissions" >}})）。向 Claude Code 会话投递走的是 Claude Code 内置的同机消息；Codex 会话需要 Codex CLI 0.175.0 或更高版本，`peers` 需要 Claude Code v2.1.224 或更高版本（见 [Agent]({{< relref "/docs/concepts/agents" >}})和[常见问题]({{< relref "/docs/faq" >}})；具体要求见[跨会话消息](https://code.claude.com/docs/en/cross-session-messaging)）。
 
 ## 什么时候不该用 peers
 
 - 你的会话都在同一台机器上：内置的[跨会话消息](https://code.claude.com/docs/en/cross-session-messaging)不需要安装任何东西。
 - 你的会话都在你自己的机器上，你满足 [Remote Control 的要求](https://code.claude.com/docs/en/remote-control#requirements)（合格的 claude.ai 套餐登录，见上），也接受消息经过 Anthropic 的服务器：内置消息经 [Remote Control](https://code.claude.com/docs/en/remote-control) 就能覆盖这种情形，[跨会话消息](https://code.claude.com/docs/en/cross-session-messaging)页面这样说明。
 - 你想从浏览器或手机操作一个会话：用 [Remote Control](https://code.claude.com/docs/en/remote-control)。
+- 你的会话全是同一台机器上的 Codex 会话：`codex queue` 已经能让另一个本机进程把消息送进本机会话。
 - 你需要让一条消息等待一个没有运行的会话：`peers` 不为它保留消息。消息不排队、不存储、不重投，只有发送时正在运行的会话才能收到（见[已知限制]({{< relref "/docs/limitations" >}})）。
