@@ -107,7 +107,7 @@ Each entry in the list MUST give the agent's display address, its unique address
 
 - **Acceptance**: The caller and some agent share topics `t1` and `t2`; the entry gives that agent's display address and unique address, both correct, and the shared topics are exactly `t1` and `t2`.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-009 shared topics`; `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-009 and 011 the hosting Broker's fingerprint`
+- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-009 shared topics`; `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging009And011_HostingBrokerFingerprint`
 
 ### REQ-agent-messaging-010
 
@@ -123,7 +123,7 @@ The list result MUST contain the caller's own display address and unique address
 
 - **Acceptance**: Any agent calling the list produces a result with a display address and a unique address marked as the caller itself; the name part of each equals the normalized session name, and the unique address ends with `@` and the first 12 digits of this Broker's fingerprint.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-011 self entry`; `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-009 and 011 the hosting Broker's fingerprint`
+- **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-011 self entry`; `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging009And011_HostingBrokerFingerprint`
 
 ### REQ-agent-messaging-012
 
@@ -211,7 +211,7 @@ The sender field of a message the target session sees MUST be made up in order o
 
 - **Acceptance**: A's Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`. A message sent by the only agent named `api-worker` on A shows the sender in the target session on B as `api-worker@hostA#1a2b3c4d5e6f`; the same message sent to an agent on A shows the same sender. C, another peer of B, also has the alias `hostA`: the sender fields of messages from A's and C's agents differ in the part after `#`.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-022 signature from receiver view`; `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-022 the sender field carries A's fingerprint`
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-022 signature from receiver view`; `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging022_SenderFieldCarriesFingerprint`
 
 ### REQ-agent-messaging-023
 
@@ -779,7 +779,7 @@ An agent's unique address MUST be made up in order of these parts: the agent's w
 
 - **Acceptance**: B's fingerprint begins `6e604bee53a1`, and the only agent named `api-worker` on B has the disambiguator `d4e5f6`: the unique address A, C and B list for it is `api-worker [d4e5f6]@6e604bee53a1`, and its last 12 digits equal the start of the fingerprint A's `list_brokers` shows for B. An agent on A is listed on A with A's own fingerprint prefix. An agent with a 70-character name is listed with all 70 characters in its unique address. A send to each of these unique addresses reaches that agent.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-093 unique_address always routes`
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging093_UniqueAddressAlwaysRoutes`
 
 ### REQ-agent-messaging-094
 
@@ -787,7 +787,7 @@ When the part of a target address after its last `@` is 8 to 64 lowercase hexade
 
 - **Acceptance**: A is paired with B, whose fingerprint begins `6e604bee53a1`. From A, sends to `api-worker@6e604bee`, `api-worker@6e604bee53a1` and `api-worker@` followed by all 64 digits of B's fingerprint each reach B's only `api-worker`. A send to `api-worker@6e604be` (7 digits) fails as not found unless a Broker has that alias. A holds the card of D, which is not its peer: a send naming D's fingerprint prefix fails as not found. A send naming A's own prefix reaches A's local agent of that name.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-094 a prefix names a Broker`
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging094_PrefixNamesABroker`
 
 ### REQ-agent-messaging-095
 
@@ -795,7 +795,7 @@ When the Broker part of a target address is a fingerprint prefix that begins the
 
 - **Acceptance**: A is paired with B and C, whose fingerprints share their first 8 digits `6e604bee` and differ in the ninth. A send from A to `api-worker@6e604bee` fails with an error that states the ambiguity and lists B's and C's aliases and fingerprints, and neither B's nor C's `api-worker` receives it; a send with B's 12-digit prefix reaches B's agent. The same holds for `api-worker@hostB#6e604bee`.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-095 an ambiguous fingerprint prefix`
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging095_AmbiguousFingerprintPrefix`
 
 ### REQ-agent-messaging-096
 
@@ -803,7 +803,7 @@ When the Broker part of a target address contains no `#` and is the alias of one
 
 - **Acceptance**: A is paired with B and C, both with the alias `hostB`. Only B has an `api-worker` visible to A's sender: a send to `api-worker@hostB` reaches it. C then gets a visible `api-worker`: the same send fails with an error listing `api-worker [<ref>]@<B's prefix>` and `api-worker [<ref>]@<C's prefix>`, and neither receives it; a send to either listed unique address reaches that agent only.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-096 a display address over a shared alias`
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging096_DisplayAddressOverSharedAlias`
 
 ### REQ-agent-messaging-097
 
@@ -811,7 +811,7 @@ When the part of a target address after its last `@` contains `#`, the system MU
 
 - **Acceptance**: B's fingerprint begins `6e604bee53a1` and C's alias is `hostB`. From A, a send to `api-worker@hostB#6e604bee53a1` reaches B's `api-worker`, and so does `api-worker@anything#6e604bee53a1`; C's `api-worker` receives neither. A send to `api-worker@hostB#hostB` fails as not found and no agent receives it.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-097 the Broker is read after #`
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging097_BrokerReadAfterHash`
 
 ### REQ-agent-messaging-098
 
@@ -827,7 +827,7 @@ Filtering `list_agents` by Broker MUST accept the alias of this Broker or a peer
 
 - **Acceptance**: A is paired with B and C, both with the alias `hostB`. On A, the filter `hostB` returns the visible agents of B and of C; the filter with B's 12-digit prefix returns only B's; the filter with A's own prefix returns only A's local agents; a prefix that begins both B's and C's fingerprints returns an error listing both. D, another peer of A, reports the alias that is B's 12-digit prefix: the filter with that value returns the agents of B and D.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-099 list_agents broker filter`
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging099_ListAgentsBrokerFilter`
 
 ### REQ-agent-messaging-100
 
@@ -835,7 +835,7 @@ A Broker MUST exchange messages in both directions with a peer that speaks the s
 
 - **Acceptance**: B runs the release tagged `v0.6.3`, which has these properties, and A the Broker under test; pair them once with A initiating and once with B initiating. An agent on A sends to an agent on B by its display address and by its unique address: both reach it, and the receiving session's verbatim reply reaches A's agent. An agent on B sends to an agent on A: it reaches it with a sender field ending in `#` and B's 12-digit fingerprint prefix, and the verbatim reply reaches B's agent.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-100 interoperation with 0.6.3`; `test/e2e/release_image_test.go` `TestReleaseImageV063NodeStarts`
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging100_InteroperationWith063`; `test/e2e/release_image_test.go` `TestReleaseImageV063NodeStarts`
 
 ### REQ-agent-messaging-101
 
@@ -843,7 +843,7 @@ When the Broker part of a target address contains no `#` and is the alias of one
 
 - **Acceptance**: A is paired with B, whose alias is `cafe1234ab56`, and C, whose fingerprint begins `cafe1234ab56`; only C has an agent `api-worker`. A send from A to `api-worker@cafe1234ab56` fails with an error listing B's and C's aliases and fingerprints, and C's agent does not receive it; a send to `api-worker@x#cafe1234ab56` and one with C's first 13 digits each reach C's agent.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/agent_addresses_test.go` `TestAgentAddresses/REQ-agent-messaging-101 an alias that is another peer's prefix`
+- **E2E test**: `test/e2e/agent_addresses_test.go` `TestREQAgentMessaging101_AliasThatIsAnotherPeersPrefix`
 
 ### REQ-agent-messaging-102
 

@@ -1,5 +1,6 @@
 // Command generate writes two Ed25519 Broker identities whose fingerprints share
-// their first eight hex digits, the fixture TestAgentAddresses uses for the
+// their first eight hex digits, the fixture
+// TestREQAgentMessaging095_AmbiguousFingerprintPrefix uses for the
 // ambiguous-prefix requirement. It searches by the birthday bound, about 2^16
 // keys.
 package main

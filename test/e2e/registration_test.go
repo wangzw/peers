@@ -246,7 +246,8 @@ func TestLocalRegistration(t *testing.T) {
 			t.Fatalf("shared topics after filtering are %v, want %v", entry.SharedTopics, want)
 		}
 		// The independent check that the fingerprint is the hosting Broker's
-		// lives in TestAgentAddresses, where a peer's list_brokers names it.
+		// lives in TestREQAgentMessaging009And011_HostingBrokerFingerprint, where a
+		// peer's list_brokers names it.
 		name, ref, _, ok := uniqueAddressParts(entry.UniqueAddress)
 		if !ok || name != "b" || ref == "" {
 			t.Fatalf("b's unique address is %q, want b [<ref>]@<12 hex>", entry.UniqueAddress)
