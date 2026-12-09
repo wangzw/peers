@@ -1083,7 +1083,9 @@ func hasSubcommand(args []string, subcommand string) bool {
 }
 
 // hasBrokerRun reports whether args is a Broker process started through the
-// peers-broker program name.
+// peers-broker program name. It does not recognise a Broker of a release before
+// 0.11, which runs the old `peers service run`; a caller that inspects such a
+// release matches its words itself.
 func hasBrokerRun(args []string) bool {
 	return len(args) >= 2 && filepath.Base(args[0]) == progname.Broker && args[1] == "run"
 }
@@ -2238,15 +2240,25 @@ func (a *Agent) ConnectProxyConnects(id string) ([]ConnectRecord, error) {
 
 // Exec runs a one-off command as the node account.
 func (a *Agent) Exec(argv []string, env map[string]string, timeout time.Duration) (AgentExecResult, error) {
+	return a.execWithProgram(argv, "", env, timeout)
+}
+
+// ExecProgram is Exec with the command's argv[0] replaced by program, so the
+// binary at argv[0] runs under a program name.
+func (a *Agent) ExecProgram(argv []string, program string, env map[string]string, timeout time.Duration) (AgentExecResult, error) {
+	return a.execWithProgram(argv, program, env, timeout)
+}
+
+func (a *Agent) execWithProgram(argv []string, program string, env map[string]string, timeout time.Duration) (AgentExecResult, error) {
 	var result AgentExecResult
-	err := Guard(func() { result = a.exec(argv, env, timeout) })
+	err := Guard(func() { result = a.exec(argv, program, env, timeout) })
 	if err != nil {
 		return AgentExecResult{}, err
 	}
 	return result, nil
 }
 
-func (a *Agent) exec(argv []string, env map[string]string, timeout time.Duration) AgentExecResult {
+func (a *Agent) exec(argv []string, program string, env map[string]string, timeout time.Duration) AgentExecResult {
 	if len(argv) == 0 {
 		a.tb.Fatalf("node: exec needs a command")
 	}
@@ -2256,7 +2268,12 @@ func (a *Agent) exec(argv []string, env map[string]string, timeout time.Duration
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	var cmd *exec.Cmd
+	if program != "" {
+		cmd = progname.Command(ctx, argv[0], program, argv[1:]...)
+	} else {
+		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
+	}
 	cmd.Dir = a.env.Home
 	cmd.Env = a.env.Build(env)
 	var stdout, stderr strings.Builder

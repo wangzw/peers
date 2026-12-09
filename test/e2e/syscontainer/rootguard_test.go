@@ -30,6 +30,11 @@ import (
 type guardAccountArgs struct {
 	account int
 	program int
+	// programIsArg marks a call whose program-position word is the first
+	// argument to the client binary, not the executable. syscontainer.RunAs
+	// runs the client as peers, so a peers-broker or peers-relay word there is
+	// an argument to peers (an unknown command), not a service the run starts.
+	programIsArg bool
 }
 
 // rootGuardAccountArgs maps a call that runs a process as an account to the
@@ -38,7 +43,9 @@ type guardAccountArgs struct {
 // that package; a same-named function elsewhere is not such a call.
 var rootGuardAccountArgs = map[string]guardAccountArgs{
 	"syscontainer.Command":             {account: 0, program: 2},
-	"syscontainer.RunAs":               {account: 1, program: 3},
+	"syscontainer.CommandProgram":      {account: 0, program: 3},
+	"syscontainer.RunAs":               {account: 1, program: 3, programIsArg: true},
+	"syscontainer.RunAsProgram":        {account: 1, program: 3},
 	"syscontainer.NewSession":          {account: 1, program: -1},
 	"syscontainer.StartUserBroker":     {account: 1, program: 2},
 	"syscontainer.StartUserBrokerPath": {account: 2, program: 4},
@@ -135,6 +142,14 @@ import (
 			body: `func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd)
 	syscontainer.RunAs(t, "root", nil, "--help")
+}`,
+			want: `runs a process as "root"`,
+		},
+		{
+			name: "user run starting peers-broker as root",
+			body: `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd)
+	syscontainer.RunAsProgram(t, "root", nil, "peers-broker", "run")
 }`,
 			want: `runs a process as "root"`,
 		},
@@ -533,7 +548,7 @@ func TestUser(t *testing.T) {
 
 func TestPrintedSudo(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd)
-	out := "run this with sudo peers service status"
+	out := "run this with sudo peers-broker status"
 	if !strings.Contains(out, "sudo peers") {
 		t.Fatalf("printed output %q does not carry the sudo hint", out)
 	}
@@ -544,14 +559,14 @@ func TestPrintedSudo(t *testing.T) {
 
 func TestRoot(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
-	syscontainer.RunAs(t, "root", nil, "service", "install")
+	syscontainer.RunAsProgram(t, "root", nil, "peers-broker", "install")
 	syscontainer.NewSession(t, "other", "s")
 }
 
 // runIn forwards its options to the run, as remoteInstallRunInContainer does.
 func runIn(t *testing.T, opts ...syscontainer.RunOption) {
 	syscontainer.Run(t, syscontainer.Systemd, opts...)
-	runCommandAs(t, "root", "service", "install")
+	runCommandAs(t, "root", "peers-broker", "install")
 }
 
 func TestForwarded(t *testing.T) {
@@ -570,7 +585,7 @@ func TestRootRole(t *testing.T) {
 	syscontainer.RunAccountPair(t, syscontainer.Plain, opts,
 		syscontainer.RoleOptions(syscontainer.RoleA, syscontainer.AsRoot("REQ-broker-config-118")),
 		syscontainer.RoleOptions(syscontainer.RoleB, syscontainer.AsUser("peer")))
-	runCommandAs(t, "root", "service", "install")
+	runCommandAs(t, "root", "peers-broker", "install")
 }
 
 func TestHostname(t *testing.T) {
@@ -607,11 +622,23 @@ import (
 }`},
 		{"service-install", `func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
-	syscontainer.RunAs(t, "root", nil, "service", "install")
+	syscontainer.RunAsProgram(t, "root", nil, "peers-broker", "install")
 }`},
 		{"service-run-relay", `func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
-	syscontainer.RunAs(t, "root", nil, "service", "run", "--relay")
+	syscontainer.RunAsProgram(t, "root", nil, "peers-relay", "run")
+}`},
+		{"service-run-broker", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAsProgram(t, "root", nil, "peers-broker", "run")
+}`},
+		{"peers-relay-install", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAsProgram(t, "root", nil, "peers-relay", "install")
+}`},
+		{"relay-config-set", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.Command("root", nil, "/usr/local/bin/peers-relay", "config", "set", "relay.max_connections", "2048")
 }`},
 		{"update", `func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
@@ -625,21 +652,21 @@ import (
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 	syscontainer.RunAs(t, "root", nil, "sh", "install.sh")
 }`},
-		{"bound-helper", `func runAs(t *testing.T, account string, verbs ...string) {
-	syscontainer.RunAs(t, account, nil, verbs...)
+		{"bound-helper", `func runAs(t *testing.T, account string, prog string, verbs ...string) {
+	syscontainer.RunAsProgram(t, account, nil, prog, verbs...)
 }
 
 func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
-	runAs(t, "root", "service", "install")
+	runAs(t, "root", "peers-broker", "install")
 }`},
-		{"variadic-helper", `func installService(t *testing.T, verbs ...string) {
-	syscontainer.RunAs(t, "root", nil, verbs...)
+		{"variadic-helper", `func installService(t *testing.T, prog string, verbs ...string) {
+	syscontainer.RunAsProgram(t, "root", nil, prog, verbs...)
 }
 
 func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
-	installService(t, "service", "install")
+	installService(t, "peers-broker", "install")
 }`},
 		{"diruser-install", `func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
@@ -682,7 +709,7 @@ func TestX(t *testing.T) {
 	runInstallScript(t, "sh", "install.sh")
 }`},
 		{"named-subtest", `func reqSystem(t *testing.T) {
-	syscontainer.RunAs(t, "root", nil, "service", "install")
+	syscontainer.RunAsProgram(t, "root", nil, "peers-broker", "install")
 }
 
 func TestX(t *testing.T) {
@@ -710,7 +737,7 @@ func TestX(t *testing.T) {
 
 func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
-	startTraced(t, "root", []string{"service", "run"}, "/tmp/s")
+	startTraced(t, "root", []string{"peers-broker", "run"}, "/tmp/s")
 }`},
 		// A local whose address is taken, whose element is assigned, or whose
 		// element a copy fills can hold any value by the time it is used.
@@ -741,9 +768,21 @@ func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 	syscontainer.NewSession(t, "other", "s")
 }`},
+		{"stale-service-install", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "root", nil, "service", "install")
+}`},
+		{"peers-broker-as-client-arg", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.RunAs(t, "root", nil, "peers-broker", "run")
+}`},
 		{"service-status", `func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
 	syscontainer.RunAs(t, "root", nil, "service", "status")
+}`},
+		{"relay-config-get", `func TestX(t *testing.T) {
+	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
+	syscontainer.Command("root", nil, "/usr/local/bin/peers-relay", "config", "get", "relay.max_connections")
 }`},
 		{"version", `func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
@@ -751,7 +790,7 @@ func TestX(t *testing.T) {
 }`},
 		{"install-as-peer", `func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
-	syscontainer.RunAs(t, "peer", nil, "service", "install")
+	syscontainer.RunAs(t, "peer", nil, "peers-broker", "install")
 }`},
 		{"diruser-user-level", `func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
@@ -851,7 +890,7 @@ func TestX(t *testing.T) {
 
 func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
-	runAs(t, "root", "service", "install")
+	runAs(t, "root", "peers-broker", "install")
 }`},
 		{"diruser-range-user", `func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
@@ -936,7 +975,7 @@ func TestX(t *testing.T) {
 
 func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
-	runAs(t, "root", "service", "install")
+	runAs(t, "root", "peers-broker", "install")
 }`},
 		{"pointer-write-in-func-literal", `func TestX(t *testing.T) {
 	syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-118"))
@@ -1303,6 +1342,9 @@ type guardUse struct {
 	kind    string // "account", "rootonly", "sudo", "chown"
 	account string
 	verbs   []string
+	// programIsArg carries guardAccountArgs.programIsArg: verbs[0] is an
+	// argument to the client binary, not the executable.
+	programIsArg bool
 }
 
 func (g *guard) parse(files map[string][]byte) {
@@ -1549,7 +1591,7 @@ func rootBehaviourReached(uses []guardUse) bool {
 		case "account":
 			switch use.account {
 			case "root":
-				if rootServiceVerbs(use.verbs) {
+				if rootServiceVerbs(use.verbs, use.programIsArg) {
 					return true
 				}
 			case "diruser":
@@ -1563,20 +1605,32 @@ func rootBehaviourReached(uses []guardUse) bool {
 }
 
 // rootServiceVerbs reports whether a root command runs a service or an update
-// the requirement says runs as root. install.sh is a script path and matches by
-// base name; update and uninstall are exact command words, so an argument such
-// as /tmp/update is not a root command.
-func rootServiceVerbs(verbs []string) bool {
+// the requirement says runs as root. The service's program name, peers-broker
+// or peers-relay, is followed by the verb; install.sh is a script path and
+// matches by base name; update and uninstall are exact command words, so an
+// argument such as /tmp/update is not a root command. peers-relay config set
+// writes the system-level relay's configuration file as root (REQ-relay-116);
+// a config command that only reads reaches no root behaviour. A program name
+// that is only an argument to the client binary (programIsArg, as
+// syscontainer.RunAs passes it) names no service: peers has no peers-broker or
+// peers-relay command, so such a run reaches no root behaviour.
+func rootServiceVerbs(verbs []string, programIsArg bool) bool {
 	for i, verb := range verbs {
 		switch {
 		case verb == "uninstall" || verb == "update":
 			return true
 		case path.Base(verb) == "install.sh":
 			return true
-		case verb == "service" && i+1 < len(verbs):
-			switch verbs[i+1] {
-			case "install", "start", "stop", "restart", "remove", "run":
-				return true
+		case !programIsArg && (path.Base(verb) == "peers-broker" || path.Base(verb) == "peers-relay"):
+			if i+1 < len(verbs) {
+				switch verbs[i+1] {
+				case "install", "start", "stop", "restart", "remove", "run":
+					return true
+				case "config":
+					if path.Base(verb) == "peers-relay" && i+2 < len(verbs) && verbs[i+2] == "set" {
+						return true
+					}
+				}
 			}
 		}
 	}
@@ -1722,7 +1776,7 @@ func (g *guard) walkFunction(pkg *guardPackage, fn *ast.FuncDecl, file string, i
 					if positions.program >= 0 {
 						verbs = guardStringsFrom(fn, call.Args, positions.program, pkg, bindings)
 					}
-					*uses = append(*uses, guardUse{file: file, line: pos.Line, kind: "account", account: account, verbs: verbs})
+					*uses = append(*uses, guardUse{file: file, line: pos.Line, kind: "account", account: account, verbs: verbs, programIsArg: positions.programIsArg})
 				}
 			}
 			if rootGuardRootOnlyCalls[name] {

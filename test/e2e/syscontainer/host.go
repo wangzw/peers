@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -75,7 +76,7 @@ type ProcInfo struct {
 func PeersBinary() string { return peersBinary }
 
 // StartSystemBroker writes configYAML to the system configuration file when it
-// is non-empty, runs "peers service run" as root, and waits for
+// is non-empty, runs "peers-broker run" as root, and waits for
 // /run/peers/broker.sock. The process is terminated when the test ends.
 func StartSystemBroker(t *testing.T, configYAML string) *Proc {
 	t.Helper()
@@ -92,13 +93,12 @@ func StartSystemBrokerEnv(t *testing.T, configYAML string, env []string) *Proc {
 	if configYAML != "" {
 		writeSystemConfig(t, configYAML)
 	}
-	// REQ-broker-config-118: "peers service run" runs the system Broker as
-	// root.
-	cmd := Command("root", env, peersBinary, "service", "run")
+	// REQ-broker-config-118: "peers-broker run" runs the system Broker as root.
+	cmd := CommandProgram("root", env, peersBinary, progname.Broker, "run")
 	return startAndWait(t, cmd, systemSocketPath, "the system Broker")
 }
 
-// StartUserBroker runs "peers service run <args>" as account and waits
+// StartUserBroker runs "peers-broker run <args>" as account and waits
 // for that account's user socket. The process is terminated when the
 // test ends.
 func StartUserBroker(t *testing.T, account string, args ...string) *Proc {
@@ -119,7 +119,7 @@ func StartUserBrokerPath(t *testing.T, exe, account string, env []string, args .
 	// process exits. A start right after a kill is therefore a race the
 	// product wins by refusing; wait for the lock to be released instead.
 	waitAccountLockFree(t, account)
-	cmd := Command(account, env, exe, append([]string{"service", "run"}, args...)...)
+	cmd := CommandProgram(account, env, exe, progname.Broker, append([]string{"run"}, args...)...)
 	return startAndWait(t, cmd, socket, "the "+account+" user Broker")
 }
 
@@ -283,11 +283,28 @@ func RunAs(t *testing.T, account string, env []string, args ...string) Result {
 	return runCommand(t, account, env, peersBinary, args...)
 }
 
+// RunAsProgram is RunAs with the peers binary's argv[0] set to prog, so it runs
+// that program's command tree without a link.
+func RunAsProgram(t *testing.T, account string, env []string, prog string, args ...string) Result {
+	t.Helper()
+	return runCommandProgram(t, account, env, peersBinary, prog, args...)
+}
+
 // runCommand runs name as account and returns its output and exit code. A
 // process that cannot be started fails the test; a non-zero exit is returned.
 func runCommand(t *testing.T, account string, env []string, name string, args ...string) Result {
 	t.Helper()
+	return runCommandProgram(t, account, env, name, "", args...)
+}
+
+// runCommandProgram runs name as account with argv[0] set to prog when prog is
+// not empty.
+func runCommandProgram(t *testing.T, account string, env []string, name, prog string, args ...string) Result {
+	t.Helper()
 	cmd := Command(account, env, name, args...)
+	if prog != "" {
+		cmd.Args[0] = prog
+	}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -342,6 +359,14 @@ func Command(account string, env []string, name string, args ...string) *exec.Cm
 			},
 		}
 	}
+	return cmd
+}
+
+// CommandProgram is Command with the binary's argv[0] set to prog, so the
+// binary at name runs that program's command tree without a link.
+func CommandProgram(account string, env []string, name, prog string, args ...string) *exec.Cmd {
+	cmd := Command(account, env, name, args...)
+	cmd.Args[0] = prog
 	return cmd
 }
 

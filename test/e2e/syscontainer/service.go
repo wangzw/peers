@@ -6,6 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/internal/progname"
 )
 
 // StartSystemService installs and starts the system Broker through systemd.
@@ -28,9 +30,9 @@ func StartSystemService(t *testing.T, configYAML string) {
 
 	// REQ-broker-config-096: the system container's test process runs as root
 	// to install and run the system-level service.
-	install := RunAs(t, "root", nil, "service", "install")
+	install := RunAsProgram(t, "root", nil, progname.Broker, "install")
 	if install.ExitCode != 0 {
-		t.Fatalf("syscontainer: service install: exit %d\n%s\n%s",
+		t.Fatalf("syscontainer: peers-broker install: exit %d\n%s\n%s",
 			install.ExitCode, strings.TrimSpace(install.Stdout), strings.TrimSpace(install.Stderr))
 	}
 	WaitFor(t, "the system service socket "+systemSocketPath, func() bool {
