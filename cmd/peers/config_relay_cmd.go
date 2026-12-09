@@ -303,7 +303,7 @@ func relayListDocumentOf(target relayTarget, entries *config.RelayEntries, list 
 	doc := relayListDocument{
 		Format:  relayListFormatVersion,
 		Level:   target.level,
-		File:    target.path,
+		File:    target.relaysPath(),
 		Entries: make([]relayListEntryJSON, 0, len(list)),
 	}
 	for _, entry := range list {

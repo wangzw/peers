@@ -1372,6 +1372,32 @@ func TestConfigRelayListJSON(t *testing.T) {
 	}
 }
 
+// TestConfigRelayListJSONFileNamesRelaysFile checks that the document's file
+// member names relays.yaml, the relay entries file the entries came from, not
+// the configuration file beside it.
+func TestConfigRelayListJSONFileNamesRelaysFile(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdHome, nil)
+
+	if code := env.run("list", "--json"); code != exitOK {
+		t.Fatalf("list --json returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	var doc struct {
+		File string `json:"file"`
+	}
+	if err := json.Unmarshal(env.stdout.Bytes(), &doc); err != nil {
+		t.Fatalf("decode document: %v\n%s", err, env.stdout.String())
+	}
+	if doc.File != env.path {
+		t.Errorf("file = %q, want %q, the relay entries file", doc.File, env.path)
+	}
+	if got, want := filepath.Base(doc.File), "relays.yaml"; got != want {
+		t.Errorf("file basename = %q, want %q", got, want)
+	}
+	if configPath := filepath.Join(filepath.Dir(env.path), "config.yaml"); doc.File == configPath {
+		t.Errorf("file = %q, the configuration file, want relays.yaml", doc.File)
+	}
+}
+
 // TestConfigRelayListJSONDefaultPort checks that a relay on port 443 keeps its
 // port in the document, unlike the table's display form.
 func TestConfigRelayListJSONDefaultPort(t *testing.T) {
@@ -1453,7 +1479,7 @@ func TestConfigRelayListJSONFailures(t *testing.T) {
 
 	t.Run("unreadable file", func(t *testing.T) {
 		env := newRelayCmdEnv(t, relayCmdHome, nil)
-		env.app.deps.relayRead = func(string) (*config.RelayEntries, error) {
+		env.app.deps.relayRead = func(config.RelayFiles) (*config.RelayEntries, error) {
 			return nil, errors.New("cannot read the configuration file")
 		}
 
