@@ -30,6 +30,18 @@ func connectHintClient(t *testing.T, ts toolSet, source updateStatusSource, time
 
 func connectHintClientAt(t *testing.T, ts toolSet, source updateStatusSource, timeout time.Duration, now func() time.Time) *mcp.ClientSession {
 	t.Helper()
+	return connectHintClientFull(t, ts, source, timeout, now, nil)
+}
+
+// connectHintClientWithNotice connects a client whose server takes the receiver
+// notice from notice, the seam Run wires to the registration controller.
+func connectHintClientWithNotice(t *testing.T, ts toolSet, source updateStatusSource, timeout time.Duration, notice func(context.Context) (string, bool)) *mcp.ClientSession {
+	t.Helper()
+	return connectHintClientFull(t, ts, source, timeout, nil, notice)
+}
+
+func connectHintClientFull(t *testing.T, ts toolSet, source updateStatusSource, timeout time.Duration, now func() time.Time, notice func(context.Context) (string, bool)) *mcp.ClientSession {
+	t.Helper()
 	ctx := context.Background()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	server := newMCPServer("0.1.0", ts, log, instructions)
@@ -39,6 +51,7 @@ func connectHintClientAt(t *testing.T, ts toolSet, source updateStatusSource, ti
 		log:             log,
 		fallbackCurrent: "0.1.0",
 		now:             now,
+		notice:          notice,
 	}).middleware)
 
 	ct, st := mcp.NewInMemoryTransports()
@@ -116,6 +129,75 @@ func TestUpdateHintFirstToolCallOnly(t *testing.T) {
 	}
 	if got := calls.Load(); got != 1 {
 		t.Errorf("UpdateStatus called %d times, want 1", got)
+	}
+}
+
+// TestReceiverNoticeShownOnce checks that a notice raised on the controller is
+// appended once to the registration's next tool result and again only after a
+// later refusal raises it.
+func TestReceiverNoticeShownOnce(t *testing.T) {
+	const recordPath = "/home/alice/.local/state/opencode/service.json"
+	remedy := opencodeUnauthorizedRemedy(recordPath)
+	ctrl := &registrationController{}
+	var calls atomic.Int32
+	ts := &stubToolSet{
+		listAgents: func(context.Context, ListAgentsIn) (ListAgentsOut, error) {
+			return ListAgentsOut{Self: "me@host"}, nil
+		},
+		listTopics: func(context.Context, NoArgs) (ListTopicsOut, error) {
+			return ListTopicsOut{}, nil
+		},
+	}
+	cs := connectHintClientWithNotice(t, ts, countingSource(&calls, updateStatus{CurrentVersion: "0.1.0"}), updateStatusTimeout, func(context.Context) (string, bool) { return ctrl.takeNotice() })
+
+	ctrl.notify(remedy)
+	first := contentTexts(callTool(t, cs, "list_agents", nil))
+	if len(first) < 2 || first[len(first)-1] != remedy {
+		t.Fatalf("first result = %q, want the remedy appended", first)
+	}
+	second := contentTexts(callTool(t, cs, "list_topics", nil))
+	for _, text := range second {
+		if text == remedy {
+			t.Fatalf("second result repeats the notice: %q", second)
+		}
+	}
+
+	ctrl.notify(remedy)
+	third := contentTexts(callTool(t, cs, "list_agents", nil))
+	if len(third) < 2 || third[len(third)-1] != remedy {
+		t.Fatalf("third result = %q, want the remedy after a later refusal", third)
+	}
+}
+
+// TestReceiverNoticeNamesThePathWithoutThePassword checks the notice's wording:
+// it names the service record the user must fix and, built from the path alone,
+// never the record's password.
+func TestReceiverNoticeNamesThePathWithoutThePassword(t *testing.T) {
+	const recordPath = "/home/alice/.local/state/opencode/service.json"
+	const password = "hunter2-never-in-the-notice"
+	ctrl := &registrationController{}
+	var calls atomic.Int32
+	ts := &stubToolSet{
+		listAgents: func(context.Context, ListAgentsIn) (ListAgentsOut, error) {
+			return ListAgentsOut{Self: "me@host"}, nil
+		},
+	}
+	cs := connectHintClientWithNotice(t, ts, countingSource(&calls, updateStatus{CurrentVersion: "0.1.0"}), updateStatusTimeout, func(context.Context) (string, bool) { return ctrl.takeNotice() })
+
+	ctrl.notify(opencodeUnauthorizedRemedy(recordPath))
+	texts := contentTexts(callTool(t, cs, "list_agents", nil))
+	if len(texts) < 2 {
+		t.Fatalf("result content = %q, want the remedy appended", texts)
+	}
+	notice := texts[len(texts)-1]
+	if !strings.Contains(notice, recordPath) {
+		t.Errorf("notice = %q, want it to name %q", notice, recordPath)
+	}
+	if !strings.Contains(notice, "opencode service restart") {
+		t.Errorf("notice = %q, want the restart remedy", notice)
+	}
+	if strings.Contains(notice, password) {
+		t.Errorf("notice = %q, must not carry the record's password", notice)
 	}
 }
 

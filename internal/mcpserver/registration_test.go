@@ -39,6 +39,183 @@ func waitConnDone(t *testing.T, conn *fakelocal.AgentConn, what string) {
 	}
 }
 
+// noticeWriter stands in for a delivery writer that raises a receiver notice,
+// as the synthetic writer does for a 401's remedy.
+type noticeWriter struct{ set func(string) }
+
+func (w *noticeWriter) Write(context.Context, adapter.Delivery) adapter.Outcome {
+	return adapter.NotAccepted
+}
+
+func (w *noticeWriter) setNotice(fn func(string)) { w.set = fn }
+
+// TestRegistrationConnectsWriterNotice checks that opening a registration
+// connects a notice-raising writer to its controller, so the writer's 401
+// remedy reaches this registration's next tool result.
+func TestRegistrationConnectsWriterNotice(t *testing.T) {
+	ctrl := &registrationController{}
+	w := &noticeWriter{}
+	ctrl.connectNotice(w)
+
+	if w.set == nil {
+		t.Fatal("the writer's notice was not connected to the controller")
+	}
+	w.set("the remedy")
+	if text, ok := ctrl.takeNotice(); !ok || text != "the remedy" {
+		t.Fatalf("takeNotice = %q, %v, want the remedy", text, ok)
+	}
+	if text, ok := ctrl.takeNotice(); ok || text != "" {
+		t.Fatalf("takeNotice after the first = %q, %v, want nothing left", text, ok)
+	}
+}
+
+// manualIdentitySource is an agent type's identity source that a test drives:
+// it reports a found or an unusable identity on demand.
+type manualIdentitySource struct {
+	report func(identityEvent)
+}
+
+func (s *manualIdentitySource) Refresh() {}
+
+func (s *manualIdentitySource) Stop() {}
+
+func (s *manualIdentitySource) found(id identity) {
+	s.report(identityEvent{kind: identityFound, id: id})
+}
+
+func (s *manualIdentitySource) unusable(phase Phase, detail string) {
+	s.report(identityEvent{kind: identityUnusable, phase: phase, detail: detail})
+}
+
+// noticeTestWriter is a delivery writer whose Write a test provides. It
+// records every write on wrote, so a test can wait until a notice is raised.
+type noticeTestWriter struct {
+	write func(context.Context, adapter.Delivery) adapter.Outcome
+	wrote chan struct{}
+	set   func(string)
+}
+
+func (w *noticeTestWriter) Write(ctx context.Context, d adapter.Delivery) adapter.Outcome {
+	outcome := adapter.Accepted
+	if w.write != nil {
+		outcome = w.write(ctx, d)
+	}
+	if w.wrote != nil {
+		w.wrote <- struct{}{}
+	}
+	return outcome
+}
+
+func (w *noticeTestWriter) setNotice(fn func(string)) { w.set = fn }
+
+// countText returns how many of texts equal want.
+func countText(texts []string, want string) int {
+	count := 0
+	for _, text := range texts {
+		if text == want {
+			count++
+		}
+	}
+	return count
+}
+
+// noticeTestSpec returns the spec of an agent type outside the table that
+// registers at start: start hands the test its identity source, and newWriter
+// hands it every writer it builds.
+func noticeTestSpec(sources chan<- *manualIdentitySource, writers chan<- *noticeTestWriter) agentTypeSpec {
+	return agentTypeSpec{
+		name:         "notice-test",
+		timing:       registerAtStart,
+		instructions: func(bool) string { return "notice test instructions" },
+		start: func(_ typeEnv, _ *slog.Logger, report func(identityEvent)) identitySource {
+			source := &manualIdentitySource{report: report}
+			sources <- source
+			return source
+		},
+		newWriter: func(typeEnv, identity, *slog.Logger) deliveryWriter {
+			writer := &noticeTestWriter{wrote: make(chan struct{}, 4)}
+			writers <- writer
+			return writer
+		},
+	}
+}
+
+// TestCloseRegistrationClearsANoticeRaisedDuringClose checks that a delivery
+// still running when the registration closes cannot leave its notice for the
+// next registration: the notice is cleared after Close returns, once the
+// delivery has raised it.
+func TestCloseRegistrationClearsANoticeRaisedDuringClose(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	sources := make(chan *manualIdentitySource, 1)
+	writers := make(chan *noticeTestWriter, 1)
+	spec := noticeTestSpec(sources, writers)
+	ctrl := &registrationController{
+		log:    runTestLogger(),
+		client: adapter.NewClient(connector, runTestLogger()),
+		st:     &statusStore{},
+		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
+			return adapter.DefaultTopicsResult{Settled: true}
+		}},
+		spec:     spec,
+		onDemand: &onDemandConn{connector: connector},
+	}
+	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
+	t.Cleanup(ctrl.stop)
+
+	ctrl.openRegistration(identity{name: "notice-agent", stableID: "test:notice"})
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "notice-agent@hostA", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	writer := <-writers
+	started := make(chan struct{})
+	release := make(chan struct{})
+	writer.write = func(context.Context, adapter.Delivery) adapter.Outcome {
+		close(started)
+		<-release
+		writer.set("the remedy")
+		return adapter.Accepted
+	}
+	if err := conn.Deliver(&localpb.Delivery{
+		DeliveryId: 1, MessageId: "11111111-1111-4111-8111-111111111111",
+		Sender: "bob@hostB", Text: "hi", TimeLimitMs: 5000,
+	}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	<-started
+
+	closed := make(chan struct{})
+	go func() {
+		ctrl.closeRegistration()
+		close(closed)
+	}()
+	// Once closeRegistration has taken the registration the old code has
+	// already cleared the notice, and the writer raises it only after that.
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		ctrl.mu.Lock()
+		reg := ctrl.reg
+		ctrl.mu.Unlock()
+		if reg == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("closeRegistration did not take the registration")
+		}
+		runtime.Gosched()
+	}
+	close(release)
+	<-closed
+
+	if text, ok := ctrl.takeNotice(); ok {
+		t.Fatalf("the closed registration's notice survived Close: %q", text)
+	}
+}
+
 // connRecvUntil returns the first frame from conn that matches want.
 func connRecvUntil(t *testing.T, conn *fakelocal.AgentConn, what string, want func(*localpb.AgentUp) bool) *localpb.AgentUp {
 	t.Helper()

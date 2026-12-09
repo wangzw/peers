@@ -54,6 +54,9 @@ type registrationController struct {
 	membership      []adapter.Topic
 	pending         []string
 	defaultsSettled bool
+	// notice is I18's pending receiver notice: the middleware that appends the
+	// update hint appends it once to this registration's next tool result.
+	notice string
 	// userSettled holds every topic the user joined or left through a tool. A
 	// topic in this set is never recorded as a default again, so no default join
 	// adds it back or replaces the declaration the user gave.
@@ -104,6 +107,55 @@ func (c *registrationController) awaitRegistration(ctx context.Context, max time
 	c.st.wait(ctx, max, func(st Status) bool {
 		return st.Phase != PhaseStarting
 	})
+}
+
+// notify raises I18's receiver notice: the middleware that appends the update
+// hint shows it once in this registration's next tool result. A later notify
+// replaces a notice not yet shown, and another refusal after a shown notice
+// raises it again.
+func (c *registrationController) notify(text string) {
+	c.mu.Lock()
+	c.notice = text
+	c.mu.Unlock()
+}
+
+// takeNotice returns the pending receiver notice and clears it, so the notice is
+// appended to one tool result only.
+func (c *registrationController) takeNotice() (string, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	text := c.notice
+	c.notice = ""
+	return text, text != ""
+}
+
+// noticeSetter is a delivery writer that can raise a receiver notice on its
+// registration, as the synthetic writer does for a 401's remedy.
+type noticeSetter interface {
+	setNotice(func(string))
+}
+
+// connectNotice connects a writer that can raise a receiver notice to this
+// controller, so a refusal reaches the registration's next tool result.
+func (c *registrationController) connectNotice(writer deliveryWriter) {
+	if setter, ok := writer.(noticeSetter); ok {
+		setter.setNotice(c.notify)
+	}
+}
+
+// noticeFromCall returns the pending receiver notice of the registration this
+// tool call runs under, if any. The call-identity middleware puts that
+// registration in the call's context before the update hint runs.
+func noticeFromCall(ctx context.Context) (string, bool) {
+	access, ok := accessFromCall(ctx)
+	if !ok {
+		return "", false
+	}
+	ctrl, ok := access.(*registrationController)
+	if !ok {
+		return "", false
+	}
+	return ctrl.takeNotice()
 }
 
 // stop ends the identity source, closes the registration and shuts the
@@ -213,6 +265,7 @@ func (c *registrationController) openRegistration(id identity) {
 	var writer deliveryWriter
 	if c.spec.newWriter != nil {
 		writer = c.spec.newWriter(c.env, id, c.log)
+		c.connectNotice(writer)
 	}
 	statement := adapter.Statement{
 		Name:            id.name,
@@ -286,6 +339,12 @@ func (c *registrationController) closeRegistration() {
 	if reg != nil {
 		reg.Close()
 	}
+	// A delivery the registration was running may raise a notice while Close
+	// waits for it, so the notice is cleared only after Close returns; a later
+	// registration starts without one.
+	c.mu.Lock()
+	c.notice = ""
+	c.mu.Unlock()
 }
 
 // setMembership keeps the latest topic membership the runtime reports, so a

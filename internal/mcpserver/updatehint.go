@@ -49,6 +49,10 @@ type updateHint struct {
 	fallbackCurrent string
 	// A nil now means time.Now.
 	now func() time.Time
+	// notice returns the pending receiver notice of the registration the call
+	// runs under, to append once to this result. It is nil for a server with no
+	// registration.
+	notice func(context.Context) (string, bool)
 
 	// mu protects the fields below; a query runs outside the lock.
 	mu              sync.Mutex
@@ -70,6 +74,13 @@ func (u *updateHint) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		call, ok := res.(*mcp.CallToolResult)
 		if !ok {
 			return res, err
+		}
+		// A receiver notice comes before the update hint, which stays the last
+		// content the session reads.
+		if u.notice != nil {
+			if text, ok := u.notice(ctx); ok {
+				call.Content = append(call.Content, &mcp.TextContent{Text: text})
+			}
 		}
 		if text, ok := u.take(ctx); ok {
 			call.Content = append(call.Content, &mcp.TextContent{Text: text})

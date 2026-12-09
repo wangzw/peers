@@ -451,6 +451,94 @@ func TestRunToolErrorsWhenBrokerIsUnavailable(t *testing.T) {
 	}
 }
 
+// TestRunShowsReceiverNoticeOnceInAToolResult drives a writer's receiver notice
+// through the registration's writer and the server's middleware: the remedy is
+// appended once to the registration's next tool result, and a registration
+// opened after the one that raised it carries no notice.
+func TestRunShowsReceiverNoticeOnceInAToolResult(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "notice-agent@hostA"}, nil
+		},
+	})
+	opts := runTestOptions(t, nil)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	opts.updateStatus = func(context.Context) (updateStatus, error) { return updateStatus{}, nil }
+	sources := make(chan *manualIdentitySource, 1)
+	writers := make(chan *noticeTestWriter, 4)
+	spec := noticeTestSpec(sources, writers)
+	opts.spec = &spec
+	h := startRunClient(t, opts)
+	source := <-sources
+	source.found(identity{name: "notice-agent", stableID: "test:notice"})
+
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-1", "notice-agent@hostA", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	runWaitRegistered(t, h.cs)
+
+	const remedy = "the remedy: run opencode service restart"
+	writer := <-writers
+	writer.write = func(context.Context, adapter.Delivery) adapter.Outcome {
+		if writer.set != nil {
+			writer.set(remedy)
+		}
+		return adapter.Accepted
+	}
+	if err := conn.Deliver(&localpb.Delivery{
+		DeliveryId: 1, MessageId: "11111111-1111-4111-8111-111111111111",
+		Sender: "bob@hostB", Text: "hi", TimeLimitMs: 5000,
+	}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	<-writer.wrote
+
+	res := callTool(t, h.cs, "list_agents", nil)
+	if got := countText(contentTexts(res), remedy); got != 1 {
+		t.Fatalf("the first result carries the remedy %d times, want once: %q", got, contentTexts(res))
+	}
+	res = callTool(t, h.cs, "list_agents", nil)
+	if got := countText(contentTexts(res), remedy); got != 0 {
+		t.Fatalf("a later result repeats the remedy: %q", contentTexts(res))
+	}
+
+	// A second delivery raises the notice again and leaves it pending, so the
+	// closing registration has one to clear.
+	if err := conn.Deliver(&localpb.Delivery{
+		DeliveryId: 2, MessageId: "22222222-2222-4222-8222-222222222222",
+		Sender: "bob@hostB", Text: "second", TimeLimitMs: 5000,
+	}); err != nil {
+		t.Fatalf("Deliver the second message: %v", err)
+	}
+	<-writer.wrote
+
+	// The registration that raised the notice closes; the next one starts
+	// without it, and no result of the new one may carry it.
+	source.unusable(PhaseNameUnusable, "test")
+	waitConnDone(t, conn, "the notice registration")
+	source.found(identity{name: "notice-agent", stableID: "test:notice"})
+	conn2 := runNextAgent(t, srv)
+	if err := conn2.Complete("agent-1", "notice-agent@hostA", false); err != nil {
+		t.Fatalf("Complete after reopening: %v", err)
+	}
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		res = callTool(t, h.cs, "list_agents", nil)
+		if got := countText(contentTexts(res), remedy); got != 0 {
+			t.Fatalf("the closed registration's notice reached the next registration: %q", contentTexts(res))
+		}
+		if !res.IsError {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("list_agents never succeeded after reopening: %s", textContent(t, res))
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+}
+
 // TestRunJoinsDefaultTopicFromProjectConfig checks that the project
 // configuration's topic is joined non-publicly at registration.
 func TestRunJoinsDefaultTopicFromProjectConfig(t *testing.T) {

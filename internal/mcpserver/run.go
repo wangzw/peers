@@ -84,11 +84,11 @@ func Run(ctx context.Context, opts Options) error {
 		agentType = AgentTypeClaudeCode
 	}
 	spec, ok := agentTypeFor(agentType)
+	if opts.spec != nil {
+		spec, ok = *opts.spec, true
+	}
 	if !ok {
 		return fmt.Errorf("mcpserver: unsupported agent type %q", agentType)
-	}
-	if opts.spec != nil {
-		spec = *opts.spec
 	}
 
 	dir, err := getwd()
@@ -151,6 +151,7 @@ func Run(ctx context.Context, opts Options) error {
 		timeout:         updateStatusTimeout,
 		log:             log,
 		fallbackCurrent: version,
+		notice:          noticeFromCall,
 	}).middleware)
 
 	if spec.timing == registerAtStart && spec.start != nil {
