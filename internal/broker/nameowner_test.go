@@ -944,7 +944,7 @@ func TestNameOwnerCorruptSetAsideLeavesNearMisses(t *testing.T) {
 		nameOwnersFileName + ".corrupt",
 		nameOwnersFileName + ".corrupt-20200101T000000.000000000",
 		nameOwnersFileName + ".corrupt-20200101T000000.000000000Z.x",
-		"Name-owners.json.corrupt-20200101T000000.000000000Z",
+		"Name-ownersX.json.corrupt-20200101T000000.000000000Z",
 		"other.json.corrupt-20200101T000000.000000000Z",
 		nameOwnersFileName + ".tmp-1",
 	}
