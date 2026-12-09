@@ -1193,7 +1193,7 @@ After taking its account lock, or for an embedded Broker the lock of its persist
 
 - **Acceptance**: Run each command once with one row or more: its `--json` output parses as exactly one object whose first member is `format` 1, and nothing follows it. With no Broker running, `peers broker list --json` exits 1, writes nothing to standard output, and writes the same standard-error line as without the flag. `peers service audit --json --limit x` exits 2 with the usual usage text. The documents `REQ-broker-config-143`, `REQ-broker-pairing-069` and `REQ-broker-pairing-070` write in their exit-1 states are complete. Every member is named as an MCP tool or the status record names the same data, and otherwise in snake_case; a `level` reads `user` or `system`. A text containing a newline, a tab, U+0001 and U+2028 gives `\n`, `\t`, `\u0001` and `\u2028`, and a format character above U+FFFF gives a surrogate pair; text that is not valid UTF-8 reads U+FFFD. A list with no items reads `[]` and not `null`, a member with no text reads `""`, a member that does not apply is absent, a byte count is an integer, a fingerprint 64 lowercase hex digits, an unknown enum value its decimal string, and every time RFC 3339 UTC to the second. A `broker list` entry equals the `list_brokers` entry, its omitted members included. Each command without `--json` writes the text its existing tests assert. No document carries the value of a configuration secret or of a relay API key, or a relay API key hash.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/json_output_test.go` `TestJSONOutputPairing/REQ-broker-config-142 no Broker running` and `internal/mcpserver/termcmd/client_test.go` `TestRunPeerConnectJSON` (an unknown enum value in the connect document as its decimal string) and `internal/mcpserver/termcmd/client_test.go` `TestRunPeerListJSON` (each broker list entry equal to the `list_brokers` entry)
+- **E2E test**: `test/e2e/json_output_test.go` `TestJSONOutputPairing/REQ-broker-config-142 no Broker running` and `internal/mcpserver/termcmd/client_test.go` `TestRunPeerConnectJSON` (an unknown enum value in the connect document as its decimal string) and `internal/mcpserver/termcmd/client_test.go` `TestRunPeerListJSON` (each broker list entry equal to the `list_brokers` entry) and `test/e2e/json_config_audit_test.go` `TestJSONOutputConfigAndAudit/ConfigListAndGet` (a config list and a config get document parse as one object with `format` 1 first)
 
 ### REQ-broker-config-143
 
@@ -1216,24 +1216,24 @@ After taking its account lock, or for an embedded Broker the lock of its persist
 `peers config list --json` and `peers config get <key> --json` MUST write one document whose `entries` give each configuration item's `key`, `type` and `value`. `type` is one of `string`, `bool`, `int`, `duration`, `string_list` and `secret`. `value` is a JSON value of that type: a string, a JSON boolean, an integer, a Go duration string, or an array of strings. For a secret, the entry MUST give `set`, a boolean, instead of `value`, and MUST NOT give the value. Entries MUST be sorted by key. `config get` gives one entry, and an unknown key fails as the text does.
 
 - **Acceptance**: A duration entry reads `"10m0s"`, and a boolean entry is a JSON boolean. `pairing.static_key` and `relays.R.api_key` each carry `set` and no value. `peers config list --json` gives its entries in ascending `key` order, so `link.dial_timeout` comes before `pairing.static_key` although the configuration file writes `pairing` before `link`. `peers config get broker.alias --json` gives one entry whose `key` is `broker.alias`, and `peers config get unknown.key --json` exits 1 with the text's standard-error line and no document. Standard error and the exit code are the text's.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/json_config_audit_test.go` `TestJSONOutputConfigAndAudit/ConfigListAndGet` (entries sorted by key, a duration in Go's form, a secret set with no value, and no secret text)
 
 ### REQ-broker-config-146
 
 `peers service audit --json` MUST write one document whose `events` are the audit records in arrival order, oldest first, each giving `time`, `event`, and the non-empty members among `actor`, `account`, `peer`, an object with `alias` and `fingerprint`, `key`, `old_value` and `new_value`, each an object with `type` and either `value` or `set`, `count` and `detail`. `--limit` MUST apply as it does without `--json`, giving the newest events. A failure after the first event leaves a truncated document and exits 1 with its standard-error line.
 
 - **Acceptance**: An audit log with several events gives them oldest first, each with its time and event, and the members it carries. `--limit 2` gives the newest two, oldest first of the two. `--limit x` exits 2 with the usual usage text. In a `peers_testenv` build with `PEERS_TEST_AUDIT_FAIL_AFTER=1` and at least two events, `peers service audit --json` leaves a document holding the first event and exits 1 with its standard-error line.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/json_config_audit_test.go` `TestJSONOutputConfigAndAudit/ServiceAudit` (the document's events equal the text output's, oldest first, and `--limit 2` gives the newest two) and `test/e2e/json_config_audit_test.go` `TestJSONOutputConfigAndAudit/ServiceAuditTruncated` (a `PEERS_TEST_AUDIT_FAIL_AFTER=1` stream that fails after the first event leaves a document holding that event, truncated, and exits 1 with the text's standard-error line)
 
 ### REQ-broker-config-147
 
 `peers config relay list --json` MUST write one document giving `level`, `file` and `entries`. `file` is the path of the file that holds the entries. Each entry gives `name`, `address` (canonical, with its port), `register`, `trust_self_signed`, `api_key_set`, a boolean that gives no key, and, where the text prints an `ignored:` line for it, `obsolete_fields`, the key names that line reports. A file with no entry gives `"entries": []`. The exit codes MUST be those of the text.
 
 - **Acceptance**: No key text from the configuration file appears on standard output. A file with one entry gives one item of `entries` with its five members, and `file` names the configuration file the entries came from. A file with no entry gives `"entries": []`. An entry `home` with an obsolete `fingerprint` carries `obsolete_fields` `["relays.home.fingerprint"]`, an entry without one carries none, and the key names equal the text's `ignored:` lines. Standard error and the exit code are the text's.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/json_config_audit_test.go` `TestJSONOutputConfigAndAudit/ConfigRelayList` (with and without a running Broker, the canonical `:443` address, no key, and `obsolete_fields` equal to the text's `ignored:` keys)
 
 ### REQ-broker-config-157
 
