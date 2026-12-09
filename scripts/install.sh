@@ -911,7 +911,6 @@ if [ "$system" -eq 1 ]; then
 	_completion_bash_dir=$_share/bash-completion/completions
 	_completion_zsh_dir=$_share/zsh/site-functions
 	_completion_fish_dir=$_share/fish/vendor_completions.d
-	_man_dir=$_share/man/man1
 elif [ -n "${HOME:-}" ]; then
 	_completion_bash_dir=$HOME/.local/share/bash-completion/completions
 	_completion_fish_dir=$HOME/.config/fish/completions
@@ -1182,21 +1181,27 @@ fi
 
 if [ "$system" -eq 1 ]; then
 	place_completion zsh "$_completion_zsh_dir" _peers 1
-	if ! ensure_install_dir "$_man_dir"; then
-		# One warning for all man pages, and only when the archive carries some.
-		for _page in "$script_dir"/man/*.1; do
-			[ -e "$_page" ] || continue
-			printf 'install.sh: warning: skipped the man pages: %s; copy them from the man/ directory of the release archive into %s\n' \
-				"$_dir_reason" "$_man_dir" >&2
-			break
-		done
-	else
+	# The client's man pages are in section 1 and the two service programs'
+	# pages in section 8, so each section has its own directory.
+	for _man_section in 1 8; do
+		_man_dir=$_share/man/man$_man_section
+		if ! ensure_install_dir "$_man_dir"; then
+			# One warning for the man pages of this section, and only when the
+			# archive carries some.
+			for _page in "$script_dir"/man/*."$_man_section"; do
+				[ -e "$_page" ] || continue
+				printf 'install.sh: warning: skipped the man pages: %s; copy them from the man/ directory of the release archive into %s\n' \
+					"$_dir_reason" "$_man_dir" >&2
+				break
+			done
+			continue
+		fi
 		# The write identity comes from the walk above; it is never a second
 		# stat of the destination, which a swapped ancestor could redirect to a
 		# root-owned directory.
 		_man_as_user=$_ensure_write_as_user
 		_failed_pages=
-		for _page in "$script_dir"/man/*.1; do
+		for _page in "$script_dir"/man/*."$_man_section"; do
 			[ -e "$_page" ] || continue
 			_page_target=$_man_dir/${_page##*/}
 			_page_ok=1
@@ -1236,7 +1241,7 @@ if [ "$system" -eq 1 ]; then
 			printf 'install.sh: warning: could not write the man pages %s into %s; copy them from the man/ directory of the release archive\n' \
 				"$_failed_pages" "$_man_dir" >&2
 		fi
-	fi
+	done
 else
 	printf 'install.sh: the zsh completion was not installed; enable it with: %s completion zsh > ~/.zfunc/_peers (create ~/.zfunc and add it to fpath).\n' "$prefix/peers"
 fi

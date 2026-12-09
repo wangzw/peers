@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Generate the man pages for the peers command tree from the cobra root command
-# into man/ at the repository root. Hidden commands get no page.
+# Generate the man pages for the peers command trees from the cobra root
+# commands into man/ at the repository root. Hidden commands get no page. The
+# client's pages are section 1 and the two service programs' pages section 8.
 #
 # With --check, generate into a temporary directory and fail when the committed
 # pages differ, without touching the worktree. gen-check runs this mode, so a
@@ -33,7 +34,7 @@ if [ "$check" -eq 1 ]; then
 	tmp="$(mktemp -d)"
 	cleanup() {
 		if [ -d "${tmp:?}/man" ]; then
-			rm -f "${tmp:?}/man"/*.1
+			rm -f "${tmp:?}/man"/*.1 "${tmp:?}/man"/*.8
 			rmdir "${tmp:?}/man" || true
 		fi
 		rmdir "${tmp:?}" || true
@@ -50,7 +51,7 @@ if ! go -C "$repo_root" run -tags peers_genman ./cmd/peers gen-man "$target"; th
 fi
 
 if [ "$check" -eq 0 ]; then
-	count="$(find "$target" -maxdepth 1 -type f -name '*.1' | wc -l)"
+	count="$(find "$target" -maxdepth 1 -type f \( -name '*.1' -o -name '*.8' \) | wc -l)"
 	printf '%s\n' "gen-man: wrote $count man pages to man/"
 	exit 0
 fi

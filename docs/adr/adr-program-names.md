@@ -6,7 +6,7 @@ The command line serves two kinds of user. A session or person works with a loca
 
 The release ships one binary, and an update replaces that binary and restarts the services it runs. A release archive carries one executable and its install script. The service definitions the binary writes start a peers service through a path, and the update rewrites them in the new release's format.
 
-Every command tree offers the same `--version`, shell completion and man pages, generated from the tree it belongs to. The client's group pages for `peers broker` and `peers relay` take the man page names `peers-broker.1` and `peers-relay.1`, which the new program roots would also need.
+Every command tree offers the same `--version`, shell completion and man pages, generated from the tree it belongs to. The client's `peers broker` and `peers relay` groups get no page of their own: their subcommand pages name `peers(1)` as parent, and the pages of the two service programs, `peers-broker` and `peers-relay`, are in man section 8.
 
 ## Options Considered
 
@@ -52,7 +52,7 @@ A release ships one executable, an update replaces one file and one version cove
 
 - Every creator of the links applies the same rule: create an absent name, leave a link whose target text equals the binary's base name, replace any other symbolic link, fail for any other file, and refuse a client whose base name is `peers-broker` or `peers-relay`.
 - A caller that starts the binary by a path without its program-name link runs the client tree, so a service definition and a self-exec must name the link and set argv[0].
-- The program root man pages own `peers-broker.1` and `peers-relay.1`; the client's group pages for `peers broker` and `peers relay` are not generated, and the generator fails on any other duplicate page name.
+- The pages of `peers-broker` and `peers-relay`, every subcommand included, are in man section 8 and the client's pages in section 1, so a client page and a program page that share a command path, such as the client's `peers relay remove` and the relay's `peers-relay remove`, are different files; the generator fails on a duplicate page name within a section and never drops a page to resolve one.
 - Three shell completions are installed and removed for each supported shell.
 - Removing or renaming a command path or a program name is a breaking change.
 

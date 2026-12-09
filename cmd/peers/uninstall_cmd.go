@@ -561,16 +561,26 @@ func (a *app) removeInstallationFiles(opts service.Options, system bool) error {
 		}
 	}
 	if system {
-		// The narrow patterns keep another program's man page such as peerstat.1.
-		for _, pattern := range []string{"peers.1", "peers-*.1"} {
-			glob := filepath.Join(rootedPath(opts, "/usr/local/share/man/man1"), pattern)
-			pages, err := filepath.Glob(glob)
-			if err != nil {
-				return fmt.Errorf("cannot list %s: %w", glob, err)
-			}
-			for _, path := range pages {
-				if err := a.removeInstallationFile(path); err != nil {
-					return err
+		// The client's pages are in man section 1 and the service programs'
+		// pages in section 8. The narrow patterns keep another program's man
+		// page such as peerstat.1.
+		for _, pages := range []struct {
+			dir      string
+			patterns []string
+		}{
+			{"/usr/local/share/man/man1", []string{"peers.1", "peers-*.1"}},
+			{"/usr/local/share/man/man8", []string{"peers-*.8"}},
+		} {
+			for _, pattern := range pages.patterns {
+				glob := filepath.Join(rootedPath(opts, pages.dir), pattern)
+				found, err := filepath.Glob(glob)
+				if err != nil {
+					return fmt.Errorf("cannot list %s: %w", glob, err)
+				}
+				for _, path := range found {
+					if err := a.removeInstallationFile(path); err != nil {
+						return err
+					}
 				}
 			}
 		}
