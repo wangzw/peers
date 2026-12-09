@@ -55,6 +55,59 @@ relays:
 
 `<name>` is a local label shown in the Relays table and in `list_brokers`. `address` is the relay's host, followed by `:<port>` when the relay does not listen on port 443. `api_key` is the relay API key the relay administrator gave the user; no command and no tool shows it, and setting or replacing it takes effect without a restart. `trust_self_signed` stays `false` for a relay whose certificate is issued by a public certificate authority, which the Broker verifies for the relay's host. Set it to `true` only for a relay you know presents a self-signed certificate, such as one you run yourself: the Broker then accepts a self-signed certificate that names the relay's host and is within its validity period, and remembers nothing about it. Neither `peers config set` nor the tools can change it. A `fingerprint` key left in an entry is no longer used and is ignored; the Broker logs a warning, and `peers service status` lists the key until you remove it. `register: true` keeps a relay registration at the relay and advertises this Broker's relay address there; `register: false` still lets this Broker dial through the relay, but it registers nothing and advertises no relay address. At most four entries may set `register: true`. [Configuration keys]({{< relref "/docs/reference/configuration" >}}) lists every key and its default.
 
+## Reach the relay through an HTTP proxy
+
+Every connection a Broker opens to a relay uses the HTTP proxy the environment names, as an HTTP `CONNECT` tunnel. Select it with `HTTPS_PROXY`, or `https_proxy` when the first is unset; `HTTP_PROXY` is not used, because every relay connection is HTTPS. `NO_PROXY` (or `no_proxy`) lists the hosts, domain suffixes, `host:port` pairs and CIDR ranges that go direct, and `*` sends everything direct; a loopback relay and `localhost` always go direct, as Go's proxy rules decide. The proxy URL's scheme is `http` or `https`, user and password may be in the URL and are sent as `Proxy-Authorization: Basic`, and SOCKS proxies are not supported: a value that cannot be parsed, or that names another scheme, a bare `http://` or `https://` among them, makes every relay dial fail with a sentence naming the variable, never its value. The variables are read once when the Broker starts, so a change needs a restart.
+
+TLS to the relay runs inside the tunnel, end to end, and the Broker checks the relay's certificate exactly as it does on a direct connection, so a proxy that intercepts TLS fails that check. The proxy sees the relay's host and port, when each connection opens and how many bytes it carries, and the `CONNECT` request's credentials; it does not see inside the relay's TLS, so it learns nothing of the relay API key, the link or its content.
+
+A failed proxy step is that relay's detail: the relay state of `peers service status`, the `relays` item of `list_brokers` and the reason a pairing through the relay fails all carry it. The status and list detail read `relay unreachable: <sentence>`, and a pairing's reason reads `relay unreachable: relay <name> (<host:port>): <sentence>`, where the sentence is one of `the proxy at <proxy host:port> could not be reached: <cause>`, `the proxy at <proxy host:port> refused the tunnel with status <code>`, `the proxy at <proxy host:port> requires authentication`, `<variable> holds a proxy URL with unsupported scheme <scheme>; only http and https are supported`, `the proxy named by <variable> could not be parsed`, or `the proxy at <proxy host:port> could not be verified: <cause>`. The sentence never carries a proxy credential or the proxy's own text. Every Broker behind one proxy connects from that proxy's address, so those Brokers share the relay's per-source limits, `relay.max_unauthenticated_per_source` among them. For each relay reached through a proxy, `peers service status` prints `relay <name>: reached through proxy <host:port>` below the Relays table and before the notice lines. The run log writes one `relay_proxy_reached` line when the Broker starts, or when an entry change selects a proxy for the relay: it carries the relay's name and the proxy's host and port, its message is `relay <name>: reached through proxy <host:port>`, and it carries no credential.
+
+Set the variables for a service where the service keeps them, and restart the service to pick them up. On Linux, add a systemd drop-in, which `peers service install` and `peers update` leave untouched:
+
+```sh
+systemctl --user edit peers
+```
+
+For a system Broker, run `sudo systemctl edit peers`. In the drop-in, set:
+
+```ini
+[Service]
+Environment=HTTPS_PROXY=http://proxy.example:3128 NO_PROXY=localhost,127.0.0.1,.internal
+```
+
+Then run `peers service restart`. An `Environment=` line written into the generated unit file itself is not kept by a reinstall or an update, so use the drop-in.
+
+A unit's environment is readable by every local account: `systemctl show` prints its `Environment=` settings whatever the unit file's permissions, so a drop-in does not make a value secret. A proxy URL that carries a user and password therefore belongs in a separate file that only the service's account can read, named by `EnvironmentFile=`. At the system level, root creates `/etc/peers/proxy.env` with mode 0600, and the drop-in names it:
+
+```ini
+[Service]
+EnvironmentFile=/etc/peers/proxy.env
+```
+
+The file holds the variables one per line:
+
+```sh
+HTTPS_PROXY=http://user:password@proxy.example:3128
+NO_PROXY=localhost,127.0.0.1,.internal
+```
+
+At the user level the file belongs to the account and has mode 0600.
+
+On macOS, add an `EnvironmentVariables` dictionary to the plist that `peers service install` writes, `~/Library/LaunchAgents/io.github.wangzw.peers.plist` for a user Broker, and `peers service install` and `peers update` keep its entries:
+
+```xml
+<key>EnvironmentVariables</key>
+<dict>
+	<key>HTTPS_PROXY</key>
+	<string>http://proxy.example:3128</string>
+	<key>NO_PROXY</key>
+	<string>localhost,127.0.0.1,.internal</string>
+</dict>
+```
+
+Then run `peers service restart`. A foreground `peers service run` uses the proxy variables of the shell that starts it. An embedded Broker uses the proxy variables of its MCP server process; [Run an embedded Broker]({{< relref "embedded-broker.md" >}}) says where to set them.
+
 ## Embedded Broker
 
 An embedded Broker reads no deployment configuration file. Its relay entries come from `--relay` options in the session's MCP server configuration; with a persistence directory and no `--relay` option, they come from the configuration stored in that directory, keys included. With `--relay` options, each entry's relay API key comes from the environment variable `PEERS_RELAY_API_KEY_<NAME>`, where `<NAME>` is the entry name in upper case with `-` replaced by `_`:
