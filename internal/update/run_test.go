@@ -919,7 +919,7 @@ func TestRunUpToDateReportsAnOlderRunningVersion(t *testing.T) {
 		t.Fatalf("Run() error = %v", err)
 	}
 	want := "peers 0.1.0 is up to date\n" +
-		"The user-level Broker service runs peers 0.0.9; restart it with peers service restart.\n"
+		"The user-level Broker service runs peers 0.0.9; restart it with peers-broker restart.\n"
 	if got := h.stdout.String(); got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
@@ -1186,7 +1186,7 @@ func TestRunUpToDateNamesTheRelayRestartCommand(t *testing.T) {
 		t.Fatalf("Run() error = %v", err)
 	}
 	want := "peers 0.1.0 is up to date\n" +
-		"The user-level relay service runs peers 0.0.8; restart it with peers service restart --relay.\n"
+		"The user-level relay service runs peers 0.0.8; restart it with peers-relay restart.\n"
 	if got := h.stdout.String(); got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
@@ -1345,7 +1345,7 @@ func TestRunSystemLevelRestartsTheRelay(t *testing.T) {
 }
 
 // TestRunUpToDateSystemLevelNamesTheRelayWithSudo checks that the up-to-date
-// relay restart line carries sudo for a system-level relay and --relay.
+// relay restart line carries sudo for a system-level relay.
 func TestRunUpToDateSystemLevelNamesTheRelayWithSudo(t *testing.T) {
 	h := newRunHarness(t, runOldVersion, "")
 	h.level = service.LevelSystem
@@ -1356,7 +1356,7 @@ func TestRunUpToDateSystemLevelNamesTheRelayWithSudo(t *testing.T) {
 		t.Fatalf("Run() error = %v", err)
 	}
 	want := "peers 0.1.0 is up to date\n" +
-		"The system-level relay service runs peers 0.0.8; restart it with sudo peers service restart --relay.\n"
+		"The system-level relay service runs peers 0.0.8; restart it with sudo peers-relay restart.\n"
 	if got := h.stdout.String(); got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
