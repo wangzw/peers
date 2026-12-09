@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"syscall"
 	"testing"
@@ -25,6 +26,7 @@ import (
 func init() {
 	registerStub("broker-ok", runBrokerOKStub)
 	registerStub("broker-fail", runBrokerFailStub)
+	registerStub("broker-fail-old", runBrokerFailOldStub)
 }
 
 type oracleTestServer struct {
@@ -80,6 +82,14 @@ func runBrokerFailStub() int {
 	return 4
 }
 
+// runBrokerFailOldStub is runBrokerFailStub with the prefix a release before the
+// program names writes.
+func runBrokerFailOldStub() int {
+	fmt.Fprintln(os.Stderr, brokerStderrPrefixOld+"listen address :1 is not available")
+	fmt.Fprintln(os.Stderr, `{"time":"2026-11-18T00:00:00Z","level":"error","event":"listen_failed"}`)
+	return 4
+}
+
 func brokerTestEnv(t *testing.T, more map[string]string) []string {
 	t.Helper()
 	path := os.Getenv("PATH")
@@ -125,6 +135,12 @@ func TestStartBrokerReady(t *testing.T) {
 	if len(procs) != 1 {
 		t.Fatalf("ListProcs found %d processes for PID %d, want 1", len(procs), result.PID)
 	}
+	if got := filepath.Base(procs[0].Args[0]); got != "peers-broker" {
+		t.Fatalf("Broker argv[0] base name = %q, want peers-broker", got)
+	}
+	if len(procs[0].Args) < 2 || procs[0].Args[1] != "run" {
+		t.Fatalf("Broker argv = %q, want it to continue with run", procs[0].Args)
+	}
 	if procs[0].SID != result.PID {
 		t.Fatalf("SID = %d, want %d: the Broker did not start in its own session", procs[0].SID, result.PID)
 	}
@@ -138,6 +154,67 @@ func TestStartBrokerReady(t *testing.T) {
 	}
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0", code)
+	}
+}
+
+// TestAgentBrokerRunWordsFollowTheBinary checks that a node's own binary takes
+// the run words of the release the node names, and that a caller-provided
+// binary takes the working tree's words even on a node that names a release.
+func TestAgentBrokerRunWordsFollowTheBinary(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("ListProcs is only implemented on Linux")
+	}
+	cases := []struct {
+		name     string
+		override bool
+		wantArg0 string
+		wantWord string
+	}{
+		{"node binary of a release", false, "peers", "service"},
+		{"working tree binary", true, "peers-broker", "run"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := socktest.Dir(t)
+			socket := filepath.Join(root, strconv.Itoa(os.Geteuid()), "broker.sock")
+			if err := os.MkdirAll(filepath.Dir(socket), 0o755); err != nil {
+				t.Fatalf("creating the runtime directory: %v", err)
+			}
+			path := os.Getenv("PATH")
+			if path == "" {
+				path = "/usr/bin:/bin"
+			}
+			env := BaseEnv{Home: t.TempDir(), Path: path, Extra: map[string]string{"PEERS_TEST_RUNTIME_ROOT": root}}
+			agent := NewAgent(NewTB("run-words", t.TempDir()), env, os.Args[0], t.TempDir())
+			t.Cleanup(func() { _ = agent.Close() })
+			agent.SetRelease("v0.6.3")
+
+			spec := AgentBrokerSpec{Env: map[string]string{"E2E_NODE_STUB": "broker-ok", "STUB_SOCKET": socket}}
+			if tc.override {
+				spec.Path = os.Args[0]
+			}
+			result, err := agent.StartBroker(spec)
+			if err != nil {
+				t.Fatalf("StartBroker: %v", err)
+			}
+			if !result.Running {
+				t.Fatalf("Running = false (exit code %d, stderr %q)", result.ExitCode, result.StderrLast)
+			}
+			procs, err := ListProcs(func(p Proc) bool { return p.PID == result.PID })
+			if err != nil {
+				t.Fatalf("ListProcs: %v", err)
+			}
+			if len(procs) != 1 {
+				t.Fatalf("ListProcs found %d processes for PID %d, want 1", len(procs), result.PID)
+			}
+			args := procs[0].Args
+			if got := filepath.Base(args[0]); got != tc.wantArg0 {
+				t.Fatalf("argv[0] base name = %q, want %q (argv %q)", got, tc.wantArg0, args)
+			}
+			if len(args) < 2 || args[1] != tc.wantWord {
+				t.Fatalf("argv = %q, want its second word %q", args, tc.wantWord)
+			}
+		})
 	}
 }
 
@@ -295,6 +372,32 @@ func TestStartBrokerFailure(t *testing.T) {
 	}
 	if result.ExitCode != 4 {
 		t.Fatalf("ExitCode = %d, want 4", result.ExitCode)
+	}
+	const want = "listen address :1 is not available"
+	if result.StderrLast != want {
+		t.Fatalf("StderrLast = %q, want %q", result.StderrLast, want)
+	}
+}
+
+// TestStartBrokerFailureOldRelease checks that the failure line of a Broker
+// from a release before the program names is reported, though its prefix
+// differs.
+func TestStartBrokerFailureOldRelease(t *testing.T) {
+	dir := socktest.Dir(t)
+	socket := filepath.Join(dir, "broker.sock")
+	logPath := filepath.Join(dir, "broker.log")
+
+	_, result, err := StartBroker(context.Background(), BrokerSpec{
+		Path:    os.Args[0],
+		Env:     brokerTestEnv(t, map[string]string{"E2E_NODE_STUB": "broker-fail-old"}),
+		LogPath: logPath,
+		Socket:  socket,
+	}, 5*time.Second)
+	if err != nil {
+		t.Fatalf("StartBroker returned an error for a Broker that exited: %v", err)
+	}
+	if result.Running {
+		t.Fatalf("Running = true, want false")
 	}
 	const want = "listen address :1 is not available"
 	if result.StderrLast != want {

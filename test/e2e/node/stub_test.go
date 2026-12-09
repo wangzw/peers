@@ -94,7 +94,7 @@ func runMCPStub() int {
 	return 0
 }
 
-// runRelayProcStub stands in for `peers service run --relay`. STUB_RELAY_MODE
+// runRelayProcStub stands in for the peers-relay run process. STUB_RELAY_MODE
 // selects its behaviour: ready writes the status record at once, later writes a
 // record naming another pid first and its own after a delay, fail exits with a
 // failure line, and never writes no record. A ready, later or never process
@@ -109,6 +109,7 @@ func runRelayProcStub() int {
 			time.Sleep(d)
 		}
 	}
+	writeStubFile(os.Getenv("STUB_RELAY_ARGV0"), os.Args[0])
 	writeStubFile(os.Getenv("STUB_RELAY_ARGS"), strings.Join(os.Args[1:], " "))
 	writeStubFile(os.Getenv("STUB_RELAY_PIDFILE"), strconv.Itoa(os.Getpid()))
 
@@ -116,7 +117,7 @@ func runRelayProcStub() int {
 	tag := os.Getenv("STUB_RELAY_TAG")
 	switch os.Getenv("STUB_RELAY_MODE") {
 	case "fail":
-		fmt.Fprintln(os.Stderr, brokerStderrPrefix+"boom")
+		fmt.Fprintln(os.Stderr, relayStderrPrefix+"boom")
 		return 1
 	case "later":
 		writeRelayStatusRecord(statusPath, os.Getpid()+1)

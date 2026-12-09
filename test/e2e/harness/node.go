@@ -155,9 +155,13 @@ type BrokerSpec struct {
 	// binary. It lets one node start another build on its own data directory.
 	Path string
 
-	// Args follow "service run" on the command line, for example
+	// Args follow the run words on the command line, for example
 	// []string{"--listen", "127.0.0.1:41234"}; nil starts it without arguments.
 	Args []string
+
+	// Release names the peers release Path runs, which selects the run words a
+	// release before the program names takes. Empty means the working tree.
+	Release string
 
 	// ConfigYAML replaces the account's configuration file before the Broker
 	// starts when it is non-empty. An empty value leaves the file alone.

@@ -1060,9 +1060,18 @@ func (l *localNode) startBroker(tb testing.TB, spec BrokerSpec) BrokerStart {
 		l.brokerLogPath = logPath
 		l.mu.Unlock()
 
+		release := l.release
+		if spec.Release != "" {
+			release = spec.Release
+		} else if spec.Path != "" {
+			// An overridden binary is a build of the working tree, so its run
+			// words follow the working tree rather than the node's release.
+			release = ""
+		}
 		proc, start, err := node.StartBroker(context.Background(), node.BrokerSpec{
 			Path:    binaryPath(l.bin, spec.Path),
 			Args:    args,
+			Release: release,
 			Env:     l.env.Build(spec.Env),
 			LogPath: logPath,
 			Socket:  l.brokerSocket(),

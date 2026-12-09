@@ -35,6 +35,7 @@ func relayStubEnv(dir, mode string) map[string]string {
 		"E2E_NODE_STUB":      "relay-proc",
 		"STUB_RELAY_MODE":    mode,
 		"STUB_RELAY_STATUS":  filepath.Join(dir, "status.json"),
+		"STUB_RELAY_ARGV0":   filepath.Join(dir, "argv0.txt"),
 		"STUB_RELAY_ARGS":    filepath.Join(dir, "args.txt"),
 		"STUB_RELAY_PIDFILE": filepath.Join(dir, "pid.txt"),
 		"STUB_RELAY_TAG":     mode,
@@ -43,8 +44,8 @@ func relayStubEnv(dir, mode string) map[string]string {
 
 // TestRelayProcReadyStartsInOwnSession checks that a relay writing its own pid
 // to the status record is reported running, that its command line starts with
-// "service run --relay", and that the handle stops it with SIGTERM and refuses
-// a signal afterwards.
+// argv[0] peers-relay followed by "run", and that the handle stops it with
+// SIGTERM and refuses a signal afterwards.
 func TestRelayProcReadyStartsInOwnSession(t *testing.T) {
 	agent := newRelayAgent(t)
 	dir := t.TempDir()
@@ -66,11 +67,18 @@ func TestRelayProcReadyStartsInOwnSession(t *testing.T) {
 		t.Fatalf("PID = %d, want > 0", result.PID)
 	}
 
+	argv0, err := os.ReadFile(env["STUB_RELAY_ARGV0"])
+	if err != nil {
+		t.Fatalf("reading the stand-in argv[0]: %v", err)
+	}
+	if got := filepath.Base(string(argv0)); got != "peers-relay" {
+		t.Fatalf("argv[0] = %q, want its base name peers-relay", got)
+	}
 	args, err := os.ReadFile(env["STUB_RELAY_ARGS"])
 	if err != nil {
 		t.Fatalf("reading the stand-in arguments: %v", err)
 	}
-	const wantPrefix = "service run --relay "
+	const wantPrefix = "run "
 	if got := string(args); !strings.HasPrefix(got, wantPrefix) || !strings.HasSuffix(got, "--config relay.conf") {
 		t.Fatalf("argv = %q, want it to start with %q and end with --config relay.conf", got, wantPrefix)
 	}
