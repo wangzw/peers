@@ -68,12 +68,12 @@ func TestRelayCannotRead(t *testing.T) {
 	}
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
-	rdcStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rdcStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rdcRelayName, Address: relay.Address(), APIKey: keyA, Register: true},
-	)))
-	rdcStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rdcStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rdcRelayName, Address: relay.Address(), APIKey: keyB, Register: false},
-	)))
+	))
 	rdcWaitRegistered(t, relay, 1)
 
 	opA := rdcOperator(t, hostA)
@@ -246,15 +246,15 @@ func TestRelayCannotAlter(t *testing.T) {
 	}
 
 	hostA, hostB, hostC := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
-	rdcStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rdcStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rdcRelayName, Address: faultyAddr, APIKey: relayKeyOf("a"), Register: true},
-	)))
-	rdcStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rdcStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rdcRelayName, Address: faultyAddr, APIKey: relayKeyOf("b"), Register: false},
-	)))
-	rdcStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rdcStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rdcRelayName, Address: faultyAddr, APIKey: relayKeyOf("c"), Register: false},
-	)))
+	))
 	aFingerprint := rdcIdentityFingerprint(t, hostA)
 	var fp [32]byte
 	copy(fp[:], rdcDecodeFingerprint(t, aFingerprint))
@@ -469,9 +469,9 @@ func TestAlteredDeliveriesReported(t *testing.T) {
 	}
 }
 
-func rdcStartBroker(t *testing.T, host *harness.Node, config string) {
+func rdcStartBroker(t *testing.T, host *harness.Node, config string, relays ...string) {
 	t.Helper()
-	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: strings.Join(relays, "")})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}

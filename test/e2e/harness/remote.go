@@ -38,6 +38,9 @@ type remoteNode struct {
 
 func (r *remoteNode) startBroker(tb testing.TB, spec BrokerSpec) BrokerStart {
 	tb.Helper()
+	if spec.RelaysYAML != "" {
+		r.writeRelays(tb, spec.RelaysYAML)
+	}
 	res, err := r.client.StartBroker(context.Background(), ctl.BrokerStartRequest{
 		Path:       spec.Path,
 		Args:       spec.Args,
@@ -263,11 +266,26 @@ func (r *remoteNode) writeConfig(tb testing.TB, yaml string) {
 	r.writeFile(tb, r.configPath(), []byte(yaml), 0o600)
 }
 
+func (r *remoteNode) writeRelays(tb testing.TB, yaml string) {
+	tb.Helper()
+	r.writeFile(tb, r.relaysPath(), []byte(yaml), 0o600)
+}
+
 func (r *remoteNode) readConfig(tb testing.TB) []byte {
 	tb.Helper()
-	data, missing, err := r.readFileMaybe(tb, r.configPath())
+	return r.readConfigFile(tb, r.configPath(), "the configuration")
+}
+
+func (r *remoteNode) readRelays(tb testing.TB) []byte {
+	tb.Helper()
+	return r.readConfigFile(tb, r.relaysPath(), "relays.yaml")
+}
+
+func (r *remoteNode) readConfigFile(tb testing.TB, path, what string) []byte {
+	tb.Helper()
+	data, missing, err := r.readFileMaybe(tb, path)
 	if err != nil {
-		tb.Fatalf("harness: node %s: reading the configuration: %v", r.name, err)
+		tb.Fatalf("harness: node %s: reading %s: %v", r.name, what, err)
 		return nil
 	}
 	if missing {
@@ -304,6 +322,10 @@ func (r *remoteNode) workspace(tb testing.TB, kind, origin, projectYAML string) 
 
 func (r *remoteNode) configPath() string {
 	return r.homeDir + "/.peers/config.yaml"
+}
+
+func (r *remoteNode) relaysPath() string {
+	return r.homeDir + "/.peers/relays.yaml"
 }
 
 func (r *remoteNode) readFileMaybe(tb testing.TB, path string) ([]byte, bool, error) {

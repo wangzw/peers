@@ -684,13 +684,11 @@ func TestConfigTools(t *testing.T) {
 		addrAlpha := host.FreeAddr(t)
 		addrBeta := host.FreeAddr(t)
 		ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig(
-				"broker:\n  listen: "+listen+"\n",
-				ctRelaysYAML([]ctRelaySpec{
-					{name: "alpha", address: addrAlpha, apiKey: ctRelayKeyOne, trustSelfSigned: true},
-					{name: "beta", address: addrBeta, apiKey: ctRelayKeyTwo, register: ctBool(false)},
-				}),
-			),
+			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			RelaysYAML: ctRelaysYAML([]ctRelaySpec{
+				{name: "alpha", address: addrAlpha, apiKey: ctRelayKeyOne, trustSelfSigned: true},
+				{name: "beta", address: addrBeta, apiKey: ctRelayKeyTwo, register: ctBool(false)},
+			}),
 		})
 		op := ctOperator(t, host)
 		defer op.End(t)
@@ -751,20 +749,19 @@ func TestConfigTools(t *testing.T) {
 		listen := host.FreeAddr(t)
 		addr := host.FreeAddr(t)
 		ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig(
-				"broker:\n  listen: "+listen+"\n",
-				ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
-			),
+			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			RelaysYAML: ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
 		})
 		op := ctOperator(t, host)
 		defer op.End(t)
 
 		before := ctConfigHash(t, host)
-		configPath := host.AccountHome() + "/.peers/config.yaml"
+		beforeRelays := ctRelaysHash(t, host)
+		relaysPath := host.AccountHome() + "/.peers/relays.yaml"
 		for _, value := range []string{ctRelayKeyTwo, ctRelayKeyOne, ""} {
 			r := ctSetConfig(t, op, "relays.alpha.api_key", value)
 			r.MustCode(t, "invalid_argument")
-			for _, want := range []string{"peers config relay change alpha", "peers config relay remove alpha", configPath} {
+			for _, want := range []string{"peers config relay change alpha", "peers config relay remove alpha", relaysPath} {
 				if !strings.Contains(r.Text, want) {
 					t.Fatalf("the set_config refusal does not state %q: %s", want, r.Text)
 				}
@@ -775,7 +772,7 @@ func TestConfigTools(t *testing.T) {
 			if res.ExitCode == 0 {
 				t.Fatal("peers config set changed a relay API key")
 			}
-			for _, want := range []string{"peers config relay change alpha", configPath} {
+			for _, want := range []string{"peers config relay change alpha", relaysPath} {
 				if !strings.Contains(res.Stdout+res.Stderr, want) {
 					t.Fatalf("the peers config set refusal does not state %q: %s%s", want, res.Stdout, res.Stderr)
 				}
@@ -784,6 +781,9 @@ func TestConfigTools(t *testing.T) {
 
 			if after := ctConfigHash(t, host); after != before {
 				t.Fatalf("a refused relay API key change rewrote the configuration file")
+			}
+			if after := ctRelaysHash(t, host); after != beforeRelays {
+				t.Fatalf("a refused relay API key change rewrote relays.yaml")
 			}
 			if got := ctGetConfig(t, host, "relays.alpha.api_key"); got != "(set)" {
 				t.Fatalf("relays.alpha.api_key reads %q after the refusals, want (set)", got)
@@ -805,20 +805,16 @@ func TestConfigTools(t *testing.T) {
 		listen := host.FreeAddr(t)
 		addr := host.FreeAddr(t)
 		ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig(
-				"broker:\n  listen: "+listen+"\n",
-				ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
-			),
+			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			RelaysYAML: ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
 		})
 		if got := ctGetConfig(t, host, "relays.alpha.api_key"); got != "(set)" {
 			t.Fatalf("relays.alpha.api_key reads %q before the replacement, want (set)", got)
 		}
 
 		since := time.Now()
-		host.WriteConfig(t, ctConfig(
-			"broker:\n  listen: "+listen+"\n  alias: key-replaced\n",
-			ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyTwo}}),
-		))
+		host.WriteRelays(t, ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyTwo}}))
+		host.WriteConfig(t, ctConfig("broker:\n  listen: "+listen+"\n  alias: key-replaced\n"))
 		ctWaitConfigValue(t, host, "broker.alias", "key-replaced", ctReloadBound)
 
 		var records []*localpb.AuditEvent
@@ -851,10 +847,10 @@ func TestConfigTools(t *testing.T) {
 		startHost := harness.NewLocalHost(t, harness.LocalOptions{Name: "relay-config-key-start"})
 		listenStart := startHost.FreeAddr(t)
 		addrStart := startHost.FreeAddr(t)
-		start := startHost.StartBroker(t, harness.BrokerSpec{ConfigYAML: ctConfig(
-			"broker:\n  listen: "+listenStart+"\n",
-			ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addrStart}}),
-		)})
+		start := startHost.StartBroker(t, harness.BrokerSpec{
+			ConfigYAML: ctConfig("broker:\n  listen: " + listenStart + "\n"),
+			RelaysYAML: ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addrStart}}),
+		})
 		if start.Running {
 			startHost.StopBroker(t, syscall.SIGTERM)
 			t.Fatal("the Broker started with a relay entry that has no API key")
@@ -871,16 +867,14 @@ func TestConfigTools(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "relay-config-key-removed"})
 		listen := host.FreeAddr(t)
 		addr := host.FreeAddr(t)
-		ctStartBroker(t, host, harness.BrokerSpec{ConfigYAML: ctConfig(
-			"broker:\n  listen: "+listen+"\n",
-			ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
-		)})
+		ctStartBroker(t, host, harness.BrokerSpec{
+			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			RelaysYAML: ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
+		})
 
 		since := time.Now()
-		host.WriteConfig(t, ctConfig(
-			"broker:\n  listen: "+listen+"\n  alias: key-removed\n",
-			ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr}}),
-		))
+		host.WriteRelays(t, ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr}}))
+		host.WriteConfig(t, ctConfig("broker:\n  listen: "+listen+"\n  alias: key-removed\n"))
 		ctWaitConfigValue(t, host, "broker.alias", "key-removed", ctReloadBound)
 
 		if got := ctGetConfig(t, host, "relays.alpha.address"); got != addr {
@@ -915,10 +909,10 @@ func TestConfigTools(t *testing.T) {
 				apiKey:  ctRelayKeyOne,
 			}
 		}
-		start := fiveHost.StartBroker(t, harness.BrokerSpec{ConfigYAML: ctConfig(
-			"broker:\n  listen: "+fiveHost.FreeAddr(t)+"\n",
-			ctRelaysYAML(entriesFive),
-		)})
+		start := fiveHost.StartBroker(t, harness.BrokerSpec{
+			ConfigYAML: ctConfig("broker:\n  listen: " + fiveHost.FreeAddr(t) + "\n"),
+			RelaysYAML: ctRelaysYAML(entriesFive),
+		})
 		if start.Running {
 			fiveHost.StopBroker(t, syscall.SIGTERM)
 			t.Fatal("the Broker started with five relay entries set to register")
@@ -942,10 +936,10 @@ func TestConfigTools(t *testing.T) {
 			}
 		}
 		entries[4].register = ctBool(false)
-		ctStartBroker(t, host, harness.BrokerSpec{ConfigYAML: ctConfig(
-			"broker:\n  listen: "+listen+"\n",
-			ctRelaysYAML(entries),
-		)})
+		ctStartBroker(t, host, harness.BrokerSpec{
+			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			RelaysYAML: ctRelaysYAML(entries),
+		})
 		if got := ctGetConfig(t, host, "relays.r5.register"); got != "false" {
 			t.Fatalf("relays.r5.register reads %q, want false", got)
 		}
@@ -956,10 +950,8 @@ func TestConfigTools(t *testing.T) {
 			apiKey:  ctRelayKeyOne,
 		})
 		six[4].register = nil
-		host.WriteConfig(t, ctConfig(
-			"broker:\n  listen: "+listen+"\n  alias: six-relays\n",
-			ctRelaysYAML(six),
-		))
+		host.WriteRelays(t, ctRelaysYAML(six))
+		host.WriteConfig(t, ctConfig("broker:\n  listen: "+listen+"\n  alias: six-relays\n"))
 		ctWaitConfigValue(t, host, "broker.alias", "six-relays", ctReloadBound)
 		if got := ctGetConfig(t, host, "relays.r5.register"); got != "false" {
 			t.Fatalf("the refused sixth relay changed relays.r5.register to %q, want false", got)
@@ -981,18 +973,16 @@ func TestConfigTools(t *testing.T) {
 		// Put back the valid file of four entries set to register and a fifth
 		// not registering, so the terminal change below starts from those four
 		// and its edit is what would leave five registering.
-		host.WriteConfig(t, ctConfig(
-			"broker:\n  listen: "+listen+"\n  alias: six-relays\n",
-			ctRelaysYAML(entries),
-		))
+		host.WriteRelays(t, ctRelaysYAML(entries))
+		ctWaitConfigValue(t, host, "relays.r5.register", "false", ctReloadBound)
 
 		op := ctOperator(t, host)
 		defer op.End(t)
-		before := ctConfigHash(t, host)
-		configPath := host.AccountHome() + "/.peers/config.yaml"
+		before := ctRelaysHash(t, host)
+		relaysPath := host.AccountHome() + "/.peers/relays.yaml"
 		r := ctSetConfig(t, op, "relays.r5.register", "true")
 		r.MustCode(t, "invalid_argument")
-		for _, want := range []string{"peers config relay change r5", "peers config relay remove r5", configPath} {
+		for _, want := range []string{"peers config relay change r5", "peers config relay remove r5", relaysPath} {
 			if !strings.Contains(r.Text, want) {
 				t.Fatalf("the set_config refusal does not state %q: %s", want, r.Text)
 			}
@@ -1001,8 +991,8 @@ func TestConfigTools(t *testing.T) {
 		if got := ctGetConfig(t, host, "relays.r5.register"); got != "false" {
 			t.Fatalf("the refused register change set relays.r5.register to %q, want false", got)
 		}
-		if after := ctConfigHash(t, host); after != before {
-			t.Fatalf("the refused register change rewrote the configuration file")
+		if after := ctRelaysHash(t, host); after != before {
+			t.Fatalf("the refused register change rewrote relays.yaml")
 		}
 
 		res := host.Exec(t, []string{ctBinary(t), "config", "relay", "change", "r5", "--register"}, nil)
@@ -1017,8 +1007,8 @@ func TestConfigTools(t *testing.T) {
 		if got := ctGetConfig(t, host, "relays.r5.register"); got != "false" {
 			t.Fatalf("the refused peers config relay change set relays.r5.register to %q, want false", got)
 		}
-		if after := ctConfigHash(t, host); after != before {
-			t.Fatalf("the refused peers config relay change rewrote the configuration file")
+		if after := ctRelaysHash(t, host); after != before {
+			t.Fatalf("the refused peers config relay change rewrote relays.yaml")
 		}
 
 		ctMustNotLeakRelayKey(t, "the runtime log", string(host.BrokerLog(t)))
@@ -1029,10 +1019,10 @@ func TestConfigTools(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "relay-config-terminal"})
 		listen := host.FreeAddr(t)
 		addr := host.FreeAddr(t)
-		ctStartBroker(t, host, harness.BrokerSpec{ConfigYAML: ctConfig(
-			"broker:\n  listen: "+listen+"\n",
-			ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
-		)})
+		ctStartBroker(t, host, harness.BrokerSpec{
+			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			RelaysYAML: ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
+		})
 		bin := ctBinary(t)
 
 		res := host.Exec(t, []string{bin, "config", "set", "link.direct_probe_interval", "1m"}, nil)
@@ -1047,14 +1037,14 @@ func TestConfigTools(t *testing.T) {
 			t.Fatalf("peers config get link.direct_probe_interval = %q, want 1m0s", got)
 		}
 
-		configPath := host.AccountHome() + "/.peers/config.yaml"
+		relaysPath := host.AccountHome() + "/.peers/relays.yaml"
 		newAddr := host.FreeAddr(t)
-		beforeAddress := ctConfigHash(t, host)
+		beforeAddress := ctRelaysHash(t, host)
 		res = host.Exec(t, []string{bin, "config", "set", "relays.alpha.address", newAddr}, nil)
 		if res.ExitCode == 0 {
 			t.Fatal("peers config set changed a relay address")
 		}
-		for _, want := range []string{"relay entries cannot be changed through set_config or peers config set", "peers config relay change alpha", "peers config relay remove alpha", configPath} {
+		for _, want := range []string{"relay entries cannot be changed through set_config or peers config set", "peers config relay change alpha", "peers config relay remove alpha", relaysPath} {
 			if !strings.Contains(res.Stdout+res.Stderr, want) {
 				t.Fatalf("peers config set relays.alpha.address does not state %q: %s%s", want, res.Stdout, res.Stderr)
 			}
@@ -1062,16 +1052,16 @@ func TestConfigTools(t *testing.T) {
 		if got := ctConfigGetValue(t, host, "relays.alpha.address"); got != addr {
 			t.Fatalf("peers config get relays.alpha.address = %q after the refusal, want %q", got, addr)
 		}
-		if after := ctConfigHash(t, host); after != beforeAddress {
-			t.Fatal("the refused relay address change rewrote the configuration file")
+		if after := ctRelaysHash(t, host); after != beforeAddress {
+			t.Fatal("the refused relay address change rewrote relays.yaml")
 		}
 
-		beforeTrust := ctConfigHash(t, host)
+		beforeTrust := ctRelaysHash(t, host)
 		res = host.Exec(t, []string{bin, "config", "set", "relays.alpha.trust_self_signed", "true"}, nil)
 		if res.ExitCode == 0 {
 			t.Fatal("peers config set accepted the self-signed trust control")
 		}
-		for _, want := range []string{"relay entries cannot be changed through set_config or peers config set", configPath} {
+		for _, want := range []string{"relay entries cannot be changed through set_config or peers config set", relaysPath} {
 			if !strings.Contains(res.Stdout+res.Stderr, want) {
 				t.Fatalf("peers config set relays.alpha.trust_self_signed does not state %q: %s%s", want, res.Stdout, res.Stderr)
 			}
@@ -1079,15 +1069,15 @@ func TestConfigTools(t *testing.T) {
 		if got := ctConfigGetValue(t, host, "relays.alpha.trust_self_signed"); got != "false" {
 			t.Fatalf("peers config get relays.alpha.trust_self_signed = %q after the refusal, want false", got)
 		}
-		if after := ctConfigHash(t, host); after != beforeTrust {
-			t.Fatal("the refused trust control change rewrote the configuration file")
+		if after := ctRelaysHash(t, host); after != beforeTrust {
+			t.Fatal("the refused trust control change rewrote relays.yaml")
 		}
 
 		op := ctOperator(t, host)
 		defer op.End(t)
 		r := ctSetConfig(t, op, "relays.alpha.trust_self_signed", "true")
 		r.MustCode(t, "invalid_argument")
-		for _, want := range []string{"relay entries cannot be changed through set_config or peers config set", configPath} {
+		for _, want := range []string{"relay entries cannot be changed through set_config or peers config set", relaysPath} {
 			if !strings.Contains(r.Text, want) {
 				t.Fatalf("the set_config refusal does not state %q: %s", want, r.Text)
 			}
@@ -1097,19 +1087,19 @@ func TestConfigTools(t *testing.T) {
 		}
 
 		fingerprint := strings.Repeat("cd", 32)
-		beforeFingerprint := ctConfigHash(t, host)
+		beforeFingerprint := ctRelaysHash(t, host)
 		res = host.Exec(t, []string{bin, "config", "set", "relays.alpha.fingerprint", fingerprint}, nil)
 		if res.ExitCode == 0 {
 			t.Fatal("peers config set changed a removed relay field")
 		}
-		for _, want := range []string{"relay entries cannot be changed through set_config or peers config set", "peers config relay change alpha", "peers config relay remove alpha", configPath} {
+		for _, want := range []string{"relay entries cannot be changed through set_config or peers config set", "peers config relay change alpha", "peers config relay remove alpha", relaysPath} {
 			if !strings.Contains(res.Stdout+res.Stderr, want) {
 				t.Fatalf("peers config set relays.alpha.fingerprint does not state %q: %s%s", want, res.Stdout, res.Stderr)
 			}
 		}
 		ctMustNotLeakRelayKey(t, "the fingerprint refusal", res.Stdout+res.Stderr)
-		if after := ctConfigHash(t, host); after != beforeFingerprint {
-			t.Fatal("the refused fingerprint change rewrote the configuration file")
+		if after := ctRelaysHash(t, host); after != beforeFingerprint {
+			t.Fatal("the refused fingerprint change rewrote relays.yaml")
 		}
 
 		res = host.Exec(t, []string{bin, "config", "get", "relays.alpha.fingerprint"}, nil)
@@ -1120,12 +1110,12 @@ func TestConfigTools(t *testing.T) {
 			t.Fatalf("peers config get relays.alpha.fingerprint does not say the key is unknown: %s%s", res.Stdout, res.Stderr)
 		}
 
-		beforeRegister := ctConfigHash(t, host)
+		beforeRegister := ctRelaysHash(t, host)
 		res = host.Exec(t, []string{bin, "config", "set", "relays.alpha.register", "false"}, nil)
 		if res.ExitCode == 0 {
 			t.Fatal("peers config set changed a relay registration")
 		}
-		for _, want := range []string{"relay entries cannot be changed through set_config or peers config set", "peers config relay change alpha", configPath} {
+		for _, want := range []string{"relay entries cannot be changed through set_config or peers config set", "peers config relay change alpha", relaysPath} {
 			if !strings.Contains(res.Stdout+res.Stderr, want) {
 				t.Fatalf("peers config set relays.alpha.register does not state %q: %s%s", want, res.Stdout, res.Stderr)
 			}
@@ -1133,23 +1123,23 @@ func TestConfigTools(t *testing.T) {
 		if got := ctConfigGetValue(t, host, "relays.alpha.register"); got != "true" {
 			t.Fatalf("peers config get relays.alpha.register = %q after the refusal, want true", got)
 		}
-		if after := ctConfigHash(t, host); after != beforeRegister {
+		if after := ctRelaysHash(t, host); after != beforeRegister {
 			t.Fatal("the refused relay registration change rewrote the configuration file")
 		}
 
-		before := ctConfigHash(t, host)
+		before := ctRelaysHash(t, host)
 		res = host.Exec(t, []string{bin, "config", "set", "relays.missing.address", host.FreeAddr(t)}, nil)
 		if res.ExitCode == 0 {
 			t.Fatal("peers config set accepted a missing relay entry")
 		}
-		for _, want := range []string{"peers config relay add missing", configPath} {
+		for _, want := range []string{"peers config relay add missing", relaysPath} {
 			if !strings.Contains(res.Stderr, want) {
 				t.Fatalf("the missing-entry refusal does not state %q: %s", want, res.Stderr)
 			}
 		}
 		ctMustNotLeakRelayKey(t, "the missing entry refusal", res.Stdout+res.Stderr)
-		if after := ctConfigHash(t, host); after != before {
-			t.Fatalf("the refused missing entry rewrote the configuration file")
+		if after := ctRelaysHash(t, host); after != before {
+			t.Fatalf("the refused missing entry rewrote relays.yaml")
 		}
 
 		ctMustNotLeakRelayKey(t, "the runtime log", string(host.BrokerLog(t)))
@@ -1172,9 +1162,8 @@ type ctRelaySpec struct {
 	register        *bool
 }
 
-// ctRelaysYAML renders a relays section. harness.ConfigYAML re-encodes the
-// mapping it parses, so the file's entry order is the lexicographic order of
-// the names whatever order this renders.
+// ctRelaysYAML renders a relays.yaml document, the top-level relays mapping a
+// relay configuration test writes beside the configuration file.
 func ctRelaysYAML(entries []ctRelaySpec) string {
 	var b strings.Builder
 	b.WriteString("relays:\n")
@@ -1392,6 +1381,12 @@ func ctAuditKindName(k localpb.AuditEventKind) string {
 func ctConfigHash(t *testing.T, n *harness.Node) string {
 	t.Helper()
 	sum := sha256.Sum256(n.ReadConfig(t))
+	return hex.EncodeToString(sum[:])
+}
+
+func ctRelaysHash(t *testing.T, n *harness.Node) string {
+	t.Helper()
+	sum := sha256.Sum256(n.ReadRelays(t))
 	return hex.EncodeToString(sum[:])
 }
 

@@ -562,28 +562,31 @@ func startRelayUsagePair(t *testing.T) *relayUsageFixture {
 	issueRelayKey(t, account, relayUsageIdle)
 
 	setConfigValues(t, "peer", brokerConfigFile(t, "peer"), map[string]any{
-		"broker.listen":                 "",
-		"update.check":                  false,
-		"relays.peer.address":           relayInstallDefaultAddress,
-		"relays.peer.api_key":           targetKey,
-		"relays.peer.trust_self_signed": true,
-		"relays.peer.register":          true,
+		"broker.listen": "",
+		"update.check":  false,
+	})
+	setBrokerRelayEntries(t, "peer", relayEntry{
+		Name:            "peer",
+		Address:         relayInstallDefaultAddress,
+		APIKey:          targetKey,
+		TrustSelfSigned: true,
 	})
 	// The dialing side is the system Broker: run as root, which
 	// REQ-broker-config-118 says makes it the system Broker, with the sender's
-	// entry in the system configuration. Other's session reaches it because it
+	// entry in the system relays file. Other's session reaches it because it
 	// runs no user Broker of its own.
-	systemConfig := fmt.Sprintf(`broker:
+	systemConfig := `broker:
   listen: ""
-relays:
+update:
+  check: false
+`
+	syscontainer.WriteSystemRelays(t, fmt.Sprintf(`relays:
   sender:
     address: %q
     api_key: %q
     trust_self_signed: true
     register: false
-update:
-  check: false
-`, relayInstallDefaultAddress, senderKey)
+`, relayInstallDefaultAddress, senderKey))
 	syscontainer.StartSystemBroker(t, systemConfig)
 	// connect_broker persists the pair into the system Broker's configuration,
 	// so hand that root-owned file to the dialing account's group, writable.

@@ -62,8 +62,8 @@ func TestRelaySupersededKeepsLinks(t *testing.T) {
 	hostB := c.Node("hostB")
 	entryA := relay.Entry(relaySupersededRelayName, keyA, true)
 	entryB := relay.Entry(relaySupersededRelayName, keyB, false)
-	relaySupersededStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, relaySupersededTimers, harness.RelayEntriesYAML(entryA)))
-	relaySupersededStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(entryB)))
+	relaySupersededStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, relaySupersededTimers), harness.RelayEntriesYAML(entryA))
+	relaySupersededStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(entryB))
 
 	alice := hostA.StartSession(t, harness.SessionSpec{Name: "alice", StartMCP: true, Workdir: hostA.Workspace(t, "plain", "", "")})
 	defer alice.End(t)
@@ -151,9 +151,9 @@ func relaySupersededWaitKeys(t *testing.T, relay *harness.RelayNode) {
 	})
 }
 
-func relaySupersededStartBroker(t *testing.T, node *harness.Node, config string) {
+func relaySupersededStartBroker(t *testing.T, node *harness.Node, config string, relays ...string) {
 	t.Helper()
-	start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: strings.Join(relays, "")})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}

@@ -1240,16 +1240,16 @@ After taking its account lock, or for an embedded Broker the lock of its persist
 The relay entries of a system or user Broker MUST be kept only in relays.yaml beside its configuration file (`~/.peers/relays.yaml` or `/etc/peers/relays.yaml`), in the `relays` mapping that `REQ-broker-config-072` describes. The configuration file MUST be no source of relay entries: peers writes no `relays` section into it, and its template has no `relays` section; a `relays` section left there is ignored as `REQ-broker-config-155` requires. A missing relays.yaml means no relay entries. A relays.yaml that peers creates MUST have the configuration file's owner, group and mode. Changing relay entries requires write permission on relays.yaml and reading them read permission. `peers uninstall --purge` MUST remove relays.yaml with the level's data.
 
 - **Acceptance**: With relay R only in relays.yaml, the Broker starts and registers at R as before. With no relays.yaml and the configuration file of a mode other than the default, `peers config relay add` creates relays.yaml with that file's owner, group and mode and leaves the configuration file unchanged. A relays.yaml that owns no entry gives no relay entry, and the configuration file's template has no `relays` section. `peers uninstall --purge` leaves no relays.yaml.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/relaysfile_test.go` `TestREQBrokerConfig154_RelaysFile`; `test/e2e/system/relays_file_test.go` `TestREQBrokerConfig154_SystemRelaysFile`; `test/e2e/system/uninstall_test.go` `TestUninstallREQBrokerConfig051UserLevel`, `TestUninstallREQBrokerConfig051SystemLevel`; `internal/config/template_test.go` `TestTemplateHasNoRelaysSection`
 
 ### REQ-broker-config-155
 
 Nothing MUST move a `relays` section of the configuration file into relays.yaml. A Broker whose configuration file has a `relays` section MUST start, MUST neither use nor validate the section's entries, MUST leave the section in the file, and MUST write a warning naming relays.yaml in the run log and in `peers service status`. The relay entry commands (`REQ-broker-config-134`) MUST neither list nor change the section's entries. To move the entries by hand, the user creates relays.yaml beside the configuration file with that file's owner, group and mode, moves the `relays` section into it unchanged, and deletes the section from the configuration file; a running system or user Broker adopts both changes, and an embedded Broker reads them at its next start. The same holds for an embedded Broker's `P/config.yaml` and `P/relays.yaml`, with the warning in its log.
 
 - **Acceptance**: A configuration file with a `relays` section whose entry differs from relays.yaml's: the Broker starts, the run log has the warning naming relays.yaml, `peers service status` states that the section is ignored and names relays.yaml, and the section's entry is neither registered, nor listed by `peers config relay list`, nor given by `get_config`; the configuration file is unchanged byte for byte. Follow the hand-move steps: the Broker adopts relays.yaml's entries and the warning stops.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/relaysfile_test.go` `TestREQBrokerConfig155_SectionIgnored`
 
 ### REQ-broker-config-156
 
@@ -1257,7 +1257,7 @@ A change of relays.yaml while the Broker runs MUST be adopted as `REQ-broker-con
 
 - **Acceptance**: While the Broker runs, edit relays.yaml by hand and it adopts the change without a restart, writing one audit record per changed relay key. Replace it with an invalid file and the Broker keeps every current entry and logs the refusal.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/relayreg/relaysfile_test.go` `TestREQBrokerConfig156_RelaysFileWatched`
 
 ### REQ-broker-config-157
 

@@ -78,18 +78,18 @@ func TestRelayKeyRefusalsDistinguishable(t *testing.T) {
 	neverKey := rsUnissuedKey("z")
 
 	hostA, hostB, hostC, hostD := c.Node("hostA"), c.Node("hostB"), c.Node("hostC"), c.Node("hostD")
-	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rkrRelayName, Address: relay.Address(), APIKey: revokedKey, Register: false},
-	)))
-	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rkrRelayName, Address: relay.Address(), APIKey: disabledKey, Register: false},
-	)))
-	rpfStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rpfStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rkrRelayName, Address: relay.Address(), APIKey: removedKey, Register: false},
-	)))
-	rpfStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rpfStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rkrRelayName, Address: relay.Address(), APIKey: targetKey, Register: true},
-	)))
+	))
 	rsWaitRegistered(t, relay, 1)
 
 	opA := rpfOperator(t, hostA)
@@ -154,9 +154,9 @@ func TestRelayKeyRefusalsDistinguishable(t *testing.T) {
 	if code := hostC.StopBroker(t, syscall.SIGTERM); code != 0 {
 		t.Fatalf("stopping hostC's Broker exited %d", code)
 	}
-	hostC.WriteConfig(t, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	hostC.WriteRelays(t, harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rkrRelayName, Address: relay.Address(), APIKey: neverKey, Register: false},
-	)))
+	))
 	rpfStartBroker(t, hostC, string(hostC.ReadConfig(t)))
 	opC = rpfOperator(t, hostC)
 	defer opC.End(t)

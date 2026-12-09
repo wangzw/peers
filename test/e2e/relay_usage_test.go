@@ -33,10 +33,11 @@ const (
 	rusUsageRefreshBound = rusProbeInterval + harness.EventTimeout
 )
 
-// rusStartBroker starts a Broker with env added to its environment.
-func rusStartBroker(t *testing.T, host *harness.Node, config string, env map[string]string) {
+// rusStartBroker starts a Broker with env added to its environment and the
+// given relays files.
+func rusStartBroker(t *testing.T, host *harness.Node, config string, env map[string]string, relays ...string) {
 	t.Helper()
-	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, Env: env})
+	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: strings.Join(relays, ""), Env: env})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}
@@ -70,11 +71,10 @@ func TestRelayUsageInStatus(t *testing.T) {
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	// A holds alice's key and registers; B, the dialer, holds bob's key, so the
 	// one relayed connection is counted for both relay users separately.
-	rusStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: key, Register: true})),
-		map[string]string{"PEERS_TEST_RELAY_CLIENT_PROBE_INTERVAL": rusProbeInterval.String()})
-	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyB, Register: false})))
+	rusStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), map[string]string{"PEERS_TEST_RELAY_CLIENT_PROBE_INTERVAL": rusProbeInterval.String()}, harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: key, Register: true}))
+	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyB, Register: false}))
 	rsWaitRegistered(t, relay, 1)
 	// No direct path: the link, and so the message, must go through the relay.
 	c.BlockPair(t, "hostA", "hostB")

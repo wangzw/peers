@@ -82,10 +82,10 @@ func TestRelayRelinkLimits(t *testing.T) {
 	// A does not listen, so B's only candidate is A's relay address and each
 	// attempt reaches the relay at once.
 	rstStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers,
-		"broker:\n  listen: \"\"\n",
-		harness.RelayEntriesYAML(harness.RelayEntry{Name: rstRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true})))
-	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, fmt.Sprintf("link:\n  reconnect_max: 3s\n  reconnect_grace: %s\n", rrReconnectGrace), harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: rstRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("b"), Register: false})))
+		"broker:\n  listen: \"\"\n"),
+		harness.RelayEntriesYAML(harness.RelayEntry{Name: rstRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true}))
+	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, fmt.Sprintf("link:\n  reconnect_max: 3s\n  reconnect_grace: %s\n", rrReconnectGrace)), harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: rstRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("b"), Register: false}))
 
 	idA := rsRendezvousID(t, faulty.Addr(), rsIdentityFingerprint(t, hostA))
 	rweWaitRegistered(t, faulty, idA)

@@ -6,17 +6,17 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// mergedRelays decodes a configuration built through ConfigYAML and returns its
-// relays section as name-to-fields.
-func mergedRelays(t *testing.T, configYAML string) map[string]map[string]any {
+// relaysOf decodes a relays.yaml document and returns its relays mapping as
+// name-to-fields.
+func relaysOf(t *testing.T, relaysYAML string) map[string]map[string]any {
 	t.Helper()
 	var doc map[string]any
-	if err := yaml.Unmarshal([]byte(configYAML), &doc); err != nil {
-		t.Fatalf("decoding the merged configuration: %v", err)
+	if err := yaml.Unmarshal([]byte(relaysYAML), &doc); err != nil {
+		t.Fatalf("decoding the relays file: %v", err)
 	}
 	raw, ok := doc["relays"]
 	if !ok {
-		t.Fatalf("the merged configuration has no relays section:\n%s", configYAML)
+		t.Fatalf("the relays file has no relays section:\n%s", relaysYAML)
 	}
 	relays, ok := raw.(map[string]any)
 	if !ok {
@@ -43,7 +43,7 @@ func TestRelayEntriesYAMLWithoutTrustSelfSigned(t *testing.T) {
 		APIKey:   "prk_example",
 		Register: false,
 	}
-	relays := mergedRelays(t, ConfigYAML(FastTimers, RelayEntriesYAML(entry)))
+	relays := relaysOf(t, RelayEntriesYAML(entry))
 	fields, ok := relays["home"]
 	if !ok {
 		t.Fatalf("the entry home is missing: %v", relays)
@@ -76,7 +76,7 @@ func TestRelayEntriesYAMLWithTrustSelfSigned(t *testing.T) {
 		TrustSelfSigned: true,
 		Register:        true,
 	}
-	relays := mergedRelays(t, ConfigYAML(FastTimers, RelayEntriesYAML(entry)))
+	relays := relaysOf(t, RelayEntriesYAML(entry))
 	fields, ok := relays["remote"]
 	if !ok {
 		t.Fatalf("the entry remote is missing: %v", relays)
@@ -99,8 +99,8 @@ func TestRelayEntriesYAMLWithTrustSelfSigned(t *testing.T) {
 	}
 }
 
-// TestRelayEntriesYAMLTwoEntries checks that two entries merge with the fast
-// timers into one configuration holding both.
+// TestRelayEntriesYAMLTwoEntries checks that two entries make one relays file
+// holding both and nothing else.
 func TestRelayEntriesYAMLTwoEntries(t *testing.T) {
 	first := RelayEntry{Name: "one", Address: "10.0.0.2:17444", APIKey: "prk_first", Register: true}
 	second := RelayEntry{
@@ -110,10 +110,10 @@ func TestRelayEntriesYAMLTwoEntries(t *testing.T) {
 		TrustSelfSigned: true,
 		Register:        false,
 	}
-	configYAML := ConfigYAML(FastTimers, RelayEntriesYAML(first, second))
-	relays := mergedRelays(t, configYAML)
+	relaysYAML := RelayEntriesYAML(first, second)
+	relays := relaysOf(t, relaysYAML)
 	if len(relays) != 2 {
-		t.Fatalf("the configuration holds %d entries, want 2: %v", len(relays), relays)
+		t.Fatalf("the relays file holds %d entries, want 2: %v", len(relays), relays)
 	}
 	if got := relays["one"]["api_key"]; got != first.APIKey {
 		t.Errorf("one.api_key = %v, want %q", got, first.APIKey)
@@ -125,10 +125,10 @@ func TestRelayEntriesYAMLTwoEntries(t *testing.T) {
 		t.Errorf("two.trust_self_signed = %v, want true", got)
 	}
 	var doc map[string]any
-	if err := yaml.Unmarshal([]byte(configYAML), &doc); err != nil {
-		t.Fatalf("decoding the merged configuration: %v", err)
+	if err := yaml.Unmarshal([]byte(relaysYAML), &doc); err != nil {
+		t.Fatalf("decoding the relays file: %v", err)
 	}
-	if _, ok := doc["link"]; !ok {
-		t.Errorf("the fast timers were lost in the merge:\n%s", configYAML)
+	if len(doc) != 1 {
+		t.Errorf("the relays file holds top-level keys besides relays:\n%s", relaysYAML)
 	}
 }

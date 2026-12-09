@@ -140,12 +140,11 @@ func rweWrongThroughtoolAndCommand(t *testing.T, name string, host *harness.Node
 
 func rweStartBroker(t *testing.T, host *harness.Node, name, relayAddr string, register bool, extra ...string) {
 	t.Helper()
-	parts := append([]string{harness.FastTimers}, extra...)
-	parts = append(parts, harness.RelayEntriesYAML(
+	config := harness.ConfigYAML(append([]string{harness.FastTimers}, extra...)...)
+	relays := harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rweRelayName, Address: relayAddr, APIKey: relayKeyOf(name), Register: register},
-	))
-	config := harness.ConfigYAML(parts...)
-	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	)
+	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: relays})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}

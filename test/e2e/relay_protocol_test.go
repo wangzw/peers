@@ -65,16 +65,16 @@ func TestRelayProtocolVersionStated(t *testing.T) {
 	c.TrustCA(t, "hostB", ca.CertPEM())
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
-	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: faulty.Addr(), APIKey: relayKeyOf("u"), Register: true},
-	)))
+	))
 	opA := rpfOperator(t, hostA)
 	defer opA.End(t)
 	rsWaitRelay(t, opA, "r", rsRegistering, "does not speak relay protocol version 2")
 
-	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: faulty.Addr(), APIKey: relayKeyOf("v"), Register: false},
-	)))
+	))
 	opB := rpfOperator(t, hostB)
 	defer opB.End(t)
 
@@ -107,12 +107,12 @@ func TestRelayDataPlaneNegotiated(t *testing.T) {
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	// The target does not listen, so the only path between the two Brokers is
 	// the WebSocket data connection through the relay.
-	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, "broker:\n  listen: \"\"\n", harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, "broker:\n  listen: \"\"\n"), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true},
-	)))
-	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: faulty.Addr(), APIKey: relayKeyOf("b"), Register: false},
-	)))
+	))
 	opA := rpfOperator(t, hostA)
 	defer opA.End(t)
 	rsWaitState(t, opA, "r", rsRegistered)
@@ -395,9 +395,9 @@ func rplRunValueCase(t *testing.T, c *harness.Cluster, tc rplValueCase) {
 	// interval or race a fast re-registration.
 	tc.apply(t, faulty)
 	hostA := c.Node("hostA")
-	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true},
-	)))
+	))
 	t.Cleanup(func() { hostA.StopBroker(t, syscall.SIGTERM) })
 	opA := rpfOperator(t, hostA)
 	defer opA.End(t)
@@ -407,9 +407,9 @@ func rplRunValueCase(t *testing.T, c *harness.Cluster, tc rplValueCase) {
 	var opB *harness.Session
 	if tc.dial {
 		hostB := c.Node("hostB")
-		rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+		rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 			harness.RelayEntry{Name: "r", Address: faulty.Addr(), APIKey: relayKeyOf("b"), Register: false},
-		)))
+		))
 		t.Cleanup(func() { hostB.StopBroker(t, syscall.SIGTERM) })
 		opB = rpfOperator(t, hostB)
 		defer opB.End(t)

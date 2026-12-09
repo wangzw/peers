@@ -67,14 +67,15 @@ func TestRelayStatesShown(t *testing.T) {
 	hostA := c.Node("hostA")
 	unreachable := net.JoinHostPort(c.Addr("relay1", "net"), "39997")
 	off := net.JoinHostPort(c.Addr("relay2", "net"), "39990")
-	config := harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	config := harness.ConfigYAML(harness.FastTimers)
+	relays := harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r1", Address: relay1.Address(), APIKey: key, Register: true},
 		harness.RelayEntry{Name: "r2", Address: unreachable, APIKey: key, Register: true},
 		harness.RelayEntry{Name: "r3", Address: relay2.Address(), APIKey: rsUnissuedKey("a"), Register: true},
 		harness.RelayEntry{Name: "r4", Address: faulty.Addr(), APIKey: relayKeyOf("faulty"), Register: true},
 		harness.RelayEntry{Name: "r5", Address: off, APIKey: key, Register: false},
-	))
-	rsStartBroker(t, hostA, config)
+	)
+	rsStartBroker(t, hostA, config, relays)
 	rsWaitKeys(t, relay1, 1)
 	rsWaitRegistered(t, relay1, 1)
 	rsSupersede(t, faulty, c, hostA)
@@ -97,7 +98,7 @@ func TestRelayStatesShown(t *testing.T) {
 	if code := hostA.StopBroker(t, syscall.SIGTERM); code != 0 {
 		t.Fatalf("stopping the Broker exited %d", code)
 	}
-	rsStartBroker(t, hostA, config)
+	rsStartBroker(t, hostA, config, relays)
 	rsWaitRegistered(t, relay1, 1)
 	rsSupersede(t, faulty, c, hostA)
 	op = rsOperator(t, hostA)
@@ -254,9 +255,9 @@ func rsRunRegistrationCase(t *testing.T, tc rsDetailCase) {
 		rsWaitKeys(t, relay, 1)
 		// Host B occupies the only registration slot of alice.
 		hostB := c.Node("hostB")
-		rsStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+		rsStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 			harness.RelayEntry{Name: "occupier", Address: relay.Address(), APIKey: key, Register: true},
-		)))
+		))
 		rsWaitRegistered(t, relay, 1)
 		address = relay.Address()
 		apiKey = key
@@ -280,9 +281,9 @@ func rsRunRegistrationCase(t *testing.T, tc rsDetailCase) {
 	if linkProfile != "" {
 		parts = append(parts, linkProfile)
 	}
-	parts = append(parts, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: address, APIKey: apiKey, Register: true}))
-	rsStartBroker(t, hostA, harness.ConfigYAML(parts...))
+	relays := harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: address, APIKey: apiKey, Register: true})
+	rsStartBroker(t, hostA, harness.ConfigYAML(parts...), relays)
 	if supersede {
 		rsSupersede(t, faulty, c, hostA)
 	}
@@ -414,9 +415,9 @@ func rsUnissuedKey(letter string) string {
 	return "prk_" + strings.Repeat(letter, rsUnissuedKeyLength)
 }
 
-func rsStartBroker(t *testing.T, host *harness.Node, config string) harness.BrokerStart {
+func rsStartBroker(t *testing.T, host *harness.Node, config string, relays ...string) harness.BrokerStart {
 	t.Helper()
-	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: strings.Join(relays, "")})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}

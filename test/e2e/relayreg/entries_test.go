@@ -68,8 +68,8 @@ func TestREQBrokerConfig075_KeyNotSetThroughTools(t *testing.T) {
 	waitRelayState(t, hostA, "home", "registered", "")
 
 	op := rc.peer(t, "hostA", "cfg75op")
-	before := hostA.ReadConfig(t)
-	configPath := hostA.AccountHome() + "/.peers/config.yaml"
+	before := hostA.ReadRelays(t)
+	configPath := hostA.AccountHome() + "/.peers/relays.yaml"
 
 	for _, value := range []string{"prk_relayreg_075_other", ""} {
 		r := op.sess.Call(t, "set_config", map[string]any{"key": "relays.home.api_key", "value": value})
@@ -95,8 +95,8 @@ func TestREQBrokerConfig075_KeyNotSetThroughTools(t *testing.T) {
 		}
 	}
 
-	if after := hostA.ReadConfig(t); !bytes.Equal(before, after) {
-		t.Errorf("a refused key change rewrote the configuration file:\nbefore:\n%s\nafter:\n%s", before, after)
+	if after := hostA.ReadRelays(t); !bytes.Equal(before, after) {
+		t.Errorf("a refused key change rewrote relays.yaml:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 	// The key the Broker authenticates with is still alice's, so it stays
 	// registered and the relay keeps one registration.
@@ -108,8 +108,8 @@ func TestREQBrokerConfig075_KeyNotSetThroughTools(t *testing.T) {
 		}
 		return status.Registrations == 1, fmt.Sprintf("registrations = %d", status.Registrations)
 	})
-	if !strings.Contains(string(hostA.ReadConfig(t)), key) {
-		t.Errorf("the configuration file no longer holds the key the Broker registered with")
+	if !strings.Contains(string(hostA.ReadRelays(t)), key) {
+		t.Errorf("relays.yaml no longer holds the key the Broker registered with")
 	}
 }
 
@@ -239,7 +239,7 @@ func TestREQBrokerConfig079_RelayItemsLimit(t *testing.T) {
 
 	five := append(append([]harness.RelayEntry(nil), entries...),
 		harness.RelayEntry{Name: "r5", Address: relayAddrOn(c, "relay1", "17505"), APIKey: key, Register: true})
-	start := hostA.StartBroker(t, harness.BrokerSpec{ConfigYAML: harness.RelayEntriesYAML(five...)})
+	start := hostA.StartBroker(t, harness.BrokerSpec{RelaysYAML: harness.RelayEntriesYAML(five...)})
 	if start.Running {
 		t.Fatalf("the Broker started with five relay entries set to register")
 	}
@@ -251,7 +251,7 @@ func TestREQBrokerConfig079_RelayItemsLimit(t *testing.T) {
 
 	four := append(append([]harness.RelayEntry(nil), entries...),
 		harness.RelayEntry{Name: "r5", Address: relayAddrOn(c, "relay1", "17505"), APIKey: key, Register: false})
-	mustStartBroker(t, hostA, harness.RelayEntriesYAML(four...))
+	mustStartBroker(t, hostA, "", harness.RelayEntriesYAML(four...))
 	if got := relayItemCount(t, hostA); got != 4 {
 		t.Fatalf("the advertised address list holds %d relay items, want 4", got)
 	}
@@ -261,8 +261,8 @@ func TestREQBrokerConfig079_RelayItemsLimit(t *testing.T) {
 
 	// Adding a sixth entry set to register is refused; the run keeps the four
 	// items and the configuration the Broker serves.
-	valid := hostA.ReadConfig(t)
-	hostA.WriteConfig(t, harness.ConfigYAML(string(valid), harness.RelayEntriesYAML(
+	valid := hostA.ReadRelays(t)
+	hostA.WriteRelays(t, harness.ConfigYAML(string(valid), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r6", Address: relayAddrOn(c, "relay1", "17506"), APIKey: key, Register: true})))
 	harness.Consistently(t, 2*time.Second, "the advertised list to stay at four relay items", func() (bool, string) {
 		return relayItemCount(t, hostA) == 4, fmt.Sprintf("relay items = %d", relayItemCount(t, hostA))
@@ -274,13 +274,13 @@ func TestREQBrokerConfig079_RelayItemsLimit(t *testing.T) {
 	// Put back the valid file of four entries set to register and a fifth not
 	// registering, so the terminal change below starts from those four and its
 	// edit is what would leave five registering.
-	hostA.WriteConfig(t, string(valid))
+	hostA.WriteRelays(t, string(valid))
 
 	// Turning registration on for the fifth entry is refused, both through a
 	// tool, which may not change a relay entry at all, and through the terminal
 	// command, whose edit would leave five entries set to register.
-	configPath := hostA.AccountHome() + "/.peers/config.yaml"
-	beforeChange := hostA.ReadConfig(t)
+	configPath := hostA.AccountHome() + "/.peers/relays.yaml"
+	beforeChange := hostA.ReadRelays(t)
 	r := sess.Call(t, "set_config", map[string]any{"key": "relays.r5.register", "value": "true"})
 	if !r.IsError {
 		t.Fatalf("set_config relays.r5.register = true succeeded")
@@ -299,8 +299,8 @@ func TestREQBrokerConfig079_RelayItemsLimit(t *testing.T) {
 			t.Fatalf("the relay change refusal does not state %q: %s%s", want, res.Stdout, res.Stderr)
 		}
 	}
-	if after := hostA.ReadConfig(t); !bytes.Equal(beforeChange, after) {
-		t.Fatalf("the refused relay change rewrote the configuration file")
+	if after := hostA.ReadRelays(t); !bytes.Equal(beforeChange, after) {
+		t.Fatalf("the refused relay change rewrote relays.yaml")
 	}
 	if got, ok := configEntry(t, sess, "relays.r5.register"); !ok || got != "false" {
 		t.Fatalf("relays.r5.register reads %q (present %v), want false", got, ok)
@@ -310,11 +310,10 @@ func TestREQBrokerConfig079_RelayItemsLimit(t *testing.T) {
 	}
 }
 
-// setRelayEntryYAML merges a raw relays fragment into the Broker's running
-// configuration, leaving its other keys in place.
+// setRelayEntryYAML writes a raw relays fragment as the Broker's relays file.
 func setRelayEntryYAML(t *testing.T, broker *harness.Node, relaysYAML string) {
 	t.Helper()
-	broker.WriteConfig(t, harness.ConfigYAML(string(broker.ReadConfig(t)), relaysYAML))
+	broker.WriteRelays(t, relaysYAML)
 }
 
 // relayAddrOn returns a host:port on the named node's network address.

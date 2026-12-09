@@ -96,7 +96,10 @@ func relayStatus072HostA(t *testing.T) {
 	listen := relayStatusFreePort(t)
 	config := fmt.Sprintf(`broker:
   listen: "127.0.0.1:%s"
-relays:
+update:
+  check: false
+`, listen)
+	relays := fmt.Sprintf(`relays:
   live:
     address: %q
     api_key: %q
@@ -106,10 +109,9 @@ relays:
     address: %q
     api_key: %q
     register: true
-update:
-  check: false
-`, listen, r.addr, r.key, dead, r.key)
+`, r.addr, r.key, dead, r.key)
 	writeAccountFile(t, "peer", "/home/peer/.peers/config.yaml", config)
+	writeAccountFile(t, "peer", "/home/peer/.peers/relays.yaml", relays)
 	syscontainer.StartUserBroker(t, "peer")
 
 	sess := syscontainer.NewSession(t, "peer", "relay-status-072")
@@ -163,14 +165,16 @@ func relayStatus072HostB(t *testing.T) {
 	const otherConfigPath = "/home/other/.peers/config.yaml"
 	badConfig := fmt.Sprintf(`broker:
   listen: "127.0.0.1:%s"
-relays:
+update:
+  check: false
+`, relayStatusFreePort(t))
+	badRelays := fmt.Sprintf(`relays:
   badkey:
     address: %q
     api_key: %q
-update:
-  check: false
-`, relayStatusFreePort(t), dead, badKey)
+`, dead, badKey)
 	writeAccountFile(t, "other", otherConfigPath, badConfig)
+	writeAccountFile(t, "other", "/home/other/.peers/relays.yaml", badRelays)
 	badRun := relayStatusRunBounded(t, "other", relay072BadRunBound, "service", "run")
 	if badRun.ExitCode == 0 {
 		t.Fatalf("service run accepted an ill-formed relay API key: %s%s", badRun.Stdout, badRun.Stderr)
@@ -189,17 +193,19 @@ update:
 	// lists the ignored key in the status output.
 	fingerprintConfig := fmt.Sprintf(`broker:
   listen: "127.0.0.1:%s"
-relays:
+update:
+  check: false
+`, relayStatusFreePort(t))
+	fingerprintRelays := fmt.Sprintf(`relays:
   live:
     address: %q
     api_key: %q
     trust_self_signed: true
     fingerprint: "abc"
     register: true
-update:
-  check: false
-`, relayStatusFreePort(t), relayAddr, relayKey)
+`, relayAddr, relayKey)
 	writeAccountFile(t, "other", otherConfigPath, fingerprintConfig)
+	writeAccountFile(t, "other", "/home/other/.peers/relays.yaml", fingerprintRelays)
 	other := syscontainer.StartUserBroker(t, "other")
 	otherSession := syscontainer.NewSession(t, "other", "relay-status-072-fingerprint")
 	relayStatusWaitRelayStates(t, otherSession, map[string]string{"live": "registered"})
@@ -307,18 +313,20 @@ func relayStatus109HostA(t *testing.T) {
 	r := relayStatusStartRelay(t, "")
 	otherKey := relayStatusIssueKey(t, "alice")
 	relayStatusWaitAdopted(t, r.paths.StatusFile, 1, 2)
-	peerConfig := fmt.Sprintf(`broker:
+	peerConfig := `broker:
   listen: ""
-relays:
+update:
+  check: false
+`
+	peerRelays := fmt.Sprintf(`relays:
   home:
     address: %q
     api_key: %q
     trust_self_signed: true
     register: true
-update:
-  check: false
 `, r.addr, r.key)
 	writeAccountFile(t, "peer", "/home/peer/.peers/config.yaml", peerConfig)
+	writeAccountFile(t, "peer", "/home/peer/.peers/relays.yaml", peerRelays)
 	syscontainer.PairWrite(t, relay109InfoFile, []byte(r.addr+"\n"+r.key+"\n"+otherKey+"\n"))
 	syscontainer.StartUserBroker(t, "peer")
 
@@ -383,18 +391,20 @@ func relayStatus109HostB(t *testing.T) {
 		t.Fatalf("the relay info is %q, want an address line, a key line and other's key line", info)
 	}
 	relayAddr, otherKey := info[0], info[2]
-	otherConfig := fmt.Sprintf(`broker:
+	otherConfig := `broker:
   listen: ""
-relays:
+update:
+  check: false
+`
+	otherRelays := fmt.Sprintf(`relays:
   home:
     address: %q
     api_key: %q
     trust_self_signed: true
     register: true
-update:
-  check: false
 `, relayAddr, otherKey)
 	writeAccountFile(t, "other", "/home/other/.peers/config.yaml", otherConfig)
+	writeAccountFile(t, "other", "/home/other/.peers/relays.yaml", otherRelays)
 	syscontainer.StartUserBroker(t, "other")
 
 	otherSess := syscontainer.NewSession(t, "other", "relay-status-109-other")
@@ -429,9 +439,12 @@ func TestREQBrokerDiscovery034_SystemBrokerRelays(t *testing.T) {
 	r := relayStatusStartRelay(t, "")
 	secondKey := relayStatusIssueKey(t, "alice")
 	dead := relayStatusDeadAddr(t)
-	config := fmt.Sprintf(`broker:
+	config := `broker:
   alias: relay-sys
-relays:
+update:
+  check: false
+`
+	relays := fmt.Sprintf(`relays:
   r1:
     address: %q
     api_key: %q
@@ -441,9 +454,8 @@ relays:
     address: %q
     api_key: %q
     register: true
-update:
-  check: false
 `, r.addr, r.key, dead, secondKey)
+	syscontainer.WriteSystemRelays(t, relays)
 	syscontainer.StartSystemBroker(t, config)
 
 	// other cannot read the root-owned configuration file; root can.

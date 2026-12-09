@@ -32,15 +32,15 @@ func TestRelayPairingKeyAndAddresses(t *testing.T) {
 	unreachable := net.JoinHostPort(c.Addr("relay2", "net"), "17444")
 
 	noListen := "broker:\n  listen: \"\"\n"
-	rstStartBroker(t, c.Node("hostA"), harness.ConfigYAML(harness.FastTimers, noListen, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: relay1.Address(), APIKey: key, Register: true})))
-	rstStartBroker(t, c.Node("hostB"), harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: relay1.Address(), APIKey: key, Register: true})))
-	rstStartBroker(t, c.Node("hostC"), harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rstStartBroker(t, c.Node("hostA"), harness.ConfigYAML(harness.FastTimers, noListen), harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: relay1.Address(), APIKey: key, Register: true}))
+	rstStartBroker(t, c.Node("hostB"), harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: relay1.Address(), APIKey: key, Register: true}))
+	rstStartBroker(t, c.Node("hostC"), harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r1", Address: relay1.Address(), APIKey: key, Register: true},
-		harness.RelayEntry{Name: "r2", Address: unreachable, APIKey: key, Register: true})))
-	rstStartBroker(t, c.Node("hostD"), harness.ConfigYAML(harness.FastTimers, noListen, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: unreachable, APIKey: key, Register: true})))
+		harness.RelayEntry{Name: "r2", Address: unreachable, APIKey: key, Register: true}))
+	rstStartBroker(t, c.Node("hostD"), harness.ConfigYAML(harness.FastTimers, noListen), harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: unreachable, APIKey: key, Register: true}))
 
 	// Wait for A's own registration: the relay's registration count alone would
 	// be satisfied by B and C before A, which does not listen, registers.
@@ -206,8 +206,8 @@ func TestRelayAddressFirstInPrompt(t *testing.T) {
 	key, _ := relay1.IssueKey(t, "alice")
 	rsWaitKeys(t, relay1, 1)
 
-	rstStartBroker(t, c.Node("hostA"), harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: relay1.Address(), APIKey: key, Register: true})))
+	rstStartBroker(t, c.Node("hostA"), harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: relay1.Address(), APIKey: key, Register: true}))
 	opA := rstOperator(t, c.Node("hostA"))
 	defer opA.End(t)
 	rsWaitState(t, opA, "r", rsRegistered)

@@ -111,8 +111,10 @@ type relayEntryYAML struct {
 	Register        bool   `yaml:"register"`
 }
 
-// RelayEntriesYAML returns a relays fragment for ConfigYAML holding one entry
-// per input. It returns the empty string when entries is empty.
+// RelayEntriesYAML returns a relays.yaml document holding one entry per input:
+// its top-level relays mapping is the entry list and it is written as the
+// relays file, never merged into a configuration. It returns the empty string
+// when entries is empty.
 func RelayEntriesYAML(entries ...RelayEntry) string {
 	if len(entries) == 0 {
 		return ""

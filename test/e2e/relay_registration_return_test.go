@@ -79,12 +79,13 @@ func TestRelayRegistrationReturnRedials(t *testing.T) {
 	// A does not listen, so the link is relayed and can only return through the
 	// relay. B sets only link.reconnect_grace; its other link timers are the
 	// defaults.
-	configA := harness.ConfigYAML("broker:\n  listen: \"\"\n", harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: rgrRelayName, Address: relay.Address(), APIKey: keyA, Register: true}))
-	rpfStartBroker(t, hostA, configA)
+	configA := harness.ConfigYAML("broker:\n  listen: \"\"\n")
+	relaysA := harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: rgrRelayName, Address: relay.Address(), APIKey: keyA, Register: true})
+	rpfStartBroker(t, hostA, configA, relaysA)
 	rpfStartBroker(t, hostB, harness.ConfigYAML(
-		"link:\n  reconnect_grace: "+rgrReconnectGrace.String()+"\n",
-		harness.RelayEntriesYAML(harness.RelayEntry{Name: rgrRelayName, Address: relay.Address(), APIKey: keyB, Register: true})))
+		"link:\n  reconnect_grace: "+rgrReconnectGrace.String()+"\n"),
+		harness.RelayEntriesYAML(harness.RelayEntry{Name: rgrRelayName, Address: relay.Address(), APIKey: keyB, Register: true}))
 	rsWaitRegistered(t, relay, 2)
 	c.BlockPair(t, "hostA", "hostB")
 

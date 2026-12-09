@@ -56,10 +56,11 @@ func TestRelayCanonicalAddress(t *testing.T) {
 
 	entryAddress := net.JoinHostPort(c.Addr("relay1", "net"), "17444")
 	hostA := c.Node("hostA")
-	config := harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	config := harness.ConfigYAML(harness.FastTimers)
+	relays := harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rcaRelayName, Address: entryAddress, APIKey: key, Register: true},
-	))
-	rpfStartBroker(t, hostA, config)
+	)
+	rpfStartBroker(t, hostA, config, relays)
 	op := rpfOperator(t, hostA)
 	defer op.End(t)
 
@@ -98,9 +99,10 @@ func TestRelayCanonicalAddress(t *testing.T) {
 	// Change the entry's address to the canonical spelling in the configuration
 	// file: the Broker registers without a restart.
 	pid := hostA.BrokerPID(t)
-	hostA.WriteConfig(t, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	hostA.WriteConfig(t, harness.ConfigYAML(harness.FastTimers))
+	hostA.WriteRelays(t, harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rcaRelayName, Address: rcaCanonical, APIKey: key, Register: true},
-	)))
+	))
 	rsWaitState(t, op, rcaRelayName, rsRegistered)
 	rsWaitRegistered(t, relay, 1)
 	if got := hostA.BrokerPID(t); got != pid {

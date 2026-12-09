@@ -44,6 +44,7 @@ type discNode struct {
 	addr   string
 	alias  string
 	config string
+	relays string
 	env    map[string]string
 }
 
@@ -52,15 +53,28 @@ func discNewNode(t *testing.T, name, extra string, public bool) *discNode {
 	return discNewNodeEnv(t, name, extra, public, nil)
 }
 
+// discNewNodeRelays is discNewNode with a relays.yaml document written before
+// the Broker starts.
+func discNewNodeRelays(t *testing.T, name, extra, relays string, public bool) *discNode {
+	t.Helper()
+	return discNewNodeConfig(t, name, extra, relays, public, nil)
+}
+
 func discNewNodeEnv(t *testing.T, name, extra string, public bool, env map[string]string) *discNode {
+	t.Helper()
+	return discNewNodeConfig(t, name, extra, "", public, env)
+}
+
+func discNewNodeConfig(t *testing.T, name, extra, relays string, public bool, env map[string]string) *discNode {
 	t.Helper()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "disc-" + name})
 	d := &discNode{
-		Node:  host,
-		name:  name,
-		addr:  host.FreeAddr(t),
-		alias: "disc-" + name,
-		env:   env,
+		Node:   host,
+		name:   name,
+		addr:   host.FreeAddr(t),
+		alias:  "disc-" + name,
+		relays: relays,
+		env:    env,
 	}
 	d.config = discConfig(d.addr, d.alias, public, extra)
 	d.start(t)
@@ -106,7 +120,7 @@ func discYAMLString(addr string) string {
 // the port race was lost, addr and config follow the address it actually uses.
 func (d *discNode) start(t *testing.T) {
 	t.Helper()
-	start := d.StartBroker(t, harness.BrokerSpec{ConfigYAML: d.config, Env: d.env})
+	start := d.StartBroker(t, harness.BrokerSpec{ConfigYAML: d.config, RelaysYAML: d.relays, Env: d.env})
 	if !start.Running {
 		t.Fatalf("Broker %s did not start: exit code %d: %s", d.name, start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}

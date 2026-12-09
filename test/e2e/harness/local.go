@@ -123,6 +123,10 @@ func (l *localNode) configPath() string {
 	return filepath.Join(l.acct, ".peers", "config.yaml")
 }
 
+func (l *localNode) relaysPath() string {
+	return filepath.Join(l.acct, ".peers", "relays.yaml")
+}
+
 func (l *localNode) accountHome() string { return l.acct }
 
 func (l *localNode) freeAddr(t testing.TB) string {
@@ -140,6 +144,18 @@ func (l *localNode) freeAddr(t testing.TB) string {
 }
 
 func (l *localNode) writeConfig(t testing.TB, yaml string) {
+	t.Helper()
+	l.writeConfigFile(t, l.configPath(), yaml)
+}
+
+func (l *localNode) writeRelays(t testing.TB, yaml string) {
+	t.Helper()
+	l.writeConfigFile(t, l.relaysPath(), yaml)
+}
+
+// writeConfigFile writes yaml to path in the account's .peers directory,
+// creating the directory.
+func (l *localNode) writeConfigFile(t testing.TB, path, yaml string) {
 	t.Helper()
 	dir := filepath.Join(l.acct, ".peers")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -171,20 +187,30 @@ func (l *localNode) writeConfig(t testing.TB, yaml string) {
 		t.Fatalf("harness: node %s: setting mode of %s: %v", l.name, tmpName, err)
 		return
 	}
-	if err := os.Rename(tmpName, l.configPath()); err != nil {
+	if err := os.Rename(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)
-		t.Fatalf("harness: node %s: installing %s: %v", l.name, l.configPath(), err)
+		t.Fatalf("harness: node %s: installing %s: %v", l.name, path, err)
 	}
 }
 
 func (l *localNode) readConfig(t testing.TB) []byte {
 	t.Helper()
-	data, err := os.ReadFile(l.configPath())
+	return l.readConfigFile(t, l.configPath())
+}
+
+func (l *localNode) readRelays(t testing.TB) []byte {
+	t.Helper()
+	return l.readConfigFile(t, l.relaysPath())
+}
+
+func (l *localNode) readConfigFile(t testing.TB, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
 		}
-		t.Fatalf("harness: node %s: reading %s: %v", l.name, l.configPath(), err)
+		t.Fatalf("harness: node %s: reading %s: %v", l.name, path, err)
 		return nil
 	}
 	return data
@@ -993,6 +1019,9 @@ func (l *localNode) startBroker(tb testing.TB, spec BrokerSpec) BrokerStart {
 	}
 	if spec.ConfigYAML != "" {
 		l.writeConfig(tb, spec.ConfigYAML)
+	}
+	if spec.RelaysYAML != "" {
+		l.writeRelays(tb, spec.RelaysYAML)
 	}
 
 	var replaced map[string]string

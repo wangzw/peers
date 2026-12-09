@@ -67,14 +67,14 @@ func rpcCandidatesTwelveItems(t *testing.T) {
 		harness.RelayEntry{Name: "r3", Address: noListener, APIKey: relayKeyOf("nolistener"), Register: true},
 		harness.RelayEntry{Name: "r4", Address: relay2.Address(), APIKey: k4, Register: true},
 	)
-	rstStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, "link:\n  dial_timeout: 1s\n", addrBlock, entriesA))
+	rstStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, "link:\n  dial_timeout: 1s\n", addrBlock), entriesA)
 	entriesB := harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r1", Address: relay1.Address(), APIKey: k1, Register: false},
 		harness.RelayEntry{Name: "r2", Address: faulty.Addr(), APIKey: relayKeyOf("faulty"), Register: false},
 		harness.RelayEntry{Name: "r3", Address: noListener, APIKey: relayKeyOf("nolistener"), Register: false},
 		harness.RelayEntry{Name: "r4", Address: relay2.Address(), APIKey: k4, Register: false},
 	)
-	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, "link:\n  dial_timeout: 1s\n", entriesB))
+	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, "link:\n  dial_timeout: 1s\n"), entriesB)
 
 	opA := rstOperator(t, hostA)
 	defer opA.End(t)
@@ -139,14 +139,14 @@ func rpcNoKeyNoDial(t *testing.T) {
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	realAddr := net.JoinHostPort(c.Addr("hostA", "net"), "17443")
-	rstStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, "link:\n  dial_timeout: 1s\n", harness.RelayEntriesYAML(
+	rstStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, "link:\n  dial_timeout: 1s\n"), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r1", Address: relay1.Address(), APIKey: k1, Register: true},
 		harness.RelayEntry{Name: "r2", Address: relay2.Address(), APIKey: k2, Register: true},
-	)))
+	))
 	// B holds a key for R1 only.
-	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, "link:\n  dial_timeout: 1s\n", harness.RelayEntriesYAML(
+	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, "link:\n  dial_timeout: 1s\n"), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r1", Address: relay1.Address(), APIKey: k1, Register: false},
-	)))
+	))
 	rsWaitRegistered(t, relay1, 1)
 	rsWaitRegistered(t, relay2, 1)
 

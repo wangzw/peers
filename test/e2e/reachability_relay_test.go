@@ -13,12 +13,13 @@ import (
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
-// rsRelayConfig returns a Broker configuration that registers at the relay and
-// runs with the short grace this file's cases start under.
-func rsRelayConfig(entry harness.RelayEntry) string {
+// rsRelayConfig returns the Broker configuration and the relays file that
+// register at the relay and run with the short grace this file's cases start
+// under.
+func rsRelayConfig(entry harness.RelayEntry) (string, string) {
 	return harness.ConfigYAML(harness.FastTimers,
-		harness.RelayEntriesYAML(entry),
-		fmt.Sprintf("link:\n  reconnect_grace: %s\n", rsGrace))
+			fmt.Sprintf("link:\n  reconnect_grace: %s\n", rsGrace)),
+		harness.RelayEntriesYAML(entry)
 }
 
 // rsRelayWaitReconnected waits until both sides report the relayed link
@@ -58,8 +59,10 @@ func TestReachabilityRelayed(t *testing.T) {
 	rsWaitKeys(t, relay, 2)
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
-	rstStartBroker(t, hostA, rsRelayConfig(relay.Entry("r", aKey, true)))
-	rstStartBroker(t, hostB, rsRelayConfig(relay.Entry("r", bKey, false)))
+	configA, relaysA := rsRelayConfig(relay.Entry("r", aKey, true))
+	rstStartBroker(t, hostA, configA, relaysA)
+	configB, relaysB := rsRelayConfig(relay.Entry("r", bKey, false))
+	rstStartBroker(t, hostB, configB, relaysB)
 	rsWaitRegistered(t, relay, 1)
 
 	opA, opB := rstOperator(t, hostA), rstOperator(t, hostB)
