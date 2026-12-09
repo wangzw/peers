@@ -852,6 +852,190 @@ func TestRelayKeyList(t *testing.T) {
 	})
 }
 
+// TestRelayKeyListJSON checks the one JSON document `peers relay key list
+// --json` writes: the whole file in text order, one user, an empty list, a
+// revoked key and a key with no creation time.
+func TestRelayKeyListJSON(t *testing.T) {
+	t.Run("sorted whole file", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{{Name: "alice"}, {Name: "bob"}}, []relayKeyRow{
+					{ID: "b2", User: "bob", Note: "desk", Created: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)},
+					{ID: "a2", User: "alice", Note: "", Created: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)},
+					{ID: "a1", User: "alice", Note: "laptop"},
+				}, nil
+			}
+		})
+		if code := a.run(context.Background(), []string{"relay", "key", "list", "--json"}); code != exitOK {
+			t.Fatalf("run(relay key list --json) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		want := `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","keys":[{"id":"a1","user":"alice","state":"active","note":"laptop"},{"id":"a2","user":"alice","state":"active","note":"","created_at":"2026-12-03T10:00:00Z"},{"id":"b2","user":"bob","state":"active","note":"desk","created_at":"2026-12-04T00:00:00Z"}]}` + "\n"
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("filtered by user sets user", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{{Name: "alice"}, {Name: "bob"}}, []relayKeyRow{
+					{ID: "a1", User: "alice", Note: "laptop", Created: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)},
+					{ID: "b1", User: "bob", Note: "desk", Created: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)},
+				}, nil
+			}
+		})
+		if code := a.run(context.Background(), []string{"relay", "key", "list", "alice", "--json"}); code != exitOK {
+			t.Fatalf("run(relay key list alice --json) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		want := `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","user":"alice","keys":[{"id":"a1","user":"alice","state":"active","note":"laptop","created_at":"2026-12-03T10:00:00Z"}]}` + "\n"
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("user with no keys", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{{Name: "alice"}}, nil, nil
+			}
+		})
+		if code := a.run(context.Background(), []string{"relay", "key", "list", "alice", "--json"}); code != exitOK {
+			t.Fatalf("run(relay key list alice --json) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		want := `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","user":"alice","keys":[]}` + "\n"
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("revoked key and no creation time", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, userUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{{Name: "alice"}}, []relayKeyRow{
+					{ID: "a1", User: "alice", Revoked: time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)},
+				}, nil
+			}
+		})
+		if code := a.run(context.Background(), []string{"relay", "key", "list", "--json"}); code != exitOK {
+			t.Fatalf("run(relay key list --json) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		want := `{"format":1,"level":"user","users_file":"/home/alice/.peers/relay-users.yaml","keys":[{"id":"a1","user":"alice","state":"revoked","revoked_at":"2026-12-05T09:00:00Z","note":""}]}` + "\n"
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("help names the flag", func(t *testing.T) {
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		if code := a.run(context.Background(), []string{"relay", "key", "list", "--help"}); code != exitOK {
+			t.Fatalf("run(relay key list --help) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		for _, want := range []string{"--json", "print the result as one JSON document"} {
+			if !strings.Contains(stdout.String(), want) {
+				t.Errorf("help does not mention %q:\n%s", want, stdout.String())
+			}
+		}
+	})
+}
+
+// TestRelayKeyListJSONMemberSet checks that a key entry and the document carry
+// exactly the members the design lists, so a future relayKeyRow field cannot
+// leak by default.
+func TestRelayKeyListJSONMemberSet(t *testing.T) {
+	created := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	revoked := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
+	key := relayKeyRow{ID: "a1", User: "alice", Note: "laptop", Created: created, Revoked: revoked}
+
+	members := func(t *testing.T, data []byte) map[string]json.RawMessage {
+		t.Helper()
+		var out map[string]json.RawMessage
+		if err := json.Unmarshal(data, &out); err != nil {
+			t.Fatalf("decode %q: %v", data, err)
+		}
+		return out
+	}
+	assertKeys := func(t *testing.T, got map[string]json.RawMessage, want ...string) {
+		t.Helper()
+		var names []string
+		for name := range got {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		if strings.Join(names, ",") != strings.Join(want, ",") {
+			t.Errorf("members = %v, want %v", names, want)
+		}
+	}
+
+	doc := newRelayKeyListDocument(relay.LevelSystem, systemUsersFile, "", []relayKeyRow{key})
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("marshal document: %v", err)
+	}
+	top := members(t, data)
+	assertKeys(t, top, "format", "keys", "level", "users_file")
+
+	var entries []map[string]json.RawMessage
+	if err := json.Unmarshal(top["keys"], &entries); err != nil {
+		t.Fatalf("decode keys: %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("keys holds %d entries, want 1", len(entries))
+	}
+	assertKeys(t, entries[0], "created_at", "id", "note", "revoked_at", "state", "user")
+
+	withUser := newRelayKeyListDocument(relay.LevelSystem, systemUsersFile, "alice", []relayKeyRow{key})
+	data, err = json.Marshal(withUser)
+	if err != nil {
+		t.Fatalf("marshal document with user: %v", err)
+	}
+	assertKeys(t, members(t, data), "format", "keys", "level", "user", "users_file")
+}
+
+// TestRelayKeyListJSONErrors checks that an unknown user and a key given as the
+// user exit 1 with empty standard output under --json.
+func TestRelayKeyListJSONErrors(t *testing.T) {
+	t.Run("unknown user", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{{Name: "alice"}}, nil, nil
+			}
+		})
+		if code := a.run(context.Background(), []string{"relay", "key", "list", "bob", "--json"}); code != exitFailure {
+			t.Fatalf("run(relay key list bob --json) = %d, want %d (stderr %q)", code, exitFailure, stderr.String())
+		}
+		want := "peers relay key list: no relay user bob in /etc/peers/relay-users.yaml\n"
+		if got := stderr.String(); got != want {
+			t.Errorf("stderr = %q, want %q", got, want)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", stdout.String())
+		}
+	})
+
+	t.Run("key given as user is not echoed", func(t *testing.T) {
+		key := "prk_" + strings.Repeat("a", 52)
+		a, stdout, stderr := newRelayTestApp(1000, nil)
+		if code := a.run(context.Background(), []string{"relay", "key", "list", key, "--json"}); code != exitFailure {
+			t.Fatalf("run(relay key list <key> --json) = %d, want %d (stderr %q)", code, exitFailure, stderr.String())
+		}
+		want := "peers relay key list: a relay API key is not a user name; pass the user's name\n"
+		if got := stderr.String(); got != want {
+			t.Errorf("stderr = %q, want %q", got, want)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", stdout.String())
+		}
+		if strings.Contains(stdout.String(), key) || strings.Contains(stderr.String(), key) {
+			t.Errorf("a stream echoes the key value:\nstdout %q\nstderr %q", stdout.String(), stderr.String())
+		}
+	})
+}
+
 func TestRelayKeyRevoke(t *testing.T) {
 	tests := []struct {
 		name string

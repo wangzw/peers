@@ -935,7 +935,33 @@ Prints the first line `Relay API keys in the <level>-level relay's users file <p
 
 Given a user, the command lists that user's keys only and fails when the file holds no such user. No key or hash appears in the table.
 
-The command takes no options apart from `-h`/`--help`. It needs read permission on the users and keys file. A usage error exits with code 2; any other failure exits with code 1.
+With `--json` the command writes one JSON document on a line instead of the table, `"format": 1` first:
+
+```json
+{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","user":"alice","keys":[{"id":"a1","user":"alice","state":"active","note":"laptop","created_at":"2026-12-03T10:00:00Z"},{"id":"b1","user":"alice","state":"revoked","revoked_at":"2026-12-05T09:00:00Z","note":""}]}
+```
+
+The document's members are:
+
+| Member | Type | When present | Meaning |
+| --- | --- | --- | --- |
+| `format` | number | always | The format of the document, `1`; a reader relies only on the members it knows. |
+| `level` | string | always | `user` or `system`, the level whose users file was read. |
+| `users_file` | string | always | The path of the users and keys file. |
+| `user` | string | when a user is given | The relay user whose keys were listed. |
+| `keys` | array | always | One object per relay API key, in the order of the table; `[]` when there is none. |
+| `keys[].id` | string | always | The key's id. |
+| `keys[].user` | string | always | The relay user the key belongs to. |
+| `keys[].state` | string | always | `active` or `revoked`. |
+| `keys[].revoked_at` | string | `state` is `revoked` | When the key was revoked, RFC 3339 UTC to the second. |
+| `keys[].note` | string | always | The key's note, `""` when empty. |
+| `keys[].created_at` | string | when known | When the key was issued, RFC 3339 UTC to the second; left out when the file does not record it. |
+
+The document names key ids and states only: neither a relay API key nor its hash appears.
+
+- `--json` prints the result as one JSON document instead of the table.
+
+Apart from `-h`/`--help` and `--json`, the command takes no options. It needs read permission on the users and keys file. A usage error exits with code 2; any other failure exits with code 1.
 
 ## peers relay key revoke
 

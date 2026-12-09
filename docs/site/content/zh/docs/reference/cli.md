@@ -935,7 +935,33 @@ peers relay key list [<user>] [flags]
 
 给出用户时只列出该用户的密钥，文件中没有这个用户则失败。表格中不出现密钥，也不出现哈希。
 
-除 `-h`/`--help` 外没有选项。需要用户与密钥文件的读权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+带 `--json` 时，命令改为输出一行 JSON 文档，不再输出表格，最前面的成员是 `"format": 1`：
+
+```json
+{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","user":"alice","keys":[{"id":"a1","user":"alice","state":"active","note":"laptop","created_at":"2026-12-03T10:00:00Z"},{"id":"b1","user":"alice","state":"revoked","revoked_at":"2026-12-05T09:00:00Z","note":""}]}
+```
+
+文档的成员如下：
+
+| 成员 | 类型 | 何时出现 | 含义 |
+| --- | --- | --- | --- |
+| `format` | 数字 | 总是 | 文档格式，值为 `1`；读取方只依赖自己认识的成员。 |
+| `level` | 字符串 | 总是 | `user` 或 `system`，即读取的是哪一级的用户与密钥文件。 |
+| `users_file` | 字符串 | 总是 | 用户与密钥文件的路径。 |
+| `user` | 字符串 | 给出用户时 | 列出密钥的那个中继用户。 |
+| `keys` | 数组 | 总是 | 每个中继 API 密钥一个对象，顺序与表格一致；没有密钥时为 `[]`。 |
+| `keys[].id` | 字符串 | 总是 | 密钥的 id。 |
+| `keys[].user` | 字符串 | 总是 | 密钥所属的中继用户。 |
+| `keys[].state` | 字符串 | 总是 | `active` 或 `revoked`。 |
+| `keys[].revoked_at` | 字符串 | `state` 为 `revoked` | 密钥的撤销时间，RFC 3339 UTC，精确到秒。 |
+| `keys[].note` | 字符串 | 总是 | 密钥的备注，为空时为 `""`。 |
+| `keys[].created_at` | 字符串 | 已知时 | 密钥的签发时间，RFC 3339 UTC，精确到秒；文件没有记录时省略。 |
+
+文档只给出密钥 id 与状态：既不出现中继 API 密钥，也不出现它的哈希。
+
+- `--json` 把结果作为一行 JSON 文档输出，不再输出表格。
+
+除 `-h`/`--help` 与 `--json` 外没有选项。需要用户与密钥文件的读权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers relay key revoke
 

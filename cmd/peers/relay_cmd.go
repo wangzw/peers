@@ -747,7 +747,8 @@ func relayAdoptionError(lvl relay.Level, pid int, id, reason string) error {
 }
 
 func (a *app) newRelayKeyListCommand() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "list [<user>]",
 		Short: "List relay API keys",
 		Args:  cobra.MaximumNArgs(1),
@@ -766,8 +767,9 @@ func (a *app) newRelayKeyListCommand() *cobra.Command {
 				return relayReadError(lvl, path, err)
 			}
 			var filtered []relayKeyRow
+			user := ""
 			if len(args) == 1 {
-				user := args[0]
+				user = args[0]
 				known := false
 				for _, row := range users {
 					if row.Name == user {
@@ -783,20 +785,8 @@ func (a *app) newRelayKeyListCommand() *cobra.Command {
 						filtered = append(filtered, key)
 					}
 				}
-				if _, err := fmt.Fprintf(a.stdout, "Relay API keys of relay user %s in the %s-level relay's users file %s:\n",
-					user, relayLevelName(lvl), path); err != nil {
-					return err
-				}
 			} else {
 				filtered = keys
-				if _, err := fmt.Fprintf(a.stdout, "Relay API keys in the %s-level relay's users file %s:\n",
-					relayLevelName(lvl), path); err != nil {
-					return err
-				}
-			}
-			if len(filtered) == 0 {
-				_, err := fmt.Fprintln(a.stdout, "Relay API keys: none")
-				return err
 			}
 			sort.SliceStable(filtered, func(i, j int) bool {
 				left, right := filtered[i], filtered[j]
@@ -808,6 +798,24 @@ func (a *app) newRelayKeyListCommand() *cobra.Command {
 				}
 				return left.ID < right.ID
 			})
+			if asJSON {
+				return termcmd.WriteJSON(a.stdout, newRelayKeyListDocument(lvl, path, user, filtered))
+			}
+			if user != "" {
+				if _, err := fmt.Fprintf(a.stdout, "Relay API keys of relay user %s in the %s-level relay's users file %s:\n",
+					user, relayLevelName(lvl), path); err != nil {
+					return err
+				}
+			} else {
+				if _, err := fmt.Fprintf(a.stdout, "Relay API keys in the %s-level relay's users file %s:\n",
+					relayLevelName(lvl), path); err != nil {
+					return err
+				}
+			}
+			if len(filtered) == 0 {
+				_, err := fmt.Fprintln(a.stdout, "Relay API keys: none")
+				return err
+			}
 			rows := make([][]string, 0, len(filtered))
 			for _, key := range filtered {
 				rows = append(rows, []string{key.ID, key.User, relayKeyState(key.Revoked), relayCell(key.Note), relayTime(key.Created)})
@@ -815,6 +823,50 @@ func (a *app) newRelayKeyListCommand() *cobra.Command {
 			return writeRelayTable(a.stdout, []string{"ID", "USER", "STATE", "NOTE", "CREATED"}, rows)
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the result as one JSON document")
+	return cmd
+}
+
+// relayKeyListDocument is the one JSON document `peers relay key list --json`
+// writes. It carries key ids and states only: relayKeyRow holds neither a key
+// nor a hash, and the document is built only from it.
+type relayKeyListDocument struct {
+	Format    int             `json:"format"`
+	Level     string          `json:"level"`
+	UsersFile string          `json:"users_file"`
+	User      string          `json:"user,omitempty"`
+	Keys      []relayKeyEntry `json:"keys"`
+}
+
+type relayKeyEntry struct {
+	ID        string `json:"id"`
+	User      string `json:"user"`
+	State     string `json:"state"`
+	RevokedAt string `json:"revoked_at,omitempty"`
+	Note      string `json:"note"`
+	CreatedAt string `json:"created_at,omitempty"`
+}
+
+func newRelayKeyListDocument(lvl relay.Level, path, user string, keys []relayKeyRow) relayKeyListDocument {
+	doc := relayKeyListDocument{
+		Format:    1,
+		Level:     relayLevelName(lvl),
+		UsersFile: path,
+		User:      user,
+		Keys:      make([]relayKeyEntry, 0, len(keys)),
+	}
+	for _, key := range keys {
+		entry := relayKeyEntry{ID: key.ID, User: key.User, State: "active", Note: key.Note}
+		if !key.Revoked.IsZero() {
+			entry.State = "revoked"
+			entry.RevokedAt = key.Revoked.UTC().Format(time.RFC3339)
+		}
+		if !key.Created.IsZero() {
+			entry.CreatedAt = key.Created.UTC().Format(time.RFC3339)
+		}
+		doc.Keys = append(doc.Keys, entry)
+	}
+	return doc
 }
 
 func (a *app) newRelayKeyRevokeCommand() *cobra.Command {
