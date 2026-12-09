@@ -1,10 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"github.com/wangzw/peers/internal/service"
 	"io"
 	"os"
 	"os/exec"
@@ -13,6 +13,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
+	"github.com/wangzw/peers/internal/progname"
+	"github.com/wangzw/peers/internal/service"
 )
 
 type uninstallSeams struct {
@@ -1301,6 +1305,18 @@ func TestUninstallKeepsABinaryOfAnotherAccount(t *testing.T) {
 	if err := os.WriteFile(full, []byte("binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The binary belongs to root while the account's own program-name links
+	// point at it, so a check that ran before the owner check would remove the
+	// links even though the binary is kept.
+	links := map[string]string{
+		"/usr/local/bin/peers-broker": "peers",
+		"/usr/local/bin/peers-relay":  "peers",
+	}
+	for link, target := range links {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	withUninstallSeams(t, uninstallSeams{
 		options: func(level service.Level) (service.Options, error) {
 			return uninstallOptions(root, level, 1000), nil
@@ -1317,9 +1333,14 @@ func TestUninstallKeepsABinaryOfAnotherAccount(t *testing.T) {
 		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
 		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
 		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
-		fileOwner:     func(string) (uint32, error) { return 0, nil },
+		fileOwner: func(path string) (uint32, error) {
+			if path == full {
+				return 0, nil
+			}
+			return 1000, nil
+		},
 		removeFile: func(string) error {
-			t.Error("removed a binary that belongs to another account")
+			t.Error("removed a file that belongs to another account")
 			return nil
 		},
 		executable:   func() (string, error) { return full, nil },
@@ -1334,8 +1355,17 @@ func TestUninstallKeepsABinaryOfAnotherAccount(t *testing.T) {
 	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
-	if !strings.Contains(stdout.String(), "belongs to another account") {
-		t.Errorf("stdout = %q, want the reason the binary was kept", stdout)
+	out := stdout.String()
+	if !strings.Contains(out, "kept the binary "+binary+": it belongs to another account; its links are kept") {
+		t.Errorf("stdout = %q, want the reason the binary and its links were kept", out)
+	}
+	if strings.Contains(out, "removed the link") {
+		t.Errorf("stdout reports removing a link although the binary was kept:\n%s", out)
+	}
+	for link := range links {
+		if _, err := os.Lstat(filepath.Join(root, link)); err != nil {
+			t.Errorf("removed the kept binary's link %s: %v", link, err)
+		}
 	}
 }
 
@@ -1652,6 +1682,486 @@ func TestUninstallRemovesTheServiceBinary(t *testing.T) {
 	if _, err := os.Stat(full); !os.IsNotExist(err) {
 		t.Errorf("binary still exists: %v", err)
 	}
+	if strings.Contains(stdout.String(), " the link ") {
+		t.Errorf("stdout reports a link although the definition names the binary:\n%s", stdout)
+	}
+}
+
+// plantClientBinary writes the client binary at client under root and, beside
+// it, one program-name link per name, each pointing back at the client.
+func plantClientBinary(t *testing.T, root, client string, names ...string) string {
+	t.Helper()
+	full := filepath.Join(root, client)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if err := os.Symlink(filepath.Base(client), filepath.Join(root, filepath.Dir(client), name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return full
+}
+
+// systemLinkSeams builds the seams of a system-level uninstall whose
+// definitions name serviceBinary's paths and whose running executable is exe.
+func systemLinkSeams(root, exe string, serviceBinary func(service.Options) (string, bool, error)) uninstallSeams {
+	return uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
+		},
+		installed:     func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
+		serviceBinary: serviceBinary,
+		uninstallSvc: func(service.Options) (service.Result, error) {
+			return service.Result{Removed: true}, nil
+		},
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
+		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
+		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+		getenv:        func(string) string { return "" },
+		removeFile:    func(path string) error { return os.Remove(path) },
+		executable:    func() (string, error) { return exe, nil },
+		evalSymlinks:  filepath.EvalSymlinks,
+	}
+}
+
+// TestUninstallRemovesTheProgramNameLinks checks that a definition starting a
+// program-name link is resolved to the client binary, that both links and the
+// binary are removed once each, and that the links go before the binary.
+func TestUninstallRemovesTheProgramNameLinks(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := "/usr/local/bin/peers"
+	full := plantClientBinary(t, root, client, "peers-broker", "peers-relay")
+	var removed []string
+	var mcpBinaries []string
+	seams := systemLinkSeams(root, full, func(opts service.Options) (string, bool, error) {
+		if opts.Kind == service.KindRelay {
+			return "/usr/local/bin/peers-relay", true, nil
+		}
+		return "/usr/local/bin/peers-broker", true, nil
+	})
+	seams.removeMCP = func(_ string, binaries []string) (string, error) {
+		mcpBinaries = binaries
+		return "removed", nil
+	}
+	seams.removeFile = func(path string) error {
+		removed = append(removed, path)
+		return os.Remove(path)
+	}
+	seams.getenv = func(key string) string {
+		if key == "SUDO_USER" {
+			return "bob"
+		}
+		return ""
+	}
+	withUninstallSeams(t, seams)
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 0 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"removed the link /usr/local/bin/peers-broker",
+		"removed the link /usr/local/bin/peers-relay",
+		"removed the binary /usr/local/bin/peers",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("stdout does not contain %q:\n%s", want, out)
+		}
+	}
+	if got := strings.Count(out, "removed the binary "); got != 1 {
+		t.Errorf("removed %d binaries, want the client binary once:\n%s", got, out)
+	}
+	for _, name := range []string{"peers", "peers-broker", "peers-relay"} {
+		if _, err := os.Lstat(filepath.Join(root, "/usr/local/bin", name)); !os.IsNotExist(err) {
+			t.Errorf("%s still exists: %v", name, err)
+		}
+	}
+	if want := []string{client}; !slices.Equal(mcpBinaries, want) {
+		t.Errorf("MCP registration binaries = %q, want the client binary %q", mcpBinaries, want)
+	}
+	wantOrder := []string{
+		filepath.Join(root, "/usr/local/bin/peers-broker"),
+		filepath.Join(root, "/usr/local/bin/peers-relay"),
+		full,
+	}
+	if !slices.Equal(removed, wantOrder) {
+		t.Errorf("removed paths = %q, want the links before the binary %q", removed, wantOrder)
+	}
+}
+
+// TestUninstallKeepsALegacyDefinitionsLinkTarget checks that a definition
+// naming the legacy path is used as it is: the path is the binary to remove, so
+// a symbolic link there is removed itself while its target is kept.
+func TestUninstallKeepsALegacyDefinitionsLinkTarget(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := "/usr/local/bin/peers"
+	target := "/opt/real/peers"
+	fullTarget := filepath.Join(root, target)
+	if err := os.MkdirAll(filepath.Dir(fullTarget), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fullTarget, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(root, legacy)
+	if err := os.MkdirAll(filepath.Dir(linkPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fullTarget, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	withUninstallSeams(t, systemLinkSeams(root, fullTarget, func(service.Options) (string, bool, error) {
+		return legacy, true, nil
+	}))
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 0 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
+	}
+	if _, err := os.Lstat(linkPath); !os.IsNotExist(err) {
+		t.Errorf("the definition's link still exists: %v", err)
+	}
+	if _, err := os.Stat(fullTarget); err != nil {
+		t.Errorf("removed the link's target: %v", err)
+	}
+	if !strings.Contains(stdout.String(), "removed the binary "+legacy) {
+		t.Errorf("stdout does not report removing %s:\n%s", legacy, stdout)
+	}
+}
+
+// TestUninstallKeepsProgramNameFilesThatAreNotLinks checks that a regular file,
+// a link to another file, a hard link to the client binary and a dangling link
+// under a program name are kept while the client binary is still removed.
+func TestUninstallKeepsProgramNameFilesThatAreNotLinks(t *testing.T) {
+	cases := []struct {
+		name  string
+		plant func(t *testing.T, dir, client string)
+	}{
+		{name: "regular file", plant: func(t *testing.T, dir, _ string) {
+			if err := os.WriteFile(filepath.Join(dir, "peers-relay"), []byte("not a link"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "link to another file", plant: func(t *testing.T, dir, _ string) {
+			if err := os.WriteFile(filepath.Join(dir, "other"), []byte("other"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("other", filepath.Join(dir, "peers-relay")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "hard link to the client", plant: func(t *testing.T, dir, client string) {
+			if err := os.Link(client, filepath.Join(dir, "peers-relay")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "dangling link", plant: func(t *testing.T, dir, _ string) {
+			if err := os.Symlink("missing-target", filepath.Join(dir, "peers-relay")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := "/usr/local/bin/peers"
+			full := plantClientBinary(t, root, client, "peers-broker")
+			tc.plant(t, filepath.Join(root, "/usr/local/bin"), full)
+			withUninstallSeams(t, systemLinkSeams(root, full, func(service.Options) (string, bool, error) {
+				return "/usr/local/bin/peers-broker", true, nil
+			}))
+
+			a, stdout, stderr, _ := newDispatchApp("dev")
+			a.deps.euid = func() int { return 0 }
+			if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+				t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
+			}
+			out := stdout.String()
+			if !strings.Contains(out, "kept /usr/local/bin/peers-relay: it is not a link to /usr/local/bin/peers") {
+				t.Errorf("stdout does not report keeping the relay name:\n%s", out)
+			}
+			if _, err := os.Lstat(filepath.Join(root, "/usr/local/bin/peers-relay")); err != nil {
+				t.Errorf("removed a relay name that is not a link to the client: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(root, "/usr/local/bin/peers-broker")); !os.IsNotExist(err) {
+				t.Errorf("the broker link still exists: %v", err)
+			}
+			if _, err := os.Lstat(full); !os.IsNotExist(err) {
+				t.Errorf("the client binary still exists: %v", err)
+			}
+		})
+	}
+}
+
+// TestUninstallKeepsTheLinksWhenItKeepsTheBinary checks that keeping the
+// client binary leaves its program-name links in place and says so.
+func TestUninstallKeepsTheLinksWhenItKeepsTheBinary(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plantClientBinary(t, root, "/usr/local/bin/peers", "peers-broker", "peers-relay")
+	other := filepath.Join(root, "/opt/other/peers")
+	if err := os.MkdirAll(filepath.Dir(other), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(other, []byte("other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withUninstallSeams(t, systemLinkSeams(root, other, func(service.Options) (string, bool, error) {
+		return "/usr/local/bin/peers", true, nil
+	}))
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 0 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "kept the binary /usr/local/bin/peers:") || !strings.Contains(out, "its links are kept") {
+		t.Errorf("stdout does not report keeping the binary and its links:\n%s", out)
+	}
+	for _, name := range []string{"peers", "peers-broker", "peers-relay"} {
+		if _, err := os.Lstat(filepath.Join(root, "/usr/local/bin", name)); err != nil {
+			t.Errorf("removed %s although the binary was kept: %v", name, err)
+		}
+	}
+}
+
+// TestUninstallKeepsAProgramNameLinkItCannotResolve checks that a definition
+// naming a program-name link that does not resolve is kept, and that the kept
+// line calls it a link rather than the binary.
+func TestUninstallKeepsAProgramNameLinkItCannotResolve(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := "/usr/local/bin/peers-broker"
+	full := filepath.Join(root, link)
+	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing-target", full); err != nil {
+		t.Fatal(err)
+	}
+	withUninstallSeams(t, systemLinkSeams(root, full, func(service.Options) (string, bool, error) {
+		return link, true, nil
+	}))
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 0 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
+	}
+	out := stdout.String()
+	if want := "kept the link " + link + ": its name is not peers"; !strings.Contains(out, want) {
+		t.Errorf("stdout = %q, want it to contain %q", out, want)
+	}
+	if strings.Contains(out, "kept the binary "+link) {
+		t.Errorf("stdout calls the program-name link a binary:\n%s", out)
+	}
+	if _, err := os.Lstat(full); err != nil {
+		t.Errorf("removed the link it could not resolve: %v", err)
+	}
+}
+
+// TestUninstallKeepsAProgramNameLinkOfAnotherAccount checks that the user-level
+// owner check keeps a link that belongs to another account.
+func TestUninstallKeepsAProgramNameLinkOfAnotherAccount(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := "/home/alice/bin/peers"
+	full := plantClientBinary(t, root, client, "peers-broker")
+	link := filepath.Join(root, "/home/alice/bin/peers-broker")
+	withUninstallSeams(t, uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
+		},
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelUser, nil },
+		serviceBinary: func(service.Options) (string, bool, error) {
+			return client, true, nil
+		},
+		uninstallSvc:  func(service.Options) (service.Result, error) { return service.Result{Removed: true}, nil },
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
+		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
+		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+		fileOwner: func(path string) (uint32, error) {
+			if path == link {
+				return 999, nil
+			}
+			return 1000, nil
+		},
+		removeFile:      func(path string) error { return os.Remove(path) },
+		executable:      func() (string, error) { return full, nil },
+		evalSymlinks:    filepath.EvalSymlinks,
+		systemInstalled: func(service.Options) bool { return false },
+	})
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
+	}
+	if !strings.Contains(stdout.String(), "kept /home/alice/bin/peers-broker: it belongs to another account") {
+		t.Errorf("stdout does not report keeping the link:\n%s", stdout)
+	}
+	if _, err := os.Lstat(link); err != nil {
+		t.Errorf("removed a link owned by another account: %v", err)
+	}
+	if _, err := os.Lstat(full); !os.IsNotExist(err) {
+		t.Errorf("the client binary still exists: %v", err)
+	}
+}
+
+// TestUninstallUserLevelLeavesSystemLinksAlone checks that a user-level run
+// removes only the links beside the user's client binary, never the ones in
+// /usr/local/bin.
+func TestUninstallUserLevelLeavesSystemLinksAlone(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plantClientBinary(t, root, "/usr/local/bin/peers", "peers-broker", "peers-relay")
+	client := "/home/alice/.local/bin/peers"
+	full := plantClientBinary(t, root, client, "peers-broker")
+	withUninstallSeams(t, uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
+		},
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelUser, nil },
+		serviceBinary: func(service.Options) (string, bool, error) {
+			return "/home/alice/.local/bin/peers-broker", true, nil
+		},
+		uninstallSvc:    func(service.Options) (service.Result, error) { return service.Result{Removed: true}, nil },
+		removeMCP:       func(string, []string) (string, error) { return "removed", nil },
+		mcpLookup:       func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime:   func(service.Options) ([]string, error) { return nil, nil },
+		purgeData:       func(service.Options) ([]string, error) { return nil, nil },
+		otherAccounts:   func(service.Options) ([]string, error) { return nil, nil },
+		fileOwner:       func(string) (uint32, error) { return 1000, nil },
+		removeFile:      func(path string) error { return os.Remove(path) },
+		executable:      func() (string, error) { return full, nil },
+		systemInstalled: func(service.Options) bool { return false },
+	})
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
+	}
+	for _, name := range []string{"peers", "peers-broker", "peers-relay"} {
+		if _, err := os.Lstat(filepath.Join(root, "/usr/local/bin", name)); err != nil {
+			t.Errorf("removed the system %s: %v", name, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(root, "/home/alice/.local/bin/peers-broker")); !os.IsNotExist(err) {
+		t.Errorf("the user-level link still exists: %v", err)
+	}
+	if _, err := os.Lstat(full); !os.IsNotExist(err) {
+		t.Errorf("the user-level client binary still exists: %v", err)
+	}
+}
+
+// TestUninstallSudoUsesTheClientBinary checks that a rerun through sudo runs
+// the client binary a program-name link resolves to, not the link.
+func TestUninstallSudoUsesTheClientBinary(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := plantClientBinary(t, root, "/usr/local/bin/peers", "peers-broker")
+	link := filepath.Join(root, "/usr/local/bin/peers-broker")
+	var sudoExe string
+	withUninstallSeams(t, uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
+		},
+		installed:       func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
+		systemInstalled: func(service.Options) bool { return true },
+		executable:      func() (string, error) { return link, nil },
+		sudo: func(_ context.Context, exe string, _ []string, _ io.Reader, _ io.Writer, _ io.Writer) error {
+			sudoExe = exe
+			return nil
+		},
+	})
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
+	}
+	if sudoExe != full {
+		t.Errorf("sudo executable = %q, want the client binary %q", sudoExe, full)
+	}
+}
+
+// TestMCPPeerCommandMatchesTheClientBinary checks that a registration naming a
+// program-name link path is not this binary's, while the client binary is.
+func TestMCPPeerCommandMatchesTheClientBinary(t *testing.T) {
+	withUninstallSeams(t, uninstallSeams{
+		mcpLookup: func(string) mcpRegistration {
+			return mcpRegistration{command: "/usr/local/bin/peers"}
+		},
+	})
+	if !mcpPeerCommand("", "/usr/local/bin/peers") {
+		t.Error("mcpPeerCommand did not match the client binary")
+	}
+	withUninstallSeams(t, uninstallSeams{
+		mcpLookup: func(string) mcpRegistration {
+			return mcpRegistration{command: "/usr/local/bin/peers-broker"}
+		},
+	})
+	if mcpPeerCommand("", "/usr/local/bin/peers") {
+		t.Error("mcpPeerCommand matched a registration naming a program-name link")
+	}
+}
+
+// TestMCPPeerCommandFollowsASymlinkedExecutable checks that a registration
+// naming the target of a symbolic link to the executable is recognized as ours.
+func TestMCPPeerCommandFollowsASymlinkedExecutable(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "peers")
+	if err := os.WriteFile(target, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "renamed")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	withUninstallSeams(t, uninstallSeams{
+		mcpLookup: func(string) mcpRegistration {
+			return mcpRegistration{command: target}
+		},
+		evalSymlinks: filepath.EvalSymlinks,
+	})
+	if !mcpPeerCommand("", link) {
+		t.Error("mcpPeerCommand did not match the target of a symlinked executable")
+	}
 }
 
 func writeUnderRoot(t *testing.T, root, path string) {
@@ -1671,13 +2181,15 @@ func writeUnderRootWith(t *testing.T, root, path, content string) {
 }
 
 func completionMarker(path string) string {
+	base := filepath.Base(path)
 	switch {
-	case strings.HasSuffix(path, "_peers"):
-		return "#compdef peers\n# zsh completion for peers\n"
-	case strings.HasSuffix(path, ".fish"):
-		return "# fish completion for peers\n"
+	case strings.HasPrefix(base, "_"):
+		name := strings.TrimPrefix(base, "_")
+		return "#compdef " + name + "\n# zsh completion for " + name + "\n"
+	case strings.HasSuffix(base, ".fish"):
+		return "# fish completion for " + strings.TrimSuffix(base, ".fish") + "\n"
 	default:
-		return "# bash completion V2 for peers\n"
+		return "# bash completion V2 for " + base + "\n"
 	}
 }
 
@@ -1849,13 +2361,19 @@ func TestUninstallRemovesCompletionsAndManPages(t *testing.T) {
 		root := t.TempDir()
 		installed := []string{
 			"/usr/local/share/bash-completion/completions/peers",
+			"/usr/local/share/bash-completion/completions/peers-broker",
+			"/usr/local/share/bash-completion/completions/peers-relay",
 			"/usr/local/share/zsh/site-functions/_peers",
+			"/usr/local/share/zsh/site-functions/_peers-broker",
+			"/usr/local/share/zsh/site-functions/_peers-relay",
 			"/usr/local/share/fish/vendor_completions.d/peers.fish",
+			"/usr/local/share/fish/vendor_completions.d/peers-broker.fish",
+			"/usr/local/share/fish/vendor_completions.d/peers-relay.fish",
 			"/usr/local/share/man/man1/peers.1",
 			"/usr/local/share/man/man1/peers-update.1",
 		}
 		for _, path := range installed {
-			if strings.Contains(path, "completion") || strings.HasSuffix(path, "_peers") || strings.HasSuffix(path, ".fish") {
+			if strings.Contains(path, "completion") || strings.HasPrefix(filepath.Base(path), "_") || strings.HasSuffix(path, ".fish") {
 				writeUnderRootWith(t, root, path, completionMarker(path))
 				continue
 			}
@@ -1910,7 +2428,11 @@ func TestUninstallRemovesCompletionsAndManPages(t *testing.T) {
 		root := t.TempDir()
 		installed := []string{
 			"/home/alice/.local/share/bash-completion/completions/peers",
+			"/home/alice/.local/share/bash-completion/completions/peers-broker",
+			"/home/alice/.local/share/bash-completion/completions/peers-relay",
 			"/home/alice/.config/fish/completions/peers.fish",
+			"/home/alice/.config/fish/completions/peers-broker.fish",
+			"/home/alice/.config/fish/completions/peers-relay.fish",
 		}
 		for _, path := range installed {
 			writeUnderRootWith(t, root, path, completionMarker(path))
@@ -1951,6 +2473,117 @@ func TestUninstallRemovesCompletionsAndManPages(t *testing.T) {
 			t.Errorf("removed the user zsh completion: %v", err)
 		}
 	})
+}
+
+// TestUninstallKeepsACompletionForAnotherProgram checks that a completion file
+// holding another program's marker is kept, because the marker for peers is a
+// prefix of the marker for peers-broker.
+func TestUninstallKeepsACompletionForAnotherProgram(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"/usr/local/share/bash-completion/completions/peers-broker":   "# bash completion V2 for peers\n",
+		"/usr/local/share/bash-completion/completions/peers":          "# bash completion V2 for peers-broker\n",
+		"/usr/local/share/fish/vendor_completions.d/peers-relay.fish": "# fish completion for peers\n",
+	}
+	for path, content := range files {
+		writeUnderRootWith(t, root, path, content)
+	}
+
+	withUninstallSeams(t, uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 0), nil
+		},
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelSystem, nil },
+		serviceBinary: func(service.Options) (string, bool, error) {
+			return "/usr/local/bin/peers", true, nil
+		},
+		uninstallSvc:  func(service.Options) (service.Result, error) { return service.Result{}, nil },
+		removeMCP:     func(string, []string) (string, error) { return "removed", nil },
+		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
+		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+		getenv:        func(string) string { return "" },
+	})
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 0 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
+	}
+	for path := range files {
+		if _, err := os.Stat(filepath.Join(root, path)); err != nil {
+			t.Errorf("removed %s, which carries another program's marker: %v", path, err)
+		}
+		if !strings.Contains(stdout.String(), "kept "+filepath.Join(root, path)+": it was not written by peers") {
+			t.Errorf("stdout does not report keeping %s:\n%s", path, stdout)
+		}
+	}
+}
+
+// TestUninstallRemovesTheCompletionsTheProgramGenerates checks that uninstall
+// removes the completion files the program itself generates for every shell
+// and program name. Cobra pads the name on a bash or fish file's first line
+// with spaces, so the marker is matched up to that padding.
+func TestUninstallRemovesTheCompletionsTheProgramGenerates(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	generators := []struct {
+		shell string
+		gen   func(*cobra.Command, io.Writer) error
+		path  func(name string) string
+	}{
+		{
+			shell: "bash",
+			gen:   func(cmd *cobra.Command, w io.Writer) error { return cmd.GenBashCompletionV2(w, true) },
+			path:  func(name string) string { return "/usr/local/share/bash-completion/completions/" + name },
+		},
+		{
+			shell: "fish",
+			gen:   func(cmd *cobra.Command, w io.Writer) error { return cmd.GenFishCompletion(w, true) },
+			path:  func(name string) string { return "/usr/local/share/fish/vendor_completions.d/" + name + ".fish" },
+		},
+		{
+			shell: "zsh",
+			gen:   func(cmd *cobra.Command, w io.Writer) error { return cmd.GenZshCompletion(w) },
+			path:  func(name string) string { return "/usr/local/share/zsh/site-functions/_" + name },
+		},
+	}
+	app, _, _, _ := newDispatchApp("dev")
+	var installed []string
+	for _, generator := range generators {
+		for _, name := range []string{progname.Client, progname.Broker, progname.Relay} {
+			rootCmd := app.newRootCommand()
+			rootCmd.Use = name
+			var buf bytes.Buffer
+			if err := generator.gen(rootCmd, &buf); err != nil {
+				t.Fatalf("generating the %s completion for %s: %v", generator.shell, name, err)
+			}
+			path := generator.path(name)
+			writeUnderRootWith(t, root, path, buf.String())
+			installed = append(installed, path)
+		}
+	}
+	full := plantClientBinary(t, root, "/usr/local/bin/peers")
+	withUninstallSeams(t, systemLinkSeams(root, full, func(service.Options) (string, bool, error) {
+		return "/usr/local/bin/peers", true, nil
+	}))
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 0 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
+	}
+	for _, path := range installed {
+		if _, err := os.Stat(filepath.Join(root, path)); !os.IsNotExist(err) {
+			t.Errorf("%s still exists: %v", path, err)
+		}
+		if !strings.Contains(stdout.String(), "removed "+filepath.Join(root, path)) {
+			t.Errorf("stdout does not report removing %s:\n%s", path, stdout)
+		}
+	}
 }
 
 // TestUninstallKeepsForeignFilesAtInstallationPaths checks that a file without
@@ -3936,6 +4569,31 @@ func TestRootedPathWithoutAPrefix(t *testing.T) {
 	}
 	if got := rootedPath(service.Options{Root: "/root"}, "/etc/peers"); got != "/root/etc/peers" {
 		t.Errorf("rootedPath with a root = %q, want /root/etc/peers", got)
+	}
+}
+
+// TestUnrootedPathResolvesARootThatIsALink checks that a path resolved through
+// a root that is itself a symbolic link maps back to the path a definition
+// names, so the resolved root spelling is compared too.
+func TestUnrootedPathResolvesARootThatIsALink(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(dir, "real")
+	if err := os.MkdirAll(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "root")
+	if err := os.Symlink(real, root); err != nil {
+		t.Fatal(err)
+	}
+	resolved := filepath.Join(real, "/usr/local/bin/peers")
+	if got, want := unrootedPath(service.Options{Root: root}, resolved), "/usr/local/bin/peers"; got != want {
+		t.Errorf("unrootedPath(%q) with the link root = %q, want %q", resolved, got, want)
+	}
+	if got, want := unrootedPath(service.Options{Root: root}, "/opt/elsewhere/peers"), "/opt/elsewhere/peers"; got != want {
+		t.Errorf("unrootedPath outside the root = %q, want %q", got, want)
 	}
 }
 
