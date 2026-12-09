@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -2633,6 +2634,92 @@ func TestRunNilLoggerStartupFailure(t *testing.T) {
 	if !strings.Contains(out, `"error":`) || !strings.Contains(out, usersPath) {
 		t.Errorf("the startup_failed record does not carry the error: %s", out)
 	}
+}
+
+// TestRunLoggerGivenIgnoresRunLog checks that a given logger keeps writing to
+// its own handler and engages no rotating writer even when PEERS_RUN_LOG names
+// a file.
+func TestRunLoggerGivenIgnoresRunLog(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "relay.log")
+	if err := os.WriteFile(logPath, nil, 0o600); err != nil {
+		t.Fatalf("write run log: %v", err)
+	}
+	t.Setenv("PEERS_RUN_LOG", logPath)
+
+	var buf bytes.Buffer
+	given := slog.New(slog.NewJSONHandler(&buf, nil))
+	level := new(slog.LevelVar)
+	level.Set(slog.LevelInfo)
+	runLogger(given, level).Info("relay: check")
+	if !strings.Contains(buf.String(), "relay: check") {
+		t.Fatalf("the given logger did not receive the record: %q", buf.String())
+	}
+	if _, err := os.Stat(logPath + ".1"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a given logger created the generation %s.1", logPath)
+	}
+}
+
+// relayRunLogChild marks the re-executed child of
+// TestRunLoggerEngagesForNilLogger.
+const relayRunLogChild = "PEERS_RUNLOG_RELAY_CHILD"
+
+// TestRunLoggerEngagesForNilLogger checks in a subprocess, where descriptor 2
+// is a file, that runLogger without a given logger engages the rotating writer:
+// a file already at the cap rotates when its first record is written. The
+// in-process test above only exercises the given-logger case, because go test
+// gives the process a pipe as standard error.
+func TestRunLoggerEngagesForNilLogger(t *testing.T) {
+	if os.Getenv(relayRunLogChild) == "1" {
+		level := new(slog.LevelVar)
+		level.Set(slog.LevelInfo)
+		runLogger(nil, level).Info("relay-run-log-child-probe")
+		os.Exit(0)
+	}
+
+	logPath := filepath.Join(t.TempDir(), "relay.log")
+	logFile, err := os.OpenFile(logPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o640)
+	if err != nil {
+		t.Fatalf("open run log: %v", err)
+	}
+	defer func() { _ = logFile.Close() }()
+	// Start the child with the file already at the cap, so its first record
+	// rotates the file launchd (here, the parent) created.
+	if err := logFile.Truncate(10 << 20); err != nil {
+		t.Fatalf("fill run log: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestRunLoggerEngagesForNilLogger$")
+	cmd.Env = append(relayChildRunLogEnvironment(), relayRunLogChild+"=1", "PEERS_RUN_LOG="+logPath)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("child with a nil logger failed: %v", err)
+	}
+	if _, err := os.Stat(logPath + ".1"); err != nil {
+		t.Fatalf("the nil logger did not engage the rotating writer: stat %s.1: %v", logPath, err)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", logPath, err)
+	}
+	if !strings.Contains(string(data), "relay-run-log-child-probe") {
+		t.Fatalf("the current file does not carry the child's record: %s", data)
+	}
+}
+
+// relayChildRunLogEnvironment drops the run-log variables the parent may carry
+// so the child sees only the ones the test sets.
+func relayChildRunLogEnvironment() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "PEERS_RUN_LOG=") || strings.HasPrefix(kv, relayRunLogChild+"=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
 }
 
 // TestRunLoggerLevelGate checks that log.level filters the default run log as

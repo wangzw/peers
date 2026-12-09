@@ -151,7 +151,7 @@ func Run(ctx context.Context, opts RunOptions) error {
 		if out == nil {
 			out = os.Stderr
 		}
-		deps.Logger = runlog.NewLogger(out, level)
+		deps.Logger = runlog.NewLogger(runlog.ServiceOutput(out), level)
 		slog.SetDefault(deps.Logger)
 	}
 	if deps.Clock == nil {
