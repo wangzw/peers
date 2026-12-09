@@ -172,7 +172,7 @@ func becomeAccount(uid, gid uint32, groups []uint32) error {
 // checks with only its effective identity set to the account, so the account
 // never owns it. Results are never cached.
 type AccessChecker struct {
-	// Exe is the executable to run; required unless Start is set.
+	// Exe is the client binary to run; required unless Start is set.
 	Exe string
 	// Lookup resolves an account; nil takes LookupAccount.
 	Lookup func(uid uint32) (Account, error)

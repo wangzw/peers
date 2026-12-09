@@ -161,3 +161,24 @@ func TestAccessCheckCommandEnvironmentIsMinimal(t *testing.T) {
 		t.Errorf("Dir = %q, want %q", cmd.Dir, "/")
 	}
 }
+
+// TestAccessCheckCommandStartsAsClient checks that the child's Path is the
+// given executable and its argv[0] is peers, whatever name the file has.
+func TestAccessCheckCommandStartsAsClient(t *testing.T) {
+	acct := Account{Name: "alice", UID: 1000, GID: 1001, Home: "/home/alice"}
+	for _, exe := range []string{"/x/peers", "/x/peers-broker"} {
+		cmd := accessCheckCommand(exe, acct)
+		if cmd.Path != exe {
+			t.Errorf("Path = %q, want %q", cmd.Path, exe)
+		}
+		want := []string{"peers", "internal", "access-check"}
+		if len(cmd.Args) != len(want) {
+			t.Fatalf("%s: Args = %q, want %q", exe, cmd.Args, want)
+		}
+		for i := range want {
+			if cmd.Args[i] != want[i] {
+				t.Errorf("%s: Args[%d] = %q, want %q", exe, i, cmd.Args[i], want[i])
+			}
+		}
+	}
+}

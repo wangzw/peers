@@ -6,6 +6,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -170,6 +173,64 @@ func TestSystemAssemblerFillsDeps(t *testing.T) {
 	}
 	if _, err := failing.Assemble(context.Background(), nil, &Deps{}, &Assembly{}); !errors.Is(err, boom) {
 		t.Fatalf("Assemble error = %v, want %v", err, boom)
+	}
+}
+
+// TestSystemAssemblerResolvesTheClientBinary checks that the assembler hands
+// the checker the client binary a program-name link points to, not the link.
+func TestSystemAssemblerResolvesTheClientBinary(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "peers")
+	if err := os.WriteFile(target, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "peers-broker")
+	if err := os.Symlink("peers", link); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotExe string
+	a := systemAssembler{
+		executable: func() (string, error) { return link, nil },
+		newDeps: func(exe string, _ *slog.Logger) accessChecker {
+			gotExe = exe
+			return &wiringChecker{granted: true}
+		},
+	}
+	deps := &Deps{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if _, err := a.Assemble(context.Background(), nil, deps, &Assembly{}); err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	if gotExe != target {
+		t.Errorf("newDeps exe = %q, want the resolved client binary %q", gotExe, target)
+	}
+}
+
+// TestSystemAssemblerRefusesADanglingClientLink checks that a program-name link
+// that does not resolve fails the assembly as a failed executable lookup.
+func TestSystemAssemblerRefusesADanglingClientLink(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "peers-broker")
+	if err := os.Symlink("missing-peers", link); err != nil {
+		t.Fatal(err)
+	}
+
+	a := systemAssembler{
+		executable: func() (string, error) { return link, nil },
+		newDeps: func(string, *slog.Logger) accessChecker {
+			t.Error("newDeps was called for a link that does not resolve")
+			return &wiringChecker{granted: true}
+		},
+	}
+	deps := &Deps{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	_, err := a.Assemble(context.Background(), nil, deps, &Assembly{})
+	if err == nil {
+		t.Fatal("Assemble succeeded with a dangling client link")
+	}
+	if !strings.HasPrefix(err.Error(), "locating the peers executable:") {
+		t.Errorf("error = %q, want the locating error", err)
 	}
 }
 
