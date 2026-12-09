@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -18,8 +19,18 @@ import (
 // pair timeout.
 const dataplaneTokenLifetime = 4 * time.Second
 
+// gatewayIdleDivisor divides the real-time waits of
+// TestREQRelay073_GatewayIdleTimeout. The relay reads it as
+// PEERS_TEST_RELAY_TIME_DIVISOR, which a peers_testenv build divides its
+// heartbeat, data-connection pings and per-minute tasks by, and the Brokers'
+// link keepalive takes it through link.keepalive_interval and
+// link.keepalive_timeout. The gateway cut stays above the relay client's
+// five-second keepalive floor.
+const gatewayIdleDivisor = 5
+
 // TestREQRelay073_GatewayIdleTimeout checks that a registration and an idle
-// relayed link stay up through a gateway whose idle timeout is 30 seconds.
+// relayed link stay up through a gateway whose idle timeout is 30 seconds,
+// divided for the test along with the Brokers' link keepalive.
 func TestREQRelay073_GatewayIdleTimeout(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
@@ -29,14 +40,22 @@ func TestREQRelay073_GatewayIdleTimeout(t *testing.T) {
 			"hostA": {{Relay: "relay1", User: "alice", Name: "home", Register: true}},
 			"hostB": {{Relay: "relay1", User: "alice", Name: "home", Register: true}},
 		},
+		RelaySpec: map[string]harness.RelayNodeSpec{
+			"relay1": {Env: map[string]string{"PEERS_TEST_RELAY_TIME_DIVISOR": fmt.Sprint(gatewayIdleDivisor)}},
+		},
 	})
 	rn := rc.relay(t, "relay1")
-	rn.Gateway().CutStreamsAfter(t, 30*time.Second)
+	rn.Gateway().CutStreamsAfter(t, 30*time.Second/gatewayIdleDivisor)
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 	waitRelayState(t, rc.broker(t, "hostB"), "home", "registered", "")
 
 	dialer := rc.peer(t, "hostA", "dp073dialer")
 	target := rc.peer(t, "hostB", "dp073target")
+	// The link keepalive is divided before the pairing, from the defaults each
+	// Broker reports, so a raised default leaves the test failing rather than
+	// shortening a stale constant.
+	divideLinkKeepalive(t, dialer.sess)
+	divideLinkKeepalive(t, target.sess)
 	pairThroughRelay(t, rc.c, dialer, target, rn)
 	alias := relayedPeerAlias(t, dialer.node)
 	harness.Eventually(t, harness.EventTimeout, "the relay to count both registrations", func() (bool, string) {
@@ -48,9 +67,10 @@ func TestREQRelay073_GatewayIdleTimeout(t *testing.T) {
 	})
 
 	// Neither registration reconnects and the idle link stays established for
-	// ten minutes behind the gateway's 30-second idle cut. The Brokers'
-	// keepalives cross the gateway inside that cut.
-	harness.Consistently(t, 10*time.Minute, "the registrations and the idle relayed link to stay up behind the 30-second idle cut", func() (bool, string) {
+	// the divided ten minutes behind the gateway's divided 30-second idle cut.
+	// The Brokers' keepalives and the relay's heartbeats and data-connection
+	// pings cross the gateway inside that cut.
+	harness.Consistently(t, 10*time.Minute/gatewayIdleDivisor, "the registrations and the idle relayed link to stay up behind the divided 30-second idle cut", func() (bool, string) {
 		for _, node := range []string{"hostA", "hostB"} {
 			if state, detail := relayState(t, rc.broker(t, node), "home"); state != "registered" || detail != "" {
 				return false, fmt.Sprintf("%s is %s (%s)", node, state, detail)
@@ -73,9 +93,43 @@ func TestREQRelay073_GatewayIdleTimeout(t *testing.T) {
 	records, _ := rn.ConnLog(t)
 	for _, record := range records {
 		if record.Kind == "registration" {
-			t.Errorf("a registration closed during the ten minutes: %+v", record.Fields)
+			t.Errorf("a registration closed during the divided ten minutes: %+v", record.Fields)
 		}
 	}
+}
+
+// divideLinkKeepalive sets link.keepalive_interval and link.keepalive_timeout
+// to the values the Broker reports divided by gatewayIdleDivisor, so the idle
+// link's keepalive crosses the divided gateway cut. The timeout is lowered
+// first because it must stay below the interval at every step.
+func divideLinkKeepalive(t *testing.T, sess *harness.Session) {
+	t.Helper()
+	interval := reportedDuration(t, sess, "link.keepalive_interval")
+	timeout := reportedDuration(t, sess, "link.keepalive_timeout")
+	for _, kv := range []struct{ key, value string }{
+		{"link.keepalive_timeout", (timeout / gatewayIdleDivisor).String()},
+		{"link.keepalive_interval", (interval / gatewayIdleDivisor).String()},
+	} {
+		sess.Call(t, "set_config", map[string]any{"key": kv.key, "value": kv.value}).MustOK(t)
+	}
+}
+
+// reportedDuration returns the duration the Broker reports for key.
+func reportedDuration(t *testing.T, sess *harness.Session, key string) time.Duration {
+	t.Helper()
+	r := sess.Call(t, "get_config", map[string]any{"key": key})
+	out, err := harness.Decode[mcpserver.GetConfigOut](string(r.Structured))
+	if err != nil {
+		t.Fatalf("decoding get_config %s: %v", key, err)
+	}
+	if len(out.Entries) != 1 {
+		t.Fatalf("get_config %s reported %d entries", key, len(out.Entries))
+	}
+	d, err := time.ParseDuration(out.Entries[0].Value)
+	if err != nil {
+		t.Fatalf("%s = %q: %v", key, out.Entries[0].Value, err)
+	}
+	return d
 }
 
 // TestREQRelay074_DataConnectionTokens checks that a data connection joins its
