@@ -97,9 +97,9 @@ func TestSystemServiceManyGroups(t *testing.T) {
 	ensureSystemConfig(t)
 	grantSystemConfigRead(t, f.group18)
 
-	res := dsutil.Run(t, installedBinary, "service", "install")
+	res := dsutil.RunProgram(t, installedBinary, "peers-broker", "install")
 	if res.ExitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker install as root: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForPID(t, "system", serviceStartBound)

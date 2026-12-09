@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/darwinservice/sysfixture"
 	"github.com/wangzw/peers/test/e2e/harness"
@@ -62,8 +63,8 @@ func TestREQUpdate009_LaunchDaemonRewrittenAndRestarted(t *testing.T) {
 	next := fixturePath(t, sysfixture.NextRelease)
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 
-	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, installedBinary, "peers-broker", "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	pid := waitForPID(t, "system", serviceStartBound)
 	waitForSystemVersion(t, updateOldVersion)
@@ -93,7 +94,7 @@ func TestREQUpdate009_LaunchDaemonRewrittenAndRestarted(t *testing.T) {
 
 	waitForSystemVersion(t, updateNewVersion)
 	waitForNewPID(t, "system", pid, updateRestartBound)
-	waitForLaunchdArguments(t, "system", []string{installedBinary, "service", "run", "--allow-degraded"})
+	waitForLaunchdArguments(t, "system", []string{progname.Path(installedBinary, progname.Broker), "run", "--allow-degraded"})
 	waitForLaunchdEnvironment(t, "system", updateNextEnvName, updateNextEnvValue)
 	waitForLaunchdEnvironment(t, "system", updateKeptEnvName, updateKeptEnvValue)
 
@@ -122,14 +123,14 @@ func TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted(t *testing.T) {
 	next := fixturePath(t, sysfixture.NextRelease)
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 
-	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, installedBinary, "peers-broker", "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	pid := waitForPID(t, "system", serviceStartBound)
 	waitForSystemVersion(t, updateOldVersion)
 
-	if res := dsutil.Run(t, installedBinary, "service", "stop"); res.ExitCode != 0 {
-		t.Fatalf("service stop as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, installedBinary, "peers-broker", "stop"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker stop as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForGone(t, "system", serviceStopBound)
 	dsutil.WaitFor(t, serviceStopBound, "the stopped Broker process to exit", func() (bool, string) {
@@ -165,8 +166,8 @@ func TestREQUpdate009_StoppedLaunchDaemonRunsNewPlistWhenStarted(t *testing.T) {
 		t.Errorf("the rewritten plist %s does not carry %q:\n%s", daemonPlist, updateNextEnvName, after)
 	}
 
-	if res := dsutil.Run(t, installedBinary, "service", "start"); res.ExitCode != 0 {
-		t.Fatalf("service start as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, installedBinary, "peers-broker", "start"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker start as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForPID(t, "system", serviceStartBound)
 	waitForSystemVersion(t, updateNewVersion)
@@ -187,8 +188,8 @@ func TestREQUpdate011_FailedPostUpdateRestoresLaunchDaemon(t *testing.T) {
 	next := fixturePath(t, sysfixture.FailingNextRelease)
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 
-	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, installedBinary, "peers-broker", "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker install as root: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	pid := waitForPID(t, "system", serviceStartBound)
 	waitForSystemVersion(t, updateOldVersion)

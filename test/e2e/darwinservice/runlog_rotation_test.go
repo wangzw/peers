@@ -3,6 +3,7 @@
 package darwinservice
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/procsig"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -49,13 +51,13 @@ func TestREQBrokerConfig139_UserRunLogRotation(t *testing.T) {
 	removeRunLogFiles(t, logPath)
 
 	domain := dsutil.UserDomain(t)
-	if res := dsutil.Run(t, binary, "service", "install"); res.ExitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, binary, progname.Broker, "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
 	addPlistEnvironment(t, plist, "PEERS_TEST_LOG_SIZE_KIB", "1")
-	if res := dsutil.Run(t, binary, "service", "restart"); res.ExitCode != 0 {
-		t.Fatalf("service restart: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, binary, progname.Broker, "restart"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker restart: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	pid := waitForPID(t, domain, serviceStartBound)
 
@@ -97,8 +99,8 @@ func TestREQBrokerConfig139_UserRunLogRotation(t *testing.T) {
 	if err := adapter.Close(handle); err != nil {
 		t.Fatalf("closing the adapter: %v", err)
 	}
-	if res := dsutil.Run(t, binary, "service", "stop"); res.ExitCode != 0 {
-		t.Fatalf("service stop: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, binary, progname.Broker, "stop"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker stop: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForGone(t, domain, serviceStopBound)
 
@@ -180,8 +182,8 @@ func registerRunLogAdapter(t *testing.T, socket string) (*node.TestAdapter, stri
 	return adapter, handle
 }
 
-// startForegroundBroker runs the product's service entry point with its
-// standard output and error on logPath, the testenv scale on, and
+// startForegroundBroker runs the Broker through the peers-broker program name
+// with its standard output and error on logPath, the testenv scale on, and
 // PEERS_RUN_LOG unset.
 func startForegroundBroker(t *testing.T, binary, logPath string) *exec.Cmd {
 	t.Helper()
@@ -190,12 +192,12 @@ func startForegroundBroker(t *testing.T, binary, logPath string) *exec.Cmd {
 		t.Fatalf("creating %s: %v", logPath, err)
 	}
 	t.Cleanup(func() { _ = logFile.Close() })
-	cmd := exec.Command(binary, "service", "run", "--allow-degraded")
+	cmd := progname.Command(context.Background(), binary, progname.Broker, "run", "--allow-degraded")
 	cmd.Env = foregroundEnv()
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("starting %s service run: %v", binary, err)
+		t.Fatalf("starting %s peers-broker run: %v", binary, err)
 	}
 	t.Cleanup(func() {
 		if cmd.ProcessState != nil {

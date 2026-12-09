@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -50,8 +51,8 @@ func TestREQUpdate009_UserLaunchAgentRestarted(t *testing.T) {
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateNewVersion, "darwin", runtime.GOARCH, next))
 	socket := fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())
 
-	if res := dsutil.Run(t, userBinary, "service", "install"); res.ExitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, userBinary, progname.Broker, "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	domain := dsutil.UserDomain(t)
 	pid := waitForPID(t, domain, serviceStartBound)
@@ -79,7 +80,7 @@ func TestREQUpdate009_UserLaunchAgentRestarted(t *testing.T) {
 
 	waitForNewPID(t, domain, pid, updateRestartBound)
 	waitForUserVersion(t, socket, updateNewVersion)
-	waitForLaunchdArguments(t, domain, []string{userBinary, "service", "run", "--allow-degraded"})
+	waitForLaunchdArguments(t, domain, []string{progname.Path(userBinary, progname.Broker), "run", "--allow-degraded"})
 	waitForLaunchdEnvironment(t, domain, updateNextEnvName, updateNextEnvValue)
 
 	after := updateReadFile(t, plist)
