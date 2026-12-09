@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -129,12 +130,33 @@ func TestRelayUpdateOverProtocolV1LaunchAgent(t *testing.T) {
 	}
 	relayV1DarwinAssertPortClosed(t, listen)
 	status := relayServiceStatus(t)
-	for _, want := range []string{"not serving", "relay.address", "peers service install --relay"} {
+	for _, want := range []string{"not serving", "relay.address", "peers-relay install"} {
 		if !strings.Contains(status.Stdout+status.Stderr, want) {
 			t.Errorf("the holding relay's status does not contain %q:\n%s", want, status.Stdout+status.Stderr)
 		}
 	}
-	relayV1DarwinAssertFileUnchanged(t, relayAgentPlistPath(), plistBefore)
+	// The level's relay configuration sets no relay.address, so the update
+	// rewrites only the relay definition's start command to the link beside the
+	// binary; every other byte and the file's owner and mode stay.
+	plistAfter := relayV1DarwinSnapshotFile(t, relayAgentPlistPath())
+	before, err := dsutil.Plist(plistBefore.data)
+	if err != nil {
+		t.Fatalf("parsing the relay plist before the update: %v", err)
+	}
+	after, err := dsutil.Plist(plistAfter.data)
+	if err != nil {
+		t.Fatalf("parsing the relay plist after the update: %v", err)
+	}
+	if got, want := fmt.Sprintf("%#v", dsutil.WithoutKeys(after, "ProgramArguments")),
+		fmt.Sprintf("%#v", dsutil.WithoutKeys(before, "ProgramArguments")); got != want {
+		t.Errorf("the relay plist changed beyond its ProgramArguments across the update\nwant:\n%s\nafter:\n%s", want, got)
+	}
+	if plistAfter.uid != plistBefore.uid || plistAfter.gid != plistBefore.gid || plistAfter.mode != plistBefore.mode {
+		t.Errorf("the relay plist owner:mode changed from %d:%d %#o to %d:%d %#o across the update",
+			plistBefore.uid, plistBefore.gid, plistBefore.mode, plistAfter.uid, plistAfter.gid, plistAfter.mode)
+	}
+	dsutil.AssertProgramArguments(t, relayAgentPlistPath(), plistAfter.data,
+		[]string{filepath.Join(filepath.Dir(old), progname.Relay), "run"})
 	relayV1DarwinAssertFileUnchanged(t, relayConfigPath(), configBefore)
 	relayV1DarwinAssertFileUnchanged(t, relayUsersPath(), usersBefore)
 	relayV1DarwinAssertDirUnchanged(t, relayV1DarwinDataDir(), dataDirBefore)
@@ -142,8 +164,8 @@ func TestRelayUpdateOverProtocolV1LaunchAgent(t *testing.T) {
 	// The operator's steps: set the version 2 configuration and install the
 	// relay again.
 	writeRelayV2DarwinConfig(t, relayAddr)
-	if res := dsutil.Run(t, old, "service", "install", "--relay"); res.ExitCode != 0 {
-		t.Fatalf("service install --relay with the version 2 configuration: exit %d\nstdout:%s\nstderr:%s",
+	if res := dsutil.RunProgram(t, old, "peers-relay", "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-relay install with the version 2 configuration: exit %d\nstdout:%s\nstderr:%s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	record = waitRelayV1DarwinRecord(t, relayV1DarwinNewVersion, relayAddr, true)

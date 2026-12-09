@@ -3,23 +3,24 @@
 package darwinservice
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
 // TestUserService checks that installing the user service starts it, that it
-// answers `peers service status`, and that uninstall removes it.
+// answers `peers-broker status`, and that uninstall removes it.
 func TestUserService(t *testing.T) {
 	resetUserService(t)
 	t.Cleanup(func() { resetUserService(t) })
@@ -27,9 +28,9 @@ func TestUserService(t *testing.T) {
 	domain := dsutil.UserDomain(t)
 	t.Logf("using the launchd domain %s", domain)
 
-	res := dsutil.Run(t, installedBinary, "service", "install")
+	res := dsutil.RunProgram(t, installedBinary, progname.Broker, "install")
 	if res.ExitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker install: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
@@ -48,15 +49,15 @@ func TestUserService(t *testing.T) {
 	})
 
 	var status dsutil.Result
-	dsutil.WaitFor(t, serviceStartBound, "peers service status to connect to the user Broker", func() (bool, string) {
-		status = dsutil.Run(t, installedBinary, "service", "status")
+	dsutil.WaitFor(t, serviceStartBound, "peers-broker status to connect to the user Broker", func() (bool, string) {
+		status = dsutil.RunProgram(t, installedBinary, progname.Broker, "status")
 		return status.ExitCode == 0, fmt.Sprintf("exit %d\nstdout: %s\nstderr: %s", status.ExitCode, status.Stdout, status.Stderr)
 	})
-	t.Logf("peers service status connected to the user Broker: %s", status.Stdout)
+	t.Logf("peers-broker status connected to the user Broker: %s", status.Stdout)
 
-	res = dsutil.Run(t, installedBinary, "service", "remove")
+	res = dsutil.RunProgram(t, installedBinary, progname.Broker, "remove")
 	if res.ExitCode != 0 {
-		t.Fatalf("service remove: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker remove: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForGone(t, domain, serviceStopBound)
@@ -68,20 +69,20 @@ func TestUserService(t *testing.T) {
 	}
 }
 
-// assertProgramArguments checks that the plist starts binary with
-// "service run --allow-degraded".
+// assertProgramArguments checks that the plist starts the peers-broker link
+// with "run --allow-degraded".
 func assertProgramArguments(t *testing.T, path, binary string) {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("reading %s: %v", path, err)
 	}
-	dsutil.AssertProgramArguments(t, path, data, []string{binary, "service", "run", "--allow-degraded"})
+	dsutil.AssertProgramArguments(t, path, data, []string{progname.Path(binary, progname.Broker), "run", "--allow-degraded"})
 }
 
 func resetUserService(t *testing.T) {
 	t.Helper()
-	_ = exec.Command(installedBinary, "service", "remove").Run()
+	_ = progname.Command(context.Background(), installedBinary, progname.Broker, "remove").Run()
 	bootout(fmt.Sprintf("gui/%d", os.Getuid()))
 	_ = os.Remove(filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist"))
 }
@@ -134,9 +135,9 @@ func TestUserServiceRestoresLinkAfterRelogin(t *testing.T) {
 		return true, ""
 	})
 
-	res := dsutil.Run(t, installedBinary, "service", "install")
+	res := dsutil.RunProgram(t, installedBinary, progname.Broker, "install")
 	if res.ExitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker install: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	userSocket := fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())

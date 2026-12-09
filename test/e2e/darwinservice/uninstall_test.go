@@ -176,9 +176,9 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 		domain := dsutil.UserDomain(t)
 		binary := copyUninstallBinary(t)
 
-		res := dsutil.Run(t, binary, "service", "install")
+		res := dsutil.RunProgram(t, binary, "peers-broker", "install")
 		if res.ExitCode != 0 {
-			t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers-broker install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		if _, loaded := launchctlPrint(domain); !loaded {
 			t.Fatalf("launchd does not have %s loaded after install", serviceLabel)
@@ -215,9 +215,9 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 		assertPeerMCPNotRegistered(t)
 
 		binary = copyUninstallBinary(t)
-		res = dsutil.Run(t, binary, "service", "install")
+		res = dsutil.RunProgram(t, binary, "peers-broker", "install")
 		if res.ExitCode != 0 {
-			t.Fatalf("second service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("second peers-broker install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		waitUninstallSocket(t)
 

@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	controlUserPort = "17448"
 	// controlObservationWindow is three times launchd's 10-second
 	// ThrottleInterval, so it covers three restart attempts.
 	controlObservationWindow = 30 * time.Second
@@ -29,15 +30,15 @@ func TestUserServiceControl(t *testing.T) {
 
 	domain := dsutil.UserDomain(t)
 	dsutil.WriteUserConfig(t, dsutil.FreeLoopbackAddr(t))
-	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, installedBinary, "peers-broker", "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	first := waitForPID(t, domain, serviceStartBound)
 	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
 
-	res := dsutil.Run(t, installedBinary, "service", "stop")
+	res := dsutil.RunProgram(t, installedBinary, "peers-broker", "stop")
 	if res.ExitCode != 0 {
-		t.Fatalf("service stop: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-broker stop: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if want := "The user-level Broker service has stopped.\n"; res.Stdout != want {
 		t.Errorf("stdout = %q, want %q", res.Stdout, want)
@@ -47,28 +48,28 @@ func TestUserServiceControl(t *testing.T) {
 		return !dsutil.ProcessAlive(first), fmt.Sprintf("pid %d is still running", first)
 	})
 	if _, err := os.Stat(plist); err != nil {
-		t.Errorf("plist %s after service stop: %v; stop must not remove it", plist, err)
+		t.Errorf("plist %s after peers-broker stop: %v; stop must not remove it", plist, err)
 	}
 
-	res = dsutil.Run(t, installedBinary, "service", "start")
+	res = dsutil.RunProgram(t, installedBinary, "peers-broker", "start")
 	if res.ExitCode != 0 {
-		t.Fatalf("service start: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-broker start: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if want := "The user-level Broker service has started.\n"; res.Stdout != want {
 		t.Errorf("stdout = %q, want %q", res.Stdout, want)
 	}
 	second := waitForNewPID(t, domain, first, serviceStartBound)
-	t.Logf("service start replaced pid %d with pid %d", first, second)
+	t.Logf("peers-broker start replaced pid %d with pid %d", first, second)
 
-	res = dsutil.Run(t, installedBinary, "service", "restart")
+	res = dsutil.RunProgram(t, installedBinary, "peers-broker", "restart")
 	if res.ExitCode != 0 {
-		t.Fatalf("service restart: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-broker restart: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if want := "The user-level Broker service has restarted.\n"; res.Stdout != want {
 		t.Errorf("stdout = %q, want %q", res.Stdout, want)
 	}
 	third := waitForNewPID(t, domain, second, restartBound)
-	t.Logf("service restart replaced pid %d with pid %d", second, third)
+	t.Logf("peers-broker restart replaced pid %d with pid %d", second, third)
 }
 
 // assertUnloaded checks that launchd no longer knows the service in domain,
@@ -87,8 +88,8 @@ func TestUserServiceRestartWithoutPlist(t *testing.T) {
 
 	domain := dsutil.UserDomain(t)
 	dsutil.WriteUserConfig(t, dsutil.FreeLoopbackAddr(t))
-	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, installedBinary, "peers-broker", "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	pid := waitForPID(t, domain, serviceStartBound)
 	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
@@ -96,12 +97,12 @@ func TestUserServiceRestartWithoutPlist(t *testing.T) {
 		t.Fatalf("remove %s: %v", plist, err)
 	}
 
-	res := dsutil.Run(t, installedBinary, "service", "restart")
+	res := dsutil.RunProgram(t, installedBinary, "peers-broker", "restart")
 	if res.ExitCode != 1 {
-		t.Fatalf("service restart without a plist: exit %d, want 1\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker restart without a plist: exit %d, want 1\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
-	for _, want := range []string{"plist", "service install"} {
+	for _, want := range []string{"plist", "peers-broker install"} {
 		if !strings.Contains(res.Stderr, want) {
 			t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(res.Stderr), want)
 		}
@@ -125,14 +126,14 @@ func TestUserServiceControlDegraded(t *testing.T) {
 	dsutil.WriteUserConfig(t, listen)
 	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
 
-	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, installedBinary, "peers-broker", "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	assertProgramArguments(t, plist, installedBinary)
 	pid := waitForPID(t, domain, serviceStartBound)
 
-	if res := dsutil.Run(t, installedBinary, "service", "stop"); res.ExitCode != 0 {
-		t.Fatalf("service stop: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := dsutil.RunProgram(t, installedBinary, "peers-broker", "stop"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker stop: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForGone(t, domain, serviceStopBound)
 	dsutil.WaitFor(t, serviceStopBound, "the stopped Broker process to exit", func() (bool, string) {
@@ -145,17 +146,17 @@ func TestUserServiceControlDegraded(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 
-	res := dsutil.Run(t, installedBinary, "service", "start")
+	res := dsutil.RunProgram(t, installedBinary, "peers-broker", "start")
 	if res.ExitCode != 3 {
-		t.Fatalf("service start with the port taken: exit %d, want 3\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker start with the port taken: exit %d, want 3\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if want := "The user-level Broker service has started.\n"; res.Stdout != want {
 		t.Errorf("stdout = %q, want %q", res.Stdout, want)
 	}
-	status := dsutil.Run(t, installedBinary, "service", "status")
+	status := dsutil.RunProgram(t, installedBinary, "peers-broker", "status")
 	if status.ExitCode != 0 {
-		t.Fatalf("peers service status in local-only degradation: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker status in local-only degradation: exit %d\nstdout: %s\nstderr: %s",
 			status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 	}
 	for _, want := range []string{"Broker: degraded (local only):", "Fix:"} {

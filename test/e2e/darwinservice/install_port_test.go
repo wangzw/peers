@@ -33,15 +33,15 @@ func TestUserServiceInstallRefusesAnOccupiedListenPort(t *testing.T) {
 	addr := occupiedListenAddr(t)
 	dsutil.WriteUserConfig(t, addr)
 
-	res := dsutil.Run(t, installedBinary, "service", "install")
+	res := dsutil.RunProgram(t, installedBinary, "peers-broker", "install")
 	combined := res.Stdout + res.Stderr
 	if res.ExitCode == 0 {
-		t.Fatalf("service install accepted broker.listen %s held by another process\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker install accepted broker.listen %s held by another process\nstdout: %s\nstderr: %s",
 			addr, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{addr, "already in use", configPath, "broker.listen"} {
 		if !strings.Contains(combined, want) {
-			t.Errorf("service install error does not mention %q (exit %d)\nstdout: %s\nstderr: %s",
+			t.Errorf("peers-broker install error does not mention %q (exit %d)\nstdout: %s\nstderr: %s",
 				want, res.ExitCode, res.Stdout, res.Stderr)
 		}
 	}
