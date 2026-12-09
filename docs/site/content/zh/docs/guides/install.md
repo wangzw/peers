@@ -11,7 +11,7 @@ description: "按系统级或用户级安装 peers，可用安装脚本、发布
 
 一条命令安装与发布包里的 `sh ./install.sh` 两种级别都能装。以 root 运行时，脚本不经询问直接装系统级。其他账户在终端里运行、又没有给出指定级别的选项时，会看到询问 `Install for every account on this host? [y/N]`：回答 y 经 `sudo` 安装为系统级，其他回答装成本账户的用户级。没有终端时，非 root 账户装用户级。主机上已有系统级服务时，询问改为 `Upgrade the system installation? [Y/n]`：直接回车或回答 y 升级系统级安装，回答 n 时主机不做任何改动，以退出码 0 结束，并输出 `install.sh: the system installation was left unchanged.`。`--system` 与 `--user` 跳过询问；同时给出两个是用法错误，以 root 给出 `--user` 会被拒绝并提示去掉它。回答 y 之后 `sudo` 不可用时，脚本失败，并给出 `a system install needs sudo, which was not found; install sudo, or pass --user for a user install`。经 `sudo` 安装失败时，脚本输出 `install.sh: the system installation did not complete.` 与 `Fix the error above and run the script again.`；`sudo` 没有运行安装程序时，例如密码输错，输出 `install.sh: the system installation did not complete: sudo did not run the installer.` 与 `Fix the problem sudo reported above, or pass --user for a user install.`。两者都以退出码 1 结束。
 
-无论装成哪一级，`peers` 命令都按执行它的账户确定级别：以 root 运行（包括 `sudo`）时作用于系统级，其他账户运行则作用于该账户的用户级。任何命令都没有选择级别的选项。与正在运行的 Broker 打交道的命令，`peers service status`、`audit`、`online`、`offline`，连到服务该账户的 Broker：本账户有用户级 Broker 在运行时用它，否则用系统级 Broker。
+无论装成哪一级，`peers` 命令都按执行它的账户确定级别：以 root 运行（包括 `sudo`）时作用于系统级，其他账户运行则作用于该账户的用户级。任何命令都没有选择级别的选项。与正在运行的 Broker 打交道的命令，`peers-broker status`、`peers-broker audit`、`peers-broker online`、`peers-broker offline`，连到服务该账户的 Broker：本账户有用户级 Broker 在运行时用它，否则用系统级 Broker。
 
 ## 用一条命令安装
 
@@ -83,7 +83,7 @@ sh ./install.sh
 
 脚本会像在线命令一样询问级别；见[选择安装级别](#选择安装级别)。
 
-用户级安装把二进制装到 `~/.local/bin`，安装并启动用户级 Broker 服务，并用 Claude Code 以及（`PATH` 上有 `codex` 和 `opencode` 命令时）Codex CLI 和 opencode 为你的账户注册 MCP 服务。系统级安装把二进制装到 `/usr/local/bin`，安装并启动系统级 Broker 服务，并用同样的程序为执行安装的账户注册 MCP 服务；它还会创建 `peers` 组，并询问是否把这个账户加入组内。管理组的含义、这个询问及其效果见[管理组]({{< relref "management-permissions.md" >}}#管理组)。
+用户级安装把二进制装到 `~/.local/bin`，安装并启动用户级 Broker 服务，并用 Claude Code 以及（`PATH` 上有 `codex` 和 `opencode` 命令时）Codex CLI 和 opencode 为你的账户注册 MCP 服务。系统级安装把二进制装到 `/usr/local/bin`，安装并启动系统级 Broker 服务，并用同样的程序为执行安装的账户注册 MCP 服务；它还会创建 `peers` 组，并询问是否把这个账户加入组内。管理组的含义、这个询问及其效果见两种级别都会在二进制旁放置符号链接 `peers-broker` 与 `peers-relay`，两者都是指向 `peers` 的相对链接。[管理组]({{< relref "management-permissions.md" >}}#管理组)。
 
 在 Linux 上，脚本只在 systemd 运行时安装服务。在容器里、没有 systemd 的 WSL 里，或者精简发行版上，它会安装二进制、生成配置文件、注册 MCP 服务、打印没有注册 Broker 服务的原因，并以 0 退出。用汇总里的 `start:` 命令启动 Broker 并保持运行：开机或登录时没有任何东西启动它，脚本也不会在后台启动任何东西。
 
@@ -106,7 +106,7 @@ sh ./install.sh
 
 传了 `--no-mcp` 时，脚本哪个程序都不注册，需要自己执行手动一节里的注册命令。找不到 `claude` 时，它打印要执行的 `claude mcp add --scope user peer -- <binary> mcp --agent-type claude-code` 命令；找不到 `codex` 时，打印 `codex mcp add peer -- <binary> mcp --agent-type codex` 命令；找不到 `opencode` 时，打印 `opencode mcp add --global peer -- <binary> mcp --agent-type opencode` 命令。不经 `sudo` 直接以 root 运行且没有可注册的账户时，它打印这三条命令。
 
-对应级别的配置文件不存在时，由 `service install` 生成它，列出全部配置项：用户级服务是 `~/.peers/config.yaml`，系统级服务是 `/etc/peers/config.yaml`。不注册服务的安装，无论是传了 `--no-service` 还是主机没有服务管理器，都由 `peers internal write-config` 自己生成配置文件：用户级为 `~/.peers/config.yaml`，权限 `0600`，所在目录 `~/.peers` 以 `0700` 创建；系统级为 `/etc/peers/config.yaml`，归 root 所有，权限 `0600`，所在目录 `/etc/peers` 以 `0755` 创建，不创建管理组。事后执行 `sudo peers service install` 不会改动这个文件，所以它的组和权限仍是 `0600`，管理组无法管理 Broker；要给某个组授权，按[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)操作。[配置键]({{< relref "/docs/reference/configuration" >}})介绍这个文件。
+对应级别的配置文件不存在时，由 `peers-broker install` 生成它，列出全部配置项：用户级服务是 `~/.peers/config.yaml`，系统级服务是 `/etc/peers/config.yaml`。不注册服务的安装，无论是传了 `--no-service` 还是主机没有服务管理器，都由 `peers internal write-config` 自己生成配置文件：用户级为 `~/.peers/config.yaml`，权限 `0600`，所在目录 `~/.peers` 以 `0700` 创建；系统级为 `/etc/peers/config.yaml`，归 root 所有，权限 `0600`，所在目录 `/etc/peers` 以 `0755` 创建，不创建管理组。事后执行 `sudo peers-broker install` 不会改动这个文件，所以它的组和权限仍是 `0600`，管理组无法管理 Broker；要给某个组授权，按[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)操作。[配置键]({{< relref "/docs/reference/configuration" >}})介绍这个文件。
 
 macOS 上，脚本自己清除二进制上的隔离属性，所以用浏览器下载也不需要额外步骤。用户级安装目录不在 `PATH` 上时，脚本会提示；把它加入 `PATH` 才能按名字运行 `peers`。macOS 上的用户级服务需要图形登录会话；没有图形会话的主机改用系统级安装或 `--no-service`。
 
@@ -114,28 +114,28 @@ macOS 上，脚本自己清除二进制上的隔离属性，所以用浏览器�
 
 ## 补全与 man 页
 
-安装脚本用刚装好的二进制为 `peers` 写入 shell 补全。系统级安装装好 bash、zsh 与 fish 的补全；用户级安装装好 bash 与 fish 的补全，并打印手动启用 zsh 补全的命令。主机上没有 fish 时，两个级别都不装 fish 补全。
+安装脚本用刚装好的二进制为 `peers`、`peers-broker` 与 `peers-relay` 写入 shell 补全：每个 shell 里，每个程序名各一份补全。系统级安装装好 bash、zsh 与 fish 的补全；用户级安装装好 bash 与 fish 的补全，并打印手动启用 zsh 补全的命令。主机上没有 fish 时，两个级别都不装 fish 补全。
 
-也可以用 `peers completion <shell>` 自己生成 shell 补全脚本，写进你的 shell 读取补全的目录；支持 `bash`、`zsh`、`fish` 与 `powershell`。
+也可以用 `<program> completion <shell>` 自己生成补全脚本，其中 `<program>` 是 `peers`、`peers-broker` 或 `peers-relay`，把输出写进你的 shell 读取补全的目录；支持 `bash`、`zsh`、`fish` 与 `powershell`。
 
-系统级安装还会把 man 页写入 `/usr/local/share/man/man1`，可以用 `man peers` 查看。man 页位于发布包的 `man/` 目录。
+系统级安装还会写入三个程序名的 man 页：客户端的 man 页在第 1 节 `/usr/local/share/man/man1`，`peers-broker` 与 `peers-relay` 的 man 页在第 8 节 `/usr/local/share/man/man8`，所以 `man peers`、`man peers-broker` 与 `man peers-relay` 都能查看，`man 8 peers-broker` 打开程序页。man 页位于发布包的 `man/` 目录。
 
-系统级安装写入 shell 补全与 man 页时，不看这些目录及其上级目录归谁所有、组与其他账户能否写入，因此能写其中某一级目录的账户，事后可以改动这些文件。安装从 `/usr/local` 起逐级处理，缺失的目录以权限 `0755` 创建；某一级是符号链接或不是目录时，安装跳过这一类文件。文件本身的位置上是符号链接时，安装替换这个链接，不顺着它写入。每跳过一类文件打印一条警告，其余安装照常完成。跳过某个 shell 的补全时，警告为
+系统级安装写入 shell 补全与 man 页时，不看这些目录及其上级目录归谁所有、组与其他账户能否写入，因此能写其中某一级目录的账户，事后可以改动这些文件。安装从 `/usr/local` 起逐级处理，缺失的目录以权限 `0755` 创建；某一级是符号链接或不是目录时，安装跳过这一类文件。文件本身的位置上是符号链接时，安装替换这个链接，不顺着它写入。每跳过一类文件打印一条警告；man 页按节各一条，只在该节的页存在于发布包时才打印，其余安装照常完成。跳过某个 shell 里某个程序名的补全时，警告为
 
 ```
-install.sh: warning: skipped the <shell> completion: <reason>; install it with: <prefix>/peers completion <shell> > <path>
+install.sh: warning: skipped the <shell> completion for <program>: <reason>; install it with: <prefix>/<program> completion <shell> > <path>
 ```
 
-跳过 man 页时，警告为
+跳过某一节的 man 页时，警告为
 
 ```
 install.sh: warning: skipped the man pages: <reason>; copy them from the man/ directory of the release archive into <dir>
 ```
 
-补全或 man 页写入失败时也会打印警告：每个 shell 的补全各一条，man 页不论失败几页只有一条，列出每个失败页的文件名。补全的警告为
+补全或 man 页写入失败时也会打印警告：补全按程序名与 shell 各一条，man 页按节各一条，列出该节里每个失败页的文件名。补全的警告为
 
 ```
-install.sh: warning: could not write the <shell> completion to <path>
+install.sh: warning: could not write the <shell> completion for <program> to <path>
 ```
 
 man 页的警告为
@@ -156,7 +156,7 @@ install.sh: warning: could not write the man pages <page>, <page> into <dir>; co
 peers <version> installed (no service)
   binary:     <path>
   config:     <path> (generated|kept)
-  start:      [sudo ]<path> service run
+  start:      [sudo ]<binary directory>/peers-broker run
   MCP:        <state>
   Codex:      <state>
   opencode:   <state>
@@ -164,7 +164,7 @@ peers <version> installed (no service)
 
 最后一句是 `No service starts the Broker; run the start command in a terminal and leave it running.`。`config:` 行给出配置文件的路径，并注明这次安装是写入了文件还是沿用了已有文件：`(generated)` 或 `(kept)`。`MCP:` 行报告 Claude Code 的注册，`Codex:` 行报告 Codex CLI 的注册，`opencode:` 行报告 opencode 的注册，带服务和不带服务的汇总都会打印这三行。
 
-安装失败时，输出写明原因：地址已被占用时给出地址、配置文件与 `broker.listen`；服务管理器报错时给出执行的命令与它的输出；权限不足时给出路径和缺少的权限；Broker 在启动阶段退出时给出运行日志里的原因。只有服务在运行、Broker 进入降级运行时，安装才保留服务，输出一句指向 `peers service status` 的话，并以退出码 3 结束；安装失败时写入或启用的服务，不会在开机或登录时自动启动。细节见 [peers service install]({{< relref "/docs/reference/cli" >}}#peers-service-install) 与 [FAQ 的端口一问]({{< relref "/docs/faq" >}}#端口被占用时会怎样)。
+安装失败时，输出写明原因：地址已被占用时给出地址、配置文件与 `broker.listen`；服务管理器报错时给出执行的命令与它的输出；权限不足时给出路径和缺少的权限；Broker 在启动阶段退出时给出运行日志里的原因。只有服务在运行、Broker 进入降级运行时，安装才保留服务，输出一句指向 `peers-broker status` 的话，并以退出码 3 结束；安装失败时写入或启用的服务，不会在开机或登录时自动启动。细节见 [peers-broker install]({{< relref "/docs/reference/cli-broker" >}}#peers-broker-install) 与 [FAQ 的端口一问]({{< relref "/docs/faq" >}}#端口被占用时会怎样)。
 
 卸载安装见 [peers uninstall]({{< relref "/docs/reference/cli" >}}#peers-uninstall)；启动、停止与重启服务见 [service start, stop and restart]({{< relref "/docs/reference/cli" >}}#peers-service-start-stop-and-restart)。
 
@@ -192,7 +192,14 @@ mv peers-${VERSION}/peers ~/.local/bin/
 peers --version
 ```
 
-最后一条命令打印的版本与下载的版本一致。
+最后一条命令打印的版本与下载的版本一致。`peers-broker --version` 与 `peers-relay --version` 打印同一行 `peers <version>`。
+
+在二进制旁创建两个程序名链接，让 `peers-broker` 与 `peers-relay` 指向同一个二进制：
+
+```sh
+ln -s peers ~/.local/bin/peers-broker
+ln -s peers ~/.local/bin/peers-relay
+```
 
 ### 注册 MCP 服务
 
@@ -238,13 +245,13 @@ opencode 的后台服务会在下一次会话时用上新增的服务，不需�
 否则，安装用户级服务，安装完成就会启动，此后随登录启动：
 
 ```sh
-peers service install
+peers-broker install
 ```
 
-用户级安装不能用 root 运行；在 macOS 上还需要图形登录会话，没有图形会话的主机改用系统级服务：以 root 或请管理员执行 `sudo peers service install`，做法见[运行系统级 Broker]({{< relref "system-broker.md" >}})。另一种做法是在 Claude Code 之外的终端里运行 Broker，并保持运行：
+用户级安装不能用 root 运行；在 macOS 上还需要图形登录会话，没有图形会话的主机改用系统级服务：以 root 或请管理员执行 `sudo peers-broker install`，做法见[运行系统级 Broker]({{< relref "system-broker.md" >}})。另一种做法是在 Claude Code 之外的终端里运行 Broker，并保持运行：
 
 ```sh
-peers service run
+peers-broker run
 ```
 
 它会以权限 `0700` 创建缺失的 `~/.peers`；手工建好的 `~/.peers` 若给组或其他人任何权限，Broker 启动时会停下。
