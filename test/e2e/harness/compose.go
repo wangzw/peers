@@ -156,12 +156,13 @@ type Cluster struct {
 	ctlDirs map[string]string
 	order   []string
 
-	mu           sync.Mutex
-	nodes        map[string]*Node
-	clients      map[string]*ctl.Client
-	containerIDs map[string]string
-	forwards     map[forwardKey]*Forward
-	testGateways map[testGatewayKey]*TestGateway
+	mu                 sync.Mutex
+	nodes              map[string]*Node
+	clients            map[string]*ctl.Client
+	containerIDs       map[string]string
+	forwards           map[forwardKey]*Forward
+	testGateways       map[testGatewayKey]*TestGateway
+	testConnectProxies map[testConnectProxyKey]*TestConnectProxy
 	// hookless records the nodes that run without a dial proxy because its
 	// image is an older release.
 	hookless map[string]bool

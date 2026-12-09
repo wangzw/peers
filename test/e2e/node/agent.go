@@ -310,6 +310,7 @@ type Agent struct {
 	dialProxy             *DialProxy
 	forwards              map[string]*Forwarder
 	gateways              map[string]*Gateway
+	connectProxies        map[string]*ConnectProxy
 	relayDialer           *relayDialer
 	relayClientIdentities map[string]*relayClientIdentity
 	relayClientLegs       map[string]*relayClientLeg
@@ -340,6 +341,7 @@ func NewAgent(tb *TB, env BaseEnv, binary, logDir string) *Agent {
 		conns:                 make(map[string]net.Conn),
 		forwards:              make(map[string]*Forwarder),
 		gateways:              make(map[string]*Gateway),
+		connectProxies:        make(map[string]*ConnectProxy),
 		testAdapters:          NewTestAdapters(TestAdapterSpec{BrokerSocket: socket}, nil),
 		relayClientIdentities: make(map[string]*relayClientIdentity),
 		relayClientLegs:       make(map[string]*relayClientLeg),
@@ -405,6 +407,8 @@ func (a *Agent) Close() error {
 		a.forwards = nil
 		gateways := a.gateways
 		a.gateways = nil
+		connectProxies := a.connectProxies
+		a.connectProxies = nil
 		relayDialer := a.relayDialer
 		a.relayDialer = nil
 		relayClientLegs := a.relayClientLegs
@@ -454,6 +458,9 @@ func (a *Agent) Close() error {
 		}
 		for _, gateway := range gateways {
 			_ = gateway.Close()
+		}
+		for _, proxy := range connectProxies {
+			_ = proxy.Close()
 		}
 		if relayDialer != nil {
 			relayDialer.Close()
@@ -2130,6 +2137,82 @@ func (a *Agent) GatewayPool(id string, size int) error {
 		}
 		a.gateway(id).PoolUpstream(size)
 	})
+}
+
+// StartConnectProxy starts a user-space HTTP CONNECT proxy under id and returns
+// its listen address. Starting an id already in use fails.
+func (a *Agent) StartConnectProxy(id string, cfg ConnectProxyConfig) (string, error) {
+	var addr string
+	err := Guard(func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.closed {
+			a.tb.Fatalf("node: the agent is closed")
+		}
+		if id == "" {
+			a.tb.Fatalf("node: connect proxy id is empty")
+		}
+		if a.connectProxies == nil {
+			a.connectProxies = make(map[string]*ConnectProxy)
+		}
+		if _, ok := a.connectProxies[id]; ok {
+			a.tb.Fatalf("node: connect proxy %q is already running", id)
+		}
+		proxy, err := StartConnectProxy(cfg)
+		if err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+		a.connectProxies[id] = proxy
+		addr = proxy.Addr()
+	})
+	if err != nil {
+		return "", err
+	}
+	return addr, nil
+}
+
+// connectProxy returns the running connect proxy named id, failing when none
+// runs.
+func (a *Agent) connectProxy(id string) *ConnectProxy {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	proxy := a.connectProxies[id]
+	if proxy == nil {
+		a.tb.Fatalf("node: no connect proxy %q", id)
+	}
+	return proxy
+}
+
+// StopConnectProxy stops the connect proxy named id. Naming an unknown id fails.
+func (a *Agent) StopConnectProxy(id string) error {
+	return Guard(func() {
+		a.mu.Lock()
+		proxy, ok := a.connectProxies[id]
+		if ok {
+			delete(a.connectProxies, id)
+		}
+		a.mu.Unlock()
+		if !ok {
+			a.tb.Fatalf("node: no connect proxy %q", id)
+		}
+		if err := proxy.Close(); err != nil {
+			a.tb.Fatalf("%v", err)
+		}
+	})
+}
+
+// ConnectProxyConnects returns the CONNECT records the connect proxy named id
+// received.
+func (a *Agent) ConnectProxyConnects(id string) ([]ConnectRecord, error) {
+	var records []ConnectRecord
+	err := Guard(func() { records = a.connectProxy(id).Connects() })
+	if err != nil {
+		return nil, err
+	}
+	if records == nil {
+		records = []ConnectRecord{}
+	}
+	return records, nil
 }
 
 // Exec runs a one-off command as the node account.

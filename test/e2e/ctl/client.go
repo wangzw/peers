@@ -762,6 +762,26 @@ func (c *Client) GatewayPool(ctx context.Context, req GatewayPoolRequest) error 
 	return c.do(ctx, "/v1/gateway/pool", req, nil)
 }
 
+// ConnectProxyStart starts a user-space HTTP CONNECT proxy under an id and
+// returns its listen address.
+func (c *Client) ConnectProxyStart(ctx context.Context, req ConnectProxyStartRequest) (ConnectProxyStartResult, error) {
+	var out ConnectProxyStartResult
+	err := c.do(ctx, "/v1/connectproxy/start", req, &out)
+	return out, err
+}
+
+// ConnectProxyStop stops a connect proxy by id.
+func (c *Client) ConnectProxyStop(ctx context.Context, req ConnectProxyIDRequest) error {
+	return c.do(ctx, "/v1/connectproxy/stop", req, nil)
+}
+
+// ConnectProxyConnects lists the CONNECT records a connect proxy received.
+func (c *Client) ConnectProxyConnects(ctx context.Context, req ConnectProxyIDRequest) (ConnectProxyConnectsResult, error) {
+	var out ConnectProxyConnectsResult
+	err := c.do(ctx, "/v1/connectproxy/connects", req, &out)
+	return out, err
+}
+
 // Shutdown asks the node agent to stop.
 func (c *Client) Shutdown(ctx context.Context) error {
 	return c.do(ctx, "/v1/shutdown", struct{}{}, nil)
