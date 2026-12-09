@@ -1,5 +1,5 @@
 // Package relayusers is the relay's users and keys file: the format the relay
-// reads and `peers relay` edits.
+// reads and `peers-relay` edits.
 package relayusers
 
 import (
@@ -146,7 +146,7 @@ func (e *FileError) Error() string {
 
 // Template returns a new users and keys file with no users.
 func Template() []byte {
-	return []byte("# Relay users and the hashes of their API keys. Managed by `peers relay`;\n" +
+	return []byte("# Relay users and the hashes of their API keys. Managed by `peers-relay`;\n" +
 		"# edit by hand only for changes that issue no key.\n" +
 		"users: {}\n")
 }

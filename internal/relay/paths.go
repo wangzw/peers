@@ -1,5 +1,5 @@
 // Package relay is the relay service the peers binary runs as
-// `peers service run --relay`: it joins two authenticated Brokers and copies
+// `peers-relay run`: it joins two authenticated Brokers and copies
 // bytes between them, so two Brokers that cannot reach each other can still
 // pair and keep a relayed link. It hosts no agents, holds no peer table and
 // trusts neither Broker.

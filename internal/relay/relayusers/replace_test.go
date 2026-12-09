@@ -177,7 +177,7 @@ func TestReplaceSymlinkRefused(t *testing.T) {
 	}
 	_, err := Replace(link, replaceAddUser("alice"))
 	want := "cannot change " + link + ": the file is a symbolic link to " + target +
-		"; peers relay replaces only a regular file"
+		"; peers-relay replaces only a regular file"
 	if err == nil || err.Error() != want {
 		t.Fatalf("Replace(symlink) = %v, want %q", err, want)
 	}
