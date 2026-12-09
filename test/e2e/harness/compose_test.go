@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -504,6 +505,49 @@ func TestHostImageOverrideClearsDialProxyForRelease(t *testing.T) {
 	if _, ok := account.Environment[dialProxyComposeEnv]; ok {
 		t.Fatalf("non-release image environment = %v, want no %s override", account.Environment, dialProxyComposeEnv)
 	}
+}
+
+// TestNewControlDirKeepsSocketWithinLimit checks that the directory mounted at
+// /ctl keeps ctl.sock within the Unix socket path limit. A short TMPDIR is
+// enough for a test-named directory to overflow it once the test name is long,
+// so the directory must not carry that name.
+func TestNewControlDirKeepsSocketWithinLimit(t *testing.T) {
+	t.Setenv("GOTMPDIR", "")
+	t.Setenv("TMPDIR", shortTmpdir(t, 26))
+
+	t.Run(strings.Repeat("x", 90), func(t *testing.T) {
+		socket := filepath.Join(newControlDir(t), "ctl.sock")
+		if len(socket) > maxSocketPathBytes {
+			t.Fatalf("control socket %q is %d bytes, over the %d-byte Unix socket limit",
+				socket, len(socket), maxSocketPathBytes)
+		}
+	})
+}
+
+// shortTmpdir returns a directory of want bytes under the first temporary root
+// short enough to hold it and writable here, and removes it at cleanup. The
+// root is the process temporary directory when it fits, else /tmp, so the
+// directory lies outside the repository either way.
+func shortTmpdir(t *testing.T, want int) string {
+	t.Helper()
+	for _, root := range []string{os.TempDir(), "/tmp"} {
+		if len(root)+1 >= want {
+			continue
+		}
+		token := strconv.FormatInt(time.Now().UnixNano(), 36) + strconv.Itoa(os.Getpid())
+		room := want - len(root) - 1
+		if len(token) > room {
+			token = token[len(token)-room:]
+		}
+		dir := filepath.Join(root, strings.Repeat("x", room-len(token))+token)
+		if err := os.Mkdir(dir, 0o755); err != nil {
+			continue
+		}
+		t.Cleanup(func() { _ = os.Remove(dir) })
+		return dir
+	}
+	t.Fatalf("no temporary root holds a %d-byte directory", want)
+	return ""
 }
 
 // TestHooklessNodes checks that only a release image's node is hookless.
