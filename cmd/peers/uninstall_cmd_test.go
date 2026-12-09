@@ -2450,6 +2450,9 @@ func TestUninstallRemovesCompletionsAndManPages(t *testing.T) {
 			"/usr/local/share/fish/vendor_completions.d/peers-relay.fish",
 			"/usr/local/share/man/man1/peers.1",
 			"/usr/local/share/man/man1/peers-update.1",
+			"/usr/local/share/man/man1/peers-broker.1",
+			"/usr/local/share/man/man8/peers-broker.8",
+			"/usr/local/share/man/man8/peers-relay-remove.8",
 		}
 		for _, path := range installed {
 			if strings.Contains(path, "completion") || strings.HasPrefix(filepath.Base(path), "_") || strings.HasSuffix(path, ".fish") {
@@ -2461,6 +2464,8 @@ func TestUninstallRemovesCompletionsAndManPages(t *testing.T) {
 		unrelated := []string{
 			"/usr/local/share/man/man1/other.1",
 			"/usr/local/share/man/man1/peerstat.1",
+			"/usr/local/share/man/man8/other.8",
+			"/usr/local/share/man/man8/peerstat.8",
 		}
 		for _, path := range unrelated {
 			writeUnderRoot(t, root, path)

@@ -186,18 +186,22 @@ func expectedFiles(root string) (map[string]struct{}, error) {
 		return nil, fmt.Errorf("reading the third-party license inventory: %w", err)
 	}
 
-	// .goreleaser.yaml ships man/*.1, so the expectation is every such page in
-	// the committed man/ directory.
+	// .goreleaser.yaml ships the man pages of both sections, 1 for the client
+	// and 8 for the two service programs, so the expectation is every such page
+	// in the committed man/ directory.
 	manDir := filepath.Join(root, "man")
 	entries, err := os.ReadDir(manDir)
 	if err != nil {
 		return nil, fmt.Errorf("reading the man pages: %w", err)
 	}
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".1") {
+		if entry.IsDir() {
 			continue
 		}
-		want["man/"+entry.Name()] = struct{}{}
+		switch filepath.Ext(entry.Name()) {
+		case ".1", ".8":
+			want["man/"+entry.Name()] = struct{}{}
+		}
 	}
 	return want, nil
 }
