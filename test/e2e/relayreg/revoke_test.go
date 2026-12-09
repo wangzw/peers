@@ -66,7 +66,7 @@ func TestREQRelay018_RevokingKeyClosesRegistrationAndLink(t *testing.T) {
 
 	revoke := rn.Command(t, "key", "revoke", rc.keyID(t, "relay1", "alice"))
 	if revoke.ExitCode != 0 {
-		t.Fatalf("peers relay key revoke: exit code %d: %s%s", revoke.ExitCode, revoke.Stdout, revoke.Stderr)
+		t.Fatalf("peers-relay key revoke: exit code %d: %s%s", revoke.ExitCode, revoke.Stdout, revoke.Stderr)
 	}
 
 	// The registration under the revoked key learns of it on its event stream and
@@ -167,7 +167,7 @@ func TestREQRelay018_AcceptingKeyRevoked(t *testing.T) {
 
 	revoke := rn.Command(t, "key", "revoke", acceptID)
 	if revoke.ExitCode != 0 {
-		t.Fatalf("peers relay key revoke: exit code %d: %s%s", revoke.ExitCode, revoke.Stdout, revoke.Stderr)
+		t.Fatalf("peers-relay key revoke: exit code %d: %s%s", revoke.ExitCode, revoke.Stdout, revoke.Stderr)
 	}
 	for _, leg := range []string{dialer.Leg, accepted.Leg} {
 		harness.Eventually(t, harness.EventTimeout, "the relayed connection to close on both sides", func() (bool, string) {
@@ -237,7 +237,7 @@ func TestREQRelay019_DisablingUserClosesBothKeys(t *testing.T) {
 
 	disable := rn.Command(t, "user", "disable", "alice")
 	if disable.ExitCode != 0 {
-		t.Fatalf("peers relay user disable alice: exit code %d: %s%s", disable.ExitCode, disable.Stdout, disable.Stderr)
+		t.Fatalf("peers-relay user disable alice: exit code %d: %s%s", disable.ExitCode, disable.Stdout, disable.Stderr)
 	}
 
 	for _, node := range []string{"hostA", "hostB"} {

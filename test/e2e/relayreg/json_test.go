@@ -133,7 +133,7 @@ func userEntryList(t *testing.T, doc map[string]any) (map[string]map[string]any,
 	return byName, order
 }
 
-// TestREQRelay113_UserListJSON checks the document of peers relay user list
+// TestREQRelay113_UserListJSON checks the document of peers-relay user list
 // --json against the status record of a running relay and against the saved
 // usage of a stopped one, and that the text output is unchanged.
 func TestREQRelay113_UserListJSON(t *testing.T) {
@@ -194,9 +194,9 @@ func TestREQRelay113_UserListJSON(t *testing.T) {
 
 	run := rn.Command(t, "user", "list", "--json")
 	if run.ExitCode != 0 {
-		t.Fatalf("peers relay user list --json: exit code %d: %s%s", run.ExitCode, run.Stdout, run.Stderr)
+		t.Fatalf("peers-relay user list --json: exit code %d: %s%s", run.ExitCode, run.Stdout, run.Stderr)
 	}
-	doc := decodeSingleJSONDocument(t, "peers relay user list --json", run.Stdout)
+	doc := decodeSingleJSONDocument(t, "peers-relay user list --json", run.Stdout)
 	checkMembers(t, "the user list document", doc, "format", "level", "users_file", "usage", "users")
 	if got := jsonNumber(t, "format", doc["format"]); got != 1 {
 		t.Errorf("format = %d, want 1", got)
@@ -277,7 +277,7 @@ func TestREQRelay113_UserListJSON(t *testing.T) {
 	// table still holds one row per user.
 	text := rn.Command(t, "user", "list")
 	if text.ExitCode != 0 {
-		t.Fatalf("peers relay user list: exit code %d: %s%s", text.ExitCode, text.Stdout, text.Stderr)
+		t.Fatalf("peers-relay user list: exit code %d: %s%s", text.ExitCode, text.Stdout, text.Stderr)
 	}
 	if !strings.Contains(text.Stdout, "Relay users in the ") {
 		t.Errorf("the text output lacks its first line:\n%s", text.Stdout)
@@ -295,9 +295,9 @@ func TestREQRelay113_UserListJSON(t *testing.T) {
 	rn.Stop(t, syscall.SIGTERM)
 	stopped := rn.Command(t, "user", "list", "--json")
 	if stopped.ExitCode != 0 {
-		t.Fatalf("peers relay user list --json with no relay running: exit code %d: %s%s", stopped.ExitCode, stopped.Stdout, stopped.Stderr)
+		t.Fatalf("peers-relay user list --json with no relay running: exit code %d: %s%s", stopped.ExitCode, stopped.Stdout, stopped.Stderr)
 	}
-	doc = decodeSingleJSONDocument(t, "peers relay user list --json with no relay running", stopped.Stdout)
+	doc = decodeSingleJSONDocument(t, "peers-relay user list --json with no relay running", stopped.Stdout)
 	checkMembers(t, "the user list document with no relay running", doc, "format", "level", "users_file", "usage", "users")
 	usage = jsonObject(t, "the user list document", doc, "usage")
 	checkMembers(t, "the usage member with no relay running", usage, "source", "saved_at")
@@ -321,7 +321,7 @@ func TestREQRelay113_UserListJSON(t *testing.T) {
 	}
 }
 
-// TestREQRelay114_KeyListJSON checks the document of peers relay key list
+// TestREQRelay114_KeyListJSON checks the document of peers-relay key list
 // --json: the keys, their states and times, that no key or hash appears, the
 // user member, the failure for an unknown user and the unchanged text output.
 func TestREQRelay114_KeyListJSON(t *testing.T) {
@@ -333,7 +333,7 @@ func TestREQRelay114_KeyListJSON(t *testing.T) {
 
 	revoke := rn.Command(t, "key", "revoke", activeID)
 	if revoke.ExitCode != 0 {
-		t.Fatalf("peers relay key revoke %s: exit code %d: %s%s", activeID, revoke.ExitCode, revoke.Stdout, revoke.Stderr)
+		t.Fatalf("peers-relay key revoke %s: exit code %d: %s%s", activeID, revoke.ExitCode, revoke.Stdout, revoke.Stderr)
 	}
 
 	wantLevel := "user"
@@ -344,9 +344,9 @@ func TestREQRelay114_KeyListJSON(t *testing.T) {
 
 	run := rn.Command(t, "key", "list", "--json")
 	if run.ExitCode != 0 {
-		t.Fatalf("peers relay key list --json: exit code %d: %s%s", run.ExitCode, run.Stdout, run.Stderr)
+		t.Fatalf("peers-relay key list --json: exit code %d: %s%s", run.ExitCode, run.Stdout, run.Stderr)
 	}
-	doc := decodeSingleJSONDocument(t, "peers relay key list --json", run.Stdout)
+	doc := decodeSingleJSONDocument(t, "peers-relay key list --json", run.Stdout)
 	checkMembers(t, "the key list document", doc, "format", "level", "users_file", "keys")
 	if got := jsonNumber(t, "format", doc["format"]); got != 1 {
 		t.Errorf("format = %d, want 1", got)
@@ -426,9 +426,9 @@ func TestREQRelay114_KeyListJSON(t *testing.T) {
 	// A user argument sets the user member.
 	byUser := rn.Command(t, "key", "list", "alice", "--json")
 	if byUser.ExitCode != 0 {
-		t.Fatalf("peers relay key list alice --json: exit code %d: %s%s", byUser.ExitCode, byUser.Stdout, byUser.Stderr)
+		t.Fatalf("peers-relay key list alice --json: exit code %d: %s%s", byUser.ExitCode, byUser.Stdout, byUser.Stderr)
 	}
-	userDoc := decodeSingleJSONDocument(t, "peers relay key list alice --json", byUser.Stdout)
+	userDoc := decodeSingleJSONDocument(t, "peers-relay key list alice --json", byUser.Stdout)
 	checkMembers(t, "the key list document of one user", userDoc, "format", "level", "users_file", "user", "keys")
 	if userDoc["user"] != "alice" {
 		t.Errorf("user = %v, want alice", userDoc["user"])
@@ -468,7 +468,7 @@ func TestREQRelay114_KeyListJSON(t *testing.T) {
 	// users file and the table still holds both keys with their states.
 	text := rn.Command(t, "key", "list")
 	if text.ExitCode != 0 {
-		t.Fatalf("peers relay key list: exit code %d: %s%s", text.ExitCode, text.Stdout, text.Stderr)
+		t.Fatalf("peers-relay key list: exit code %d: %s%s", text.ExitCode, text.Stdout, text.Stderr)
 	}
 	if !strings.Contains(text.Stdout, "Relay API keys in the ") {
 		t.Errorf("the text output lacks its first line:\n%s", text.Stdout)

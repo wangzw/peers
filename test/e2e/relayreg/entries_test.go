@@ -51,7 +51,7 @@ func TestREQBrokerConfig073_RegisterUnlessOff(t *testing.T) {
 }
 
 // TestREQBrokerConfig075_KeyNotSetThroughTools checks that a relay API key
-// authenticates the Broker and that neither a tool nor peers config set can
+// authenticates the Broker and that neither a tool nor peers-broker config set can
 // set, change or empty it.
 func TestREQBrokerConfig075_KeyNotSetThroughTools(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
@@ -76,7 +76,7 @@ func TestREQBrokerConfig075_KeyNotSetThroughTools(t *testing.T) {
 		if !r.IsError {
 			t.Fatalf("set_config relays.home.api_key = %q succeeded", value)
 		}
-		for _, want := range []string{"peers config relay change home", "peers config relay remove home", configPath} {
+		for _, want := range []string{"peers relay change home", "peers relay remove home", configPath} {
 			if !strings.Contains(r.Text, want) {
 				t.Errorf("set_config refusal for %q does not state %q: %s", value, want, r.Text)
 			}
@@ -84,11 +84,11 @@ func TestREQBrokerConfig075_KeyNotSetThroughTools(t *testing.T) {
 	}
 
 	for _, value := range []string{"prk_relayreg_075_terminal", ""} {
-		res := hostA.Exec(t, []string{"peers", "config", "set", "relays.home.api_key", value}, nil)
+		res := hostA.Exec(t, []string{"peers-broker", "config", "set", "relays.home.api_key", value}, nil)
 		if res.ExitCode == 0 {
-			t.Fatalf("peers config set relays.home.api_key = %q succeeded", value)
+			t.Fatalf("peers-broker config set relays.home.api_key = %q succeeded", value)
 		}
-		for _, want := range []string{"peers config relay change home", configPath} {
+		for _, want := range []string{"peers relay change home", configPath} {
 			if out := res.Stdout + res.Stderr; !strings.Contains(out, want) {
 				t.Errorf("the terminal refusal for %q does not state %q: %s", value, want, out)
 			}
@@ -151,7 +151,7 @@ func TestREQBrokerConfig076_NoKeyInOutput(t *testing.T) {
 	waitRelayState(t, hostA, "home", "registered", "")
 	// Revoking the old key proves the Broker no longer authenticates with it.
 	if revoke := rn.Command(t, "key", "revoke", firstID); revoke.ExitCode != 0 {
-		t.Fatalf("peers relay key revoke: exit code %d: %s%s", revoke.ExitCode, revoke.Stdout, revoke.Stderr)
+		t.Fatalf("peers-relay key revoke: exit code %d: %s%s", revoke.ExitCode, revoke.Stdout, revoke.Stderr)
 	}
 	harness.Consistently(t, 2*time.Second, "the Broker to stay registered without the revoked first key", func() (bool, string) {
 		resp, detail := hostA.Oracle().Status(t)
@@ -174,23 +174,23 @@ func TestREQBrokerConfig076_NoKeyInOutput(t *testing.T) {
 	// points at relay2 and uses keys issued there.
 	third, _ := rn2.IssueKey(t, "alice")
 	extraAddr := rn2.Address()
-	res := pipeRelayKey(t, hostA, third, "config", "relay", "add", "office", "--address", extraAddr, "--key-file", "-", "--register=false")
+	res := pipeRelayKey(t, hostA, third, "relay", "add", "office", "--address", extraAddr, "--key-file", "-", "--register=false")
 	if res.ExitCode != 0 {
-		t.Fatalf("peers config relay add: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers relay add: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	collected.WriteString(res.Stdout)
 	collected.WriteString(res.Stderr)
 
 	fourth, _ := rn2.IssueKey(t, "alice")
 	writeRelayKeyFile(t, hostA, fourth, "/tmp/relay-key-600", "0600")
-	res = hostA.Exec(t, []string{"peers", "config", "relay", "change", "office", "--key-file", "/tmp/relay-key-600"}, nil)
+	res = hostA.Exec(t, []string{"peers", "relay", "change", "office", "--key-file", "/tmp/relay-key-600"}, nil)
 	if res.ExitCode != 0 {
-		t.Fatalf("peers config relay change: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers relay change: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	collected.WriteString(res.Stdout)
 	collected.WriteString(res.Stderr)
 	collectConfigOutputs(t, op.sess, hostA, &collected)
-	if list := hostA.Exec(t, []string{"peers", "config", "relay", "list"}, nil); list.ExitCode == 0 {
+	if list := hostA.Exec(t, []string{"peers", "relay", "list"}, nil); list.ExitCode == 0 {
 		collected.WriteString(list.Stdout)
 		collected.WriteString(list.Stderr)
 	}
@@ -285,14 +285,14 @@ func TestREQBrokerConfig079_RelayItemsLimit(t *testing.T) {
 	if !r.IsError {
 		t.Fatalf("set_config relays.r5.register = true succeeded")
 	}
-	for _, want := range []string{"peers config relay change r5", "peers config relay remove r5", configPath} {
+	for _, want := range []string{"peers relay change r5", "peers relay remove r5", configPath} {
 		if !strings.Contains(r.Text, want) {
 			t.Fatalf("the set_config refusal does not state %q: %s", want, r.Text)
 		}
 	}
-	res := hostA.Exec(t, []string{"peers", "config", "relay", "change", "r5", "--register"}, nil)
+	res := hostA.Exec(t, []string{"peers", "relay", "change", "r5", "--register"}, nil)
 	if res.ExitCode == 0 {
-		t.Fatal("peers config relay change r5 --register succeeded")
+		t.Fatal("peers relay change r5 --register succeeded")
 	}
 	for _, want := range []string{"relays", "at most 4"} {
 		if !strings.Contains(res.Stdout+res.Stderr, want) {
@@ -350,7 +350,7 @@ func collectConfigOutputs(t *testing.T, sess *harness.Session, broker *harness.N
 	one.MustOK(t)
 	collected.WriteString(one.Text)
 	collected.Write(one.Structured)
-	list := broker.Exec(t, []string{"peers", "config", "list"}, nil)
+	list := broker.Exec(t, []string{"peers-broker", "config", "list"}, nil)
 	collected.WriteString(list.Stdout)
 	collected.WriteString(list.Stderr)
 }

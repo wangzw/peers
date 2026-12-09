@@ -18,7 +18,7 @@ import (
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
-// relayAddOutcomeBound covers peers config relay add's own wait for a relay it
+// relayAddOutcomeBound covers peers relay add's own wait for a relay it
 // cannot verify: at most 10 s for the Broker to adopt the entry plus at most 60
 // more seconds for its outcome, 70 s in all, plus 20 s for the node's process
 // start and the ctl round trip. The harness's default exec bound of 30 s is
@@ -119,7 +119,7 @@ func requireNoRelayKey(t *testing.T, what, text string, keys ...string) {
 }
 
 // TestREQBrokerConfig133_RelayEntryNotChangeableByTools checks that neither
-// set_config nor peers config set adds, changes or removes a relay entry, that
+// set_config nor peers-broker config set adds, changes or removes a relay entry, that
 // each refusal names the right command and relays.yaml, that the file and the
 // Broker's relays stay as they were, and that get_config reports the entry.
 func TestREQBrokerConfig133_RelayEntryNotChangeableByTools(t *testing.T) {
@@ -149,12 +149,12 @@ func TestREQBrokerConfig133_RelayEntryNotChangeableByTools(t *testing.T) {
 		val   string
 		hints []string
 	}{
-		{"address", "relays.home.address", missingAddr, []string{"peers config relay change home", "peers config relay remove home"}},
-		{"trust control", "relays.home.trust_self_signed", "true", []string{"peers config relay change home", "peers config relay remove home"}},
-		{"registration", "relays.home.register", "false", []string{"peers config relay change home", "peers config relay remove home"}},
-		{"api key", "relays.home.api_key", unissued, []string{"peers config relay change home", "peers config relay remove home"}},
-		{"remove an entry", "relays.home", "", []string{"peers config relay change home", "peers config relay remove home"}},
-		{"add an entry", "relays.s.address", missingAddr, []string{"peers config relay add s"}},
+		{"address", "relays.home.address", missingAddr, []string{"peers relay change home", "peers relay remove home"}},
+		{"trust control", "relays.home.trust_self_signed", "true", []string{"peers relay change home", "peers relay remove home"}},
+		{"registration", "relays.home.register", "false", []string{"peers relay change home", "peers relay remove home"}},
+		{"api key", "relays.home.api_key", unissued, []string{"peers relay change home", "peers relay remove home"}},
+		{"remove an entry", "relays.home", "", []string{"peers relay change home", "peers relay remove home"}},
+		{"add an entry", "relays.s.address", missingAddr, []string{"peers relay add s"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -170,16 +170,16 @@ func TestREQBrokerConfig133_RelayEntryNotChangeableByTools(t *testing.T) {
 			}
 			requireNoRelayKey(t, "the set_config refusal", r.Text, unissued)
 
-			res := hostA.Exec(t, []string{"peers", "config", "set", tc.key, tc.val}, nil)
+			res := hostA.Exec(t, []string{"peers-broker", "config", "set", tc.key, tc.val}, nil)
 			if res.ExitCode == 0 {
-				t.Fatalf("peers config set %s = %q succeeded", tc.key, tc.val)
+				t.Fatalf("peers-broker config set %s = %q succeeded", tc.key, tc.val)
 			}
 			for _, want := range append([]string{configPath}, tc.hints...) {
 				if !strings.Contains(res.Stdout+res.Stderr, want) {
-					t.Errorf("the peers config set refusal does not state %q: %s%s", want, res.Stdout, res.Stderr)
+					t.Errorf("the peers-broker config set refusal does not state %q: %s%s", want, res.Stdout, res.Stderr)
 				}
 			}
-			requireNoRelayKey(t, "the peers config set refusal", res.Stdout+res.Stderr, unissued)
+			requireNoRelayKey(t, "the peers-broker config set refusal", res.Stdout+res.Stderr, unissued)
 			if after := hostA.ReadRelays(t); !bytes.Equal(before, after) {
 				t.Errorf("a refused %s rewrote relays.yaml", tc.name)
 			}
@@ -204,7 +204,7 @@ func TestREQBrokerConfig133_RelayEntryNotChangeableByTools(t *testing.T) {
 	}
 }
 
-// TestREQBrokerConfig134_RelayEntryCommands checks peers config relay add,
+// TestREQBrokerConfig134_RelayEntryCommands checks peers relay add,
 // change, remove and list against a registrable relay, the key-file rules, a
 // self-signed relay and the no-Broker path.
 func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
@@ -221,40 +221,40 @@ func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
 	configPath := hostA.AccountHome() + "/.peers/relays.yaml"
 
 	// Add without a terminal: the key comes from a pipe.
-	res := pipeRelayKey(t, hostA, key, "config", "relay", "add", "home", "--address", addr, "--key-file", "-")
+	res := pipeRelayKey(t, hostA, key, "relay", "add", "home", "--address", addr, "--key-file", "-")
 	if res.ExitCode != 0 {
-		t.Fatalf("config relay add home: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("relay add home: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{
 		fmt.Sprintf("Added relay entry home (%s) to the user-level Broker's relay entries file %s.", addr, configPath),
 		"The Broker adopted it; relay home is registered.",
 	} {
 		if !strings.Contains(res.Stdout, want) {
-			t.Errorf("config relay add home printed %q, want it to contain %q", res.Stdout, want)
+			t.Errorf("relay add home printed %q, want it to contain %q", res.Stdout, want)
 		}
 	}
-	requireNoRelayKey(t, "config relay add home", res.Stdout+res.Stderr, key)
+	requireNoRelayKey(t, "relay add home", res.Stdout+res.Stderr, key)
 	waitRelayState(t, hostA, "home", "registered", "")
 
-	res = hostA.Exec(t, []string{"peers", "config", "relay", "list"}, nil)
+	res = hostA.Exec(t, []string{"peers", "relay", "list"}, nil)
 	if res.ExitCode != 0 {
-		t.Fatalf("config relay list: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("relay list: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{"NAME", "ADDRESS", "REGISTER", "TRUST-SELF-SIGNED", "API-KEY", "STATE", "DETAIL", "home", addr, "registered", "set"} {
 		if !strings.Contains(res.Stdout, want) {
-			t.Errorf("config relay list does not show %q:\n%s", want, res.Stdout)
+			t.Errorf("relay list does not show %q:\n%s", want, res.Stdout)
 		}
 	}
-	requireNoRelayKey(t, "config relay list", res.Stdout+res.Stderr, key)
+	requireNoRelayKey(t, "relay list", res.Stdout+res.Stderr, key)
 
 	// A key file other accounts can read is refused and writes nothing; the
 	// Broker's relays stay as they were.
 	relaysBeforeKeyFile := relayCmdStatus(t, hostA)
 	before := hostA.ReadRelays(t)
 	writeRelayKeyFile(t, hostA, key, "/tmp/relay-key-644", "0644")
-	res = hostA.Exec(t, []string{"peers", "config", "relay", "add", "office", "--address", net.JoinHostPort(rc.c.Addr("relay1", "net"), "17551"), "--key-file", "/tmp/relay-key-644"}, nil)
+	res = hostA.Exec(t, []string{"peers", "relay", "add", "office", "--address", net.JoinHostPort(rc.c.Addr("relay1", "net"), "17551"), "--key-file", "/tmp/relay-key-644"}, nil)
 	if res.ExitCode == 0 {
-		t.Fatal("config relay add accepted a world-readable key file")
+		t.Fatal("relay add accepted a world-readable key file")
 	}
 	for _, want := range []string{"/tmp/relay-key-644 can be read or written by other accounts; restrict it with chmod 600 /tmp/relay-key-644", "run the command again"} {
 		if !strings.Contains(res.Stdout+res.Stderr, want) {
@@ -275,14 +275,14 @@ func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
 	oldID := rc.keyID(t, "relay1", "alice")
 	newKey, _ := rn.IssueKey(t, "alice")
 	writeRelayKeyFile(t, hostA, newKey, "/tmp/relay-key-600", "0600")
-	res = hostA.Exec(t, []string{"peers", "config", "relay", "change", "home", "--key-file", "/tmp/relay-key-600"}, nil)
+	res = hostA.Exec(t, []string{"peers", "relay", "change", "home", "--key-file", "/tmp/relay-key-600"}, nil)
 	if res.ExitCode != 0 {
-		t.Fatalf("config relay change --key-file: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("relay change --key-file: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if !strings.Contains(res.Stdout, "The Broker adopted it; relay home is registered.") {
-		t.Errorf("config relay change printed %q, want the registered line", res.Stdout)
+		t.Errorf("relay change printed %q, want the registered line", res.Stdout)
 	}
-	requireNoRelayKey(t, "config relay change", res.Stdout+res.Stderr, key, newKey)
+	requireNoRelayKey(t, "relay change", res.Stdout+res.Stderr, key, newKey)
 	harness.Eventually(t, harness.EventTimeout, "the registration under the old key to close", func() (bool, string) {
 		records, _ := rn.ConnLog(t)
 		for _, record := range records {
@@ -293,7 +293,7 @@ func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
 		return false, "the old key's registration is still open"
 	})
 	if revoke := rn.Command(t, "key", "revoke", oldID); revoke.ExitCode != 0 {
-		t.Fatalf("peers relay key revoke: exit %d: %s%s", revoke.ExitCode, revoke.Stdout, revoke.Stderr)
+		t.Fatalf("peers-relay key revoke: exit %d: %s%s", revoke.ExitCode, revoke.Stdout, revoke.Stderr)
 	}
 	harness.Consistently(t, 2*time.Second, "the Broker to stay registered without the revoked key", func() (bool, string) {
 		state := relayCmdStatus(t, hostA)["home"]
@@ -305,16 +305,16 @@ func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
 	// and uses a key issued there.
 	offKey, _ := rn2.IssueKey(t, "alice")
 	offAddr := rn2.Address()
-	res = pipeRelayKey(t, hostA, offKey, "config", "relay", "add", "off", "--address", offAddr, "--key-file", "-", "--register=false")
+	res = pipeRelayKey(t, hostA, offKey, "relay", "add", "off", "--address", offAddr, "--key-file", "-", "--register=false")
 	if res.ExitCode != 0 {
-		t.Fatalf("config relay add --register=false: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("relay add --register=false: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if !strings.Contains(res.Stdout, "The Broker adopted it; relay off is registration off and the relay accepted its key.") {
-		t.Errorf("config relay add --register=false printed %q, want the registration-off line", res.Stdout)
+		t.Errorf("relay add --register=false printed %q, want the registration-off line", res.Stdout)
 	}
 
 	// A self-signed relay is refused until the trust control is set, then
-	// accepts the entry through peers config relay change.
+	// accepts the entry through peers relay change.
 	hosts := []string{rc.c.Addr("relay2", "net"), "relay2"}
 	leaf, err := node.SelfSignedLeaf(node.LeafOptions{Hosts: hosts})
 	if err != nil {
@@ -331,34 +331,34 @@ func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
 		KeyPEM:  leaf.KeyPEM,
 	})
 	selfKey, _ := rn.IssueKey(t, "alice")
-	res = pipeRelayKeyWithin(t, hostA, selfKey, relayAddOutcomeBound, "config", "relay", "add", "signed", "--address", selfSignedAddr, "--key-file", "-")
+	res = pipeRelayKeyWithin(t, hostA, selfKey, relayAddOutcomeBound, "relay", "add", "signed", "--address", selfSignedAddr, "--key-file", "-")
 	if res.ExitCode != 1 {
-		t.Fatalf("config relay add against a self-signed relay: exit %d, want 1: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("relay add against a self-signed relay: exit %d, want 1: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	for _, want := range []string{"The Broker adopted it; relay signed is registering: ", "peers config relay change signed --trust-self-signed"} {
+	for _, want := range []string{"The Broker adopted it; relay signed is registering: ", "peers relay change signed --trust-self-signed"} {
 		if !strings.Contains(res.Stdout, want) {
-			t.Errorf("config relay add against a self-signed relay printed %q, want it to contain %q", res.Stdout, want)
+			t.Errorf("relay add against a self-signed relay printed %q, want it to contain %q", res.Stdout, want)
 		}
 	}
-	res = hostA.Exec(t, []string{"peers", "config", "relay", "change", "signed", "--trust-self-signed"}, nil)
+	res = hostA.Exec(t, []string{"peers", "relay", "change", "signed", "--trust-self-signed"}, nil)
 	if res.ExitCode != 0 {
-		t.Fatalf("config relay change --trust-self-signed: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("relay change --trust-self-signed: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if !strings.Contains(res.Stdout, "The Broker adopted it; relay signed is registered.") {
-		t.Errorf("config relay change --trust-self-signed printed %q, want the registered line", res.Stdout)
+		t.Errorf("relay change --trust-self-signed printed %q, want the registered line", res.Stdout)
 	}
 
 	// Remove drops the entry, the relay registration and the Relays table row.
-	res = hostA.Exec(t, []string{"peers", "config", "relay", "remove", "home"}, nil)
+	res = hostA.Exec(t, []string{"peers", "relay", "remove", "home"}, nil)
 	if res.ExitCode != 0 {
-		t.Fatalf("config relay remove home: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("relay remove home: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{
 		fmt.Sprintf("Removed relay entry home (%s) from the user-level Broker's relay entries file %s.", addr, configPath),
 		"The Broker adopted it.",
 	} {
 		if !strings.Contains(res.Stdout, want) {
-			t.Errorf("config relay remove printed %q, want it to contain %q", res.Stdout, want)
+			t.Errorf("relay remove printed %q, want it to contain %q", res.Stdout, want)
 		}
 	}
 	harness.Eventually(t, harness.EventTimeout, "the relay to drop the removed registration", func() (bool, string) {
@@ -383,15 +383,15 @@ func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
 	rn.AddUser(t, "promptuser")
 	promptKey, _ := rn.IssueKey(t, "promptuser")
 	prompt := hostA.TerminalRun(t, harness.TerminalRunSpec{
-		Args:   []string{"config", "relay", "add", "prompt", "--address", addr, "--key-file", "-"},
+		Args:   []string{"relay", "add", "prompt", "--address", addr, "--key-file", "-"},
 		Prompt: "Relay API key: ",
 		Lines:  []string{promptKey},
 	})
 	if prompt.ExitCode != 0 {
-		t.Fatalf("config relay add at the prompt exited %d: %s%s", prompt.ExitCode, prompt.Output, prompt.Stderr)
+		t.Fatalf("relay add at the prompt exited %d: %s%s", prompt.ExitCode, prompt.Output, prompt.Stderr)
 	}
 	if !strings.Contains(prompt.Output, "The Broker adopted it; relay prompt is registered.") {
-		t.Errorf("config relay add at the prompt printed %q, want the adoption and registration line", prompt.Output)
+		t.Errorf("relay add at the prompt printed %q, want the adoption and registration line", prompt.Output)
 	}
 	for _, text := range []string{prompt.Output, prompt.Stderr} {
 		if strings.Contains(text, promptKey) {
@@ -406,20 +406,20 @@ func TestREQBrokerConfig134_RelayEntryCommands(t *testing.T) {
 	hostA.StopBroker(t, syscall.SIGTERM)
 	noBrokerKey, _ := rn.IssueKey(t, "alice")
 	noBrokerAddr := net.JoinHostPort(rc.c.Addr("relay1", "net"), "17553")
-	res = pipeRelayKey(t, hostA, noBrokerKey, "config", "relay", "add", "later", "--address", noBrokerAddr, "--key-file", "-")
+	res = pipeRelayKey(t, hostA, noBrokerKey, "relay", "add", "later", "--address", noBrokerAddr, "--key-file", "-")
 	if res.ExitCode != 0 {
-		t.Fatalf("config relay add with no Broker: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("relay add with no Broker: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{
 		"No Broker is running; the change applies when the Broker starts.",
 		fmt.Sprintf("to the user-level Broker's relay entries file %s.", configPath),
 	} {
 		if !strings.Contains(res.Stdout, want) {
-			t.Errorf("config relay add with no Broker printed %q, want it to contain %q", res.Stdout, want)
+			t.Errorf("relay add with no Broker printed %q, want it to contain %q", res.Stdout, want)
 		}
 	}
 	if got := string(hostA.ReadRelays(t)); !strings.Contains(got, "later:") {
 		t.Errorf("the no-Broker add did not write the entry:\n%s", got)
 	}
-	requireNoRelayKey(t, "config relay add with no Broker", res.Stdout+res.Stderr, noBrokerKey)
+	requireNoRelayKey(t, "relay add with no Broker", res.Stdout+res.Stderr, noBrokerKey)
 }

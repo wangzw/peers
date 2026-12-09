@@ -19,7 +19,7 @@ import (
 // EventTimeout is margin.
 const relayStatusRewriteBound = 10*time.Second + harness.EventTimeout
 
-// TestREQRelay038_AdministeringRunningRelay checks each peers relay command
+// TestREQRelay038_AdministeringRunningRelay checks each peers-relay command
 // against a running relay: listing, disabling, enabling, revoking and removing,
 // with the effect each has on authentication and registration.
 func TestREQRelay038_AdministeringRunningRelay(t *testing.T) {
@@ -34,7 +34,7 @@ func TestREQRelay038_AdministeringRunningRelay(t *testing.T) {
 
 	users := rn.Command(t, "user", "list")
 	if users.ExitCode != 0 {
-		t.Fatalf("peers relay user list: exit code %d: %s%s", users.ExitCode, users.Stdout, users.Stderr)
+		t.Fatalf("peers-relay user list: exit code %d: %s%s", users.ExitCode, users.Stdout, users.Stderr)
 	}
 	if !strings.Contains(users.Stdout, "alice") || !strings.Contains(users.Stdout, "enabled") {
 		t.Errorf("the user listing does not show alice enabled:\n%s", users.Stdout)
@@ -84,7 +84,7 @@ func TestREQRelay038_AdministeringRunningRelay(t *testing.T) {
 
 // TestREQRelay039_UsersFileEditDisablesWithoutRestart checks that disabling a
 // user by editing the users and keys file closes its registrations and relayed
-// connections, that a key issued through peers relay registers a Broker, and
+// connections, that a key issued through peers-relay registers a Broker, and
 // that the relay's pid does not change.
 func TestREQRelay039_UsersFileEditDisablesWithoutRestart(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
@@ -133,7 +133,7 @@ func TestREQRelay039_UsersFileEditDisablesWithoutRestart(t *testing.T) {
 	rn.AddUser(t, "bob")
 	bobKey, _, issueOut := issueKeyNoWait(t, rn, "bob")
 	if !strings.Contains(issueOut, "has adopted the key; it is in effect now.") {
-		t.Errorf("peers relay key issue did not report the adoption:\n%s", issueOut)
+		t.Errorf("peers-relay key issue did not report the adoption:\n%s", issueOut)
 	}
 	probeKeyAcceptedAtOnce(t, rc, rn, bobKey)
 	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", bobKey, true))
@@ -168,7 +168,7 @@ func TestREQRelay039_ChangesWaitForAdoption(t *testing.T) {
 
 	res := rn.Command(t, "user", "add", "carol", "--issue-key", "--key-note", "laptop")
 	if res.ExitCode != 0 {
-		t.Fatalf("peers relay user add --issue-key: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay user add --issue-key: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	carolKey, carolID := parseIssueKeyOutput(t, rn.Node(), "carol", res.Stdout)
 	probeKeyAcceptedAtOnce(t, rc, rn, carolKey)
@@ -198,10 +198,10 @@ func TestREQRelay039_ChangesWaitForAdoption(t *testing.T) {
 	noChangeRelay := "No user-level relay is running; the change takes effect when the relay starts."
 	issueRes := rn.Command(t, "key", "issue", "bob")
 	if issueRes.ExitCode != 0 {
-		t.Fatalf("peers relay key issue bob with no relay running: exit code %d: %s%s", issueRes.ExitCode, issueRes.Stdout, issueRes.Stderr)
+		t.Fatalf("peers-relay key issue bob with no relay running: exit code %d: %s%s", issueRes.ExitCode, issueRes.Stdout, issueRes.Stderr)
 	}
 	if !strings.Contains(issueRes.Stdout, noKeyRelay) {
-		t.Errorf("peers relay key issue with no relay running printed %q, want %q", issueRes.Stdout, noKeyRelay)
+		t.Errorf("peers-relay key issue with no relay running printed %q, want %q", issueRes.Stdout, noKeyRelay)
 	}
 	_, freshID := parseIssueKeyOutput(t, rn.Node(), "bob", issueRes.Stdout)
 	for _, step := range []struct {
@@ -216,10 +216,10 @@ func TestREQRelay039_ChangesWaitForAdoption(t *testing.T) {
 	} {
 		res := rn.Command(t, step.args...)
 		if res.ExitCode != 0 {
-			t.Fatalf("peers relay %v with no relay running: exit code %d: %s%s", step.args, res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers-relay %v with no relay running: exit code %d: %s%s", step.args, res.ExitCode, res.Stdout, res.Stderr)
 		}
 		if !strings.Contains(res.Stdout, step.line) {
-			t.Errorf("peers relay %v with no relay running printed %q, want %q", step.args, res.Stdout, step.line)
+			t.Errorf("peers-relay %v with no relay running printed %q, want %q", step.args, res.Stdout, step.line)
 		}
 	}
 }
@@ -238,10 +238,10 @@ func TestREQRelay039_AdoptionNotConfirmed(t *testing.T) {
 
 	rc.c.SignalRelayProc(t, rn.Node(), syscall.SIGSTOP)
 	res := rc.c.Node(rn.Node()).ExecTimeout(t,
-		[]string{"peers", "relay", "key", "revoke", id}, nil, 15*time.Second)
+		[]string{"peers-relay", "key", "revoke", id}, nil, 15*time.Second)
 	rc.c.SignalRelayProc(t, rn.Node(), syscall.SIGCONT)
 	if res.ExitCode != 1 {
-		t.Fatalf("peers relay key revoke at a stopped relay: exit code %d, want 1: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay key revoke at a stopped relay: exit code %d, want 1: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if !strings.Contains(res.Stderr, "cannot confirm") {
 		t.Errorf("the failure does not state that the adoption was not confirmed: %s", res.Stderr)
@@ -316,12 +316,12 @@ func TestREQRelay101_WatchFailureFallsBack(t *testing.T) {
 			status.UsersWatch
 	})
 	started := time.Now()
-	res := rc.c.Node(rn.Node()).ExecTimeout(t, []string{"peers", "relay", "key", "revoke", id}, nil, 10*time.Second)
+	res := rc.c.Node(rn.Node()).ExecTimeout(t, []string{"peers-relay", "key", "revoke", id}, nil, 10*time.Second)
 	if elapsed := time.Since(started); elapsed > 10*time.Second {
-		t.Errorf("peers relay key revoke while the watch fails took %s, want within 10 seconds", elapsed)
+		t.Errorf("peers-relay key revoke while the watch fails took %s, want within 10 seconds", elapsed)
 	}
 	if res.ExitCode != 0 {
-		t.Fatalf("peers relay key revoke while the watch fails: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay key revoke while the watch fails: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	probeRefusedAtOnce(t, rc, rn, key, "key_revoked")
 	status, ok := rn.Status(t)
@@ -348,7 +348,7 @@ func TestREQRelay101_WatchFailureFallsBack(t *testing.T) {
 }
 
 // TestREQRelay102_ReplacementUnderLoad executes the user-level acceptance of
-// REQ-relay-102: 200 peers relay changes in a loop while a Broker registers
+// REQ-relay-102: 200 peers-relay changes in a loop while a Broker registers
 // again and again with a key present throughout, and the file keeps its owner,
 // group and mode.
 func TestREQRelay102_ReplacementUnderLoad(t *testing.T) {
@@ -401,7 +401,7 @@ func probeRefusedAtOnce(t *testing.T, rc *relayCluster, rn *harness.RelayNode, k
 }
 
 // probeKeyAcceptedAtOnce checks that a key-only probe is accepted as soon as
-// peers relay key issue has returned, retrying only answers that prove neither
+// peers-relay key issue has returned, retrying only answers that prove neither
 // acceptance nor rejection.
 func probeKeyAcceptedAtOnce(t *testing.T, rc *relayCluster, rn *harness.RelayNode, key string) {
 	t.Helper()
@@ -485,6 +485,6 @@ func probeAuthenticatesAtOnce(t *testing.T, rc *relayCluster, rn *harness.RelayN
 func mustCommand(t testing.TB, res harness.ExecResult, what string) {
 	t.Helper()
 	if res.ExitCode != 0 {
-		t.Fatalf("peers relay %s: exit code %d: %s%s", what, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay %s: exit code %d: %s%s", what, res.ExitCode, res.Stdout, res.Stderr)
 	}
 }
