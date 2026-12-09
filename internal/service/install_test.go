@@ -1204,6 +1204,9 @@ func TestInstallSystemWritesResolvedPath(t *testing.T) {
 	if unit != want {
 		t.Errorf("unit content mismatch:\n got %q\nwant %q", unit, want)
 	}
+	if !strings.Contains(unit, "ExecStart=/opt/peers/peers-broker run --allow-degraded") {
+		t.Errorf("unit does not start the peers-broker link beside the resolved executable:\n%s", unit)
+	}
 	if strings.Contains(unit, opts.Exe) {
 		t.Errorf("unit names the unresolved link %q:\n%s", opts.Exe, unit)
 	}
@@ -1259,7 +1262,11 @@ func TestInstallDarwinSystemWritesResolvedExecutable(t *testing.T) {
 		if got := mustReadFile(t, plist); got != want {
 			t.Errorf("plist content mismatch:\n got %q\nwant %q", got, want)
 		}
-		if got := mustReadFile(t, plist); strings.Contains(got, link) {
+		got := mustReadFile(t, plist)
+		if !strings.Contains(got, "<string>/opt/peers/peers-broker</string>") {
+			t.Errorf("plist does not start the peers-broker link beside the resolved executable:\n%s", got)
+		}
+		if strings.Contains(got, link) {
 			t.Errorf("plist names the unresolved link %q:\n%s", link, got)
 		}
 	})
@@ -5297,7 +5304,7 @@ func TestWriteUnitRejectsAnUnsupportedPlatform(t *testing.T) {
 // control character is refused.
 func TestWriteUnitReportsAnInvalidExecutable(t *testing.T) {
 	opts := baseOptions(t)
-	opts.Exe = "/usr/local/bin/bad\x01name"
+	opts.Exe = "/usr/local/bin/bad\x01dir/peers"
 	if _, err := writeUnit(opts); err == nil || !strings.Contains(err.Error(), "control character") {
 		t.Fatalf("writeUnit error = %v, want the control character rejection", err)
 	}
@@ -5563,5 +5570,72 @@ func TestSocketPeerPIDReportsAClosedSocket(t *testing.T) {
 	}
 	if pid != 0 {
 		t.Errorf("socketPeerPID = %d, want 0 when the socket is closed", pid)
+	}
+}
+
+// withExecutable makes defaultOptions see path as the process's executable.
+func withExecutable(t *testing.T, path string) {
+	t.Helper()
+	orig := executablePath
+	executablePath = func() (string, error) { return path, nil }
+	t.Cleanup(func() { executablePath = orig })
+}
+
+// TestDefaultOptionsResolvesAProgramNameLink checks that a process started
+// through a peers-broker link records the client binary the link points at.
+func TestDefaultOptionsResolvesAProgramNameLink(t *testing.T) {
+	dir := t.TempDir()
+	client := filepath.Join(dir, "peers")
+	if err := os.WriteFile(client, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "peers-broker")
+	if err := os.Symlink("peers", link); err != nil {
+		t.Fatal(err)
+	}
+	withExecutable(t, link)
+
+	opts, err := defaultOptions(LevelUser, "/home/alice")
+	if err != nil {
+		t.Fatalf("defaultOptions: %v", err)
+	}
+	want, err := filepath.EvalSymlinks(client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if opts.Exe != want {
+		t.Errorf("Exe = %q, want the client binary %q", opts.Exe, want)
+	}
+}
+
+// TestDefaultOptionsKeepsAnOrdinaryExecutable checks that an executable whose
+// name is not a program name stays as it is.
+func TestDefaultOptionsKeepsAnOrdinaryExecutable(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "peers")
+	if err := os.WriteFile(exe, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withExecutable(t, exe)
+
+	opts, err := defaultOptions(LevelUser, "/home/alice")
+	if err != nil {
+		t.Fatalf("defaultOptions: %v", err)
+	}
+	if opts.Exe != exe {
+		t.Errorf("Exe = %q, want %q", opts.Exe, exe)
+	}
+}
+
+// TestDefaultOptionsReportsAnUnlocatableExecutable checks that a failing
+// executable lookup names itself.
+func TestDefaultOptionsReportsAnUnlocatableExecutable(t *testing.T) {
+	orig := executablePath
+	executablePath = func() (string, error) { return "", errors.New("no such process") }
+	t.Cleanup(func() { executablePath = orig })
+
+	_, err := defaultOptions(LevelUser, "/home/alice")
+	if err == nil || !strings.Contains(err.Error(), "cannot locate the executable") {
+		t.Fatalf("defaultOptions error = %v, want the executable lookup failure", err)
 	}
 }

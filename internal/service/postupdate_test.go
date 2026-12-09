@@ -362,6 +362,89 @@ func TestRewriteDefinitionsCoversBothKinds(t *testing.T) {
 	}
 }
 
+// TestRewriteDefinitionsStartsTheProgramNameLinks checks that the rewritten
+// Broker definition starts peers-broker and, with relay.address set, the relay
+// definition starts peers-relay, through the links beside the client binary.
+func TestRewriteDefinitionsStartsTheProgramNameLinks(t *testing.T) {
+	const exe = "/opt/peers/bin/peers"
+	cases := []struct {
+		name       string
+		darwin     bool
+		system     bool
+		brokerPath string
+		relayPath  string
+	}{
+		{
+			name:       "linux user",
+			brokerPath: "home/alice/.config/systemd/user/peers.service",
+			relayPath:  "home/alice/.config/systemd/user/peers-relay.service",
+		},
+		{
+			name:       "linux system",
+			system:     true,
+			brokerPath: "etc/systemd/system/peers.service",
+			relayPath:  "etc/systemd/system/peers-relay.service",
+		},
+		{
+			name:       "darwin user",
+			darwin:     true,
+			brokerPath: "Users/alice/Library/LaunchAgents/io.github.wangzw.peers.plist",
+			relayPath:  "Users/alice/Library/LaunchAgents/io.github.wangzw.peers.relay.plist",
+		},
+		{
+			name:       "darwin system",
+			darwin:     true,
+			system:     true,
+			brokerPath: "Library/LaunchDaemons/io.github.wangzw.peers.plist",
+			relayPath:  "Library/LaunchDaemons/io.github.wangzw.peers.relay.plist",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := baseOptions(t)
+			opts.Exe = exe
+			if tc.darwin {
+				opts.GOOS = "darwin"
+				opts.Home = "/Users/alice"
+				opts.UID = 501
+				opts.EUID = 501
+			}
+			if tc.system {
+				opts.Level = LevelSystem
+				opts.EUID = 0
+			}
+			var cmds []string
+			opts.Run = recordCommands(&cmds)
+			opts.Relay = relayRewriteHooks(opts.Level, opts.Home, opts.GOOS, func(string) (bool, error) { return true, nil }, nil)
+
+			brokerFS := writeRootedFile(t, opts, tc.brokerPath, "stale broker\n", 0o644)
+			relayFS := writeRootedFile(t, opts, tc.relayPath, "stale relay\n", 0o644)
+			if err := RewriteDefinitions(opts); err != nil {
+				t.Fatalf("RewriteDefinitions: %v", err)
+			}
+
+			broker, relay := mustReadFile(t, brokerFS), mustReadFile(t, relayFS)
+			if tc.darwin {
+				brokerWant := []string{exe + "-broker", "run", "--allow-degraded"}
+				if got := plistProgramArguments(t, broker); !slices.Equal(got, brokerWant) {
+					t.Errorf("Broker definition ProgramArguments = %q, want %q", got, brokerWant)
+				}
+				relayWant := []string{exe + "-relay", "run"}
+				if got := plistProgramArguments(t, relay); !slices.Equal(got, relayWant) {
+					t.Errorf("relay definition ProgramArguments = %q, want %q", got, relayWant)
+				}
+				return
+			}
+			if want := "ExecStart=" + exe + "-broker run --allow-degraded"; execStartLine(t, broker) != want {
+				t.Errorf("Broker definition start = %q, want %q", execStartLine(t, broker), want)
+			}
+			if want := "ExecStart=" + exe + "-relay run"; execStartLine(t, relay) != want {
+				t.Errorf("relay definition start = %q, want %q", execStartLine(t, relay), want)
+			}
+		})
+	}
+}
+
 // TestRewriteDefinitionsRewritesOnlyTheRelayDefinition checks that a level with
 // only a relay definition rewrites it and creates no Broker file.
 func TestRewriteDefinitionsRewritesOnlyTheRelayDefinition(t *testing.T) {

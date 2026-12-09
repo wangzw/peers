@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/wangzw/peers/internal/progname"
 )
 
 // ErrNotInstalled reports that opts' level has no service, as Installed judges
@@ -51,9 +54,6 @@ func (e *NotInstalledError) Is(target error) bool {
 func Start(opts Options) (Result, error) {
 	res, domain, err := serviceTarget(opts, true, "start")
 	if err != nil {
-		return res, err
-	}
-	if err := checkRelayAccountForControl(opts, "start"); err != nil {
 		return res, err
 	}
 	res.Domain = domain
@@ -167,9 +167,6 @@ func restartService(opts Options) (Result, string, time.Time, error) {
 	if err != nil {
 		return res, "", time.Time{}, err
 	}
-	if err := checkRelayAccountForControl(opts, "restart"); err != nil {
-		return res, "", time.Time{}, err
-	}
 	res.Domain = domain
 
 	started := time.Now()
@@ -219,6 +216,17 @@ func serviceTarget(opts Options, needsDomain bool, command string) (Result, stri
 	}
 	if !installed {
 		return res, "", notInstalledError(opts, command)
+	}
+	// start and restart refuse before any service-manager command: a system-level
+	// relay needs its account, and the definition must start a program-name link
+	// that is present beside the client binary.
+	if command == "start" || command == "restart" {
+		if err := checkRelayAccountForControl(opts, command); err != nil {
+			return res, "", err
+		}
+		if err := checkProgramNameLink(opts, command); err != nil {
+			return res, "", err
+		}
 	}
 	if opts.GOOS != "darwin" {
 		return res, "", nil
@@ -321,6 +329,123 @@ func plistUserName(content string) string {
 			}
 		}
 	}
+}
+
+// checkProgramNameLink refuses to start or restart the service when the
+// installed definition starts a program-name link that is absent or does not
+// resolve to the client binary, so the failure names the definition and the
+// install command before any service-manager command runs. A definition with no
+// start command, or one whose start command names neither program name, is left
+// to the service manager.
+func checkProgramNameLink(opts Options, command string) error {
+	defPath, err := unitPath(opts)
+	if err != nil {
+		return err
+	}
+	link, ok, err := definitionStartLink(opts, defPath)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	switch filepath.Base(link) {
+	case progname.Broker, progname.Relay:
+	default:
+		return nil
+	}
+	hint := installProgramHint(opts)
+	fsLink := rooted(opts, link)
+	info, err := os.Lstat(fsLink)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("cannot %s the service: the definition %s starts %s, which is missing; run `%s` to recreate the program-name link and rewrite the definition", command, defPath, link, hint)
+		}
+		return fmt.Errorf("cannot inspect %s: %w", link, err)
+	}
+	if info.Mode()&os.ModeSymlink == 0 {
+		return notClientLinkError(command, defPath, link, hint)
+	}
+	if !resolvesToClient(opts, fsLink) {
+		return notClientLinkError(command, defPath, link, hint)
+	}
+	return nil
+}
+
+// resolvesToClient reports whether the program-name link at fsLink is the same
+// file as the client binary opts.Exe. A client binary of any base name is
+// accepted, since EnsureLinks leaves a link to it as it is.
+func resolvesToClient(opts Options, fsLink string) bool {
+	resolved, err := progname.ClientBinary(fsLink)
+	if err != nil {
+		return false
+	}
+	linkInfo, err := os.Stat(resolved)
+	if err != nil {
+		return false
+	}
+	clientInfo, err := os.Stat(rooted(opts, opts.Exe))
+	if err != nil {
+		return false
+	}
+	return os.SameFile(linkInfo, clientInfo)
+}
+
+// notClientLinkError reports a program-name link that is not a symbolic link to
+// the client binary.
+func notClientLinkError(command, defPath, link, hint string) error {
+	return fmt.Errorf("cannot %s the service: the definition %s starts %s, which is not a symbolic link to the client binary; run `%s` to recreate the program-name link and rewrite the definition", command, defPath, link, hint)
+}
+
+// definitionStartLink returns the path the definition at defPath starts, and
+// false when it declares no start command. A definition that cannot be parsed
+// as its platform's format is left to the service manager.
+func definitionStartLink(opts Options, defPath string) (string, bool, error) {
+	content, err := os.ReadFile(rooted(opts, defPath))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("cannot read %s: %w", defPath, err)
+	}
+	switch opts.GOOS {
+	case "linux":
+		link, err := systemdExecBinary(string(content), defPath)
+		if err != nil {
+			return "", false, nil
+		}
+		if link == "" {
+			return "", false, nil
+		}
+		return link, true, nil
+	case "darwin":
+		if !strings.Contains(string(content), "<key>ProgramArguments</key>") {
+			return "", false, nil
+		}
+		link, err := launchdProgramBinary(string(content), defPath)
+		if err != nil {
+			return "", false, nil
+		}
+		if link == "" {
+			return "", false, nil
+		}
+		return link, true, nil
+	}
+	return "", false, nil
+}
+
+// installProgramHint names the command that recreates a kind's program-name
+// link and rewrites its definition, with sudo at the system level.
+func installProgramHint(opts Options) string {
+	name := progname.Broker
+	if opts.Kind == KindRelay {
+		name = progname.Relay
+	}
+	hint := name + " install"
+	if opts.Level == LevelSystem {
+		return "sudo " + hint
+	}
+	return hint
 }
 
 func notInstalledError(opts Options, command string) error {

@@ -23,6 +23,7 @@ import (
 
 	"github.com/wangzw/peers/internal/accountdb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/progname"
 )
 
 const (
@@ -60,6 +61,9 @@ const (
 
 var launchdPIDPattern = regexp.MustCompile(`(?m)^\s*pid = (\d+)$`)
 
+// executablePath is os.Executable, which names the process's binary.
+var executablePath = os.Executable
+
 var (
 	launchdStatePattern        = regexp.MustCompile(`(?m)^\s*state = (.+)$`)
 	launchdLastExitCodePattern = regexp.MustCompile(`(?m)^\s*last exit code = (.+)$`)
@@ -73,7 +77,7 @@ type Options struct {
 	GOOS                 string                                                      // runtime.GOOS
 	EUID                 int                                                         // os.Geteuid()
 	UID                  int                                                         // os.Getuid(), used in the start hint
-	Exe                  string                                                      // absolute path of os.Executable()
+	Exe                  string                                                      // absolute path of the client binary, the program-name links' target
 	Home                 string                                                      // account home directory
 	XDGConfigHome        string                                                      // XDG_CONFIG_HOME
 	TempDir              string                                                      // os.TempDir()
@@ -123,7 +127,7 @@ type Result struct {
 	Domain                   string   // macOS: the launchd domain the service was loaded into or out of
 	Removed                  bool     // Uninstall: a unit file or plist was removed
 
-	Binary   string // Install: the executable the service definition starts
+	Binary   string // Install: the client binary; the definition starts it through its program-name link
 	RunLog   string // Install: where the Broker's run log is read, as logHint gives it
 	AuditLog string // Install: the level's audit log path
 }
@@ -153,7 +157,7 @@ func PostUpdateOptions(level Level) (Options, error) {
 }
 
 func defaultOptions(level Level, home string) (Options, error) {
-	exe, err := os.Executable()
+	exe, err := executablePath()
 	if err != nil {
 		return Options{}, fmt.Errorf("cannot locate the executable: %w", err)
 	}
@@ -161,12 +165,19 @@ func defaultOptions(level Level, home string) (Options, error) {
 	if err != nil {
 		return Options{}, fmt.Errorf("cannot make the executable path absolute: %w", err)
 	}
+	// macOS reports the name a process was started with, so a service started
+	// through a program-name link names the link here; the definitions start
+	// the client binary's links, so the client is what they record.
+	client, err := progname.ClientBinary(exe)
+	if err != nil {
+		return Options{}, fmt.Errorf("cannot locate the executable: %w", err)
+	}
 	return Options{
 		Level:         level,
 		GOOS:          runtime.GOOS,
 		EUID:          os.Geteuid(),
 		UID:           os.Getuid(),
-		Exe:           exe,
+		Exe:           client,
 		Home:          home,
 		XDGConfigHome: os.Getenv("XDG_CONFIG_HOME"),
 		TempDir:       os.TempDir(),
