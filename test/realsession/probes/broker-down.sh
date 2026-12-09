@@ -23,16 +23,16 @@ cleanup() {
 rs_on_exit cleanup
 
 broker_pids() {
-	local dir pid exe arg1 arg2
+	local dir pid exe cmd0 arg1
 	for dir in /proc/[0-9]*; do
 		pid="${dir#/proc/}"
 		exe="$(readlink "$dir/exe" 2>/dev/null || true)"
 		if [[ "$exe" != "$R/bin/peers" ]]; then
 			continue
 		fi
+		cmd0="$(tr '\0' '\n' <"$dir/cmdline" 2>/dev/null | sed -n '1p' || true)"
 		arg1="$(tr '\0' '\n' <"$dir/cmdline" 2>/dev/null | sed -n '2p' || true)"
-		arg2="$(tr '\0' '\n' <"$dir/cmdline" 2>/dev/null | sed -n '3p' || true)"
-		if [[ "$arg1" == "service" && "$arg2" == "run" ]]; then
+		if [[ "${cmd0##*/}" == "peers-broker" && "$arg1" == "run" ]]; then
 			printf '%s\n' "$pid"
 		fi
 	done
@@ -161,7 +161,7 @@ rs_obs "port $PORT is held by pid $occupier_pid"
 
 # The config names 127.0.0.1:27443, so holding that port makes the start fail.
 terminal_rc=0
-"$R/run" peers service run >"$OUT/terminal-start.stdout" 2>"$OUT/terminal-start.stderr" || terminal_rc=$?
+"$R/run" peers-broker run >"$OUT/terminal-start.stdout" 2>"$OUT/terminal-start.stderr" || terminal_rc=$?
 printf '%s\n' "$terminal_rc" >"$OUT/terminal-start.exit"
 if ((terminal_rc != 4)); then
 	rs_obs "the terminal Broker start exited $terminal_rc, want 4"
@@ -236,7 +236,7 @@ if ! wait_for_record "$ERROR_MARKER" 120; then
 	exit 1
 fi
 rs_excerpt "$ERROR_MARKER" list-agents-error.jsonl
-for want in 'peers service install' 'peers service run'; do
+for want in 'peers-broker install' 'peers-broker run'; do
 	if ! grep -qF -- "$want" "$OUT/list-agents-error.jsonl"; then
 		rs_obs "the first list_agents result does not name $want"
 		rs_snap down timeout-down-first-startup-advice.txt

@@ -181,6 +181,13 @@ func runEnvInit(args []string, stdout io.Writer) error {
 	if err := envCopyExecutable(*peersBin, filepath.Join(rootPath, "bin", "peers")); err != nil {
 		return err
 	}
+	// The install script creates these links beside the binary; the probe's
+	// programs start the Broker and the relay under them.
+	for _, prog := range []string{"peers-broker", "peers-relay"} {
+		if err := os.Symlink("peers", filepath.Join(rootPath, "bin", prog)); err != nil {
+			return fmt.Errorf("create the %s link: %w", prog, err)
+		}
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("cannot find the running executable: %w", err)
