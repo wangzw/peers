@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/pkg/relay"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
@@ -28,6 +29,10 @@ type Options struct {
 	// Durations overrides the engine's timeouts a test needs; a zero field
 	// keeps its engine default.
 	Durations Durations
+	// Clock supplies the engine's time; nil means the system clock. A test
+	// that passes a *Clock advances it by hand, so the engine's timers fire
+	// when the test says rather than in real time.
+	Clock relay.Clock
 }
 
 // User is one relay user the fake relay knows.
@@ -163,6 +168,162 @@ func (r *RawRequest) Close() {
 func (r *RawRequest) Done() <-chan struct{} { return r.served }
 
 func (r *RawRequest) finish() { r.servedOnce.Do(func() { close(r.served) }) }
+
+// Clock is a manual clock a test moves by hand. Its method set satisfies both
+// the relay engine's Clock, through Now and NewTimer, and the relay client's
+// Clock, through Now and AfterFunc, so one instance can drive a fake relay and
+// a client together. It is safe for concurrent use. Advance fires every timer
+// due at the new reading, in the order the timers were created. A timer armed
+// with a non-positive duration is due at once but fires only on the next
+// Advance. A stop function reports false once its timer has fired.
+type Clock struct {
+	mu     sync.Mutex
+	now    time.Time
+	timers []*clockTimer
+	armed  chan struct{}
+	arms   chan time.Duration
+}
+
+// clockTimer is one timer a Clock holds: it either sends its deadline on ch or
+// calls fn, once.
+type clockTimer struct {
+	clock    *Clock
+	deadline time.Time
+	ch       chan time.Time
+	fn       func()
+	stopped  bool
+	fired    bool
+}
+
+// NewClock returns a manual clock whose time starts at now.
+func NewClock(now time.Time) *Clock {
+	return &Clock{now: now, armed: make(chan struct{}, 1), arms: make(chan time.Duration, 64)}
+}
+
+// Now returns the clock's current time.
+func (c *Clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+// NewTimer returns a relay.Timer that delivers on its channel when Advance
+// moves the clock past d.
+func (c *Clock) NewTimer(d time.Duration) relay.Timer {
+	c.mu.Lock()
+	t := &clockTimer{clock: c, deadline: c.now.Add(d), ch: make(chan time.Time, 1)}
+	c.timers = append(c.timers, t)
+	c.mu.Unlock()
+	c.signalArm(d)
+	return t
+}
+
+// AfterFunc calls f when Advance moves the clock past d and returns a function
+// that stops the timer, reporting whether it prevented the call.
+func (c *Clock) AfterFunc(d time.Duration, f func()) func() bool {
+	c.mu.Lock()
+	t := &clockTimer{clock: c, deadline: c.now.Add(d), fn: f}
+	c.timers = append(c.timers, t)
+	c.mu.Unlock()
+	c.signalArm(d)
+	return func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if t.stopped || t.fired {
+			return false
+		}
+		t.stopped = true
+		return true
+	}
+}
+
+// signalArm records that a timer of duration d was armed, for WaitArmed and
+// WaitArmedFor.
+func (c *Clock) signalArm(d time.Duration) {
+	select {
+	case c.armed <- struct{}{}:
+	default:
+	}
+	select {
+	case c.arms <- d:
+	default:
+	}
+}
+
+// Advance moves the clock forward by d and fires every timer that has come
+// due. Their channels receive and their functions run before Advance returns.
+func (c *Clock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	var due []*clockTimer
+	kept := c.timers[:0]
+	for _, t := range c.timers {
+		if t.stopped {
+			continue
+		}
+		if !t.fired && !t.deadline.After(c.now) {
+			t.fired = true
+			due = append(due, t)
+			continue
+		}
+		kept = append(kept, t)
+	}
+	c.timers = kept
+	c.mu.Unlock()
+	for _, t := range due {
+		if t.fn != nil {
+			t.fn()
+			continue
+		}
+		t.ch <- t.deadline
+	}
+}
+
+// WaitArmed blocks until a timer has been created since the last call, so a
+// test advances the clock only after the code under it has armed one. It fails
+// the test when none appears within two seconds of real time.
+func (c *Clock) WaitArmed(t testing.TB) {
+	t.Helper()
+	select {
+	case <-c.armed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("relaytest: no timer was armed within 2 seconds")
+	}
+}
+
+// WaitArmedFor blocks until a timer of duration d has been created since the
+// last call. It fails the test when none appears within two seconds of real
+// time.
+func (c *Clock) WaitArmedFor(t testing.TB, d time.Duration) {
+	t.Helper()
+	timeout := time.After(2 * time.Second)
+	for {
+		select {
+		case got := <-c.arms:
+			if got == d {
+				return
+			}
+		case <-timeout:
+			t.Fatalf("relaytest: no timer of %v was armed within 2 seconds", d)
+		}
+	}
+}
+
+// C returns the channel the timer delivers on.
+func (t *clockTimer) C() <-chan time.Time { return t.ch }
+
+// Stop reports whether it stopped a timer that had not fired, as
+// time.Timer.Stop does.
+func (t *clockTimer) Stop() bool {
+	c := t.clock
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if t.stopped || t.fired {
+		return false
+	}
+	t.stopped = true
+	return true
+}
 
 // Relay is a fake relay listening on a loopback port. New registers its Close
 // with the test's cleanup.
