@@ -347,6 +347,28 @@ func updateSetupUserService(t *testing.T) updateUserService {
 	return updateUserService{target: target, userEnv: userEnv, beforePID: beforePID}
 }
 
+// updatePlantLeftovers plants a rollback link, a staged file and a write probe
+// beside the installed binary, as an earlier killed update would leave them,
+// and returns their paths with the link first.
+func updatePlantLeftovers(t *testing.T, target string) []string {
+	t.Helper()
+	_, uid, gid := updatePeerIDs(t)
+	dir := filepath.Dir(target)
+	names := []string{".peers-rollback-e2e", ".peers-update-123456", ".peers-update-check-789012"}
+	paths := make([]string, len(names))
+	for i, name := range names {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("leftover from an earlier update"), 0o600); err != nil {
+			t.Fatalf("planting %s: %v", path, err)
+		}
+		if err := os.Chown(path, uid, gid); err != nil {
+			t.Fatalf("chown %s to peer: %v", path, err)
+		}
+		paths[i] = path
+	}
+	return paths
+}
+
 // updateRunInteractive runs update under a pseudo-terminal; without a terminal
 // the command would refuse before asking.
 func updateRunInteractive(t *testing.T, account string, env []string, exe, answer string, args ...string) syscontainer.Result {

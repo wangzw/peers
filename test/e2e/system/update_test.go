@@ -364,6 +364,94 @@ func TestREQUpdate005_FailedUpdateKeepsBinaryAndService(t *testing.T) {
 	}
 }
 
+// TestREQUpdate043_SuccessfulUpdateRemovesLeftovers checks that a successful
+// update removes the rollback link, staged file and write probe an earlier
+// killed update left beside the binary and reports the link it removed.
+func TestREQUpdate043_SuccessfulUpdateRemovesLeftovers(t *testing.T) {
+	if !syscontainer.InContainer() {
+		updateStageAssets(t)
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+	updateRequireFeature(t)
+
+	svc := updateSetupUserService(t)
+	fake := harness.StartFakeGitHub(t, updateLoadRelease(t, updateNewVersion, updateGoodReleaseArtifact, updateGoodChecksumsArtifact))
+	env := append(append([]string(nil), svc.userEnv...), "PEERS_TEST_UPDATE_API="+fake.URL())
+
+	paths := updatePlantLeftovers(t, svc.target)
+	res := runWithEnv(t, "peer", env, svc.target, "update", "--yes")
+	combined := res.Stdout + res.Stderr
+	if res.ExitCode != 0 {
+		t.Fatalf("the update exited %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Errorf("the leftover %s was not removed: %v", path, err)
+		}
+	}
+	wantRemoved := fmt.Sprintf("peers update: %s was left from an earlier peers update that did not finish; removed", paths[0])
+	if !strings.Contains(combined, wantRemoved) {
+		t.Fatalf("the update output does not report the removed link %q:\n%s", wantRemoved, combined)
+	}
+	if strings.Contains(combined, "it was left in place") {
+		t.Errorf("the successful update reports a leftover as left in place:\n%s", combined)
+	}
+	for _, path := range paths[1:] {
+		if strings.Contains(combined, path) {
+			t.Fatalf("the update output names the leftover %s, want only the link reported:\n%s", path, combined)
+		}
+	}
+	if got := updateBinaryVersion(t, svc.target); got != "peers "+updateNewVersion {
+		t.Fatalf("the installed binary reports %q, want %q", got, "peers "+updateNewVersion)
+	}
+	harness.Eventually(t, updateServiceBound, "the user Broker to report the new version", func() (bool, string) {
+		version, err := updateBrokerVersion(t, "peer")
+		if err != nil {
+			return false, fmt.Sprintf("querying the Broker's version: %v", err)
+		}
+		return version == updateNewVersion, fmt.Sprintf("the Broker reports version %q, want %q", version, updateNewVersion)
+	})
+}
+
+// TestREQUpdate043_FailedUpdateKeepsLeftovers checks that a failed update leaves
+// the leftovers in place and reports the rollback link as left in place.
+func TestREQUpdate043_FailedUpdateKeepsLeftovers(t *testing.T) {
+	if !syscontainer.InContainer() {
+		updateStageAssets(t)
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+	updateRequireFeature(t)
+
+	svc := updateSetupUserService(t)
+	fake := harness.StartFakeGitHub(t, updateLoadRelease(t, updateNewVersion, updateGoodReleaseArtifact, updateMismatchChecksumsFile))
+	env := append(append([]string(nil), svc.userEnv...), "PEERS_TEST_UPDATE_API="+fake.URL())
+
+	beforeHash := updateFileHash(t, svc.target)
+	paths := updatePlantLeftovers(t, svc.target)
+	res := runWithEnv(t, "peer", env, svc.target, "update", "--yes")
+	combined := res.Stdout + res.Stderr
+	if res.ExitCode == 0 {
+		t.Fatalf("the update with a checksum mismatch succeeded\nstdout:\n%s\nstderr:\n%s", res.Stdout, res.Stderr)
+	}
+	for _, path := range paths {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the leftover %s is gone after a failed update: %v", path, err)
+		}
+	}
+	wantLeft := fmt.Sprintf("peers update: %s is left from an earlier peers update that did not finish; it was left in place", paths[0])
+	if !strings.Contains(combined, wantLeft) {
+		t.Fatalf("the update output does not report the link as left in place %q:\n%s", wantLeft, combined)
+	}
+	if after := updateFileHash(t, svc.target); after != beforeHash {
+		t.Fatalf("the binary at %s changed after a failed update", svc.target)
+	}
+	if got := updateBinaryVersion(t, svc.target); got != "peers "+updateOldVersion {
+		t.Fatalf("the binary reports %q after a failed update, want %q", got, "peers "+updateOldVersion)
+	}
+}
+
 // TestREQUpdate006_UpdateRequiresWritePermission checks that an ordinary account
 // updating a binary in a directory the account cannot write fails before
 // downloading and names the write permission the update needs.
