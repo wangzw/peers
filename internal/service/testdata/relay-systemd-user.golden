@@ -4,7 +4,7 @@ Documentation=https://github.com/wangzw/peers
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/peers service run --relay
+ExecStart=/usr/local/bin/peers-relay run
 Restart=always
 RestartSec=5
 UMask=0077

@@ -6,10 +6,8 @@
 	<string>io.github.wangzw.peers.relay</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/usr/local/bin/peers</string>
-		<string>service</string>
+		<string>/usr/local/bin/peers-relay</string>
 		<string>run</string>
-		<string>--relay</string>
 	</array>
 	<key>UserName</key>
 	<string>_peers-relay</string>

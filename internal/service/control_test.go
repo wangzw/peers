@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/wangzw/peers/internal/accountdb"
+	"github.com/wangzw/peers/internal/progname"
 	"os"
 	"path/filepath"
 	"slices"
@@ -188,6 +189,290 @@ func TestRestartLinux(t *testing.T) {
 	wantCmds := append(want, "systemctl --user show --property MainPID --value peers.service")
 	if !slices.Equal(cmds, wantCmds) {
 		t.Errorf("commands = %q, want %q", cmds, wantCmds)
+	}
+}
+
+// writeDefinitionContent writes content at opts' definition path and returns
+// the definition's logical path.
+func writeDefinitionContent(t *testing.T, opts Options, content string) string {
+	t.Helper()
+	path, err := unitPath(opts)
+	if err != nil {
+		t.Fatalf("unitPath: %v", err)
+	}
+	fsPath := rooted(opts, path)
+	if err := os.MkdirAll(filepath.Dir(fsPath), 0o755); err != nil {
+		t.Fatalf("create %s: %v", filepath.Dir(fsPath), err)
+	}
+	if err := os.WriteFile(fsPath, []byte(content), 0o644); err != nil {
+		t.Fatalf("write %s: %v", fsPath, err)
+	}
+	return path
+}
+
+// linkName returns the program-name link kind starts, Broker or Relay.
+func linkName(kind Kind) string {
+	if kind == KindRelay {
+		return progname.Relay
+	}
+	return progname.Broker
+}
+
+// startCommandDefinition renders the definition of kind at goos that starts
+// link, so a test can name the link it wants the check to verify.
+func startCommandDefinition(goos string, kind Kind, link string) string {
+	args := []string{link, "run"}
+	if kind == KindBroker {
+		args = append(args, "--allow-degraded")
+	}
+	if goos == "darwin" {
+		var b strings.Builder
+		b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\">\n<dict>\n\t<key>ProgramArguments</key>\n\t<array>\n")
+		for _, arg := range args {
+			b.WriteString("\t\t<string>" + arg + "</string>\n")
+		}
+		b.WriteString("\t</array>\n</dict>\n</plist>\n")
+		return b.String()
+	}
+	return "[Service]\nExecStart=" + strings.Join(args, " ") + "\n"
+}
+
+// startReadyOptions makes opts' runner and readiness probe report a started
+// service, so a Start that passes the link check runs to completion, and
+// returns the commands it recorded.
+func startReadyOptions(opts Options) (Options, *[]string) {
+	cmds := new([]string)
+	started := false
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		*cmds = append(*cmds, strings.Join(append([]string{name}, args...), " "))
+		if slices.Contains(args, "start") {
+			started = true
+		}
+		if slices.Contains(args, "show") && started {
+			return []byte("4242\n"), nil
+		}
+		return nil, nil
+	}
+	opts.Ready = func(context.Context, int) (ReadyState, error) {
+		return ReadyState{Ready: started}, nil
+	}
+	return opts, cmds
+}
+
+// TestStartAndRestartRefuseAProgramNameLinkThatCannotStart checks that a
+// definition starting a program-name link that is missing, is a regular file,
+// points to a file of another name or dangles fails start and restart on Linux
+// and macOS, naming the definition and the install command before the fake
+// command runner records a command.
+func TestStartAndRestartRefuseAProgramNameLinkThatCannotStart(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		for _, kind := range []Kind{KindBroker, KindRelay} {
+			for _, broken := range []string{"missing", "regular file", "another name", "dangling link"} {
+				t.Run(goos+"/"+kind.String()+"/"+broken, func(t *testing.T) {
+					var (
+						opts Options
+						cmds *[]string
+					)
+					if goos == "darwin" {
+						var fake *darwinFake
+						opts, fake = darwinControlOptions(t)
+						cmds = &fake.cmds
+					} else {
+						opts = linuxControlOptions(t)
+						recorded := new([]string)
+						opts.Run = recordCommands(recorded)
+						cmds = recorded
+					}
+					opts.Kind = kind
+
+					link := progname.Path(opts.Exe, linkName(kind))
+					fsLink := rooted(opts, link)
+					if err := os.MkdirAll(filepath.Dir(fsLink), 0o755); err != nil {
+						t.Fatalf("create %s: %v", filepath.Dir(fsLink), err)
+					}
+					if err := os.WriteFile(rooted(opts, opts.Exe), []byte("bin"), 0o755); err != nil {
+						t.Fatalf("write the client binary: %v", err)
+					}
+					switch broken {
+					case "regular file":
+						if err := os.WriteFile(fsLink, []byte("not a link"), 0o755); err != nil {
+							t.Fatalf("write %s: %v", fsLink, err)
+						}
+					case "another name":
+						other := filepath.Join(filepath.Dir(fsLink), "peers-other")
+						if err := os.WriteFile(other, []byte("other"), 0o755); err != nil {
+							t.Fatalf("write %s: %v", other, err)
+						}
+						if err := os.Symlink(filepath.Base(other), fsLink); err != nil {
+							t.Fatalf("create the link: %v", err)
+						}
+					case "dangling link":
+						if err := os.Symlink("peers-gone", fsLink); err != nil {
+							t.Fatalf("create the link: %v", err)
+						}
+					}
+					defPath := writeDefinitionContent(t, opts, startCommandDefinition(goos, kind, link))
+
+					reason := "which is not a symbolic link to the client binary"
+					if broken == "missing" {
+						reason = "which is missing"
+					}
+					for _, command := range []string{"start", "restart"} {
+						want := fmt.Sprintf("cannot %s the service: the definition %s starts %s, %s; run `%s install` to recreate the program-name link and rewrite the definition", command, defPath, link, reason, linkName(kind))
+						var err error
+						if command == "start" {
+							_, err = Start(opts)
+						} else {
+							_, err = Restart(opts)
+						}
+						if err == nil || err.Error() != want {
+							t.Fatalf("%s error = %v, want %q", command, err, want)
+						}
+						if len(*cmds) != 0 {
+							t.Fatalf("%s ran commands %q, want none", command, *cmds)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+// TestCheckProgramNameLinkAcceptsACorrectLink checks that a program-name link
+// under opts.Root resolving to the client binary passes the check.
+func TestCheckProgramNameLinkAcceptsACorrectLink(t *testing.T) {
+	opts := linuxControlOptions(t)
+	binDir := rooted(opts, filepath.Dir(opts.Exe))
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("create %s: %v", binDir, err)
+	}
+	if err := os.WriteFile(rooted(opts, opts.Exe), []byte("bin"), 0o755); err != nil {
+		t.Fatalf("write the client binary: %v", err)
+	}
+	link := progname.Path(opts.Exe, progname.Broker)
+	if err := os.Symlink(filepath.Base(opts.Exe), rooted(opts, link)); err != nil {
+		t.Fatalf("create the link: %v", err)
+	}
+	writeDefinitionContent(t, opts, startCommandDefinition("linux", KindBroker, link))
+
+	if err := checkProgramNameLink(opts, "start"); err != nil {
+		t.Fatalf("checkProgramNameLink: %v", err)
+	}
+}
+
+// TestStartAcceptsAProgramNameLinkToARenamedClient checks that a link to a
+// client binary whose base name is not peers passes the start check, which
+// accepts every link EnsureLinks leaves, and the start proceeds.
+func TestStartAcceptsAProgramNameLinkToARenamedClient(t *testing.T) {
+	opts := linuxControlOptions(t)
+	opts.Root = ""
+	opts.XDGConfigHome = t.TempDir()
+	binDir := t.TempDir()
+	opts.Exe = filepath.Join(binDir, "peers-dev")
+	if err := os.WriteFile(opts.Exe, []byte("bin"), 0o755); err != nil {
+		t.Fatalf("write the client binary: %v", err)
+	}
+	link := progname.Path(opts.Exe, progname.Broker)
+	if err := os.Symlink(filepath.Base(opts.Exe), link); err != nil {
+		t.Fatalf("create the link: %v", err)
+	}
+	writeDefinitionContent(t, opts, startCommandDefinition("linux", KindBroker, link))
+
+	opts, cmds := startReadyOptions(opts)
+	res, err := Start(opts)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if len(res.Commands) == 0 || len(*cmds) == 0 {
+		t.Fatalf("Start ran no service-manager command; Result.Commands = %q", res.Commands)
+	}
+}
+
+// TestStartWithUnitDefinitionAndLinksUnderRoot checks that the link check reads
+// the definition and its link through opts.Root, so a definition written by
+// writeUnit and a link beside the client binary under Root start the service.
+func TestStartWithUnitDefinitionAndLinksUnderRoot(t *testing.T) {
+	opts := linuxControlOptions(t)
+	binDir := rooted(opts, filepath.Dir(opts.Exe))
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("create %s: %v", binDir, err)
+	}
+	if err := os.WriteFile(rooted(opts, opts.Exe), []byte("bin"), 0o755); err != nil {
+		t.Fatalf("write the client binary: %v", err)
+	}
+	if err := os.Symlink(filepath.Base(opts.Exe), rooted(opts, progname.Path(opts.Exe, progname.Broker))); err != nil {
+		t.Fatalf("create the link: %v", err)
+	}
+	if _, err := writeUnit(opts); err != nil {
+		t.Fatalf("writeUnit: %v", err)
+	}
+
+	opts, cmds := startReadyOptions(opts)
+	res, err := Start(opts)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if len(res.Commands) == 0 || len(*cmds) == 0 {
+		t.Fatalf("Start ran no service-manager command; Result.Commands = %q", res.Commands)
+	}
+}
+
+// TestStartAcceptsAPreSplitDefinition checks that a definition that starts the
+// client binary itself, naming neither program name, is left to the service
+// manager and the start proceeds.
+func TestStartAcceptsAPreSplitDefinition(t *testing.T) {
+	opts := linuxControlOptions(t)
+	writeDefinitionContent(t, opts, startCommandDefinition("linux", KindBroker, opts.Exe))
+
+	opts, cmds := startReadyOptions(opts)
+	res, err := Start(opts)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if len(res.Commands) == 0 || len(*cmds) == 0 {
+		t.Fatalf("Start ran no service-manager command; Result.Commands = %q", res.Commands)
+	}
+}
+
+// TestStopRunsWithoutAProgramNameLink checks that stop does not inspect the
+// program-name link, so it stops a service whose link is missing.
+func TestStopRunsWithoutAProgramNameLink(t *testing.T) {
+	opts := linuxControlOptions(t)
+	writeDefinitionContent(t, opts, startCommandDefinition("linux", KindBroker, progname.Path(opts.Exe, progname.Broker)))
+
+	var cmds []string
+	opts.Run = recordCommands(&cmds)
+	res, err := Stop(opts)
+	if err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if want := []string{"systemctl --user stop peers.service"}; !slices.Equal(res.Commands, want) {
+		t.Errorf("Result.Commands = %q, want %q", res.Commands, want)
+	}
+	if len(cmds) == 0 {
+		t.Fatal("Stop ran no service-manager command")
+	}
+}
+
+// TestInstallProgramHint checks that the hint names the program's install
+// command, with sudo at the system level.
+func TestInstallProgramHint(t *testing.T) {
+	opts := baseOptions(t)
+	for _, kind := range []Kind{KindBroker, KindRelay} {
+		for _, level := range []Level{LevelUser, LevelSystem} {
+			t.Run(kind.String()+"/"+level.String(), func(t *testing.T) {
+				o := opts
+				o.Kind = kind
+				o.Level = level
+				want := linkName(kind) + " install"
+				if level == LevelSystem {
+					want = "sudo " + want
+				}
+				if got := installProgramHint(o); got != want {
+					t.Errorf("installProgramHint = %q, want %q", got, want)
+				}
+			})
+		}
 	}
 }
 
