@@ -1,8 +1,11 @@
 package harness
 
 import (
+	"encoding/json"
 	"go/parser"
 	"go/token"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,8 +16,54 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/node"
 )
+
+// TestRelayNodeCommandRunsUnderItsProgramName checks that RelayNode.Command
+// builds the node's exec request with the peers-relay program name.
+func TestRelayNodeCommandRunsUnderItsProgramName(t *testing.T) {
+	socket := filepath.Join(newSocketTempDir(t, "ctl.sock"), "ctl.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("listening on %s: %v", socket, err)
+	}
+	var got ctl.ExecRequest
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/exec" {
+			http.NotFound(w, r)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		result, err := json.Marshal(ctl.ExecResult{})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(ctl.Envelope{OK: true, Result: result})
+	})
+	server := &http.Server{Handler: handler}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+	client := ctl.Dial(socket)
+	t.Cleanup(client.Close)
+
+	cluster := &Cluster{t: t, nodes: map[string]*Node{"n": {impl: &remoteNode{t: t, name: "n", client: client, homeDir: t.TempDir()}}}}
+	relay := &RelayNode{cluster: cluster, t: t, node: "n"}
+
+	if res := relay.Command(t, "user", "list"); res.ExitCode != 0 {
+		t.Fatalf("Command exit code = %d, want 0", res.ExitCode)
+	}
+	if got.Program != "peers-relay" {
+		t.Fatalf("exec request program = %q, want peers-relay", got.Program)
+	}
+	if !slices.Equal(got.Argv, []string{containerPeersBinary, "user", "list"}) {
+		t.Fatalf("exec request argv = %q, want [%s user list]", got.Argv, containerPeersBinary)
+	}
+}
 
 // relayNodeConfigDoc is the part of relay.yaml the relay node tests read.
 type relayNodeConfigDoc struct {

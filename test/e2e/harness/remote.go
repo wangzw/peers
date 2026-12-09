@@ -241,13 +241,23 @@ func (r *remoteNode) exec(tb testing.TB, argv []string, env map[string]string) E
 // command tree run.
 func (r *remoteNode) binaryPath() string { return containerPeersBinary }
 
+func (r *remoteNode) execProgram(tb testing.TB, argv []string, program string, env map[string]string) ExecResult {
+	tb.Helper()
+	return r.execWithinProgram(tb, argv, program, env, 0)
+}
+
 func (r *remoteNode) execWithin(tb testing.TB, argv []string, env map[string]string, timeout time.Duration) ExecResult {
+	tb.Helper()
+	return r.execWithinProgram(tb, argv, "", env, timeout)
+}
+
+func (r *remoteNode) execWithinProgram(tb testing.TB, argv []string, program string, env map[string]string, timeout time.Duration) ExecResult {
 	tb.Helper()
 	if len(argv) == 0 {
 		tb.Fatalf("harness: node %s: Exec needs a command", r.name)
 		return ExecResult{}
 	}
-	req := ctl.ExecRequest{Argv: argv, Env: env}
+	req := ctl.ExecRequest{Argv: argv, Program: program, Env: env}
 	if timeout > 0 {
 		req.TimeoutMS = timeout.Milliseconds()
 	}

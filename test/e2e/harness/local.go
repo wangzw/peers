@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/procsig"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/testkit/systemtmp"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -280,7 +281,17 @@ func (l *localNode) exec(t testing.TB, argv []string, env map[string]string) Exe
 // release binary the caller chose.
 func (l *localNode) binaryPath() string { return l.bin }
 
+func (l *localNode) execProgram(t testing.TB, argv []string, program string, env map[string]string) ExecResult {
+	t.Helper()
+	return l.execWithinProgram(t, argv, program, env, 0)
+}
+
 func (l *localNode) execWithin(t testing.TB, argv []string, env map[string]string, timeout time.Duration) ExecResult {
+	t.Helper()
+	return l.execWithinProgram(t, argv, "", env, timeout)
+}
+
+func (l *localNode) execWithinProgram(t testing.TB, argv []string, program string, env map[string]string, timeout time.Duration) ExecResult {
 	t.Helper()
 	if len(argv) == 0 {
 		t.Fatalf("harness: node %s: Exec needs a command", l.name)
@@ -296,7 +307,12 @@ func (l *localNode) execWithin(t testing.TB, argv []string, env map[string]strin
 		ctx, cancel = context.WithCancel(context.Background())
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	var cmd *exec.Cmd
+	if program != "" {
+		cmd = progname.Command(ctx, argv[0], program, argv[1:]...)
+	} else {
+		cmd = exec.CommandContext(ctx, argv[0], argv[1:]...)
+	}
 	cmd.Dir = l.home
 	cmd.Env = l.env.Build(env)
 	var stdout, stderr bytes.Buffer

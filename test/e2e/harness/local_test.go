@@ -107,7 +107,7 @@ func childBrokerPids(t *testing.T) []int {
 		if pidErr != nil || ppidErr != nil || ppid != self {
 			continue
 		}
-		if strings.Contains(strings.Join(fields[2:], " "), "service run") {
+		if strings.Contains(strings.Join(fields[2:], " "), "peers-broker run") {
 			pids = append(pids, pid)
 		}
 	}
@@ -523,7 +523,7 @@ for arg in "$@"; do
   if [ "$prev" = "--listen" ]; then listen="$arg"; fi
   prev="$arg"
 done
-echo "peers service run: %s" >&2
+echo "peers-broker run: %s" >&2
 exit 4
 `, failure)
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {

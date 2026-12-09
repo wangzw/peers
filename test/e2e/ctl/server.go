@@ -1066,7 +1066,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		result, err := h.agent.Exec(req.Argv, req.Env, time.Duration(req.TimeoutMS)*time.Millisecond)
+		result, err := h.agent.ExecProgram(req.Argv, req.Program, req.Env, time.Duration(req.TimeoutMS)*time.Millisecond)
 		if err != nil {
 			return nil, err
 		}

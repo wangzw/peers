@@ -14,6 +14,8 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/progname"
 )
 
 // Result is a finished command's output and exit status.
@@ -27,7 +29,19 @@ type Result struct {
 // reported in Result; failing to start the command fails the test.
 func Run(t *testing.T, name string, args ...string) Result {
 	t.Helper()
-	cmd := exec.Command(name, args...)
+	return runCmd(t, name, args, exec.Command(name, args...))
+}
+
+// RunProgram runs client as prog, so the binary selects prog's command tree
+// without a link. A non-zero exit status is reported in Result; failing to start
+// the command fails the test.
+func RunProgram(t *testing.T, client, prog string, args ...string) Result {
+	t.Helper()
+	return runCmd(t, client, args, progname.Command(context.Background(), client, prog, args...))
+}
+
+func runCmd(t *testing.T, name string, args []string, cmd *exec.Cmd) Result {
+	t.Helper()
 	out, err := cmd.Output()
 	res := Result{Stdout: string(out)}
 	if err == nil {
@@ -53,11 +67,30 @@ func RunWithin(t *testing.T, bound time.Duration, name string, args ...string) R
 // test's environment.
 func RunWithinEnv(t *testing.T, bound time.Duration, env []string, name string, args ...string) Result {
 	t.Helper()
+	return runWithin(t, bound, env, name, args, func(ctx context.Context, env []string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Env = append(os.Environ(), env...)
+		return cmd
+	})
+}
+
+// RunWithinEnvProgram is RunWithinEnv that runs client as prog, so the binary
+// selects prog's command tree without a link.
+func RunWithinEnvProgram(t *testing.T, bound time.Duration, env []string, client, prog string, args ...string) Result {
+	t.Helper()
+	return runWithin(t, bound, env, client, args, func(ctx context.Context, env []string) *exec.Cmd {
+		cmd := progname.Command(ctx, client, prog, args...)
+		cmd.Env = append(os.Environ(), env...)
+		return cmd
+	})
+}
+
+func runWithin(t *testing.T, bound time.Duration, env []string, name string, args []string, build func(context.Context, []string) *exec.Cmd) Result {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), bound)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), env...)
+	cmd := build(ctx, env)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
