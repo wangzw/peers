@@ -526,5 +526,6 @@ The module keeps no state between commands; concurrent commands on the same slot
 | `peers uninstall` of the relay service | Implemented | `cmd/peers/uninstall_cmd.go` `uninstallLevel`, `installationBinaries`, `installedAtLevel`, `systemInstallationPresent`; `internal/service/remove.go` `PurgeData`, `ServiceBinary` |
 | `peers service status --relay --json` | Implemented | `cmd/peers/relay_status_json.go` (`writeRelayStatusDocument`, `relayRecordDocumentFor`), `cmd/peers/relay_status_cmd.go` (`relayServiceStatus`) |
 | Program-name links beside the binary and service definitions started through them | Implemented | `internal/progname/links.go` `EnsureLinks`, `internal/service/install.go` `Install` and `defaultOptions`, `internal/service/units.go` renderers, `cmd/peers/uninstall_cmd.go` `removeProgramNameLinks` |
-| Start-command-only rewrite of the relay definition when `relay.address` is unset | Not implemented | — |
+| Start-command-only rewrite of the relay definition when `relay.address` is unset | Implemented | `internal/service/postupdate.go` `RewriteDefinitions`, `rewriteRelayStartCommand` |
+| `start` and `restart` failing before any service-manager command when a definition starts a missing or non-link program name | Implemented | `internal/service/control.go` `checkProgramNameLink`, `definitionStartLink` |
 | Service commands under `peers-broker` and `peers-relay` | Not implemented | — |

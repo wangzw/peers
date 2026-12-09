@@ -403,6 +403,8 @@ func TestRewriteDefinitionsStartsTheProgramNameLinks(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := baseOptions(t)
 			opts.Exe = exe
+			opts.EnsureLinks = nil
+			client := clientUnderRoot(t, &opts, exe)
 			if tc.darwin {
 				opts.GOOS = "darwin"
 				opts.Home = "/Users/alice"
@@ -422,6 +424,7 @@ func TestRewriteDefinitionsStartsTheProgramNameLinks(t *testing.T) {
 			if err := RewriteDefinitions(opts); err != nil {
 				t.Fatalf("RewriteDefinitions: %v", err)
 			}
+			assertProgramNameLinks(t, client)
 
 			broker, relay := mustReadFile(t, brokerFS), mustReadFile(t, relayFS)
 			if tc.darwin {
@@ -673,6 +676,8 @@ func TestDefinitionsLoadedCoversBothKinds(t *testing.T) {
 
 // TestRewriteDefinitionsCreatesNothingWithoutADefinition checks that a level
 // with no definition is left without one.
+// TestRewriteDefinitionsCreatesNothingWithoutADefinition checks that a level
+// with no definition gets both program-name links and no definition file.
 func TestRewriteDefinitionsCreatesNothingWithoutADefinition(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -691,6 +696,8 @@ func TestRewriteDefinitionsCreatesNothingWithoutADefinition(t *testing.T) {
 				opts.UID = 501
 				opts.EUID = 501
 			}
+			opts.EnsureLinks = nil
+			client := clientUnderRoot(t, &opts, "/opt/peers/peers")
 			var cmds []string
 			opts.Run = recordCommands(&cmds)
 
@@ -704,6 +711,7 @@ func TestRewriteDefinitionsCreatesNothingWithoutADefinition(t *testing.T) {
 			if _, statErr := os.Stat(rooted(opts, path)); !errors.Is(statErr, fs.ErrNotExist) {
 				t.Errorf("RewriteDefinitions created a definition: %v", statErr)
 			}
+			assertProgramNameLinks(t, client)
 			if !slices.Equal(cmds, tc.wantCmds) {
 				t.Errorf("commands = %q, want %q", cmds, tc.wantCmds)
 			}
@@ -1523,8 +1531,9 @@ func TestRemovePlistEnvironmentLeavesUnreadableContentAlone(t *testing.T) {
 }
 
 // TestRewriteDefinitionsRestoresTheFirstDefinitionWhenTheSecondFails checks
-// that a failure on the second definition of the set puts the first back with
-// its saved bytes and mode and reloads the unit database again.
+// that a failure rewriting the relay's start command after the Broker's
+// definition was rewritten puts the Broker back with its saved bytes and mode
+// and reloads the unit database again.
 func TestRewriteDefinitionsRestoresTheFirstDefinitionWhenTheSecondFails(t *testing.T) {
 	opts := baseOptions(t)
 	reloads := 0
@@ -1534,17 +1543,17 @@ func TestRewriteDefinitionsRestoresTheFirstDefinitionWhenTheSecondFails(t *testi
 		}
 		return nil, nil
 	}
-	opts.Relay = relayRewriteHooks(opts.Level, opts.Home, opts.GOOS, func(string) (bool, error) { return true, nil }, nil)
+	opts.Relay = relayRewriteHooks(opts.Level, opts.Home, opts.GOOS, func(string) (bool, error) { return false, nil }, nil)
 	brokerPath := filepath.Join("/home/alice/.config/systemd/user", UnitName)
 	relayPath := filepath.Join("/home/alice/.config/systemd/user", RelayUnitName)
 	brokerFS := writeRootedFile(t, opts, brokerPath, "old broker\n", 0o640)
-	if err := os.MkdirAll(rooted(opts, relayPath), 0o755); err != nil {
-		t.Fatalf("create a directory at the relay definition path: %v", err)
-	}
+	// A relay definition with no start command cannot be rewritten, so the step
+	// fails after the Broker's definition was already rewritten.
+	writeRootedFile(t, opts, relayPath, "no start command here\n", 0o600)
 
 	err := RewriteDefinitions(opts)
 	if err == nil {
-		t.Fatal("RewriteDefinitions succeeded although the relay definition cannot be rewritten")
+		t.Fatal("RewriteDefinitions succeeded although the relay start command cannot be rewritten")
 	}
 	for _, want := range []string{"previous service definition was restored"} {
 		if !strings.Contains(err.Error(), want) {
@@ -1559,6 +1568,47 @@ func TestRewriteDefinitionsRestoresTheFirstDefinitionWhenTheSecondFails(t *testi
 	// loop has not reloaded yet; the restore reloads once.
 	if reloads != 1 {
 		t.Errorf("daemon-reload calls = %d, want the restore's single reload", reloads)
+	}
+}
+
+// TestRewriteDefinitionsRestoresTheBrokerPlistWhenTheRelayPlistHasNoProgramArguments
+// checks that a darwin rewrite that fails on a relay plist without a
+// ProgramArguments array restores the Broker plist byte for byte.
+func TestRewriteDefinitionsRestoresTheBrokerPlistWhenTheRelayPlistHasNoProgramArguments(t *testing.T) {
+	opts := baseOptions(t)
+	opts.GOOS = "darwin"
+	opts.Home = "/Users/alice"
+	opts.UID = 501
+	opts.EUID = 501
+	var cmds []string
+	opts.Run = recordCommands(&cmds)
+	opts.Relay = relayRewriteHooks(opts.Level, opts.Home, opts.GOOS, func(string) (bool, error) { return false, nil }, nil)
+
+	rendered, err := LaunchAgentPlist(opts.Exe, "/Users/alice/Library/Logs/peers/broker.log")
+	if err != nil {
+		t.Fatalf("render the Broker plist: %v", err)
+	}
+	// An older plist starts the binary directly, so the rewrite changes it and
+	// has to restore those bytes when the relay rewrite fails.
+	oldBroker := setPlistProgramArguments(t, rendered, opts.Exe, "service", "run")
+	brokerFS := writeRootedFile(t, opts, "Users/alice/Library/LaunchAgents/io.github.wangzw.peers.plist", oldBroker, 0o640)
+	// A relay plist with no ProgramArguments array cannot be rewritten in its
+	// start command, so the step fails after the Broker plist was rewritten.
+	writeRootedFile(t, opts, "Users/alice/Library/LaunchAgents/io.github.wangzw.peers.relay.plist", "a plist without program arguments\n", 0o600)
+
+	err = RewriteDefinitions(opts)
+	if err == nil {
+		t.Fatal("RewriteDefinitions succeeded although the relay plist has no ProgramArguments")
+	}
+	if !strings.Contains(err.Error(), "previous service definition was restored") {
+		t.Errorf("error = %q, want it to say the previous definition was restored", err)
+	}
+	if got := mustReadFile(t, brokerFS); got != oldBroker {
+		t.Errorf("Broker plist = %q, want the previous bytes %q", got, oldBroker)
+	}
+	assertMode(t, brokerFS, 0o640)
+	if len(cmds) != 0 {
+		t.Errorf("commands = %q, want none on macOS", cmds)
 	}
 }
 
@@ -1578,11 +1628,61 @@ func relayRewriteHooks(level Level, home, goos string, addressSet func(string) (
 	}
 }
 
+// setPlistProgramArguments replaces the ProgramArguments array of content with
+// args, so a test can write a definition of an earlier release.
+func setPlistProgramArguments(t *testing.T, content string, args ...string) string {
+	t.Helper()
+	const key = "<key>ProgramArguments</key>"
+	ki := strings.Index(content, key)
+	if ki < 0 {
+		t.Fatal("the plist has no ProgramArguments key")
+	}
+	rest := content[ki+len(key):]
+	ai := strings.Index(rest, "<array>")
+	if ai < 0 {
+		t.Fatal("ProgramArguments is not an array")
+	}
+	inner := rest[ai+len("<array>"):]
+	ae := strings.Index(inner, "</array>")
+	if ae < 0 {
+		t.Fatal("the ProgramArguments array is not closed")
+	}
+	var block strings.Builder
+	block.WriteString("\n")
+	for _, arg := range args {
+		block.WriteString("\t\t<string>" + escapeXML(arg) + "</string>\n")
+	}
+	block.WriteString("\t")
+	return content[:ki+len(key)] + rest[:ai] + "<array>" + block.String() + inner[ae:]
+}
+
+// oldRelayUnit is a 0.10.0 Linux relay definition with a hand-added line, and
+// wantOldRelayUnit is what the start-command-only rewrite must make of it.
+const oldRelayUnit = "[Unit]\n" +
+	"Description=peers relay for this account\n" +
+	"Documentation=https://github.com/wangzw/peers\n" +
+	"\n" +
+	"[Service]\n" +
+	"Type=simple\n" +
+	"ExecStart=/usr/local/bin/peers service run --relay\n" +
+	"Restart=always\n" +
+	"RestartSec=5\n" +
+	"UMask=0077\n" +
+	"LimitNOFILE=65536\n" +
+	"Environment=HAND=ADDED\n" +
+	"\n" +
+	"[Install]\n" +
+	"WantedBy=default.target\n"
+
+var wantOldRelayUnit = strings.Replace(oldRelayUnit, "ExecStart=/usr/local/bin/peers service run --relay", "ExecStart=/usr/local/bin/peers-relay run", 1)
+
 // TestRewriteDefinitionsKeepsRelayDefinitionWhileAddressIsNotSet checks that,
 // while the relay configuration does not set relay.address, the step rewrites
-// the Broker's definition, leaves the relay's byte for byte with its mode, asks
-// AddressSet about the level's relay configuration file, and still reloads the
-// unit database on Linux and runs no command on macOS.
+// the Broker's definition, rewrites only the relay's start command to the
+// peers-relay link while leaving the rest of the definition byte for byte with
+// its mode, asks AddressSet about the level's relay configuration file, and
+// still reloads the unit database on Linux and runs no command on macOS. A
+// second run changes no byte.
 func TestRewriteDefinitionsKeepsRelayDefinitionWhileAddressIsNotSet(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -1591,14 +1691,14 @@ func TestRewriteDefinitionsKeepsRelayDefinitionWhileAddressIsNotSet(t *testing.T
 		brokerPath string
 		relayPath  string
 		broker     func(Options) (string, error)
-		wantCmds   []string
+		relay      func(Options) (string, error)
 	}{
 		{
 			name:       "linux user",
 			brokerPath: "home/alice/.config/systemd/user/peers.service",
 			relayPath:  "home/alice/.config/systemd/user/peers-relay.service",
 			broker:     func(opts Options) (string, error) { return SystemdUserUnit(opts.Exe) },
-			wantCmds:   []string{"systemctl --user daemon-reload"},
+			relay:      func(opts Options) (string, error) { return RelaySystemdUserUnit(opts.Exe) },
 		},
 		{
 			name:       "linux system",
@@ -1606,7 +1706,7 @@ func TestRewriteDefinitionsKeepsRelayDefinitionWhileAddressIsNotSet(t *testing.T
 			brokerPath: "etc/systemd/system/peers.service",
 			relayPath:  "etc/systemd/system/peers-relay.service",
 			broker:     func(opts Options) (string, error) { return SystemdSystemUnit(opts.Exe) },
-			wantCmds:   []string{"systemctl daemon-reload"},
+			relay:      func(opts Options) (string, error) { return RelaySystemdSystemUnit(opts.Exe) },
 		},
 		{
 			name:       "darwin user",
@@ -1616,6 +1716,9 @@ func TestRewriteDefinitionsKeepsRelayDefinitionWhileAddressIsNotSet(t *testing.T
 			broker: func(opts Options) (string, error) {
 				return LaunchAgentPlist(opts.Exe, "/Users/alice/Library/Logs/peers/broker.log")
 			},
+			relay: func(opts Options) (string, error) {
+				return RelayLaunchAgentPlist(opts.Exe, "/Users/alice/Library/Logs/peers/relay.log")
+			},
 		},
 		{
 			name:       "darwin system",
@@ -1624,6 +1727,7 @@ func TestRewriteDefinitionsKeepsRelayDefinitionWhileAddressIsNotSet(t *testing.T
 			brokerPath: "Library/LaunchDaemons/io.github.wangzw.peers.plist",
 			relayPath:  "Library/LaunchDaemons/io.github.wangzw.peers.relay.plist",
 			broker:     func(opts Options) (string, error) { return LaunchDaemonPlist(opts.Exe) },
+			relay:      func(opts Options) (string, error) { return RelayLaunchDaemonPlist(opts.Exe) },
 		},
 	}
 	for _, tc := range cases {
@@ -1645,8 +1749,20 @@ func TestRewriteDefinitionsKeepsRelayDefinitionWhileAddressIsNotSet(t *testing.T
 			opts.Relay = relayRewriteHooks(opts.Level, opts.Home, opts.GOOS, func(string) (bool, error) { return false, nil }, &asked)
 
 			brokerFS := writeRootedFile(t, opts, tc.brokerPath, "stale broker\n", 0o640)
-			relayFS := writeRootedFile(t, opts, tc.relayPath, "stale relay\n", 0o600)
-			relayBefore := mustReadFile(t, relayFS)
+			var old, want string
+			if tc.darwin {
+				rendered, err := tc.relay(opts)
+				if err != nil {
+					t.Fatalf("render the relay definition: %v", err)
+				}
+				want = withPlistEnvironment(rendered, []plistEnvironmentEntry{
+					{Name: "HTTPS_PROXY", Value: "http://proxy.example:8080"},
+				})
+				old = setPlistProgramArguments(t, want, opts.Exe, "service", "run", "--relay")
+			} else {
+				old, want = oldRelayUnit, wantOldRelayUnit
+			}
+			relayFS := writeRootedFile(t, opts, tc.relayPath, old, 0o600)
 
 			if err := RewriteDefinitions(opts); err != nil {
 				t.Fatalf("RewriteDefinitions: %v", err)
@@ -1660,16 +1776,39 @@ func TestRewriteDefinitionsKeepsRelayDefinitionWhileAddressIsNotSet(t *testing.T
 				t.Errorf("Broker definition = %q, want %q", got, brokerWant)
 			}
 			assertMode(t, brokerFS, 0o640)
-			if got := mustReadFile(t, relayFS); got != relayBefore {
-				t.Errorf("relay definition = %q, want it left byte for byte as %q", got, relayBefore)
+			if got := mustReadFile(t, relayFS); got != want {
+				t.Errorf("relay definition = %q, want %q", got, want)
 			}
 			assertMode(t, relayFS, 0o600)
+			brokerIno, relayIno := inode(t, brokerFS), inode(t, relayFS)
+
+			if err := RewriteDefinitions(opts); err != nil {
+				t.Fatalf("second RewriteDefinitions: %v", err)
+			}
+			if got := mustReadFile(t, relayFS); got != want {
+				t.Errorf("relay definition after a second run = %q, want it unchanged as %q", got, want)
+			}
+			if got := inode(t, brokerFS); got != brokerIno {
+				t.Errorf("Broker definition inode changed from %d to %d on an unchanged second run", brokerIno, got)
+			}
+			if got := inode(t, relayFS); got != relayIno {
+				t.Errorf("relay definition inode changed from %d to %d on an unchanged second run", relayIno, got)
+			}
+
 			wantConfig := rooted(opts, relayPathsAt(opts.Level, opts.Home, opts.GOOS).ConfigFile)
 			if asked != wantConfig {
 				t.Errorf("AddressSet was asked about %q, want the level's relay configuration %q", asked, wantConfig)
 			}
-			if !slices.Equal(cmds, tc.wantCmds) {
-				t.Errorf("commands = %q, want %q", cmds, tc.wantCmds)
+			var wantCmds []string
+			if !tc.darwin {
+				reload := "systemctl --user daemon-reload"
+				if tc.system {
+					reload = "systemctl daemon-reload"
+				}
+				wantCmds = []string{reload, reload}
+			}
+			if !slices.Equal(cmds, wantCmds) {
+				t.Errorf("commands = %q, want %q", cmds, wantCmds)
 			}
 		})
 	}
@@ -1677,8 +1816,8 @@ func TestRewriteDefinitionsKeepsRelayDefinitionWhileAddressIsNotSet(t *testing.T
 
 // TestRewriteDefinitionsKeepsRelayDefinitionWhenAddressSetErrors checks that a
 // configuration AddressSet cannot read or parse is treated as "address is not
-// set": the step succeeds, rewrites the Broker, leaves the relay byte for byte,
-// and reloads the unit database once on Linux.
+// set": the step succeeds, rewrites the Broker, rewrites only the relay's start
+// command, and reloads the unit database once on Linux.
 func TestRewriteDefinitionsKeepsRelayDefinitionWhenAddressSetErrors(t *testing.T) {
 	opts := baseOptions(t)
 	var cmds []string
@@ -1690,8 +1829,7 @@ func TestRewriteDefinitionsKeepsRelayDefinitionWhenAddressSetErrors(t *testing.T
 	brokerPath := "home/alice/.config/systemd/user/peers.service"
 	relayPath := "home/alice/.config/systemd/user/peers-relay.service"
 	brokerFS := writeRootedFile(t, opts, brokerPath, "stale broker\n", 0o640)
-	relayFS := writeRootedFile(t, opts, relayPath, "stale relay\n", 0o600)
-	relayBefore := mustReadFile(t, relayFS)
+	relayFS := writeRootedFile(t, opts, relayPath, oldRelayUnit, 0o600)
 
 	if err := RewriteDefinitions(opts); err != nil {
 		t.Fatalf("RewriteDefinitions: %v; want the AddressSet error treated as false", err)
@@ -1703,8 +1841,8 @@ func TestRewriteDefinitionsKeepsRelayDefinitionWhenAddressSetErrors(t *testing.T
 	if got := mustReadFile(t, brokerFS); got != brokerWant {
 		t.Errorf("Broker definition = %q, want %q", got, brokerWant)
 	}
-	if got := mustReadFile(t, relayFS); got != relayBefore {
-		t.Errorf("relay definition = %q, want it left byte for byte as %q", got, relayBefore)
+	if got := mustReadFile(t, relayFS); got != wantOldRelayUnit {
+		t.Errorf("relay definition = %q, want only the start command rewritten as %q", got, wantOldRelayUnit)
 	}
 	assertMode(t, relayFS, 0o600)
 	if want := []string{"systemctl --user daemon-reload"}; !slices.Equal(cmds, want) {
@@ -1829,5 +1967,146 @@ func TestRewriteDefinitionsFailsNamingAMissingRelayHook(t *testing.T) {
 				t.Errorf("commands = %q, want the restore's single reload %q", cmds, want)
 			}
 		})
+	}
+}
+
+// TestRewriteDefinitionsRefusesARegularFileAtAProgramNameLink checks that a
+// regular file where peers-broker belongs fails the step before any definition
+// is read or written, leaving both definitions byte for byte and running no
+// command.
+func TestRewriteDefinitionsRefusesARegularFileAtAProgramNameLink(t *testing.T) {
+	opts := baseOptions(t)
+	opts.EnsureLinks = nil
+	client := clientUnderRoot(t, &opts, "/opt/peers/peers")
+	brokerPath := "home/alice/.config/systemd/user/peers.service"
+	relayPath := "home/alice/.config/systemd/user/peers-relay.service"
+	brokerFS := writeRootedFile(t, opts, brokerPath, "old broker\n", 0o640)
+	relayFS := writeRootedFile(t, opts, relayPath, oldRelayUnit, 0o600)
+	const original = "not a link\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(client), "peers-broker"), []byte(original), 0o644); err != nil {
+		t.Fatalf("write the blocking file: %v", err)
+	}
+	var cmds []string
+	opts.Run = recordCommands(&cmds)
+
+	err := RewriteDefinitions(opts)
+	if err == nil || !strings.Contains(err.Error(), "peers-broker") {
+		t.Fatalf("RewriteDefinitions error = %v, want a refusal naming peers-broker", err)
+	}
+	if got := mustReadFile(t, brokerFS); got != "old broker\n" {
+		t.Errorf("Broker definition = %q, want it unchanged as %q", got, "old broker\n")
+	}
+	if got := mustReadFile(t, relayFS); got != oldRelayUnit {
+		t.Errorf("relay definition = %q, want it unchanged as %q", got, oldRelayUnit)
+	}
+	if len(cmds) != 0 {
+		t.Errorf("commands = %q, want none before the links are made", cmds)
+	}
+}
+
+// TestRewriteUnitExecStart checks the unit rewrite: spaces around the key are
+// ignored, a continued start line is replaced whole, and a unit with no start
+// line is refused.
+func TestRewriteUnitExecStart(t *testing.T) {
+	const link = "/opt/peers/peers-relay"
+	t.Run("spaces around the key", func(t *testing.T) {
+		const content = "[Unit]\nDescription=x\n\n[Service]\n  ExecStart = /usr/local/bin/peers service run --relay\nRestart=always\n"
+		got, err := rewriteUnitExecStart(content, link)
+		if err != nil {
+			t.Fatalf("rewriteUnitExecStart: %v", err)
+		}
+		const want = "[Unit]\nDescription=x\n\n[Service]\n  ExecStart=/opt/peers/peers-relay run\nRestart=always\n"
+		if got != want {
+			t.Errorf("unit = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("a continued start line is replaced whole", func(t *testing.T) {
+		const content = "[Service]\nExecStart=/usr/local/bin/peers \\\n    service run --relay\nEnvironment=A=1\n"
+		got, err := rewriteUnitExecStart(content, link)
+		if err != nil {
+			t.Fatalf("rewriteUnitExecStart: %v", err)
+		}
+		const want = "[Service]\nExecStart=/opt/peers/peers-relay run\nEnvironment=A=1\n"
+		if got != want {
+			t.Errorf("unit = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("no start line", func(t *testing.T) {
+		if _, err := rewriteUnitExecStart("[Service]\nRestart=always\n", link); err == nil {
+			t.Fatal("rewriteUnitExecStart accepted a unit with no ExecStart line")
+		}
+	})
+}
+
+// TestRewritePlistProgramArguments checks the plist rewrite: a link that is not
+// an absolute path is refused, and so is content with anything but whitespace
+// between the key and the array.
+func TestRewritePlistProgramArguments(t *testing.T) {
+	const content = "<plist><dict>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/old</string>\n\t</array>\n</dict></plist>"
+
+	t.Run("relative link", func(t *testing.T) {
+		_, err := rewritePlistProgramArguments(content, "peers-relay")
+		if err == nil || !strings.Contains(err.Error(), "must be absolute") {
+			t.Fatalf("rewritePlistProgramArguments error = %v, want a relative-path refusal", err)
+		}
+	})
+
+	t.Run("another element before the array", func(t *testing.T) {
+		const withLabel = "<plist><dict>\n\t<key>ProgramArguments</key>\n\t<key>Label</key>\n\t<array>\n\t\t<string>/old</string>\n\t</array>\n</dict></plist>"
+		_, err := rewritePlistProgramArguments(withLabel, "/opt/peers/peers-relay")
+		if err == nil || !strings.Contains(err.Error(), "not followed by an array") {
+			t.Fatalf("rewritePlistProgramArguments error = %v, want a refusal of the gap", err)
+		}
+	})
+
+	t.Run("no ProgramArguments key", func(t *testing.T) {
+		_, err := rewritePlistProgramArguments("<plist><dict></dict></plist>", "/opt/peers/peers-relay")
+		if err == nil || !strings.Contains(err.Error(), "no ProgramArguments key") {
+			t.Fatalf("rewritePlistProgramArguments error = %v, want a missing-key refusal", err)
+		}
+	})
+
+	t.Run("array not closed", func(t *testing.T) {
+		const unclosed = "<plist><dict>\n\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>/old</string>\n</dict></plist>"
+		_, err := rewritePlistProgramArguments(unclosed, "/opt/peers/peers-relay")
+		if err == nil || !strings.Contains(err.Error(), "ProgramArguments array is not closed") {
+			t.Fatalf("rewritePlistProgramArguments error = %v, want an unclosed-array refusal", err)
+		}
+	})
+
+	t.Run("whitespace between key and array is accepted", func(t *testing.T) {
+		got, err := rewritePlistProgramArguments(content, "/opt/peers/peers-relay")
+		if err != nil {
+			t.Fatalf("rewritePlistProgramArguments: %v", err)
+		}
+		if !strings.Contains(got, "<string>/opt/peers/peers-relay</string>\n\t\t<string>run</string>") {
+			t.Errorf("plist = %q, want the link and run as the arguments", got)
+		}
+	})
+}
+
+// TestDefinitionsLoadedAcceptsTheRewrittenRelayStartCommand checks that the
+// loaded check passes on an unconfigured relay rewritten in its start command
+// once systemctl show reports the new ExecStart.
+func TestDefinitionsLoadedAcceptsTheRewrittenRelayStartCommand(t *testing.T) {
+	opts := baseOptions(t)
+	opts.EnsureLinks = nil
+	clientUnderRoot(t, &opts, "/opt/peers/peers")
+	opts.Relay = relayRewriteHooks(opts.Level, opts.Home, opts.GOOS, func(string) (bool, error) { return false, nil }, nil)
+	writeRootedFile(t, opts, "home/alice/.config/systemd/user/peers-relay.service", oldRelayUnit, 0o600)
+
+	var rewriteCmds []string
+	opts.Run = recordCommands(&rewriteCmds)
+	if err := RewriteDefinitions(opts); err != nil {
+		t.Fatalf("RewriteDefinitions: %v", err)
+	}
+
+	opts.Run = func(name string, args ...string) ([]byte, error) {
+		return []byte("ExecStart={ path=/opt/peers/peers-relay ; argv[]=/opt/peers/peers-relay run ; }\nEnvironment=HAND=ADDED\n"), nil
+	}
+	if err := DefinitionsLoaded(opts); err != nil {
+		t.Fatalf("DefinitionsLoaded: %v; want the rewritten relay accepted", err)
 	}
 }
