@@ -3,10 +3,16 @@ package broker
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/runlog"
 )
 
 // blockingListener blocks Accept until Close, so a test can serve a Broker
@@ -255,4 +261,141 @@ func TestRunShutdownDoesNotFlushAudit(t *testing.T) {
 	if got := order.list(); !equalStrings(got, []string{"config.Close"}) {
 		t.Fatalf("shutdown calls = %v, want only config.Close", got)
 	}
+}
+
+// dataDirConfig is a fakeConfig whose Paths reports dataDir as the data
+// directory, so a test can exercise the start-path sweep.
+type dataDirConfig struct {
+	*fakeConfig
+	dataDir string
+}
+
+func (c *dataDirConfig) Paths() config.PathSet {
+	p := c.fakeConfig.Paths()
+	p.DataDir = c.dataDir
+	return p
+}
+
+// staleTempNames are one temporary of each module's pattern the start sweep must
+// remove; keptTempNames are near-misses it must leave alone.
+var (
+	staleTempNames = []string{
+		"directory.json.tmp-0123456789abcdef",
+		".peers.json.tmp-0123456789abcdef",
+		".identity.key-123456",
+		".identity.crt-123456",
+		".name-owners.json.tmp-123456",
+	}
+	keptTempNames = []string{
+		"directory.json.tmp-0123456789abcdeZ",
+		"directory.json.tmp-0123",
+		".peers-config-123456",
+		".peers-install-123456",
+		".session-abc.json",
+		".name-owners.json.tmp-",
+	}
+)
+
+// plantTempFiles writes each name into dir as a regular file.
+func plantTempFiles(t *testing.T, dir string, names []string) {
+	t.Helper()
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatalf("plant %s: %v", name, err)
+		}
+	}
+}
+
+// assertTempFiles checks that exactly the names that should be present are.
+func assertTempFiles(t *testing.T, dir string, names []string, wantPresent bool) {
+	t.Helper()
+	for _, name := range names {
+		_, err := os.Stat(filepath.Join(dir, name))
+		present := err == nil
+		if present == wantPresent {
+			continue
+		}
+		if wantPresent {
+			t.Errorf("%s was removed, want it kept", name)
+		} else {
+			t.Errorf("%s remains, want it removed", name)
+		}
+	}
+}
+
+// captureLogger returns the buffer and the run logger a test reads events from.
+func captureLogger() (*syncBuffer, *slog.Logger) {
+	buf := &syncBuffer{}
+	level := new(slog.LevelVar)
+	return buf, runlog.NewLogger(buf, level)
+}
+
+// TestSweepStaleTempsRemovesPendingTemporaries checks that the start step
+// removes one temporary of each module's pattern and leaves every near-miss.
+func TestSweepStaleTempsRemovesPendingTemporaries(t *testing.T) {
+	dir := t.TempDir()
+	plantTempFiles(t, dir, staleTempNames)
+	plantTempFiles(t, dir, keptTempNames)
+	logs, logger := captureLogger()
+	cfg := &dataDirConfig{fakeConfig: newFakeConfig(t.TempDir()), dataDir: dir}
+	lc := newBrokerLifecycle(cfg, Deps{Logger: logger}, &Assembly{})
+
+	lc.sweepStaleTemps()
+
+	assertTempFiles(t, dir, staleTempNames, false)
+	assertTempFiles(t, dir, keptTempNames, true)
+	if logsHaveEvent(t, logs.String(), EvStaleTempsSweepFailed) {
+		t.Errorf("the sweep logged a failure: %s", logs.String())
+	}
+}
+
+// TestSweepStaleTempsEmptyDataDirDoesNothing checks that an empty data directory
+// calls no module sweep.
+func TestSweepStaleTempsEmptyDataDirDoesNothing(t *testing.T) {
+	var dirs []string
+	cfg := &dataDirConfig{fakeConfig: newFakeConfig(t.TempDir()), dataDir: ""}
+	lc := newBrokerLifecycle(cfg, Deps{Logger: quietLogger()}, &Assembly{})
+	lc.staleTempSweeps = []staleTempSweep{{
+		module: "probe",
+		remove: func(dir string) error {
+			dirs = append(dirs, dir)
+			return nil
+		},
+	}}
+
+	lc.sweepStaleTemps()
+
+	if len(dirs) != 0 {
+		t.Fatalf("the sweep ran on %d directories %v for an empty data directory, want none", len(dirs), dirs)
+	}
+}
+
+// TestSweepStaleTempsFailureIsLogged checks that a sweep that cannot read the
+// data directory logs a Warn for each module and does not stop the start.
+func TestSweepStaleTempsFailureIsLogged(t *testing.T) {
+	dataFile := filepath.Join(t.TempDir(), "data")
+	if err := os.WriteFile(dataFile, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write data file: %v", err)
+	}
+	logs, logger := captureLogger()
+	cfg := &dataDirConfig{fakeConfig: newFakeConfig(t.TempDir()), dataDir: dataFile}
+	lc := newBrokerLifecycle(cfg, Deps{Logger: logger}, &Assembly{})
+
+	lc.sweepStaleTemps()
+
+	if got := countString(logEvents(t, logs.String()), EvStaleTempsSweepFailed); got != 3 {
+		t.Errorf("sweep failure events = %d, want 3 (one per module); log: %s", got, logs.String())
+	}
+}
+
+// logEvents returns the event name of every run-log line in raw.
+func logEvents(t *testing.T, raw string) []string {
+	t.Helper()
+	var events []string
+	for _, rec := range decodeLogLines(t, raw) {
+		if s, ok := rec["event"].(string); ok {
+			events = append(events, s)
+		}
+	}
+	return events
 }

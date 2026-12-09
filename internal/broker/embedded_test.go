@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -780,4 +781,53 @@ func TestEmbeddedUpdateCheckDisabledStopsLookups(t *testing.T) {
 	expectCheck(t, calls, false)
 	clock.Advance(24 * time.Hour)
 	expectCheck(t, calls, false)
+}
+
+// TestEmbeddedSweepsStaleTemporariesWithPersistDir checks that an embedded
+// Broker holding the persistence-directory lock removes the dead process's
+// temporaries before the first assembler runs and leaves every near-miss.
+func TestEmbeddedSweepsStaleTemporariesWithPersistDir(t *testing.T) {
+	persist := newPersistDir(t)
+	plantTempFiles(t, persist, staleTempNames)
+	plantTempFiles(t, persist, keptTempNames)
+	asm := &embeddedAssembler{name: "check", fn: func(context.Context, *Deps, *Assembly) ([]Component, error) {
+		for _, name := range staleTempNames {
+			if _, err := os.Stat(filepath.Join(persist, name)); err == nil {
+				return nil, fmt.Errorf("%s survived the start-path sweep", name)
+			}
+		}
+		return nil, nil
+	}}
+	cfg := &dataDirConfig{fakeConfig: newFakeConfig(t.TempDir()), dataDir: persist}
+
+	e := startEmbeddedForTest(t, cfg, EmbeddedOptions{PersistDir: persist}, asm)
+	conn := waitEmbeddedDial(t, e)
+	_ = conn.Close()
+
+	assertTempFiles(t, persist, keptTempNames, true)
+}
+
+// TestEmbeddedWithoutPersistDirSweepsNothing checks that an embedded Broker
+// without a persistence directory calls no module sweep.
+func TestEmbeddedWithoutPersistDirSweepsNothing(t *testing.T) {
+	var dirs []string
+	cfg := &dataDirConfig{fakeConfig: newFakeConfig(t.TempDir()), dataDir: ""}
+	probe := []staleTempSweep{{
+		module: "probe",
+		remove: func(dir string) error {
+			dirs = append(dirs, dir)
+			return nil
+		},
+	}}
+
+	e := startEmbedded(context.Background(), EmbeddedOptions{}, embeddedSeams{
+		Config: cfg, Assemblers: []Assembler{&embeddedAssembler{}}, StaleTempSweeps: probe,
+	})
+	t.Cleanup(e.Stop)
+	conn := waitEmbeddedDial(t, e)
+	_ = conn.Close()
+
+	if len(dirs) != 0 {
+		t.Fatalf("the embedded Broker ran the sweep on %d directories %v without a persistence directory, want none", len(dirs), dirs)
+	}
 }

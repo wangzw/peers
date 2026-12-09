@@ -65,6 +65,8 @@ type embeddedSeams struct {
 	// Deps are base dependencies; the startup fills in Config, Logger,
 	// Embedded, System, Version, the protocol version and ReadPeerCred.
 	Deps Deps
+	// StaleTempSweeps replaces the lifecycle's module sweeps when set.
+	StaleTempSweeps []staleTempSweep
 }
 
 // embeddedRun is the state a started embedded Broker shuts down.
@@ -213,6 +215,7 @@ func (e *Embedded) startup(ctx, lifeCtx context.Context, o EmbeddedOptions, seam
 	asm := &Assembly{LinkProtocolVersion: o.LinkProtocolVersion}
 	lc := newBrokerLifecycle(cfg, deps, asm)
 	lc.loaded = true
+	lc.staleTempSweeps = seams.StaleTempSweeps
 
 	// The run-log level follows log.level, as it does in Run.
 	if v, err := cfg.Get("log.level"); err == nil && v.Kind == config.KindString {
@@ -240,6 +243,10 @@ func (e *Embedded) startup(ctx, lifeCtx context.Context, o EmbeddedOptions, seam
 	if assemblers == nil {
 		assemblers = DefaultAssemblers()
 	}
+
+	// Only the persistence-directory lock holder reaches here, so it owns any
+	// temporary files an interrupted write of the previous process left behind.
+	lc.sweepStaleTemps()
 
 	if err := ctx.Err(); err != nil {
 		unwind()

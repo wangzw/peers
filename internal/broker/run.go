@@ -303,6 +303,10 @@ func Run(ctx context.Context, opts RunOptions) error {
 			watchSocketPerms(cfg, applySocketPerms, deps.Logger)
 		}
 
+		// Only the account lock holder reaches here, so it owns any temporary
+		// files an interrupted write of the previous process left behind.
+		lc.sweepStaleTemps()
+
 		if step, err := lc.assemble(ctx, assemblersFor(opts, system)); err != nil {
 			return nil, failWith(step, err)
 		}

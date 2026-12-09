@@ -3046,3 +3046,56 @@ func TestNotifyListenBoundReportsToComponents(t *testing.T) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
 }
+
+// TestRunSweepsStaleTemporariesBeforeAssemblers checks that Run, holding the
+// account lock, removes the dead process's temporaries before the first
+// assembler runs and leaves every near-miss.
+func TestRunSweepsStaleTemporariesBeforeAssemblers(t *testing.T) {
+	dataDir := t.TempDir()
+	plantTempFiles(t, dataDir, staleTempNames)
+	plantTempFiles(t, dataDir, keptTempNames)
+	var swept atomic.Bool
+	asm := &fakeAssembler{name: "check", fn: func(context.Context, ConfigSource, *Deps, *Assembly) ([]Component, error) {
+		for _, name := range staleTempNames {
+			if _, err := os.Stat(filepath.Join(dataDir, name)); err == nil {
+				return nil, fmt.Errorf("%s survived the start-path sweep", name)
+			}
+		}
+		swept.Store(true)
+		return nil, nil
+	}}
+	rt := newRunTest(t, func(rt *runTest) {
+		rt.opts.Deps.Config = &dataDirConfig{fakeConfig: rt.cfg, dataDir: dataDir}
+		rt.opts.Assemblers = []Assembler{asm}
+	})
+
+	rt.start()
+	if got := rt.readyLine(); got != "ok\n" {
+		t.Fatalf("readiness line = %q, want ok", got)
+	}
+	if !swept.Load() {
+		t.Fatal("the first assembler did not run")
+	}
+	assertTempFiles(t, dataDir, keptTempNames, true)
+}
+
+// TestRunKeepsTemporariesWithoutTheAccountLock checks that a Run that fails to
+// take the account lock removes nothing.
+func TestRunKeepsTemporariesWithoutTheAccountLock(t *testing.T) {
+	first := newRunTest(t)
+	first.start()
+	if got := first.readyLine(); got != "ok\n" {
+		t.Fatalf("first readiness line = %q", got)
+	}
+
+	dataDir := t.TempDir()
+	plantTempFiles(t, dataDir, staleTempNames)
+	second := newRunTestAt(t, first.dir, func(rt *runTest) {
+		rt.opts.Deps.Config = &dataDirConfig{fakeConfig: rt.cfg, dataDir: dataDir}
+	})
+	second.start()
+	if err := second.waitErr(); !errors.Is(err, ErrAlreadyRunning) {
+		t.Fatalf("second Run error = %v, want ErrAlreadyRunning", err)
+	}
+	assertTempFiles(t, dataDir, staleTempNames, true)
+}

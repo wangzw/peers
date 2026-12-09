@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+
+	"github.com/wangzw/peers/internal/directory"
+	"github.com/wangzw/peers/internal/pairing"
 )
 
 // brokerLifecycle drives one Broker through the assemble, start and shutdown
@@ -24,6 +27,24 @@ type brokerLifecycle struct {
 	loaded     bool // the configuration loaded, so a failure closes it
 	runnerRan  bool // the link runner was asked to listen
 	failed     bool // the startup was already undone
+
+	// staleTempSweeps overrides the module sweeps; nil selects the defaults. A
+	// test sets it to observe that an empty data directory calls none.
+	staleTempSweeps []staleTempSweep
+}
+
+// staleTempSweep is one module's removal of the temporary files an interrupted
+// atomic write leaves in the data directory.
+type staleTempSweep struct {
+	module string
+	remove func(string) error
+}
+
+// staleTempSweeps are the module sweeps a start runs.
+var staleTempSweeps = []staleTempSweep{
+	{"directory", directory.RemoveStaleTemps},
+	{"pairing", pairing.RemoveStaleTemps},
+	{"name-owner", RemoveStaleTemps},
 }
 
 // newBrokerLifecycle returns a lifecycle for a configuration the caller is
@@ -32,6 +53,27 @@ type brokerLifecycle struct {
 // pointer assemble hands them.
 func newBrokerLifecycle(cfg ConfigSource, deps Deps, asm *Assembly) *brokerLifecycle {
 	return &brokerLifecycle{cfg: cfg, deps: deps, asm: asm}
+}
+
+// sweepStaleTemps removes the temporary files an interrupted atomic write left
+// in the data directory. The caller holds the account lock or the
+// persistence-directory lock, so no other Broker owns them. A failure is logged
+// and does not fail the start, and an embedded Broker without a persistence
+// directory sweeps nothing.
+func (l *brokerLifecycle) sweepStaleTemps() {
+	dir := l.cfg.Paths().DataDir
+	if dir == "" {
+		return
+	}
+	sweeps := l.staleTempSweeps
+	if sweeps == nil {
+		sweeps = staleTempSweeps
+	}
+	for _, s := range sweeps {
+		if err := s.remove(dir); err != nil {
+			l.deps.Logger.Warn(EvStaleTempsSweepFailed, "module", s.module, "dir", dir, "error", err)
+		}
+	}
 }
 
 // assemble runs the assemblers in order, checks the system wiring and builds
