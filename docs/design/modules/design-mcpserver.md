@@ -524,5 +524,5 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | One registration per session identity | Not implemented | — |
 | opencode identity and name | Not implemented | — |
 | opencode reachability check | Not implemented | — |
-| opencode synthetic delivery writer | Not implemented | — |
+| opencode synthetic delivery writer | Implemented | `internal/mcpserver/opencodesynthetic.go` `newOpencodeHTTPClient`, `newSyntheticWriter`, `syntheticWriter.Write`, `syntheticID`, `syntheticLabel`, `opencodeUnauthorizedRemedy` |
 | `--agent-type opencode` | Not implemented | — |
