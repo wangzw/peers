@@ -869,6 +869,30 @@ same_directory() {
 	[ "$_same_left" = "$_same_right" ]
 }
 
+# ensure_program_link creates the relative symbolic link $2 -> peers in $1, the
+# way EnsureLinks in the program does: a name that is absent is created, a
+# symbolic link whose target text is already "peers" is left alone, and any
+# other symbolic link is replaced by removing it by name first, so a link that
+# points at a directory is replaced rather than followed. The pre-install check
+# refused everything that is not a symbolic link. ln -sf is never used here
+# because it follows a link to a directory.
+ensure_program_link() {
+	_ensure_program_dir=$1
+	_ensure_program_name=$2
+	_ensure_program_link=$_ensure_program_dir/$_ensure_program_name
+	if [ -L "$_ensure_program_link" ]; then
+		if [ "$(readlink "$_ensure_program_link")" = peers ]; then
+			return 0
+		fi
+		if ! rm -f "$_ensure_program_link"; then
+			fail "cannot replace the $_ensure_program_name link at $_ensure_program_link"
+		fi
+	fi
+	if ! ln -s peers "$_ensure_program_link"; then
+		fail "cannot create the $_ensure_program_name link at $_ensure_program_link"
+	fi
+}
+
 # Without --prefix, an installed service of the level being installed decides
 # the directory: the binary goes where that service runs it, so a reinstall or
 # upgrade keeps the directory an earlier --prefix chose and the reinstalled
@@ -920,6 +944,17 @@ if [ "$system" -eq 1 ]; then
 		fail "cannot resolve the install directory $prefix"
 	fi
 fi
+
+# The install leaves peers-broker and peers-relay beside the binary as symbolic
+# links. A name that holds a regular file or a directory belongs to someone
+# else; refuse it now, before the binary, the other link or the service changes
+# anything.
+for _link_name in peers-broker peers-relay; do
+	_link_path=$prefix/$_link_name
+	if { [ -e "$_link_path" ] || [ -L "$_link_path" ]; } && [ ! -L "$_link_path" ]; then
+		fail "cannot create the $_link_name link: $_link_path exists and is not a symbolic link"
+	fi
+done
 
 # The macOS release binaries are not signed or notarized. A browser download
 # carries the quarantine attribute, and macOS blocks the binary until it is
@@ -981,6 +1016,13 @@ if [ -n "$_previous_version" ]; then
 		*) printf 'Replaced peers %s.\n' "$_previous_version" ;;
 	esac
 fi
+
+# The peers-broker and peers-relay links are created before the service step
+# writes a definition that names the broker link. The version check above must
+# pass first, so a binary that cannot run leaves no new links behind.
+for _link_name in peers-broker peers-relay; do
+	ensure_program_link "$prefix" "$_link_name"
+done
 
 # 3. Install the service. service install is repeatable: an existing service is
 # restarted with the new binary, so the script does not check first. Exit status

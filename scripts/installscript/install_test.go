@@ -42,6 +42,7 @@ type fixture struct {
 
 	agentLog     string
 	pathAgentLog string
+	linksLog     string
 	claudeLog    string
 	claudeState  string
 	xattrLog     string
@@ -67,6 +68,7 @@ func newFixture(t *testing.T) *fixture {
 		systemdDir:   filepath.Join(base, "systemd"),
 		agentLog:     filepath.Join(base, "agent.log"),
 		pathAgentLog: filepath.Join(base, "path-agent.log"),
+		linksLog:     filepath.Join(base, "links.log"),
 		claudeLog:    filepath.Join(base, "claude.log"),
 		claudeState:  filepath.Join(base, "claude-state"),
 		xattrLog:     filepath.Join(base, "xattr.log"),
@@ -136,6 +138,7 @@ func (f *fixture) environ(overrides map[string]string) []string {
 		"FAKE_AGENT_LOG":            f.agentLog,
 		"FAKE_AGENT_VERSION":        "peers test-version",
 		"FAKE_AGENT_SERVICE_EXIT":   "0",
+		"FAKE_LINKS_LOG":            f.linksLog,
 		"FAKE_PATH_AGENT_LOG":       f.pathAgentLog,
 		"FAKE_CLAUDE_LOG":           f.claudeLog,
 		"FAKE_CLAUDE_STATE":         f.claudeState,
@@ -529,6 +532,266 @@ func TestInstallScriptUserInstall(t *testing.T) {
 	if calls := readLines(t, f.pathAgentLog); len(calls) != 0 {
 		t.Errorf("install.sh called peers from PATH: %q", calls)
 	}
+}
+
+// TestInstallScriptCreatesProgramLinks covers the peers-broker and peers-relay
+// links: every install leaves them beside the binary as relative links to
+// "peers", a link whose target is already "peers" is left alone, another
+// symbolic link is replaced, and a name that holds anything else is refused
+// before the install changes anything.
+func TestInstallScriptCreatesProgramLinks(t *testing.T) {
+	checkLinks := func(t *testing.T, prefix string) {
+		t.Helper()
+		for _, name := range []string{"peers-broker", "peers-relay"} {
+			link := filepath.Join(prefix, name)
+			info, err := os.Lstat(link)
+			if err != nil {
+				t.Fatalf("the %s link is missing: %v", name, err)
+			}
+			if info.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("%s is not a symbolic link", link)
+			}
+			target, err := os.Readlink(link)
+			if err != nil {
+				t.Fatalf("reading %s: %v", link, err)
+			}
+			if target != "peers" {
+				t.Errorf("%s points at %q, want the relative target %q", link, target, "peers")
+			}
+		}
+	}
+
+	t.Run("user install with service", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.run(nil)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		checkLinks(t, f.pathUnderHome(t, ".local", "bin"))
+		states := readLines(t, f.linksLog)
+		if len(states) != 1 || states[0] != "present" {
+			t.Errorf("the links seen by the service install = %q, want [present]", states)
+		}
+	})
+
+	t.Run("system install", func(t *testing.T) {
+		f := newFixture(t)
+		prefix := f.systemPrefix(t)
+		_, stderr, code := f.run(f.systemInstallEnv(""), systemInstallArgs(prefix)...)
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		checkLinks(t, prefix)
+		states := readLines(t, f.linksLog)
+		if len(states) != 1 || states[0] != "present" {
+			t.Errorf("the links seen by the service install = %q, want [present]", states)
+		}
+	})
+
+	t.Run("no service", func(t *testing.T) {
+		f := newFixture(t)
+		_, stderr, code := f.run(nil, "--no-service", "--no-mcp")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		checkLinks(t, f.pathUnderHome(t, ".local", "bin"))
+	})
+
+	t.Run("a rerun keeps the links", func(t *testing.T) {
+		f := newFixture(t)
+		if _, stderr, code := f.run(nil, "--no-service", "--no-mcp"); code != 0 {
+			t.Fatalf("first run exit = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		prefix := f.pathUnderHome(t, ".local", "bin")
+		before := map[string]os.FileInfo{}
+		for _, name := range []string{"peers-broker", "peers-relay"} {
+			info, err := os.Lstat(filepath.Join(prefix, name))
+			if err != nil {
+				t.Fatalf("reading the %s link: %v", name, err)
+			}
+			before[name] = info
+		}
+		if _, stderr, code := f.run(nil, "--no-service", "--no-mcp"); code != 0 {
+			t.Fatalf("second run exit = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		for _, name := range []string{"peers-broker", "peers-relay"} {
+			after, err := os.Lstat(filepath.Join(prefix, name))
+			if err != nil {
+				t.Fatalf("reading the %s link after the rerun: %v", name, err)
+			}
+			if !os.SameFile(before[name], after) {
+				t.Errorf("the rerun replaced the %s link although its target was already peers", name)
+			}
+		}
+	})
+
+	t.Run("replaces a symbolic link to a file", func(t *testing.T) {
+		f := newFixture(t)
+		prefix := filepath.Join(f.base, "bin")
+		if err := os.MkdirAll(prefix, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", prefix, err)
+		}
+		victim := filepath.Join(f.base, "link-victim")
+		const victimContent = "the install must not rewrite this file\n"
+		if err := os.WriteFile(victim, []byte(victimContent), 0o644); err != nil {
+			t.Fatalf("writing %s: %v", victim, err)
+		}
+		if err := os.Symlink(victim, filepath.Join(prefix, "peers-broker")); err != nil {
+			t.Fatalf("creating the symbolic link: %v", err)
+		}
+		if _, stderr, code := f.run(nil, "--prefix", prefix, "--no-service", "--no-mcp"); code != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		checkLinks(t, prefix)
+		if got := readFile(t, victim); got != victimContent {
+			t.Errorf("the link target was rewritten: %q", got)
+		}
+	})
+
+	t.Run("replaces a symbolic link to a directory", func(t *testing.T) {
+		f := newFixture(t)
+		prefix := filepath.Join(f.base, "bin")
+		if err := os.MkdirAll(prefix, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", prefix, err)
+		}
+		elsewhere := filepath.Join(f.base, "elsewhere")
+		if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", elsewhere, err)
+		}
+		kept := filepath.Join(elsewhere, "keep")
+		if err := os.WriteFile(kept, []byte("keep\n"), 0o644); err != nil {
+			t.Fatalf("writing %s: %v", kept, err)
+		}
+		if err := os.Symlink(elsewhere, filepath.Join(prefix, "peers-relay")); err != nil {
+			t.Fatalf("creating the symbolic link: %v", err)
+		}
+		if _, stderr, code := f.run(nil, "--prefix", prefix, "--no-service", "--no-mcp"); code != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		checkLinks(t, prefix)
+		entries, err := os.ReadDir(elsewhere)
+		if err != nil {
+			t.Fatalf("reading %s: %v", elsewhere, err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "keep" {
+			t.Errorf("the directory behind the replaced link changed: %v", entries)
+		}
+	})
+
+	t.Run("refuses a regular file at peers-broker", func(t *testing.T) {
+		f := newFixture(t)
+		prefix := filepath.Join(f.base, "bin")
+		if err := os.MkdirAll(prefix, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", prefix, err)
+		}
+		blocker := filepath.Join(prefix, "peers-broker")
+		if err := os.WriteFile(blocker, []byte("not a link\n"), 0o644); err != nil {
+			t.Fatalf("writing %s: %v", blocker, err)
+		}
+		binary := filepath.Join(prefix, "peers")
+		const existing = "#!/bin/sh\nexit 0\n"
+		if err := os.WriteFile(binary, []byte(existing), 0o755); err != nil {
+			t.Fatalf("writing %s: %v", binary, err)
+		}
+		_, stderr, code := f.run(nil, "--prefix", prefix, "--no-service", "--no-mcp")
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
+		}
+		mustContain(t, "stderr", stderr, blocker)
+		if got := readFile(t, binary); got != existing {
+			t.Errorf("the binary at the target path was replaced: %q", got)
+		}
+		if _, err := os.Lstat(filepath.Join(prefix, "peers-relay")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the other link was created: %v", err)
+		}
+		if calls := readLines(t, f.agentLog); len(calls) != 0 {
+			t.Errorf("the binary was run after the refusal: %q", calls)
+		}
+	})
+
+	t.Run("refuses a directory at peers-relay", func(t *testing.T) {
+		f := newFixture(t)
+		prefix := filepath.Join(f.base, "bin")
+		if err := os.MkdirAll(prefix, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", prefix, err)
+		}
+		blocker := filepath.Join(prefix, "peers-relay")
+		if err := os.MkdirAll(blocker, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", blocker, err)
+		}
+		binary := filepath.Join(prefix, "peers")
+		const existing = "#!/bin/sh\nexit 0\n"
+		if err := os.WriteFile(binary, []byte(existing), 0o755); err != nil {
+			t.Fatalf("writing %s: %v", binary, err)
+		}
+		_, stderr, code := f.run(nil, "--prefix", prefix, "--no-service", "--no-mcp")
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
+		}
+		mustContain(t, "stderr", stderr, blocker)
+		if got := readFile(t, binary); got != existing {
+			t.Errorf("the binary at the target path was replaced: %q", got)
+		}
+		if _, err := os.Lstat(filepath.Join(prefix, "peers-broker")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the other link was created: %v", err)
+		}
+		if calls := readLines(t, f.agentLog); len(calls) != 0 {
+			t.Errorf("the binary was run after the refusal: %q", calls)
+		}
+	})
+}
+
+// TestInstallScriptReadsDefinitionNamingBrokerLink checks that a service
+// definition whose first field is D/peers-broker keeps D as the install
+// directory, for a systemd user unit and a launchd agent alike.
+func TestInstallScriptReadsDefinitionNamingBrokerLink(t *testing.T) {
+	t.Run("linux unit", func(t *testing.T) {
+		f := newFixture(t)
+		dir := filepath.Join(f.base, "opt-bin")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", dir, err)
+		}
+		writeServiceDefinition(t, f.userUnitPath(),
+			"[Service]\nExecStart="+filepath.Join(dir, "peers-broker")+" run --allow-degraded\n")
+
+		_, stderr, code := f.run(map[string]string{"FAKE_UNAME": "Linux"}, "--user", "--no-service", "--no-mcp")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "peers")); err != nil {
+			t.Errorf("the binary is not in the definition's directory: %v", err)
+		}
+		mustHaveNoDefinitionWarning(t, stderr)
+	})
+
+	t.Run("darwin plist", func(t *testing.T) {
+		f := newFixture(t)
+		dir := filepath.Join(f.base, "opt-bin")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", dir, err)
+		}
+		plist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>ProgramArguments</key>
+	<array>
+		<string>` + filepath.Join(dir, "peers-broker") + `</string>
+		<string>run</string>
+	</array>
+</dict>
+</plist>
+`
+		writeServiceDefinition(t, f.launchAgentPath(), plist)
+
+		_, stderr, code := f.run(map[string]string{"FAKE_UNAME": "Darwin"}, "--user", "--no-service", "--no-mcp")
+		if code != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "peers")); err != nil {
+			t.Errorf("the binary is not in the definition's directory: %v", err)
+		}
+		mustHaveNoDefinitionWarning(t, stderr)
+	})
 }
 
 func TestInstallScriptUserCompletions(t *testing.T) {
@@ -3986,7 +4249,8 @@ func TestInstallScriptHasNoNetworkOperations(t *testing.T) {
 }
 
 const fakePeers = `#!/bin/sh
-printf '%s\n' "$*" >> "$FAKE_AGENT_LOG"
+_program=${0##*/}
+printf '%s %s\n' "$_program" "$*" >> "$FAKE_AGENT_LOG"
 case $1 in
 --version)
 	printf '%s\n' "$FAKE_AGENT_VERSION"
@@ -4005,6 +4269,14 @@ completion)
 	;;
 service)
 	_exit=${FAKE_AGENT_SERVICE_EXIT:-0}
+	if [ -n "${FAKE_LINKS_LOG:-}" ]; then
+		_link_dir=${0%/*}
+		_link_state=absent
+		if [ -L "$_link_dir/peers-broker" ] && [ -L "$_link_dir/peers-relay" ]; then
+			_link_state=present
+		fi
+		printf '%s\n' "$_link_state" >> "$FAKE_LINKS_LOG"
+	fi
 	if [ "$_exit" = "0" ] || [ "$_exit" = "3" ]; then
 		printf 'peers %s Broker service installed (user level, starts at login)\n' "${FAKE_AGENT_VERSION#peers }"
 		printf '  binary:     %s\n' "${FAKE_AGENT_BINARY:-/usr/local/bin/peers}"
