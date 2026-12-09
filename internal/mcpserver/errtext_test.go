@@ -770,6 +770,35 @@ func TestRPCErrorOpeningPhraseFollowsCode(t *testing.T) {
 	}
 }
 
+// TestOpencodeNotRegisteredTexts checks the opencode agent type's two texts
+// verbatim, and that the reachability text names the start option to drop.
+func TestOpencodeNotRegisteredTexts(t *testing.T) {
+	tests := []struct {
+		name string
+		got  string
+		want string
+	}{
+		{
+			name: "no identity in call",
+			got:  textOpencodeNoCallIdentity,
+			want: "opencode sent no session id with this tool call, so this session cannot register; peers needs opencode 2.5.0 or later",
+		},
+		{
+			name: "session not reachable",
+			got:  textOpencodeNotReachable,
+			want: "this opencode session is served by a private server (started with --standalone, by opencode serve without --service, or through --server), which other agents cannot reach; start opencode without these options to receive messages",
+		},
+	}
+	for _, tt := range tests {
+		if tt.got != tt.want {
+			t.Errorf("%s text = %q, want %q", tt.name, tt.got, tt.want)
+		}
+	}
+	if !strings.Contains(textOpencodeNotReachable, "--standalone") {
+		t.Error("the session not reachable text does not name --standalone")
+	}
+}
+
 // TestCodeName checks every value of the closed error-code set.
 func TestCodeName(t *testing.T) {
 	tests := []struct {

@@ -53,6 +53,11 @@ const (
 	textNeedWrite = "The calling account needs write permission on the Broker's config file."
 
 	textNoDefaultTopic = "this session has no default topic; pass a topic in `name` to choose one"
+
+	// The opencode agent type's two not_registered texts. Neither is given to a
+	// session until the spec's table entry exists.
+	textOpencodeNoCallIdentity = "opencode sent no session id with this tool call, so this session cannot register; peers needs opencode 2.5.0 or later"
+	textOpencodeNotReachable   = "this opencode session is served by a private server (started with --standalone, by opencode serve without --service, or through --server), which other agents cannot reach; start opencode without these options to receive messages"
 )
 
 func openingPhrase(tool string, kind callKind) string {
