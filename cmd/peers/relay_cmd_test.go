@@ -3099,3 +3099,48 @@ func relayRow(out, cell string) string {
 	}
 	return ""
 }
+
+// TestRelayAdminCommandsRejectLevelFlags checks that --system and --user are
+// unknown flags on every relay user and key command, as root and as an ordinary
+// account.
+func TestRelayAdminCommandsRejectLevelFlags(t *testing.T) {
+	commands := []struct {
+		path string
+		args []string
+	}{
+		{"user add", []string{"user", "add", "probe"}},
+		{"user list", []string{"user", "list"}},
+		{"user disable", []string{"user", "disable", "probe"}},
+		{"user enable", []string{"user", "enable", "probe"}},
+		{"user remove", []string{"user", "remove", "probe"}},
+		{"key issue", []string{"key", "issue", "probe"}},
+		{"key list", []string{"key", "list"}},
+		{"key revoke", []string{"key", "revoke", "00000000"}},
+	}
+	for _, euid := range []int{0, 1000} {
+		for _, command := range commands {
+			for _, flag := range []string{"--system", "--user"} {
+				t.Run(fmt.Sprintf("%d/%s/%s", euid, command.path, flag), func(t *testing.T) {
+					called := false
+					a, _, stderr := newRelayTestApp(euid, func(d *deps) {
+						d.relayUsersFile = func(int) (relay.Level, string, error) {
+							called = true
+							return relay.LevelSystem, systemUsersFile, nil
+						}
+					})
+
+					args := append(append([]string{"relay"}, command.args...), flag)
+					if got := a.run(context.Background(), args); got != exitUsage {
+						t.Fatalf("peers %s = %d, want %d (stderr %q)", strings.Join(args, " "), got, exitUsage, stderr.String())
+					}
+					if want := usageDiagnostic("peers relay "+command.path, "unknown flag: "+flag); stderr.String() != want {
+						t.Errorf("stderr = %q, want %q", stderr.String(), want)
+					}
+					if called {
+						t.Errorf("a relay seam ran for a usage error")
+					}
+				})
+			}
+		}
+	}
+}

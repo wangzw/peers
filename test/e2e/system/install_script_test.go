@@ -748,37 +748,6 @@ func TestREQBrokerConfig047_InstallScriptUpgradePrompt(t *testing.T) {
 	})
 }
 
-// TestREQBrokerConfig048_InstallScriptBothFlags checks that --system and --user
-// together are a usage error that changes nothing.
-func TestREQBrokerConfig048_InstallScriptBothFlags(t *testing.T) {
-	if !syscontainer.InContainer() {
-		stageInstallArchive(t)
-		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("2100:2100"))
-		return
-	}
-
-	archive := prepareInstallArchive(t)
-
-	t.Run("REQ-broker-config-048 both flags are a usage error", func(t *testing.T) {
-		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive,
-			"sh", "./install.sh", "--system", "--user")
-		if res.ExitCode != 2 {
-			t.Fatalf("--system --user: exit %d, want 2\nstdout:\n%s\nstderr:\n%s",
-				res.ExitCode, res.Stdout, res.Stderr)
-		}
-		if !strings.Contains(res.Stdout+res.Stderr, "--system and --user cannot be used together") {
-			t.Errorf("the usage error does not name the conflict:\n%s", res.Stdout+res.Stderr)
-		}
-		// The run account cannot reach the root-owned system binary, so the
-		// observable consequence is that the user-level targets stay uncreated.
-		for _, path := range []string{installUserPrefix, installUserUnitPath} {
-			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("the usage error left %s behind: %v", path, err)
-			}
-		}
-	})
-}
-
 // TestREQBrokerConfig048_InstallScriptUserFlag checks that --user skips the level
 // question and installs for the account.
 func TestREQBrokerConfig048_InstallScriptUserFlag(t *testing.T) {

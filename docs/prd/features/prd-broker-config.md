@@ -433,7 +433,7 @@ An installation with `--user` MUST complete a user installation without asking; 
 
 - **Acceptance**: Run `curl ... | sh -s -- --user` as an ordinary account; the level prompt does not appear, and afterward the user Broker is running; run `curl ... | sh -s -- --system` as an ordinary account; the level prompt does not appear, and the script completes the system installation through sudo; with both flags together it exits with a usage error and the host has no change; run as root with `--user` and it is refused, prompting to drop `--user`.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/install_script_test.go` `TestREQBrokerConfig048_InstallScriptBothFlags`, `TestREQBrokerConfig048_InstallScriptUserFlag`, `TestREQBrokerConfig048_InstallScriptSystemFlag`
+- **E2E test**: `test/e2e/system/install_script_test.go` `TestREQBrokerConfig048_InstallScriptUserFlag`, `TestREQBrokerConfig048_InstallScriptSystemFlag`; both flags together by `scripts/installscript/install_test.go` `TestInstallScriptBothLevelsIsAUsageError`
 
 ### REQ-broker-config-130
 
@@ -897,7 +897,7 @@ Reading configuration, through a tool or in the terminal, MUST state of each rel
 
 - **Acceptance**: Run every `peers service` subcommand, `peers service run` with and without the parameter that selects the relay service included, and every subcommand of `peers` that its help does not list, with `--system` and again with `--user`: each fails with a usage error, and no service, configuration or offline state changes. The help of `peers` and of each of its subcommands lists no parameter that selects a level. The parameter that selects the relay service and the install script's own `--system` option are not affected.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-097` (every visible `peers service` subcommand, the hidden `mcp` subtest, and the hidden `internal`, `internal post-update`, `internal access-check`, `internal write-config`, `help`, `__complete` and `__completeNoDesc` subcommands with each level flag), `cmd/peers/cli_test.go` `TestNoCommandHasALevelFlag` (no command in the tree defines `--system` or `--user`); `test/e2e/system/relay_service_admin_test.go` `TestRelayLevelFlagsRefused/REQ-broker-config-097` (the relay half)
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-097` (every visible `peers service` subcommand, the hidden `mcp` subtest, and the hidden `internal`, `internal post-update`, `internal access-check`, `internal write-config`, `help`, `__complete` and `__completeNoDesc` subcommands with each level flag), `cmd/peers/cli_test.go` `TestNoCommandHasALevelFlag` (no command in the tree defines `--system` or `--user`); the relay half is covered by unit tests: `cmd/peers/service_cmd_test.go` `TestServiceRelayRejectsLevelFlags` (service install, remove, start, stop and restart with `--relay`), `cmd/peers/termcmd_cmd_test.go` `TestServiceCommandsRejectLevelFlags` (service status, audit, online and offline), `cmd/peers/relay_cmd_test.go` `TestRelayAdminCommandsRejectLevelFlags` (the relay user and key commands, as root and as an ordinary account), `cmd/peers/app_test.go` `TestServiceHelpListsNoLevelFlags` (no `service` command's help lists either flag) and `cmd/peers/broker_cmd_test.go` `TestBrokerRejectsLevelFlags`
 
 ### REQ-broker-config-098
 
@@ -1145,7 +1145,7 @@ Before `peers uninstall` run by an account other than root removes that account'
 
 - **Acceptance**: Account U has a user-level installation and the chat session `alice`. U runs `peers uninstall --purge` on a terminal: before anything is removed, the command asks a confirmation that names chat sessions and their message records, and answering no removes nothing. U runs `peers uninstall` on a terminal: the data prompt names chat sessions and their message records.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/system/uninstall_chat_test.go` `TestUninstallREQBrokerConfig126` (the refused purge case and the data-prompt case)
+- **E2E test**: `cmd/peers/uninstall_cmd_test.go` `TestUninstallAccountPurgeConfirmation/any other answer removes nothing` (the refused purge case) and `TestUninstallAccountPurgeConfirmation/the data question names the chat sessions` (the data-prompt case)
 
 ### REQ-broker-config-127
 

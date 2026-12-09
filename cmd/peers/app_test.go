@@ -889,3 +889,26 @@ func TestAdminCommandsRegistered(t *testing.T) {
 		}
 	}
 }
+
+// TestServiceHelpListsNoLevelFlags checks that the help of service and of each
+// of its ten subcommands lists neither removed level flag.
+func TestServiceHelpListsNoLevelFlags(t *testing.T) {
+	paths := [][]string{{"service"}}
+	for _, sub := range []string{"run", "install", "remove", "start", "stop", "restart", "status", "audit", "online", "offline"} {
+		paths = append(paths, []string{"service", sub})
+	}
+	for _, path := range paths {
+		t.Run(strings.Join(path, " "), func(t *testing.T) {
+			a, stdout, _, _ := newDispatchApp("dev")
+			args := append(append([]string{}, path...), "--help")
+			if got := a.run(context.Background(), args); got != exitOK {
+				t.Fatalf("run(%q) = %d, want %d", args, got, exitOK)
+			}
+			for _, flag := range []string{"--system", "--user"} {
+				if strings.Contains(stdout.String(), flag) {
+					t.Errorf("help of peers %s lists %s:\n%s", strings.Join(path, " "), flag, stdout.String())
+				}
+			}
+		})
+	}
+}

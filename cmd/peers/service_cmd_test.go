@@ -1737,3 +1737,42 @@ func TestServiceControlRelayNotInstalled(t *testing.T) {
 		})
 	}
 }
+
+// TestServiceRelayRejectsLevelFlags checks that --system and --user are unknown
+// flags on the relay-serving service commands.
+func TestServiceRelayRejectsLevelFlags(t *testing.T) {
+	for _, command := range []string{"install", "remove", "start", "stop", "restart"} {
+		for _, flag := range []string{"--system", "--user"} {
+			t.Run(command+"/"+flag, func(t *testing.T) {
+				called := false
+				record := func(service.Options) (service.Result, error) {
+					called = true
+					return service.Result{}, nil
+				}
+				setServiceSeams(t,
+					func(service.Level) (service.Options, error) { called = true; return service.Options{}, nil },
+					record,
+					record,
+				)
+				setControlSeams(t, controlSeams{
+					options: func(service.Level) (service.Options, error) { called = true; return service.Options{}, nil },
+					start:   record,
+					stop:    record,
+					restart: record,
+				})
+
+				a, _, stderr, _ := newDispatchApp("dev")
+				args := []string{"service", command, "--relay", flag}
+				if got := a.run(context.Background(), args); got != exitUsage {
+					t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitUsage, stderr.String())
+				}
+				if want := usageDiagnostic("peers service "+command, "unknown flag: "+flag); stderr.String() != want {
+					t.Errorf("stderr = %q, want %q", stderr.String(), want)
+				}
+				if called {
+					t.Errorf("a service seam ran for a usage error")
+				}
+			})
+		}
+	}
+}

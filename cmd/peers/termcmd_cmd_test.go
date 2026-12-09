@@ -960,18 +960,31 @@ func TestLevelCommandsUseTheAccountSelector(t *testing.T) {
 }
 
 // TestServiceCommandsRejectLevelFlags checks that --system and --user are
-// unknown flags on every Broker-facing service command.
+// unknown flags on every Broker-facing service command. status is the one of
+// these that takes --relay, so it is checked with the flag too; audit, online
+// and offline define no --relay.
 func TestServiceCommandsRejectLevelFlags(t *testing.T) {
-	for _, name := range []string{"status", "audit", "online", "offline"} {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"status", []string{"status"}},
+		{"status --relay", []string{"status", "--relay"}},
+		{"audit", []string{"audit"}},
+		{"online", []string{"online"}},
+		{"offline", []string{"offline"}},
+	}
+	for _, tc := range cases {
 		for _, flag := range []string{"--system", "--user"} {
-			t.Run(name+"/"+flag, func(t *testing.T) {
+			t.Run(tc.name+"/"+flag, func(t *testing.T) {
 				stub := &termcmdStub{}
 				a, _, stderr := newTermcmdApp(stub)
 
-				if got := runService(a, name, flag); got != exitUsage {
-					t.Fatalf("service %s %s returned %d, want %d", name, flag, got, exitUsage)
+				args := append(append([]string{}, tc.args...), flag)
+				if got := runService(a, args...); got != exitUsage {
+					t.Fatalf("service %s returned %d, want %d", strings.Join(args, " "), got, exitUsage)
 				}
-				if want := usageDiagnostic("peers service "+name, "unknown flag: "+flag); stderr.String() != want {
+				if want := usageDiagnostic("peers service "+tc.args[0], "unknown flag: "+flag); stderr.String() != want {
 					t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 				}
 				if stub.statusCalls != 0 || stub.auditCalls != 0 || len(stub.setOnlineCalls) != 0 {

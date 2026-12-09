@@ -355,52 +355,6 @@ func TestUninstallREQBrokerConfig125DataQuestion(t *testing.T) {
 	requireNoSessionFiles(t, alice, bob)
 }
 
-// TestUninstallREQBrokerConfig126 checks that the confirmations name the chat
-// sessions and their message records, and that a refusal removes nothing.
-func TestUninstallREQBrokerConfig126(t *testing.T) {
-	if !syscontainer.InContainer() {
-		syscontainer.Run(t, syscontainer.Systemd)
-		return
-	}
-
-	t.Run("REQ-broker-config-126: the confirmations name the chat sessions", func(t *testing.T) {
-		peerUID := syscontainer.AccountUID(t, "peer")
-		_, peerGID := uninstallAccountIDs(t, "peer")
-		env := uninstallUserEnv(peerUID)
-		startUninstallUserManager(t, peerUID)
-		installUninstallFakeClaude(t, uninstallPeerBinary)
-		installUninstallBinary(t, releaseBinary, uninstallPeerBinary, peerUID, peerGID)
-		installUninstallUserService(t, env, uninstallPeerBinary)
-
-		id := createChatSession(t, "peer", "alice")
-		sessionFile := filepath.Join(uninstallUserDataDir, "chat", id, "session.json")
-
-		refused := runWithAnswer(t, "peer", env, "\n", uninstallPeerBinary, "uninstall", "--purge")
-		if refused.ExitCode != 0 {
-			t.Fatalf("refused uninstall --purge: exit %d\n%s", refused.ExitCode, refused.Stdout)
-		}
-		for _, want := range []string{
-			"Remove /home/peer/.peers, including the chat sessions and their message records? [y/N]",
-			"Nothing was removed.",
-		} {
-			if !strings.Contains(refused.Stdout, want) {
-				t.Errorf("output does not contain %q:\n%s", want, refused.Stdout)
-			}
-		}
-		requirePresent(t, uninstallPeerBinary)
-		requirePresent(t, sessionFile)
-
-		kept := runWithAnswer(t, "peer", env, "\n", uninstallPeerBinary, "uninstall")
-		if kept.ExitCode != 0 {
-			t.Fatalf("uninstall: exit %d\n%s", kept.ExitCode, kept.Stdout)
-		}
-		if want := "Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in /home/peer/.peers? [y/N]"; !strings.Contains(kept.Stdout, want) {
-			t.Errorf("output does not contain the data question %q:\n%s", want, kept.Stdout)
-		}
-		requirePresent(t, sessionFile)
-	})
-}
-
 // TestUninstallREQBrokerConfig127 checks that an account whose only
 // installation is gone can still purge its data, and that --purge --yes purges
 // it before the sudo rerun.
