@@ -55,6 +55,59 @@ relays:
 
 `<name>` 是本地标签，显示在 `peers service status` 的 Relays 表和 `list_brokers` 里。`address` 是中继的主机名，中继不在 443 端口监听时再加上 `:<port>`。`api_key` 是中继管理员交给用户的中继 API 密钥；没有任何命令或工具会显示它，设置或替换它无需重启即可生效。证书由公共证书颁发机构签发的中继，`trust_self_signed` 保持 `false`，Broker 会按中继的主机验证证书。只有确知某个中继出示自签名证书，比如你自己运行的中继，才把它设为 `true`：Broker 此后接受写明中继主机、且在有效期内的自签名证书，并且不记住关于它的任何信息。`peers config set` 和工具都不能修改这个键。条目里遗留的 `fingerprint` 键已不再使用，会被忽略；Broker 会在运行日志里给出警告，`peers service status` 也会一直列出这个键，直到你把它删掉。`register: true` 让 Broker 在中继上保持一个中继注册（relay registration），并在那里发布本 Broker 的中继地址（relay address）；`register: false` 仍允许本 Broker 通过该中继拨号，但不注册，也不发布中继地址。最多四个条目可以设为 `register: true`。每个键及其默认值见[配置键]({{< relref "/docs/reference/configuration" >}})。配置文件里遗留的 `relays` 段不会被读取：Broker 会忽略它，并在运行日志和 `peers service status` 里给出警告，所以要把条目搬进 `relays.yaml`，再从配置文件里删掉这个段。
 
+## 经 HTTP 代理访问中继
+
+Broker 与中继之间的每条连接都经环境变量指定的 HTTP 代理，以 HTTP `CONNECT` 隧道的形式建立。用 `HTTPS_PROXY` 指定，未设置时用 `https_proxy`；不使用 `HTTP_PROXY`，因为到中继的连接一律是 HTTPS。`NO_PROXY`（或 `no_proxy`）列出直连的主机、域名后缀、`host:port` 与 CIDR 网段，写 `*` 时全部直连；回环地址的中继和 `localhost` 一律直连，由 Go 的代理规则决定。代理 URL 的 scheme 为 `http` 或 `https`，用户名和密码可以写在 URL 里，以 `Proxy-Authorization: Basic` 发送；不支持 SOCKS 代理，取值无法解析，或 scheme 不是这两种（含裸写 `http://`、`https://`）时，每次中继拨号都失败，给出一句点名变量、不含其取值的说明。这些变量在 Broker 启动时读取一次，改动要重启才生效。
+
+到中继的 TLS 在隧道内端到端运行，Broker 对中继证书的检查与直连时相同，所以拦截 TLS 的代理会通不过这项检查。代理能看到中继的主机与端口、每条连接建立的时间与承载的字节数，以及 `CONNECT` 请求里的凭据；它看不到中继 TLS 之内，所以不知道中继 API 密钥、链路及其内容。
+
+代理步骤失败时，它成为该中继的 detail：`peers service status` 的中继状态、`list_brokers` 的 `relays` 项，以及经该中继失败的一次配对，都带着它。状态与列表里的 detail 写作 `relay unreachable: <sentence>`，配对失败的原因写作 `relay unreachable: relay <name> (<host:port>): <sentence>`，其中 `<sentence>` 是 `the proxy at <proxy host:port> could not be reached: <cause>`、`the proxy at <proxy host:port> refused the tunnel with status <code>`、`the proxy at <proxy host:port> requires authentication`、`<variable> holds a proxy URL with unsupported scheme <scheme>; only http and https are supported`、`the proxy named by <variable> could not be parsed` 或 `the proxy at <proxy host:port> could not be verified: <cause>` 之一。这句话不含代理凭据，也不含代理自己的文字。共用一个代理的每个 Broker 都从该代理的地址连接，因此它们共享中继的按来源限制，其中包括 `relay.max_unauthenticated_per_source`。对每个经代理到达的中继，`peers service status` 在 Relays 表下方、提示行之前输出 `relay <name>: reached through proxy <host:port>`。Broker 启动时，或条目改动为某个中继选定了代理时，运行日志写一行 `relay_proxy_reached`：它带中继名与代理的主机和端口，message 为 `relay <name>: reached through proxy <host:port>`，不含任何凭据。
+
+为服务设置这些变量要放在服务会保留它们的地方，重启服务后生效。在 Linux 上，加一个 systemd drop-in，`peers service install` 与 `peers update` 都不会改动它：
+
+```sh
+systemctl --user edit peers
+```
+
+系统级 Broker 用 `sudo systemctl edit peers`。在 drop-in 里写：
+
+```ini
+[Service]
+Environment=HTTPS_PROXY=http://proxy.example:3128 NO_PROXY=localhost,127.0.0.1,.internal
+```
+
+然后运行 `peers service restart`。写进生成的 unit 文件本身的 `Environment=` 行，重装或更新不会保留，所以要用 drop-in。
+
+unit 的环境对每个本机账户可读：无论 unit 文件本身的权限如何，`systemctl show` 都会打印它的 `Environment=` 设置，所以 drop-in 并不能让取值保密。因此带用户名和密码的代理 URL 应放在只有服务账户可读的单独文件里，由 `EnvironmentFile=` 指定。系统级下，root 创建 `/etc/peers/proxy.env`，权限 0600，drop-in 指定它：
+
+```ini
+[Service]
+EnvironmentFile=/etc/peers/proxy.env
+```
+
+该文件每行一个变量：
+
+```sh
+HTTPS_PROXY=http://user:password@proxy.example:3128
+NO_PROXY=localhost,127.0.0.1,.internal
+```
+
+用户级下，该文件属于该账户，权限 0600。
+
+在 macOS 上，往 `peers service install` 写出的 plist 里加一个 `EnvironmentVariables` 字典，用户级 Broker 的 plist 是 `~/Library/LaunchAgents/io.github.wangzw.peers.plist`，`peers service install` 与 `peers update` 会保留其中的条目：
+
+```xml
+<key>EnvironmentVariables</key>
+<dict>
+	<key>HTTPS_PROXY</key>
+	<string>http://proxy.example:3128</string>
+	<key>NO_PROXY</key>
+	<string>localhost,127.0.0.1,.internal</string>
+</dict>
+```
+
+然后运行 `peers service restart`。前台运行的 `peers service run` 使用启动它的 shell 的环境变量。嵌入式 Broker 使用其 MCP server 进程的代理变量；[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}})说明在哪里设置。
+
 ## 嵌入式 Broker
 
 嵌入式 Broker 不读部署级别的配置文件。它的中继条目来自会话 MCP 服务配置里的 `--relay` 选项；有持久化目录且没有 `--relay` 选项时，条目连同密钥都来自该目录里的 `P/relays.yaml`。带 `--relay` 选项时，每个条目的中继 API 密钥来自环境变量 `PEERS_RELAY_API_KEY_<NAME>`，其中 `<NAME>` 是条目名转为大写并把 `-` 换成 `_` 之后的写法：

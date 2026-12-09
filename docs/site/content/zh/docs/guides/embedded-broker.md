@@ -55,6 +55,8 @@ Claude Code 依据会话的 MCP 服务配置启动 `peers mcp`。`--embedded-bro
 
 中继 API 密钥绝不出现在命令行上，因为主机上每个账户都能在进程列表里看到命令行；报错也绝不引用密钥或中继规格里的任何值。
 
+嵌入式 Broker 与其他 Broker 一样，经其 MCP server 进程指定的 HTTP 代理到达中继：在 MCP 配置里 server 的 `env` 中，或在启动 Claude Code 的环境里，设置 `HTTPS_PROXY`（或 `https_proxy`）与 `NO_PROXY`（或 `no_proxy`）。它在启动时读取一次，改动要重启会话才生效。[经中继连接两台主机]({{< relref "pair-through-relay.md" >}})说明这些变量及其选择规则。
+
 ## 配对
 
 嵌入式 Broker 用 `connect_broker` 向直接地址或中继地址发起配对，并始终是这条链路的拨号方。它只经中继注册接受配对，因此在没有中继注册时 `create_pairing_key` 会失败；报错让用户经 peers 之外的途径向对方主机的用户取得密钥，再用 `connect_broker` 发起配对，并说明要让对方 Broker 到达本会话，就要让会话带一个设为 register 的中继启动。报错原文见 [MCP 工具]({{< relref "/docs/reference/mcp-tools" >}}#嵌入式-broker)。

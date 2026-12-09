@@ -55,6 +55,8 @@ The key for the entry `<name>` is read only from the environment variable `PEERS
 
 A relay API key never appears on the command line, which every account on the host can read in the process list, and an error never quotes a key or a value of a relay spec.
 
+The embedded Broker reaches its relays through the HTTP proxy its MCP server process names, like any other Broker: set `HTTPS_PROXY` (or `https_proxy`) and `NO_PROXY` (or `no_proxy`) in the server's `env` in the MCP configuration, or in the environment Claude Code starts with. It reads them once at start, so a change needs a session restart. [Pair two hosts through a relay]({{< relref "pair-through-relay.md" >}}) covers the variables and their selection.
+
 ## Pairing
 
 An embedded Broker initiates pairing with `connect_broker` at a direct address or a relay address, and stays the dialer of the link. It accepts pairing only through a relay registration, so `create_pairing_key` fails while it holds none; the error tells the user to get a key from the other host's user through a channel outside peers and then connect with `connect_broker`, and to start the session with a relay set to register if the other Broker is to reach it. [MCP tools]({{< relref "/docs/reference/mcp-tools" >}}#embedded-broker) gives the text.
