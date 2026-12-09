@@ -24,7 +24,9 @@ Piping the script to a shell requires the same trust as downloading the archive 
 
 ### Install from the archive
 
-Extract the archive and run the install script from the extracted directory. The script installs the binary, installs the Broker as a service and starts it, registers the MCP server with Claude Code for your account, and installs shell completions; a system install also installs the man pages. If a completion or man page cannot be written, the script prints a warning and continues. The fish completion is installed only when fish is installed. On a Linux host without a service manager, such as a container or a WSL system without systemd, the script installs no Broker service and starts nothing in the background: it still generates the configuration file, prints why and the command that starts the Broker, and you run that command and leave it running.
+Extract the archive and run the install script from the extracted directory. The script installs the binary and the two links `peers-broker` and `peers-relay` beside it, installs the Broker as a service and starts it, registers the MCP server with Claude Code for your account, and installs shell completions for the three names; a system install also installs the man pages. If a completion or man page cannot be written, the script prints a warning and continues. The fish completion is installed only when fish is installed. On a Linux host without a service manager, such as a container or a WSL system without systemd, the script installs no Broker service and starts nothing in the background: it still generates the configuration file, prints why and the command that starts the Broker, and you run that command and leave it running.
+
+The Broker is administered with `peers-broker` and a relay with `peers-relay`.
 
 Run it without a level option and it asks whether to install for every account on the host or for your account only. Pass `--system` or `--user` to skip the question. Run the system install from the account whose Claude Code sessions will use the Broker; the script reruns itself through sudo:
 

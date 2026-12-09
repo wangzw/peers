@@ -33,7 +33,7 @@ body:
     id: actual
     attributes:
       label: Actual behavior
-      description: Include the exact error text or the output of `peers service status`.
+      description: Include the exact error text or the output of `peers-broker status`.
     validations:
       required: true
   - type: input
@@ -52,7 +52,7 @@ body:
       options:
         - User installation (one account)
         - System installation (every account on the host)
-        - Broker started by hand with `peers service run`
+        - Broker started by hand with `peers-broker run`
         - Not sure
     validations:
       required: true
@@ -86,7 +86,7 @@ body:
     attributes:
       label: Relevant logs
       description: |
-        The Broker's run log and, if relevant, the audit log (`peers service audit`). The run log is in the systemd journal on Linux (`journalctl --user -u peers.service`, or `journalctl -u peers.service` for the system service) and in `~/Library/Logs/peers/broker.log` (`/var/log/peers/broker.log` for the system service) on macOS; a Broker run in a terminal logs to that terminal. See "Files and paths" in the documentation.
+        The Broker's run log and, if relevant, the audit log (`peers-broker audit`). The run log is in the systemd journal on Linux (`journalctl --user -u peers.service`, or `journalctl -u peers.service` for the system service) and in `~/Library/Logs/peers/broker.log` (`/var/log/peers/broker.log` for the system service) on macOS; a Broker run in a terminal logs to that terminal. See "Files and paths" in the documentation.
         **Before pasting, remove pairing keys, host names, addresses and anything else you do not want public.**
       render: shell
     validations:
