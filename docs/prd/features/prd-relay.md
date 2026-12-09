@@ -901,96 +901,96 @@ A valid `peers-relay config set` MUST replace the relay's configuration file ato
 Every connection a Broker makes to a relay MUST go through the HTTP proxy the environment names for that relay, whether it is a control request, a registration stream or a data connection. The proxy for a relay MUST be the one `HTTPS_PROXY` or `https_proxy` names for `https://<relay host:port>`, and `NO_PROXY` or `no_proxy` MUST bypass it, as Go's proxy-selection rules decide the match ([REF-httpproxy](../../references.md)).
 
 - **Acceptance**: With `HTTPS_PROXY` naming a user-space CONNECT proxy, the proxy sees the control requests, the registration stream and the data connections of one relayed link and no other connection of the Broker. With `NO_PROXY` naming the relay's host, the proxy sees none.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` covers the control requests, registration stream and data connections of a relayed link through the proxy, that the proxy sees no other connection, and the `NO_PROXY` bypass; the selection rules are also covered by `TestProxySelection` and `TestProxyTunnelsRelayConnections` in `internal/relayclient/proxy_test.go`
 
 ### REQ-relay-119
 
 `HTTP_PROXY` MUST NOT select the proxy for a relay.
 
 - **Acceptance**: With only `HTTP_PROXY` set to a user-space CONNECT proxy and `HTTPS_PROXY` unset, the proxy sees none of the Broker's relay connections, and every relay connection is direct.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: Covered by the unit test `TestProxySelection` in `internal/relayclient/proxy_test.go`
 
 ### REQ-relay-120
 
 A relay whose host is a loopback address or `localhost` MUST be reached directly, whatever the proxy variables name.
 
 - **Acceptance**: With `HTTPS_PROXY` naming a user-space CONNECT proxy and the relay entry naming `127.0.0.1:<port>`, and separately `localhost:<port>`, the proxy sees no connection and the relay is reached directly.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: Covered by the unit tests `TestProxySelection` and `TestStatusProxyEmptyWhenDirect` in `internal/relayclient/proxy_test.go`
 
 ### REQ-relay-121
 
 The Broker MUST read the proxy environment once when the process starts, so a changed proxy variable takes effect only after a restart.
 
 - **Acceptance**: Changing `HTTPS_PROXY` while the Broker runs changes nothing until it restarts, after which its connections go through the new proxy.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: Covered by the unit test `TestProxyEnvironmentReadOnce` in `internal/relayclient/proxy_test.go` for reading the variables once, and by the "407 authentication required" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` for the restart that picks up the changed URL
 
 ### REQ-relay-122
 
 Every dial that is not a connection to a relay MUST stay direct, a direct link between Brokers and a pairing dial to a direct address alike.
 
 - **Acceptance**: With `HTTPS_PROXY` naming a user-space CONNECT proxy, a direct link between two Brokers and a pairing dial to a Broker's direct address reach the peer without the proxy, which sees no connection.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` ("direct dials stay direct") pairs two Brokers directly with the proxy named and checks that it sees no connection
 
 ### REQ-relay-123
 
 To reach a relay through a proxy, the Broker MUST open an HTTP `CONNECT <relay host:port>` tunnel ([REF-rfc9110-connect](../../references.md)) through which TLS to the relay runs end to end, when the proxy URL's scheme is `http` or `https`.
 
 - **Acceptance**: A user-space CONNECT proxy sees one `CONNECT <relay host:port>` for a relay connection and then the TLS handshake to the relay, which completes inside the tunnel. A proxy URL with the `https` scheme works.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy`; the tunnel itself is also covered by `TestProxyTunnelFailures`, `TestProxyBytesAfterAnswer` and `TestTLSToTheProxy` in `internal/relayclient/proxy_test.go`
 
 ### REQ-relay-124
 
 TLS to an `https` proxy MUST be verified against the client's root certificate set, the system roots in production.
 
 - **Acceptance**: A proxy URL with the `https` scheme whose certificate the client does not trust fails the relay connection; with the test authority added to the roots the connection completes.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: Covered by the unit test `TestTLSToTheProxy` in `internal/relayclient/proxy_test.go`
 
 ### REQ-relay-125
 
 A user and password in the proxy URL MUST be sent as `Proxy-Authorization: Basic`.
 
 - **Acceptance**: A proxy that requires credentials accepts a proxy URL carrying the matching user and password, and the request it receives carries `Proxy-Authorization: Basic`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: Covered by the "407 authentication required" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy`, which registers once the matching password is used, and by the unit test `TestProxyTunnelFailures` in `internal/relayclient/proxy_test.go`
 
 ### REQ-relay-126
 
 The Broker's check of the relay's certificate inside the tunnel MUST be exactly that of a direct connection (`REQ-relay-006`, `REQ-relay-078`), so the relay API key and relay tokens MUST NOT be sent over a connection whose relay certificate fails it, and a proxy that intercepts TLS MUST fail that check.
 
 - **Acceptance**: A CONNECT proxy that presents its own certificate in place of the relay's gives "relay certificate could not be verified", and the proxy sees no request carrying the relay API key.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` ("certificate inside the tunnel"); the same check is covered by the unit test `TestProxyCertificateCheckInsideTunnel` in `internal/relayclient/proxy_test.go`
 
 ### REQ-relay-127
 
-A proxy URL with a scheme other than `http` or `https` MUST make every relay dial fail, with a detail naming the environment variable that carried it.
+A proxy value whose URL cannot be parsed, or whose scheme is other than `http` or `https`, a bare `http://` or `https://` included, MUST make every relay dial fail, with a detail naming the environment variable that carried it.
 
-- **Acceptance**: A proxy URL with the `socks5` scheme makes a relay dial fail with a detail naming the environment variable that carried it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Acceptance**: A proxy value with the `socks5` scheme, one that cannot be parsed, and a bare `http://` or `https://` each make a relay dial fail with a detail naming the environment variable that carried it. Each sentence is asserted whole.
+- **Status**: Implemented
+- **E2E test**: Covered by the unit tests `TestProxyUnusableValue` and `TestUnusableProxyVariableFailsEveryDial` in `internal/relayclient/proxy_test.go`, which assert each fixed sentence whole for an unsupported scheme and for a value that cannot be parsed, a bare `http://` or `https://` included
 
 ### REQ-relay-128
 
 A failed proxy step of a relay connection MUST be reported as the relay being unreachable, with a detail that states which step failed: the proxy could not be reached, the proxy refused the `CONNECT` with its status code, the proxy requires authentication, answering 407, TLS to an `https` proxy failed verification, or the proxy URL's scheme is unsupported. The detail MUST appear wherever that relay's failure appears: in the relay state detail of `peers service status`, in the `relays` item of `list_brokers`, and in the reason of a failed pairing (`REQ-relay-016`).
 
 - **Acceptance**: Build one case for each detail: an unreachable proxy, a `CONNECT` refused with a status code, a 407 answer, a proxy TLS verification failure and an unsupported scheme. Each appears in the relay state detail of `peers service status`, in the `relays` item of `list_brokers` and in the reason a pairing through the relay fails.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: The "407 authentication required" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` checks the detail in `peers service status` and in the `relays` item of `list_brokers`, and its "pairing failure carries the proxy reason" case checks that the reason of a pairing through the relay carries the proxy sentence; each fixed sentence is covered by `TestProxyTunnelFailures`, `TestTLSToTheProxy`, `TestProxyUnusableValue`, `TestProxyErrorTexts` and `TestUnusableProxyVariableFailsEveryDial` in `internal/relayclient/proxy_test.go`
 
 ### REQ-relay-129
 
 For a relay reached through a proxy, `peers service status` MUST write one line `relay <name>: reached through proxy <host:port>` below the Relays table, naming the proxy's host and port.
 
 - **Acceptance**: With `HTTPS_PROXY` naming a proxy, `peers service status` writes `relay <name>: reached through proxy <host:port>` for each relay reached through it, in table order.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: The "registration, relayed link and messages" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` checks the line; the position and order are covered by `TestWriteStatusRelays` in `internal/mcpserver/termcmd/format_test.go`
 
 ### REQ-relay-130
 
@@ -1005,16 +1005,16 @@ With `--json`, each item of `relays` in the `peers service status` document MUST
 No output MUST name the proxy's user or password: not `peers service status`, its `--json` document, the `relays` item of `list_brokers`, a pairing failure, or the run log.
 
 - **Acceptance**: The proxy's password occurs in no standard output, tool result or run-log line.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: The "407 authentication required" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` checks `peers service status`, `list_brokers` and the run log for the password, and its "pairing failure carries the proxy reason" case checks a pairing failure's reason for it; the texts are also covered by `TestProxyCredentialsNeverReachTexts`, `TestProxyInfoLineNamesProxy` and `TestProxyUnusableValue` in `internal/relayclient/proxy_test.go`
 
 ### REQ-relay-132
 
 When a relay is reached through a proxy, the run log MUST record that relay entry and the proxy's host and port, and MUST NOT record the proxy's user or password.
 
 - **Acceptance**: With a run log at level Info, the run log has one line, its `level` is `info`, its event is `relay_proxy_reached`, it carries the entry's name and the proxy's `host:port`, its `message` is `relay <name>: reached through proxy <host:port>`, and the proxy's password occurs in no line.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: The "407 authentication required" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` checks the single `relay_proxy_reached` line, its message and its fields; the line is also covered by `TestProxyInfoLineNamesProxy` in `internal/relayclient/proxy_test.go`
 
 ## Data Requirements
 
