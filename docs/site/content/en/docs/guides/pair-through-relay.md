@@ -63,7 +63,7 @@ TLS to the relay runs inside the tunnel, end to end, and the Broker checks the r
 
 A failed proxy step is that relay's detail: the relay state of `peers-broker status`, the `relays` item of `list_brokers` and the reason a pairing through the relay fails all carry it. The status and list detail read `relay unreachable: <sentence>`, and a pairing's reason reads `relay unreachable: relay <name> (<host:port>): <sentence>`, where the sentence is one of `the proxy at <proxy host:port> could not be reached: <cause>`, `the proxy at <proxy host:port> refused the tunnel with status <code>`, `the proxy at <proxy host:port> requires authentication`, `<variable> holds a proxy URL with unsupported scheme <scheme>; only http and https are supported`, `the proxy named by <variable> could not be parsed`, or `the proxy at <proxy host:port> could not be verified: <cause>`. The sentence never carries a proxy credential or the proxy's own text. Every Broker behind one proxy connects from that proxy's address, so those Brokers share the relay's per-source limits, `relay.max_unauthenticated_per_source` among them. For each relay reached through a proxy, `peers-broker status` prints `relay <name>: reached through proxy <host:port>` below the Relays table and before the notice lines. With `--json`, that relay's item in the document gives `proxy`, the proxy's host and port, and a relay reached directly leaves the member out. The run log writes one `relay_proxy_reached` line when the Broker starts, or when an entry change selects a proxy for the relay: it carries the relay's name and the proxy's host and port, its message is `relay <name>: reached through proxy <host:port>`, and it carries no credential.
 
-Set the variables for a service where the service keeps them, and restart the service to pick them up. On Linux, add a systemd drop-in, which `peers service install` and `peers update` leave untouched:
+Set the variables for a service where the service keeps them, and restart the service to pick them up. On Linux, add a systemd drop-in, which `peers-broker install` and `peers update` leave untouched:
 
 ```sh
 systemctl --user edit peers
@@ -76,7 +76,7 @@ For a system Broker, run `sudo systemctl edit peers`. In the drop-in, set:
 Environment=HTTPS_PROXY=http://proxy.example:3128 NO_PROXY=localhost,127.0.0.1,.internal
 ```
 
-Then run `peers service restart`. An `Environment=` line written into the generated unit file itself is not kept by a reinstall or an update, so use the drop-in.
+Then run `peers-broker restart`. An `Environment=` line written into the generated unit file itself is not kept by a reinstall or an update, so use the drop-in.
 
 A unit's environment is readable by every local account: `systemctl show` prints its `Environment=` settings whatever the unit file's permissions, so a drop-in does not make a value secret. A proxy URL that carries a user and password therefore belongs in a separate file that only the service's account can read, named by `EnvironmentFile=`. At the system level, root creates `/etc/peers/proxy.env` with mode 0600, and the drop-in names it:
 
@@ -94,7 +94,7 @@ NO_PROXY=localhost,127.0.0.1,.internal
 
 At the user level the file belongs to the account and has mode 0600.
 
-On macOS, add an `EnvironmentVariables` dictionary to the plist that `peers service install` writes, `~/Library/LaunchAgents/io.github.wangzw.peers.plist` for a user Broker, and `peers service install` and `peers update` keep its entries:
+On macOS, add an `EnvironmentVariables` dictionary to the plist that `peers-broker install` writes, `~/Library/LaunchAgents/io.github.wangzw.peers.plist` for a user Broker, and `peers-broker install` and `peers update` keep its entries:
 
 ```xml
 <key>EnvironmentVariables</key>
@@ -106,7 +106,7 @@ On macOS, add an `EnvironmentVariables` dictionary to the plist that `peers serv
 </dict>
 ```
 
-Then run `peers service restart`. A foreground `peers service run` uses the proxy variables of the shell that starts it. An embedded Broker uses the proxy variables of its MCP server process; [Run an embedded Broker]({{< relref "embedded-broker.md" >}}) says where to set them.
+Then run `peers-broker restart`. A foreground `peers-broker run` uses the proxy variables of the shell that starts it. An embedded Broker uses the proxy variables of its MCP server process; [Run an embedded Broker]({{< relref "embedded-broker.md" >}}) says where to set them.
 
 ## Embedded Broker
 

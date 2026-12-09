@@ -53,11 +53,11 @@ On Linux the command writes `/etc/systemd/system/peers.service`, enables it and 
 
 ## Uninstall a service
 
-Run `peers-broker remove` as the same account to remove the user service. For the system service, run `sudo /usr/local/bin/peers-broker remove`. The command stops the Broker and removes only the service definition; the binary and the MCP registration stay. If no service is installed, it succeeds and reports that nothing is installed, so it can be run again safely. An account other than root whose user level has no service while the system level has one exits with code 1 and is told to run `sudo peers-broker remove`; [Command line]({{< relref "/docs/reference/cli" >}}#peers-service-remove) gives the details. To remove the whole installation, run [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall), with `sudo` for the system installation.
+Run `peers-broker remove` as the same account to remove the user service. For the system service, run `sudo /usr/local/bin/peers-broker remove`. The command stops the Broker and removes only the service definition; the binary and the MCP registration stay. If no service is installed, it succeeds and reports that nothing is installed, so it can be run again safely. An account other than root whose user level has no service while the system level has one exits with code 1 and is told to run `sudo peers-broker remove`; [Command line]({{< relref "/docs/reference/cli-broker" >}}#peers-broker-remove) gives the details. To remove the whole installation, run [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall), with `sudo` for the system installation.
 
 ## Start and stop the service
 
-Run `peers-broker stop` and `peers-broker start` to stop and start the service, and `peers-broker restart` to restart it; for the system service, run it with `sudo`. [Command line]({{< relref "/docs/reference/cli" >}}#peers-service-start-stop-and-restart) gives the exit codes.
+Run `peers-broker stop` and `peers-broker start` to stop and start the service, and `peers-broker restart` to restart it; for the system service, run it with `sudo`. [Command line]({{< relref "/docs/reference/cli-broker" >}}#peers-broker-start-stop-and-restart) gives the exit codes.
 
 ## Check the service
 

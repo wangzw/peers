@@ -34,6 +34,6 @@ Broker 默认不公开。公开的 Broker 发布一张名片，写明自己的�
 
 嵌入式 Broker 是例外。它不读部署级别的配置文件，也不监视文件变化：没有持久化目录时，每个键取默认值或 `set_config` 设的值，所有记录只留在内存里；有持久化目录时，它在启动时读一次目录里的 `config.yaml`，其余每个键都取自这里。它的监听地址、对外地址、本机 socket 的组与权限位固定为空值，也没有预置静态密钥，`set_config` 对这些键一律拒绝。只有本会话自己的 Agent 能到达它，所以它不检查配置文件的权限；工具行为见 [MCP 工具]({{< relref "/docs/reference/mcp-tools" >}}#嵌入式-broker)，各键见[配置键]({{< relref "/docs/reference/configuration" >}})。
 
-Broker 还可以设为下线，此时拒绝其他主机发来的消息，链路与配对都照常；两个命令见[命令行]({{< relref "/docs/reference/cli" >}}#peers-service-online-and-offline)。
+Broker 还可以设为下线，此时拒绝其他主机发来的消息，链路与配对都照常；两个命令见[命令行]({{< relref "/docs/reference/cli-broker" >}}#peers-broker-online-and-offline)。
 
 Broker 如何决定可见范围，见[topic]({{< relref "/docs/concepts/topics" >}})；如何信任另一个 Broker，见[配对]({{< relref "/docs/concepts/pairing" >}})；对端之间的连接，见[链路]({{< relref "/docs/concepts/links" >}})。安装服务见[把 Broker 安装为服务]({{< relref "/docs/guides/run-as-service" >}})，该页涵盖两个级别；系统级部署另见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})；配置键与文件路径见[配置键]({{< relref "/docs/reference/configuration" >}})和[文件与路径]({{< relref "/docs/reference/files" >}})。

@@ -63,7 +63,7 @@ Broker 与中继之间的每条连接都经环境变量指定的 HTTP 代理，�
 
 代理步骤失败时，它成为该中继的 detail：`peers-broker status` 的中继状态、`list_brokers` 的 `relays` 项，以及经该中继失败的一次配对，都带着它。状态与列表里的 detail 写作 `relay unreachable: <sentence>`，配对失败的原因写作 `relay unreachable: relay <name> (<host:port>): <sentence>`，其中 `<sentence>` 是 `the proxy at <proxy host:port> could not be reached: <cause>`、`the proxy at <proxy host:port> refused the tunnel with status <code>`、`the proxy at <proxy host:port> requires authentication`、`<variable> holds a proxy URL with unsupported scheme <scheme>; only http and https are supported`、`the proxy named by <variable> could not be parsed` 或 `the proxy at <proxy host:port> could not be verified: <cause>` 之一。这句话不含代理凭据，也不含代理自己的文字。共用一个代理的每个 Broker 都从该代理的地址连接，因此它们共享中继的按来源限制，其中包括 `relay.max_unauthenticated_per_source`。对每个经代理到达的中继，`peers-broker status` 在 Relays 表下方、提示行之前输出 `relay <name>: reached through proxy <host:port>`。使用 `--json` 时，该中继在文档里的条目给出 `proxy`，即代理的主机和端口；直连的中继不写这个成员。Broker 启动时，或条目改动为某个中继选定了代理时，运行日志写一行 `relay_proxy_reached`：它带中继名与代理的主机和端口，message 为 `relay <name>: reached through proxy <host:port>`，不含任何凭据。
 
-为服务设置这些变量要放在服务会保留它们的地方，重启服务后生效。在 Linux 上，加一个 systemd drop-in，`peers service install` 与 `peers update` 都不会改动它：
+为服务设置这些变量要放在服务会保留它们的地方，重启服务后生效。在 Linux 上，加一个 systemd drop-in，`peers-broker install` 与 `peers update` 都不会改动它：
 
 ```sh
 systemctl --user edit peers
@@ -76,7 +76,7 @@ systemctl --user edit peers
 Environment=HTTPS_PROXY=http://proxy.example:3128 NO_PROXY=localhost,127.0.0.1,.internal
 ```
 
-然后运行 `peers service restart`。写进生成的 unit 文件本身的 `Environment=` 行，重装或更新不会保留，所以要用 drop-in。
+然后运行 `peers-broker restart`。写进生成的 unit 文件本身的 `Environment=` 行，重装或更新不会保留，所以要用 drop-in。
 
 unit 的环境对每个本机账户可读：无论 unit 文件本身的权限如何，`systemctl show` 都会打印它的 `Environment=` 设置，所以 drop-in 并不能让取值保密。因此带用户名和密码的代理 URL 应放在只有服务账户可读的单独文件里，由 `EnvironmentFile=` 指定。系统级下，root 创建 `/etc/peers/proxy.env`，权限 0600，drop-in 指定它：
 
@@ -94,7 +94,7 @@ NO_PROXY=localhost,127.0.0.1,.internal
 
 用户级下，该文件属于该账户，权限 0600。
 
-在 macOS 上，往 `peers service install` 写出的 plist 里加一个 `EnvironmentVariables` 字典，用户级 Broker 的 plist 是 `~/Library/LaunchAgents/io.github.wangzw.peers.plist`，`peers service install` 与 `peers update` 会保留其中的条目：
+在 macOS 上，往 `peers-broker install` 写出的 plist 里加一个 `EnvironmentVariables` 字典，用户级 Broker 的 plist 是 `~/Library/LaunchAgents/io.github.wangzw.peers.plist`，`peers-broker install` 与 `peers update` 会保留其中的条目：
 
 ```xml
 <key>EnvironmentVariables</key>
@@ -106,7 +106,7 @@ NO_PROXY=localhost,127.0.0.1,.internal
 </dict>
 ```
 
-然后运行 `peers service restart`。前台运行的 `peers service run` 使用启动它的 shell 的环境变量。嵌入式 Broker 使用其 MCP server 进程的代理变量；[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}})说明在哪里设置。
+然后运行 `peers-broker restart`。前台运行的 `peers-broker run` 使用启动它的 shell 的环境变量。嵌入式 Broker 使用其 MCP server 进程的代理变量；[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}})说明在哪里设置。
 
 ## 嵌入式 Broker
 
