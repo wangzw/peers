@@ -3,7 +3,9 @@
 # Every parallel-capable target takes its job count from JOBS, which the caller
 # sets explicitly (default 4). The unit and testenv rounds of test read
 # TEST_JOBS and the e2e run reads E2E_JOBS, both defaulting to JOBS. Nothing
-# here probes the host's CPU count.
+# here probes the host's CPU count. E2E_SHARD_JOBS has no default: unset, check
+# runs the e2e suite as one job; a positive integer runs every shard of
+# scripts/e2e-shards/e2e-shards.txt as its own e2e run, that many at once.
 
 JOBS ?= 4
 TEST_JOBS ?= $(JOBS)
@@ -112,6 +114,12 @@ E2E_RUN ?=
 # so it cannot be combined with E2E_RUN or with a caller-set E2E_PKGS.
 E2E_SHARD ?=
 
+# Number of end-to-end shards to run at once. Empty, the default, runs the e2e
+# suite as one job exactly as before; a positive integer runs every shard of
+# scripts/e2e-shards/e2e-shards.txt as its own make e2e through e2e-sharded.
+# A local run raises it, for example make check E2E_SHARD_JOBS=10.
+E2E_SHARD_JOBS ?=
+
 # Hugo version for the website. The site workflow reads this line, so the
 # version is written once.
 HUGO_VERSION := 0.170.1
@@ -138,7 +146,7 @@ REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.Dir}}' ./... | whil
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root e2e e2e-darwin e2e-darwin-system cover-report cover-check docs-check check site site-check release-check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check site site-check release-check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -436,6 +444,51 @@ e2e:
 	fi; \
 	exit $$status
 
+# Run every shard of scripts/e2e-shards/e2e-shards.txt as its own make e2e,
+# E2E_SHARD_JOBS at a time. Each shard gets SYSTEMD_REBUILD_LEDGER=/dev/null so
+# concurrent shards never append to one ledger. With COVER_DIR set, each shard
+# writes into its own $(COVER_DIR)/e2e/<name>, which cover-check merges because
+# coverreport recurses into the input directory. The guard rejects a caller-set
+# E2E_RUN, E2E_PKGS or E2E_SHARD, which would select tests the shard table
+# already selects, and an E2E_SHARD_JOBS that is not a positive integer. The
+# coverage preparation line carries no $(MAKE), so make -n prints it without
+# running it; the run line carries $(MAKE), so make -n still reaches the shard
+# children as dry runs. make stops at a failing recipe line, so the run line
+# records its exit status in a file named after the make process under TMPDIR,
+# and the line after it, without $(MAKE), prints the ledger, removes the file
+# and exits with the recorded status. make -n only prints that line and skips
+# the record, so a dry run neither empties a ledger a gate on the host is
+# writing nor leaves a file behind.
+e2e-sharded:
+	@if [ -n '$(E2E_RUN)' ]; then echo "e2e-sharded: E2E_RUN cannot be set (got '$(E2E_RUN)'); the shard table selects the tests" >&2; exit 2; fi
+	@if [ '$(origin E2E_PKGS)' != file ]; then echo "e2e-sharded: E2E_PKGS cannot be set (got '$(E2E_PKGS)'); the shard table selects the packages" >&2; exit 2; fi
+	@if [ -n '$(E2E_SHARD)' ]; then echo "e2e-sharded: E2E_SHARD cannot be set (got '$(E2E_SHARD)'); it runs every shard" >&2; exit 2; fi
+	@case '$(E2E_SHARD_JOBS)' in ''|*[!0-9]*) echo "e2e-sharded: E2E_SHARD_JOBS must be a positive integer (got '$(E2E_SHARD_JOBS)')" >&2; exit 2 ;; esac; \
+	if [ '$(E2E_SHARD_JOBS)' -lt 1 ]; then echo "e2e-sharded: E2E_SHARD_JOBS must be a positive integer (got '$(E2E_SHARD_JOBS)')" >&2; exit 2; fi
+	@if [ -n '$(COVER_DIR)' ]; then \
+		case '$(COVER_DIR)' in /*) ;; *) echo "e2e-sharded: COVER_DIR must name an absolute path (got '$(COVER_DIR)')" >&2; exit 2 ;; esac; \
+		if ! command -v setfacl >/dev/null 2>&1; then \
+			echo "e2e-sharded: COVER_DIR is set but setfacl is missing; install the acl package (for example sudo apt-get install -y acl). make check collects coverage and needs setfacl; to run the shards alone without coverage, run make e2e-sharded with COVER_DIR unset." >&2; \
+			exit 1; \
+		fi; \
+		mkdir -p '$(COVER_DIR)'; \
+		if [ -e '$(COVER_DIR)/e2e' ]; then old="$$(mktemp -d '$(COVER_DIR)/e2e.old.XXXXXX')" || exit 1; mv '$(COVER_DIR)/e2e' "$$old" || exit 1; fi; \
+		mkdir '$(COVER_DIR)/e2e' || exit 1; \
+	fi
+	@status=0; \
+	statusfile="$${TMPDIR:-/tmp}/peers-e2e-sharded-status.$$PPID"; \
+	go run ./scripts/e2e-shards -exec -jobs '$(E2E_SHARD_JOBS)' $(if $(COVER_DIR),-cover-dir '$(COVER_DIR)/e2e') -- $(MAKE) --no-print-directory e2e || status=$$?; \
+	$(if $(findstring n,$(filter-out --%,$(MFLAGS))),:,echo $$status > "$$statusfile")
+	@statusfile="$${TMPDIR:-/tmp}/peers-e2e-sharded-status.$$PPID"; \
+	status=1; \
+	if [ -f "$$statusfile" ]; then status=$$(cat "$$statusfile"); rm -f "$$statusfile"; fi; \
+	if [ -s $(SYSTEMD_REBUILD_LEDGER) ]; then \
+		echo "e2e-sharded: systemd container rebuilds:"; \
+		cat $(SYSTEMD_REBUILD_LEDGER); \
+		: > $(SYSTEMD_REBUILD_LEDGER); \
+	fi; \
+	exit $$status
+
 # Merge the producer directories COVER_INPUTS names under COVER_DIR and print
 # the coverage table. cover-check is the same report with the COVER_TOTAL and
 # COVER_PACKAGE floors enforced, so a shortfall exits non-zero; it is the gate
@@ -570,20 +623,26 @@ release-check:
 # runs first, then the COVER_DIR guard: an empty CHECK_COVER_DIR means the
 # caller passed COVER_DIR=, and a relative one would otherwise fail in the test
 # round only after lint, proto-lint and gen-check; both are rejected here, and so
-# is an E2E_TIER other than full or gate. The test and e2e runs collect coverage
-# into CHECK_COVER_DIR, which cover-check then enforces with the locked
-# defaults; that collection makes them need setfacl from the acl package. Both
-# guard lines carry '+' so make -n executes them too.
+# is an E2E_TIER other than full or gate, as is an E2E_SHARD_JOBS that is set but
+# not a positive integer. The test and e2e runs collect coverage into
+# CHECK_COVER_DIR, which cover-check then enforces with the locked defaults; that
+# collection makes them need setfacl from the acl package. The e2e step is
+# e2e-sharded only when E2E_SHARD_JOBS is set, so the printed command with it
+# unset is today's. Both guard lines carry '+' so make -n executes them too.
 check:
 	+$(MAKE) --no-print-directory tmpdir-check
 	+@if [ -z '$(CHECK_COVER_DIR)' ]; then echo "check: COVER_DIR is empty; make check collects coverage and needs a directory, so pass an absolute COVER_DIR or leave COVER_DIR unset to use $(CURDIR)/.cover" >&2; exit 2; fi; \
 	case '$(CHECK_COVER_DIR)' in /*) ;; *) echo "check: COVER_DIR must name an absolute path (got '$(CHECK_COVER_DIR)')" >&2; exit 2 ;; esac; \
-	case '$(CHECK_E2E_TIER)' in full|gate) ;; *) echo "check: E2E_TIER must be full or gate, not '$(CHECK_E2E_TIER)'" >&2; exit 2 ;; esac
+	case '$(CHECK_E2E_TIER)' in full|gate) ;; *) echo "check: E2E_TIER must be full or gate, not '$(CHECK_E2E_TIER)'" >&2; exit 2 ;; esac; \
+	if [ -n '$(E2E_SHARD_JOBS)' ]; then \
+		case '$(E2E_SHARD_JOBS)' in ''|*[!0-9]*) echo "check: E2E_SHARD_JOBS must be a positive integer (got '$(E2E_SHARD_JOBS)')" >&2; exit 2 ;; esac; \
+		if [ '$(E2E_SHARD_JOBS)' -lt 1 ]; then echo "check: E2E_SHARD_JOBS must be a positive integer (got '$(E2E_SHARD_JOBS)')" >&2; exit 2; fi; \
+	fi
 	$(MAKE) --no-print-directory lint
 	$(MAKE) --no-print-directory e2e-shards-check
 	$(MAKE) --no-print-directory proto-lint
 	$(MAKE) --no-print-directory gen-check
 	$(MAKE) --no-print-directory test COVER_DIR='$(CHECK_COVER_DIR)'
-	$(MAKE) --no-print-directory e2e COVER_DIR='$(CHECK_COVER_DIR)' E2E_TIER='$(CHECK_E2E_TIER)'
+	$(MAKE) --no-print-directory $(if $(E2E_SHARD_JOBS),e2e-sharded,e2e) COVER_DIR='$(CHECK_COVER_DIR)' E2E_TIER='$(CHECK_E2E_TIER)'
 	$(MAKE) --no-print-directory cover-check COVER_DIR='$(CHECK_COVER_DIR)' COVER_TOTAL='$(CHECK_COVER_TOTAL)' COVER_PACKAGE='$(CHECK_COVER_PACKAGE)' COVER_INPUTS='$(CHECK_COVER_INPUTS)'
 	$(MAKE) --no-print-directory docs-check

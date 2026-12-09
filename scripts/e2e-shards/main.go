@@ -1,7 +1,8 @@
 // Command e2e-shards reads the shard table and prints one shard's packages or
-// -run regex, or checks that the table covers every package and test exactly
-// once. It also reads the full-tier list whose names the gate tier skips. The
-// table is described in e2e-shards.txt and the list in e2e-full-tier.txt.
+// -run regex, checks that the table covers every package and test exactly
+// once, or runs every shard with a command. It also reads the full-tier list
+// whose names the gate tier skips. The table is described in e2e-shards.txt and
+// the list in e2e-full-tier.txt.
 package main
 
 import (
@@ -10,9 +11,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 )
 
 //go:embed e2e-shards.txt
@@ -20,6 +23,13 @@ var tableText string
 
 //go:embed e2e-full-tier.txt
 var fullTierText string
+
+// The flag names of the run-every-shard mode.
+const (
+	flagExec     = "exec"
+	flagJobs     = "jobs"
+	flagCoverDir = "cover-dir"
+)
 
 type shard struct {
 	name     string
@@ -38,6 +48,9 @@ func main() {
 	name := flag.String("shard", "", "shard name")
 	print := flag.String("print", "", "print the shard's packages or -run regex, or the gate -skip regex")
 	check := flag.Bool("check", false, "check that the table covers every package and test exactly once, and that the full-tier list is valid")
+	execEvery := flag.Bool(flagExec, false, "run every shard with the command after --")
+	jobs := flag.Int(flagJobs, 0, "number of shards to run at once with -exec")
+	coverDir := flag.String(flagCoverDir, "", "parent of each shard's COVER_DIR with -exec")
 	flag.Parse()
 
 	shards, err := parseTable(tableText)
@@ -56,6 +69,20 @@ func main() {
 			fail(err)
 		}
 		_, _ = fmt.Println(fullTierRegex(entries))
+	case *execEvery:
+		if err := validateExec(*jobs, *coverDir, flag.Args()); err != nil {
+			failUsage(err)
+		}
+		stop := make(chan os.Signal, 1)
+		signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+		os.Exit(runShards(execOptions{
+			names:    shardNames(shards),
+			jobs:     *jobs,
+			coverDir: *coverDir,
+			command:  flag.Args(),
+			out:      os.Stdout,
+			stop:     stop,
+		}))
 	case *print != "":
 		s, err := findShard(shards, *name)
 		if err != nil {
@@ -83,7 +110,7 @@ func main() {
 			fail(fmt.Errorf("-print must be packages, run or skip, not %q", *print))
 		}
 	default:
-		fail(fmt.Errorf("one of -check or -print is required"))
+		fail(fmt.Errorf("one of -check, -exec or -print is required"))
 	}
 }
 
@@ -92,6 +119,14 @@ func fail(err error) {
 		_, _ = fmt.Fprintln(os.Stderr, "e2e-shards: "+line)
 	}
 	os.Exit(1)
+}
+
+// failUsage reports a bad flag value and exits 2, before anything starts.
+func failUsage(err error) {
+	for _, line := range strings.Split(err.Error(), "\n") {
+		_, _ = fmt.Fprintln(os.Stderr, "e2e-shards: "+line)
+	}
+	os.Exit(2)
 }
 
 // parseTable parses the shard table. Each non-comment line is

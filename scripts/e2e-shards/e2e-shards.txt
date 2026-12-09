@@ -1,7 +1,8 @@
 # e2e-shards assigns every package under ./test/e2e/... and every top-level
 # test in every package to exactly one CI shard. The table is read by
 # scripts/e2e-shards, which also checks it against the packages and tests the
-# go tool reports.
+# go tool reports, and it also drives make e2e-sharded, which runs every shard
+# here as its own make e2e.
 #
 # Format, one shard per line:
 #

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -235,30 +236,23 @@ func TestRunNamesForSplitPackage(t *testing.T) {
 	}
 }
 
-// moduleRoot walks up from the test's working directory to the directory that
-// holds go.mod.
-func moduleRoot(t *testing.T) string {
+// makeEnv returns extraEnv layered over the test process's environment, with
+// the make variables a nested make would otherwise inherit dropped: GNU make
+// exports its command line into every recipe, and ?= yields to the environment.
+// SYSTEMD_REBUILD_LEDGER points at a fresh file under the test's temporary
+// directory unless extraEnv sets it, so no make -n run can empty the ledger of
+// a gate running on the host.
+func makeEnv(t *testing.T, extraEnv []string) []string {
 	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("get current directory: %v", err)
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
+	ledger := false
+	for _, kv := range extraEnv {
+		if name, _, _ := strings.Cut(kv, "="); name == "SYSTEMD_REBUILD_LEDGER" {
+			ledger = true
 		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatalf("no go.mod above %s", dir)
-		}
-		dir = parent
 	}
-}
-
-// makeEnv returns the test process's environment with extraEnv added in place
-// of any value already set, and the make variables a nested make cannot use
-// dropped.
-func makeEnv(extraEnv []string) []string {
+	if !ledger {
+		extraEnv = append([]string{"SYSTEMD_REBUILD_LEDGER=" + filepath.Join(t.TempDir(), "systemd-rebuilds.log")}, extraEnv...)
+	}
 	overridden := map[string]bool{}
 	for _, kv := range extraEnv {
 		name, _, _ := strings.Cut(kv, "=")
@@ -267,10 +261,7 @@ func makeEnv(extraEnv []string) []string {
 	env := make([]string, 0, len(os.Environ())+len(extraEnv))
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		switch {
-		case name == "MAKEFLAGS", name == "MFLAGS", name == "MAKELEVEL":
-			continue
-		case overridden[name]:
+		if makeEnvDrop[name] || overridden[name] {
 			continue
 		}
 		env = append(env, kv)
@@ -278,12 +269,27 @@ func makeEnv(extraEnv []string) []string {
 	return append(env, extraEnv...)
 }
 
+var makeEnvDrop = map[string]bool{
+	"MAKEFLAGS":      true,
+	"MFLAGS":         true,
+	"MAKELEVEL":      true,
+	"TEST_JOBS":      true,
+	"E2E_JOBS":       true,
+	"E2E_TIER":       true,
+	"E2E_SHARD_JOBS": true,
+	"E2E_SHARD":      true,
+	"E2E_PKGS":       true,
+	"E2E_RUN":        true,
+	"JOBS":           true,
+	"COVER_DIR":      true,
+}
+
 // makeDryRun runs make -n at the module root and returns its combined output.
 func makeDryRun(t *testing.T, extraEnv []string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("make", append([]string{"-n"}, args...)...)
 	cmd.Dir = moduleRoot(t)
-	cmd.Env = makeEnv(extraEnv)
+	cmd.Env = makeEnv(t, extraEnv)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make -n %s: %v\n%s", strings.Join(args, " "), err, out)
@@ -297,7 +303,7 @@ func makeRun(t *testing.T, extraEnv []string, args ...string) (string, int) {
 	t.Helper()
 	cmd := exec.Command("make", args...)
 	cmd.Dir = moduleRoot(t)
-	cmd.Env = makeEnv(extraEnv)
+	cmd.Env = makeEnv(t, extraEnv)
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return string(out), 0
@@ -385,9 +391,12 @@ func TestMakeE2EUsesE2EJobs(t *testing.T) {
 // TestMakeE2EPassesShardSelectionFromEnvironment checks that the E2E_PKGS and
 // E2E_RUN values CI exports reach make e2e unchanged.
 func TestMakeE2EPassesShardSelectionFromEnvironment(t *testing.T) {
-	env := []string{"E2E_PKGS=./test/e2e/system ./test/e2e/ctl", "E2E_RUN=^TestUsage$"}
+	// The value carries no trailing $: GNU make 3.81, which the macOS runners
+	// use, re-expands an environment variable in the recipe, so a trailing $ is
+	// eaten before the recipe reads it. This test needs only the wiring.
+	env := []string{"E2E_PKGS=./test/e2e/system ./test/e2e/ctl", "E2E_RUN=^TestUsage"}
 	out := makeDryRun(t, env, "e2e", "JOBS=4")
-	if !strings.Contains(out, `runarg="-run '^TestUsage$'"`) {
+	if !strings.Contains(out, `runarg="-run '^TestUsage'"`) {
 		t.Errorf("make -n e2e did not use E2E_RUN as the -run value:\n%s", out)
 	}
 	lines := goTestLines(t, out)
@@ -447,6 +456,185 @@ func TestMakeE2ERefusesShardWithOtherSelection(t *testing.T) {
 			}
 			if strings.Contains(out, "go test") {
 				t.Errorf("make %s started go test:\n%s", strings.Join(tc.args, " "), out)
+			}
+		})
+	}
+}
+
+// coverEntries returns the names of the entries of dir in sorted order, or
+// "absent" when dir does not exist.
+func coverEntries(t *testing.T, dir string) string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return "absent"
+	}
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.Name()
+	}
+	sort.Strings(names)
+	return strings.Join(names, " ")
+}
+
+// TestMakeCheckWithoutShardJobsRunsThePlainGate checks that make -n check with
+// no variables prints no shard exec, runs the e2e step as one make e2e, and has
+// the same go test commands as the standalone test and e2e targets.
+func TestMakeCheckWithoutShardJobsRunsThePlainGate(t *testing.T) {
+	root := moduleRoot(t)
+	cover := filepath.Join(root, ".cover")
+	before := coverEntries(t, cover)
+
+	out := makeDryRun(t, nil, "check")
+	if strings.Contains(out, "-exec -jobs") {
+		t.Errorf("make -n check printed a shard exec:\n%s", out)
+	}
+	if strings.Contains(out, "e2e-sharded") {
+		t.Errorf("make -n check ran the sharded target:\n%s", out)
+	}
+
+	want := append(
+		goTestLines(t, makeDryRun(t, nil, "test", "COVER_DIR="+cover)),
+		goTestLines(t, makeDryRun(t, nil, "e2e", "COVER_DIR="+cover))...,
+	)
+	got := goTestLines(t, out)
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("make -n check runs different go test commands than test and e2e:\ngot:\n%s\nwant:\n%s",
+			strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if after := coverEntries(t, cover); after != before {
+		t.Errorf("make -n check changed %s: %q, then %q", cover, before, after)
+	}
+}
+
+// TestMakeCheckShardJobsRunsEveryShard checks that E2E_SHARD_JOBS makes make
+// -n check run every shard through the tool with the job counts it was given,
+// a dry-run e2e block per shard, and no coverage written.
+func TestMakeCheckShardJobsRunsEveryShard(t *testing.T) {
+	root := moduleRoot(t)
+	cover := filepath.Join(root, ".cover")
+	before := coverEntries(t, cover)
+
+	shards, err := parseTable(tableText)
+	if err != nil {
+		t.Fatalf("parse table: %v", err)
+	}
+
+	out := makeDryRun(t, nil, "check", "E2E_SHARD_JOBS=3", "E2E_JOBS=6", "TEST_JOBS=16")
+	if !strings.Contains(out, "-exec -jobs '3'") {
+		t.Errorf("make -n check did not run the tool with -jobs 3:\n%s", out)
+	}
+	if !strings.Contains(out, fmt.Sprintf("-jobs '3' -cover-dir '%s'", filepath.Join(cover, "e2e"))) {
+		t.Errorf("make -n check did not pass the coverage directory:\n%s", out)
+	}
+
+	testLines := 0
+	for _, line := range goTestLines(t, out) {
+		switch {
+		case strings.Contains(line, "-tags e2e"):
+			if !strings.Contains(line, "-p 6 -parallel 6") {
+				t.Errorf("e2e go test does not take E2E_JOBS:\n%s", line)
+			}
+		default:
+			testLines++
+			if !strings.Contains(line, "-p 16 -parallel 16") {
+				t.Errorf("test go test does not take TEST_JOBS:\n%s", line)
+			}
+		}
+	}
+	if testLines != 2 {
+		t.Errorf("make -n check printed %d test go test commands, want the unit and testenv rounds", testLines)
+	}
+	if want := len(goTestLines(t, out)) - 2; want != len(shards) {
+		t.Errorf("make -n check printed %d e2e go test commands, want %d shards", want, len(shards))
+	}
+
+	for _, s := range shards {
+		if !strings.Contains(out, "e2e-shards: start "+s.name) {
+			t.Errorf("make -n check did not start shard %s:\n%s", s.name, out)
+		}
+		if !strings.Contains(out, fmt.Sprintf("coverdir='%s';", filepath.Join(cover, "e2e", s.name))) {
+			t.Errorf("shard %s does not write to its own coverage directory:\n%s", s.name, out)
+		}
+	}
+	if after := coverEntries(t, cover); after != before {
+		t.Errorf("make -n check changed %s: %q, then %q", cover, before, after)
+	}
+}
+
+// TestMakeCheckDryRunKeepsTheSystemdRebuildLedger checks that make -n check
+// leaves a ledger it did not write alone. The e2e-sharded run line holds
+// $(MAKE), so make -n executes it; the ledger may only be touched by a line
+// that holds no $(MAKE).
+func TestMakeCheckDryRunKeepsTheSystemdRebuildLedger(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "plain", args: []string{"check"}},
+		{name: "sharded", args: []string{"check", "E2E_SHARD_JOBS=3"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ledger := filepath.Join(t.TempDir(), "systemd-rebuilds.log")
+			const content = "top-a: rebuilt after a boot timeout\n"
+			if err := os.WriteFile(ledger, []byte(content), 0o644); err != nil {
+				t.Fatalf("write the ledger: %v", err)
+			}
+			out := makeDryRun(t, []string{"SYSTEMD_REBUILD_LEDGER=" + ledger}, tc.args...)
+			got, err := os.ReadFile(ledger)
+			if err != nil {
+				t.Fatalf("read the ledger: %v", err)
+			}
+			if string(got) != content {
+				t.Errorf("make -n %s changed the ledger: %q, want %q\n%s",
+					strings.Join(tc.args, " "), got, content, out)
+			}
+		})
+	}
+}
+
+// TestMakeCheckRejectsInvalidShardJobs checks that check rejects an
+// E2E_SHARD_JOBS that is set but not a positive integer before any gate runs.
+func TestMakeCheckRejectsInvalidShardJobs(t *testing.T) {
+	for _, value := range []string{"0", "abc", "-1"} {
+		t.Run(value, func(t *testing.T) {
+			out, code := makeRun(t, nil, "check", "E2E_SHARD_JOBS="+value)
+			if code != 2 {
+				t.Fatalf("make check E2E_SHARD_JOBS=%s exit code = %d, want 2:\n%s", value, code, out)
+			}
+			if !strings.Contains(out, "E2E_SHARD_JOBS") {
+				t.Errorf("make check did not name E2E_SHARD_JOBS:\n%s", out)
+			}
+			if strings.Contains(out, "golangci-lint") || strings.Contains(out, "go test") {
+				t.Errorf("make check ran a gate before the guard:\n%s", out)
+			}
+		})
+	}
+}
+
+// TestMakeE2EShardedGuards checks that e2e-sharded rejects its caller-set
+// selection and an unset or invalid E2E_SHARD_JOBS before starting anything.
+func TestMakeE2EShardedGuards(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "run", args: []string{"e2e-sharded", "E2E_SHARD_JOBS=2", "E2E_RUN=x", "COVER_DIR="}},
+		{name: "packages", args: []string{"e2e-sharded", "E2E_SHARD_JOBS=2", "E2E_PKGS=./test/e2e", "COVER_DIR="}},
+		{name: "shard", args: []string{"e2e-sharded", "E2E_SHARD_JOBS=2", "E2E_SHARD=top-a", "COVER_DIR="}},
+		{name: "jobs unset", args: []string{"e2e-sharded", "COVER_DIR="}},
+		{name: "jobs zero", args: []string{"e2e-sharded", "E2E_SHARD_JOBS=0", "COVER_DIR="}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, code := makeRun(t, nil, tc.args...)
+			if code != 2 {
+				t.Fatalf("make %s exit code = %d, want 2:\n%s", strings.Join(tc.args, " "), code, out)
+			}
+			if strings.Contains(out, "go test") || strings.Contains(out, "e2e-shards: start") {
+				t.Errorf("make %s started a shard:\n%s", strings.Join(tc.args, " "), out)
 			}
 		})
 	}
@@ -677,6 +865,31 @@ func TestMakeCheckFullTierOverride(t *testing.T) {
 	}
 	if !strings.Contains(out, "E2E_TIER='full'") || !strings.Contains(out, "tier='full'") {
 		t.Errorf("make -n check E2E_TIER=full does not print the full tier:\n%s", out)
+	}
+}
+
+// TestMakeCheckShardedPassesGateTier checks that make check hands the gate tier
+// to the shard runner, so every shard's make e2e runs the gate tier rather than
+// the E2E_TIER ?= full default.
+func TestMakeCheckShardedPassesGateTier(t *testing.T) {
+	out := makeDryRun(t, nil, "check", "E2E_SHARD_JOBS=3")
+	shards, err := parseTable(tableText)
+	if err != nil {
+		t.Fatalf("parseTable: %v", err)
+	}
+	for _, s := range shards {
+		start := strings.Index(out, "e2e-shards: end "+s.name+" ")
+		if start < 0 {
+			t.Errorf("make -n check E2E_SHARD_JOBS=3 printed no block for shard %s:\n%s", s.name, out)
+			continue
+		}
+		block := out[start:]
+		if next := strings.Index(block[1:], "\ne2e-shards: end "); next >= 0 {
+			block = block[:1+next]
+		}
+		if !strings.Contains(block, "tier='gate'") {
+			t.Errorf("shard %s does not run the gate tier:\n%s", s.name, block)
+		}
 	}
 }
 
