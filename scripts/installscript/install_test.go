@@ -550,6 +550,9 @@ func TestInstallScriptUserInstall(t *testing.T) {
 	if got := countLines(claude, "mcp add --scope user peer -- "+binary+" mcp --agent-type claude-code"); got != 1 {
 		t.Errorf("mcp add calls = %d, want 1 with %s; calls: %q", got, binary, claude)
 	}
+	// The registration names the binary, never one of the program links.
+	mustNotContain(t, "the mcp add registration", strings.Join(claude, "\n"), "/peers-broker")
+	mustNotContain(t, "the mcp add registration", strings.Join(claude, "\n"), "/peers-relay")
 
 	mustContain(t, "stdout", stdout, "peers test-version Broker service installed (user level, starts at login)")
 	mustContain(t, "stdout", stdout, "MCP:        registered")
@@ -571,8 +574,11 @@ func TestInstallScriptUserInstall(t *testing.T) {
 // TestInstallScriptCreatesProgramLinks covers the peers-broker and peers-relay
 // links: every install leaves them beside the binary as relative links to
 // "peers", a link whose target is already "peers" is left alone, another
-// symbolic link is replaced, and a name that holds anything else is refused
-// before the install changes anything.
+// symbolic link, a dangling one included, is replaced, and a name that holds
+// anything else is refused before the install changes anything, at the system
+// level too. A failure after a link was already replaced leaves that link in
+// place rather than rolling it back. An install into the archive's own
+// directory creates the links beside the binary it leaves in place.
 func TestInstallScriptCreatesProgramLinks(t *testing.T) {
 	checkLinks := func(t *testing.T, prefix string) {
 		t.Helper()
@@ -771,6 +777,103 @@ func TestInstallScriptCreatesProgramLinks(t *testing.T) {
 		}
 		if calls := readLines(t, f.agentLog); len(calls) != 0 {
 			t.Errorf("the binary was run after the refusal: %q", calls)
+		}
+	})
+
+	t.Run("keeps a replaced peers-broker link when peers-relay fails", func(t *testing.T) {
+		f := newFixture(t)
+		// The fake ln fails only the peers-relay creation, so the install has
+		// already replaced peers-broker when the failure stops it.
+		writeExecutable(t, filepath.Join(f.fakes, "ln"),
+			strings.ReplaceAll(fakeLn, "@REAL_LN@", shellQuote(mustLookPath(t, "ln"))))
+		prefix := filepath.Join(f.base, "bin")
+		if err := os.MkdirAll(prefix, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", prefix, err)
+		}
+		victim := filepath.Join(f.base, "link-victim")
+		if err := os.WriteFile(victim, []byte("not a link\n"), 0o644); err != nil {
+			t.Fatalf("writing %s: %v", victim, err)
+		}
+		if err := os.Symlink(victim, filepath.Join(prefix, "peers-broker")); err != nil {
+			t.Fatalf("creating the symbolic link: %v", err)
+		}
+		_, stderr, code := f.run(map[string]string{"FAKE_LN_FAIL_NAME": "peers-relay"}, "--prefix", prefix)
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
+		}
+		mustContain(t, "stderr", stderr, filepath.Join(prefix, "peers-relay"))
+		target, err := os.Readlink(filepath.Join(prefix, "peers-broker"))
+		if err != nil {
+			t.Fatalf("reading the replaced peers-broker link: %v", err)
+		}
+		if target != "peers" {
+			t.Errorf("peers-broker points at %q after the failure, want %q: the replaced link was rolled back", target, "peers")
+		}
+		if _, err := os.Lstat(filepath.Join(prefix, "peers-relay")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("peers-relay exists after its creation failed: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(prefix, "peers")); err != nil {
+			t.Errorf("the installed binary is missing: %v", err)
+		}
+		// The failure stopped the script before the service step, so only the
+		// version check of the installed binary ran.
+		if calls := readLines(t, f.agentLog); len(calls) != 1 || calls[0] != "peers --version" {
+			t.Errorf("the binary calls after the failure = %q, want only the version check", calls)
+		}
+	})
+
+	t.Run("replaces a dangling symbolic link at peers-broker", func(t *testing.T) {
+		f := newFixture(t)
+		prefix := filepath.Join(f.base, "bin")
+		if err := os.MkdirAll(prefix, 0o755); err != nil {
+			t.Fatalf("creating %s: %v", prefix, err)
+		}
+		missing := filepath.Join(f.base, "gone-target")
+		if err := os.Symlink(missing, filepath.Join(prefix, "peers-broker")); err != nil {
+			t.Fatalf("creating the dangling link: %v", err)
+		}
+		if _, stderr, code := f.run(nil, "--prefix", prefix, "--no-service", "--no-mcp"); code != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		checkLinks(t, prefix)
+	})
+
+	t.Run("refuses a regular file in a system install", func(t *testing.T) {
+		f := newFixture(t)
+		prefix := f.systemPrefix(t)
+		resolved, err := filepath.EvalSymlinks(prefix)
+		if err != nil {
+			t.Fatalf("resolving %s: %v", prefix, err)
+		}
+		blocker := filepath.Join(resolved, "peers-broker")
+		if err := os.WriteFile(blocker, []byte("not a link\n"), 0o644); err != nil {
+			t.Fatalf("writing %s: %v", blocker, err)
+		}
+		_, stderr, code := f.run(f.systemInstallEnv(""), systemInstallArgs(prefix, "--no-service")...)
+		if code != 1 {
+			t.Fatalf("exit = %d, want 1\nstderr:\n%s", code, stderr)
+		}
+		mustContain(t, "stderr", stderr, blocker)
+		if _, err := os.Lstat(filepath.Join(resolved, "peers-relay")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the other link was created: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(resolved, "peers")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the binary was installed after the refusal: %v", err)
+		}
+		if calls := readLines(t, f.agentLog); len(calls) != 0 {
+			t.Errorf("the binary was run after the refusal: %q", calls)
+		}
+	})
+
+	t.Run("archive's own directory", func(t *testing.T) {
+		f := newFixture(t)
+		archive := f.resolvedArchive(t)
+		if _, stderr, code := f.run(nil, "--prefix", archive, "--no-service", "--no-mcp"); code != 0 {
+			t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+		}
+		checkLinks(t, archive)
+		if _, err := os.Stat(filepath.Join(archive, "peers")); err != nil {
+			t.Errorf("the archive binary is missing after the install: %v", err)
 		}
 	})
 }
@@ -4794,6 +4897,17 @@ if [ -n "${FAKE_MKDIR_SWAP_DIR:-}" ] && [ "$dest" = "$FAKE_MKDIR_SWAP_DIR/site-f
 	fi
 fi
 exec @REAL_MKDIR@ "$@"
+`
+
+// fakeLn fails the call whose destination has the name FAKE_LN_FAIL_NAME,
+// standing for a file system that refuses one of the two links after the other
+// was already replaced.
+const fakeLn = `#!/bin/sh
+for arg in "$@"; do dest=$arg; done
+if [ -n "${FAKE_LN_FAIL_NAME:-}" ] && [ "${dest##*/}" = "$FAKE_LN_FAIL_NAME" ]; then
+	exit 1
+fi
+exec @REAL_LN@ "$@"
 `
 
 // writeExecutable writes a file with the executable bit set.
