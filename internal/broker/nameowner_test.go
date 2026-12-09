@@ -1063,3 +1063,130 @@ func TestNameOwnerCorruptSetAsideIgnoresNonRegular(t *testing.T) {
 	}
 	checkNameOwnersFile(t, filepath.Join(dataDir, nameOwnersFileName))
 }
+
+// TestRemoveStaleTemps checks that the sweep removes the temporary file the
+// real writer's CreateTemp pattern produces and nothing else in dir.
+func TestRemoveStaleTemps(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.CreateTemp(dir, nameOwnersTempPattern+"*")
+	if err != nil {
+		t.Fatalf("CreateTemp: %v", err)
+	}
+	planted := f.Name()
+	if err := f.Close(); err != nil {
+		t.Fatalf("close %s: %v", planted, err)
+	}
+
+	keep := []string{
+		nameOwnersFileName,
+		"directory.json",
+		"peers.json",
+		"identity.key",
+		"identity.crt",
+		"config.yaml",
+		".name-owners.json.tmp-",
+		".name-owners.json.tmp-abc",
+		".name-owners.json.tmp-1x",
+		"x.name-owners.json.tmp-123",
+		".peers.json.tmp-0123456789abcdef",
+		".peers-config-1",
+		".peers-install-1",
+		".session-abc.json",
+	}
+	for _, name := range keep {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("keep"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	dirAsTemp := filepath.Join(dir, ".name-owners.json.tmp-999")
+	if err := os.Mkdir(dirAsTemp, 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", dirAsTemp, err)
+	}
+	linkAsTemp := filepath.Join(dir, ".name-owners.json.tmp-111")
+	if err := os.Symlink(dirAsTemp, linkAsTemp); err != nil {
+		t.Fatalf("symlink %s: %v", linkAsTemp, err)
+	}
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", sub, err)
+	}
+	subTemp := filepath.Join(sub, ".name-owners.json.tmp-222")
+	if err := os.WriteFile(subTemp, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", subTemp, err)
+	}
+
+	if err := RemoveStaleTemps(dir); err != nil {
+		t.Fatalf("RemoveStaleTemps = %v, want nil", err)
+	}
+	if _, err := os.Stat(planted); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s after the sweep = %v, want it removed", planted, err)
+	}
+	for _, name := range keep {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("%s after the sweep = %v, want it untouched", name, err)
+		}
+	}
+	for _, path := range []string{dirAsTemp, linkAsTemp, subTemp} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("%s after the sweep = %v, want it untouched", path, err)
+		}
+	}
+
+	if err := RemoveStaleTemps(filepath.Join(dir, "missing")); err != nil {
+		t.Fatalf("RemoveStaleTemps on a missing dir = %v, want nil", err)
+	}
+}
+
+// TestRemoveStaleTempsRemovesOthersAfterAFailure checks that a removal failure
+// for one match is returned after every other match is still removed.
+func TestRemoveStaleTempsRemovesOthersAfterAFailure(t *testing.T) {
+	dir := t.TempDir()
+	stuck := filepath.Join(dir, ".name-owners.json.tmp-1234567890123456789")
+	other := filepath.Join(dir, ".name-owners.json.tmp-9876543210987654321")
+	for _, path := range []string{stuck, other} {
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+	}
+	original := removeStaleNameOwnerTemp
+	removeStaleNameOwnerTemp = func(path string) error {
+		if path == stuck {
+			return errors.New("removal refused")
+		}
+		return original(path)
+	}
+	t.Cleanup(func() { removeStaleNameOwnerTemp = original })
+
+	err := RemoveStaleTemps(dir)
+	if err == nil || !strings.Contains(err.Error(), "removal refused") {
+		t.Fatalf("RemoveStaleTemps = %v, want the injected removal error", err)
+	}
+	if _, err := os.Stat(stuck); err != nil {
+		t.Fatalf("%s after the sweep = %v, want it kept", stuck, err)
+	}
+	if _, err := os.Stat(other); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s after the sweep = %v, want it removed", other, err)
+	}
+}
+
+// TestRemoveStaleTempsUnremovable checks that a removal error is returned.
+// Removing a file from a read-only directory only fails for an unprivileged
+// account.
+func TestRemoveStaleTempsUnremovable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("skip: a read-only directory does not stop removal as root")
+	}
+	dir := t.TempDir()
+	stuck := filepath.Join(dir, ".name-owners.json.tmp-123")
+	if err := os.WriteFile(stuck, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", stuck, err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("chmod %s: %v", dir, err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	if err := RemoveStaleTemps(dir); err == nil {
+		t.Fatalf("RemoveStaleTemps in a read-only dir = nil, want the removal error")
+	}
+}

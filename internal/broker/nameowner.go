@@ -23,7 +23,14 @@ const (
 	nameOwnerPerAccountLimit = 1024
 	nameOwnerTableLimit      = 65536
 	nameOwnersCorruptKeep    = 3
+	// nameOwnersTempPattern is the prefix os.CreateTemp appends its random
+	// decimal digits to for writeNameOwnersFile's temporary file.
+	nameOwnersTempPattern = "." + nameOwnersFileName + ".tmp-"
 )
+
+// nameOwnersStaleTempPattern matches the temporary file writeNameOwnersFile
+// leaves behind when it is interrupted before its rename.
+var nameOwnersStaleTempPattern = regexp.MustCompile(`^` + regexp.QuoteMeta(nameOwnersTempPattern) + `[0-9]+$`)
 
 // nameOwnersCorruptPattern matches the set-asides renameCorruptNameOwners
 // writes; the fixed-width UTC stamp sorts by name, so the newest are last.
@@ -350,9 +357,53 @@ func (b *Broker) keepNewestCorruptNameOwners(s *nameOwnerState, current string) 
 // it to force a removal failure.
 var removeNameOwnerSetAside = os.Remove
 
+// removeStaleNameOwnerTemp removes one stale name-owner temporary; a test
+// replaces it to force a single removal to fail while the others still run.
+var removeStaleNameOwnerTemp = os.Remove
+
+// RemoveStaleTemps removes the temporary files an interrupted atomic write of
+// name-owners.json left in dir. It removes only regular files whose whole name
+// matches the writer's pattern, never recursing, and returns the first removal
+// error other than not-exist after trying every match. A missing dir reports no
+// error.
+func RemoveStaleTemps(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var first error
+	for _, e := range entries {
+		if !nameOwnersStaleTempPattern.MatchString(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) && first == nil {
+				first = err
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if err := removeStaleNameOwnerTemp(filepath.Join(dir, e.Name())); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
 func writeNameOwnersFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, "."+nameOwnersFileName+".tmp-*")
+	f, err := os.CreateTemp(dir, nameOwnersTempPattern+"*")
 	if err != nil {
 		return fmt.Errorf("cannot create a temporary file in %s: %w", dir, err)
 	}
