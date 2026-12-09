@@ -255,11 +255,10 @@ func moduleRoot(t *testing.T) string {
 	}
 }
 
-// makeDryRun runs make -n at the module root and returns its combined output.
-// extraEnv is added to the environment, replacing any value already there and
-// dropping the make variables a nested make cannot use.
-func makeDryRun(t *testing.T, extraEnv []string, args ...string) string {
-	t.Helper()
+// makeEnv returns the test process's environment with extraEnv added in place
+// of any value already set, and the make variables a nested make cannot use
+// dropped.
+func makeEnv(extraEnv []string) []string {
 	overridden := map[string]bool{}
 	for _, kv := range extraEnv {
 		name, _, _ := strings.Cut(kv, "=")
@@ -276,15 +275,38 @@ func makeDryRun(t *testing.T, extraEnv []string, args ...string) string {
 		}
 		env = append(env, kv)
 	}
-	env = append(env, extraEnv...)
+	return append(env, extraEnv...)
+}
+
+// makeDryRun runs make -n at the module root and returns its combined output.
+func makeDryRun(t *testing.T, extraEnv []string, args ...string) string {
+	t.Helper()
 	cmd := exec.Command("make", append([]string{"-n"}, args...)...)
 	cmd.Dir = moduleRoot(t)
-	cmd.Env = env
+	cmd.Env = makeEnv(extraEnv)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make -n %s: %v\n%s", strings.Join(args, " "), err, out)
 	}
 	return string(out)
+}
+
+// makeRun runs make at the module root and returns its combined output and
+// exit code.
+func makeRun(t *testing.T, extraEnv []string, args ...string) (string, int) {
+	t.Helper()
+	cmd := exec.Command("make", args...)
+	cmd.Dir = moduleRoot(t)
+	cmd.Env = makeEnv(extraEnv)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return string(out), 0
+	}
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("make %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return string(out), exit.ExitCode()
 }
 
 // goTestLines returns the lines of a make -n output that run an instrumented
@@ -374,6 +396,59 @@ func TestMakeE2EPassesShardSelectionFromEnvironment(t *testing.T) {
 	}
 	if !strings.Contains(lines[0], " ./test/e2e/system ./test/e2e/ctl ") {
 		t.Errorf("go test command does not run E2E_PKGS:\n%s", lines[0])
+	}
+}
+
+// TestMakeE2EShardSelection checks that make -n e2e with E2E_SHARD prints the
+// shard lookup the recipe runs at run time.
+func TestMakeE2EShardSelection(t *testing.T) {
+	out := makeDryRun(t, nil, "e2e", "E2E_SHARD=top-a")
+	if !strings.Contains(out, "-shard 'top-a' -print packages") {
+		t.Errorf("make -n e2e did not print the shard's package lookup:\n%s", out)
+	}
+	if !strings.Contains(out, "-shard 'top-a' -print run") {
+		t.Errorf("make -n e2e did not print the shard's -run lookup:\n%s", out)
+	}
+}
+
+// TestMakeE2EUnknownShardFails checks that an unknown shard name ends the run
+// before any test starts, with the tool's message and no e2e report line.
+func TestMakeE2EUnknownShardFails(t *testing.T) {
+	out, code := makeRun(t, nil, "e2e", "E2E_SHARD=no-such-shard", "COVER_DIR=")
+	if code == 0 {
+		t.Fatalf("make e2e E2E_SHARD=no-such-shard succeeded:\n%s", out)
+	}
+	if !strings.Contains(out, "no shard named") {
+		t.Errorf("make e2e did not print the tool's message:\n%s", out)
+	}
+	if strings.Contains(out, "e2e: ") {
+		t.Errorf("make e2e printed an e2e report line:\n%s", out)
+	}
+}
+
+// TestMakeE2ERefusesShardWithOtherSelection checks that E2E_SHARD cannot be
+// combined with E2E_RUN or with a caller-set E2E_PKGS, and that the guard runs
+// before any test.
+func TestMakeE2ERefusesShardWithOtherSelection(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{name: "run", args: []string{"e2e", "E2E_SHARD=top-a", "E2E_RUN=x", "COVER_DIR="}},
+		{name: "packages", args: []string{"e2e", "E2E_SHARD=top-a", "E2E_PKGS=./test/e2e", "COVER_DIR="}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, code := makeRun(t, nil, tc.args...)
+			if code != 2 {
+				t.Fatalf("make %s exit code = %d, want 2:\n%s", strings.Join(tc.args, " "), code, out)
+			}
+			if !strings.Contains(out, "cannot be combined") {
+				t.Errorf("make %s did not print the guard's message:\n%s", strings.Join(tc.args, " "), out)
+			}
+			if strings.Contains(out, "go test") {
+				t.Errorf("make %s started go test:\n%s", strings.Join(tc.args, " "), out)
+			}
+		})
 	}
 }
 

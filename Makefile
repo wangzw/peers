@@ -107,6 +107,11 @@ E2E_TIER ?= full
 E2E_PKGS ?= ./test/e2e/...
 E2E_RUN ?=
 
+# A shard name from scripts/e2e-shards/e2e-shards.txt. When set, the e2e target
+# asks scripts/e2e-shards for that shard's packages and -run regex at run time,
+# so it cannot be combined with E2E_RUN or with a caller-set E2E_PKGS.
+E2E_SHARD ?=
+
 # Hugo version for the website. The site workflow reads this line, so the
 # version is written once.
 HUGO_VERSION := 0.170.1
@@ -375,14 +380,27 @@ SYSTEMD_REBUILD_LEDGER ?= /tmp/ape2e-systemd-rebuilds.log
 # The first step rejects an E2E_TIER other than full or gate before any work. In
 # the gate tier the recipe prints the full-tier list it skips and passes -skip
 # with the regex scripts/e2e-shards prints; in the full tier it runs every test.
+#
+# With E2E_SHARD set, the recipe first asks scripts/e2e-shards for that shard's
+# packages and -run regex; a failure there or an empty package list ends the
+# run before any coverage directory is prepared or any test starts. The guard
+# on the recipe's first line refuses E2E_SHARD together with E2E_RUN or with an
+# E2E_PKGS the caller set.
 e2e:
 	+$(MAKE) --no-print-directory tmpdir-check
+	@if [ -n '$(E2E_SHARD)' ] && [ -n '$(E2E_RUN)' ]; then echo "e2e: E2E_SHARD='$(E2E_SHARD)' and E2E_RUN='$(E2E_RUN)' cannot be combined" >&2; exit 2; fi; \
+	if [ -n '$(E2E_SHARD)' ] && [ '$(origin E2E_PKGS)' != file ]; then echo "e2e: E2E_SHARD='$(E2E_SHARD)' and E2E_PKGS='$(E2E_PKGS)' cannot be combined" >&2; exit 2; fi
 	@status=0; \
 	tier='$(E2E_TIER)'; \
 	case "$$tier" in full|gate) ;; *) echo "e2e: E2E_TIER must be full or gate, not '$$tier'" >&2; exit 2 ;; esac; \
 	coverdir='$(COVER_DIR)'; \
 	cleanup() { case "$$coverdir" in /*) if [ -d "$$coverdir/e2e" ]; then find "$$coverdir/e2e" \( -type d -o -user "$$(id -u)" \) -exec chmod go-w {} + 2>/dev/null || true; fi ;; esac; }; \
 	trap cleanup EXIT HUP INT TERM; \
+	if [ -n '$(E2E_SHARD)' ]; then \
+		shardpkgs="$$(go run ./scripts/e2e-shards -shard '$(E2E_SHARD)' -print packages)" || exit $$?; \
+		if [ -z "$$shardpkgs" ]; then echo "e2e: shard '$(E2E_SHARD)' selected no packages" >&2; exit 1; fi; \
+		shardrun="$$(go run ./scripts/e2e-shards -shard '$(E2E_SHARD)' -print run)" || exit $$?; \
+	fi; \
 	if [ -n '$(COVER_DIR)' ]; then \
 		case '$(COVER_DIR)' in /*) ;; *) echo "e2e: COVER_DIR must name an absolute path (got '$(COVER_DIR)')" >&2; exit 2 ;; esac; \
 		if ! command -v setfacl >/dev/null 2>&1; then \
@@ -405,7 +423,8 @@ e2e:
 	fi; \
 	runarg=""; \
 	if [ -n '$(E2E_RUN)' ]; then runarg="-run '$(E2E_RUN)'"; fi; \
-	bash -o pipefail -c 'go test -tags e2e -count=1 -timeout $(E2E_TIMEOUT) -json -p $(E2E_JOBS) -parallel $(E2E_JOBS) '"$$runarg"' '"$$skiparg"' $(E2E_PKGS) | go run ./scripts/testreport -label e2e -progress -' || status=$$?; \
+	if [ -n '$(E2E_SHARD)' ] && [ -n "$$shardrun" ]; then runarg="-run '$$shardrun'"; fi; \
+	bash -o pipefail -c 'go test -tags e2e -count=1 -timeout $(E2E_TIMEOUT) -json -p $(E2E_JOBS) -parallel $(E2E_JOBS) '"$$runarg"' '"$$skiparg"' $(if $(E2E_SHARD),'"$$shardpkgs"',$(E2E_PKGS)) | go run ./scripts/testreport -label e2e -progress -' || status=$$?; \
 	if [ -s $(SYSTEMD_REBUILD_LEDGER) ]; then \
 		echo "e2e: systemd container rebuilds:"; \
 		cat $(SYSTEMD_REBUILD_LEDGER); \
