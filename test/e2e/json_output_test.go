@@ -423,7 +423,7 @@ func TestJSONOutputServiceStatus(t *testing.T) {
 	t.Run("REQ-broker-config-143 Broker with an agent and a relay", func(t *testing.T) {
 		relayEntry := "relays:\n  home:\n    address: 198.51.100.9:17444\n    api_key: " +
 			relayKeyOf("json-status") + "\n    register: false"
-		b := discNewNode(t, "json-status", relayEntry, false)
+		b := discNewNodeRelays(t, "json-status", "", relayEntry, false)
 		agent := discAgent(t, b, "json-status-agent", t.TempDir())
 		harness.WaitRegistered(t, agent, harness.EventTimeout)
 		op := discOperator(t, b)

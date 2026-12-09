@@ -340,12 +340,10 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 	t.Run("ConfigRelayList", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "json-relay-list"})
 		listen := host.FreeAddr(t)
-		host.WriteConfig(t, jcaConfig(
-			"broker:\n  listen: "+listen+"\n",
-			"relays:\n  home:\n    address: relay.example.test:443\n    api_key: "+jcaRelayKey+"\n"+
-				"  old:\n    address: legacy.example.test:17444\n    api_key: "+jcaRelayKey+"\n    fingerprint: abc\n",
-		))
-		configFile := filepath.Join(host.AccountHome(), ".peers", "config.yaml")
+		host.WriteConfig(t, jcaConfig("broker:\n  listen: "+listen+"\n"))
+		host.WriteRelays(t, "relays:\n  home:\n    address: relay.example.test:443\n    api_key: "+jcaRelayKey+"\n"+
+			"  old:\n    address: legacy.example.test:17444\n    api_key: "+jcaRelayKey+"\n    fingerprint: abc\n")
+		relaysFile := filepath.Join(host.AccountHome(), ".peers", "relays.yaml")
 
 		check := func(res harness.ExecResult) jcaRelayDocument {
 			t.Helper()
@@ -353,8 +351,8 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 			if doc.Level != "user" {
 				t.Fatalf("level = %q, want user", doc.Level)
 			}
-			if doc.File != configFile {
-				t.Fatalf("file = %q, want %q", doc.File, configFile)
+			if doc.File != relaysFile {
+				t.Fatalf("file = %q, want %q, the relay entries file", doc.File, relaysFile)
 			}
 			if len(doc.Entries) != 2 {
 				t.Fatalf("entries = %+v, want two", doc.Entries)
