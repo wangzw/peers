@@ -15,7 +15,17 @@ func testRuntimeRoot(root string, euid int) string {
 	return filepath.Join(root, strconv.Itoa(euid))
 }
 
+// applyTestLogSize reads the audit size unit as KiB when
+// PEERS_TEST_LOG_SIZE_KIB is 1, so an end-to-end test rotates an audit file
+// quickly; any other value leaves it at MiB as a release build has it.
+func applyTestLogSize() {
+	if os.Getenv("PEERS_TEST_LOG_SIZE_KIB") == "1" {
+		auditSizeUnit = 1 << 10
+	}
+}
+
 func init() {
+	applyTestLogSize()
 	if root := os.Getenv("PEERS_TEST_RUNTIME_ROOT"); root != "" {
 		if !filepath.IsAbs(root) {
 			panic("PEERS_TEST_RUNTIME_ROOT must be absolute")

@@ -23,7 +23,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// auditSizeUnit is the byte size of the log.audit_max_mib unit.
+// auditSizeUnit is the byte size of the log.audit_max_mib unit. The
+// peers_testenv build replaces it with 1 KiB when PEERS_TEST_LOG_SIZE_KIB is 1.
 var auditSizeUnit int64 = 1 << 20
 
 const (
