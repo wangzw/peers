@@ -272,38 +272,59 @@ func TestREQUpdate014_SystemUpdateRestartsBrokerService(t *testing.T) {
 // the other level's services running, unchanged and on their old version.
 func TestREQUpdate031_OtherLevelUntouched(t *testing.T) {
 	if !syscontainer.InContainer() {
-		postUpdateStageHostAssets(t)
+		updateFrom0100StageOld(t)
+		updateFrom0100StageRelease(t, updateFrom0100OtherLevelArtifact, updateFrom0100OtherLevelChecksums)
 		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 	updateRequireFeature(t)
 
-	fake := updateTerminalNextRelease(t)
-	selfUpdateInstallSystemServiceFrom(t, fake, postUpdateOldArtifact, postUpdateOldVersion)
+	updateFrom0100CheckSystemUpdateLeavesUserBroker(t, updateFrom0100OtherLevelArtifact, updateFrom0100OtherLevelChecksums)
+	updateFrom0100CheckUserUpdateLeavesSystem(t, updateFrom0100OtherLevelArtifact, updateFrom0100OtherLevelChecksums)
+}
 
-	userTarget, userEnv := selfUpdateSetupUserServiceFrom(t, "peer", postUpdateOldArtifact)
-	unitPath := userUnitPath(t)
-	unit := postUpdateReadFile(t, unitPath)
-	from := "ExecStart=" + filepath.Join(filepath.Dir(userTarget), brokerProgram) + " run --allow-degraded"
-	to := "ExecStart=" + filepath.Join(filepath.Dir(selfUpdateBinary), brokerProgram) + " run --allow-degraded"
-	if got := strings.Count(unit, from); got != 1 {
-		t.Fatalf("the user unit has %d matches of %q, want exactly 1:\n%s", got, from, unit)
-	}
-	if err := os.WriteFile(unitPath, []byte(strings.Replace(unit, from, to, 1)), 0o644); err != nil {
-		t.Fatalf("writing %s: %v", unitPath, err)
-	}
-	mustRun(t, "peer", userEnv, "systemctl", "--user", "daemon-reload")
-	mustRun(t, "peer", userEnv, "systemctl", "--user", "restart", "peers.service")
-	selfUpdateWaitUserBrokerVersion(t, "peer", postUpdateOldVersion)
+// updateFrom0100CheckSystemUpdateLeavesUserBroker runs the first REQ-update-031
+// clause: a 0.10.0 system level with both services running and account's
+// user-level Broker service installed through the system binary, then a root
+// update to the new release. U's user service keeps its process and definition
+// and runs the old version; restarting it fails because the new binary refuses
+// the old command path, until U reinstalls it with peers-broker install, after
+// which it runs the new version through the program-name link.
+func updateFrom0100CheckSystemUpdateLeavesUserBroker(t *testing.T, artifact, checksums string) {
+	t.Helper()
 
-	userPID := userServiceMainPID(t, userEnv)
+	updateFrom0100PrepareSystem(t)
+	userEnv := updateFrom0100InstallUserBrokerOnSystemBinary(t, "peer")
+	unitPath := brokerUnitPath(t, "peer")
 	userUnit := postUpdateReadFile(t, unitPath)
-
-	res := syscontainer.RunAs(t, "root", selfUpdateAPIEnv(fake), "update", "--yes")
-	if res.ExitCode != 0 {
-		t.Fatalf("peers update --yes as root exited %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	oldStart := "ExecStart=" + selfUpdateBinary + " service run --allow-degraded"
+	if got := strings.Count(userUnit, oldStart); got != 1 {
+		t.Fatalf("the user unit has %d matches of %q, want exactly 1:\n%s", got, oldStart, userUnit)
 	}
-	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, postUpdateNewVersion)
+	userPID := userServiceMainPID(t, userEnv)
+
+	systemBrokerPID, systemBrokerRunning := relayUpdateBrokerPID(t, "root")
+	if !systemBrokerRunning {
+		t.Fatalf("the system Broker is not running before the root update")
+	}
+	systemRelayPID, systemRelayRunning := relayMainPID(t, "root")
+	if !systemRelayRunning {
+		t.Fatalf("the system relay is not running before the root update")
+	}
+
+	fake := updateFrom0100Fake(t, updateFrom0100NewVersion, artifact, checksums)
+	res := relayUpdateRunSystemSuccess(t, fake)
+	relayUpdateAssertSuccess(t, res,
+		relayV1RestartedLine("system", "Broker", updateFrom0100NewVersion),
+		relayV1RestartedLine("system", "relay", updateFrom0100NewVersion))
+	relayUpdateWaitBroker(t, "root", updateFrom0100NewVersion)
+	waitRelayRunning(t, "root", updateFrom0100NewVersion)
+	if after, ok := relayUpdateBrokerPID(t, "root"); !ok || after == systemBrokerPID {
+		t.Fatalf("the system Broker MainPID is %d after the update (was %d), want a new process", after, systemBrokerPID)
+	}
+	if after, ok := relayMainPID(t, "root"); !ok || after == systemRelayPID {
+		t.Fatalf("the system relay MainPID is %d after the update (was %d), want a new process", after, systemRelayPID)
+	}
 
 	if pid := userServiceMainPID(t, userEnv); pid != userPID {
 		t.Fatalf("the user Broker MainPID changed from %d to %d across the system update", userPID, pid)
@@ -311,19 +332,33 @@ func TestREQUpdate031_OtherLevelUntouched(t *testing.T) {
 	if got := postUpdateReadFile(t, unitPath); got != userUnit {
 		t.Fatalf("the user unit changed across the system update\nbefore:\n%s\nafter:\n%s", userUnit, got)
 	}
-	selfUpdateWaitUserBrokerVersion(t, "peer", postUpdateOldVersion)
+	selfUpdateWaitUserBrokerVersion(t, "peer", updateFrom0100OldVersion)
 	status := runProgramAs(t, "peer", userEnv, selfUpdateBinary, brokerProgram, "status")
-	if status.ExitCode != 0 || !strings.Contains(status.Stdout, postUpdateOldVersion) {
+	if status.ExitCode != 0 || !strings.Contains(status.Stdout, updateFrom0100OldVersion) {
 		t.Fatalf("peers-broker status as peer after the system update: exit %d, want it to name the running old version %s\nstdout:\n%s\nstderr:\n%s",
-			status.ExitCode, postUpdateOldVersion, status.Stdout, status.Stderr)
+			status.ExitCode, updateFrom0100OldVersion, status.Stdout, status.Stderr)
+	}
+	if got := strings.TrimSpace(runWithEnv(t, "peer", nil, selfUpdateBinary, "--version").Stdout); got != "peers "+updateFrom0100NewVersion {
+		t.Fatalf("peers --version as peer prints %q, want %q", got, "peers "+updateFrom0100NewVersion)
 	}
 
-	// The user unit starts the system installation's peers-broker link, so a
-	// restart after the system update starts the new version through the link.
+	// The user unit starts the system binary with the old command path; the new
+	// binary refuses it with the usage error, so the restart fails and no Broker
+	// comes back. ExecMainStatus 2 is that refusal's exit code, so waiting for it
+	// proves the restart failed rather than a Broker still starting.
 	runWithEnv(t, "peer", userEnv, "systemctl", "--user", "restart", "peers.service")
-	selfUpdateWaitUserBrokerVersion(t, "peer", postUpdateNewVersion)
-	if state := selfUpdateUnitState(t, "peer", userEnv, "peers.service", "--user"); state != "active" {
-		t.Fatalf("the user Broker service is %q after a restart, want active", state)
+	harness.Eventually(t, selfUpdateRestartBound,
+		"the restarted user Broker service to exit with the old command path's usage error",
+		func() (bool, string) {
+			res := runWithEnv(t, "peer", userEnv, "systemctl", "--user", "show", "--property", "ExecMainStatus", "--value", "peers.service")
+			if res.ExitCode != 0 {
+				return false, "systemctl show failed: " + strings.TrimSpace(res.Stderr)
+			}
+			status := strings.TrimSpace(res.Stdout)
+			return status == "2", "ExecMainStatus is " + status
+		})
+	if got, err := updateBrokerVersion(t, "peer"); err == nil {
+		t.Fatalf("the user Broker answered %q after a restart through the old command path, want the restart to fail", got)
 	}
 
 	// U reinstalls it as that account through the program-name link; it then runs
@@ -334,42 +369,57 @@ func TestREQUpdate031_OtherLevelUntouched(t *testing.T) {
 	if want := "ExecStart=" + filepath.Join(filepath.Dir(selfUpdateBinary), brokerProgram) + " run --allow-degraded"; !strings.Contains(postUpdateReadFile(t, unitPath), want) {
 		t.Fatalf("the reinstalled user unit does not run through the program-name link; want %q in:\n%s", want, postUpdateReadFile(t, unitPath))
 	}
-	selfUpdateWaitUserBrokerVersion(t, "peer", postUpdateNewVersion)
+	selfUpdateWaitUserBrokerVersion(t, "peer", updateFrom0100NewVersion)
+}
 
-	// Reinstate U's own user service on the old artifact, so the user-level
-	// update below replaces it.
+// updateFrom0100CheckUserUpdateLeavesSystem runs the second REQ-update-031
+// clause: account's own user-level update, made while both system-level services
+// run, leaves each system-level service on its process, its definition and its
+// version.
+func updateFrom0100CheckUserUpdateLeavesSystem(t *testing.T, artifact, checksums string) {
+	t.Helper()
+
+	// Remove the service the first clause reinstalled through the system link,
+	// then give the account an installation of its own.
+	userEnv := relayUserEnv(t, "peer")
 	if res := runProgramAs(t, "peer", userEnv, selfUpdateBinary, brokerProgram, "remove"); res.ExitCode != 0 {
 		t.Fatalf("peers-broker remove as peer: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	updateTerminalRestoreUserBinary(t, userTarget)
-	mustRunProgram(t, "peer", userEnv, userTarget, brokerProgram, "install")
-	syscontainer.WaitFor(t, "the reinstalled user service socket", func() bool {
-		_, err := os.Stat(syscontainer.UserSocketPath(t, "peer"))
-		return err == nil
-	})
-	selfUpdateWaitUserBrokerVersion(t, "peer", postUpdateOldVersion)
+	userTarget, userEnv := updateFrom0100PrepareUser(t)
 
-	systemPIDBefore, ok := systemServiceMainPID(t)
-	if !ok || systemPIDBefore == 0 {
+	systemBrokerPID, ok := systemServiceMainPID(t)
+	if !ok || systemBrokerPID == 0 {
 		t.Fatalf("systemctl did not report the system Broker's MainPID before the user update")
 	}
-	systemUnitBefore := postUpdateReadFile(t, postUpdateUnitPath)
-	systemVersionBefore := updateSystemBrokerVersion(t)
+	systemRelayPID, relayRunning := relayMainPID(t, "root")
+	if !relayRunning || systemRelayPID == 0 {
+		t.Fatalf("the system relay is not running before the user update")
+	}
+	systemBrokerUnit := postUpdateReadFile(t, postUpdateUnitPath)
+	systemRelayUnit := postUpdateReadFile(t, relayFilesFor(t, "root").Unit)
+	systemVersion := updateSystemBrokerVersion(t)
 
+	fake := updateFrom0100Fake(t, updateFrom0100NewVersion, artifact, checksums)
 	env := append(append([]string(nil), userEnv...), "PEERS_TEST_UPDATE_API="+fake.URL())
-	res = runWithEnv(t, "peer", env, userTarget, "update", "--yes")
+	res := runWithEnv(t, "peer", env, userTarget, "update", "--yes")
 	if res.ExitCode != 0 {
 		t.Fatalf("peers update --yes as peer exited %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
-	selfUpdateWaitUserBrokerVersion(t, "peer", postUpdateNewVersion)
+	selfUpdateWaitUserBrokerVersion(t, "peer", updateFrom0100NewVersion)
 
-	if pid, ok := systemServiceMainPID(t); !ok || pid != systemPIDBefore {
-		t.Fatalf("the system Broker MainPID changed from %d to %d (found %v) across the user update", systemPIDBefore, pid, ok)
+	if pid, ok := systemServiceMainPID(t); !ok || pid != systemBrokerPID {
+		t.Fatalf("the system Broker MainPID changed from %d to %d (found %v) across the user update", systemBrokerPID, pid, ok)
 	}
-	if got := postUpdateReadFile(t, postUpdateUnitPath); got != systemUnitBefore {
-		t.Fatalf("the system unit changed across the user update\nbefore:\n%s\nafter:\n%s", systemUnitBefore, got)
+	if pid, ok := relayMainPID(t, "root"); !ok || pid != systemRelayPID {
+		t.Fatalf("the system relay MainPID changed from %d to %d (found %v) across the user update", systemRelayPID, pid, ok)
 	}
-	if got := updateSystemBrokerVersion(t); got != systemVersionBefore {
-		t.Fatalf("the system Broker reports %q after the user update, want %q", got, systemVersionBefore)
+	if got := postUpdateReadFile(t, postUpdateUnitPath); got != systemBrokerUnit {
+		t.Fatalf("the system Broker unit changed across the user update\nbefore:\n%s\nafter:\n%s", systemBrokerUnit, got)
+	}
+	if got := postUpdateReadFile(t, relayFilesFor(t, "root").Unit); got != systemRelayUnit {
+		t.Fatalf("the system relay unit changed across the user update\nbefore:\n%s\nafter:\n%s", systemRelayUnit, got)
+	}
+	if got := updateSystemBrokerVersion(t); got != systemVersion {
+		t.Fatalf("the system Broker reports %q after the user update, want %q", got, systemVersion)
 	}
 }

@@ -382,100 +382,23 @@ func TestRelayUpdateCommandDownloads(t *testing.T) {
 
 // TestRelayUpdateOtherLevelUntouched checks REQ-update-031 and REQ-update-038:
 // an update of one level leaves the services of the other level, including one
-// running the same binary file, untouched.
+// running the same binary file, untouched. The system level and account's
+// user-level Broker service both start as 0.10.0 installed them, so the account's
+// definition runs the system binary through the pre-split command path.
 func TestRelayUpdateOtherLevelUntouched(t *testing.T) {
 	if !syscontainer.InContainer() {
-		relayUpdateStageOld(t)
-		relayUpdateStageNextRelease(t, relayUpdateNextArtifact, relayUpdateNextChecksums,
-			relayUpdateBrokerUserMarkerEdit(), relayUpdateBrokerSystemMarkerEdit())
+		updateFrom0100StageOld(t)
+		updateFrom0100StageRelease(t, updateFrom0100RelayOtherLevelArtifact, updateFrom0100RelayOtherLevelChecksums)
 		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
 		return
 	}
 
 	t.Run("REQ-update-031 and REQ-update-038: root's update leaves the account's user Broker unchanged", func(t *testing.T) {
-		relayUpdatePrepareSystem(t, false)
-		relayUpdateInstallUserBrokerOnSystemBinary(t, "peer")
-
-		userUnitBefore := string(updateReadFile(t, brokerUnitPath(t, "peer")))
-		userPIDBefore, _ := relayUpdateBrokerPID(t, "peer")
-		beforeSystemBroker, _ := relayUpdateBrokerPID(t, "root")
-		beforeSystemRelay, _ := relayMainPID(t, "root")
-
-		fake := relayUpdateFake(t, relayUpdateNextArtifact, relayUpdateNextChecksums)
-		res := relayUpdateRunSystemSuccess(t, fake)
-		relayUpdateAssertSuccess(t, res,
-			relayUpdateRestartedLine("system", "Broker"),
-			relayUpdateRestartedLine("system", "relay"))
-
-		if got := updateBinaryVersion(t, selfUpdateBinary); got != "peers "+relayUpdateNewVersion {
-			t.Fatalf("peers --version prints %q, want %q", got, "peers "+relayUpdateNewVersion)
-		}
-		relayUpdateWaitBroker(t, "root", relayUpdateNewVersion)
-		waitRelayRunning(t, "root", relayUpdateNewVersion)
-		if after, _ := relayUpdateBrokerPID(t, "root"); after == beforeSystemBroker {
-			t.Errorf("the system Broker kept main process id %d, want it restarted", beforeSystemBroker)
-		}
-		if after, _ := relayMainPID(t, "root"); after == beforeSystemRelay {
-			t.Errorf("the system relay kept main process id %d, want it restarted", beforeSystemRelay)
-		}
-
-		if got := string(updateReadFile(t, brokerUnitPath(t, "peer"))); got != userUnitBefore {
-			t.Errorf("the account's user Broker definition changed across the system update\nbefore:\n%s\nafter:\n%s",
-				userUnitBefore, got)
-		}
-		if after, _ := relayUpdateBrokerPID(t, "peer"); after != userPIDBefore {
-			t.Errorf("the account's user Broker main process id changed from %d to %d across the system update",
-				userPIDBefore, after)
-		}
-		selfUpdateWaitUserBrokerVersion(t, "peer", relayUpdateOldVersion)
-
-		status := runProgramAs(t, "peer", relayUserEnv(t, "peer"), selfUpdateBinary, brokerProgram, "status")
-		if status.ExitCode != 0 {
-			t.Fatalf("peers-broker status as peer after the system update: exit %d\nstdout:\n%s\nstderr:\n%s",
-				status.ExitCode, status.Stdout, status.Stderr)
-		}
-		if !strings.Contains(status.Stdout, relayUpdateOldVersion) {
-			t.Errorf("the account's status does not name the running old version %s:\n%s",
-				relayUpdateOldVersion, status.Stdout)
-		}
-		version := runWithEnv(t, "peer", nil, selfUpdateBinary, "--version")
-		if got := strings.TrimSpace(version.Stdout); got != "peers "+relayUpdateNewVersion {
-			t.Errorf("peers --version as peer prints %q, want %q", got, "peers "+relayUpdateNewVersion)
-		}
-
-		// The user unit starts the system installation's peers-broker link, so a
-		// restart after the system update starts the new version through the link.
-		runWithEnv(t, "peer", relayUserEnv(t, "peer"), "systemctl", "--user", "restart", "peers.service")
-		selfUpdateWaitUserBrokerVersion(t, "peer", relayUpdateNewVersion)
-		if state := selfUpdateUnitState(t, "peer", relayUserEnv(t, "peer"), "peers.service", "--user"); state != "active" {
-			t.Fatalf("the account's user Broker service is %q after a restart, want active", state)
-		}
-		if res := runProgramAs(t, "peer", relayUserEnv(t, "peer"), selfUpdateBinary, brokerProgram, "install"); res.ExitCode != 0 {
-			t.Fatalf("peers-broker install as peer: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
-		}
-		if want := "ExecStart=" + filepath.Join(filepath.Dir(selfUpdateBinary), brokerProgram) + " run --allow-degraded"; !strings.Contains(string(updateReadFile(t, brokerUnitPath(t, "peer"))), want) {
-			t.Fatalf("the reinstalled user unit does not run through the program-name link; want %q in:\n%s",
-				want, updateReadFile(t, brokerUnitPath(t, "peer")))
-		}
-		selfUpdateWaitUserBrokerVersion(t, "peer", relayUpdateNewVersion)
+		updateFrom0100CheckSystemUpdateLeavesUserBroker(t, updateFrom0100RelayOtherLevelArtifact, updateFrom0100RelayOtherLevelChecksums)
 	})
 
 	t.Run("REQ-update-031: the account's own update leaves the system services unchanged", func(t *testing.T) {
-		_ = runProgramAs(t, "peer", relayUserEnv(t, "peer"), selfUpdateBinary, brokerProgram, "remove")
-
-		relayUpdatePrepareSystem(t, false)
-		userTarget, _ := relayUpdatePrepareUser(t, "peer", relayUpdateUserBrokerListen, false, false)
-		snap := relayUpdateSnapshotFor(t, "root", selfUpdateBinary)
-
-		fake := relayUpdateFake(t, relayUpdateNextArtifact, relayUpdateNextChecksums)
-		res := relayUpdateRunUserSuccess(t, "peer", userTarget, fake)
-		relayUpdateAssertSuccess(t, res)
-
-		if got := updateBinaryVersion(t, userTarget); got != "peers "+relayUpdateNewVersion {
-			t.Fatalf("the user binary reports %q, want %q", got, "peers "+relayUpdateNewVersion)
-		}
-		selfUpdateWaitUserBrokerVersion(t, "peer", relayUpdateNewVersion)
-		relayUpdateAssertUnchanged(t, "root", selfUpdateBinary, snap)
+		updateFrom0100CheckUserUpdateLeavesSystem(t, updateFrom0100RelayOtherLevelArtifact, updateFrom0100RelayOtherLevelChecksums)
 	})
 }
 
@@ -696,22 +619,6 @@ func relayUpdatePrepareSystem(t *testing.T, check bool) {
 
 	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, relayUpdateOldVersion)
 	waitRelayRunning(t, "root", relayUpdateOldVersion)
-}
-
-// relayUpdateInstallUserBrokerOnSystemBinary installs account's user Broker
-// service so that its definition starts the system installation's binary.
-func relayUpdateInstallUserBrokerOnSystemBinary(t *testing.T, account string) {
-	t.Helper()
-
-	uid, gid := accountIDs(t, account)
-	home := accountHome(t, account)
-	selfUpdateWriteAccountConfig(t, filepath.Join(home, ".peers", "config.yaml"), uint32(uid), uint32(gid),
-		fmt.Sprintf("broker:\n  listen: %q\nupdate:\n  check: false\n", relayUpdateUserBrokerListen))
-
-	waitUserManager(t, uint32(uid))
-
-	mustRunProgram(t, account, relayUserEnv(t, account), selfUpdateBinary, brokerProgram, "install")
-	selfUpdateWaitUserBrokerVersion(t, account, relayUpdateOldVersion)
 }
 
 func relayUpdateBinaryFor(t *testing.T, account string) string {
