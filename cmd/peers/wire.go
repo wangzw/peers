@@ -213,6 +213,11 @@ func realDeps(version string) deps {
 		relayRevokeKey:   relayusers.RevokeKey,
 		relayPaths:       relayRunPaths,
 		relayUsage:       relay.UsageForListing,
+
+		relayConfigPaths: relayPathsForLevel,
+		relayConfigList:  relay.ListConfigValues,
+		relayConfigGet:   relay.GetConfigValue,
+		relayConfigSet:   relay.SetConfigValue,
 	}
 	return d
 }

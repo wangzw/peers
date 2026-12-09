@@ -91,6 +91,7 @@ func programGroups(prog string) []*cobra.Group {
 		return []*cobra.Group{
 			{ID: groupService, Title: "Service:"},
 			{ID: groupUsers, Title: "Users and keys:"},
+			{ID: groupConfig, Title: "Configuration:"},
 		}
 	default:
 		return []*cobra.Group{

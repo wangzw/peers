@@ -26,6 +26,9 @@ Users and keys:
   key         Manage the relay API keys
   user        Manage the relay users
 
+Configuration:
+  config      Read and change the relay configuration
+
 Flags:
   -h, --help      help for peers-relay
       --version   print the version and exit
@@ -232,6 +235,52 @@ peers-relay key revoke <key id> [flags]
 把一个中继 API 密钥标记为已撤销；该密钥仍会由 `peers-relay key list` 列出并带上状态，中继会拒绝它。命令输出 `Revoked relay API key <id> of relay user <user> in the <level>-level relay's users file <path>.`，随后输出 `The running <level>-level relay (pid <pid>) has adopted the revocation; the key is refused now.` 或 `No <level>-level relay is running; the change takes effect when the relay starts.` 中继在 10 秒内没有确认改动时，命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted the revocation of relay API key <id>: <reason>; Brokers using the key may keep working until the relay adopts the file`。密钥已经撤销时输出 `Relay API key <id> of relay user <user> is already revoked; the <level>-level relay's users file <path> was not changed.`，以退出码 0 结束，不等采纳。id 先转成小写再比较。参数若是中继 API 密钥的形状则会被拒绝，密钥值不会被回显。
 
 除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers-relay config list
+
+```
+peers-relay config list [flags]
+```
+
+打印中继配置文件的各个固定键，取值为文件设置的值或默认值，每行一个，写成 `<key> = <value>`，按 `key` 排序。文件设置的每个 `user_limits.<user>.<limit>` 也会列出，按同样的键序。推导得到的默认值打印其实际取值：`relay.listen` 为中继绑定的地址，`relay.data_dir` 为该级别的数据目录，`limits.control_connections` 为 `limits.registrations` 的四倍。地址按规范形式打印，带端口。空值打印 `-`，时长用 Go 的形式如 `10s`，布尔值写成 `true` 或 `false`，整数按十进制，列表写成 `[127.0.0.1, 10.0.0.0/8]`。
+
+用户级文件为 `~/.peers/relay.yaml`，系统级为 `/etc/peers/relay.yaml`；命令读取运行它的账户所在级别的文件，需要对它有读权限；没有权限时命令失败，输出 `<path>: permission denied`。文件不存在时命令失败，输出 `<path>: the relay configuration file does not exist; run peers-relay install to create it`。加载器会拒绝的文件让命令失败，并按文件顺序列出每一个错误。
+
+- `--json` 把结果打印成一个 JSON 文档，不再逐行打印：`{"format":1,"entries":[...]}`，`format` 在最前，`entries` 按 `key` 排序。每项有 `key`、`type`（`string`、`bool`、`int`、`duration` 或 `string_list`）和该 JSON 类型的 `value`；时长用 Go 的形式（`10s`），空字符串列表写成 `[]`。例如：
+
+```json
+{"format":1,"entries":[{"key":"log.level","type":"string","value":"debug"},{"key":"relay.trusted_gateways","type":"string_list","value":["127.0.0.1"]}]}
+```
+
+用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers-relay config get
+
+```
+peers-relay config get <key> [flags]
+```
+
+打印指定的配置项，写成 `<key> = <value>`，取值写法与 `peers-relay config list` 相同；地址按规范形式打印，带端口。未知的键会失败。已废弃的键 `relay.tls_cert_file` 与 `relay.tls_key_file` 会失败，并指出该键已不再使用；配额键会失败，说明尚未实现。shell 补全会给出固定键。需要对所在级别配置文件的读权限，规则见 `peers-relay config list`。
+
+- `--json` 打印与 `peers-relay config list` 相同的文档，只含一项。例如：
+
+```json
+{"format":1,"entries":[{"key":"relay.address","type":"string","value":"relay.example.test:17444"}]}
+```
+
+用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers-relay config set
+
+```
+peers-relay config set <key> <value> [flags]
+```
+
+修改中继配置文件的一个键。命令把 `value` 解析为一个 YAML 值：整数键取整数，时长键取 `15m` 这样的时长，布尔键取 `true` 或 `false`，`relay.trusted_gateways` 取 `[127.0.0.1, 10.0.0.0/8]` 这样的流式序列。它编辑 YAML 文档，因此文件保留注释和键的顺序，模板中注释掉的键会在原位置取消注释。写入前它用中继自己的加载器校验整个结果；加载器拒绝的键或值会失败，列出每一个错误，文件保持不变。它原子地替换文件，保留其属主、属组与权限（用户级为 `0600`，系统级为 root、属组 `peers-relay`、权限 `0640`）。
+
+成功时输出 `Changed <key> in the <level>-level relay configuration file <path>: <old> -> <new>`。对于只在下次启动时生效的 `relay.address`、`relay.tls`、`relay.listen` 与 `relay.data_dir`，把值改成不同的值时会再输出一行：`The change applies at the next start of the relay service; restart it with peers-relay restart.` 其余每个键在中继运行期间生效，运行中的中继通过监视文件采纳改动，与采纳手工编辑的文件相同。
+
+命令需要对配置文件的写权限：用户级为账户自己的文件，系统级为 root 的文件，所以系统级的 `config set` 以 root 运行。shell 补全会给出固定键。文件不存在时命令失败，并提示 `peers-relay install`；文件是符号链接时命令会拒绝它；无法保留文件的属主、属组或权限时命令失败，且什么都不替换。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers-relay run
 

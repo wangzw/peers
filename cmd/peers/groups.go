@@ -71,6 +71,7 @@ func (a *app) addRelayCommands(root *cobra.Command) {
 		withGroup(a.serviceStatusRelayCommand(), groupService),
 		withGroup(a.newRelayUserCommand(), groupUsers),
 		withGroup(a.newRelayKeyCommand(), groupUsers),
+		withGroup(a.newRelayConfigCommand(), groupConfig),
 	)
 }
 

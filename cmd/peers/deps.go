@@ -139,6 +139,14 @@ type deps struct {
 	relayUsage           func(paths relay.Paths) relay.UsageListing
 	relayWaitAdopted     func(ctx context.Context, req relay.AdoptionRequest) (relay.AdoptionResult, error)
 	relayRevokeKey       func(path, id string) (relayusers.Revoked, error)
+
+	// The relay config commands' seams: the paths of the level euid selects and
+	// the functions that list, read and change one key of its configuration
+	// file.
+	relayConfigPaths func(euid int) (relay.Paths, error)
+	relayConfigList  func(path, defaultDataDir string) ([]relay.ConfigEntry, error)
+	relayConfigGet   func(path, defaultDataDir, key string) (relay.ConfigEntry, error)
+	relayConfigSet   func(path, defaultDataDir, key, value string) (relay.ConfigChange, error)
 }
 
 // mcpRunOptions is what the mcp command hands the MCP server runner.
