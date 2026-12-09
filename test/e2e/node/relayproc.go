@@ -6,22 +6,31 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/wangzw/peers/internal/progname"
 )
 
 // defaultRelayBound is the readiness bound used when the caller passes 0: the
 // twenty seconds design-service gives the relay service to bind its listener.
 const defaultRelayBound = 20 * time.Second
 
+// relayStderrPrefix copies the startup-failure line prefix the peers-relay tree
+// writes; a product wording change must update this constant.
+const relayStderrPrefix = "peers-relay run: "
+
 // RelayProcSpec describes one product relay process to start.
 type RelayProcSpec struct {
 	// Path is the peers binary.
 	Path string
-	// Args follow "service run --relay" on the command line.
+	// Args follow the run words on the command line.
 	Args []string
+	// Release names the peers release Path runs. An empty release means the
+	// working tree; a release before the program names takes the old service
+	// run --relay words.
+	Release string
 	// Env is the complete environment, normally built by BaseEnv.Build.
 	Env []string
 	// LogPath receives standard output and standard error, appended.
@@ -69,7 +78,11 @@ func StartRelayProc(ctx context.Context, spec RelayProcSpec, bound time.Duration
 		return nil, RelayProcStart{}, fmt.Errorf("node: opening relay log %s: %w", spec.LogPath, err)
 	}
 
-	cmd := exec.Command(spec.Path, append([]string{"service", "run", "--relay"}, spec.Args...)...)
+	prog := progname.Relay
+	if beforeProgramNames(spec.Release) {
+		prog = progname.Client
+	}
+	cmd := progname.Command(context.Background(), spec.Path, prog, append(RelayRunArgs(spec.Release), spec.Args...)...)
 	cmd.Env = spec.Env
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -95,7 +108,7 @@ func StartRelayProc(ctx context.Context, spec RelayProcSpec, bound time.Duration
 				Running:    false,
 				PID:        proc.pid,
 				ExitCode:   proc.exitCode(),
-				StderrLast: lastBrokerStderr(proc.logPath),
+				StderrLast: lastStderr(proc.logPath, relayStderrPrefix),
 			}, nil
 		case <-ticker.C:
 			if relayStatusPID(spec.StatusFile) == proc.pid {
@@ -152,7 +165,7 @@ func (b *BrokerProc) exited() bool {
 // AgentRelayProcSpec describes a product relay process to start through the
 // node agent.
 type AgentRelayProcSpec struct {
-	// Args follow "service run --relay" on the command line.
+	// Args follow the run words on the command line.
 	Args []string
 	// Env adds variables to the relay environment, on top of the BaseEnv.
 	Env map[string]string
@@ -201,6 +214,7 @@ func (a *Agent) startRelayProc(out *RelayProcStart, spec AgentRelayProcSpec) {
 	proc, result, err := StartRelayProc(context.Background(), RelayProcSpec{
 		Path:       a.binary,
 		Args:       spec.Args,
+		Release:    a.release,
 		Env:        a.env.Build(spec.Env),
 		LogPath:    logPath,
 		StatusFile: spec.StatusFile,

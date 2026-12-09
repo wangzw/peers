@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
@@ -159,7 +160,7 @@ type AgentMCPResult struct {
 type AgentBrokerSpec struct {
 	// Path overrides the peers binary; empty uses the node's binary.
 	Path string
-	// Args follow "service run" on the command line.
+	// Args follow the run words on the command line.
 	Args []string
 	// ConfigYAML, when not empty, replaces the account Broker configuration.
 	ConfigYAML string
@@ -856,12 +857,17 @@ func (a *Agent) startBroker(spec AgentBrokerSpec) StartResult {
 	logPath := filepath.Join(a.logDir, fmt.Sprintf("broker-%d.log", n))
 
 	binary := a.binary
+	release := a.release
 	if spec.Path != "" {
+		// An overridden binary is a build of the working tree, so its run words
+		// follow the working tree rather than the node's release.
 		binary = spec.Path
+		release = ""
 	}
 	proc, result, err := StartBroker(context.Background(), BrokerSpec{
 		Path:    binary,
 		Args:    spec.Args,
+		Release: release,
 		Env:     a.env.Build(spec.Env),
 		LogPath: logPath,
 		Socket:  a.brokerSock,
@@ -1059,7 +1065,7 @@ func (a *Agent) procs(kind string) []Proc {
 		}
 		switch kind {
 		case "broker":
-			return hasServiceRun(proc.Args)
+			return hasBrokerRun(proc.Args)
 		case "mcp":
 			return hasSubcommand(proc.Args, "mcp")
 		default:
@@ -1076,8 +1082,10 @@ func hasSubcommand(args []string, subcommand string) bool {
 	return len(args) >= 2 && args[1] == subcommand
 }
 
-func hasServiceRun(args []string) bool {
-	return len(args) >= 3 && args[1] == "service" && args[2] == "run"
+// hasBrokerRun reports whether args is a Broker process started through the
+// peers-broker program name.
+func hasBrokerRun(args []string) bool {
+	return len(args) >= 2 && filepath.Base(args[0]) == progname.Broker && args[1] == "run"
 }
 
 // Workspace creates a workspace of the requested kind under a temporary

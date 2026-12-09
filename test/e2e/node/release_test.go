@@ -23,3 +23,27 @@ func TestMCPArgsFollowTheRelease(t *testing.T) {
 		}
 	}
 }
+
+func TestRunArgsFollowTheRelease(t *testing.T) {
+	cases := []struct {
+		release  string
+		run      []string
+		relayRun []string
+	}{
+		{"", []string{"run"}, []string{"run"}},
+		{"v0.10.0", []string{"service", "run"}, []string{"service", "run", "--relay"}},
+		{"0.10.0", []string{"service", "run"}, []string{"service", "run", "--relay"}},
+		{"v0.11.0", []string{"run"}, []string{"run"}},
+		{"v0.11.0-rc1", []string{"run"}, []string{"run"}},
+		{"v1.0.0", []string{"run"}, []string{"run"}},
+		{"v0.5.0", []string{"service", "run"}, []string{"service", "run", "--relay"}},
+	}
+	for _, c := range cases {
+		if got := RunArgs(c.release); !slices.Equal(got, c.run) {
+			t.Errorf("RunArgs(%q) = %q, want %q", c.release, got, c.run)
+		}
+		if got := RelayRunArgs(c.release); !slices.Equal(got, c.relayRun) {
+			t.Errorf("RelayRunArgs(%q) = %q, want %q", c.release, got, c.relayRun)
+		}
+	}
+}
