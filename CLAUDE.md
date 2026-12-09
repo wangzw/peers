@@ -71,6 +71,7 @@ Supplements the `commit-convention` skill.
 - `cmd`: `cmd/peers`, the entry point and the command wiring that belongs to no module
 - `e2e`: `test/e2e/`, the end-to-end tests and their container topologies
 - `realsession`: `test/realsession/`, the probes that run real Claude Code sessions, and their workflow `.github/workflows/real-session.yml`
+- `realagent`: `test/realagent/`, the tests that run real agent programs against a stub model, and their workflow
 - `site`: `docs/site/`, the project website, and its workflow `.github/workflows/site.yml`
 - `deps`: vendored source under `third_party/` and dependency versions
 - `architecture`: `docs/design/architecture.md`

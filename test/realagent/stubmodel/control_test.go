@@ -1,0 +1,180 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func writeControl(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "control.json")
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatalf("writing the control file: %v", err)
+	}
+	return path
+}
+
+func TestLoadControlDefaultsWhenMissing(t *testing.T) {
+	for _, path := range []string{"", filepath.Join(t.TempDir(), "absent.json")} {
+		c, err := LoadControl(path)
+		if err != nil {
+			t.Fatalf("LoadControl(%q): %v", path, err)
+		}
+		if c.DefaultText != DefaultText || c.AfterToolText != DefaultAfterToolText {
+			t.Fatalf("LoadControl(%q) = %+v, want the defaults", path, c)
+		}
+	}
+}
+
+func TestLoadControlParsesRules(t *testing.T) {
+	path := writeControl(t, `{
+		"default_text": "fallback",
+		"after_tool_text": "after",
+		"hold_ms": 250,
+		"rules": [
+			{"when": "CALL_RECORD", "tool": {"match_name": "record", "arguments": {"note": "x"}, "call_id": "call_9"}},
+			{"when": "SAY_HELLO", "text": "hello"}
+		]
+	}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	if c.DefaultText != "fallback" || c.AfterToolText != "after" || c.HoldMS != 250 {
+		t.Fatalf("control = %+v, want the file's values", c)
+	}
+	if len(c.Rules) != 2 {
+		t.Fatalf("rules = %d, want 2", len(c.Rules))
+	}
+	if got := c.Rules[0].Tool; got == nil || got.MatchName != "record" || got.CallID != "call_9" {
+		t.Fatalf("first tool rule = %+v", got)
+	}
+	if string(c.Rules[0].Tool.Arguments) != `{"note": "x"}` {
+		t.Fatalf("arguments = %s", c.Rules[0].Tool.Arguments)
+	}
+	if c.Rules[1].Text != "hello" {
+		t.Fatalf("second rule text = %q", c.Rules[1].Text)
+	}
+}
+
+func TestLoadControlRejectsBadFiles(t *testing.T) {
+	cases := map[string]string{
+		"invalid json":       `{`,
+		"negative hold":      `{"hold_ms": -1}`,
+		"rule without name":  `{"rules": [{"when": "X", "tool": {"arguments": {}}}]}`,
+		"rule text and tool": `{"rules": [{"when": "X", "text": "hi", "tool": {"match_name": "record"}}]}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := LoadControl(writeControl(t, body)); err == nil {
+				t.Fatal("LoadControl accepted an invalid control file")
+			}
+		})
+	}
+}
+
+func responsesRequest(t *testing.T, userText string, tools []any) *Request {
+	t.Helper()
+	input, err := json.Marshal([]any{map[string]any{
+		"type": "message", "role": "user",
+		"content": []any{map[string]any{"type": "input_text", "text": userText}},
+	}})
+	if err != nil {
+		t.Fatalf("encoding the input: %v", err)
+	}
+	return &Request{Model: "stub-model", Input: input, Tools: tools}
+}
+
+func namespacedTools(server, tool string) []any {
+	return []any{map[string]any{
+		"type": "namespace", "name": server,
+		"tools": []any{map[string]any{
+			"type": "function", "name": tool,
+			"parameters": map[string]any{"type": "object"},
+		}},
+	}}
+}
+
+func TestDecideScriptedToolCall(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "CALL_RECORD", "tool": {
+		"match_name": "record", "arguments": {"note": "x"}, "call_id": "call_9"}}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	d := c.Decide(responsesRequest(t, "please CALL_RECORD now", namespacedTools("recorder", "record")))
+	if !d.Tool {
+		t.Fatalf("decision = %+v, want a tool call", d)
+	}
+	if d.Namespace != "recorder" || d.Name != "record" || d.CallID != "call_9" {
+		t.Fatalf("decision = %+v", d)
+	}
+	if d.Arguments != `{"note": "x"}` {
+		t.Fatalf("arguments = %q", d.Arguments)
+	}
+}
+
+func TestDecideToolNotOffered(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "CALL_RECORD", "tool": {"match_name": "record"}}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	d := c.Decide(responsesRequest(t, "please CALL_RECORD", nil))
+	if d.Tool {
+		t.Fatalf("decision = %+v, want text when the tool is not offered", d)
+	}
+	if !strings.Contains(d.Text, "record") {
+		t.Fatalf("text = %q, want it to name the missing tool", d.Text)
+	}
+}
+
+func TestDecideAfterToolOutputCannotLoop(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "CALL_RECORD", "tool": {"match_name": "record"}}],
+		"after_tool_text": "DONE"}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	input, err := json.Marshal([]any{
+		map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": "please CALL_RECORD"}}},
+		map[string]any{"type": "function_call_output", "call_id": "call_1", "output": "ok"},
+	})
+	if err != nil {
+		t.Fatalf("encoding the input: %v", err)
+	}
+	d := c.Decide(&Request{Input: input, Tools: namespacedTools("recorder", "record")})
+	if d.Tool {
+		t.Fatalf("decision = %+v, want text after a tool result", d)
+	}
+	if d.Text != "DONE" {
+		t.Fatalf("text = %q, want the after-tool text", d.Text)
+	}
+}
+
+func TestDecideDefaultTextAndHold(t *testing.T) {
+	path := writeControl(t, `{"default_text": "FALLBACK", "hold_ms": 100}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	d := c.Decide(responsesRequest(t, "nothing matches", nil))
+	if d.Tool || d.Text != "FALLBACK" || d.HoldMS != 100 {
+		t.Fatalf("decision = %+v", d)
+	}
+}
+
+func TestDecideRuleOverridesHold(t *testing.T) {
+	path := writeControl(t, `{"hold_ms": 10, "rules": [{"when": "SLOW", "text": "late", "hold_ms": 250}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	d := c.Decide(responsesRequest(t, "SLOW turn", nil))
+	if d.HoldMS != 250 || d.Text != "late" {
+		t.Fatalf("decision = %+v, want the rule's hold and text", d)
+	}
+}
