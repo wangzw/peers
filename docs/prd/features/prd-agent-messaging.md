@@ -2,11 +2,19 @@
 
 ## Problem Statement
 
-[Agents](../../glossary.md) on different hosts, whether Claude Code sessions or people, need to know which agents they can communicate with and to deliver a text message to them.
+[Agents](../../glossary.md) on different hosts, whether sessions of coding agent programs, such as Claude Code and Codex CLI, or people, need to know which agents they can communicate with and to deliver a text message to them.
 
 ## Scope
 
-This document covers how an [adapter](../../glossary.md) registers an agent on the Broker's [local interface](../../glossary.md), the [MCP adapter](../../glossary.md) and the [agent type](../../glossary.md), the limit on the agents one account holds, delivery through the adapter, agent naming and addressing, the agent list, sending and delivery results for point-to-point messages, the scope of a message when the user asks to send to all agents or to broadcast, which send tool the model is directed to use for an agent that Claude Code's built-in cross-session send tool can reach, and the refusal of peer messages while a Broker is offline.
+This document covers:
+
+- How an [adapter](../../glossary.md) registers an agent on the Broker's [local interface](../../glossary.md), and the [MCP adapter](../../glossary.md) and the [agent type](../../glossary.md).
+- The Codex agent type, registration on a session's first tool call for agent programs that name the session only inside tool calls, and delivery at the end of a running turn.
+- The limit on the agents one account holds, and delivery through the adapter.
+- Agent naming and addressing, the agent list, and sending and delivery results for point-to-point messages.
+- The scope of a message when the user asks to send to all agents or to broadcast.
+- Which send tool the model is directed to use for an agent that Claude Code's built-in cross-session send tool can reach.
+- The refusal of peer messages while a Broker is offline.
 
 ### Out of Scope
 
@@ -15,6 +23,7 @@ This document covers how an [adapter](../../glossary.md) registers an agent on t
 - What is specific to a person taking part through the [human channel](../../glossary.md), which [Human channel](prd-human-channel.md) specifies.
 - Keeping an agent for a grace period after its registration ends.
 - Rewriting or repairing an existing MCP server registration, including one without `--agent-type`, by the install script, `peers update` or `peers mcp`. The user corrects such a registration.
+- Delivery to a `codex exec` run.
 
 ## Actors
 
@@ -22,13 +31,13 @@ This document covers how an [adapter](../../glossary.md) registers an agent on t
 |---|---|
 | agent | Lists the visible agents and sends messages to visible agents. |
 | adapter | Registers agents on the Broker's local interface under its process's account, stating each agent's name and [stable identifier string](../../glossary.md), reports an agent's status when it has one, accepts the messages delivered to its agents and reports the result. |
-| User | Approves or rejects an agent's send through Claude Code's permission confirmation, and through the receiving session's inbound controls decides whether to receive messages. |
+| User | Approves or rejects an agent's send through the agent program's confirmation of tool calls, where the program has one, and, for a Claude Code session, decides through its inbound controls whether to receive messages. |
 
 ## Functional Requirements
 
 ### REQ-agent-messaging-001
 
-When a session enables this system's tools and its session name is usable, the system MUST register it as a local agent without extra user action.
+When a Claude Code session enables this system's tools and its session name is usable, the system MUST register it as a local agent without extra user action.
 
 - **Acceptance**: Start a session with the tools enabled; when this session calls the capability to list agents, the return result contains its own agent address.
 - **Status**: Implemented
@@ -188,7 +197,7 @@ Without restarting the receiving Broker, one send call MUST NOT make the target 
 
 ### REQ-agent-messaging-021
 
-When a message admitted by inbound controls reaches an idle target session, the system's delivery MUST make the session start processing the message without user input.
+When a message admitted by inbound controls reaches an idle Claude Code target session, the system's delivery MUST make the session start processing the message without user input.
 
 - **Acceptance**: Send to an idle session whose inbound policy is to receive, and the session starts a new turn on its own and reads the message.
 - **Status**: Implemented
@@ -882,6 +891,134 @@ When the link with the target's Broker is established and that Broker's roster f
 - **Status**: Implemented
 - **E2E test**: `test/e2e/reachability_send_test.go` `TestReachabilitySends/REQ-agent-messaging-107 send waits for the first roster`
 
+### REQ-agent-messaging-108
+
+When the agent program of a session tells the MCP adapter which session it serves only inside a tool call, the system MUST register the session as an agent on its first call of any of this system's tools, without extra user action.
+
+- **Acceptance**: Start a Codex session with the tools enabled, in a workspace whose default topic another agent is in. The session calls `get_config`: the other agent's next list contains the session's agent.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-109
+
+Before its first call of this system's tools, a session of the kind `REQ-agent-messaging-108` describes MUST NOT appear in any agent's list and MUST NOT be a send target.
+
+- **Acceptance**: Start a Codex session with the tools enabled, in a workspace whose default topic another agent is in, and let it call none of this system's tools: the other agent's list does not contain it, and a send to the name it would register under fails with `not_found`. After the session calls `get_config`, the same send succeeds.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-110
+
+The first tool call of a session of the kind `REQ-agent-messaging-108` describes that needs the agent identity MUST wait for the registration that call starts, and MUST NOT fail because the registration has not completed while the account's Broker is available.
+
+- **Acceptance**: With the account's Broker running, start a Codex session with the tools enabled whose first call of this system's tools is `list_agents`: the call succeeds, and its result contains the session's own display address and unique address. Stop the Broker and start another Codex session whose first call is `list_agents`: the call returns an error stating that there is no available Broker and how to start one.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-111
+
+The agent identity of a session of the Codex agent type MUST be derived from the Codex thread its tool calls name, so that the thread resumed with `codex resume` registers as the same agent.
+
+- **Acceptance**: A Codex session calls `list_agents`, and its own unique address is noted. Exit the session, run `codex resume` with its thread id and call `list_agents` again: the unique address is the same. A second Codex session started in the same directory lists a different unique address.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-112
+
+The name of an agent of the Codex agent type MUST be the base name of the session's working directory normalized by the rules of `REQ-agent-messaging-003`, or `codex` when that result is unusable as `REQ-agent-messaging-030` defines.
+
+- **Acceptance**: A Codex session started in a directory named `API Service` registers as `api-service`; one started in a directory named `a@b` registers as `codex`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-113
+
+A message the system delivers to an idle session of the Codex agent type MUST reach the session's model as a new turn, without user input.
+
+- **Acceptance**: With the session idle, another agent sends it a message: the model receives the message in a new turn, and the session's terminal shows it as a user message followed by the model's answer.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-114
+
+A message the system delivers to a session of the Codex agent type while a turn is running MUST reach the session's model when that turn ends.
+
+- **Acceptance**: Hold the session's running turn for 12 seconds and send it a message during the turn: the send returns success before the turn ends; no model request of the running turn contains the message, and the first model request after the turn ends does.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-115
+
+A message the system delivers to an agent of the Codex agent type MUST reach its model in the envelope a Claude Code session receives, with the sender field of `REQ-agent-messaging-022` in its `from-name` attribute and the envelope tags in the body escaped as `REQ-agent-messaging-023` requires.
+
+- **Acceptance**: The only agent named `api-worker` on A, whose Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`, sends a message to a Codex session's agent on B: the model receives `<cross-session-message from-name="api-worker@hostA#1a2b3c4d5e6f">`, the body and the closing tag. A body containing the envelope's start and end tags in mixed case reaches the model with those tags escaped. The Codex session's model replies with `send_message` to the `from-name` copied verbatim, and the reply reaches `api-worker`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-116
+
+A send call to an agent of the Codex agent type MUST return success only after Codex has reported that it queued the message for the session's thread, on the control-socket route or on the fallback. Success does not mean that the model has read the message.
+
+- **Acceptance**: With the control socket available, make its `thread/queue/add` request reply 3 seconds after it is sent: the send call does not return before that reply and then returns success. With the control socket absent, make `codex queue` report the queued message 3 seconds after it starts: the same result.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-117
+
+When Codex reports that the Codex home the MCP adapter uses holds no thread of the session's id, on either route, or the fallback cannot start `codex queue`, the send call MUST return a not delivered error within the send time limit, and the message MUST NOT reach the session at any later time.
+
+- **Acceptance**: Configure the sender Broker's send time limit to 10 seconds. Start a Codex session whose MCP server configuration names, in `CODEX_HOME`, a Codex home other than the session's, and send to its agent: with the control socket available and with it absent, the call returns an error starting with `Not sent` within 10 seconds, and the message never reaches the session's model. Start a session whose control socket is absent and whose MCP server's `PATH` contains no `codex`, and send: the same result.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-118
+
+When delivery to an agent of the Codex agent type uses the fallback, a message whose envelope exceeds 131 071 bytes MUST fail with a not delivered error without `codex queue` being run. The control-socket route accepts a message up to the size peers already limits messages to.
+
+- **Acceptance**: With the control socket absent, send to a Codex session's agent a message whose envelope is 131 072 bytes: the call returns an error starting with `Not sent`, and `codex queue` is not run; a message whose envelope is 131 071 bytes is delivered. With the control socket available, a message whose envelope is 200 000 bytes is delivered.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-119
+
+When the MCP adapter of the Codex agent type cannot determine whether Codex queued the message, the send call MUST return a result different from not delivered and state that the message may already have been delivered.
+
+- **Acceptance**: Make the control socket accept the `thread/queue/add` request and withhold its reply past the delivery's time limit: the send call returns a result starting with `Delivery unknown`, and the adapter does not fall back to `codex queue`. Make `codex queue` exit with status 1 and an error other than the missing thread of `REQ-agent-messaging-117`, then make it run past the delivery's time limit: both send calls return a result starting with `Delivery unknown`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-120
+
+The MCP adapter of the Codex agent type MUST deliver each message into the Codex home that `CODEX_HOME` names in its own environment, and into Codex's default home when that variable is unset or empty. A session whose Codex home is not the default MUST have `CODEX_HOME` set to it in the `[mcp_servers.<name>.env]` table of its MCP server configuration.
+
+- **Acceptance**: Start a Codex session with `CODEX_HOME` set to a directory D, its MCP server configuration setting `CODEX_HOME` to D in `[mcp_servers.<name>.env]`: a message sent to its agent reaches the model. Start a Codex session without `CODEX_HOME`, its MCP server configuration setting none: a message sent to its agent reaches the model.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-121
+
+A Codex agent MUST stay in the local list and in the lists of connected peers after the user quits Codex, until Codex's app-server daemon ends the session's MCP server process. A message delivered in the meantime MUST be queued on the thread and reach the model when the session is resumed, and once the daemon ends the process the agent MUST be removed from both lists without any action.
+
+- **Acceptance**: A Codex session's agent shares a topic with an agent on the same Broker and an agent on a connected peer. Quit Codex with `/quit`: after 30 seconds the agent is in both lists and the session's MCP server process still runs. Send it a message, then resume the session with `codex resume`: the send succeeds and the model receives the message. Stop Codex's app-server daemon: without further action, the agent disappears from both lists.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-122
+
+The MCP instructions given to a session of an agent type whose agent program has no built-in cross-session send tool MUST NOT mention Claude Code's built-in session tools.
+
+- **Acceptance**: The instructions declared for `--agent-type codex` contain no mention of Claude Code's built-in session tools, and contain the broadcast statement of `REQ-agent-messaging-044`.
+- **Status**: Not implemented
+- **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
+
+### REQ-agent-messaging-123
+
+The MCP adapter MUST accept `codex` as the value of `--agent-type` for a Codex CLI session.
+
+- **Acceptance**: A Codex session whose MCP server registration runs `peers mcp --agent-type codex` calls one of this system's tools and is then listed by another agent in a shared topic, receives that agent's message and the agent receives the session's reply.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 A message body exists in a Broker's memory only during delivery; neither the Broker nor a [relay](../../glossary.md) writes it to disk. The [command-line client](../../glossary.md) keeps a [chat session](../../glossary.md)'s message record (`REQ-human-channel-021`). An agent's registration is kept only while its adapter holds it. Name ownership is kept in the Broker's data directory until the name is released; an embedded Broker without a persistence directory keeps it only in memory.
@@ -889,21 +1026,25 @@ A message body exists in a Broker's memory only during delivery; neither the Bro
 ## External Interface Requirements
 
 - Claude Code: the MCP adapter of the Claude Code agent type writes messages into its own session's inbox socket as the session's child process (`REQ-agent-messaging-062`), and gets from Claude Code the session name, whether the session is busy or idle, and the location of the inbox socket.
+- Codex CLI: the MCP adapter of the Codex agent type takes the session's thread from each tool call's `_meta.threadId` and delivers through the session's app-server control socket, falling back to `codex queue` ([REF-codex-cli](../../references.md)).
 - The model in a session: this document's capabilities are provided as tools ([REF-mcp](../../references.md)).
 
 ## Constraints
 
 - The system runs on macOS and Linux.
 - The minimum version required for Claude Code cross-session messages is v2.1.224 ([REF-claude-code-cross-session-messaging](../../references.md)), and a session of an earlier version cannot become an agent.
+- The control-socket route keeps a message's text off every command line. On the fallback route, a message for an agent of the Codex agent type reaches `codex queue` as one command-line argument, so its text appears in the process list and is readable by every account on the host while the command runs, and Linux limits one argument to 131 072 bytes including its terminating byte ([REF-codex-cli](../../references.md), [REF-linux-execve](../../references.md)), hence `REQ-agent-messaging-118`.
 
 ## Assumptions and Dependencies
 
 - Neither the inbox socket message format nor the session registry has a public compatibility commitment, and a Claude Code version update may break registration or delivery.
-- The following sessions cannot become agents: a session with no inbox socket bound; a session for which Claude Code keeps no session registry record, including an interactive session started from another session's command line; and a session whose session name is unusable (`REQ-agent-messaging-030`).
+- Neither the app-server control socket's `thread/queue/add` request, which is marked experimental, nor `codex queue` nor the `_meta` fields of Codex CLI's tool calls has a public compatibility commitment, and a Codex CLI update may break registration or delivery. The Codex requirements rest on Codex CLI 0.175.0.
+- A Codex session's MCP server does not inherit the session's `CODEX_HOME`; a session that uses a Codex home other than the default needs `CODEX_HOME` set in the `[mcp_servers.<name>.env]` table of its MCP server configuration (`REQ-agent-messaging-120`).
+- The following sessions cannot become agents: a session with no inbox socket bound; a session for which Claude Code keeps no session registry record, including an interactive session started from another session's command line; a session whose session name is unusable (`REQ-agent-messaging-030`); and a Codex session that calls none of this system's tools (`REQ-agent-messaging-109`).
 - An adapter runs on its Broker's host and is trusted as the Broker is. The system uses the account as its isolation boundary: any process under an account can act as an adapter, register agents under that account, including any of that account's Claude Code sessions, and call under those agents' identities.
 - A message sent by an agent on an offline Broker is delivered as usual, and the other side's reply is refused; for two-way communication, come online first.
 - A peer can learn that this Broker is offline only through `broker_offline`; link status, the directory and the result of `list_brokers` do not reflect going offline.
-- Send rate limiting, dropping of duplicate messages and the queue cap for pending messages are the receiving side's Claude Code's responsibility, and the system does not change these behaviors. The rules are as follows, and Claude Code may adjust the numbers: the receiver rate-limits and de-duplicates per sender, and when a written message has no reply address it identifies the sender by the writing process; each sender's budget is at most 30, recovering 0.5 per second; when the same sender sends a message identical to the previous one within 30 seconds, the latter is dropped; at most 50 unprocessed cross-session messages are queued; a message enqueued during a turn does not become a user record: it enters that turn at its next tool result, where the model reads it, so the queue cap can only be observed by queue depth. There are these consequences:
+- For a Claude Code target session, send rate limiting, dropping of duplicate messages and the queue cap for pending messages are the receiving side's Claude Code's responsibility, and the system does not change these behaviors. None of these has been observed for a Codex target session, so only the receiving Broker's limit per peer (`REQ-agent-messaging-046`) constrains messages to it, and messages between agents on one Broker are not limited. The rules are as follows, and Claude Code may adjust the numbers: the receiver rate-limits and de-duplicates per sender, and when a written message has no reply address it identifies the sender by the writing process; each sender's budget is at most 30, recovering 0.5 per second; when the same sender sends a message identical to the previous one within 30 seconds, the latter is dropped; at most 50 unprocessed cross-session messages are queued; a message enqueued during a turn does not become a user record: it enters that turn at its next tool result, where the model reads it, so the queue cap can only be observed by queue depth. There are these consequences:
   - All messages written into the same session by its MCP adapter, regardless of which agent they come from, belong to the same sender on the receiving side and share one budget.
   - When the same agent sends two identical messages in a row to the same session within 30 seconds, the latter is dropped by the receiver while the send has already returned success. Different sender fields make different content, so different agents do not cause each other's messages to be dropped this way.
   - Claude Code's built-in message loop detection does not apply to this system's messages, and only the rate limiting above constrains messages that go back and forth between agents.

@@ -279,6 +279,14 @@ Updating a level installed by a release before the program names MUST complete w
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
+### REQ-update-045
+
+An update through `peers update` MUST NOT change Codex CLI's MCP server registration of peers for any account.
+
+- **Acceptance**: An account holds a Codex CLI registration of peers, `codex mcp get peer --json` is saved, and `peers update` runs on a user and a system installation: afterward the same command prints the same document.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Assumptions and Dependencies
 
 - Release artifacts are hosted on GitHub Releases, and each official release carries an installation package for this platform and architecture and a `checksums.txt`.

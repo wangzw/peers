@@ -1259,6 +1259,22 @@ An embedded Broker MUST take its proxy variables from the environment of the MCP
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
+### REQ-broker-config-160
+
+When the `codex` command is found for the account the install script registers the MCP server for, the install script MUST register the MCP server in Codex CLI with `--agent-type codex` (`REQ-agent-messaging-123`) for that account when that account has no Codex MCP server registration of peers, on a first run and on a rerun.
+
+- **Acceptance**: With a `codex` command on the account's `PATH`, complete a user installation and a system installation with the install script: in each case `codex mcp get peer` for the account that ran the installation (for a system installation, the account that ran sudo) shows the installed binary's path followed by `mcp --agent-type codex`. Remove that registration with `codex mcp remove peer` and run the install script again: it appears again in the same form. Run the script once more: the registration appears once and is unchanged. Without a `codex` command, the install script completes and prints that Codex CLI was not found. With `--no-mcp`, neither Claude Code's nor Codex CLI's registration is made.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-161
+
+`peers uninstall` MUST remove the uninstalling account's Codex CLI MCP server registration of peers when it runs the binary being removed with `mcp --agent-type codex`.
+
+- **Acceptance**: After an installation that registered peers in Codex CLI, `peers uninstall`: `codex mcp get peer` reports no server named `peer`. A `peer` registration in Codex CLI that runs another program is left unchanged.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and no record is rewritten; the system removes records only by dropping the oldest rotated generation beyond `log.audit_keep`, so `log.audit_keep: 2` leaves `audit.log`, `audit.log.1` and `audit.log.2` (`REQ-broker-config-138`), or by an uninstallation that removes the data. A relay API key is stored in the Broker's configuration file, and any account that can read the configuration file can read it. An embedded Broker without a persistence directory keeps its configuration, relay API keys included, only in memory and writes its audit records to its run log; one with a persistence directory keeps them in that directory, readable only by the account running the session (`REQ-embedded-broker-010`, `REQ-embedded-broker-015`). An embedded Broker decides no permission by these files (`REQ-embedded-broker-009`).
