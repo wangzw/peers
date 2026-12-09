@@ -10,8 +10,8 @@ Broker 把配置、身份、对端表、名录和审计日志放在固定位置�
 
 | 路径 | 内容 |
 |---|---|
-| `~/.peers/config.yaml` | 配置文件，权限 `0600`。文件不存在时由 `peers service install` 生成，安装脚本不注册服务时也由它生成。 |
-| `~/.peers/relays.yaml` | 中继条目，属主、属组与权限随配置文件；用户级 Broker 的配置文件权限为 `0600`。由 `peers config relay add` 或手工创建；安装过程不创建它。 |
+| `~/.peers/config.yaml` | 配置文件，权限 `0600`。文件不存在时由 `peers-broker install` 生成，安装脚本不注册服务时也由它生成。 |
+| `~/.peers/relays.yaml` | 中继条目，属主、属组与权限随配置文件；用户级 Broker 的配置文件权限为 `0600`。由 `peers relay add` 或手工创建；安装过程不创建它。 |
 | `~/.peers/identity.key` | Broker 的私钥，权限 `0600`。 |
 | `~/.peers/identity.crt` | 与私钥配对的自签名证书，权限 `0600`。 |
 | `~/.peers/peers.json` | 已配对的对端，权限 `0600`。 |
@@ -24,7 +24,7 @@ Broker 把配置、身份、对端表、名录和审计日志放在固定位置�
 | `/tmp/peers-<uid>/broker.lock` | 账户锁，保证每个账户至多一个 Broker。 |
 | `/tmp/peers-<uid>/update.lock` | 更新锁，`peers update` 更新本账户的用户级时持有。 |
 
-`<uid>` 是账户的数字 ID。运行时目录权限为 `0700`。身份文件在 Broker 第一次启动时创建；`peers.json` 和 `directory.json` 在第一次有内容需要保存时出现。每次启动时，Broker 取得账户锁后会删除数据目录里中断的写入留下的临时文件，其他文件一概不动。`peers.json` 保存已配对的对端；0.6.x 版本为某个对端记下的本地别名原样留在文件里，但不参与任何用途，对端按它自报的别名显示。以 root 运行的 Broker 就是系统级 Broker，所以它用 Linux 上的 `/run/peers`、macOS 上的 `/var/run/peers`。安装脚本不注册服务时会生成配置文件，`peers service run` 会以权限 `0700` 创建缺失的 `~/.peers`；文件不存在时，全部键都取默认值。
+`<uid>` 是账户的数字 ID。运行时目录权限为 `0700`。身份文件在 Broker 第一次启动时创建；`peers.json` 和 `directory.json` 在第一次有内容需要保存时出现。每次启动时，Broker 取得账户锁后会删除数据目录里中断的写入留下的临时文件，其他文件一概不动。`peers.json` 保存已配对的对端；0.6.x 版本为某个对端记下的本地别名原样留在文件里，但不参与任何用途，对端按它自报的别名显示。以 root 运行的 Broker 就是系统级 Broker，所以它用 Linux 上的 `/run/peers`、macOS 上的 `/var/run/peers`。安装脚本不注册服务时会生成配置文件，`peers-broker run` 会以权限 `0700` 创建缺失的 `~/.peers`；文件不存在时，全部键都取默认值。
 
 运行时目录通常是 `/tmp/peers-<uid>`。这个路径被别的账户占用时（是符号链接、不是目录，或是别的账户拥有的目录），Broker 改用后备目录：Linux 上是 `/run/user/<uid>/peers/`，macOS 上是 `getconf DARWIN_USER_TEMP_DIR` 给出的每用户临时目录下的 `peers/`。socket 与锁文件在其中沿用原来的文件名。Broker、会话与终端命令都会在这两处查找。后备目录的上级目录必须属于本账户，是目录而不是符号链接，并且组与其他人都没有任何权限；两处都不可用时，Broker 拒绝启动，错误写明占用者。root 的运行时目录不变。
 
@@ -34,8 +34,8 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 
 | 路径 | 内容 |
 |---|---|
-| `/etc/peers/config.yaml` | 配置文件，列出全部键，属主为 root，属组为默认的 `peers`，权限 `0660`。文件不存在时由 `sudo peers service install` 生成；不注册服务的安装以属主 root、权限 `0600` 生成它，也不创建管理组。 |
-| `/etc/peers/relays.yaml` | 中继条目，属主、属组与权限随配置文件；系统级默认属主为 root、属组为 `peers`、权限 `0660`。由 `peers config relay add` 或手工创建；安装过程不创建它。 |
+| `/etc/peers/config.yaml` | 配置文件，列出全部键，属主为 root，属组为默认的 `peers`，权限 `0660`。文件不存在时由 `sudo peers-broker install` 生成；不注册服务的安装以属主 root、权限 `0600` 生成它，也不创建管理组。 |
+| `/etc/peers/relays.yaml` | 中继条目，属主、属组与权限随配置文件；系统级默认属主为 root、属组为 `peers`、权限 `0660`。由 `peers relay add` 或手工创建；安装过程不创建它。 |
 | `/var/lib/peers/identity.key` | Broker 的私钥，权限 `0600`。 |
 | `/var/lib/peers/identity.crt` | 与私钥配对的自签名证书，权限 `0600`。 |
 | `/var/lib/peers/peers.json` | 已配对的对端，权限 `0600`。 |
@@ -150,9 +150,17 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 
 记录不含密钥、密钥 ID、密钥哈希、令牌、rendezvous ID 或指纹，时间都是 UTC；中继用户名出现在 `usage` 里。提供服务的中继在绑定监听地址后写入记录；没有 `relay.address` 的中继在取得锁之后写入，以 root 持守时写在 `/run/peers/relay-status.json`（macOS 上为 `/var/run/peers/relay-status.json`）。每次写入先在同目录写临时文件，同步后改名覆盖记录，所以读者不会读到半条记录。中继在除 `updated_at` 以外的字段变化时重写记录，每秒至多一次，并且至少每 10 秒写一次；`updated_at` 超过 30 秒未更新的记录已过期。
 
+## 安装目录
+
+安装把 `peers` 二进制放进用户级的 `~/.local/bin` 或系统级的 `/usr/local/bin`，并在它旁边放两个符号链接：
+
+| 路径 | 内容 |
+|---|---|
+| `<install directory>` | `peers` 二进制，以及它旁边的符号链接 `peers-broker` 与 `peers-relay`，两者都以 `peers` 为相对目标。 |
+
 ## 服务定义
 
-`peers service install` 写入一个服务定义：
+`peers-broker install` 写入一个 Broker 服务定义：
 
 | 平台 | 级别 | 路径 |
 |---|---|---|
@@ -161,9 +169,9 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | macOS | 用户级 | `~/Library/LaunchAgents/io.github.wangzw.peers.plist` |
 | macOS | 系统级 | `/Library/LaunchDaemons/io.github.wangzw.peers.plist` |
 
-每个定义都以 `service run --allow-degraded` 启动二进制。级别由服务管理器运行它时的账户决定，所以定义里不带级别选项。
+每个 Broker 定义都以 `<dir>/peers-broker run --allow-degraded` 启动二进制，其中 `<dir>` 是安装目录。级别由服务管理器运行它时的账户决定，所以定义里不带级别选项。
 
-加 `--relay` 时，`peers service install` 写入的是中继服务的定义：
+`peers-relay install` 写入的是中继服务的定义：
 
 | 平台 | 级别 | 路径 |
 |---|---|---|
@@ -172,7 +180,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | macOS | 用户级 | `~/Library/LaunchAgents/io.github.wangzw.peers.relay.plist` |
 | macOS | 系统级 | `/Library/LaunchDaemons/io.github.wangzw.peers.relay.plist` |
 
-每个中继定义都以 `service run --relay` 启动二进制，launchd 标签为 `io.github.wangzw.peers.relay`。级别同样由服务管理器运行它时的账户决定，所以定义里也不带级别选项。
+每个中继定义都以 `<dir>/peers-relay run` 启动二进制，launchd 标签为 `io.github.wangzw.peers.relay`。级别同样由服务管理器运行它时的账户决定，所以定义里也不带级别选项。
 
 ## 更新相关文件
 
@@ -239,7 +247,7 @@ Broker 把运行日志写到标准错误，把审计日志写到上面的审计�
 
 用户级 Broker 以该账户身份运行。Broker 在数据目录不存在时以 `0700` 创建它，以 `0600` 创建文件，并以 `0600` 绑定本机 socket，所以只有该账户能访问它们。
 
-系统级 Broker 以 root 运行。配置文件的权限决定其他账户能用管理工具和终端命令做哪些事：读权限允许读取配置、完整状态与审计日志；写权限允许修改配置和管理配对。中继条目文件 `/etc/peers/relays.yaml` 遵守同样的规则：读权限允许列出条目，写权限允许增删改条目。系统级安装默认已经把新生成的配置文件以写权限交给 `peers` 组；已存在的文件用 `chgrp` 和 `chmod` 交给这个组，做法见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。文件不存在、由系统级 Broker 经 `set_config` 或 `peers config set` 新建时，文件以 root 为属主、权限 `0600`：Broker 不知道管理组，`0600` 也让其他账户读不到 `pairing.static_key`。这样新建的文件没有组写权限，管理员要用[管理组]({{< relref "management-permissions.md" >}}#管理组)一节里的命令把它交给组。`broker.listen` 使用小于 1024 的端口时，不要把文件交给这个组；规则与修复方法见[配置键]({{< relref "docs/reference/configuration" >}}#类型与约束)。Broker 检查调用方对实际文件的访问权限，所以经工具或终端命令能做的事不超出直接编辑文件能做的事。
+系统级 Broker 以 root 运行。配置文件的权限决定其他账户能用管理工具和终端命令做哪些事：读权限允许读取配置、完整状态与审计日志；写权限允许修改配置和管理配对。中继条目文件 `/etc/peers/relays.yaml` 遵守同样的规则：读权限允许列出条目，写权限允许增删改条目。系统级安装默认已经把新生成的配置文件以写权限交给 `peers` 组；已存在的文件用 `chgrp` 和 `chmod` 交给这个组，做法见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。文件不存在、由系统级 Broker 经 `set_config` 或 `peers-broker config set` 新建时，文件以 root 为属主、权限 `0600`：Broker 不知道管理组，`0600` 也让其他账户读不到 `pairing.static_key`。这样新建的文件没有组写权限，管理员要用[管理组]({{< relref "management-permissions.md" >}}#管理组)一节里的命令把它交给组。`broker.listen` 使用小于 1024 的端口时，不要把文件交给这个组；规则与修复方法见[配置键]({{< relref "docs/reference/configuration" >}}#类型与约束)。Broker 检查调用方对实际文件的访问权限，所以经工具或终端命令能做的事不超出直接编辑文件能做的事。
 
 系统级中继以中继账户运行。它经中继组读取配置文件与用户及密钥文件，两者都改不了；它的数据目录与运行时目录归它所有。
 
