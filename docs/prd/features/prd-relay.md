@@ -1012,7 +1012,7 @@ No output MUST name the proxy's user or password: not `peers service status`, it
 
 When a relay is reached through a proxy, the run log MUST record that relay entry and the proxy's host and port, and MUST NOT record the proxy's user or password.
 
-- **Acceptance**: With a run log at the default level, the run log has one line naming the entry and the proxy's host and port for each relay reached through a proxy, and the proxy's password occurs in no line.
+- **Acceptance**: With a run log at level Info, the run log has one line, its `level` is `info`, its event is `relay_proxy_reached`, it carries the entry's name and the proxy's `host:port`, its `message` is `relay <name>: reached through proxy <host:port>`, and the proxy's password occurs in no line.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 

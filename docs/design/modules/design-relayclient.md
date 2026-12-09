@@ -8,6 +8,7 @@ On a first read, take State at a Glance under Core Data Structures, then the Wor
 
 ## Responsibilities
 
+- Reach every connection it makes to a relay, a control request, a registration stream or a data connection alike, through the HTTP proxy the environment names for that relay, and report a failed proxy step as that relay's failure (`REQ-relay-118` to `REQ-relay-132`).
 - Hold a [registration stream](../../glossary.md) at every relay whose entry is set to register, verifying the relay's certificate inside the TLS handshake before the [relay API key](../../glossary.md) is sent (`REQ-relay-006`), and keep the registration alive with a keepalive and the stream's heartbeats (`REQ-relay-078`).
 - After a registration fails or is lost, register again without user action: the first attempt after a loss after only a random offset, later attempts within `link.reconnect_grace` spaced by `link.reconnect_min`, and otherwise by a wait that grows from `link.reconnect_min` to `link.reconnect_max`, never below a wait the relay states and never above the 10-minute cap (`REQ-relay-012`, `REQ-relay-030` to `REQ-relay-033`, `REQ-relay-072`, `REQ-relay-106`).
 - Stop registering at and dialing through a relay that rejects the relay API key on any request or on the registration stream, or that supersedes the registration the Broker currently uses, whatever the entry's registration setting; ignore a supersession notice on a stream the record no longer uses; resume when that relay's entry changes or the Broker restarts (`REQ-relay-034`, `REQ-relay-036`, `REQ-relay-050`, `REQ-relay-100`).
@@ -31,6 +32,7 @@ On a first read, take State at a Glance under Core Data Structures, then the Wor
 - Does not own the send semantics of a link while it reconnects, nor the peer reachability states; those requirements are `link` and `broker`'s, and the client supplies only the causes they report.
 - Does not retry a dial: a pairing that fails through a relay is not retried (`REQ-relay-051`), and `link` decides when the next redial happens.
 - Does not persist anything: a stopped relay is a fact of the running process only.
+- Does not speak SOCKS, accept a proxy configuration key, or route anything but a connection to a relay through a proxy.
 
 ## External Interface Contract
 
@@ -96,6 +98,7 @@ type Status struct {
     DialWaitUntil   time.Time     // zero when no dial wait runs
     Notice          string        // the dial-refused sentence of the last hour, or empty
     Facts           *RelayFacts   // nil until GET /me has answered for the current record
+    Proxy           string        // the proxy host:port the entry's connections go through; empty when direct, never a user or password
 }
 
 type RelayFacts struct {
@@ -169,6 +172,8 @@ type CloseError struct {
     Reason string
 }
 ```
+
+A failed proxy step is an `Unreachable` error whose cause names the step; `Status.Proxy` gives the proxy's host and port for display, never its user or password, and is empty when the entry is reached directly (`REQ-relay-128` to `REQ-relay-131`).
 
 A connection that `Dial` returns or `OnAccepted` receives is a data connection handed out as a `net.Conn` whose bytes are the payload of the WebSocket binary messages. Its `RemoteAddr()` is an `Addr`: `Network()` is `relay`, and `String()` is `relay://<host:port>` for a dialed connection and `relay://<host:port>#<dialer tag>` for an accepted one (`REQ-broker-pairing-043`). The `#` keeps an accepted connection's remote address apart from a relay address, which never contains one. A close frame from the relay makes `Read` return a `*CloseError` with the code and, when it is the protocol's reason for that code, the reason string.
 
@@ -504,9 +509,23 @@ A valid `dial` event on the current stream of a `live` record is declined at onc
 
 After the handoff the dialer tag goes on counting in `link` and `pairing`: `link` admits at most 8 unauthenticated connections per relay and tag, 16 per relay and 64 in all, and `pairing` counts unmatched pairing requests per minute with the per-source, per-relay and overall factors its own requirements give. The tag is computed by the relay, which is untrusted, so the per-relay limit is what bounds a relay that mints a new tag for every dial; the per-tag limit shares that allowance fairly among the dialer relay users of an honest relay.
 
+### Reaching a Relay Through a Proxy
+
+The client reads the proxy environment once, when `New` constructs it, and keeps the result for the process's life; restarting the process is what makes a changed `HTTPS_PROXY` take effect (`REQ-relay-121`). For each relay entry it selects the proxy Go's proxy-selection rules name for `https://<entry host:port>`: `HTTPS_PROXY` or `https_proxy`, bypassed by `NO_PROXY` or `no_proxy`, with a loopback or `localhost` relay always reached directly ([REF-httpproxy](../../references.md), `REQ-relay-118`, `REQ-relay-120`). `HTTP_PROXY` is not consulted for a relay (`REQ-relay-119`). A selection of no proxy leaves every connection direct, and every dial that reaches a Broker and not a relay stays direct (`REQ-relay-122`).
+
+One relay-dial function opens every connection a record makes: the control requests, the registration stream and the data connection. It dials the proxy when one is selected, or the relay when none is, through `netdial.DialContext` with the connection's purpose, so the test dial proxy and fault injection keep working. To the proxy it sends `CONNECT <entry host:port> HTTP/1.1` ([REF-rfc9110-connect](../../references.md)), adding `Proxy-Authorization: Basic` when the proxy URL carries a user and password (`REQ-relay-125`); the proxy URL's scheme is `http`, or `https` with TLS to the proxy verified against `Options.RootCAs`, the system roots when that is nil (`REQ-relay-123`, `REQ-relay-124`). It reads the proxy's answer within the connection's dial timeout and the 16 KiB header bound, and a 200 answer leaves the tunnel in place; any other answer fails the connection.
+
+The relay needs no change: it cannot tell that a connection reached it through a proxy, and nothing in the proxy path asks it to. Every Broker behind one proxy connects from that proxy's address, so those Brokers share the relay's per-source limits, `relay.max_unauthenticated_per_source` among them (`REQ-relay-089`).
+
+The two HTTP clients keep `Proxy` unset and reach the relay through the dial function's tunnel. The data connection and the TLS handshake of Verifying the Relay Before Sending the Key run on the tunnel exactly as they run on a direct connection, so the relay's certificate is checked end to end and the relay API key and tokens never cross a connection whose relay certificate fails (`REQ-relay-126`).
+
+Every proxy failure is reported as relay unreachable, distinguishing the step that failed: the proxy could not be reached, it refused the `CONNECT` with a status code, it answered 407, the proxy URL's scheme is neither `http` nor `https`, or TLS to an `https` proxy failed verification. The detail sentences are the proxy rows of Error and Failure Semantics (`REQ-relay-127`, `REQ-relay-128`).
+
+When `New` or a later entry change selects a proxy for a relay, the client writes one run-log line at Info, in the run log's JSON form: the event is `relay_proxy_reached`, its fields are the entry's name and the proxy's `host:port`, and its `message` is `relay <name>: reached through proxy <host:port>`. It carries the proxy's host and port only and never its user or password (`REQ-relay-132`).
+
 ### The Data Connection
 
-The record opens a data connection as a WebSocket: a new TCP connection through `netdial` to the entry's host and port, TLS verified as below with ALPN `http/1.1` only, and one upgrade request `GET /v2/connect` carrying `Authorization: Bearer <token>`, `Sec-WebSocket-Protocol: peers-relay.v2`, no extensions and no `Origin` header. The upgrade response's headers are read within the 16 KiB bound. A response other than 101 is decoded as a relay error and mapped as a dial failure; a 101 without the subprotocol or with a wrong accept key is a protocol error.
+The record opens a data connection as a WebSocket: a new connection to the entry's host and port, direct or through the tunnel of Reaching a Relay Through a Proxy, TLS verified as below with ALPN `http/1.1` only, and one upgrade request `GET /v2/connect` carrying `Authorization: Bearer <token>`, `Sec-WebSocket-Protocol: peers-relay.v2`, no extensions and no `Origin` header. The upgrade response's headers are read within the 16 KiB bound. A response other than 101 is decoded as a relay error and mapped as a dial failure; a 101 without the subprotocol or with a wrong accept key is a protocol error.
 
 The connection is handed out as a `net.Conn` whose bytes are the payload of binary messages. `Write` sends its bytes as binary messages of at most 32 KiB, one frame each, masked, never empty and never fragmented. `Read` returns payload bytes across message boundaries, answers a Ping with a Pong and ignores a Pong; a text message, a message over 32 KiB, a masked frame or a reserved bit closes the connection with 1003, 1009 or 1002 and returns an error. A close frame from the relay returns a `*CloseError` and closes the TCP connection. `Close` sends a close frame with 1000, waits at most one second for the relay's close frame, and closes TCP. Deadlines act on the TCP connection.
 
@@ -514,7 +533,7 @@ Memory per relayed connection on the Broker is 64 KiB of buffers: a 32 KiB read 
 
 ### Verifying the Relay Before Sending the Key
 
-Every connection to a relay, control plane or data plane, runs a TLS client handshake within `link.dial_timeout` with TLS 1.2 and 1.3, the host of the entry's address as server name, ALPN `http/1.1` only, the system roots or `Options.RootCAs`, and no client certificate. The certificate check runs inside the handshake, before any request is written, so a relay that fails it never receives the relay API key or a token (`REQ-relay-006`). The refusal is "relay certificate could not be verified" followed by one fixed sentence for its cause:
+Every connection to a relay, control plane or data plane, runs a TLS client handshake within `link.dial_timeout` with TLS 1.2 and 1.3, the host of the entry's address as server name, ALPN `http/1.1` only, the system roots or `Options.RootCAs`, and no client certificate. When a proxy is used, this handshake runs inside the `CONNECT` tunnel, so the certificate the Broker checks is the relay's own end to end (`REQ-relay-126`). The certificate check runs inside the handshake, before any request is written, so a relay that fails it never receives the relay API key or a token (`REQ-relay-006`). The refusal is "relay certificate could not be verified" followed by one fixed sentence for its cause:
 
 | Cause | Sentence |
 |---|---|
@@ -529,7 +548,7 @@ With `relays.<name>.trust_self_signed` on, the Broker checks no fingerprint and 
 
 ### The HTTP Clients and What the Broker Accepts
 
-Each record has two HTTP clients, the stream client for the registration stream and the request client for every other request, both on `net/http` with an `http.Transport` that dials TCP only through `netdial`, speaks HTTP/1.1 only, uses no proxy from the environment, bounds response headers to 16 KiB, and marks each dial with a purpose. Each `http.Client` never follows a redirect, so a 3xx answer is a protocol error and the key never reaches another URL. The stream client holds one connection for the life of the registration stream; the request client pools at most two idle connections, each closed after 30 seconds. Each request carries `User-Agent: peers/<version>` and never an `Origin` header.
+Each record has two HTTP clients, the stream client for the registration stream and the request client for every other request, both on `net/http` with an `http.Transport` that dials TCP only through `netdial`, speaks HTTP/1.1 only, sets no `Proxy` and reaches the relay through the tunnel of Reaching a Relay Through a Proxy, bounds response headers to 16 KiB, and marks each dial with a purpose. Each `http.Client` never follows a redirect, so a 3xx answer is a protocol error and the key never reaches another URL. The stream client holds one connection for the life of the registration stream; the request client pools at most two idle connections, each closed after 30 seconds. Each request carries `User-Agent: peers/<version>` and never an `Origin` header.
 
 Every value a relay sends is checked against its fixed form before use, and a value that fails makes the whole answer or event a protocol error whose cause names the field and never its content: "protocol error (<field>)" for a value, "protocol error (<code>)" or "protocol error (code)" for a code, "protocol error (body)" for a body that does not parse or exceeds its bound, "protocol error (redirect)" for a 3xx, and "protocol error (status <number>)" for a status the error model does not define. On the registration stream a protocol error ends the stream; in an answer it fails the request as relay unreachable. The relay's `message` is never parsed or shown, and is written only in a run-log line at Debug, cut to 256 bytes with control characters replaced, together with the entry name and the validated code.
 
@@ -537,17 +556,22 @@ A usable endpoint is an entry of a dial's `endpoints` whose protocol is `websock
 
 ### Test Hooks
 
-Every connection goes through `netdial`, and a binary built with the `peers_testenv` build tag sends it to the test dial proxy with its purpose, `relay-request` for the request client, `relay-stream` for the stream client and `relay-data` for a data connection, so a proxy rule can target one kind of connection. Protocol faults, a refusal with a given code, a false supersession or a dropped dial notification, come from the fake relay in `internal/testkit/relaytest`, which runs the relay server engine behind a scriptable middleware. End-to-end Brokers trust the cluster test authority through the node's trust directory, `node.TrustDir`, which the node adds to `SSL_CERT_DIR`.
+Every connection goes through `netdial`, and a binary built with the `peers_testenv` build tag sends it to the test dial proxy with its purpose, `relay-request` for the request client, `relay-stream` for the stream client and `relay-data` for a data connection, so a proxy rule can target one kind of connection. Protocol faults, a refusal with a given code, a false supersession or a dropped dial notification, come from the fake relay in `internal/testkit/relaytest`, which runs the relay server engine behind a scriptable middleware. End-to-end Brokers trust the cluster test authority through the node's trust directory, `node.TrustDir`, which the node adds to `SSL_CERT_DIR`. A record's dial to its proxy carries the same purpose as its dial to the relay, so a proxy rule that targets one kind of connection also targets the dial to the proxy. The end-to-end proxy is user-space test code: it accepts `CONNECT` and copies bytes without changing any network configuration.
 
 ## Error and Failure Semantics
 
 `Error()` begins with the reason of `REQ-relay-016`, so each reason is distinguishable in a tool result and in `peers broker connect`'s output, then names the entry and the relay, then the specifics. No relay message text appears; the texts come from the Broker's sentences and the values a value check accepted.
 
-Every `<host:port>`, `<canonical>` and `<entry address>` in these texts is written in `relayaddr.Display` form, a relay on port 443 without the port (`REQ-relay-111`).
+Every `<host:port>`, `<canonical>` and `<entry address>` in these texts is written in `relayaddr.Display` form, a relay on port 443 without the port (`REQ-relay-111`). `<proxy>` is the proxy's `host:port`, never carrying a user or password (`REQ-relay-131`).
 
 | Case | Message |
 |---|---|
 | Unreachable | `relay unreachable: relay <name> (<host:port>): <cause>` |
+| Proxy unreachable | `relay unreachable: relay <name> (<host:port>): the proxy at <proxy> could not be reached: <cause>` |
+| Proxy refused the tunnel | `relay unreachable: relay <name> (<host:port>): the proxy at <proxy> refused the tunnel with status <code>` |
+| Proxy requires authentication | `relay unreachable: relay <name> (<host:port>): the proxy at <proxy> requires authentication` |
+| Unsupported proxy scheme | `relay unreachable: relay <name> (<host:port>): <variable> holds a proxy URL with unsupported scheme <scheme>; only http and https are supported` |
+| Proxy certificate | `relay unreachable: relay <name> (<host:port>): the proxy at <proxy> could not be verified: <cause>` |
 | Certificate | `relay certificate could not be verified: relay <name> (<host:port>): <sentence of Verifying the Relay Before Sending the Key>` |
 | `key_unknown` | `relay rejected the API key: relay <name> (<host:port>): the relay does not know this key` |
 | `key_revoked` | `relay rejected the API key: relay <name> (<host:port>): the key was revoked` |
@@ -605,5 +629,7 @@ The client keeps one mutex for the record map, and each record keeps its own sta
 | Accepting dial notifications | Implemented | `internal/relayclient/accept.go` |
 | Data connection | Implemented | `internal/relayclient/dataconn.go` |
 | HTTP clients and value checks | Implemented | `internal/relayclient/transport.go`, `internal/relayclient/values.go` |
+| Reaching a relay through the proxy the environment names | Not implemented | — |
+| Reporting a proxy failure and the proxy host and port | Not implemented | — |
 | Verifying the relay's certificate | Implemented | `internal/relayclient/verify.go` |
 | Remedy texts for entries from startup options (`EntrySource`) | Implemented | `internal/relayclient/relayclient.go` `EntrySource`, `Error.text`, `internal/relayclient/values.go` `addressMismatchDetail`, `internal/relayclient/verify.go` `verifyRelayCertificate` |
