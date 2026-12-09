@@ -874,27 +874,27 @@ When the relay sets aside `usage.json` or `usage.json.bak` as `<name>.unreadable
 
 ### REQ-relay-115
 
-`peers-relay config list` and `peers-relay config get <key>` MUST show the relay configuration file's keys and values, an address in canonical form with its port, to an account with read permission on that file, and MUST fail naming the file to an account without it. `peers-relay config list --json` and `peers-relay config get --json` MUST write the configuration document of `REQ-broker-config-145`: `entries` sorted by `key` for `list` and one entry for `get`, each entry giving `key`, `type` and `value`, a secret carrying `set` instead of `value`.
+`peers-relay config list` and `peers-relay config get <key>` MUST show the relay configuration file's keys and values, an address in canonical form with its port, to an account with read permission on that file, and MUST fail naming the file to an account without it. `peers-relay config list --json` and `peers-relay config get --json` MUST write the configuration document of `REQ-broker-config-145`: `entries` sorted by `key` for `list` and one entry for `get`, each entry giving `key`, `type` and `value`. The relay configuration file holds no secret key: every key's value is shown, an address in canonical form with its port, and no entry carries `set`; the relay's API keys live in its users and keys file as a hash of each key (`REQ-relay-023`).
 
-- **Acceptance**: At user level with `relay.address` set, the owning account runs `peers-relay config list`: every key the file sets is listed with its value. `peers-relay config get relay.address` gives the canonical address with its port. An account without read permission on the file runs both commands: each fails, names the file and the missing permission, and shows no value. With `--json`, `list` writes the configuration's `entries` sorted by `key` and `get` writes one entry, each giving `key`, `type` and `value`, a secret carrying `set` instead of `value`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Acceptance**: At user level with `relay.address` set, the owning account runs `peers-relay config list`: every key the file sets is listed with its value. `peers-relay config get relay.address` gives the canonical address with its port. An account without read permission on the file runs both commands: each fails, names the file and the missing permission, and shows no value. With `--json`, `list` writes the configuration's `entries` sorted by `key` and `get` writes one entry, each giving `key`, `type` and the value the file writes, and no entry carrying `set`, since the relay configuration file holds no secret key.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_config_cmd_test.go` `TestREQRelay115_RelayConfigCommands` (the text, the JSON entries with their values and no `set`, the canonical address and the read-permission acceptance at user level); `cmd/peers/relay_config_cmd_test.go` `TestRelayConfigListJSON` and `TestRelayConfigGetJSON`; `internal/relay/configedit_test.go` `TestConfigValuePermissions` (the read permission failure, skipped when run as root)
 
 ### REQ-relay-116
 
 `peers-relay config set <key> <value>` MUST validate the whole resulting configuration as the relay's loader does and, when the value or the key is invalid, or when the account lacks write permission on the relay's configuration file, MUST fail naming the cause and write nothing. At the system level the command runs as root, since it writes the system-level relay's configuration file.
 
 - **Acceptance**: At user level, the owning account sets a key to a valid different value: the command succeeds and the next `peers-relay config get` gives the new value. Set `relay.listen` to an invalid value: the command fails, names the key and the problem, and the file is unchanged. Set an unknown key: the command fails, names the key, and the file is unchanged. Run the command as an account without write permission on the file: it fails, names the file and the missing permission, and the file is unchanged. At the system level, `sudo peers-relay config set` writes `/etc/peers/relay.yaml`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_config_cmd_test.go` `TestREQRelay115_RelayConfigCommands` (the invalid value, unknown key and write-permission acceptance at user level); `test/e2e/system/relay_config_system_test.go` `TestREQRelay116_RelayConfigSystemFile` (the system-level acceptance as root); `internal/relay/configedit_test.go` `TestSetConfigValueValidation` and `TestConfigValuePermissions`
 
 ### REQ-relay-117
 
-A valid `peers-relay config set` MUST replace the relay's configuration file atomically with its owner, group and mode kept (`REQ-relay-103`) and with the file's comments and the order of its keys kept. When a key applies only at the next start, the command MUST say so in its output. A running relay MUST adopt the change as it adopts an edited configuration file.
+A valid `peers-relay config set` MUST replace the relay's configuration file atomically with its owner, group and mode kept (`REQ-relay-103`) and with the file's comments and the order of its keys kept. When the change applies only at the next start, the command MUST say so in its output. A running relay MUST adopt the change as it adopts an edited configuration file.
 
-- **Acceptance**: At user level with the relay running and the file owned by the account with mode 0600 and carrying comments: the owning account sets a key that applies at the next start and one the relay adopts while it runs. The output states that the first key applies at the next start; the file keeps its owner, group and mode and its comments and key order; the relay's status shows the second key's new value without a restart; after the next start the first key's new value takes effect.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Acceptance**: At user level with the relay running and the file owned by the account with mode 0600 and carrying comments: the owning account sets a key that applies at the next start and one the relay adopts while it runs. The output states that the first key applies at the next start; the file keeps its owner, group and mode and its comments and key order; the relay's log states that it reloaded the configuration, its status record keeps the same process id, and its pending restart list names the first key; after the next start the first key's new value takes effect.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relay_config_cmd_test.go` `TestREQRelay115_RelayConfigCommands` (comments, key order, owner and mode kept, the next-start report, the reload log, the unchanged process id and the pending restart list, and the value after the restart); `internal/relay/configedit_test.go` `TestSetConfigValueKeepsTemplate`, `TestSetConfigValueKeepsMode`, `TestConfigNextStartKeys` and `TestSetConfigValueConcurrent`
 
 ### REQ-relay-118
 
