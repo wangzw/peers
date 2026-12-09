@@ -90,10 +90,13 @@ type CommandSection struct {
 	Flags []string // flag long names without the leading dashes
 }
 
-// CommandSections reads the command sections of a command reference page. A
-// section starts at a level-2 heading beginning "## peers " and ends at the
-// next level-2 heading of any kind; fenced code blocks are ignored throughout.
-func CommandSections(src []byte, lang string) []CommandSection {
+// CommandSections reads the command sections of a command reference page for
+// the program named prog, such as "peers" or "peers-broker". A section starts
+// at a level-2 heading beginning "## <prog> " and ends at the next level-2
+// heading of any kind; fenced code blocks are ignored throughout. A heading for
+// another program name, such as "## peers-broker run" on a page read as
+// "peers", is not a section.
+func CommandSections(src []byte, lang, prog string) []CommandSection {
 	words, ok := Words(lang)
 	if !ok {
 		return nil
@@ -127,10 +130,10 @@ func CommandSections(src []byte, lang string) []CommandSection {
 		}
 		if level, text := heading(line); level == 2 {
 			flush()
-			if !strings.HasPrefix(text, "peers ") {
+			if !strings.HasPrefix(text, prog+" ") {
 				continue
 			}
-			tail := strings.TrimPrefix(text, "peers ")
+			tail := strings.TrimPrefix(text, prog+" ")
 			if strings.HasPrefix(tail, "--") {
 				root = append(root, headingFlag(tail))
 				if rootAt < 0 {
