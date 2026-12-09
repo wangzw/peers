@@ -554,7 +554,7 @@ func TestReferencePageCLIFixtures(t *testing.T) {
 }
 
 func referenceCLIProblems(src []byte, lang string, root *cobra.Command) []refProblem {
-	sections := refpage.CommandSections(src, lang)
+	sections := refpage.CommandSections(src, lang, "peers")
 	commands := commandIndex(root)
 
 	named := make(map[string]bool)

@@ -28,7 +28,7 @@ func TestCommandSectionsGroupedHeading(t *testing.T) {
 		"",
 		"- `--system` and `--user` select the level.",
 	)
-	got := CommandSections([]byte(src), "en")
+	got := CommandSections([]byte(src), "en", "peers")
 	want := []CommandSection{
 		{Paths: []string{"service start", "service stop", "service restart"}, Flags: []string{"system", "user"}},
 		{Paths: []string{"service online", "service offline"}, Flags: []string{"system", "user"}},
@@ -54,13 +54,74 @@ func TestCommandSectionsRootFlagHeading(t *testing.T) {
 		"",
 		"- `--alias <alias>` sets the alias.",
 	)
-	got := CommandSections([]byte(src), "en")
+	got := CommandSections([]byte(src), "en", "peers")
 	want := []CommandSection{
 		{Paths: []string{""}, Flags: []string{"version", "verbose"}},
 		{Paths: []string{"broker list"}, Flags: []string{"alias"}},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("CommandSections = %#v, want %#v", got, want)
+	}
+}
+
+// TestCommandSectionsProgramName checks that a page holding headings of all
+// three program names yields only the sections of the program it is read as: a
+// level-2 heading beginning with another program's name, such as "## peers-broker
+// run" on a page read as "peers", is not a section.
+func TestCommandSectionsProgramName(t *testing.T) {
+	src := page(
+		"## peers --version",
+		"",
+		"Prints the version.",
+		"",
+		"## peers relay list",
+		"",
+		"- `--json` prints JSON.",
+		"",
+		"## peers-broker --version",
+		"",
+		"Prints the version.",
+		"",
+		"## peers-broker run",
+		"",
+		"- `--listen <address>` listens.",
+		"",
+		"## peers-relay user list",
+		"",
+		"- `--json` prints JSON.",
+	)
+	cases := []struct {
+		prog string
+		want []CommandSection
+	}{
+		{
+			prog: "peers",
+			want: []CommandSection{
+				{Paths: []string{""}, Flags: []string{"version"}},
+				{Paths: []string{"relay list"}, Flags: []string{"json"}},
+			},
+		},
+		{
+			prog: "peers-broker",
+			want: []CommandSection{
+				{Paths: []string{""}, Flags: []string{"version"}},
+				{Paths: []string{"run"}, Flags: []string{"listen"}},
+			},
+		},
+		{
+			prog: "peers-relay",
+			want: []CommandSection{
+				{Paths: []string{"user list"}, Flags: []string{"json"}},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.prog, func(t *testing.T) {
+			got := CommandSections([]byte(src), "en", tc.prog)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("CommandSections(%q) = %#v, want %#v", tc.prog, got, tc.want)
+			}
+		})
 	}
 }
 
@@ -80,7 +141,7 @@ func TestCommandSectionsSectionBoundaries(t *testing.T) {
 		"",
 		"- `--ignored` follows a non-command heading.",
 	)
-	got := CommandSections([]byte(src), "en")
+	got := CommandSections([]byte(src), "en", "peers")
 	want := []CommandSection{
 		{Paths: []string{"broker list"}, Flags: []string{"alias", "detail"}},
 	}
@@ -144,7 +205,7 @@ func TestCommandSectionsFlagRuns(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := CommandSections([]byte(tc.src), tc.lang)
+			got := CommandSections([]byte(tc.src), tc.lang, "peers")
 			want := []CommandSection{
 				{Paths: []string{"update"}, Flags: tc.want},
 			}
@@ -167,7 +228,7 @@ func TestCommandSectionsIgnoresUndocumentedFlagSpans(t *testing.T) {
 		"",
 		"- `--alias <alias>` sets the alias; `--extra` is mentioned later.",
 	)
-	got := CommandSections([]byte(src), "en")
+	got := CommandSections([]byte(src), "en", "peers")
 	want := []CommandSection{
 		{Paths: []string{"broker list"}, Flags: []string{"alias"}},
 	}
@@ -188,7 +249,7 @@ func TestCommandSectionsSkipsFencedBlocks(t *testing.T) {
 		"",
 		"- `--alias <alias>` is real.",
 	)
-	got := CommandSections([]byte(src), "en")
+	got := CommandSections([]byte(src), "en", "peers")
 	want := []CommandSection{
 		{Paths: []string{"broker list"}, Flags: []string{"alias"}},
 	}
@@ -211,7 +272,7 @@ func TestCommandSectionsFenceClosing(t *testing.T) {
 		"",
 		"- `--alias <alias>` is real.",
 	)
-	got := CommandSections([]byte(src), "en")
+	got := CommandSections([]byte(src), "en", "peers")
 	want := []CommandSection{
 		{Paths: []string{"broker list"}, Flags: []string{"alias"}},
 	}
