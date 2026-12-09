@@ -2228,6 +2228,8 @@ type blockingAccess struct {
 	remaining   atomic.Int64
 }
 
+func (a *blockingAccess) Status() Status { return Status{} }
+
 func (a *blockingAccess) Refresh() {}
 
 func (a *blockingAccess) Client(ctx context.Context) (localpb.LocalClient, error) {
@@ -2375,96 +2377,17 @@ func TestRegistrationUnusableAfterEndKeepsPhase(t *testing.T) {
 	}
 }
 
-// callIdentityControllerSpec is the least an agent type needs for the call
-// identity entry points: it learns its identity from a tool call and supplies
-// the text for a call without one.
-func callIdentityControllerSpec(noIdentityText string) agentTypeSpec {
-	return agentTypeSpec{
-		timing:             registerOnFirstToolCall,
-		noCallIdentityText: noIdentityText,
-	}
-}
-
-// newCallIdentityTestController returns a controller for an agent type that
-// learns its identity on a tool call, reaching the fake Local service at srv.
-func newCallIdentityTestController(t *testing.T, srv *fakelocal.Server, spec agentTypeSpec) *registrationController {
-	t.Helper()
-	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
-		Target: &localclient.Target{Path: srv.Path(), Kind: localclient.KindUser},
-	})
-	ctrl := &registrationController{
-		log:    runTestLogger(),
-		client: adapter.NewClient(connector, runTestLogger()),
-		st:     &statusStore{},
-		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
-			return adapter.DefaultTopicsResult{Settled: true}
-		}},
-		onDemand: &onDemandConn{connector: connector},
-		spec:     spec,
-		env:      typeEnv{getenv: func(string) string { return "" }},
-	}
-	ctrl.begin()
-	t.Cleanup(ctrl.stop)
-	return ctrl
-}
-
-// TestRegistrationObserveCallIdentity opens the registration on the first
-// identity and leaves it unchanged when the same identity calls again.
-func TestRegistrationObserveCallIdentity(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
-	ctrl := newCallIdentityTestController(t, srv, callIdentityControllerSpec("test sent no session id with this tool call"))
-
-	ctrl.observeCallIdentity(identity{name: "test-agent", stableID: "test:s1"})
-	conn := runNextAgent(t, srv)
-	reg := registrationOf(conn.First)
-	if got := reg.GetName(); got != "test-agent" {
-		t.Errorf("registration name = %q, want test-agent", got)
-	}
-	if got := reg.GetStableId(); got != "test:s1" {
-		t.Errorf("stable id = %q, want test:s1", got)
-	}
-
-	ctrl.observeCallIdentity(identity{name: "test-agent", stableID: "test:s1"})
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	defer cancel()
-	if _, err := srv.NextAgent(ctx); err == nil {
-		t.Fatal("the same identity opened a second registration")
-	}
-}
-
-// TestRegistrationNoCallIdentityOpensNothing checks that a call without an
-// identity before any registration enters "no identity in call" with the agent
-// type's text and opens nothing.
-func TestRegistrationNoCallIdentityOpensNothing(t *testing.T) {
-	const detail = "test sent no session id with this tool call"
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
-	ctrl := newCallIdentityTestController(t, srv, callIdentityControllerSpec(detail))
-	ctrl.st.Update(func(s *Status) { *s = Status{Phase: PhaseAwaitingCall} })
-
-	ctrl.noCallIdentity()
-	st := ctrl.st.Get()
-	if st.Phase != PhaseNoCallIdentity || st.Detail != detail {
-		t.Fatalf("status = %+v, want phase %v with detail %q", st, PhaseNoCallIdentity, detail)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	defer cancel()
-	if _, err := srv.NextAgent(ctx); err == nil {
-		t.Fatal("a call without an identity opened a registration")
-	}
-}
-
 // TestRegistrationAwaitRegistration checks that the wait ends as soon as the
 // registration attempt has an outcome, long before its own limit.
 func TestRegistrationAwaitRegistration(t *testing.T) {
 	sock := fakelocal.SocketPath(t)
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
-	ctrl := newCallIdentityTestController(t, srv, callIdentityControllerSpec("test sent no session id with this tool call"))
-	ctrl.st.Update(func(s *Status) { *s = Status{Phase: PhaseAwaitingCall} })
+	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec("test sent no session id with this tool call"))
 
-	ctrl.observeCallIdentity(identity{name: "test-agent", stableID: "test:s1"})
+	ctrl, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"}, nil, false)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
 	waited := make(chan struct{})
 	go func() {
 		// The limit is far above the bound this test allows, so returning proves

@@ -58,12 +58,16 @@ func (h *handlers) JoinTopic(ctx context.Context, in JoinTopicIn) (TopicsOut, er
 	if _, err := h.preflight(ctx, "join_topic", callGeneric, true); err != nil {
 		return TopicsOut{}, err
 	}
+	access := h.accessFor(ctx)
+	if access == nil {
+		return TopicsOut{}, toolError(openingPhrase("join_topic", callGeneric), textStarting, localpb.ErrorCode_ERROR_CODE_INTERNAL)
+	}
 	if in.Name == "" {
-		return h.joinDefaultTopics(ctx, in.Public, in.Description)
+		return h.joinDefaultTopics(ctx, access, in.Public, in.Description)
 	}
 	ctx, cancel := context.WithTimeout(ctx, topicRPCTimeout)
 	defer cancel()
-	topics, err := h.access.Join(ctx, in.Name, in.Public, in.Description)
+	topics, err := access.Join(ctx, in.Name, in.Public, in.Description)
 	if err != nil {
 		return TopicsOut{}, rpcError("join_topic", callGeneric, permNone, err)
 	}
@@ -72,7 +76,7 @@ func (h *handlers) JoinTopic(ctx context.Context, in JoinTopicIn) (TopicsOut, er
 
 // joinDefaultTopics joins every default topic in one deadline, stopping at the
 // first failure; the topics already joined stay joined.
-func (h *handlers) joinDefaultTopics(ctx context.Context, public bool, description string) (TopicsOut, error) {
+func (h *handlers) joinDefaultTopics(ctx context.Context, access registrationAccess, public bool, description string) (TopicsOut, error) {
 	names, err := h.defaultTopicNames(ctx, "join_topic")
 	if err != nil {
 		return TopicsOut{}, err
@@ -81,7 +85,7 @@ func (h *handlers) joinDefaultTopics(ctx context.Context, public bool, descripti
 	defer cancel()
 	var topics, joined []string
 	for _, name := range names {
-		next, err := h.access.Join(ctx, name, public, description)
+		next, err := access.Join(ctx, name, public, description)
 		if err != nil {
 			return TopicsOut{}, topicPartialError("join_topic", "joined", "joining", name, joined,
 				rpcError("join_topic", callGeneric, permNone, err))
@@ -97,12 +101,16 @@ func (h *handlers) LeaveTopic(ctx context.Context, in LeaveTopicIn) (TopicsOut, 
 	if err != nil {
 		return TopicsOut{}, err
 	}
+	access := h.accessFor(ctx)
+	if access == nil {
+		return TopicsOut{}, toolError(openingPhrase("leave_topic", callGeneric), textStarting, localpb.ErrorCode_ERROR_CODE_INTERNAL)
+	}
 	if in.Name == "" {
-		return h.leaveDefaultTopics(ctx, st)
+		return h.leaveDefaultTopics(ctx, access, st)
 	}
 	ctx, cancel := context.WithTimeout(ctx, topicRPCTimeout)
 	defer cancel()
-	topics, err := h.access.Leave(ctx, in.Name)
+	topics, err := access.Leave(ctx, in.Name)
 	if err != nil {
 		return TopicsOut{}, rpcError("leave_topic", callGeneric, permNone, err)
 	}
@@ -111,7 +119,7 @@ func (h *handlers) LeaveTopic(ctx context.Context, in LeaveTopicIn) (TopicsOut, 
 
 // leaveDefaultTopics leaves the joined default topics and skips the rest; it
 // stops at the first failure, so only the topics left before it are left.
-func (h *handlers) leaveDefaultTopics(ctx context.Context, st Status) (TopicsOut, error) {
+func (h *handlers) leaveDefaultTopics(ctx context.Context, access registrationAccess, st Status) (TopicsOut, error) {
 	names, err := h.defaultTopicNames(ctx, "leave_topic")
 	if err != nil {
 		return TopicsOut{}, err
@@ -132,7 +140,7 @@ func (h *handlers) leaveDefaultTopics(ctx context.Context, st Status) (TopicsOut
 		if !joined[name] {
 			continue
 		}
-		next, err := h.access.Leave(ctx, name)
+		next, err := access.Leave(ctx, name)
 		if err != nil {
 			return TopicsOut{}, topicPartialError("leave_topic", "left", "leaving", name, left,
 				rpcError("leave_topic", callGeneric, permNone, err))

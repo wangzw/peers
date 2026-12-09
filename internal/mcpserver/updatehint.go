@@ -2,12 +2,15 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/wangzw/peers/internal/broker/localpb"
 )
 
 const (
@@ -28,6 +31,16 @@ type updateStatus struct {
 }
 
 type updateStatusSource func(ctx context.Context) (updateStatus, error)
+
+// updateClientFromCall returns the Broker connection of the tool call's own
+// registration, which the call-identity middleware put in the context.
+func updateClientFromCall(ctx context.Context) (localpb.LocalClient, error) {
+	access, ok := accessFromCall(ctx)
+	if !ok {
+		return nil, errors.New("no registration for this tool call")
+	}
+	return access.Client(ctx)
+}
 
 type updateHint struct {
 	source          updateStatusSource

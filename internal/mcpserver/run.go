@@ -115,7 +115,6 @@ func Run(ctx context.Context, opts Options) error {
 		return defaultTopics(ctx, dir)
 	}}
 
-	st := &statusStore{}
 	// The target seam stays nil with an embedded dialer, which fixes the target
 	// itself.
 	var target *localclient.Target
@@ -127,20 +126,10 @@ func Run(ctx context.Context, opts Options) error {
 		ProtocolVersion: opts.LocalProtocolVersion,
 		EmbeddedDial:    opts.EmbeddedDial,
 	})
-	ctrl := &registrationController{
-		log:      log,
-		client:   adapter.NewClient(connector, log),
-		st:       st,
-		topics:   sessionTopics,
-		onDemand: &onDemandConn{connector: connector},
-		wait:     opts.topicWait,
-		spec:     spec,
-		env:      env,
-	}
+	set := newRegistrationSet(spec, log, adapter.NewClient(connector, log), sessionTopics,
+		&onDemandConn{connector: connector}, env, opts.topicWait)
 
 	h := &handlers{
-		st:            st,
-		access:        ctrl,
 		log:           log,
 		embedded:      opts.EmbeddedDial != nil,
 		sessionTopics: sessionTopics.get,
@@ -148,10 +137,11 @@ func Run(ctx context.Context, opts Options) error {
 	server := newMCPServer(version, h, log, instructionsFor(spec, opts.EmbeddedDial != nil))
 
 	// The update hint appends the available version to a tool result and never
-	// changes the result otherwise; a failed query only costs the hint.
+	// changes the result otherwise; a failed query only costs the hint. It
+	// queries through the connection of the calling tool's own registration.
 	updateStatus := opts.updateStatus
 	if updateStatus == nil {
-		updateStatus = brokerUpdateStatus(ctrl.Client, func() bool {
+		updateStatus = brokerUpdateStatus(updateClientFromCall, func() bool {
 			t, ok := connector.Target()
 			return ok && t.Kind == localclient.KindSystem
 		})
@@ -164,25 +154,19 @@ func Run(ctx context.Context, opts Options) error {
 	}).middleware)
 
 	if spec.timing == registerAtStart && spec.start != nil {
-		ctrl.begin()
-		st.Update(func(s *Status) { *s = Status{Phase: PhaseNoRecord} })
-		if source := spec.start(env, log, ctrl.onIdentityEvent); source == nil {
-			st.Update(func(s *Status) { *s = Status{Phase: PhaseNoSocket} })
+		single := set.singleController()
+		single.st.Update(func(s *Status) { *s = Status{Phase: PhaseNoRecord} })
+		if source := spec.start(env, log, single.onIdentityEvent); source == nil {
+			single.st.Update(func(s *Status) { *s = Status{Phase: PhaseNoSocket} })
 		} else {
-			ctrl.setSource(source)
+			single.setSource(source)
 		}
-	} else if spec.timing == registerOnFirstToolCall {
-		// The identity arrives with a tool call, so the process starts by
-		// waiting for one; begin gives the controller the context its default
-		// topic joins run under.
-		ctrl.begin()
-		st.Update(func(s *Status) { *s = Status{Phase: PhaseAwaitingCall} })
 	}
 
 	// The call-identity middleware is added after the update hint, so it runs
 	// first; the hint query of the same call then finds the registration the
 	// call opened.
-	server.AddReceivingMiddleware((&callIdentity{spec: spec, ctrl: ctrl, env: env}).middleware)
+	server.AddReceivingMiddleware((&callIdentity{spec: spec, set: set, env: env}).middleware)
 
 	transport := opts.Transport
 	if transport == nil {
@@ -198,9 +182,9 @@ func Run(ctx context.Context, opts Options) error {
 		log.Debug("the MCP server stopped", "error", err)
 	}
 
-	// Stop the watch and close the registration stream before Run returns, so no
-	// Broker call outlives the process.
-	ctrl.stop()
+	// Stop every registration and the on-demand connection before Run returns,
+	// so no Broker call outlives the process.
+	set.stop()
 	return nil
 }
 

@@ -24,6 +24,7 @@ func testPerCallSpec(noIdentityText string) agentTypeSpec {
 	return agentTypeSpec{
 		name:         "test-per-call",
 		timing:       registerOnFirstToolCall,
+		sessionScope: sessionPerIdentity,
 		instructions: func(bool) string { return "test instructions" },
 		identityFromCall: func(meta map[string]any, _ typeEnv) (identity, bool) {
 			v, _ := meta[testSessionMetaKey].(string)

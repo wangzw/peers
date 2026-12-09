@@ -31,7 +31,10 @@ type stubLocalClient struct{ localpb.LocalClient }
 type handlerAccess struct {
 	client localpb.LocalClient
 	err    error
+	status Status
 }
+
+func (a *handlerAccess) Status() Status { return a.status }
 
 func (a *handlerAccess) Refresh() {}
 
@@ -56,7 +59,7 @@ func (a *handlerAccess) Leave(context.Context, string) ([]string, error) {
 func newHandlers(st Status) *handlers {
 	store := &statusStore{}
 	store.Update(func(s *Status) { *s = st })
-	return &handlers{st: store, access: &handlerAccess{client: st.Client}, log: nil}
+	return &handlers{st: store, access: &handlerAccess{client: st.Client, status: st}, log: nil}
 }
 
 // TestPreflight checks the error for each session phase and the two ways a

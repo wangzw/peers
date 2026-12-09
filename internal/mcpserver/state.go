@@ -123,10 +123,12 @@ func (s *statusStore) wait(ctx context.Context, max time.Duration, done func(Sta
 	}
 }
 
-// registrationAccess is what a tool call needs from the registration: the
-// session record reread, the Broker connection, and the topic calls the runtime
-// owns.
+// registrationAccess is what a tool call needs from the registration: its
+// state, the session record reread, the Broker connection, and the topic calls
+// the runtime owns.
 type registrationAccess interface {
+	// Status returns the registration's current state.
+	Status() Status
 	// Refresh rereads the session record now, as a registry event would.
 	Refresh()
 	// Client returns the connection a tool call that does not need the agent
@@ -165,25 +167,47 @@ type handlers struct {
 	sendTimeout       time.Duration
 }
 
+// accessFor returns the registration a tool call runs under: the one the
+// call-identity middleware resolved for it, or the handlers' fallback, which
+// only a test sets.
+func (h *handlers) accessFor(ctx context.Context) registrationAccess {
+	if access, ok := accessFromCall(ctx); ok {
+		return access
+	}
+	return h.access
+}
+
+// statusFor returns the state of the call's registration.
+func (h *handlers) statusFor(ctx context.Context) Status {
+	if access, ok := accessFromCall(ctx); ok {
+		return access.Status()
+	}
+	if h.st != nil {
+		return h.st.Get()
+	}
+	return Status{Phase: PhaseStarting}
+}
+
 // preflight returns the Status a tool call may use, or the error whose text is
 // shown to the model when the call must not reach the Broker. A call that needs
 // the agent identity rereads the session record first and fails at once in any
 // state without a registered agent; the other calls use the registration's
 // connection, or one opened on demand, in every state.
 func (h *handlers) preflight(ctx context.Context, tool string, kind callKind, needAgent bool) (Status, error) {
-	if needAgent && h.access != nil {
-		h.access.Refresh()
+	access := h.accessFor(ctx)
+	if needAgent && access != nil {
+		access.Refresh()
 	}
-	st := h.st.Get()
+	st := h.statusFor(ctx)
 	phrase := openingPhrase(tool, kind)
 	if !needAgent {
 		if st.Client != nil {
 			return st, nil
 		}
-		if h.access == nil {
+		if access == nil {
 			return st, toolError(phrase, textStarting, localpb.ErrorCode_ERROR_CODE_INTERNAL)
 		}
-		client, err := h.access.Client(ctx)
+		client, err := access.Client(ctx)
 		if err != nil {
 			return st, clientError(phrase, err)
 		}

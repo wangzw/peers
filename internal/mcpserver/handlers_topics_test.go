@@ -22,6 +22,8 @@ type directAccess struct {
 	agentID string
 }
 
+func (a *directAccess) Status() Status { return Status{} }
+
 func (a *directAccess) Refresh() {}
 
 func (a *directAccess) Client(context.Context) (localpb.LocalClient, error) {
