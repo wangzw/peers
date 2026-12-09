@@ -14,13 +14,13 @@ import (
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
-// relayUserSent returns the SENT cell of user's row in peers relay user list,
+// relayUserSent returns the SENT cell of user's row in peers-relay user list,
 // in bytes.
 func relayUserSent(t *testing.T, rn *harness.RelayNode, user string) int64 {
 	t.Helper()
 	res := rn.Command(t, "user", "list")
 	if res.ExitCode != 0 {
-		t.Fatalf("peers relay user list: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay user list: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	line := rowWithField(res.Stdout, user)
 	if line == "" {
@@ -116,7 +116,7 @@ func TestREQRelay108_NamedDataDirectory(t *testing.T) {
 
 	rn.Restart(t)
 	if got := relayUserSent(t, rn, "alice"); got < want {
-		t.Errorf("after the restart peers relay user list shows %d bytes for alice, want at least %d", got, want)
+		t.Errorf("after the restart peers-relay user list shows %d bytes for alice, want at least %d", got, want)
 	}
 
 	rn.Stop(t, syscall.SIGTERM)
@@ -124,7 +124,7 @@ func TestREQRelay108_NamedDataDirectory(t *testing.T) {
 		t.Errorf("%s does not hold usage.json after the stop", paths.DataDir)
 	}
 	if got := relayUserSent(t, rn, "alice"); got < want {
-		t.Errorf("with no relay running peers relay user list shows %d bytes for alice, want at least %d", got, want)
+		t.Errorf("with no relay running peers-relay user list shows %d bytes for alice, want at least %d", got, want)
 	}
 
 	start := rn.Start(t)

@@ -291,7 +291,7 @@ func relayPaths(t *testing.T, nodeName string, node *harness.Node, env map[strin
 	return relay.PathsFor(level, node.AccountHome(), runtimeDir)
 }
 
-// parseIssueKeyOutput reads the key and id from peers relay key issue output.
+// parseIssueKeyOutput reads the key and id from peers-relay key issue output.
 func parseIssueKeyOutput(t *testing.T, node, user, stdout string) (key, id string) {
 	t.Helper()
 	for _, line := range strings.Split(stdout, "\n") {
@@ -305,7 +305,7 @@ func parseIssueKeyOutput(t *testing.T, node, user, stdout string) (key, id strin
 		}
 	}
 	if key == "" || id == "" {
-		t.Fatalf("node %s: peers relay key issue %s printed no key and id: %q", node, user, stdout)
+		t.Fatalf("node %s: peers-relay key issue %s printed no key and id: %q", node, user, stdout)
 	}
 	return key, id
 }
@@ -316,7 +316,7 @@ func issueKeyWithNote(t *testing.T, rn *harness.RelayNode, user, note string) (k
 	t.Helper()
 	res := rn.Command(t, "key", "issue", user, "--note", note)
 	if res.ExitCode != 0 {
-		t.Fatalf("node %s: peers relay key issue %s --note: exit code %d: %s%s", rn.Node(), user, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("node %s: peers-relay key issue %s --note: exit code %d: %s%s", rn.Node(), user, res.ExitCode, res.Stdout, res.Stderr)
 	}
 	return parseIssueKeyOutput(t, rn.Node(), user, res.Stdout)
 }
@@ -329,7 +329,7 @@ func issueKeyNoWait(t *testing.T, rn *harness.RelayNode, user string) (key, id, 
 	t.Helper()
 	res := rn.Command(t, "key", "issue", user)
 	if res.ExitCode != 0 {
-		t.Fatalf("node %s: peers relay key issue %s: exit code %d: %s%s", rn.Node(), user, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("node %s: peers-relay key issue %s: exit code %d: %s%s", rn.Node(), user, res.ExitCode, res.Stdout, res.Stderr)
 	}
 	key, id = parseIssueKeyOutput(t, rn.Node(), user, res.Stdout)
 	return key, id, res.Stdout

@@ -92,7 +92,7 @@ func TestREQRelay060_StartFailures(t *testing.T) {
 	}
 
 	t.Run("holds without relay.address", func(t *testing.T) {
-		startHolding(t, "relay: {}\n", 0o600, []string{"relay.address", "peers service install --relay"})
+		startHolding(t, "relay: {}\n", 0o600, []string{"relay.address", "peers-relay install"})
 	})
 	t.Run("holds and names a key it would refuse", func(t *testing.T) {
 		startHolding(t, "relay:\n  max_connections: 100\n", 0o600,

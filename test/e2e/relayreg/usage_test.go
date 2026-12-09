@@ -146,7 +146,7 @@ func TestREQRelay096_StartupMemoryCheck(t *testing.T) {
 }
 
 // TestREQRelay097_UsageVisible checks that the relay shows one relay user's
-// bytes sent and relayed connections in peers relay user list and in its usage
+// bytes sent and relayed connections in peers-relay user list and in its usage
 // log, and another's zero, and that the cumulative bytes survive the relay's
 // stop.
 func TestREQRelay097_UsageVisible(t *testing.T) {
@@ -223,7 +223,7 @@ func TestREQRelay097_UsageVisible(t *testing.T) {
 	}
 	list := rn.Command(t, "user", "list")
 	if list.ExitCode != 0 {
-		t.Fatalf("peers relay user list: exit code %d: %s%s", list.ExitCode, list.Stdout, list.Stderr)
+		t.Fatalf("peers-relay user list: exit code %d: %s%s", list.ExitCode, list.Stdout, list.Stderr)
 	}
 	checkRow(t, list.Stdout, "alice", true)
 	// carol holds no registration and no connection, so nothing reaches her.
@@ -277,7 +277,7 @@ func TestREQRelay097_UsageVisible(t *testing.T) {
 	rn.Stop(t, syscall.SIGTERM)
 	list = rn.Command(t, "user", "list")
 	if list.ExitCode != 0 {
-		t.Fatalf("peers relay user list with no relay running: exit code %d: %s%s", list.ExitCode, list.Stdout, list.Stderr)
+		t.Fatalf("peers-relay user list with no relay running: exit code %d: %s%s", list.ExitCode, list.Stdout, list.Stderr)
 	}
 	line := rowWithField(list.Stdout, "alice")
 	fields := strings.Fields(line)
