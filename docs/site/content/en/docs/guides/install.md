@@ -11,7 +11,7 @@ This guide covers the install level, installing a particular version, installing
 
 The one-command installation and the release archive's `sh ./install.sh` install either level. Run as root, the script installs the system service without asking. Any other account with a terminal and no option that names the level is asked `Install for every account on this host? [y/N]`: `y` installs the system service through `sudo`, and any other answer installs for that account. Without a terminal, a non-root account gets a user installation. When the host already has the system service, the question becomes `Upgrade the system installation? [Y/n]`: pressing Enter or answering y upgrades the system installation, and answering n leaves the host unchanged, exits with code 0 and prints `install.sh: the system installation was left unchanged.` `--system` and `--user` skip the question; giving both is a usage error, and `--user` as root is refused with a message to drop it. If `sudo` is not available after a `y` answer, the script fails with `a system install needs sudo, which was not found; install sudo, or pass --user for a user install`. When the installation fails under `sudo`, the script prints `install.sh: the system installation did not complete.` and `Fix the error above and run the script again.`; when `sudo` does not run the installer, for example after a wrong password, it prints `install.sh: the system installation did not complete: sudo did not run the installer.` and `Fix the problem sudo reported above, or pass --user for a user install.` Both exit with code 1.
 
-Whichever level you installed, a `peers` command takes its level from the account that runs it: run as root, which includes `sudo`, it acts on the system level, and run as any other account, on that account's user level. No command takes an option that selects a level. Commands that talk to a running Broker, `peers service status`, `audit`, `online` and `offline`, reach the Broker that serves the account: its user Broker when one is running, and otherwise the system Broker.
+Whichever level you installed, a `peers` command takes its level from the account that runs it: run as root, which includes `sudo`, it acts on the system level, and run as any other account, on that account's user level. No command takes an option that selects a level. Commands that talk to a running Broker, `peers-broker status`, `peers-broker audit`, `peers-broker online` and `peers-broker offline`, reach the Broker that serves the account: its user Broker when one is running, and otherwise the system Broker.
 
 ## Install with one command
 
@@ -83,7 +83,7 @@ sh ./install.sh
 
 The script asks for the level as the online command does; [Choose the install level](#choose-the-install-level) covers the question.
 
-The user installation puts the binary into `~/.local/bin`, installs and starts the user service and registers the MCP server with Claude Code and, when the `codex` and `opencode` commands are on `PATH`, Codex CLI and opencode for your account. The system installation puts the binary into `/usr/local/bin`, installs and starts the system service and registers the MCP server with the same programs for the account that ran the install; it also creates the `peers` group and asks whether to add that account to it. [The admin group]({{< relref "management-permissions.md" >}}#the-admin-group) covers the group, the question and its effect.
+The user installation puts the binary into `~/.local/bin`, installs and starts the user service and registers the MCP server with Claude Code and, when the `codex` and `opencode` commands are on `PATH`, Codex CLI and opencode for your account. The system installation puts the binary into `/usr/local/bin`, installs and starts the system service and registers the MCP server with the same programs for the account that ran the install; it also creates the `peers` group and asks whether to add that account to it. Both levels put the symbolic links `peers-broker` and `peers-relay` beside the binary, each a relative link to `peers`. [The admin group]({{< relref "management-permissions.md" >}}#the-admin-group) covers the group, the question and its effect.
 
 On Linux, the script installs the service only when systemd runs. In a container, in WSL without systemd or on a minimal distribution, it installs the binary, generates the configuration file, registers the MCP server, prints the reason that no Broker service was registered and exits 0. Start the Broker with the summary's `start:` command and leave it running: nothing starts it at boot or login, and the script starts nothing in the background.
 
@@ -106,7 +106,7 @@ The script is safe to run again: without `--prefix`, it replaces the binary in t
 
 With `--no-mcp`, the script registers with none of the programs, and you run the registration commands in the manual section yourself. When it cannot find `claude`, it prints the `claude mcp add --scope user peer -- <binary> mcp --agent-type claude-code` command to run, when it cannot find `codex`, the `codex mcp add peer -- <binary> mcp --agent-type codex` command, and when it cannot find `opencode`, the `opencode mcp add --global peer -- <binary> mcp --agent-type opencode` command. When it runs as root without `sudo` and has no account to register for, it prints all three commands.
 
-If the configuration file for the level does not exist, `service install` creates it with every configuration key listed: `~/.peers/config.yaml` for the user service, and `/etc/peers/config.yaml` for the system service. An installation that registers no service, through `--no-service` or because the host has no service manager, generates it itself through `peers internal write-config`: at the user level `~/.peers/config.yaml` with mode `0600` in `~/.peers` created with mode `0700`, and at the system level `/etc/peers/config.yaml` owned by root with mode `0600` in `/etc/peers` created with mode `0755`, with no admin group. A later `sudo peers service install` leaves this file unchanged, so its group and mode stay `0600` and no admin group can manage the Broker; to grant one access, follow [Manage a Broker by file permission]({{< relref "management-permissions.md" >}}#the-admin-group). [Configuration keys]({{< relref "/docs/reference/configuration" >}}) describes the file.
+If the configuration file for the level does not exist, `peers-broker install` creates it with every configuration key listed: `~/.peers/config.yaml` for the user service, and `/etc/peers/config.yaml` for the system service. An installation that registers no service, through `--no-service` or because the host has no service manager, generates it itself through `peers internal write-config`: at the user level `~/.peers/config.yaml` with mode `0600` in `~/.peers` created with mode `0700`, and at the system level `/etc/peers/config.yaml` owned by root with mode `0600` in `/etc/peers` created with mode `0755`, with no admin group. A later `sudo peers-broker install` leaves this file unchanged, so its group and mode stay `0600` and no admin group can manage the Broker; to grant one access, follow [Manage a Broker by file permission]({{< relref "management-permissions.md" >}}#the-admin-group). [Configuration keys]({{< relref "/docs/reference/configuration" >}}) describes the file.
 
 On macOS, the script clears the quarantine attribute from the binary itself, so a browser download needs no extra step. If the user installation directory is not on `PATH`, the script says so; add it to `PATH` to run `peers` by name. The user service on macOS needs a graphical login session; on a host without one, install the system service or use `--no-service`.
 
@@ -114,28 +114,28 @@ The system installation installs the binary owned by root with mode `0755`, and 
 
 ## Shell completions and man pages
 
-The install script writes shell completions for `peers` from the installed binary. The system installation includes the bash, zsh and fish completions; the user installation includes the bash and fish ones and prints the command that enables the zsh completion by hand. The fish completion is installed only when `fish` is on the host, in either installation.
+The install script writes shell completions for `peers`, `peers-broker` and `peers-relay` from the installed binary: one completion for each program name in every shell it supports. The system installation includes the bash, zsh and fish completions; the user installation includes the bash and fish ones and prints the commands that enable the zsh completions by hand. The fish completion is installed only when `fish` is on the host, in either installation.
 
-To generate a completion script yourself, run `peers completion <shell>` and write its output where your shell reads completions; `bash`, `zsh`, `fish` and `powershell` are supported.
+To generate a completion script yourself, run `<program> completion <shell>`, where `<program>` is `peers`, `peers-broker` or `peers-relay`, and write its output where your shell reads completions; `bash`, `zsh`, `fish` and `powershell` are supported.
 
-The system installation also writes the man pages into `/usr/local/share/man/man1`, so `man peers` works. The pages are in the archive's `man/` directory.
+The system installation also writes the man pages for the three program names: the client's in section 1, `/usr/local/share/man/man1`, and those of `peers-broker` and `peers-relay` in section 8, `/usr/local/share/man/man8`, so `man peers`, `man peers-broker` and `man peers-relay` work, and `man 8 peers-broker` opens the program page. The pages are in the archive's `man/` directory.
 
-The system installation writes the shell completions and man pages whatever the owner and the group or other write permission of their directories and of the directories above them, so an account that can write one of those directories can change the files afterwards. Starting from `/usr/local`, it creates a missing directory with mode `0755`, and a component that is a symbolic link or not a directory makes the install skip that kind of file; a symbolic link in a file's own place is replaced, not followed. Each skipped kind gets one warning, and the rest of the installation still completes. A shell's completion is skipped with
+The system installation writes the shell completions and man pages whatever the owner and the group or other write permission of their directories and of the directories above them, so an account that can write one of those directories can change the files afterwards. Starting from `/usr/local`, it creates a missing directory with mode `0755`, and a component that is a symbolic link or not a directory makes the install skip that kind of file; a symbolic link in a file's own place is replaced, not followed. Each skipped kind gets one warning, the man pages one for each section that the archive has pages for, and the rest of the installation still completes. A completion for a program name in a shell is skipped with
 
 ```
-install.sh: warning: skipped the <shell> completion: <reason>; install it with: <prefix>/peers completion <shell> > <path>
+install.sh: warning: skipped the <shell> completion for <program>: <reason>; install it with: <prefix>/<program> completion <shell> > <path>
 ```
 
-and the man pages with
+and the man pages of a section with
 
 ```
 install.sh: warning: skipped the man pages: <reason>; copy them from the man/ directory of the release archive into <dir>
 ```
 
-A completion or man page that cannot be written gets a warning: one for each shell's completion, and one for all man pages together, naming every page that failed. The completion warning is
+A completion or man page that cannot be written gets a warning: one for each completion, that is one per program name and shell, and one for each man-page section, naming every page of that section that failed. The completion warning is
 
 ```
-install.sh: warning: could not write the <shell> completion to <path>
+install.sh: warning: could not write the <shell> completion for <program> to <path>
 ```
 
 and the man-page warning is
@@ -156,7 +156,7 @@ An installation that registers no service, through `--no-service` or because the
 peers <version> installed (no service)
   binary:     <path>
   config:     <path> (generated|kept)
-  start:      [sudo ]<path> service run
+  start:      [sudo ]<binary directory>/peers-broker run
   MCP:        <state>
   Codex:      <state>
   opencode:   <state>
@@ -164,7 +164,7 @@ peers <version> installed (no service)
 
 and closes with `No service starts the Broker; run the start command in a terminal and leave it running.` The `config:` line gives the path of the configuration file and `(generated)` or `(kept)` for whether this install wrote it. `MCP:` reports the Claude Code registration, `Codex:` the Codex CLI one and `opencode:` the opencode one, in both this summary and one that names a service.
 
-A failed installation names the cause: an address that is already in use is reported with the address, the configuration file and `broker.listen`; a service manager error gives the command and its output; missing permissions give the path and the missing permission; and a Broker that exits during startup gives the reason from its run log. Only when the service is running and the Broker has entered a degraded run does the install keep the service, print one sentence pointing at `peers service status` and exit with code 3; a service that a failed install wrote or enabled does not start at boot or login. [peers service install]({{< relref "/docs/reference/cli" >}}#peers-service-install) and [the port question in the FAQ]({{< relref "/docs/faq" >}}#what-happens-if-the-port-is-already-in-use) give the details.
+A failed installation names the cause: an address that is already in use is reported with the address, the configuration file and `broker.listen`; a service manager error gives the command and its output; missing permissions give the path and the missing permission; and a Broker that exits during startup gives the reason from its run log. Only when the service is running and the Broker has entered a degraded run does the install keep the service, print one sentence pointing at `peers-broker status` and exit with code 3; a service that a failed install wrote or enabled does not start at boot or login. [peers-broker install]({{< relref "/docs/reference/cli-broker" >}}#peers-broker-install) and [the port question in the FAQ]({{< relref "/docs/faq" >}}#what-happens-if-the-port-is-already-in-use) give the details.
 
 To remove an installation, see [peers uninstall]({{< relref "/docs/reference/cli" >}}#peers-uninstall); to start, stop or restart its service, see [service start, stop and restart]({{< relref "/docs/reference/cli" >}}#peers-service-start-stop-and-restart).
 
@@ -192,7 +192,14 @@ mv peers-${VERSION}/peers ~/.local/bin/
 peers --version
 ```
 
-The printed version matches the version you downloaded.
+The printed version matches the version you downloaded. `peers-broker --version` and `peers-relay --version` print the same `peers <version>` line.
+
+Create the two program-name links beside the binary, so `peers-broker` and `peers-relay` reach the same binary:
+
+```sh
+ln -s peers ~/.local/bin/peers-broker
+ln -s peers ~/.local/bin/peers-relay
+```
 
 ### Register the MCP server
 
@@ -238,13 +245,13 @@ Sessions connect to a Broker but never start one, except a session that runs an 
 Otherwise, install the user service; the install starts it right away, and from then on it starts at login:
 
 ```sh
-peers service install
+peers-broker install
 ```
 
-The user installation must not run as root, and on macOS it needs a graphical login session; on a host without one, install the system service with `sudo peers service install`, or ask an administrator to run it; see [Run a system Broker]({{< relref "system-broker.md" >}}). Alternatively, run the Broker in a terminal outside Claude Code and leave it running:
+The user installation must not run as root, and on macOS it needs a graphical login session; on a host without one, install the system service with `sudo peers-broker install`, or ask an administrator to run it; see [Run a system Broker]({{< relref "system-broker.md" >}}). Alternatively, run the Broker in a terminal outside Claude Code and leave it running:
 
 ```sh
-peers service run
+peers-broker run
 ```
 
 It creates a missing `~/.peers` with mode `0700`; a `~/.peers` made by hand that gives the group or others any permission stops the Broker at start.

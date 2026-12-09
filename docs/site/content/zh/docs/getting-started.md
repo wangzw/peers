@@ -17,7 +17,7 @@ peers 运行在 macOS 与 Linux 上，支持 amd64 和 arm64；不支持原生 W
 curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh | sh
 ```
 
-重开已经打开的 Claude Code、Codex 或 opencode 会话，再用 `claude mcp get peer` 检查注册结果，Codex 会话用 `codex mcp get peer` 检查。安装会把 MCP 服务注册到 Claude Code，找到 `codex` 和 `opencode` 命令时也分别注册到 Codex CLI 和 opencode；找不到 `codex` 或者安装时用了 `--no-mcp`，手动注册的命令见[在 Codex 里使用 `peers`]({{< relref "guides/codex.md" >}})；找不到 `opencode` 或者安装时用了 `--no-mcp`，在 opencode 里注册的命令见[在 opencode 里使用 `peers`]({{< relref "guides/opencode.md" >}})。主机没有服务管理器时，这条命令不安装服务，并打印启动 Broker 的命令 `peers service run`。[安装 peers]({{< relref "guides/install.md" >}})介绍系统级安装、没有服务管理器的主机以及其他安装方式。
+重开已经打开的 Claude Code、Codex 或 opencode 会话，再用 `claude mcp get peer` 检查注册结果，Codex 会话用 `codex mcp get peer` 检查。安装会把 MCP 服务注册到 Claude Code，找到 `codex` 和 `opencode` 命令时也分别注册到 Codex CLI 和 opencode；找不到 `codex` 或者安装时用了 `--no-mcp`，手动注册的命令见[在 Codex 里使用 `peers`]({{< relref "guides/codex.md" >}})；找不到 `opencode` 或者安装时用了 `--no-mcp`，在 opencode 里注册的命令见[在 opencode 里使用 `peers`]({{< relref "guides/opencode.md" >}})。主机没有服务管理器时，这条命令不安装服务，并打印启动 Broker 的命令 `peers-broker run`。[安装 peers]({{< relref "guides/install.md" >}})介绍系统级安装、没有服务管理器的主机以及其他安装方式。
 
 ## 谁能和谁通信
 

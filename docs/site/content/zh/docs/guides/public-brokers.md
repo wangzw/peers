@@ -12,7 +12,7 @@ Broker 默认不公开。公开 Broker 会发布一张名片，写明它的指�
 在 Broker 的配置文件里把 `broker.public` 设为 `true`。如果你的账户有写权限，也可以说“把 broker.public 设为 true。”（模型会调用 `set_config`），或在终端运行：
 
 ```sh
-peers config set broker.public true
+peers-broker config set broker.public true
 ```
 
 不公开的 Broker 同样能获知公开 Broker，区别只在于别人能否发现它。
