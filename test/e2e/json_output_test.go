@@ -16,6 +16,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -374,23 +375,23 @@ func TestJSONOutputPairing(t *testing.T) {
 	})
 }
 
-// jsonStatusDoc decodes one --json document of peers service status and checks
+// jsonStatusDoc decodes one --json document of peers-broker status and checks
 // that it is one object on one line whose first member is format 1, with the
 // exit code and standard error the caller expects.
 func jsonStatusDoc(t *testing.T, res harness.ExecResult, wantCode int) map[string]json.RawMessage {
 	t.Helper()
 	if res.ExitCode != wantCode {
-		t.Fatalf("peers service status --json exited %d, want %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker status --json exited %d, want %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, wantCode, res.Stdout, res.Stderr)
 	}
 	if res.Stderr != "" {
-		t.Fatalf("peers service status --json wrote to standard error: %q", res.Stderr)
+		t.Fatalf("peers-broker status --json wrote to standard error: %q", res.Stderr)
 	}
 	if !strings.HasSuffix(res.Stdout, "\n") || strings.Count(res.Stdout, "\n") != 1 {
-		t.Fatalf("peers service status --json did not write exactly one line:\n%q", res.Stdout)
+		t.Fatalf("peers-broker status --json did not write exactly one line:\n%q", res.Stdout)
 	}
 	if !strings.HasPrefix(res.Stdout, `{"format":1,`) {
-		t.Fatalf("peers service status --json does not begin with format 1:\n%s", res.Stdout)
+		t.Fatalf("peers-broker status --json does not begin with format 1:\n%s", res.Stdout)
 	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
@@ -422,7 +423,7 @@ func jsonStatusBool(t *testing.T, doc map[string]json.RawMessage, member string)
 }
 
 // TestJSONOutputServiceStatus covers the Broker and the states without an
-// answering Broker of peers service status --json (REQ-broker-config-143).
+// answering Broker of peers-broker status --json (REQ-broker-config-143).
 func TestJSONOutputServiceStatus(t *testing.T) {
 	t.Run("REQ-broker-config-143 Broker with an agent and a relay", func(t *testing.T) {
 		relayEntry := "relays:\n  home:\n    address: 198.51.100.9:17444\n    api_key: " +
@@ -434,7 +435,7 @@ func TestJSONOutputServiceStatus(t *testing.T) {
 		defer op.End(t)
 		offSetOnline(t, op, false)
 
-		res := sdRun(t, b, "service", "status", "--json")
+		res := sdRunProgram(t, b, progname.Broker, "status", "--json")
 		doc := jsonStatusDoc(t, res, 0)
 		for member, want := range map[string]string{
 			"service": "broker",
@@ -544,9 +545,9 @@ func TestJSONOutputServiceStatus(t *testing.T) {
 			t.Errorf("available_version is present without a newer release: %s", raw)
 		}
 
-		text := sdRun(t, b, "service", "status")
+		text := sdRunProgram(t, b, progname.Broker, "status")
 		if text.ExitCode != 0 {
-			t.Fatalf("peers service status exited %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-broker status exited %d\nstdout: %s\nstderr: %s",
 				text.ExitCode, text.Stdout, text.Stderr)
 		}
 		for _, want := range []string{"Agents (", "json-status-agent@", "Relays (", "home", "Broker: offline"} {
@@ -559,7 +560,7 @@ func TestJSONOutputServiceStatus(t *testing.T) {
 	t.Run("REQ-broker-config-143 no Broker service installed", func(t *testing.T) {
 		c := harness.Up(t, harness.TopoSingle)
 		host := c.Node("hostA")
-		res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "status", "--json"}, nil)
+		res := host.ExecProgram(t, []string{"/usr/local/bin/peers", "status", "--json"}, progname.Broker, nil)
 		doc := jsonStatusDoc(t, res, 1)
 		if got := jsonStatusString(t, doc, "state"); got != "not_installed" {
 			t.Errorf("state = %q, want not_installed", got)
@@ -594,7 +595,7 @@ func TestJSONOutputServiceStatus(t *testing.T) {
 			return true, ""
 		})
 
-		res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "status", "--json"}, nil)
+		res := host.ExecProgram(t, []string{"/usr/local/bin/peers", "status", "--json"}, progname.Broker, nil)
 		doc := jsonStatusDoc(t, res, 0)
 		if got := jsonStatusString(t, doc, "state"); got != "running" {
 			t.Errorf("state = %q, want running", got)
@@ -637,7 +638,7 @@ func TestJSONOutputServiceStatus(t *testing.T) {
 			return true, ""
 		})
 
-		res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "status", "--json"}, nil)
+		res := host.ExecProgram(t, []string{"/usr/local/bin/peers", "status", "--json"}, progname.Broker, nil)
 		doc := jsonStatusDoc(t, res, 1)
 		if got := jsonStatusString(t, doc, "state"); got != "running" {
 			t.Errorf("state = %q, want running", got)

@@ -117,7 +117,7 @@ func TestRelaySelfSignedTrustControl(t *testing.T) {
 	trlWaitRelay(t, op, "r", rsRegistering,
 		"relay certificate could not be verified",
 		"the relay presents a self-signed certificate",
-		"peers config relay change r --trust-self-signed",
+		"peers relay change r --trust-self-signed",
 		"relays.r.trust_self_signed")
 	if status, ok := relay1.Status(t); !ok {
 		t.Fatal("the relay has no status record")
@@ -199,7 +199,7 @@ func TestRelaySelfSignedTrustControl(t *testing.T) {
 	pairAddress := rpfAddressAt(t, pairing, relay1.Address())
 	remedy := []string{
 		"relay certificate could not be verified",
-		"peers config relay change r --trust-self-signed",
+		"peers relay change r --trust-self-signed",
 		"relays.r.trust_self_signed",
 	}
 	tool := opC.Call(t, "connect_broker", map[string]any{"address": pairAddress, "key": pairing.Key})
@@ -235,7 +235,7 @@ func trlIssueKey(t *testing.T, relay *harness.RelayNode, user string) string {
 	}
 	res := relay.Command(t, "key", "issue", user)
 	if res.ExitCode != 0 {
-		t.Fatalf("peers relay key issue %s exited %d: %s%s", user, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay key issue %s exited %d: %s%s", user, res.ExitCode, res.Stdout, res.Stderr)
 	}
 	var key string
 	for _, line := range strings.Split(res.Stdout, "\n") {
@@ -245,7 +245,7 @@ func trlIssueKey(t *testing.T, relay *harness.RelayNode, user string) string {
 		}
 	}
 	if key == "" {
-		t.Fatalf("peers relay key issue %s printed no key: %q", user, res.Stdout)
+		t.Fatalf("peers-relay key issue %s printed no key: %q", user, res.Stdout)
 	}
 	harness.Eventually(t, harness.EventTimeout, "the relay adopts the issued key", func() (bool, string) {
 		status, ok := relay.Status(t)

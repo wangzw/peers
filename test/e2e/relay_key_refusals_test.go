@@ -58,17 +58,17 @@ func TestRelayKeyRefusalsDistinguishable(t *testing.T) {
 	relay.AddUser(t, "alice")
 	revokedKey, revokedID := relay.IssueKey(t, "alice")
 	if res := relay.Command(t, "key", "revoke", revokedID); res.ExitCode != 0 {
-		t.Fatalf("peers relay key revoke exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay key revoke exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	relay.AddUser(t, "bob")
 	disabledKey, _ := relay.IssueKey(t, "bob")
 	if res := relay.Command(t, "user", "disable", "bob"); res.ExitCode != 0 {
-		t.Fatalf("peers relay user disable exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay user disable exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	relay.AddUser(t, "carol")
 	removedKey, _ := relay.IssueKey(t, "carol")
 	if res := relay.Command(t, "user", "remove", "carol"); res.ExitCode != 0 {
-		t.Fatalf("peers relay user remove exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay user remove exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	// The target Broker keeps a valid key and registers, so a pairing key made
 	// on it shows an address at this relay; its key is revoked later for case
@@ -182,7 +182,7 @@ func TestRelayKeyRefusalsDistinguishable(t *testing.T) {
 		t.Fatalf("counting the Broker's requests before the revoke: %v", err)
 	}
 	if res := relay.Command(t, "key", "revoke", targetID); res.ExitCode != 0 {
-		t.Fatalf("peers relay key revoke exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay key revoke exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	rsWaitRelay(t, opD, rkrRelayName, rsRegistrationFail, rkrRejected, rkrCauseRevoked)
 	rsWaitStatusRelay(t, hostD, rkrRelayName, rsRegistrationFail, rkrCauseRevoked)

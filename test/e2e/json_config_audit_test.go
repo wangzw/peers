@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -34,9 +35,15 @@ func jcaConfig(parts ...string) string {
 	return harness.ConfigYAML(append([]string{harness.FastTimers}, parts...)...)
 }
 
+func jcaRunProgram(t *testing.T, n *harness.Node, program string, args ...string) harness.ExecResult {
+	t.Helper()
+	return n.ExecProgram(t, append([]string{jcaBinary(t)}, args...), program, nil)
+}
+
+// jcaRun runs a peers-broker command.
 func jcaRun(t *testing.T, n *harness.Node, args ...string) harness.ExecResult {
 	t.Helper()
-	return n.Exec(t, append([]string{jcaBinary(t)}, args...), nil)
+	return jcaRunProgram(t, n, progname.Broker, args...)
 }
 
 func jcaStartBroker(t *testing.T, n *harness.Node, yaml string) {
@@ -87,7 +94,7 @@ func jcaEntryNamed(t *testing.T, doc jcaConfigDocument, key string) jcaEntry {
 	return jcaEntry{}
 }
 
-// jcaRelayEntry is one entry of a config relay list document.
+// jcaRelayEntry is one entry of a peers relay list document.
 type jcaRelayEntry struct {
 	Name            string   `json:"name"`
 	Address         string   `json:"address"`
@@ -167,8 +174,8 @@ func jcaRequireNames(t *testing.T, what string, got, want []string) {
 }
 
 // TestJSONOutputConfigAndAudit covers the --json output of the config
-// commands and service audit: REQ-broker-config-145, REQ-broker-config-146 and
-// REQ-broker-config-147.
+// commands and peers-broker audit: REQ-broker-config-145, REQ-broker-config-146
+// and REQ-broker-config-147.
 func TestJSONOutputConfigAndAudit(t *testing.T) {
 	t.Run("ConfigListAndGet", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "json-config-list"})
@@ -227,7 +234,7 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 		jcaStartBroker(t, host, jcaConfig("broker:\n  listen: "+listen+"\n"))
 		for _, alias := range []string{"json-one", "json-two", "json-three"} {
 			if res := jcaRun(t, host, "config", "set", "broker.alias", alias); res.ExitCode != 0 {
-				t.Fatalf("config set broker.alias %s exited %d: %s", alias, res.ExitCode, strings.TrimSpace(res.Stderr))
+				t.Fatalf("peers-broker config set broker.alias %s exited %d: %s", alias, res.ExitCode, strings.TrimSpace(res.Stderr))
 			}
 		}
 
@@ -240,15 +247,15 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 			oracleNames = append(oracleNames, ctAuditKindName(event.GetEvent()))
 		}
 
-		text := jcaRun(t, host, "service", "audit")
+		text := jcaRun(t, host, "audit")
 		if text.ExitCode != 0 {
-			t.Fatalf("service audit exited %d: %s", text.ExitCode, strings.TrimSpace(text.Stderr))
+			t.Fatalf("peers-broker audit exited %d: %s", text.ExitCode, strings.TrimSpace(text.Stderr))
 		}
 		jcaRequireNames(t, "the text output", jcaTextEventNames(t, text.Stdout), oracleNames)
 
-		res := jcaRun(t, host, "service", "audit", "--json")
+		res := jcaRun(t, host, "audit", "--json")
 		if res.ExitCode != 0 {
-			t.Fatalf("service audit --json exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+			t.Fatalf("peers-broker audit --json exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 		}
 		if !strings.HasPrefix(res.Stdout, `{"format":1,`) {
 			t.Fatalf("format is not the first member: %s", res.Stdout)
@@ -270,11 +277,11 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 			}
 			names = append(names, event.Event)
 		}
-		jcaRequireNames(t, "service audit --json", names, oracleNames)
+		jcaRequireNames(t, "peers-broker audit --json", names, oracleNames)
 
-		limited := jcaRun(t, host, "service", "audit", "--json", "--limit", "2")
+		limited := jcaRun(t, host, "audit", "--json", "--limit", "2")
 		if limited.ExitCode != 0 {
-			t.Fatalf("service audit --json --limit 2 exited %d: %s", limited.ExitCode, strings.TrimSpace(limited.Stderr))
+			t.Fatalf("peers-broker audit --json --limit 2 exited %d: %s", limited.ExitCode, strings.TrimSpace(limited.Stderr))
 		}
 		var limitedDoc struct {
 			Events []struct {
@@ -291,7 +298,7 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 		if len(oracleNames) < 2 {
 			t.Fatalf("the audit log has %d events, want at least 2", len(oracleNames))
 		}
-		jcaRequireNames(t, "service audit --json --limit 2", limitedNames, oracleNames[len(oracleNames)-2:])
+		jcaRequireNames(t, "peers-broker audit --json --limit 2", limitedNames, oracleNames[len(oracleNames)-2:])
 	})
 
 	t.Run("ServiceAuditTruncated", func(t *testing.T) {
@@ -306,22 +313,22 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 		}
 		for _, alias := range []string{"json-one", "json-two"} {
 			if res := jcaRun(t, host, "config", "set", "broker.alias", alias); res.ExitCode != 0 {
-				t.Fatalf("config set broker.alias %s exited %d: %s", alias, res.ExitCode, strings.TrimSpace(res.Stderr))
+				t.Fatalf("peers-broker config set broker.alias %s exited %d: %s", alias, res.ExitCode, strings.TrimSpace(res.Stderr))
 			}
 		}
 
-		text := jcaRun(t, host, "service", "audit")
+		text := jcaRun(t, host, "audit")
 		if text.ExitCode != 1 {
-			t.Fatalf("service audit exited %d, want 1 from the failed stream: %s", text.ExitCode, strings.TrimSpace(text.Stderr))
+			t.Fatalf("peers-broker audit exited %d, want 1 from the failed stream: %s", text.ExitCode, strings.TrimSpace(text.Stderr))
 		}
 		names := jcaTextEventNames(t, text.Stdout)
 		if len(names) != 1 {
 			t.Fatalf("the text output holds %d events %v, want the one before the stream failed", len(names), names)
 		}
 
-		res := jcaRun(t, host, "service", "audit", "--json")
+		res := jcaRun(t, host, "audit", "--json")
 		if res.ExitCode != 1 {
-			t.Fatalf("service audit --json exited %d, want 1 from the failed stream: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+			t.Fatalf("peers-broker audit --json exited %d, want 1 from the failed stream: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 		}
 		if !strings.HasPrefix(res.Stdout, `{"format":1,"events":[{`) {
 			t.Fatalf("the document does not open with format 1 and events: %s", res.Stdout)
@@ -377,19 +384,19 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 			return doc
 		}
 
-		before := jcaRun(t, host, "config", "relay", "list", "--json")
+		before := jcaRunProgram(t, host, progname.Client, "relay", "list", "--json")
 		check(before)
 
 		jcaStartBroker(t, host, "")
-		after := jcaRun(t, host, "config", "relay", "list", "--json")
+		after := jcaRunProgram(t, host, progname.Client, "relay", "list", "--json")
 		doc := check(after)
 		if before.Stdout != after.Stdout {
 			t.Fatalf("the document changed with a running Broker:\nbefore %s\nafter %s", before.Stdout, after.Stdout)
 		}
 
-		text := jcaRun(t, host, "config", "relay", "list")
+		text := jcaRunProgram(t, host, progname.Client, "relay", "list")
 		if text.ExitCode != 0 || !strings.Contains(text.Stdout, "NAME") || !strings.Contains(text.Stdout, "relay.example.test") || !strings.Contains(text.Stdout, "legacy.example.test") {
-			t.Fatalf("config relay list text = %q (exit %d), want the table", text.Stdout, text.ExitCode)
+			t.Fatalf("peers relay list text = %q (exit %d), want the table", text.Stdout, text.ExitCode)
 		}
 		var jsonKeys []string
 		for _, entry := range doc.Entries {
@@ -409,7 +416,7 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 		for _, args := range [][]string{
 			{"config", "list"},
 			{"config", "get", "broker.alias"},
-			{"service", "audit"},
+			{"audit"},
 		} {
 			jsonArgs := append(append([]string(nil), args...), "--json")
 			textRes := jcaRun(t, host, args...)
@@ -426,12 +433,12 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 			}
 		}
 
-		usage := jcaRun(t, host, "service", "audit", "--json", "--limit", "x")
+		usage := jcaRun(t, host, "audit", "--json", "--limit", "x")
 		if usage.ExitCode != 2 {
-			t.Fatalf("service audit --json --limit x exited %d, want 2", usage.ExitCode)
+			t.Fatalf("peers-broker audit --json --limit x exited %d, want 2", usage.ExitCode)
 		}
 		if usage.Stdout != "" {
-			t.Fatalf("service audit --json --limit x wrote %q to standard output, want empty", usage.Stdout)
+			t.Fatalf("peers-broker audit --json --limit x wrote %q to standard output, want empty", usage.Stdout)
 		}
 	})
 }

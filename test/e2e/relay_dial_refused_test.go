@@ -8,11 +8,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
 // rdrNoticePrefix and rdrNoticeSuffix bracket the notice line a relay's
-// dial_refused leaves in the target's peers service status: the event's RFC
+// dial_refused leaves in the target's peers-broker status: the event's RFC
 // 3339 time sits between them and the limit is named in the suffix
 // (REQ-broker-config-137).
 const (
@@ -25,7 +26,7 @@ const (
 
 // TestRelayDialRefusedNotice checks that, when a relay refuses a dial to a
 // Broker because that Broker's relay user is at its relayed-connections limit,
-// the target's peers service status shows below the Relays table one line
+// the target's peers-broker status shows below the Relays table one line
 // naming the relay, the event's time and the limit, and that neither the dialer
 // nor the paired Broker shows it (REQ-broker-config-137).
 func TestRelayDialRefusedNotice(t *testing.T) {
@@ -142,16 +143,16 @@ func TestRelayDialRefusedNotice(t *testing.T) {
 	rusAssertRelayFields(t, opA)
 }
 
-// rdrStatusPostRows runs peers service status and returns the lines it prints
+// rdrStatusPostRows runs peers-broker status and returns the lines it prints
 // after the Relays table rows and before the first blank or ignored: line,
 // where a relay's dial-refused notice appears. A table row splits into at least
 // as many cells as the header; a notice line, like anything else after the
 // rows, does not.
 func rdrStatusPostRows(t *testing.T, host *harness.Node) ([]string, error) {
 	t.Helper()
-	res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "status"}, nil)
+	res := host.ExecProgram(t, []string{"/usr/local/bin/peers", "status"}, progname.Broker, nil)
 	if res.ExitCode != 0 {
-		return nil, fmt.Errorf("peers service status exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		return nil, fmt.Errorf("peers-broker status exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	lines := strings.Split(res.Stdout, "\n")
 	heading := -1
