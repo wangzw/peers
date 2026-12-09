@@ -624,6 +624,14 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("repeated_aliases_test.go", "TestRepeatedAliases", "raWaitPeerAliases", 20, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 5, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 6, "the callback polls no statically resolvable tool"),
+	// The Broker data-file scenario waits for the set-aside files the name-owner
+	// save loop writes; its callback lists the data directory rather than
+	// polling a tool.
+	boundGuardSkipAt("broker_data_files_test.go", "TestBrokerKeepsThreeNewestNameOwnerSetAsides", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
+	// The sweep scenario waits for A to list its one paired peer before it reads
+	// peers.json; the helper's callback polls through alPeers, which the walk
+	// cannot resolve.
+	boundGuardSkipAt("broker_data_files_test.go", "TestBrokerSweepsStaleTemporariesAtStart", "alWaitPeerCount", 1, "the callback polls no statically resolvable tool"),
 }
 
 // boundGuardNotStaticReason is the reason the walk records for a wait whose
