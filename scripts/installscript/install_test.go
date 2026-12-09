@@ -612,6 +612,7 @@ func TestInstallScriptSystemCompletionsAndManPages(t *testing.T) {
 		f.systemShare(t, "fish", "vendor_completions.d", "peers.fish"),
 		f.systemShare(t, "man", "man1", "peers.1"),
 		f.systemShare(t, "man", "man1", "peers-update.1"),
+		f.systemShare(t, "man", "man8", "peers-broker.8"),
 	} {
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("the installed file %s is missing: %v", path, err)
@@ -1276,8 +1277,9 @@ func TestInstallScriptSystemWritesInForeignCompletionDirectory(t *testing.T) {
 }
 
 // TestInstallScriptSystemSkipsManPagesThroughSymlinkedDirectory checks that a
-// symbolic link at the man directory's level still skips every man page with
-// one warning and writes nothing through the link.
+// symbolic link at the man directory's level still skips every man page, with
+// one warning for each of the two man sections, and writes nothing through the
+// link.
 func TestInstallScriptSystemSkipsManPagesThroughSymlinkedDirectory(t *testing.T) {
 	f := newFixture(t)
 	writeArchiveManPages(t, f)
@@ -1298,8 +1300,8 @@ func TestInstallScriptSystemSkipsManPagesThroughSymlinkedDirectory(t *testing.T)
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
-	if got := strings.Count(stderr, "skipped the man pages"); got != 1 {
-		t.Errorf("man-page skip warnings = %d, want 1\nstderr:\n%s", got, stderr)
+	if got := strings.Count(stderr, "skipped the man pages"); got != 2 {
+		t.Errorf("man-page skip warnings = %d, want 2, one per man section\nstderr:\n%s", got, stderr)
 	}
 	mustContain(t, "stderr", stderr, "is a symbolic link")
 	entries, err := os.ReadDir(elsewhere)
@@ -1545,8 +1547,8 @@ func writeArchiveManPages(t *testing.T, f *fixture) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("creating %s: %v", dir, err)
 	}
-	for _, name := range []string{"peers.1", "peers-update.1"} {
-		content := ".TH " + strings.ToUpper(strings.TrimSuffix(name, ".1")) + " 1\n"
+	for _, name := range []string{"peers.1", "peers-update.1", "peers-broker.8"} {
+		content := ".TH " + strings.ToUpper(strings.TrimSuffix(name, filepath.Ext(name))) + " " + strings.TrimPrefix(filepath.Ext(name), ".") + "\n"
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
 			t.Fatalf("writing %s: %v", name, err)
 		}

@@ -36,6 +36,7 @@ func testInventory(t *testing.T) (map[string]struct{}, []byte) {
 		filepath.Join(scripts, "archive-README.md"): testReadme,
 		filepath.Join(thirdParty, "LICENSE"):        []byte("license"),
 		filepath.Join(man, "peers.1"):               []byte("man page"),
+		filepath.Join(man, "peers-broker.8"):        []byte("man page"),
 	} {
 		if err := os.WriteFile(path, data, 0o644); err != nil {
 			t.Fatalf("writing %s: %v", path, err)
@@ -71,6 +72,7 @@ func goodEntries() []testEntry {
 		{name: "third_party/claude-code-socket-transport/LICENSE", mode: 0o644, data: []byte("license")},
 		{name: "THIRD_PARTY_LICENSES/claude-code-socket-transport/LICENSE", mode: 0o644, data: []byte("license")},
 		{name: "man/peers.1", mode: 0o644, data: []byte("man page")},
+		{name: "man/peers-broker.8", mode: 0o644, data: []byte("man page")},
 	}
 }
 
@@ -163,6 +165,22 @@ func TestVerifyArchiveRejectsMissingFile(t *testing.T) {
 
 	failures := verifyTestArchive(t, path)
 	mustReport(t, failures, "missing install.sh")
+}
+
+// TestVerifyArchiveRejectsMissingSection8Page keeps a release from dropping
+// the service programs' pages: the section 8 page is part of the expectation.
+func TestVerifyArchiveRejectsMissingSection8Page(t *testing.T) {
+	var entries []testEntry
+	for _, entry := range goodEntries() {
+		if entry.name != "man/peers-broker.8" {
+			entries = append(entries, entry)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "peers_test.tar.gz")
+	writeTestArchive(t, path, entries)
+
+	failures := verifyTestArchive(t, path)
+	mustReport(t, failures, "missing man/peers-broker.8")
 }
 
 func TestVerifyArchiveRejectsWrongMode(t *testing.T) {

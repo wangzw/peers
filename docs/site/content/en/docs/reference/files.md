@@ -193,11 +193,12 @@ The install script writes the shell completions, and the system installation als
 | System | `/usr/local/share/bash-completion/completions/peers` | Bash completion. |
 | System | `/usr/local/share/zsh/site-functions/_peers` | Zsh completion. |
 | System | `/usr/local/share/fish/vendor_completions.d/peers.fish` | Fish completion, written only when fish is installed. |
-| System | `/usr/local/share/man/man1/peers.1` and `peers-*.1` | The man page for `peers`, plus one page for each command in the help. |
+| System | `/usr/local/share/man/man1/peers.1` and `peers-*.1` | The client's man pages: the page for `peers` and one for each command in its help except the `peers broker` and `peers relay` groups, which have none; their subcommand pages name `peers(1)` as parent. |
+| System | `/usr/local/share/man/man8/peers-*.8` | The man pages of `peers-broker` and `peers-relay`, one for each command in their help. |
 
 The user installation does not install a zsh completion; `install.sh` prints the command that enables one by hand.
 
-The system installation writes the shell completions and man pages whatever the owner and the group or other write permission of their directories and of the directories above them, so an account that can write one of those directories can change the files afterwards. Starting from `/usr/local`, it creates a missing directory with mode `0755`, and a component that is a symbolic link or not a directory makes the install skip that kind of file; a symbolic link in a file's own place is replaced, not followed. Each skipped kind gets one warning, and the rest of the installation still completes. A shell's completion is skipped with
+The system installation writes the shell completions and man pages whatever the owner and the group or other write permission of their directories and of the directories above them, so an account that can write one of those directories can change the files afterwards. Starting from `/usr/local`, it creates a missing directory with mode `0755`, and a component that is a symbolic link or not a directory makes the install skip that kind of file; a symbolic link in a file's own place is replaced, not followed. Each skipped kind gets one warning, the man pages one for each section, and the rest of the installation still completes. A shell's completion is skipped with
 
 ```
 install.sh: warning: skipped the <shell> completion: <reason>; install it with: <prefix>/peers completion <shell> > <path>
@@ -209,7 +210,7 @@ and the man pages with
 install.sh: warning: skipped the man pages: <reason>; copy them from the man/ directory of the release archive into <dir>
 ```
 
-A completion or man page that cannot be written gets a warning: one for each shell's completion, and one for all man pages together, naming every page that failed. The completion warning is
+A completion or man page that cannot be written gets a warning: one for each shell's completion, and one for the man pages of each section, naming every page that failed there. The completion warning is
 
 ```
 install.sh: warning: could not write the <shell> completion to <path>

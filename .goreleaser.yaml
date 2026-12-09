@@ -39,6 +39,7 @@ archives:
       - third_party/claude-code-socket-transport/LICENSE
       - THIRD_PARTY_LICENSES/**/*
       - man/*.1
+      - man/*.8
 
 checksum:
   name_template: checksums.txt
