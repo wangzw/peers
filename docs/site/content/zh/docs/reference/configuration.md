@@ -10,7 +10,7 @@ Broker 读取它所在部署级别的配置文件：用户级 Broker 读 `~/.pee
 
 ## 生成的配置文件
 
-`peers service install` 只在该级别的配置文件不存在时写入模板，已存在的文件不改。模板列出全部键，每个键上方有一行说明。有固定默认值的键直接写出取值。默认值为空或在运行时计算的 5 个键写成注释并附示例：`broker.alias`（默认值在运行时计算），以及默认为空的 `broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 和 `pairing.static_key`。`relays` 段默认没有条目，模板把整段连同 `relays:` 这一行都写成注释：示例条目名为 `home`，带全部四个字段，每个字段上方有一行说明，示例 API 密钥是一个明显不是真密钥的占位字符串。把这一段每一行开头的 `# ` 去掉，就得到一个条目；实际使用前要先填入真实地址与 API 密钥。取消注释并填入合法值，改动就会像其他合法改动一样在 Broker 运行期间生效。没有配置文件就启动的 Broker 不会得到模板。
+`peers service install` 只在该级别的配置文件不存在时写入模板，已存在的文件不改。模板列出全部键，每个键上方有一行说明。有固定默认值的键直接写出取值。默认值为空或在运行时计算的 5 个键写成注释并附示例：`broker.alias`（默认值在运行时计算），以及默认为空的 `broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 和 `pairing.static_key`。取消注释并填入合法值，改动就会像其他合法改动一样在 Broker 运行期间生效。没有配置文件就启动的 Broker 不会得到模板。模板没有 `relays` 段：中继条目放在与配置文件同目录的 `relays.yaml` 里，见[中继条目](#中继条目)。
 
 两份模板有三处不同。第一行写明级别，分别是 `# peers user Broker configuration.` 与 `# peers system Broker configuration.`。开头注释不同：用户级模板说明这个文件只属于本账户，系统级模板则说明，把文件的读权限授予某个组，该组的账户就能读取配置、完整状态与审计日志，把写权限授予某个组，该组的账户就能修改配置、管理配对。用户级模板还在 `broker.local_socket_group` 与 `broker.local_socket_mode` 这两个键的说明后注明，它们只对系统级 Broker 生效。
 
@@ -25,7 +25,7 @@ Broker 读取它所在部署级别的配置文件：用户级 Broker 读 `~/.pee
 # and reads or writes the file.
 ```
 
-文件按键分成若干段。开头注释与 `pairing` 段之间是 `broker` 段，`pairing` 之后是作为注释示例的 `relays` 段，再往后还有 `topics`、`directory`、`send`、`link` 和 `log` 段；下面的节选省略了这些段，只给出 `pairing` 段：
+文件按键分成若干段。开头注释与 `pairing` 段之间是 `broker` 段，再往后还有 `topics`、`directory`、`send`、`link` 和 `log` 段；下面的节选省略了这些段，只给出 `pairing` 段：
 
 ```yaml
 pairing:
@@ -37,6 +37,33 @@ pairing:
   # static_key: ""
   # Fill in 16 to 128 random characters, for example the output of `openssl rand -hex 32`. An empty value leaves the static key unset.
 ```
+
+## 中继条目
+
+中继条目不在配置文件里。用户级 Broker 把它们放在配置文件旁的 `~/.peers/relays.yaml`，系统级 Broker 放在 `/etc/peers/relays.yaml`，嵌入式 Broker 放在持久化目录里的 `P/relays.yaml`。文件不存在就表示 Broker 没有中继条目，也没有任何东西会把配置文件里的条目搬过来，所以文件不存在时要自己创建。peers 创建的文件沿用配置文件的属主、属组与权限；没有配置文件时，文件属于调用者，权限为 `0600`。修改条目需要对 `relays.yaml` 有写权限，读取条目需要对它有读权限。安装过程不创建这个文件。
+
+文件是一份 YAML 文档，顶层是 `relays` 映射，条目格式和文件规则都与配置文件相同：最大 1 MiB，不接受 YAML 锚点、别名和合并键。下面这份注释示例原先放在配置文件模板里：
+
+```yaml
+# relays:
+#   home:
+#     # The relay's host or host:port; the port defaults to 443.
+#     address: relay.example.net
+#     # The relay API key this Broker presents: prk_ followed by 52 characters; replace the placeholder with a real key.
+#     api_key: REPLACE-WITH-RELAY-API-KEY
+#     # Whether this Broker keeps a relay registration at the relay.
+#     register: true
+#     # Whether this Broker accepts the relay's self-signed certificate that names its host; false verifies the certificate against public certificate authorities.
+#     trust_self_signed: false
+```
+
+把每一行开头的 `# ` 去掉，就得到一个条目；实际使用前要先填入真实地址与 API 密钥。四个条目键见下方[配置键](#配置键)表。
+
+Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改或经 `peers config relay` 做出的合法改动在 Broker 运行期间生效；文件不合法时保留全部现有条目，并向运行日志写入一条错误。
+
+配置文件里遗留的 `relays` 段会被忽略：Broker 既不读取也不校验它，所以它不会导致启动失败，而且原样留在文件里。运行日志会给出一条点出 `relays.yaml` 的警告，`peers service status` 会打印一行 `ignored:`，写出配置文件与中继条目文件。中继条目命令从不读取这个段。要手工迁移条目，就在配置文件旁创建 `relays.yaml`，沿用该文件的属主、属组与权限，把 `relays` 段原样搬进去，再从配置文件里删掉这个段。运行中的系统级或用户级 Broker 会采纳这两处改动，嵌入式 Broker 在下次启动时读取。
+
+嵌入式 Broker 只从 `P/relays.yaml` 读取条目；`--relay` 选项会替换条目并写到那里，`P/config.yaml` 里的 `relays` 段同样会被忽略并给出警告。
 
 ## 配置键
 
@@ -55,10 +82,10 @@ pairing:
 | `pairing.static_key` | 字符串（密钥） | 空 | 预置静态密钥，16 至 128 个字符。有值即生效。可用 `openssl rand -hex 32` 生成，输出 64 个十六进制字符。 | 不可以，只能改文件 |
 | `pairing.max_failures` | 整数 | `5` | 一次性配对密钥作废前允许的验证失败次数。 | 可以 |
 | `pairing.max_attempts_per_minute` | 整数 | `10` | 每个来源每分钟允许的、没有匹配上任何配对密钥的配对请求数。来源按一个 IPv4 地址或一个 IPv6 的 /64 划分；经中继到达的请求，按中继及中继为拨号的中继用户给出的拨号方标签划分。经同一个中继的请求合计不超过它的 4 倍，全部来源合计不超过它的 10 倍，两个倍数都固定。匹配上预置静态密钥的请求不计入，经中继到达的除外。 | 可以 |
-| `relays.<name>.address` | 字符串 | 必填 | 中继的 `host` 或 `host:port`，省略端口即为 443。规范化后地址相同的两个条目不合法。 | 不可以，用 `peers config relay` |
-| `relays.<name>.api_key` | 字符串（密钥） | 必填 | 本 Broker 每次连接中继时向它出示的中继 API 密钥：`prk_` 后跟 52 个字符。缺少这个键或密钥形式不对的条目不合法。 | 不可以，用 `peers config relay` |
-| `relays.<name>.register` | 布尔 | `true` | 本 Broker 是否在中继上保留中继注册并对外发布其中继地址；最多 4 个条目可以为 `true`。经中继拨号不依赖此项。 | 不可以，用 `peers config relay` |
-| `relays.<name>.trust_self_signed` | 布尔 | `false` | 中继的自签名证书写明中继的主机且在有效期内时，本 Broker 是否接受它。为 `false` 时，证书无法按公共证书颁发机构验证的中继会被拒绝。配置文件里遗留的 `relays.<name>.fingerprint` 已不再使用，会被忽略并给出警告。 | 不可以，用 `peers config relay` |
+| `relays.<name>.address` | 字符串 | 必填 | 中继的 `host` 或 `host:port`，省略端口即为 443。规范化后地址相同的两个条目不合法。 | 不可以，用 `peers config relay`，改 `relays.yaml` |
+| `relays.<name>.api_key` | 字符串（密钥） | 必填 | 本 Broker 每次连接中继时向它出示的中继 API 密钥：`prk_` 后跟 52 个字符。缺少这个键或密钥形式不对的条目不合法。 | 不可以，用 `peers config relay`，改 `relays.yaml` |
+| `relays.<name>.register` | 布尔 | `true` | 本 Broker 是否在中继上保留中继注册并对外发布其中继地址；最多 4 个条目可以为 `true`。经中继拨号不依赖此项。 | 不可以，用 `peers config relay`，改 `relays.yaml` |
+| `relays.<name>.trust_self_signed` | 布尔 | `false` | 中继的自签名证书写明中继的主机且在有效期内时，本 Broker 是否接受它。为 `false` 时，证书无法按公共证书颁发机构验证的中继会被拒绝。配置文件里遗留的 `relays.<name>.fingerprint` 已不再使用，会被忽略并给出警告。 | 不可以，用 `peers config relay`，改 `relays.yaml` |
 | `topics.auto_join` | 布尔 | `true` | 会话是否自动加入默认 topic。 | 可以 |
 | `directory.reconcile_interval` | 时长 | `10m` | 对端之间对账名录的间隔。 | 可以 |
 | `directory.max_records` | 整数 | `1000` | 名录记录总数的上限。 | 可以 |
@@ -88,7 +115,7 @@ pairing:
 
 未设置 `broker.alias` 时，系统级 Broker 取系统主机名的第一段，即第一个 `.` 之前的部分；用户级 Broker 取这一段、`.` 和运行它的账户名，例如 `workstation` 与 `workstation.alice`。别名与监听地址、监听端口和对外地址都无关。不在别名字符集内的字符换成 `-`。账户名查不到或为空时用十进制 uid 代替，例如 `workstation.1000`。主机名读不到或为空时，主机名部分取 `broker`。别名超过 24 个字符时先截短主机名部分，主机名部分至少保留 1 个字符，仍然超长再截短账户名部分。截短后去掉末尾的 `.` 与 `-`；账户名部分改用 uid 时即截短 uid。想自选别名，就设置 `broker.alias`。
 
-嵌入式 Broker 是 `peers mcp --embedded-broker` 进程内的 Broker（见 [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp)），不读取任何部署级别的配置文件，也不监视文件变化。它把 `broker.listen`、`broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 与 `broker.local_socket_mode` 固定为空值，因为它不监听任何地址，只在自身进程内提供一对本地套接字；持久化目录里写了其中任何一个键都会被忽略，并给出一条点出该键的警告，`set_config` 修改它们时返回 `an embedded Broker listens on no address and has no local socket; <key> cannot be set`。它没有预置静态密钥：持久化目录里写了 `pairing.static_key` 会被忽略，并给出一条点出该键的警告。给出 `--persist-dir` 时，它在启动时读取该目录的 `config.yaml` 一次，其余各键取那里的值，`--relay` 选项替换中继条目时也写回这个文件；此后别的写入方对文件的改动不会被采用。不给持久化目录时，每个键取默认值或 `set_config` 设下的值，所有记录都留在内存里。`log.audit_max_mib` 与 `log.audit_keep` 对它的 `audit.log` 生效；没有持久化目录时嵌入式 Broker 接受这两个键，但它们没有效果。
+嵌入式 Broker 是 `peers mcp --embedded-broker` 进程内的 Broker（见 [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp)），不读取任何部署级别的配置文件，也不监视文件变化。它把 `broker.listen`、`broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 与 `broker.local_socket_mode` 固定为空值，因为它不监听任何地址，只在自身进程内提供一对本地套接字；持久化目录里写了其中任何一个键都会被忽略，并给出一条点出该键的警告，`set_config` 修改它们时返回 `an embedded Broker listens on no address and has no local socket; <key> cannot be set`。它没有预置静态密钥：持久化目录里写了 `pairing.static_key` 会被忽略，并给出一条点出该键的警告。给出 `--persist-dir` 时，它在启动时读取该目录的 `config.yaml` 一次，其余各键取那里的值；中继条目在该目录的 `relays.yaml` 里，`--relay` 选项会替换它们，`config.yaml` 里的 `relays` 段同样会被忽略并给出警告。此后别的写入方对这两个文件的改动都不会被采用。不给持久化目录时，每个键取默认值或 `set_config` 设下的值，所有记录都留在内存里。`log.audit_max_mib` 与 `log.audit_keep` 对它的 `audit.log` 生效；没有持久化目录时嵌入式 Broker 接受这两个键，但它们没有效果。
 
 ## 类型与约束
 
@@ -119,6 +146,6 @@ pairing:
 
 ## 修改配置
 
-`set_config` 以文本接收新值，返回旧值与新值。`peers config set` 在终端做同样的事，规则相同。两者修改模板中写成注释的键时，都在注释所在位置取消注释并写入新值，文件其余内容不变。文件不存在时，新建的文件只写这一项。两者都不能修改 `pairing.static_key`，在 Broker 以 `--listen` 运行时也都不能修改 `broker.listen`。`set_config` 与 `peers config set` 都不能修改 relay 条目：条目要用 [`peers config relay add`、`change` 与 `remove`]({{< relref "/docs/reference/cli" >}}#peers-config-relay-add) 增删改，或直接编辑文件。修改 `update.check_interval` 不会中断当前检查周期，新值从下一个周期起生效。把 `update.check` 设为 `false` 会停止检查，并清除已报告的可用版本。手工编辑文件时，Broker 采纳其中合法的改动；某个键的值不合法时，该键保留旧值，Broker 向日志写入一条错误。
+`set_config` 以文本接收新值，返回旧值与新值。`peers config set` 在终端做同样的事，规则相同。两者修改模板中写成注释的键时，都在注释所在位置取消注释并写入新值，文件其余内容不变。文件不存在时，新建的文件只写这一项。两者都不能修改 `pairing.static_key`，在 Broker 以 `--listen` 运行时也都不能修改 `broker.listen`。`set_config` 与 `peers config set` 都不能修改中继条目：条目要用 [`peers config relay add`、`change` 与 `remove`]({{< relref "/docs/reference/cli" >}}#peers-config-relay-add) 增删改，或直接编辑 `relays.yaml`。修改 `update.check_interval` 不会中断当前检查周期，新值从下一个周期起生效。把 `update.check` 设为 `false` 会停止检查，并清除已报告的可用版本。手工编辑文件时，Broker 采纳其中合法的改动；某个键的值不合法时，该键保留旧值，Broker 向日志写入一条错误。
 
 文件位置与权限见[文件与路径]({{< relref "docs/reference/files" >}})。会话默认加入哪些 topic 见[项目配置文件]({{< relref "docs/reference/project-config" >}})。

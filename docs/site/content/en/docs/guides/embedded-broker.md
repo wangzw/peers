@@ -71,9 +71,9 @@ Without a persistence directory, an embedded Broker declares itself an ephemeral
 
 Without `--persist-dir` the embedded Broker writes no file. Its identity key, peers, directory records, name ownership and configuration live only in the memory of the MCP server process, and each start has a new identity.
 
-With a persistence directory P, the Broker creates P with mode 0700 when it is missing and keeps there its identity key, peers, directory, name ownership and configuration, relay entries and offline state. The files are readable and writable only by the account running the session. A later session started with P has the same fingerprint and peers, and its link to a peer is restored without a new pairing key.
+With a persistence directory P, the Broker creates P with mode 0700 when it is missing and keeps there its identity key, peers, directory, name ownership and configuration in `config.yaml`, its relay entries in `relays.yaml`, and its offline state. The files are readable and writable only by the account running the session. A later session started with P has the same fingerprint and peers, and its link to a peer is restored without a new pairing key.
 
-With a persistence directory and no `--relay` option, the relay entries and their keys come from P. A `--relay` option replaces every relay entry stored in P.
+With a persistence directory and no `--relay` option, the relay entries and their keys come from `P/relays.yaml`. A `--relay` option replaces every relay entry stored there; a `relays` section left in `P/config.yaml` is ignored with a warning in the session's log.
 
 P is refused when it is a symbolic link, is not a directory, is owned by another account, grants any permission to the group or others, or is the data directory of a system or user Broker. A P that another running embedded Broker uses is refused too, and the tool calls name the directory and the process: `the persistence directory <P> is in use by the embedded Broker of MCP server process <pid>; start this session with another persistence directory or none`, or the same text with `another MCP server process` when the pid cannot be read.
 
