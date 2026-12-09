@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/service"
 )
 
@@ -117,10 +118,13 @@ const (
 	stepWaitDelay = time.Second
 )
 
-// These are variables so a test can shorten them.
+// These are variables so a test can shorten or observe them.
 var (
 	postUpdateTimeout = postUpdateBound
 	updateWaitTick    = updatePollInterval
+	// postUpdateCommand builds the post-update step's command; a test replaces
+	// it to record the program name and path it is given.
+	postUpdateCommand = progname.Command
 )
 
 var errUpdateLockHeld = errors.New("the update lock is held")
@@ -387,8 +391,12 @@ func (r *run) checkIdentity() error {
 			continue
 		}
 		if !sameFile(st.binary, r.o.Target) {
+			client, err := progname.ClientBinary(st.binary)
+			if err != nil {
+				client = st.binary
+			}
 			return fmt.Errorf("the %s-level %s service starts %s, not %s; run %s update",
-				r.level, st.ops.Kind, st.binary, r.o.Target, st.binary)
+				r.level, st.ops.Kind, client, r.o.Target, client)
 		}
 	}
 	return checkTargetDirWritable(filepath.Dir(r.o.Target))
@@ -586,7 +594,7 @@ func (r *run) postUpdateStep() error {
 	ctx, cancel := context.WithTimeout(context.Background(), postUpdateTimeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, r.o.Target, "internal", "post-update")
+	cmd := postUpdateCommand(ctx, r.o.Target, progname.Client, "internal", "post-update")
 	cmd.Dir = "/"
 	cmd.Stdout = io.Discard
 	var stderr bytes.Buffer
