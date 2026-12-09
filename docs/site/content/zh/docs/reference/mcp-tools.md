@@ -27,7 +27,7 @@ Claude Code、Codex 或 opencode 会话经名为 `peer` 的 MCP 服务使用 pee
 
 ## 返回结果
 
-Broker 的降级运行会体现在工具调用上。仅诊断降级时，每个工具都返回错误码为 `broker_degraded` 的错误并附原因，`peers service status` 也会给出同样的原因与修复方法。仅本机降级时，工具照常工作，只有 `create_pairing_key` 返回 `broker_degraded`，错误说明里给出无法绑定的地址，以及修改 `broker.listen` 的方法。两档降级都会自行恢复，不重启进程；重试时机见 [`peers service run`]({{< relref "/docs/reference/cli" >}}#peers-service-run)。
+Broker 的降级运行会体现在工具调用上。仅诊断降级时，每个工具都返回错误码为 `broker_degraded` 的错误并附原因，`peers-broker status` 也会给出同样的原因与修复方法。仅本机降级时，工具照常工作，只有 `create_pairing_key` 返回 `broker_degraded`，错误说明里给出无法绑定的地址，以及修改 `broker.listen` 的方法。两档降级都会自行恢复，不重启进程；重试时机见 [`peers-broker run`]({{< relref "/docs/reference/cli-broker" >}}#peers-broker-run)。
 
 Broker 在运行时的两种拒绝各有自己的报错。Broker 拒绝本会话的连接时，原因可能是本账户或整台主机的连接数已达到上限，调用返回 `<tool> failed: the Broker is running but refused this connection; this account or the whole host may have reached its connection limit, so retry shortly. (code: internal)`；`send_message` 用 `Not sent` 开头，`connect_broker` 用 `Not connected` 开头，代替 `<tool> failed`。Broker 拒绝登记时，照原样返回它自己的说明：账户已持有的 Agent 数达到 `broker.max_agents_per_account` 允许的数量（默认 256）时，返回 `<tool> failed: cannot register: account <account> already holds <n> agents, the limit set by broker.max_agents_per_account (code: quota_exceeded)`，其中 `<n>` 是该账户持有的 Agent 数；这两种工具同样以 `Not sent` 或 `Not connected` 开头。两种拒绝都不必手动重试：MCP 服务会在后台自行重连，本账户的其他会话或连接结束并释放名额后，会话才能接入；主机连接总数达到上限时，则要等主机上任一连接结束。只要会话保持登记，一个会话就算一个 Agent，无论它开多少条连接；账户已达上限时，要等它的某个 Agent 被移除，新会话才登记得进来。
 
