@@ -4,13 +4,13 @@ weight: 5
 description: "Broker 读取它所在部署级别的配置文件，这是一个 YAML 文件，每个键都可省略，每个键的类型、默认值和含义都有说明。"
 ---
 
-Broker 读取它所在部署级别的配置文件：用户级 Broker 读 `~/.peers/config.yaml`，系统级 Broker 读 `/etc/peers/config.yaml`。没有文件时 Broker 照常运行，每个键都可选，未出现的键取默认值。`peers service install` 如何生成这个文件，见下文[生成的配置文件](#生成的配置文件)一节。Broker 会监视该文件，所以无论是手工修改、经 `set_config` 修改，还是经 `peers config set` 修改，合法的改动都会在运行期间生效。两个保活键是例外：它们在建立监听或链路时读取，改动只对之后建立的监听或链路生效。
+Broker 读取它所在部署级别的配置文件：用户级 Broker 读 `~/.peers/config.yaml`，系统级 Broker 读 `/etc/peers/config.yaml`。没有文件时 Broker 照常运行，每个键都可选，未出现的键取默认值。`peers-broker install` 如何生成这个文件，见下文[生成的配置文件](#生成的配置文件)一节。Broker 会监视该文件，所以无论是手工修改、经 `set_config` 修改，还是经 `peers-broker config set` 修改，合法的改动都会在运行期间生效。两个保活键是例外：它们在建立监听或链路时读取，改动只对之后建立的监听或链路生效。
 
-用户级 Broker 的配置目录 `~/.peers` 必须是 0700 权限，组和其他账户都不能访问。目录不存在时 Broker 按此权限创建，`peers service install` 在该目录里写入权限为 0600 的配置文件。在前台启动的 Broker 遇到组或其他账户可访问的目录时会停下，报 `cannot use <path>: must not be accessible by group or other`；以 `--allow-degraded` 启动的服务则进入只做诊断的降级运行。`chmod 700 ~/.peers` 可以修正这样的目录。系统级 Broker 的文件与目录见[文件与路径]({{< relref "/docs/reference/files" >}})。
+用户级 Broker 的配置目录 `~/.peers` 必须是 0700 权限，组和其他账户都不能访问。目录不存在时 Broker 按此权限创建，`peers-broker install` 在该目录里写入权限为 0600 的配置文件。在前台启动的 Broker 遇到组或其他账户可访问的目录时会停下，报 `cannot use <path>: must not be accessible by group or other`；以 `--allow-degraded` 启动的服务则进入只做诊断的降级运行。`chmod 700 ~/.peers` 可以修正这样的目录。系统级 Broker 的文件与目录见[文件与路径]({{< relref "/docs/reference/files" >}})。
 
 ## 生成的配置文件
 
-`peers service install` 只在该级别的配置文件不存在时写入模板，已存在的文件不改。模板列出全部键，每个键上方有一行说明。有固定默认值的键直接写出取值。默认值为空或在运行时计算的 5 个键写成注释并附示例：`broker.alias`（默认值在运行时计算），以及默认为空的 `broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 和 `pairing.static_key`。取消注释并填入合法值，改动就会像其他合法改动一样在 Broker 运行期间生效。没有配置文件就启动的 Broker 不会得到模板。模板没有 `relays` 段：中继条目放在与配置文件同目录的 `relays.yaml` 里，见[中继条目](#中继条目)。
+`peers-broker install` 只在该级别的配置文件不存在时写入模板，已存在的文件不改。模板列出全部键，每个键上方有一行说明。有固定默认值的键直接写出取值。默认值为空或在运行时计算的 5 个键写成注释并附示例：`broker.alias`（默认值在运行时计算），以及默认为空的 `broker.advertise`、`broker.advertise_extra`、`broker.local_socket_group` 和 `pairing.static_key`。取消注释并填入合法值，改动就会像其他合法改动一样在 Broker 运行期间生效。没有配置文件就启动的 Broker 不会得到模板。模板没有 `relays` 段：中继条目放在与配置文件同目录的 `relays.yaml` 里，见[中继条目](#中继条目)。
 
 两份模板有三处不同。第一行写明级别，分别是 `# peers user Broker configuration.` 与 `# peers system Broker configuration.`。开头注释不同：用户级模板说明这个文件只属于本账户，系统级模板则说明，把文件的读权限授予某个组，该组的账户就能读取配置、完整状态与审计日志，把写权限授予某个组，该组的账户就能修改配置、管理配对。用户级模板还在 `broker.local_socket_group` 与 `broker.local_socket_mode` 这两个键的说明后注明，它们只对系统级 Broker 生效。
 
@@ -67,7 +67,7 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 
 ## 配置键
 
-| 键 | 类型 | 默认值 | 含义 | `set_config`、`peers config set` |
+| 键 | 类型 | 默认值 | 含义 | `set_config`、`peers-broker config set` |
 |---|---|---|---|---|
 | `broker.alias` | 字符串 | 推导得出 | 本 Broker 自报的别名，每个 Broker 都用它显示本 Broker 的显示地址和发送方字段；它不唯一，也不定位任何东西。未设置时由主机名推导，用户级 Broker 还取运行它的账户名。取值为 1 至 24 个字符，限字母、数字、`.`、`-` 和 `_`。满足这些规则的任何取值都接受，包括与某个对端相同的别名。细则见表后的说明。 | 可以 |
 | `broker.public` | 布尔 | `false` | 是否发布名片，使本 Broker 为整个连通网络所知。 | 可以 |
@@ -122,8 +122,8 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 - 时长写成 Go 时长语法，例如 `10m`、`500ms`、`1s` 或 `1h30m`。时长必须大于零，`link.direct_probe_interval` 例外，可以取 `0` 关闭直连探测。
 - 整数必须大于零，`send.link_retries` 和 `send.inbox_retries` 例外，可以取 `0`；审计键也例外：`log.audit_max_mib` 接受 0 至 1024，取 `0` 关闭轮转；`log.audit_keep` 接受 1 至 100。
 - `link.reconnect_max` 不得小于 `link.reconnect_min`；`link.keepalive_timeout` 必须小于 `link.keepalive_interval`。修改其中一对里的一个键时，会与另一个一起校验。
-- `broker.listen` 写作 `host:port`、`:port` 或 `[v6]:port`，端口为 1 至 65535。修改为另一个值时，系统会先探测该地址，无法绑定的地址会被拒绝。系统级 Broker 的端口小于 1024 时，只有在配置文件只能由 root 写时才生效。配置文件可被组或其他人写入时，前台运行的 Broker 会拒绝启动，作为服务运行的 Broker 会进入仅本机降级；执行 `chmod g-w <path>`，或把端口改为不小于 1024，即可恢复。root 经 `set_config` 或 `peers config set` 把端口设为小于 1024 时，配置文件可被 root 以外的账户写入则请求被拒绝，错误说明文件必须具备的条件，并给出同样的两种办法。调用者不是 root 时一律拒绝，报错为 `changing broker.listen to a port below 1024 requires root`。启动或热加载被拒绝时，提示会写出文件中当前的 `broker.listen` 取值，要求 root 先核对该值是不是自己想要的，再收紧权限，因为能写这个文件的账户可能已经改过它。这条规则见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。
-- `broker.advertise` 与 `broker.advertise_extra` 要求有监听地址；只有端口的 `broker.advertise` 还要求监听本机全部地址。两者的主机部分是 IP 地址或域名：IP 地址不能是通配地址，IPv6 地址写在方括号里、不带 zone；域名按 `.` 分成的每段 1 至 63 字节，只含 ASCII 字母、数字、`-` 和 `_`，不以 `-` 开头或结尾，总长不超过 253 字节，最多带一个结尾的点。不符合这条规则的值使配置加载失败，`set_config` 与 `peers config set` 也同样拒绝，报错形如 `invalid value: <key>: host "<host>" is not a valid host name`；IPv6 地址未加方括号时报 `invalid value: <key>: IPv6 addresses must be written in brackets`。其中 `<key>` 是所设的键，即 `broker.advertise` 或 `broker.advertise_extra`。
+- `broker.listen` 写作 `host:port`、`:port` 或 `[v6]:port`，端口为 1 至 65535。修改为另一个值时，系统会先探测该地址，无法绑定的地址会被拒绝。系统级 Broker 的端口小于 1024 时，只有在配置文件只能由 root 写时才生效。配置文件可被组或其他人写入时，前台运行的 Broker 会拒绝启动，作为服务运行的 Broker 会进入仅本机降级；执行 `chmod g-w <path>`，或把端口改为不小于 1024，即可恢复。root 经 `set_config` 或 `peers-broker config set` 把端口设为小于 1024 时，配置文件可被 root 以外的账户写入则请求被拒绝，错误说明文件必须具备的条件，并给出同样的两种办法。调用者不是 root 时一律拒绝，报错为 `changing broker.listen to a port below 1024 requires root`。启动或热加载被拒绝时，提示会写出文件中当前的 `broker.listen` 取值，要求 root 先核对该值是不是自己想要的，再收紧权限，因为能写这个文件的账户可能已经改过它。这条规则见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)。
+- `broker.advertise` 与 `broker.advertise_extra` 要求有监听地址；只有端口的 `broker.advertise` 还要求监听本机全部地址。两者的主机部分是 IP 地址或域名：IP 地址不能是通配地址，IPv6 地址写在方括号里、不带 zone；域名按 `.` 分成的每段 1 至 63 字节，只含 ASCII 字母、数字、`-` 和 `_`，不以 `-` 开头或结尾，总长不超过 253 字节，最多带一个结尾的点。不符合这条规则的值使配置加载失败，`set_config` 与 `peers-broker config set` 也同样拒绝，报错形如 `invalid value: <key>: host "<host>" is not a valid host name`；IPv6 地址未加方括号时报 `invalid value: <key>: IPv6 addresses must be written in brackets`。其中 `<key>` 是所设的键，即 `broker.advertise` 或 `broker.advertise_extra`。
 - 配置的对外地址，连同监听特定地址时隐含的那一项，最多 8 项。默认路由所在接口的地址会使列表超过 8 项时，从这部分末尾舍去；配置的项全部保留。
 - `broker.local_socket_group` 必须指向存在的组，不存在时启动失败，带 `--allow-degraded` 也一样。
 - `broker.local_socket_mode` 接受 3 或 4 位八进制数，最大 `0777`。
@@ -142,10 +142,10 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 - `config file parse error: nesting is deeper than 32 levels at line <line>, column <column>`
 - `cannot read <path>: the file is larger than 1 MiB`
 
-启动时遇到这几种错误，Broker 都会退出，带 `--allow-degraded` 也一样。运行中热加载遇到时，全部配置保留原值，错误写入运行日志。`set_config` 与 `peers config set` 在文件无法解析时失败，配置保持原样。
+启动时遇到这几种错误，Broker 都会退出，带 `--allow-degraded` 也一样。运行中热加载遇到时，全部配置保留原值，错误写入运行日志。`set_config` 与 `peers-broker config set` 在文件无法解析时失败，配置保持原样。
 
 ## 修改配置
 
-`set_config` 以文本接收新值，返回旧值与新值。`peers config set` 在终端做同样的事，规则相同。两者修改模板中写成注释的键时，都在注释所在位置取消注释并写入新值，文件其余内容不变。文件不存在时，新建的文件只写这一项。两者都不能修改 `pairing.static_key`，在 Broker 以 `--listen` 运行时也都不能修改 `broker.listen`。`set_config` 与 `peers config set` 都不能修改中继条目：条目要用 [`peers relay add`、`change` 与 `remove`]({{< relref "/docs/reference/cli" >}}#peers-relay-add) 增删改，或直接编辑 `relays.yaml`。修改 `update.check_interval` 不会中断当前检查周期，新值从下一个周期起生效。把 `update.check` 设为 `false` 会停止检查，并清除已报告的可用版本。手工编辑文件时，Broker 采纳其中合法的改动；某个键的值不合法时，该键保留旧值，Broker 向日志写入一条错误。
+`set_config` 以文本接收新值，返回旧值与新值。`peers-broker config set` 在终端做同样的事，规则相同。两者修改模板中写成注释的键时，都在注释所在位置取消注释并写入新值，文件其余内容不变。文件不存在时，新建的文件只写这一项。两者都不能修改 `pairing.static_key`，在 Broker 以 `--listen` 运行时也都不能修改 `broker.listen`。`set_config` 与 `peers-broker config set` 都不能修改中继条目：条目要用 [`peers relay add`、`change` 与 `remove`]({{< relref "/docs/reference/cli" >}}#peers-relay-add) 增删改，或直接编辑 `relays.yaml`。修改 `update.check_interval` 不会中断当前检查周期，新值从下一个周期起生效。把 `update.check` 设为 `false` 会停止检查，并清除已报告的可用版本。手工编辑文件时，Broker 采纳其中合法的改动；某个键的值不合法时，该键保留旧值，Broker 向日志写入一条错误。
 
 文件位置与权限见[文件与路径]({{< relref "docs/reference/files" >}})。会话默认加入哪些 topic 见[项目配置文件]({{< relref "docs/reference/project-config" >}})。
