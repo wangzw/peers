@@ -12,7 +12,7 @@ A Broker is private by default. A public Broker publishes a broker card with its
 Set `broker.public` to `true` in the Broker's configuration file. If your account has write permission, say “Set broker.public to true.” (the model calls `set_config`), or run:
 
 ```sh
-peers config set broker.public true
+peers-broker config set broker.public true
 ```
 
 A private Broker can still learn about public Brokers; the difference is whether others can find it.
