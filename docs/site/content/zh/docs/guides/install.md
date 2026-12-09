@@ -165,7 +165,7 @@ peers <version> installed (no service)
 
 安装失败时，输出写明原因：地址已被占用时给出地址、配置文件与 `broker.listen`；服务管理器报错时给出执行的命令与它的输出；权限不足时给出路径和缺少的权限；Broker 在启动阶段退出时给出运行日志里的原因。只有服务在运行、Broker 进入降级运行时，安装才保留服务，输出一句指向 `peers-broker status` 的话，并以退出码 3 结束；安装失败时写入或启用的服务，不会在开机或登录时自动启动。细节见 [peers-broker install]({{< relref "/docs/reference/cli-broker" >}}#peers-broker-install) 与 [FAQ 的端口一问]({{< relref "/docs/faq" >}}#端口被占用时会怎样)。
 
-卸载安装见 [peers uninstall]({{< relref "/docs/reference/cli" >}}#peers-uninstall)；启动、停止与重启服务见 [service start, stop and restart]({{< relref "/docs/reference/cli" >}}#peers-service-start-stop-and-restart)。
+卸载安装见 [peers uninstall]({{< relref "/docs/reference/cli" >}}#peers-uninstall)；启动、停止与重启服务见 [service start, stop and restart]({{< relref "/docs/reference/cli-broker" >}}#peers-broker-start-stop-and-restart)。
 
 ## 手动安装
 

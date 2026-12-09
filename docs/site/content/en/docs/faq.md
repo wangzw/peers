@@ -143,7 +143,7 @@ An account with write permission on the Broker's configuration file can change i
 
 ## What happens if the port is already in use?
 
-A Broker started in the foreground fails to start. A new install or a reinstall fails when another process holds the address, says so and registers no service. A Broker that is already installed as a service and finds the port taken when it starts enters a local-only degraded run: agents on this host still work, creating a pairing key fails and paired Brokers cannot connect to it. The Broker never chooses another address or port; free the port or change the listen address, and it recovers without a restart. See [Configuration keys]({{< relref "reference/configuration.md" >}}) and [peers-broker install]({{< relref "reference/cli.md" >}}#peers-service-install).
+A Broker started in the foreground fails to start. A new install or a reinstall fails when another process holds the address, says so and registers no service. A Broker that is already installed as a service and finds the port taken when it starts enters a local-only degraded run: agents on this host still work, creating a pairing key fails and paired Brokers cannot connect to it. The Broker never chooses another address or port; free the port or change the listen address, and it recovers without a restart. See [Configuration keys]({{< relref "reference/configuration.md" >}}) and [peers-broker install]({{< relref "reference/cli-broker.md" >}}#peers-broker-install).
 
 ## How do I see logs and audit records?
 
