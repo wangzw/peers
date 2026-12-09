@@ -377,3 +377,250 @@ func usageFirstLine(lines []map[string]any, msg string) map[string]any {
 	}
 	return nil
 }
+
+// usageLoadLog loads dir through a store that captures its log and returns the
+// snapshot, the captured log and the error.
+func usageLoadLog(t *testing.T, dir string) (relayserver.UsageSnapshot, string, error) {
+	t.Helper()
+	logs := new(syncBuffer)
+	snapshot, err := newUsageStore(dir, testRelayLog(logs), nil).Load()
+	return snapshot, logs.String(), err
+}
+
+// usageContains reports whether names holds want.
+func usageContains(names []string, want string) bool {
+	for _, name := range names {
+		if name == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TestUsageStorePrunesSetAsides checks that Load writes the unreadable line,
+// then keeps the newest three set-asides of each name, counted separately, with
+// the set-aside a line names among them.
+func TestUsageStorePrunesSetAsides(t *testing.T) {
+	t.Run("one name", func(t *testing.T) {
+		dir := t.TempDir()
+		logs := new(syncBuffer)
+		store := newUsageStore(dir, testRelayLog(logs), nil)
+		usageSaveSnapshot(t, dir, usageExpectedSample())
+		usageSaveSnapshot(t, dir, usageExpectedSample())
+		old := usagePlantSetAsides(t, dir, usageName, usageSetAsideStamps(4))
+		usageWrite(t, dir, usageName, "not JSON\n")
+
+		realRemove := removeSetAsideUsage
+		removeSetAsideUsage = func(path string) error {
+			if !strings.Contains(logs.String(), "relay: usage file unreadable") {
+				t.Errorf("the removal of %s ran before the unreadable line: %s", path, logs.String())
+			}
+			return realRemove(path)
+		}
+		defer func() { removeSetAsideUsage = realRemove }()
+
+		snapshot, err := store.Load()
+		if err == nil || !errors.Is(err, relayserver.ErrUsageRestored) {
+			t.Fatalf("Load error = %v, want one matching ErrUsageRestored", err)
+		}
+		if !reflect.DeepEqual(snapshot, usageExpectedSample()) {
+			t.Fatalf("Load = %+v, want the backup's %+v", snapshot, usageExpectedSample())
+		}
+		kept := usageSetAsideNames(t, dir, usageName)
+		if len(kept) != usageSetAsideKeep {
+			t.Fatalf("usage.json set-asides are %v, want %d", kept, usageSetAsideKeep)
+		}
+		line := usageFirstLine(decodedLines([]byte(logs.String())), "relay: usage file unreadable")
+		if line == nil {
+			t.Fatalf("no unreadable line: %s", logs.String())
+		}
+		setAside, _ := line["set_aside"].(string)
+		if !usageContains(kept, setAside) {
+			t.Fatalf("the set-aside the line names, %q, is not among the kept %v", setAside, kept)
+		}
+		for _, name := range old[:len(old)-usageSetAsideKeep+1] {
+			if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+				t.Fatalf("the old set-aside %s was not removed: %v", name, err)
+			}
+		}
+	})
+
+	t.Run("both names", func(t *testing.T) {
+		dir := t.TempDir()
+		stamps := usageSetAsideStamps(4)
+		usagePlantSetAsides(t, dir, usageName, stamps)
+		usagePlantSetAsides(t, dir, usageBackupName, stamps)
+		usageWrite(t, dir, usageName, "not JSON\n")
+		usageWrite(t, dir, usageBackupName, "also not JSON\n")
+
+		if _, _, err := usageLoadLog(t, dir); err == nil || errors.Is(err, relayserver.ErrUsageRestored) {
+			t.Fatalf("Load error = %v, want one not matching ErrUsageRestored", err)
+		}
+		if got := usageSetAsideNames(t, dir, usageName); len(got) != usageSetAsideKeep {
+			t.Errorf("usage.json set-asides are %v, want %d", got, usageSetAsideKeep)
+		}
+		if got := usageSetAsideNames(t, dir, usageBackupName); len(got) != usageSetAsideKeep {
+			t.Errorf("usage.json.bak set-asides are %v, want %d", got, usageSetAsideKeep)
+		}
+	})
+}
+
+// TestUsageStorePruneFailureLogged checks that a set-aside that cannot be
+// removed is logged and does not change what Load returns.
+func TestUsageStorePruneFailureLogged(t *testing.T) {
+	baseline := func() (relayserver.UsageSnapshot, error) {
+		dir := t.TempDir()
+		usageSaveSnapshot(t, dir, usageExpectedSample())
+		usageSaveSnapshot(t, dir, usageExpectedSample())
+		usagePlantSetAsides(t, dir, usageName, usageSetAsideStamps(4))
+		usageWrite(t, dir, usageName, "not JSON\n")
+		snapshot, _, err := usageLoadLog(t, dir)
+		return snapshot, err
+	}
+	wantSnapshot, wantErr := baseline()
+	if wantErr == nil || !errors.Is(wantErr, relayserver.ErrUsageRestored) {
+		t.Fatalf("the baseline Load error = %v, want one matching ErrUsageRestored", wantErr)
+	}
+
+	dir := t.TempDir()
+	usageSaveSnapshot(t, dir, usageExpectedSample())
+	usageSaveSnapshot(t, dir, usageExpectedSample())
+	usagePlantSetAsides(t, dir, usageName, usageSetAsideStamps(4))
+	usageWrite(t, dir, usageName, "not JSON\n")
+
+	logs := new(syncBuffer)
+	store := newUsageStore(dir, testRelayLog(logs), nil)
+	removeErr := errors.New("injected remove failure")
+	realRemove := removeSetAsideUsage
+	removeSetAsideUsage = func(string) error { return removeErr }
+	defer func() { removeSetAsideUsage = realRemove }()
+	snapshot, err := store.Load()
+	removeSetAsideUsage = realRemove
+
+	if err == nil || !errors.Is(err, relayserver.ErrUsageRestored) {
+		t.Fatalf("Load with a failed removal error = %v, want one matching ErrUsageRestored", err)
+	}
+	if !reflect.DeepEqual(snapshot, wantSnapshot) {
+		t.Errorf("Load = %+v, want the same as without the failed removal, %+v", snapshot, wantSnapshot)
+	}
+	line := usageFirstLine(decodedLines([]byte(logs.String())), "relay: cannot remove set-aside usage file")
+	if line == nil {
+		t.Fatalf("no removal failure line: %s", logs.String())
+	}
+	if got, _ := line["level"].(string); got != "WARN" {
+		t.Errorf("level = %q, want WARN", got)
+	}
+	if _, ok := line["error"].(string); !ok {
+		t.Errorf("the removal failure line has no error: %+v", line)
+	}
+	file, _ := line["file"].(string)
+	if file == filepath.Join(dir, usageName) {
+		t.Errorf("file = %q, want the set-aside that could not be removed", file)
+	}
+	if base := filepath.Base(file); !strings.HasPrefix(base, usageName+".unreadable-") {
+		t.Errorf("file = %q, want a set-aside name", file)
+	}
+}
+
+// TestUsageStorePruneListFailureLogged checks that a failure to list the data
+// directory is logged as a listing failure, not as a removal failure.
+func TestUsageStorePruneListFailureLogged(t *testing.T) {
+	logs := new(syncBuffer)
+	store := newUsageStore(filepath.Join(t.TempDir(), "missing"), testRelayLog(logs), nil)
+	store.pruneSetAsides([]string{usageName}, nil)
+
+	lines := decodedLines([]byte(logs.String()))
+	if got := countLines(lines, "relay: cannot remove set-aside usage file", nil); got != 0 {
+		t.Errorf("removal failure lines = %d, want none: %s", got, logs.String())
+	}
+	line := usageFirstLine(lines, "relay: cannot list usage directory")
+	if line == nil {
+		t.Fatalf("no listing failure line: %s", logs.String())
+	}
+	if got, _ := line["level"].(string); got != "WARN" {
+		t.Errorf("level = %q, want WARN", got)
+	}
+	if got, _ := line["dir"].(string); got != store.dir {
+		t.Errorf("dir = %q, want %q", got, store.dir)
+	}
+}
+
+// TestUsageStoreKeepsSetAsideMadeByLoad checks that the set-aside a load makes
+// is never pruned, even when other set-asides carry newer stamps that would
+// otherwise push it out of the newest three.
+func TestUsageStoreKeepsSetAsideMadeByLoad(t *testing.T) {
+	dir := t.TempDir()
+	logs := new(syncBuffer)
+	store := newUsageStore(dir, testRelayLog(logs), nil)
+	usageSaveSnapshot(t, dir, usageExpectedSample())
+	usageSaveSnapshot(t, dir, usageExpectedSample())
+	future := make([]string, 4)
+	base := time.Now().UTC().Add(time.Hour)
+	for i := range future {
+		future[i] = base.Add(time.Duration(i) * time.Minute).Format(usageSetAsideLayout)
+	}
+	usagePlantSetAsides(t, dir, usageName, future)
+	usageWrite(t, dir, usageName, "not JSON\n")
+
+	if _, err := store.Load(); err == nil || !errors.Is(err, relayserver.ErrUsageRestored) {
+		t.Fatalf("Load error = %v, want one matching ErrUsageRestored", err)
+	}
+	line := usageFirstLine(decodedLines([]byte(logs.String())), "relay: usage file unreadable")
+	if line == nil {
+		t.Fatalf("no unreadable line: %s", logs.String())
+	}
+	setAside, _ := line["set_aside"].(string)
+	if setAside == "" {
+		t.Fatalf("the unreadable line names no set-aside: %s", logs.String())
+	}
+	if _, err := os.Lstat(filepath.Join(dir, setAside)); err != nil {
+		t.Errorf("the set-aside the load made, %s, was removed: %v", setAside, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, future[0])); !os.IsNotExist(err) {
+		t.Errorf("the oldest planted set-aside %s was not removed: %v", future[0], err)
+	}
+}
+
+// TestUsageStoreNoPruneWithoutSetAside checks that a load that sets nothing
+// aside removes nothing even when more than three old set-asides exist.
+func TestUsageStoreNoPruneWithoutSetAside(t *testing.T) {
+	dir := t.TempDir()
+	usageSaveSnapshot(t, dir, usageExpectedSample())
+	old := usagePlantSetAsides(t, dir, usageName, usageSetAsideStamps(5))
+
+	snapshot, logText, err := usageLoadLog(t, dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !reflect.DeepEqual(snapshot, usageExpectedSample()) {
+		t.Fatalf("Load = %+v, want %+v", snapshot, usageExpectedSample())
+	}
+	if got := usageSetAsideNames(t, dir, usageName); len(got) != len(old) {
+		t.Errorf("set-asides are %v, want all %d left in place", got, len(old))
+	}
+	if usageFirstLine(decodedLines([]byte(logText)), "relay: cannot remove set-aside usage file") != nil {
+		t.Errorf("a load that set nothing aside wrote a removal line: %s", logText)
+	}
+}
+
+// TestUsageStoreKeepsFewerThanThreeSetAsides checks that a set-aside that takes
+// the count to three removes nothing.
+func TestUsageStoreKeepsFewerThanThreeSetAsides(t *testing.T) {
+	dir := t.TempDir()
+	usageSaveSnapshot(t, dir, usageExpectedSample())
+	usageSaveSnapshot(t, dir, usageExpectedSample())
+	old := usagePlantSetAsides(t, dir, usageName, usageSetAsideStamps(2))
+	usageWrite(t, dir, usageName, "not JSON\n")
+
+	if _, _, err := usageLoadLog(t, dir); err == nil || !errors.Is(err, relayserver.ErrUsageRestored) {
+		t.Fatalf("Load error = %v, want one matching ErrUsageRestored", err)
+	}
+	for _, name := range old {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("the set-aside %s was removed: %v", name, err)
+		}
+	}
+	if got := usageSetAsideNames(t, dir, usageName); len(got) != usageSetAsideKeep {
+		t.Errorf("set-asides are %v, want the two planted and the new one", got)
+	}
+}

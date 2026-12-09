@@ -32,8 +32,15 @@ func newUsageStore(dir string, log *slog.Logger, users func() *relayusers.File) 
 // with an error carrying the reason alone.
 func (s *usageStore) Load() (relayserver.UsageSnapshot, error) {
 	file, origin, err := loadUsage(s.dir)
+	justSetAside := make(map[string]struct{}, len(origin.Unusable))
 	for _, unusable := range origin.Unusable {
+		if unusable.SetAside != "" {
+			justSetAside[filepath.Base(unusable.SetAside)] = struct{}{}
+		}
 		s.log.Error("relay: usage file unreadable", "file", unusable.Path, "reason", unusable.Reason, "set_aside", filepath.Base(unusable.SetAside))
+	}
+	if len(origin.Unusable) > 0 {
+		s.pruneSetAsides([]string{usageName, usageBackupName}, justSetAside)
 	}
 	if err != nil {
 		return relayserver.UsageSnapshot{}, err
@@ -45,6 +52,22 @@ func (s *usageStore) Load() (relayserver.UsageSnapshot, error) {
 		return relayserver.UsageSnapshot{}, errors.New(unusableReason(origin.Unusable))
 	default:
 		return s.snapshotFromFile(file), nil
+	}
+}
+
+// pruneSetAsides removes the older set-asides of names and logs what it could
+// not do. justSetAside holds the set-aside names the same load made, which are
+// never removed.
+func (s *usageStore) pruneSetAsides(names []string, justSetAside map[string]struct{}) {
+	for _, name := range names {
+		removals, listErr := pruneSetAsideUsage(s.dir, name, justSetAside)
+		if listErr != nil {
+			s.log.Warn("relay: cannot list usage directory", "dir", s.dir, "error", listErr)
+			continue
+		}
+		for _, removal := range removals {
+			s.log.Warn("relay: cannot remove set-aside usage file", "file", removal.Path, "error", removal.Err)
+		}
 	}
 }
 

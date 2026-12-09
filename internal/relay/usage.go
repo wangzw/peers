@@ -8,8 +8,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -22,6 +26,8 @@ const (
 	usageBackupName = "usage.json.bak"
 	// usageSetAsideLayout is the UTC time in a set-aside file's name.
 	usageSetAsideLayout = "20060102T150405Z"
+	// usageSetAsideKeep is how many set-aside files of one name are kept.
+	usageSetAsideKeep = 3
 
 	reasonNotRegular     = "not a regular file"
 	reasonTooLarge       = "larger than 16 MiB"
@@ -310,4 +316,60 @@ func setAsideUsage(read usageRead, stamp string) usageUnusable {
 	}
 	unusable.SetAside = target
 	return unusable
+}
+
+// usageSetAsideRemoval is a set-aside file that could not be removed.
+type usageSetAsideRemoval struct {
+	Path string
+	Err  error
+}
+
+// removeSetAsideUsage removes one set-aside file by name. It unlinks only, so a
+// directory can never be removed through a fallback. Tests replace it to fail a
+// removal or to observe when a removal runs.
+var removeSetAsideUsage = unix.Unlink
+
+// pruneSetAsideUsage removes the regular set-aside files of name in dir beyond
+// the newest usageSetAsideKeep, except those named in keep, which the load that
+// calls it just made. A regular file named exactly
+// <name>.unreadable-<UTC time in usageSetAsideLayout> is a set-aside file; a
+// similar name, a directory or another non-regular entry, and the other usage
+// file's set-asides are left alone. It returns every removal failure and
+// attempts every removal; a failure to list dir is returned alone as listErr.
+func pruneSetAsideUsage(dir, name string, keep map[string]struct{}) ([]usageSetAsideRemoval, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	prefix := name + ".unreadable-"
+	var setAside []string
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		stamp, ok := strings.CutPrefix(entry.Name(), prefix)
+		if !ok {
+			continue
+		}
+		parsed, err := time.Parse(usageSetAsideLayout, stamp)
+		if err != nil || parsed.Format(usageSetAsideLayout) != stamp {
+			continue
+		}
+		setAside = append(setAside, entry.Name())
+	}
+	if len(setAside) <= usageSetAsideKeep {
+		return nil, nil
+	}
+	sort.Strings(setAside)
+	var removals []usageSetAsideRemoval
+	for _, old := range setAside[:len(setAside)-usageSetAsideKeep] {
+		if _, ok := keep[old]; ok {
+			continue
+		}
+		path := filepath.Join(dir, old)
+		if err := removeSetAsideUsage(path); err != nil {
+			removals = append(removals, usageSetAsideRemoval{Path: path, Err: err})
+		}
+	}
+	return removals, nil
 }
