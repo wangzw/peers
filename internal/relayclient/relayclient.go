@@ -251,7 +251,7 @@ func (e *Error) text(label string) string {
 	const (
 		keyStopTail   = "; this relay is not used until its entry changes, with peers config relay change "
 		resumeTail    = "; it is used again when its entry changes, with peers config relay change "
-		configFileEnd = " or in the configuration file, or the Broker restarts"
+		relaysFileEnd = " or in relays.yaml, or the Broker restarts"
 	)
 	startup := e.source == EntryFromStartupOption
 	switch e.Stopped {
@@ -261,7 +261,7 @@ func (e *Error) text(label string) string {
 				"; this relay is not used until the session restarts with a --relay option for it and a new key in " +
 				config.RelayKeyVariable(e.Name) + replacementEnd
 		}
-		return join("relay rejected the API key", label, keyRefusalText(e.KeyRefusal)) + keyStopTail + e.Name + configFileEnd
+		return join("relay rejected the API key", label, keyRefusalText(e.KeyRefusal)) + keyStopTail + e.Name + relaysFileEnd
 	case StoppedSuperseded:
 		if startup {
 			superseded := "its registration was superseded by another registration under the same identity; it is used again when the session restarts"
@@ -270,7 +270,7 @@ func (e *Error) text(label string) string {
 			}
 			return label + " is not used: " + superseded
 		}
-		superseded := "its registration was superseded by another registration under the same identity" + resumeTail + e.Name + configFileEnd
+		superseded := "its registration was superseded by another registration under the same identity" + resumeTail + e.Name + relaysFileEnd
 		if label == "" {
 			return superseded
 		}
@@ -292,7 +292,7 @@ func (e *Error) text(label string) string {
 			}
 			return text + "; add one, with its key in its PEERS_RELAY_API_KEY_<NAME> variable, and restart the session" + replacementEnd
 		}
-		text := "no API key for the relay named in the address: " + relayaddr.Display(e.Relay) + " has no entry in the configuration file"
+		text := "no API key for the relay named in the address: " + relayaddr.Display(e.Relay) + " has no entry in relays.yaml"
 		if e.noKeyEntry != "" {
 			return text + "; the relay of entry " + e.Name + " (" + relayaddr.Display(e.noKeyEntry) + ") states that its address is " + relayaddr.Display(e.Relay) + ", and the addresses must match"
 		}
@@ -374,8 +374,8 @@ const replacementEnd = "; a --relay option replaces every relay entry stored in 
 type EntrySource uint8
 
 const (
-	// EntryFromConfigFile: entries come from the configuration file and the
-	// peers config relay commands; the default.
+	// EntryFromConfigFile: entries come from relays.yaml and the peers config
+	// relay commands; the default.
 	EntryFromConfigFile EntrySource = iota
 	// EntryFromStartupOption: entries of an embedded Broker, from the --relay
 	// options of its MCP server configuration or, without them, from its

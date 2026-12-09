@@ -576,17 +576,17 @@ func TestStopDetail(t *testing.T) {
 		{
 			name: "key unknown",
 			err:  &Error{Stopped: StoppedKeyRejected, Name: "home", Relay: testRelay, KeyRefusal: KeyUnknown},
-			want: "relay rejected the API key: the relay does not know this key; this relay is not used until its entry changes, with peers config relay change home or in the configuration file, or the Broker restarts",
+			want: "relay rejected the API key: the relay does not know this key; this relay is not used until its entry changes, with peers config relay change home or in relays.yaml, or the Broker restarts",
 		},
 		{
 			name: "user disabled",
 			err:  &Error{Stopped: StoppedKeyRejected, Name: "home", Relay: testRelay, KeyRefusal: UserDisabled},
-			want: "relay rejected the API key: the relay user of this key is disabled; this relay is not used until its entry changes, with peers config relay change home or in the configuration file, or the Broker restarts",
+			want: "relay rejected the API key: the relay user of this key is disabled; this relay is not used until its entry changes, with peers config relay change home or in relays.yaml, or the Broker restarts",
 		},
 		{
 			name: "superseded",
 			err:  &Error{Stopped: StoppedSuperseded, Name: "home", Relay: testRelay},
-			want: "its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change home or in the configuration file, or the Broker restarts",
+			want: "its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change home or in relays.yaml, or the Broker restarts",
 		},
 	}
 	for _, tt := range tests {
@@ -652,7 +652,7 @@ func TestRegistrationOffDetails(t *testing.T) {
 		t.Errorf("dialFailureDetail() = %q, want %q", got, want)
 	}
 	stopped := &Error{Stopped: StoppedKeyRejected, Name: "home", Relay: testRelay, KeyRefusal: KeyRevoked}
-	want := "dialing through this relay has stopped: relay rejected the API key: the key was revoked; this relay is not used until its entry changes, with peers config relay change home or in the configuration file, or the Broker restarts"
+	want := "dialing through this relay has stopped: relay rejected the API key: the key was revoked; this relay is not used until its entry changes, with peers config relay change home or in relays.yaml, or the Broker restarts"
 	if got := stoppedDialDetail(stopped); got != want {
 		t.Errorf("stoppedDialDetail() = %q, want %q", got, want)
 	}

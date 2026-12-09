@@ -876,7 +876,7 @@ var dialSourceCases = []struct {
 // client's entries came from and gives that source's text.
 func TestDialNoKeyRecordsEntrySource(t *testing.T) {
 	want := map[EntrySource]string{
-		EntryFromConfigFile: "no API key for the relay named in the address: relay.example.test has no entry in the configuration file; add one with peers config relay add",
+		EntryFromConfigFile: "no API key for the relay named in the address: relay.example.test has no entry in relays.yaml; add one with peers config relay add",
 		EntryFromStartupOption: "no API key for the relay named in the address: relay.example.test has no --relay option in the session's MCP server configuration; " +
 			"add one, with its key in its PEERS_RELAY_API_KEY_<NAME> variable, and restart the session; " +
 			"a --relay option replaces every relay entry stored in the session's persistence directory",
@@ -932,7 +932,7 @@ func TestDialStoppedRecordRecordsEntrySource(t *testing.T) {
 			}
 			label := "relay home (" + relayaddr.Display(r.Addr()) + ")"
 			tail := map[EntrySource]string{
-				EntryFromConfigFile:    "; this relay is not used until its entry changes, with peers config relay change home or in the configuration file, or the Broker restarts",
+				EntryFromConfigFile:    "; this relay is not used until its entry changes, with peers config relay change home or in relays.yaml, or the Broker restarts",
 				EntryFromStartupOption: "; this relay is not used until the session restarts with a --relay option for it and a new key in PEERS_RELAY_API_KEY_HOME; a --relay option replaces every relay entry stored in the session's persistence directory",
 			}[tt.source]
 			if got, want := e.Error(), "relay rejected the API key: "+label+": the key was revoked"+tail; got != want {
@@ -978,7 +978,7 @@ func TestDialSupersededRecordRecordsEntrySource(t *testing.T) {
 				t.Errorf("Dial error source = %v, want %v", got, tt.source)
 			}
 			detail := map[EntrySource]string{
-				EntryFromConfigFile:    "its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change home or in the configuration file, or the Broker restarts",
+				EntryFromConfigFile:    "its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change home or in relays.yaml, or the Broker restarts",
 				EntryFromStartupOption: "its registration was superseded by another registration under the same identity; it is used again when the session restarts",
 			}[tt.source]
 			label := "relay home (" + relayaddr.Display(r.Addr()) + ")"
