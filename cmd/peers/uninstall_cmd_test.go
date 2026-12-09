@@ -2164,6 +2164,85 @@ func TestMCPPeerCommandFollowsASymlinkedExecutable(t *testing.T) {
 	}
 }
 
+// TestMCPPeerCommandResolvesASymlinkedPrefix checks that a registration naming
+// the client binary through an install prefix that is a symbolic link is
+// recognized as ours.
+func TestMCPPeerCommandResolvesASymlinkedPrefix(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(dir, "peers")
+	if err := os.WriteFile(binary, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prefix := filepath.Join(t.TempDir(), "prefix")
+	if err := os.Symlink(dir, prefix); err != nil {
+		t.Fatal(err)
+	}
+	withUninstallSeams(t, uninstallSeams{
+		mcpLookup: func(string) mcpRegistration {
+			return mcpRegistration{command: filepath.Join(prefix, "peers")}
+		},
+		evalSymlinks: filepath.EvalSymlinks,
+	})
+	if !mcpPeerCommand("", binary) {
+		t.Error("mcpPeerCommand did not match a registration naming the binary through a symbolic-linked prefix")
+	}
+}
+
+// TestMCPPeerCommandKeepsAnotherProgramBehindASymlinkedPrefix checks that a
+// registration naming another program through a symbolic-linked prefix is not
+// taken as ours.
+func TestMCPPeerCommandKeepsAnotherProgramBehindASymlinkedPrefix(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(dir, "peers")
+	if err := os.WriteFile(binary, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "other"), []byte("other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prefix := filepath.Join(t.TempDir(), "prefix")
+	if err := os.Symlink(dir, prefix); err != nil {
+		t.Fatal(err)
+	}
+	withUninstallSeams(t, uninstallSeams{
+		mcpLookup: func(string) mcpRegistration {
+			return mcpRegistration{command: filepath.Join(prefix, "other")}
+		},
+		evalSymlinks: filepath.EvalSymlinks,
+	})
+	if mcpPeerCommand("", binary) {
+		t.Error("mcpPeerCommand matched a registration naming another program")
+	}
+}
+
+// TestMCPPeerCommandKeepsAMissingRegistration checks that a registration whose
+// command does not resolve is left alone.
+func TestMCPPeerCommandKeepsAMissingRegistration(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(dir, "peers")
+	if err := os.WriteFile(binary, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	withUninstallSeams(t, uninstallSeams{
+		mcpLookup: func(string) mcpRegistration {
+			return mcpRegistration{command: filepath.Join(dir, "gone", "peers")}
+		},
+		evalSymlinks: filepath.EvalSymlinks,
+	})
+	if mcpPeerCommand("", binary) {
+		t.Error("mcpPeerCommand matched a registration whose command does not exist")
+	}
+}
+
 func writeUnderRoot(t *testing.T, root, path string) {
 	t.Helper()
 	writeUnderRootWith(t, root, path, "content\n")

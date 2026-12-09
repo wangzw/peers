@@ -49,7 +49,9 @@ func removeClaudeMCPRegistration(run func(name string, args ...string) ([]byte, 
 	if reg.command == "" {
 		return reg.outcome, nil
 	}
-	if !slices.Contains(binaries, reg.command) {
+	if !slices.ContainsFunc(binaries, func(binary string) bool {
+		return mcpCommandNames(reg.command, binary)
+	}) {
 		return fmt.Sprintf("the peer MCP registration runs %s; left unchanged", reg.command), nil
 	}
 	if _, err := runArgv(run, invocation(reg.prefix, "mcp", "remove", "-s", "user", "peer")); err != nil {
@@ -59,6 +61,25 @@ func removeClaudeMCPRegistration(run func(name string, args ...string) ([]byte, 
 		return "removed the peer MCP registration", nil
 	}
 	return "removed the peer MCP registration for " + account, nil
+}
+
+// mcpCommandNames reports whether command names path once both sides are
+// resolved: a registration may name the file through a symbolic-linked prefix,
+// and path may itself be a link to the file. A command that does not resolve
+// names no file and so matches nothing.
+func mcpCommandNames(command, path string) bool {
+	if command == path {
+		return true
+	}
+	target, err := uninstallEvalSymlinksFn(path)
+	if err != nil {
+		return false
+	}
+	if command == target {
+		return true
+	}
+	resolved, err := uninstallEvalSymlinksFn(command)
+	return err == nil && resolved == target
 }
 
 // lookupPeerMCP reads the peer registration from Claude Code or, when that has
