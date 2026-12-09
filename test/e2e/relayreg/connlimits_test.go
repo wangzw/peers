@@ -294,6 +294,9 @@ func TestREQRelay089_TrustedGatewaySource(t *testing.T) {
 		Brokers: 2,
 		Relays:  1,
 		Users:   map[string][]string{"relay1": {"u"}},
+		RelaySpec: map[string]harness.RelayNodeSpec{
+			"relay1": {Env: relayTimeFactorEnv()},
+		},
 		RelayConfig: map[string]string{"relay1": `relay:
   max_connections: 2048
   max_unauthenticated: 64
@@ -359,10 +362,12 @@ func TestREQRelay089_TrustedGatewaySource(t *testing.T) {
 }
 
 // waitForwardedSources waits until a summary of unauthenticated connections
-// reports each of the given sources.
+// reports each of the given sources. The summaries follow the divided
+// per-minute task period, so the bound is one divided minute plus the
+// event-timeout margin.
 func waitForwardedSources(t *testing.T, rn *harness.RelayNode, sources []string) {
 	t.Helper()
-	harness.Eventually(t, 90*time.Second, "the relay to summarize the clients' sources", func() (bool, string) {
+	harness.Eventually(t, time.Minute/relayWaitDivisor+harness.EventTimeout, "the relay to summarize the clients' sources", func() (bool, string) {
 		_, summaries := rn.ConnLog(t)
 		found := map[string]bool{}
 		for _, summary := range summaries {
