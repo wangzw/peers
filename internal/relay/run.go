@@ -618,7 +618,7 @@ func addressNotSetMessage(configPath string, systemLevel bool, keyErrors []error
 	if systemLevel {
 		sudo = "sudo "
 	}
-	msg += ", update the Brokers that use this relay to this release, then run " + sudo + "peers service install --relay"
+	msg += ", update the Brokers that use this relay to this release, then run " + sudo + "peers-relay install"
 	return msg
 }
 
@@ -782,7 +782,7 @@ func systemHoldingAdoptText(path string) string {
 // rootRefusal returns the refusal of a serving run as root.
 func rootRefusal() error {
 	user, _ := Account()
-	return fmt.Errorf("a system-level relay runs as account %s; start the service with sudo peers service start --relay, or run it in the foreground with sudo -u %s peers service run --relay", user, user)
+	return fmt.Errorf("a system-level relay runs as account %s; start the service with sudo peers-relay start, or run it in the foreground with sudo -u %s peers-relay run", user, user)
 }
 
 // ensureDataDir creates the data directory with mode 0700 when it is missing.

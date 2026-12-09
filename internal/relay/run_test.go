@@ -623,7 +623,7 @@ func TestRunHoldsWithoutAddress(t *testing.T) {
 	if !ok {
 		t.Fatalf("warnings = %v, want address_not_set", st.Warnings)
 	}
-	for _, want := range []string{configPath, "relay serves nothing", "peers service install --relay"} {
+	for _, want := range []string{configPath, "relay serves nothing", "peers-relay install"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("warning %q does not name %q", msg, want)
 		}
@@ -706,7 +706,7 @@ func TestRunHoldsInvalidKeys(t *testing.T) {
 					t.Errorf("warning %q does not name %q", msg, want)
 				}
 			}
-			if !strings.Contains(msg, "peers service install --relay") {
+			if !strings.Contains(msg, "peers-relay install") {
 				t.Errorf("warning %q does not name the command", msg)
 			}
 			h.stop(t)
@@ -1512,7 +1512,7 @@ func TestRunRefusesRootWithAddress(t *testing.T) {
 	defer cancel()
 	err := Run(ctx, Options{Paths: testPaths(dir, configPath, usersPath)})
 	user, _ := Account()
-	want := fmt.Sprintf("a system-level relay runs as account %s; start the service with sudo peers service start --relay, or run it in the foreground with sudo -u %s peers service run --relay", user, user)
+	want := fmt.Sprintf("a system-level relay runs as account %s; start the service with sudo peers-relay start, or run it in the foreground with sudo -u %s peers-relay run", user, user)
 	if err == nil || err.Error() != want {
 		t.Fatalf("Run = %v, want %q", err, want)
 	}
@@ -1836,7 +1836,7 @@ func TestRunHoldsSystemAdoptedConfig(t *testing.T) {
 	t.Run("the installation's root 0600 file has no group or mode item", func(t *testing.T) {
 		paths, h := newHolding(t, 0o600, 1000, noGroup)
 		msg := readMessage(t, paths)
-		for _, want := range []string{paths.ConfigFile, "peers service install --relay"} {
+		for _, want := range []string{paths.ConfigFile, "peers-relay install"} {
 			if !strings.Contains(msg, want) {
 				t.Errorf("warning %q does not name %q", msg, want)
 			}

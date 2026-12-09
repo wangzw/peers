@@ -1,7 +1,7 @@
 // Package relay is the relay's engine: an importable package that holds
 // everything about relay protocol version 2, the limits and forwarding, and
 // reads no file. A program supplies relay users, limits, usage storage and log
-// output through interfaces, and peers service run --relay is one such program.
+// output through interfaces, and peers-relay run is one such program.
 //
 // Served through Handler, the engine sees requests, not connections: admission
 // before authentication, the per-source limit, Config.MaxConnections, the

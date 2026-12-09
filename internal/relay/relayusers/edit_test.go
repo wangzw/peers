@@ -355,7 +355,7 @@ func TestTemplateCommentsSurvive(t *testing.T) {
 	}
 	text := string(readBytes(t, path))
 	for _, want := range []string{
-		"# Relay users and the hashes of their API keys. Managed by `peers relay`;",
+		"# Relay users and the hashes of their API keys. Managed by `peers-relay`;",
 		"# edit by hand only for changes that issue no key.",
 	} {
 		if !strings.Contains(text, want) {
@@ -580,7 +580,7 @@ func TestEditSymlink(t *testing.T) {
 		t.Fatalf("symlink: %v", err)
 	}
 	want := "cannot change " + link + ": the file is a symbolic link to " + target +
-		"; peers relay replaces only a regular file"
+		"; peers-relay replaces only a regular file"
 	if _, err := AddUser(link, "alice", "", nil); err == nil || err.Error() != want {
 		t.Fatalf("AddUser(symlink) = %v, want %q", err, want)
 	}

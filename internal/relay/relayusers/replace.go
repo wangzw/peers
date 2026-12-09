@@ -272,7 +272,7 @@ type symlinkError struct {
 }
 
 func (e *symlinkError) Error() string {
-	return fmt.Sprintf("cannot change %s: the file is a symbolic link to %s; peers relay replaces only a regular file",
+	return fmt.Sprintf("cannot change %s: the file is a symbolic link to %s; peers-relay replaces only a regular file",
 		e.path, e.target)
 }
 
