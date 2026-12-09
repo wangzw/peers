@@ -551,3 +551,33 @@ func TestLoadEmbeddedPersistenceWriteFailuresAreDataUnavailable(t *testing.T) {
 		}
 	})
 }
+
+// TestLoadEmbeddedAdoptsAuditKeys checks that the audit keys in the
+// persistence directory's configuration reach the writer, so P/audit.log
+// rotates at the configured size and keeps the configured count.
+func TestLoadEmbeddedAdoptsAuditKeys(t *testing.T) {
+	scaleAuditSizeToKiB(t)
+	rec := &recordHandler{}
+	c := newEmbeddedTestCore(t, slog.New(rec))
+	p := t.TempDir()
+	writeEmbeddedConfig(t, p, "log:\n  audit_max_mib: 1\n  audit_keep: 1\n")
+	if err := c.loadEmbedded(EmbeddedOptions{PersistDir: p, Logger: slog.New(rec)}); err != nil {
+		t.Fatalf("loadEmbedded() error = %v", err)
+	}
+
+	base := auditTestClock(t)
+	for i := 0; i < 300; i++ {
+		c.auditAppend(Event{
+			Time:   base.Add(time.Duration(i) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(i),
+		})
+	}
+
+	if _, err := os.Stat(filepath.Join(p, "audit.log.1")); err != nil {
+		t.Fatalf("the adopted keys did not rotate P/audit.log: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(p, "audit.log.2")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("keep 1 left audit.log.2 in the persistence directory")
+	}
+}

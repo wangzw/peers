@@ -17,6 +17,7 @@ Broker 把配置、身份、对端表、名录和审计日志放在固定位置�
 | `~/.peers/directory.json` | 本 Broker 已知的名片与公开 topic 声明。 |
 | `~/.peers/name-owners.json` | 名字归属表：每个名字的归属账户，以及名字最后一次被持有的时间，权限 `0600`。 |
 | `~/.peers/audit.log` | 审计日志，权限 `0600`。 |
+| `~/.peers/audit.log.1` … `~/.peers/audit.log.<log.audit_keep>` | 轮转出的审计日志代，权限 `0600`；写入一条记录会使文件超过 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) MiB 时先轮转，保留最新的 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 代。 |
 | `/tmp/peers-<uid>/broker.sock` | 本机 socket，权限 `0600`。 |
 | `/tmp/peers-<uid>/broker.lock` | 账户锁，保证每个账户至多一个 Broker。 |
 | `/tmp/peers-<uid>/update.lock` | 更新锁，`peers update` 更新本账户的用户级时持有。 |
@@ -39,6 +40,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `/var/lib/peers/name-owners.json` | 名字归属表：每个名字的归属账户，以及名字最后一次被持有的时间，权限 `0600`。 |
 | `/var/lib/peers/admin-group` | 本次安装创建的管理组名（创建过时才有），权限 `0600`。 |
 | `/var/log/peers/audit.log` | 审计日志，权限 `0600`。 |
+| `/var/log/peers/audit.log.1` … `/var/log/peers/audit.log.<log.audit_keep>` | 轮转出的审计日志代，权限 `0600`，同样按 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) 与 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 的规则。 |
 | `/run/peers/broker.sock` | 本机 socket，Linux。 |
 | `/var/run/peers/broker.sock` | 本机 socket，macOS。 |
 | `/run/peers/broker.lock` 或 `/var/run/peers/broker.lock` | 账户锁，与 socket 在同一目录。 |
@@ -61,6 +63,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `P/directory.json` | 本 Broker 知道的名片与公开 topic 声明。 |
 | `P/name-owners.json` | 名字归属表：每个名字归哪个账户所有，以及每个名字上次被持有的时间。 |
 | `P/audit.log` | 审计日志。 |
+| `P/audit.log.1` … `P/audit.log.<log.audit_keep>` | 轮转出的审计日志代，同样按 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) 与 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 的规则。 |
 | `P/lock` | 让同一目录一次只被一个嵌入式 Broker 使用的锁。 |
 
 ## 聊天会话

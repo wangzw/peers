@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wangzw/peers/internal/accountdb"
@@ -65,6 +66,12 @@ type core struct {
 	auditMu     sync.RWMutex
 	audit       *auditLog
 	auditClosed bool
+
+	// auditMaxMiB and auditKeep hold the rotation limits. The audit writer reads
+	// them without core.mu, because Audit may run while a configuration change
+	// holds that lock.
+	auditMaxMiB atomic.Int64
+	auditKeep   atomic.Int64
 
 	watch *configWatcher
 
@@ -138,7 +145,7 @@ func runningAccountName() (string, error) {
 
 func newCore() *core {
 	hostname := os.Hostname
-	return &core{
+	c := &core{
 		values:             make(map[string]Value),
 		validators:         make(map[string][]func(old, new Value) error),
 		subs:               make(map[string][]func(old, new Value)),
@@ -154,6 +161,32 @@ func newCore() *core {
 		statFile:           os.Stat,
 		logger:             defaultLogger(),
 		configFileRootOnly: configFileRootOnlyWritable,
+	}
+	c.publishAuditLimitsLocked()
+	return c
+}
+
+// publishAuditLimitsLocked makes the current audit rotation keys visible to the
+// audit writer, which reads them without core.mu. The caller must hold c.mu or
+// be initializing the core.
+func (c *core) publishAuditLimitsLocked() {
+	maxMiB := defaultValue(keyTable["log.audit_max_mib"], defaultContext{}).Int
+	keep := defaultValue(keyTable["log.audit_keep"], defaultContext{}).Int
+	if v, ok := c.values["log.audit_max_mib"]; ok {
+		maxMiB = v.Int
+	}
+	if v, ok := c.values["log.audit_keep"]; ok {
+		keep = v.Int
+	}
+	c.auditMaxMiB.Store(maxMiB)
+	c.auditKeep.Store(keep)
+}
+
+// auditLimitValues returns the rotation limits in effect for the audit writer.
+func (c *core) auditLimitValues() auditLimits {
+	return auditLimits{
+		maxBytes: c.auditMaxMiB.Load() * auditSizeUnit,
+		keep:     int(c.auditKeep.Load()),
 	}
 }
 

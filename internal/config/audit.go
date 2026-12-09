@@ -13,9 +13,17 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
+
+// auditSizeUnit is the byte size of the log.audit_max_mib unit.
+var auditSizeUnit int64 = 1 << 20
 
 const (
 	auditFileMode os.FileMode = 0o600
@@ -31,6 +39,27 @@ const (
 )
 
 var errAuditClosed = errors.New("the audit log is closed")
+
+// auditLimits is the rotation size and generation count in effect for one
+// write.
+type auditLimits struct {
+	maxBytes int64
+	keep     int
+}
+
+// auditRotateStage is how far a rotation got before a step failed, so the next
+// write resumes at the failed step instead of shifting a generation twice.
+type auditRotateStage int
+
+const (
+	rotateIdle auditRotateStage = iota
+	// rotateRemoved: the generations at or beyond keep are gone; the shifts remain.
+	rotateRemoved
+	// rotateShifted: every generation is shifted; renaming the current file remains.
+	rotateShifted
+	// rotateRenamed: the current file is renamed to .1; creating the next remains.
+	rotateRenamed
+)
 
 type auditTimer interface {
 	Stop()
@@ -109,6 +138,17 @@ type auditLog struct {
 	now    func() time.Time
 	logger *slog.Logger
 	closed bool
+
+	// limits returns the rotation limits; nil turns rotation off, as in the
+	// one-shot AppendAudit helper.
+	limits      func() auditLimits
+	rotateStage auditRotateStage
+	rotateKeep  int
+	// rotateShiftNext is the generation the next shift step starts from; the
+	// generations above it already moved.
+	rotateShiftNext int
+	// rotateFailedAt limits the failure event to once a minute.
+	rotateFailedAt time.Time
 
 	// afterFunc schedules the window-expiry callback; tests replace it to fire
 	// the callback on command.
@@ -189,6 +229,16 @@ func newMemoryAudit(now func() time.Time, logger *slog.Logger) *auditLog {
 var auditCreateFile = createOrOpenAuditFile
 
 var auditChmodFile = func(file *os.File, mode os.FileMode) error { return file.Chmod(mode) }
+
+// auditRotateOpenFile creates or opens the file a rotation continues in,
+// refusing a symbolic link. It is a seam for the failed-create path.
+var auditRotateOpenFile = func(path string, mode os.FileMode) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_APPEND|unix.O_NOFOLLOW, mode)
+}
+
+// auditRenameFile is the rename a rotation step uses; a seam for the
+// failed-rename path.
+var auditRenameFile = os.Rename
 
 // The explicit chmod corrects a permissive umask; an existing file keeps its
 // own mode, owner and group.
@@ -364,11 +414,196 @@ func (a *auditLog) writeEventLocked(e Event) error {
 		a.logger.Error("config_audit_encode_failed", "audit_event", string(e.Event), "err", err)
 		return err
 	}
+	if a.limits != nil {
+		a.rotateIfNeededLocked(len(line))
+	}
 	if _, err := a.file.Write(line); err != nil {
 		a.logger.Error("config: cannot append audit record", "path", a.path, "err", err)
 		return err
 	}
 	return nil
+}
+
+// rotateIfNeededLocked rotates the audit file before a line of lineLen bytes
+// is appended when the limits ask for it. A rotation step that fails leaves the
+// descriptor held so far in use, so no record is lost, and the next write
+// resumes at the failed step.
+func (a *auditLog) rotateIfNeededLocked(lineLen int) {
+	if a.rotateStage != rotateIdle {
+		a.resumeRotationLocked()
+		return
+	}
+	limits := a.limits()
+	if limits.maxBytes <= 0 || limits.keep < 1 {
+		return
+	}
+	info, err := a.file.Stat()
+	if err != nil {
+		a.rotationFailedLocked(err)
+		return
+	}
+	if info.Size() == 0 || info.Size()+int64(lineLen) <= limits.maxBytes {
+		return
+	}
+	if err := a.removeGenerationsLocked(limits.keep); err != nil {
+		a.rotationFailedLocked(err)
+		return
+	}
+	a.rotateKeep = limits.keep
+	a.rotateShiftNext = limits.keep - 1
+	a.rotateStage = rotateRemoved
+	a.resumeRotationLocked()
+}
+
+// resumeRotationLocked continues a rotation at the step after its last
+// successful one and finishes it, or reports the step that failed.
+func (a *auditLog) resumeRotationLocked() {
+	switch a.rotateStage {
+	case rotateRemoved:
+		if err := a.shiftGenerationsLocked(); err != nil {
+			a.rotationFailedLocked(err)
+			return
+		}
+		a.rotateStage = rotateShifted
+		fallthrough
+	case rotateShifted:
+		generation := filepath.Join(filepath.Dir(a.path), auditGenerationName(filepath.Base(a.path), 1))
+		if err := auditRenameFile(a.path, generation); err != nil {
+			a.rotationFailedLocked(err)
+			return
+		}
+		a.rotateStage = rotateRenamed
+		fallthrough
+	case rotateRenamed:
+		a.createRotatedLocked()
+	}
+}
+
+// removeGenerationsLocked removes every generation at or beyond keep.
+func (a *auditLog) removeGenerationsLocked(keep int) error {
+	dir := filepath.Dir(a.path)
+	base := filepath.Base(a.path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("cannot list %s: %w", dir, err)
+	}
+	for _, entry := range entries {
+		n, ok := auditGenerationNumber(entry.Name(), base)
+		if !ok || n < keep || entry.IsDir() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+// shiftGenerationsLocked renames each generation to the next one, from the
+// highest down. It records the generation the next attempt starts from, so a
+// retry resumes at the failed step: a source that already moved would otherwise
+// be renamed a second time, because the step below it recreates its name.
+func (a *auditLog) shiftGenerationsLocked() error {
+	dir := filepath.Dir(a.path)
+	base := filepath.Base(a.path)
+	for k := a.rotateShiftNext; k >= 1; k-- {
+		from := filepath.Join(dir, auditGenerationName(base, k))
+		if _, err := os.Lstat(from); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				a.rotateShiftNext = k - 1
+				continue
+			}
+			a.rotateShiftNext = k
+			return err
+		}
+		if err := auditRenameFile(from, filepath.Join(dir, auditGenerationName(base, k+1))); err != nil {
+			a.rotateShiftNext = k
+			return err
+		}
+		a.rotateShiftNext = k - 1
+	}
+	return nil
+}
+
+// createRotatedLocked opens the file rotation continues in, giving it the
+// replaced file's mode, owner and group, and switches the descriptor.
+func (a *auditLog) createRotatedLocked() {
+	oldInfo, err := a.file.Stat()
+	if err != nil {
+		a.rotationFailedLocked(err)
+		return
+	}
+	mode := oldInfo.Mode().Perm()
+	file, err := auditRotateOpenFile(a.path, mode)
+	if err != nil {
+		a.rotationFailedLocked(err)
+		return
+	}
+	if err := auditChmodFile(file, mode); err != nil {
+		_ = file.Close()
+		a.rotationFailedLocked(err)
+		return
+	}
+	newInfo, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		a.rotationFailedLocked(err)
+		return
+	}
+	oldStat, oldOK := oldInfo.Sys().(*syscall.Stat_t)
+	newStat, newOK := newInfo.Sys().(*syscall.Stat_t)
+	if oldOK && newOK && (oldStat.Uid != newStat.Uid || oldStat.Gid != newStat.Gid) {
+		if err := file.Chown(int(oldStat.Uid), int(oldStat.Gid)); err != nil {
+			_ = file.Close()
+			a.rotationFailedLocked(fmt.Errorf("cannot keep the owner of %s: %w", a.path, err))
+			return
+		}
+	}
+	old := a.file
+	a.file = file
+	a.rotateStage = rotateIdle
+	if err := old.Close(); err != nil {
+		a.logger.Error("config: cannot close the rotated audit log", "path", a.path, "err", err)
+	}
+}
+
+// rotationFailedLocked keeps the held descriptor in use and reports the failure
+// at most once a minute, without entering degraded run.
+func (a *auditLog) rotationFailedLocked(err error) {
+	now := a.now()
+	if !a.rotateFailedAt.IsZero() && now.Sub(a.rotateFailedAt) < time.Minute {
+		return
+	}
+	a.rotateFailedAt = now
+	a.logger.Error("config_audit_rotate_failed", "path", a.path, "err", err)
+}
+
+func auditGenerationName(base string, n int) string {
+	return base + "." + strconv.Itoa(n)
+}
+
+// auditGenerationNumber reports whether name is base followed by a decimal
+// number without a leading zero, and that number.
+func auditGenerationNumber(name, base string) (int, bool) {
+	prefix := base + "."
+	if !strings.HasPrefix(name, prefix) {
+		return 0, false
+	}
+	digits := name[len(prefix):]
+	if digits == "" || digits[0] == '0' {
+		return 0, false
+	}
+	n := 0
+	for i := 0; i < len(digits); i++ {
+		if digits[i] < '0' || digits[i] > '9' {
+			return 0, false
+		}
+		n = n*10 + int(digits[i]-'0')
+		if n > 1<<30 {
+			return 0, false
+		}
+	}
+	return n, true
 }
 
 // auditRunLogMessage is the run-log event an embedded Broker without a

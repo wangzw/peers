@@ -448,6 +448,7 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 		c.file = &doc
 		c.lastFileHash = sha256.Sum256(data)
 	}
+	c.publishAuditLimitsLocked()
 
 	if key == "broker.address_check_interval" {
 		c.startAddressTickerLocked(v.Duration)
@@ -996,6 +997,7 @@ func (c *core) reloadLocked() (configBytes, error) {
 	for _, a := range adoptions {
 		c.values[a.key] = a.new
 	}
+	c.publishAuditLimitsLocked()
 	if !c.listenOverride && !valueEqual(candidate["broker.listen"], values["broker.listen"]) {
 		c.effectiveListen = effective
 	}

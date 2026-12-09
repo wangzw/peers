@@ -105,6 +105,7 @@ func (c *core) loadEmbedded(o EmbeddedOptions) error {
 		if err != nil {
 			return c.dataUnavailable(paths, err)
 		}
+		audit.limits = c.auditLimitValues
 		c.auditMu.Lock()
 		c.audit = audit
 		c.auditMu.Unlock()
@@ -186,6 +187,7 @@ func (c *core) adoptEmbeddedValues(doc *configDocument) error {
 			account:  c.accountString(),
 		})
 	}
+	c.publishAuditLimitsLocked()
 	return nil
 }
 

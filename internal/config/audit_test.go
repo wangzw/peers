@@ -10,8 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -2928,5 +2931,852 @@ func TestAuditReadReportsReadFailure(t *testing.T) {
 		t.Fatal("read from a write-only file returned no error")
 	} else if !strings.Contains(err.Error(), "cannot read the audit log") {
 		t.Errorf("read error = %v", err)
+	}
+}
+
+// newRotationTestLog opens an audit log in a private directory with rotation
+// limits the caller sets.
+func newRotationTestLog(t *testing.T) (*auditLog, string, *bytes.Buffer) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "audit.log")
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	log, err := openAudit(path, time.Now, logger)
+	if err != nil {
+		t.Fatalf("open audit log: %v", err)
+	}
+	t.Cleanup(func() { _ = log.close() })
+	return log, path, &logs
+}
+
+// scaleAuditSizeToKiB makes the audit size unit 1 KiB for one test.
+func scaleAuditSizeToKiB(t *testing.T) {
+	t.Helper()
+	old := auditSizeUnit
+	auditSizeUnit = 1 << 10
+	t.Cleanup(func() { auditSizeUnit = old })
+}
+
+// rotationDetail is a record detail whose leading number shows the record's
+// order, padded so every line has the same size.
+func rotationDetail(i int) string {
+	return fmt.Sprintf("%04d|", i) + strings.Repeat("x", 90)
+}
+
+func rotationDetailIndex(t *testing.T, detail string) int {
+	t.Helper()
+	index, err := strconv.Atoi(strings.SplitN(detail, "|", 2)[0])
+	if err != nil {
+		t.Fatalf("detail %q: %v", detail, err)
+	}
+	return index
+}
+
+func auditDirectoryNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("list %s: %v", dir, err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			names = append(names, entry.Name())
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// TestConfigAuditRotationKeepsNewestRecords checks the file set, the size of
+// each file and that the kept records form a contiguous suffix with no gap.
+func TestConfigAuditRotationKeepsNewestRecords(t *testing.T) {
+	log, path, _ := newRotationTestLog(t)
+	const limit = int64(400)
+	log.limits = func() auditLimits { return auditLimits{maxBytes: limit, keep: 2} }
+
+	base := auditTestClock(t)
+	const records = 20
+	for i := 0; i < records; i++ {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(i) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(i),
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+
+	dir := filepath.Dir(path)
+	if got, want := auditDirectoryNames(t, dir), []string{"audit.log", "audit.log.1", "audit.log.2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("audit directory holds %v, want %v", got, want)
+	}
+	for _, name := range auditDirectoryNames(t, dir) {
+		info, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("stat %s: %v", name, err)
+		}
+		if info.Size() > limit {
+			t.Errorf("%s is %d bytes, past the %d-byte limit", name, info.Size(), limit)
+		}
+	}
+
+	var details []string
+	for _, name := range []string{"audit.log.2", "audit.log.1", "audit.log"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		for _, line := range bytes.Split(data, []byte("\n")) {
+			if len(bytes.TrimSpace(line)) == 0 {
+				continue
+			}
+			event, err := decodeEvent(line)
+			if err != nil {
+				t.Fatalf("%s holds an undecodable line: %v", name, err)
+			}
+			details = append(details, event.Detail)
+		}
+	}
+	if len(details) == 0 {
+		t.Fatal("the kept generations hold no record")
+	}
+	last := rotationDetailIndex(t, details[len(details)-1])
+	if last != records-1 {
+		t.Fatalf("the newest kept record is %d, want %d", last, records-1)
+	}
+	for i, detail := range details {
+		want := last - (len(details) - 1 - i)
+		if got := rotationDetailIndex(t, detail); got != want {
+			t.Errorf("record %d is %d, want the contiguous sequence ending at %d", i, got, last)
+		}
+	}
+}
+
+// TestConfigAuditRotationKeepBound checks that lowering the kept count removes
+// the older generations and raising it keeps every generation.
+func TestConfigAuditRotationKeepBound(t *testing.T) {
+	log, path, _ := newRotationTestLog(t)
+	const limit = int64(400)
+	keep := 5
+	log.limits = func() auditLimits { return auditLimits{maxBytes: limit, keep: keep} }
+
+	base := auditTestClock(t)
+	next := 0
+	write := func(n int) {
+		for i := 0; i < n; i++ {
+			if err := log.append(Event{
+				Time:   base.Add(time.Duration(next) * time.Second),
+				Event:  EventLinkUp,
+				Detail: rotationDetail(next),
+			}); err != nil {
+				t.Fatalf("append %d: %v", next, err)
+			}
+			next++
+		}
+	}
+
+	write(20)
+	dir := filepath.Dir(path)
+	if _, err := os.Stat(filepath.Join(dir, "audit.log.3")); err != nil {
+		t.Fatalf("with keep 5, audit.log.3 is missing: %v", err)
+	}
+
+	keep = 2
+	write(1)
+	if got, want := auditDirectoryNames(t, dir), []string{"audit.log", "audit.log.1", "audit.log.2"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("after lowering keep to 2 the directory holds %v, want %v", got, want)
+	}
+
+	keep = 5
+	write(6)
+	if _, err := os.Stat(filepath.Join(dir, "audit.log.3")); err != nil {
+		t.Fatalf("after raising keep to 5, audit.log.3 is missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "audit.log.2")); err != nil {
+		t.Fatalf("after raising keep to 5, audit.log.2 is missing: %v", err)
+	}
+}
+
+// TestConfigAuditRotationOff checks that a zero size never rotates.
+func TestConfigAuditRotationOff(t *testing.T) {
+	log, path, _ := newRotationTestLog(t)
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 0, keep: 2} }
+
+	base := auditTestClock(t)
+	for i := 0; i < 10; i++ {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(i) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(i),
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	dir := filepath.Dir(path)
+	if got, want := auditDirectoryNames(t, dir), []string{"audit.log"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("rotation off left %v, want only %v", got, want)
+	}
+	if info, err := os.Stat(path); err != nil {
+		t.Fatalf("stat audit.log: %v", err)
+	} else if info.Size() < 1000 {
+		t.Errorf("audit.log is %d bytes, want the records it accumulated", info.Size())
+	}
+}
+
+// TestConfigAuditRotationPreservesMode checks that the new file keeps the
+// replaced file's mode.
+func TestConfigAuditRotationPreservesMode(t *testing.T) {
+	// A restrictive umask makes the create alone yield 0600, so only the
+	// explicit chmod can give the new file the replaced file's mode.
+	oldUmask := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(oldUmask) })
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("seed audit log: %v", err)
+	}
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatalf("chmod audit log: %v", err)
+	}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	log, err := openAudit(path, time.Now, logger)
+	if err != nil {
+		t.Fatalf("open audit log: %v", err)
+	}
+	t.Cleanup(func() { _ = log.close() })
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 300, keep: 1} }
+
+	base := auditTestClock(t)
+	for i := 0; i < 4; i++ {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(i) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(i),
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat rotated audit.log: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o666 {
+		t.Errorf("rotated audit file mode = %04o, want 0666", got)
+	}
+}
+
+// TestConfigAuditRotationPreservesOwner checks that the new file keeps the
+// replaced file's owner and group. The seed belongs to another account, which
+// only root can do, so removing the chown leaves the new file owned by the
+// creating account and fails this test.
+func TestConfigAuditRotationPreservesOwner(t *testing.T) {
+	//rootreq:allow REQ-broker-config-118 a system Broker runs as root, so only root can give the seed another owner and observe that the new file keeps it
+	if os.Geteuid() != 0 {
+		t.Skip("giving the seed another owner needs root; run as root to check that the new file keeps the owner")
+	}
+	const uid, gid = 65534, 65534
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("seed audit log: %v", err)
+	}
+	if err := os.Chown(path, uid, gid); err != nil {
+		t.Fatalf("chown audit log: %v", err)
+	}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	log, err := openAudit(path, time.Now, logger)
+	if err != nil {
+		t.Fatalf("open audit log: %v", err)
+	}
+	t.Cleanup(func() { _ = log.close() })
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 300, keep: 1} }
+
+	base := auditTestClock(t)
+	for i := 0; i < 4; i++ {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(i) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(i),
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat rotated audit.log: %v", err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("the rotated file has no owner information")
+	}
+	if stat.Uid != uid || stat.Gid != gid {
+		t.Errorf("rotated file owner is %d:%d, want the replaced file's %d:%d", stat.Uid, stat.Gid, uid, gid)
+	}
+}
+
+// TestConfigAuditRotationOversizedRecord checks that a record larger than the
+// limit is written whole.
+func TestConfigAuditRotationOversizedRecord(t *testing.T) {
+	log, path, _ := newRotationTestLog(t)
+	const limit = int64(50)
+	log.limits = func() auditLimits { return auditLimits{maxBytes: limit, keep: 2} }
+
+	if err := log.append(Event{
+		Time:   auditTestClock(t),
+		Event:  EventLinkUp,
+		Detail: rotationDetail(0),
+	}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+
+	dir := filepath.Dir(path)
+	if got, want := auditDirectoryNames(t, dir), []string{"audit.log"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("oversized record left %v, want only %v", got, want)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read audit.log: %v", err)
+	}
+	if len(data) <= int(limit) {
+		t.Errorf("audit.log holds %d bytes, want the whole oversized record", len(data))
+	}
+	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	if len(lines) != 1 {
+		t.Fatalf("audit.log holds %d lines, want 1", len(lines))
+	}
+	event, err := decodeEvent(lines[0])
+	if err != nil {
+		t.Fatalf("decode the record: %v", err)
+	}
+	if event.Detail != rotationDetail(0) {
+		t.Errorf("record detail = %q, want the whole record", event.Detail)
+	}
+}
+
+// TestConfigAuditRotationFailureLogsOnceAMinute checks that a failed rotation
+// keeps writing to the held file and reports at most once a minute.
+func TestConfigAuditRotationFailureLogsOnceAMinute(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can rotate in a directory without write permission")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	clock := &auditTestClockControl{now: auditTestClock(t)}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	log, err := openAudit(path, clock.Now, logger)
+	if err != nil {
+		t.Fatalf("open audit log: %v", err)
+	}
+	t.Cleanup(func() { _ = log.close() })
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 300, keep: 1} }
+
+	base := auditTestClock(t)
+	write := func(i int) {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(i) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(i),
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	write(0)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("make the audit directory unwritable: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	write(1)
+	if got := strings.Count(logs.String(), "config_audit_rotate_failed"); got != 1 {
+		t.Fatalf("rotation failures logged %d times, want 1", got)
+	}
+	write(2)
+	if got := strings.Count(logs.String(), "config_audit_rotate_failed"); got != 1 {
+		t.Fatalf("rotation failures logged %d times within a minute, want 1", got)
+	}
+	records, err := log.read(time.Time{})
+	if err != nil {
+		t.Fatalf("read the held file: %v", err)
+	}
+	if len(records) != 3 {
+		t.Fatalf("the held file holds %d records, want 3", len(records))
+	}
+
+	clock.Advance(61 * time.Second)
+	write(3)
+	if got := strings.Count(logs.String(), "config_audit_rotate_failed"); got != 2 {
+		t.Fatalf("rotation failures logged %d times after a minute, want 2", got)
+	}
+}
+
+// TestConfigAuditRotationFailedCreateRetriesOnlyCreate checks that after a
+// failed create the next write creates the file without shifting the
+// generations again.
+func TestConfigAuditRotationFailedCreateRetriesOnlyCreate(t *testing.T) {
+	log, path, _ := newRotationTestLog(t)
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 300, keep: 3} }
+
+	base := auditTestClock(t)
+	next := 0
+	write := func() {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(next) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(next),
+		}); err != nil {
+			t.Fatalf("append %d: %v", next, err)
+		}
+		next++
+	}
+	dir := filepath.Dir(path)
+	for i := 0; i < 3; i++ {
+		write()
+	}
+
+	original := auditRotateOpenFile
+	failNext := true
+	auditRotateOpenFile = func(name string, mode os.FileMode) (*os.File, error) {
+		if failNext {
+			failNext = false
+			return nil, errors.New("injected create failure")
+		}
+		return original(name, mode)
+	}
+	t.Cleanup(func() { auditRotateOpenFile = original })
+
+	failed := false
+	for i := 0; i < 20; i++ {
+		write()
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			failed = true
+			break
+		}
+	}
+	if !failed {
+		t.Fatal("the injected create failure did not take effect")
+	}
+	gen1Before, err := os.ReadFile(filepath.Join(dir, "audit.log.1"))
+	if err != nil {
+		t.Fatalf("read audit.log.1 after the failed create: %v", err)
+	}
+	gen2Before, err := os.ReadFile(filepath.Join(dir, "audit.log.2"))
+	if err != nil {
+		t.Fatalf("read audit.log.2 after the failed create: %v", err)
+	}
+	gen3Before, err := os.ReadFile(filepath.Join(dir, "audit.log.3"))
+	if err != nil {
+		t.Fatalf("read audit.log.3 after the failed create: %v", err)
+	}
+
+	write()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the retried create made no audit.log: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "audit.log.4")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the retried create shifted the generations again: audit.log.4 exists")
+	}
+	for name, before := range map[string][]byte{
+		"audit.log.1": gen1Before,
+		"audit.log.2": gen2Before,
+		"audit.log.3": gen3Before,
+	} {
+		after, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read %s after the retry: %v", name, err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Errorf("the retried create changed %s", name)
+		}
+	}
+}
+
+// TestConfigAuditRotationRenameFailureDoesNotReshift checks that a failed
+// rename of the current file is retried without shifting the generations a
+// second time, so no generation is lost.
+func TestConfigAuditRotationRenameFailureDoesNotReshift(t *testing.T) {
+	log, path, _ := newRotationTestLog(t)
+	const limit = int64(400)
+	log.limits = func() auditLimits { return auditLimits{maxBytes: limit, keep: 3} }
+	dir := filepath.Dir(path)
+	base := auditTestClock(t)
+	next := 0
+	write := func() {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(next) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(next),
+		}); err != nil {
+			t.Fatalf("append %d: %v", next, err)
+		}
+		next++
+	}
+
+	for i := 0; i < 40; i++ {
+		write()
+		if _, err := os.Stat(filepath.Join(dir, "audit.log.2")); err == nil {
+			break
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "audit.log.2")); err != nil {
+		t.Fatalf("the setup did not fill audit.log.2: %v", err)
+	}
+
+	original := auditRenameFile
+	failCurrent := true
+	auditRenameFile = func(from, to string) error {
+		if failCurrent && from == path {
+			failCurrent = false
+			return errors.New("injected rename failure")
+		}
+		return original(from, to)
+	}
+	t.Cleanup(func() { auditRenameFile = original })
+
+	failed := false
+	for i := 0; i < 10 && !failed; i++ {
+		write()
+		if _, err := os.Stat(filepath.Join(dir, "audit.log.3")); err == nil {
+			if _, err := os.Stat(filepath.Join(dir, "audit.log.1")); errors.Is(err, os.ErrNotExist) {
+				failed = true
+			}
+		}
+	}
+	if !failed {
+		t.Fatal("the injected rename failure did not take effect")
+	}
+
+	gen2Before, err := os.ReadFile(filepath.Join(dir, "audit.log.2"))
+	if err != nil {
+		t.Fatalf("read audit.log.2 after the failed rename: %v", err)
+	}
+	gen3Before, err := os.ReadFile(filepath.Join(dir, "audit.log.3"))
+	if err != nil {
+		t.Fatalf("read audit.log.3 after the failed rename: %v", err)
+	}
+	currentBefore, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the held audit file after the failed rename: %v", err)
+	}
+
+	write()
+
+	if got, err := os.ReadFile(filepath.Join(dir, "audit.log.1")); err != nil {
+		t.Fatalf("read audit.log.1 after the retry: %v", err)
+	} else if !bytes.Equal(got, currentBefore) {
+		t.Error("audit.log.1 does not hold the file renamed on the retry")
+	}
+	for name, before := range map[string][]byte{"audit.log.2": gen2Before, "audit.log.3": gen3Before} {
+		after, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read %s after the retry: %v", name, err)
+		}
+		if !bytes.Equal(before, after) {
+			t.Errorf("the retry shifted or removed %s a second time", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "audit.log.4")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the retry shifted the generations a second time: audit.log.4 exists")
+	}
+
+	var details []string
+	for _, name := range []string{"audit.log.3", "audit.log.2", "audit.log.1", "audit.log"} {
+		for _, event := range auditFileRecords(t, filepath.Join(dir, name)) {
+			details = append(details, event.Detail)
+		}
+	}
+	if len(details) == 0 {
+		t.Fatal("the kept generations hold no record")
+	}
+	last := rotationDetailIndex(t, details[len(details)-1])
+	for i, detail := range details {
+		want := last - (len(details) - 1 - i)
+		if got := rotationDetailIndex(t, detail); got != want {
+			t.Fatalf("record %d is %d, want the contiguous sequence ending at %d", i, got, last)
+		}
+	}
+}
+
+// TestConfigAuditRotationShiftFailureResumesAtTheFailedStep checks that a
+// shift that fails after moving the higher generations resumes at the failed
+// one instead of moving the recreated name a second time and overwriting the
+// generation that should have become the highest.
+func TestConfigAuditRotationShiftFailureResumesAtTheFailedStep(t *testing.T) {
+	log, path, _ := newRotationTestLog(t)
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 400, keep: 5} }
+	dir := filepath.Dir(path)
+	base := auditTestClock(t)
+	next := 0
+	write := func() {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(next) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(next),
+		}); err != nil {
+			t.Fatalf("append %d: %v", next, err)
+		}
+		next++
+	}
+
+	for i := 0; i < 100; i++ {
+		write()
+		if _, err := os.Stat(filepath.Join(dir, "audit.log.4")); err == nil {
+			break
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "audit.log.4")); err != nil {
+		t.Fatalf("the setup did not fill audit.log.4: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "audit.log.5")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the setup already has audit.log.5")
+	}
+
+	before := map[string][]byte{}
+	for _, name := range []string{"audit.log", "audit.log.1", "audit.log.2", "audit.log.3", "audit.log.4"} {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		before[name] = data
+	}
+
+	original := auditRenameFile
+	fired := false
+	auditRenameFile = func(from, to string) error {
+		if !fired && from == filepath.Join(dir, "audit.log.1") {
+			fired = true
+			return errors.New("injected shift failure")
+		}
+		return original(from, to)
+	}
+	t.Cleanup(func() { auditRenameFile = original })
+
+	for i := 0; i < 100 && !fired; i++ {
+		write()
+	}
+	if !fired {
+		t.Fatal("the injected shift failure did not take effect")
+	}
+
+	currentAfterFailure, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the held audit file after the failed shift: %v", err)
+	}
+
+	write()
+
+	for name, want := range map[string][]byte{
+		"audit.log.1": currentAfterFailure,
+		"audit.log.2": before["audit.log.1"],
+		"audit.log.3": before["audit.log.2"],
+		"audit.log.4": before["audit.log.3"],
+		"audit.log.5": before["audit.log.4"],
+	} {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read %s after the retry: %v", name, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Errorf("%s after the retry does not hold the expected generation", name)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "audit.log.6")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the retry shifted the generations a second time: audit.log.6 exists")
+	}
+}
+
+// TestConfigAuditAppendWhileRotationLosesNoLine checks that records the
+// one-shot helper appends while the writer rotates are all kept across the
+// generations.
+func TestConfigAuditAppendWhileRotationLosesNoLine(t *testing.T) {
+	log, path, _ := newRotationTestLog(t)
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 400, keep: 20} }
+	base := auditTestClock(t)
+	const writerRecords = 30
+	const appendedRecords = 10
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < writerRecords; i++ {
+			if err := log.append(Event{
+				Time:   base.Add(time.Duration(i) * time.Second),
+				Event:  EventLinkUp,
+				Detail: rotationDetail(i),
+			}); err != nil {
+				t.Errorf("append %d: %v", i, err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < appendedRecords; i++ {
+			if err := AppendAudit(path, Event{
+				Time:   base.Add(time.Duration(i) * time.Second),
+				Event:  EventUpdateFailed,
+				Detail: rotationDetail(100 + i),
+			}); err != nil {
+				t.Errorf("AppendAudit %d: %v", i, err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+
+	dir := filepath.Dir(path)
+	seen := make(map[string]int)
+	for _, name := range auditDirectoryNames(t, dir) {
+		if name != "audit.log" && !strings.HasPrefix(name, "audit.log.") {
+			continue
+		}
+		for _, event := range auditFileRecords(t, filepath.Join(dir, name)) {
+			seen[event.Detail]++
+		}
+	}
+	for i := 0; i < writerRecords; i++ {
+		if got := seen[rotationDetail(i)]; got != 1 {
+			t.Errorf("writer record %d appears %d times across the generations, want 1", i, got)
+		}
+	}
+	for i := 0; i < appendedRecords; i++ {
+		if got := seen[rotationDetail(100+i)]; got != 1 {
+			t.Errorf("AppendAudit record %d appears %d times across the generations, want 1", i, got)
+		}
+	}
+}
+
+// TestConfigAuditWindowFlushedAfterRotationLandsInNewFile checks that a merge
+// window flushed after a rotation is written to the file rotation continues in.
+func TestConfigAuditWindowFlushedAfterRotationLandsInNewFile(t *testing.T) {
+	base := auditTestClock(t)
+	path := filepath.Join(t.TempDir(), "audit.log")
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	log, err := openAudit(path, func() time.Time { return base }, logger)
+	if err != nil {
+		t.Fatalf("open audit log: %v", err)
+	}
+	t.Cleanup(func() { _ = log.close() })
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 400, keep: 2} }
+	if err := log.append(Event{
+		Time:     base,
+		Event:    EventConnectionRejected,
+		MergeKey: "source:203.0.113.7/32",
+		Detail:   "not a peer",
+	}); err != nil {
+		t.Fatalf("open the merge window: %v", err)
+	}
+
+	dir := filepath.Dir(path)
+	rotated := false
+	for i := 1; i <= 20 && !rotated; i++ {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(i) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(i),
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "audit.log.1")); err == nil {
+			rotated = true
+		}
+	}
+	if !rotated {
+		t.Fatal("no rotation happened")
+	}
+
+	log.flush()
+
+	found := false
+	for _, event := range auditFileRecords(t, path) {
+		if event.Event == EventConnectionRejected {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("the flushed merge window is not in the file rotation continues in")
+	}
+	for _, event := range auditFileRecords(t, filepath.Join(dir, "audit.log.1")) {
+		if event.Event == EventConnectionRejected {
+			t.Error("the flushed merge window landed in the rotated file")
+		}
+	}
+}
+
+// TestEmbeddedAuditRotatesPersistenceLog checks that an embedded Broker with a
+// persistence directory rotates P/audit.log with the same keys.
+func TestEmbeddedAuditRotatesPersistenceLog(t *testing.T) {
+	scaleAuditSizeToKiB(t)
+	p := t.TempDir()
+	rec := &recordHandler{}
+	c := newEmbeddedTestCore(t, slog.New(rec))
+	if err := c.loadEmbedded(EmbeddedOptions{PersistDir: p, Logger: slog.New(rec)}); err != nil {
+		t.Fatalf("loadEmbedded() error = %v", err)
+	}
+	c.mu.Lock()
+	_, maxErr := c.setLocked(Actor{}, "log.audit_max_mib", intValue(1))
+	_, keepErr := c.setLocked(Actor{}, "log.audit_keep", intValue(2))
+	c.mu.Unlock()
+	if maxErr != nil || keepErr != nil {
+		t.Fatalf("set the audit keys: %v, %v", maxErr, keepErr)
+	}
+
+	base := auditTestClock(t)
+	for i := 0; i < 300; i++ {
+		c.auditAppend(Event{
+			Time:   base.Add(time.Duration(i) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(i),
+		})
+	}
+
+	var names []string
+	for _, name := range auditDirectoryNames(t, p) {
+		if name == "audit.log" || strings.HasPrefix(name, "audit.log.") {
+			names = append(names, name)
+		}
+	}
+	want := []string{"audit.log", "audit.log.1", "audit.log.2"}
+	if !reflect.DeepEqual(names, want) {
+		t.Fatalf("the persistence directory holds %v, want %v", names, want)
+	}
+	for _, name := range names {
+		if info, err := os.Stat(filepath.Join(p, name)); err != nil {
+			t.Fatalf("stat %s: %v", name, err)
+		} else if info.Size() > 1<<10 {
+			t.Errorf("%s is %d bytes, past the 1 KiB limit", name, info.Size())
+		}
+		for _, event := range auditFileRecords(t, filepath.Join(p, name)) {
+			if event.Detail == "" {
+				t.Errorf("%s holds an empty record", name)
+			}
+		}
+	}
+}
+
+// TestAppendAuditDoesNotRotate checks that the one-shot helper never rotates,
+// even when the file is already past the default limit.
+func TestAppendAuditDoesNotRotate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+		t.Fatalf("seed audit log: %v", err)
+	}
+	if err := os.Truncate(path, (10<<20)+1); err != nil {
+		t.Fatalf("grow the audit log: %v", err)
+	}
+	if err := AppendAudit(path, Event{Event: EventUpdateFailed, Detail: "reload failed"}); err != nil {
+		t.Fatalf("AppendAudit: %v", err)
+	}
+	if got, want := auditDirectoryNames(t, dir), []string{"audit.log"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("AppendAudit left %v, want only %v", got, want)
 	}
 }

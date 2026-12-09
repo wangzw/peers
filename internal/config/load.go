@@ -52,6 +52,7 @@ func (c *core) load(mode Mode, listenOverride string) error {
 	if err != nil {
 		return c.dataUnavailable(paths, err)
 	}
+	audit.limits = c.auditLimitValues
 	c.audit = audit
 	if c.notify == nil {
 		c.notify = newNotifier(c.logger)
@@ -149,6 +150,7 @@ func (c *core) adoptValues(doc *configDocument, listenOverride string) error {
 			account:  c.accountString(),
 		})
 	}
+	c.publishAuditLimitsLocked()
 	return nil
 }
 

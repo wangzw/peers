@@ -3,7 +3,10 @@ package config
 import (
 	"errors"
 	"os"
+	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/wangzw/peers/internal/accountdb"
 )
@@ -139,4 +142,126 @@ func covSwapLookupAccount(t *testing.T, fn func(uint32) (accountdb.User, error))
 	old := lookupAccount
 	lookupAccount = fn
 	t.Cleanup(func() { lookupAccount = old })
+}
+
+// TestAuditLimitValuesApplyTheSizeUnit checks that the rotation size is the
+// key value times the size unit.
+func TestAuditLimitValuesApplyTheSizeUnit(t *testing.T) {
+	scaleAuditSizeToKiB(t)
+	c := newCore()
+	c.auditMaxMiB.Store(1)
+	c.auditKeep.Store(3)
+
+	if got, want := c.auditLimitValues(), (auditLimits{maxBytes: 1 << 10, keep: 3}); got != want {
+		t.Errorf("auditLimitValues() = %+v, want %+v", got, want)
+	}
+}
+
+// writeAuditRecords appends n records through the core's audit path.
+func writeAuditRecords(c *core, base time.Time, from, n int) {
+	for i := 0; i < n; i++ {
+		c.auditAppend(Event{
+			Time:   base.Add(time.Duration(from+i) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(from + i),
+		})
+	}
+}
+
+// TestAuditLimitKeysApplyAtTheNextWrite checks that a limit key changed
+// through Set or adopted from the file applies to the next write, without a
+// restart.
+func TestAuditLimitKeysApplyAtTheNextWrite(t *testing.T) {
+	scaleAuditSizeToKiB(t)
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	const config = "log:\n  audit_max_mib: 4\n  audit_keep: 1\n"
+
+	newCore := func(t *testing.T) (*core, string) {
+		t.Helper()
+		home := t.TempDir()
+		writeLoadTestConfig(t, home, config)
+		c := newLoadTestCore(t, home, oneRoute(t, "192.0.2.20"))
+		if err := c.load(ModeUser, ""); err != nil {
+			t.Fatalf("load() error = %v", err)
+		}
+		return c, filepath.Dir(c.paths.AuditLog)
+	}
+
+	t.Run("set", func(t *testing.T) {
+		c, dir := newCore(t)
+		writeAuditRecords(c, base, 0, 300)
+		if _, err := os.Stat(filepath.Join(dir, "audit.log.1")); err != nil {
+			t.Fatalf("the loaded keys did not rotate: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "audit.log.2")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("keep 1 left audit.log.2")
+		}
+
+		c.mu.Lock()
+		_, err := c.setLocked(Actor{}, "log.audit_keep", intValue(3))
+		c.mu.Unlock()
+		if err != nil {
+			t.Fatalf("setLocked(log.audit_keep) error = %v", err)
+		}
+
+		writeAuditRecords(c, base, 300, 600)
+		if _, err := os.Stat(filepath.Join(dir, "audit.log.3")); err != nil {
+			t.Errorf("the keep change made through Set did not apply at the next write: %v", err)
+		}
+	})
+
+	t.Run("reload", func(t *testing.T) {
+		c, dir := newCore(t)
+		writeAuditRecords(c, base, 0, 300)
+		if _, err := os.Stat(filepath.Join(dir, "audit.log.1")); err != nil {
+			t.Fatalf("the loaded keys did not rotate: %v", err)
+		}
+
+		writeLoadTestConfig(t, filepath.Dir(filepath.Dir(c.paths.AuditLog)), "log:\n  audit_max_mib: 4\n  audit_keep: 3\n")
+		c.reloadFromDisk()
+
+		writeAuditRecords(c, base, 300, 600)
+		if _, err := os.Stat(filepath.Join(dir, "audit.log.3")); err != nil {
+			t.Errorf("the keep change adopted from the file did not apply at the next write: %v", err)
+		}
+	})
+}
+
+// TestAuditLimitKeyChangeWhileWriting checks that changing a limit key while
+// the audit log is written deadlocks nothing; the writer reads the values
+// without core.mu.
+func TestAuditLimitKeyChangeWhileWriting(t *testing.T) {
+	scaleAuditSizeToKiB(t)
+	home := t.TempDir()
+	c := newLoadTestCore(t, home, oneRoute(t, "192.0.2.20"))
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	c.mu.Lock()
+	_, err := c.setLocked(Actor{}, "log.audit_max_mib", intValue(1))
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatalf("setLocked(log.audit_max_mib) error = %v", err)
+	}
+
+	base := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		writeAuditRecords(c, base, 0, 400)
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 100; i++ {
+			c.mu.Lock()
+			_, err := c.setLocked(Actor{Agent: "test"}, "log.audit_keep", intValue(int64(1+i%3)))
+			c.mu.Unlock()
+			if err != nil {
+				t.Errorf("setLocked(log.audit_keep) error = %v", err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
 }

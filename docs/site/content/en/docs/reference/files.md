@@ -17,6 +17,7 @@ The Broker keeps its configuration, identity, peer table, directory and audit lo
 | `~/.peers/directory.json` | Broker cards and public-topic declarations this Broker knows. |
 | `~/.peers/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held, mode `0600`. |
 | `~/.peers/audit.log` | Audit log, mode `0600`. |
+| `~/.peers/audit.log.1` … `~/.peers/audit.log.<log.audit_keep>` | Rotated audit generations, mode `0600`; the audit log rotates before a record would push it past [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) MiB, and the newest [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) generations are kept. |
 | `/tmp/peers-<uid>/broker.sock` | Local socket, mode `0600`. |
 | `/tmp/peers-<uid>/broker.lock` | Account lock that allows one Broker per account. |
 | `/tmp/peers-<uid>/update.lock` | The update lock, held while `peers update` updates this account's user level. |
@@ -39,6 +40,7 @@ Every minute, the Broker sets the account lock, the runtime directory and the lo
 | `/var/lib/peers/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held, mode `0600`. |
 | `/var/lib/peers/admin-group` | The name of the admin group this installation created, if it created one, mode `0600`. |
 | `/var/log/peers/audit.log` | Audit log, mode `0600`. |
+| `/var/log/peers/audit.log.1` … `/var/log/peers/audit.log.<log.audit_keep>` | Rotated audit generations, mode `0600`, by the same [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) and [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) rule. |
 | `/run/peers/broker.sock` | Local socket, on Linux. |
 | `/var/run/peers/broker.sock` | Local socket, on macOS. |
 | `/run/peers/broker.lock` or `/var/run/peers/broker.lock` | Account lock, in the same directory as the socket. |
@@ -61,6 +63,7 @@ With persistence directory `P`, an absolute path, it keeps the files a user Brok
 | `P/directory.json` | Broker cards and public-topic declarations this Broker knows. |
 | `P/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held. |
 | `P/audit.log` | Audit log. |
+| `P/audit.log.1` … `P/audit.log.<log.audit_keep>` | Rotated audit generations, by the same [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) and [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) rule. |
 | `P/lock` | The lock that lets one embedded Broker use the directory at a time. |
 
 ## Chat sessions
