@@ -71,8 +71,11 @@ func RunStatus(ctx context.Context, sel Selector, w io.Writer) error {
 
 // RunAudit streams the audit log from the selected Broker to w, one line per
 // event as it arrives. limit is passed to the server, where zero means no
-// limit. Events written before a stream error stay in w.
-func RunAudit(ctx context.Context, sel Selector, limit uint32, w io.Writer) error {
+// limit. Events written before a stream error stay in w. With asJSON it writes
+// one streamed JSON document instead, in constant memory: nothing before the
+// first event or a clean end, then every event as it arrives, and the closing
+// brackets and newline only at a clean end.
+func RunAudit(ctx context.Context, sel Selector, limit uint32, w io.Writer, asJSON bool) error {
 	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
@@ -82,6 +85,9 @@ func RunAudit(ctx context.Context, sel Selector, limit uint32, w io.Writer) erro
 	stream, err := client.Audit(ctx, &localpb.AuditRequest{Limit: limit})
 	if err != nil {
 		return describedError(err)
+	}
+	if asJSON {
+		return runAuditJSON(stream, w)
 	}
 	for {
 		ev, err := stream.Recv()
@@ -100,7 +106,7 @@ func RunAudit(ctx context.Context, sel Selector, limit uint32, w io.Writer) erro
 // RunConfigGet connects to the selected Broker and writes the requested
 // configuration entries to w. An empty key asks for every entry. With asJSON it
 // writes one JSON document of the entries sorted by key.
-func RunConfigGet(ctx context.Context, sel Selector, key string, asJSON bool, w io.Writer) error {
+func RunConfigGet(ctx context.Context, sel Selector, key string, w io.Writer, asJSON bool) error {
 	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err

@@ -88,7 +88,7 @@ type deps struct {
 	runMCP        func(ctx context.Context, o mcpRunOptions) error
 
 	runStatus        func(ctx context.Context, stdout io.Writer) error
-	runAudit         func(ctx context.Context, stdout io.Writer, limit uint32) error
+	runAudit         func(ctx context.Context, stdout io.Writer, limit uint32, asJSON bool) error
 	runSetOnline     func(ctx context.Context, online bool, stdout io.Writer) error
 	serviceInstalled func(level service.Level) (bool, error)
 

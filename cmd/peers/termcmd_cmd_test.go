@@ -249,6 +249,7 @@ type termcmdStub struct {
 	auditCalls int
 	auditOut   io.Writer
 	auditLimit uint32
+	auditJSON  bool
 	auditErr   error
 
 	configGetCalls      []configGetCall
@@ -294,10 +295,11 @@ func (s *termcmdStub) deps() deps {
 			}
 			return s.installed[level], nil
 		},
-		runAudit: func(_ context.Context, stdout io.Writer, limit uint32) error {
+		runAudit: func(_ context.Context, stdout io.Writer, limit uint32, asJSON bool) error {
 			s.auditCalls++
 			s.auditOut = stdout
 			s.auditLimit = limit
+			s.auditJSON = asJSON
 			return s.auditErr
 		},
 		runConfigGet: func(_ context.Context, key string, stdout io.Writer, asJSON bool) error {
@@ -648,6 +650,7 @@ func TestAuditLimitRange(t *testing.T) {
 		{"above uint32", []string{"--limit", "4294967296"}, "peers service audit: "},
 		{"negative", []string{"--limit", "-1"}, "peers service audit: "},
 		{"not a number", []string{"--limit", "x"}, "peers service audit: "},
+		{"json with not a number", []string{"--json", "--limit", "x"}, "peers service audit: "},
 		{"single dash", []string{"-limit", "7"}, ""},
 	}
 	for _, tc := range cases {
@@ -668,6 +671,59 @@ func TestAuditLimitRange(t *testing.T) {
 				t.Fatal("stderr is empty, want the reason")
 			}
 		})
+	}
+}
+
+// TestAuditJSONFlag checks that --json reaches the runner beside --limit and
+// that the flag carries the shared help text.
+func TestAuditJSONFlag(t *testing.T) {
+	stub := &termcmdStub{}
+	a, stdout, stderr := newTermcmdApp(stub)
+
+	if got := runService(a, "audit", "--json", "--limit", "2"); got != exitOK {
+		t.Fatalf("service audit returned %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	}
+	if stub.auditCalls != 1 {
+		t.Fatalf("runAudit called %d times, want 1", stub.auditCalls)
+	}
+	if !stub.auditJSON {
+		t.Error("runAudit got asJSON = false, want true")
+	}
+	if stub.auditLimit != 2 {
+		t.Errorf("runAudit got limit %d, want 2", stub.auditLimit)
+	}
+	if stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
+	}
+
+	root := a.newRootCommand()
+	cmd, _, err := root.Find([]string{"service", "audit"})
+	if err != nil {
+		t.Fatalf("find service audit: %v", err)
+	}
+	flag := cmd.Flags().Lookup("json")
+	if flag == nil {
+		t.Fatal("service audit has no --json flag")
+	}
+	if flag.Usage != jsonFlagHelp {
+		t.Errorf("service audit --json help = %q, want %q", flag.Usage, jsonFlagHelp)
+	}
+}
+
+// TestAuditJSONErrorExitsOne checks that an audit failure with --json writes
+// nothing on standard output and exits 1 with the usual standard error line.
+func TestAuditJSONErrorExitsOne(t *testing.T) {
+	stub := &termcmdStub{auditErr: errors.New("permission_denied: x")}
+	a, stdout, stderr := newTermcmdApp(stub)
+
+	if got := runService(a, "audit", "--json"); got != exitFailure {
+		t.Fatalf("service audit returned %d, want %d", got, exitFailure)
+	}
+	if want := "peers service audit: permission_denied: x\n"; stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
 }
 

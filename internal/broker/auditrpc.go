@@ -22,7 +22,10 @@ func (b *Broker) Audit(req *localpb.AuditRequest, stream grpc.ServerStreamingSer
 	if err != nil {
 		return toStatus(Errorf(localpb.ErrorCode_ERROR_CODE_INTERNAL, "reading the audit log failed: %v", err))
 	}
-	for _, e := range events {
+	for i, e := range events {
+		if err := auditFailureAfter(i); err != nil {
+			return err
+		}
 		if err := stream.Send(toAuditEvent(e)); err != nil {
 			return err
 		}

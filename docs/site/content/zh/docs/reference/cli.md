@@ -585,6 +585,24 @@ peers service audit [flags]
 命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。
 
 - `--limit <n>` 最多读取 `n` 条，取最新的那些，仍按从旧到新打印。`0` 表示全部，也是默认值。上限为 `4294967295`；不是数字或超过上限的值属于用法错误。
+- `--json` 把日志打印成一个 JSON 文档，不再逐行打印：`{"format":1,"events":[...]}`，`format` 在最前，事件按从旧到新排列。每个事件有 `time`（RFC 3339 UTC）、`event`（与文本输出同名），以及 `actor`、`account`、`peer`（`alias` 与 `fingerprint`）、`key`、`old_value`、`new_value`、`count`、`detail` 中非空的成员。`old_value` 与 `new_value` 是不带键的类型化配置值，写成 `{"type":...,"value":...}`，密钥项写成 `{"type":"secret","set":true|false}`。`--limit` 的用法与不加 `--json` 时相同。文档随事件到达流式写出，不保留事件列表。例如：
+
+```json
+{"format":1,"events":[{"time":"2026-11-18T10:00:00Z","event":"config_set","actor":"root","account":"wangzw","key":"broker.alias","old_value":{"type":"string","value":"hostA"},"new_value":{"type":"string","value":"hostB"}}]}
+```
+
+| 成员 | 类型 | 何时出现 | 含义 |
+|---|---|---|---|
+| `format` | 整数 | 总是 | 文档格式，`1` |
+| `events` | 数组 | 总是 | 事件，从旧到新；日志为空时是空数组 |
+| `events[].time` | 字符串 | 总是 | 事件时间，RFC 3339 UTC |
+| `events[].event` | 字符串 | 总是 | 事件名，与文本输出相同 |
+| `events[].actor`、`events[].account`、`events[].key`、`events[].detail` | 字符串 | 非空时 | 与文本输出相同的字段 |
+| `events[].peer` | 对象 | 知道别名或指纹时 | `alias` 与 `fingerprint`，各自为空时略去 |
+| `events[].old_value`、`events[].new_value` | 对象 | 事件带该值时 | 不带键的类型化配置值；密钥项只带 `set` |
+| `events[].count` | 整数 | 非零时 | 该事件合并了多少条记录 |
+
+在第一个事件之前或空流结束时什么都不写，所以第一个事件之前失败时标准输出为空。事件之后失败会留下一个解析不了的残缺文档，然后照旧写标准错误并以退出码 1 结束。不加 `--json` 时，文本输出、标准错误与退出码都不变。
 
 被拒绝的连接在写入前会合并。同一来源被拒绝的连接，每十分钟最多写一条，一条代表多次时带 `count` 字段；来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。Broker 同时最多保留 256 个这样的合并窗口，与频繁失败的配对尝试共用；超出这个数量的来源被拒绝时并入一条记录，`detail` 为 `other sources`，`count` 表示合并的次数。两类配对失败按同样的方式合并，按来源与原因分别成组：同一来源因请求过于频繁被拒以及同一来源因链路协议版本不兼容被拒，各自单独成一条，都在十分钟内合并，每个打开的窗口都占用上面这 256 个名额。密钥无效、密钥过期、验证失败则每条失败单独写一条记录。被拒绝的对外地址列表按对端合并，无效的 Broker 名片按发布方合并，都在自第一个事件起的十分钟内合并，每个打开的窗口都占用上面这 256 个名额。某一类窗口用满后，更多来源并入该类自己的一条记录，`detail` 为 `other sources`。
 

@@ -585,6 +585,24 @@ Each line holds the event time as RFC 3339 in UTC, the event name, then the non-
 The command talks to the Broker the account selector chooses, with no option to select a level: this account's running user Broker first, then the system Broker this account may use.
 
 - `--limit <n>` reads at most `n` events, the newest ones, still printed oldest first. `0` means every event and is the default. The maximum is `4294967295`; a value that is not a number or exceeds the maximum is a usage error.
+- `--json` prints the log as one JSON document instead of the lines: `{"format":1,"events":[...]}`, `format` first and the events oldest first. Each event has a `time` (RFC 3339 in UTC), an `event` with the same name the text output uses, and only the non-empty members among `actor`, `account`, `peer` (`alias` and `fingerprint`), `key`, `old_value`, `new_value`, `count` and `detail`. `old_value` and `new_value` are typed configuration values without a key, `{"type":...,"value":...}`, or `{"type":"secret","set":true|false}` for a secret. `--limit` applies as without `--json`. The document is streamed as the events arrive and holds no event list. For example:
+
+```json
+{"format":1,"events":[{"time":"2026-11-18T10:00:00Z","event":"config_set","actor":"root","account":"wangzw","key":"broker.alias","old_value":{"type":"string","value":"hostA"},"new_value":{"type":"string","value":"hostB"}}]}
+```
+
+| Member | Type | When present | Meaning |
+|---|---|---|---|
+| `format` | integer | always | the document format, `1` |
+| `events` | array | always | the events, oldest first; empty when the log is empty |
+| `events[].time` | string | always | the event time, RFC 3339 in UTC |
+| `events[].event` | string | always | the event name, as in the text output |
+| `events[].actor`, `events[].account`, `events[].key`, `events[].detail` | string | when non-empty | the same fields as the text output |
+| `events[].peer` | object | when the alias or fingerprint is known | `alias` and `fingerprint`, each left out when empty |
+| `events[].old_value`, `events[].new_value` | object | when the event has one | a typed configuration value without a key; a secret carries only `set` |
+| `events[].count` | integer | when non-zero | how many records the event merges |
+
+Nothing is written before the first event or the end of an empty stream, so a failure before the first event leaves standard output empty. A failure after events leaves a truncated document that does not parse, then the usual standard error line and exit code 1. Without `--json` the text output, the standard error and the exit codes are unchanged.
 
 Rejected connections are merged before they are written. Rejected connections from one source, where a source is one IPv4 address or one IPv6 /64, are written at most once every ten minutes, and the record carries a `count` when it stands for more than one rejection. The Broker keeps at most 256 such merge windows open at a time, shared with repeated pairing failures; rejections from sources beyond that are folded into a single record whose `detail` is `other sources`, and `count` says how many were merged. Repeated pairing failures of two kinds merge the same way, keyed by source and by reason: a source refused for too many requests and the same source refused for an incompatible link protocol version each get their own record, merged within ten minutes, and each open window counts against the same 256-window limit. Failures for an invalid or expired key or a failed verification are written one record per failure. Refused advertised address lists merge per peer and invalid broker cards per publisher, each within ten minutes from its first event, and each open window counts against the same 256-window limit. A kind whose windows are full folds further sources into its own record whose `detail` is `other sources`.
 

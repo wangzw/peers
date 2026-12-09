@@ -18,6 +18,7 @@ type stubStatusCall struct {
 type stubAuditCall struct {
 	stdout io.Writer
 	limit  uint32
+	asJSON bool
 }
 
 type stubDeps struct {
@@ -29,7 +30,7 @@ type stubDeps struct {
 	startEmbedded     func(ctx context.Context, o broker.EmbeddedOptions) mcpEmbeddedBroker
 	runMCP            func(ctx context.Context, o mcpRunOptions) error
 	runStatus         func(ctx context.Context, stdout io.Writer) error
-	runAudit          func(ctx context.Context, stdout io.Writer, limit uint32) error
+	runAudit          func(ctx context.Context, stdout io.Writer, limit uint32, asJSON bool) error
 	serviceInstalled  func(level service.Level) (bool, error)
 
 	updateAPIBase func() string
@@ -129,10 +130,10 @@ func (s *stubDeps) deps() deps {
 			}
 			return s.statusErr
 		},
-		runAudit: func(ctx context.Context, stdout io.Writer, limit uint32) error {
-			s.auditCalls = append(s.auditCalls, stubAuditCall{stdout: stdout, limit: limit})
+		runAudit: func(ctx context.Context, stdout io.Writer, limit uint32, asJSON bool) error {
+			s.auditCalls = append(s.auditCalls, stubAuditCall{stdout: stdout, limit: limit, asJSON: asJSON})
 			if s.runAudit != nil {
-				return s.runAudit(ctx, stdout, limit)
+				return s.runAudit(ctx, stdout, limit, asJSON)
 			}
 			return s.auditErr
 		},

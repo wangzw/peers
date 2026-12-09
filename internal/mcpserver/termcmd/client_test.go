@@ -414,7 +414,7 @@ func TestRunAuditStreamsWithLimit(t *testing.T) {
 			})
 
 			var got bytes.Buffer
-			if err := RunAudit(t.Context(), fixedSelector(path), tt.limit, &got); err != nil {
+			if err := RunAudit(t.Context(), fixedSelector(path), tt.limit, &got, false); err != nil {
 				t.Fatalf("RunAudit: %v", err)
 			}
 
@@ -451,7 +451,7 @@ func TestRunAuditPermissionDenied(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err := RunAudit(t.Context(), fixedSelector(path), 0, &got)
+	err := RunAudit(t.Context(), fixedSelector(path), 0, &got, false)
 	if err == nil {
 		t.Fatal("RunAudit returned nil, want an error")
 	}
@@ -480,7 +480,7 @@ func TestRunAuditErrorAfterEvents(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err := RunAudit(t.Context(), fixedSelector(path), 0, &got)
+	err := RunAudit(t.Context(), fixedSelector(path), 0, &got, false)
 	if err == nil {
 		t.Fatal("RunAudit returned nil, want an error")
 	}
@@ -527,7 +527,7 @@ func TestRunConfigGetAll(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "", false, &got); err != nil {
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got, false); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 
@@ -560,7 +560,7 @@ func TestRunConfigGetOneKey(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "broker.alias", false, &got); err != nil {
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "broker.alias", &got, false); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 	if want := "broker.alias = hostA\n"; got.String() != want {
@@ -581,7 +581,7 @@ func TestRunConfigGetEmpty(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "", false, &got); err != nil {
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got, false); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 	if got.Len() != 0 {
@@ -604,7 +604,7 @@ func TestRunConfigGetJSON(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "", true, &got); err != nil {
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got, true); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 	want := `{"format":1,"entries":[` +
@@ -630,7 +630,7 @@ func TestRunConfigGetJSONOneKey(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "broker.alias", true, &got); err != nil {
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "broker.alias", &got, true); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 	want := `{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"}]}` + "\n"
@@ -653,7 +653,7 @@ func TestRunConfigGetJSONEmptyReply(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "", true, &got); err != nil {
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got, true); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 	if want := `{"format":1,"entries":[]}` + "\n"; got.String() != want {
@@ -675,7 +675,7 @@ func TestRunConfigGetJSONErrorWritesNothing(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err := RunConfigGet(t.Context(), fixedSelector(path), "unknown.key", true, &got)
+	err := RunConfigGet(t.Context(), fixedSelector(path), "unknown.key", &got, true)
 	if err == nil {
 		t.Fatal("RunConfigGet returned nil, want an error")
 	}
@@ -2007,7 +2007,7 @@ func TestRunAuditCancel(t *testing.T) {
 
 	var got bytes.Buffer
 	done := make(chan error, 1)
-	go func() { done <- RunAudit(ctx, fixedSelector(path), 0, &got) }()
+	go func() { done <- RunAudit(ctx, fixedSelector(path), 0, &got, false) }()
 
 	select {
 	case <-sent:
@@ -2063,7 +2063,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 				}}
 			},
 			run: func(ctx context.Context, sel Selector, w io.Writer) error {
-				return RunConfigGet(ctx, sel, "directory.max_records", false, w)
+				return RunConfigGet(ctx, sel, "directory.max_records", w, false)
 			},
 		},
 		{
@@ -2200,8 +2200,8 @@ func TestRunCommandsSelectorError(t *testing.T) {
 		run  func(w *bytes.Buffer) error
 	}{
 		{"RunStatus", func(w *bytes.Buffer) error { return RunStatus(t.Context(), sel, w) }},
-		{"RunAudit", func(w *bytes.Buffer) error { return RunAudit(t.Context(), sel, 0, w) }},
-		{"RunConfigGet", func(w *bytes.Buffer) error { return RunConfigGet(t.Context(), sel, "k", false, w) }},
+		{"RunAudit", func(w *bytes.Buffer) error { return RunAudit(t.Context(), sel, 0, w, false) }},
+		{"RunConfigGet", func(w *bytes.Buffer) error { return RunConfigGet(t.Context(), sel, "k", w, false) }},
 		{"RunConfigSet", func(w *bytes.Buffer) error { return RunConfigSet(t.Context(), sel, "k", "v", w) }},
 		{"RunSetOnline", func(w *bytes.Buffer) error { return RunSetOnline(t.Context(), sel, true, w) }},
 		{"RunPairingKeyCreate", func(w *bytes.Buffer) error { return RunPairingKeyCreate(t.Context(), sel, 0, w, false) }},
@@ -2243,7 +2243,7 @@ func TestRunStatusReturnsWriteError(t *testing.T) {
 func TestRunAuditReturnsStreamStartError(t *testing.T) {
 	client := &stubLocalClient{auditErr: status.Error(codes.Unavailable, "audit unavailable")}
 	var out bytes.Buffer
-	err := RunAudit(t.Context(), stubSelector(t, client), 0, &out)
+	err := RunAudit(t.Context(), stubSelector(t, client), 0, &out, false)
 	if err == nil || !strings.Contains(err.Error(), "audit unavailable") {
 		t.Fatalf("RunAudit error = %v, want the Broker's message", err)
 	}
@@ -2261,7 +2261,7 @@ func TestRunAuditReturnsWriteError(t *testing.T) {
 			return stream.Send(event)
 		},
 	})
-	err := RunAudit(t.Context(), fixedSelector(path), 0, &failWriter{allow: 0})
+	err := RunAudit(t.Context(), fixedSelector(path), 0, &failWriter{allow: 0}, false)
 	if !errors.Is(err, errWriter) {
 		t.Fatalf("RunAudit error = %v, want %v", err, errWriter)
 	}

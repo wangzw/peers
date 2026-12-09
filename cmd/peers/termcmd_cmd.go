@@ -105,6 +105,7 @@ func (a *app) reportBrokerServices() error {
 
 func (a *app) serviceAuditCommand() *cobra.Command {
 	var limitText string
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "audit",
 		Short: "Read the audit log from the selected Broker",
@@ -114,9 +115,10 @@ func (a *app) serviceAuditCommand() *cobra.Command {
 			if err != nil {
 				return usageError(err)
 			}
-			return a.deps.runAudit(cmd.Context(), a.stdout, uint32(limit))
+			return a.deps.runAudit(cmd.Context(), a.stdout, uint32(limit), asJSON)
 		},
 	}
 	cmd.Flags().StringVar(&limitText, "limit", "0", "maximum number of events to read; 0 means all")
+	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
 	return cmd
 }
