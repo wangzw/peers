@@ -440,7 +440,7 @@ func TestListBrokersNoRelays(t *testing.T) {
 // offline and degraded state, and an error when a response omits it.
 func TestListBrokersLocalState(t *testing.T) {
 	const reason = "listen address :17443 is unavailable"
-	const fix = "peers config set broker.listen <free address>"
+	const fix = "peers-broker config set broker.listen <free address>"
 	cases := []struct {
 		name    string
 		local   *localpb.LocalBrokerState

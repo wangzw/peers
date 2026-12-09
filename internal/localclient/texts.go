@@ -19,14 +19,14 @@ const (
 	// textBrokerRefusedConnection replaces the unavailable text when the socket
 	// answered but the Broker closed the handshake.
 	textBrokerRefusedConnection = "the Broker is running but refused this connection; this account or the whole host may have reached its connection limit, so retry shortly."
-	textNoBroker                = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers service install`, or run `peers service run` in a terminal outside the Claude Code session (a Broker started inside the session exits with code 6)"
+	textNoBroker                = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers-broker install`, or run `peers-broker run` in a terminal outside the Claude Code session (a Broker started inside the session exits with code 6)"
 )
 
 // The text for an empty system selection depends on whether the account is
 // root.
 const (
 	textNoSystemBrokerNonRoot = "the system Broker is unavailable; ask the administrator to start it"
-	textNoSystemBrokerRoot    = "the system Broker is unavailable; start it with `peers service start`"
+	textNoSystemBrokerRoot    = "the system Broker is unavailable; start it with `peers-broker start`"
 )
 
 func systemBrokerText(isRoot bool) string {
@@ -64,7 +64,7 @@ const (
 const (
 	loopLostText = "the connection to the Broker was lost; reconnecting"
 
-	loopRemedyUser   = "restart the Broker of this account with the same peers version as this MCP server, either with `peers service install` or by running `peers service run` in a terminal outside the session; this session reconnects by itself"
+	loopRemedyUser   = "restart the Broker of this account with the same peers version as this MCP server, either with `peers-broker install` or by running `peers-broker run` in a terminal outside the session; this session reconnects by itself"
 	loopRemedySystem = "ask the administrator to restart the Broker system service with the same peers version as this MCP server; this session reconnects by itself"
 	loopRemedyTest   = "restart the Broker at %s with the same peers version as this MCP server; this session reconnects by itself"
 )
@@ -73,12 +73,12 @@ const (
 // replaces "this session" and "this MCP server", and the clauses about the
 // Claude Code session are dropped.
 const (
-	textNoBrokerCaller = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers service install`, or run `peers service run` in a terminal."
+	textNoBrokerCaller = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers-broker install`, or run `peers-broker run` in a terminal."
 
 	textSystemBrokerUnresponsiveCaller = "the system Broker is running but is not answering: %s; %s retries in the background, and if this persists, ask the administrator to check it."
 	textSystemBrokerUnreachableCaller  = "cannot reach the system Broker at %s: %s; %s retries in the background."
 
-	loopRemedyUserCaller   = "restart the Broker of this account with the same peers version as %s, either with `peers service install` or by running `peers service run` in a terminal; %s reconnects by itself"
+	loopRemedyUserCaller   = "restart the Broker of this account with the same peers version as %s, either with `peers-broker install` or by running `peers-broker run` in a terminal; %s reconnects by itself"
 	loopRemedySystemCaller = "ask the administrator to restart the Broker system service with the same peers version as %s; %s reconnects by itself"
 	loopRemedyTestCaller   = "restart the Broker at %s with the same peers version as %s; %s reconnects by itself"
 

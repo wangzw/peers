@@ -884,8 +884,8 @@ func TestConnectorVersionMismatchRemedies(t *testing.T) {
 			name: "user",
 			kind: KindUser,
 			remedy: func(string) bool {
-				return strings.Contains(loopRemedyUser, "peers service install") &&
-					strings.Contains(loopRemedyUser, "peers service run")
+				return strings.Contains(loopRemedyUser, "peers-broker install") &&
+					strings.Contains(loopRemedyUser, "peers-broker run")
 			},
 			remedyText: func(string) string { return loopRemedyUser },
 		},
@@ -1166,7 +1166,7 @@ const testCaller = "peers chat"
 
 // callerNoBrokerText is the no-Broker text with testCaller named, written out
 // so a change to its wording fails the test that shows the Caller form.
-const callerNoBrokerText = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers service install`, or run `peers service run` in a terminal."
+const callerNoBrokerText = "no Broker is available for this account; if a system Broker is installed on this host, ask the administrator to start it. Otherwise start a user Broker with `peers-broker install`, or run `peers-broker run` in a terminal."
 
 func callerAt(path string, kind Kind) *Connector {
 	return NewConnectorWith(ConnectorOptions{
@@ -1271,7 +1271,7 @@ func TestCallerVersionMismatchText(t *testing.T) {
 		remedy func(path string) string
 	}{
 		{"user", KindUser, func(string) string {
-			return fmt.Sprintf("restart the Broker of this account with the same peers version as %s, either with `peers service install` or by running `peers service run` in a terminal; %s reconnects by itself", testCaller, testCaller)
+			return fmt.Sprintf("restart the Broker of this account with the same peers version as %s, either with `peers-broker install` or by running `peers-broker run` in a terminal; %s reconnects by itself", testCaller, testCaller)
 		}},
 		{"system", KindSystem, func(string) string {
 			return fmt.Sprintf("ask the administrator to restart the Broker system service with the same peers version as %s; %s reconnects by itself", testCaller, testCaller)
@@ -1321,7 +1321,7 @@ func TestCallerVersionMismatchWithoutBrokerVersion(t *testing.T) {
 
 	_, err := c.Connect(context.Background())
 	want := fmt.Sprintf("the running Broker speaks a different local protocol version; %s speaks version %d", testCaller, localpb.ProtocolVersion)
-	wantRemedy := fmt.Sprintf("restart the Broker of this account with the same peers version as %s, either with `peers service install` or by running `peers service run` in a terminal; %s reconnects by itself", testCaller, testCaller)
+	wantRemedy := fmt.Sprintf("restart the Broker of this account with the same peers version as %s, either with `peers-broker install` or by running `peers-broker run` in a terminal; %s reconnects by itself", testCaller, testCaller)
 	wantUnavailable(t, err, PhaseVersionMismatch, want, wantRemedy)
 	if strings.Contains(err.Error(), "version 0") {
 		t.Fatalf("error = %q, must not name version 0", err)
