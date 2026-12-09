@@ -33,6 +33,7 @@ const (
 	EvNameOwnerTableFull            = "name_owner_table_full"
 	EvNameOwnersUnreadable          = "name_owners_unreadable"
 	EvNameOwnersWriteFailed         = "name_owners_write_failed"
+	EvNameOwnersCorruptRemoved      = "broker_name_owners_corrupt_removed"
 	EvDeliveryRefusedOwner          = "delivery_refused_owner"
 )
 

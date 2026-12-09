@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -770,4 +771,295 @@ func TestNameOwnerExpiryOnListPushesAgentChanged(t *testing.T) {
 	if got := after.GetAgentAddress(); got != "worker@hostA" {
 		t.Fatalf("the pushed address after expiry = %q, want worker@hostA", got)
 	}
+}
+
+// corruptSetAsides returns the set-aside names in dir, sorted.
+func corruptSetAsides(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	var names []string
+	for _, e := range entries {
+		if nameOwnersCorruptPattern.MatchString(e.Name()) {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// checkNameOwnersFile fails unless path parses as a name-owner table.
+func checkNameOwnersFile(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	var f nameOwnersFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		t.Fatalf("the table at %s is not valid JSON: %v", path, err)
+	}
+}
+
+// writeCorruptNameOwners plants an unreadable table and one older set-aside per
+// stamp, returning their names.
+func writeCorruptNameOwners(t *testing.T, dataDir string, stamps ...string) []string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dataDir, nameOwnersFileName), []byte("{not json"), 0o600); err != nil {
+		t.Fatalf("write the corrupt table: %v", err)
+	}
+	names := make([]string, len(stamps))
+	for i, stamp := range stamps {
+		names[i] = nameOwnersFileName + ".corrupt-" + stamp
+		if err := os.WriteFile(filepath.Join(dataDir, names[i]), []byte("old"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", names[i], err)
+		}
+	}
+	return names
+}
+
+// TestNameOwnerCorruptSetAsideKeepsThreeNewest checks that setting an unreadable
+// table aside keeps the three newest set-asides and removes the older ones.
+func TestNameOwnerCorruptSetAsideKeepsThreeNewest(t *testing.T) {
+	dataDir := t.TempDir()
+	older := writeCorruptNameOwners(t, dataDir,
+		"20200101T000000.000000000Z",
+		"20210101T000000.000000000Z",
+		"20220101T000000.000000000Z",
+		"20230101T000000.000000000Z",
+	)
+
+	nb := newNameOwnerTest(t, dataDir)
+	seedNameOwner(nb.b, "worker", 1001, nb.clock.Now())
+	nb.b.Stop()
+
+	names := corruptSetAsides(t, dataDir)
+	if len(names) != 3 {
+		t.Fatalf("set-asides after the flush = %v, want exactly 3", names)
+	}
+	for _, gone := range older[:2] {
+		if _, err := os.Stat(filepath.Join(dataDir, gone)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s after the flush = %v, want it removed", gone, err)
+		}
+	}
+	for _, kept := range older[2:] {
+		if _, err := os.Stat(filepath.Join(dataDir, kept)); err != nil {
+			t.Fatalf("%s after the flush = %v, want it kept", kept, err)
+		}
+	}
+	checkNameOwnersFile(t, filepath.Join(dataDir, nameOwnersFileName))
+
+	removed := make(map[string]bool)
+	for _, line := range decodeLogLines(t, nb.logs.String()) {
+		if line["event"] != EvNameOwnersCorruptRemoved || line["level"] != "INFO" {
+			continue
+		}
+		file, ok := line["file"].(string)
+		if !ok {
+			t.Fatalf("the %s line has no file: %v", EvNameOwnersCorruptRemoved, line)
+		}
+		removed[file] = true
+	}
+	for _, gone := range older[:2] {
+		if !removed[filepath.Join(dataDir, gone)] {
+			t.Fatalf("the log does not name the removed %s: %v", gone, removed)
+		}
+	}
+}
+
+// TestNameOwnerCorruptSetAsideKeepsTheNewOne checks that the set-aside a flush
+// just made is kept even when it sorts oldest by name, as it does when the clock
+// steps back between two set-asides.
+func TestNameOwnerCorruptSetAsideKeepsTheNewOne(t *testing.T) {
+	dataDir := t.TempDir()
+	older := writeCorruptNameOwners(t, dataDir,
+		"20990101T000000.000000000Z",
+		"20990102T000000.000000000Z",
+		"20990103T000000.000000000Z",
+	)
+
+	nb := newNameOwnerTest(t, dataDir)
+	seedNameOwner(nb.b, "worker", 1001, nb.clock.Now())
+	nb.b.Stop()
+
+	names := corruptSetAsides(t, dataDir)
+	if len(names) != 3 {
+		t.Fatalf("set-asides after the flush = %v, want exactly 3", names)
+	}
+	planted := make(map[string]bool, len(older))
+	for _, name := range older {
+		planted[name] = true
+	}
+	fresh := 0
+	for _, name := range names {
+		if !planted[name] {
+			fresh++
+		}
+	}
+	if fresh != 1 {
+		t.Fatalf("the set-asides %v do not include exactly one new file; the one just made was removed", names)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, older[0])); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s after the flush = %v, want the oldest planted set-aside removed", older[0], err)
+	}
+}
+
+// TestNameOwnerCorruptSetAsideKeepsFewerThanThree checks that nothing is removed
+// while three or fewer set-asides exist.
+func TestNameOwnerCorruptSetAsideKeepsFewerThanThree(t *testing.T) {
+	dataDir := t.TempDir()
+	older := writeCorruptNameOwners(t, dataDir,
+		"20200101T000000.000000000Z",
+		"20210101T000000.000000000Z",
+	)
+
+	nb := newNameOwnerTest(t, dataDir)
+	seedNameOwner(nb.b, "worker", 1001, nb.clock.Now())
+	nb.b.Stop()
+
+	names := corruptSetAsides(t, dataDir)
+	if len(names) != 3 {
+		t.Fatalf("set-asides after the flush = %v, want exactly 3", names)
+	}
+	for _, kept := range older {
+		if _, err := os.Stat(filepath.Join(dataDir, kept)); err != nil {
+			t.Fatalf("%s after the flush = %v, want it kept", kept, err)
+		}
+	}
+}
+
+// TestNameOwnerCorruptSetAsideLeavesNearMisses checks that a name that differs
+// from the set-aside pattern by one character is neither counted nor removed.
+func TestNameOwnerCorruptSetAsideLeavesNearMisses(t *testing.T) {
+	dataDir := t.TempDir()
+	writeCorruptNameOwners(t, dataDir,
+		"20200101T000000.000000000Z",
+		"20210101T000000.000000000Z",
+		"20220101T000000.000000000Z",
+		"20230101T000000.000000000Z",
+	)
+	nearMisses := []string{
+		nameOwnersFileName + ".corrupt",
+		nameOwnersFileName + ".corrupt-20200101T000000.000000000",
+		nameOwnersFileName + ".corrupt-20200101T000000.000000000Z.x",
+		"Name-owners.json.corrupt-20200101T000000.000000000Z",
+		"other.json.corrupt-20200101T000000.000000000Z",
+		nameOwnersFileName + ".tmp-1",
+	}
+	for _, name := range nearMisses {
+		if err := os.WriteFile(filepath.Join(dataDir, name), []byte("keep"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	dirAsSetAside := filepath.Join(dataDir, nameOwnersFileName+".corrupt-20190101T000000.000000000Z")
+	if err := os.Mkdir(dirAsSetAside, 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", dirAsSetAside, err)
+	}
+	if err := os.WriteFile(filepath.Join(dirAsSetAside, "keep"), []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write into %s: %v", dirAsSetAside, err)
+	}
+
+	nb := newNameOwnerTest(t, dataDir)
+	seedNameOwner(nb.b, "worker", 1001, nb.clock.Now())
+	nb.b.Stop()
+
+	for _, name := range nearMisses {
+		if _, err := os.Stat(filepath.Join(dataDir, name)); err != nil {
+			t.Fatalf("near miss %s after the flush = %v, want it untouched", name, err)
+		}
+	}
+	if _, err := os.Stat(dirAsSetAside); err != nil {
+		t.Fatalf("the directory set aside after the flush = %v, want it untouched", err)
+	}
+	checkNameOwnersFile(t, filepath.Join(dataDir, nameOwnersFileName))
+}
+
+// TestNameOwnerCorruptSetAsideRemovalFailureWarns checks that a removal that
+// fails is logged and does not fail the write.
+func TestNameOwnerCorruptSetAsideRemovalFailureWarns(t *testing.T) {
+	dataDir := t.TempDir()
+	older := writeCorruptNameOwners(t, dataDir,
+		"20200101T000000.000000000Z",
+		"20210101T000000.000000000Z",
+		"20220101T000000.000000000Z",
+		"20230101T000000.000000000Z",
+	)
+	stuck := filepath.Join(dataDir, older[0])
+	original := removeNameOwnerSetAside
+	removeNameOwnerSetAside = func(path string) error {
+		if path == stuck {
+			return errors.New("removal refused")
+		}
+		return original(path)
+	}
+	t.Cleanup(func() { removeNameOwnerSetAside = original })
+
+	nb := newNameOwnerTest(t, dataDir)
+	seedNameOwner(nb.b, "worker", 1001, nb.clock.Now())
+	nb.b.Stop()
+
+	checkNameOwnersFile(t, filepath.Join(dataDir, nameOwnersFileName))
+	if _, err := os.Stat(stuck); err != nil {
+		t.Fatalf("%s after the flush = %v, want it kept", stuck, err)
+	}
+
+	warned := false
+	for _, line := range decodeLogLines(t, nb.logs.String()) {
+		if line["event"] != EvNameOwnersCorruptRemoved || line["level"] != "WARN" {
+			continue
+		}
+		if file, _ := line["file"].(string); file == stuck {
+			if _, ok := line["error"]; !ok {
+				t.Fatalf("the warn line for %s has no error: %v", stuck, line)
+			}
+			warned = true
+		}
+	}
+	if !warned {
+		t.Fatalf("the log has no WARN %s line for %s", EvNameOwnersCorruptRemoved, stuck)
+	}
+	if n := len(corruptSetAsides(t, dataDir)); n != 4 {
+		t.Fatalf("set-asides after the flush = %d, want the stuck file plus three", n)
+	}
+}
+
+// TestNameOwnerCorruptSetAsideIgnoresNonRegular checks that a matching directory
+// is neither counted among the kept set-asides nor removed, even when its name
+// is newer than every regular file.
+func TestNameOwnerCorruptSetAsideIgnoresNonRegular(t *testing.T) {
+	dataDir := t.TempDir()
+	older := writeCorruptNameOwners(t, dataDir,
+		"20200101T000000.000000000Z",
+		"20210101T000000.000000000Z",
+		"20220101T000000.000000000Z",
+	)
+	dirAsSetAside := filepath.Join(dataDir, nameOwnersFileName+".corrupt-20290101T000000.000000000Z")
+	if err := os.Mkdir(dirAsSetAside, 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", dirAsSetAside, err)
+	}
+	if err := os.WriteFile(filepath.Join(dirAsSetAside, "keep"), []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write into %s: %v", dirAsSetAside, err)
+	}
+
+	nb := newNameOwnerTest(t, dataDir)
+	seedNameOwner(nb.b, "worker", 1001, nb.clock.Now())
+	nb.b.Stop()
+
+	// Three planted files plus the new one is four regular files, so only the
+	// oldest planted file is removed. Were the newer directory counted, the two
+	// oldest files would be removed instead.
+	if _, err := os.Stat(filepath.Join(dataDir, older[0])); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s after the flush = %v, want it removed", older[0], err)
+	}
+	for _, kept := range older[1:] {
+		if _, err := os.Stat(filepath.Join(dataDir, kept)); err != nil {
+			t.Fatalf("%s after the flush = %v, want it kept", kept, err)
+		}
+	}
+	if _, err := os.Stat(dirAsSetAside); err != nil {
+		t.Fatalf("the directory set aside after the flush = %v, want it untouched", err)
+	}
+	checkNameOwnersFile(t, filepath.Join(dataDir, nameOwnersFileName))
 }

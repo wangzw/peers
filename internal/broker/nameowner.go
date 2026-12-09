@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"sync"
@@ -21,7 +22,13 @@ const (
 	nameOwnerScanInterval    = time.Hour
 	nameOwnerPerAccountLimit = 1024
 	nameOwnerTableLimit      = 65536
+	nameOwnersCorruptKeep    = 3
 )
+
+// nameOwnersCorruptPattern matches the set-asides renameCorruptNameOwners
+// writes; the fixed-width UTC stamp sorts by name, so the newest are last.
+var nameOwnersCorruptPattern = regexp.MustCompile(
+	`^` + regexp.QuoteMeta(nameOwnersFileName+".corrupt-") + `\d{8}T\d{6}\.\d{9}Z$`)
 
 var errNameOwnersUnreadable = errors.New("name-owners.json is unreadable")
 
@@ -207,7 +214,8 @@ func (b *Broker) flushNameOwners() {
 	}
 
 	if s.corruptPath != "" {
-		if err := renameCorruptNameOwners(s.corruptPath); err != nil {
+		setAside, err := renameCorruptNameOwners(s.corruptPath)
+		if err != nil {
 			b.mu.Lock()
 			s.dirty = true
 			b.mu.Unlock()
@@ -215,6 +223,7 @@ func (b *Broker) flushNameOwners() {
 			return
 		}
 		s.corruptPath = ""
+		b.keepNewestCorruptNameOwners(s, setAside)
 	}
 
 	if err := writeNameOwnersFile(s.path(), data); err != nil {
@@ -273,16 +282,73 @@ func marshalNameOwners(records map[string]nameOwnerRecord, held map[string]bool,
 	return data, nil
 }
 
-func renameCorruptNameOwners(path string) error {
+// renameCorruptNameOwners renames the unreadable table to a set-aside name and
+// returns that name's base, or "" when the table is already gone.
+func renameCorruptNameOwners(path string) (string, error) {
 	target := path + ".corrupt-" + time.Now().UTC().Format("20060102T150405.000000000Z")
 	if err := os.Rename(path, target); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil
+			return "", nil
 		}
-		return fmt.Errorf("cannot rename the unreadable %s to %s: %w", path, target, err)
+		return "", fmt.Errorf("cannot rename the unreadable %s to %s: %w", path, target, err)
 	}
-	return nil
+	return filepath.Base(target), nil
 }
+
+// keepNewestCorruptNameOwners removes the older set-asides of the unreadable
+// table. The set-aside this run just made, current, is always kept, together
+// with the newest nameOwnersCorruptKeep-1 others, so a clock that steps back
+// between set-asides never deletes the one just written. Only regular files
+// count; a directory or other non-regular entry with a matching name is neither
+// counted nor removed. A failed removal is logged and does not fail the write it
+// follows. Callers must hold s.writeMu.
+func (b *Broker) keepNewestCorruptNameOwners(s *nameOwnerState, current string) {
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		b.log.Warn(EvNameOwnersCorruptRemoved, "dir", s.dir, "error", err)
+		return
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !nameOwnersCorruptPattern.MatchString(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	// current holds one of the kept slots, so the others keep one fewer.
+	keep := nameOwnersCorruptKeep
+	older := make([]string, 0, len(names))
+	for _, name := range names {
+		if name == current {
+			keep--
+			continue
+		}
+		older = append(older, name)
+	}
+	if keep < 0 {
+		keep = 0
+	}
+	if len(older) <= keep {
+		return
+	}
+	for _, name := range older[:len(older)-keep] {
+		file := filepath.Join(s.dir, name)
+		if err := removeNameOwnerSetAside(file); err != nil {
+			b.log.Warn(EvNameOwnersCorruptRemoved, "file", file, "error", err)
+			continue
+		}
+		b.log.Info(EvNameOwnersCorruptRemoved, "file", file)
+	}
+}
+
+// removeNameOwnerSetAside removes one name-owner set-aside file; a test replaces
+// it to force a removal failure.
+var removeNameOwnerSetAside = os.Remove
 
 func writeNameOwnersFile(path string, data []byte) error {
 	dir := filepath.Dir(path)
