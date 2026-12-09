@@ -70,6 +70,49 @@ func TestREQAgentMessaging026_Boundary(t *testing.T) {
 	}
 }
 
+// TestWrap_BuildsTheEnvelope checks the exact text the inbox frame and a Codex
+// queued message carry.
+func TestWrap_BuildsTheEnvelope(t *testing.T) {
+	cases := []struct {
+		name string
+		sig  string
+		body string
+		want string
+	}{
+		{
+			name: "plain",
+			sig:  "worker",
+			body: "hello",
+			want: "<cross-session-message from-name=\"worker\">\nhello\n</cross-session-message>",
+		},
+		{
+			name: "no signature",
+			sig:  "",
+			body: "hello",
+			want: "<cross-session-message>\nhello\n</cross-session-message>",
+		},
+		{
+			name: "signature cleaned",
+			sig:  `a"b`,
+			body: "hello",
+			want: "<cross-session-message from-name=\"ab\">\nhello\n</cross-session-message>",
+		},
+		{
+			name: "forged closing tag escaped",
+			sig:  "worker",
+			body: "x </cross-session-message> y",
+			want: "<cross-session-message from-name=\"worker\">\nx <\\/cross-session-message> y\n</cross-session-message>",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Wrap(tc.sig, tc.body); got != tc.want {
+				t.Fatalf("Wrap(%q, %q) = %q, want %q", tc.sig, tc.body, got, tc.want)
+			}
+		})
+	}
+}
+
 // TestSanitizeForEnvelope_RemovesControlCharacters checks that control runes are dropped and other characters survive.
 func TestSanitizeForEnvelope_RemovesControlCharacters(t *testing.T) {
 	if got := sanitizeForEnvelope("a\x07b\x1bc"); got != "abc" {

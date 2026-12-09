@@ -46,7 +46,7 @@ type framePayload struct {
 func FrameSize(sig, text string) int {
 	content := text
 	if sig != "" {
-		content = wrapEnvelope(sig, text)
+		content = Wrap(sig, text)
 	}
 
 	encoded, err := json.Marshal(userFrame{
@@ -63,10 +63,12 @@ func FrameSize(sig, text string) int {
 	return len(encoded)
 }
 
-// wrapEnvelope builds the attribution envelope exactly as the transport library
-// does for a message with no reply address: the receiver re-serializes what it
-// parses and compares it with the original, so the shape must match.
-func wrapEnvelope(name, body string) string {
+// Wrap builds the attribution envelope a message reaches an agent program in,
+// exactly as the transport library does for a message with no reply address:
+// the receiver re-serializes what it parses and compares it with the original,
+// so the shape must match. The inbox frame and a message queued into a Codex
+// session carry the same envelope.
+func Wrap(name, body string) string {
 	var b strings.Builder
 	b.WriteString("<")
 	b.WriteString(envelopeTag)

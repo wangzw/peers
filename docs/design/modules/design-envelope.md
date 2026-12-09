@@ -134,6 +134,6 @@ A topic name is legal when it is non-empty, valid UTF-8, at most 256 bytes long,
 | Signature cleaning | Implemented | `internal/envelope/signature.go` `CleanSignature` |
 | Intact-signature check | Implemented | `internal/envelope/signature.go` `SignatureIntact` |
 | Body escaping | Implemented | `internal/envelope/frame.go` `EscapeBody` |
-| Envelope composition | Not implemented | — |
+| Envelope composition | Implemented | `internal/envelope/frame.go` `Wrap` |
 | Frame size | Implemented | `internal/envelope/frame.go` `FrameSize`, `MaxFrameBytes` |
 | Topic-name rule | Not implemented | — |
