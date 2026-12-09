@@ -94,6 +94,40 @@ func TestEphemeralPeers(t *testing.T) {
 		}
 		ebWaitPeerStatus(t, aop, fPeer.Alias, "connected")
 
+		// broker list --json marks the ephemeral peers and equals list_brokers.
+		res := hostA.Exec(t, []string{"/usr/local/bin/peers", "broker", "list", "--json"}, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers broker list --json exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+		listDoc := decodeOneLineJSON[brokerListJSONDoc](t, "peers broker list --json", res.Stdout)
+		toolOut, state := ebListBrokers(t, aop)
+		if state != "" {
+			t.Fatalf("list_brokers: %s", state)
+		}
+		for _, want := range []struct {
+			alias     string
+			ephemeral bool
+		}{
+			{ePeer.Alias, true},
+			{gPeer.Alias, true},
+			{fPeer.Alias, false},
+		} {
+			entry, ok := findBrokerOut(listDoc.Brokers, want.alias)
+			if !ok {
+				t.Fatalf("the document does not list %s: %s", want.alias, res.Stdout)
+			}
+			if entry.Ephemeral != want.ephemeral {
+				t.Errorf("the entry for %s has ephemeral %v, want %v", want.alias, entry.Ephemeral, want.ephemeral)
+			}
+			toolEntry, ok := findBrokerOut(toolOut.Brokers, want.alias)
+			if !ok {
+				t.Fatalf("list_brokers does not list %s", want.alias)
+			}
+			if got, wantJSON := stableBrokerOutJSON(t, entry), stableBrokerOutJSON(t, toolEntry); got != wantJSON {
+				t.Errorf("the document entry for %s = %s, want the list_brokers entry %s", want.alias, got, wantJSON)
+			}
+		}
+
 		// Restarting A drops the ephemeral peers, which exist only in memory,
 		// and keeps F, which A stored on its disk.
 		hostA.StopBroker(t, syscall.SIGTERM)

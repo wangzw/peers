@@ -494,6 +494,8 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("journey_public_broker_test.go", "TestJourneyConnectPublicBroker", "journeyWaitPeer", 1, "bound is not static: discBound(1) = 1*1s + EventTimeout = 31s for list_brokers (28s), checked by hand"),
 	boundGuardSkipAt("journey_public_broker_test.go", "journeyCallOK", "EventuallyPoll", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("journey_public_broker_test.go", "journeyWaitPeer", "EventuallyPoll", 1, "bound is not static: caller-provided, callers pass discBound(1) 31s or EventTimeout 30s for list_brokers (28s), checked by hand"),
+	boundGuardSkipAt("json_output_test.go", "TestJSONOutputPairing", "lkWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("json_output_test.go", "TestJSONOutputPairing", "lkWaitConnected", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("link_grace_test.go", "TestLinkGraceRedial", "lkWaitConnected", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("link_grace_test.go", "TestLinkGraceRedial", "lkWaitConnected", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("link_grace_test.go", "TestLinkGraceRedial", "lkWaitConnected", 3, "the callback polls no statically resolvable tool"),

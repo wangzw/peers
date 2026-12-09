@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -245,6 +246,18 @@ func TestDegradedRun(t *testing.T) {
 			if strings.Contains(out, "Fix:") {
 				t.Fatalf("peers broker list prints the fix line:\nstdout: %s\nstderr: %s", res.Stdout, res.Stderr)
 			}
+
+			jsonRes := drExec(t, []string{"/usr/local/bin/peers", "broker", "list", "--json"}, nil)
+			if jsonRes.ExitCode == 0 {
+				t.Fatalf("peers broker list --json exited 0 in diagnostics only:\nstdout: %s\nstderr: %s",
+					jsonRes.Stdout, jsonRes.Stderr)
+			}
+			if jsonRes.Stdout != "" {
+				t.Fatalf("peers broker list --json wrote %q, want nothing", jsonRes.Stdout)
+			}
+			if jsonRes.Stderr != res.Stderr {
+				t.Fatalf("standard error with --json = %q, want the text's %q", jsonRes.Stderr, res.Stderr)
+			}
 		})
 
 		if res := host.Exec(t, []string{"rmdir", audit}, nil); res.ExitCode != 0 {
@@ -337,6 +350,24 @@ func TestDegradedRun(t *testing.T) {
 			for _, unwanted := range []string{"Broker: degraded", "Fix:"} {
 				if strings.Contains(res.Stdout+res.Stderr, unwanted) {
 					t.Fatalf("peers broker list prints %q:\nstdout: %s\nstderr: %s", unwanted, res.Stdout, res.Stderr)
+				}
+			}
+
+			jsonRes := drExec(t, []string{"/usr/local/bin/peers", "broker", "list", "--json"}, nil)
+			if jsonRes.ExitCode != 0 {
+				t.Fatalf("peers broker list --json exited %d in local-only degradation\nstdout: %s\nstderr: %s",
+					jsonRes.ExitCode, jsonRes.Stdout, jsonRes.Stderr)
+			}
+			if !strings.Contains(jsonRes.Stdout, "hostB.peer") {
+				t.Fatalf("peers broker list --json does not list the other Broker:\n%s", jsonRes.Stdout)
+			}
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(strings.TrimSuffix(jsonRes.Stdout, "\n")), &doc); err != nil {
+				t.Fatalf("peers broker list --json does not parse: %v\n%s", err, jsonRes.Stdout)
+			}
+			for _, unwanted := range []string{"local", "offline", "degraded"} {
+				if _, ok := doc[unwanted]; ok {
+					t.Fatalf("the document carries %q:\n%s", unwanted, jsonRes.Stdout)
 				}
 			}
 		})

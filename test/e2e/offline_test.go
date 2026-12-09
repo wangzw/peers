@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"syscall"
@@ -323,6 +324,24 @@ func TestBrokerOffline(t *testing.T) {
 				t.Fatalf("peers broker list prints %q:\nstdout: %s\nstderr: %s", unwanted, res.Stdout, res.Stderr)
 			}
 		}
+
+		jsonRes := bNode.Exec(t, []string{"/usr/local/bin/peers", "broker", "list", "--json"}, nil)
+		if jsonRes.ExitCode != 0 {
+			t.Fatalf("peers broker list --json exited %d\nstdout: %s\nstderr: %s",
+				jsonRes.ExitCode, jsonRes.Stdout, jsonRes.Stderr)
+		}
+		if !strings.Contains(jsonRes.Stdout, "hostA.peer") {
+			t.Fatalf("peers broker list --json does not list the other Broker:\n%s", jsonRes.Stdout)
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(strings.TrimSuffix(jsonRes.Stdout, "\n")), &doc); err != nil {
+			t.Fatalf("peers broker list --json does not parse: %v\n%s", err, jsonRes.Stdout)
+		}
+		for _, unwanted := range []string{"local", "offline", "degraded"} {
+			if _, ok := doc[unwanted]; ok {
+				t.Fatalf("the offline document carries %q:\n%s", unwanted, jsonRes.Stdout)
+			}
+		}
 	})
 
 	t.Run("pairing works while offline", func(t *testing.T) {
@@ -418,6 +437,35 @@ func TestBrokerOfflineDirectory(t *testing.T) {
 		}
 		return true, ""
 	})
+
+	// broker list --json lists the non-peer B and its entry equals list_brokers.
+	res := cNode.Exec(t, []string{"/usr/local/bin/peers", "broker", "list", "--json"}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("peers broker list --json exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	listDoc := decodeOneLineJSON[brokerListJSONDoc](t, "peers broker list --json", res.Stdout)
+	entry, ok := findBrokerOut(listDoc.Brokers, "hostB.peer")
+	if !ok {
+		t.Fatalf("the document does not list hostB.peer: %s", res.Stdout)
+	}
+	if entry.IsPeer {
+		t.Errorf("hostB.peer is listed as a peer although C never paired with it")
+	}
+	listResp, detail := cNode.Oracle().ListBrokers(t)
+	if detail != nil {
+		t.Fatalf("list_brokers: %s", detail.GetMessage())
+	}
+	var toolOut mcpserver.ListBrokersOut
+	for _, b := range listResp.GetBrokers() {
+		toolOut.Brokers = append(toolOut.Brokers, mcpserver.BrokerOutOf(b))
+	}
+	toolEntry, ok := findBrokerOut(toolOut.Brokers, "hostB.peer")
+	if !ok {
+		t.Fatal("list_brokers does not list hostB.peer")
+	}
+	if got, want := stableBrokerOutJSON(t, entry), stableBrokerOutJSON(t, toolEntry); got != want {
+		t.Errorf("the document entry for hostB.peer = %s, want the list_brokers entry %s", got, want)
+	}
 
 	b1 := lkSession(t, bNode, "b1")
 	defer b1.End(t)

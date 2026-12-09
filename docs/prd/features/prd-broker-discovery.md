@@ -326,8 +326,8 @@ For a peer that is reconnecting or unreachable, `status_detail` in `list_brokers
 `peers broker list --json` MUST write one document giving `brokers`, whose entries have exactly the members and values of the `brokers` entries in the `list_brokers` result, an unknown enum value included as `list_brokers` writes it, in the order the Broker returns them. The document MUST give no member about this Broker, its offline or degraded state included.
 
 - **Acceptance**: Cover a direct peer (`link_path` `direct`), a relayed peer (`link_path` `relayed`, with `relay_address` keeping its `:443` port), a non-peer and an ephemeral peer, each entry's members equal to the `list_brokers` entry's. With this Broker offline, and separately in local only degraded run, the document lists the other Brokers and carries no member about this Broker's offline or degraded state. Diagnostics only exits 1 with empty standard output. Standard error and the exit code otherwise are the text's.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/json_output_test.go` `TestJSONOutputPairing/REQ-broker-discovery-038 broker list --json` (direct peers) and `test/e2e/json_output_relay_test.go` `TestRelayPairingJSONOutput/REQ-broker-discovery-038 relayed peer` (a relayed peer keeping `:443`) and `test/e2e/offline_test.go` `TestBrokerOfflineDirectory` (a non-peer) and `test/e2e/ephemeral_peers_test.go` `TestEphemeralPeers/REQ-broker-pairing-066 kept in memory only` (ephemeral peers) and `test/e2e/offline_test.go` `TestBrokerOffline/REQ-broker-config-111 broker list prints no state line` (offline) and `test/e2e/degraded_run_test.go` `TestDegradedRun/REQ-broker-config-058 local only keeps local features/REQ-broker-config-111 broker list prints no state line` (local only) and `test/e2e/degraded_run_test.go` `TestDegradedRun/REQ-broker-config-059 diagnostics from the audit log/REQ-broker-config-112 broker list fails and points to service status` (diagnostics only)
 
 ### REQ-broker-discovery-039
 

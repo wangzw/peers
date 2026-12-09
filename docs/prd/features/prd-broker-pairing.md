@@ -534,16 +534,16 @@ A Broker MUST remove an ephemeral peer whose link has been down for longer than 
 `peers key create --json` MUST write one document giving `level`, `key`, `expires_at`, `shown_addresses` and `connect_prompt`, named and valued as `create_pairing_key` gives them; `level` is left out when it is unknown, and `connect_prompt` when no address can be shown. When a Broker of an earlier release ignored a chosen `--expires-in`, the command MUST write the document and exit 1 with its standard-error line, as the text does.
 
 - **Acceptance**: The key in the document pairs with another Broker, and `expires_at` is the run's start time plus the `--expires-in` given, in RFC 3339 UTC to the second; with no flag it is 10 minutes after the run starts. `connect_prompt` is absent exactly when the text prints no prompt. The key and the connection prompt appear in neither the run log nor the audit log.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/json_output_test.go` `TestJSONOutputPairing/REQ-broker-pairing-069 key create --json` (the key, the expiry with and without `--expires-in`, and the run and audit logs) and `internal/mcpserver/termcmd/client_test.go` `TestRunPairingKeyCreateJSON` (no `connect_prompt` without an address) and `internal/mcpserver/termcmd/format_test.go` `TestWritePairingKeyNoAddressNoPrompt` (the text prints no prompt then)
 
 ### REQ-broker-pairing-070
 
 `peers broker connect <address> --key <key> --json` MUST write one document giving `level`, `alias`, `fingerprint`, `shown_host`, `link_outcome`, `link_path`, `relay_address` and `status_detail`, named, valued and present as `connect_broker` gives them; `level` is left out when it is unknown. When the link failed or is not established yet, the command MUST write the document and exit 1 with nothing on standard error, as the text does. A pairing failure MUST write nothing to standard output.
 
 - **Acceptance**: A direct pairing and a relayed pairing each write the document, the relayed one with `relay_address` keeping its `:443` port. A link that is not established writes the document and exits 1 with nothing on standard error. A refused key exits 1 with empty standard output and its standard-error line. Standard error and the exit code otherwise are the text's.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/json_output_test.go` `TestJSONOutputPairing/REQ-broker-pairing-070 broker connect --json` (a direct pairing and a refused key) and `test/e2e/json_output_relay_test.go` `TestRelayPairingJSONOutput/REQ-broker-pairing-070 relayed pairing` (a relayed pairing keeping `:443`) and `internal/mcpserver/termcmd/client_test.go` `TestRunPeerConnectJSON` (a link that is not established writes the document) and `cmd/peers/pairing_cmd_test.go` `TestPeerConnectLinkNotEstablishedExitsOne` (exit 1 with nothing on standard error)
 
 ## Data Requirements
 
