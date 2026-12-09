@@ -238,7 +238,8 @@ func installRelayUninstallBinary(t *testing.T, account string) string {
 	t.Helper()
 
 	path := relayUninstallBinaryFor(account)
-	installUninstallBinary(t, releaseBinary, path, 0, 0)
+	uid, gid := accountIDs(t, account)
+	installUninstallBinary(t, releaseBinary, path, uint32(uid), uint32(gid))
 	return path
 }
 
@@ -249,7 +250,10 @@ func installRelayUninstallBinary(t *testing.T, account string) string {
 func installRunningRelayForUninstall(t *testing.T, account string, env []string, items map[string]string) string {
 	t.Helper()
 
-	mustRun(t, account, env, relayUninstallBinaryFor(account), "service", "install", "--relay")
+	if res := runProgramAs(t, account, env, relayUninstallBinaryFor(account), relayProgram, "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-relay install as %s: exit %d\nstdout: %s\nstderr: %s",
+			account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
 	address := relayInstallDefaultAddress
 	if listen := items["relay.listen"]; listen != "" {
 		// A listen address such as ":17445" leaves the host empty, which
@@ -269,7 +273,10 @@ func installRunningRelayForUninstall(t *testing.T, account string, env []string,
 		keys[key] = value
 	}
 	setRelayConfig(t, account, keys)
-	mustRun(t, account, env, relayUninstallBinaryFor(account), "service", "start", "--relay")
+	if res := runProgramAs(t, account, env, relayUninstallBinaryFor(account), relayProgram, "start"); res.ExitCode != 0 {
+		t.Fatalf("peers-relay start as %s: exit %d\nstdout: %s\nstderr: %s",
+			account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
 	waitRelayRunning(t, account, uninstallBinaryVersion(t, account))
 	status, _ := readRelayStatus(t, account)
 	return status.CertificateFingerprint
@@ -376,21 +383,16 @@ func waitUninstallProcessesGone(t *testing.T, uid uint32) {
 // uninstallServiceProcesses returns the running peers service processes of uid,
 // the relay's when relay is true and the Broker's otherwise.
 func uninstallServiceProcesses(uid uint32, relay bool) []syscontainer.ProcInfo {
+	program := brokerProgram
+	if relay {
+		program = relayProgram
+	}
 	var procs []syscontainer.ProcInfo
-	for _, proc := range syscontainer.Pids("peers", "service", "run") {
+	for _, proc := range syscontainer.Pids(program, "run") {
 		if proc.UID != uid {
 			continue
 		}
-		isRelay := false
-		for _, arg := range proc.Args {
-			if arg == "--relay" {
-				isRelay = true
-				break
-			}
-		}
-		if isRelay == relay {
-			procs = append(procs, proc)
-		}
+		procs = append(procs, proc)
 	}
 	return procs
 }

@@ -30,7 +30,7 @@ func TestSystemServiceInstallListenPortConflict(t *testing.T) {
 		addr := occupiedListenAddr(t)
 		writeSystemListenConfig(t, addr)
 
-		res := syscontainer.RunAs(t, "root", nil, "service", "install")
+		res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "install")
 		combined := res.Stdout + res.Stderr
 		if res.ExitCode == 0 {
 			t.Fatalf("service install accepted broker.listen %s held by another process\nstdout: %s\nstderr: %s",
@@ -52,7 +52,7 @@ func TestSystemServiceInstallListenPortConflict(t *testing.T) {
 		addr := "127.0.0.1:" + reinstallListenPort
 		writeSystemListenConfig(t, addr)
 
-		install := syscontainer.RunAs(t, "root", nil, "service", "install")
+		install := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "install")
 		if install.ExitCode != 0 {
 			t.Fatalf("first service install on %s: exit %d\nstdout: %s\nstderr: %s",
 				addr, install.ExitCode, strings.TrimSpace(install.Stdout), strings.TrimSpace(install.Stderr))
@@ -64,7 +64,7 @@ func TestSystemServiceInstallListenPortConflict(t *testing.T) {
 
 		// The service's own Broker holds addr, so the preflight must recognize
 		// that occupant.
-		again := syscontainer.RunAs(t, "root", nil, "service", "install")
+		again := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "install")
 		if again.ExitCode != 0 {
 			t.Fatalf("reinstalling service over the running service: exit %d\nstdout: %s\nstderr: %s",
 				again.ExitCode, strings.TrimSpace(again.Stdout), strings.TrimSpace(again.Stderr))
@@ -121,7 +121,7 @@ func writeSystemListenConfig(t *testing.T, addr string) {
 func resetSystemServiceState(t *testing.T) {
 	t.Helper()
 
-	_ = syscontainer.RunAs(t, "root", nil, "service", "remove")
+	_ = syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "remove")
 	_ = runCommandAs(t, "root", "systemctl", "stop", "peers.service")
 	_ = runCommandAs(t, "root", "systemctl", "disable", "peers.service")
 	_ = runCommandAs(t, "root", "systemctl", "daemon-reload")

@@ -181,9 +181,9 @@ func TestREQBrokerConfig043_SystemInstallAdminGroup(t *testing.T) {
 			t.Errorf("key create as %s printed %q, want a key line", installAccount, res.Stdout)
 		}
 
-		res = syscontainer.RunAs(t, installAccount, nil, "config", "set", "broker.alias", "admin-e2e")
+		res = syscontainer.RunAsProgram(t, installAccount, nil, brokerProgram, "config", "set", "broker.alias", "admin-e2e")
 		if res.ExitCode != 0 {
-			t.Fatalf("peers config set as %s: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-broker config set as %s: exit %d\nstdout: %s\nstderr: %s",
 				installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
 		if !strings.Contains(res.Stdout, "Changed broker.alias on the system-level Broker:") {
@@ -214,9 +214,9 @@ func TestREQBrokerConfig043_SystemInstallAdminGroup(t *testing.T) {
 		}
 		before := agReadConfigState(t)
 
-		res := syscontainer.RunAs(t, installAccount, nil, "config", "set", "broker.listen", ":"+strconv.Itoa(agPrivilegedPort))
+		res := syscontainer.RunAsProgram(t, installAccount, nil, brokerProgram, "config", "set", "broker.listen", ":"+strconv.Itoa(agPrivilegedPort))
 		if res.ExitCode == 0 {
-			t.Fatalf("peers config set broker.listen :%d as %s succeeded:\n%s",
+			t.Fatalf("peers-broker config set broker.listen :%d as %s succeeded:\n%s",
 				agPrivilegedPort, installAccount, res.Stdout)
 		}
 		combined := res.Stdout + res.Stderr
@@ -253,9 +253,9 @@ func TestREQBrokerConfig043_SystemInstallAdminGroup(t *testing.T) {
 		}
 		before := agReadConfigState(t)
 
-		res := syscontainer.RunAs(t, "root", nil, "config", "set", "broker.listen", ":"+strconv.Itoa(agPrivilegedPort))
+		res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "config", "set", "broker.listen", ":"+strconv.Itoa(agPrivilegedPort))
 		if res.ExitCode == 0 {
-			t.Fatalf("peers config set broker.listen :%d as root succeeded on a group-writable file:\n%s",
+			t.Fatalf("peers-broker config set broker.listen :%d as root succeeded on a group-writable file:\n%s",
 				agPrivilegedPort, res.Stdout)
 		}
 		if combined := res.Stdout + res.Stderr; !strings.Contains(combined, "permission_denied") {
@@ -272,9 +272,9 @@ func TestREQBrokerConfig043_SystemInstallAdminGroup(t *testing.T) {
 		agRunRoot(t, "chgrp", "root", agConfigPath)
 		agRunRoot(t, "chmod", "0600", agConfigPath)
 
-		res := syscontainer.RunAs(t, "root", nil, "config", "set", "broker.listen", ":"+strconv.Itoa(agRootOnlyPort))
+		res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "config", "set", "broker.listen", ":"+strconv.Itoa(agRootOnlyPort))
 		if res.ExitCode != 0 {
-			t.Fatalf("peers config set broker.listen :%d as root over a root-only file: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-broker config set broker.listen :%d as root over a root-only file: exit %d\nstdout: %s\nstderr: %s",
 				agRootOnlyPort, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
 		agWaitPort(t, agLoopback(agRootOnlyPort), true)
@@ -288,13 +288,19 @@ func TestREQBrokerConfig043_SystemInstallAdminGroup(t *testing.T) {
 
 		for _, call := range []struct {
 			name string
+			prog string
 			args []string
 		}{
-			{"key create", []string{"key", "create"}},
-			{"config set", []string{"config", "set", "broker.alias", "other-alias"}},
-			{"broker connect", []string{"broker", "connect", agPeerListen, "--key", key}},
+			{"key create", "", []string{"key", "create"}},
+			{"config set", brokerProgram, []string{"config", "set", "broker.alias", "other-alias"}},
+			{"broker connect", "", []string{"broker", "connect", agPeerListen, "--key", key}},
 		} {
-			res := syscontainer.RunAs(t, agNonMember, nil, call.args...)
+			var res syscontainer.Result
+			if call.prog == "" {
+				res = syscontainer.RunAs(t, agNonMember, nil, call.args...)
+			} else {
+				res = syscontainer.RunAsProgram(t, agNonMember, nil, call.prog, call.args...)
+			}
 			if res.ExitCode == 0 {
 				t.Errorf("peers %s as %s outside %s succeeded:\n%s",
 					call.name, agNonMember, agGroup, res.Stdout)
@@ -351,7 +357,7 @@ func TestREQBrokerConfig043_ExistingAdminGroupNeedsConfirmation(t *testing.T) {
 		t.Fatalf("precondition: %s already exists: %v", agConfigPath, err)
 	}
 
-	res := syscontainer.RunAs(t, "root", nil, "service", "install")
+	res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "install")
 	if res.ExitCode == 0 {
 		t.Fatalf("service install reused an unnamed group with members:\n%s", res.Stdout)
 	}
@@ -364,7 +370,7 @@ func TestREQBrokerConfig043_ExistingAdminGroupNeedsConfirmation(t *testing.T) {
 		t.Errorf("the refused installation wrote %s: %v", agConfigPath, err)
 	}
 
-	res = syscontainer.RunAs(t, "root", nil, "service", "install", "--admin-group", agGroup)
+	res = syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "install", "--admin-group", agGroup)
 	if res.ExitCode != 0 {
 		t.Fatalf("service install --admin-group %s: exit %d\nstdout: %s\nstderr: %s",
 			agGroup, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -608,7 +614,7 @@ func agWaitAudit(t *testing.T, events []string, account string) {
 	t.Helper()
 	harness.Eventually(t, agAuditBound, "the audit log to record "+strings.Join(events, ", ")+" for "+account,
 		func() (bool, string) {
-			res := syscontainer.RunAs(t, "root", nil, "service", "audit")
+			res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "audit")
 			if res.ExitCode != 0 {
 				return false, res.Stderr
 			}

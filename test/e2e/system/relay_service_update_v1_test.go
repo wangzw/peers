@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -135,7 +136,7 @@ func TestRelayUpdateOverProtocolV1UserLevel(t *testing.T) {
 		}
 		relayV1AssertEnabled(t, account, env)
 		relayV1AssertPortClosed(t, listen)
-		relayV1AssertHoldingStatus(t, runWithEnv(t, account, env, target, "service", "status", "--relay"),
+		relayV1AssertHoldingStatus(t, runProgramAs(t, account, env, target, relayProgram, "status"),
 			files, account)
 		relayV1AssertUnchanged(t, snapshot, files)
 	})
@@ -144,16 +145,19 @@ func TestRelayUpdateOverProtocolV1UserLevel(t *testing.T) {
 		// Set the version 2 configuration, correcting the value and the mode the
 		// warning names, then install the relay again.
 		relayV1WriteServingConfig(t, files.Config, relayV1UserListen, true)
-		mustRun(t, account, env, target, "service", "install", "--relay")
+		if res := runProgramAs(t, account, env, target, relayProgram, "install"); res.ExitCode != 0 {
+			t.Fatalf("peers-relay install as %s: exit %d\nstdout:\n%s\nstderr:\n%s",
+				account, res.ExitCode, res.Stdout, res.Stderr)
+		}
 
 		record := relayV1WaitRecord(t, account, relayV1NewVersion, files.Status, true)
 		if record.Address != relayV1UserListen {
 			t.Errorf("the serving relay's status record names address %q, want %q", record.Address, relayV1UserListen)
 		}
 		relayV1AssertProtocolVersion2(t, record, record.Listen)
-		status := runWithEnv(t, account, env, target, "service", "status", "--relay")
+		status := runProgramAs(t, account, env, target, relayProgram, "status")
 		if status.ExitCode != 0 {
-			t.Fatalf("peers service status --relay after the reinstall: exit %d\nstdout:\n%s\nstderr:\n%s",
+			t.Fatalf("peers-relay status after the reinstall: exit %d\nstdout:\n%s\nstderr:\n%s",
 				status.ExitCode, status.Stdout, status.Stderr)
 		}
 		for _, want := range []string{"address:", relayV1UserListen} {
@@ -209,7 +213,7 @@ func TestRelayUpdateOverProtocolV1SystemLevel(t *testing.T) {
 		}
 		relayV1AssertEnabled(t, "root", nil)
 		relayV1AssertPortClosed(t, listen)
-		relayV1AssertHoldingStatus(t, syscontainer.RunAs(t, "root", nil, "service", "status", "--relay"),
+		relayV1AssertHoldingStatus(t, syscontainer.RunAsProgram(t, "root", nil, relayProgram, "status"),
 			files, "root")
 		relayV1AssertUnchanged(t, snapshot, files)
 		relayV1AssertNoRelayAccount(t)
@@ -236,7 +240,10 @@ func TestRelayUpdateOverProtocolV1SystemLevel(t *testing.T) {
 
 	t.Run("the operator makes the relay serve version 2", func(t *testing.T) {
 		relayV1WriteServingConfig(t, files.Config, relayV1SystemListen, false)
-		mustRun(t, "root", nil, selfUpdateBinary, "service", "install", "--relay")
+		if res := runProgramAs(t, "root", nil, selfUpdateBinary, relayProgram, "install"); res.ExitCode != 0 {
+			t.Fatalf("peers-relay install as root: exit %d\nstdout:\n%s\nstderr:\n%s",
+				res.ExitCode, res.Stdout, res.Stderr)
+		}
 
 		record := relayV1WaitRecord(t, "root", relayV1NewerVersion, relayFilesFor(t, "root").Status, true)
 		if record.Address != relayV1SystemListen {
@@ -312,12 +319,7 @@ func relayV1PrepareUser(t *testing.T) (string, []string) {
 	target := filepath.Join(home, "bin", "peers")
 	files := relayV1FilesFor(t, account)
 
-	if _, err := os.Stat(target); err == nil {
-		_ = runWithEnv(t, account, env, target, "service", "stop", "--relay")
-		_ = runWithEnv(t, account, env, target, "service", "stop")
-		_ = runWithEnv(t, account, env, target, "service", "remove", "--relay")
-		_ = runWithEnv(t, account, env, target, "service", "remove")
-	}
+	selfUpdateStopAndRemoveServices(t, account, env, target)
 
 	uid, gid := accountIDs(t, account)
 	syscontainer.CopyReleaseArtifact(t, relayV1OldArtifact, target, 0o755)
@@ -359,12 +361,7 @@ func relayV1PrepareUser(t *testing.T) (string, []string) {
 func relayV1PrepareSystem(t *testing.T) relayV1Record {
 	t.Helper()
 
-	if _, err := os.Stat(selfUpdateBinary); err == nil {
-		_ = runWithEnv(t, "root", nil, selfUpdateBinary, "service", "stop", "--relay")
-		_ = runWithEnv(t, "root", nil, selfUpdateBinary, "service", "stop")
-		_ = runWithEnv(t, "root", nil, selfUpdateBinary, "service", "remove", "--relay")
-		_ = runWithEnv(t, "root", nil, selfUpdateBinary, "service", "remove")
-	}
+	selfUpdateStopAndRemoveServices(t, "root", nil, selfUpdateBinary)
 
 	syscontainer.CopyReleaseArtifact(t, relayV1OldArtifact, selfUpdateBinary, 0o755)
 	mustRun(t, "root", nil, "chown", "0:0", selfUpdateBinary)
@@ -499,10 +496,44 @@ func relayV1SnapshotOf(t *testing.T, files relayV1Files) relayV1Snapshot {
 	return snap
 }
 
+// relayV1OnlyStartCommandChanged reports whether after differs from before only
+// in the single ExecStart line, which the update rewrites from the old service
+// command to the peers-relay link beside the installed binary.
+func relayV1OnlyStartCommandChanged(t *testing.T, before, after []byte) bool {
+	t.Helper()
+
+	const prefix = "ExecStart="
+	split := func(data []byte) (rest []string, start string) {
+		for _, line := range strings.Split(string(data), "\n") {
+			if strings.HasPrefix(line, prefix) {
+				if start != "" {
+					return nil, ""
+				}
+				start = line
+				continue
+			}
+			rest = append(rest, line)
+		}
+		return rest, start
+	}
+	beforeRest, beforeStart := split(before)
+	afterRest, afterStart := split(after)
+	if beforeStart == "" || afterStart == "" ||
+		strings.Join(beforeRest, "\n") != strings.Join(afterRest, "\n") {
+		return false
+	}
+	fields := strings.Fields(strings.TrimPrefix(beforeStart, prefix))
+	if len(fields) == 0 {
+		return false
+	}
+	return afterStart == prefix+filepath.Join(filepath.Dir(fields[0]), progname.Relay)+" run"
+}
+
 func relayV1AssertUnchanged(t *testing.T, snap relayV1Snapshot, files relayV1Files) {
 	t.Helper()
 
-	if got := updateReadFile(t, files.Unit); !bytes.Equal(got, snap.unit) {
+	if got := updateReadFile(t, files.Unit); !bytes.Equal(got, snap.unit) &&
+		!relayV1OnlyStartCommandChanged(t, snap.unit, got) {
 		t.Errorf("the relay's definition %s changed across the update\nbefore:\n%s\nafter:\n%s",
 			files.Unit, snap.unit, got)
 	}
@@ -576,7 +607,7 @@ func relayV1AssertPortClosed(t *testing.T, listen string) {
 func relayV1AssertHoldingStatus(t *testing.T, res syscontainer.Result, files relayV1Files, account string) {
 	t.Helper()
 
-	install := "peers service install --relay"
+	install := "peers-relay install"
 	if account == "root" {
 		install = "sudo " + install
 	}

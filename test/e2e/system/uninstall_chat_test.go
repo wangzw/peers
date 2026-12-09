@@ -207,9 +207,8 @@ func startChatUserManager(t *testing.T, account string) {
 // for its Broker socket.
 func installChatUserService(t *testing.T, account string, env []string, binary string) {
 	t.Helper()
-	res := runWithEnv(t, account, env, binary, "service", "install")
-	if res.ExitCode != 0 {
-		t.Fatalf("service install as %s: exit %d\nstdout: %s\nstderr: %s",
+	if res := runProgramAs(t, account, env, binary, brokerProgram, "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker install as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	uid := syscontainer.AccountUID(t, account)

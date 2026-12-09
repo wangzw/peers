@@ -60,9 +60,9 @@ func TestRelayServiceInstallUserLevel(t *testing.T) {
 	// relay.address (design-service "Installing a Service").
 	configureRelayV2(t, account, relayInstallDefaultAddress)
 
-	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+	installed := runWithEnv(t, account, env, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("service install as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	waitRelayRunning(t, account, version)
@@ -76,16 +76,16 @@ func TestRelayServiceInstallUserLevel(t *testing.T) {
 		if !strings.Contains(installed.Stdout, want) {
 			t.Errorf("install stdout does not contain %q:\n%s", want, installed.Stdout)
 		}
-		if !strings.Contains(installed.Stdout, "peers service start --relay") ||
-			strings.Contains(installed.Stdout, "sudo peers service start --relay") {
+		if !strings.Contains(installed.Stdout, "peers-relay start") ||
+			strings.Contains(installed.Stdout, "sudo peers-relay start") {
 			t.Errorf("the user-level start command is not the account's:\n%s", installed.Stdout)
 		}
 	})
 
 	t.Run("REQ-broker-config-120", func(t *testing.T) {
 		exec := relayInstallUnitProperty(t, account, "ExecStart", relayUnitName)
-		if !strings.Contains(exec, "service run --relay") {
-			t.Errorf("the relay ExecStart does not carry the relay parameter:\n%s", exec)
+		if !strings.Contains(exec, releaseRelay+" run") {
+			t.Errorf("the relay ExecStart does not run the peers-relay link:\n%s", exec)
 		}
 		for _, flag := range []string{"--system", "--user"} {
 			if strings.Contains(exec, flag) {
@@ -135,7 +135,7 @@ func TestRelayServiceInstallUserLevel(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-090", func(t *testing.T) {
-		broker := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install")
+		broker := runWithEnv(t, account, env, releaseBroker, "install")
 		if broker.ExitCode != 0 {
 			t.Fatalf("installing the Broker service as %s: exit %d\nstdout: %s\nstderr: %s",
 				account, broker.ExitCode, strings.TrimSpace(broker.Stdout), strings.TrimSpace(broker.Stderr))
@@ -179,7 +179,7 @@ func TestRelayServiceInstallUserLevelOtherBroker(t *testing.T) {
 	env := relayInstallStartUserManager(t, account)
 	setConfigKeys(t, account, brokerConfigFile(t, account),
 		map[string]string{"broker.listen": relayInstallSecondBrokerListen})
-	broker := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install")
+	broker := runWithEnv(t, account, env, releaseBroker, "install")
 	if broker.ExitCode != 0 {
 		t.Fatalf("service install as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, broker.ExitCode, strings.TrimSpace(broker.Stdout), strings.TrimSpace(broker.Stderr))
@@ -222,9 +222,9 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 	// directory, which the unit lets it write.
 	configureRelayV2(t, "root", relayInstallDefaultAddress)
 
-	installed := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
+	installed := runWithEnv(t, "root", nil, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as root: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as root: exit %d\nstdout: %s\nstderr: %s",
 			installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	waitRelayRunning(t, "root", version)
@@ -248,7 +248,7 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 		if !strings.Contains(installed.Stdout, want) {
 			t.Errorf("install stdout does not contain %q:\n%s", want, installed.Stdout)
 		}
-		if !strings.Contains(installed.Stdout, "sudo peers service start --relay") {
+		if !strings.Contains(installed.Stdout, "sudo peers-relay start") {
 			t.Errorf("the system-level start command does not name sudo:\n%s", installed.Stdout)
 		}
 		if _, running := relayMainPID(t, "root"); !running {
@@ -301,8 +301,8 @@ func TestRelayServiceInstallSystemLevel(t *testing.T) {
 
 	t.Run("REQ-broker-config-120", func(t *testing.T) {
 		exec := relayInstallUnitProperty(t, "root", "ExecStart", relayUnitName)
-		if !strings.Contains(exec, "service run --relay") {
-			t.Errorf("the relay ExecStart does not carry the relay parameter:\n%s", exec)
+		if !strings.Contains(exec, releaseRelay+" run") {
+			t.Errorf("the relay ExecStart does not run the peers-relay link:\n%s", exec)
 		}
 		for _, flag := range []string{"--system", "--user"} {
 			if strings.Contains(exec, flag) {
@@ -387,9 +387,9 @@ func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 		version := relayInstallVersion(t, account, env)
 		files := relayFilesFor(t, account)
 
-		installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+		installed := runWithEnv(t, account, env, releaseRelay, "install")
 		if installed.ExitCode != 0 {
-			t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-relay install as %s: exit %d\nstdout: %s\nstderr: %s",
 				account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 		}
 		relayInstallAssertInstalledNotStarted(t, account, files, installed.Stdout)
@@ -426,9 +426,9 @@ func TestRelayServiceInstallWithoutCertificate(t *testing.T) {
 		version := relayInstallVersion(t, "root", nil)
 		files := relayFilesFor(t, "root")
 
-		installed := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
+		installed := runWithEnv(t, "root", nil, releaseRelay, "install")
 		if installed.ExitCode != 0 {
-			t.Fatalf("service install --relay as root: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-relay install as root: exit %d\nstdout: %s\nstderr: %s",
 				installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 		}
 		relayInstallAssertInstalledNotStarted(t, "root", files, installed.Stdout)
@@ -471,9 +471,9 @@ func TestRelayServiceListenPortSystemLevel(t *testing.T) {
 	version := relayInstallVersion(t, "root", nil)
 	configureRelayV2(t, "root", relayInstallDefaultAddress)
 
-	installed := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
+	installed := runWithEnv(t, "root", nil, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as root: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as root: exit %d\nstdout: %s\nstderr: %s",
 			installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	waitRelayRunning(t, "root", version)
@@ -492,9 +492,9 @@ func TestRelayServiceListenPortSystemLevel(t *testing.T) {
 			"relay.listen":  relayInstallMovedAddress,
 			"relay.address": relayInstallMovedAddress,
 		})
-		restarted := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "restart", "--relay")
+		restarted := runWithEnv(t, "root", nil, releaseRelay, "restart")
 		if restarted.ExitCode != 0 {
-			t.Fatalf("service restart --relay as root: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-relay restart as root: exit %d\nstdout: %s\nstderr: %s",
 				restarted.ExitCode, strings.TrimSpace(restarted.Stdout), strings.TrimSpace(restarted.Stderr))
 		}
 		waitRelayRunning(t, "root", version)
@@ -616,7 +616,7 @@ func relayInstallAssertInstalledNotStarted(t *testing.T, account string, files r
 		sudo = "sudo "
 	}
 	want := "The relay service was not started: " + files.Config + " does not set relay.address.\n" +
-		"Set relay.address there to the host:port Brokers use to reach this relay, then run " + sudo + "peers service start --relay.\n"
+		"Set relay.address there to the host:port Brokers use to reach this relay, then run " + sudo + "peers-relay start.\n"
 	if !strings.HasSuffix(stdout, want) {
 		t.Errorf("the install output does not end with %q:\n%s", want, stdout)
 	}
@@ -669,8 +669,15 @@ func relayInstallAssertGeneratedFileOwnerAndMode(t *testing.T, account string, f
 func relayInstallRunPrintedStart(t *testing.T, account string, env []string, output string) syscontainer.Result {
 	t.Helper()
 
-	args := printedCommandArgs(t, summaryValue(t, output, "start:"))
-	return runWithEnv(t, account, env, syscontainer.PeersBinary(), args...)
+	prog, args := printedCommandArgs(t, summaryValue(t, output, "start:"))
+	name := releaseBinary
+	switch prog {
+	case brokerProgram:
+		name = releaseBroker
+	case relayProgram:
+		name = releaseRelay
+	}
+	return runWithEnv(t, account, env, name, args...)
 }
 
 // relayInstallWaitRegistration waits until the relay's status record counts a
@@ -811,9 +818,9 @@ func TestRelayDefaultPortSystemLevel(t *testing.T) {
 	version := relayInstallVersion(t, "root", nil)
 	configureRelayV2(t, "root", host)
 
-	installed := runWithEnv(t, "root", nil, exe, "service", "install", "--relay")
+	installed := runWithEnv(t, "root", nil, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as root: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as root: exit %d\nstdout: %s\nstderr: %s",
 			installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	waitRelayRunning(t, "root", version)
@@ -834,18 +841,18 @@ func TestRelayDefaultPortSystemLevel(t *testing.T) {
 
 	t.Run("REQ-relay-110", func(t *testing.T) {
 		added := runWithStdin(t, account, env, key+"\n", exe,
-			"config", "relay", "add", "r", "--address", host, "--key-file", "-", "--trust-self-signed")
+			"relay", "add", "r", "--address", host, "--key-file", "-", "--trust-self-signed")
 		if added.ExitCode != 0 {
-			t.Fatalf("config relay add: exit %d\nstdout: %s\nstderr: %s", added.ExitCode, added.Stdout, added.Stderr)
+			t.Fatalf("relay add: exit %d\nstdout: %s\nstderr: %s", added.ExitCode, added.Stdout, added.Stderr)
 		}
 		want := fmt.Sprintf("Added relay entry r (%s) to the user-level Broker's relay entries file %s.", host, brokerRelaysFile(t, account))
 		if !strings.Contains(added.Stdout, want) {
-			t.Errorf("config relay add output = %q, want it to contain %q", added.Stdout, want)
+			t.Errorf("peers relay add output = %q, want it to contain %q", added.Stdout, want)
 		}
 		if got := relayDefaultPortConfigGet(t, account, env, "relays.r.address"); got != canonical {
 			t.Errorf("relays.r.address = %q, want %q", got, canonical)
 		}
-		// peers config get normalizes; the stored file is read directly too.
+		// peers-broker config get normalizes; the stored file is read directly too.
 		data, readErr := os.ReadFile(brokerRelaysFile(t, account))
 		if readErr != nil {
 			t.Fatalf("read the Broker relay entries file: %v", readErr)
@@ -855,7 +862,7 @@ func TestRelayDefaultPortSystemLevel(t *testing.T) {
 		}
 		waitRelayState(t, account, "r", "registered", "")
 		before := relayDefaultPortAdvertised(t, account, env)
-		mustRun(t, account, env, exe, "config", "relay", "change", "r", "--address", canonical)
+		mustRun(t, account, env, exe, "relay", "change", "r", "--address", canonical)
 		if got := relayDefaultPortConfigGet(t, account, env, "relays.r.address"); got != canonical {
 			t.Errorf("relays.r.address after the change = %q, want %q", got, canonical)
 		}
@@ -865,12 +872,12 @@ func TestRelayDefaultPortSystemLevel(t *testing.T) {
 	})
 
 	t.Run("REQ-relay-111", func(t *testing.T) {
-		listed := mustRun(t, account, env, exe, "config", "relay", "list")
+		listed := mustRun(t, account, env, exe, "relay", "list")
 		if got := relayDefaultPortField(t, listed.Stdout, "r", "ADDRESS"); got != host {
-			t.Errorf("config relay list ADDRESS = %q, want %q", got, host)
+			t.Errorf("peers relay list ADDRESS = %q, want %q", got, host)
 		}
 
-		status := mustRun(t, account, env, exe, "service", "status")
+		status := mustRun(t, account, env, releaseBroker, "status")
 		if got := relayDefaultPortField(t, status.Stdout, "r", "ADDRESS"); got != host {
 			t.Errorf("the Relays table ADDRESS = %q, want %q", got, host)
 		}
@@ -879,7 +886,7 @@ func TestRelayDefaultPortSystemLevel(t *testing.T) {
 			t.Errorf("the advertised relay address = %q, want it to start with relay://%s/", advertised, canonical)
 		}
 
-		relayStatus := mustRun(t, "root", nil, exe, "service", "status", "--relay")
+		relayStatus := mustRun(t, "root", nil, releaseRelay, "status")
 		found := false
 		for _, line := range strings.Split(relayStatus.Stdout, "\n") {
 			if !strings.Contains(line, "address:") {
@@ -900,12 +907,12 @@ func TestRelayDefaultPortSystemLevel(t *testing.T) {
 	})
 }
 
-// relayDefaultPortConfigGet returns the value peers config get prints.
+// relayDefaultPortConfigGet returns the value peers-broker config get prints.
 func relayDefaultPortConfigGet(t *testing.T, account string, env []string, key string) string {
 	t.Helper()
 
-	// peers config get prints one "<key> = <value>" line per key.
-	line := strings.TrimSpace(mustRun(t, account, env, syscontainer.PeersBinary(), "config", "get", key).Stdout)
+	// peers-broker config get prints one "<key> = <value>" line per key.
+	line := strings.TrimSpace(mustRun(t, account, env, releaseBroker, "config", "get", key).Stdout)
 	_, value, found := strings.Cut(line, " = ")
 	if !found {
 		t.Fatalf("config get %s output = %q, want a key = value line", key, line)
@@ -914,11 +921,11 @@ func relayDefaultPortConfigGet(t *testing.T, account string, env []string, key s
 }
 
 // relayDefaultPortAdvertised returns the relay address advertised through the
-// default port, read from peers service status.
+// default port, read from peers-broker status.
 func relayDefaultPortAdvertised(t *testing.T, account string, env []string) string {
 	t.Helper()
 
-	res := mustRun(t, account, env, syscontainer.PeersBinary(), "service", "status")
+	res := mustRun(t, account, env, releaseBroker, "status")
 	for _, field := range strings.Fields(res.Stdout) {
 		if strings.HasPrefix(field, "relay://127.0.0.1:443/") {
 			return field

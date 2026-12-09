@@ -148,9 +148,9 @@ func TestREQBrokerConfig040_UserInstallWritesTemplate(t *testing.T) {
 	waitUserManager(t, peerUID)
 
 	install := func(t *testing.T) {
-		res := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "install")
+		res := runWithEnv(t, "peer", userEnv, releaseBroker, "install")
 		if res.ExitCode != 0 {
-			t.Fatalf("peers service install as peer: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-broker install as peer: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
 	}

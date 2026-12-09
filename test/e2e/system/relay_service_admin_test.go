@@ -48,22 +48,21 @@ func TestRelayAdminByLevel(t *testing.T) {
 	relayAdminStartRelay(t, "root")
 	relayAdminStartRelay(t, relayAdminAccount)
 
-	exe := syscontainer.PeersBinary()
 	userEnv := relayUserEnv(t, relayAdminAccount)
-	mustRun(t, "root", nil, exe, "relay", "user", "add", "admin-one")
-	mustRun(t, relayAdminAccount, userEnv, exe, "relay", "user", "add", "admin-two")
+	mustRun(t, "root", nil, releaseRelay, "user", "add", "admin-one")
+	mustRun(t, relayAdminAccount, userEnv, releaseRelay, "user", "add", "admin-two")
 	key1 := issueRelayKey(t, "root", "admin-one")
 	key2 := issueRelayKey(t, relayAdminAccount, "admin-two")
 
 	t.Run("REQ-relay-064", func(t *testing.T) {
-		rootList := mustRun(t, "root", nil, exe, "relay", "user", "list")
+		rootList := mustRun(t, "root", nil, releaseRelay, "user", "list")
 		if !relayAdminListsUser(rootList.Stdout, "admin-one") {
 			t.Errorf("the system-level listing does not show admin-one:\n%s", rootList.Stdout)
 		}
 		if relayAdminListsUser(rootList.Stdout, "admin-two") {
 			t.Errorf("the system-level listing shows the user-level user admin-two:\n%s", rootList.Stdout)
 		}
-		userList := mustRun(t, relayAdminAccount, userEnv, exe, "relay", "user", "list")
+		userList := mustRun(t, relayAdminAccount, userEnv, releaseRelay, "user", "list")
 		if !relayAdminListsUser(userList.Stdout, "admin-two") {
 			t.Errorf("the user-level listing does not show admin-two:\n%s", userList.Stdout)
 		}
@@ -73,7 +72,7 @@ func TestRelayAdminByLevel(t *testing.T) {
 
 		// The relay account acts on the system-level file too: its group
 		// permission lets it list the users, and it cannot change the file.
-		relayList := mustRun(t, "peers-relay", nil, exe, "relay", "user", "list")
+		relayList := mustRun(t, "peers-relay", nil, releaseRelay, "user", "list")
 		if !relayAdminListsUser(relayList.Stdout, "admin-one") {
 			t.Errorf("the relay account's listing does not show admin-one:\n%s", relayList.Stdout)
 		}
@@ -82,7 +81,7 @@ func TestRelayAdminByLevel(t *testing.T) {
 		}
 		relayUsers := relayFilesFor(t, "root").Users
 		relayBefore := relayAdminRead(t, relayUsers)
-		if res := runWithEnv(t, "peers-relay", nil, exe, "relay", "user", "add", "relay-account"); res.ExitCode == 0 {
+		if res := runWithEnv(t, "peers-relay", nil, releaseRelay, "user", "add", "relay-account"); res.ExitCode == 0 {
 			t.Errorf("relay user add as the relay account succeeded:\nstdout: %s\nstderr: %s",
 				strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
@@ -106,7 +105,7 @@ func TestRelayAdminByLevel(t *testing.T) {
 
 		// The account in the Broker's admin group is not root and has no
 		// user-level relay, so `peers relay` must leave the system file alone.
-		install := mustRun(t, "root", nil, exe, "service", "install")
+		install := mustRun(t, "root", nil, releaseBroker, "install")
 		group := relayAdminAdminGroup(t, install.Stdout)
 		mustRun(t, "root", nil, "usermod", "-aG", group, relayAdminOtherAccount)
 		if line := mustRun(t, "root", nil, "getent", "group", group).Stdout; !relayAdminGroupHasMember(line, relayAdminOtherAccount) {
@@ -115,7 +114,7 @@ func TestRelayAdminByLevel(t *testing.T) {
 
 		systemUsers := relayFilesFor(t, "root").Users
 		before := relayAdminRead(t, systemUsers)
-		res := runWithEnv(t, relayAdminOtherAccount, nil, exe, "relay", "user", "add", "intruder")
+		res := runWithEnv(t, relayAdminOtherAccount, nil, releaseRelay, "user", "add", "intruder")
 		if res.ExitCode != 1 {
 			t.Fatalf("relay user add as %s with no user-level relay: exit %d, want 1\nstdout: %s\nstderr: %s",
 				relayAdminOtherAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -123,7 +122,7 @@ func TestRelayAdminByLevel(t *testing.T) {
 		for _, want := range []string{
 			"no user-level relay is installed for this account",
 			relayFilesFor(t, relayAdminOtherAccount).Users,
-			"install one with peers service install --relay",
+			"install one with peers-relay install",
 		} {
 			if !strings.Contains(res.Stderr, want) && !strings.Contains(res.Stdout, want) {
 				t.Errorf("relay user add stderr = %q, want it to contain %q", strings.TrimSpace(res.Stderr), want)
@@ -164,20 +163,20 @@ func TestRelayAdminByLevel(t *testing.T) {
 				content = after
 			}
 
-			check(runWithEnv(t, account, env, exe, "relay", "user", "add", "changes"), "user add")
-			check(runWithEnv(t, account, env, exe, "relay", "user", "disable", "changes"), "user disable")
-			check(runWithEnv(t, account, env, exe, "relay", "user", "enable", "changes"), "user enable")
-			issued := runWithEnv(t, account, env, exe, "relay", "key", "issue", "changes")
+			check(runWithEnv(t, account, env, releaseRelay, "user", "add", "changes"), "user add")
+			check(runWithEnv(t, account, env, releaseRelay, "user", "disable", "changes"), "user disable")
+			check(runWithEnv(t, account, env, releaseRelay, "user", "enable", "changes"), "user enable")
+			issued := runWithEnv(t, account, env, releaseRelay, "key", "issue", "changes")
 			check(issued, "key issue")
 			id := relayAdminIssuedKeyID(t, issued.Stdout)
-			check(runWithEnv(t, account, env, exe, "relay", "key", "revoke", id), "key revoke")
-			check(runWithEnv(t, account, env, exe, "relay", "user", "remove", "changes"), "user remove")
+			check(runWithEnv(t, account, env, releaseRelay, "key", "revoke", id), "key revoke")
+			check(runWithEnv(t, account, env, releaseRelay, "user", "remove", "changes"), "user remove")
 		}
 	})
 }
 
-// TestRelayServiceRunByAccount checks REQ-broker-config-119: `peers service
-// run --relay` serves the level the account selects, with that level's users
+// TestRelayServiceRunByAccount checks REQ-broker-config-119: `peers-relay
+// run` serves the level the account selects, with that level's users
 // and keys file.
 func TestRelayServiceRunByAccount(t *testing.T) {
 	if !syscontainer.InContainer() {
@@ -192,14 +191,14 @@ func TestRelayServiceRunByAccount(t *testing.T) {
 	key2 := issueRelayKey(t, relayAdminAccount, "user-key")
 
 	t.Run("REQ-broker-config-119: a foreground run as root is refused", func(t *testing.T) {
-		refused := relayAdminBoundedRun(t, "root", nil, "service", "run", "--relay")
+		refused := relayAdminBoundedRun(t, "root", nil, "run")
 		if refused.ExitCode == 0 {
 			t.Fatalf("a foreground run as root served the system-level relay")
 		}
 		for _, want := range []string{
 			"a system-level relay runs as account peers-relay",
-			"sudo peers service start --relay",
-			"sudo -u peers-relay peers service run --relay",
+			"sudo peers-relay start",
+			"sudo -u peers-relay peers-relay run",
 		} {
 			if !strings.Contains(refused.Stdout+refused.Stderr, want) {
 				t.Errorf("the root refusal does not name %q:\n%s%s", want, refused.Stdout, refused.Stderr)
@@ -266,9 +265,8 @@ func relayAdminStartUserManager(t *testing.T) {
 func relayAdminPrepareLevel(t *testing.T, account, listen string) (address, fingerprint string) {
 	t.Helper()
 
-	exe := syscontainer.PeersBinary()
 	env := relayUserEnv(t, account)
-	mustRun(t, account, env, exe, "service", "install", "--relay")
+	mustRun(t, account, env, releaseRelay, "install")
 
 	setRelayConfig(t, account, map[string]string{
 		"relay.address": listen,
@@ -282,7 +280,7 @@ func relayAdminPrepareLevel(t *testing.T, account, listen string) (address, fing
 func relayAdminStartRelay(t *testing.T, account string) {
 	t.Helper()
 
-	mustRun(t, account, relayUserEnv(t, account), syscontainer.PeersBinary(), "service", "start", "--relay")
+	mustRun(t, account, relayUserEnv(t, account), releaseRelay, "start")
 	waitRelayRunning(t, account, relayAdminVersion(t))
 }
 
@@ -309,11 +307,11 @@ type relayAdminProcess struct {
 	stderr *bytes.Buffer
 }
 
-// relayAdminStartForeground runs `peers service run --relay` as account.
+// relayAdminStartForeground runs peers-relay run as account.
 func relayAdminStartForeground(t *testing.T, account string) *relayAdminProcess {
 	t.Helper()
 
-	cmd := syscontainer.Command(account, relayUserEnv(t, account), syscontainer.PeersBinary(), "service", "run", "--relay")
+	cmd := syscontainer.CommandProgram(account, relayUserEnv(t, account), syscontainer.PeersBinary(), relayProgram, "run")
 	p := &relayAdminProcess{
 		cmd:    cmd,
 		exited: make(chan struct{}),
@@ -388,7 +386,7 @@ func relayAdminStopForeground(t *testing.T, p *relayAdminProcess) {
 	}
 }
 
-// relayAdminListsUser reports whether a `peers relay user list` table has a row
+// relayAdminListsUser reports whether a `peers-relay user list` table has a row
 // for name.
 func relayAdminListsUser(stdout, name string) bool {
 	for _, line := range strings.Split(stdout, "\n") {
@@ -433,7 +431,7 @@ func relayAdminGroupHasMember(line, account string) bool {
 	return false
 }
 
-// relayAdminIssuedKeyID returns the key id from a `peers relay key issue`
+// relayAdminIssuedKeyID returns the key id from a `peers-relay key issue`
 // output line.
 func relayAdminIssuedKeyID(t *testing.T, stdout string) string {
 	t.Helper()
@@ -449,7 +447,7 @@ func relayAdminIssuedKeyID(t *testing.T, stdout string) string {
 			return id
 		}
 	}
-	t.Fatalf("peers relay key issue printed no key id:\n%s", stdout)
+	t.Fatalf("peers-relay key issue printed no key id:\n%s", stdout)
 	return ""
 }
 
@@ -469,12 +467,12 @@ func relayAdminRead(t *testing.T, path string) string {
 func relayAdminBoundedRun(t *testing.T, account string, env []string, args ...string) syscontainer.Result {
 	t.Helper()
 
-	cmd := syscontainer.Command(account, env, syscontainer.PeersBinary(), args...)
+	cmd := syscontainer.CommandProgram(account, env, syscontainer.PeersBinary(), relayProgram, args...)
 	var stdout, stderr strings.Builder
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
-		t.Fatalf("running peers %s as %s: %v", strings.Join(args, " "), account, err)
+		t.Fatalf("running peers-relay %s as %s: %v", strings.Join(args, " "), account, err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -484,7 +482,7 @@ func relayAdminBoundedRun(t *testing.T, account string, env []string, args ...st
 	case err = <-done:
 	case <-time.After(relayAdminCommandBound):
 		_ = cmd.Process.Kill()
-		t.Fatalf("peers %s as %s did not exit within %s: %v", strings.Join(args, " "), account, relayAdminCommandBound, <-done)
+		t.Fatalf("peers-relay %s as %s did not exit within %s: %v", strings.Join(args, " "), account, relayAdminCommandBound, <-done)
 	}
 
 	res := syscontainer.Result{Stdout: stdout.String(), Stderr: stderr.String()}

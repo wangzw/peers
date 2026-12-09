@@ -33,8 +33,8 @@ func TestREQBrokerConfig132_ServiceRunCreatesConfigDirectory(t *testing.T) {
 
 	broker := syscontainer.StartUserBroker(t, account)
 
-	harness.Eventually(t, 10*time.Second, "peers service status to report the Broker running", func() (bool, string) {
-		status := syscontainer.RunAs(t, account, nil, "service", "status")
+	harness.Eventually(t, 10*time.Second, "peers-broker status to report the Broker running", func() (bool, string) {
+		status := syscontainer.RunAsProgram(t, account, nil, brokerProgram, "status")
 		return status.ExitCode == 0 && strings.Contains(status.Stdout, "Broker service, user level"),
 			fmt.Sprintf("status exit %d: %s", status.ExitCode, strings.TrimSpace(status.Stdout+status.Stderr))
 	})

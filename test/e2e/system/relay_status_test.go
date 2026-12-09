@@ -45,7 +45,7 @@ const (
 )
 
 const (
-	// relay072BadRunBound bounds role B's run of "service run" with the
+	// relay072BadRunBound bounds role B's `peers-broker run` with the
 	// ill-formed relay key. The process refuses the configuration and exits, so
 	// the bound only stops a Broker that starts instead of refusing.
 	relay072BadRunBound = 30 * time.Second
@@ -175,9 +175,9 @@ update:
 `, dead, badKey)
 	writeAccountFile(t, "other", otherConfigPath, badConfig)
 	writeAccountFile(t, "other", "/home/other/.peers/relays.yaml", badRelays)
-	badRun := relayStatusRunBounded(t, "other", relay072BadRunBound, "service", "run")
+	badRun := relayStatusRunBounded(t, "other", relay072BadRunBound, "run")
 	if badRun.ExitCode == 0 {
-		t.Fatalf("service run accepted an ill-formed relay API key: %s%s", badRun.Stdout, badRun.Stderr)
+		t.Fatalf("peers-broker run accepted an ill-formed relay API key: %s%s", badRun.Stdout, badRun.Stderr)
 	}
 	if output := badRun.Stdout + badRun.Stderr; !strings.Contains(output, "relays.badkey.api_key") || strings.Contains(output, badKey) {
 		t.Errorf("the refusal = %q, want it to name relays.badkey.api_key and not the key", output)
@@ -209,8 +209,8 @@ update:
 	other := syscontainer.StartUserBroker(t, "other")
 	otherSession := syscontainer.NewSession(t, "other", "relay-status-072-fingerprint")
 	relayStatusWaitRelayStates(t, otherSession, map[string]string{"live": "registered"})
-	status := syscontainer.RunAs(t, "other", nil, "service", "status")
-	wantIgnored := "ignored: relays.live.fingerprint is no longer used; remove it with peers config relay change live"
+	status := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "status")
+	wantIgnored := "ignored: relays.live.fingerprint is no longer used; remove it with peers relay change live"
 	if !strings.Contains(status.Stdout, wantIgnored) {
 		t.Errorf("the status output does not carry %q:\n%s", wantIgnored, status.Stdout)
 	}
@@ -223,12 +223,12 @@ update:
 	syscontainer.PairWrite(t, relay072DoneFile, []byte("done\n"))
 }
 
-// relayStatusRunBounded runs the release binary as account and fails the test
+// relayStatusRunBounded runs peers-broker as account and fails the test
 // when the process does not exit within bound, so a Broker that starts instead
 // of refusing its configuration cannot hang the test.
 func relayStatusRunBounded(t *testing.T, account string, bound time.Duration, args ...string) syscontainer.Result {
 	t.Helper()
-	cmd := syscontainer.Command(account, nil, syscontainer.PeersBinary(), args...)
+	cmd := syscontainer.CommandProgram(account, nil, syscontainer.PeersBinary(), brokerProgram, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -353,7 +353,7 @@ update:
 	}
 
 	// The peer Broker's own status output.
-	status := syscontainer.RunAs(t, "peer", nil, "service", "status")
+	status := syscontainer.RunAsProgram(t, "peer", nil, brokerProgram, "status")
 	if status.ExitCode != 0 {
 		t.Fatalf("service status as peer: exit %d\n%s%s", status.ExitCode, status.Stdout, status.Stderr)
 	}
@@ -459,15 +459,15 @@ update:
 	syscontainer.StartSystemBroker(t, config)
 
 	// other cannot read the root-owned configuration file; root can.
-	if res := syscontainer.RunAs(t, "other", nil, "config", "get", "broker.alias"); res.ExitCode == 0 {
+	if res := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "config", "get", "broker.alias"); res.ExitCode == 0 {
 		t.Fatalf("config get as other without read permission succeeded: %s", res.Stdout)
 	}
 
 	var without, with string
 	var otherOutput, rootOutput string
 	harness.Eventually(t, harness.EventTimeout, "both accounts to show the Relays table", func() (bool, string) {
-		other := syscontainer.RunAs(t, "other", nil, "service", "status")
-		root := syscontainer.RunAs(t, "root", nil, "service", "status")
+		other := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "status")
+		root := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status")
 		if other.ExitCode != 0 || root.ExitCode != 0 {
 			return false, fmt.Sprintf("status exits %d and %d", other.ExitCode, root.ExitCode)
 		}
@@ -501,8 +501,8 @@ update:
 	// REQ-broker-config-143: the same runs as JSON. The registered entry carries
 	// the relay's answer; the other entry names its state and detail; and no
 	// document carries an API key or its hash.
-	otherJSON := syscontainer.RunAs(t, "other", nil, "service", "status", "--json")
-	rootJSON := syscontainer.RunAs(t, "root", nil, "service", "status", "--json")
+	otherJSON := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "status", "--json")
+	rootJSON := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status", "--json")
 	otherDoc := brokerStatusJSONDoc(t, otherJSON, 0)
 	doc := brokerStatusJSONDoc(t, rootJSON, 0)
 	for _, statused := range []struct {
@@ -606,8 +606,8 @@ func relayStatusStartRelayAt(t *testing.T, exe string, env []string, extraConfig
 		t.Fatalf("the relay status record's tls = %q, want self_signed", status.TLS)
 	}
 
-	if res := syscontainer.RunAs(t, "peer", nil, "relay", "user", "add", "alice"); res.ExitCode != 0 {
-		t.Fatalf("peers relay user add alice as peer: exit %d\n%s%s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := syscontainer.RunAsProgram(t, "peer", nil, relayProgram, "user", "add", "alice"); res.ExitCode != 0 {
+		t.Fatalf("peers-relay user add alice as peer: exit %d\n%s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	key := relayStatusIssueKey(t, "alice")
 	relayStatusWaitAdopted(t, paths.StatusFile, 1, 1)
@@ -621,15 +621,15 @@ func relayStatusStartRelayAt(t *testing.T, exe string, env []string, extraConfig
 	}
 }
 
-// relayStatusRelayProcess returns start and stop for "peers service run
-// --relay" as account peer on the files the test wrote. The relay is stopped
-// when the test ends.
+// relayStatusRelayProcess returns start and stop for the relay process as
+// account peer on the files the test wrote. exe is a build of the working tree,
+// so it runs peers-relay run. The relay is stopped when the test ends.
 func relayStatusRelayProcess(t *testing.T, exe string, env []string) (start func(), stop func()) {
 	t.Helper()
 	var stderr bytes.Buffer
 	var current *exec.Cmd
 	start = func() {
-		cmd := syscontainer.Command("peer", env, exe, "service", "run", "--relay")
+		cmd := syscontainer.CommandProgram("peer", env, exe, relayProgram, "run")
 		cmd.Stdout = &stderr
 		cmd.Stderr = &stderr
 		if err := cmd.Start(); err != nil {
@@ -712,16 +712,16 @@ func relayStatusWaitStatusRecord(t *testing.T, statusFile string) {
 // relayStatusIssueKey issues a key to user and returns it.
 func relayStatusIssueKey(t *testing.T, account string) string {
 	t.Helper()
-	res := syscontainer.RunAs(t, "peer", nil, "relay", "key", "issue", account)
+	res := syscontainer.RunAsProgram(t, "peer", nil, relayProgram, "key", "issue", account)
 	if res.ExitCode != 0 {
-		t.Fatalf("peers relay key issue %s: exit %d\n%s%s", account, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay key issue %s: exit %d\n%s%s", account, res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		if key := strings.TrimSpace(line); strings.HasPrefix(key, "prk_") {
 			return key
 		}
 	}
-	t.Fatalf("peers relay key issue printed no key: %q", res.Stdout)
+	t.Fatalf("peers-relay key issue printed no key: %q", res.Stdout)
 	return ""
 }
 
@@ -823,7 +823,7 @@ func relayStatusTable(output string) string {
 func relayStatusWaitStatusTable(t *testing.T, account string, ok func(string) bool) {
 	t.Helper()
 	harness.Eventually(t, harness.EventTimeout, "the Relays table", func() (bool, string) {
-		res := syscontainer.RunAs(t, account, nil, "service", "status")
+		res := syscontainer.RunAsProgram(t, account, nil, brokerProgram, "status")
 		if res.ExitCode != 0 {
 			return false, fmt.Sprintf("status exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 		}

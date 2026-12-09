@@ -60,13 +60,13 @@ func TestREQBrokerConfig154_SystemRelaysFile(t *testing.T) {
 		t.Fatalf("writing the key file: %v", err)
 	}
 
-	res := syscontainer.RunAs(t, "root", nil, "config", "relay", "add", "home",
+	res := syscontainer.RunAs(t, "root", nil, "relay", "add", "home",
 		"--address", "127.0.0.1:17449", "--key-file", keyPath, "--register=false")
 	if res.ExitCode != 0 {
-		t.Fatalf("config relay add as root: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("relay add as root: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if !strings.Contains(res.Stdout, "No Broker is running; the change applies when the Broker starts.") {
-		t.Errorf("config relay add printed %q, want the no-Broker line", res.Stdout)
+		t.Errorf("relay add printed %q, want the no-Broker line", res.Stdout)
 	}
 
 	configInfo, err := os.Stat("/etc/peers/config.yaml")
@@ -92,14 +92,14 @@ func TestREQBrokerConfig154_SystemRelaysFile(t *testing.T) {
 		t.Errorf("relays.yaml owner %d:%d, want the configuration file's %d:%d", st.Uid, st.Gid, configStat.Uid, configStat.Gid)
 	}
 
-	// REQ-broker-config-118: peers service run starts the system Broker as root.
-	// It reads the entry from relays.yaml, so service status lists it.
+	// REQ-broker-config-118: peers-broker run starts the system Broker as root.
+	// It reads the entry from relays.yaml, so peers-broker status lists it.
 	syscontainer.StartSystemBroker(t, "")
-	status := syscontainer.RunAs(t, "root", nil, "service", "status")
+	status := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status")
 	if status.ExitCode != 0 {
-		t.Fatalf("service status: exit %d: %s%s", status.ExitCode, status.Stdout, status.Stderr)
+		t.Fatalf("peers-broker status: exit %d: %s%s", status.ExitCode, status.Stdout, status.Stderr)
 	}
 	if !strings.Contains(status.Stdout, "home") || !strings.Contains(status.Stdout, "127.0.0.1:17449") {
-		t.Errorf("service status does not list relays.yaml's entry:\n%s", status.Stdout)
+		t.Errorf("peers-broker status does not list relays.yaml's entry:\n%s", status.Stdout)
 	}
 }

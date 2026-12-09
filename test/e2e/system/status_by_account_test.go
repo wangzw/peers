@@ -41,7 +41,7 @@ func TestServiceStatusByAccount(t *testing.T) {
 			{"other", "Broker service, system level"},
 			{"root", "Broker service, system level"},
 		} {
-			res := syscontainer.RunAs(t, tc.account, nil, "service", "status")
+			res := syscontainer.RunAsProgram(t, tc.account, nil, brokerProgram, "status")
 			if res.ExitCode != 0 {
 				t.Fatalf("status as %s: exit %d\nstdout: %s\nstderr: %s",
 					tc.account, res.ExitCode, res.Stdout, res.Stderr)
@@ -53,7 +53,7 @@ func TestServiceStatusByAccount(t *testing.T) {
 	})
 
 	t.Run("REQ-broker-config-109", func(t *testing.T) {
-		denied := syscontainer.RunAs(t, "other", nil, "config", "get", "broker.alias")
+		denied := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "config", "get", "broker.alias")
 		if denied.ExitCode == 0 {
 			t.Fatalf("config get as other without read permission succeeded: %s", denied.Stdout)
 		}
@@ -61,8 +61,8 @@ func TestServiceStatusByAccount(t *testing.T) {
 			t.Fatalf("config get as other without read permission does not name permission_denied: %s", denied.Stderr)
 		}
 
-		other := syscontainer.RunAs(t, "other", nil, "service", "status")
-		root := syscontainer.RunAs(t, "root", nil, "service", "status")
+		other := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "status")
+		root := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status")
 		for _, res := range []syscontainer.Result{other, root} {
 			if res.ExitCode != 0 {
 				t.Fatalf("status: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
@@ -86,7 +86,7 @@ func TestServiceStatusByAccount(t *testing.T) {
 	t.Run("REQ-update-019", func(t *testing.T) {
 		want := "  version:      " + version
 		for _, account := range []string{"peer", "other"} {
-			res := syscontainer.RunAs(t, account, nil, "service", "status")
+			res := syscontainer.RunAsProgram(t, account, nil, brokerProgram, "status")
 			if res.ExitCode != 0 {
 				t.Fatalf("status as %s: exit %d\nstdout: %s\nstderr: %s",
 					account, res.ExitCode, res.Stdout, res.Stderr)
@@ -100,7 +100,7 @@ func TestServiceStatusByAccount(t *testing.T) {
 	t.Run("REQ-broker-config-099", func(t *testing.T) {
 		permGrantAdmins(t, "0660")
 
-		if res := syscontainer.RunAs(t, "adminmember", nil, "service", "offline"); res.ExitCode != 0 {
+		if res := syscontainer.RunAsProgram(t, "adminmember", nil, brokerProgram, "offline"); res.ExitCode != 0 {
 			t.Fatalf("service offline as adminmember: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, res.Stdout, res.Stderr)
 		} else if want := "The system-level Broker is now offline.\n"; res.Stdout != want {
@@ -111,7 +111,7 @@ func TestServiceStatusByAccount(t *testing.T) {
 		statusByAccountRunOfflineCommand(t, "adminmember")
 		statusByAccountRequireOffline(t, "adminmember", false)
 
-		if res := syscontainer.RunAs(t, "peer", nil, "service", "offline"); res.ExitCode != 0 {
+		if res := syscontainer.RunAsProgram(t, "peer", nil, brokerProgram, "offline"); res.ExitCode != 0 {
 			t.Fatalf("service offline as peer: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, res.Stdout, res.Stderr)
 		} else if want := "The user-level Broker is now offline.\n"; res.Stdout != want {
@@ -122,7 +122,7 @@ func TestServiceStatusByAccount(t *testing.T) {
 		statusByAccountRunOfflineCommand(t, "peer")
 		statusByAccountRequireOffline(t, "peer", false)
 
-		if res := syscontainer.RunAs(t, "root", nil, "service", "offline"); res.ExitCode != 0 {
+		if res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "offline"); res.ExitCode != 0 {
 			t.Fatalf("service offline as root: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, res.Stdout, res.Stderr)
 		} else if want := "The system-level Broker is now offline.\n"; res.Stdout != want {
@@ -139,7 +139,7 @@ func TestServiceStatusByAccount(t *testing.T) {
 			{"adminmember", "sysaudit"},
 			{"peer", "peeraudit"},
 		} {
-			res := syscontainer.RunAs(t, tc.account, nil, "config", "set", "broker.alias", tc.alias)
+			res := syscontainer.RunAsProgram(t, tc.account, nil, brokerProgram, "config", "set", "broker.alias", tc.alias)
 			if res.ExitCode != 0 {
 				t.Fatalf("config set broker.alias as %s: exit %d\nstdout: %s\nstderr: %s",
 					tc.account, res.ExitCode, res.Stdout, res.Stderr)
@@ -150,7 +150,7 @@ func TestServiceStatusByAccount(t *testing.T) {
 			{"root", "sysaudit", "peeraudit"},
 			{"peer", "peeraudit", "sysaudit"},
 		} {
-			res := syscontainer.RunAs(t, tc.account, nil, "service", "audit")
+			res := syscontainer.RunAsProgram(t, tc.account, nil, brokerProgram, "audit")
 			if res.ExitCode != 0 {
 				t.Fatalf("service audit as %s: exit %d\nstdout: %s\nstderr: %s",
 					tc.account, res.ExitCode, res.Stdout, res.Stderr)
@@ -180,13 +180,13 @@ func TestServiceStatusStoppedSystemService(t *testing.T) {
 		t.Fatalf("syscontainer: systemctl stop peers.service: %v\n%s", err, strings.TrimSpace(string(out)))
 	}
 
-	res := syscontainer.RunAs(t, "other", nil, "service", "status")
+	res := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "status")
 	if res.ExitCode != 1 {
 		t.Fatalf("status as other: exit %d, want 1\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	want := "Broker service, system level\n" +
-		"  state:        installed, not running; start it with sudo peers service start\n"
+		"  state:        installed, not running; start it with sudo peers-broker start\n"
 	if res.Stdout != want {
 		t.Errorf("status as other printed %q, want %q", res.Stdout, want)
 	}
@@ -194,7 +194,7 @@ func TestServiceStatusStoppedSystemService(t *testing.T) {
 		t.Errorf("status as other wrote to standard error: %q", res.Stderr)
 	}
 
-	asJSON := syscontainer.RunAs(t, "other", nil, "service", "status", "--json")
+	asJSON := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "status", "--json")
 	if asJSON.ExitCode != res.ExitCode {
 		t.Fatalf("status --json as other exited %d, the text %d", asJSON.ExitCode, res.ExitCode)
 	}
@@ -206,23 +206,23 @@ func TestServiceStatusStoppedSystemService(t *testing.T) {
 	}
 }
 
-// brokerStatusJSONDoc decodes one peers service status --json document of the
+// brokerStatusJSONDoc decodes one peers-broker status --json document of the
 // Broker, checking its exit code, its empty standard error and its one-line
 // format-1 form.
 func brokerStatusJSONDoc(t *testing.T, res syscontainer.Result, wantCode int) map[string]json.RawMessage {
 	t.Helper()
 	if res.ExitCode != wantCode {
-		t.Fatalf("peers service status --json exited %d, want %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker status --json exited %d, want %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, wantCode, res.Stdout, res.Stderr)
 	}
 	if res.Stderr != "" {
-		t.Fatalf("peers service status --json wrote to standard error: %q", res.Stderr)
+		t.Fatalf("peers-broker status --json wrote to standard error: %q", res.Stderr)
 	}
 	if !strings.HasSuffix(res.Stdout, "\n") || strings.Count(res.Stdout, "\n") != 1 {
-		t.Fatalf("peers service status --json did not write exactly one line:\n%q", res.Stdout)
+		t.Fatalf("peers-broker status --json did not write exactly one line:\n%q", res.Stdout)
 	}
 	if !strings.HasPrefix(res.Stdout, `{"format":1,`) {
-		t.Fatalf("peers service status --json does not begin with format 1:\n%s", res.Stdout)
+		t.Fatalf("peers-broker status --json does not begin with format 1:\n%s", res.Stdout)
 	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
@@ -338,7 +338,7 @@ func statusHasLine(stdout, want string) bool {
 
 func statusByAccountRequireOffline(t *testing.T, account string, want bool) {
 	t.Helper()
-	res := syscontainer.RunAs(t, account, nil, "service", "status")
+	res := syscontainer.RunAsProgram(t, account, nil, brokerProgram, "status")
 	if res.ExitCode != 0 {
 		t.Fatalf("status as %s: exit %d\nstdout: %s\nstderr: %s", account, res.ExitCode, res.Stdout, res.Stderr)
 	}
@@ -351,7 +351,7 @@ func statusByAccountRequireOffline(t *testing.T, account string, want bool) {
 // status offline line prints, so the line names a command that works.
 func statusByAccountRunOfflineCommand(t *testing.T, account string) {
 	t.Helper()
-	res := syscontainer.RunAs(t, account, nil, "service", "status")
+	res := syscontainer.RunAsProgram(t, account, nil, brokerProgram, "status")
 	if res.ExitCode != 0 {
 		t.Fatalf("status as %s: exit %d\nstdout: %s\nstderr: %s", account, res.ExitCode, res.Stdout, res.Stderr)
 	}
@@ -368,15 +368,15 @@ func statusByAccountRunOfflineCommand(t *testing.T, account string) {
 			t.Fatalf("status as %s: offline line = %q, want it to end with %q", account, line, suffix)
 		}
 		words := strings.Fields(printed)
-		if len(words) < 2 || words[0] != "peers" {
-			t.Fatalf("status as %s: offline line prints %q, want a peers command", account, printed)
+		if len(words) < 2 || words[0] != brokerProgram {
+			t.Fatalf("status as %s: offline line prints %q, want a peers-broker command", account, printed)
 		}
 		command = words[1:]
 	}
 	if command == nil {
 		t.Fatalf("status as %s shows no offline line:\n%s", account, res.Stdout)
 	}
-	if out := syscontainer.RunAs(t, account, nil, command...); out.ExitCode != 0 {
+	if out := syscontainer.RunAsProgram(t, account, nil, brokerProgram, command...); out.ExitCode != 0 {
 		t.Fatalf("the offline line's command %q as %s: exit %d\nstdout: %s\nstderr: %s",
 			strings.Join(command, " "), account, out.ExitCode, out.Stdout, out.Stderr)
 	}
@@ -402,12 +402,12 @@ func TestREQBrokerConfig143_NoPermissionJSON(t *testing.T) {
 	peer := syscontainer.NewSession(t, "peer", "alpha")
 	sgWaitRegistered(t, peer)
 	syscontainer.WaitFor(t, "the system Broker to list peer's agent", func() bool {
-		res := syscontainer.RunAs(t, "root", nil, "service", "status")
+		res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status")
 		return res.ExitCode == 0 && strings.Contains(res.Stdout, "alpha@")
 	})
 
-	text := syscontainer.RunAs(t, "other", nil, "service", "status")
-	res := syscontainer.RunAs(t, "other", nil, "service", "status", "--json")
+	text := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "status")
+	res := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "status", "--json")
 	if res.ExitCode != 1 || res.ExitCode != text.ExitCode {
 		t.Fatalf("status --json as other: exit %d, text exit %d, want 1\nstdout: %s\nstderr: %s",
 			res.ExitCode, text.ExitCode, res.Stdout, res.Stderr)

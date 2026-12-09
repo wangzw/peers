@@ -212,13 +212,13 @@ func TestHarnessSystemBrokerAndSessions(t *testing.T) {
 		t.Fatalf("the system Broker socket is not at /run/peers/broker.sock: %v", err)
 	}
 	found := false
-	for _, proc := range syscontainer.Pids("peers", "service", "run") {
+	for _, proc := range syscontainer.Pids(brokerProgram, "run") {
 		if proc.PID == broker.PID {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("process %d does not appear in Pids(peers, service, run)", broker.PID)
+		t.Errorf("process %d does not appear in Pids(peers-broker, run)", broker.PID)
 	}
 
 	a := syscontainer.NewSession(t, "peer", "a1")
