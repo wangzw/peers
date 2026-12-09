@@ -2142,6 +2142,73 @@ func TestRenderMessageAboveLongLine(t *testing.T) {
 	}
 }
 
+// TestRenderMultiLineHelpAbovePrompt checks that the help text written above
+// the prompt reaches the terminal line by line. In raw mode a bare newline
+// moves down without returning to column 0, so every newline must follow a
+// carriage return, and the prompt must be redrawn on the row below the last
+// line, where a single-line write leaves it.
+func TestRenderMultiLineHelpAbovePrompt(t *testing.T) {
+	var raw strings.Builder
+	em := newTerminalEmulator(120, 40)
+	ed := newEditor(io.MultiWriter(em, &raw), "bob> ")
+	ed.setSize(120, 40)
+	if err := ed.start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	if _, err := ed.writeLines([]string{helpText}); err != nil {
+		t.Fatalf("writeLines: %v", err)
+	}
+
+	out := raw.String()
+	for i := 0; i < len(out); i++ {
+		if out[i] == '\n' && (i == 0 || out[i-1] != '\r') {
+			t.Fatalf("output carries a newline not preceded by a carriage return at offset %d: %q", i, out)
+		}
+	}
+
+	rows := strings.Split(helpText, "\n")
+	want := append(append([]string{}, rows...), "bob> ")
+	if got := em.visibleRows(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("screen = %q, want %q", got, want)
+	}
+	// After a single-line write the cursor sits on the prompt row just below
+	// that line, at the end of the prompt; the help text leaves it on the row
+	// below its last line, in the same column.
+	if row, col := em.cursor(); row != len(rows) || col != len("bob> ") {
+		t.Fatalf("cursor = (%d,%d), want (%d,%d)", row, col, len(rows), len("bob> "))
+	}
+
+	const descColumn = 47
+	for _, desc := range []string{
+		"Send text to the current recipient",
+		"Send /text to the current recipient",
+		"Set the current recipient",
+		"Send text to the address once",
+		"Join a topic or the default topic",
+		"Leave a topic or the default topic",
+		"List the visible agents",
+		"List the joined and public topics",
+		"List these inputs",
+		"End the program",
+	} {
+		found := false
+		for _, line := range rows {
+			idx := strings.Index(line, desc)
+			if idx < 0 {
+				continue
+			}
+			found = true
+			if idx != descColumn {
+				t.Fatalf("description %q starts at column %d, want %d: %q", desc, idx, descColumn, line)
+			}
+			break
+		}
+		if !found {
+			t.Fatalf("help text does not describe %q", desc)
+		}
+	}
+}
+
 // TestRenderTallBlockDoesNotRepeatRows checks that a block taller than the
 // screen is drawn as a window containing the cursor, so no row reaches the
 // scrollback twice.

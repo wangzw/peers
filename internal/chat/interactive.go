@@ -584,7 +584,8 @@ const helpText = `Commands:
   /msg <address> <text>                        Send text to the address once
   /join [<topic>] [--public [<description>]]   Join a topic or the default topic
   /leave [<topic>]                             Leave a topic or the default topic
-  /agents [--topic <t>] [--broker <b>] [--name <n>]  List the visible agents
+  /agents [--topic <t>] [--broker <b>] [--name <n>]
+                                               List the visible agents
   /topics                                      List the joined and public topics
   /help                                        List these inputs
   /quit                                        End the program`
@@ -761,9 +762,15 @@ func (e *editor) writeLines(lines []string) (int, error) {
 	var b strings.Builder
 	e.moveToBlockStart(&b)
 	b.WriteString("\x1b[J")
+	// A line may carry embedded newlines. In raw mode a bare newline moves
+	// down without returning to column 0, so each piece is written as its own
+	// row after a carriage return; the prompt is then redrawn on the row below
+	// the last piece.
 	for _, line := range lines {
-		b.WriteString(line)
-		b.WriteString("\r\n")
+		for _, row := range strings.Split(line, "\n") {
+			b.WriteString(row)
+			b.WriteString("\r\n")
+		}
 	}
 	e.drawRowsLocked(&b)
 	n, err := io.WriteString(e.out, b.String())
