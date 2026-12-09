@@ -154,6 +154,9 @@ func TestREQRelay097_UsageVisible(t *testing.T) {
 		Brokers: 2,
 		Relays:  1,
 		Users:   map[string][]string{"relay1": {"alice", "bob", "carol"}},
+		RelaySpec: map[string]harness.RelayNodeSpec{
+			"relay1": {Env: relayTimeFactorEnv()},
+		},
 		RelayConfig: map[string]string{"relay1": `relay:
   usage_log_interval: 1m
 `},
@@ -226,9 +229,10 @@ func TestREQRelay097_UsageVisible(t *testing.T) {
 	// carol holds no registration and no connection, so nothing reaches her.
 	checkRow(t, list.Stdout, "carol", false)
 
-	// Within one usage_log_interval the log has a usage line for alice giving
-	// the bytes sent in the interval, the cumulative bytes and the current
-	// relayed connections, and none for carol.
+	// Within one divided usage_log_interval the log has a usage line for alice
+	// giving the bytes sent in the interval, the cumulative bytes and the
+	// current relayed connections, and none for carol. The bound keeps today's
+	// ten-second margin over the interval.
 	payloadLen := int64(len(payload))
 	aliceUsage := func() (harness.RelayConnRecord, bool) {
 		records, _ := rn.ConnLog(t)
@@ -242,7 +246,7 @@ func TestREQRelay097_UsageVisible(t *testing.T) {
 		}
 		return harness.RelayConnRecord{}, false
 	}
-	harness.Eventually(t, 70*time.Second, "the usage line for alice", func() (bool, string) {
+	harness.Eventually(t, time.Minute/relayWaitDivisor+10*time.Second, "the usage line for alice", func() (bool, string) {
 		if _, ok := aliceUsage(); ok {
 			return true, ""
 		}

@@ -507,10 +507,15 @@ const (
 	// keeps the asserted figure exact.
 	relayUsagePayloadSize = 4096
 
+	// relayUsageTimeDivisor divides the relay unit's per-minute tasks for the
+	// usage scenario; the unit's environment carries it as
+	// PEERS_TEST_RELAY_TIME_DIVISOR.
+	relayUsageTimeDivisor = 10
+
 	// relayUsageQuietWindow is the traffic-free window REQ-relay-098 asks for
-	// before the SIGKILL; the relay saves its counters every minute, so two
-	// minutes guarantee a save of the bytes sent before it.
-	relayUsageQuietWindow = 2 * time.Minute
+	// before the SIGKILL; the relay saves its counters every divided minute, so
+	// two divided minutes guarantee a save of the bytes sent before it.
+	relayUsageQuietWindow = 2 * time.Minute / relayUsageTimeDivisor
 
 	// relayListRoundingBytes is the most a one-decimal KiB figure in peers
 	// relay user list can fall below the byte count it shows: half of 0.1 KiB
@@ -546,6 +551,11 @@ func startRelayUsagePair(t *testing.T) *relayUsageFixture {
 		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
+	waitRelayRunning(t, account, version)
+	// The relay reads the factor from its unit environment, which divides the
+	// per-minute tasks so the quiet window below spans two divided saves.
+	setRelayUnitEnv(t, account, "PEERS_TEST_RELAY_TIME_DIVISOR="+strconv.Itoa(relayUsageTimeDivisor))
+	mustRun(t, account, relayUserEnv(t, account), syscontainer.PeersBinary(), "service", "restart", "--relay")
 	waitRelayRunning(t, account, version)
 	targetKey := issueRelayKey(t, account, relayUsageTarget)
 	senderKey := issueRelayKey(t, account, relayUsageSender)

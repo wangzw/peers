@@ -15,6 +15,19 @@ import (
 // connection closes.
 const bandwidthDrain = 2 * time.Second
 
+// relayWaitDivisor divides the waits that measure the relay engine's divided
+// durations in the summary, bandwidth and usage tests. The relay reads it as
+// PEERS_TEST_RELAY_TIME_DIVISOR, which a peers_testenv build divides the
+// heartbeat, the per-minute tasks, the usage interval, the data-connection
+// limits and the control-frame window by.
+const relayWaitDivisor = 10
+
+// relayTimeFactorEnv is the relay environment that divides its real-time waits
+// by relayWaitDivisor.
+func relayTimeFactorEnv() map[string]string {
+	return map[string]string{"PEERS_TEST_RELAY_TIME_DIVISOR": fmt.Sprint(relayWaitDivisor)}
+}
+
 const (
 	// sharedTargetUserRate is U's (erin's) bandwidth limit and
 	// sharedTargetPeerRate is V's (bob's), matching the user_limits below. V is
@@ -206,22 +219,46 @@ func usageBytesSent(t *testing.T, rn *harness.RelayNode, user string) int64 {
 	return 0
 }
 
-// TestREQRelay066_LongWaitKeepsConnection checks that one 32 KiB message at a
-// relay user's 512 bytes per second is forwarded in full after about 64 seconds
-// and that the connection stays open through the wait.
+const (
+	// longWaitPayload is the message the relay forwards: 32 KiB, the largest its
+	// frame buffer holds.
+	longWaitPayload = 32 << 10
+	// longWaitExpected is the release forwarding time, about 64 seconds, divided
+	// by the factor.
+	longWaitExpected = 64 * time.Second / relayWaitDivisor
+	// longWaitRate is the relay user's bandwidth limit under the factor, derived
+	// from the two above and the token bucket rather than by dividing the
+	// payload, which cannot grow past the frame buffer. The bucket holds one
+	// undivided second of the rate and starts full, so the 32 KiB message takes
+	// 32 KiB/longWaitRate - 1s to forward. Sizing the rate so that time is
+	// longWaitExpected keeps the message inside today's 55-100s window divided
+	// by the factor and above the divided write timeout (30s/10) and frame
+	// timeout (60s/10) by today's margin:
+	//   32 KiB / (6.4s + 1s) = 4428 bytes per second.
+	longWaitRate = longWaitPayload * 1000 / int((longWaitExpected+time.Second)/time.Millisecond)
+)
+
+// TestREQRelay066_LongWaitKeepsConnection checks that one message at a relay
+// user's bandwidth limit is forwarded in full after the divided wait and that
+// the connection stays open through it. The rate and the payload are derived so
+// the message outlasts the divided write and frame timeouts by the release
+// margin.
 func TestREQRelay066_LongWaitKeepsConnection(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{
 		Brokers: 2,
 		Relays:  1,
 		Users:   map[string][]string{"relay1": {"alice", "bob"}},
-		RelayConfig: map[string]string{"relay1": `relay:
+		RelaySpec: map[string]harness.RelayNodeSpec{
+			"relay1": {Env: relayTimeFactorEnv()},
+		},
+		RelayConfig: map[string]string{"relay1": fmt.Sprintf(`relay:
   bandwidth: 1073741824
 user_limits:
   alice:
-    bandwidth: 512
+    bandwidth: %d
   bob:
     bandwidth: 1073741824
-`},
+`, longWaitRate)},
 	})
 	rn := rc.relay(t, "relay1")
 	id, reg := openDataplaneTarget(t, rc.c, "hostA", rn, "bw066long", rc.key(t, "relay1", "bob"), true)
@@ -230,16 +267,16 @@ user_limits:
 		t.Fatalf("the dial answered %q (%s), want joined", leg.Answer.Kind, leg.Answer.Reason)
 	}
 	accept := waitDialAccept(t, rc.c, "hostA", reg.Leg)
-	payload := make([]byte, 32<<10)
+	payload := make([]byte, longWaitPayload)
 	started := time.Now()
 	rc.c.RelayClientWrite(t, "hostA", leg.Leg, payload)
-	harness.Eventually(t, 3*time.Minute, "the target to read the 32 KiB message", func() (bool, string) {
+	harness.Eventually(t, 3*time.Minute/relayWaitDivisor, "the target to read the whole message", func() (bool, string) {
 		stats := rc.c.RelayClientStats(t, "hostA", accept)
 		return stats.BytesRead >= int64(len(payload)), fmt.Sprintf("the target read %d of %d bytes", stats.BytesRead, len(payload))
 	})
 	elapsed := time.Since(started)
-	if elapsed < 55*time.Second || elapsed > 100*time.Second {
-		t.Errorf("the 32 KiB message at 512 bytes per second took %s, want about 64 seconds", elapsed)
+	if elapsed < 55*time.Second/relayWaitDivisor || elapsed > 100*time.Second/relayWaitDivisor {
+		t.Errorf("the message at the divided rate took %s, want about %s", elapsed, longWaitExpected)
 	}
 	if rc.c.RelayClientEvents(t, "hostA", leg.Leg).Closed {
 		t.Errorf("the connection closed while it waited for bandwidth")
@@ -371,6 +408,9 @@ func TestREQRelay092_BandwidthMinimumCost(t *testing.T) {
 		Brokers: 2,
 		Relays:  1,
 		Users:   map[string][]string{"relay1": {"alice", "bob"}},
+		RelaySpec: map[string]harness.RelayNodeSpec{
+			"relay1": {Env: relayTimeFactorEnv()},
+		},
 		RelayConfig: map[string]string{"relay1": fmt.Sprintf(`relay:
   bandwidth: 1073741824
 user_limits:
@@ -462,9 +502,13 @@ user_limits:
 
 	t.Run("one ping per second is answered", func(t *testing.T) {
 		leg, accept := openPair(t, "bw092ping")
-		// A little over a second apart keeps each ping outside the one the
-		// relay answered before it.
-		rc.c.RelayClientPing(t, "hostA", leg, 1100*time.Millisecond, 60)
+		// pingSpacing is one divided control-frame window plus a fixed 100 ms.
+		// The window divides with the test build, but the margin does not: it
+		// absorbs the host's scheduling delay between the relay answering a ping
+		// and the next ping's read, and that delay does not shrink with the
+		// window, so a divided margin would leave too little of it.
+		const pingSpacing = time.Second/relayWaitDivisor + 100*time.Millisecond
+		rc.c.RelayClientPing(t, "hostA", leg, pingSpacing, 60)
 		// The last ping's pong can still be in flight when the send loop
 		// returns, so wait for it within one more interval plus a margin.
 		harness.Eventually(t, 5*time.Second, "the relay to answer the 60th ping", func() (bool, string) {
@@ -480,7 +524,8 @@ user_limits:
 
 	t.Run("a hundred pings in a second are refused", func(t *testing.T) {
 		leg, accept := openPair(t, "bw092pings")
-		rc.c.RelayClientPing(t, "hostA", leg, 10*time.Millisecond, 100)
+		// The hundred pings land within one divided control-frame window.
+		rc.c.RelayClientPing(t, "hostA", leg, 10*time.Millisecond/relayWaitDivisor, 100)
 		if pongs := rc.c.RelayClientPongs(t, "hostA", leg); pongs > 1 {
 			t.Errorf("the relay answered %d pongs for 100 pings in a second, want at most 1", pongs)
 		}
