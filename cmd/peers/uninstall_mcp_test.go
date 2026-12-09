@@ -858,3 +858,91 @@ func TestOpencodeConfigDirForAnotherAccount(t *testing.T) {
 		})
 	}
 }
+
+
+func writeInstalledBinary(t *testing.T) (dir, binary string) {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary = filepath.Join(dir, "peers")
+	if err := os.WriteFile(binary, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return dir, binary
+}
+
+func symlinkedPrefix(t *testing.T, dir string) string {
+	t.Helper()
+	prefix := filepath.Join(t.TempDir(), "prefix")
+	if err := os.Symlink(dir, prefix); err != nil {
+		t.Fatal(err)
+	}
+	return prefix
+}
+
+func TestRemoveMCPRegistrationResolvesASymlinkedPrefix(t *testing.T) {
+	dir, binary := writeInstalledBinary(t)
+	command := filepath.Join(symlinkedPrefix(t, dir), "peers")
+	withUninstallSeams(t, uninstallSeams{evalSymlinks: filepath.EvalSymlinks})
+	fake := &mcpFakeRun{output: map[string]string{
+		"claude mcp get peer":            "peer:\n  Command: " + command + "\n",
+		"claude mcp remove -s user peer": "removed\n",
+	}}
+	outcome, err := removeMCPRegistration(fake.run, "", []string{binary})
+	if err != nil {
+		t.Fatalf("removeMCPRegistration: %v", err)
+	}
+	if outcome != "removed the peer MCP registration" {
+		t.Errorf("outcome = %q", outcome)
+	}
+	if !slices.Contains(fake.calls, "claude mcp remove -s user peer") {
+		t.Errorf("calls = %q, want the registration removed", fake.calls)
+	}
+}
+
+func TestRemoveMCPRegistrationLeavesAnotherProgramBehindASymlinkedPrefix(t *testing.T) {
+	dir, binary := writeInstalledBinary(t)
+	if err := os.WriteFile(filepath.Join(dir, "other"), []byte("other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	command := filepath.Join(symlinkedPrefix(t, dir), "other")
+	withUninstallSeams(t, uninstallSeams{evalSymlinks: filepath.EvalSymlinks})
+	fake := &mcpFakeRun{output: map[string]string{
+		"claude mcp get peer": "peer:\n  Command: " + command + "\n",
+	}}
+	outcome, err := removeMCPRegistration(fake.run, "", []string{binary})
+	if err != nil {
+		t.Fatalf("removeMCPRegistration: %v", err)
+	}
+	if !strings.Contains(outcome, "left unchanged") {
+		t.Errorf("outcome = %q, want left unchanged", outcome)
+	}
+	for _, call := range fake.calls {
+		if strings.Contains(call, "mcp remove") {
+			t.Errorf("removed a registration that points elsewhere: %q", call)
+		}
+	}
+}
+
+func TestRemoveMCPRegistrationLeavesAMissingCommand(t *testing.T) {
+	dir, binary := writeInstalledBinary(t)
+	command := filepath.Join(dir, "gone", "peers")
+	withUninstallSeams(t, uninstallSeams{evalSymlinks: filepath.EvalSymlinks})
+	fake := &mcpFakeRun{output: map[string]string{
+		"claude mcp get peer": "peer:\n  Command: " + command + "\n",
+	}}
+	outcome, err := removeMCPRegistration(fake.run, "", []string{binary})
+	if err != nil {
+		t.Fatalf("removeMCPRegistration: %v", err)
+	}
+	if !strings.Contains(outcome, "left unchanged") {
+		t.Errorf("outcome = %q, want left unchanged", outcome)
+	}
+	for _, call := range fake.calls {
+		if strings.Contains(call, "mcp remove") {
+			t.Errorf("removed a registration whose command does not exist: %q", call)
+		}
+	}
+}
