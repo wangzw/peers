@@ -623,6 +623,34 @@ func TestSystemServiceBinaries(t *testing.T) {
 		}
 	})
 
+	t.Run("two links to one client", func(t *testing.T) {
+		env := newUpdateTestEnv(t)
+		root := symlinkedTempDir(t)
+		real := filepath.Join(root, "peers")
+		if err := os.WriteFile(real, []byte("binary"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		brokerLink := filepath.Join(root, "peers-broker")
+		if err := os.Symlink("peers", brokerLink); err != nil {
+			t.Fatal(err)
+		}
+		relayLink := filepath.Join(root, "peers-relay")
+		if err := os.Symlink("peers", relayLink); err != nil {
+			t.Fatal(err)
+		}
+		setSystemDefinition(t, env, brokerLink)
+		setRelaySystemDefinition(t, env, relayLink)
+		updateEvalSymlinks = filepath.EvalSymlinks
+		got, err := systemServiceBinaries()
+		if err != nil {
+			t.Fatalf("systemServiceBinaries: %v", err)
+		}
+		want := resolvedPath(t, real)
+		if len(got) != 2 || got[0] != want || got[1] != want {
+			t.Fatalf("binaries = %q, want [%q %q]", got, want, want)
+		}
+	})
+
 	t.Run("hard link definition", func(t *testing.T) {
 		env := newUpdateTestEnv(t)
 		root := symlinkedTempDir(t)

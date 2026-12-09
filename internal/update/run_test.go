@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/service"
 	"golang.org/x/sys/unix"
 	"io"
@@ -439,6 +440,63 @@ func TestRunRefusesDefinitionStartingAnotherBinary(t *testing.T) {
 	}
 	if got := h.server.requests.Load(); got != 0 {
 		t.Errorf("release server received %d requests, want 0", got)
+	}
+}
+
+// TestCheckIdentityFollowsServiceBinaryLink checks that the identity check
+// compares a service definition's program-name link with the client binary by
+// file identity, and that a refusal names the resolved target, not the link.
+func TestCheckIdentityFollowsServiceBinaryLink(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, progname.Client)
+	if err := os.WriteFile(target, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkedTarget := filepath.Join(dir, progname.Broker)
+	if err := os.Symlink(progname.Client, linkedTarget); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(dir, "other")
+	if err := os.WriteFile(other, []byte("binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	otherLink := filepath.Join(t.TempDir(), progname.Relay)
+	if err := os.Symlink(other, otherLink); err != nil {
+		t.Fatal(err)
+	}
+
+	newIdentityRun := func(binary string) *run {
+		return &run{
+			o: RunOptions{
+				Level:          service.LevelUser,
+				Target:         target,
+				SystemBinaries: func() ([]string, error) { return nil, nil },
+			},
+			level: "user",
+			services: []*serviceState{{
+				ops:       ServiceOps{Kind: "Broker"},
+				installed: true,
+				binaryOK:  true,
+				binary:    binary,
+			}},
+		}
+	}
+
+	if err := newIdentityRun(linkedTarget).checkIdentity(); err != nil {
+		t.Errorf("checkIdentity refused a link to the target: %v", err)
+	}
+	err = newIdentityRun(otherLink).checkIdentity()
+	if err == nil {
+		t.Fatal("checkIdentity accepted a link to another file")
+	}
+	if strings.Contains(err.Error(), otherLink) {
+		t.Errorf("error %q names the link path, want the resolved path", err)
+	}
+	if !strings.Contains(err.Error(), other) {
+		t.Errorf("error %q does not name the resolved path %q", err, other)
 	}
 }
 
@@ -1607,8 +1665,40 @@ func fastTick(t *testing.T) {
 	t.Cleanup(func() { updateWaitTick = previous })
 }
 
+// TestPostUpdateStepUsesClientProgramName checks that the step runs the target
+// binary as argv[0] peers, whatever the target file is called.
+func TestPostUpdateStepUsesClientProgramName(t *testing.T) {
+	for _, name := range []string{"peers", ".peers-update-x"} {
+		t.Run(name, func(t *testing.T) {
+			var gotPath, gotArgv0 string
+			previous := postUpdateCommand
+			t.Cleanup(func() { postUpdateCommand = previous })
+			postUpdateCommand = func(ctx context.Context, client, prog string, args ...string) *exec.Cmd {
+				built := progname.Command(ctx, client, prog, args...)
+				gotPath, gotArgv0 = built.Path, built.Args[0]
+				return exec.CommandContext(ctx, "/bin/sh", "-c", "exit 0")
+			}
+
+			r := &run{o: RunOptions{Target: filepath.Join(t.TempDir(), name)}}
+			if err := r.postUpdateStep(); err != nil {
+				t.Fatalf("postUpdateStep: %v", err)
+			}
+			if gotArgv0 != progname.Client {
+				t.Errorf("argv[0] = %q, want %q", gotArgv0, progname.Client)
+			}
+			if gotPath != r.o.Target {
+				t.Errorf("path = %q, want %q", gotPath, r.o.Target)
+			}
+		})
+	}
+}
+
 func TestRunPostUpdateStepFailureRollsBack(t *testing.T) {
 	h := newRunHarness(t, runNewVersion, `echo "the definition could not be written" >&2; exit 1`)
+	link := filepath.Join(h.dir, progname.Broker)
+	if err := os.Symlink(filepath.Base(h.target), link); err != nil {
+		t.Fatalf("planting the program-name link: %v", err)
+	}
 
 	_, err := h.run()
 	if err == nil {
@@ -1635,6 +1725,9 @@ func TestRunPostUpdateStepFailureRollsBack(t *testing.T) {
 	}
 	h.assertOriginalTarget()
 	h.assertNoLeftovers()
+	if got, err := os.Readlink(link); err != nil || got != filepath.Base(h.target) {
+		t.Errorf("the planted link after rollback = (%q, %v), want target %q", got, err, filepath.Base(h.target))
+	}
 	if strings.Contains(h.stdout.String(), "Installed peers") {
 		t.Errorf("stdout = %q, want no success line", h.stdout.String())
 	}
