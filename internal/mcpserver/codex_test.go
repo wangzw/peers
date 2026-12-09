@@ -1,9 +1,13 @@
 package mcpserver
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/internal/envelope"
 )
 
 const testCodexThreadID = "01a25b4f-00d0-7233-a5e2-79aed70adc77"
@@ -24,17 +28,21 @@ func TestCodexSpec(t *testing.T) {
 }
 
 // TestCodexIdentityFromCall checks a canonical thread id becomes the stable
-// identifier string.
+// identifier string and the working directory supplies the name.
 func TestCodexIdentityFromCall(t *testing.T) {
-	id, ok := codexSpec.identityFromCall(map[string]any{"threadId": testCodexThreadID}, typeEnv{})
+	workDir := filepath.Join(t.TempDir(), "billing")
+	if err := os.Mkdir(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	id, ok := codexSpec.identityFromCall(map[string]any{"threadId": testCodexThreadID}, typeEnv{workDir: workDir})
 	if !ok {
 		t.Fatalf("identityFromCall(%q) did not find an identity", testCodexThreadID)
 	}
 	if want := "codex:" + testCodexThreadID; id.stableID != want {
 		t.Fatalf("stableID = %q, want %q", id.stableID, want)
 	}
-	if id.name != AgentTypeCodex {
-		t.Fatalf("name = %q, want %q", id.name, AgentTypeCodex)
+	if id.name != "billing" {
+		t.Fatalf("name = %q, want billing", id.name)
 	}
 	if id.inboxSocketPath != "" {
 		t.Fatalf("inboxSocketPath = %q, want empty", id.inboxSocketPath)
@@ -75,6 +83,41 @@ func TestCodexIdentityFromCallMissing(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if id, ok := codexSpec.identityFromCall(c.meta, typeEnv{}); ok {
 				t.Fatalf("identityFromCall(%v) found %+v, want missing", c.meta, id)
+			}
+		})
+	}
+}
+
+// TestCodexName checks the name rules: the base name is normalized and checked,
+// and anything unusable falls back to codex.
+func TestCodexName(t *testing.T) {
+	root := t.TempDir()
+	longName := strings.Repeat("a", 200)
+	dirNames := []string{"API Service", "a@b", longName}
+	for _, name := range dirNames {
+		if err := os.Mkdir(filepath.Join(root, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	truncated := envelope.NormalizeName(longName)
+	if len(truncated) != envelope.MaxNameBytes {
+		t.Fatalf("NormalizeName of a 200-byte name gave %d bytes, want %d", len(truncated), envelope.MaxNameBytes)
+	}
+	cases := []struct {
+		name    string
+		workDir string
+		want    string
+	}{
+		{"spaces and case", filepath.Join(root, "API Service"), "api-service"},
+		{"at sign", filepath.Join(root, "a@b"), AgentTypeCodex},
+		{"root", "/", AgentTypeCodex},
+		{"unknown", "", AgentTypeCodex},
+		{"too long", filepath.Join(root, longName), truncated},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := codexName(c.workDir); got != c.want {
+				t.Fatalf("codexName(%q) = %q, want %q", c.workDir, got, c.want)
 			}
 		})
 	}

@@ -1,7 +1,10 @@
 package mcpserver
 
 import (
+	"path/filepath"
 	"strings"
+
+	"github.com/wangzw/peers/internal/envelope"
 )
 
 // AgentTypeCodex is the --agent-type value for a Codex CLI session.
@@ -25,9 +28,28 @@ func codexIdentityFromCall(meta map[string]any, env typeEnv) (identity, bool) {
 		return identity{}, false
 	}
 	return identity{
-		name:     AgentTypeCodex,
+		name:     codexName(env.workDir),
 		stableID: AgentTypeCodex + ":" + strings.ToLower(threadID),
 	}, true
+}
+
+// codexName returns the agent name for a working directory: the base name
+// normalized and checked by the envelope rules, or codex when the directory is
+// unknown or the result fails them. The root directory has no base name of its
+// own, so it counts as unknown.
+func codexName(workDir string) string {
+	if workDir == "" {
+		return AgentTypeCodex
+	}
+	base := filepath.Base(workDir)
+	if base == string(filepath.Separator) {
+		return AgentTypeCodex
+	}
+	name := envelope.NormalizeName(base)
+	if envelope.CheckName(name) != nil {
+		return AgentTypeCodex
+	}
+	return name
 }
 
 // isCanonicalUUID reports whether s is the 8-4-4-4-12 hex form of a UUID, in
