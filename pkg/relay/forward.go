@@ -135,6 +135,7 @@ type sideInfo struct {
 	frameTimeout time.Duration
 	writeTimeout time.Duration
 	clock        timerClock
+	timeScale    timeScaler
 }
 
 // timerClock schedules a timer's expiry and reads the time the pausable timers
@@ -152,23 +153,23 @@ type timerStopper interface {
 
 func (s sideInfo) pingEvery() time.Duration {
 	if s.pingInterval > 0 {
-		return s.pingInterval
+		return s.timeScale.scale(s.pingInterval)
 	}
-	return defaultPingInterval
+	return s.timeScale.scale(defaultPingInterval)
 }
 
 func (s sideInfo) frameLimit() time.Duration {
 	if s.frameTimeout > 0 {
-		return s.frameTimeout
+		return s.timeScale.scale(s.frameTimeout)
 	}
-	return defaultFrameTimeout
+	return s.timeScale.scale(defaultFrameTimeout)
 }
 
 func (s sideInfo) writeLimit() time.Duration {
 	if s.writeTimeout > 0 {
-		return s.writeTimeout
+		return s.timeScale.scale(s.writeTimeout)
 	}
-	return defaultDataWriteTimeout
+	return s.timeScale.scale(defaultDataWriteTimeout)
 }
 
 func (s sideInfo) idleLimit() time.Duration {
@@ -195,9 +196,10 @@ type direction struct {
 	fromIs bool
 	toIs   bool
 
-	fromUser string
-	ping     *pausableTimer
-	frame    *pausableTimer
+	fromUser  string
+	timeScale timeScaler
+	ping      *pausableTimer
+	frame     *pausableTimer
 
 	ctrlMu           sync.Mutex
 	controlFrames    []time.Time
@@ -252,20 +254,22 @@ func forward(ctx context.Context, dialer, target dataConn, sides sideInfo, bw ba
 	targetBuf := *targetBufPtr
 
 	dialerDir := &direction{
-		from:     dialer,
-		to:       target,
-		buf:      dialerBuf,
-		fromIs:   true,
-		toIs:     false,
-		fromUser: sides.dialerUser,
+		from:      dialer,
+		to:        target,
+		buf:       dialerBuf,
+		fromIs:    true,
+		toIs:      false,
+		fromUser:  sides.dialerUser,
+		timeScale: sides.timeScale,
 	}
 	targetDir := &direction{
-		from:     target,
-		to:       dialer,
-		buf:      targetBuf,
-		fromIs:   false,
-		toIs:     true,
-		fromUser: sides.targetUser,
+		from:      target,
+		to:        dialer,
+		buf:       targetBuf,
+		fromIs:    false,
+		toIs:      true,
+		fromUser:  sides.targetUser,
+		timeScale: sides.timeScale,
 	}
 	clock := sides.clock
 	f.idle = newPausableTimer(clock, sides.idleLimit, false, func() {
@@ -406,7 +410,7 @@ func (d *direction) countControl() bool {
 	now := time.Now()
 	d.ctrlMu.Lock()
 	defer d.ctrlMu.Unlock()
-	cutoff := now.Add(-controlFrameWindow)
+	cutoff := now.Add(-d.timeScale.scale(controlFrameWindow))
 	kept := d.controlFrames[:0]
 	for _, at := range d.controlFrames {
 		if at.After(cutoff) {
@@ -421,7 +425,7 @@ func (d *direction) takePongAllowance() bool {
 	now := time.Now()
 	d.ctrlMu.Lock()
 	defer d.ctrlMu.Unlock()
-	if !d.lastPong.IsZero() && now.Sub(d.lastPong) < controlFrameWindow {
+	if !d.lastPong.IsZero() && now.Sub(d.lastPong) < d.timeScale.scale(controlFrameWindow) {
 		return false
 	}
 	d.lastPong = now

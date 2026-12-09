@@ -279,6 +279,7 @@ func (s *Server) forwardPair(d *dial, ctx context.Context, dialerConn, targetCon
 		dialerUser:  d.dialerUser,
 		targetUser:  d.targetUser,
 		idleTimeout: func() time.Duration { return s.config().IdleTimeout },
+		timeScale:   s.timeScale,
 	}
 	result := forward(ctx, newWSDataConn(dialerConn), newWSDataConn(targetConn), sides, s.ledger, s.meter)
 

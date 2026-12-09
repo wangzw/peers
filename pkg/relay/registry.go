@@ -376,7 +376,7 @@ func (s *Server) newRegistration(user, keyID string, keyHash [32]byte, rendezvou
 		keyHash:       keyHash,
 		client:        client,
 		created:       now,
-		heartbeat:     cfg.HeartbeatInterval,
+		heartbeat:     s.timeScale.scale(cfg.HeartbeatInterval),
 		timeout:       cfg.RegistrationTimeout,
 		queue:         make(chan streamEvent, 64),
 		keepalive:     make(chan struct{}, 1),

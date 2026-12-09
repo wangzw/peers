@@ -49,15 +49,31 @@ func (d Deps) validate() error {
 	return nil
 }
 
+// timeScaler divides a duration the engine measures in real time by the
+// test-build factor New read. The zero value divides nothing, so a release
+// build and a test build without the factor both scale every duration to
+// itself.
+type timeScaler func(time.Duration) time.Duration
+
+// scale returns d divided by the test-build factor, or d unchanged when New
+// installed none.
+func (s timeScaler) scale(d time.Duration) time.Duration {
+	if s == nil {
+		return d
+	}
+	return s(d)
+}
+
 // Server is the relay engine.
 type Server struct {
 	cfgMu sync.RWMutex
 	cfg   Config
 
-	deps   Deps
-	clock  Clock
-	rand   io.Reader
-	macKey [32]byte
+	deps      Deps
+	clock     Clock
+	rand      io.Reader
+	macKey    [32]byte
+	timeScale timeScaler
 
 	usersMu sync.RWMutex
 	users   UserSource
@@ -128,6 +144,7 @@ func New(cfg Config, d Deps) (*Server, error) {
 		clock:            clock,
 		rand:             reader,
 		macKey:           macKey,
+		timeScale:        newRelayTimeScale(),
 		users:            d.Users,
 		nonces:           map[string]*nonceEntry{},
 		refusalWindows:   map[string]*refusalWindow{},
@@ -202,7 +219,7 @@ func (s *Server) sweepLoop() {
 // minuteLoop runs the per-minute tasks.
 func (s *Server) minuteLoop() {
 	for {
-		timer := s.clock.NewTimer(time.Minute)
+		timer := s.clock.NewTimer(s.timeScale.scale(time.Minute))
 		select {
 		case <-s.stopCh:
 			timer.Stop()
@@ -224,7 +241,7 @@ func (s *Server) runMinute() {
 // usageLoop reports the usage events at UsageLogInterval.
 func (s *Server) usageLoop() {
 	for {
-		timer := s.clock.NewTimer(s.config().UsageLogInterval)
+		timer := s.clock.NewTimer(s.timeScale.scale(s.config().UsageLogInterval))
 		select {
 		case <-s.stopCh:
 			timer.Stop()
