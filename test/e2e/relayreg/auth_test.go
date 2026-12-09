@@ -116,7 +116,7 @@ func TestREQRelay008_InvalidKeyForwardsNothing(t *testing.T) {
 	setRelayEntry(t, rc.broker(t, "hostA"), rn.Entry("home", key, true))
 	waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
 	setRelayEntry(t, rc.broker(t, "hostB"), rn.Entry("home", unissuedKey, false))
-	waitRelayState(t, rc.broker(t, "hostB"), "home", "registration off", "")
+	waitRelayState(t, rc.broker(t, "hostB"), "home", "registration off", "dialing through this relay has stopped: relay rejected the API key")
 	targetPeer := rc.peer(t, "hostA", "keytext008target")
 	dialerPeer := rc.peer(t, "hostB", "keytext008dialer")
 	pairing := targetPeer.sess.Call(t, "create_pairing_key", map[string]any{})
