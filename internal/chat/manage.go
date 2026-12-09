@@ -13,20 +13,29 @@ import (
 // the table, and the listing still succeeds. It returns an error when the store
 // cannot be opened or an output write fails.
 func List(dir string, stdout, stderr io.Writer) error {
-	store, err := Open(dir)
+	listed, err := ListSessions(dir, stderr)
 	if err != nil {
 		return err
 	}
-	listed, errs := store.List()
-	if err := writeSessionTable(stdout, listed); err != nil {
-		return err
+	return writeSessionTable(stdout, listed)
+}
+
+// ListSessions returns the chat sessions stored under dir with their running
+// state, ordered by name and then identifier. A session that cannot be read is
+// written to stderr as one line and left out, and the listing still succeeds.
+// It returns an error when the store cannot be opened or a stderr write fails.
+func ListSessions(dir string, stderr io.Writer) ([]Listed, error) {
+	store, err := Open(dir)
+	if err != nil {
+		return nil, err
 	}
+	listed, errs := store.List()
 	for _, err := range errs {
 		if _, writeErr := fmt.Fprintln(stderr, err); writeErr != nil {
-			return writeErr
+			return nil, writeErr
 		}
 	}
-	return nil
+	return listed, nil
 }
 
 // Rename changes the name of the session named or identified by nameOrID to

@@ -173,6 +173,95 @@ func TestListReturnsWriteFailures(t *testing.T) {
 	}
 }
 
+// TestListSessionsReturnsSessionsAndRunningState checks that ListSessions
+// returns every session in the store's order with the running state of each.
+func TestListSessionsReturnsSessionsAndRunningState(t *testing.T) {
+	s := openTestStore(t)
+	zoe := mustCreate(t, s, "zoe", nil)
+	zoeSess := zoe.Session()
+	closeRunning(t, zoe)
+	alice := mustCreate(t, s, "alice", nil)
+	aliceSess := alice.Session()
+
+	var stderr bytes.Buffer
+	listed, err := ListSessions(s.dir, &stderr)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(listed) != 2 {
+		t.Fatalf("ListSessions returned %d sessions, want 2", len(listed))
+	}
+	if got := listed[0]; got.Session.Name != "alice" || got.Session.ID != aliceSess.ID || !got.Running {
+		t.Fatalf("listed[0] = %+v, want alice %s running", got, aliceSess.ID)
+	}
+	if got := listed[1]; got.Session.Name != "zoe" || got.Session.ID != zoeSess.ID || got.Running {
+		t.Fatalf("listed[1] = %+v, want zoe %s stopped", got, zoeSess.ID)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("ListSessions stderr = %q, want empty", stderr.String())
+	}
+	closeRunning(t, alice)
+}
+
+// TestListSessionsReportsUnreadableSession checks that ListSessions leaves an
+// unreadable session out and reports it on stderr.
+func TestListSessionsReportsUnreadableSession(t *testing.T) {
+	s := openTestStore(t)
+	alice := mustCreate(t, s, "alice", nil)
+	aliceID := alice.Session().ID
+	closeRunning(t, alice)
+	zoe := mustCreate(t, s, "zoe", nil)
+	zoeID := zoe.Session().ID
+	closeRunning(t, zoe)
+	writeRawSessionFile(t, filepath.Join(s.dir, zoeID), `{"format":1`)
+
+	var stderr bytes.Buffer
+	listed, err := ListSessions(s.dir, &stderr)
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(listed) != 1 || listed[0].Session.ID != aliceID {
+		t.Fatalf("ListSessions = %+v, want alice %s only", listed, aliceID)
+	}
+	wantPrefix := "cannot read chat session " + zoeID + ": "
+	if !strings.HasPrefix(stderr.String(), wantPrefix) {
+		t.Fatalf("ListSessions stderr = %q, want a prefix %q", stderr.String(), wantPrefix)
+	}
+	if strings.Count(stderr.String(), "\n") != 1 {
+		t.Fatalf("ListSessions stderr = %q, want one line", stderr.String())
+	}
+}
+
+// TestListSessionsReturnsWriteFailure checks that a failed error-line write is
+// returned.
+func TestListSessionsReturnsWriteFailure(t *testing.T) {
+	s := openTestStore(t)
+	alice := mustCreate(t, s, "alice", nil)
+	aliceID := alice.Session().ID
+	closeRunning(t, alice)
+	writeRawSessionFile(t, filepath.Join(s.dir, aliceID), `{"format":1`)
+
+	boom := errors.New("write failed")
+	if _, err := ListSessions(s.dir, errWriter{boom}); !errors.Is(err, boom) {
+		t.Fatalf("ListSessions with a failing stderr = %v, want %v", err, boom)
+	}
+}
+
+// TestListSessionsReportsChatDirectoryFailure checks that ListSessions returns
+// the store's open error and no sessions.
+func TestListSessionsReportsChatDirectoryFailure(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "chat")
+	mustMkdir(t, dir, 0o750)
+	want := dir + " must not be accessible to other accounts; fix it with chmod 700 " + dir
+	listed, err := ListSessions(dir, io.Discard)
+	if err == nil || err.Error() != want {
+		t.Fatalf("ListSessions(%s) = %v, want %q", dir, err, want)
+	}
+	if listed != nil {
+		t.Fatalf("ListSessions returned %+v with the open error, want none", listed)
+	}
+}
+
 // TestRenameByNameAndIdentifier checks that Rename changes the name of a
 // session found by name or by identifier.
 func TestRenameByNameAndIdentifier(t *testing.T) {
