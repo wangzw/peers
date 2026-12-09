@@ -5,11 +5,14 @@ package e2e
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -18,6 +21,8 @@ import (
 
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/procsig"
+	"github.com/wangzw/peers/internal/relay"
+	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/syscontainer"
 )
@@ -70,8 +75,408 @@ func relayJSONString(t *testing.T, doc map[string]json.RawMessage, member string
 	return value
 }
 
+// relayRecordDoc is the record member of a relay status document, decoded with
+// every member the document can carry. Each member is a pointer, so a member
+// the product leaves out is nil and the comparison against the status record
+// file fails.
+type relayRecordDoc struct {
+	PID                       *int               `json:"pid"`
+	Version                   *string            `json:"version"`
+	AvailableVersion          *string            `json:"available_version"`
+	StartedAt                 *string            `json:"started_at"`
+	UpdatedAt                 *string            `json:"updated_at"`
+	Listen                    *string            `json:"listen"`
+	DataDir                   *string            `json:"data_dir"`
+	Address                   *string            `json:"address"`
+	TLS                       *string            `json:"tls"`
+	SelfSignedNotAfter        *string            `json:"self_signed_not_after"`
+	PendingRestart            *[]string          `json:"pending_restart"`
+	Users                     *int               `json:"users"`
+	Keys                      *int               `json:"keys"`
+	Connections               *int               `json:"connections"`
+	Unauthenticated           *int               `json:"unauthenticated"`
+	Evictions                 *int               `json:"evictions"`
+	Registrations             *int               `json:"registrations"`
+	PendingDials              *int               `json:"pending_dials"`
+	RelayedConnections        *int               `json:"relayed_connections"`
+	MaxRelayedConnections     *int               `json:"max_relayed_connections"`
+	ThrottledConnections      *int               `json:"throttled_connections"`
+	RelayThrottledConnections *int               `json:"relay_throttled_connections"`
+	BytesForwarded            *int64             `json:"bytes_forwarded"`
+	Memory                    *relayMemoryDoc    `json:"memory"`
+	Usage                     *[]relayUsageDoc   `json:"usage"`
+	Warnings                  *[]relayWarningDoc `json:"warnings"`
+}
+
+// relayMemoryDoc is the memory member of a relay record document.
+type relayMemoryDoc struct {
+	PerRelayedConnection *int64 `json:"per_relayed_connection"`
+}
+
+// relayUsageDoc is one usage member of a relay record document.
+type relayUsageDoc struct {
+	User                     *string `json:"user"`
+	Registrations            *int    `json:"registrations"`
+	RelayedConnections       *int    `json:"relayed_connections"`
+	ControlConnections       *int    `json:"control_connections"`
+	BytesSent                *int64  `json:"bytes_sent"`
+	RelayedConnectionsOpened *int64  `json:"relayed_connections_opened"`
+	ThrottledMS              *int64  `json:"throttled_ms"`
+	Since                    *string `json:"since"`
+}
+
+// relayWarningDoc is one warning member of a relay record document.
+type relayWarningDoc struct {
+	Code    *string `json:"code"`
+	Message *string `json:"message"`
+}
+
+// relayTimeText renders a record time as the document does: RFC 3339 UTC to the
+// second.
+func relayTimeText(t time.Time) string {
+	return t.UTC().Format(time.RFC3339)
+}
+
+// relayWaitRecordMatch runs the status command until the record member matches
+// the status record file read in the container. The status writer rewrites the
+// record each second, so a read before and after a command that agree prove the
+// command saw the record the test compares against; a run that catches a
+// rewrite is retried, while a member that does not match ends the test at once.
+func relayWaitRecordMatch(t *testing.T, account string, env []string) {
+	t.Helper()
+	statusPath := relayFilesFor(t, account).Status
+	deadline := time.Now().Add(relayReadyBound)
+	var last string
+	for time.Now().Before(deadline) {
+		before, err := os.ReadFile(statusPath)
+		if err != nil {
+			last = err.Error()
+			time.Sleep(harness.PollInterval)
+			continue
+		}
+		res := relayScenarioStatusJSON(t, account, env)
+		after, err := os.ReadFile(statusPath)
+		if err != nil {
+			last = err.Error()
+			time.Sleep(harness.PollInterval)
+			continue
+		}
+		if !bytes.Equal(before, after) {
+			last = "the status record changed while the command ran"
+			time.Sleep(harness.PollInterval)
+			continue
+		}
+		if res.ExitCode != 0 {
+			last = fmt.Sprintf("status --relay --json exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+			time.Sleep(harness.PollInterval)
+			continue
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+			t.Fatalf("decoding the document %q: %v", res.Stdout, err)
+		}
+		raw, ok := doc["record"]
+		if !ok {
+			t.Fatalf("the running document carries no record member:\n%s", res.Stdout)
+		}
+		var recordDoc relayRecordDoc
+		if err := json.Unmarshal(raw, &recordDoc); err != nil {
+			t.Fatalf("decoding the running record: %v", err)
+		}
+		var record relay.Status
+		if err := json.Unmarshal(after, &record); err != nil {
+			t.Fatalf("decoding the status record file: %v", err)
+		}
+		if mismatch := relayRecordMismatch(recordDoc, record); mismatch != "" {
+			t.Fatalf("the running status document's record disagrees with the status record file: %s", mismatch)
+		}
+		return
+	}
+	t.Fatalf("the running status document's record never settled against the status record file: %s", last)
+}
+
+// relayWaitHoldingRecordMatch is relayWaitRecordMatch for a holding relay, whose
+// record carries only its identity members and warnings.
+func relayWaitHoldingRecordMatch(t *testing.T, account string, env []string) {
+	t.Helper()
+	statusPath := relayFilesFor(t, account).Status
+	deadline := time.Now().Add(relayReadyBound)
+	var last string
+	for time.Now().Before(deadline) {
+		before, err := os.ReadFile(statusPath)
+		if err != nil {
+			last = err.Error()
+			time.Sleep(harness.PollInterval)
+			continue
+		}
+		res := relayScenarioStatusJSON(t, account, env)
+		after, err := os.ReadFile(statusPath)
+		if err != nil {
+			last = err.Error()
+			time.Sleep(harness.PollInterval)
+			continue
+		}
+		if !bytes.Equal(before, after) {
+			last = "the status record changed while the command ran"
+			time.Sleep(harness.PollInterval)
+			continue
+		}
+		if res.ExitCode != 1 {
+			last = fmt.Sprintf("status --relay --json exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+			time.Sleep(harness.PollInterval)
+			continue
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+			t.Fatalf("decoding the document %q: %v", res.Stdout, err)
+		}
+		raw, ok := doc["record"]
+		if !ok {
+			t.Fatalf("the holding document carries no record member:\n%s", res.Stdout)
+		}
+		var recordDoc relayRecordDoc
+		if err := json.Unmarshal(raw, &recordDoc); err != nil {
+			t.Fatalf("decoding the holding record: %v", err)
+		}
+		var record relay.Status
+		if err := json.Unmarshal(after, &record); err != nil {
+			t.Fatalf("decoding the status record file: %v", err)
+		}
+		if mismatch := relayHoldingRecordMismatch(recordDoc, record); mismatch != "" {
+			t.Fatalf("the holding status document's record disagrees with the status record file: %s", mismatch)
+		}
+		return
+	}
+	t.Fatalf("the holding status document's record never settled against the status record file: %s", last)
+}
+
+// relayRecordMismatch compares every member of a running relay record document
+// with the status record file's view and returns the first difference, or "".
+func relayRecordMismatch(doc relayRecordDoc, rec relay.Status) string {
+	if doc.PID == nil {
+		return "pid is absent"
+	}
+	if *doc.PID != rec.PID {
+		return fmt.Sprintf("pid = %d, the record holds %d", *doc.PID, rec.PID)
+	}
+	if doc.Version == nil {
+		return "version is absent"
+	}
+	if *doc.Version != rec.Version {
+		return fmt.Sprintf("version = %q, the record holds %q", *doc.Version, rec.Version)
+	}
+	switch {
+	case rec.AvailableVersion == "" && doc.AvailableVersion != nil:
+		return fmt.Sprintf("available_version = %q without a newer release", *doc.AvailableVersion)
+	case rec.AvailableVersion != "" && doc.AvailableVersion == nil:
+		return "available_version is absent, the record holds " + rec.AvailableVersion
+	case rec.AvailableVersion != "" && *doc.AvailableVersion != rec.AvailableVersion:
+		return fmt.Sprintf("available_version = %q, the record holds %q", *doc.AvailableVersion, rec.AvailableVersion)
+	}
+	if doc.StartedAt == nil {
+		return "started_at is absent"
+	}
+	if want := relayTimeText(rec.StartedAt); *doc.StartedAt != want {
+		return fmt.Sprintf("started_at = %q, the record holds %q", *doc.StartedAt, want)
+	}
+	if doc.UpdatedAt == nil {
+		return "updated_at is absent"
+	}
+	if want := relayTimeText(rec.UpdatedAt); *doc.UpdatedAt != want {
+		return fmt.Sprintf("updated_at = %q, the record holds %q", *doc.UpdatedAt, want)
+	}
+	if doc.Listen == nil {
+		return "listen is absent"
+	}
+	if *doc.Listen != rec.Listen {
+		return fmt.Sprintf("listen = %q, the record holds %q", *doc.Listen, rec.Listen)
+	}
+	if doc.DataDir == nil {
+		return "data_dir is absent"
+	}
+	if *doc.DataDir != rec.DataDir {
+		return fmt.Sprintf("data_dir = %q, the record holds %q", *doc.DataDir, rec.DataDir)
+	}
+	if doc.Address == nil {
+		return "address is absent"
+	}
+	if *doc.Address != rec.Address {
+		return fmt.Sprintf("address = %q, the record holds %q", *doc.Address, rec.Address)
+	}
+	if doc.TLS == nil {
+		return "tls is absent"
+	}
+	if *doc.TLS != rec.TLS {
+		return fmt.Sprintf("tls = %q, the record holds %q", *doc.TLS, rec.TLS)
+	}
+	if rec.TLS != "self_signed" && doc.SelfSignedNotAfter != nil {
+		return "self_signed_not_after is present for a relay not using a self-signed certificate: " + *doc.SelfSignedNotAfter
+	}
+	if len(rec.PendingRestart) == 0 {
+		if doc.PendingRestart != nil && len(*doc.PendingRestart) != 0 {
+			return fmt.Sprintf("pending_restart = %v, the record holds none", *doc.PendingRestart)
+		}
+	} else if doc.PendingRestart == nil || !slices.Equal(*doc.PendingRestart, rec.PendingRestart) {
+		return fmt.Sprintf("pending_restart = %v, the record holds %v", doc.PendingRestart, rec.PendingRestart)
+	}
+	for _, count := range []struct {
+		member string
+		got    *int
+		want   int
+	}{
+		{"users", doc.Users, rec.Users},
+		{"keys", doc.Keys, rec.Keys},
+		{"connections", doc.Connections, rec.Connections},
+		{"unauthenticated", doc.Unauthenticated, rec.Unauthenticated},
+		{"evictions", doc.Evictions, rec.Evictions},
+		{"registrations", doc.Registrations, rec.Registrations},
+		{"pending_dials", doc.PendingDials, rec.PendingDials},
+		{"relayed_connections", doc.RelayedConnections, rec.RelayedConnections},
+		{"max_relayed_connections", doc.MaxRelayedConnections, rec.MaxRelayedConnections},
+		{"throttled_connections", doc.ThrottledConnections, rec.ThrottledConnections},
+		{"relay_throttled_connections", doc.RelayThrottledConnections, rec.RelayThrottledConnections},
+	} {
+		if mismatch := relayCountMismatch(count.member, count.got, count.want); mismatch != "" {
+			return mismatch
+		}
+	}
+	if doc.BytesForwarded == nil {
+		return "bytes_forwarded is absent"
+	}
+	if *doc.BytesForwarded != rec.BytesForwarded {
+		return fmt.Sprintf("bytes_forwarded = %d, the record holds %d", *doc.BytesForwarded, rec.BytesForwarded)
+	}
+	if doc.Memory == nil {
+		return "memory is absent"
+	}
+	if doc.Memory.PerRelayedConnection == nil {
+		return "memory.per_relayed_connection is absent"
+	}
+	if *doc.Memory.PerRelayedConnection != rec.Memory.PerRelayedConnection {
+		return fmt.Sprintf("memory.per_relayed_connection = %d, the record holds %d",
+			*doc.Memory.PerRelayedConnection, rec.Memory.PerRelayedConnection)
+	}
+	if doc.Usage == nil {
+		return "usage is absent"
+	}
+	if len(*doc.Usage) != len(rec.Usage) {
+		return fmt.Sprintf("usage has %d entries, the record holds %d", len(*doc.Usage), len(rec.Usage))
+	}
+	for i, want := range rec.Usage {
+		if mismatch := relayUsageMismatch(i, (*doc.Usage)[i], want); mismatch != "" {
+			return mismatch
+		}
+	}
+	if doc.Warnings == nil {
+		return "warnings is absent"
+	}
+	if len(*doc.Warnings) != len(rec.Warnings) {
+		return fmt.Sprintf("warnings has %d entries, the record holds %d", len(*doc.Warnings), len(rec.Warnings))
+	}
+	for i, want := range rec.Warnings {
+		got := (*doc.Warnings)[i]
+		if got.Code == nil || *got.Code != want.Code {
+			return fmt.Sprintf("warnings[%d].code = %v, the record holds %q", i, got.Code, want.Code)
+		}
+		if got.Message == nil || *got.Message != want.Message {
+			return fmt.Sprintf("warnings[%d].message = %v, the record holds %q", i, got.Message, want.Message)
+		}
+	}
+	return ""
+}
+
+// relayHoldingRecordMismatch compares the identity members of a holding relay
+// record document with the status record file's view and returns the first
+// difference, or "".
+func relayHoldingRecordMismatch(doc relayRecordDoc, rec relay.Status) string {
+	if doc.PID == nil {
+		return "pid is absent"
+	}
+	if *doc.PID != rec.PID {
+		return fmt.Sprintf("pid = %d, the record holds %d", *doc.PID, rec.PID)
+	}
+	if doc.Version == nil {
+		return "version is absent"
+	}
+	if *doc.Version != rec.Version {
+		return fmt.Sprintf("version = %q, the record holds %q", *doc.Version, rec.Version)
+	}
+	if doc.StartedAt == nil {
+		return "started_at is absent"
+	}
+	if want := relayTimeText(rec.StartedAt); *doc.StartedAt != want {
+		return fmt.Sprintf("started_at = %q, the record holds %q", *doc.StartedAt, want)
+	}
+	if doc.UpdatedAt == nil {
+		return "updated_at is absent"
+	}
+	if want := relayTimeText(rec.UpdatedAt); *doc.UpdatedAt != want {
+		return fmt.Sprintf("updated_at = %q, the record holds %q", *doc.UpdatedAt, want)
+	}
+	return ""
+}
+
+// relayCountMismatch compares one integer count member with the record's value.
+func relayCountMismatch(member string, got *int, want int) string {
+	if got == nil {
+		return member + " is absent"
+	}
+	if *got != want {
+		return fmt.Sprintf("%s = %d, the record holds %d", member, *got, want)
+	}
+	return ""
+}
+
+// relayUsageMismatch compares one usage entry with the record's.
+func relayUsageMismatch(i int, got relayUsageDoc, want relay.UserUsage) string {
+	if got.User == nil || *got.User != want.User {
+		return fmt.Sprintf("usage[%d].user = %v, the record holds %q", i, got.User, want.User)
+	}
+	for _, count := range []struct {
+		member string
+		got    *int
+		want   int
+	}{
+		{"registrations", got.Registrations, want.Registrations},
+		{"relayed_connections", got.RelayedConnections, want.RelayedConnections},
+		{"control_connections", got.ControlConnections, want.ControlConnections},
+	} {
+		if count.got == nil {
+			return fmt.Sprintf("usage[%d].%s is absent", i, count.member)
+		}
+		if *count.got != count.want {
+			return fmt.Sprintf("usage[%d].%s = %d, the record holds %d", i, count.member, *count.got, count.want)
+		}
+	}
+	for _, count := range []struct {
+		member string
+		got    *int64
+		want   int64
+	}{
+		{"bytes_sent", got.BytesSent, want.BytesSent},
+		{"relayed_connections_opened", got.RelayedConnectionsOpened, want.RelayedConnectionsOpened},
+		{"throttled_ms", got.ThrottledMS, want.Throttled.Milliseconds()},
+	} {
+		if count.got == nil {
+			return fmt.Sprintf("usage[%d].%s is absent", i, count.member)
+		}
+		if *count.got != count.want {
+			return fmt.Sprintf("usage[%d].%s = %d, the record holds %d", i, count.member, *count.got, count.want)
+		}
+	}
+	if want.Since.IsZero() {
+		if got.Since != nil {
+			return fmt.Sprintf("usage[%d].since = %q, the record holds none", i, *got.Since)
+		}
+	} else if got.Since == nil || *got.Since != relayTimeText(want.Since) {
+		return fmt.Sprintf("usage[%d].since = %v, the record holds %q", i, got.Since, relayTimeText(want.Since))
+	}
+	return ""
+}
+
 // TestREQBrokerConfig144_StatusRelayJSON checks the relay form of peers service
-// status --json while the relay serves, after it stops and after it is removed.
+// status --json while it runs, starts, has a record that cannot be read, stops
+// and is removed; holding is checked by TestREQRelay060_HoldingInServiceStatus.
 func TestREQBrokerConfig144_StatusRelayJSON(t *testing.T) {
 	if !syscontainer.InContainer() {
 		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("peer"))
@@ -86,6 +491,8 @@ func TestREQBrokerConfig144_StatusRelayJSON(t *testing.T) {
 		"relay.address": "127.0.0.1:17444",
 		"relay.tls":     "off",
 	})
+	// No update check, so available_version stays unset in this run.
+	setConfigValues(t, account, relayFilesFor(t, account).Config, map[string]any{"update.check": false})
 	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
 	if installed.ExitCode != 0 {
 		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
@@ -100,48 +507,130 @@ func TestREQBrokerConfig144_StatusRelayJSON(t *testing.T) {
 			t.Errorf("%s = %q, want %q", member, got, want)
 		}
 	}
-	recordData, err := os.ReadFile(relayFilesFor(t, account).Status)
-	if err != nil {
-		t.Fatalf("reading the relay status record: %v", err)
-	}
-	var record struct {
-		PID int `json:"pid"`
-	}
-	if err := json.Unmarshal(recordData, &record); err != nil {
-		t.Fatalf("decoding the relay status record: %v", err)
-	}
-	var pid int
-	if err := json.Unmarshal(doc["pid"], &pid); err != nil {
-		t.Fatalf("decoding pid: %v", err)
-	}
-	if pid != record.PID {
-		t.Errorf("pid = %d, want the running relay's %d", pid, record.PID)
-	}
 	if _, ok := doc["stale"]; !ok {
 		t.Errorf("the running document carries no stale member")
 	}
-	rawRecord, ok := doc["record"]
-	if !ok {
-		t.Fatalf("the running document carries no record member:\n%s", running.Stdout)
+	// Compare every member of the record document with the status record file
+	// the container reads. The status writer rewrites the record each second, so
+	// a read before and after the command that agree prove the command reported
+	// the record the test compares against; a dropped member fails at once.
+	relayWaitRecordMatch(t, account, env)
+	if got := relayScenarioStatus(t, account, env); got.ExitCode != running.ExitCode {
+		t.Errorf("status --relay exits %d, status --relay --json %d, want the same", got.ExitCode, running.ExitCode)
 	}
-	var recordDoc struct {
-		Version string `json:"version"`
-		Listen  string `json:"listen"`
-		Address string `json:"address"`
-		Users   *int   `json:"users"`
+
+	// No document carries a relay API key or its hash, even with a key issued.
+	key := issueRelayKey(t, account, "alice")
+	withKey := relayScenarioStatusJSON(t, account, env)
+	relayJSONDocument(t, withKey, 0)
+	for _, secret := range []string{key, relayusers.HashKey(key)} {
+		if strings.Contains(withKey.Stdout, secret) {
+			t.Errorf("the running document carries a relay API key or its hash")
+		}
 	}
-	if err := json.Unmarshal(rawRecord, &recordDoc); err != nil {
-		t.Fatalf("decoding record: %v", err)
+
+	// starting: the service manager runs the relay and no record describes it.
+	statusPath := relayFilesFor(t, account).Status
+	var starting syscontainer.Result
+	harness.Eventually(t, relayReadyBound, "the relay status document to report starting", func() (bool, string) {
+		if err := relayFreezeStatusRecord(statusPath, nil); err != nil {
+			return false, err.Error()
+		}
+		res := relayScenarioStatusJSON(t, account, env)
+		if res.ExitCode != 0 {
+			return false, fmt.Sprintf("status --relay --json exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+			return false, err.Error()
+		}
+		if state := relayJSONString(t, doc, "state"); state != "starting" {
+			_ = relayThawStatusRecord(statusPath)
+			return false, "state is " + state
+		}
+		starting = res
+		return true, ""
+	})
+	doc = relayJSONDocument(t, starting, 0)
+	for member, want := range map[string]string{"service": "relay", "level": "user", "state": "starting"} {
+		if got := relayJSONString(t, doc, member); got != want {
+			t.Errorf("the starting document: %s = %q, want %q", member, got, want)
+		}
 	}
-	if recordDoc.Version != version || recordDoc.Listen == "" || recordDoc.Address == "" || recordDoc.Users == nil {
-		t.Errorf("record = %+v, want version %q, a listen address, an address and users", recordDoc, version)
+	if _, ok := doc["pid"]; !ok {
+		t.Errorf("the starting document carries no pid member")
 	}
+	if _, ok := doc["record"]; ok {
+		t.Errorf("a starting document carries a record member")
+	}
+	if text := relayScenarioStatus(t, account, env); text.ExitCode != starting.ExitCode {
+		t.Errorf("status --relay exits %d, status --relay --json %d while starting, want the same",
+			text.ExitCode, starting.ExitCode)
+	}
+
+	// record_unreadable: a record exists and its reader refuses it.
+	var unreadable syscontainer.Result
+	harness.Eventually(t, relayReadyBound, "the relay status document to report an unreadable record", func() (bool, string) {
+		if err := relayFreezeStatusRecord(statusPath, []byte("not a status record\n")); err != nil {
+			return false, err.Error()
+		}
+		res := relayScenarioStatusJSON(t, account, env)
+		if res.ExitCode != 1 {
+			return false, fmt.Sprintf("status --relay --json exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+			return false, err.Error()
+		}
+		if state := relayJSONString(t, doc, "state"); state != "record_unreadable" {
+			return false, "state is " + state
+		}
+		unreadable = res
+		return true, ""
+	})
+	doc = relayJSONDocument(t, unreadable, 1)
+	for member, want := range map[string]string{"service": "relay", "level": "user", "state": "record_unreadable"} {
+		if got := relayJSONString(t, doc, member); got != want {
+			t.Errorf("the record_unreadable document: %s = %q, want %q", member, got, want)
+		}
+	}
+	if _, ok := doc["pid"]; !ok {
+		t.Errorf("the record_unreadable document carries no pid member")
+	}
+	if detail := relayJSONString(t, doc, "detail"); !strings.Contains(detail, "is not a valid status record") {
+		t.Errorf("the record_unreadable detail = %q, want the reader's reason", detail)
+	}
+	if text := relayScenarioStatus(t, account, env); text.ExitCode != unreadable.ExitCode {
+		t.Errorf("status --relay exits %d, status --relay --json %d with an unreadable record, want the same",
+			text.ExitCode, unreadable.ExitCode)
+	}
+
+	// Unfreeze the directory and let the relay rewrite its record.
+	if err := relayThawStatusRecord(statusPath); err != nil {
+		t.Fatalf("thawing %s: %v", statusPath, err)
+	}
+	harness.Eventually(t, relayReadyBound, "the relay to rewrite its status record", func() (bool, string) {
+		record, err := relayStatusRead(t, statusPath)
+		if err != nil {
+			return false, err.Error()
+		}
+		pid, running := relayMainPID(t, account)
+		if !running {
+			return false, "the service manager reports no relay main process"
+		}
+		return record.PID == pid && record.Version == version,
+			fmt.Sprintf("record pid %d, main pid %d, version %q", record.PID, pid, record.Version)
+	})
 
 	mustRun(t, account, env, syscontainer.PeersBinary(), "service", "stop", "--relay")
 	stopped := relayScenarioStatusJSON(t, account, env)
 	doc = relayJSONDocument(t, stopped, 1)
 	if got := relayJSONString(t, doc, "state"); got != "not_running" {
 		t.Errorf("stopped state = %q, want not_running", got)
+	}
+	if stoppedText := relayScenarioStatus(t, account, env); stopped.ExitCode != stoppedText.ExitCode {
+		t.Errorf("status --relay exits %d, status --relay --json %d after the stop, want the same",
+			stoppedText.ExitCode, stopped.ExitCode)
 	}
 	if _, ok := doc["record"]; ok {
 		t.Errorf("a stopped document carries a record member")
@@ -156,6 +645,39 @@ func TestREQBrokerConfig144_StatusRelayJSON(t *testing.T) {
 	if got := relayJSONString(t, doc, "level"); got != "user" {
 		t.Errorf("removed level = %q, want user", got)
 	}
+	if removedText := relayScenarioStatus(t, account, env); removed.ExitCode != removedText.ExitCode {
+		t.Errorf("status --relay exits %d, status --relay --json %d after the removal, want the same",
+			removedText.ExitCode, removed.ExitCode)
+	}
+}
+
+// relayFreezeStatusRecord writes content at the user-level relay status path
+// (nil leaves no record) and makes its directory unwritable, so the running
+// relay cannot replace the record; the caller restores it with
+// relayThawStatusRecord.
+func relayFreezeStatusRecord(statusPath string, content []byte) error {
+	dir := filepath.Dir(statusPath)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return fmt.Errorf("making %s writable: %w", dir, err)
+	}
+	if err := os.Remove(statusPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("removing %s: %w", statusPath, err)
+	}
+	if content != nil {
+		if err := os.WriteFile(statusPath, content, 0o600); err != nil {
+			return fmt.Errorf("writing %s: %w", statusPath, err)
+		}
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		return fmt.Errorf("freezing %s: %w", dir, err)
+	}
+	return nil
+}
+
+// relayThawStatusRecord makes the directory writable again, so the relay
+// rewrites its record.
+func relayThawStatusRecord(statusPath string) error {
+	return os.Chmod(filepath.Dir(statusPath), 0o700)
 }
 
 // waitRelayWarnings waits until the relay's status record holds every marker.
@@ -212,6 +734,63 @@ func TestREQRelay060_HoldingInServiceStatus(t *testing.T) {
 	for _, want := range []string{"relay.address", "relay.max_connections", "relay.max_unauthenticated", "peers service install --relay"} {
 		if !strings.Contains(status.Stdout, want) {
 			t.Errorf("holding status does not name %q:\n%s", want, status.Stdout)
+		}
+	}
+
+	// REQ-broker-config-144: the holding document, with the record's warnings.
+	asJSON := relayScenarioStatusJSON(t, account, env)
+	if asJSON.ExitCode != status.ExitCode {
+		t.Errorf("status --relay exits %d, status --relay --json %d while holding, want the same",
+			status.ExitCode, asJSON.ExitCode)
+	}
+	doc := relayJSONDocument(t, asJSON, 1)
+	for member, want := range map[string]string{"service": "relay", "level": "user", "state": "holding"} {
+		if got := relayJSONString(t, doc, member); got != want {
+			t.Errorf("holding document: %s = %q, want %q", member, got, want)
+		}
+	}
+	if _, ok := doc["pid"]; !ok {
+		t.Errorf("the holding document carries no pid member")
+	}
+	if _, ok := doc["stale"]; !ok {
+		t.Errorf("the holding document carries no stale member")
+	}
+	// The record's identity members must equal the status record file's.
+	relayWaitHoldingRecordMatch(t, account, env)
+	var record struct {
+		Listen   *string          `json:"listen"`
+		Address  *string          `json:"address"`
+		Usage    *json.RawMessage `json:"usage"`
+		Warnings []struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"warnings"`
+	}
+	if err := json.Unmarshal(doc["record"], &record); err != nil {
+		t.Fatalf("decoding the holding record: %v", err)
+	}
+	if record.Listen != nil || record.Address != nil {
+		t.Errorf("the holding record carries a serving relay's listen or address: %+v", record)
+	}
+	if record.Usage != nil {
+		t.Errorf("the holding record carries a usage member the text does not show")
+	}
+	var messages []string
+	for _, warning := range record.Warnings {
+		if warning.Code == "" {
+			t.Errorf("a holding warning has no code: %+v", warning)
+		}
+		messages = append(messages, warning.Message)
+	}
+	for _, want := range []string{"relay.address", "relay.max_connections", "relay.max_unauthenticated"} {
+		found := false
+		for _, message := range messages {
+			if strings.Contains(message, want) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("the holding record's warnings do not name %q: %v", want, messages)
 		}
 	}
 }

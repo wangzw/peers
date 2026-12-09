@@ -485,6 +485,68 @@ update:
 			t.Errorf("the Relays table names no address at %s:\n%s", r.addr, output)
 		}
 	}
+
+	// REQ-broker-config-143: the same runs as JSON. The registered entry carries
+	// the relay's answer; the other entry names its state and detail; and no
+	// document carries an API key or its hash.
+	otherJSON := syscontainer.RunAs(t, "other", nil, "service", "status", "--json")
+	rootJSON := syscontainer.RunAs(t, "root", nil, "service", "status", "--json")
+	otherDoc := brokerStatusJSONDoc(t, otherJSON, 0)
+	doc := brokerStatusJSONDoc(t, rootJSON, 0)
+	for _, statused := range []struct {
+		who string
+		doc map[string]json.RawMessage
+	}{{"other", otherDoc}, {"root", doc}} {
+		for member, want := range map[string]string{"service": "broker", "level": "system"} {
+			if got := brokerStatusJSONMemberString(t, statused.doc, member); got != want {
+				t.Errorf("status --json as %s: %s = %q, want %q", statused.who, member, got, want)
+			}
+		}
+	}
+	relays := brokerStatusJSONRelays(t, doc)
+	registered, registering := findStatusRelay(relays, "r1"), findStatusRelay(relays, "r2")
+	if registered == nil || registering == nil {
+		t.Fatalf("status --json lists no r1 and r2 entries: %+v", relays)
+	}
+	if registered.Address != r.addr {
+		t.Errorf("status --json: r1 address = %q, want %q", registered.Address, r.addr)
+	}
+	if registered.State != "registered" {
+		t.Errorf("status --json: r1 state = %q, want registered", registered.State)
+	}
+	if registered.Detail == nil {
+		t.Errorf("status --json: r1 has no detail member")
+	}
+	if registered.User == nil || *registered.User != "alice" {
+		t.Errorf("status --json: r1 user = %v, want alice", registered.User)
+	}
+	if registered.Connections == nil || *registered.Connections < 0 {
+		t.Errorf("status --json: r1 connections = %v, want a count", registered.Connections)
+	}
+	if registered.ConnectionLimit == nil || *registered.ConnectionLimit < 1 {
+		t.Errorf("status --json: r1 connection_limit = %v, want a positive limit", registered.ConnectionLimit)
+	}
+	if registered.BytesSent == nil || *registered.BytesSent < 0 {
+		t.Errorf("status --json: r1 bytes_sent = %v, want a byte count", registered.BytesSent)
+	}
+	if registered.Notice == nil {
+		t.Errorf("status --json: r1 has no notice member")
+	}
+	if registering.State != "registering" {
+		t.Errorf("status --json: r2 state = %q, want registering", registering.State)
+	}
+	if registering.Detail == nil || *registering.Detail == "" {
+		t.Errorf("status --json: r2 detail = %v, want the reason it is not registered", registering.Detail)
+	}
+
+	secrets := []string{r.key, secondKey, relayusers.HashKey(r.key), relayusers.HashKey(secondKey)}
+	for _, res := range []syscontainer.Result{otherJSON, rootJSON} {
+		for _, secret := range secrets {
+			if strings.Contains(res.Stdout, secret) {
+				t.Errorf("status --json carries a relay API key or its hash")
+			}
+		}
+	}
 }
 
 // relayStatusStartRelay starts a product relay as account peer on a free

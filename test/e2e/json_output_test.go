@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,6 +18,9 @@ import (
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
+
+// jsonStatusFingerprintPattern matches a Broker fingerprint.
+var jsonStatusFingerprintPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // pairingKeyJSONDoc is the `peers key create --json` document. Note is a pointer
 // so a stray member is visible.
@@ -422,7 +426,7 @@ func jsonStatusBool(t *testing.T, doc map[string]json.RawMessage, member string)
 func TestJSONOutputServiceStatus(t *testing.T) {
 	t.Run("REQ-broker-config-143 Broker with an agent and a relay", func(t *testing.T) {
 		relayEntry := "relays:\n  home:\n    address: 198.51.100.9:17444\n    api_key: " +
-			relayKeyOf("json-status") + "\n    register: false"
+			relayKeyOf("json-status") + "\n    register: false\nupdate:\n  check: false"
 		b := discNewNode(t, "json-status", relayEntry, false)
 		agent := discAgent(t, b, "json-status-agent", t.TempDir())
 		harness.WaitRegistered(t, agent, harness.EventTimeout)
@@ -444,17 +448,55 @@ func TestJSONOutputServiceStatus(t *testing.T) {
 		if !jsonStatusBool(t, doc, "offline") {
 			t.Errorf("offline = false, want true")
 		}
+		if got := jsonStatusString(t, doc, "fingerprint"); !jsonStatusFingerprintPattern.MatchString(got) {
+			t.Errorf("fingerprint = %q, want 64 lowercase hex digits", got)
+		}
+		var addresses []struct {
+			Kind string `json:"kind"`
+			Addr string `json:"addr"`
+		}
+		if err := json.Unmarshal(doc["advertised_addresses"], &addresses); err != nil {
+			t.Fatalf("decoding advertised_addresses: %v", err)
+		}
+		if len(addresses) == 0 {
+			t.Errorf("advertised_addresses is empty")
+		}
+		for _, address := range addresses {
+			if address.Kind != "direct" && address.Kind != "relay" {
+				t.Errorf("advertised address kind = %q, want direct or relay", address.Kind)
+			}
+			if address.Addr == "" {
+				t.Errorf("advertised address %+v has no addr", address)
+			}
+		}
 
 		var agents []struct {
-			Address string `json:"address"`
+			Address      string   `json:"address"`
+			Account      string   `json:"account"`
+			Status       *string  `json:"status"`
+			Topics       []string `json:"topics"`
+			PreviousName *string  `json:"previous_name"`
 		}
 		if err := json.Unmarshal(doc["agents"], &agents); err != nil {
 			t.Fatalf("decoding agents: %v", err)
 		}
 		found := false
 		for _, a := range agents {
-			if strings.HasPrefix(a.Address, "json-status-agent@") {
-				found = true
+			if !strings.HasPrefix(a.Address, "json-status-agent@") {
+				continue
+			}
+			found = true
+			if a.Account == "" {
+				t.Errorf("agent account is empty: %+v", a)
+			}
+			if a.Topics == nil {
+				t.Errorf("agent topics is null, want a list: %+v", a)
+			}
+			if a.Status != nil {
+				t.Errorf("agent status = %q, want it left out for an agent that reported none", *a.Status)
+			}
+			if a.PreviousName != nil {
+				t.Errorf("agent previous_name = %q, want it left out for an agent never renamed", *a.PreviousName)
 			}
 		}
 		if !found {
@@ -462,14 +504,44 @@ func TestJSONOutputServiceStatus(t *testing.T) {
 		}
 
 		var relays []struct {
-			Name    string `json:"name"`
-			Address string `json:"address"`
+			Name            string  `json:"name"`
+			Address         string  `json:"address"`
+			State           string  `json:"state"`
+			Detail          *string `json:"detail"`
+			User            *string `json:"user"`
+			Connections     *int64  `json:"connections"`
+			ConnectionLimit *int64  `json:"connection_limit"`
+			BytesSent       *int64  `json:"bytes_sent"`
+			Notice          *string `json:"notice"`
 		}
 		if err := json.Unmarshal(doc["relays"], &relays); err != nil {
 			t.Fatalf("decoding relays: %v", err)
 		}
 		if len(relays) != 1 || relays[0].Name != "home" || relays[0].Address != "198.51.100.9:17444" {
 			t.Errorf("relays = %+v, want the configured home entry", relays)
+		} else {
+			entry := relays[0]
+			states := map[string]bool{
+				"registered": true, "registering": true, "registration failed": true,
+				"registration off": true, "unspecified": true,
+			}
+			if !states[entry.State] {
+				t.Errorf("relay state = %q, want one of the requirement's states", entry.State)
+			}
+			if entry.Detail == nil {
+				t.Errorf("relay entry has no detail member")
+			}
+			if entry.User != nil || entry.Connections != nil || entry.ConnectionLimit != nil ||
+				entry.BytesSent != nil {
+				t.Errorf("relay entry carries relay-user members before a relay answers: %+v", entry)
+			}
+		}
+		var obsolete []string
+		if err := json.Unmarshal(doc["obsolete_keys"], &obsolete); err != nil || obsolete == nil {
+			t.Errorf("obsolete_keys = %s, want a list: %v", doc["obsolete_keys"], err)
+		}
+		if raw, ok := doc["available_version"]; ok {
+			t.Errorf("available_version is present without a newer release: %s", raw)
 		}
 
 		text := sdRun(t, b, "service", "status")

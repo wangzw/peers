@@ -171,6 +171,13 @@ func updateStatus(t *testing.T, exe string) syscontainer.Result {
 	return runWithEnv(t, "peer", env, exe, "service", "status")
 }
 
+// updateStatusJSON is updateStatus with the --json flag.
+func updateStatusJSON(t *testing.T, exe string) syscontainer.Result {
+	t.Helper()
+	env := append(updatePeerEnv(t, "peer"), "PEERS_TEST_SOCKET="+syscontainer.UserSocketPath(t, "peer"))
+	return runWithEnv(t, "peer", env, exe, "service", "status", "--json")
+}
+
 const updateStatusClientRole = "update-status-client"
 
 // updateBrokerVersion reads through the update-status client role as account,

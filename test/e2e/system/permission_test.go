@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -328,7 +329,7 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 		return
 	}
 
-	syscontainer.StartSystemBroker(t, "broker:\n  alias: sys\n")
+	syscontainer.StartSystemBroker(t, "broker:\n  alias: sys\n  advertise: \"127.0.0.1:17443\"\n")
 	peerBroker := syscontainer.StartUserBroker(t, "peer", "--listen", ":17444")
 
 	peer := syscontainer.NewSession(t, "peer", "peeragent",
@@ -350,6 +351,14 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 			t.Fatalf("join_topic as %s: %s", call.session.Account, text)
 		}
 	}
+	// other's agent reports a status, so the status document's status member is
+	// known; peer's agent reports none, so that member must be left out.
+	other.Fake.SetBusy(true)
+	harness.Eventually(t, harness.EventTimeout, "other's agent to report busy in the status", func() (bool, string) {
+		status := syscontainer.RunAs(t, "root", nil, "service", "status")
+		return strings.Contains(status.Stdout, "otheragent@") && strings.Contains(status.Stdout, " busy"),
+			status.Stdout
+	})
 
 	root := syscontainer.NewSession(t, "root", "admin")
 	permWaitConnected(t, root)
@@ -432,6 +441,93 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 		return true, status.Stdout + list.Stdout
 	})
 
+	// REQ-broker-config-143: the same runs in JSON. other reaches the socket but
+	// cannot read the root-owned configuration file, so its document leaves out
+	// peer's agent; root's document carries every agent's fields.
+	otherJSON := brokerStatusJSONDoc(t, syscontainer.RunAs(t, "other", nil, "service", "status", "--json"), 0)
+	for member, want := range map[string]string{"service": "broker", "level": "system", "state": "running"} {
+		if got := brokerStatusJSONMemberString(t, otherJSON, member); got != want {
+			t.Errorf("status --json as other: %s = %q, want %q", member, got, want)
+		}
+	}
+	otherAgents := brokerStatusJSONAgents(t, otherJSON)
+	if len(otherAgents) != 1 {
+		t.Fatalf("status --json as other lists %d agents, want only its own: %+v", len(otherAgents), otherAgents)
+	}
+	own := otherAgents[0]
+	if !strings.HasPrefix(own.Address, "otheragent@") {
+		t.Errorf("status --json as other: agent address = %q, want otheragent@...", own.Address)
+	}
+	if own.Account != "other" {
+		t.Errorf("status --json as other: agent account = %q, want other", own.Account)
+	}
+	if want := []string{"e2e/other"}; !slices.Equal(own.Topics, want) {
+		t.Errorf("status --json as other: agent topics = %v, want %v", own.Topics, want)
+	}
+	if own.Status == nil || *own.Status != "busy" {
+		t.Errorf("status --json as other: agent status = %v, want busy", own.Status)
+	}
+	if own.PreviousName != nil {
+		t.Errorf("status --json as other: agent previous_name = %q, want it left out", *own.PreviousName)
+	}
+	if strings.Contains(string(otherJSON["agents"]), "peeragent") {
+		t.Errorf("status --json as other lists peer's agent: %s", otherJSON["agents"])
+	}
+
+	rootJSON := syscontainer.RunAs(t, "root", nil, "service", "status", "--json")
+	var addresses []brokerStatusJSONAddress
+	harness.Eventually(t, harness.EventTimeout, "the Broker to advertise an address", func() (bool, string) {
+		rootJSON = syscontainer.RunAs(t, "root", nil, "service", "status", "--json")
+		if rootJSON.ExitCode != 0 {
+			return false, fmt.Sprintf("status --json exited %d: %s", rootJSON.ExitCode, rootJSON.Stderr)
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(rootJSON.Stdout), &doc); err != nil {
+			return false, err.Error()
+		}
+		addresses = nil
+		if err := json.Unmarshal(doc["advertised_addresses"], &addresses); err != nil {
+			return false, err.Error()
+		}
+		return len(addresses) > 0, fmt.Sprintf("advertised_addresses = %s", doc["advertised_addresses"])
+	})
+	rootDoc := brokerStatusJSONDoc(t, rootJSON, 0)
+	if got := brokerStatusJSONMemberString(t, rootDoc, "fingerprint"); !statusFingerprintPattern.MatchString(got) {
+		t.Errorf("status --json as root: fingerprint = %q, want 64 lowercase hex digits", got)
+	}
+	directConfigured := false
+	for _, address := range addresses {
+		if address.Kind != "direct" && address.Kind != "relay" {
+			t.Errorf("status --json as root: address kind = %q, want direct or relay", address.Kind)
+		}
+		if address.Addr == "" {
+			t.Errorf("status --json as root: address %+v has no addr", address)
+		}
+		if address.Kind == "direct" && address.Addr == "127.0.0.1:17443" {
+			directConfigured = true
+		}
+	}
+	if !directConfigured {
+		t.Errorf("status --json as root lists no direct entry at the configured 127.0.0.1:17443: %+v", addresses)
+	}
+	rootAgents := brokerStatusJSONAgents(t, rootDoc)
+	apeer, aother := findStatusAgent(rootAgents, "peeragent@"), findStatusAgent(rootAgents, "otheragent@")
+	if apeer == nil || aother == nil {
+		t.Fatalf("status --json as root does not list both agents: %+v", rootAgents)
+	}
+	if apeer.Account != "peer" || aother.Account != "other" {
+		t.Errorf("status --json as root: agent accounts = %q, %q, want peer and other", apeer.Account, aother.Account)
+	}
+	if want := []string{"e2e/peer"}; !slices.Equal(apeer.Topics, want) {
+		t.Errorf("status --json as root: peer agent topics = %v, want %v", apeer.Topics, want)
+	}
+	if apeer.Status != nil {
+		t.Errorf("status --json as root: peer agent status = %q, want it left out", *apeer.Status)
+	}
+	if aother.Status == nil || *aother.Status != "busy" {
+		t.Errorf("status --json as root: other agent status = %v, want busy", aother.Status)
+	}
+
 	permGrantAdmins(t, "0640")
 	harness.Eventually(t, harness.EventTimeout, "the member's status to list both agents and broker list the disconnected peer", func() (bool, string) {
 		status := syscontainer.RunAs(t, "adminmember", nil, "service", "status")
@@ -452,6 +548,31 @@ func TestREQBrokerConfig010_StatusWithoutReadPermissionShowsOwnAgents(t *testing
 			!strings.Contains(line, "connected") &&
 			!strings.Contains(line, "established")
 		return ok, status.Stdout + list.Stdout + list.Stderr
+	})
+
+	// A renamed agent carries previous_name, and only a renamed one does.
+	other.Fake.Rename("otheragent-v2")
+	harness.Eventually(t, harness.EventTimeout, "the JSON document to name other's previous name", func() (bool, string) {
+		res := syscontainer.RunAs(t, "root", nil, "service", "status", "--json")
+		if res.ExitCode != 0 {
+			return false, fmt.Sprintf("status --json exited %d: %s", res.ExitCode, res.Stderr)
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+			return false, err.Error()
+		}
+		var agents []brokerStatusJSONAgent
+		if err := json.Unmarshal(doc["agents"], &agents); err != nil {
+			return false, err.Error()
+		}
+		agent := findStatusAgent(agents, "otheragent-v2@")
+		if agent == nil {
+			return false, "the renamed agent is not listed yet"
+		}
+		if agent.PreviousName == nil {
+			return false, "previous_name is absent"
+		}
+		return *agent.PreviousName == "otheragent", "previous_name is " + *agent.PreviousName
 	})
 }
 

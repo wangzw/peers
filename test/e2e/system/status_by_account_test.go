@@ -193,6 +193,127 @@ func TestServiceStatusStoppedSystemService(t *testing.T) {
 	if res.Stderr != "" {
 		t.Errorf("status as other wrote to standard error: %q", res.Stderr)
 	}
+
+	asJSON := syscontainer.RunAs(t, "other", nil, "service", "status", "--json")
+	if asJSON.ExitCode != res.ExitCode {
+		t.Fatalf("status --json as other exited %d, the text %d", asJSON.ExitCode, res.ExitCode)
+	}
+	doc := brokerStatusJSONDoc(t, asJSON, 1)
+	for member, want := range map[string]string{"service": "broker", "level": "system", "state": "not_running"} {
+		if got := brokerStatusJSONMemberString(t, doc, member); got != want {
+			t.Errorf("status --json as other: %s = %q, want %q", member, got, want)
+		}
+	}
+}
+
+// brokerStatusJSONDoc decodes one peers service status --json document of the
+// Broker, checking its exit code, its empty standard error and its one-line
+// format-1 form.
+func brokerStatusJSONDoc(t *testing.T, res syscontainer.Result, wantCode int) map[string]json.RawMessage {
+	t.Helper()
+	if res.ExitCode != wantCode {
+		t.Fatalf("peers service status --json exited %d, want %d\nstdout: %s\nstderr: %s",
+			res.ExitCode, wantCode, res.Stdout, res.Stderr)
+	}
+	if res.Stderr != "" {
+		t.Fatalf("peers service status --json wrote to standard error: %q", res.Stderr)
+	}
+	if !strings.HasSuffix(res.Stdout, "\n") || strings.Count(res.Stdout, "\n") != 1 {
+		t.Fatalf("peers service status --json did not write exactly one line:\n%q", res.Stdout)
+	}
+	if !strings.HasPrefix(res.Stdout, `{"format":1,`) {
+		t.Fatalf("peers service status --json does not begin with format 1:\n%s", res.Stdout)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("decoding the document %q: %v", res.Stdout, err)
+	}
+	return doc
+}
+
+// brokerStatusJSONMemberString returns a string member of a decoded Broker
+// status document, or "" when the member is absent.
+func brokerStatusJSONMemberString(t *testing.T, doc map[string]json.RawMessage, member string) string {
+	t.Helper()
+	var value string
+	if raw, ok := doc[member]; ok {
+		if err := json.Unmarshal(raw, &value); err != nil {
+			t.Fatalf("decoding %q: %v", member, err)
+		}
+	}
+	return value
+}
+
+// brokerStatusJSONAgent is one item of a Broker status document's agents. The
+// optional members are pointers so a stray one is visible.
+type brokerStatusJSONAgent struct {
+	Address      string   `json:"address"`
+	Account      string   `json:"account"`
+	Status       *string  `json:"status"`
+	Topics       []string `json:"topics"`
+	PreviousName *string  `json:"previous_name"`
+}
+
+// brokerStatusJSONAddress is one item of a Broker status document's
+// advertised_addresses.
+type brokerStatusJSONAddress struct {
+	Kind string `json:"kind"`
+	Addr string `json:"addr"`
+}
+
+// brokerStatusJSONRelay is one item of a Broker status document's relays.
+type brokerStatusJSONRelay struct {
+	Name            string  `json:"name"`
+	Address         string  `json:"address"`
+	State           string  `json:"state"`
+	Detail          *string `json:"detail"`
+	User            *string `json:"user"`
+	Connections     *int64  `json:"connections"`
+	ConnectionLimit *int64  `json:"connection_limit"`
+	BytesSent       *int64  `json:"bytes_sent"`
+	Notice          *string `json:"notice"`
+}
+
+// brokerStatusJSONAgents decodes the agents member of a Broker status document.
+func brokerStatusJSONAgents(t *testing.T, doc map[string]json.RawMessage) []brokerStatusJSONAgent {
+	t.Helper()
+	var agents []brokerStatusJSONAgent
+	if err := json.Unmarshal(doc["agents"], &agents); err != nil {
+		t.Fatalf("decoding agents: %v", err)
+	}
+	return agents
+}
+
+// brokerStatusJSONRelays decodes the relays member of a Broker status document.
+func brokerStatusJSONRelays(t *testing.T, doc map[string]json.RawMessage) []brokerStatusJSONRelay {
+	t.Helper()
+	var relays []brokerStatusJSONRelay
+	if err := json.Unmarshal(doc["relays"], &relays); err != nil {
+		t.Fatalf("decoding relays: %v", err)
+	}
+	return relays
+}
+
+// findStatusAgent returns the agent whose address begins with prefix, or nil
+// when none does.
+func findStatusAgent(agents []brokerStatusJSONAgent, prefix string) *brokerStatusJSONAgent {
+	for i := range agents {
+		if strings.HasPrefix(agents[i].Address, prefix) {
+			return &agents[i]
+		}
+	}
+	return nil
+}
+
+// findStatusRelay returns the relay entry of relays named name, or nil when
+// none is.
+func findStatusRelay(relays []brokerStatusJSONRelay, name string) *brokerStatusJSONRelay {
+	for i := range relays {
+		if relays[i].Name == name {
+			return &relays[i]
+		}
+	}
+	return nil
 }
 
 func statusHeaderValue(t *testing.T, stdout, label string) string {

@@ -99,6 +99,20 @@ func TestREQUpdate002_StatusShowsAvailableVersion(t *testing.T) {
 	if want := "  version:      " + updateBinaryVersion(t, exe); !strings.Contains(status.Stdout, want+"\n") {
 		t.Fatalf("status with an available update has no %q line:\n%s", want, status.Stdout)
 	}
+
+	// REQ-broker-config-143: available_version is present only when set.
+	withUpdate := brokerStatusJSONDoc(t, updateStatusJSON(t, exe), 0)
+	for member, want := range map[string]string{"service": "broker", "level": "user"} {
+		if got := brokerStatusJSONMemberString(t, withUpdate, member); got != want {
+			t.Errorf("status --json: %s = %q, want %q", member, got, want)
+		}
+	}
+	if got := brokerStatusJSONMemberString(t, withUpdate, "available_version"); got != updateNewVersion {
+		t.Errorf("status --json: available_version = %q, want %q", got, updateNewVersion)
+	}
+	if got := brokerStatusJSONMemberString(t, withUpdate, "version"); got != strings.TrimPrefix(updateBinaryVersion(t, exe), "peers ") {
+		t.Errorf("status --json: version = %q, want the running Broker's %q", got, strings.TrimPrefix(updateBinaryVersion(t, exe), "peers "))
+	}
 	broker.Stop(t)
 
 	fake.SetRelease(updateLoadRelease(t, updateOldVersion, updateGoodReleaseArtifact, updateGoodChecksumsArtifact))
@@ -117,6 +131,15 @@ func TestREQUpdate002_StatusShowsAvailableVersion(t *testing.T) {
 		}
 		return true, ""
 	})
+	withoutUpdate := brokerStatusJSONDoc(t, updateStatusJSON(t, exe), 0)
+	for member, want := range map[string]string{"service": "broker", "level": "user"} {
+		if got := brokerStatusJSONMemberString(t, withoutUpdate, member); got != want {
+			t.Errorf("status --json without an available update: %s = %q, want %q", member, got, want)
+		}
+	}
+	if raw, ok := withoutUpdate["available_version"]; ok {
+		t.Errorf("status --json without an available update carries available_version: %s", raw)
+	}
 }
 
 // TestREQUpdate003_SessionHintOncePerSession checks that only the first tool
