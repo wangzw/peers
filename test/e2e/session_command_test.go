@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/procsig"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -143,7 +144,7 @@ func scStartBroker(t *testing.T, host *harness.Node, session *harness.Session, e
 
 	const script = `bin=$1; listen=$2; log=$3; pidfile=$4; rcfile=$5
 shift 5
-"$bin" service run --listen "$listen" "$@" </dev/null >>"$log" 2>&1 &
+"$bin" run --listen "$listen" "$@" </dev/null >>"$log" 2>&1 &
 pid=$!
 printf '%s\n' "$pid" >"$pidfile"
 wait "$pid"
@@ -155,9 +156,13 @@ printf '%s\n' "$?" >"$rcfile"
 
 	listen := host.FreeAddr(t)
 	bin := harness.BuildBinary(t, runtime.GOOS, runtime.GOARCH, "peers_testenv")
+	link := filepath.Join(dir, progname.Broker)
+	if err := os.Symlink(bin, link); err != nil {
+		t.Fatalf("linking %s as %s: %v", bin, progname.Broker, err)
+	}
 	argv := []string{
 		"sh", "-c", `sh "$0" "$@" </dev/null >/dev/null 2>&1 & echo $!`,
-		scriptPath, bin, listen, logPath, pidPath, rcPath,
+		scriptPath, link, listen, logPath, pidPath, rcPath,
 	}
 	argv = append(argv, extraArgs...)
 	res := host.Exec(t, argv, map[string]string{

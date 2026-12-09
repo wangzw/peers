@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -30,7 +32,7 @@ func versionLocalBrokerProcs(n *harness.Node) ([]node.Proc, error) {
 		if p.Env["PEERS_TEST_HOME"] != home {
 			return false
 		}
-		return len(p.Args) >= 3 && p.Args[1] == "service" && p.Args[2] == "run"
+		return len(p.Args) >= 2 && filepath.Base(p.Args[0]) == progname.Broker && p.Args[1] == "run"
 	})
 }
 
@@ -207,7 +209,7 @@ func TestLocalVersionMismatchRecoveryReq016(t *testing.T) {
 		if !r.IsError {
 			return false, "list_agents succeeded without a Broker"
 		}
-		for _, want := range []string{"no Broker is available", "peers service install", "peers service run"} {
+		for _, want := range []string{"no Broker is available", "peers-broker install", "peers-broker run"} {
 			if !strings.Contains(r.Text, want) {
 				return false, r.Text
 			}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -85,13 +86,13 @@ func TestREQBrokerConfig138_AuditRotation(t *testing.T) {
 		if len(events) != len(aliases) {
 			t.Fatalf("the Broker reads %d records, the kept generations hold %d", len(events), len(aliases))
 		}
-		res := host.Exec(t, []string{ctBinary(t), "service", "audit"}, nil)
+		res := host.ExecProgram(t, []string{ctBinary(t), "audit"}, progname.Broker, nil)
 		if res.ExitCode != 0 {
-			t.Fatalf("peers service audit exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+			t.Fatalf("peers-broker audit exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 		}
 		lines := ctNonEmptyLines(res.Stdout)
 		if len(lines) != len(aliases) {
-			t.Fatalf("peers service audit printed %d lines for %d kept records:\n%s", len(lines), len(aliases), res.Stdout)
+			t.Fatalf("peers-broker audit printed %d lines for %d kept records:\n%s", len(lines), len(aliases), res.Stdout)
 		}
 		for i, line := range lines {
 			if !strings.Contains(line, auditRotationAlias(aliases[i])) {
@@ -106,9 +107,9 @@ func TestREQBrokerConfig138_AuditRotation(t *testing.T) {
 			t.Fatalf("the kept generations hold %d alias changes, want at least 10 for the limit check", len(aliases))
 		}
 		wantNewest := aliases[len(aliases)-10:]
-		res = host.Exec(t, []string{ctBinary(t), "service", "audit", "--limit", "10"}, nil)
+		res = host.ExecProgram(t, []string{ctBinary(t), "audit", "--limit", "10"}, progname.Broker, nil)
 		if res.ExitCode != 0 {
-			t.Fatalf("peers service audit --limit 10 exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+			t.Fatalf("peers-broker audit --limit 10 exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 		}
 		limited := ctNonEmptyLines(res.Stdout)
 		if len(limited) != 10 {

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
@@ -518,7 +519,7 @@ func rplRelay(t *testing.T, session *harness.Session, name string) (state, detai
 }
 
 // rplAssertValuesAbsent checks that none of forbidden appears in the given
-// connect_broker results, in any list_brokers result, in peers service status,
+// connect_broker results, in any list_brokers result, in peers-broker status,
 // or in a Broker log above debug.
 func rplAssertValuesAbsent(t *testing.T, sessions []*harness.Session, hosts []*harness.Node, results []string, forbidden []string) {
 	t.Helper()
@@ -536,16 +537,16 @@ func rplAssertValuesAbsent(t *testing.T, sessions []*harness.Session, hosts []*h
 		outputs = append(outputs, output{"list_brokers", string(r.Structured)})
 	}
 	for _, host := range hosts {
-		res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "status"}, nil)
+		res := host.ExecProgram(t, []string{"/usr/local/bin/peers", "status"}, progname.Broker, nil)
 		if res.ExitCode != 0 {
-			t.Fatalf("peers service status exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers-broker status exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		if _, rows, err := rusRelayRows(t, host); err != nil {
 			t.Fatalf("reading the Relays table: %v", err)
 		} else if _, ok := rows["r"]; !ok {
 			t.Fatalf("the Relays table has no row for relay r")
 		}
-		outputs = append(outputs, output{"peers service status", res.Stdout + res.Stderr})
+		outputs = append(outputs, output{"peers-broker status", res.Stdout + res.Stderr})
 		outputs = append(outputs, output{"the Broker log above debug", rplAboveDebug(host.BrokerLog(t))})
 	}
 	for _, value := range forbidden {

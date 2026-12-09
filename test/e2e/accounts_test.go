@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -41,44 +42,44 @@ func TestOtherAccountRejected(t *testing.T) {
 
 	t.Run("REQ-broker-config-019 filesystem layer", func(t *testing.T) {
 		status := accountsAsOther(t, c, "hostA",
-			map[string]string{"PEERS_TEST_SOCKET": socket}, "peers", "service", "status")
+			map[string]string{"PEERS_TEST_SOCKET": socket}, progname.Broker, "status")
 		if status.ExitCode != 1 {
-			t.Fatalf("peers service status as other exited %d, want 1\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-broker status as other exited %d, want 1\nstdout: %s\nstderr: %s",
 				status.ExitCode, status.Stdout, status.Stderr)
 		}
 		if !strings.Contains(status.Stderr, "cannot reach the Broker") {
-			t.Fatalf("peers service status as other did not report the Broker unreachable: %s", status.Stderr)
+			t.Fatalf("peers-broker status as other did not report the Broker unreachable: %s", status.Stderr)
 		}
 		if !strings.Contains(status.Stderr, "may not connect to it") {
-			t.Fatalf("peers service status as other did not report the filesystem denial: %s", status.Stderr)
+			t.Fatalf("peers-broker status as other did not report the filesystem denial: %s", status.Stderr)
 		}
 
 		audit := accountsAsOther(t, c, "hostA",
-			map[string]string{"PEERS_TEST_SOCKET": socket}, "peers", "service", "audit")
+			map[string]string{"PEERS_TEST_SOCKET": socket}, progname.Broker, "audit")
 		if audit.ExitCode != 1 {
-			t.Fatalf("peers service audit as other exited %d, want 1\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-broker audit as other exited %d, want 1\nstdout: %s\nstderr: %s",
 				audit.ExitCode, audit.Stdout, audit.Stderr)
 		}
 		if !strings.Contains(audit.Stderr, "cannot reach the Broker") {
-			t.Fatalf("peers service audit as other did not report the Broker unreachable: %s", audit.Stderr)
+			t.Fatalf("peers-broker audit as other did not report the Broker unreachable: %s", audit.Stderr)
 		}
 
-		own := accountsAsOther(t, c, "hostA", nil, "peers", "service", "status")
+		own := accountsAsOther(t, c, "hostA", nil, progname.Broker, "status")
 		if own.ExitCode != 1 {
-			t.Fatalf("peers service status as other without a socket entered %d, want 1\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-broker status as other without a socket entered %d, want 1\nstdout: %s\nstderr: %s",
 				own.ExitCode, own.Stdout, own.Stderr)
 		}
 		if own.Stderr != "" {
-			t.Fatalf("peers service status as other without a socket wrote to standard error: %q", own.Stderr)
+			t.Fatalf("peers-broker status as other without a socket wrote to standard error: %q", own.Stderr)
 		}
-		if want := "No Broker service is installed at the user or system level; install one with peers service install.\n"; own.Stdout != want {
-			t.Fatalf("peers service status as other without a socket printed %q, want %q", own.Stdout, want)
+		if want := "No Broker service is installed at the user or system level; install one with peers-broker install.\n"; own.Stdout != want {
+			t.Fatalf("peers-broker status as other without a socket printed %q, want %q", own.Stdout, want)
 		}
 	})
 
 	t.Run("REQ-broker-config-019 credential layer", func(t *testing.T) {
 		before := accountsAsOther(t, c, "hostA",
-			map[string]string{"PEERS_TEST_SOCKET": socket}, "peers", "service", "status")
+			map[string]string{"PEERS_TEST_SOCKET": socket}, progname.Broker, "status")
 		if !strings.Contains(before.Stderr, "may not connect to it") {
 			t.Fatalf("the filesystem layer did not deny the connection first: %s", before.Stderr)
 		}
@@ -103,19 +104,19 @@ func TestOtherAccountRejected(t *testing.T) {
 		})
 
 		after := accountsAsOther(t, c, "hostA",
-			map[string]string{"PEERS_TEST_SOCKET": socket}, "peers", "service", "status")
+			map[string]string{"PEERS_TEST_SOCKET": socket}, progname.Broker, "status")
 		if after.ExitCode != 1 {
-			t.Fatalf("peers service status as other exited %d after the filesystem was opened, want 1\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-broker status as other exited %d after the filesystem was opened, want 1\nstdout: %s\nstderr: %s",
 				after.ExitCode, after.Stdout, after.Stderr)
 		}
 		if !strings.Contains(after.Stderr, "cannot reach the Broker") {
-			t.Fatalf("peers service status as other did not report the Broker unreachable: %s", after.Stderr)
+			t.Fatalf("peers-broker status as other did not report the Broker unreachable: %s", after.Stderr)
 		}
 		if strings.Contains(after.Stderr, "may not connect to it") {
-			t.Fatalf("peers service status still failed at the filesystem layer: %s", after.Stderr)
+			t.Fatalf("peers-broker status still failed at the filesystem layer: %s", after.Stderr)
 		}
 		if !strings.Contains(after.Stderr, "not this account (2000)") {
-			t.Fatalf("peers service status did not reject the other account's credentials: %s", after.Stderr)
+			t.Fatalf("peers-broker status did not reject the other account's credentials: %s", after.Stderr)
 		}
 
 		intruder := accountsOneshotRejected(t, c, "hostA", socket, "intruder")

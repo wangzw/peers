@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
 	"github.com/wangzw/peers/test/e2e/harness"
@@ -38,7 +39,7 @@ var rsCellSeparator = regexp.MustCompile(`\s{2,}`)
 
 // TestRelayStatesShown checks REQ-broker-discovery-020: five relays on one
 // Broker show exactly the four relay states in list_brokers and in the Relays
-// table of peers service status, and a restart still shows the unreachable
+// table of peers-broker status, and a restart still shows the unreachable
 // relay as registering.
 func TestRelayStatesShown(t *testing.T) {
 	t.Parallel()
@@ -135,8 +136,8 @@ var rsDetailCases = []rsDetailCase{
 		distinct: "untrusted authority"},
 	{name: "self-signed", state: rsRegistering, waiting: true,
 		phrases: []string{"relay certificate could not be verified", "self-signed certificate",
-			"peers config relay change r --trust-self-signed", "relays.r.trust_self_signed"},
-		distinct: "peers config relay change r --trust-self-signed"},
+			"peers relay change r --trust-self-signed", "relays.r.trust_self_signed"},
+		distinct: "peers relay change r --trust-self-signed"},
 	{name: "key unknown", state: rsRegistrationFail,
 		phrases:  []string{"relay rejected the API key", "the relay does not know this key"},
 		distinct: "the relay does not know this key"},
@@ -162,7 +163,7 @@ var rsDetailCases = []rsDetailCase{
 
 // TestRelayRegistrationFailureDetails checks REQ-broker-discovery-022: for each
 // reason a registration fails, the state and a separate, distinguishable detail
-// appear in list_brokers and in the Relays table of peers service status, and
+// appear in list_brokers and in the Relays table of peers-broker status, and
 // while the Broker waits the detail states until when. A Broker refuses more
 // than four registering relays, so each case runs alone.
 func TestRelayRegistrationFailureDetails(t *testing.T) {
@@ -228,7 +229,7 @@ func rsRunRegistrationCase(t *testing.T, tc rsDetailCase) {
 		relay.AddUser(t, "alice")
 		key, id := relay.IssueKey(t, "alice")
 		if res := relay.Command(t, "key", "revoke", id); res.ExitCode != 0 {
-			t.Fatalf("peers relay key revoke exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers-relay key revoke exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		address = relay.Address()
 		apiKey = key
@@ -237,7 +238,7 @@ func rsRunRegistrationCase(t *testing.T, tc rsDetailCase) {
 		relay.AddUser(t, "alice")
 		key, _ := relay.IssueKey(t, "alice")
 		if res := relay.Command(t, "user", "disable", "alice"); res.ExitCode != 0 {
-			t.Fatalf("peers relay user disable exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers-relay user disable exited %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		address = relay.Address()
 		apiKey = key
@@ -334,7 +335,7 @@ func rsAssertDetailOnly(t *testing.T, session *harness.Session, host *harness.No
 	if err != nil {
 		t.Fatalf("%v", err)
 	}
-	rsAssertDetailPhrases(t, "peers service status detail", relays[name].Detail, tc, phrases)
+	rsAssertDetailPhrases(t, "peers-broker status detail", relays[name].Detail, tc, phrases)
 	if tc.waiting {
 		rsWaitWaiting(t, session, host, name)
 	}
@@ -382,7 +383,7 @@ func rsWaitWaiting(t *testing.T, session *harness.Session, host *harness.Node, n
 			return false, statusErr.Error()
 		}
 		if err := rsCheckNextAttempt(relays[name].Detail); err != nil {
-			return false, "peers service status detail: " + err.Error()
+			return false, "peers-broker status detail: " + err.Error()
 		}
 		return true, ""
 	})
@@ -557,7 +558,7 @@ func rsWaitAllStates(t *testing.T, session *harness.Session, want map[string]str
 	}
 }
 
-// rsWaitStatusState waits until peers service status shows the relay in state.
+// rsWaitStatusState waits until peers-broker status shows the relay in state.
 func rsWaitStatusState(t *testing.T, host *harness.Node, name, state string) {
 	t.Helper()
 	rsWaitStatusRelay(t, host, name, state, "")
@@ -565,7 +566,7 @@ func rsWaitStatusState(t *testing.T, host *harness.Node, name, state string) {
 
 func rsWaitStatusRelay(t *testing.T, host *harness.Node, name, state string, details ...string) {
 	t.Helper()
-	harness.Eventually(t, harness.EventTimeout, "peers service status shows "+name+" as "+state, func() (bool, string) {
+	harness.Eventually(t, harness.EventTimeout, "peers-broker status shows "+name+" as "+state, func() (bool, string) {
 		relays, err := rsStatusRelays(t, host)
 		if err != nil {
 			return false, err.Error()
@@ -599,12 +600,12 @@ type rsStatusRelay struct {
 	Detail string
 }
 
-// rsStatusRelays runs peers service status and parses its Relays table.
+// rsStatusRelays runs peers-broker status and parses its Relays table.
 func rsStatusRelays(t *testing.T, host *harness.Node) (map[string]rsStatusRelay, error) {
 	t.Helper()
-	res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "status"}, nil)
+	res := host.ExecProgram(t, []string{"/usr/local/bin/peers", "status"}, progname.Broker, nil)
 	if res.ExitCode != 0 {
-		return nil, fmt.Errorf("peers service status exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		return nil, fmt.Errorf("peers-broker status exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	lines := strings.Split(res.Stdout, "\n")
 	out := map[string]rsStatusRelay{}
@@ -668,7 +669,7 @@ func rsAssertNoOtherStates(t *testing.T, session *harness.Session, host *harness
 	}
 	for name, relay := range relays {
 		if !allowed[relay.State] {
-			t.Errorf("peers service status shows relay %s in state %q, not one of the four", name, relay.State)
+			t.Errorf("peers-broker status shows relay %s in state %q, not one of the four", name, relay.State)
 		}
 	}
 }

@@ -13,14 +13,15 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
 const offlineWaitBound = harness.EventTimeout
 
-// offlineStatusLine is the line peers service status prints while the Broker is
+// offlineStatusLine is the line peers-broker status prints while the Broker is
 // offline.
-const offlineStatusLine = "Broker: offline; messages from other hosts are refused. Run peers service online to accept them."
+const offlineStatusLine = "Broker: offline; messages from other hosts are refused. Run peers-broker online to accept them."
 
 // TestBrokerOffline covers the offline switch end to end: a peer's delivery is
 // refused, links and topic exchange continue, local and outgoing sends still
@@ -220,26 +221,26 @@ func TestBrokerOffline(t *testing.T) {
 
 	t.Run("REQ-broker-config-066 terminal commands", func(t *testing.T) {
 		before := time.Now()
-		res := bNode.Exec(t, []string{"/usr/local/bin/peers", "service", "offline"}, nil)
+		res := bNode.ExecProgram(t, []string{"/usr/local/bin/peers", "offline"}, progname.Broker, nil)
 		if res.ExitCode != 0 {
-			t.Fatalf("peers service offline exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers-broker offline exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		if res.Stdout != "The user-level Broker is now offline.\n" {
-			t.Fatalf("peers service offline printed %q", res.Stdout)
+			t.Fatalf("peers-broker offline printed %q", res.Stdout)
 		}
 		if status, detail := bNode.Oracle().Status(t); detail != nil || !status.GetOffline() {
-			t.Fatalf("Status after peers service offline = %v (detail %v), want offline", status, detail)
+			t.Fatalf("Status after peers-broker offline = %v (detail %v), want offline", status, detail)
 		}
 
-		res = bNode.Exec(t, []string{"/usr/local/bin/peers", "service", "online"}, nil)
+		res = bNode.ExecProgram(t, []string{"/usr/local/bin/peers", "online"}, progname.Broker, nil)
 		if res.ExitCode != 0 {
-			t.Fatalf("peers service online exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers-broker online exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		if res.Stdout != "The user-level Broker is now online.\n" {
-			t.Fatalf("peers service online printed %q", res.Stdout)
+			t.Fatalf("peers-broker online printed %q", res.Stdout)
 		}
 		if status, detail := bNode.Oracle().Status(t); detail != nil || status.GetOffline() {
-			t.Fatalf("Status after peers service online = %v (detail %v), want online", status, detail)
+			t.Fatalf("Status after peers-broker online = %v (detail %v), want online", status, detail)
 		}
 
 		var changes []*localpb.AuditEvent
@@ -290,21 +291,21 @@ func TestBrokerOffline(t *testing.T) {
 			t.Fatalf("Status = %v (detail %v), want offline", status, detail)
 		}
 
-		res := bNode.Exec(t, []string{"/usr/local/bin/peers", "service", "status"}, nil)
+		res := bNode.ExecProgram(t, []string{"/usr/local/bin/peers", "status"}, progname.Broker, nil)
 		if res.ExitCode != 0 {
-			t.Fatalf("peers service status exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers-broker status exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		if !strings.Contains(res.Stdout, offlineStatusLine) {
-			t.Fatalf("peers service status does not print %q:\n%s", offlineStatusLine, res.Stdout)
+			t.Fatalf("peers-broker status does not print %q:\n%s", offlineStatusLine, res.Stdout)
 		}
 
 		offSetOnline(t, b1, true)
-		res = bNode.Exec(t, []string{"/usr/local/bin/peers", "service", "status"}, nil)
+		res = bNode.ExecProgram(t, []string{"/usr/local/bin/peers", "status"}, progname.Broker, nil)
 		if res.ExitCode != 0 {
-			t.Fatalf("peers service status exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers-broker status exited %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		if strings.Contains(res.Stdout, offlineStatusLine) {
-			t.Fatalf("peers service status still prints the offline line after going online:\n%s", res.Stdout)
+			t.Fatalf("peers-broker status still prints the offline line after going online:\n%s", res.Stdout)
 		}
 	})
 
