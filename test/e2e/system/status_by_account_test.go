@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -257,5 +258,54 @@ func statusByAccountRunOfflineCommand(t *testing.T, account string) {
 	if out := syscontainer.RunAs(t, account, nil, command...); out.ExitCode != 0 {
 		t.Fatalf("the offline line's command %q as %s: exit %d\nstdout: %s\nstderr: %s",
 			strings.Join(command, " "), account, out.ExitCode, out.Stdout, out.Stderr)
+	}
+}
+
+// TestREQBrokerConfig143_NoPermissionJSON checks the no_permission document:
+// an account the system socket refuses, although another account's agent is
+// registered, gets exit 1 and a document that lists no agent. The socket
+// group and mode are the ones REQ-broker-config-027 restricts its use with.
+func TestREQBrokerConfig143_NoPermissionJSON(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
+		return
+	}
+
+	syscontainer.StartSystemBroker(t,
+		"broker:\n  local_socket_group: peers-users\n  local_socket_mode: \"0660\"\n")
+	syscontainer.WaitFor(t, "the system socket to be 0660 peers-users", func() bool {
+		mode, gid := sgSocketModeGID(t, sgSocketPath)
+		return mode == 0o660 && gid == sgUsersGID
+	})
+
+	peer := syscontainer.NewSession(t, "peer", "alpha")
+	sgWaitRegistered(t, peer)
+	syscontainer.WaitFor(t, "the system Broker to list peer's agent", func() bool {
+		res := syscontainer.RunAs(t, "root", nil, "service", "status")
+		return res.ExitCode == 0 && strings.Contains(res.Stdout, "alpha@")
+	})
+
+	text := syscontainer.RunAs(t, "other", nil, "service", "status")
+	res := syscontainer.RunAs(t, "other", nil, "service", "status", "--json")
+	if res.ExitCode != 1 || res.ExitCode != text.ExitCode {
+		t.Fatalf("status --json as other: exit %d, text exit %d, want 1\nstdout: %s\nstderr: %s",
+			res.ExitCode, text.ExitCode, res.Stdout, res.Stderr)
+	}
+	if res.Stderr != "" || text.Stderr != "" {
+		t.Errorf("status as other wrote %q to standard error, text wrote %q, want none", res.Stderr, text.Stderr)
+	}
+	if !strings.HasSuffix(res.Stdout, "\n") || strings.Count(res.Stdout, "\n") != 1 {
+		t.Fatalf("status --json as other did not write exactly one line:\n%q", res.Stdout)
+	}
+	want := `{"format":1,"service":"broker","level":"system","state":"no_permission"}` + "\n"
+	if res.Stdout != want {
+		t.Errorf("status --json as other wrote %q, want %q", res.Stdout, want)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("decoding the document %q: %v", res.Stdout, err)
+	}
+	if _, ok := doc["agents"]; ok {
+		t.Errorf("the no_permission document lists an agent: %s", res.Stdout)
 	}
 }

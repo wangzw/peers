@@ -28,6 +28,136 @@ func relayScenarioStatus(t *testing.T, account string, env []string) syscontaine
 	return runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "status", "--relay")
 }
 
+// relayScenarioStatusJSON runs peers service status --relay --json as account.
+func relayScenarioStatusJSON(t *testing.T, account string, env []string) syscontainer.Result {
+	t.Helper()
+	return runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "status", "--relay", "--json")
+}
+
+// relayJSONDocument decodes one --json document of status --relay and checks
+// its exit code, its empty standard error and its one-line format.
+func relayJSONDocument(t *testing.T, res syscontainer.Result, wantCode int) map[string]json.RawMessage {
+	t.Helper()
+	if res.ExitCode != wantCode {
+		t.Fatalf("status --relay --json exited %d, want %d\nstdout: %s\nstderr: %s",
+			res.ExitCode, wantCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+	if res.Stderr != "" {
+		t.Fatalf("status --relay --json wrote to standard error: %q", res.Stderr)
+	}
+	if !strings.HasSuffix(res.Stdout, "\n") || strings.Count(res.Stdout, "\n") != 1 {
+		t.Fatalf("status --relay --json did not write exactly one line:\n%q", res.Stdout)
+	}
+	if !strings.HasPrefix(res.Stdout, `{"format":1,`) {
+		t.Fatalf("status --relay --json does not begin with format 1:\n%s", res.Stdout)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("decoding the document %q: %v", res.Stdout, err)
+	}
+	return doc
+}
+
+// relayJSONString returns a string member of a decoded document.
+func relayJSONString(t *testing.T, doc map[string]json.RawMessage, member string) string {
+	t.Helper()
+	var value string
+	if raw, ok := doc[member]; ok {
+		if err := json.Unmarshal(raw, &value); err != nil {
+			t.Fatalf("decoding %q: %v", member, err)
+		}
+	}
+	return value
+}
+
+// TestREQBrokerConfig144_StatusRelayJSON checks the relay form of peers service
+// status --json while the relay serves, after it stops and after it is removed.
+func TestREQBrokerConfig144_StatusRelayJSON(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("peer"))
+		return
+	}
+
+	const account = "peer"
+	env := relayInstallStartUserManager(t, account)
+	version := relayInstallVersion(t, account, env)
+
+	setRelayConfig(t, account, map[string]string{
+		"relay.address": "127.0.0.1:17444",
+		"relay.tls":     "off",
+	})
+	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+	if installed.ExitCode != 0 {
+		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
+	}
+	waitRelayRunning(t, account, version)
+
+	running := relayScenarioStatusJSON(t, account, env)
+	doc := relayJSONDocument(t, running, 0)
+	for member, want := range map[string]string{"service": "relay", "level": "user", "state": "running"} {
+		if got := relayJSONString(t, doc, member); got != want {
+			t.Errorf("%s = %q, want %q", member, got, want)
+		}
+	}
+	recordData, err := os.ReadFile(relayFilesFor(t, account).Status)
+	if err != nil {
+		t.Fatalf("reading the relay status record: %v", err)
+	}
+	var record struct {
+		PID int `json:"pid"`
+	}
+	if err := json.Unmarshal(recordData, &record); err != nil {
+		t.Fatalf("decoding the relay status record: %v", err)
+	}
+	var pid int
+	if err := json.Unmarshal(doc["pid"], &pid); err != nil {
+		t.Fatalf("decoding pid: %v", err)
+	}
+	if pid != record.PID {
+		t.Errorf("pid = %d, want the running relay's %d", pid, record.PID)
+	}
+	if _, ok := doc["stale"]; !ok {
+		t.Errorf("the running document carries no stale member")
+	}
+	rawRecord, ok := doc["record"]
+	if !ok {
+		t.Fatalf("the running document carries no record member:\n%s", running.Stdout)
+	}
+	var recordDoc struct {
+		Version string `json:"version"`
+		Listen  string `json:"listen"`
+		Address string `json:"address"`
+		Users   *int   `json:"users"`
+	}
+	if err := json.Unmarshal(rawRecord, &recordDoc); err != nil {
+		t.Fatalf("decoding record: %v", err)
+	}
+	if recordDoc.Version != version || recordDoc.Listen == "" || recordDoc.Address == "" || recordDoc.Users == nil {
+		t.Errorf("record = %+v, want version %q, a listen address, an address and users", recordDoc, version)
+	}
+
+	mustRun(t, account, env, syscontainer.PeersBinary(), "service", "stop", "--relay")
+	stopped := relayScenarioStatusJSON(t, account, env)
+	doc = relayJSONDocument(t, stopped, 1)
+	if got := relayJSONString(t, doc, "state"); got != "not_running" {
+		t.Errorf("stopped state = %q, want not_running", got)
+	}
+	if _, ok := doc["record"]; ok {
+		t.Errorf("a stopped document carries a record member")
+	}
+
+	mustRun(t, account, env, syscontainer.PeersBinary(), "service", "remove", "--relay")
+	removed := relayScenarioStatusJSON(t, account, env)
+	doc = relayJSONDocument(t, removed, 1)
+	if got := relayJSONString(t, doc, "state"); got != "not_installed" {
+		t.Errorf("removed state = %q, want not_installed", got)
+	}
+	if got := relayJSONString(t, doc, "level"); got != "user" {
+		t.Errorf("removed level = %q, want user", got)
+	}
+}
+
 // waitRelayWarnings waits until the relay's status record holds every marker.
 func waitRelayWarnings(t *testing.T, account string, markers ...string) {
 	t.Helper()

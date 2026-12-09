@@ -369,3 +369,218 @@ func TestJSONOutputPairing(t *testing.T) {
 		}
 	})
 }
+
+// jsonStatusDoc decodes one --json document of peers service status and checks
+// that it is one object on one line whose first member is format 1, with the
+// exit code and standard error the caller expects.
+func jsonStatusDoc(t *testing.T, res harness.ExecResult, wantCode int) map[string]json.RawMessage {
+	t.Helper()
+	if res.ExitCode != wantCode {
+		t.Fatalf("peers service status --json exited %d, want %d\nstdout: %s\nstderr: %s",
+			res.ExitCode, wantCode, res.Stdout, res.Stderr)
+	}
+	if res.Stderr != "" {
+		t.Fatalf("peers service status --json wrote to standard error: %q", res.Stderr)
+	}
+	if !strings.HasSuffix(res.Stdout, "\n") || strings.Count(res.Stdout, "\n") != 1 {
+		t.Fatalf("peers service status --json did not write exactly one line:\n%q", res.Stdout)
+	}
+	if !strings.HasPrefix(res.Stdout, `{"format":1,`) {
+		t.Fatalf("peers service status --json does not begin with format 1:\n%s", res.Stdout)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("decoding the document %q: %v", res.Stdout, err)
+	}
+	return doc
+}
+
+func jsonStatusString(t *testing.T, doc map[string]json.RawMessage, member string) string {
+	t.Helper()
+	var value string
+	if raw, ok := doc[member]; ok {
+		if err := json.Unmarshal(raw, &value); err != nil {
+			t.Fatalf("decoding %q: %v", member, err)
+		}
+	}
+	return value
+}
+
+func jsonStatusBool(t *testing.T, doc map[string]json.RawMessage, member string) bool {
+	t.Helper()
+	var value bool
+	if raw, ok := doc[member]; ok {
+		if err := json.Unmarshal(raw, &value); err != nil {
+			t.Fatalf("decoding %q: %v", member, err)
+		}
+	}
+	return value
+}
+
+// TestJSONOutputServiceStatus covers the Broker and the states without an
+// answering Broker of peers service status --json (REQ-broker-config-143).
+func TestJSONOutputServiceStatus(t *testing.T) {
+	t.Run("REQ-broker-config-143 Broker with an agent and a relay", func(t *testing.T) {
+		relayEntry := "relays:\n  home:\n    address: 198.51.100.9:17444\n    api_key: " +
+			relayKeyOf("json-status") + "\n    register: false"
+		b := discNewNode(t, "json-status", relayEntry, false)
+		agent := discAgent(t, b, "json-status-agent", t.TempDir())
+		harness.WaitRegistered(t, agent, harness.EventTimeout)
+		op := discOperator(t, b)
+		defer op.End(t)
+		offSetOnline(t, op, false)
+
+		res := sdRun(t, b, "service", "status", "--json")
+		doc := jsonStatusDoc(t, res, 0)
+		for member, want := range map[string]string{
+			"service": "broker",
+			"level":   "user",
+			"state":   "running",
+		} {
+			if got := jsonStatusString(t, doc, member); got != want {
+				t.Errorf("%s = %q, want %q", member, got, want)
+			}
+		}
+		if !jsonStatusBool(t, doc, "offline") {
+			t.Errorf("offline = false, want true")
+		}
+
+		var agents []struct {
+			Address string `json:"address"`
+		}
+		if err := json.Unmarshal(doc["agents"], &agents); err != nil {
+			t.Fatalf("decoding agents: %v", err)
+		}
+		found := false
+		for _, a := range agents {
+			if strings.HasPrefix(a.Address, "json-status-agent@") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("agents = %+v, want the connected agent", agents)
+		}
+
+		var relays []struct {
+			Name    string `json:"name"`
+			Address string `json:"address"`
+		}
+		if err := json.Unmarshal(doc["relays"], &relays); err != nil {
+			t.Fatalf("decoding relays: %v", err)
+		}
+		if len(relays) != 1 || relays[0].Name != "home" || relays[0].Address != "198.51.100.9:17444" {
+			t.Errorf("relays = %+v, want the configured home entry", relays)
+		}
+
+		text := sdRun(t, b, "service", "status")
+		if text.ExitCode != 0 {
+			t.Fatalf("peers service status exited %d\nstdout: %s\nstderr: %s",
+				text.ExitCode, text.Stdout, text.Stderr)
+		}
+		for _, want := range []string{"Agents (", "json-status-agent@", "Relays (", "home", "Broker: offline"} {
+			if !strings.Contains(text.Stdout, want) {
+				t.Errorf("the text run does not print %q:\n%s", want, text.Stdout)
+			}
+		}
+	})
+
+	t.Run("REQ-broker-config-143 no Broker service installed", func(t *testing.T) {
+		c := harness.Up(t, harness.TopoSingle)
+		host := c.Node("hostA")
+		res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "status", "--json"}, nil)
+		doc := jsonStatusDoc(t, res, 1)
+		if got := jsonStatusString(t, doc, "state"); got != "not_installed" {
+			t.Errorf("state = %q, want not_installed", got)
+		}
+		if got := jsonStatusString(t, doc, "service"); got != "broker" {
+			t.Errorf("service = %q, want broker", got)
+		}
+		if got := jsonStatusString(t, doc, "level"); got != "user" {
+			t.Errorf("level = %q, want user", got)
+		}
+	})
+
+	t.Run("REQ-broker-config-143 local only", func(t *testing.T) {
+		c := harness.Up(t, harness.TopoSingle)
+		host := c.Node("hostA")
+		host.WriteConfig(t, harness.ConfigYAML("broker:\n  listen: \":17443\""))
+		held := c.HoldPort(t, "hostA", ":17443")
+		defer c.ReleasePort(t, "hostA", held)
+
+		start := host.StartBroker(t, harness.BrokerSpec{Args: []string{"--allow-degraded"}})
+		if !start.Running {
+			t.Fatalf("the local-only Broker did not answer: exit %d: %s", start.ExitCode, start.StderrLast)
+		}
+		harness.Eventually(t, 10*time.Second, "the Broker reports local only", func() (bool, string) {
+			resp, detail := host.Oracle().Status(t)
+			if detail != nil {
+				return false, detail.GetMessage()
+			}
+			if resp.GetDegraded().GetLevel() != localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY {
+				return false, "degraded = " + resp.GetDegraded().String()
+			}
+			return true, ""
+		})
+
+		res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "status", "--json"}, nil)
+		doc := jsonStatusDoc(t, res, 0)
+		if got := jsonStatusString(t, doc, "state"); got != "running" {
+			t.Errorf("state = %q, want running", got)
+		}
+		var degraded struct {
+			Level string `json:"level"`
+		}
+		if err := json.Unmarshal(doc["degraded"], &degraded); err != nil {
+			t.Fatalf("decoding degraded: %v", err)
+		}
+		if degraded.Level != "local_only" {
+			t.Errorf("degraded.level = %q, want local_only", degraded.Level)
+		}
+	})
+
+	t.Run("REQ-broker-config-143 diagnostics only", func(t *testing.T) {
+		c := harness.Up(t, harness.TopoSingle)
+		host := c.Node("hostA")
+		audit := host.AccountHome() + "/.peers/audit.log"
+		if res := host.Exec(t, []string{"mkdir", "-p", host.AccountHome() + "/.peers"}, nil); res.ExitCode != 0 {
+			t.Fatalf("creating the data directory: %s", res.Stderr)
+		}
+		if res := host.Exec(t, []string{"mkdir", audit}, nil); res.ExitCode != 0 {
+			t.Fatalf("replacing the audit log with a directory: %s", res.Stderr)
+		}
+		host.WriteConfig(t, harness.ConfigYAML("broker:\n  listen: \":17443\""))
+
+		start := host.StartBroker(t, harness.BrokerSpec{Args: []string{"--allow-degraded"}})
+		if !start.Running {
+			t.Fatalf("the degraded Broker did not answer: exit %d: %s", start.ExitCode, start.StderrLast)
+		}
+		harness.Eventually(t, 10*time.Second, "the Broker reports diagnostics only", func() (bool, string) {
+			resp, detail := host.Oracle().Status(t)
+			if detail != nil {
+				return false, detail.GetMessage()
+			}
+			if resp.GetDegraded().GetLevel() != localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY {
+				return false, "degraded = " + resp.GetDegraded().String()
+			}
+			return true, ""
+		})
+
+		res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "status", "--json"}, nil)
+		doc := jsonStatusDoc(t, res, 1)
+		if got := jsonStatusString(t, doc, "state"); got != "running" {
+			t.Errorf("state = %q, want running", got)
+		}
+		var degraded struct {
+			Level string `json:"level"`
+		}
+		if err := json.Unmarshal(doc["degraded"], &degraded); err != nil {
+			t.Fatalf("decoding degraded: %v", err)
+		}
+		if degraded.Level != "diagnostics_only" {
+			t.Errorf("degraded.level = %q, want diagnostics_only", degraded.Level)
+		}
+		if _, ok := doc["agents"]; ok {
+			t.Errorf("a diagnostics-only document carries an agents member")
+		}
+	})
+}
