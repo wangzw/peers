@@ -98,6 +98,25 @@ func TestKeyTableCompleteAndDefaults(t *testing.T) {
 	}
 }
 
+// TestREQRelay073_KeepaliveDefaultsUnderGatewayIdleCut checks that the default
+// link.keepalive_interval and link.keepalive_timeout are shorter than the
+// 30-second gateway idle cut REQ-relay-073 requires a registration and an idle
+// relayed link to survive. The end-to-end test keeps these defaults under that
+// cut, so a default raised past the cut fails there once its containers start;
+// this test fails at once.
+func TestREQRelay073_KeepaliveDefaultsUnderGatewayIdleCut(t *testing.T) {
+	const gatewayIdleCut = 30 * time.Second
+	for _, name := range []string{"link.keepalive_interval", "link.keepalive_timeout"} {
+		spec, ok := lookupKey(name)
+		if !ok {
+			t.Fatalf("unknown key %q", name)
+		}
+		if got := defaultValue(spec, defaultContext{}).Duration; got >= gatewayIdleCut {
+			t.Errorf("default %s = %v, want less than the %v gateway idle cut REQ-relay-073 names", name, got, gatewayIdleCut)
+		}
+	}
+}
+
 // TestTimeoutDocsNameTheToolLimit checks the send keys' descriptions: the two
 // deprecated link keys and the texts naming the fixed tool limit for calls
 // made from a session.

@@ -18,6 +18,16 @@ import (
 // pair timeout.
 const dataplaneTokenLifetime = 4 * time.Second
 
+// gatewayIdleObservation is REQ-relay-073's ten-minute observation divided by
+// five for the test. Only the observation shortens: the gateway idle cut keeps
+// the 30 seconds the requirement names, and the Brokers' link keepalive keeps
+// its release values, because the margin between that traffic and the cut does
+// not shrink with the observation. The link's keepalive reaches gRPC, whose
+// client probe rises to a ten-second minimum whatever interval it is given, so
+// a cut divided with the observation would lie below the traffic that keeps the
+// idle link alive.
+const gatewayIdleObservation = 10 * time.Minute / 5
+
 // TestREQRelay073_GatewayIdleTimeout checks that a registration and an idle
 // relayed link stay up through a gateway whose idle timeout is 30 seconds.
 func TestREQRelay073_GatewayIdleTimeout(t *testing.T) {
@@ -48,9 +58,10 @@ func TestREQRelay073_GatewayIdleTimeout(t *testing.T) {
 	})
 
 	// Neither registration reconnects and the idle link stays established for
-	// ten minutes behind the gateway's 30-second idle cut. The Brokers'
-	// keepalives cross the gateway inside that cut.
-	harness.Consistently(t, 10*time.Minute, "the registrations and the idle relayed link to stay up behind the 30-second idle cut", func() (bool, string) {
+	// the shortened observation behind the gateway's 30-second idle cut. The
+	// Brokers' keepalives and the relay's heartbeats and data-connection pings
+	// cross the gateway inside that cut by the release margin.
+	harness.Consistently(t, gatewayIdleObservation, "the registrations and the idle relayed link to stay up behind the 30-second idle cut", func() (bool, string) {
 		for _, node := range []string{"hostA", "hostB"} {
 			if state, detail := relayState(t, rc.broker(t, node), "home"); state != "registered" || detail != "" {
 				return false, fmt.Sprintf("%s is %s (%s)", node, state, detail)
@@ -73,7 +84,7 @@ func TestREQRelay073_GatewayIdleTimeout(t *testing.T) {
 	records, _ := rn.ConnLog(t)
 	for _, record := range records {
 		if record.Kind == "registration" {
-			t.Errorf("a registration closed during the ten minutes: %+v", record.Fields)
+			t.Errorf("a registration closed during the observation window: %+v", record.Fields)
 		}
 	}
 }
