@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/broker/localpb"
 )
 
 // TestOpencodeIdentityFromCall checks that a valid session id becomes the
@@ -814,4 +816,368 @@ func TestOpencodeSessionID(t *testing.T) {
 			t.Errorf("opencodeSessionID(%q) = %q, want %q", tc.stableID, got, tc.want)
 		}
 	}
+}
+
+// opencodeRootService answers GET /api/session/<id> from sessions, a session id
+// to its parent id ("" for none), with 404 for an id it does not hold and Basic
+// authentication with the test password. The returned function reports how many
+// requests an id received.
+func opencodeRootService(t *testing.T, sessions map[string]string) (*httptest.Server, func(string) int) {
+	t.Helper()
+	var mu sync.Mutex
+	hits := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, password, ok := r.BasicAuth(); !ok || user != opencodeAuthUsername || password != opencodeTestPassword {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/api/session/")
+		mu.Lock()
+		hits[id]++
+		mu.Unlock()
+		parentID, ok := sessions[id]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if parentID == "" {
+			_, _ = fmt.Fprintf(w, `{"data":{"id":%q}}`, id)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"data":{"id":%q,"parentID":%q}}`, id, parentID)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func(id string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return hits[id]
+	}
+}
+
+// opencodeRootCallBackstop bounds a root call in a test, so a walk that lost
+// both its cycle and step checks fails at this bound rather than at go test's
+// timeout.
+const opencodeRootCallBackstop = 5 * time.Second
+
+// opencodeRootCall returns what lookup.root answers within
+// opencodeRootCallBackstop and fails the test when it answers later.
+func opencodeRootCall(t *testing.T, lookup *opencodeSessionLookup, sessionID string) (string, error) {
+	t.Helper()
+	type answer struct {
+		root string
+		err  error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		root, err := lookup.root(sessionID)
+		done <- answer{root, err}
+	}()
+	select {
+	case got := <-done:
+		return got.root, got.err
+	case <-time.After(opencodeRootCallBackstop):
+		t.Fatalf("root(%q) did not answer within %s; the walk neither refuses a cycle nor stops at the bound", sessionID, opencodeRootCallBackstop)
+		return "", nil
+	}
+}
+
+// TestOpencodeRootResolvesMainSession checks that a session the service reports
+// without a parentID is its own root.
+func TestOpencodeRootResolvesMainSession(t *testing.T) {
+	srv, hits := opencodeRootService(t, map[string]string{"ses_main": ""})
+	lookup := newOpencodeTestLookup(t, srv.URL, 4242)
+
+	got, err := lookup.root("ses_main")
+	if err != nil {
+		t.Fatalf("root = %v, want no error", err)
+	}
+	if got != "ses_main" {
+		t.Fatalf("root = %q, want ses_main", got)
+	}
+	if n := hits("ses_main"); n != 1 {
+		t.Errorf("requests for the main session = %d, want 1", n)
+	}
+}
+
+// TestOpencodeRootResolvesChild checks that a child resolves to its parent.
+func TestOpencodeRootResolvesChild(t *testing.T) {
+	srv, hits := opencodeRootService(t, map[string]string{
+		"ses_main":  "",
+		"ses_child": "ses_main",
+	})
+	lookup := newOpencodeTestLookup(t, srv.URL, 4242)
+
+	got, err := lookup.root("ses_child")
+	if err != nil {
+		t.Fatalf("root = %v, want no error", err)
+	}
+	if got != "ses_main" {
+		t.Fatalf("root = %q, want ses_main", got)
+	}
+	if n := hits("ses_child"); n != 1 {
+		t.Errorf("requests for the child = %d, want 1", n)
+	}
+}
+
+// TestOpencodeRootResolvesGrandchild checks that a grandchild resolves to the
+// root through the two requests of its own chain, with the root's answer cached
+// from an earlier lookup, and that a second call makes no request.
+func TestOpencodeRootResolvesGrandchild(t *testing.T) {
+	srv, hits := opencodeRootService(t, map[string]string{
+		"ses_root":       "",
+		"ses_child":      "ses_root",
+		"ses_grandchild": "ses_child",
+	})
+	lookup := newOpencodeTestLookup(t, srv.URL, 4242)
+
+	// Cache the root first, so the grandchild's chain needs only its own lookup
+	// and its parent's.
+	if got, err := lookup.root("ses_root"); err != nil || got != "ses_root" {
+		t.Fatalf("root of ses_root = (%q, %v), want (ses_root, nil)", got, err)
+	}
+	grandchildBefore := hits("ses_grandchild")
+	childBefore := hits("ses_child")
+	rootBefore := hits("ses_root")
+
+	got, err := lookup.root("ses_grandchild")
+	if err != nil {
+		t.Fatalf("root = %v, want no error", err)
+	}
+	if got != "ses_root" {
+		t.Fatalf("root = %q, want ses_root", got)
+	}
+	if d := hits("ses_grandchild") - grandchildBefore; d != 1 {
+		t.Errorf("requests for the grandchild = %d, want 1", d)
+	}
+	if d := hits("ses_child") - childBefore; d != 1 {
+		t.Errorf("requests for the child = %d, want 1", d)
+	}
+	if d := hits("ses_root") - rootBefore; d != 0 {
+		t.Errorf("requests for the cached root = %d, want 0", d)
+	}
+
+	// A second call for the grandchild is answered from the cache.
+	before := hits("ses_grandchild")
+	if _, err := lookup.root("ses_grandchild"); err != nil {
+		t.Fatalf("second root = %v, want no error", err)
+	}
+	if d := hits("ses_grandchild") - before; d != 0 {
+		t.Errorf("a second call sent %d requests for the grandchild, want 0", d)
+	}
+}
+
+// TestOpencodeRootRetriesFailedAncestor checks that a failed ancestor lookup
+// returns the error and is not cached, and that the next call asks only the
+// failed ancestor again and succeeds.
+func TestOpencodeRootRetriesFailedAncestor(t *testing.T) {
+	var mu sync.Mutex
+	hits := map[string]int{}
+	answers := map[string]string{
+		"ses_root":       "",
+		"ses_child":      "ses_root",
+		"ses_grandchild": "ses_child",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, password, ok := r.BasicAuth(); !ok || user != opencodeAuthUsername || password != opencodeTestPassword {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/api/session/")
+		mu.Lock()
+		hits[id]++
+		n := hits[id]
+		mu.Unlock()
+		if id == "ses_child" && n == 1 {
+			http.Error(w, "temporary failure", http.StatusInternalServerError)
+			return
+		}
+		parentID, ok := answers[id]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if parentID == "" {
+			_, _ = fmt.Fprintf(w, `{"data":{"id":%q}}`, id)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"data":{"id":%q,"parentID":%q}}`, id, parentID)
+	}))
+	defer srv.Close()
+	lookup := newOpencodeTestLookup(t, srv.URL, 4242)
+
+	// Cache the root so the retry's only request is the failed ancestor's.
+	if got, err := lookup.root("ses_root"); err != nil || got != "ses_root" {
+		t.Fatalf("root of ses_root = (%q, %v), want (ses_root, nil)", got, err)
+	}
+
+	_, err := lookup.root("ses_grandchild")
+	if !errors.Is(err, errOpencodeSessionLookup) {
+		t.Fatalf("first root = %v, want errOpencodeSessionLookup", err)
+	}
+	if strings.Contains(err.Error(), opencodeTestPassword) {
+		t.Errorf("error %q carries the password", err)
+	}
+
+	mu.Lock()
+	childBefore := hits["ses_child"]
+	grandchildBefore := hits["ses_grandchild"]
+	mu.Unlock()
+
+	got, err := lookup.root("ses_grandchild")
+	if err != nil {
+		t.Fatalf("second root = %v, want no error", err)
+	}
+	if got != "ses_root" {
+		t.Fatalf("second root = %q, want ses_root", got)
+	}
+	mu.Lock()
+	childDelta := hits["ses_child"] - childBefore
+	grandchildDelta := hits["ses_grandchild"] - grandchildBefore
+	rootTotal := hits["ses_root"]
+	mu.Unlock()
+	if childDelta != 1 {
+		t.Errorf("the retry sent %d requests for the failed ancestor, want exactly 1", childDelta)
+	}
+	if grandchildDelta != 0 {
+		t.Errorf("the retry sent %d requests for the grandchild, want 0", grandchildDelta)
+	}
+	if rootTotal != 1 {
+		t.Errorf("requests for the cached root = %d, want 1", rootTotal)
+	}
+}
+
+// TestOpencodeRootRefusesCycle checks that a parentID cycle ends at the step
+// bound with the bound's error instead of being walked forever.
+func TestOpencodeRootRefusesCycle(t *testing.T) {
+	srv, hits := opencodeRootService(t, map[string]string{
+		"ses_a": "ses_b",
+		"ses_b": "ses_a",
+	})
+	lookup := newOpencodeTestLookup(t, srv.URL, 4242)
+
+	_, err := opencodeRootCall(t, lookup, "ses_a")
+	if !errors.Is(err, errOpencodeSessionChain) {
+		t.Fatalf("root = %v, want errOpencodeSessionChain", err)
+	}
+	if want := fmt.Sprintf("longer than %d steps", opencodeMaxAncestors); !strings.Contains(err.Error(), want) {
+		t.Errorf("error = %q, want the step bound's %q", err, want)
+	}
+	// The cache answers a repeated session without a request, so the two-session
+	// cycle costs one request per session however many steps the bound allows.
+	if total := hits("ses_a") + hits("ses_b"); total != 2 {
+		t.Errorf("the cycle walk sent %d requests, want 2", total)
+	}
+}
+
+// TestOpencodeRootChainLimit checks the step bound: a chain of 17 parents is
+// refused, and one of 16 parents resolves to its root.
+func TestOpencodeRootChainLimit(t *testing.T) {
+	// chain returns sessions S0..Sn where Si's parent is S(i+1) and Sn is the
+	// root.
+	chain := func(n int) map[string]string {
+		sessions := make(map[string]string, n+1)
+		for i := 0; i < n; i++ {
+			sessions[fmt.Sprintf("ses_%02d", i)] = fmt.Sprintf("ses_%02d", i+1)
+		}
+		sessions[fmt.Sprintf("ses_%02d", n)] = ""
+		return sessions
+	}
+
+	t.Run("17 parents are refused", func(t *testing.T) {
+		srv, hits := opencodeRootService(t, chain(opencodeMaxAncestors+1))
+		lookup := newOpencodeTestLookup(t, srv.URL, 4242)
+
+		if _, err := lookup.root("ses_00"); !errors.Is(err, errOpencodeSessionChain) {
+			t.Fatalf("root = %v, want errOpencodeSessionChain", err)
+		}
+		total := 0
+		for i := 0; i <= opencodeMaxAncestors; i++ {
+			total += hits(fmt.Sprintf("ses_%02d", i))
+		}
+		if total > opencodeMaxAncestors+1 {
+			t.Errorf("the walk sent %d requests, want at most %d", total, opencodeMaxAncestors+1)
+		}
+		rootID := fmt.Sprintf("ses_%02d", opencodeMaxAncestors+1)
+		if n := hits(rootID); n != 0 {
+			t.Errorf("the walk asked for the root %q %d times, want it stopped before", rootID, n)
+		}
+	})
+
+	t.Run("16 parents resolve", func(t *testing.T) {
+		srv, _ := opencodeRootService(t, chain(opencodeMaxAncestors))
+		lookup := newOpencodeTestLookup(t, srv.URL, 4242)
+
+		got, err := lookup.root("ses_00")
+		if err != nil {
+			t.Fatalf("root = %v, want no error", err)
+		}
+		if want := fmt.Sprintf("ses_%02d", opencodeMaxAncestors); got != want {
+			t.Fatalf("root = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestOpencodeRootRefusesInvalidParent checks that a parentID that
+// validOpencodeSessionID refuses is rejected without a request for it.
+func TestOpencodeRootRefusesInvalidParent(t *testing.T) {
+	srv, hits := opencodeRootService(t, map[string]string{
+		"ses_child": "ses_bad/parent",
+	})
+	lookup := newOpencodeTestLookup(t, srv.URL, 4242)
+
+	if _, err := lookup.root("ses_child"); !errors.Is(err, errOpencodeSessionChain) {
+		t.Fatalf("root = %v, want errOpencodeSessionChain", err)
+	}
+	if n := hits("ses_bad/parent"); n != 0 {
+		t.Errorf("the walk asked for the invalid parent %d times, want 0", n)
+	}
+}
+
+// TestOpencodeActingIdentity checks that a subagent's identity acts as its
+// root's, keeping the name, and that a failed lookup refuses the call with the
+// not-reachable text.
+func TestOpencodeActingIdentity(t *testing.T) {
+	t.Run("root session", func(t *testing.T) {
+		srv, _ := opencodeRootService(t, map[string]string{
+			"ses_root":  "",
+			"ses_child": "ses_root",
+		})
+		lookup := newOpencodeTestLookup(t, srv.URL, 4242)
+
+		env := typeEnv{workDir: "/work/API Service"}
+		status := localpb.AgentStatus_AGENT_STATUS_BUSY
+		id := identity{
+			name:            "api-service",
+			stableID:        "opencode:ses_child",
+			inboxSocketPath: "/run/peers/api-service.sock",
+			status:          &status,
+		}
+		acted, err := lookup.actingIdentity(env, id)
+		if err != nil {
+			t.Fatalf("actingIdentity = %v, want no error", err)
+		}
+		want := id
+		want.stableID = "opencode:ses_root"
+		if acted != want {
+			t.Errorf("acting identity = %+v, want the call's identity with only stableID replaced by %q, %+v", acted, want.stableID, want)
+		}
+	})
+
+	t.Run("failed lookup", func(t *testing.T) {
+		srv, _ := opencodeRootService(t, map[string]string{})
+		lookup := newOpencodeTestLookup(t, srv.URL, 4242)
+
+		env := typeEnv{workDir: "/work/API Service"}
+		id := identity{name: "api-service", stableID: "opencode:ses_missing"}
+		acted, err := lookup.actingIdentity(env, id)
+		if !errors.Is(err, errOpencodeSessionLookup) {
+			t.Fatalf("actingIdentity = (%+v, %v), want errOpencodeSessionLookup", acted, err)
+		}
+		if got := opencodeLookupText(err); got != textOpencodeNotReachable {
+			t.Errorf("text = %q, want the not-reachable text", got)
+		}
+		if strings.Contains(err.Error(), opencodeTestPassword) {
+			t.Errorf("error %q carries the password", err)
+		}
+	})
 }
