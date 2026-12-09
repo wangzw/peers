@@ -145,7 +145,6 @@ type auditLog struct {
 	// one-shot AppendAudit helper.
 	limits      func() auditLimits
 	rotateStage auditRotateStage
-	rotateKeep  int
 	// rotateShiftNext is the generation the next shift step starts from; the
 	// generations above it already moved.
 	rotateShiftNext int
@@ -457,7 +456,6 @@ func (a *auditLog) rotateIfNeededLocked(lineLen int) {
 		a.rotationFailedLocked(err)
 		return
 	}
-	a.rotateKeep = limits.keep
 	a.rotateShiftNext = limits.keep - 1
 	a.rotateStage = rotateRemoved
 	a.resumeRotationLocked()

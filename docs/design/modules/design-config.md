@@ -703,7 +703,7 @@ No validation function of `config` calls `pairing`, and while holding its own lo
 | Generating the configuration file template | Implemented | `internal/config/template.go` (`Template`, `templateExamples`, `templateSections`) |
 | Replacing the comment placeholder line when modifying a configuration key | Implemented | `internal/config/file.go` (`replacePlaceholderLine`, `setKey`) |
 | Appending, merging and reading the audit log | Implemented | `internal/config/audit.go` (`openAudit`, `append`, `mergeLocked`, `flushExpiredLocked`, `read`, `terminatePartialLine`) |
-| Rotating the audit log and reading across its generations | Not implemented | — |
+| Rotating the audit log and reading across its generations | Implemented | `internal/config/audit.go` (`rotateIfNeededLocked`, `resumeRotationLocked`, `removeGenerationsLocked`, `shiftGenerationsLocked`, `read`, `auditGenerationPathsLocked`, `auditReadCanStop`), `internal/config/core.go` (`publishAuditLimitsLocked`, `auditLimitValues`) |
 | The audit actor as the initiating agent's unique address | Not implemented | — |
 | The `broker.offline` configuration key | Implemented | `internal/config/keys.go` (`broker.offline` in `keyTable`) |
 | Relay entries, their validation, reading and refusal of a change through `Set` | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/api.go` (`parseRelaysSection`, `normalizeRelayField`, `checkRelayEntries`, `setLocked`, `ObsoleteKeys`) |

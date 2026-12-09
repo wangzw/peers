@@ -396,6 +396,15 @@ func TestUninstallREQBrokerConfig051SystemLevel(t *testing.T) {
 			t.Error("the Broker identity changed across uninstall and reinstall")
 		}
 
+		generations := make([]string, 0, 3)
+		for i := 1; i <= 3; i++ {
+			path := filepath.Join(uninstallSystemLogDir, "audit.log."+strconv.Itoa(i))
+			if err := os.WriteFile(path, []byte("{\"event\":\"link_up\"}\n"), 0o600); err != nil {
+				t.Fatalf("plant %s: %v", path, err)
+			}
+			generations = append(generations, path)
+		}
+
 		res = runWithEnv(t, "root", nil, uninstallSystemCopy, "uninstall", "--purge", "--yes")
 		if res.ExitCode != 0 {
 			t.Fatalf("uninstall --purge as root: exit %d\nstdout: %s\nstderr: %s",
@@ -404,15 +413,17 @@ func TestUninstallREQBrokerConfig051SystemLevel(t *testing.T) {
 		if strings.Contains(res.Stdout, "Also remove configuration") {
 			t.Errorf("--purge asked the data question:\n%s", res.Stdout)
 		}
-		for _, gone := range []string{
+		gone := []string{
 			uninstallSystemUnit,
 			uninstallSystemDropIn,
 			uninstallSystemConfigDir,
 			uninstallSystemDataDir,
 			uninstallSystemLogDir,
 			uninstallSystemCopy,
-		} {
-			requireMissing(t, gone)
+		}
+		gone = append(gone, generations...)
+		for _, path := range gone {
+			requireMissing(t, path)
 		}
 		if uninstallGroupExists(t) {
 			t.Error("the admin group still exists after --purge")

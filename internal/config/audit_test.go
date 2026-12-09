@@ -3174,7 +3174,7 @@ func TestConfigAuditRotationPreservesMode(t *testing.T) {
 // only root can do, so removing the chown leaves the new file owned by the
 // creating account and fails this test.
 func TestConfigAuditRotationPreservesOwner(t *testing.T) {
-	//rootreq:allow REQ-broker-config-118 a system Broker runs as root, so only root can give the seed another owner and observe that the new file keeps it
+	//rootreq:allow REQ-broker-config-138 a system Broker runs as root, so only root can give the seed another owner and observe that the new file keeps it
 	if os.Geteuid() != 0 {
 		t.Skip("giving the seed another owner needs root; run as root to check that the new file keeps the owner")
 	}
