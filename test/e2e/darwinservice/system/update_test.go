@@ -263,7 +263,11 @@ func installRootBinary(t *testing.T, src, dst string) {
 func addDaemonEnvironment(t *testing.T, key, value string) {
 	t.Helper()
 	const plistBuddy = "/usr/libexec/PlistBuddy"
-	mustRun(t, plistBuddy, "-c", "Add :EnvironmentVariables dict", daemonPlist)
+	// PlistBuddy refuses to add a dictionary that exists, and a definition this
+	// binary wrote already carries PEERS_RUN_LOG in one.
+	if err := exec.Command(plistBuddy, "-c", "Print :EnvironmentVariables", daemonPlist).Run(); err != nil {
+		mustRun(t, plistBuddy, "-c", "Add :EnvironmentVariables dict", daemonPlist)
+	}
 	mustRun(t, plistBuddy, "-c", "Add :EnvironmentVariables:"+key+" string "+value, daemonPlist)
 }
 

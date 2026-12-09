@@ -68,6 +68,58 @@ func TestUnitsMatchGolden(t *testing.T) {
 	}
 }
 
+// TestLaunchPlistsNameTheirRunLog checks that every launchd definition sets
+// PEERS_RUN_LOG to the file its standard error goes to.
+func TestLaunchPlistsNameTheirRunLog(t *testing.T) {
+	cases := []struct {
+		name string
+		fn   func() (string, error)
+	}{
+		{"launch-agent", func() (string, error) { return LaunchAgentPlist(goldenExe, goldenLogPath) }},
+		{"launch-daemon", func() (string, error) { return LaunchDaemonPlist(goldenExe) }},
+		{"relay-launch-agent", func() (string, error) { return RelayLaunchAgentPlist(goldenExe, goldenRelayLogPath) }},
+		{"relay-launch-daemon", func() (string, error) { return RelayLaunchDaemonPlist(goldenExe) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := tc.fn()
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			stderr := plistStringValue(t, out, "StandardErrorPath")
+			runLog := plistStringValue(t, out, "PEERS_RUN_LOG")
+			if stderr == "" || runLog == "" {
+				t.Fatalf("StandardErrorPath = %q and PEERS_RUN_LOG = %q, want both set:\n%s", stderr, runLog, out)
+			}
+			if runLog != stderr {
+				t.Errorf("PEERS_RUN_LOG = %q, want the StandardErrorPath %q", runLog, stderr)
+			}
+		})
+	}
+}
+
+// plistStringValue returns the string value of the first key in content, or ""
+// when the key is absent.
+func plistStringValue(t *testing.T, content, key string) string {
+	t.Helper()
+	marker := "<key>" + key + "</key>"
+	start := strings.Index(content, marker)
+	if start < 0 {
+		return ""
+	}
+	rest := content[start+len(marker):]
+	open := strings.Index(rest, "<string>")
+	if open < 0 {
+		t.Fatalf("the value of %s is not a string in:\n%s", key, content)
+	}
+	rest = rest[open+len("<string>"):]
+	end := strings.Index(rest, "</string>")
+	if end < 0 {
+		t.Fatalf("the value of %s is not closed in:\n%s", key, content)
+	}
+	return rest[:end]
+}
+
 // assertLevelFreeStart checks that a rendered definition starts its service with
 // the same level-free command in the systemd and the launchd spelling.
 func assertLevelFreeStart(t *testing.T, name, content string, plist bool, suffix string) {
@@ -169,9 +221,9 @@ func TestSystemdExecStartEscaping(t *testing.T) {
 }
 
 // TestPlistEscaping checks that the plist escapes XML metacharacters and stays
-// well-formed.
+// well-formed, the PEERS_RUN_LOG value included.
 func TestPlistEscaping(t *testing.T) {
-	out, err := LaunchAgentPlist("/Users/a&b/bin/peers", "/tmp/peers.log")
+	out, err := LaunchAgentPlist("/Users/a&b/bin/peers", "/tmp/a&b/peers.log")
 	if err != nil {
 		t.Fatalf("LaunchAgentPlist: %v", err)
 	}
@@ -181,6 +233,13 @@ func TestPlistEscaping(t *testing.T) {
 	}
 	if strings.Contains(out, "/Users/a&b/bin/peers") {
 		t.Errorf("plist contains the unescaped executable path:\n%s", out)
+	}
+	const wantEnv = "<key>PEERS_RUN_LOG</key>\n\t\t<string>/tmp/a&amp;b/peers.log</string>"
+	if !strings.Contains(out, wantEnv) {
+		t.Errorf("plist does not contain %q:\n%s", wantEnv, out)
+	}
+	if strings.Contains(out, "/tmp/a&b/peers.log") {
+		t.Errorf("plist contains the unescaped log path:\n%s", out)
 	}
 
 	dec := xml.NewDecoder(strings.NewReader(out))

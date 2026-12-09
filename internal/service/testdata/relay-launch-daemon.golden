@@ -35,5 +35,10 @@
 	<string>/var/log/peers-relay/relay.log</string>
 	<key>StandardErrorPath</key>
 	<string>/var/log/peers-relay/relay.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PEERS_RUN_LOG</key>
+		<string>/var/log/peers-relay/relay.log</string>
+	</dict>
 </dict>
 </plist>

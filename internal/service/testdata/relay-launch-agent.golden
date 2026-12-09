@@ -33,5 +33,10 @@
 	<string>/Users/alice/Library/Logs/peers/relay.log</string>
 	<key>StandardErrorPath</key>
 	<string>/Users/alice/Library/Logs/peers/relay.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PEERS_RUN_LOG</key>
+		<string>/Users/alice/Library/Logs/peers/relay.log</string>
+	</dict>
 </dict>
 </plist>

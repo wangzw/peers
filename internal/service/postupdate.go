@@ -731,6 +731,11 @@ func removePlistEnvironment(content string) string {
 			return content
 		}
 		end := dec.InputOffset()
+		// The block's line ends after the closing dictionary; dropping that
+		// newline too leaves the line before it as the document's last line.
+		if end < int64(len(content)) && content[end] == '\n' {
+			end++
+		}
 		prefix := strings.TrimRight(content[:start], " \t")
 		return prefix + content[end:]
 	}

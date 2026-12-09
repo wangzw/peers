@@ -81,6 +81,11 @@ const launchAgentTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 	<string>%s</string>
 	<key>StandardErrorPath</key>
 	<string>%s</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PEERS_RUN_LOG</key>
+		<string>%s</string>
+	</dict>
 </dict>
 </plist>
 `
@@ -110,6 +115,11 @@ const launchDaemonTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 	<string>/var/log/peers/broker.log</string>
 	<key>StandardErrorPath</key>
 	<string>/var/log/peers/broker.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PEERS_RUN_LOG</key>
+		<string>/var/log/peers/broker.log</string>
+	</dict>
 </dict>
 </plist>
 `
@@ -197,6 +207,11 @@ const relayLaunchAgentTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 	<string>%s</string>
 	<key>StandardErrorPath</key>
 	<string>%s</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PEERS_RUN_LOG</key>
+		<string>%s</string>
+	</dict>
 </dict>
 </plist>
 `
@@ -238,6 +253,11 @@ const relayLaunchDaemonTemplate = `<?xml version="1.0" encoding="UTF-8"?>
 	<string>/var/log/peers-relay/relay.log</string>
 	<key>StandardErrorPath</key>
 	<string>/var/log/peers-relay/relay.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PEERS_RUN_LOG</key>
+		<string>/var/log/peers-relay/relay.log</string>
+	</dict>
 </dict>
 </plist>
 `
@@ -273,7 +293,7 @@ func LaunchAgentPlist(exe, logPath string) (string, error) {
 	}
 	escapedExe := escapeXML(exe)
 	escapedLog := escapeXML(logPath)
-	return fmt.Sprintf(launchAgentTemplate, escapedExe, escapedLog, escapedLog), nil
+	return fmt.Sprintf(launchAgentTemplate, escapedExe, escapedLog, escapedLog, escapedLog), nil
 }
 
 // LaunchDaemonPlist returns the launchd daemon that starts the system Broker
@@ -342,7 +362,7 @@ func RelayLaunchAgentPlist(exe, logPath string) (string, error) {
 	}
 	escapedExe := escapeXML(exe)
 	escapedLog := escapeXML(logPath)
-	return fmt.Sprintf(relayLaunchAgentTemplate, escapedExe, escapedLog, escapedLog), nil
+	return fmt.Sprintf(relayLaunchAgentTemplate, escapedExe, escapedLog, escapedLog, escapedLog), nil
 }
 
 // RelayLaunchDaemonPlist returns the launchd daemon that starts the system relay

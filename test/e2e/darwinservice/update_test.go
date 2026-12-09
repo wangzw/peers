@@ -175,19 +175,25 @@ func buildNextRelease(t *testing.T, version string) string {
 	return updateBuildOverlay(t, version,
 		updateSourceEdit{
 			path:        "internal/service/units.go",
-			original:    "\t<key>Umask</key>\n\t<integer>18</integer>\n",
-			replacement: "\t<key>Umask</key>\n\t<integer>18</integer>\n" + updatePlistEnvironmentBlock(updateNextEnvName, updateNextEnvValue),
+			original:    "\t\t<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers/broker.log</string>\n",
+			replacement: "\t\t<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers/broker.log</string>\n" + updatePlistEnvironmentEntry(updateNextEnvName, updateNextEnvValue),
 		},
 		updateSourceEdit{
-			path:        "internal/service/units.go",
-			original:    "\t<key>Umask</key>\n\t<integer>63</integer>\n\t<key>StandardOutPath</key>\n",
-			replacement: "\t<key>Umask</key>\n\t<integer>63</integer>\n" + updatePlistEnvironmentBlock(updateNextEnvName, updateNextEnvValue) + "\t<key>StandardOutPath</key>\n",
+			path: "internal/service/units.go",
+			original: "\t<key>Umask</key>\n\t<integer>63</integer>\n" +
+				"\t<key>StandardOutPath</key>\n\t<string>%s</string>\n" +
+				"\t<key>StandardErrorPath</key>\n\t<string>%s</string>\n" +
+				"\t<key>EnvironmentVariables</key>\n\t<dict>\n",
+			replacement: "\t<key>Umask</key>\n\t<integer>63</integer>\n" +
+				"\t<key>StandardOutPath</key>\n\t<string>%s</string>\n" +
+				"\t<key>StandardErrorPath</key>\n\t<string>%s</string>\n" +
+				"\t<key>EnvironmentVariables</key>\n\t<dict>\n" + updatePlistEnvironmentEntry(updateNextEnvName, updateNextEnvValue),
 		},
 	)
 }
 
-func updatePlistEnvironmentBlock(name, value string) string {
-	return "\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>" + name + "</key>\n\t\t<string>" + value + "</string>\n\t</dict>\n"
+func updatePlistEnvironmentEntry(name, value string) string {
+	return "\t\t<key>" + name + "</key>\n\t\t<string>" + value + "</string>\n"
 }
 
 // updateBuildOverlay builds version with the edited source files substituted for

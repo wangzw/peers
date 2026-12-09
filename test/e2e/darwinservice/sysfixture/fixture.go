@@ -81,23 +81,33 @@ type fixtureSpec struct {
 	edits   []sourceEdit
 }
 
-// plistEnvironmentBlock is the plist snippet a next release's template adds.
-func plistEnvironmentBlock(name, value string) string {
-	return "\t<key>EnvironmentVariables</key>\n\t<dict>\n\t\t<key>" + name + "</key>\n\t\t<string>" + value + "</string>\n\t</dict>\n"
+// plistEnvironmentEntry is the plist snippet a next release's template adds
+// inside its EnvironmentVariables dictionary.
+func plistEnvironmentEntry(name, value string) string {
+	return "\t\t<key>" + name + "</key>\n\t\t<string>" + value + "</string>\n"
 }
 
 var (
+	// brokerDaemonMarkerEdit adds the marker entry to the daemon template's
+	// EnvironmentVariables dictionary, which holds only PEERS_RUN_LOG.
 	brokerDaemonMarkerEdit = sourceEdit{
 		path:        "internal/service/units.go",
-		original:    "\t<key>Umask</key>\n\t<integer>18</integer>\n",
-		replacement: "\t<key>Umask</key>\n\t<integer>18</integer>\n" + plistEnvironmentBlock(NextEnvName, NextEnvValue),
+		original:    "\t\t<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers/broker.log</string>\n",
+		replacement: "\t\t<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers/broker.log</string>\n" + plistEnvironmentEntry(NextEnvName, NextEnvValue),
 	}
 	// brokerAgentMarkerEdit is the same marker in the user-level plist
-	// template, whose Umask differs and which continues with StandardOutPath.
+	// template, whose value is a format argument; the Umask line keeps the
+	// match unique to that template.
 	brokerAgentMarkerEdit = sourceEdit{
-		path:        "internal/service/units.go",
-		original:    "\t<key>Umask</key>\n\t<integer>63</integer>\n\t<key>StandardOutPath</key>\n",
-		replacement: "\t<key>Umask</key>\n\t<integer>63</integer>\n" + plistEnvironmentBlock(NextEnvName, NextEnvValue) + "\t<key>StandardOutPath</key>\n",
+		path: "internal/service/units.go",
+		original: "\t<key>Umask</key>\n\t<integer>63</integer>\n" +
+			"\t<key>StandardOutPath</key>\n\t<string>%s</string>\n" +
+			"\t<key>StandardErrorPath</key>\n\t<string>%s</string>\n" +
+			"\t<key>EnvironmentVariables</key>\n\t<dict>\n",
+		replacement: "\t<key>Umask</key>\n\t<integer>63</integer>\n" +
+			"\t<key>StandardOutPath</key>\n\t<string>%s</string>\n" +
+			"\t<key>StandardErrorPath</key>\n\t<string>%s</string>\n" +
+			"\t<key>EnvironmentVariables</key>\n\t<dict>\n" + plistEnvironmentEntry(NextEnvName, NextEnvValue),
 	}
 	// postUpdateFailureEdit makes the next release's hidden post-update command
 	// do its rewrite and then fail, so the update has to roll back.
@@ -116,8 +126,8 @@ var (
 	// template.
 	relayMarkerEdit = sourceEdit{
 		path:        "internal/service/units.go",
-		original:    "\t<key>StandardErrorPath</key>\n\t<string>/var/log/peers-relay/relay.log</string>\n",
-		replacement: "\t<key>StandardErrorPath</key>\n\t<string>/var/log/peers-relay/relay.log</string>\n" + plistEnvironmentBlock(RelayNextEnvName, RelayNextEnvValue),
+		original:    "\t\t<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers-relay/relay.log</string>\n",
+		replacement: "\t\t<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers-relay/relay.log</string>\n" + plistEnvironmentEntry(RelayNextEnvName, RelayNextEnvValue),
 	}
 )
 
