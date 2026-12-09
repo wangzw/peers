@@ -664,8 +664,9 @@ type FaultyRelayStartResult struct {
 // FaultyRelayControlRequest applies one control to the faulty relay.
 type FaultyRelayControlRequest struct {
 	// Op names the control: join_to, tamper, refuse, redirect, endpoints,
-	// state_values, fresh_dialer_tags, close_at_accept, answer_dials, supersede,
-	// registered, invalidate_key or close_relayed.
+	// state_values, fresh_dialer_tags, close_at_accept, answer_dials,
+	// hold_registrations, supersede, registered, invalidate_key or
+	// close_relayed.
 	Op string `json:"op"`
 	// DialID and TargetID are the ids of a join_to rule; DialID is also the
 	// value state_values states in place of the dial id.
@@ -696,7 +697,8 @@ type FaultyRelayControlRequest struct {
 	// relay's own.
 	User    string `json:"user,omitempty"`
 	Address string `json:"address,omitempty"`
-	// On turns fresh_dialer_tags or close_at_accept on or off.
+	// On turns fresh_dialer_tags, close_at_accept, answer_dials or
+	// hold_registrations on or off.
 	On bool `json:"on,omitempty"`
 	// ID names the registration supersede, registered and close_relayed act on.
 	ID string `json:"id,omitempty"`

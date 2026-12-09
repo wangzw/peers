@@ -132,6 +132,12 @@ type FaultyRelay struct {
 	seenKeys      map[string]bool
 	invalidKeys   map[string]relayproto.Code
 
+	// holdRegistrations makes every later registration wait, and heldRegs is
+	// the channel a held registration waits on; it is closed and cleared when
+	// the hold is turned off.
+	holdRegistrations bool
+	heldRegs          chan struct{}
+
 	// pairing counts the data connection pairs whose handshakes are answered
 	// but that are not yet in relayed, and pairingCond wakes a control call
 	// that waits for them. pairGate, when a test sets it, runs in that window
@@ -719,6 +725,18 @@ func (f *FaultyRelay) serveRegistrations(w http.ResponseWriter, r *http.Request,
 	if refusal != nil {
 		f.writeRefusal(w, leg, *refusal)
 		return
+	}
+	if hold := f.registrationHold(); hold != nil {
+		// Hold the answer before the registered event, so the Broker's attempt
+		// stays in flight and the state its lost registration left behind stays
+		// readable.
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+			return
+		case <-f.done:
+			return
+		}
 	}
 	var req relayproto.RegistrationRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -1582,6 +1600,33 @@ func (f *FaultyRelay) CloseRelayed(id string, code relayproto.CloseCode) int {
 		f.closeRelayed(rc, uint16(code), code.Reason(), nil)
 	}
 	return len(targets)
+}
+
+// HoldRegistrations makes every later registration wait until it is turned off
+// again, so a test can read a state a lost registration left behind without
+// racing the next successful registration.
+func (f *FaultyRelay) HoldRegistrations(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.holdRegistrations = on
+	if !on && f.heldRegs != nil {
+		close(f.heldRegs)
+		f.heldRegs = nil
+	}
+}
+
+// registrationHold returns the channel a registration waits on while
+// registrations are held, or nil when they are not.
+func (f *FaultyRelay) registrationHold() chan struct{} {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.holdRegistrations {
+		return nil
+	}
+	if f.heldRegs == nil {
+		f.heldRegs = make(chan struct{})
+	}
+	return f.heldRegs
 }
 
 // Close stops the relay and closes every connection. It is idempotent.

@@ -237,6 +237,14 @@ func (f *FaultyRelay) AnswerDials(t testing.TB, on bool) {
 	f.control(t, ctl.FaultyRelayControlRequest{Op: "answer_dials", On: on})
 }
 
+// HoldRegistrations makes every later registration wait, so a state a lost
+// registration left behind can be read without racing a fast re-registration,
+// until it is turned off again.
+func (f *FaultyRelay) HoldRegistrations(t testing.TB, on bool) {
+	t.Helper()
+	f.control(t, ctl.FaultyRelayControlRequest{Op: "hold_registrations", On: on})
+}
+
 // Supersede writes superseded on id's registration and ends its stream,
 // reporting false when there is none.
 func (f *FaultyRelay) Supersede(t testing.TB, id string) bool {

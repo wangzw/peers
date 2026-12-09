@@ -624,6 +624,58 @@ func TestFaultyRelaySecondRegistrationSupersedes(t *testing.T) {
 	}
 }
 
+// TestFaultyRelayHoldRegistrations checks that a held registration waits for
+// its answer and is answered once the hold is turned off.
+func TestFaultyRelayHoldRegistrations(t *testing.T) {
+	ft := startFaultyRelayPlain(t)
+	ft.relay.HoldRegistrations(true)
+
+	body, err := json.Marshal(relayproto.RegistrationRequest{RendezvousID: faultyID})
+	if err != nil {
+		t.Fatalf("node: encoding the registration: %v", err)
+	}
+	req, err := http.NewRequest("POST", ft.base+relayproto.PathRegistrations, bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("node: building the registration: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+faultyKeyA)
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Content-Type", "application/json")
+
+	answered := make(chan *http.Response, 1)
+	failed := make(chan error, 1)
+	go func() {
+		resp, err := ft.client.Do(req)
+		if err != nil {
+			failed <- err
+			return
+		}
+		answered <- resp
+	}()
+
+	select {
+	case resp := <-answered:
+		_ = resp.Body.Close()
+		t.Fatal("a held registration was answered")
+	case err := <-failed:
+		t.Fatalf("node: the held registration: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	ft.relay.HoldRegistrations(false)
+	select {
+	case resp := <-answered:
+		defer func() { _ = resp.Body.Close() }()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("the released registration answered %d, want 200", resp.StatusCode)
+		}
+	case err := <-failed:
+		t.Fatalf("node: the released registration: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the released registration was not answered")
+	}
+}
+
 // TestFaultyRelayDialAcceptJoin checks the dial event, the accept answer, the
 // dial answer and bytes passing both ways.
 func TestFaultyRelayDialAcceptJoin(t *testing.T) {

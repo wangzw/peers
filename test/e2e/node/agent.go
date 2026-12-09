@@ -200,7 +200,8 @@ type AgentFaultyRelayControl struct {
 	Endpoints []FaultyEndpoint
 	// Values are the values state_values states.
 	Values FaultyValues
-	// On turns fresh_dialer_tags or close_at_accept on or off.
+	// On turns fresh_dialer_tags, close_at_accept, answer_dials or
+	// hold_registrations on or off.
 	On bool
 	// ID names the registration supersede, registered and close_relayed act on.
 	ID string
@@ -1657,6 +1658,8 @@ func applyFaultyRelayControl(relay *FaultyRelay, req AgentFaultyRelayControl) (b
 		relay.CloseAtAccept(req.On)
 	case "answer_dials":
 		relay.AnswerDials(req.On)
+	case "hold_registrations":
+		relay.HoldRegistrations(req.On)
 	case "supersede":
 		return relay.Supersede(req.ID), 0, nil
 	case "registered":

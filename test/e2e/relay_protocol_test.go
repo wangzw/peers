@@ -395,17 +395,9 @@ func rplRunValueCase(t *testing.T, c *harness.Cluster, tc rplValueCase) {
 	// interval or race a fast re-registration.
 	tc.apply(t, faulty)
 	hostA := c.Node("hostA")
-	// The dial_id error clears when the Broker registers again about 23 ms later.
-	// A longer reconnect wait keeps the lost registration, and its protocol-error
-	// detail, observable long enough to poll (REQ-relay-107).
-	parts := []string{harness.FastTimers}
-	if tc.name == "dial id" {
-		parts = append(parts, "link:\n  reconnect_min: 5s\n  reconnect_max: 5s\n")
-	}
-	parts = append(parts, harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true},
-	))
-	rpfStartBroker(t, hostA, harness.ConfigYAML(parts...))
+	)))
 	t.Cleanup(func() { hostA.StopBroker(t, syscall.SIGTERM) })
 	opA := rpfOperator(t, hostA)
 	defer opA.End(t)
@@ -431,8 +423,12 @@ func rplRunValueCase(t *testing.T, c *harness.Cluster, tc rplValueCase) {
 
 	switch {
 	case tc.name == "dial id":
-		// The malformed dial event clears when the target registers again, so
-		// the dial runs in the background while the detail is observed.
+		// The protocol-error detail clears when the Broker registers again, so
+		// hold its next registration: the held attempt keeps the lost
+		// registration's detail readable instead of racing a re-registration
+		// that would clear it within the poll interval (REQ-relay-107). The dial
+		// runs in the background while the detail is read.
+		faulty.HoldRegistrations(t, true)
 		key := rpfCreateKey(t, opA)
 		address := rpfAddressAt(t, key, faulty.Addr())
 		done := make(chan struct{})
@@ -441,6 +437,7 @@ func rplRunValueCase(t *testing.T, c *harness.Cluster, tc rplValueCase) {
 			_, _ = opB.CallErr("connect_broker", map[string]any{"address": address, "key": key.Key})
 		}()
 		rplWaitDetail(t, opA, "r", "protocol error (dial_id)")
+		faulty.HoldRegistrations(t, false)
 		<-done
 		for _, leg := range faulty.Legs(t) {
 			if leg.RendezvousID == rplLongDialID {
