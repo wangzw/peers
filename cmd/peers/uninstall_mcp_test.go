@@ -67,6 +67,26 @@ func TestRemoveMCPRegistrationLeavesAnotherCommand(t *testing.T) {
 	}
 }
 
+// TestRemoveMCPRegistrationLeavesAProgramNameLink checks that a registration
+// naming a program-name link path is not the client binary and stays.
+func TestRemoveMCPRegistrationLeavesAProgramNameLink(t *testing.T) {
+	fake := &mcpFakeRun{output: map[string]string{
+		"claude mcp get peer": "peer:\n  Command: /usr/local/bin/peers-broker\n",
+	}}
+	outcome, err := removeMCPRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
+	if err != nil {
+		t.Fatalf("removeMCPRegistration: %v", err)
+	}
+	if !strings.Contains(outcome, "/usr/local/bin/peers-broker") || !strings.Contains(outcome, "left unchanged") {
+		t.Errorf("outcome = %q, want the link named and left unchanged", outcome)
+	}
+	for _, call := range fake.calls {
+		if strings.Contains(call, "mcp remove") {
+			t.Errorf("removed a registration that names a program-name link: %q", call)
+		}
+	}
+}
+
 // TestRemoveMCPRegistrationWithoutClaude checks that a missing claude is
 // reported with the manual command.
 func TestRemoveMCPRegistrationWithoutClaude(t *testing.T) {

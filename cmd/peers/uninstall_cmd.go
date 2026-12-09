@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/service"
 )
 
@@ -98,12 +98,20 @@ func mcpPeerCommand(account, exe string) bool {
 	if reg.command == "" {
 		return false
 	}
-	command := reg.command
-	target := exe
-	if resolved, err := uninstallEvalSymlinksFn(exe); err == nil {
-		target = resolved
+	if reg.command == exe {
+		return true
 	}
-	return command == target || command == exe
+	client := exe
+	if resolved, err := progname.ClientBinary(exe); err == nil {
+		client = resolved
+	}
+	if reg.command == client {
+		return true
+	}
+	// The executable may be reached through any symbolic link, not only a
+	// program-name one; the registration names the file it resolves to.
+	target, err := uninstallEvalSymlinksFn(exe)
+	return err == nil && reg.command == target
 }
 
 func installationBinary(opts service.Options, account, exe string) (string, bool) {
@@ -312,6 +320,10 @@ func (a *app) sudoUninstall(ctx context.Context, purge, yes bool) error {
 	if err != nil {
 		return uninstallError("cannot locate the executable", err)
 	}
+	client, err := progname.ClientBinary(exe)
+	if err != nil {
+		return uninstallError("cannot locate the executable", err)
+	}
 	args := []string{"uninstall"}
 	if purge {
 		args = append(args, "--purge")
@@ -319,7 +331,7 @@ func (a *app) sudoUninstall(ctx context.Context, purge, yes bool) error {
 	if yes {
 		args = append(args, "--yes")
 	}
-	if err := uninstallSudoFn(ctx, exe, args, a.stdin, a.stdout, a.stderr); err != nil {
+	if err := uninstallSudoFn(ctx, client, args, a.stdin, a.stdout, a.stderr); err != nil {
 		return uninstallError("cannot run sudo", err)
 	}
 	return nil
@@ -483,10 +495,19 @@ func (a *app) installationBinaries(opts service.Options, account, noServiceBinar
 		if !ok {
 			continue
 		}
-		if kind == service.KindBroker {
-			brokerBinary = path
+		// Only a program-name link is resolved to the client binary behind it.
+		// A definition naming a legacy path is used as it is, so a link there
+		// is removed itself and its target kept.
+		client := path
+		if path != "" {
+			if resolved, err := progname.ClientBinary(rootedPath(opts, path)); err == nil {
+				client = unrootedPath(opts, resolved)
+			}
 		}
-		binaries = appendUniquePath(binaries, path)
+		if kind == service.KindBroker {
+			brokerBinary = client
+		}
+		binaries = appendUniquePath(binaries, client)
 	}
 	if len(binaries) > 0 {
 		if brokerBinary == "" {
@@ -506,6 +527,28 @@ func (a *app) installationBinaries(opts service.Options, account, noServiceBinar
 	return nil, "", nil
 }
 
+// unrootedPath maps a path under opts.Root back to the path a definition or a
+// user names, so a resolved link is reported and re-rooted like the paths it
+// came from. A root that is itself reached through a symbolic link is compared
+// in its resolved spelling too.
+func unrootedPath(opts service.Options, path string) string {
+	if opts.Root == "" {
+		return path
+	}
+	roots := []string{opts.Root}
+	if resolved, err := filepath.EvalSymlinks(opts.Root); err == nil && resolved != opts.Root {
+		roots = append(roots, resolved)
+	}
+	for _, root := range roots {
+		rel, err := filepath.Rel(root, path)
+		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		return string(filepath.Separator) + rel
+	}
+	return path
+}
+
 func appendUniquePath(paths []string, path string) []string {
 	for _, existing := range paths {
 		if existing == path {
@@ -517,12 +560,12 @@ func appendUniquePath(paths []string, path string) []string {
 
 // removeInstallationFiles deletes the shell completion files the install script
 // wrote for the level and, for a system installation, this project's man pages.
-// A completion is removed only when its content carries cobra's marker for this
-// program; any other file or a directory at those paths is kept, and every
+// A completion is removed only when its content carries cobra's marker for its
+// own program; any other file or a directory at those paths is kept, and every
 // removed and kept path is reported. A path that is already gone is not an error.
 func (a *app) removeInstallationFiles(opts service.Options, system bool) error {
-	for _, path := range completionFiles(opts, system) {
-		if err := a.removeCompletion(path); err != nil {
+	for _, file := range completionFiles(opts, system) {
+		if err := a.removeCompletion(file.path, file.name); err != nil {
 			return err
 		}
 	}
@@ -544,7 +587,7 @@ func (a *app) removeInstallationFiles(opts service.Options, system bool) error {
 	return nil
 }
 
-func (a *app) removeCompletion(path string) error {
+func (a *app) removeCompletion(path, name string) error {
 	info, err := os.Lstat(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -563,21 +606,29 @@ func (a *app) removeCompletion(path string) error {
 		}
 		return fmt.Errorf("cannot read %s: %w", path, err)
 	}
-	if !generatedCompletion(data) {
+	if !generatedCompletion(data, name) {
 		_, _ = fmt.Fprintf(a.stdout, "kept %s: it was not written by peers\n", path)
 		return nil
 	}
 	return a.removeInstallationFile(path)
 }
 
-func generatedCompletion(data []byte) bool {
-	for _, marker := range []string{
-		"# bash completion V2 for peers",
-		"#compdef peers",
-		"# fish completion for peers",
-	} {
-		if bytes.Contains(data, []byte(marker)) {
-			return true
+// generatedCompletion reports whether data is cobra's completion for name. The
+// marker is compared with the whole trimmed line, so the marker for peers does
+// not match a peers-broker file and the reverse; the padding cobra writes after
+// a bash or fish name is allowed.
+func generatedCompletion(data []byte, name string) bool {
+	markers := []string{
+		"# bash completion V2 for " + name,
+		"#compdef " + name,
+		"# fish completion for " + name,
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		for _, marker := range markers {
+			if line == marker || strings.HasPrefix(line, marker+" ") {
+				return true
+			}
 		}
 	}
 	return false
@@ -605,20 +656,47 @@ func (a *app) removeInstallationFile(path string) error {
 	return nil
 }
 
+// completionFile is one completion path the install script writes and the
+// program name whose marker identifies its content.
+type completionFile struct {
+	path string
+	name string
+}
+
 // The user installation never writes the zsh completion, so a user-level
 // uninstall never removes it.
-func completionFiles(opts service.Options, system bool) []string {
+func completionFiles(opts service.Options, system bool) []completionFile {
+	names := []string{progname.Client, progname.Broker, progname.Relay}
+	var files []completionFile
 	if system {
-		return []string{
-			rootedPath(opts, "/usr/local/share/bash-completion/completions/peers"),
-			rootedPath(opts, "/usr/local/share/zsh/site-functions/_peers"),
-			rootedPath(opts, "/usr/local/share/fish/vendor_completions.d/peers.fish"),
+		for _, name := range names {
+			files = append(files,
+				completionFile{rootedPath(opts, "/usr/local/share/bash-completion/completions/"+name), name},
+				completionFile{rootedPath(opts, "/usr/local/share/zsh/site-functions/_"+name), name},
+				completionFile{rootedPath(opts, "/usr/local/share/fish/vendor_completions.d/"+name+".fish"), name},
+			)
 		}
+		return files
 	}
-	return []string{
-		rootedPath(opts, filepath.Join(opts.Home, ".local", "share", "bash-completion", "completions", "peers")),
-		rootedPath(opts, filepath.Join(opts.Home, ".config", "fish", "completions", "peers.fish")),
+	for _, name := range names {
+		files = append(files,
+			completionFile{rootedPath(opts, filepath.Join(opts.Home, ".local", "share", "bash-completion", "completions", name)), name},
+			completionFile{rootedPath(opts, filepath.Join(opts.Home, ".config", "fish", "completions", name+".fish")), name},
+		)
 	}
+	return files
+}
+
+// serviceBinaryNoun names what a kept line reports. A path carrying a
+// program-name is a link that could not be resolved to the client binary, so it
+// is called a link and no links beside it are left to mention; any other path is
+// the client binary, whose program-name links are kept with it.
+func serviceBinaryNoun(binary string) (noun, linksSuffix string) {
+	switch filepath.Base(binary) {
+	case progname.Broker, progname.Relay:
+		return "link", ""
+	}
+	return "binary", "; its links are kept"
 }
 
 func (a *app) removeServiceBinary(opts service.Options, system bool, binary string) error {
@@ -631,7 +709,8 @@ func (a *app) removeServiceBinary(opts service.Options, system bool, binary stri
 		return fmt.Errorf("cannot inspect %s: %w", binary, err)
 	}
 	if reason := serviceBinaryIdentity(opts, binary); reason != "" {
-		_, _ = fmt.Fprintf(a.stdout, "kept the binary %s: %s\n", binary, reason)
+		noun, links := serviceBinaryNoun(binary)
+		_, _ = fmt.Fprintf(a.stdout, "kept the %s %s: %s%s\n", noun, binary, reason, links)
 		return nil
 	}
 	if !system {
@@ -644,9 +723,13 @@ func (a *app) removeServiceBinary(opts service.Options, system bool, binary stri
 			return fmt.Errorf("cannot inspect %s: %w", binary, err)
 		}
 		if uid != uint32(opts.EUID) {
-			_, _ = fmt.Fprintf(a.stdout, "kept the binary %s: it belongs to another account\n", binary)
+			noun, links := serviceBinaryNoun(binary)
+			_, _ = fmt.Fprintf(a.stdout, "kept the %s %s: it belongs to another account%s\n", noun, binary, links)
 			return nil
 		}
+	}
+	if err := a.removeProgramNameLinks(opts, system, binary); err != nil {
+		return err
 	}
 	if err := uninstallRemoveFileFn(path); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -659,6 +742,64 @@ func (a *app) removeServiceBinary(opts service.Options, system bool, binary stri
 	return nil
 }
 
+// removeProgramNameLinks removes the peers-broker and peers-relay links beside
+// clientBinary that resolve to it, before the binary itself goes. A name that
+// is absent is skipped; a regular file, a directory and a link to another file
+// are kept, so a name is only removed when it is a link to this binary.
+// Removal is never recursive.
+func (a *app) removeProgramNameLinks(opts service.Options, system bool, clientBinary string) error {
+	clientPath := rootedPath(opts, clientBinary)
+	clientInfo, err := os.Stat(clientPath)
+	if err != nil {
+		return fmt.Errorf("cannot inspect %s: %w", clientBinary, err)
+	}
+	dir := filepath.Dir(clientBinary)
+	for _, name := range []string{progname.Broker, progname.Relay} {
+		display := filepath.Join(dir, name)
+		path := rootedPath(opts, display)
+		info, err := os.Lstat(path)
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			continue
+		case err != nil:
+			return fmt.Errorf("cannot inspect %s: %w", display, err)
+		}
+		remove := false
+		// The client binary exists here, so a link that does not resolve to a
+		// file cannot be a link to this binary and is kept below.
+		if info.Mode()&os.ModeSymlink != 0 {
+			if target, err := os.Stat(path); err == nil {
+				remove = os.SameFile(clientInfo, target)
+			}
+		}
+		if !remove {
+			_, _ = fmt.Fprintf(a.stdout, "kept %s: it is not a link to %s\n", display, clientBinary)
+			continue
+		}
+		if !system {
+			uid, err := uninstallFileOwnerFn(path)
+			if err != nil {
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				return fmt.Errorf("cannot inspect %s: %w", display, err)
+			}
+			if uid != uint32(opts.EUID) {
+				_, _ = fmt.Fprintf(a.stdout, "kept %s: it belongs to another account\n", display)
+				continue
+			}
+		}
+		if err := uninstallRemoveFileFn(path); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("cannot remove %s: %w", display, err)
+		}
+		_, _ = fmt.Fprintf(a.stdout, "removed the link %s\n", display)
+	}
+	return nil
+}
+
 // serviceBinaryIdentity returns why binary is not this installation's peers
 // binary, or an empty string when it is. A file qualifies only by the name
 // peers and by being the running executable; nothing else is deleted with
@@ -668,7 +809,7 @@ func serviceBinaryIdentity(opts service.Options, binary string) string {
 	if !filepath.IsAbs(binary) {
 		return "it is not an absolute path; " + manual
 	}
-	if filepath.Base(binary) != "peers" {
+	if filepath.Base(binary) != progname.Client {
 		return "its name is not peers; " + manual
 	}
 	path := rootedPath(opts, binary)
@@ -677,6 +818,8 @@ func serviceBinaryIdentity(opts service.Options, binary string) string {
 		return "it could not be inspected: " + err.Error() + "; " + manual
 	}
 	if exe, err := uninstallExecutableFn(); err == nil {
+		// os.Stat follows a symbolic link, so a program-name link is compared
+		// by the file it resolves to without resolving it first.
 		if exeInfo, err := os.Stat(exe); err == nil && os.SameFile(info, exeInfo) {
 			return ""
 		}

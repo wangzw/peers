@@ -524,6 +524,6 @@ The module keeps no state between commands; concurrent commands on the same slot
 | `peers uninstall` chat session confirmation and data-only purge | Implemented | `cmd/peers/uninstall_cmd.go` `uninstallAsAccount`, `uninstallLevel`, `purgeAccountData`, `purgeLevel` |
 | `peers uninstall` of the relay service | Implemented | `cmd/peers/uninstall_cmd.go` `uninstallLevel`, `installationBinaries`, `installedAtLevel`, `systemInstallationPresent`; `internal/service/remove.go` `PurgeData`, `ServiceBinary` |
 | `peers service status --relay --json` | Implemented | `cmd/peers/relay_status_json.go` (`writeRelayStatusDocument`, `relayRecordDocumentFor`), `cmd/peers/relay_status_cmd.go` (`relayServiceStatus`) |
-| Program-name links beside the binary and service definitions started through them | Not implemented | — |
+| Program-name links beside the binary and service definitions started through them | Partially implemented | `cmd/peers/uninstall_cmd.go` `removeProgramNameLinks` (removal only; the links are #467) |
 | Start-command-only rewrite of the relay definition when `relay.address` is unset | Not implemented | — |
 | Service commands under `peers-broker` and `peers-relay` | Not implemented | — |
