@@ -590,4 +590,4 @@ An adoption calls the engine's `SetUsers` outside the program's own locks and th
 | Memory check | Implemented | `internal/relay/memcheck.go` `memoryCheck`, `requiredMemory`, `suggestedCap`; `internal/relay/memory.go` `availableMemory`; `internal/relay/status.go` `Status.Memory`, `Memory` |
 | `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`; `internal/relay/relayusers/edit.go`, `internal/relay/relayusers/replace.go`; `internal/relay/adoption.go` `WaitAdopted` |
 | `peers-relay config list`, `get` and `set` | Not implemented | — |
-| `--json` for `peers relay user list` and `peers relay key list` | Not implemented | — |
+| `--json` for `peers relay user list` and `peers relay key list` | Implemented | `cmd/peers/relay_cmd.go` `newRelayUserListDocument`, `newRelayKeyListDocument` |
