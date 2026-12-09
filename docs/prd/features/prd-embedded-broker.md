@@ -67,7 +67,7 @@ An embedded Broker given a relay set to register MUST hold a [relay registration
 
 ### REQ-embedded-broker-006
 
-An embedded Broker MUST take its relay entries and their relay API keys as follows, and MUST NOT accept a relay API key as a startup parameter: with `--relay` options, the relay entries come only from those options and their relay API keys only from the environment variables of its MCP server process; with a persistence directory and no `--relay` option, the relay entries and their relay API keys come from the configuration stored in that directory.
+An embedded Broker MUST take its relay entries and their relay API keys as follows, and MUST NOT accept a relay API key as a startup parameter: with `--relay` options, the relay entries come only from those options and their relay API keys only from the environment variables of its MCP server process; with a persistence directory and no `--relay` option, the relay entries and their relay API keys come from the relays.yaml stored in that directory.
 
 - **Acceptance**: Start an embedded Broker with relay R given through a `--relay` option, a relay API key for R given only through an environment variable, and no persistence directory: `get_config` lists R's entry with its relay API key shown as set and without its value, and the Broker registers at R. Start an embedded Broker with persistence directory P, R given through a `--relay` option and its relay API key through an environment variable, and end its session: a session started with P, no `--relay` option and no such variable lists R's entry with its relay API key shown as set and registers at R; a session started with P and relay S given through a `--relay` option, with its relay API key through an environment variable, lists S and not R. A `--relay` option that carries a relay API key ends the MCP server process with a usage error, and its standard error does not contain the key.
 - **Status**: Implemented
@@ -139,7 +139,7 @@ An embedded Broker whose alias is not configured MUST report as its alias the fi
 
 ### REQ-embedded-broker-015
 
-An embedded Broker started with a persistence directory MUST keep its identity key, its peers and its configuration, relay entries included, in that directory, and an embedded Broker started later with the same directory MUST have the same fingerprint, peers and configuration.
+An embedded Broker started with a persistence directory MUST keep its identity key, its peers and its configuration in that directory, the relay entries in its `P/relays.yaml`, and an embedded Broker started later with the same directory MUST have the same fingerprint, peers and configuration.
 
 - **Acceptance**: A session's embedded Broker, started with persistence directory P and relay R, pairs with Broker B through R and changes its alias through `set_config`; the session ends. A new session started with P and no relay parameter reports the same fingerprint and alias, registers at R, lists B as a peer, and its link to B is established without a pairing key. The files the embedded Broker wrote in P are readable and writable only by the account running the session.
 - **Status**: Implemented
@@ -211,7 +211,7 @@ An embedded Broker without a persistence directory MUST write each audit record 
 
 ## Data Requirements
 
-Without a persistence directory, an embedded Broker's identity key, peers, directory records, name ownership records and configuration exist only in the memory of the MCP server process and end with it, and its audit records are written with its run log to the standard error of that process, whatever its log level (`REQ-embedded-broker-023`). With a persistence directory, the same data is stored in that directory, relay API keys included, readable only by the account running the session.
+Without a persistence directory, an embedded Broker's identity key, peers, directory records, name ownership records and configuration exist only in the memory of the MCP server process and end with it, and its audit records are written with its run log to the standard error of that process, whatever its log level (`REQ-embedded-broker-023`). With a persistence directory, the same data is stored in that directory, the relay entries and their relay API keys in its relays.yaml, readable only by the account running the session.
 
 ## External Interface Requirements
 
@@ -221,7 +221,7 @@ Without a persistence directory, an embedded Broker's identity key, peers, direc
 ## Assumptions and Dependencies
 
 - An embedded Broker has no [pre-provisioned static key](../../glossary.md), so it accepts pairing only with one-time pairing keys; it initiates pairing with either kind of pairing key the other side holds.
-- An embedded Broker is reached only through its relay registrations, and dials a relay address only through a relay one of its relay entries names, with that entry's relay API key. Its relay entries come from its startup parameters or, with a persistence directory and no `--relay` option, from the configuration stored in that directory (`REQ-embedded-broker-006`). Two embedded Brokers pair only through a relay at which the accepting one holds a relay registration and for which the initiating one has a relay entry.
+- An embedded Broker is reached only through its relay registrations, and dials a relay address only through a relay one of its relay entries names, with that entry's relay API key. Its relay entries come from its startup parameters or, with a persistence directory and no `--relay` option, from the relays.yaml stored in that directory (`REQ-embedded-broker-006`). Two embedded Brokers pair only through a relay at which the accepting one holds a relay registration and for which the initiating one has a relay entry.
 - Each relay registration an embedded Broker holds counts toward the relay registrations its relay user may hold (`REQ-relay-024`). An embedded Broker that only initiates pairing needs no relay registration; giving its relay entries with registration off leaves the relay user's registrations to the sessions that accept pairing.
 - Messages travel only over the link between the two Brokers that are peers ([Broker pairing and connection](prd-broker-pairing.md)); an embedded Broker's agent reaches only agents on Brokers it is paired with.
 - The session user is responsible for not giving one persistence directory to two sessions that run at the same time. On one host the second one is refused, as `REQ-embedded-broker-016` specifies. A persistence directory copied to another host, for example through a CI cache, is not detected: the two embedded Brokers have one identity, a relay at which both hold a relay registration keeps only the later one (`REQ-relay-047`), and the embedded Broker whose relay registration ended stops using that relay (`REQ-relay-034`).

@@ -96,6 +96,7 @@ This directory records the architecture decisions in force in peers whose reason
 | [Read and write Broker configuration through tools and leave confirmation to Claude Code](adr-config-through-tools.md) |
 | [Gate management operations on the caller's permission on the configuration file](adr-management-by-config-file-permission.md) |
 | [Delegate system Broker administration to a group](adr-admin-group.md) |
+| [Keep relay entries in their own file](adr-relay-entries-file.md) |
 | [Bound the audit log and the macOS run logs by rotating them in the process that writes them](adr-rotate-logs-in-writing-process.md) |
 
 ## Updates

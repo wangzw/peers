@@ -266,6 +266,8 @@ Each step runs once, in order, and a failed step stops the rollback:
 
 The rollback leaves the program-name links in place: they point at the client binary, and the restored old binary runs the client tree under any name and ignores them.
 
+A rollback to an earlier release runs a Broker that reads only the configuration file's `relays` section: it does not read `relays.yaml`, so it uses the entries the section still holds, none once the user has moved them, and `relays.yaml` stays for the next update.
+
 When all four succeed, the command prints `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.` and exits 1. When one fails it prints `Rollback failed: <reason>`, then the actual state: `The binary at <path> is peers <v>.`, from running `<path> --version` for at most 5 seconds, or `The version of the binary at <path> cannot be determined: <reason>.`; each definition that could not be restored with its path; and `Not running: the <level>-level <kind> service[, …].` from the service manager, or `Every peers service of the <level> level that was running when the update started is running.`. It exits 1, never prints a success statement, and does not retry (`REQ-update-037`, `REQ-update-040`, `REQ-update-041`).
 
 ### Signals
