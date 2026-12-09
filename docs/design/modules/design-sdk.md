@@ -237,7 +237,7 @@ After each `registration_complete`, the first included when the agent's topic me
 
 ### Dispatching Deliveries
 
-Each delivery runs in its own goroutine with a context that ends at `time_limit_ms` after the delivery arrived. The SDK sends the handler's outcome as the report; when the handler has not returned when the context ends, the SDK reports `UNCERTAIN` at once and discards the handler's later outcome. A delivery that arrives while the agent is closing is reported `NOT_ACCEPTED` without calling the handler. Reports are written on the stream in the order the handlers finish. An `Accepted` outcome appends its incoming record before the report is sent, with the delivery's context stripped of its cancellation.
+The dispatcher hands the deliveries of one registration to the handler one at a time, in the order they arrived, each with a context that ends at `time_limit_ms` after the delivery arrived. `dispatch` queues the delivery and returns, so the stream reader never waits for a handler. A delivery whose time limit has passed when its turn comes is reported `NOT_ACCEPTED` without calling the handler, with a detail saying it waited past its time limit. Otherwise the SDK sends the handler's outcome as the report; when the handler has not returned when the context ends, the SDK reports `UNCERTAIN` at once and discards the handler's later outcome, and when it has returned by then its own outcome is reported even if the context ends in the same instant. A delivery that arrives while the agent is closing is reported `NOT_ACCEPTED` without calling the handler, and closing settles every delivery still queued `NOT_ACCEPTED` rather than calling the handler. An `Accepted` outcome appends its incoming record before the report is sent, with the delivery's context stripped of its cancellation.
 
 ### Sending to a Topic
 
@@ -279,7 +279,7 @@ A store error never changes an outcome: `SaveTopics` and `AppendRecord` failures
 
 ## Concurrency and Transaction Boundaries
 
-`Client` and `Agent` are safe for concurrent use. Deliveries are dispatched concurrently, at most 64 unreported deliveries per registration. The callbacks `OnState`, `OnRegistered`, `OnMembership` and `OnDropped` are serialized per agent and must not block; `OnMembership` and `OnDropped` run under the same lock that orders the topic calls, so they must not call `Join`, `JoinIf` or `Leave` on the same agent. Topic calls of one agent, including the restoring round, are serialized by a per-agent lock, so a program's `Leave` cannot race the restoring round into rejoining the topic. Store calls of one agent are serialized, so a delivery's `AppendRecord` waits for another delivery's `AppendRecord` to finish rather than running beside it.
+`Client` and `Agent` are safe for concurrent use. The deliveries of one registration are dispatched one at a time, at most 64 unreported deliveries per registration. The callbacks `OnState`, `OnRegistered`, `OnMembership` and `OnDropped` are serialized per agent and must not block; `OnMembership` and `OnDropped` run under the same lock that orders the topic calls, so they must not call `Join`, `JoinIf` or `Leave` on the same agent. Topic calls of one agent, including the restoring round, are serialized by a per-agent lock, so a program's `Leave` cannot race the restoring round into rejoining the topic. Store calls of one agent are serialized, so a delivery's `AppendRecord` waits for another delivery's `AppendRecord` to finish rather than running beside it.
 
 ## Extension Points
 

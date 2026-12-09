@@ -34,75 +34,154 @@ const (
 	Uncertain
 )
 
+const (
+	detailClosing             = "closing"
+	detailWaitedPastTimeLimit = "waited past its time limit"
+	detailTimeLimitReached    = "time limit reached"
+	detailHandlerPanicked     = "handler panicked"
+)
+
+// dispatcher hands one registration's deliveries to its handler one at a time,
+// in the order dispatch was called.
 type dispatcher struct {
 	deliver func(ctx context.Context, d Delivery) Outcome
 	report  func(*localpb.DeliveryReport)
 	log     *slog.Logger
 
-	mu       sync.Mutex
-	closing  bool
-	wg       sync.WaitGroup
+	mu      sync.Mutex
+	closing bool
+	queue   []*queuedDelivery
+
+	wake       chan struct{}
+	workerDone chan struct{}
+
 	reportMu sync.Mutex
+}
+
+// queuedDelivery is one delivery waiting for its turn, with the time at which
+// its report is due.
+type queuedDelivery struct {
+	ev       *localpb.Delivery
+	deadline time.Time
 }
 
 func newDispatcher(deliver func(ctx context.Context, d Delivery) Outcome, report func(*localpb.DeliveryReport), log *slog.Logger) *dispatcher {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &dispatcher{deliver: deliver, report: report, log: log}
+	d := &dispatcher{
+		deliver:    deliver,
+		report:     report,
+		log:        log,
+		wake:       make(chan struct{}, 1),
+		workerDone: make(chan struct{}),
+	}
+	go d.run()
+	return d
 }
 
 func (d *dispatcher) dispatch(ev *localpb.Delivery) {
-	deadline := time.Now().Add(time.Duration(ev.TimeLimitMs) * time.Millisecond)
+	q := &queuedDelivery{
+		ev:       ev,
+		deadline: time.Now().Add(time.Duration(ev.TimeLimitMs) * time.Millisecond),
+	}
 
 	d.mu.Lock()
 	if d.closing {
 		d.mu.Unlock()
-		d.settle(ev.DeliveryId, localpb.DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED, "closing")
+		d.settle(ev.DeliveryId, localpb.DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED, detailClosing)
 		return
 	}
-	d.wg.Add(1)
+	d.queue = append(d.queue, q)
 	d.mu.Unlock()
+	d.signal()
+}
 
+// run hands the queued deliveries to the handler one at a time. It ends once
+// the dispatcher is closing and its queue is empty.
+func (d *dispatcher) run() {
+	defer close(d.workerDone)
+	for {
+		d.mu.Lock()
+		if len(d.queue) == 0 {
+			if d.closing {
+				d.mu.Unlock()
+				return
+			}
+			d.mu.Unlock()
+			<-d.wake
+			continue
+		}
+		q := d.queue[0]
+		d.queue = d.queue[1:]
+		closing := d.closing
+		d.mu.Unlock()
+
+		switch {
+		case closing:
+			d.settle(q.ev.DeliveryId, localpb.DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED, detailClosing)
+		case !time.Now().Before(q.deadline):
+			d.settle(q.ev.DeliveryId, localpb.DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED, detailWaitedPastTimeLimit)
+		default:
+			d.handOff(q)
+		}
+	}
+}
+
+// handOff calls the handler for one delivery and reports its outcome, at the
+// deadline when the handler has not returned by then.
+func (d *dispatcher) handOff(q *queuedDelivery) {
+	ev := q.ev
 	dl := Delivery{ID: ev.DeliveryId, MessageID: ev.MessageId, Sender: ev.Sender, Text: ev.Text}
-	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	ctx, cancel := context.WithDeadline(context.Background(), q.deadline)
+	defer cancel()
 
+	done := make(chan deliveryResult, 1)
 	go func() {
-		defer d.wg.Done()
-		defer cancel()
-
-		done := make(chan deliveryResult, 1)
-		go func() {
-			defer func() {
-				if r := recover(); r != nil {
-					d.log.Error("delivery handler panicked", "delivery_id", ev.DeliveryId, "panic", r)
-					done <- deliveryResult{outcome: Uncertain, detail: "handler panicked"}
-				}
-			}()
-			done <- deliveryResult{outcome: d.deliver(ctx, dl)}
+		defer func() {
+			if r := recover(); r != nil {
+				d.log.Error("delivery handler panicked", "delivery_id", ev.DeliveryId, "panic", r)
+				done <- deliveryResult{outcome: Uncertain, detail: detailHandlerPanicked}
+			}
 		}()
+		done <- deliveryResult{outcome: d.deliver(ctx, dl)}
+	}()
 
+	select {
+	case r := <-done:
+		d.settle(ev.DeliveryId, protoOutcome(r.outcome), r.detail)
+	case <-ctx.Done():
+		// A handler that returned as the deadline passed still has its own
+		// outcome reported.
 		select {
 		case r := <-done:
 			d.settle(ev.DeliveryId, protoOutcome(r.outcome), r.detail)
-		case <-ctx.Done():
-			d.settle(ev.DeliveryId, localpb.DeliveryOutcome_DELIVERY_OUTCOME_UNCERTAIN, "time limit reached")
+		default:
+			d.settle(ev.DeliveryId, localpb.DeliveryOutcome_DELIVERY_OUTCOME_UNCERTAIN, detailTimeLimitReached)
 		}
-	}()
+	}
+}
+
+func (d *dispatcher) signal() {
+	select {
+	case d.wake <- struct{}{}:
+	default:
+	}
 }
 
 // markClosing makes every later dispatch report the delivery not accepted
-// without calling the handler. It does not wait for the deliveries already
-// dispatched.
+// without calling the handler, and makes the worker settle the queued
+// deliveries the same way. It does not wait for the delivery in progress.
 func (d *dispatcher) markClosing() {
 	d.mu.Lock()
 	d.closing = true
 	d.mu.Unlock()
+	d.signal()
 }
 
 func (d *dispatcher) close() {
 	d.markClosing()
-	d.wg.Wait()
+	<-d.workerDone
 }
 
 type deliveryResult struct {
