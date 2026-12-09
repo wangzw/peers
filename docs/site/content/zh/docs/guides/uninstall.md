@@ -2,7 +2,7 @@
 title: 卸载
 linkTitle: 卸载
 weight: 13
-description: "peers uninstall 移除用户级或系统级安装，询问是否保留数据；只移除服务由 peers service remove 完成。"
+description: "peers uninstall 移除用户级或系统级安装，询问是否保留数据；只移除服务由 peers-broker remove 与 peers-relay remove 完成。"
 ---
 
 要卸载本账户的安装，运行：
@@ -19,13 +19,13 @@ sudo peers uninstall
 
 作用的级别按执行命令的账户确定。root 卸载系统级安装；其他账户卸载自己的用户级安装；主机上只有系统级安装时，命令询问是否卸载它，回答 `y` 后经 `sudo` 完成卸载。普通账户两个级别都装了时，命令卸载用户级安装，然后说明怎样卸载系统级安装。
 
-卸载还会删除安装脚本在安装时写入的补全文件与 man 页。
+卸载还会删除二进制旁边指向它的 `peers-broker` 与 `peers-relay` 两个链接，并保留这两个名字下的其他文件。它也会删除安装脚本写入的三种补全文件与 man 页。
 
 命令先移除该级别的中继服务，再移除 Broker 服务。加 `--purge` 时还会删除中继的配置文件、用户及密钥文件、数据目录与中继的 drop-in 目录，中继 API 密钥在新安装后不再有效。`relay.data_dir` 指定在 purge 删除路径之外的数据目录会保留，命令打印 `kept the relay data directory <dir>: relay.data_dir in <config file> names it, and --purge removes only <default data dir>`；位于这些路径之内的目录（例如系统级 `/etc/peers` 下、用户级 `~/.peers` 下的目录）会随它们一起删除。系统级下，`--purge` 还会删除 `/var/lib/peers-relay/`，Linux 上还有 `/run/peers-relay/`，macOS 上还有 `/var/log/peers-relay/`，并在中继账户和组由本次安装创建时一并删除它们，输出 `removed account peers-relay` 与 `removed group peers-relay`；安装之前就存在的账户和组会保留。不加 `--purge` 时，中继的这些文件全部保留。
 
 ## 保留还是删除数据
 
-账户的 peers 数据目录 `~/.peers` 属于账户本身，而不属于它的用户级安装：配置、身份、审计与服务日志，以及聊天会话与消息记录，都存放在这里。对 root 询问 `Also remove configuration, identity, audit and service logs? [y/N]`；对其他账户询问 `Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in <data directory>? [y/N]`，其中 `<data directory>` 是该账户 `~/.peers` 的绝对路径。除非回答 `y`，这些数据都会保留。
+账户的 peers 数据目录 `~/.peers` 属于账户本身，而不属于它的用户级安装：配置、中继条目文件 `relays.yaml`、身份、审计与服务日志，以及聊天会话与消息记录，都存放在这里。对 root 询问 `Also remove configuration, identity, audit and service logs? [y/N]`；对其他账户询问 `Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in <data directory>? [y/N]`，其中 `<data directory>` 是该账户 `~/.peers` 的绝对路径。除非回答 `y`，这些数据都会保留。
 
 root 以外的账户只给 `--purge` 而不给 `--yes` 时，命令在读取或删除任何内容之前询问 `Remove <data directory>, including the chat sessions and their message records? [y/N]`。回答其他内容时输出 `Nothing was removed.`，以退出码 0 结束。
 
@@ -41,7 +41,7 @@ root 以外的账户只给 `--purge` 而不给 `--yes` 时，命令在读取或�
 
 ## 只卸载服务
 
-只想停止并移除服务、保留二进制时，运行 `peers service remove`，系统级服务用 `sudo peers service remove`。加 `--relay` 则只移除中继服务，它的配置文件、用户及密钥文件与数据目录都保留。退出码与其余行为见 [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall)。
+只想停止并移除服务、保留二进制时，运行 `peers-broker remove`，系统级服务用 `sudo peers-broker remove`。运行 `peers-relay remove`（系统级加 `sudo`）则只移除中继服务，它的配置文件、用户及密钥文件与数据目录都保留。退出码与其余行为见 [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall)。
 
 ## 嵌入式 Broker
 

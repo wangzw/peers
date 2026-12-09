@@ -404,7 +404,7 @@ peers update [flags]
 5. 在二进制旁保存一个硬链接，并在内存中保存该级别每个已安装定义的字节与权限模式。
 6. 下载发布包与 `checksums.txt`，校验发布包，取出二进制并运行它的 `--version`。
 7. 把新二进制改名覆盖目标文件。
-8. 运行 `<target> internal post-update`，把该级别每个已安装的定义按新格式重写，中继服务的定义只在中继的配置设置了 `relay.address` 时重写；已停止服务的定义也会重写，服务仍旧停止。systemd 的 drop-in 保留，plist 的 `EnvironmentVariables` 带过去。这一步最长 30 秒。
+8. 运行 `<target> internal post-update`，把该级别每个已安装的定义按新格式重写，中继服务的定义只在中继的配置设置了 `relay.address` 时整体重写，没有设置时只重写它的启动命令；已停止服务的定义也会重写，服务仍旧停止。systemd 的 drop-in 保留，plist 的 `EnvironmentVariables` 带过去。这一步最长 30 秒。
 9. Linux 上检查服务管理器已加载每个重写后的定义。
 10. 重启开始时正在运行的每个服务，彼此之间不等待。
 11. 从最后一次重启返回起最多等 60 秒，直到每个重启过的服务报出新版本。
@@ -540,4 +540,4 @@ peers mcp --agent-type <claude-code|codex|opencode> [--embedded-broker [--persis
 
 二进制里还有一些 `peers -h` 不列出的命令。它们服务于安装过程，不供使用，不要手动运行。
 
-`peers internal post-update` 是 `peers update` 替换自身之后，在新二进制里运行的那一步。它不带参数，作用于执行它的账户所属的级别，按本二进制的格式重写该级别每个已安装的服务定义，中继服务的定义只在中继的配置设置了 `relay.address` 时重写，并且不启动、停止、启用或禁用任何服务。它拒绝 `--system` 与 `--user`，无论单独给出还是用 `=` 附值；其他写成 `--name=value` 的选项一律忽略；位置参数是用法错误。用法错误时它退出码为 1，与其余命令的 2 不同。没有这个子命令的二进制以退出码 2 结束，`peers update` 会把它当作没有 post-update 步骤。
+`peers internal post-update` 是 `peers update` 替换自身之后，在新二进制里运行的那一步。它不带参数，作用于执行它的账户所属的级别，按本二进制的格式重写该级别每个已安装的服务定义；中继服务的定义只在中继的配置设置了 `relay.address` 时整体重写，没有设置时只重写它的启动命令。它不启动、停止、启用或禁用任何服务。它拒绝 `--system` 与 `--user`，无论单独给出还是用 `=` 附值；其他写成 `--name=value` 的选项一律忽略；位置参数是用法错误。用法错误时它退出码为 1，与其余命令的 2 不同。没有这个子命令的二进制以退出码 2 结束，`peers update` 会把它当作没有 post-update 步骤。
