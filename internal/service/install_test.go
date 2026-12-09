@@ -43,6 +43,7 @@ func baseOptions(t *testing.T) Options {
 		EvalSymlinks: func(path string) (string, error) {
 			return path, nil
 		},
+		EnsureLinks:  func(string) error { return nil },
 		ReadyTimeout: 20 * time.Millisecond,
 	}
 }
@@ -5637,5 +5638,332 @@ func TestDefaultOptionsReportsAnUnlocatableExecutable(t *testing.T) {
 	_, err := defaultOptions(LevelUser, "/home/alice")
 	if err == nil || !strings.Contains(err.Error(), "cannot locate the executable") {
 		t.Fatalf("defaultOptions error = %v, want the executable lookup failure", err)
+	}
+}
+
+// clientUnderRoot writes an executable client binary at path under opts' test
+// root and makes it the options' client binary.
+func clientUnderRoot(t *testing.T, opts *Options, path string) string {
+	t.Helper()
+	fsPath := rooted(*opts, path)
+	if err := os.MkdirAll(filepath.Dir(fsPath), 0o755); err != nil {
+		t.Fatalf("create the client directory: %v", err)
+	}
+	if err := os.WriteFile(fsPath, []byte("binary"), 0o755); err != nil {
+		t.Fatalf("write the client: %v", err)
+	}
+	opts.Exe = path
+	return fsPath
+}
+
+// assertProgramNameLinks checks that peers-broker and peers-relay beside client
+// are relative symbolic links to peers.
+func assertProgramNameLinks(t *testing.T, client string) {
+	t.Helper()
+	for _, name := range []string{"peers-broker", "peers-relay"} {
+		link := filepath.Join(filepath.Dir(client), name)
+		target, err := os.Readlink(link)
+		if err != nil {
+			t.Fatalf("readlink %s: %v", link, err)
+		}
+		if target != "peers" {
+			t.Errorf("%s -> %q, want %q", link, target, "peers")
+		}
+	}
+}
+
+// inode returns the inode of path without following a symbolic link.
+func inode(t *testing.T, path string) uint64 {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("lstat %s: %v", path, err)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("no stat information for %s", path)
+	}
+	return st.Ino
+}
+
+// darwinUserRun is the launchctl stand-in of a user-level install or upgrade:
+// the service starts on bootstrap and is unknown until then.
+func darwinUserRun(t *testing.T, started *bool, domain string, label func() string) func(string, ...string) ([]byte, error) {
+	t.Helper()
+	return func(name string, args ...string) ([]byte, error) {
+		target := domain + "/" + label()
+		switch {
+		case len(args) == 2 && args[0] == "print" && args[1] == domain:
+			return []byte("com.apple.launchd\n"), nil
+		case len(args) == 2 && args[0] == "print" && args[1] == target:
+			if *started {
+				return []byte("state = running\n\tpid = 4242\n"), nil
+			}
+			return []byte("Could not find service"), exitError(t, 113)
+		case len(args) > 0 && args[0] == "bootout":
+			return nil, exitError(t, 3)
+		case len(args) > 0 && args[0] == "bootstrap":
+			*started = true
+		}
+		return nil, nil
+	}
+}
+
+// TestInstallCreatesProgramNameLinks checks that a Broker and a relay
+// installation, on Linux and macOS at the user level, leave peers-broker and
+// peers-relay beside the client binary as relative links to peers.
+func TestInstallCreatesProgramNameLinks(t *testing.T) {
+	cases := []struct {
+		name   string
+		kind   Kind
+		darwin bool
+	}{
+		{"linux broker", KindBroker, false},
+		{"darwin broker", KindBroker, true},
+		{"linux relay", KindRelay, false},
+		{"darwin relay", KindRelay, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			goos := "linux"
+			if tc.darwin {
+				goos = "darwin"
+			}
+			var opts Options
+			if tc.kind == KindRelay {
+				opts = relayOptions(t, LevelUser, goos)
+			} else {
+				opts = baseOptions(t)
+				if tc.darwin {
+					opts.GOOS = "darwin"
+					opts.EUID = 501
+					opts.UID = 501
+					opts.Home = "/Users/alice"
+				}
+			}
+			opts.Kind = tc.kind
+			opts.EnsureLinks = nil
+			clientPath := "/opt/peers/peers"
+			if tc.darwin {
+				clientPath = "/Users/alice/.local/bin/peers"
+			}
+			client := clientUnderRoot(t, &opts, clientPath)
+
+			started := false
+			if tc.darwin {
+				kindOpts := opts
+				opts.Run = darwinUserRun(t, &started, "gui/501", func() string { return DefinitionName(kindOpts) })
+			} else {
+				var cmds []string
+				opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+			}
+			opts.Ready = readyAfterStart(&started)
+
+			if _, err := Install(opts); err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+			assertProgramNameLinks(t, client)
+		})
+	}
+}
+
+// TestInstallSystemCreatesProgramNameLinksBesideTheResolvedBinary checks that a
+// system installation creates the links in the directory of the resolved
+// binary, not in the directory it was started from.
+func TestInstallSystemCreatesProgramNameLinksBesideTheResolvedBinary(t *testing.T) {
+	opts := baseOptions(t)
+	opts.Level = LevelSystem
+	opts.EUID = 0
+	const (
+		started  = "/usr/local/bin/peers"
+		resolved = "/opt/peers/peers"
+	)
+	opts.Exe = started
+	opts.EnsureLinks = nil
+	opts.EvalSymlinks = func(string) (string, error) { return resolved, nil }
+	resolvedFS := rooted(opts, resolved)
+	if err := os.MkdirAll(filepath.Dir(resolvedFS), 0o755); err != nil {
+		t.Fatalf("create the resolved directory: %v", err)
+	}
+	if err := os.WriteFile(resolvedFS, []byte("binary"), 0o755); err != nil {
+		t.Fatalf("write the resolved binary: %v", err)
+	}
+	var cmds []string
+	isStarted := false
+	opts.Run = recordCommandsUntil(&cmds, &isStarted, "restart")
+	opts.Ready = readyAfterStart(&isStarted)
+
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	assertProgramNameLinks(t, resolvedFS)
+	if _, err := os.Lstat(rooted(opts, "/usr/local/bin/peers-broker")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a link was created beside the started path: %v", err)
+	}
+}
+
+// TestInstallCallsEnsureLinksWithTheClientBinary checks that Install asks the
+// seam about the client binary it finally records, after a system-level
+// resolution.
+func TestInstallCallsEnsureLinksWithTheClientBinary(t *testing.T) {
+	opts := baseOptions(t)
+	opts.Level = LevelSystem
+	opts.EUID = 0
+	opts.Exe = "/usr/local/bin/peers"
+	opts.EvalSymlinks = func(string) (string, error) { return "/opt/peers/peers", nil }
+	var got string
+	opts.EnsureLinks = func(client string) error { got = client; return nil }
+	var cmds []string
+	started := false
+	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+	opts.Ready = readyAfterStart(&started)
+
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	if got != "/opt/peers/peers" {
+		t.Errorf("EnsureLinks was called with %q, want the resolved client binary %q", got, "/opt/peers/peers")
+	}
+}
+
+// TestInstallRefusesARegularFileAtAProgramNameLink checks that a regular file
+// where a link belongs fails a Broker and a relay installation before any
+// state changes, leaving the file and the filesystem as they were.
+func TestInstallRefusesARegularFileAtAProgramNameLink(t *testing.T) {
+	cases := []struct {
+		name string
+		kind Kind
+	}{
+		{"broker", KindBroker},
+		{"relay", KindRelay},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var opts Options
+			if tc.kind == KindRelay {
+				opts = relayOptions(t, LevelUser, "linux")
+			} else {
+				opts = baseOptions(t)
+			}
+			opts.Kind = tc.kind
+			opts.EnsureLinks = nil
+			client := clientUnderRoot(t, &opts, "/opt/peers/peers")
+			const original = "not a link\n"
+			blocked := filepath.Join(filepath.Dir(client), "peers-relay")
+			if err := os.WriteFile(blocked, []byte(original), 0o644); err != nil {
+				t.Fatalf("write the blocking file: %v", err)
+			}
+			var cmds []string
+			opts.Run = recordCommands(&cmds)
+
+			_, err := Install(opts)
+			if err == nil || !strings.Contains(err.Error(), "cannot install the service") || !strings.Contains(err.Error(), "peers-relay") {
+				t.Fatalf("Install error = %v, want a refusal naming peers-relay", err)
+			}
+			if got := mustReadFile(t, blocked); got != original {
+				t.Errorf("blocking file = %q, want it left as %q", got, original)
+			}
+			if len(cmds) != 0 {
+				t.Errorf("commands = %q, want none before the links exist", cmds)
+			}
+			configPath, unit, err := installPaths(opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{configPath, unit} {
+				if _, statErr := os.Lstat(rooted(opts, path)); !errors.Is(statErr, fs.ErrNotExist) {
+					t.Errorf("%s exists after the refusal: %v", path, statErr)
+				}
+			}
+		})
+	}
+}
+
+// TestInstallSystemRefusesALinkConflictBeforeCreatingTheGroup checks that a
+// system installation refused for a regular file at a program-name link creates
+// no administration group, configuration file or definition and runs no command.
+func TestInstallSystemRefusesALinkConflictBeforeCreatingTheGroup(t *testing.T) {
+	opts := baseOptions(t)
+	opts.Level = LevelSystem
+	opts.EUID = 0
+	opts.GroupGID = nil // exercise the platform lookup; it must not be reached
+	opts.EnsureLinks = nil
+	client := clientUnderRoot(t, &opts, "/opt/peers/peers")
+	const original = "not a link\n"
+	blocked := filepath.Join(filepath.Dir(client), "peers-broker")
+	if err := os.WriteFile(blocked, []byte(original), 0o644); err != nil {
+		t.Fatalf("write the blocking file: %v", err)
+	}
+	var cmds []string
+	opts.Run = recordCommands(&cmds)
+
+	res, err := Install(opts)
+	if err == nil || !strings.Contains(err.Error(), "peers-broker") {
+		t.Fatalf("Install error = %v, want a refusal naming peers-broker", err)
+	}
+	if res.AdminGroupCreated || res.AdminGroup != "" {
+		t.Errorf("AdminGroup = %q, created = %v, want no group", res.AdminGroup, res.AdminGroupCreated)
+	}
+	if _, statErr := os.Lstat(rooted(opts, adminGroupRecordPath)); !errors.Is(statErr, fs.ErrNotExist) {
+		t.Errorf("the administration group was recorded after the refusal: %v", statErr)
+	}
+	for _, cmd := range cmds {
+		if strings.HasPrefix(cmd, "getent") || strings.HasPrefix(cmd, "groupadd") {
+			t.Errorf("commands = %q, want no group command before the links exist", cmds)
+		}
+	}
+	if len(cmds) != 0 {
+		t.Errorf("commands = %q, want none before the links exist", cmds)
+	}
+}
+
+// installPaths returns the configuration file and definition path Install
+// would write for opts' level and kind.
+func installPaths(opts Options) (configPath, unit string, err error) {
+	if opts.Kind == KindRelay {
+		if opts.Relay.Paths == nil {
+			return "", "", errors.New("no relay paths")
+		}
+		configPath = opts.Relay.Paths(opts.EUID).ConfigFile
+	} else {
+		configPath = configFilePath(opts)
+	}
+	unit, err = unitPath(opts)
+	return configPath, unit, err
+}
+
+// TestInstallReplacesAnotherLinkAndKeepsAnIdenticalOne checks that an existing
+// link to another file is replaced while a link already naming the client is
+// left with the same inode.
+func TestInstallReplacesAnotherLinkAndKeepsAnIdenticalOne(t *testing.T) {
+	opts := baseOptions(t)
+	opts.EnsureLinks = nil
+	client := clientUnderRoot(t, &opts, "/opt/peers/peers")
+	brokerLink := filepath.Join(filepath.Dir(client), "peers-broker")
+	if err := os.Symlink("other", brokerLink); err != nil {
+		t.Fatalf("pre-create the wrong link: %v", err)
+	}
+	var cmds []string
+	started := false
+	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+	opts.Ready = readyAfterStart(&started)
+
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("first Install: %v", err)
+	}
+	if target, err := os.Readlink(brokerLink); err != nil || target != "peers" {
+		t.Fatalf("%s -> %q, %v; want the replaced link to %q", brokerLink, target, err, "peers")
+	}
+	relayLink := filepath.Join(filepath.Dir(client), "peers-relay")
+	brokerIno, relayIno := inode(t, brokerLink), inode(t, relayLink)
+
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("second Install: %v", err)
+	}
+	if got := inode(t, brokerLink); got != brokerIno {
+		t.Errorf("peers-broker inode changed from %d to %d; a correct link was rewritten", brokerIno, got)
+	}
+	if got := inode(t, relayLink); got != relayIno {
+		t.Errorf("peers-relay inode changed from %d to %d; a correct link was rewritten", relayIno, got)
 	}
 }
