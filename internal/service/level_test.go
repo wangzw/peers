@@ -39,17 +39,17 @@ func TestNotInstalledErrorText(t *testing.T) {
 		{
 			name: "user level",
 			err:  &NotInstalledError{Command: "start", Level: LevelUser},
-			want: "no Broker service is installed at the user level; install it with peers service install",
+			want: "no Broker service is installed at the user level; install it with peers-broker install",
 		},
 		{
 			name: "system level",
 			err:  &NotInstalledError{Command: "restart", Level: LevelSystem},
-			want: "no Broker service is installed at the system level; install it with sudo peers service install",
+			want: "no Broker service is installed at the system level; install it with sudo peers-broker install",
 		},
 		{
 			name: "system level has one",
 			err:  &NotInstalledError{Command: "stop", Level: LevelUser, AtSystemLevel: true},
-			want: "no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service stop",
+			want: "no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers-broker stop",
 		},
 	}
 	for _, tc := range cases {
