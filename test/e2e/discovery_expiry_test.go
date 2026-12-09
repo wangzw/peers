@@ -55,6 +55,7 @@ const (
 // TestCardExpiresAfterSevenDays checks that a card issued by a public Broker
 // stays visible for six days and disappears after seven.
 func TestCardExpiresAfterSevenDays(t *testing.T) {
+	t.Parallel()
 	aHost := harness.NewLocalHost(t, harness.LocalOptions{Name: "expiry-a"})
 	bHost := harness.NewLocalHost(t, harness.LocalOptions{Name: "expiry-b"})
 	cHost := harness.NewLocalHost(t, harness.LocalOptions{Name: "expiry-c"})
@@ -116,6 +117,7 @@ func TestCardExpiresAfterSevenDays(t *testing.T) {
 // TestCardRenewedDaily checks that a running public Broker's card is renewed
 // every day and never expires.
 func TestCardRenewedDaily(t *testing.T) {
+	t.Parallel()
 	aHost := harness.NewLocalHost(t, harness.LocalOptions{Name: "renew-a"})
 	bHost := harness.NewLocalHost(t, harness.LocalOptions{Name: "renew-b"})
 	cHost := harness.NewLocalHost(t, harness.LocalOptions{Name: "renew-c"})
@@ -344,6 +346,7 @@ func dxDirectoryRecords(t *testing.T, node *harness.Node) map[dxDirectoryKey]*di
 // TestPublicTopicExpiresWithDeclarer checks that a public topic declaration
 // lives as long as its declarer's card.
 func TestPublicTopicExpiresWithDeclarer(t *testing.T) {
+	t.Parallel()
 	aHost := harness.NewLocalHost(t, harness.LocalOptions{Name: "topic-expiry-a"})
 	bHost := harness.NewLocalHost(t, harness.LocalOptions{Name: "topic-expiry-b"})
 

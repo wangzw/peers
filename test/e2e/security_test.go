@@ -675,6 +675,7 @@ func secAssertNoRosterFrames(t *testing.T, log []byte, peer string) {
 // dials with fresh certificates merge into one connection_rejected audit record
 // keyed by network source.
 func TestREQBrokerConfig069_RejectedConnectionsMergeBySource(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoSingle)
 	host := c.Node("hostA")
 	secStartBroker(t, host, "")

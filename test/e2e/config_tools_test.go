@@ -53,6 +53,7 @@ const (
 // TestConfigToolAnnotations checks that readOnlyHint is set on exactly the MCP
 // tools with no side effects.
 func TestConfigToolAnnotations(t *testing.T) {
+	t.Parallel()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "config-annotations"})
 	s := host.StartSession(t, harness.SessionSpec{Name: "annotations", StartMCP: true})
 	defer s.End(t)
@@ -113,6 +114,7 @@ func toolNames(tools []node.ToolInfo) []string {
 // changing, auditing, hot reload, and the values the command line or the
 // startup checks refuse.
 func TestConfigTools(t *testing.T) {
+	t.Parallel()
 	t.Run("ReadReflectsBehavior", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "config-read"})
 		listen := host.FreeAddr(t)

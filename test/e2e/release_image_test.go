@@ -12,6 +12,7 @@ import (
 // that release's Broker with its own command tree and that the Broker reports
 // version 0.6.3.
 func TestReleaseImageV063NodeStarts(t *testing.T) {
+	t.Parallel()
 	image := harness.ReleaseImage(t, "v0.6.3")
 	c := harness.Up(t, harness.TopoFlat(2).WithHostImage("hostB", image))
 	hostB := c.Node("hostB")

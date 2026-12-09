@@ -194,6 +194,7 @@ func cxQueueMessages(t *testing.T, fake *harness.FakeCodex) []string {
 // Each subtest uses its own topic or default-topic workspace and its own thread,
 // so one subtest's agents never stand in for another's.
 func TestCodexAgentType(t *testing.T) {
+	t.Parallel()
 	host := cxHost(t, "codex-agent-type")
 
 	t.Run("REQ-agent-messaging-108 registers on the first tool call", func(t *testing.T) {
@@ -518,6 +519,7 @@ func TestCodexAgentType(t *testing.T) {
 // TestCodexRegistrationFirstCallNoBroker covers REQ-agent-messaging-110 with its
 // own Broker, because the scenario stops it.
 func TestCodexRegistrationFirstCallNoBroker(t *testing.T) {
+	t.Parallel()
 	host := cxHost(t, "codex-first-call")
 	const topic = "cx110"
 	sender := cxSender(t, host, "sender110", topic)

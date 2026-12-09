@@ -29,6 +29,7 @@ const scReadyBound = 13 * time.Second
 // running and serves two sessions that exchange a message, both by default and
 // with --allow-degraded.
 func TestBrokerFromSessionCommand(t *testing.T) {
+	t.Parallel()
 	for _, tt := range []struct {
 		name string
 		args []string

@@ -134,6 +134,7 @@ func stableBrokerOutJSON(t *testing.T, b mcpserver.BrokerOut) string {
 // --json on B with those values, peers broker list --json on both, a refused
 // key, and the no-Broker failure.
 func TestJSONOutputPairing(t *testing.T) {
+	t.Parallel()
 	const peers = "/usr/local/bin/peers"
 	c := harness.Up(t, harness.TopoFlat(2))
 	aNode, bNode := c.Node("hostA"), c.Node("hostB")
@@ -425,6 +426,7 @@ func jsonStatusBool(t *testing.T, doc map[string]json.RawMessage, member string)
 // TestJSONOutputServiceStatus covers the Broker and the states without an
 // answering Broker of peers-broker status --json (REQ-broker-config-143).
 func TestJSONOutputServiceStatus(t *testing.T) {
+	t.Parallel()
 	t.Run("REQ-broker-config-143 Broker with an agent and a relay", func(t *testing.T) {
 		relayEntry := "relays:\n  home:\n    address: 198.51.100.9:17444\n    api_key: " +
 			relayKeyOf("json-status") + "\n    register: false\nupdate:\n  check: false"

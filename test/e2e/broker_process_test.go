@@ -45,6 +45,7 @@ const (
 // TestBrokerProcessLocal checks the user Broker process on the test host: no
 // Broker until started, one instance per account, --listen, and exit codes.
 func TestBrokerProcessLocal(t *testing.T) {
+	t.Parallel()
 	t.Run("REQ-broker-config-038 no Broker until started", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "nobroker"})
 		listen := host.FreeAddr(t)
@@ -267,6 +268,7 @@ exit 1
 // while it is taken, recovery without reconnecting the MCP server, and the
 // structured runtime log.
 func TestBrokerProcessInContainer(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoSingle)
 	host := c.Node("hostA")
 	// The subtests share one node and run in order; do not reorder or
@@ -657,6 +659,7 @@ func bpCheckStructuredLog(t *testing.T, data []byte, forbidden string) {
 // a local node keeps survives a Broker restart and reconnects once the Broker
 // is back.
 func TestLocalOracleReconnectsAfterBrokerRestart(t *testing.T) {
+	t.Parallel()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "oracle-restart"})
 	host.WriteConfig(t, "broker:\n  listen: "+yamlString(host.FreeAddr(t))+"\n")
 	if start := host.StartBroker(t, harness.BrokerSpec{}); !start.Running {

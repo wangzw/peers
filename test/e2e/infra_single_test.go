@@ -17,6 +17,7 @@ import (
 // remaining container scenarios rely on: the peers binary, the account ids, an
 // owned control directory, and an internal network without a default route.
 func TestInfraSingleNode(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoSingle)
 	node := c.Node("hostA")
 

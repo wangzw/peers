@@ -37,6 +37,7 @@ var (
 // TestPairingKeys covers one-time keys, the preset static key, wrong keys, an
 // unpaired dial and hot replacement of the static key.
 func TestPairingKeys(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(4))
 	nodes := map[string]*harness.Node{}
 	for _, name := range []string{"hostA", "hostB", "hostC", "hostD"} {

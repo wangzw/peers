@@ -23,6 +23,7 @@ import (
 // user Broker the connection that writes a message into the session's inbox
 // socket belongs to that session's MCP server process, not the Broker process.
 func TestREQAgentMessaging074_UserBrokerWritesFromSessionMCP(t *testing.T) {
+	t.Parallel()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "inbox-writer"})
 	listen := host.FreeAddr(t)
 	host.WriteConfig(t, "broker:\n  listen: "+yamlString(listen)+"\n")

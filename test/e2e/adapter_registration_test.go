@@ -23,6 +23,7 @@ import (
 // TestAdapterRegistration checks the agents a test adapter registers on one
 // Broker and the identities the Broker gives them.
 func TestAdapterRegistration(t *testing.T) {
+	t.Parallel()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "adapter-registration"})
 	registrationStartBroker(t, host, harness.ConfigYAML("broker:\n  listen: "+yamlString(host.FreeAddr(t))))
 
@@ -428,6 +429,7 @@ func TestAdapterRegistration(t *testing.T) {
 // across a Broker restart and restores its topic membership after registering
 // again.
 func TestAdapterTopicsAfterBrokerRestart(t *testing.T) {
+	t.Parallel()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "adapter-restart"})
 	listen := host.FreeAddr(t)
 	config := harness.ConfigYAML("broker:\n  listen: " + yamlString(listen))

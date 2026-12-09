@@ -21,6 +21,7 @@ import (
 // TestLocalRegistration checks registration, naming and listing on one host
 // with a real Broker process and real MCP server processes.
 func TestLocalRegistration(t *testing.T) {
+	t.Parallel()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "registration"})
 	registrationStartBroker(t, host, harness.ConfigYAML("broker:\n  listen: "+yamlString(host.FreeAddr(t))))
 	workspace := registrationWorkspace(t)

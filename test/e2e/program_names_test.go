@@ -44,6 +44,7 @@ func helpTopLevelCommands(t *testing.T, n *harness.Node, bin, prog string) map[s
 // command tree, that the old paths exist under no program name, and that an
 // unrelated name runs the client tree.
 func TestREQBrokerConfig148_ProgramNames(t *testing.T) {
+	t.Parallel()
 	n, bin := programNamesHost(t)
 
 	t.Run("the old paths are unknown commands", func(t *testing.T) {
@@ -151,6 +152,7 @@ func TestREQBrokerConfig148_ProgramNames(t *testing.T) {
 // TestREQBrokerConfig149_VersionOutput checks that each program name reports
 // the same single line peers <version>.
 func TestREQBrokerConfig149_VersionOutput(t *testing.T) {
+	t.Parallel()
 	n, bin := programNamesHost(t)
 
 	var want string

@@ -929,6 +929,7 @@ func chatCheckLocalOnly(t *testing.T, pid int) map[uint64]chatUnixSocket {
 }
 
 func TestChatCommandTree(t *testing.T) {
+	t.Parallel()
 	t.Run("REQ-human-channel-001 help and command tree", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "chat-help"})
 		help := chatRun(t, host, "chat", "--help")
@@ -995,6 +996,7 @@ func TestChatCommandTree(t *testing.T) {
 }
 
 func TestChatMessagingSameHost(t *testing.T) {
+	t.Parallel()
 	t.Run("REQ-human-channel-002 registers under its name", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "chat-register"})
 		chatBroker(t, host, "local")
@@ -1168,6 +1170,7 @@ func TestChatMessagingSameHost(t *testing.T) {
 }
 
 func TestChatSessionManagement(t *testing.T) {
+	t.Parallel()
 	t.Run("REQ-human-channel-013 compliant names", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "chat-names"})
 		chatBroker(t, host, "names")
@@ -1498,6 +1501,7 @@ func TestChatSessionManagement(t *testing.T) {
 }
 
 func TestChatTopicsAndLineMode(t *testing.T) {
+	t.Parallel()
 	t.Run("REQ-human-channel-023 membership restored", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "chat-membership"})
 		chatBroker(t, host, "membership")
@@ -1938,6 +1942,7 @@ func TestChatTopicsAndLineMode(t *testing.T) {
 }
 
 func TestChatTwoHosts(t *testing.T) {
+	t.Parallel()
 	t.Run("REQ-human-channel-004 listings on a peer", func(t *testing.T) {
 		a, b, _, _ := chatPairedHosts(t)
 		wsB := b.Workspace(t, "plain", "", "")

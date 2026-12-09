@@ -41,6 +41,7 @@ const (
 // holds no keys or message bodies, and the static key when it is read, refused
 // by the tools or removed from the file.
 func TestConfigToolsCluster(t *testing.T) {
+	t.Parallel()
 	t.Run("PairingAndLinkEventsInOrder", func(t *testing.T) {
 		t.Parallel()
 		c := harness.Up(t, harness.TopoFlat(2))

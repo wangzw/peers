@@ -18,6 +18,7 @@ const containerInboxFrame = `{"msg_id":"m1","type":"message","message":{"content
 // TestContainerSessionFakeProxy drives a container session's fakesession.Fake
 // from the host through the node control protocol.
 func TestContainerSessionFakeProxy(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoSingle)
 	node := c.Node("hostA")
 

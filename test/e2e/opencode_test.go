@@ -341,6 +341,7 @@ func ocSingleEnv(t *testing.T) *ocSingle {
 }
 
 func TestOpencodeAgentType(t *testing.T) {
+	t.Parallel()
 	t.Run("REQ-agent-messaging-139 accepts the value and exchanges messages", func(t *testing.T) {
 		e := ocSingleEnv(t)
 		agents := ocWaitNamed(t, e.sender, e.name, 1)

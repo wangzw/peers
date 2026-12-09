@@ -118,6 +118,7 @@ func ocsSenderIsRoot(t *testing.T, fromName, rootAddr string) bool {
 // the agent of its root session, and that a message to that agent reaches the
 // root session.
 func TestOpencodeSubagentParent(t *testing.T) {
+	t.Parallel()
 	t.Run("REQ-agent-messaging-142 a subagent's call acts as its root session", func(t *testing.T) {
 		e := ocsEnv(t)
 

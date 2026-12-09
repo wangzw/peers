@@ -17,6 +17,7 @@ import (
 // it, a body that cannot forge that signature, an offline Broker, the inbound
 // quota, and the Broker surviving the end of every registration.
 func TestAdapterAcrossHosts(t *testing.T) {
+	t.Parallel()
 	aNode := harness.NewLocalHost(t, harness.LocalOptions{Name: "adapter-across-a"})
 	bNode := harness.NewLocalHost(t, harness.LocalOptions{Name: "adapter-across-b"})
 
@@ -204,6 +205,7 @@ func TestAdapterAcrossHosts(t *testing.T) {
 // TestAdapterRemoteSendFaults covers the reply-loss retry and the unknown
 // result for a message whose target is a test adapter's agent across a NAT.
 func TestAdapterRemoteSendFaults(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoNAT)
 	aNode, bNode := c.Node("hostA"), c.Node("hostB")
 	srStartBroker(t, aNode, srConfig())

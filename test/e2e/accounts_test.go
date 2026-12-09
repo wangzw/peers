@@ -19,6 +19,7 @@ import (
 // TestOtherAccountRejected checks that a user Broker serves no other account,
 // neither through the filesystem nor through the account check.
 func TestOtherAccountRejected(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoSingle)
 	host := c.Node("hostA")
 

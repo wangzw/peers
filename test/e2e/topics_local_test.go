@@ -20,6 +20,7 @@ import (
 // TestLocalTopics covers joining, leaving and visibility on one host and every
 // branch that decides which topics a new agent joins automatically.
 func TestLocalTopics(t *testing.T) {
+	t.Parallel()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "topics"})
 	listen := host.FreeAddr(t)
 	listen = topicsStartBroker(t, host, topicsConfig(listen, true), listen)

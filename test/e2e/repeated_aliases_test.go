@@ -35,6 +35,7 @@ const underTestPath = "/home/peer/peers-under-test"
 // another peer's alias, and a data directory moving between release 0.6.3 and
 // this build.
 func TestRepeatedAliases(t *testing.T) {
+	t.Parallel()
 	t.Run("REQ-broker-pairing-054 pairing with a repeated alias", func(t *testing.T) {
 		c := harness.Up(t, harness.TopoFlat(4))
 		aNode, bNode, cNode, dNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC"), c.Node("hostD")

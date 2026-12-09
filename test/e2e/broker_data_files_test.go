@@ -140,6 +140,7 @@ func bdPeerFingerprints(t *testing.T, node *harness.Node, path string) []string 
 // corrupt name-owner table is set aside and only the three newest set-asides
 // are kept.
 func TestBrokerKeepsThreeNewestNameOwnerSetAsides(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoSingle)
 	host := c.Node("hostA")
 	dir := bdBrokerDataDir(host)
@@ -211,6 +212,7 @@ func TestBrokerKeepsThreeNewestNameOwnerSetAsides(t *testing.T) {
 // removes the temporary files an interrupted write left and removes nothing
 // else, leaving the identity and the peers unchanged.
 func TestBrokerSweepsStaleTemporariesAtStart(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(2))
 	host := c.Node("hostA")
 	peer := c.Node("hostB")

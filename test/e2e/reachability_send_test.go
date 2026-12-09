@@ -124,6 +124,7 @@ func rsResetDialerBackoff(t *testing.T, op *harness.Session) {
 // prompts a redial, a send waits for the peer's first roster, and membership
 // changes made while reconnecting take effect after the link returns.
 func TestReachabilitySends(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoNAT)
 	aNode, bNode := c.Node("hostA"), c.Node("hostB")
 	srStartBroker(t, aNode, rsConfig())

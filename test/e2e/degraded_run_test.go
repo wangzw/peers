@@ -22,6 +22,7 @@ import (
 // TestDegradedRun checks --allow-degraded on a container: the fatal foreground
 // failures, the two degraded levels, in-place recovery, and the listen backoff.
 func TestDegradedRun(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(2))
 	host := c.Node("hostA")
 	brokerBin := progname.Path("/usr/local/bin/peers", progname.Broker)

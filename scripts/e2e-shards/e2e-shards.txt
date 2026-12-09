@@ -61,9 +61,9 @@
 # 160-200 s, system-b about 368 s.
 #
 # top-relay runs the relay end-to-end tests of the top-level package. A local
-# run with -parallel 8 took 310 s. TestReachabilityRelayed calls no
-# t.Parallel, so it runs serially beside the parallel tests and adds its own
-# share to the shard. The three longest relay tests run in top-relay-b.
+# run with -parallel 8 took 310 s. TestReachabilityRelayed runs in parallel
+# with the shard's other tests and adds its own share to the shard. The three
+# longest relay tests run in top-relay-b.
 # TestEmbeddedBroker, whose 23 parallel subtests drive embedded Brokers at
 # direct and relay addresses, took 73.37 s in a local run with -parallel 8 on
 # 2026-12-09. TestEphemeralPeers and TestJourneyPairEmbeddedBrokerThroughRelay,

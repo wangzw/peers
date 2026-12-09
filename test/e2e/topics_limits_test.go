@@ -24,6 +24,7 @@ const tlRefillWait = 1100 * time.Millisecond
 // on a host-local node: an isolated container network gives the host no route
 // into the container, and the pairing dial would never arrive.
 func TestTopicRosterBounds(t *testing.T) {
+	t.Parallel()
 	node := harness.NewLocalHost(t, harness.LocalOptions{Name: "topics-roster-bounds"})
 	addr := node.FreeAddr(t)
 	config := harness.ConfigYAML(harness.FastTimers, "broker:\n  listen: "+yamlString(addr)+"\n  advertise: "+yamlString(addr))
@@ -127,6 +128,7 @@ func TestTopicRosterBounds(t *testing.T) {
 // limited, that a refused change leaves membership unchanged, and that tokens
 // come back over time.
 func TestTopicChangeLimits(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoSingle)
 	node := c.Node("hostA")
 	tlStartBroker(t, node, harness.ConfigYAML(harness.FastTimers, "topics:\n  auto_join: false"))

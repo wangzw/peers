@@ -28,6 +28,7 @@ const offlineStatusLine = "Broker: offline; messages from other hosts are refuse
 // work, the state survives a restart and a configuration-file edit, the
 // terminal commands and the tool set it, and status shows it.
 func TestBrokerOffline(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(2))
 	aNode, bNode := c.Node("hostA"), c.Node("hostB")
 	lkStartBroker(t, aNode, lkConfig())
@@ -374,6 +375,7 @@ func TestBrokerOffline(t *testing.T) {
 // Broker's card and a topic it declared after the switch, through their shared
 // peer, while the offline Broker keeps its link.
 func TestBrokerOfflineDirectory(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(3))
 	aNode, bNode, cNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
 	const reconcile = "directory:\n  reconcile_interval: 1s"

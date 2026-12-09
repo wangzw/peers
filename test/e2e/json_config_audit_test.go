@@ -179,6 +179,7 @@ func jcaRequireNames(t *testing.T, what string, got, want []string) {
 // commands and peers-broker audit: REQ-broker-config-145, REQ-broker-config-146
 // and REQ-broker-config-147.
 func TestJSONOutputConfigAndAudit(t *testing.T) {
+	t.Parallel()
 	t.Run("ConfigListAndGet", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "json-config-list"})
 		listen := host.FreeAddr(t)

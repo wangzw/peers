@@ -57,6 +57,7 @@ func vlPeer(t *testing.T, n *harness.Node) (*localpb.BrokerInfo, string) {
 // report why and keep the pair, and the link recovers when the acceptor
 // returns at the default version.
 func TestLinkVersionMismatchAndRecovery(t *testing.T) {
+	t.Parallel()
 	a := harness.NewLocalHost(t, harness.LocalOptions{Name: "a"})
 	b := harness.NewLocalHost(t, harness.LocalOptions{Name: "b"})
 	addrB := b.FreeAddr(t)
@@ -154,6 +155,7 @@ func TestLinkVersionMismatchAndRecovery(t *testing.T) {
 // link protocol version behind fails as version incompatible and never reports
 // a paired Broker.
 func TestPairingVersionMismatch(t *testing.T) {
+	t.Parallel()
 	if linkpb.ProtocolVersion < 2 {
 		t.Skipf("link protocol version %d has no earlier version to inject", linkpb.ProtocolVersion)
 	}

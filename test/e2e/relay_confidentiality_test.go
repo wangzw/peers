@@ -478,6 +478,7 @@ func envelopeBody(content string) (string, bool) {
 // frame whose body differs from every body the dialer sent, so REQ-relay-002's
 // content check can fail when an altered message is delivered.
 func TestAlteredDeliveriesReported(t *testing.T) {
+	t.Parallel()
 	sent := map[string]bool{"alter-000-sent": true}
 	frames := []fakesession.Frame{
 		{Content: "<cross-session-message from=\"hostB\">\nalter-000-sent\n</cross-session-message>"},

@@ -43,6 +43,7 @@ const (
 // address changes without a restart re-signs its card and peers two hops away
 // see the new address.
 func TestCardFollowsAddressChange(t *testing.T) {
+	t.Parallel()
 	c, _, _, _ := dadCluster(t)
 	cNode := c.Node("hostC")
 
@@ -73,6 +74,7 @@ func TestCardFollowsAddressChange(t *testing.T) {
 // including extras and their order, reaches the dialer and a Broker two hops
 // away whenever it changes.
 func TestCardShowsConfiguredAddresses(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(4))
 	aNode, bNode, cNode, dNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC"), c.Node("hostD")
 
@@ -150,6 +152,7 @@ func TestCardShowsConfiguredAddresses(t *testing.T) {
 // TestNoDialToCardAddress checks that holding another Broker's card never
 // makes a Broker dial its advertised address.
 func TestNoDialToCardAddress(t *testing.T) {
+	t.Parallel()
 	c, _, _, _ := dadCluster(t)
 	cNode := c.Node("hostC")
 

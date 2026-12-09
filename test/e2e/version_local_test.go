@@ -140,6 +140,7 @@ func versionLocalSetup(t *testing.T) (*harness.Node, harness.BrokerStart, *harne
 // another local protocol version fails list_agents with version_mismatch while
 // the Broker keeps running with its registered agents.
 func TestLocalVersionMismatchReq016(t *testing.T) {
+	t.Parallel()
 	n, st, a, b := versionLocalSetup(t)
 
 	for i := 0; i < 3; i++ {
@@ -192,6 +193,7 @@ func TestLocalVersionMismatchReq016(t *testing.T) {
 // Broker stops the session reports no Broker and starts none, and recovers
 // without reconnecting its MCP server when a compatible Broker starts.
 func TestLocalVersionMismatchRecoveryReq016(t *testing.T) {
+	t.Parallel()
 	n, st, a, b := versionLocalSetup(t)
 
 	a.End(t)

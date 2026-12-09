@@ -62,6 +62,7 @@ const (
 // an unreachable peer, no later delivery after a failed send, an unknown result
 // after a lost reply, the reply-loss duplicate and the size limit.
 func TestRemoteSendFaults(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoNAT)
 	aNode, bNode := c.Node("hostA"), c.Node("hostB")
 	srStartBroker(t, aNode, srConfig())
@@ -401,6 +402,7 @@ func TestRemoteSendFaults(t *testing.T) {
 // session does not stop another host paired with the same target from reaching
 // it.
 func TestRemoteSendInboundQuota(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(3))
 	aNode, bNode, cNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
 	srStartBroker(t, aNode, srConfig())

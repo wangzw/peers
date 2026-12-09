@@ -53,6 +53,7 @@ const (
 // default topic discover each other, exchange a message and reply using the
 // received signature.
 func TestM1SameHostRoundTrip(t *testing.T) {
+	t.Parallel()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "m1"})
 	slStartBroker(t, host, slConfig(host.FreeAddr(t)))
 	workspace := slWorkspace(t)
@@ -113,6 +114,7 @@ func TestM1SameHostRoundTrip(t *testing.T) {
 // inbox, the frame shape, a forged envelope and equivalence with the remote
 // path.
 func TestLocalSend(t *testing.T) {
+	t.Parallel()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "local-send"})
 	slStartBroker(t, host, slConfig(host.FreeAddr(t)))
 	workspace := slWorkspace(t)

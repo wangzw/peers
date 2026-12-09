@@ -30,6 +30,7 @@ const (
 // status change, conversation clear, MCP restart, session end and Broker
 // restart.
 func TestLocalSessionChanges(t *testing.T) {
+	t.Parallel()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "lifecycle"})
 	listen := host.FreeAddr(t)
 	brokerConfig := harness.ConfigYAML("broker:\n  listen: " + yamlString(listen))

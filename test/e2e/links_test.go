@@ -42,6 +42,7 @@ const lkTopic = "t"
 // dialing, restart recovery, address-list changes, unpairing and the Broker
 // states list_brokers reports.
 func TestLinks(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoNAT)
 	aNode, bNode := c.Node("hostA"), c.Node("hostB")
 	lkStartBroker(t, aNode, lkConfig())
@@ -334,6 +335,7 @@ func TestLinks(t *testing.T) {
 // TestLinksRestartWithTwoPeers restarts a Broker that is the dialer for one
 // peer and the acceptor for another; both links must come back.
 func TestLinksRestartWithTwoPeers(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(3))
 	xNode, yNode, zNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
 	for _, node := range []*harness.Node{xNode, yNode, zNode} {
@@ -384,6 +386,7 @@ const lkFloodPerSource = lkUnauthPerSource
 // TestLinksSourceFlood covers a link rebuild and a one-time-key pairing while
 // the acceptor's listener is over its global unauthenticated connection limit.
 func TestLinksSourceFlood(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(3))
 	aNode, bNode, cNode := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
 	lkStartBroker(t, aNode, lkConfig())
@@ -631,6 +634,7 @@ func lkLowerHex(s string) bool {
 // a dialer whose peer's address now leads to another host presents no
 // certificate there, and reconnects once the address leads to the peer again.
 func TestREQBrokerPairing053_RedialPresentsNoCertificateToAnotherHost(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoFlat(3))
 	aNode, bNode := c.Node("hostA"), c.Node("hostB")
 	const advertisedHost = "puba.example"

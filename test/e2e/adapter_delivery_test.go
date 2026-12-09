@@ -28,6 +28,7 @@ const (
 // reports on one Broker: the delivery itself, an uncertain outcome, acceptance
 // before success, an invisible target and a refused delivery.
 func TestAdapterDelivery(t *testing.T) {
+	t.Parallel()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "adapter-delivery"})
 	adStartBroker(t, host, adConfig("broker:\n  listen: "+yamlString(host.FreeAddr(t))))
 

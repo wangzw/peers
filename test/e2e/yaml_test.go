@@ -21,6 +21,7 @@ func yamlString(s string) string {
 // only of digits, or shaped like a number, does not make the Broker refuse the
 // configuration.
 func TestYAMLString(t *testing.T) {
+	t.Parallel()
 	for _, value := range []string{"123456789012", "123e45678901"} {
 		var parsed map[string]any
 		doc := "alias: " + yamlString(value) + "\n"

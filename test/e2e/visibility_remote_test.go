@@ -79,6 +79,7 @@ func vrRevives(b *harness.Session, bName, topic string, extra []vrRevive) []vrRe
 // with refs, receiver-side signatures, replies by signature, cleaned and long
 // names, session removal and the topic intersection that decides visibility.
 func TestRemoteVisibility(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoNAT)
 	aNode, bNode := c.Node("hostA"), c.Node("hostB")
 	vrStartBroker(t, aNode, vrConfig())

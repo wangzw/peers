@@ -208,6 +208,7 @@ func TestLinkGraceRedial(t *testing.T) {
 // dialer that keeps its doubling backoff inside the grace period or redials
 // faster than link.reconnect_min must fail.
 func TestLinkGraceRedialWaitBound(t *testing.T) {
+	t.Parallel()
 	cutAt := time.Now()
 	growth := lgrGrowthWaits()
 	constantGrace := func() []time.Duration {
@@ -272,6 +273,7 @@ func lgrAttemptsAt(base time.Time, offsets []time.Duration) []harness.DialConn {
 // cancelled must pass, two dialers drawing different offsets must pass, and two
 // dialers sharing every offset must fail.
 func TestLinkGraceRedialNotInStep(t *testing.T) {
+	t.Parallel()
 	base := time.Now()
 	// The attempts a gate run measured when independent offsets cancelled:
 	// every pair of absolute times was within 100 ms, but single waits differed

@@ -23,6 +23,7 @@ const registrationStallSetupBound = harness.EventTimeout
 // list_agents call ends at the handler's own bound with the product's retryable
 // error.
 func TestRegistrationListAgentsAbandonsAStalledCall(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	defer close(release)
 	srv := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{
@@ -72,6 +73,7 @@ func TestRegistrationListAgentsAbandonsAStalledCall(t *testing.T) {
 // than the update hint's timeout still succeeds inside WaitRegistered's poll
 // bound.
 func TestWaitRegisteredToleratesASlowUpdateCheck(t *testing.T) {
+	t.Parallel()
 	const (
 		// updateCheckDelay sits just below the product's three-second update hint
 		// timeout; adding handlerDelay's one second pushes the whole call past it.
@@ -102,6 +104,7 @@ func TestWaitRegisteredToleratesASlowUpdateCheck(t *testing.T) {
 // TestWaitRegisteredRetriesAStalledCall checks that one stalled list_agents
 // call is retried instead of failing the wait.
 func TestWaitRegisteredRetriesAStalledCall(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	srv := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{
 		ListAgents: func(ctx context.Context, _ *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
@@ -125,6 +128,7 @@ func TestWaitRegisteredRetriesAStalledCall(t *testing.T) {
 // observes the not_registered result the adapter derives from the session's own
 // record.
 func TestRegistrationRejectedRetriesAStalledCall(t *testing.T) {
+	t.Parallel()
 	const detail = `the session name contains "@"`
 	srv := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {

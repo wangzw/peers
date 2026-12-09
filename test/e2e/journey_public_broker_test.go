@@ -135,6 +135,7 @@ func journeyWaitPeer(t *testing.T, session *harness.Session, alias, role string,
 // and messaging it, plus a pairing refused because the Broker contradicts a
 // held card, and an acceptor that does not listen.
 func TestJourneyConnectPublicBroker(t *testing.T) {
+	t.Parallel()
 	t.Run("main", func(t *testing.T) {
 		c := harness.Up(t, harness.TopoFlat(3))
 		hostA, hostB, hostC := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")

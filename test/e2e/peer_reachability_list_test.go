@@ -183,6 +183,7 @@ func prFirstDetailText(detail string) string {
 // the dialer restarts and the peer refuses the link, and checks that the status
 // detail states the reason and that the two listings agree.
 func TestPeerReachabilityListed(t *testing.T) {
+	t.Parallel()
 	c := harness.Up(t, harness.TopoNAT)
 	aNode, bNode := c.Node("hostA"), c.Node("hostB")
 	srStartBroker(t, aNode, rsConfig())
