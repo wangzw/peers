@@ -53,11 +53,11 @@ sudo /usr/local/bin/peers-broker install
 
 ## 卸载服务
 
-用同一个账户运行 `peers-broker remove`，可以卸载用户级服务。卸载系统级服务用 `sudo /usr/local/bin/peers-broker remove`。命令停止 Broker 并只删除服务定义；二进制与 MCP 注册都会保留。没有安装过服务时，命令照常成功，并报告未安装，所以可以放心重复执行。root 以外的账户，用户级没有服务而系统级有服务时，命令以退出码 1 结束，并提示改用 `sudo peers-broker remove`；细节见[命令行]({{< relref "/docs/reference/cli" >}}#peers-service-remove)。要卸载整个安装，运行 [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall)，系统级安装加 `sudo`。
+用同一个账户运行 `peers-broker remove`，可以卸载用户级服务。卸载系统级服务用 `sudo /usr/local/bin/peers-broker remove`。命令停止 Broker 并只删除服务定义；二进制与 MCP 注册都会保留。没有安装过服务时，命令照常成功，并报告未安装，所以可以放心重复执行。root 以外的账户，用户级没有服务而系统级有服务时，命令以退出码 1 结束，并提示改用 `sudo peers-broker remove`；细节见[命令行]({{< relref "/docs/reference/cli-broker" >}}#peers-broker-remove)。要卸载整个安装，运行 [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall)，系统级安装加 `sudo`。
 
 ## 启停服务
 
-用 `peers-broker stop` 与 `peers-broker start` 停止和启动服务，用 `peers-broker restart` 重启；系统级服务用 `sudo` 运行。退出码见[命令行]({{< relref "/docs/reference/cli" >}}#peers-service-start-stop-and-restart)。
+用 `peers-broker stop` 与 `peers-broker start` 停止和启动服务，用 `peers-broker restart` 重启；系统级服务用 `sudo` 运行。退出码见[命令行]({{< relref "/docs/reference/cli-broker" >}}#peers-broker-start-stop-and-restart)。
 
 ## 检查服务
 
