@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"log/slog"
 	"path/filepath"
 	"strings"
 
@@ -18,7 +19,15 @@ var codexSpec = agentTypeSpec{
 	sessionScope:       sessionPerIdentity,
 	instructions:       instructionsForCodex,
 	identityFromCall:   codexIdentityFromCall,
+	newWriter:          codexWriter,
 	noCallIdentityText: "Codex sent no thread id with this tool call, so this session cannot register",
+}
+
+// codexWriter returns the writer that queues deliveries into the registered
+// Codex thread. A nil warnings shares the process's warning state, so an
+// unusable control socket is reported once per MCP server process.
+func codexWriter(env typeEnv, id identity, log *slog.Logger) deliveryWriter {
+	return newCodexQueueWriter(env, id, log, nil)
 }
 
 // codexIdentityFromCall reads the Codex thread id from a tool call's _meta. A
