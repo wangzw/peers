@@ -145,8 +145,8 @@ var fixtures = []fixtureSpec{
 		brokerDaemonMarkerEdit,
 		{
 			path:        "internal/service/postupdate.go",
-			original:    "\t}\n\treturn nil\n}\n\n// rewriteRelayAllowed",
-			replacement: "\t}\n\treturn fmt.Errorf(\"" + FailRewriteError + "\")\n}\n\n// rewriteRelayAllowed",
+			original:    "\t}\n\treturn nil\n}\n\n// rewriteRelayStartCommand",
+			replacement: "\t}\n\treturn fmt.Errorf(\"" + FailRewriteError + "\")\n}\n\n// rewriteRelayStartCommand",
 		},
 	}},
 	{name: RelayNextRelease, pkg: "./cmd/peers", version: NewVersion, edits: []sourceEdit{brokerDaemonMarkerEdit, relayMarkerEdit}},
