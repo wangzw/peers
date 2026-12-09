@@ -95,7 +95,7 @@ The relay service keeps its own files, with no path shared with the Broker servi
 | Lock file | `<runtime dir>/relay.lock` | `/run/peers-relay/relay.lock` on Linux, `/var/lib/peers-relay/run/relay.lock` on macOS | The account that runs the user-level relay, and the relay account at the system level; `0600`. |
 | Status record file | `<runtime dir>/relay-status.json` | `/run/peers-relay/relay-status.json` on Linux, `/var/lib/peers-relay/run/relay-status.json` on macOS | The account that runs the user-level relay, and the relay account at the system level; `0600`. |
 | Relay account record | - | `/var/lib/peers/relay-account` | root; `0600`. |
-| Run log (macOS) | `~/Library/Logs/peers/relay.log` | `/var/log/peers-relay/relay.log` | The account that runs the user-level relay, and the relay account at the system level; `0600`, in `/var/log/peers-relay/` (relay account, `0700`). |
+| Run log (macOS) | `~/Library/Logs/peers/relay.log`, with `relay.log.1` through `relay.log.3` beside it and each file at most 10 MiB | `/var/log/peers-relay/relay.log`, with `relay.log.1` through `relay.log.3` beside it and each file at most 10 MiB | The account that runs the user-level relay, and the relay account at the system level; `0600`, in `/var/log/peers-relay/` (relay account, `0700`); the rotated files keep the run log's mode and owner. |
 
 `<runtime dir>` is the account's runtime directory as the Broker resolves it: `/tmp/peers-<uid>` or the fallback directory described above. Installing the relay service creates only the relay group, and the admin group gets no access to the relay's files. The data directory is the service's own: it holds the certificate and key the relay generates in `self_signed` mode and the secret from which it computes dialer tags; `peers uninstall --purge` removes it with its data; a directory that `relay.data_dir` names outside the paths the purge removes is kept, and the purge names it. Removing `dialer-tag.key` makes the relay compute different dialer tags, so a target Broker sees every dialer as a new one until it learns the new tags.
 
@@ -217,9 +217,9 @@ A user installation writes into its own directories the same way, without walkin
 The Broker writes its run log to standard error and the audit log to the audit file above.
 
 - A Linux service logs to the systemd journal: `journalctl --user -u peers.service` for the user service, or `journalctl -u peers.service` for the system service.
-- The macOS user service writes to `~/Library/Logs/peers/broker.log`; the system daemon writes to `/var/log/peers/broker.log`.
+- The macOS user service writes to `~/Library/Logs/peers/broker.log` and the system daemon to `/var/log/peers/broker.log`; each rotates at 10 MiB to `broker.log.1` through `broker.log.3`, and the rotated files keep the run log's mode and owner.
 - A Broker started in a terminal writes its run log to that terminal.
-- The relay service logs the same way: `journalctl --user -u peers-relay.service` for the user service, or `journalctl -u peers-relay.service` for the system service on Linux; `~/Library/Logs/peers/relay.log` for the macOS user service, or `/var/log/peers-relay/relay.log` for the system daemon.
+- The relay service logs the same way: `journalctl --user -u peers-relay.service` for the user service, or `journalctl -u peers-relay.service` for the system service on Linux; `~/Library/Logs/peers/relay.log` for the macOS user service, or `/var/log/peers-relay/relay.log` for the system daemon, each rotating at 10 MiB to `relay.log.1` through `relay.log.3` with the run log's mode and owner.
 
 ## Permissions
 

@@ -95,7 +95,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | 锁文件 | `<runtime dir>/relay.lock` | Linux 上为 `/run/peers-relay/relay.lock`，macOS 上为 `/var/lib/peers-relay/run/relay.lock` | 用户级为运行中继的账户，系统级为中继账户；`0600`。 |
 | 状态记录文件 | `<runtime dir>/relay-status.json` | Linux 上为 `/run/peers-relay/relay-status.json`，macOS 上为 `/var/lib/peers-relay/run/relay-status.json` | 用户级为运行中继的账户，系统级为中继账户；`0600`。 |
 | 中继账户记录 | - | `/var/lib/peers/relay-account` | root；`0600`。 |
-| 运行日志（macOS） | `~/Library/Logs/peers/relay.log` | `/var/log/peers-relay/relay.log` | 用户级为运行中继的账户，系统级为中继账户；`0600`，位于 `/var/log/peers-relay/`（中继账户，`0700`）。 |
+| 运行日志（macOS） | `~/Library/Logs/peers/relay.log`，同目录另有 `relay.log.1` 到 `relay.log.3`，每个文件最多 10 MiB | `/var/log/peers-relay/relay.log`，同目录另有 `relay.log.1` 到 `relay.log.3`，每个文件最多 10 MiB | 用户级为运行中继的账户，系统级为中继账户；`0600`，位于 `/var/log/peers-relay/`（中继账户，`0700`）；轮换出的文件保持运行日志的权限和属主。 |
 
 `<runtime dir>` 是 Broker 为账户解析出的运行时目录：`/tmp/peers-<uid>`，或上文的后备目录。安装中继服务只创建中继组，管理组不能访问中继的文件。数据目录属于这个服务自己：它存放中继在 `self_signed` 模式下生成的证书与私钥，以及中继计算拨号方标签所用的密钥；`peers uninstall --purge` 会连同数据一起删除它；`relay.data_dir` 指定在 purge 删除路径之外的数据目录会保留，命令会说明。删除 `dialer-tag.key` 后中继会算出不同的拨号方标签，目标 Broker 会把每个拨号方都当成新的，直到它获知新的标签。
 
@@ -217,9 +217,9 @@ install.sh: warning: could not write the man pages <page>, <page> into <dir>; co
 Broker 把运行日志写到标准错误，把审计日志写到上面的审计文件。
 
 - Linux 服务把日志写入 systemd journal：用户级服务用 `journalctl --user -u peers.service`，系统级服务用 `journalctl -u peers.service`。
-- macOS 用户级服务写入 `~/Library/Logs/peers/broker.log`；系统级守护进程写入 `/var/log/peers/broker.log`。
+- macOS 用户级服务写入 `~/Library/Logs/peers/broker.log`，系统级守护进程写入 `/var/log/peers/broker.log`；每个文件到 10 MiB 轮换为 `broker.log.1` 到 `broker.log.3`，轮换出的文件保持运行日志的权限和属主。
 - 在终端里启动的 Broker，运行日志写进那个终端。
-- 中继服务同样如此：Linux 上用户级服务用 `journalctl --user -u peers-relay.service`，系统级服务用 `journalctl -u peers-relay.service`；macOS 上用户级服务写入 `~/Library/Logs/peers/relay.log`，系统级守护进程写入 `/var/log/peers-relay/relay.log`。
+- 中继服务同样如此：Linux 上用户级服务用 `journalctl --user -u peers-relay.service`，系统级服务用 `journalctl -u peers-relay.service`；macOS 上用户级服务写入 `~/Library/Logs/peers/relay.log`，系统级守护进程写入 `/var/log/peers-relay/relay.log`，每个文件到 10 MiB 轮换为 `relay.log.1` 到 `relay.log.3`，轮换出的文件保持运行日志的权限和属主。
 
 ## 权限
 
