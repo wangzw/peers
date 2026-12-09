@@ -79,7 +79,7 @@ peers service install --relay
 
 ```
 The relay service was not started: /home/alice/.peers/relay.yaml does not set relay.address.
-Set relay.address there to the host:port Brokers use to reach this relay, then run peers service start --relay.
+Set relay.address there to the host:port Brokers use to reach this relay, then run peers-relay start.
 ```
 
 在配置文件里设置 `relay.address`，再启动服务。启动、停止、重启和移除中继服务分别用 `peers service start --relay`、`peers service stop --relay`、`peers service restart --relay` 与 `peers service remove --relay`：
@@ -88,7 +88,7 @@ Set relay.address there to the host:port Brokers use to reach this relay, then r
 peers service start --relay
 ```
 
-系统级中继服务加 `sudo`。`peers service remove --relay` 停止中继，只删除它的服务定义；配置文件、用户文件和数据目录都会保留。以 root 在前台运行系统级中继会被拒绝，并输出 `a system-level relay runs as account peers-relay; start the service with sudo peers service start --relay, or run it in the foreground with sudo -u peers-relay peers service run --relay`。
+系统级中继服务加 `sudo`。`peers service remove --relay` 停止中继，只删除它的服务定义；配置文件、用户文件和数据目录都会保留。以 root 在前台运行系统级中继会被拒绝，并输出 `a system-level relay runs as account peers-relay; start the service with sudo peers-relay start, or run it in the foreground with sudo -u peers-relay peers-relay run`。
 
 运行 `peers service status --relay` 查看本级别的中继服务。这条命令读取服务管理器和中继的状态记录，不连接 Broker：
 

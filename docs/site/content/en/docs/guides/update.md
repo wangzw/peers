@@ -99,7 +99,7 @@ Relay service, <level> level
   started:      <RFC 3339 UTC>
 
 Warnings:
-  relay.address is not set in <relay configuration file>, so the relay serves nothing: set it to the host:port Brokers use to reach this relay, update the Brokers that use this relay to this release, then run [sudo ]peers service install --relay
+  relay.address is not set in <relay configuration file>, so the relay serves nothing: set it to the host:port Brokers use to reach this relay, update the Brokers that use this relay to this release, then run [sudo ]peers-relay install
   no longer used and ignored: relay.tls_cert_file, relay.tls_key_file; remove them from <relay configuration file>
 ```
 
@@ -107,7 +107,7 @@ To make the relay serve version 2, follow [Upgrade a relay from protocol version
 
 An installed relay definition that starts another binary is refused before anything is downloaded, with `the <level>-level relay service starts <path>, not <binary>; run <path> update`.
 
-The relay service's line in the output is `Restarted the <level>-level relay service; it runs peers <latest>.` when it was running, or `The <level>-level relay service is not running and was not started; it runs peers <latest> when next started.` when it was stopped. When the installed version is already the latest and a running relay service reports an older version, the command adds `The <level>-level relay service runs peers <old>; restart it with [sudo ]peers service restart --relay.`
+The relay service's line in the output is `Restarted the <level>-level relay service; it runs peers <latest>.` when it was running, or `The <level>-level relay service is not running and was not started; it runs peers <latest> when next started.` when it was stopped. When the installed version is already the latest and a running relay service reports an older version, the command adds `The <level>-level relay service runs peers <old>; restart it with [sudo ]peers-relay restart.`
 
 ### Update with no Broker service
 
