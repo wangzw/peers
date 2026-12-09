@@ -194,7 +194,7 @@ func checkRelayAccountTools(opts Options, user, group string) error {
 	for _, tool := range []string{"groupadd", "useradd"} {
 		if _, err := opts.LookPath(tool); err != nil {
 			return fmt.Errorf(
-				"cannot create the relay account: groupadd and useradd were not found; create the group %s and the account %s with %s as its primary group and a user id other than 0, then run sudo peers service install --relay again",
+				"cannot create the relay account: groupadd and useradd were not found; create the group %s and the account %s with %s as its primary group and a user id other than 0, then run sudo peers-relay install again",
 				group, user, group)
 		}
 	}

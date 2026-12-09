@@ -1,5 +1,7 @@
 package service
 
+import "github.com/wangzw/peers/internal/progname"
+
 // Kind selects the service a command acts on.
 type Kind int
 
@@ -17,6 +19,14 @@ func (k Kind) String() string {
 		return "relay"
 	}
 	return "Broker"
+}
+
+// Program returns the program name that serves k.
+func (k Kind) Program() string {
+	if k == KindRelay {
+		return progname.Relay
+	}
+	return progname.Broker
 }
 
 const (
