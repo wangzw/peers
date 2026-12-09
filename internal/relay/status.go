@@ -96,7 +96,7 @@ type SavedUsage struct {
 	Users map[string]UserUsage
 }
 
-// UsageListing is where `peers relay user list` reads each relay user's usage
+// UsageListing is where `peers-relay user list` reads each relay user's usage
 // from and the values it shows.
 type UsageListing struct {
 	// Running reports that a live relay wrote the status record the counters
@@ -438,7 +438,7 @@ func ReadUsage(level Level, path string) (SavedUsage, error) {
 	return saved, nil
 }
 
-// UsageForListing decides where `peers relay user list` reads each relay
+// UsageForListing decides where `peers-relay user list` reads each relay
 // user's usage from: the status record of a live relay, or the usage file when
 // no relay runs. A record that exists but cannot be read sets Unavailable and
 // the command does not fall back to the usage file, since whether the relay

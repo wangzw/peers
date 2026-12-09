@@ -1728,9 +1728,9 @@ func TestRelayOpenErrors(t *testing.T) {
 			args: []string{"user", "add", "alice"},
 			lvl:  relay.LevelSystem,
 			err: errors.New("cannot change /etc/peers/relay-users.yaml: the file is a symbolic link to " +
-				"/etc/peers/real.yaml; peers relay replaces only a regular file"),
+				"/etc/peers/real.yaml; peers-relay replaces only a regular file"),
 			want: "peers-relay user add: cannot change /etc/peers/relay-users.yaml: the file is a symbolic link to " +
-				"/etc/peers/real.yaml; peers relay replaces only a regular file\n",
+				"/etc/peers/real.yaml; peers-relay replaces only a regular file\n",
 		},
 	}
 	for _, tc := range tests {
@@ -2930,7 +2930,7 @@ func TestRelayWireSymbolicLink(t *testing.T) {
 		t.Fatalf("run(relay user add) = %d, want %d (stderr %q)", code, exitFailure, stderr.String())
 	}
 	want := "peers-relay user add: cannot change " + link + ": the file is a symbolic link to " + target +
-		"; peers relay replaces only a regular file\n"
+		"; peers-relay replaces only a regular file\n"
 	if got := stderr.String(); got != want {
 		t.Errorf("stderr = %q, want %q", got, want)
 	}
