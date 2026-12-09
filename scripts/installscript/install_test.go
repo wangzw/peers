@@ -26,6 +26,32 @@ const installScriptPath = "../install.sh"
 // directory and still run every standard tool.
 var systemPath = strings.Join([]string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}, string(os.PathListSeparator))
 
+// completionPrograms are the program names the install writes completions for.
+var completionPrograms = []string{"peers", "peers-broker", "peers-relay"}
+
+// completionName returns the file name of a program's completion for a shell.
+func completionName(program, shell string) string {
+	switch shell {
+	case "fish":
+		return program + ".fish"
+	case "zsh":
+		return "_" + program
+	}
+	return program
+}
+
+// completionShareDir returns the share directory a system install writes a
+// shell's completions into, relative to the share root.
+func completionShareDir(shell string) string {
+	switch shell {
+	case "fish":
+		return "fish/vendor_completions.d"
+	case "zsh":
+		return "zsh/site-functions"
+	}
+	return "bash-completion/completions"
+}
+
 // fixture is one extracted archive plus the fake command directory and the
 // environment the script runs with.
 type fixture struct {
@@ -384,6 +410,13 @@ func (f *fixture) installedBinary(t *testing.T, dir string) string {
 	return filepath.Join(resolved, "peers")
 }
 
+// installedBrokerBinary returns the peers-broker link beside the installed
+// binary for a prefix directory that exists.
+func (f *fixture) installedBrokerBinary(t *testing.T, dir string) string {
+	t.Helper()
+	return filepath.Join(filepath.Dir(f.installedBinary(t, dir)), "peers-broker")
+}
+
 // resolvedArchive returns the archive root after the same symlink resolution
 // the script applies to its own directory.
 func (f *fixture) resolvedArchive(t *testing.T) string {
@@ -418,11 +451,12 @@ func TestInstallScriptHelpAndUsageErrors(t *testing.T) {
 		for _, want := range []string{
 			"--system", "--user", "--prefix <dir>", "--no-service", "--no-mcp",
 			"--admin-group <name>", "--join-admin-group", "--no-admin-group",
-			"peers uninstall",
+			"peers-broker install", "peers uninstall",
 		} {
 			mustContain(t, "help output", stdout, want)
 		}
 		mustNotContain(t, "help output", stdout, "via-sudo")
+		mustNotContain(t, "help output", stdout, "peers service")
 	})
 
 	t.Run("admin group without value", func(t *testing.T) {
@@ -494,19 +528,19 @@ func TestInstallScriptUserInstall(t *testing.T) {
 	}
 
 	agent := readLines(t, f.agentLog)
-	if got := countLines(agent, "service install"); got != 1 {
-		t.Errorf("service install calls = %d, want 1; calls: %q", got, agent)
+	if got := countLines(agent, "peers-broker install"); got != 1 {
+		t.Errorf("peers-broker install calls = %d, want 1; calls: %q", got, agent)
 	}
-	if got := countLines(agent, "--version"); got != 1 {
+	if got := countLines(agent, "peers --version"); got != 1 {
 		t.Errorf("--version calls = %d, want 1; calls: %q", got, agent)
 	}
-	if got := countLines(agent, "status"); got != 0 {
-		t.Errorf("status calls = %d, want 0; the service summary reports the state; calls: %q", got, agent)
+	if got := linesContaining(strings.Join(agent, "\n"), " status"); len(got) != 0 {
+		t.Errorf("status calls = %d, want 0; the service summary reports the state; calls: %q", len(got), agent)
 	}
 	// The completions run after the service, so a failure there cannot undo an
 	// installed service.
-	if serviceAt, bashAt := indexOf(agent, "service install"), indexOf(agent, "completion bash"); serviceAt < 0 || bashAt < 0 || bashAt < serviceAt {
-		t.Errorf("completion calls do not follow service install: %q", agent)
+	if serviceAt, bashAt := indexOf(agent, "peers-broker install"), indexOf(agent, "peers completion bash"); serviceAt < 0 || bashAt < 0 || bashAt < serviceAt {
+		t.Errorf("completion calls do not follow peers-broker install: %q", agent)
 	}
 
 	claude := readLines(t, f.claudeLog)
@@ -522,8 +556,8 @@ func TestInstallScriptUserInstall(t *testing.T) {
 	mustContain(t, "stdout", stdout, "Restart any Claude Code session that is already running so it loads the peer MCP server")
 	mustContain(t, "stdout", stdout, binary[:strings.LastIndex(binary, "/")]+" is not on PATH")
 
-	// The binary, version, service state and status belong to service install;
-	// the script must not repeat them.
+	// The binary, version, service state and status belong to peers-broker
+	// install; the script must not repeat them.
 	mustNotContain(t, "stdout", stdout, "  version:")
 	mustNotContain(t, "stdout", stdout, "  service:")
 	mustNotContain(t, "stdout", stdout, "  status:")
@@ -570,7 +604,7 @@ func TestInstallScriptCreatesProgramLinks(t *testing.T) {
 		checkLinks(t, f.pathUnderHome(t, ".local", "bin"))
 		states := readLines(t, f.linksLog)
 		if len(states) != 1 || states[0] != "present" {
-			t.Errorf("the links seen by the service install = %q, want [present]", states)
+			t.Errorf("the links seen by peers-broker install = %q, want [present]", states)
 		}
 	})
 
@@ -584,7 +618,7 @@ func TestInstallScriptCreatesProgramLinks(t *testing.T) {
 		checkLinks(t, prefix)
 		states := readLines(t, f.linksLog)
 		if len(states) != 1 || states[0] != "present" {
-			t.Errorf("the links seen by the service install = %q, want [present]", states)
+			t.Errorf("the links seen by peers-broker install = %q, want [present]", states)
 		}
 	})
 
@@ -794,6 +828,36 @@ func TestInstallScriptReadsDefinitionNamingBrokerLink(t *testing.T) {
 	})
 }
 
+// TestInstallScriptCompletionFailureIsolatesOneProgram checks that a failing
+// completion costs only its own warning: the other programs' files are
+// written, the install exits 0 and the warning names the program.
+func TestInstallScriptCompletionFailureIsolatesOneProgram(t *testing.T) {
+	f := newFixture(t)
+	_, stderr, code := f.run(map[string]string{
+		"FAKE_COMPLETION_FAIL_PROGRAM": "peers-broker",
+		"FAKE_COMPLETION_FAIL_SHELL":   "bash",
+	}, "--no-service", "--no-mcp")
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+	}
+	bashDir := f.pathUnderHome(t, ".local", "share", "bash-completion", "completions")
+	for _, program := range []string{"peers", "peers-relay"} {
+		path := filepath.Join(bashDir, completionName(program, "bash"))
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the %s bash completion is missing: %v", program, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(bashDir, "peers-broker")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the failed peers-broker completion left a file: %v", err)
+	}
+	if warnings := linesContaining(stderr, "could not write the bash completion for peers-broker"); len(warnings) != 1 {
+		t.Errorf("warnings for the peers-broker bash completion = %d, want 1\nstderr:\n%s", len(warnings), stderr)
+	}
+	if got := countLines(readLines(t, f.agentLog), "peers-broker completion fish"); got != 1 {
+		t.Errorf("the peers-broker fish completion was not written although only its bash completion failed: %q", readLines(t, f.agentLog))
+	}
+}
+
 func TestInstallScriptUserCompletions(t *testing.T) {
 	f := newFixture(t)
 	stdout, stderr, code := f.run(nil, "--no-service", "--no-mcp")
@@ -801,35 +865,42 @@ func TestInstallScriptUserCompletions(t *testing.T) {
 		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 
-	bash := f.pathUnderHome(t, ".local", "share", "bash-completion", "completions", "peers")
-	fish := f.pathUnderHome(t, ".config", "fish", "completions", "peers.fish")
-	for _, path := range []string{bash, fish} {
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("the completion file %s is missing: %v", path, err)
+	for _, program := range completionPrograms {
+		bash := f.pathUnderHome(t, ".local", "share", "bash-completion", "completions", completionName(program, "bash"))
+		fish := f.pathUnderHome(t, ".config", "fish", "completions", completionName(program, "fish"))
+		for _, path := range []string{bash, fish} {
+			if _, err := os.Stat(path); err != nil {
+				t.Errorf("the completion file %s is missing: %v", path, err)
+			}
 		}
+		mustContain(t, program+" bash completion", readFile(t, bash), "# "+program+" completion")
+		mustContain(t, program+" fish completion", readFile(t, fish), "# "+program+" completion")
 	}
-	mustContain(t, "bash completion", readFile(t, bash), "# bash completion")
-	mustContain(t, "fish completion", readFile(t, fish), "# fish completion")
 
 	zsh := f.pathUnderHome(t, ".local", "share", "zsh", "site-functions", "_peers")
 	if _, err := os.Stat(zsh); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the user install wrote the zsh completion %s: %v", zsh, err)
 	}
 	mustContain(t, "stdout", stdout, "the zsh completion was not installed")
-	mustContain(t, "stdout", stdout, "completion zsh")
+	for _, program := range completionPrograms {
+		mustContain(t, "stdout", stdout, f.pathUnderHome(t, ".local", "bin", program)+" completion zsh > ~/.zfunc/_"+program)
+	}
 
 	if _, err := os.Stat(f.pathUnderHome(t, ".local", "share", "man")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the user install wrote man pages: %v", err)
 	}
 
 	agent := readLines(t, f.agentLog)
-	for _, want := range []string{"completion bash", "completion fish"} {
-		if got := countLines(agent, want); got != 1 {
-			t.Errorf("%q calls = %d, want 1; calls: %q", want, got, agent)
+	for _, program := range completionPrograms {
+		for _, shell := range []string{"bash", "fish"} {
+			want := program + " completion " + shell
+			if got := countLines(agent, want); got != 1 {
+				t.Errorf("%q calls = %d, want 1; calls: %q", want, got, agent)
+			}
 		}
-	}
-	if got := countLines(agent, "completion zsh"); got != 0 {
-		t.Errorf("completion zsh calls = %d, want none; calls: %q", got, agent)
+		if got := countLines(agent, program+" completion zsh"); got != 0 {
+			t.Errorf("%s completion zsh calls = %d, want none; calls: %q", program, got, agent)
+		}
 	}
 }
 
@@ -850,12 +921,15 @@ func TestInstallScriptSkipsFishWhenFishIsMissing(t *testing.T) {
 	if _, err := os.Stat(f.pathUnderHome(t, ".config")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the fish configuration directory was created although fish is missing")
 	}
-	if got := countLines(readLines(t, f.agentLog), "completion fish"); got != 0 {
-		t.Errorf("completion fish calls = %d, want none; calls: %q", got, readLines(t, f.agentLog))
-	}
-	bash := f.pathUnderHome(t, ".local", "share", "bash-completion", "completions", "peers")
-	if _, err := os.Stat(bash); err != nil {
-		t.Errorf("the bash completion is missing: %v", err)
+	agent := readLines(t, f.agentLog)
+	for _, program := range completionPrograms {
+		if got := countLines(agent, program+" completion fish"); got != 0 {
+			t.Errorf("%s completion fish calls = %d, want none; calls: %q", program, got, agent)
+		}
+		bash := f.pathUnderHome(t, ".local", "share", "bash-completion", "completions", completionName(program, "bash"))
+		if _, err := os.Stat(bash); err != nil {
+			t.Errorf("the %s bash completion is missing: %v", program, err)
+		}
 	}
 }
 
@@ -869,10 +943,16 @@ func TestInstallScriptSystemCompletionsAndManPages(t *testing.T) {
 		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 
+	for _, program := range completionPrograms {
+		for _, shell := range []string{"bash", "zsh", "fish"} {
+			path := f.systemShare(t, completionShareDir(shell), completionName(program, shell))
+			if _, err := os.Stat(path); err != nil {
+				t.Errorf("the installed %s %s completion is missing: %v", program, shell, err)
+			}
+			mustContain(t, program+" "+shell+" completion", readFile(t, path), "# "+program+" completion")
+		}
+	}
 	for _, path := range []string{
-		f.systemShare(t, "bash-completion", "completions", "peers"),
-		f.systemShare(t, "zsh", "site-functions", "_peers"),
-		f.systemShare(t, "fish", "vendor_completions.d", "peers.fish"),
 		f.systemShare(t, "man", "man1", "peers.1"),
 		f.systemShare(t, "man", "man1", "peers-update.1"),
 		f.systemShare(t, "man", "man8", "peers-broker.8"),
@@ -881,13 +961,15 @@ func TestInstallScriptSystemCompletionsAndManPages(t *testing.T) {
 			t.Errorf("the installed file %s is missing: %v", path, err)
 		}
 	}
-	mustContain(t, "zsh completion", readFile(t, f.systemShare(t, "zsh", "site-functions", "_peers")), "# zsh completion")
 	mustContain(t, "man page", readFile(t, f.systemShare(t, "man", "man1", "peers.1")), ".TH PEERS")
 
 	agent := readLines(t, f.agentLog)
-	for _, want := range []string{"completion bash", "completion zsh", "completion fish"} {
-		if got := countLines(agent, want); got != 1 {
-			t.Errorf("%q calls = %d, want 1; calls: %q", want, got, agent)
+	for _, program := range completionPrograms {
+		for _, shell := range []string{"bash", "zsh", "fish"} {
+			want := program + " completion " + shell
+			if got := countLines(agent, want); got != 1 {
+				t.Errorf("%q calls = %d, want 1; calls: %q", want, got, agent)
+			}
 		}
 	}
 	mustNotContain(t, "stdout", stdout, "the zsh completion was not installed")
@@ -907,20 +989,25 @@ func TestInstallScriptSystemSkipsFishWhenFishIsMissing(t *testing.T) {
 		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 
-	for _, path := range []string{
-		f.systemShare(t, "bash-completion", "completions", "peers"),
-		f.systemShare(t, "zsh", "site-functions", "_peers"),
-		f.systemShare(t, "man", "man1", "peers.1"),
-	} {
-		if _, err := os.Stat(path); err != nil {
-			t.Errorf("the installed file %s is missing: %v", path, err)
+	for _, program := range completionPrograms {
+		for _, shell := range []string{"bash", "zsh"} {
+			path := f.systemShare(t, completionShareDir(shell), completionName(program, shell))
+			if _, err := os.Stat(path); err != nil {
+				t.Errorf("the installed %s %s completion is missing: %v", program, shell, err)
+			}
 		}
+	}
+	if _, err := os.Stat(f.systemShare(t, "man", "man1", "peers.1")); err != nil {
+		t.Errorf("the installed man page is missing: %v", err)
 	}
 	if _, err := os.Stat(f.systemShare(t, "fish")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the fish configuration directory was created although fish is missing: %v", err)
 	}
-	if got := countLines(readLines(t, f.agentLog), "completion fish"); got != 0 {
-		t.Errorf("completion fish calls = %d, want none; calls: %q", got, readLines(t, f.agentLog))
+	agent := readLines(t, f.agentLog)
+	for _, program := range completionPrograms {
+		if got := countLines(agent, program+" completion fish"); got != 0 {
+			t.Errorf("%s completion fish calls = %d, want none; calls: %q", program, got, agent)
+		}
 	}
 }
 
@@ -934,8 +1021,8 @@ func TestInstallScriptWarnsAboutCompletionFailure(t *testing.T) {
 		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 	mustContain(t, "stderr", stderr, "warning: could not write the bash completion")
-	if got := countLines(readLines(t, f.agentLog), "service install"); got != 1 {
-		t.Errorf("service install calls = %d, want 1; the failure must not undo the install", got)
+	if got := countLines(readLines(t, f.agentLog), "peers-broker install"); got != 1 {
+		t.Errorf("peers-broker install calls = %d, want 1; the failure must not undo the install", got)
 	}
 	mustContain(t, "stdout", stdout, "MCP:")
 }
@@ -976,38 +1063,42 @@ func TestInstallScriptWarnsAboutManPageFailure(t *testing.T) {
 // The directory may be owned by another account, so a symlink there would
 // otherwise let that account truncate any file the install can write.
 func TestInstallScriptSystemCompletionReplacesSymlink(t *testing.T) {
-	f := newFixture(t)
-	zshDir := f.systemShare(t, "zsh", "site-functions")
-	if err := os.MkdirAll(zshDir, 0o755); err != nil {
-		t.Fatalf("creating %s: %v", zshDir, err)
-	}
-	victim := filepath.Join(f.base, "symlink-target")
-	const victimContent = "the install must not rewrite this file\n"
-	if err := os.WriteFile(victim, []byte(victimContent), 0o644); err != nil {
-		t.Fatalf("writing %s: %v", victim, err)
-	}
-	target := filepath.Join(zshDir, "_peers")
-	if err := os.Symlink(victim, target); err != nil {
-		t.Fatalf("creating the symlink %s: %v", target, err)
-	}
+	for _, program := range completionPrograms {
+		t.Run(program, func(t *testing.T) {
+			f := newFixture(t)
+			zshDir := f.systemShare(t, "zsh", "site-functions")
+			if err := os.MkdirAll(zshDir, 0o755); err != nil {
+				t.Fatalf("creating %s: %v", zshDir, err)
+			}
+			victim := filepath.Join(f.base, "symlink-target")
+			const victimContent = "the install must not rewrite this file\n"
+			if err := os.WriteFile(victim, []byte(victimContent), 0o644); err != nil {
+				t.Fatalf("writing %s: %v", victim, err)
+			}
+			target := filepath.Join(zshDir, completionName(program, "zsh"))
+			if err := os.Symlink(victim, target); err != nil {
+				t.Fatalf("creating the symlink %s: %v", target, err)
+			}
 
-	prefix := f.systemPrefix(t)
-	_, stderr, code := f.run(f.systemInstallEnv(""), systemInstallArgs(prefix, "--no-service")...)
-	if code != 0 {
-		t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
-	}
+			prefix := f.systemPrefix(t)
+			_, stderr, code := f.run(f.systemInstallEnv(""), systemInstallArgs(prefix, "--no-service")...)
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+			}
 
-	if got := readFile(t, victim); got != victimContent {
-		t.Errorf("the symlink target was rewritten: %q", got)
+			if got := readFile(t, victim); got != victimContent {
+				t.Errorf("the symlink target was rewritten: %q", got)
+			}
+			info, err := os.Lstat(target)
+			if err != nil {
+				t.Fatalf("reading %s: %v", target, err)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				t.Errorf("%s is still a symlink; the completion must replace the link itself", target)
+			}
+			mustContain(t, program+" zsh completion", readFile(t, target), "# "+program+" completion")
+		})
 	}
-	info, err := os.Lstat(target)
-	if err != nil {
-		t.Fatalf("reading %s: %v", target, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		t.Errorf("%s is still a symlink; the completion must replace the link itself", target)
-	}
-	mustContain(t, "zsh completion", readFile(t, target), "# zsh completion")
 }
 
 // TestInstallScriptSystemWritesInSudoUserDirectoryAsTheAccount checks that a
@@ -1033,7 +1124,9 @@ func TestInstallScriptSystemWritesInSudoUserDirectoryAsTheAccount(t *testing.T) 
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
-	mustContain(t, "zsh completion", readFile(t, filepath.Join(zshDir, "_peers")), "# zsh completion")
+	for _, program := range completionPrograms {
+		mustContain(t, program+" zsh completion", readFile(t, filepath.Join(zshDir, completionName(program, "zsh"))), "# "+program+" completion")
+	}
 
 	seen := map[string]bool{}
 	for _, line := range readLines(t, f.writeLog) {
@@ -1194,55 +1287,59 @@ func TestInstallScriptSystemDoesNotWriteThroughSwappedTemporaryFile(t *testing.T
 // install must carry the result of the first check into the write, write as
 // the account, and leave the root-owned directory untouched.
 func TestInstallScriptSystemDoesNotWriteThroughSwappedAncestor(t *testing.T) {
-	f := newFixture(t)
-	zshDir := f.systemShare(t, "zsh", "site-functions")
-	if err := os.MkdirAll(zshDir, 0o755); err != nil {
-		t.Fatalf("creating %s: %v", zshDir, err)
-	}
-	// The account owns the parent of the completion directory, which is what
-	// lets it replace the directory itself; the directory is reported as
-	// root-owned, as it is on the Homebrew layout.
-	zshParent := f.systemShare(t, "zsh")
-	rootDir := filepath.Join(f.base, "root-dir")
-	if err := os.MkdirAll(rootDir, 0o755); err != nil {
-		t.Fatalf("creating %s: %v", rootDir, err)
-	}
-	victim := filepath.Join(rootDir, "_peers")
-	const victimContent = "the install must not overwrite this root-owned file\n"
-	if err := os.WriteFile(victim, []byte(victimContent), 0o644); err != nil {
-		t.Fatalf("writing %s: %v", victim, err)
-	}
+	for _, program := range completionPrograms {
+		t.Run(program, func(t *testing.T) {
+			f := newFixture(t)
+			zshDir := f.systemShare(t, "zsh", "site-functions")
+			if err := os.MkdirAll(zshDir, 0o755); err != nil {
+				t.Fatalf("creating %s: %v", zshDir, err)
+			}
+			// The account owns the parent of the completion directory, which is what
+			// lets it replace the directory itself; the directory is reported as
+			// root-owned, as it is on the Homebrew layout.
+			zshParent := f.systemShare(t, "zsh")
+			rootDir := filepath.Join(f.base, "root-dir")
+			if err := os.MkdirAll(rootDir, 0o755); err != nil {
+				t.Fatalf("creating %s: %v", rootDir, err)
+			}
+			victim := filepath.Join(rootDir, completionName(program, "zsh"))
+			const victimContent = "the install must not overwrite this root-owned file\n"
+			if err := os.WriteFile(victim, []byte(victimContent), 0o644); err != nil {
+				t.Fatalf("writing %s: %v", victim, err)
+			}
 
-	prefix := f.systemPrefix(t)
-	env := f.systemInstallEnv("alice")
-	env["FAKE_ID_UID_FOR_NAME"] = "2100"
-	env["FAKE_STAT_UNSAFE_PATH"] = zshParent
-	env["FAKE_STAT_UNSAFE_OWNER"] = "2100"
-	env["FAKE_STAT_UNSAFE_MODE"] = "755"
-	// When a mktemp runs against the completion directory, the account has
-	// already swapped it for a link to the root-owned directory. The account's
-	// own mktemp cannot create a file there and fails; root must never run the
-	// mktemp that would follow the link.
-	env["FAKE_MKTEMP_SWAP_DIR"] = zshDir
-	env["FAKE_MKTEMP_SWAP_TARGET"] = rootDir
-	env["FAKE_MKTEMP_REFUSE_DROPPED"] = "1"
+			prefix := f.systemPrefix(t)
+			env := f.systemInstallEnv("alice")
+			env["FAKE_ID_UID_FOR_NAME"] = "2100"
+			env["FAKE_STAT_UNSAFE_PATH"] = zshParent
+			env["FAKE_STAT_UNSAFE_OWNER"] = "2100"
+			env["FAKE_STAT_UNSAFE_MODE"] = "755"
+			// When a mktemp runs against the completion directory, the account has
+			// already swapped it for a link to the root-owned directory. The account's
+			// own mktemp cannot create a file there and fails; root must never run the
+			// mktemp that would follow the link.
+			env["FAKE_MKTEMP_SWAP_DIR"] = zshDir
+			env["FAKE_MKTEMP_SWAP_TARGET"] = rootDir
+			env["FAKE_MKTEMP_REFUSE_DROPPED"] = "1"
 
-	stdout, stderr, code := f.run(env, systemInstallArgs(prefix, "--no-service")...)
-	if code != 0 {
-		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
-	}
+			stdout, stderr, code := f.run(env, systemInstallArgs(prefix, "--no-service")...)
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			}
 
-	if got := readFile(t, victim); got != victimContent {
-		t.Errorf("the root-owned file was overwritten through the swapped ancestor: %q", got)
+			if got := readFile(t, victim); got != victimContent {
+				t.Errorf("the root-owned file was overwritten through the swapped ancestor: %q", got)
+			}
+			entries, err := os.ReadDir(rootDir)
+			if err != nil {
+				t.Fatalf("reading %s: %v", rootDir, err)
+			}
+			if len(entries) != 1 || entries[0].Name() != completionName(program, "zsh") {
+				t.Errorf("the install created files in the root-owned directory: %v", entries)
+			}
+			mustContain(t, "stderr", stderr, "could not write the zsh completion")
+		})
 	}
-	entries, err := os.ReadDir(rootDir)
-	if err != nil {
-		t.Fatalf("reading %s: %v", rootDir, err)
-	}
-	if len(entries) != 1 || entries[0].Name() != "_peers" {
-		t.Errorf("the install created files in the root-owned directory: %v", entries)
-	}
-	mustContain(t, "stderr", stderr, "could not write the zsh completion")
 }
 
 // TestInstallScriptRemovesStagingFileOnInterrupt checks that an interrupted
@@ -1251,36 +1348,41 @@ func TestInstallScriptSystemDoesNotWriteThroughSwappedAncestor(t *testing.T) {
 // signals the installer after that file is created, and the fake mktemp puts
 // the staging file in a directory the test can inspect instead of /tmp.
 func TestInstallScriptRemovesStagingFileOnInterrupt(t *testing.T) {
-	f := newFixture(t)
-	zshDir := f.systemShare(t, "zsh", "site-functions")
-	if err := os.MkdirAll(zshDir, 0o755); err != nil {
-		t.Fatalf("creating %s: %v", zshDir, err)
-	}
-	stageDir := filepath.Join(f.base, "stage")
-	if err := os.MkdirAll(stageDir, 0o755); err != nil {
-		t.Fatalf("creating %s: %v", stageDir, err)
-	}
+	for _, program := range completionPrograms {
+		t.Run(program, func(t *testing.T) {
+			f := newFixture(t)
+			zshDir := f.systemShare(t, "zsh", "site-functions")
+			if err := os.MkdirAll(zshDir, 0o755); err != nil {
+				t.Fatalf("creating %s: %v", zshDir, err)
+			}
+			stageDir := filepath.Join(f.base, "stage")
+			if err := os.MkdirAll(stageDir, 0o755); err != nil {
+				t.Fatalf("creating %s: %v", stageDir, err)
+			}
 
-	prefix := f.systemPrefix(t)
-	env := f.systemInstallEnv("alice")
-	env["FAKE_ID_UID_FOR_NAME"] = "2100"
-	env["FAKE_STAT_UNSAFE_PATH"] = zshDir
-	env["FAKE_STAT_UNSAFE_OWNER"] = "2100"
-	env["FAKE_STAT_UNSAFE_MODE"] = "755"
-	env["FAKE_MKTEMP_STAGE_DIR"] = stageDir
-	env["FAKE_PEERS_SIGNAL"] = "TERM"
-	env["FAKE_PEERS_SIGNAL_SHELL"] = "zsh"
+			prefix := f.systemPrefix(t)
+			env := f.systemInstallEnv("alice")
+			env["FAKE_ID_UID_FOR_NAME"] = "2100"
+			env["FAKE_STAT_UNSAFE_PATH"] = zshDir
+			env["FAKE_STAT_UNSAFE_OWNER"] = "2100"
+			env["FAKE_STAT_UNSAFE_MODE"] = "755"
+			env["FAKE_MKTEMP_STAGE_DIR"] = stageDir
+			env["FAKE_PEERS_SIGNAL"] = "TERM"
+			env["FAKE_PEERS_SIGNAL_SHELL"] = "zsh"
+			env["FAKE_PEERS_SIGNAL_PROGRAM"] = program
 
-	stdout, stderr, code := f.run(env, systemInstallArgs(prefix, "--no-service")...)
-	if code != 143 {
-		t.Fatalf("exit = %d, want 143 from the SIGTERM trap\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
-	}
-	entries, err := os.ReadDir(stageDir)
-	if err != nil {
-		t.Fatalf("reading %s: %v", stageDir, err)
-	}
-	if len(entries) != 0 {
-		t.Errorf("the interrupt left staging files behind: %v", entries)
+			stdout, stderr, code := f.run(env, systemInstallArgs(prefix, "--no-service")...)
+			if code != 143 {
+				t.Fatalf("exit = %d, want 143 from the SIGTERM trap\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
+			}
+			entries, err := os.ReadDir(stageDir)
+			if err != nil {
+				t.Fatalf("reading %s: %v", stageDir, err)
+			}
+			if len(entries) != 0 {
+				t.Errorf("the interrupt left staging files behind: %v", entries)
+			}
+		})
 	}
 }
 
@@ -1315,10 +1417,11 @@ func TestInstallScriptDoesNotRemoveARecreatedStagingPath(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
-	stage := strings.TrimSpace(readFile(t, stageLog))
-	if stage == "" {
+	stages := readLines(t, stageLog)
+	if len(stages) == 0 {
 		t.Fatalf("the fake mktemp recorded no staging path")
 	}
+	stage := stages[0]
 	content, err := os.ReadFile(stage)
 	if err != nil {
 		t.Fatalf("the exit trap removed the file recreated at the staging path %s: %v", stage, err)
@@ -1367,73 +1470,81 @@ func TestInstallScriptSystemSkipsCompletionThroughSymlinkedParent(t *testing.T) 
 // replacement for a symlink that points at a directory, which mv would
 // otherwise follow and move the completed file inside.
 func TestInstallScriptSystemCompletionReplacesSymlinkToDirectory(t *testing.T) {
-	f := newFixture(t)
-	zshDir := f.systemShare(t, "zsh", "site-functions")
-	if err := os.MkdirAll(zshDir, 0o755); err != nil {
-		t.Fatalf("creating %s: %v", zshDir, err)
-	}
-	elsewhere := filepath.Join(f.base, "elsewhere")
-	if err := os.MkdirAll(elsewhere, 0o755); err != nil {
-		t.Fatalf("creating %s: %v", elsewhere, err)
-	}
-	target := filepath.Join(zshDir, "_peers")
-	if err := os.Symlink(elsewhere, target); err != nil {
-		t.Fatalf("creating the symlink %s: %v", target, err)
-	}
+	for _, program := range completionPrograms {
+		t.Run(program, func(t *testing.T) {
+			f := newFixture(t)
+			zshDir := f.systemShare(t, "zsh", "site-functions")
+			if err := os.MkdirAll(zshDir, 0o755); err != nil {
+				t.Fatalf("creating %s: %v", zshDir, err)
+			}
+			elsewhere := filepath.Join(f.base, "elsewhere")
+			if err := os.MkdirAll(elsewhere, 0o755); err != nil {
+				t.Fatalf("creating %s: %v", elsewhere, err)
+			}
+			target := filepath.Join(zshDir, completionName(program, "zsh"))
+			if err := os.Symlink(elsewhere, target); err != nil {
+				t.Fatalf("creating the symlink %s: %v", target, err)
+			}
 
-	prefix := f.systemPrefix(t)
-	_, stderr, code := f.run(f.systemInstallEnv(""), systemInstallArgs(prefix, "--no-service")...)
-	if code != 0 {
-		t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+			prefix := f.systemPrefix(t)
+			_, stderr, code := f.run(f.systemInstallEnv(""), systemInstallArgs(prefix, "--no-service")...)
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+			}
+			entries, err := os.ReadDir(elsewhere)
+			if err != nil {
+				t.Fatalf("reading %s: %v", elsewhere, err)
+			}
+			if len(entries) != 0 {
+				t.Errorf("the completion was moved into the linked directory: %v", entries)
+			}
+			info, err := os.Lstat(target)
+			if err != nil {
+				t.Fatalf("reading %s: %v", target, err)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				t.Errorf("%s is still a symlink; the completion must replace the link itself", target)
+			}
+			mustContain(t, program+" zsh completion", readFile(t, target), "# "+program+" completion")
+		})
 	}
-	entries, err := os.ReadDir(elsewhere)
-	if err != nil {
-		t.Fatalf("reading %s: %v", elsewhere, err)
-	}
-	if len(entries) != 0 {
-		t.Errorf("the completion was moved into the linked directory: %v", entries)
-	}
-	info, err := os.Lstat(target)
-	if err != nil {
-		t.Fatalf("reading %s: %v", target, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		t.Errorf("%s is still a symlink; the completion must replace the link itself", target)
-	}
-	mustContain(t, "zsh completion", readFile(t, target), "# zsh completion")
 }
 
 // TestInstallScriptSystemCompletionSkipsDirectoryTarget checks that a directory
 // at the completion target is refused with a warning instead of receiving the
 // renamed temporary file.
 func TestInstallScriptSystemCompletionSkipsDirectoryTarget(t *testing.T) {
-	f := newFixture(t)
-	target := filepath.Join(f.systemShare(t, "zsh", "site-functions"), "_peers")
-	if err := os.MkdirAll(target, 0o755); err != nil {
-		t.Fatalf("creating %s: %v", target, err)
-	}
-	sentinel := filepath.Join(target, "keep")
-	if err := os.WriteFile(sentinel, []byte("keep\n"), 0o644); err != nil {
-		t.Fatalf("writing %s: %v", sentinel, err)
-	}
+	for _, program := range completionPrograms {
+		t.Run(program, func(t *testing.T) {
+			f := newFixture(t)
+			target := filepath.Join(f.systemShare(t, "zsh", "site-functions"), completionName(program, "zsh"))
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				t.Fatalf("creating %s: %v", target, err)
+			}
+			sentinel := filepath.Join(target, "keep")
+			if err := os.WriteFile(sentinel, []byte("keep\n"), 0o644); err != nil {
+				t.Fatalf("writing %s: %v", sentinel, err)
+			}
 
-	prefix := f.systemPrefix(t)
-	_, stderr, code := f.run(f.systemInstallEnv(""), systemInstallArgs(prefix, "--no-service")...)
-	if code != 0 {
-		t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
-	}
-	for _, want := range []string{"skipped the zsh completion", target + " is a directory", "install it with:"} {
-		mustContain(t, "stderr", stderr, want)
-	}
-	entries, err := os.ReadDir(target)
-	if err != nil {
-		t.Fatalf("reading %s: %v", target, err)
-	}
-	if len(entries) != 1 || entries[0].Name() != "keep" {
-		t.Errorf("the completion was moved into the target directory: %v", entries)
-	}
-	if _, err := os.Stat(f.systemShare(t, "bash-completion", "completions", "peers")); err != nil {
-		t.Errorf("the bash completion is missing although only the zsh target is a directory: %v", err)
+			prefix := f.systemPrefix(t)
+			_, stderr, code := f.run(f.systemInstallEnv(""), systemInstallArgs(prefix, "--no-service")...)
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+			}
+			for _, want := range []string{"skipped the zsh completion for " + program, target + " is a directory", "install it with:"} {
+				mustContain(t, "stderr", stderr, want)
+			}
+			entries, err := os.ReadDir(target)
+			if err != nil {
+				t.Fatalf("reading %s: %v", target, err)
+			}
+			if len(entries) != 1 || entries[0].Name() != "keep" {
+				t.Errorf("the completion was moved into the target directory: %v", entries)
+			}
+			if _, err := os.Stat(f.systemShare(t, "bash-completion", "completions", completionName(program, "bash"))); err != nil {
+				t.Errorf("the %s bash completion is missing although only the zsh target is a directory: %v", program, err)
+			}
+		})
 	}
 }
 
@@ -1770,36 +1881,40 @@ func TestInstallScriptSystemChecksShareDirectoriesWithBSDStat(t *testing.T) {
 // also replaces a symlink at the completion target rather than writing through
 // it; the user install has no owner check.
 func TestInstallScriptUserCompletionReplacesSymlink(t *testing.T) {
-	f := newFixture(t)
-	bashDir := f.pathUnderHome(t, ".local", "share", "bash-completion", "completions")
-	if err := os.MkdirAll(bashDir, 0o755); err != nil {
-		t.Fatalf("creating %s: %v", bashDir, err)
-	}
-	victim := filepath.Join(f.base, "user-symlink-target")
-	const victimContent = "the user install must not rewrite this file\n"
-	if err := os.WriteFile(victim, []byte(victimContent), 0o644); err != nil {
-		t.Fatalf("writing %s: %v", victim, err)
-	}
-	target := filepath.Join(bashDir, "peers")
-	if err := os.Symlink(victim, target); err != nil {
-		t.Fatalf("creating the symlink %s: %v", target, err)
-	}
+	for _, program := range completionPrograms {
+		t.Run(program, func(t *testing.T) {
+			f := newFixture(t)
+			bashDir := f.pathUnderHome(t, ".local", "share", "bash-completion", "completions")
+			if err := os.MkdirAll(bashDir, 0o755); err != nil {
+				t.Fatalf("creating %s: %v", bashDir, err)
+			}
+			victim := filepath.Join(f.base, "user-symlink-target")
+			const victimContent = "the user install must not rewrite this file\n"
+			if err := os.WriteFile(victim, []byte(victimContent), 0o644); err != nil {
+				t.Fatalf("writing %s: %v", victim, err)
+			}
+			target := filepath.Join(bashDir, completionName(program, "bash"))
+			if err := os.Symlink(victim, target); err != nil {
+				t.Fatalf("creating the symlink %s: %v", target, err)
+			}
 
-	_, stderr, code := f.run(nil, "--no-service", "--no-mcp")
-	if code != 0 {
-		t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+			_, stderr, code := f.run(nil, "--no-service", "--no-mcp")
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0\nstderr:\n%s", code, stderr)
+			}
+			if got := readFile(t, victim); got != victimContent {
+				t.Errorf("the symlink target was rewritten: %q", got)
+			}
+			info, err := os.Lstat(target)
+			if err != nil {
+				t.Fatalf("reading %s: %v", target, err)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				t.Errorf("%s is still a symlink; the completion must replace the link itself", target)
+			}
+			mustContain(t, program+" bash completion", readFile(t, target), "# "+program+" completion")
+		})
 	}
-	if got := readFile(t, victim); got != victimContent {
-		t.Errorf("the symlink target was rewritten: %q", got)
-	}
-	info, err := os.Lstat(target)
-	if err != nil {
-		t.Fatalf("reading %s: %v", target, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		t.Errorf("%s is still a symlink; the completion must replace the link itself", target)
-	}
-	mustContain(t, "bash completion", readFile(t, target), "# bash completion")
 }
 
 // writeArchiveManPages adds the man pages a release archive carries to the
@@ -1973,14 +2088,14 @@ func TestInstallScriptNoServiceNoMCP(t *testing.T) {
 	}
 
 	agent := readLines(t, f.agentLog)
-	if got := countLines(agent, "service install"); got != 0 {
+	if got := countLines(agent, "peers-broker install"); got != 0 {
 		t.Errorf("service install calls = %d, want 0; calls: %q", got, agent)
 	}
-	if got := countLines(agent, "internal write-config"); got != 1 {
+	if got := countLines(agent, "peers internal write-config"); got != 1 {
 		t.Errorf("internal write-config calls = %d, want 1; calls: %q", got, agent)
 	}
-	if got := countLines(agent, "status"); got != 0 {
-		t.Errorf("status calls = %d, want 0; calls: %q", got, agent)
+	if got := linesContaining(strings.Join(agent, "\n"), " status"); len(got) != 0 {
+		t.Errorf("status calls = %d, want 0; calls: %q", len(got), agent)
 	}
 	if calls := readLines(t, f.claudeLog); len(calls) != 0 {
 		t.Errorf("claude was called with --no-mcp: %q", calls)
@@ -1988,7 +2103,7 @@ func TestInstallScriptNoServiceNoMCP(t *testing.T) {
 	mustContain(t, "stdout", stdout, "peers test-version installed (no service)")
 	mustContain(t, "stdout", stdout, "binary:     "+f.pathUnderHome(t, ".local", "bin", "peers"))
 	mustContain(t, "stdout", stdout, "config:     "+f.pathUnderHome(t, ".peers", "config.yaml")+" (generated)")
-	mustContain(t, "stdout", stdout, "start:      "+f.pathUnderHome(t, ".local", "bin", "peers")+" service run")
+	mustContain(t, "stdout", stdout, "start:      "+f.pathUnderHome(t, ".local", "bin", "peers-broker")+" run")
 	mustContain(t, "stdout", stdout, "MCP:        skipped (--no-mcp)")
 }
 
@@ -2006,17 +2121,17 @@ func TestInstallScriptWithoutRunningSystemd(t *testing.T) {
 	}
 
 	agent := readLines(t, f.agentLog)
-	if got := countLines(agent, "service install"); got != 0 {
+	if got := countLines(agent, "peers-broker install"); got != 0 {
 		t.Errorf("service install calls = %d, want 0; calls: %q", got, agent)
 	}
-	if got := countLines(agent, "internal write-config"); got != 1 {
+	if got := countLines(agent, "peers internal write-config"); got != 1 {
 		t.Errorf("internal write-config calls = %d, want 1; calls: %q", got, agent)
 	}
 	mustContain(t, "stdout", stdout, "install.sh: no Broker service was registered: systemd is not running on this host.")
 	mustContain(t, "stdout", stdout, "peers test-version installed (no service)")
 	mustContain(t, "stdout", stdout, "binary:     "+f.pathUnderHome(t, ".local", "bin", "peers"))
 	mustContain(t, "stdout", stdout, "config:     "+f.pathUnderHome(t, ".peers", "config.yaml")+" (generated)")
-	mustContain(t, "stdout", stdout, "start:      "+f.pathUnderHome(t, ".local", "bin", "peers")+" service run")
+	mustContain(t, "stdout", stdout, "start:      "+f.pathUnderHome(t, ".local", "bin", "peers-broker")+" run")
 	mustContain(t, "stdout", stdout, "MCP:        registered")
 	mustContain(t, "stdout", stdout, "No service starts the Broker; run the start command in a terminal and leave it running.")
 	if got := countLines(readLines(t, f.claudeLog), "mcp add --scope user peer --"); got != 1 {
@@ -2038,11 +2153,11 @@ func TestInstallScriptWithoutSystemctl(t *testing.T) {
 	}
 
 	agent := readLines(t, f.agentLog)
-	if got := countLines(agent, "service install"); got != 0 {
+	if got := countLines(agent, "peers-broker install"); got != 0 {
 		t.Errorf("service install calls = %d, want 0; calls: %q", got, agent)
 	}
 	mustContain(t, "stdout", stdout, "install.sh: no Broker service was registered: systemctl was not found.")
-	mustContain(t, "stdout", stdout, "start:      "+f.pathUnderHome(t, ".local", "bin", "peers")+" service run")
+	mustContain(t, "stdout", stdout, "start:      "+f.pathUnderHome(t, ".local", "bin", "peers-broker")+" run")
 }
 
 // TestInstallScriptSystemWithoutServiceManager checks a system installation on
@@ -2074,10 +2189,10 @@ func TestInstallScriptSystemWithoutServiceManager(t *testing.T) {
 			}
 
 			agent := readLines(t, f.agentLog)
-			if got := countLines(agent, "service install"); got != 0 {
+			if got := countLines(agent, "peers-broker install"); got != 0 {
 				t.Errorf("service install calls = %d, want 0; calls: %q", got, agent)
 			}
-			if got := countLines(agent, "internal write-config"); got != 1 {
+			if got := countLines(agent, "peers internal write-config"); got != 1 {
 				t.Errorf("internal write-config calls = %d, want 1; calls: %q", got, agent)
 			}
 			if calls := readLines(t, f.groupLog); len(calls) != 0 {
@@ -2088,7 +2203,7 @@ func TestInstallScriptSystemWithoutServiceManager(t *testing.T) {
 			}
 			mustContain(t, "stdout", stdout, "install.sh: no Broker service was registered: systemd is not running on this host.")
 			mustContain(t, "stdout", stdout, "config:     "+configPath+" (generated)")
-			mustContain(t, "stdout", stdout, "start:      "+tc.wantStart+f.installedBinary(t, prefix)+" service run")
+			mustContain(t, "stdout", stdout, "start:      "+tc.wantStart+f.installedBrokerBinary(t, prefix)+" run")
 		})
 	}
 }
@@ -2103,15 +2218,15 @@ func TestInstallScriptNoServiceWritesConfig(t *testing.T) {
 	}
 
 	agent := readLines(t, f.agentLog)
-	if got := countLines(agent, "service install"); got != 0 {
+	if got := countLines(agent, "peers-broker install"); got != 0 {
 		t.Errorf("service install calls = %d, want 0; calls: %q", got, agent)
 	}
-	if got := countLines(agent, "internal write-config"); got != 1 {
+	if got := countLines(agent, "peers internal write-config"); got != 1 {
 		t.Errorf("internal write-config calls = %d, want 1; calls: %q", got, agent)
 	}
 	mustNotContain(t, "stdout", stdout, "no Broker service was registered")
 	mustContain(t, "stdout", stdout, "config:     "+f.pathUnderHome(t, ".peers", "config.yaml")+" (generated)")
-	mustContain(t, "stdout", stdout, "start:      "+f.pathUnderHome(t, ".local", "bin", "peers")+" service run")
+	mustContain(t, "stdout", stdout, "start:      "+f.pathUnderHome(t, ".local", "bin", "peers-broker")+" run")
 }
 
 // TestInstallScriptSystemNoServiceWritesConfig checks the system level of the
@@ -2129,15 +2244,15 @@ func TestInstallScriptSystemNoServiceWritesConfig(t *testing.T) {
 	}
 
 	agent := readLines(t, f.agentLog)
-	if got := countLines(agent, "service install"); got != 0 {
+	if got := countLines(agent, "peers-broker install"); got != 0 {
 		t.Errorf("service install calls = %d, want 0; calls: %q", got, agent)
 	}
-	if got := countLines(agent, "internal write-config"); got != 1 {
+	if got := countLines(agent, "peers internal write-config"); got != 1 {
 		t.Errorf("internal write-config calls = %d, want 1; calls: %q", got, agent)
 	}
 	mustNotContain(t, "stdout", stdout, "no Broker service was registered")
 	mustContain(t, "stdout", stdout, "config:     "+configPath+" (generated)")
-	mustContain(t, "stdout", stdout, "start:      "+f.installedBinary(t, prefix)+" service run")
+	mustContain(t, "stdout", stdout, "start:      "+f.installedBrokerBinary(t, prefix)+" run")
 }
 
 // TestInstallScriptReportsConfigWriteFailure checks that a failed configuration
@@ -2164,7 +2279,7 @@ func TestInstallScriptDarwinIgnoresSystemdCheck(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
-	if got := countLines(readLines(t, f.agentLog), "service install"); got != 1 {
+	if got := countLines(readLines(t, f.agentLog), "peers-broker install"); got != 1 {
 		t.Errorf("service install calls = %d, want 1; calls: %q", got, readLines(t, f.agentLog))
 	}
 	mustNotContain(t, "stdout", stdout, "no Broker service was registered")
@@ -2177,7 +2292,7 @@ func TestInstallScriptRejectsUnexpectedVersion(t *testing.T) {
 		t.Fatalf("exit = %d, want 1", code)
 	}
 	mustContain(t, "stderr", stderr, "unexpected output from")
-	if got := countLines(readLines(t, f.agentLog), "service install"); got != 0 {
+	if got := countLines(readLines(t, f.agentLog), "peers-broker install"); got != 0 {
 		t.Errorf("service install calls = %d, want 0 after a version mismatch", got)
 	}
 }
@@ -2224,14 +2339,14 @@ func TestInstallScriptAcceptsDegradedService(t *testing.T) {
 	mustContain(t, "stdout", stdout, "Broker service installed (user level, starts at login)")
 	mustContain(t, "stdout", stdout, "peers test-version Broker service installed")
 	mustContain(t, "stdout", stdout, "MCP:        registered")
-	const degraded = "The Broker is running degraded; run peers service status to see why and how to fix it."
+	const degraded = "The Broker is running degraded; run peers-broker status to see why and how to fix it."
 	if got := strings.TrimSpace(stderr); got != degraded {
 		t.Fatalf("stderr = %q, want exactly %q", got, degraded)
 	}
 	mustNotContain(t, "stderr", stderr, "Fix:")
 
 	agent := readLines(t, f.agentLog)
-	if got := countLines(agent, "service install"); got != 1 {
+	if got := countLines(agent, "peers-broker install"); got != 1 {
 		t.Errorf("service install calls = %d, want 1; calls: %q", got, agent)
 	}
 	claude := readLines(t, f.claudeLog)
@@ -2264,7 +2379,7 @@ func TestInstallScriptReportsUpgrade(t *testing.T) {
 		mustContain(t, "stdout", stdout, "Upgraded from 0.2.0.")
 		mustContain(t, "stdout", stdout, "peers 0.5.0 installed (no service)")
 		mustContain(t, "stdout", stdout, "binary:     "+f.userBinary(prefix))
-		if got := countLines(readLines(t, f.agentLog), "--version"); got != 1 {
+		if got := countLines(readLines(t, f.agentLog), "peers --version"); got != 1 {
 			t.Errorf("new binary --version calls = %d, want 1", got)
 		}
 	})
@@ -2679,7 +2794,7 @@ func (f *fixture) pathWithout(t *testing.T, name string) string {
 	}
 	// These tools are linked from their real paths below; a fake with the same
 	// name is skipped here so the second link does not collide.
-	realTools := []string{"grep", "dirname", "mkdir", "cp", "mktemp", "chmod", "mv", "rm"}
+	realTools := []string{"grep", "dirname", "mkdir", "cp", "mktemp", "chmod", "mv", "rm", "ln", "readlink"}
 	isReal := func(name string) bool {
 		for _, tool := range realTools {
 			if name == tool {
@@ -2723,7 +2838,7 @@ func (f *fixture) pathWithoutSystemctl(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("reading %s: %v", f.fakes, err)
 	}
-	realTools := []string{"grep", "dirname", "mkdir", "cp", "mktemp", "chmod", "mv", "rm", "sed", "head", "cut", "cat", "tr"}
+	realTools := []string{"grep", "dirname", "mkdir", "cp", "mktemp", "chmod", "mv", "rm", "ln", "readlink", "sed", "head", "cut", "cat", "tr"}
 	isReal := func(name string) bool {
 		for _, tool := range realTools {
 			if name == tool {
@@ -3104,7 +3219,7 @@ func TestInstallScriptSystemInstallsIntoRootOwnedDirectory(t *testing.T) {
 	if _, err := os.Stat(binary); err != nil {
 		t.Fatalf("the installed binary is missing: %v", err)
 	}
-	if got := countLines(readLines(t, f.agentLog), "--version"); got != 1 {
+	if got := countLines(readLines(t, f.agentLog), "peers --version"); got != 1 {
 		t.Errorf("--version calls = %d, want 1", got)
 	}
 	mustContain(t, "stdout", stdout, "peers test-version installed (no service)")
@@ -3359,8 +3474,8 @@ func TestInstallScriptSystemPromptWithoutTerminal(t *testing.T) {
 }
 
 // TestInstallScriptSystemServiceCallHasNoLevelFlag checks that a system install
-// expresses the level only through the identity that runs service install, never
-// through an option.
+// runs peers-broker install, expresses the level only through the identity that
+// runs it, never through an option or the old service path.
 func TestInstallScriptSystemServiceCallHasNoLevelFlag(t *testing.T) {
 	f := newFixture(t)
 	prefix := f.systemPrefix(t)
@@ -3370,12 +3485,13 @@ func TestInstallScriptSystemServiceCallHasNoLevelFlag(t *testing.T) {
 		t.Fatalf("exit = %d, want 0\nstdout:\n%s\nstderr:\n%s", code, stdout, stderr)
 	}
 	agent := readLines(t, f.agentLog)
-	if got := countLines(agent, "service install"); got != 1 {
-		t.Errorf("service install calls = %d, want 1; calls: %q", got, agent)
+	if got := countLines(agent, "peers-broker install"); got != 1 {
+		t.Errorf("peers-broker install calls = %d, want 1; calls: %q", got, agent)
 	}
 	for _, call := range agent {
 		mustNotContain(t, "peers call", call, "--system")
 		mustNotContain(t, "peers call", call, "--user")
+		mustNotContain(t, "peers call", call, " service ")
 	}
 }
 
@@ -3461,7 +3577,7 @@ func TestInstallScriptSystemAcceptsValidAdminGroupName(t *testing.T) {
 			if code != 0 {
 				t.Fatalf("valid --admin-group %q: exit %d\nstdout:\n%s\nstderr:\n%s", name, code, stdout, stderr)
 			}
-			wantCall := "service install --admin-group " + name
+			wantCall := "peers-broker install --admin-group " + name
 			if got := countLines(readLines(t, f.agentLog), wantCall); got != 1 {
 				t.Errorf("service install calls with %q = %d, want 1; calls: %q", wantCall, got, readLines(t, f.agentLog))
 			}
@@ -3557,7 +3673,7 @@ func TestInstallScriptSystemCustomAdminGroup(t *testing.T) {
 	if calls := readLines(t, f.groupLog); len(calls) != 1 || calls[0] != hostAdminGroupJoinCall("alice", "operators") {
 		t.Fatalf("group command calls = %q, want %q", calls, hostAdminGroupJoinCall("alice", "operators"))
 	}
-	if got := countLines(readLines(t, f.agentLog), "service install --admin-group operators"); got != 1 {
+	if got := countLines(readLines(t, f.agentLog), "peers-broker install --admin-group operators"); got != 1 {
 		t.Errorf("service install calls with --admin-group = %d, want 1; calls: %q", got, readLines(t, f.agentLog))
 	}
 	mustContain(t, "stdout", stdout, adminGroupHint("alice", "operators"))
@@ -3869,7 +3985,7 @@ func TestInstallScriptFallsBackToDefaultDirectory(t *testing.T) {
 	t.Run("relative binary path", func(t *testing.T) {
 		f := newFixture(t)
 		path := f.userUnitPath()
-		writeServiceDefinition(t, path, "[Service]\nExecStart=bin/peers service run --user\n")
+		writeServiceDefinition(t, path, "[Service]\nExecStart=bin/peers-broker run --user\n")
 		checkUserFallback(t, f, map[string]string{"path": path},
 			map[string]string{"FAKE_UNAME": "Linux"})
 	})
@@ -4256,18 +4372,27 @@ case $1 in
 	printf '%s\n' "$FAKE_AGENT_VERSION"
 	;;
 completion)
-	# FAKE_PEERS_SIGNAL_SHELL names the shell whose completion sends
+	# FAKE_PEERS_SIGNAL_SHELL names the shell and, when set,
+	# FAKE_PEERS_SIGNAL_PROGRAM the program whose completion sends
 	# FAKE_PEERS_SIGNAL to the installer, standing for a Ctrl-C or a kill while
 	# the staging file exists.
-	if [ "${FAKE_PEERS_SIGNAL_SHELL:-}" = "$2" ] && [ -n "${FAKE_PEERS_SIGNAL:-}" ]; then
+	if [ "${FAKE_PEERS_SIGNAL_SHELL:-}" = "$2" ] &&
+		{ [ -z "${FAKE_PEERS_SIGNAL_PROGRAM:-}" ] || [ "$FAKE_PEERS_SIGNAL_PROGRAM" = "$_program" ]; } &&
+		[ -n "${FAKE_PEERS_SIGNAL:-}" ]; then
 		kill -s "$FAKE_PEERS_SIGNAL" "$PPID" 2>/dev/null || :
 	fi
-	if [ "${FAKE_AGENT_COMPLETION_EXIT:-0}" != "0" ]; then
-		exit "$FAKE_AGENT_COMPLETION_EXIT"
+	_fail=${FAKE_AGENT_COMPLETION_EXIT:-0}
+	if [ -n "${FAKE_COMPLETION_FAIL_PROGRAM:-}" ] && [ "$FAKE_COMPLETION_FAIL_PROGRAM" = "$_program" ]; then
+		if [ -z "${FAKE_COMPLETION_FAIL_SHELL:-}" ] || [ "$FAKE_COMPLETION_FAIL_SHELL" = "$2" ]; then
+			_fail=1
+		fi
 	fi
-	printf '# %s completion\n' "$2"
+	if [ "$_fail" != "0" ]; then
+		exit "$_fail"
+	fi
+	printf '# %s completion\n' "$_program"
 	;;
-service)
+install)
 	_exit=${FAKE_AGENT_SERVICE_EXIT:-0}
 	if [ -n "${FAKE_LINKS_LOG:-}" ]; then
 		_link_dir=${0%/*}
@@ -4283,7 +4408,7 @@ service)
 		printf '  uninstall:  peers uninstall\n'
 	fi
 	if [ "$_exit" = "3" ]; then
-		printf 'The Broker is running degraded; run peers service status to see why and how to fix it.\n' >&2
+		printf 'The Broker is running degraded; run peers-broker status to see why and how to fix it.\n' >&2
 	fi
 	if [ "$_exit" != "0" ]; then
 		exit "$_exit"
