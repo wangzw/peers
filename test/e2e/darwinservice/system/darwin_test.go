@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 )
 
@@ -16,9 +17,9 @@ func TestSystemService(t *testing.T) {
 	resetSystemService(t)
 	t.Cleanup(func() { resetSystemService(t) })
 
-	res := dsutil.Run(t, installedBinary, "service", "install")
+	res := dsutil.RunProgram(t, installedBinary, progname.Broker, "install")
 	if res.ExitCode != 0 {
-		t.Fatalf("service install as root: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker install as root: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if _, err := os.Stat(daemonPlist); err != nil {
@@ -33,9 +34,9 @@ func TestSystemService(t *testing.T) {
 	restarted := waitForNewPID(t, "system", pid, restartBound)
 	t.Logf("launchd restarted the system Broker with pid %d", restarted)
 
-	res = dsutil.Run(t, installedBinary, "service", "remove")
+	res = dsutil.RunProgram(t, installedBinary, progname.Broker, "remove")
 	if res.ExitCode != 0 {
-		t.Fatalf("service remove as root: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker remove as root: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitForGone(t, "system", serviceStopBound)
@@ -47,13 +48,13 @@ func TestSystemService(t *testing.T) {
 	}
 }
 
-// assertProgramArguments checks that the plist starts binary with
-// "service run --allow-degraded".
+// assertProgramArguments checks that the plist starts the peers-broker link
+// with "run --allow-degraded".
 func assertProgramArguments(t *testing.T, path, binary string) {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("reading %s: %v", path, err)
 	}
-	dsutil.AssertProgramArguments(t, path, data, []string{binary, "service", "run", "--allow-degraded"})
+	dsutil.AssertProgramArguments(t, path, data, []string{progname.Path(binary, progname.Broker), "run", "--allow-degraded"})
 }

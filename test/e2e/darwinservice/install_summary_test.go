@@ -36,18 +36,18 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 		t.Fatalf("removing %s: %v", configPath, err)
 	}
 
-	res := dsutil.Run(t, installedBinary, "service", "install")
+	res := dsutil.RunProgram(t, installedBinary, "peers-broker", "install")
 	if res.ExitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-broker install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	assertInstallSummary(t, res.Stdout, "user", "login", map[string]string{
 		"binary:":    installedBinary,
 		"config:":    configPath + " (generated)",
 		"run log:":   userRunLogPath(),
 		"audit log:": userAuditPath(),
-		"start:":     "peers service start",
-		"stop:":      "peers service stop",
-		"restart:":   "peers service restart",
+		"start:":     "peers-broker start",
+		"stop:":      "peers-broker stop",
+		"restart:":   "peers-broker restart",
 		"uninstall:": "peers uninstall",
 	})
 
@@ -59,7 +59,7 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 		}
 	}
 
-	again := dsutil.Run(t, installedBinary, "service", "install")
+	again := dsutil.RunProgram(t, installedBinary, "peers-broker", "install")
 	if again.ExitCode != 0 {
 		t.Fatalf("reinstalling the user service: exit %d\nstdout: %s\nstderr: %s", again.ExitCode, again.Stdout, again.Stderr)
 	}
@@ -69,7 +69,7 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 
 	t.Run("the printed commands exist and run", func(t *testing.T) {
 		for _, label := range []string{"start:", "stop:", "restart:", "uninstall:"} {
-			args := printedCommandArgs(t, summaryValue(t, again.Stdout, label))
+			prog, args := printedCommandArgs(t, summaryValue(t, again.Stdout, label))
 			// The test has no terminal, so uninstall needs --yes; the printed
 			// summary keeps its form without it.
 			note := ""
@@ -77,7 +77,12 @@ func TestREQBrokerConfig050_UserServiceInstallPrintsSummary(t *testing.T) {
 				args = append(args, "--yes")
 				note = " (with --yes, since the test has no terminal)"
 			}
-			res := dsutil.Run(t, installedBinary, args...)
+			var res dsutil.Result
+			if prog == "peers" {
+				res = dsutil.Run(t, installedBinary, args...)
+			} else {
+				res = dsutil.RunProgram(t, installedBinary, prog, args...)
+			}
 			if res.ExitCode != 0 {
 				t.Fatalf("%s command from the summary%s: exit %d\nstdout: %s\nstderr: %s",
 					strings.TrimSuffix(label, ":"), note, res.ExitCode, res.Stdout, res.Stderr)
@@ -96,16 +101,16 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 		t.Cleanup(func() { resetUserService(t) })
 
 		dsutil.WriteUserConfig(t, "127.0.0.1:17449")
-		install := dsutil.Run(t, installedBinary, "service", "install")
+		install := dsutil.RunProgram(t, installedBinary, "peers-broker", "install")
 		if install.ExitCode != 0 {
-			t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", install.ExitCode, install.Stdout, install.Stderr)
+			t.Fatalf("peers-broker install: exit %d\nstdout: %s\nstderr: %s", install.ExitCode, install.Stdout, install.Stderr)
 		}
 		domain := dsutil.UserDomain(t)
 		beforePID := waitForPID(t, domain, serviceStartBound)
 
 		breakAuditPath(t, userAuditPath())
 
-		res := dsutil.Run(t, installedBinary, "service", "install")
+		res := dsutil.RunProgram(t, installedBinary, "peers-broker", "install")
 		if res.ExitCode != 3 {
 			t.Fatalf("reinstalling with an unusable audit log: exit %d, want 3\nstdout: %s\nstderr: %s",
 				res.ExitCode, res.Stdout, res.Stderr)
@@ -122,22 +127,22 @@ func TestREQBrokerConfig064_ReinstallReportsDegradedAuditLog(t *testing.T) {
 			t.Errorf("the user service did not survive the degraded reinstall; pid before %d, after %d", beforePID, afterPID)
 		}
 
-		status := dsutil.Run(t, installedBinary, "service", "status")
+		status := dsutil.RunProgram(t, installedBinary, "peers-broker", "status")
 		if status.ExitCode == 0 {
-			t.Errorf("peers service status exited 0 for a diagnostics-only Broker\nstdout: %s\nstderr: %s", status.Stdout, status.Stderr)
+			t.Errorf("peers-broker status exited 0 for a diagnostics-only Broker\nstdout: %s\nstderr: %s", status.Stdout, status.Stderr)
 		}
 		if combined := status.Stdout + status.Stderr; !strings.Contains(combined, "degraded") {
-			t.Errorf("peers service status output = %q, want it to report the degraded run", combined)
+			t.Errorf("peers-broker status output = %q, want it to report the degraded run", combined)
 		}
 	})
 }
 
-// assertDegradedOutput checks the one-sentence notice that points at peers
-// service status without stating the reason or a fix.
+// assertDegradedOutput checks the one-sentence notice that points at
+// peers-broker status without stating the reason or a fix.
 func assertDegradedOutput(t *testing.T, stderr, reason string) {
 	t.Helper()
 
-	want := "The Broker is running degraded; run peers service status to see why and how to fix it."
+	want := "The Broker is running degraded; run peers-broker status to see why and how to fix it."
 	if !strings.Contains(stderr, want) {
 		t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(stderr), want)
 	}
@@ -206,14 +211,14 @@ func assertInstallSummary(t *testing.T, stdout, level, start string, wants map[s
 	}
 }
 
-func printedCommandArgs(t *testing.T, command string) []string {
+func printedCommandArgs(t *testing.T, command string) (string, []string) {
 	t.Helper()
 
 	words := strings.Fields(command)
-	if len(words) == 0 || words[0] != "peers" {
-		t.Fatalf("summary command = %q, want it to name peers", command)
+	if len(words) == 0 || (words[0] != "peers" && words[0] != "peers-broker" && words[0] != "peers-relay") {
+		t.Fatalf("summary command = %q, want it to name a program", command)
 	}
-	return words[1:]
+	return words[0], words[1:]
 }
 
 func summaryValue(t *testing.T, output, label string) string {

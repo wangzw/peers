@@ -28,9 +28,9 @@ func TestSystemServiceReinstall(t *testing.T) {
 func reinstallRunningService(t *testing.T, domain string) {
 	t.Helper()
 
-	res := dsutil.RunWithin(t, reinstallCommandBound, installedBinary, "service", "install")
+	res := dsutil.RunWithinEnvProgram(t, reinstallCommandBound, nil, installedBinary, "peers-broker", "install")
 	if res.ExitCode != 0 {
-		t.Fatalf("first service install: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("first peers-broker install: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	first := waitForPID(t, domain, serviceStartBound)
@@ -42,18 +42,18 @@ func reinstallRunningService(t *testing.T, domain string) {
 		t.Logf("before the reinstall, %s/%s is not loaded:\n%s", domain, serviceLabel, out)
 	}
 
-	res = dsutil.RunWithin(t, reinstallCommandBound, installedBinary, "service", "install")
+	res = dsutil.RunWithinEnvProgram(t, reinstallCommandBound, nil, installedBinary, "peers-broker", "install")
 	if res.ExitCode != 0 {
 		out, loaded := launchctlPrint(domain)
-		t.Fatalf("service install over the running service: exit %d\nstdout: %s\nstderr: %s\nlaunchctl print %s/%s (loaded=%t):\n%s",
+		t.Fatalf("peers-broker install over the running service: exit %d\nstdout: %s\nstderr: %s\nlaunchctl print %s/%s (loaded=%t):\n%s",
 			res.ExitCode, res.Stdout, res.Stderr, domain, serviceLabel, loaded, out)
 	}
 	second := waitForNewPID(t, domain, first, restartBound)
 	t.Logf("the reinstall replaced pid %d with pid %d", first, second)
 
-	status := dsutil.Run(t, installedBinary, "service", "status")
+	status := dsutil.RunProgram(t, installedBinary, "peers-broker", "status")
 	if status.ExitCode != 0 {
-		t.Fatalf("peers service status after the reinstall: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker status after the reinstall: exit %d\nstdout: %s\nstderr: %s",
 			status.ExitCode, status.Stdout, status.Stderr)
 	}
 }

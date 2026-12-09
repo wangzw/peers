@@ -13,6 +13,7 @@
 package system
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/procsig"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/darwinservice/sysfixture"
 )
@@ -175,7 +177,7 @@ func bootout(domain string) {
 // checks the two levels sees no user installation.
 func resetUserService(t *testing.T, acct sysfixture.Account) {
 	t.Helper()
-	_ = runAs(t, acct, installedBinary, "service", "remove")
+	_ = runAsProgram(t, acct, installedBinary, progname.Broker, "remove")
 	_ = runAs(t, acct, "launchctl", "bootout", fmt.Sprintf("gui/%d/%s", acct.UID, serviceLabel))
 	_ = os.Remove(filepath.Join(acct.Home, "Library", "LaunchAgents", serviceLabel+".plist"))
 }
@@ -191,4 +193,9 @@ func mustRun(t *testing.T, name string, args ...string) {
 // ignoreRun runs name with args and discards its result.
 func ignoreRun(name string, args ...string) {
 	_ = exec.Command(name, args...).Run()
+}
+
+// ignoreRunProgram runs name as prog and discards its result.
+func ignoreRunProgram(name, prog string, args ...string) {
+	_ = progname.Command(context.Background(), name, prog, args...).Run()
 }
