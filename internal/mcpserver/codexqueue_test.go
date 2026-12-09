@@ -1366,6 +1366,30 @@ func waitProcessGone(t *testing.T, pid int) {
 	}
 }
 
+// TestCodexQueueReadsCodexHomeOnce checks that the writer captures CODEX_HOME
+// at start, with one read, and keeps an empty value.
+func TestCodexQueueReadsCodexHomeOnce(t *testing.T) {
+	var names []string
+	env := typeEnv{getenv: func(name string) string {
+		names = append(names, name)
+		return "/codex/home"
+	}, workDir: "/work/billing"}
+	log, _ := testLogger(t)
+	w := newCodexQueueWriter(env, identity{name: "billing", stableID: codexStableIDPrefix + codexTestThread}, log, &codexWarnings{})
+	if w.codexHome != "/codex/home" {
+		t.Fatalf("codex home = %q, want the value read at start", w.codexHome)
+	}
+	if !slices.Equal(names, []string{"CODEX_HOME"}) {
+		t.Fatalf("the writer read %v at start, want CODEX_HOME once", names)
+	}
+
+	empty := typeEnv{getenv: func(string) string { return "" }}
+	w = newCodexQueueWriter(empty, identity{name: "billing", stableID: codexStableIDPrefix + codexTestThread}, log, &codexWarnings{})
+	if w.codexHome != "" {
+		t.Fatalf("codex home = %q, want an empty value kept", w.codexHome)
+	}
+}
+
 func TestCodexQueueRunsCodexWithTheDelivery(t *testing.T) {
 	record := installFakeCodex(t)
 	t.Setenv("CODEX_HOME", "/parent/elsewhere")
@@ -1394,6 +1418,18 @@ func TestCodexQueueRunsCodexWithTheDelivery(t *testing.T) {
 	}
 	if !strings.Contains(logged, "Queued message 1") {
 		t.Fatalf("the queued line of a success is missing from the log: %s", logged)
+	}
+}
+
+func TestCodexQueueEmptyCodexHomePassesNone(t *testing.T) {
+	record := installFakeCodex(t)
+	t.Setenv("CODEX_HOME", "/parent/elsewhere")
+	w, _ := newRealCodexQueueWriter(t, "", t.TempDir())
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+		t.Fatalf("Write = %v, want accepted", out)
+	}
+	if got := readFakeCodexRecord(t, record); got.CodexHomeEntries != 0 {
+		t.Fatalf("codex CODEX_HOME entries = %d, want none for an empty captured value", got.CodexHomeEntries)
 	}
 }
 
