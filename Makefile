@@ -107,7 +107,7 @@ SITE_RELEASES ?=
 
 # Version whose released section in CHANGELOG.md the release notes check
 # extracts.
-RELEASE_NOTES_VERSION ?= v0.9.0
+RELEASE_NOTES_VERSION ?= v0.10.0
 
 # Packages that hold a reference-page test, found from the tree so a new
 # reference page needs no edit here. A package is included when one of its test
