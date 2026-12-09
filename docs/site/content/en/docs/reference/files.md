@@ -172,10 +172,11 @@ Every relay definition starts the binary with `service run --relay`, and its lau
 
 ## Update files
 
-An update of a level keeps two files while it runs.
+An update of a level uses these files.
 
 - `update.lock` in the level's runtime directory is the lock that allows one update of the level at a time. `peers update` creates it with mode `0600` and the kernel releases it when the command exits, so a killed command leaves no stale lock. The lock is listed with the other files of each level above.
-- `.peers-rollback-<random>` beside the binary is a hard link to the binary being replaced, kept from before the download until the update finishes. It costs no copy. A successful update removes it, and a failed one renames it back over the binary. A command killed with `SIGKILL` can leave it beside the binary; the next `peers update` of the level reports it and leaves it in place.
+- `.peers-rollback-<random>` beside the binary is a hard link to the binary being replaced, kept from before the download until the update finishes. It costs no copy. A successful update removes it, and a failed one renames it back over the binary. A command killed with `SIGKILL` can leave it beside the binary; the next `peers update` of the level reports it, and a successful run removes it and prints a line naming it. It takes disk space until it is removed; you can remove it by hand once the installation runs the version you expect.
+- `.peers-update-<digits>` beside the binary is the new binary staged for the replacement, and `.peers-update-check-<digits>` is the file written to check that the account can write the directory, removed as soon as the check passes. A successful update removes the staged file. A command killed with `SIGKILL` can leave either file behind; the next `peers update` of the level removes it when it succeeds. Neither file is reported.
 
 ## Shell completions and man pages
 
