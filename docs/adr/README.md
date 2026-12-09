@@ -135,6 +135,7 @@ This directory records the architecture decisions in force in peers whose reason
 |---|
 | [Tests change no network configuration, capture no packets, assume neither sudo nor their account, and use root only where a requirement says so](adr-tests-change-no-host-state.md) |
 | [Inject test faults through the product's dialer](adr-e2e-faults-through-dial-proxy.md) |
+| [Keep slow, covered end-to-end tests out of the gate in a full tier](adr-full-tier-end-to-end-tests.md) |
 
 ## Scripts and checks
 
