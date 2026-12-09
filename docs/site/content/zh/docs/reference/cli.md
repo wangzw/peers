@@ -1,13 +1,13 @@
 ---
 title: 命令行
 weight: 2
-description: "peers 命令负责运行 MCP 服务、Broker 和终端命令，并列出每个子命令及其选项。"
+description: "peers 命令运行 MCP 服务器，以及管理配对、中继与安装的终端命令。"
 ---
 
-`peers` 二进制负责运行 Broker 和 MCP 服务，并提供终端命令。用 `peers -h`、`peers --help` 或 `peers help` 打印下面的用法。每个命令也接受 `-h` 与 `--help`。不带参数运行 `peers` 会把用法写到标准错误，并以退出码 2 结束。用法错误，包括未知命令、未知选项与参数个数不对，同样以退出码 2 结束。
+`peers` 是客户端程序。同一个二进制还通过旁边的程序名链接响应 `peers-broker` 和 `peers-relay`；这两个名字运行 Broker 与中继的管理命令，分别见 [Broker 管理命令]({{< relref "docs/reference/cli-broker" >}}) 和 [中继管理命令]({{< relref "docs/reference/cli-relay" >}})。运行 `peers -h`、`peers --help` 或 `peers help` 打印下面的用法。每个命令也都接受 `-h` 与 `--help`。不带参数运行 `peers` 会把用法打印到标准错误并以退出码 2 结束。用法错误，例如未知命令、未知选项或参数个数不对，同样以退出码 2 结束。
 
 ```
-peers runs an MCP server for one Claude Code session, the local Broker, and the terminal commands that manage pairings and the installation.
+peers runs an MCP server for one Claude Code session and the terminal commands that manage pairings, relays and the installation.
 
 Usage:
   peers [flags]
@@ -17,15 +17,11 @@ Pairing:
   broker      Manage the Brokers this host is paired with
   key         Manage the one-time pairing keys
 
-Local Broker:
-  config      Read and change the Broker configuration
-  service     Run and manage the local Broker service
-
 Messaging:
   chat        Message agents from a terminal
 
-Relay:
-  relay       Manage the relay users and relay API keys of this host's relay
+Relays:
+  relay       Add, change, remove and list relay entries
 
 Installation:
   completion  Generate the autocompletion script for the specified shell
@@ -39,13 +35,25 @@ Flags:
 Use "peers [command] --help" for more information about a command.
 ```
 
-命令输出里，以 `host:port` 指称的中继在端口为 443 时省略端口，写作 `relay.example.com`，其他端口照写，写作 `relay.example.com:17444`；IPv6 主机保留方括号。中继地址 `relay://<host:port>/<rendezvous id>` 始终带端口，因为它会被粘进 `peers broker connect` 这类命令，而要求写端口的早期版本 Broker 也必须能接受它；`peers config get` 和 `peers config list` 输出的取值，以及打印出来供在另一台主机上运行的命令行，同样带端口。命令中凡是接受中继 `host:port` 的参数，例如 `peers config relay add` 的 `--address`，都可以省略端口，省略即为 443。
+命令输出里的中继以 `host:port` 表示时，端口为 443 就省略端口，写作 `relay.example.com`，否则写出端口，如 `relay.example.com:17444`；IPv6 主机保留方括号。中继地址 `relay://<host:port>/<rendezvous id>` 始终带端口，因为它会被粘进 `peers broker connect` 这类命令，而要求写端口的早期版本 Broker 也必须能接受它；`peers-broker config get` 和 `peers-broker config list` 输出的取值，以及打印出来供在另一台主机上运行的命令行，同样带端口。命令接受中继的 `host:port` 时，例如 `peers relay add` 的 `--address`，端口可以省略，表示 443。
 
-多个命令接受 `--json`。带上它时，命令向标准输出写一份紧凑的单行 JSON 文档，标准输出上别无他物，文档的第一个成员是值为 1 的 `format`。在同一 format 之内，版本只会新增成员、枚举词和状态值；删除或重命名成员、改变成员的类型、单位或含义、或省略一个一直存在的成员，都是破坏性变更。标准错误和退出码与不带 `--json` 的同一运行一致，不写错误对象。命令以退出码 0 结束时文档是完整的；`peers service status`、`peers broker connect` 与 `peers key create` 所述的退出码 1 状态里也完整；只有 `peers service audit` 的流在第一个事件之后失败时才会留下截断的文档。字符串按原样写出，不做文本输出那样的清洗：`\n`、`\r`、`\t`、`\b`、`\f` 保留短转义，其余控制字符或格式字符写成 `\uXXXX`，U+FFFF 以上的字符写成代理对。配置项中的密钥只给出是否已设置，中继 API 密钥只给出标识和状态。`peers chat new` 与 `peers chat resume` 的 `--json` 是另一个选项，选择会话的行模式。下面各小节说明各命令的选项与文档。
+多个命令接受 `--json`。带上它时，命令向标准输出写一份紧凑的单行 JSON 文档，标准输出上别无他物，文档的第一个成员是值为 1 的 `format`。在同一 format 之内，版本只会新增成员、枚举词和状态值；删除或重命名成员、改变成员的类型、单位或含义、或省略一个一直存在的成员，都是破坏性变更。标准错误和退出码与不带 `--json` 的同一运行一致，不写错误对象。命令以退出码 0 结束时文档是完整的；`peers-broker status`、`peers broker connect` 与 `peers key create` 所述的退出码 1 状态里也完整；只有 `peers-broker audit` 的流在第一个事件之后失败时才会留下截断的文档。字符串按原样写出，不做文本输出那样的清洗：`\n`、`\r`、`\t`、`\b`、`\f` 保留短转义，其余控制字符或格式字符写成 `\uXXXX`，U+FFFF 以上的字符写成代理对。配置项中的密钥只给出是否已设置，中继 API 密钥只给出标识和状态。`peers chat new` 与 `peers chat resume` 的 `--json` 是另一个选项，选择会话的行模式。下面各小节以及两个管理页的各小节说明各命令的选项与文档。
 
 ## peers --version
 
-打印 `peers <version>` 后退出。构建时未注入版本号的二进制报告 `peers dev`。
+打印 `peers <version>` 后退出。未用链接器参数写入版本的二进制报告 `peers dev`。
+
+## Broker 管理命令
+
+`broker` 命令与 `key create` 连接正在运行的 Broker，不会启动它。它们按运行命令的操作系统账户选择 Broker，没有选择级别的命令行选项：先选本账户运行中的用户级 Broker，再选本账户可用的系统级 Broker。运行自己的用户级 Broker、又要管理系统级 Broker 的账户，须用 `sudo` 运行命令。`relay` 命令同样按账户选择，规则见各自小节。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。
+
+不能连接系统级 Broker 套接字的账户会得到标准错误上的 `cannot reach the system Broker at <path>: permission denied`，并以退出码 1 结束；消息从不说明 Broker 是否在运行。
+
+改变 Broker 状态的命令，即 `key create`、`broker connect`、`broker disconnect`、`relay add`、`relay change` 与 `relay remove`，会在第一行里写明所作用于的 Broker 的级别，取值为 `user` 或 `system`。较早版本的 Broker 不报告级别，这时输出行用 `the Broker` 代替 `the <level>-level Broker`，其余不变。例外是 `relay add`、`relay change` 与 `relay remove`：它们要靠级别找到中继条目文件，因此 Broker 不报告级别时，命令在写入前就拒绝，输出 `the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again`。
+
+Broker 按执行命令的账户判定每个命令的权限，规则与对应的工具相同。写操作留下的审计记录中，`account` 是执行命令的账户，`actor` 为空。管理员以 `sudo` 执行时，系统级 Broker 按 root 的权限判定。系统级 Broker 管理组的成员在本账户没有运行自己的用户级 Broker 时，不用 `sudo` 也能管理它；管理组见[以配置文件权限管理 Broker]({{< relref "/docs/guides/management-permissions" >}})。这些命令不经过 Claude Code 的权限确认。Broker 拒绝某个命令时，它给出的错误写到标准错误，其中包含所操作文件的路径，即配置文件或 `relays.yaml`，命令以退出码 1 结束。
+
+这些命令的输出沿用 `peers-broker status` 的约定：空值写 `-`。
 
 ## peers broker list
 
@@ -85,7 +93,7 @@ peers broker list [flags]
 | `reachability_since` | 字符串 | reconnecting 或 unreachable | 该状态开始的时刻，按 RFC 3339 UTC 写出 |
 | `status_detail` | 字符串 | 有时 | 对端未连通的原因 |
 
-不带 `--json` 时，除 `-h`/`--help` 外没有选项。不需要权限，每个账户都能看到全部对端。用法错误以退出码 2 结束，其余失败以退出码 1 结束。Broker 以仅诊断降级运行时，命令不向标准输出写任何内容，以退出码 1 失败并输出 `peers broker list: the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix`。
+不带 `--json` 时，除 `-h`/`--help` 外没有选项。不需要权限，每个账户都能看到全部对端。用法错误以退出码 2 结束，其余失败以退出码 1 结束。Broker 以仅诊断降级运行时，命令不向标准输出写任何内容，以退出码 1 失败并输出 `peers broker list: the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers-broker status for the reason and the fix`。
 
 ## peers broker connect
 
@@ -121,7 +129,7 @@ peers broker connect <address> [flags]
 
 本 Broker 持有的名片里，有写着某个主机名或全局可路由 IP 地址的，而在那里应答的 Broker 出示的指纹与为这个地址持有的任一张名片都对不上时，配对以 `pairing_rejected` 失败。
 
-经中继的配对在中继处失败时，以 `relay_failed` 失败，打印为 `peers broker connect: relay_failed: <reason>`，其中 `<reason>` 以其中一种原因为开头：`relay unreachable`、`relay certificate could not be verified`、`relay rejected the API key`、`no API key for the relay named in the address`、`target not registered at the relay`、`the endpoint reached through relay <host:port> is not the Broker the address names`、`relay refused: this relay user exceeded a limit`、`relay is full` 或 `relay cannot join the connection at this time`。本 Broker 已停用该中继时，这次配对不会连接它；该行会点出该中继，说明是它拒绝了 API 密钥及原因，还是本 Broker 的登记被同一身份下的另一次登记取代，并说明改动该中继的条目（用 `peers config relay change <name>`，或改 `relays.yaml`）或重启 Broker 即可恢复使用。
+经中继的配对在中继处失败时，以 `relay_failed` 失败，打印为 `peers broker connect: relay_failed: <reason>`，其中 `<reason>` 以其中一种原因为开头：`relay unreachable`、`relay certificate could not be verified`、`relay rejected the API key`、`no API key for the relay named in the address`、`target not registered at the relay`、`the endpoint reached through relay <host:port> is not the Broker the address names`、`relay refused: this relay user exceeded a limit`、`relay is full` 或 `relay cannot join the connection at this time`。本 Broker 已停用该中继时，这次配对不会连接它；该行会点出该中继，说明是它拒绝了 API 密钥及原因，还是本 Broker 的登记被同一身份下的另一次登记取代，并说明改动该中继的条目（用 `peers relay change <name>`，或改 `relays.yaml`）或重启 Broker 即可恢复使用。
 
 需要 Broker 配置文件的写权限。链路已建立时，或较早版本的 Broker 不报告链路状态时，命令以退出码 0 结束；链路失败或尚未建立时以退出码 1 结束，标准错误不输出任何内容；这些情况配对都已完成。这一退出码 1 状态下 `--json` 文档完整写出，配对失败时标准输出不写任何内容。命令等待期间中断不会撤销已经完成的配对；`peers broker list` 显示对端是否已加入。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
@@ -183,111 +191,36 @@ Broker 是较早版本、忽略了所选的 `--expires-in` 时，先写出文档
 
 需要 Broker 配置文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
-## Broker 管理命令
-
-`config` 与 `broker` 两组命令以及 `key create` 连接正在运行的 Broker，不会启动 Broker。它们按执行命令的操作系统账户选择 Broker，没有按级别指定 Broker 的命令行选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。本账户运行着自己的用户级 Broker、又要管理系统级 Broker 时，必须以 `sudo` 执行命令。与正在运行的 Broker 通信的 `service` 命令，即 `status`、`audit`、`online` 与 `offline`，同样按账户选择，规则见各自小节。选择规则与相关设置见[运行系统级 Broker]({{< relref "/docs/guides/system-broker" >}})。
-
-本账户无权连接系统级 Broker 的 socket 时，命令在标准错误输出 `cannot reach the system Broker at <path>: permission denied`，并以退出码 1 结束；这条信息不说 Broker 是否在运行。
-
-改变 Broker 状态的命令，即 `config set`、`config relay add`、`config relay change`、`config relay remove`、`key create`、`broker connect` 与 `broker disconnect`，以及 `service online` 与 `service offline`，会在第一行里写明所作用于的 Broker 的级别，取值为 `user` 或 `system`。较早版本的 Broker 不报告级别，这时输出行用 `the Broker` 代替 `the <level>-level Broker`，其余不变。例外是 `config relay add`、`config relay change` 与 `config relay remove`：它们要靠级别找到中继条目文件，因此 Broker 不报告级别时，命令在写入前就拒绝，输出 `the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again`。
-
-Broker 按执行命令的账户判定每个命令的权限，规则与对应的工具相同。写操作留下的审计记录中，`account` 是执行命令的账户，`actor` 为空。管理员以 `sudo` 执行时，系统级 Broker 按 root 的权限判定。系统级 Broker 管理组的成员在本账户没有运行自己的用户级 Broker 时，不用 `sudo` 也能管理它；管理组见[以配置文件权限管理 Broker]({{< relref "/docs/guides/management-permissions" >}})。这些命令不经过 Claude Code 的权限确认。Broker 拒绝某个命令时，它给出的错误写到标准错误，其中包含所操作文件的路径，即配置文件或 `relays.yaml`，命令以退出码 1 结束。
-
-这些命令的输出沿用 `peers service status` 的约定：空值写 `-`。
-
-## peers config list
+## peers relay
 
 ```
-peers config list [flags]
+peers relay [flags]
+peers relay [command]
 ```
 
-打印正在运行的 Broker 的全部配置项，每项一行，写成 `<key> = <value>`，按 `key` 排序。
+在 `relays.yaml`（Broker 的中继条目文件）里增加、修改、移除和列出中继条目。它像 `peers-broker config` 一样选择 Broker：先选本账户运行中的用户级 Broker，再选本账户可用的系统级 Broker。
 
-`pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。时长按 Go 的形式打印，例如 `10m0s`；`get_config` 会把它缩成 `10m`。
-
-- `--json` 把结果打印成一个 JSON 文档，不再逐行打印：`{"format":1,"entries":[...]}`，`format` 在最前，`entries` 按 `key` 排序。每项有 `key`、`type`（`string`、`bool`、`int`、`duration`、`string_list` 或 `secret`），除密钥项外还有 `value`；密钥项只有 `set`（true 或 false）而没有 `value`，密钥的值永不打印。时长用 Go 的形式（`10m0s`），空字符串列表写成 `[]`。例如：
-
-```json
-{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"},{"key":"pairing.static_key","type":"secret","set":true},{"key":"probe.interval","type":"duration","value":"10m0s"}]}
-```
-
-文档的成员如下：
-
-| 成员 | 类型 | 何时出现 | 含义 |
-|---|---|---|---|
-| `format` | 整数 | 总是 | 文档格式，`1` |
-| `entries` | 数组 | 总是 | 配置项，按 `key` 排序 |
-| `entries[].key` | 字符串 | 总是 | 配置键 |
-| `entries[].type` | 字符串 | 总是 | 取值的种类 |
-| `entries[].value` | 该项类型的 JSON 值 | 除密钥项外的每一项 | 取值；时长用 Go 的形式，空字符串列表写成 `[]` |
-| `entries[].set` | 布尔 | 只有密钥项 | 密钥是否已设置；其值永不打印 |
-
-需要 Broker 配置文件的读权限；用户级 Broker 下，本账户本来就具备该权限。不加 `--json` 时，文本输出、标准错误与退出码都不变。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers config get
+## peers relay add
 
 ```
-peers config get <key> [flags]
+peers relay add <name> --address <host[:port]> --key-file <path> [flags]
 ```
 
-打印指定的配置项，写成 `<key> = <value>`。只读取一个键；要打印全部，用 `peers config list`。
-
-`pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。时长按 Go 的形式打印（`10m0s`），与 `peers config list` 相同；`get_config` 会把它缩成 `10m`。未知的键会失败。shell 补全会给出配置键。
-
-- `--json` 打印与 `peers config list` 相同的文档，只含一项。`format` 在最前，`entries` 里是该项的 `key` 与 `type`，以及 `value`，密钥项则是 `set`。例如：
-
-```json
-{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"}]}
-```
-
-| 成员 | 类型 | 何时出现 | 含义 |
-|---|---|---|---|
-| `format` | 整数 | 总是 | 文档格式，`1` |
-| `entries` | 数组 | 总是 | 所请求的那一项 |
-| `entries[].key` | 字符串 | 总是 | 配置键 |
-| `entries[].type` | 字符串 | 总是 | 取值的种类 |
-| `entries[].value` | 该项类型的 JSON 值 | 除密钥项外的每一项 | 取值；时长用 Go 的形式，空字符串列表写成 `[]` |
-| `entries[].set` | 布尔 | 只有密钥项 | 密钥是否已设置；其值永不打印 |
-
-需要 Broker 配置文件的读权限；用户级 Broker 下，本账户本来就具备该权限。不加 `--json` 时，文本输出、标准错误与退出码都不变，未知的键仍然失败。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers config set
-
-```
-peers config set <key> <value> [flags]
-```
-
-修改一个配置项，并打印改动，写成 `Changed <key> on the <level>-level Broker: <old> -> <new>`。
-
-- `key` 与 `value` 都必须给出。shell 补全会给出配置键。
-- `pairing.static_key` 不能在这里修改，只能在配置文件里设置。
-- relay 条目的任何键 `relays.<name>.<field>` 都不能在这里修改。命令会失败，并指出 `peers config relay change`、`peers config relay remove` 或 `peers config relay add` 与 `relays.yaml`；relay 条目只能用 `peers config relay` 或在 `relays.yaml` 里修改。
-
-Broker 以 `--listen` 运行时，该选项固定了 `broker.listen`，`config set` 不能修改它；规则见[配置键]({{< relref "docs/reference/configuration" >}})。
-
-需要 Broker 配置文件的写权限。用法错误以退出码 2 结束，其余失败，包括 Broker 拒绝的键，都以退出码 1 结束。
-
-## peers config relay add
-
-```
-peers config relay add <name> --address <host[:port]> --key-file <path> [flags]
-```
-
-向配置文件旁的 `relays.yaml`（Broker 的中继条目文件）添加一个 relay 条目，并等待正在运行的 Broker 采纳改动。它编辑正在运行的 Broker 所报告级别的文件；没有 Broker 运行时，root 编辑系统级文件，其他账户编辑自己的用户级文件。命令与其他 `config` 命令一样选择 Broker。中继条目命令只读写 `relays.yaml`，从不读取配置文件里遗留的 `relays` 段。
+向配置文件旁的 `relays.yaml`（Broker 的中继条目文件）添加一个 relay 条目，并等待正在运行的 Broker 采纳改动。它编辑正在运行的 Broker 所报告级别的文件；没有 Broker 运行时，root 编辑系统级文件，其他账户编辑自己的用户级文件。命令与 `peers-broker config` 一样选择 Broker。中继条目命令只读写 `relays.yaml`，从不读取配置文件里遗留的 `relays` 段。
 
 - `--address <host[:port]>` 必填，省略端口即为 443；地址以规范形式保存，带端口。
 - `--key-file <path>` 必填，给出文件名；`-` 表示读取标准输入。没有任何选项直接接受密钥。标准输入是终端时，命令在标准错误输出 `Relay API key: `，然后不回显地读取一行。文件必须是其他账户既不能读也不能写的普通文件；标准输入是普通文件时同样适用，并用 `chmod 600 <path>` 收紧权限。文件能被其他账户读写时，命令输出 `<path> can be read or written by other accounts; restrict it with chmod 600 <path> and run the command again`；这样的标准输入则输出 `standard input can be read or written by other accounts; restrict the file it reads with chmod 600 and run the command again`。最多读取 1 KiB，忽略首尾空白，其余内容必须是一个 relay API 密钥，即 `prk_` 加 52 个字符，否则命令失败。
 - `--register` 默认为 true；`--register=false` 添加时关闭注册。
 - `--trust-self-signed` 默认为 false；设置后接受 relay 的自签名证书。
 
-命令输出 `Added relay entry <name> (<address>) to the <level>-level Broker's relay entries file <path>.`。没有 Broker 运行时，接着输出 `No Broker is running; the change applies when the Broker starts.`，以退出码 0 结束。否则最多等待 10 秒，等 Broker 报告新的中继摘要，再最多等待 60 秒，在 Broker 重试期间一直等结果。条目设置为注册时，只要状态是 `registering` 就继续等待，不论其 detail；状态为 `registered` 时输出 `The Broker adopted it; relay <name> is registered.`，状态为 `registration failed` 这类 Broker 不会自行重试的状态时输出 `The Broker adopted it; relay <name> is <state>: <detail>.`。条目为 registration off 时，等到中继报告该条目的中继用户或者 Broker 停止使用该中继，然后输出 `The Broker adopted it; relay <name> is registration off and the relay accepted its key.`；Broker 停止使用该中继时改为输出 `The Broker adopted it; relay <name> is registration off: <detail>.`。命令第一次看到某次尝试失败而继续等待时，在标准错误输出一行：条目设置为注册的输出 `An attempt to register at relay <name> failed: <detail>; waiting for the next attempt.`，其 detail 给出下次尝试的时间；条目为 registration off 的输出 `An attempt to confirm the key at relay <name> failed; waiting for the next attempt at <time>.`。Broker 没有及时采纳时，输出 `the running Broker has not adopted the change within 10 seconds; its run log gives the reason`。60 秒内没有结果，或者 Broker 的下次尝试不在这 60 秒之内因而提前结束时，条目设置为注册的输出 `The Broker adopted it; relay <name> is registering: <detail>; the Broker keeps trying, and peers service status shows the outcome.`，没有 detail 时输出 `relay <name> is still registering; the Broker keeps trying, and peers service status shows the outcome`；条目为 registration off 的输出 `relay <name> has not yet confirmed its key; the Broker keeps trying, and peers service status shows the outcome`。等待期间收到 `SIGINT` 或 `SIGTERM` 时，命令在一秒内停止等待，在标准错误输出 `peers config relay add: interrupted while waiting for the Broker; the change stays in the file, and peers service status shows the outcome`。正在运行的 Broker 报告了配置摘要却没有中继摘要时，说明它是中继条目文件出现之前的版本：改动留在文件里，命令输出 `the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again`，以退出码 1 结束。命令不向 relay 发出请求。
+命令输出 `Added relay entry <name> (<address>) to the <level>-level Broker's relay entries file <path>.`。没有 Broker 运行时，接着输出 `No Broker is running; the change applies when the Broker starts.`，以退出码 0 结束。否则最多等待 10 秒，等 Broker 报告新的中继摘要，再最多等待 60 秒，在 Broker 重试期间一直等结果。条目设置为注册时，只要状态是 `registering` 就继续等待，不论其 detail；状态为 `registered` 时输出 `The Broker adopted it; relay <name> is registered.`，状态为 `registration failed` 这类 Broker 不会自行重试的状态时输出 `The Broker adopted it; relay <name> is <state>: <detail>.`。条目为 registration off 时，等到中继报告该条目的中继用户或者 Broker 停止使用该中继，然后输出 `The Broker adopted it; relay <name> is registration off and the relay accepted its key.`；Broker 停止使用该中继时改为输出 `The Broker adopted it; relay <name> is registration off: <detail>.`。命令第一次看到某次尝试失败而继续等待时，在标准错误输出一行：条目设置为注册的输出 `An attempt to register at relay <name> failed: <detail>; waiting for the next attempt.`，其 detail 给出下次尝试的时间；条目为 registration off 的输出 `An attempt to confirm the key at relay <name> failed; waiting for the next attempt at <time>.`。Broker 没有及时采纳时，输出 `the running Broker has not adopted the change within 10 seconds; its run log gives the reason`。60 秒内没有结果，或者 Broker 的下次尝试不在这 60 秒之内因而提前结束时，条目设置为注册的输出 `The Broker adopted it; relay <name> is registering: <detail>; the Broker keeps trying, and peers-broker status shows the outcome.`，没有 detail 时输出 `relay <name> is still registering; the Broker keeps trying, and peers-broker status shows the outcome`；条目为 registration off 的输出 `relay <name> has not yet confirmed its key; the Broker keeps trying, and peers-broker status shows the outcome`。等待期间收到 `SIGINT` 或 `SIGTERM` 时，命令在一秒内停止等待，在标准错误输出 `peers relay add: interrupted while waiting for the Broker; the change stays in the file, and peers-broker status shows the outcome`。正在运行的 Broker 报告了配置摘要却没有中继摘要时，说明它是中继条目文件出现之前的版本：改动留在文件里，命令输出 `the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again`，以退出码 1 结束。命令不向 relay 发出请求。
 
 需要 `relays.yaml` 的写权限，并保留文件的所有者、组与权限位：执行者既不是 root 也不是文件所有者时失败，指出所有者，不写任何内容。文件不存在时，命令按配置文件的属主、属组与权限创建它；没有配置文件时，以调用者为属主、权限 `0600` 创建。用法错误以退出码 2 结束。写入前的任何失败、结果失败或仍未定，以及等待期间收到中断信号，都以退出码 1 结束；条目为 registration off 时，只有中继接受了密钥才以退出码 0 结束，否则以 1 结束。改动留在文件里。
 
-## peers config relay change
+## peers relay change
 
 ```
-peers config relay change <name> [flags]
+peers relay change <name> [flags]
 ```
 
 修改指定的 relay 条目，并像 `add` 一样等待采纳。可给出以下任意几项：
@@ -297,23 +230,23 @@ peers config relay change <name> [flags]
 - `--register`=<bool> 修改 Broker 是否对外声明该 relay。
 - `--trust-self-signed`=<bool> 修改 Broker 是否接受该 relay 的自签名证书。
 
-没有给出的字段保持原值。四项都不给时，只有当条目仍带有已停用的 `relays.<name>.fingerprint` 字段时才接受，并删除该字段；否则作为用法错误失败，输出 `peers config relay change needs at least one of --address, --key-file, --register and --trust-self-signed`。命令输出 `Changed relay entry <name> (<address>) in the <level>-level Broker's relay entries file <path>.`，然后输出与 `add` 相同的采纳行、结果行、标准错误行与中断行，中断行中的命令为 `peers config relay change`。条目名不存在时失败，并指出 `peers config relay add <name>`；密钥文件与权限规则与 `add` 相同。用法错误以退出码 2 结束；写入前的任何失败、结果失败或仍未定，以及等待期间收到中断信号，都以退出码 1 结束；条目为 registration off 时，只有中继接受了密钥才以退出码 0 结束。
+没有给出的字段保持原值。四项都不给时，只有当条目仍带有已停用的 `relays.<name>.fingerprint` 字段时才接受，并删除该字段；否则作为用法错误失败，输出 `peers relay change needs at least one of --address, --key-file, --register and --trust-self-signed`。命令输出 `Changed relay entry <name> (<address>) in the <level>-level Broker's relay entries file <path>.`，然后输出与 `add` 相同的采纳行、结果行、标准错误行与中断行，中断行中的命令为 `peers relay change`。条目名不存在时失败，并指出 `peers relay add <name>`；密钥文件与权限规则与 `add` 相同。用法错误以退出码 2 结束；写入前的任何失败、结果失败或仍未定，以及等待期间收到中断信号，都以退出码 1 结束；条目为 registration off 时，只有中继接受了密钥才以退出码 0 结束。
 
-## peers config relay remove
-
-```
-peers config relay remove <name>
-```
-
-删除指定的 relay 条目，并等待 Broker 采纳改动。命令输出 `Removed relay entry <name> (<address>) from the <level>-level Broker's relay entries file <path>.`；没有 Broker 时接着输出 `No Broker is running; the change applies when the Broker starts.`，Broker 采纳后输出 `The Broker adopted it.`。不接受任何选项；条目名不存在时失败。等待期间收到 `SIGINT` 或 `SIGTERM` 时，命令在一秒内停止等待，在标准错误输出 `peers config relay remove: interrupted while waiting for the Broker; the change stays in the file, and peers service status shows the outcome`。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers config relay list
+## peers relay remove
 
 ```
-peers config relay list [flags]
+peers relay remove <name>
 ```
 
-按文件顺序每个条目输出一行，列为 NAME、ADDRESS、REGISTER、TRUST-SELF-SIGNED、API-KEY、STATE 与 DETAIL。REGISTER 与 TRUST-SELF-SIGNED 为 `true` 或 `false`，API-KEY 一律为 `set`。STATE 与 DETAIL 取自正在运行的 Broker 中名称和地址都相同的 relay，没有 Broker 运行或没有对应 relay 时为 `-`；DETAIL 为空时也为 `-`。表格下面每个已停用字段输出一行 `ignored: relays.<name>.fingerprint is no longer used; remove it with peers config relay change <name>`。文件里没有条目时输出 `No relay entry in <path>.`
+删除指定的 relay 条目，并等待 Broker 采纳改动。命令输出 `Removed relay entry <name> (<address>) from the <level>-level Broker's relay entries file <path>.`；没有 Broker 时接着输出 `No Broker is running; the change applies when the Broker starts.`，Broker 采纳后输出 `The Broker adopted it.`。不接受任何选项；条目名不存在时失败。等待期间收到 `SIGINT` 或 `SIGTERM` 时，命令在一秒内停止等待，在标准错误输出 `peers relay remove: interrupted while waiting for the Broker; the change stays in the file, and peers-broker status shows the outcome`。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+
+## peers relay list
+
+```
+peers relay list [flags]
+```
+
+按文件顺序每个条目输出一行，列为 NAME、ADDRESS、REGISTER、TRUST-SELF-SIGNED、API-KEY、STATE 与 DETAIL。REGISTER 与 TRUST-SELF-SIGNED 为 `true` 或 `false`，API-KEY 一律为 `set`。STATE 与 DETAIL 取自正在运行的 Broker 中名称和地址都相同的 relay，没有 Broker 运行或没有对应 relay 时为 `-`；DETAIL 为空时也为 `-`。表格下面每个已停用字段输出一行 `ignored: relays.<name>.fingerprint is no longer used; remove it with peers relay change <name>`。文件里没有条目时输出 `No relay entry in <path>.`
 
 - `--json` 打印一个 JSON 文档代替表格：`{"format":1,"level":...,"file":...,"entries":[...]}`，`format` 在最前。`level` 是读取中继条目文件的层级，`file` 是该文件的路径，即 relays.yaml，`entries` 按文件顺序列出条目。每个条目有 `name`、`address`（规范形式，带端口）、`register`、`trust_self_signed` 与 `api_key_set`，后者一律为 `true`；任何密钥都不会打印。表格为该条目打印 `ignored:` 行时，该条目还有 `obsolete_fields`，即那些行报告的键名。文件里没有条目时给出 `"entries":[]`。例如：
 
@@ -335,365 +268,6 @@ peers config relay list [flags]
 | `entries[].obsolete_fields` | 字符串数组 | 表格为其打印 `ignored:` 行的条目 | 那些行报告的键名 |
 
 需要 `relays.yaml` 的读权限。不带 `--json` 时文本输出、标准错误与退出码完全相同。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers service run
-
-```
-peers service run [flags]
-```
-
-在前台运行 Broker；带 `--relay` 时运行执行者所在级别的中继（relay）服务，直到收到 `SIGINT` 或 `SIGTERM`。服务定义以这种方式启动 Broker 或中继。
-
-- 命令运行执行者所在级别的 Broker：root 运行系统级，其他账户运行自己的用户级。没有选项选择级别。
-- `--listen <address>` 只对本次运行覆盖 `broker.listen`。它只适用于 Broker；与 `--relay` 同用是用法错误。地址写法与配置键相同，例如 `:17443` 或 `127.0.0.1:17443`。空值作为用法错误拒绝；要停止监听，把配置文件里的 `broker.listen` 设为空值。
-- `--allow-degraded` 让 Broker 在某些启动失败后继续运行，而不是退出。它只适用于 Broker；与 `--relay` 同用是用法错误。监听地址无法绑定，包括被低端口规则拒绝时，它进入仅本机降级，继续服务本机会话；数据目录或审计日志不可用时，它进入仅诊断降级。两种情况下它都在本机 socket 上应答并报告故障。不带该参数时，任何启动失败都在标准错误写明原因并退出，其中监听地址不可用以退出码 4 结束。配置错误、`broker.local_socket_group` 指向不存在的组，以及取得账户锁之前的失败，带不带该参数都会退出。服务定义总会带上该参数，前台运行不带。仅本机降级时，地址变为可用或改动 `broker.listen` 后会自动开始监听。仅诊断降级时，配置文件变化时重试，并每分钟重试一次；修好后也可以执行 `peers service restart`。两档恢复都不重启进程。
-- `--relay` 在前台运行执行者所在级别的中继服务，而不是 Broker：中继账户运行系统级中继，中继配置设置了 `relay.address` 时 root 会被拒绝，并输出 `a system-level relay runs as account peers-relay; start the service with sudo peers service start --relay, or run it in the foreground with sudo -u peers-relay peers service run --relay`，其他账户运行自己的用户级中继。它的配置文件、用户与密钥文件、数据目录、锁文件和状态记录见[文件与路径]({{< relref "docs/reference/files" >}})。
-
-不给 `--listen` 时使用配置的 `broker.listen`。用法错误以退出码 2 结束。启动失败按原因使用对应退出码：本账户已有另一个 Broker 在运行并持有账户锁时为 3，监听地址不可用时为 4，配置无效时为 5，运行时目录不可用时为 8。其余失败以退出码 1 结束。带 `--relay` 时，启动失败以退出码 1 结束并写明出错的配置项或文件，正常停止以退出码 0 结束。
-
-## peers service install
-
-```
-peers service install [flags]
-```
-
-写入并启用服务定义，然后立即启动 Broker。它会等 Broker 应答，最多等 20 秒；超时会使安装失败，给出服务日志的位置，并附上该日志中最后一条 `startup_failed` 记录的原因。重新安装会用新的二进制替换正在运行的 Broker。安装报告的内容见[安装 peers]({{< relref "/docs/guides/install" >}}#安装输出)。
-
-- 命令安装执行者所在级别的服务：root 安装系统级，其他账户安装用户级。没有选项选择级别。
-- `--relay` 安装执行者所在级别的中继服务，而不是 Broker 服务。它按中继模块的模板生成中继配置文件与用户及密钥文件，属主为执行安装的账户，权限 `0600`；已存在的文件不改动。安装中继不提供管理组：`--admin-group` 与 `--relay` 同时给出属于用法错误，以退出码 2 结束，并输出 `--admin-group applies only to the system-level Broker service, not to the relay service`。
-- 用户级服务在账户登录时启动 Broker。不能以 root 运行。在 macOS 上只能在图形登录会话里运行。`~/.peers/config.yaml` 不存在时，生成这个文件，属主为执行安装的账户，权限 `0600`；已存在的文件不改动。
-- 系统级服务在开机时启动 Broker。必须以 root 运行。组 `peers` 不存在时，命令新建它；已存在时直接使用，不改动成员。`/etc/peers/config.yaml` 不存在时，生成这个文件，属主为 `root`，组为 `peers`，权限 `0660`；已存在的文件不改动。
-- `--admin-group <name>` 只在系统级安装时有效；执行安装的不是 root 时给出它属于用法错误，以退出码 2 结束，并输出 `--admin-group applies only to the system-level Broker service; run the command with sudo`。它用于改用另一个组；组名只能以小写字母或下划线开头，其后只能是小写字母、数字、下划线或连字符。已有同名组且组内已有成员时，如果本次安装要新生成配置文件、`--admin-group` 又没有指定这个组、此前也没有安装记录过这个组，安装会拒绝，报错为 `peers service install: cannot use the existing group "<group>" as the administration group: its members <a, b and c> would be able to manage the system Broker; pass --admin-group <group> to accept them, or pass --admin-group with another name`，只有一个成员时写成 `member <a>`；安装不写任何文件，以退出码 1 结束。用 `--admin-group` 指定这个组，表示接受这些成员；组 id 为 0 的组一律拒绝。用 `--admin-group` 指定了组，或配置文件已存在时，安装不读成员名单；先前安装记录在 `/var/lib/peers/admin-group` 里的组不会被拒绝，但成员仍会读取并列入汇总。
-
-安装汇总如下：
-
-```
-peers <version> Broker service installed (<level> level, starts at <login|boot>)
-  binary:      <path>
-  config:      <path> (generated|kept)
-  admin group: <name> (created | existing | existing, members: <names> | existing, no members listed)
-  run log:     <journalctl command | log file>
-  audit log:   <path>
-  start:       [sudo ]peers service start
-  stop:        [sudo ]peers service stop
-  restart:     [sudo ]peers service restart
-  uninstall:   [sudo ]peers uninstall
-```
-
-`admin group:` 只在系统级服务出现，`sudo ` 只在系统级出现。
-
-生成的文件是一份列出全部键的模板：有固定默认值的键写出取值，其余键写成注释并附示例值或空占位。安装汇总的 `config:` 一行以 `(generated)` 结尾表示本次写入，以 `(kept)` 结尾表示文件已存在；系统级安装保留已有文件时，还会输出 `To delegate administration, run: chgrp <group> <path> && chmod 0660 <path>`。执行这条命令就把已有安装的配置文件交给该组，组成员随后不用 `sudo` 就能管理 Broker；管理组见[以配置文件权限管理 Broker]({{< relref "/docs/guides/management-permissions" >}})。系统级安装的汇总还有一行 `admin group:`，给出组名和本次安装得到它的方式：
-
-```
-  admin group: peers (created)
-  admin group: peers (existing, members: alice, bob)
-  admin group: peers (existing, no members listed)
-  admin group: peers (existing)
-```
-
-`(created)` 表示本次安装创建了这个组。`(existing, members: <a, b>)` 表示复用了已有的组并读到这些成员，`(existing, no members listed)` 表示组内没有成员。只有 `(existing)` 时，安装没有读成员名单：`--admin-group` 指定了组，或保留了已有的配置文件。`broker.listen` 使用小于 1024 的端口时，不要把文件交给这个组；规则与修复方法见[配置键]({{< relref "docs/reference/configuration" >}}#类型与约束)。
-
-中继服务的汇总如下：
-
-```
-peers <version> relay service installed (<level> level, starts at <login|boot> | not started)
-  binary:      <path>
-  config:      <relay.yaml path> (generated|kept)
-  users:       <relay-users.yaml path> (generated|kept)
-  run log:     <journalctl command | log file>
-  start:       [sudo ]peers service start --relay
-  stop:        [sudo ]peers service stop --relay
-  restart:     [sudo ]peers service restart --relay
-  remove:      [sudo ]peers service remove --relay
-  uninstall:   [sudo ]peers uninstall
-```
-
-`users:` 一行是中继的用户及密钥文件。只有中继配置文件设置了 `relay.address` 时，中继服务才会启动；没有设置时，安装照常写入并注册服务定义，但保持禁用，汇总第一行以 `not started)` 结尾，命令输出下面两行并以退出码 0 结束：
-
-```
-The relay service was not started: <config path> does not set relay.address.
-Set relay.address there to the host:port Brokers use to reach this relay, then run [sudo ]peers service start --relay.
-```
-
-如果这一级别已有 Broker 正在应答，而且不是这个服务启动的，安装会失败，并提示先停掉那个 Broker。
-
-安装写入或启用服务之前，会预检本次安装将要使用的监听地址。地址已被占用时，安装失败，不注册服务，错误中给出地址、配置文件与 `broker.listen`。对中继来说，地址是 `relay.listen`；未设置时，`self_signed` 下 `relay.address` 没写端口为 `:443`，写了端口为 `:17444`，`off` 为 `127.0.0.1:17444`；错误中给出中继配置文件与该键。在用户级，绑定不了的 1024 以下端口会让安装失败，错误说明用户级中继不能绑定这样的端口。重装时认出自己的服务，先停掉它并最多等 20 秒让它释放地址；地址被别的进程占用时，已安装的服务保持原样。安装失败时写入或启用的服务，不会在开机或登录时自动启动；如果停过原有的服务，错误给出恢复它的命令。
-
-服务定义以 `service run` 启动 Broker，并且总会带上 `--allow-degraded`，不带级别选项。服务注册之后 Broker 进入降级运行时，安装会保留已安装并在运行的服务，在标准错误输出 `The Broker is running degraded; run [sudo ]peers service status to see why and how to fix it.`，并以退出码 3 结束；故障原因与修复方法只由 `peers service status` 打印。`peers service start` 与 `peers service restart` 遇到同样情况也以退出码 3 结束。
-
-在 Linux 上，命令使用 systemd，执行 `systemctl daemon-reload`、`systemctl enable` 和 `systemctl restart`，用户级服务带 `--user`。在 macOS 上写入并加载 launchd 作业。系统级安装会解析可执行文件路径里的符号链接，把真实路径写进服务定义；它不检查可执行文件及其目录的属主或权限。位于临时目录下的可执行文件会被拒绝。
-
-[文件与路径]({{< relref "docs/reference/files" >}})列出服务的文件和位置，[使用指南]({{< relref "docs/guides" >}})介绍怎样安装和运行服务。
-
-发布包里的安装脚本就是用这个命令安装服务的。
-
-用法错误以退出码 2 结束；降级运行以退出码 3 结束；其余失败以退出码 1 结束。
-
-## peers service remove
-
-```
-peers service remove [flags]
-```
-
-只停止并卸载已安装的服务。二进制与 MCP 注册都保留，配置、身份与审计日志也保留；要卸载整个安装，用 [peers uninstall](#peers-uninstall)。
-
-命令作用于执行者所在级别：root 卸载系统级服务，其他账户卸载用户级服务。没有选项选择级别。
-
-- `--relay` 卸载执行者所在级别的中继服务，而不是 Broker 服务。
-
-成功时，Broker 服务输出 `Removed the <level>-level Broker service (<name>).`，带 `--relay` 时输出 `Removed the <level>-level relay service (<name>).`；`<name>` 在 Linux 上是 `peers.service` 或 `peers-relay.service`，在 macOS 上是 `io.github.wangzw.peers` 或 `io.github.wangzw.peers.relay`。该级别没有该类服务时，命令输出 `No Broker service is installed at the <level> level; nothing was removed.` 或 `No relay service is installed at the <level> level; nothing was removed.` 并照常成功，所以可以重复执行；例外是 root 以外的账户，如果用户级没有该类服务而系统级有，命令以退出码 1 结束，并提示改用 `sudo peers service remove` 或 `sudo peers service remove --relay`。
-
-用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers service start, stop and restart
-
-```
-peers service start [flags]
-peers service stop [flags]
-peers service restart [flags]
-```
-
-启动、停止或重启已安装的服务。
-
-命令作用于执行者所在级别：root 选系统级服务，其他账户选用户级服务。没有选项选择级别。
-
-- `--relay` 作用于执行者所在级别的中继服务，而不是 Broker 服务。
-
-成功时输出 `The <level>-level Broker service has started.`、`The <level>-level Broker service has stopped.` 或 `The <level>-level Broker service has restarted.`；带 `--relay` 时把其中的 `Broker` 换成 `relay`，`<level>` 为 `user` 或 `system`。
-
-在 Linux 上，`start` 先启用服务再启动它，所以被先前一次失败禁用的服务会重新在下次开机或登录时启动。`stop` 不禁用服务，下次登录或开机时仍会启动。该级别没有安装该类服务时，命令以退出码 1 结束，输出 `no Broker service is installed at the <level> level; install it with [sudo ]peers service install`；带 `--relay` 时输出 `no relay service is installed at the <level> level; install it with [sudo ]peers service install --relay`。只有系统级同类服务的账户则输出 `no <kind> service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service <command>[ --relay]`。
-
-系统级带 `--relay` 时，如果中继账户不存在，且已安装的中继服务定义以该账户运行，`start` 与 `restart` 以退出码 1 结束，输出 `cannot start the service: the relay account peers-relay does not exist; run sudo peers service install --relay to create it`，或开头相同的 `cannot restart the service:`，并且不调用服务管理器。旧版本安装的中继服务定义以 root 运行中继，仍照旧启动与重启。
-
-`start` 与 `restart` 和安装一样等待 Broker 应答并检查是否处于降级运行。降级运行时在标准错误输出同一句话，并以退出码 3 结束；这只适用于 Broker，中继没有降级状态。原因与其他退出码见 [peers service install](#peers-service-install)。用法错误以退出码 2 结束。
-
-## peers service status
-
-```
-peers service status [flags]
-```
-
-连接正在运行的 Broker，不会启动 Broker，描述本 Broker：一段头部，适用时的降级行与下线行，`Agents` 表、`Relays` 表，以及有更新版本时的一行更新提示。带 `--relay` 时改为描述执行者所在级别的中继服务。
-
-头部如下：
-
-```text
-Broker service, <level> level
-  version:      peers <current_version>
-  alias:        <alias>
-  fingerprint:  <64 lowercase hex>
-  addresses:    <kind> <addr>, <kind> <addr>
-```
-
-`<level>` 由 Broker 报告，取 `user` 或 `system`；Broker 不报告级别时，第一行只写 `Broker service`。`version` 是正在运行的 Broker 报告的版本。`alias` 是本 Broker 的有效别名，`fingerprint` 是本 Broker 自己的指纹，64 位小写十六进制。`addresses` 是本 Broker 的对外地址列表，按原有顺序，每一项写成 `kind addr`，项与项之间用 `, ` 连接；列表为空时写 `-`。
-
-降级行只在降级运行时出现，下线行只在本 Broker 下线且不处于仅诊断降级时出现。降级运行时输出 `Broker: degraded (local only): <reason>` 或 `Broker: degraded (diagnostics only): <reason>`，再输出 `Fix: <fix>`。本 Broker 下线时输出 `Broker: offline; messages from other hosts are refused. Run peers service online to accept them.`。
-
-空一行之后是 Agents 一节：`Agents (<n>):` 与一张表，列为 `ADDRESS`、`ACCOUNT`、`STATUS`、`TOPICS` 与 `PREVIOUS NAME`；没有 Agent 时写 `Agents: none`。Broker 列出全部已登记的 Agent；没有配置文件读权限时，只列出调用方自己的 Agent。
-
-空一行之后是 Relays 一节：`Relays (<n>):` 与一张表，列为 `NAME`、`ADDRESS`、`STATE`、`USER`、`CONNECTIONS`、`SENT` 与 `DETAIL`；没有中继时写 `Relays: none`。这一节按配置顺序列出每个已配置的中继：`NAME` 是条目名，`ADDRESS` 是中继的 `host:port`，`STATE` 是其状态，写作 `registered`、`registering`、`registration failed` 或 `registration off`，`USER` 是该条目密钥所属的中继用户，`CONNECTIONS` 是该中继用户已用的中继连接数与其上限之比，写作 `3/32`，`SENT` 是该中继用户经该中继发出的字节数，低于 1 KiB 时写作 `<n> B`，否则用二进制单位、保留一位小数，例如 `1.2 GiB`，`DETAIL` 是最近一次失败的原因，没有时写 `-`。`USER`、`CONNECTIONS` 与 `SENT` 都是中继最近一次报告的值，Broker 至少每 5 分钟向中继询问一次，中继尚未答复时写 `-`。表格下方，为每个经 HTTP 代理到达的中继各写一行：`relay <name>: reached through proxy <host:port>`，写出代理地址，绝不写其凭据。接着、任何 `ignored:` 行之前，为最近一小时内拒绝过发往本 Broker 拨号的中继各写一行：`relay <name>: a dial to this Broker was refused at <time> because this relay user is at its <limit> limit`，`<time>` 按 RFC 3339 UTC 写出。表里不出现任何中继 API 密钥。凡是有权使用本 Broker 的账户，都能看到头部、状态行、中继与更新提示。
-
-有更新的正式发布版本时，空一行后再输出一行：
-
-```text
-Update: <latest> available (running <current_version>); run [sudo ]peers update
-```
-
-`<latest>` 是最新版本，`<current_version>` 是正在运行的 Broker 报告的版本；只有级别为 `system` 时才出现 `sudo `。没有可用版本时不输出这一行。关闭 `update.check` 后它立即消失：Broker 不再检查，也不再报告可用版本。两个更新相关的键见[配置键]({{< relref "docs/reference/configuration" >}})。
-- `--relay` 改为显示执行者所在级别的中继服务，而不是 Broker。它读取服务管理器与中继的状态记录，完全不连接 Broker。
-- `--json` 把结果写成一份 JSON 文档，取代这里描述的文字行，遵循上面该标志条目给出的规则。退出码与不带该选项的运行相同；不写出文档的失败仍像原来那样在标准错误写它的那一行。
-
-  Broker 应答时，文档如下：
-
-  ```json
-  {"format":1,"service":"broker","level":"user","state":"running","version":"{{< release >}}","alias":"host-a","fingerprint":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","advertised_addresses":[{"kind":"direct","addr":"host-a.example:17443"}],"offline":false,"agents":[],"relays":[],"obsolete_keys":[],"available_version":"0.11.0"}
-  ```
-
-  | 成员 | 类型 | 出现时机 | 含义 |
-  |---|---|---|---|
-  | `format` | 整数 | 总是 | 1。 |
-  | `service` | 字符串 | 总是 | `broker`。 |
-  | `level` | 字符串 | Broker 给出级别时 | `user` 或 `system`。 |
-  | `state` | 字符串 | 总是 | Broker 应答时为 `running`；否则为 `not_running`、`not_installed` 或 `no_permission`。 |
-  | `version` | 字符串 | Broker 应答时 | Broker 报告的版本。 |
-  | `alias` | 字符串 | Broker 应答时 | 本 Broker 的有效别名。 |
-  | `fingerprint` | 字符串 | Broker 应答且有时 | 本 Broker 的指纹，64 位小写十六进制。 |
-  | `advertised_addresses` | `{kind, addr}` 数组 | Broker 应答时 | 本 Broker 的地址，按原有顺序；没有时写 `[]`。 |
-  | `offline` | 布尔值 | Broker 应答且不处于仅诊断降级时 | 是否拒绝来自其他主机的消息。 |
-  | `degraded` | `{level, reason, fix}` | 只在降级运行时 | `level` 为 `local_only` 或 `diagnostics_only`。 |
-  | `agents` | `{address, account, status, topics, previous_name}` 数组 | Broker 应答且不处于仅诊断降级时 | Agent 列表，按地址排序；`topics` 已排序，没有时写 `[]`；Broker 不报告 `status` 时略去该成员，`previous_name` 只在 Agent 有时出现。 |
-  | `relays` | `{name, address, state, detail, proxy, user, connections, connection_limit, bytes_sent, notice}` 数组 | Broker 应答且不处于仅诊断降级时 | 已配置的中继，按配置顺序；`address` 保留端口。`proxy` 是到达该中继所经 HTTP 代理的 `host:port`，只在环境选定代理时出现。`user`、`connections`、`connection_limit` 与 `bytes_sent` 在中继答复之后才出现。 |
-  | `obsolete_keys` | 字符串数组 | 始终 | 被忽略的键，Broker 没有忽略任何键时写 `[]`。 |
-  | `available_version` | 字符串 | 只在已知有更新的发布版本时 | 最新版本。 |
-
-  `state` 取表格给出的那个小写词，中继与 Agent 的状态取 `STATE` 与 `STATUS` 列的小写词，保留其中的空格。命令不认识的枚举值写成它的十进制字符串。字符串是 Broker 提供的原文，不用文字行的转义形式；控制字符和 Unicode 格式字符写成 JSON 转义。仅诊断降级时，文档只写 `format`、`service`、它给出的 `level`、`state`、`version`、`alias`、有指纹时的 `fingerprint`、`advertised_addresses` 与 `degraded`，并以退出码 1 结束。
-
-  没有正在应答的 Broker 时，命令写出下列文档之一，不向标准错误写任何内容，并以退出码 1 结束：
-
-  ```json
-  {"format":1,"service":"broker","level":"user","state":"not_running"}
-  {"format":1,"service":"broker","level":"system","state":"not_installed"}
-  {"format":1,"service":"broker","level":"system","state":"no_permission"}
-  ```
-
-  `level` 取 `user` 或 `system`：`not_running` 取装有 Broker 服务的级别，`not_installed` 取调用方自己的级别，`no_permission` 取本账户无权访问的 socket 的级别。
-
-  不带 `--json` 时，输出就是这里描述的文字，逐字节不变。
-
-命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。只有本账户有用户级 Broker 在运行且命令需要作用于系统级 Broker 时，才需要 `sudo`。
-
-仅诊断降级运行时，命令只输出头部（别名取自回复，指纹与地址为空时写 `-`）、降级行与 `Fix:` 行，并以退出码 1 结束。
-
-找不到正在运行的 Broker 时，命令把已安装 Broker 服务的状态写到标准输出，不向标准错误写任何内容，并以退出码 1 结束：
-
-- root 以外的账户，且用户级装有 Broker 服务：
-
-  ```text
-  Broker service, user level
-    state:        installed, not running; start it with peers service start
-  ```
-
-- 否则系统级装有 Broker 服务时：
-
-  ```text
-  Broker service, system level
-    state:        installed, not running; start it with sudo peers service start
-  ```
-
-- 两者都没有时，输出 `No Broker service is installed at the user or system level; install one with peers service install.`。root 没有用户级，输出 `No Broker service is installed at the system level; install one with peers service install.`。
-
-本账户无权连接系统级 Broker 的 socket 时，命令把这行状态写到标准输出，不向标准错误写任何内容，并以退出码 1 结束：
-
-```text
-Broker service, system level
-  state:        cannot reach the system Broker at <path>: permission denied
-```
-
-这一行给出 socket 路径和被拒绝的权限，不说 Broker 是否在运行，因为本账户无法得知。
-
-Broker 提供的文字在终端里按转义形式打印：制表符、换行、行分隔符或段落分隔符显示为空格，其余控制字符与 Unicode 格式字符按码点显示为 `\xNN`、`\uNNNN` 或 `\UNNNNNNNN`。
-
-Broker 应答时命令以退出码 0 结束，仅本机降级时同样如此；仅诊断降级、找不到正在运行的 Broker 以及其他任何失败以退出码 1 结束；用法错误以退出码 2 结束。
-
-带 `--relay` 时，命令打印中继服务及其状态记录：
-
-```
-Relay service, <level> level
-  state:        running (pid <pid>)
-  note:         the relay has not updated its status since <RFC 3339 UTC>
-  version:      peers <version>
-  address:      <address>
-  tls:          self_signed (self-signed certificate valid until <RFC 3339 UTC>)
-  listen:       <listen address>
-  data dir:     <data directory>
-  started:      <RFC 3339 UTC>
-  users:        <n> (<k> API keys)
-  connections:  <n> (<u> unauthenticated; <e> evicted since start)
-  registrations: <n>
-  pending dials: <n>
-  relayed connections: <n> of <max> (<t> waiting for bandwidth, <r> of them for the relay-wide limit)
-  bytes forwarded: <bytes forwarded>
-  memory:       <bytes per relayed connection> per relayed connection
-  pending restart: <key>, <key> (take effect at the next start)
-
-Warnings:
-  <message>
-
-Usage (<n>):
-  USER   REGISTRATIONS  CONNECTIONS  SENT   QUOTA
-  <user>  <n>            <n>          <bytes>  -
-
-Update: <available> available (running <version>); run [sudo ]peers update
-```
-
-`state` 为 `running (pid <pid>)` 表示中继的状态记录描述了正在运行并对外提供服务的中继；为 `running (pid <pid>), not serving` 表示记录描述的中继因 `listen` 为空而运行、不提供任何服务；为 `running (pid <pid>); its status record cannot be read: <reason>` 表示该级别的某个路径上存在记录、但读取器拒绝了它；为 `starting` 表示服务管理器在运行中继而尚无记录描述它；为 `not running; start it with [sudo ]peers service start --relay` 表示已安装但已停止或被禁用。`bytes forwarded:` 行、`memory:` 行与 `Usage` 一节只在中继运行时出现；记录为每个中继用户给出一行 `Usage`，没有中继用户时这一节写作 `Usage: none`。
-
-`note:` 一行只在记录的 `updated_at` 已超过 30 秒时出现，并给出该时间。`address:` 只在记录带有地址时出现，`tls:` 只在记录带有部署模式时出现：`self_signed`，记录带有有效期时附上生成证书的有效期截止时间；放在网关后面时为 `off`。`listen:` 是绑定的地址。`data dir:` 是运行中的中继所用的数据目录：`relay.data_dir` 指定的目录，或该级别的默认目录。`pending restart:` 只在 `pending_restart` 非空时出现，按记录顺序列出将在下次启动时生效的改动键，各键以 `, ` 连接。`Warnings:` 只在记录带有警告时出现，前面空一行，每条警告一行，按记录顺序排列。`Update:` 只在有可用版本时出现，前面空一行。只有对外提供服务的中继会打印 `address:`、`tls:`、`listen:` 和各计数；运行但不提供服务的中继只打印 `note:`、`version:`、`started:`、`Warnings:` 与 `Update:`；记录读不出来时不打印其余任何行。
-
-中继提供的文字与 Broker 提供的文字按上面的规则同样转义。输出不含证书指纹，没有 `Agents` 或 `Peers` 表，也不列出任何中继用户或密钥。时间按 RFC 3339 UTC 写出。
-
-带 `--json` 时，中继形式改为写出一个文档，替代上面的文字：标准输出上一行紧凑 JSON，第一个成员为值为 1 的 `format`，遵循上面该标志条目给出的规则：
-
-```json
-{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":2048,"relayed_connections_opened":0,"throttled_ms":0}],"warnings":[]}}
-```
-
-| 成员 | 类型 | 出现时机 | 含义 |
-|---|---|---|---|
-| `format` | 整数 | 始终 | 1。 |
-| `service` | 字符串 | 始终 | `relay`。 |
-| `level` | 字符串 | 始终 | `user` 或 `system`，即文字所指的级别。 |
-| `state` | 字符串 | 始终 | `running`、`holding`、`starting`、`record_unreadable`、`not_running` 或 `not_installed`。 |
-| `pid` | 整数 | 该状态带有进程号时 | 中继的进程号：`running`、`holding`、`starting` 与 `record_unreadable`。 |
-| `stale` | 布尔值 | 记录描述该中继时 | 记录是否已超过 30 秒未更新。 |
-| `detail` | 字符串 | `record_unreadable` | 记录读不出来的原因。 |
-| `record` | 对象 | 记录描述该中继时 | 记录中文字会显示的各字段，按[状态记录文件]({{< relref "docs/reference/files" >}})的字段名命名，另加 `warnings`、`usage` 与 `available_version`；只属于对外提供服务的中继的字段，在中继运行而不提供服务时略去，与文字一致。 |
-
-`record.usage` 按记录顺序每个中继用户一项，成员名与状态记录文件一致；`record.warnings` 每条警告一项，给出 `code` 与 `message`。没有项目的列表写作 `[]`，值不适用的成员略去。
-
-中继未在运行或根本没有安装时，写出下面之一，标准错误为空，以退出码 1 结束：
-
-```json
-{"format":1,"service":"relay","level":"user","state":"not_running"}
-{"format":1,"service":"relay","level":"user","state":"not_installed"}
-```
-
-`record_unreadable` 文档在 `detail` 中给出原因，`holding` 文档带有 `pid` 与 `record`，两者都以退出码 1 结束；`running` 与 `starting` 以退出码 0 结束。用户级别的运行若只在系统级别找到中继，则如不带该标志时一样，标准输出为空、在标准错误上失败。不带 `--json` 时，输出即本节所述的文字，逐字节相同。
-
-该级别没有中继服务时，命令输出 `No relay service is installed at the <level> level; install one with [sudo ]peers service install --relay.`；调用者不是 root 而系统级有一个时，改为输出控制命令的 `sudo` 提示。带 `--relay` 时，中继正在运行或正在启动时命令以退出码 0 结束；中继运行但不提供服务、记录读不出来、未在运行，或者根本没有中继服务时，以退出码 1 结束；用法错误以退出码 2 结束。
-
-用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers service online and offline
-
-```
-peers service online [flags]
-peers service offline [flags]
-```
-
-`peers service offline` 让本 Broker 拒绝其他主机发来的消息，`peers service online` 恢复接收。两个命令分别输出 `The <level>-level Broker is now offline.` 与 `The <level>-level Broker is now online.`。Broker 本来就处于所要求的状态时，命令输出 `The <level>-level Broker was already offline; nothing changed.` 或 `The <level>-level Broker was already online; nothing changed.`；无论状态是否改变，命令都发送这次改动。
-
-命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。
-
-其他主机发往已下线 Broker 上 Agent 的消息被拒绝，错误码为 `broker_offline`，由本 Broker 报告。本机 Agent 之间照常互发，本机 Agent 也能发往其他主机，但对方的回复会被拒绝；需要双向通信时先执行 `peers service online`。链路、topic 成员关系、名录与新的配对都照常工作。对端只有在发送被拒绝时才知道本 Broker 已下线，它的 Broker 列表与链路状态都不显示这一点。
-
-这一状态就是配置键 `broker.offline`，重启后保留。命令需要配置文件的写权限，与修改配置相同；没有写权限时以 `permission_denied` 失败，错误中包含配置文件的路径。每次变化都写入审计日志，并记录执行命令的账户。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers service audit
-
-```
-peers service audit [flags]
-```
-
-按时间顺序逐行打印正在运行的 Broker 的审计日志，然后退出。它不启动 Broker，运行期间也不跟随新事件。除当前文件外，它还读取审计文件旁保留的轮转世代，因此在某个世代被删除之前，输出跨过轮转仍然连续。
-
-每行先是 RFC 3339 UTC 格式的事件时间，接着是事件名，然后是 `actor`、`account`、`peer`、`key`、`old`、`new`、`count`、`detail` 中非空的字段，按这个顺序排列；空字段略去。知道别名时 `peer` 写成 `<alias>(<fingerprint>)`，否则只写指纹。含空格、引号或等号的字段加引号。事件名有 `config_set`、`config_file_changed`、`pairing_key_created`、`pairing_succeeded`、`pairing_failed`、`link_up`、`link_down`、`unpaired`、`connection_rejected`、`rejected_by_peer`、`config_rejected`、`address_list_refused` 与 `card_invalid`。`update_applied`、`update_failed` 与 `local_alias_assigned` 只出现在旧版本写下的审计日志里：本版本能读出它们，但都不再写入。
-
-命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。
-
-- `--limit <n>` 最多读取 `n` 条，取最新的那些，仍按从旧到新打印。`0` 表示全部，也是默认值。上限为 `4294967295`；不是数字或超过上限的值属于用法错误。
-- `--json` 把日志打印成一个 JSON 文档，不再逐行打印：`{"format":1,"events":[...]}`，`format` 在最前，事件按从旧到新排列。每个事件有 `time`（RFC 3339 UTC）、`event`（与文本输出同名），以及 `actor`、`account`、`peer`（`alias` 与 `fingerprint`）、`key`、`old_value`、`new_value`、`count`、`detail` 中非空的成员。`old_value` 与 `new_value` 是不带键的类型化配置值，写成 `{"type":...,"value":...}`，密钥项写成 `{"type":"secret","set":true|false}`。`--limit` 的用法与不加 `--json` 时相同。文档随事件到达流式写出，不保留事件列表。例如：
-
-```json
-{"format":1,"events":[{"time":"2026-11-18T10:00:00Z","event":"config_set","actor":"root","account":"wangzw","key":"broker.alias","old_value":{"type":"string","value":"hostA"},"new_value":{"type":"string","value":"hostB"}}]}
-```
-
-| 成员 | 类型 | 何时出现 | 含义 |
-|---|---|---|---|
-| `format` | 整数 | 总是 | 文档格式，`1` |
-| `events` | 数组 | 总是 | 事件，从旧到新；日志为空时是空数组 |
-| `events[].time` | 字符串 | 总是 | 事件时间，RFC 3339 UTC |
-| `events[].event` | 字符串 | 总是 | 事件名，与文本输出相同 |
-| `events[].actor`、`events[].account`、`events[].key`、`events[].detail` | 字符串 | 非空时 | 与文本输出相同的字段 |
-| `events[].peer` | 对象 | 知道别名或指纹时 | `alias` 与 `fingerprint`，各自为空时略去 |
-| `events[].old_value`、`events[].new_value` | 对象 | 事件带该值时 | 不带键的类型化配置值；密钥项只带 `set` |
-| `events[].count` | 整数 | 非零时 | 该事件合并了多少条记录 |
-
-在第一个事件之前或空流结束时什么都不写，所以第一个事件之前失败时标准输出为空。事件之后失败会留下一个解析不了的残缺文档，然后照旧写标准错误并以退出码 1 结束。不加 `--json` 时，文本输出、标准错误与退出码都不变。
-
-被拒绝的连接在写入前会合并。同一来源被拒绝的连接，每十分钟最多写一条，一条代表多次时带 `count` 字段；来源按一个 IPv4 地址或一个 IPv6 的 /64 划分。Broker 同时最多保留 256 个这样的合并窗口，与频繁失败的配对尝试共用；超出这个数量的来源被拒绝时并入一条记录，`detail` 为 `other sources`，`count` 表示合并的次数。两类配对失败按同样的方式合并，按来源与原因分别成组：同一来源因请求过于频繁被拒以及同一来源因链路协议版本不兼容被拒，各自单独成一条，都在十分钟内合并，每个打开的窗口都占用上面这 256 个名额。密钥无效、密钥过期、验证失败则每条失败单独写一条记录。被拒绝的对外地址列表按对端合并，无效的 Broker 名片按发布方合并，都在自第一个事件起的十分钟内合并，每个打开的窗口都占用上面这 256 个名额。某一类窗口用满后，更多来源并入该类自己的一条记录，`detail` 为 `other sources`。
-
-读取审计日志需要 Broker 配置文件的读权限。用户级 Broker 下，本账户本来就具备该权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers chat
 
@@ -798,199 +372,6 @@ peers chat delete <name-or-id> [flags]
 删除未运行的会话及其消息记录，不询问。不需要 Broker。
 
 参数匹配不到任何会话、会话正在运行时的失败文本见上；删除被拒绝时会话保持原样。
-## peers relay
-
-```
-peers relay [flags]
-peers relay [command]
-```
-
-管理本主机中继的用户与密钥文件中的中继用户和中继 API 密钥。每个命令只编辑一个级别的文件，不与任何进程通信：root 与中继账户作用于系统级文件 `/etc/peers/relay-users.yaml`，其中只有 root 能改它；其他账户作用于自己的用户级文件 `~/.peers/relay-users.yaml`。没有命令接受级别选项；以 root 运行时不读取主目录。命令出现在 `peers --help` 的 `Relay:` 分组中。正在运行的中继通过监视文件获知改动。每个修改命令都会说明它作用于哪个级别、改了哪个文件。`peers relay key issue`、`peers relay key revoke`、`peers relay user disable`、`peers relay user enable`、`peers relay user remove` 与 `peers relay user add --issue-key` 还会等到同一级别正在运行的中继采用该改动之后才返回，因此命令返回时改动已经生效；中继在 10 秒内没有确认时，命令以退出码 1 结束。
-
-命令有 `user add`、`user list`、`user disable`、`user enable`、`user remove`、`key issue`、`key list` 与 `key revoke`。其中没有任何命令启动、停止或监督中继，这些由 `peers service … --relay` 负责。
-
-用户与密钥文件不存在时失败，输出 `no <level>-level relay is installed for this account: <path> does not exist; install one with peers service install --relay`，系统级的命令在 `peers` 前带 `sudo`。列表命令读不了文件时输出 `cannot read <path>: permission denied`；修改命令写不了文件时输出 `cannot change <path>: permission denied`，且文件保持不变。修改命令发现文件是符号链接时输出 `cannot change <path>: the file is a symbolic link to <target>; peers relay replaces only a regular file`。替换时保不住文件的属主、属组或模式时输出 `cannot change <path>: cannot give the new file the owner <owner>, group <group> and mode <mode> of the file it replaces: <cause>`；创建不了临时文件时输出 `cannot change <path>: cannot create a file in <directory>: <cause>`；另一个写者连续三次替换了文件时输出 `cannot change <path>: another writer kept replacing it; try again`。修改命令用新文件替换旧文件，新文件保留属主、属组与模式，不携带 ACL。其余失败各自打印自己的错误文本：未知用户或密钥 id、名称已存在，或者名称、备注不符合用户与密钥文件的规则。
-
-退出码：成功为 0，包括什么也没改的 `disable` 与 `enable`；任何失败为 1；用法错误为 2。
-
-## peers relay user add
-
-```
-peers relay user add <user> [flags]
-```
-
-创建启用的中继用户，不带任何中继 API 密钥，并输出 `Created relay user <user> in the <level>-level relay's users file <path>.` 不带 `--issue-key` 时不等中继采用。
-
-带 `--issue-key` 时还为这个新用户签发一个密钥：在上面的行之后输出 `peers relay key issue` 的各行（带或不带 `--key-file`）：首行、密钥或 `Wrote …` 一行、说明 Broker 怎样连到本中继的提示，最后是采用行。不带 `--issue-key` 时使用 `--key-note` 或 `--key-file` 是用法错误：`--key-note applies only with --issue-key` 或 `--key-file applies only with --issue-key`。
-
-- `--note <text>` 为用户记录一条备注，由 `peers relay user list` 显示。
-- `--issue-key` 在同一步中为新用户签发一个中继 API 密钥。
-- `--key-note <text>` 为签发的密钥记录一条备注；仅与 `--issue-key` 一起使用。
-- `--key-file <path>` 把签发的密钥写入一个新文件而不是显示它；仅与 `--issue-key` 一起使用。
-
-用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers relay user list
-
-```
-peers relay user list [flags]
-```
-
-先输出一行，说明用户与密钥文件的位置以及用量各列的来源，然后输出表格，列为 `NAME`、`STATE`（`enabled` 或 `disabled`）、`KEYS`（未撤销的中继 API 密钥数量）、`REGISTRATIONS`（该中继用户持有的中继注册数）、`CONNECTIONS`（它打开着的中继连接数）、`SENT`（它已发出的载荷字节数，用二进制单位）、`QUOTA` 与 `NOTE`，按名称排序；这一版还不能设置流量配额，所以 `QUOTA` 为 `-`。备注为空时写 `-`。没有任何用户时，在首行之后输出 `Relay users: none`。
-
-中继运行时，首行为 `Relay users in the <level>-level relay's users file <path>:`，`REGISTRATIONS`、`CONNECTIONS` 与 `SENT` 取自它的状态记录；记录里没有列出的用户，这三列都写 `-`。中继没在运行时，`REGISTRATIONS` 与 `CONNECTIONS` 为 `-`，`SENT` 取自已保存的用量，已保存的用量里没有该用户或尚未保存过用量时写 `0 B`；此时首行是 `Relay users in the <level>-level relay's users file <path> (the relay is not running; usage as saved at <saved_at>):`、`Relay users in the <level>-level relay's users file <path> (the relay is not running; no usage saved yet):` 与 `Relay users in the <level>-level relay's users file <path> (usage not shown: <reason>):` 三者之一。状态记录、用量文件或配置文件读不出来，或者 `relay.data_dir` 的值无效时，用量各列都写 `-`，这不算命令失败。
-
-带 `--json` 时，命令改为输出一行 JSON 文档，不再输出表格，最前面的成员是 `"format": 1`：
-
-```json
-{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","registrations":2,"relayed_connections":1,"bytes_sent":4096}]}
-```
-
-文档的成员如下：
-
-| 成员 | 类型 | 何时出现 | 含义 |
-| --- | --- | --- | --- |
-| `format` | 数字 | 总是 | 文档格式，值为 `1`；读取方只依赖自己认识的成员。 |
-| `level` | 字符串 | 总是 | `user` 或 `system`，即读取的是哪一级的用户与密钥文件。 |
-| `users_file` | 字符串 | 总是 | 用户与密钥文件的路径。 |
-| `usage.source` | 字符串 | 总是 | 用量数值的来源：`running`、`saved`、`none_saved` 或 `unavailable`。 |
-| `usage.saved_at` | 字符串 | `usage.source` 为 `saved` | 用量的保存时间，RFC 3339 UTC，精确到秒。 |
-| `usage.reason` | 字符串 | `usage.source` 为 `unavailable` | 用量没有显示的原因。 |
-| `users` | 数组 | 总是 | 每个中继用户一个对象，按名称排序；没有用户时为 `[]`。 |
-| `users[].name` | 字符串 | 总是 | 中继用户的名称。 |
-| `users[].state` | 字符串 | 总是 | `enabled` 或 `disabled`。 |
-| `users[].keys` | 数字 | 总是 | 该用户未撤销的中继 API 密钥数量。 |
-| `users[].note` | 字符串 | 总是 | 用户的备注，为空时为 `""`。 |
-| `users[].registrations` | 数字 | 见下文 | 该用户持有的中继注册数。 |
-| `users[].relayed_connections` | 数字 | 见下文 | 该用户打开着的中继连接数。 |
-| `users[].bytes_sent` | 数字 | 见下文 | 该用户已发出的载荷字节数。 |
-
-用量来源给不出的数值会被省略，绝不写成 `0`。中继运行时，这三个数值都取自它的状态记录，记录里没有列出的用户一个都没有。中继没在运行时，`registrations` 与 `relayed_connections` 省略，`bytes_sent` 取已保存的值；已保存的用量里没有该用户或尚未保存过用量时，该值为 `0`。用量不可用时，这三个都不出现。
-
-- `--json` 把结果作为一行 JSON 文档输出，不再输出表格。
-
-除 `-h`/`--help` 与 `--json` 外没有选项。需要用户与密钥文件的读权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers relay user disable
-
-```
-peers relay user disable <user> [flags]
-```
-
-把中继用户的 `disabled` 置位，并输出 `Disabled relay user <user> in the <level>-level relay's users file <path>.` 随后输出 `The running <level>-level relay (pid <pid>) has adopted the change; the keys of relay user <user> are refused now.` 或 `No <level>-level relay is running; the change takes effect when the relay starts.` 中继在 10 秒内没有确认改动时，命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted the disabling of relay user <user>: <reason>; Brokers using the user's keys may keep working until the relay adopts the file`。用户已经禁用时不做改动，输出 `Relay user <user> is already disabled; the <level>-level relay's users file <path> was not changed.` 两种情况都以退出码 0 结束；什么也没改时不等采纳。
-
-除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers relay user enable
-
-```
-peers relay user enable <user> [flags]
-```
-
-清除中继用户的 `disabled` 标志，并输出 `Enabled relay user <user> in the <level>-level relay's users file <path>.` 随后输出 `The running <level>-level relay (pid <pid>) has adopted the change; the active keys of relay user <user> are accepted now.` 或 `No <level>-level relay is running; the change takes effect when the relay starts.` 中继在 10 秒内没有确认改动时，命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted the enabling of relay user <user>: <reason>; the user's keys stay refused until the relay adopts the file`。用户已经启用时不做改动，输出 `Relay user <user> is already enabled; the <level>-level relay's users file <path> was not changed.` 两种情况都以退出码 0 结束；什么也没改时不等采纳。
-
-除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers relay user remove
-
-```
-peers relay user remove <user> [flags]
-```
-
-删除中继用户及其全部中继 API 密钥，并输出 `Removed relay user <user> from the <level>-level relay's users file <path>.` 该用户只有一个密钥时，句子为 `Removed relay user <user> and its relay API key from …`；多于一个时，句子为 `Removed relay user <user> and its <n> relay API keys from …`。随后输出 `The running <level>-level relay (pid <pid>) has adopted the change; the keys of relay user <user> are refused now.` 或 `No <level>-level relay is running; the change takes effect when the relay starts.` 中继在 10 秒内没有确认改动时，命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted the removal of relay user <user>: <reason>; Brokers using the user's keys may keep working until the relay adopts the file`。
-
-除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers relay key issue
-
-```
-peers relay key issue <user> [flags]
-```
-
-为中继用户生成一个中继 API 密钥，把它的哈希存入用户与密钥文件，并等到同一级别正在运行的中继采用它。成功时输出密钥、一段说明 Broker 怎样用它连到本中继的提示，以及采用行：
-
-```text
-Issued relay API key <id> to relay user <user> in the <level>-level relay's users file <path>.
-prk_…
-This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:
-  peers config relay add <name> --address <address> --key-file - --trust-self-signed
-and paste the key when it asks.
-The relay's certificate is self-signed; --trust-self-signed accepts it.
-The running <level>-level relay (pid <pid>) has adopted the key; it is in effect now.
-```
-
-采用行是以下四种之一：
-
-- `The running <level>-level relay (pid <pid>) has adopted the key; it is in effect now.`，用于已启用的中继用户。
-- `The running <level>-level relay (pid <pid>) has adopted the key; it takes effect when relay user <user> is enabled.`，用于已禁用的中继用户。
-- `No <level>-level relay is running; the key takes effect when the relay starts.`，用于已启用的中继用户且没有正在运行的中继。
-- `No <level>-level relay is running; the key takes effect when the relay starts and relay user <user> is enabled.`，用于已禁用的中继用户且没有正在运行的中继。
-
-提示取自同一级别的中继配置文件 `/etc/peers/relay.yaml` 或 `~/.peers/relay.yaml`，在输出密钥之后读取；读取失败不会让命令失败。命令行里的 `<address>` 是规范形式的 `relay.address`，带端口；`<name>` 是其中主机的第一个标签，主机是 IP 地址或这个标签不是合法的中继条目名时取 `relay`；`<address>` 和密钥文件的 `<path>` 含有 shell 会特殊处理的字符时加单引号，IPv6 地址的方括号就是这样的字符。提示是以下几种形式之一：
-
-- `relay.tls` 为默认值 `self_signed` 时，命令行以 ` --trust-self-signed` 结尾，提示之后还有一行 `The relay's certificate is self-signed; --trust-self-signed accepts it.`
-- `relay.tls` 为 `off` 时，命令行到 `--key-file -` 为止，没有上面那一行。
-- 文件没有设置 `relay.address` 时不输出命令，提示只有一行 `This key is not shown again. This relay has no relay.address yet and serves nothing; set relay.address in <config path> and restart it, then run peers config relay add on the Broker's host.`
-- 文件读不了、解析不了，或者其中的 `relay.address` 或 `relay.tls` 取值不合法时，提示只有一行 `This key is not shown again. Cannot read <config path>: <cause>; run peers config relay add on the Broker's host with the relay.address and relay.tls of that file.`
-
-等待在中继的状态记录报告已采用该文件时结束，最长 10 秒。未在时限内确认采用、命令被中断，或者读不了状态记录时，采用行之前的行仍会输出（首行、密钥或 `Wrote …` 一行，以及提示），命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted relay API key <id>: <reason>; a Broker that presents the key before the relay adopts it stops using the relay until its configuration changes or it restarts`；没有读到任何记录时省略 `(pid <pid>)`。
-
-不带 `--key-file` 时密钥单独占第二行；只有不带 `--key-file` 的 `peers relay key issue` 与不带 `--key-file` 的 `peers relay user add --issue-key` 会输出密钥。给已禁用的用户签发密钥是允许的。
-
-带 `--key-file <path>` 时密钥改写入一个新文件：输出首行，然后 `Wrote relay API key <id> to <path>.`，再输出提示和采用行，不出现密钥。这时提示以 `To connect a Broker that speaks relay protocol version 2, run on its host:` 开头，命令行以 `--key-file <path>` 结尾，自签名中继在其后再加 ` --trust-self-signed`，下一行是 `after copying <path> to that host with mode 0600.`，单行形式不带开头的 `This key is not shown again. `。文件以模式 0600 创建，属主是运行命令的账户。文件已存在时命令失败，输出 `cannot write the relay API key to <path>: the file exists; no key was issued`；创建或写入时的其他失败输出 `cannot write the relay API key to <path>: <cause>; no key was issued`，并且不签发密钥。用户文件没有被改动时，替换失败会删除密钥文件。用户文件已经改动、只是目录没能同步时，密钥保留：带 `--key-file` 时文件保留，不带时照常输出密钥，两种情况下其后都照常输出提示；命令先报告密钥的 id，然后以退出码 1 失败，输出 `<path> was changed, but its directory <directory> could not be synced: <cause>`。
-
-- `--note <text>` 为密钥记录一条备注，由 `peers relay key list` 显示。
-- `--key-file <path>` 把密钥写入一个模式为 0600 的新文件而不是显示它。
-
-用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers relay key list
-
-```
-peers relay key list [<user>] [flags]
-```
-
-先输出一行 `Relay API keys in the <level>-level relay's users file <path>:`，带用户时改为 `Relay API keys of relay user <user> in the <level>-level relay's users file <path>:`，然后输出表格，列为 `ID`、`USER`、`STATE`、`NOTE` 与 `CREATED`，依次按用户、创建时间、id 排序。`STATE` 为 `active` 或 `revoked <RFC 3339 UTC>`；已撤销的密钥仍会列出。`CREATED` 是签发时间，按秒取整的 RFC 3339 UTC；备注为空或创建时间缺失时写 `-`。没有任何密钥时，在首行之后输出 `Relay API keys: none`。
-
-给出用户时只列出该用户的密钥，文件中没有这个用户则失败。表格中不出现密钥，也不出现哈希。
-
-带 `--json` 时，命令改为输出一行 JSON 文档，不再输出表格，最前面的成员是 `"format": 1`：
-
-```json
-{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","user":"alice","keys":[{"id":"a1","user":"alice","state":"active","note":"laptop","created_at":"2026-12-03T10:00:00Z"},{"id":"b1","user":"alice","state":"revoked","revoked_at":"2026-12-05T09:00:00Z","note":""}]}
-```
-
-文档的成员如下：
-
-| 成员 | 类型 | 何时出现 | 含义 |
-| --- | --- | --- | --- |
-| `format` | 数字 | 总是 | 文档格式，值为 `1`；读取方只依赖自己认识的成员。 |
-| `level` | 字符串 | 总是 | `user` 或 `system`，即读取的是哪一级的用户与密钥文件。 |
-| `users_file` | 字符串 | 总是 | 用户与密钥文件的路径。 |
-| `user` | 字符串 | 给出用户时 | 列出密钥的那个中继用户。 |
-| `keys` | 数组 | 总是 | 每个中继 API 密钥一个对象，顺序与表格一致；没有密钥时为 `[]`。 |
-| `keys[].id` | 字符串 | 总是 | 密钥的 id。 |
-| `keys[].user` | 字符串 | 总是 | 密钥所属的中继用户。 |
-| `keys[].state` | 字符串 | 总是 | `active` 或 `revoked`。 |
-| `keys[].revoked_at` | 字符串 | `state` 为 `revoked` | 密钥的撤销时间，RFC 3339 UTC，精确到秒。 |
-| `keys[].note` | 字符串 | 总是 | 密钥的备注，为空时为 `""`。 |
-| `keys[].created_at` | 字符串 | 已知时 | 密钥的签发时间，RFC 3339 UTC，精确到秒；文件没有记录时省略。 |
-
-文档只给出密钥 id 与状态：既不出现中继 API 密钥，也不出现它的哈希。
-
-- `--json` 把结果作为一行 JSON 文档输出，不再输出表格。
-
-除 `-h`/`--help` 与 `--json` 外没有选项。需要用户与密钥文件的读权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
-
-## peers relay key revoke
-
-```
-peers relay key revoke <key id> [flags]
-```
-
-把一个中继 API 密钥标记为已撤销；该密钥仍会由 `peers relay key list` 列出并带上状态，中继会拒绝它。命令输出 `Revoked relay API key <id> of relay user <user> in the <level>-level relay's users file <path>.`，随后输出 `The running <level>-level relay (pid <pid>) has adopted the revocation; the key is refused now.` 或 `No <level>-level relay is running; the change takes effect when the relay starts.` 中继在 10 秒内没有确认改动时，命令以退出码 1 结束，输出 `cannot confirm that the running <level>-level relay (pid <pid>) adopted the revocation of relay API key <id>: <reason>; Brokers using the key may keep working until the relay adopts the file`。密钥已经撤销时输出 `Relay API key <id> of relay user <user> is already revoked; the <level>-level relay's users file <path> was not changed.`，以退出码 0 结束，不等采纳。id 先转成小写再比较。参数若是中继 API 密钥的形状则会被拒绝，密钥值不会被回显。
-
-除 `-h`/`--help` 外没有选项。需要用户与密钥文件的写权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers update
 
@@ -1003,7 +384,7 @@ peers update [flags]
 命令只安装比当前版本更新的正式发布版本：草稿与预发布一律忽略，不能指定版本，也不会降级。要安装指定版本，可以给安装脚本加上 `--version`；见[用一条命令安装]({{< relref "install.md" >}}#用一条命令安装)。
 
 - `--yes`（`-y`）跳过确认问题。不给时，命令在标准错误上问 `Update? [y/N] `，输入 `y` 或 `yes`（不区分大小写）就继续；其他回答会输出 `Update canceled; nothing was changed.`，以退出码 0 结束。标准输入不是终端时，没有 `--yes` 命令就失败，以退出码 1 结束。
-- 用法错误以退出码 2 结束，其余失败以退出码 1 结束。更新成功、已是最新与取消更新以退出码 0 结束。更新后重启的 Broker 处于降级运行时，以退出码 3 结束，并输出 `The Broker is running degraded; run [sudo ]peers service status to see why and how to fix it.`
+- 用法错误以退出码 2 结束，其余失败以退出码 1 结束。更新成功、已是最新与取消更新以退出码 0 结束。更新后重启的 Broker 处于降级运行时，以退出码 3 结束，并输出 `The Broker is running degraded; run [sudo ]peers-broker status to see why and how to fix it.`
 
 命令输出的版本都不带前导 `v`。命令只作用于一个级别，不会停止、重启或重写另一级的服务，即使那个服务启动的是同一个二进制。
 
@@ -1011,7 +392,7 @@ peers update [flags]
 
 1. 在任何下载之前拒绝以下情形：二进制不是正式发布版本；执行者不是 root，而二进制正是系统级服务定义启动的文件；该级别已安装的某个定义启动的是另一个二进制；目标目录不接受执行者新建文件；macOS 上当前会话无法重启正在运行的用户级服务；该级别的更新锁被占用。
 2. 取得该级别的更新锁。
-3. 查询最新的正式发布版本。不比当前版本新时，输出 `peers <current> is up to date`，以退出码 0 结束；该级别有正在运行的服务报告的版本比磁盘上的二进制旧时，再输出 `The <level>-level Broker service runs peers <old>; restart it with [sudo ]peers service restart.`
+3. 查询最新的正式发布版本。不比当前版本新时，输出 `peers <current> is up to date`，以退出码 0 结束；该级别有正在运行的服务报告的版本比磁盘上的二进制旧时，再输出 `The <level>-level Broker service runs peers <old>; restart it with [sudo ]peers-broker restart.`
 4. 询问确认，除非给了 `--yes`。
 5. 在二进制旁保存一个硬链接，并在内存中保存该级别每个已安装定义的字节与权限模式。
 6. 下载发布包与 `checksums.txt`，校验发布包，取出二进制并运行它的 `--version`。
@@ -1053,7 +434,7 @@ The <level>-level relay service is not running and was not started; it runs peer
 已经是最新版本、而正在运行的中继服务报告的版本更旧时，命令还会输出：
 
 ```text
-The <level>-level relay service runs peers <old>; restart it with [sudo ]peers service restart --relay.
+The <level>-level relay service runs peers <old>; restart it with [sudo ]peers-relay restart.
 ```
 
 替换之后的任何一步失败，命令都会恢复二进制与定义，重启它重启过的服务，并最多等 60 秒让它们报出旧版本。它先输出原因，再输出 `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.`，以退出码 1 结束。`<services>` 列出重启过的服务，可以是 `the <level>-level Broker service`、`the <level>-level relay service` 或两者用 `and` 连接，一个服务用 `runs`，多个用 `run`；重启集合为空时，这句到 `were restored.` 为止。
@@ -1092,9 +473,9 @@ peers uninstall [flags]
 
 卸载一个安装：服务、服务启动的二进制、执行 `sudo` 的账户（未经 `sudo` 时为执行命令的账户）的 MCP 注册、安装脚本放置的 shell 补全文件与 man 页，以及运行时目录。
 
-级别确定后，命令先输出 `Removing the <level>-level installation.`。卸载服务的步骤输出与 [peers service remove](#peers-service-remove) 相同的一行：`Removed the <level>-level Broker service (<name>).`，`<name>` 在 Linux 上是 `peers.service`，在 macOS 上是 `io.github.wangzw.peers`；该级别没有服务时输出 `No Broker service is installed at the <level> level; nothing was removed.`。
+级别确定后，命令先输出 `Removing the <level>-level installation.`。卸载服务的步骤输出与 [peers-broker remove]({{< relref "docs/reference/cli-broker" >}}#peers-broker-remove) 相同的一行：`Removed the <level>-level Broker service (<name>).`，`<name>` 在 Linux 上是 `peers.service`，在 macOS 上是 `io.github.wangzw.peers`；该级别没有服务时输出 `No Broker service is installed at the <level> level; nothing was removed.`。
 
-命令先移除该级别的中继服务，再移除 Broker 服务；每个服务输出 [peers service remove](#peers-service-remove) 对该类服务给出的已移除那一行或无需移除那一行。`--purge` 还会删除中继的配置文件、用户及密钥文件、数据目录与中继的 drop-in 目录；中继 API 密钥在新安装后不再有效。`relay.data_dir` 指定在 purge 删除路径之外的数据目录会保留，命令打印 `kept the relay data directory <dir>: relay.data_dir in <config file> names it, and --purge removes only <default data dir>`；位于这些路径之内的目录（例如系统级 `/etc/peers` 下、用户级 `~/.peers` 下的目录）会随它们一起删除。系统级下，`--purge` 还会删除 `/var/lib/peers-relay/`，Linux 上还有 `/run/peers-relay/`，macOS 上还有 `/var/log/peers-relay/`，并在中继账户和组由本次安装创建时一并删除它们，输出 `removed account peers-relay` 与 `removed group peers-relay`；安装之前就存在的账户和组会保留。不加 `--purge` 时中继的文件全部保留；`peers service remove --relay` 只移除中继服务。
+命令先移除该级别的中继服务，再移除 Broker 服务；每个服务输出 [peers-relay remove]({{< relref "docs/reference/cli-relay" >}}#peers-relay-remove) 对该类服务给出的已移除那一行或无需移除那一行。`--purge` 还会删除中继的配置文件、用户及密钥文件、数据目录与中继的 drop-in 目录；中继 API 密钥在新安装后不再有效。`relay.data_dir` 指定在 purge 删除路径之外的数据目录会保留，命令打印 `kept the relay data directory <dir>: relay.data_dir in <config file> names it, and --purge removes only <default data dir>`；位于这些路径之内的目录（例如系统级 `/etc/peers` 下、用户级 `~/.peers` 下的目录）会随它们一起删除。系统级下，`--purge` 还会删除 `/var/lib/peers-relay/`，Linux 上还有 `/run/peers-relay/`，macOS 上还有 `/var/log/peers-relay/`，并在中继账户和组由本次安装创建时一并删除它们，输出 `removed account peers-relay` 与 `removed group peers-relay`；安装之前就存在的账户和组会保留。不加 `--purge` 时中继的文件全部保留；`peers-relay remove` 只移除中继服务。
 
 - 以 root 执行时，卸载系统级安装。其他账户卸载自己的用户级安装；主机上同时有系统级安装时，命令先卸载用户级安装，结束后输出 `A system installation is still present; run: sudo peers uninstall --yes`；给过 `--purge` 时命令里也带 `--purge`。
 - 主机上只有系统级安装时，命令询问 `Remove the system installation through sudo? [y/N]`。回答 `y` 时命令经 `sudo` 重新执行；给出 `--yes` 时跳过询问，直接经 `sudo` 执行。回答其他内容时输出 `Run: sudo peers uninstall --yes`，以退出码 0 结束。没有终端又没有 `--yes` 时命令失败，输出可以直接重跑的完整 `sudo peers uninstall --yes` 命令，以退出码 1 结束。给过 `--purge` 时，这两处给出的命令都带 `--purge`，即 `sudo peers uninstall --purge --yes`。
@@ -1127,7 +508,7 @@ peers completion [command]
 
 安装脚本会按安装的级别写入补全文件：bash 两个级别都装，zsh 只在系统级装，主机装有 fish 时才装 fish。[安装 peers]({{< relref "/docs/guides/install" >}}#补全与-man-页)说明安装脚本写入哪些文件，[文件与路径]({{< relref "/docs/reference/files" >}}#补全与-man-页)列出路径。
 
-部分参数支持动态补全：`broker disconnect` 只在恰好一个已配对 Broker 上报某个别名时给出该别名，并给出每个已配对 Broker 的完整指纹；`config get` 与 `config set` 给出配置键，`completion` 给出 shell 名。
+部分参数支持动态补全：`broker disconnect` 只在恰好一个已配对 Broker 上报某个别名时给出该别名，并给出每个已配对 Broker 的完整指纹；`peers-broker config get` 与 `peers-broker config set` 给出配置键，`completion` 给出 shell 名。
 
 ## peers mcp
 

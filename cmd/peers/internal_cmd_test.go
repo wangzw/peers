@@ -43,7 +43,7 @@ func TestWriteConfigCommand(t *testing.T) {
 			})
 			a, stdout, stderr, _ := newDispatchApp("dev")
 
-			if got := a.run(context.Background(), []string{"internal", "write-config"}); got != exitOK {
+			if got := a.runClient(context.Background(), []string{"internal", "write-config"}); got != exitOK {
 				t.Fatalf("run(internal write-config) = %d, want %d", got, exitOK)
 			}
 			if got := stdout.String(); got != tc.want {
@@ -88,7 +88,7 @@ func TestWriteConfigCommandUsesLevelOfCaller(t *testing.T) {
 			})
 			a, stdout, stderr, _ := newDispatchApp("dev")
 
-			if code := a.run(context.Background(), []string{"internal", "write-config"}); code != exitOK {
+			if code := a.runClient(context.Background(), []string{"internal", "write-config"}); code != exitOK {
 				t.Fatalf("run(internal write-config) = %d, want %d", code, exitOK)
 			}
 			if got.Level != tc.wantLevel {
@@ -116,7 +116,7 @@ func TestWriteConfigCommandReportsFailure(t *testing.T) {
 	})
 	a, stdout, stderr, _ := newDispatchApp("dev")
 
-	if got := a.run(context.Background(), []string{"internal", "write-config"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"internal", "write-config"}); got != exitFailure {
 		t.Fatalf("run(internal write-config) = %d, want %d", got, exitFailure)
 	}
 	if stdout.Len() != 0 {
@@ -139,7 +139,7 @@ func TestWriteConfigCommandRejectsEveryArgument(t *testing.T) {
 			})
 			a, stdout, stderr, _ := newDispatchApp("dev")
 
-			if got := a.run(context.Background(), []string{"internal", "write-config", arg}); got != exitUsage {
+			if got := a.runClient(context.Background(), []string{"internal", "write-config", arg}); got != exitUsage {
 				t.Fatalf("run(internal write-config %s) = %d, want %d", arg, got, exitUsage)
 			}
 			if called {
@@ -173,7 +173,7 @@ func TestAccessCheckRoutesStreams(t *testing.T) {
 	})
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"internal", "access-check"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"internal", "access-check"}); got != exitOK {
 		t.Fatalf("run(internal access-check) = %d, want %d", got, exitOK)
 	}
 	if gotStdin != a.stdin {
@@ -213,7 +213,7 @@ func TestInternalHelpersReportErrors(t *testing.T) {
 			tc.install(t)
 			a, stdout, stderr, _ := newDispatchApp("dev")
 
-			if got := a.run(context.Background(), tc.args); got != exitFailure {
+			if got := a.runClient(context.Background(), tc.args); got != exitFailure {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitFailure)
 			}
 			if stdout.Len() != 0 {
@@ -261,7 +261,7 @@ func TestInternalHelpersRejectArguments(t *testing.T) {
 			tc.install(t, &called)
 			a, stdout, stderr, _ := newDispatchApp("dev")
 
-			if got := a.run(context.Background(), tc.args); got != exitUsage {
+			if got := a.runClient(context.Background(), tc.args); got != exitUsage {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitUsage)
 			}
 			if called {
@@ -284,7 +284,7 @@ func TestInternalHelpersRejectArguments(t *testing.T) {
 // fails as an unknown command of the hidden internal group.
 func TestLaunchdReloadIsGone(t *testing.T) {
 	a, stdout, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"internal", "launchd-reload"}); got != exitUsage {
+	if got := a.runClient(context.Background(), []string{"internal", "launchd-reload"}); got != exitUsage {
 		t.Fatalf("run(internal launchd-reload) = %d, want %d", got, exitUsage)
 	}
 	if !strings.Contains(stderr.String(), `unknown command "launchd-reload"`) {
@@ -355,7 +355,7 @@ func TestPostUpdateCmdTakesTheLevelFromTheAccount(t *testing.T) {
 			)
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
-			if got := a.run(context.Background(), []string{"internal", "post-update"}); got != exitOK {
+			if got := a.runClient(context.Background(), []string{"internal", "post-update"}); got != exitOK {
 				t.Fatalf("run(internal post-update) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if optionsLevel != tc.level {
@@ -398,7 +398,7 @@ func TestPostUpdateCmdRefusesLevelOptions(t *testing.T) {
 			)
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
-			if got := a.run(context.Background(), []string{"internal", "post-update", tc.arg}); got != exitFailure {
+			if got := a.runClient(context.Background(), []string{"internal", "post-update", tc.arg}); got != exitFailure {
 				t.Fatalf("run(internal post-update %s) = %d, want %d", tc.arg, got, exitFailure)
 			}
 			if optionsCalled || rewriteCalled {
@@ -435,7 +435,7 @@ func TestPostUpdateCmdIgnoresOtherOptions(t *testing.T) {
 			)
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
-			if got := a.run(context.Background(), []string{"internal", "post-update", arg}); got != exitOK {
+			if got := a.runClient(context.Background(), []string{"internal", "post-update", arg}); got != exitOK {
 				t.Fatalf("run(internal post-update %s) = %d, want %d (stderr %q)", arg, got, exitOK, stderr.String())
 			}
 			if !rewritten {
@@ -465,7 +465,7 @@ func TestPostUpdateCmdIgnoresHelp(t *testing.T) {
 			)
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
-			if got := a.run(context.Background(), []string{"internal", "post-update", arg}); got != exitOK {
+			if got := a.runClient(context.Background(), []string{"internal", "post-update", arg}); got != exitOK {
 				t.Fatalf("run(internal post-update %s) = %d, want %d", arg, got, exitOK)
 			}
 			if !rewritten {
@@ -507,7 +507,7 @@ func TestPostUpdateCmdRejectsPositionalArguments(t *testing.T) {
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			args := append([]string{"internal", "post-update"}, tc.args...)
-			if got := a.run(context.Background(), args); got != exitFailure {
+			if got := a.runClient(context.Background(), args); got != exitFailure {
 				t.Fatalf("run(%q) = %d, want %d", args, got, exitFailure)
 			}
 			if optionsCalled || rewriteCalled {
@@ -538,7 +538,7 @@ func TestPostUpdateCmdReportsFailure(t *testing.T) {
 	)
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"internal", "post-update"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"internal", "post-update"}); got != exitFailure {
 		t.Fatalf("run(internal post-update) = %d, want %d", got, exitFailure)
 	}
 	if stdout.Len() != 0 {
@@ -588,7 +588,7 @@ func TestPostUpdateCmdBindsRelayHooks(t *testing.T) {
 			)
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
-			if code := a.run(context.Background(), []string{"internal", "post-update"}); code != exitOK {
+			if code := a.runClient(context.Background(), []string{"internal", "post-update"}); code != exitOK {
 				t.Fatalf("run(internal post-update) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
 			}
 			if stdout.Len() != 0 || stderr.Len() != 0 {
@@ -619,7 +619,7 @@ func TestPostUpdateCmdReportsOptionFailure(t *testing.T) {
 	)
 
 	a, _, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"internal", "post-update"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"internal", "post-update"}); got != exitFailure {
 		t.Fatalf("run(internal post-update) = %d, want %d", got, exitFailure)
 	}
 	if called {

@@ -184,7 +184,7 @@ func (e *relayCmdEnv) setStdin(r io.Reader) {
 }
 
 func (e *relayCmdEnv) run(args ...string) int {
-	return e.app.run(context.Background(), append([]string{"config", "relay"}, args...))
+	return e.app.runClient(context.Background(), append([]string{"relay"}, args...))
 }
 
 // relayStatusFromFile answers the Broker status from the file's current bytes,
@@ -634,10 +634,10 @@ func TestConfigRelayInterruptedWhileWaiting(t *testing.T) {
 		})
 		env.setStdin(strings.NewReader(relayCmdSecret + "\n"))
 
-		if code := env.app.run(ctx, []string{"config", "relay", "add", "office", "--address", "office.example.net:17447", "--key-file", "-"}); code != exitFailure {
+		if code := env.app.runClient(ctx, []string{"relay", "add", "office", "--address", "office.example.net:17447", "--key-file", "-"}); code != exitFailure {
 			t.Fatalf("add returned %d, want %d", code, exitFailure)
 		}
-		want := "peers config relay add: interrupted while waiting for the Broker; the change stays in the file, and peers service status shows the outcome\n"
+		want := "peers relay add: interrupted while waiting for the Broker; the change stays in the file, and peers service status shows the outcome\n"
 		if env.stderr.String() != want {
 			t.Errorf("stderr = %q, want %q", env.stderr.String(), want)
 		}
@@ -654,10 +654,10 @@ func TestConfigRelayInterruptedWhileWaiting(t *testing.T) {
 			return termcmd.RelayStatus{Level: "user", RelaysDigest: "sha256:unmatched"}, nil
 		}
 
-		if code := env.app.run(ctx, []string{"config", "relay", "remove", "home"}); code != exitFailure {
+		if code := env.app.runClient(ctx, []string{"relay", "remove", "home"}); code != exitFailure {
 			t.Fatalf("remove returned %d, want %d", code, exitFailure)
 		}
-		want := "peers config relay remove: interrupted while waiting for the Broker; the change stays in the file, and peers service status shows the outcome\n"
+		want := "peers relay remove: interrupted while waiting for the Broker; the change stays in the file, and peers service status shows the outcome\n"
 		if env.stderr.String() != want {
 			t.Errorf("stderr = %q, want %q", env.stderr.String(), want)
 		}
@@ -776,7 +776,7 @@ func TestConfigRelayAddEarlierRelease(t *testing.T) {
 	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-"); code != exitFailure {
 		t.Fatalf("add returned %d, want %d", code, exitFailure)
 	}
-	want := "peers config relay add: the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again\n"
+	want := "peers relay add: the running Broker is of an earlier release and cannot report whether it adopted the change; update it with peers update and run the command again\n"
 	if env.stderr.String() != want {
 		t.Errorf("stderr = %q, want %q", env.stderr.String(), want)
 	}
@@ -1051,7 +1051,7 @@ func TestConfigRelayKeepOwnerErrorText(t *testing.T) {
 	if code := env.run("change", "home", "--register=false"); code != exitFailure {
 		t.Fatalf("change returned %d, want %d", code, exitFailure)
 	}
-	want := fmt.Sprintf("peers config relay change: %s is owned by alice:staff with mode 0640, which peers config relay change cannot keep when it replaces the file; run the command as alice or as root\n", env.path)
+	want := fmt.Sprintf("peers relay change: %s is owned by alice:staff with mode 0640, which peers config relay change cannot keep when it replaces the file; run the command as alice or as root\n", env.path)
 	if env.stderr.String() != want {
 		t.Errorf("stderr = %q, want %q", env.stderr.String(), want)
 	}
@@ -1154,7 +1154,7 @@ func TestConfigRelayPromptSIGINTRestoresEcho(t *testing.T) {
 	}
 
 	sb := newSandbox(t)
-	cmd := exec.Command(testBinary, "config", "relay", "add", "office", "--address", "office.example.net:17447", "--key-file", "-")
+	cmd := exec.Command(testBinary, "relay", "add", "office", "--address", "office.example.net:17447", "--key-file", "-")
 	cmd.Env = sb.env()
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0}
@@ -1214,7 +1214,7 @@ func TestConfigRelayChangeNeedsAnOption(t *testing.T) {
 	if code := env.run("change", "home"); code != exitUsage {
 		t.Fatalf("change returned %d, want %d", code, exitUsage)
 	}
-	want := "peers config relay change: peers config relay change needs at least one of --address, --key-file, --register and --trust-self-signed\n"
+	want := "peers relay change: peers config relay change needs at least one of --address, --key-file, --register and --trust-self-signed\n"
 	if !strings.HasPrefix(env.stderr.String(), want) {
 		t.Errorf("stderr = %q, want it to start with %q", env.stderr.String(), want)
 	}

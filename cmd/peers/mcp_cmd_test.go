@@ -330,7 +330,7 @@ func TestMCPContextCancelledBySignalContext(t *testing.T) {
 
 	done := make(chan int, 1)
 	go func() {
-		done <- a.run(ctx, []string{"mcp", "--agent-type", "claude-code"})
+		done <- a.runClient(ctx, []string{"mcp", "--agent-type", "claude-code"})
 	}()
 
 	//procsig:allow sends SIGTERM to this test's own process

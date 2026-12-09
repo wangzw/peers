@@ -21,7 +21,7 @@ func runRelayStatusJSON(t *testing.T, euid int, view service.RelayView) (string,
 	setDescribeRelaySeam(t, func(service.Options) (service.RelayView, error) { return view, nil })
 	a, stdout, stderr, stub := newDispatchApp("dev")
 	stub.euid = func() int { return euid }
-	code := a.run(context.Background(), []string{"service", "status", "--relay", "--json"})
+	code := a.runRelay(context.Background(), []string{"status", "--json"})
 	return stdout.String(), stderr.String(), code
 }
 
@@ -249,13 +249,13 @@ func TestRelayStatusJSONNotInstalledErrorKeepsStandardError(t *testing.T) {
 	})
 	a, stdout, stderr, stub := newDispatchApp("dev")
 	stub.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"service", "status", "--relay", "--json"}); got != exitFailure {
-		t.Fatalf("run(service status --relay --json) = %d, want %d", got, exitFailure)
+	if got := a.runRelay(context.Background(), []string{"status", "--json"}); got != exitFailure {
+		t.Fatalf("run(peers-relay status --json) = %d, want %d", got, exitFailure)
 	}
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
-	want := "peers service status: no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service status --relay\n"
+	want := "peers-relay status: no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service status --relay\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}

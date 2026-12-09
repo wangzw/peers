@@ -94,7 +94,7 @@ func TestChatNewPassesItsArguments(t *testing.T) {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			a, stdout, stderr, stub := newChatDispatchApp(t)
 
-			if got := a.run(context.Background(), append([]string{"chat"}, tc.args...)); got != exitOK {
+			if got := a.runClient(context.Background(), append([]string{"chat"}, tc.args...)); got != exitOK {
 				t.Fatalf("run(chat %v) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
 			}
 			if len(stub.newCalls) != 1 {
@@ -133,7 +133,7 @@ func TestChatNewAcceptsTopicFlags(t *testing.T) {
 	a, _, stderr, _ := newChatDispatchApp(t)
 
 	args := []string{"chat", "new", "alice", "--topic", "t1"}
-	if got := a.run(context.Background(), args); got != exitOK {
+	if got := a.runClient(context.Background(), args); got != exitOK {
 		t.Fatalf("run(%v) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
 	}
 }
@@ -143,7 +143,7 @@ func TestChatNewAcceptsTopicFlags(t *testing.T) {
 func TestChatResumePassesItsArguments(t *testing.T) {
 	a, stdout, stderr, stub := newChatDispatchApp(t)
 
-	if got := a.run(context.Background(), []string{"chat", "resume", "7c9e6679", "--json"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"chat", "resume", "7c9e6679", "--json"}); got != exitOK {
 		t.Fatalf("run(chat resume) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if len(stub.resumeCalls) != 1 {
@@ -169,7 +169,7 @@ func TestChatResumePassesItsArguments(t *testing.T) {
 func TestChatListPassesItsWriters(t *testing.T) {
 	a, _, stderr, stub := newChatDispatchApp(t)
 
-	if got := a.run(context.Background(), []string{"chat", "list"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"chat", "list"}); got != exitOK {
 		t.Fatalf("run(chat list) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if stub.listCalls != 1 {
@@ -188,7 +188,7 @@ func TestChatListPassesItsWriters(t *testing.T) {
 func TestChatListPassesTheJSONChoice(t *testing.T) {
 	a, _, stderr, stub := newChatDispatchApp(t)
 
-	if got := a.run(context.Background(), []string{"chat", "list", "--json"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"chat", "list", "--json"}); got != exitOK {
 		t.Fatalf("run(chat list --json) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if stub.listCalls != 1 || !stub.listAsJSON {
@@ -411,7 +411,7 @@ func TestRunChatListTextOutputIsUnchanged(t *testing.T) {
 func TestChatListHelpDescribesTheJSONFlag(t *testing.T) {
 	a, stdout, stderr, _ := newChatDispatchApp(t)
 
-	if got := a.run(context.Background(), []string{"chat", "list", "--help"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"chat", "list", "--help"}); got != exitOK {
 		t.Fatalf("run(chat list --help) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "print the result as one JSON document") {
@@ -434,7 +434,7 @@ func openChatStore(t *testing.T) (string, *chat.Store) {
 func TestChatRenamePassesItsArguments(t *testing.T) {
 	a, _, stderr, stub := newChatDispatchApp(t)
 
-	if got := a.run(context.Background(), []string{"chat", "rename", "old", "new"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"chat", "rename", "old", "new"}); got != exitOK {
 		t.Fatalf("run(chat rename) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if len(stub.renameCalls) != 1 {
@@ -450,7 +450,7 @@ func TestChatRenamePassesItsArguments(t *testing.T) {
 func TestChatDeletePassesItsArgument(t *testing.T) {
 	a, _, stderr, stub := newChatDispatchApp(t)
 
-	if got := a.run(context.Background(), []string{"chat", "delete", "alice"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"chat", "delete", "alice"}); got != exitOK {
 		t.Fatalf("run(chat delete) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if len(stub.deleteCalls) != 1 || stub.deleteCalls[0] != "alice" {
@@ -477,7 +477,7 @@ func TestChatUsageErrorsExitTwo(t *testing.T) {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			a, stdout, stderr, stub := newChatDispatchApp(t)
 
-			if got := a.run(context.Background(), args); got != exitUsage {
+			if got := a.runClient(context.Background(), args); got != exitUsage {
 				t.Fatalf("run(%v) = %d, want %d (stderr %q)", args, got, exitUsage, stderr.String())
 			}
 			if stdout.Len() != 0 {
@@ -497,7 +497,7 @@ func TestChatPlainErrorExitsOneAndIsPrinted(t *testing.T) {
 	a, stdout, stderr, stub := newChatDispatchApp(t)
 	stub.newErr = errors.New("cannot create chat session")
 
-	if got := a.run(context.Background(), []string{"chat", "new", "alice"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"chat", "new", "alice"}); got != exitFailure {
 		t.Fatalf("run(chat new) = %d, want %d", got, exitFailure)
 	}
 	if want := "peers chat new: cannot create chat session\n"; stderr.String() != want {
@@ -514,7 +514,7 @@ func TestChatReportedErrorExitsOneSilently(t *testing.T) {
 	a, stdout, stderr, stub := newChatDispatchApp(t)
 	stub.resumeErr = &exitError{code: exitFailure}
 
-	if got := a.run(context.Background(), []string{"chat", "resume", "alice"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"chat", "resume", "alice"}); got != exitFailure {
 		t.Fatalf("run(chat resume) = %d, want %d", got, exitFailure)
 	}
 	if stderr.Len() != 0 || stdout.Len() != 0 {
@@ -527,7 +527,7 @@ func TestChatReportedErrorExitsOneSilently(t *testing.T) {
 func TestChatWithoutSubcommandPrintsHelp(t *testing.T) {
 	a, stdout, stderr, _ := newChatDispatchApp(t)
 
-	if got := a.run(context.Background(), []string{"chat"}); got != exitUsage {
+	if got := a.runClient(context.Background(), []string{"chat"}); got != exitUsage {
 		t.Fatalf("run(chat) = %d, want %d", got, exitUsage)
 	}
 	if stdout.Len() != 0 {
@@ -545,7 +545,7 @@ func TestChatWithoutSubcommandPrintsHelp(t *testing.T) {
 func TestChatHelpDescribesTheClient(t *testing.T) {
 	a, stdout, stderr, _ := newChatDispatchApp(t)
 
-	if got := a.run(context.Background(), []string{"chat", "--help"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"chat", "--help"}); got != exitOK {
 		t.Fatalf("run(chat --help) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	for _, want := range []string{"runs a chat session as an agent", "new", "resume", "list", "rename", "delete"} {
@@ -555,31 +555,32 @@ func TestChatHelpDescribesTheClient(t *testing.T) {
 	}
 }
 
-// TestChatGroupSitsBetweenLocalBrokerAndInstallation checks the help listing
-// places the Messaging group after Local Broker and before Installation.
-func TestChatGroupSitsBetweenLocalBrokerAndInstallation(t *testing.T) {
+// TestChatGroupSitsBetweenPairingAndInstallation checks the help listing
+// places the Messaging group after Pairing and before Relays and Installation.
+func TestChatGroupSitsBetweenPairingAndInstallation(t *testing.T) {
 	a, stdout, _, _ := newChatDispatchApp(t)
 
-	if got := a.run(context.Background(), []string{"-h"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"-h"}); got != exitOK {
 		t.Fatalf("run(-h) = %d, want %d", got, exitOK)
 	}
 	out := stdout.String()
-	local := strings.Index(out, "Local Broker:")
+	pairing := strings.Index(out, "Pairing:")
 	messaging := strings.Index(out, "Messaging:")
+	relays := strings.Index(out, "Relays:")
 	install := strings.Index(out, "Installation:")
-	if local < 0 || messaging < 0 || install < 0 {
+	if pairing < 0 || messaging < 0 || relays < 0 || install < 0 {
 		t.Fatalf("help does not list the groups:\n%s", out)
 	}
-	if local >= messaging || messaging >= install {
-		t.Errorf("group order is Local Broker %d, Messaging %d, Installation %d", local, messaging, install)
+	if pairing >= messaging || messaging >= relays || relays >= install {
+		t.Errorf("group order is Pairing %d, Messaging %d, Relays %d, Installation %d", pairing, messaging, relays, install)
 	}
 	underMessaging := false
-	for _, line := range strings.Split(out[messaging:install], "\n") {
+	for _, line := range strings.Split(out[messaging:relays], "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "chat ") {
 			underMessaging = true
 		}
 	}
 	if !underMessaging {
-		t.Errorf("the Messaging group does not list chat:\n%s", out[messaging:install])
+		t.Errorf("the Messaging group does not list chat:\n%s", out[messaging:relays])
 	}
 }

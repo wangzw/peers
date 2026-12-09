@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"github.com/spf13/cobra"
@@ -15,9 +16,92 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/progname"
 )
 
 var testBinary string
+
+// The three helpers below run a command line of one program tree, so a test
+// names only the tree it exercises.
+func (a *app) runClient(ctx context.Context, args []string) int {
+	return a.run(ctx, progname.Client, args)
+}
+
+func (a *app) runBroker(ctx context.Context, args []string) int {
+	return a.run(ctx, progname.Broker, args)
+}
+
+func (a *app) runRelay(ctx context.Context, args []string) int {
+	return a.run(ctx, progname.Relay, args)
+}
+
+// runProgram runs the built test binary as prog, so a subprocess test reaches
+// the broker or relay tree through argv[0].
+func runProgram(t *testing.T, sb *sandbox, prog string, timeout time.Duration, args ...string) cliResult {
+	t.Helper()
+
+	var stdout, stderr lockedBuffer
+	cmd := progname.Command(context.Background(), testBinary, prog, args...)
+	cmd.Env = sb.env()
+	cmd.Dir = sb.home
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = waitDelay
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start %s %s: %v", prog, strings.Join(args, " "), err)
+	}
+	done := make(chan struct{}, 1)
+	go func() {
+		_ = cmd.Wait()
+		done <- struct{}{}
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		_ = cmd.Process.Kill()
+		<-done
+		t.Fatalf("%s %s did not exit within %s (stdout %q, stderr %q)",
+			prog, strings.Join(args, " "), timeout, stdout.String(), stderr.String())
+	}
+	return cliResult{stdout: stdout.String(), stderr: stderr.String(), code: cmd.ProcessState.ExitCode()}
+}
+
+// runTestBinary runs the built test binary as prog in a fresh environment and
+// returns its streams and exit code.
+func runTestBinary(t *testing.T, prog string, args ...string) (stdout, stderr string, code int) {
+	t.Helper()
+
+	cmd := progname.Command(context.Background(), testBinary, prog, args...)
+	cmd.Env = os.Environ()
+	var out, errOut bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errOut
+	err := cmd.Run()
+	code = 0
+	if err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("run %s %s: %v", prog, strings.Join(args, " "), err)
+		}
+		code = exitErr.ExitCode()
+	}
+	return out.String(), errOut.String(), code
+}
+
+// newClientRoot, newBrokerRoot and newRelayRoot build one program's tree.
+func newClientRoot(a *app) *cobra.Command {
+	return a.newRootCommandFor(progname.Client)
+}
+
+func newBrokerRoot(a *app) *cobra.Command {
+	return a.newRootCommandFor(progname.Broker)
+}
+
+func newRelayRoot(a *app) *cobra.Command {
+	return a.newRootCommandFor(progname.Relay)
+}
 
 // waitDelay bounds how long Wait waits for the child's I/O pipes after it
 // exits: an os/exec backstop, not a wait for the process itself.
@@ -461,12 +545,12 @@ func TestBinaryUnknownCommandExitCode(t *testing.T) {
 
 	// A bad flag fails before the command reaches the installation, which would
 	// otherwise write a unit file and run systemctl against the real system.
-	res = runCLI(t, sb, processTimeout, "service", "install", "--bogus")
+	res = runProgram(t, sb, progname.Broker, processTimeout, "install", "--bogus")
 	if res.code != exitUsage {
-		t.Fatalf("service install --bogus exit code = %d, want %d (stderr %q)", res.code, exitUsage, res.stderr)
+		t.Fatalf("peers-broker install --bogus exit code = %d, want %d (stderr %q)", res.code, exitUsage, res.stderr)
 	}
 	if !strings.Contains(res.stderr, "unknown flag: --bogus") {
-		t.Fatalf("service install --bogus stderr = %q, want it to name the bad flag", res.stderr)
+		t.Fatalf("peers-broker install --bogus stderr = %q, want it to name the bad flag", res.stderr)
 	}
 }
 

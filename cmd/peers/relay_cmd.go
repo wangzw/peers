@@ -22,19 +22,6 @@ import (
 	"github.com/wangzw/peers/internal/relay/relayusers"
 )
 
-func (a *app) newRelayCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:     "relay",
-		Short:   "Manage the relay users and relay API keys of this host's relay",
-		GroupID: groupRelay,
-	}
-	cmd.AddCommand(
-		a.newRelayUserCommand(),
-		a.newRelayKeyCommand(),
-	)
-	return cmd
-}
-
 func (a *app) newRelayUserCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "user",

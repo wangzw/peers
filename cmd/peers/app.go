@@ -11,6 +11,8 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+
+	"github.com/wangzw/peers/internal/progname"
 )
 
 type app struct {
@@ -39,11 +41,11 @@ func newSignalContext(parent context.Context) (context.Context, context.CancelFu
 	return ctx, stop
 }
 
-// run executes one command line and returns the process exit code. A failing
-// command is reported as "peers <command path>: <reason>"; a usage error adds a
-// line naming the command's help.
-func (a *app) run(ctx context.Context, args []string) int {
-	root := a.newRootCommand()
+// run executes one command line of the program prog and returns the process
+// exit code. A failing command is reported as "<program> <command path>:
+// <reason>"; a usage error adds a line naming the command's help.
+func (a *app) run(ctx context.Context, prog string, args []string) int {
+	root := a.newRootCommandFor(prog)
 	root.SetArgs(args)
 
 	cmd, err := root.ExecuteContextC(ctx)
@@ -51,7 +53,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 		return exitOK
 	}
 
-	path := "peers"
+	path := prog
 	if cmd != nil {
 		path = cmd.CommandPath()
 	}
@@ -76,14 +78,57 @@ func (a *app) run(ctx context.Context, args []string) int {
 // build sets it, so the release binary does not carry cobra's doc package.
 var addGenManCommand func(root *cobra.Command, a *app)
 
-// newRootCommand builds a fresh cobra command tree, so no parsed state carries
-// over between invocations.
-func (a *app) newRootCommand() *cobra.Command {
+// programGroups returns the help groups of prog's tree in display order.
+func programGroups(prog string) []*cobra.Group {
+	switch prog {
+	case progname.Broker:
+		return []*cobra.Group{
+			{ID: groupService, Title: "Service:"},
+			{ID: groupBroker, Title: "Broker:"},
+			{ID: groupConfig, Title: "Configuration:"},
+		}
+	case progname.Relay:
+		return []*cobra.Group{
+			{ID: groupService, Title: "Service:"},
+			{ID: groupUsers, Title: "Users and keys:"},
+		}
+	default:
+		return []*cobra.Group{
+			{ID: groupPairing, Title: "Pairing:"},
+			{ID: groupMessaging, Title: "Messaging:"},
+			{ID: groupRelay, Title: "Relays:"},
+			{ID: groupInstall, Title: "Installation:"},
+		}
+	}
+}
+
+// programTexts returns the root Short and Long of prog's tree.
+func programTexts(prog string) (short, long string) {
+	switch prog {
+	case progname.Broker:
+		return "Run and manage the local Broker service",
+			"peers-broker runs the local Broker, installs, controls and inspects its service, " +
+				"and reads and changes its configuration."
+	case progname.Relay:
+		return "Run and manage the relay service",
+			"peers-relay runs the relay service, installs, controls and inspects it, " +
+				"and manages its users and API keys."
+	default:
+		return "Run the MCP server, the local Broker client and the terminal commands",
+			"peers runs an MCP server for one Claude Code session and the terminal commands " +
+				"that manage pairings, relays and the installation."
+	}
+}
+
+// newRootCommandFor builds a fresh cobra command tree for prog, so no parsed
+// state carries over between invocations and each program name shows its own
+// commands.
+func (a *app) newRootCommandFor(prog string) *cobra.Command {
+	short, long := programTexts(prog)
 	root := &cobra.Command{
-		Use:   "peers",
-		Short: "Run the MCP server, the local Broker and the terminal commands",
-		Long: "peers runs an MCP server for one Claude Code session, the local Broker, " +
-			"and the terminal commands that manage pairings and the installation.",
+		Use:           prog,
+		Short:         short,
+		Long:          long,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -108,13 +153,8 @@ func (a *app) newRootCommand() *cobra.Command {
 	})
 	root.Flags().Bool("version", false, "print the version and exit")
 
-	root.AddGroup(
-		&cobra.Group{ID: groupPairing, Title: "Pairing:"},
-		&cobra.Group{ID: groupLocal, Title: "Local Broker:"},
-		&cobra.Group{ID: groupMessaging, Title: "Messaging:"},
-		&cobra.Group{ID: groupRelay, Title: "Relay:"},
-		&cobra.Group{ID: groupInstall, Title: "Installation:"},
-	)
+	groups := programGroups(prog)
+	root.AddGroup(groups...)
 	// The hidden help command belongs to no product group: the usage template
 	// below drops cobra's exemption for it. Its GroupID only satisfies cobra's
 	// group check and is never rendered.
@@ -122,7 +162,7 @@ func (a *app) newRootCommand() *cobra.Command {
 		Use:     "help [command]",
 		Short:   "Help about any command",
 		Hidden:  true,
-		GroupID: groupInstall,
+		GroupID: groups[0].ID,
 		RunE: func(c *cobra.Command, args []string) error {
 			target, remaining, err := c.Root().Find(args)
 			if err != nil || target == nil || len(remaining) > 0 {
@@ -146,21 +186,32 @@ func (a *app) newRootCommand() *cobra.Command {
 			root.RemoveCommand(helpCmd)
 		}
 	}
-	root.SetCompletionCommandGroupID(groupInstall)
 
-	addPairingCommands(root, a)
-	addConfigCommands(root, a)
-	addServiceCommands(root, a)
-	addChatCommands(root, a)
-	addRelayCommands(root, a)
-	addInstallationCommands(root, a)
-	a.addMCPCommand(root)
-	a.addInternalCommands(root)
-	if addGenManCommand != nil {
-		addGenManCommand(root, a)
+	switch prog {
+	case progname.Broker:
+		a.addBrokerCommands(root)
+	case progname.Relay:
+		a.addRelayCommands(root)
+	default:
+		a.addClientCommands(root)
 	}
 
+	// The client lists completion as installed; the other two programs carry it
+	// hidden, so each name still generates its own script.
+	if prog == progname.Client {
+		root.SetCompletionCommandGroupID(groupInstall)
+	}
 	root.InitDefaultCompletionCmd()
+	if prog != progname.Client {
+		if completion, _, err := root.Find([]string{"completion"}); err == nil {
+			completion.Hidden = true
+			// The shell subcommands stay runnable, so each name still generates
+			// its own script, but a hidden tree documents none of them.
+			for _, child := range completion.Commands() {
+				child.Hidden = true
+			}
+		}
+	}
 	a.applyExitCodeContract(root)
 	return root
 }

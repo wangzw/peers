@@ -25,7 +25,7 @@ func usageDiagnostic(path, reason string) string {
 
 func findCommand(t *testing.T, a *app, path ...string) *cobra.Command {
 	t.Helper()
-	cmd, _, err := a.newRootCommand().Find(path)
+	cmd, _, err := newClientRoot(a).Find(path)
 	if err != nil {
 		t.Fatalf("find %q: %v", path, err)
 	}
@@ -40,7 +40,7 @@ func findCommand(t *testing.T, a *app, path ...string) *cobra.Command {
 func TestTopLevelUsageListsPairingCommands(t *testing.T) {
 	a, stdout, stderr := newTermcmdApp(&termcmdStub{})
 
-	if got := a.run(context.Background(), []string{"--help"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"--help"}); got != exitOK {
 		t.Fatalf("run(--help) = %d, want %d", got, exitOK)
 	}
 	for _, want := range []string{"Pairing:", "broker", "key"} {
@@ -59,7 +59,7 @@ func TestPairingKeyCreateCallsRunner(t *testing.T) {
 	stub := &termcmdStub{}
 	a, stdout, stderr := newTermcmdApp(stub)
 
-	if got := a.run(context.Background(), []string{"key", "create"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"key", "create"}); got != exitOK {
 		t.Fatalf("run(key create) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if len(stub.pairingKeyCalls) != 1 {
@@ -79,7 +79,7 @@ func TestPeerListCallsRunner(t *testing.T) {
 	stub := &termcmdStub{}
 	a, stdout, stderr := newTermcmdApp(stub)
 
-	if got := a.run(context.Background(), []string{"broker", "list"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"broker", "list"}); got != exitOK {
 		t.Fatalf("run(broker list) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if len(stub.peerListCalls) != 1 {
@@ -117,7 +117,7 @@ func TestPeerListJSONFlag(t *testing.T) {
 	} {
 		stub := &termcmdStub{}
 		a, stdout, stderr := newTermcmdApp(stub)
-		if got := a.run(context.Background(), tc.args); got != exitOK {
+		if got := a.runClient(context.Background(), tc.args); got != exitOK {
 			t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
 		}
 		if len(stub.peerListJSON) != 1 {
@@ -166,7 +166,7 @@ func TestPeerConnectCallsRunner(t *testing.T) {
 			stub := &termcmdStub{}
 			a, stdout, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), tc.args); got != exitOK {
+			if got := a.runClient(context.Background(), tc.args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
 			}
 			if len(stub.peerConnectCalls) != 1 {
@@ -202,7 +202,7 @@ func TestPeerConnectLinkNotEstablishedExitsOne(t *testing.T) {
 			stub := &termcmdStub{peerConnectErr: termcmd.ErrLinkNotEstablished}
 			a, stdout, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), tc.args); got != exitFailure {
+			if got := a.runClient(context.Background(), tc.args); got != exitFailure {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitFailure)
 			}
 			if stdout.Len() != 0 {
@@ -239,7 +239,7 @@ func TestPeerConnectJSONFlag(t *testing.T) {
 	} {
 		stub := &termcmdStub{}
 		a, _, stderr := newTermcmdApp(stub)
-		if got := a.run(context.Background(), tc.args); got != exitOK {
+		if got := a.runClient(context.Background(), tc.args); got != exitOK {
 			t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
 		}
 		if len(stub.peerConnectCalls) != 1 {
@@ -257,7 +257,7 @@ func TestPeerConnectRejectsSingleDashKey(t *testing.T) {
 	stub := &termcmdStub{}
 	a, stdout, stderr := newTermcmdApp(stub)
 
-	if got := a.run(context.Background(), []string{"broker", "connect", "-key", "secret", "peer.example:17443"}); got != exitUsage {
+	if got := a.runClient(context.Background(), []string{"broker", "connect", "-key", "secret", "peer.example:17443"}); got != exitUsage {
 		t.Fatalf("run(broker connect -key …) = %d, want %d (stderr %q)", got, exitUsage, stderr.String())
 	}
 	if len(stub.peerConnectCalls) != 0 {
@@ -277,7 +277,7 @@ func TestPeerDisconnectCallsRunner(t *testing.T) {
 	stub := &termcmdStub{}
 	a, stdout, stderr := newTermcmdApp(stub)
 
-	if got := a.run(context.Background(), []string{"broker", "disconnect", "web"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"broker", "disconnect", "web"}); got != exitOK {
 		t.Fatalf("run(broker disconnect) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if len(stub.peerDisconnectCalls) != 1 {
@@ -366,7 +366,7 @@ func TestPairingCommandErrorsExitOne(t *testing.T) {
 			tc.prepare(stub)
 			a, stdout, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), tc.args); got != exitFailure {
+			if got := a.runClient(context.Background(), tc.args); got != exitFailure {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitFailure)
 			}
 			if want := "peers " + tc.command + ": permission_denied: not allowed\n"; stderr.String() != want {
@@ -474,7 +474,7 @@ func TestPairingUsageErrors(t *testing.T) {
 			stub := &termcmdStub{}
 			a, stdout, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), tc.args); got != exitUsage {
+			if got := a.runClient(context.Background(), tc.args); got != exitUsage {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitUsage)
 			}
 			if calls := pairingCalls(stub); calls != 0 {
@@ -503,7 +503,7 @@ func TestPeerConnectExtraArgumentIsNotEchoed(t *testing.T) {
 	stub := &termcmdStub{}
 	a, stdout, stderr := newTermcmdApp(stub)
 
-	if got := a.run(context.Background(), []string{"broker", "connect", "a:1", key}); got != exitUsage {
+	if got := a.runClient(context.Background(), []string{"broker", "connect", "a:1", key}); got != exitUsage {
 		t.Fatalf("run(broker connect a:1 <key>) = %d, want %d", got, exitUsage)
 	}
 	if calls := pairingCalls(stub); calls != 0 {
@@ -529,7 +529,7 @@ func TestKeyCreateExpiresIn(t *testing.T) {
 		stub := &termcmdStub{}
 		a, stdout, stderr := newTermcmdApp(stub)
 
-		if got := a.run(context.Background(), []string{"key", "create"}); got != exitOK {
+		if got := a.runClient(context.Background(), []string{"key", "create"}); got != exitOK {
 			t.Fatalf("run(key create) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 		}
 		if got := stub.pairingKeyLifetimes; len(got) != 1 || got[0] != 0 {
@@ -544,7 +544,7 @@ func TestKeyCreateExpiresIn(t *testing.T) {
 		stub := &termcmdStub{}
 		a, _, stderr := newTermcmdApp(stub)
 
-		if got := a.run(context.Background(), []string{"key", "create", "--expires-in=2h"}); got != exitOK {
+		if got := a.runClient(context.Background(), []string{"key", "create", "--expires-in=2h"}); got != exitOK {
 			t.Fatalf("run(key create --expires-in=2h) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 		}
 		if got := stub.pairingKeyLifetimes; len(got) != 1 || got[0] != 2*time.Hour {
@@ -557,7 +557,7 @@ func TestKeyCreateExpiresIn(t *testing.T) {
 			stub := &termcmdStub{}
 			a, stdout, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), []string{"key", "create", "--expires-in=" + value}); got != exitUsage {
+			if got := a.runClient(context.Background(), []string{"key", "create", "--expires-in=" + value}); got != exitUsage {
 				t.Fatalf("run(key create --expires-in=%q) = %d, want %d", value, got, exitUsage)
 			}
 			if calls := pairingCalls(stub); calls != 0 {
@@ -599,7 +599,7 @@ func TestKeyCreateJSONFlag(t *testing.T) {
 	} {
 		stub := &termcmdStub{}
 		a, stdout, stderr := newTermcmdApp(stub)
-		if got := a.run(context.Background(), tc.args); got != exitOK {
+		if got := a.runClient(context.Background(), tc.args); got != exitOK {
 			t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
 		}
 		if len(stub.pairingKeyJSON) != 1 {
@@ -620,7 +620,7 @@ func TestKeyCreateJSONInvalidExpiresIn(t *testing.T) {
 	stub := &termcmdStub{}
 	a, stdout, stderr := newTermcmdApp(stub)
 
-	if got := a.run(context.Background(), []string{"key", "create", "--json", "--expires-in=0s"}); got != exitUsage {
+	if got := a.runClient(context.Background(), []string{"key", "create", "--json", "--expires-in=0s"}); got != exitUsage {
 		t.Fatalf("run(key create --json --expires-in=0s) = %d, want %d", got, exitUsage)
 	}
 	if calls := pairingCalls(stub); calls != 0 {
@@ -658,7 +658,7 @@ func TestPairingHelp(t *testing.T) {
 			stub := &termcmdStub{}
 			a, stdout, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), tc.args); got != exitOK {
+			if got := a.runClient(context.Background(), tc.args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
 			}
 			if calls := pairingCalls(stub); calls != 0 {

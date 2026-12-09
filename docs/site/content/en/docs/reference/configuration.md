@@ -1,6 +1,6 @@
 ---
 title: Configuration keys
-weight: 3
+weight: 5
 description: "A Broker reads the configuration file of its deployment level, a YAML file where every key is optional, and each key is documented with its type, default and meaning."
 ---
 
