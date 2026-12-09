@@ -162,6 +162,9 @@ type run struct {
 	saved    SavedDefinitions
 	staged   *Staged
 	release  Release
+	// leftovers are the files an earlier update left beside the target, recorded
+	// once after the update lock is taken.
+	leftovers []string
 
 	restarted []int
 	degraded  bool
@@ -225,7 +228,13 @@ func (r *run) run(ctx context.Context) (Outcome, error) {
 	}
 	defer r.lock.release()
 
-	r.reportLeftoverLinks()
+	r.noteLeftovers()
+	succeeded := false
+	defer func() {
+		if !succeeded {
+			r.reportLeftoversLeftInPlace()
+		}
+	}()
 
 	release, err := Latest(r.preCtx, r.o.Client, r.api())
 	if err != nil {
@@ -303,6 +312,8 @@ func (r *run) run(ctx context.Context) (Outcome, error) {
 	}
 
 	r.removeBackup()
+	r.removeLeftovers()
+	succeeded = true
 	r.reportSuccess()
 	return Outcome{Degraded: r.degraded}, nil
 }
@@ -396,6 +407,11 @@ func (r *run) checkRestartPossible() error {
 	return nil
 }
 
+// removeWriteProbe removes the write probe checkTargetDirWritable wrote. It is
+// a variable so a test can simulate a concurrent update's sweep removing the
+// probe first.
+var removeWriteProbe = removeIfPresent
+
 func checkTargetDirWritable(dir string) error {
 	f, err := os.CreateTemp(dir, ".peers-update-check-*")
 	if err != nil {
@@ -403,7 +419,7 @@ func checkTargetDirWritable(dir string) error {
 	}
 	name := f.Name()
 	closeErr := f.Close()
-	removeErr := os.Remove(name)
+	removeErr := removeWriteProbe(name)
 	if closeErr != nil {
 		return fmt.Errorf("cannot write to %s: %v; run peers update as an account that can write it", dir, pathReason(closeErr))
 	}
@@ -443,13 +459,41 @@ func (r *run) lockPath() (string, error) {
 	return filepath.Join(config.RuntimeDir(os.Geteuid()), updateLockName), nil
 }
 
-func (r *run) reportLeftoverLinks() {
-	links, err := leftoverRollbackLinks(r.o.Target)
+// noteLeftovers records the files an earlier update left beside the target, so
+// the run can remove them after a success or report them otherwise. It runs
+// once, after the update lock, before the run creates any state of its own.
+func (r *run) noteLeftovers() {
+	files, err := leftoverFiles(r.o.Target)
 	if err != nil {
 		return
 	}
-	for _, link := range links {
-		_, _ = fmt.Fprintf(r.stderr, "peers update: %s is left from an earlier peers update that did not finish; it was left in place\n", link)
+	r.leftovers = files
+}
+
+// reportLeftoversLeftInPlace prints the line for every recorded rollback link,
+// leaving staged and probe files unreported.
+func (r *run) reportLeftoversLeftInPlace() {
+	for _, path := range r.leftovers {
+		if !isRollbackLink(path) {
+			continue
+		}
+		_, _ = fmt.Fprintf(r.stderr, "peers update: %s is left from an earlier peers update that did not finish; it was left in place\n", path)
+	}
+}
+
+// removeLeftovers removes the recorded leftovers after a successful update. It
+// reports a rollback link it removed or could not remove; a failed removal does
+// not fail the update. Every recorded path is a regular file found before the
+// run made its own backup link, so the sweep never removes the run's set-aside.
+func (r *run) removeLeftovers() {
+	for _, path := range r.leftovers {
+		if err := removeIfPresent(path); err != nil {
+			_, _ = fmt.Fprintf(r.stderr, "peers update: %s was left from an earlier peers update that did not finish; it could not be removed: %v\n", path, pathReason(err))
+			continue
+		}
+		if isRollbackLink(path) {
+			_, _ = fmt.Fprintf(r.stderr, "peers update: %s was left from an earlier peers update that did not finish; removed\n", path)
+		}
 	}
 }
 

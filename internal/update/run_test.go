@@ -558,8 +558,12 @@ func TestRunRefusesHeldLock(t *testing.T) {
 func TestRunReportsLeftoverLinkAndLeavesIt(t *testing.T) {
 	h := newRunHarness(t, runOldVersion, "")
 	link := filepath.Join(h.dir, rollbackLinkPrefix+"leftover")
-	if err := os.WriteFile(link, []byte("old binary"), 0o600); err != nil {
-		t.Fatalf("writing the leftover link: %v", err)
+	staged := filepath.Join(h.dir, ".peers-update-24680")
+	probe := filepath.Join(h.dir, ".peers-update-check-13579")
+	for _, path := range []string{link, staged, probe} {
+		if err := os.WriteFile(path, []byte("old binary"), 0o600); err != nil {
+			t.Fatalf("writing the leftover %s: %v", path, err)
+		}
 	}
 
 	outcome, err := h.run()
@@ -573,12 +577,279 @@ func TestRunReportsLeftoverLinkAndLeavesIt(t *testing.T) {
 	if got := h.stderr.String(); !strings.Contains(got, wantErrLine) {
 		t.Errorf("stderr = %q, want it to contain %q", got, wantErrLine)
 	}
-	if _, err := os.Stat(link); err != nil {
-		t.Errorf("the leftover link was removed: %v", err)
+	if got := strings.Count(h.stderr.String(), "it was left in place"); got != 1 {
+		t.Errorf("stderr names a left-in-place leftover %d times, want 1", got)
+	}
+	for _, path := range []string{link, staged, probe} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the leftover %s was removed: %v", path, err)
+		}
+		if strings.Contains(h.stderr.String(), path) && path != link {
+			t.Errorf("stderr = %q, want no line naming %s", h.stderr.String(), path)
+		}
 	}
 	if got := h.stdout.String(); !strings.HasPrefix(got, "peers 0.1.0 is up to date\n") {
 		t.Errorf("stdout = %q, want the up-to-date line", got)
 	}
+}
+
+// plantLeftovers writes a file for each name in dir and returns the paths.
+func plantLeftovers(t *testing.T, dir string, names ...string) []string {
+	t.Helper()
+	paths := make([]string, len(names))
+	for i, name := range names {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("leftover"), 0o600); err != nil {
+			t.Fatalf("planting %s: %v", name, err)
+		}
+		paths[i] = path
+	}
+	return paths
+}
+
+// assertLeftoversRemain fails when any of paths is gone.
+func assertLeftoversRemain(t *testing.T, paths ...string) {
+	t.Helper()
+	for _, path := range paths {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("the leftover %s is gone: %v", path, err)
+		}
+	}
+}
+
+// assertLeftoverLine fails unless stderr contains want exactly once.
+func assertLeftoverLine(t *testing.T, stderr, want string) {
+	t.Helper()
+	if got := strings.Count(stderr, want); got != 1 {
+		t.Errorf("stderr contains %q %d times, want 1:\n%s", want, got, stderr)
+	}
+}
+
+// TestRunSuccessRemovesLeftovers checks that a successful update removes the
+// rollback link, staged file and probe file an earlier update left, reports the
+// link it removed, and leaves no line for the others.
+func TestRunSuccessRemovesLeftovers(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.svc.after = []fakeRestart{{pid: 200, version: runNewVersion, running: true}}
+	paths := plantLeftovers(t, h.dir,
+		rollbackLinkPrefix+"planted", ".peers-update-123456", ".peers-update-check-789")
+	link, staged, probe := paths[0], paths[1], paths[2]
+
+	_, err := h.run()
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	for _, path := range []string{link, staged, probe} {
+		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
+			t.Errorf("%s was not removed: %v", path, statErr)
+		}
+	}
+	h.assertReplacedTarget()
+	h.assertNoLeftovers()
+	assertLeftoverLine(t, h.stderr.String(),
+		fmt.Sprintf("peers update: %s was left from an earlier peers update that did not finish; removed\n", link))
+	if strings.Contains(h.stderr.String(), "it was left in place") {
+		t.Errorf("stderr = %q, want no left-in-place line on success", h.stderr.String())
+	}
+	for _, path := range []string{staged, probe} {
+		if strings.Contains(h.stderr.String(), path) {
+			t.Errorf("stderr = %q, want no line naming %s", h.stderr.String(), path)
+		}
+	}
+}
+
+// TestRunDeclinedQuestionLeavesLeftovers checks that declining the update
+// removes nothing and reports the rollback link without naming the others.
+func TestRunDeclinedQuestionLeavesLeftovers(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.confirmAnswer = false
+	paths := plantLeftovers(t, h.dir,
+		rollbackLinkPrefix+"kept", ".peers-update-1234", ".peers-update-check-5678")
+
+	_, err := h.run()
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	assertLeftoversRemain(t, paths...)
+	assertLeftoverLine(t, h.stderr.String(),
+		fmt.Sprintf("peers update: %s is left from an earlier peers update that did not finish; it was left in place\n", paths[0]))
+	for _, path := range paths[1:] {
+		if strings.Contains(h.stderr.String(), path) {
+			t.Errorf("stderr = %q, want no line naming %s", h.stderr.String(), path)
+		}
+	}
+}
+
+// TestRunStagingFailureLeavesLeftovers checks that a failed download removes
+// nothing and reports the rollback link.
+func TestRunStagingFailureLeavesLeftovers(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.server = newRunServer(t, runNewVersion, releaseArchive(t, runNewVersion),
+		checksumsFor([]byte("another archive"), testArchiveName(runNewVersion)))
+	paths := plantLeftovers(t, h.dir,
+		rollbackLinkPrefix+"kept", ".peers-update-1234", ".peers-update-check-5678")
+
+	_, err := h.run()
+	if err == nil || !strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("Run() error = %v, want a checksum failure", err)
+	}
+	assertLeftoversRemain(t, paths...)
+	h.assertOriginalTarget()
+	assertLeftoverLine(t, h.stderr.String(),
+		fmt.Sprintf("peers update: %s is left from an earlier peers update that did not finish; it was left in place\n", paths[0]))
+}
+
+// TestRunRollbackLeavesLeftovers checks that a failed post-update step restores
+// the binary, leaves the leftovers, and reports the rollback link.
+func TestRunRollbackLeavesLeftovers(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, `echo "boom" >&2; exit 1`)
+	paths := plantLeftovers(t, h.dir,
+		rollbackLinkPrefix+"kept", ".peers-update-1234", ".peers-update-check-5678")
+
+	_, err := h.run()
+	if err == nil {
+		t.Fatal("Run() = nil, want an error")
+	}
+	lines := strings.Split(err.Error(), "\n")
+	want := []string{
+		"the post-update step failed: exit status 1 (stderr: boom)",
+		"Rolled back to peers 0.1.0: the binary and the service definitions were restored.",
+	}
+	if len(lines) != len(want) {
+		t.Fatalf("error = %q, want %d lines", err, len(want))
+	}
+	for i := range want {
+		if lines[i] != want[i] {
+			t.Errorf("line %d = %q, want %q", i+1, lines[i], want[i])
+		}
+	}
+	assertLeftoversRemain(t, paths...)
+	h.assertOriginalTarget()
+	assertLeftoverLine(t, h.stderr.String(),
+		fmt.Sprintf("peers update: %s is left from an earlier peers update that did not finish; it was left in place\n", paths[0]))
+}
+
+// TestRunRollbackFailureLeavesLeftovers checks that a rollback that itself
+// fails leaves the planted leftovers in place.
+func TestRunRollbackFailureLeavesLeftovers(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "exit 1")
+	h.saved.err = &service.RestoreError{Err: errors.New("permission denied")}
+	paths := plantLeftovers(t, h.dir,
+		rollbackLinkPrefix+"kept", ".peers-update-1234", ".peers-update-check-5678")
+
+	_, err := h.run()
+	if err == nil {
+		t.Fatal("Run() = nil, want an error")
+	}
+	if !strings.Contains(err.Error(), "Rollback failed: the service definitions could not be restored: permission denied") {
+		t.Errorf("error = %q, want the rollback failure", err)
+	}
+	assertLeftoversRemain(t, paths...)
+	assertLeftoverLine(t, h.stderr.String(),
+		fmt.Sprintf("peers update: %s is left from an earlier peers update that did not finish; it was left in place\n", paths[0]))
+}
+
+// TestRunKeepsNamesOutsideTheLeftoverPatterns checks that a successful update
+// removes no name other than the three exact patterns.
+func TestRunKeepsNamesOutsideTheLeftoverPatterns(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.svc.after = []fakeRestart{{pid: 200, version: runNewVersion, running: true}}
+	paths := plantLeftovers(t, h.dir,
+		".peers-update-abc", ".peers-update-check", ".peers-config-1", ".peers-install-1", "peers-old")
+
+	_, err := h.run()
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	assertLeftoversRemain(t, paths...)
+	for _, path := range paths {
+		if strings.Contains(h.stderr.String(), path) {
+			t.Errorf("stderr = %q, want no line naming %s", h.stderr.String(), path)
+		}
+	}
+}
+
+// TestRunPrintsTheLeftoverLineOnceOnAFailedLookup checks that the report is
+// printed at the outcome, not also at the lock.
+func TestRunPrintsTheLeftoverLineOnceOnAFailedLookup(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	link := filepath.Join(h.dir, rollbackLinkPrefix+"kept")
+	if err := os.WriteFile(link, []byte("leftover"), 0o600); err != nil {
+		t.Fatalf("planting the link: %v", err)
+	}
+	h.server.Close()
+
+	if _, err := h.run(); err == nil {
+		t.Fatal("Run() = nil, want a lookup error")
+	}
+	assertLeftoverLine(t, h.stderr.String(),
+		fmt.Sprintf("peers update: %s is left from an earlier peers update that did not finish; it was left in place\n", link))
+	if _, err := os.Stat(link); err != nil {
+		t.Errorf("the link was removed: %v", err)
+	}
+}
+
+// TestRemoveLeftoversReportsOneItCannotRemove checks that a removal failure is
+// reported and leaves the update's success alone. The lister ignores
+// directories, so the recorded path is driven directly; a non-empty directory
+// refuses removal under any account, root included.
+func TestRemoveLeftoversReportsOneItCannotRemove(t *testing.T) {
+	unremovable := filepath.Join(t.TempDir(), rollbackLinkPrefix+"dir")
+	if err := os.Mkdir(unremovable, 0o700); err != nil {
+		t.Fatalf("creating %s: %v", unremovable, err)
+	}
+	if err := os.WriteFile(filepath.Join(unremovable, "child"), []byte("x"), 0o600); err != nil {
+		t.Fatalf("writing the child: %v", err)
+	}
+	var stderr bytes.Buffer
+	r := &run{stderr: &stderr, leftovers: []string{unremovable}}
+
+	r.removeLeftovers()
+
+	want := fmt.Sprintf("peers update: %s was left from an earlier peers update that did not finish; it could not be removed: ", unremovable)
+	if got := stderr.String(); !strings.Contains(got, want) {
+		t.Errorf("stderr = %q, want it to contain %q", got, want)
+	}
+	if strings.Contains(stderr.String(), "; removed") {
+		t.Errorf("stderr = %q, want no removed line for a failed removal", stderr.String())
+	}
+	if _, err := os.Stat(unremovable); err != nil {
+		t.Errorf("the entry was removed: %v", err)
+	}
+}
+
+// TestCheckTargetDirWritableToleratesAVanishedProbe checks that a write probe a
+// concurrent update's sweep removes between the check and its own removal does
+// not fail the check.
+func TestCheckTargetDirWritableToleratesAVanishedProbe(t *testing.T) {
+	original := removeWriteProbe
+	t.Cleanup(func() { removeWriteProbe = original })
+	calls := 0
+	removeWriteProbe = func(path string) error {
+		calls++
+		if err := os.Remove(path); err != nil {
+			t.Fatalf("simulating the concurrent sweep of %s: %v", path, err)
+		}
+		return removeIfPresent(path)
+	}
+
+	if err := checkTargetDirWritable(t.TempDir()); err != nil {
+		t.Errorf("checkTargetDirWritable() = %v, want nil", err)
+	}
+	if calls != 1 {
+		t.Errorf("the probe removal seam was called %d times, want 1", calls)
+	}
+}
+
+// TestCheckTargetDirWritableRemovesItsProbe checks that the check removes the
+// probe it wrote through the production removal, leaving no probe file behind.
+func TestCheckTargetDirWritableRemovesItsProbe(t *testing.T) {
+	dir := t.TempDir()
+
+	if err := checkTargetDirWritable(dir); err != nil {
+		t.Fatalf("checkTargetDirWritable() = %v, want nil", err)
+	}
+	assertNoStagedFile(t, dir)
 }
 
 func TestRunUpToDateReportsAnOlderRunningVersion(t *testing.T) {
