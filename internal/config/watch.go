@@ -87,7 +87,7 @@ func (w *configWatcher) run() {
 	}
 	var debounce watchTimer
 	var debounceC <-chan time.Time
-	base := filepath.Base(w.c.paths.ConfigFile)
+	bases := w.c.watchedBaseNames()
 	for {
 		select {
 		case <-w.stopCh:
@@ -103,7 +103,7 @@ func (w *configWatcher) run() {
 				events = nil
 				continue
 			}
-			if filepath.Base(ev.Name) != base {
+			if !bases[filepath.Base(ev.Name)] {
 				continue
 			}
 			if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {
@@ -142,10 +142,20 @@ func (w *configWatcher) stop() {
 	<-w.done
 }
 
+// watchedBaseNames returns the file names in the watched directory whose events
+// reload the configuration: the configuration file and relays.yaml.
+func (c *core) watchedBaseNames() map[string]bool {
+	bases := map[string]bool{filepath.Base(c.paths.ConfigFile): true}
+	if c.paths.RelaysFile != "" {
+		bases[filepath.Base(c.paths.RelaysFile)] = true
+	}
+	return bases
+}
+
 // handleFSEvent is the seam tests use to drive the watcher without real
 // filesystem events.
 func (w *configWatcher) handleFSEvent(ev fsnotify.Event) {
-	if filepath.Base(ev.Name) != filepath.Base(w.c.paths.ConfigFile) {
+	if !w.c.watchedBaseNames()[filepath.Base(ev.Name)] {
 		return
 	}
 	if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename|fsnotify.Remove) == 0 {

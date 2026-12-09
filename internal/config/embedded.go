@@ -71,6 +71,7 @@ func embeddedPaths(persistDir string) (PathSet, error) {
 	return PathSet{
 		DataDir:    persistDir,
 		ConfigFile: filepath.Join(persistDir, "config.yaml"),
+		RelaysFile: filepath.Join(persistDir, "relays.yaml"),
 		AuditLog:   filepath.Join(persistDir, "audit.log"),
 	}, nil
 }
@@ -90,13 +91,14 @@ func (c *core) loadEmbedded(o EmbeddedOptions) error {
 	if doc.exists {
 		c.lastFileHash = doc.contentHash
 	}
+	c.adoptIgnoredRelaysSection(&doc)
 	if err := c.adoptEmbeddedValues(&doc); err != nil {
 		return err
 	}
 	if err := c.validateEmbeddedValues(); err != nil {
 		return err
 	}
-	if err := c.applyEmbeddedRelays(&doc, o.Relays); err != nil {
+	if err := c.applyEmbeddedRelays(o.Relays); err != nil {
 		return err
 	}
 
@@ -193,9 +195,9 @@ func (c *core) adoptEmbeddedValues(doc *configDocument) error {
 
 // applyEmbeddedRelays sets the relay entries of an embedded Broker: the startup
 // options when there are any, replacing the stored entries as a whole and, with
-// a persistence directory, written to its configuration file; otherwise the
-// entries stored there.
-func (c *core) applyEmbeddedRelays(doc *configDocument, options []RelayEntry) error {
+// a persistence directory, written to its relays.yaml; otherwise the entries
+// stored in relays.yaml.
+func (c *core) applyEmbeddedRelays(options []RelayEntry) error {
 	if len(options) > 0 {
 		entries, err := normalizeStartupRelayEntries(options)
 		if err != nil {
@@ -204,38 +206,44 @@ func (c *core) applyEmbeddedRelays(doc *configDocument, options []RelayEntry) er
 		c.relays = entries
 		c.relaysObsolete = nil
 		if !c.paths.InMemory {
-			return c.writeEmbeddedRelays(doc, entries)
+			return c.writeEmbeddedRelays(entries)
 		}
 		return nil
 	}
-	if doc.relaysInvalid != nil {
-		if c.paths.InMemory {
-			return doc.relaysInvalid
-		}
-		return fmt.Errorf("%s: %w", c.paths.ConfigFile, doc.relaysInvalid)
+	if c.paths.InMemory {
+		return nil
 	}
-	c.relays = copyRelays(doc.relays)
-	c.relaysObsolete = copyStrings(doc.relaysObsolete)
+	entries, obsolete, err := c.readEmbeddedRelays()
+	if err != nil {
+		return err
+	}
+	c.relays = entries
+	c.relaysObsolete = obsolete
 	for _, key := range c.relaysObsolete {
 		c.logger.Warn(obsoleteKeyWarning(key))
 	}
 	return nil
 }
 
-// writeEmbeddedRelays replaces the relays section of the persistence
-// directory's configuration file with entries and writes it; a write failure is
-// a data availability error.
-func (c *core) writeEmbeddedRelays(doc *configDocument, entries []RelayEntry) error {
-	doc.setRelays(entries)
-	data, err := doc.bytes()
+// readEmbeddedRelays reads P/relays.yaml for an embedded Broker: a missing file
+// is no entry, a read failure is a data availability error like P/config.yaml's,
+// and an invalid file is returned as it is.
+func (c *core) readEmbeddedRelays() ([]RelayEntry, []string, error) {
+	data, err := c.readFile(c.paths.RelaysFile)
 	if err != nil {
-		return err
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil, nil
+		}
+		return nil, nil, c.dataUnavailable(c.paths, err)
 	}
-	if err := c.writeFile(c.paths.ConfigFile, data, c.mode); err != nil {
-		return c.dataUnavailable(c.paths, err)
+	if len(data) > maxConfigFileBytes {
+		return nil, nil, fmt.Errorf("cannot read %s: the file is larger than 1 MiB", c.paths.RelaysFile)
 	}
-	c.lastFileHash = sha256.Sum256(data)
-	return nil
+	doc, err := parseRelaysDocument(data)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", c.paths.RelaysFile, err)
+	}
+	return copyRelays(doc.relays), copyStrings(doc.relaysObsolete), nil
 }
 
 // warnIgnoredEmbeddedKey writes the one Warn line for a key an embedded Broker

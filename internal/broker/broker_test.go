@@ -394,7 +394,7 @@ type setCall struct {
 type relayUnknownError struct{}
 
 func (relayUnknownError) Error() string {
-	return `relay entry "home" does not exist in /fake/config.yaml; add it with peers config relay add home`
+	return `relay entry "home" does not exist in /fake/relays.yaml; add it with peers config relay add home`
 }
 
 func (relayUnknownError) Unwrap() error { return config.ErrUnknownRelay }

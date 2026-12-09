@@ -926,3 +926,126 @@ func TestLoadStoresHashOfTheBytesItParsed(t *testing.T) {
 		t.Fatalf("lastFileHash = %x, document hash = %x", c.lastFileHash, c.file.contentHash)
 	}
 }
+
+// TestLoadReadsRelaysFileOnly checks that the entries come from relays.yaml
+// alone: a configuration file without a relays section, and a relays.yaml with
+// entries, give those entries and the file's digest; a missing relays.yaml gives
+// no entry and the digest of the empty input.
+func TestLoadReadsRelaysFileOnly(t *testing.T) {
+	t.Run("entries from relays.yaml", func(t *testing.T) {
+		c, configPath, relaysPath := newRelaysFileCore(t)
+		writeRelaysTestFile(t, configPath, "broker:\n  listen: 127.0.0.1:7777\n")
+		writeRelaysTestFile(t, relaysPath, relaysFileHomeBody())
+		if err := c.load(ModeUser, ""); err != nil {
+			t.Fatalf("load() error = %v", err)
+		}
+		installCoreForTest(t, c)
+
+		entries := Relays()
+		if len(entries) != 1 || entries[0].Name != "home" || entries[0].Address != "relay.example.net:17444" {
+			t.Fatalf("Relays() = %+v, want the home entry", entries)
+		}
+		if got, want := RelaysDigest(), digestString(readRelaysTestFile(t, relaysPath)); got != want {
+			t.Errorf("RelaysDigest() = %q, want %q", got, want)
+		}
+		if got := IgnoredRelaysSection(); got != "" {
+			t.Errorf("IgnoredRelaysSection() = %q, want empty", got)
+		}
+	})
+
+	t.Run("missing relays.yaml", func(t *testing.T) {
+		c, configPath, _ := newRelaysFileCore(t)
+		writeRelaysTestFile(t, configPath, "broker:\n  listen: 127.0.0.1:7777\n")
+		if err := c.load(ModeUser, ""); err != nil {
+			t.Fatalf("load() error = %v", err)
+		}
+		installCoreForTest(t, c)
+		if got := Relays(); got != nil {
+			t.Errorf("Relays() = %+v, want none", got)
+		}
+		if got, want := RelaysDigest(), digestString(nil); got != want {
+			t.Errorf("RelaysDigest() = %q, want the empty input's digest %q", got, want)
+		}
+	})
+}
+
+// TestIgnoredRelaysSection checks that a relays section in the configuration
+// file is ignored: only relays.yaml's entries are used, the section's entries
+// are neither used nor validated whatever its shape, the path is reported, one
+// Warn line names relays.yaml, neither file is written, and the loaded
+// configuration document keeps none of the section's entries or API keys.
+func TestIgnoredRelaysSection(t *testing.T) {
+	section := "# a comment\nbroker:\n  listen: 127.0.0.1:7777\nrelays:\n  legacy:\n    address: legacy.example.net:17444\n    api_key: " + relayTestSecret + "\n"
+	invalid := "broker:\n  listen: 127.0.0.1:7777\nrelays:\n  legacy:\n    address: \"bad!host:17444\"\n    api_key: " + relayTestSecret + "\n"
+	scalar := "broker:\n  listen: 127.0.0.1:7777\nrelays: 5\n"
+	nullSection := "broker:\n  listen: 127.0.0.1:7777\nrelays:\n"
+
+	cases := []struct {
+		name   string
+		config string
+		relays string
+		want   []string
+	}{
+		{name: "with relays.yaml", config: section, relays: relaysFileHomeBody(), want: []string{"home"}},
+		{name: "without relays.yaml", config: section, want: nil},
+		{name: "invalid section", config: invalid, want: nil},
+		{name: "scalar section", config: scalar, want: nil},
+		{name: "null section", config: nullSection, want: nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, configPath, relaysPath := newRelaysFileCore(t)
+			rec := &recordHandler{}
+			c.logger = slog.New(rec)
+			writeRelaysTestFile(t, configPath, tc.config)
+			if tc.relays != "" {
+				writeRelaysTestFile(t, relaysPath, tc.relays)
+			}
+			configBefore := readRelaysTestFile(t, configPath)
+
+			if err := c.load(ModeUser, ""); err != nil {
+				t.Fatalf("load() error = %v, want the ignored section to start", err)
+			}
+			installCoreForTest(t, c)
+			entries := Relays()
+			if len(entries) != len(tc.want) {
+				t.Fatalf("Relays() = %+v, want %v", entries, tc.want)
+			}
+			for i, name := range tc.want {
+				if entries[i].Name != name {
+					t.Errorf("entry %d = %q, want %q", i, name, entries[i].Name)
+				}
+			}
+			if got := IgnoredRelaysSection(); got != configPath {
+				t.Errorf("IgnoredRelaysSection() = %q, want %q", got, configPath)
+			}
+			if n := countIgnoredWarnings(rec.snapshot(), relaysPath); n != 1 {
+				t.Errorf("%d Warn lines naming relays.yaml, want 1", n)
+			}
+			if got := readRelaysTestFile(t, configPath); !bytes.Equal(got, configBefore) {
+				t.Error("Load wrote the configuration file")
+			}
+			if c.file.relaysParsed || len(c.file.relays) != 0 {
+				t.Errorf("the loaded configuration document holds the ignored section's entries: %+v", c.file.relays)
+			}
+		})
+	}
+}
+
+// TestInvalidRelaysFileLoad checks that an invalid relays.yaml fails the load
+// naming the file and the key.
+func TestInvalidRelaysFileLoad(t *testing.T) {
+	invalid := "relays:\n  home:\n    address: \"bad!host:17444\"\n    api_key: " + relayTestSecret + "\n"
+	c, configPath, relaysPath := newRelaysFileCore(t)
+	writeRelaysTestFile(t, configPath, "broker:\n  listen: 127.0.0.1:7777\n")
+	writeRelaysTestFile(t, relaysPath, invalid)
+	err := c.load(ModeUser, "")
+	if !errors.Is(err, ErrInvalidValue) {
+		t.Fatalf("load() error = %v, want ErrInvalidValue", err)
+	}
+	for _, want := range []string{relaysPath, "relays.home.address"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not name %q: %v", want, err)
+		}
+	}
+}

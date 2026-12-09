@@ -386,9 +386,9 @@ func TestParseValueRelayKeys(t *testing.T) {
 // existing entry and the add text for a name with no entry.
 func relayRefusalText(path, name string, add bool) string {
 	if add {
-		return "relay entries cannot be added through set_config or peers config set; add one with peers config relay add " + name + " at a terminal, or in the configuration file " + path
+		return "relay entries cannot be added through set_config or peers config set; add one with peers config relay add " + name + " at a terminal, or in the relay entries file " + path
 	}
-	return "relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change " + name + " or remove it with peers config relay remove " + name + " at a terminal, or edit the configuration file " + path
+	return "relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change " + name + " or remove it with peers config relay remove " + name + " at a terminal, or edit the relay entries file " + path
 }
 
 // requireRelaySetRefused runs one Set of a relay key and checks the refusal,
@@ -440,9 +440,9 @@ func TestRelaySetRefusedForExistingEntry(t *testing.T) {
 		"relays.home",
 	} {
 		t.Run(key, func(t *testing.T) {
-			c, path := newRelayCore(t, relaySetBody)
+			c, _ := newRelayCore(t, relaySetBody)
 			installCoreForTest(t, c)
-			requireRelaySetRefused(t, c, path, key, "home", false)
+			requireRelaySetRefused(t, c, c.paths.RelaysFile, key, "home", false)
 		})
 	}
 }
@@ -458,9 +458,9 @@ func TestRelaySetRefusedForMissingEntry(t *testing.T) {
 		"relays.missing",
 	} {
 		t.Run(key, func(t *testing.T) {
-			c, path := newRelayCore(t, relaySetBody)
+			c, _ := newRelayCore(t, relaySetBody)
 			installCoreForTest(t, c)
-			requireRelaySetRefused(t, c, path, key, "missing", true)
+			requireRelaySetRefused(t, c, c.paths.RelaysFile, key, "missing", true)
 		})
 	}
 }
@@ -468,7 +468,7 @@ func TestRelaySetRefusedForMissingEntry(t *testing.T) {
 // TestRelaySetRefusedBeforeReadingFile checks that the refusal comes before the
 // file is read, so a read failure cannot change it.
 func TestRelaySetRefusedBeforeReadingFile(t *testing.T) {
-	c, path := newRelayCore(t, relaySetBody)
+	c, _ := newRelayCore(t, relaySetBody)
 	installCoreForTest(t, c)
 	c.readFile = func(string) ([]byte, error) {
 		return nil, errors.New("the configuration file must not be read")
@@ -478,7 +478,7 @@ func TestRelaySetRefusedBeforeReadingFile(t *testing.T) {
 	if !errors.Is(err, ErrRelayEntryReadOnly) {
 		t.Fatalf("Set(relays.home.register) error = %v, want ErrRelayEntryReadOnly", err)
 	}
-	if want := relayRefusalText(path, "home", false); err.Error() != want {
+	if want := relayRefusalText(c.paths.RelaysFile, "home", false); err.Error() != want {
 		t.Errorf("refusal = %q, want %q", err.Error(), want)
 	}
 }
@@ -534,8 +534,63 @@ func newRelayLoadCore(t *testing.T, body string) (*core, string) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeRelaysSibling(t, path, body)
 	t.Cleanup(c.close)
 	return c, path
+}
+
+// writeRelaysSibling moves the relays section out of the configuration body the
+// caller wrote: relays.yaml gets only that section, and the configuration file
+// is rewritten without it, so a test body that carries a relays section gives
+// its entries to the relays file the Broker now reads and leaves the
+// configuration file without one.
+func writeRelaysSibling(t *testing.T, configPath, body string) {
+	t.Helper()
+	relaysPath := filepath.Join(filepath.Dir(configPath), "relays.yaml")
+	config, relays, ok := splitRelaysSection(body)
+	if !ok {
+		if err := os.Remove(relaysPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(relaysPath, []byte(relays), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// splitRelaysSection splits a test body into the part before its top-level
+// relays section and that section, which runs to the next top-level key or the
+// end. ok is false when the body has no top-level relays key.
+func splitRelaysSection(body string) (config, relays string, ok bool) {
+	lines := strings.SplitAfter(body, "\n")
+	start, end := -1, len(lines)
+	for i, line := range lines {
+		trimmed := strings.TrimRight(line, "\r\n")
+		if trimmed == "relays:" {
+			start = i
+			continue
+		}
+		if start >= 0 && i > start && trimmed != "" && trimmed[0] != ' ' && trimmed[0] != '\t' && trimmed[0] != '#' {
+			end = i
+			break
+		}
+	}
+	if start < 0 {
+		return body, "", false
+	}
+	var cb, rb strings.Builder
+	for i, line := range lines {
+		if i >= start && i < end {
+			rb.WriteString(line)
+		} else {
+			cb.WriteString(line)
+		}
+	}
+	return cb.String(), rb.String(), true
 }
 
 func newRelayCore(t *testing.T, body string) (*core, string) {
@@ -735,7 +790,7 @@ func TestRelayGetErrorsAndValidationPanics(t *testing.T) {
 	if errors.Is(err, ErrUnknownKey) {
 		t.Fatal("the unknown-relay error matches ErrUnknownKey")
 	}
-	want := `relay entry "missing" does not exist in ` + c.paths.ConfigFile + `; add it with peers config relay add missing`
+	want := `relay entry "missing" does not exist in ` + c.paths.RelaysFile + `; add it with peers config relay add missing`
 	if err.Error() != want {
 		t.Errorf("unknown-relay text = %q, want %q", err.Error(), want)
 	}
@@ -1499,7 +1554,7 @@ func TestRelaySetTrustSelfSignedRefused(t *testing.T) {
 		if !errors.Is(err, ErrRelayEntryReadOnly) {
 			t.Fatalf("Set(trust_self_signed) error = %v, want ErrRelayEntryReadOnly", err)
 		}
-		want := "relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change home or remove it with peers config relay remove home at a terminal, or edit the configuration file " + c.paths.ConfigFile
+		want := "relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change home or remove it with peers config relay remove home at a terminal, or edit the relay entries file " + c.paths.RelaysFile
 		if err.Error() != want {
 			t.Errorf("Set refusal = %q, want %q", err.Error(), want)
 		}
@@ -1523,7 +1578,7 @@ func TestRelaySetTrustSelfSignedRefused(t *testing.T) {
 		if !errors.Is(err, ErrRelayEntryReadOnly) {
 			t.Fatalf("Set(trust_self_signed) error = %v, want ErrRelayEntryReadOnly", err)
 		}
-		want := "relay entries cannot be added through set_config or peers config set; add one with peers config relay add missing at a terminal, or in the configuration file " + c.paths.ConfigFile
+		want := "relay entries cannot be added through set_config or peers config set; add one with peers config relay add missing at a terminal, or in the relay entries file " + c.paths.RelaysFile
 		if err.Error() != want {
 			t.Errorf("Set refusal = %q, want %q", err.Error(), want)
 		}
@@ -1730,9 +1785,9 @@ func TestDocumentSetRelaysReplacesSection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bytes() error = %v", err)
 	}
-	back, err := parseConfigFile(data)
+	back, err := parseRelaysDocument(data)
 	if err != nil {
-		t.Fatalf("parseConfigFile(encoded) error = %v", err)
+		t.Fatalf("parseRelaysDocument(encoded) error = %v", err)
 	}
 	if !relaysEqual(back.relays, entries) {
 		t.Errorf("encoded relays = %+v, want %+v", back.relays, entries)

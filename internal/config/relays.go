@@ -135,7 +135,7 @@ const embeddedRelayReadOnlyText = "relay entries of an embedded Broker are set o
 
 // relayEntryReadOnlyError refuses a Set of a relay entry key. add chooses the
 // text for a name with no entry; its text names the commands a terminal offers
-// and the configuration file, and matches ErrRelayEntryReadOnly. embedded
+// and the relay entries file, and matches ErrRelayEntryReadOnly. embedded
 // chooses the text of an embedded Broker, whose entries no file or command sets.
 type relayEntryReadOnlyError struct {
 	name     string
@@ -149,9 +149,9 @@ func (e *relayEntryReadOnlyError) Error() string {
 		return embeddedRelayReadOnlyText
 	}
 	if e.add {
-		return fmt.Sprintf("relay entries cannot be added through set_config or peers config set; add one with peers config relay add %s at a terminal, or in the configuration file %s", e.name, e.path)
+		return fmt.Sprintf("relay entries cannot be added through set_config or peers config set; add one with peers config relay add %s at a terminal, or in the relay entries file %s", e.name, e.path)
 	}
-	return fmt.Sprintf("relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change %s or remove it with peers config relay remove %s at a terminal, or edit the configuration file %s", e.name, e.name, e.path)
+	return fmt.Sprintf("relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change %s or remove it with peers config relay remove %s at a terminal, or edit the relay entries file %s", e.name, e.name, e.path)
 }
 
 func (e *relayEntryReadOnlyError) Unwrap() error { return ErrRelayEntryReadOnly }
@@ -349,7 +349,7 @@ func (d *configDocument) setRelays(entries []RelayEntry) {
 	}
 	d.relays = copyRelays(entries)
 	d.relaysObsolete = nil
-	d.relaysInvalid = nil
+	d.relaysParsed = true
 }
 
 // checkRelayEntries applies the rules that span entries: distinct canonical

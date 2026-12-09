@@ -102,7 +102,7 @@ const (
 
 // RelayEntry is one configured relay; Address is canonical.
 type RelayEntry struct {
-	// Name is the entry's name in the configuration file.
+	// Name is the entry's name in relays.yaml.
 	Name string
 	// Address is the relay's canonical host:port.
 	Address string
@@ -222,6 +222,9 @@ type PathSet struct {
 	RuntimeDirFallback *RuntimeDirFallback
 	// ConfigFile is the configuration file's path.
 	ConfigFile string
+	// RelaysFile is the relay entries file's path, relays.yaml beside
+	// ConfigFile; empty for an in-memory embedded Broker.
+	RelaysFile string
 	// DataDir is the data directory's path.
 	DataDir string
 	// AuditLog is the audit log's path.
@@ -492,12 +495,10 @@ func Relays() []RelayEntry {
 // ConfigDigest returns "sha256:" followed by the 64 lowercase hexadecimal
 // digits of the SHA-256 of the configuration file bytes this Broker last
 // adopted: the bytes Load read (the empty input when the file is missing), the
-// bytes a successful Set wrote, and the bytes of a reload whose relays section
-// was adopted or was unchanged. A reload that keeps the relay entries because
-// the relays section is invalid, a file that cannot be parsed or is empty, and a
-// failed write leave it unchanged. A new digest becomes visible only after every
-// subscriber notification of the same adoption has been delivered. It is empty
-// before Load and after Close.
+// bytes a successful Set wrote, and the bytes of a reload. A file that cannot be
+// parsed or is empty, and a failed write, leave it unchanged. A new digest
+// becomes visible only after every subscriber notification of the same
+// adoption has been delivered. It is empty before Load and after Close.
 func ConfigDigest() string {
 	c := currentCore()
 	if c == nil {
@@ -509,6 +510,43 @@ func ConfigDigest() string {
 		return ""
 	}
 	return c.digest
+}
+
+// RelaysDigest returns "sha256:" followed by the 64 lowercase hexadecimal
+// digits of the SHA-256 of the relays.yaml bytes this Broker last adopted, the
+// empty input while the file is missing. A reload that keeps every entry
+// because relays.yaml is invalid leaves it unchanged. A new digest becomes
+// visible only after every subscriber notification of the same adoption has
+// been delivered. It is empty before Load, after Close and for an embedded
+// Broker.
+func RelaysDigest() string {
+	c := currentCore()
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || c.mode == ModeEmbedded {
+		return ""
+	}
+	return c.relaysDigest
+}
+
+// IgnoredRelaysSection returns the configuration file's path while that file
+// has a top-level relays key, which is ignored because relay entries are read
+// only from relays.yaml; it returns the empty string otherwise, before Load and
+// after Close.
+func IgnoredRelaysSection() string {
+	c := currentCore()
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed || !c.ignoredRelaysSection {
+		return ""
+	}
+	return c.paths.ConfigFile
 }
 
 // ObsoleteKeys returns the relay entry keys that are no longer used and are
