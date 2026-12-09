@@ -37,6 +37,11 @@ type Client struct {
 	// record's loop never waits for the hook.
 	attemptCh chan time.Time
 
+	// liveArmed receives a signal each time a record's live loop has armed its
+	// timers on the clock. A test sets it before Start, so it advances the clock
+	// only after the arm; nil means no test watches it.
+	liveArmed chan struct{}
+
 	ctx    context.Context
 	cancel context.CancelFunc
 

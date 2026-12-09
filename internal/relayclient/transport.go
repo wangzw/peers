@@ -19,15 +19,20 @@ const (
 	// relayHeadersLimit is the largest response header block the client reads,
 	// above the relay's own 8 KiB so that headers a gateway adds still fit.
 	relayHeadersLimit = 16 << 10
-	// requestIdleTimeout is how long the request client keeps an idle
-	// connection open, before the relay closes an idle control-plane one.
-	requestIdleTimeout = 30 * time.Second
 	// idleRequestConnections is the number of idle connections the request
 	// client pools.
 	idleRequestConnections = 2
 	// defaultVersion is the version the User-Agent names when none is set.
 	defaultVersion = "dev"
+)
+
+var (
+	// requestIdleTimeout is how long the request client keeps an idle
+	// connection open, before the relay closes an idle control-plane one. A
+	// test shortens it; net/http measures it in real time.
+	requestIdleTimeout = 30 * time.Second
 	// relayResponseHeaderTimeout bounds the wait for a response header block.
+	// A test shortens it; net/http measures it in real time.
 	relayResponseHeaderTimeout = 15 * time.Second
 )
 

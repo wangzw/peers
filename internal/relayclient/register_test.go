@@ -86,3 +86,41 @@ func TestRegistrationCarriesPort443(t *testing.T) {
 		t.Errorf("rendezvous id = %q, want %q", registration.RendezvousID, want)
 	}
 }
+
+// TestKeepaliveAndSilenceFollowTheClientClock checks that the live loop's
+// heartbeat runs on the client's clock: one advance of one interval produces
+// one keepalive, and three further silent intervals lose the registration, each
+// within a second of real time. The relay shares the clock, so its heartbeats
+// advance with the client's and the silence deadline can be counted in silent
+// intervals.
+func TestKeepaliveAndSilenceFollowTheClientClock(t *testing.T) {
+	const heartbeat = 5 * time.Second
+	clock := relaytest.NewClock(time.Now())
+	r := relaytest.New(t, relaytest.Options{Clock: clock, Durations: relaytest.Durations{
+		HeartbeatInterval:   heartbeat,
+		RegistrationTimeout: 60 * time.Second,
+	}})
+	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
+	c := newTestClientWithClock(t, r, entry, relaytest.NewIdentity(t), nil, clock)
+	armed := watchLiveArmed(c)
+	registerOnce(t, c)
+	waitLiveArmed(t, armed)
+	rec := c.find(entry.Address)
+
+	clock.Advance(heartbeat)
+	waitFor(t, time.Second, "one keepalive after one heartbeat interval", func() bool {
+		return countRoute(r, "POST", "/keepalive") == 1
+	})
+	// The relay's heartbeat advanced with the clock too; wait for the client to
+	// take it before stalling, so the silence deadline counts from that event.
+	waitFor(t, time.Second, "the heartbeat at the client", func() bool {
+		rec.mu.Lock()
+		defer rec.mu.Unlock()
+		return !rec.lastEvent.Before(clock.Now())
+	})
+	r.StallRegistrations()
+	clock.Advance(3 * heartbeat)
+	waitFor(t, time.Second, "the registration loss after three silent heartbeats", func() bool {
+		return stateOf(c) != Registered
+	})
+}
