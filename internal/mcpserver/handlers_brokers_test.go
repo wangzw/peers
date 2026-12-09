@@ -1218,3 +1218,91 @@ func TestCreatePairingKeyEmbeddedRelaySentence(t *testing.T) {
 		}
 	}
 }
+
+// TestResultBuildersMatchToolResults checks that the exported result builders
+// give the same result the tool handlers return for the same reply, so the
+// terminal documents and the tool results share one shape.
+func TestResultBuildersMatchToolResults(t *testing.T) {
+	expires := time.Date(2026, 11, 18, 10, 15, 0, 0, time.UTC)
+	brokerInfo := &localpb.BrokerInfo{
+		Alias:               "peer1",
+		Fingerprint:         []byte{0xab, 0xcd},
+		AdvertisedAddresses: []*localpb.AdvertisedAddress{{Kind: "direct", Addr: "peer.example:17443"}},
+		IsPeer:              true,
+		Status:              localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
+		Role:                localpb.PeerRole_PEER_ROLE_DIALER,
+		LinkState:           localpb.LinkState_LINK_STATE_ESTABLISHED,
+		LinkPath:            localpb.LinkPath_LINK_PATH_RELAYED,
+		RelayAddress:        "relay.example:443",
+		Reachability:        localpb.PeerReachability_PEER_REACHABILITY_RECONNECTING,
+		ReachabilitySince:   timestamppb.New(expires),
+		StatusDetail:        "detail",
+	}
+	connectResp := &localpb.ConnectResponse{
+		Alias:        "peer1",
+		Fingerprint:  []byte{0xab, 0xcd},
+		ShownHost:    "peer",
+		LinkOutcome:  localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+		LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+		RelayAddress: "relay.example:443",
+		StatusDetail: "detail",
+	}
+	keyResp := &localpb.CreatePairingKeyResponse{
+		Key:            "one-time-key",
+		ExpiresAt:      timestamppb.New(expires),
+		ShownAddresses: []string{"hostA:17443"},
+	}
+
+	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}, Brokers: []*localpb.BrokerInfo{brokerInfo}}, nil
+		},
+		Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+			return connectResp, nil
+		},
+		CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+			return keyResp, nil
+		},
+	})
+
+	assertEqualJSON := func(t *testing.T, name string, got, want any) {
+		t.Helper()
+		gotJSON, err := json.Marshal(got)
+		if err != nil {
+			t.Fatalf("%s: marshal got: %v", name, err)
+		}
+		wantJSON, err := json.Marshal(want)
+		if err != nil {
+			t.Fatalf("%s: marshal want: %v", name, err)
+		}
+		if string(gotJSON) != string(wantJSON) {
+			t.Errorf("%s = %s, want %s", name, gotJSON, wantJSON)
+		}
+	}
+
+	list, err := h.ListBrokers(context.Background(), NoArgs{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	if len(list.Brokers) != 1 {
+		t.Fatalf("ListBrokers returned %d Brokers, want 1", len(list.Brokers))
+	}
+	assertEqualJSON(t, "broker list entry", list.Brokers[0], BrokerOutOf(brokerInfo))
+
+	connect, err := h.ConnectBroker(context.Background(), ConnectBrokerIn{Address: "peer.example:17443", Key: "k"})
+	if err != nil {
+		t.Fatalf("ConnectBroker: %v", err)
+	}
+	assertEqualJSON(t, "connect_broker result", connect, ConnectBrokerOutOf(connectResp))
+
+	key, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{})
+	if err != nil {
+		t.Fatalf("CreatePairingKey: %v", err)
+	}
+	built := PairingKeyOutOf(keyResp)
+	if built.Note != "" {
+		t.Errorf("PairingKeyOutOf note = %q, want empty", built.Note)
+	}
+	key.Note = ""
+	assertEqualJSON(t, "create_pairing_key result", key, built)
+}

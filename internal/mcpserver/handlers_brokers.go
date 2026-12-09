@@ -53,7 +53,7 @@ func (h *handlers) ListBrokers(ctx context.Context, in NoArgs) (ListBrokersOut, 
 		Local:   local,
 	}
 	for _, b := range resp.GetBrokers() {
-		out.Brokers = append(out.Brokers, brokerOut(b))
+		out.Brokers = append(out.Brokers, BrokerOutOf(b))
 	}
 	for _, r := range resp.GetRelays() {
 		out.Relays = append(out.Relays, RelayOut{
@@ -82,7 +82,9 @@ func localBrokerOut(local *localpb.LocalBrokerState) (*LocalBrokerOut, error) {
 	return out, nil
 }
 
-func brokerOut(b *localpb.BrokerInfo) BrokerOut {
+// BrokerOutOf builds the list_brokers entry for one Broker, the same shape the
+// terminal `broker list --json` document reuses.
+func BrokerOutOf(b *localpb.BrokerInfo) BrokerOut {
 	out := BrokerOut{
 		Alias:        b.GetAlias(),
 		Fingerprint:  hex.EncodeToString(b.GetFingerprint()),
@@ -134,6 +136,12 @@ func (h *handlers) ConnectBroker(ctx context.Context, in ConnectBrokerIn) (Conne
 		return ConnectBrokerOut{}, rpcError("connect_broker", callConnect, permWrite, err)
 	}
 
+	return ConnectBrokerOutOf(resp), nil
+}
+
+// ConnectBrokerOutOf builds the connect_broker result from the Broker's reply,
+// the same shape the terminal `broker connect --json` document reuses.
+func ConnectBrokerOutOf(resp *localpb.ConnectResponse) ConnectBrokerOut {
 	out := ConnectBrokerOut{
 		Alias:        resp.GetAlias(),
 		Fingerprint:  hex.EncodeToString(resp.GetFingerprint()),
@@ -145,7 +153,7 @@ func (h *handlers) ConnectBroker(ctx context.Context, in ConnectBrokerIn) (Conne
 	if resp.GetLinkPath() == localpb.LinkPath_LINK_PATH_RELAYED {
 		out.RelayAddress = resp.GetRelayAddress()
 	}
-	return out, nil
+	return out
 }
 
 func (h *handlers) DisconnectBroker(ctx context.Context, in DisconnectBrokerIn) (DisconnectBrokerOut, error) {
@@ -211,12 +219,7 @@ func (h *handlers) CreatePairingKey(ctx context.Context, in CreatePairingKeyIn) 
 		return CreatePairingKeyOut{}, out
 	}
 
-	out := CreatePairingKeyOut{
-		Key:           resp.GetKey(),
-		ExpiresAt:     resp.GetExpiresAt().AsTime().UTC().Format(time.RFC3339),
-		Addresses:     append([]string{}, resp.GetShownAddresses()...),
-		ConnectPrompt: pairingprompt.ConnectPrompt(resp.GetShownAddresses(), resp.GetKey()),
-	}
+	out := PairingKeyOutOf(resp)
 	if len(out.Addresses) == 0 {
 		out.Note = textPairingNoAddress
 	} else {
@@ -226,4 +229,17 @@ func (h *handlers) CreatePairingKey(ctx context.Context, in CreatePairingKeyIn) 
 		out.Note = fmt.Sprintf("The Broker runs an earlier release and ignored expires_in, so the key expires at %s; restarting the Broker with this peers version lets a key stay valid for the chosen time. %s", out.ExpiresAt, out.Note)
 	}
 	return out, nil
+}
+
+// PairingKeyOutOf builds the create_pairing_key result from the Broker's reply
+// without the note, which the handler adds: the key, its expiry, the addresses
+// shown to the user and the connect prompt. The terminal `key create --json`
+// document reuses it.
+func PairingKeyOutOf(resp *localpb.CreatePairingKeyResponse) CreatePairingKeyOut {
+	return CreatePairingKeyOut{
+		Key:           resp.GetKey(),
+		ExpiresAt:     resp.GetExpiresAt().AsTime().UTC().Format(time.RFC3339),
+		Addresses:     append([]string{}, resp.GetShownAddresses()...),
+		ConnectPrompt: pairingprompt.ConnectPrompt(resp.GetShownAddresses(), resp.GetKey()),
+	}
 }
