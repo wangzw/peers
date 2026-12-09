@@ -28,6 +28,12 @@ The adapter registers a placeholder name and identity at start and reports the r
 
 **Rejected**: a placeholder is a visible target that cannot receive, so a send to it succeeds into nothing.
 
+### Switch the one registration when a call carries another identity
+
+The adapter keeps one registration per MCP server process, and a tool call carrying an identity other than the registered one closes that registration and opens one for the new identity.
+
+**Rejected**: one opencode MCP server process serves several sessions at once, so switching would make the sessions take the registration from each other on every call. One registration per distinct session identity serves every agent type that names its session inside a tool call, Codex included, and behaves as switching does for a process that serves one session.
+
 ### Register on the first tool call that carries the identity
 
 The adapter stays unregistered until a tool call carries the session's identity, then registers with the stated name, identity and no status, and is invisible before that call.

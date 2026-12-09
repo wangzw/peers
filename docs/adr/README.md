@@ -42,6 +42,7 @@ This directory records the architecture decisions in force in peers whose reason
 | [Count a message as sent once the target's adapter accepts it](adr-inbox-write-is-success.md) |
 | [Write into a Claude Code session from its own MCP adapter, with the child token when present](adr-inbox-write-by-mcp-adapter.md) |
 | [Deliver into a Codex session through the app-server control socket](adr-codex-delivery-through-control-socket.md) |
+| [Deliver into an opencode session through the background service's synthetic route](adr-opencode-delivery-through-synthetic-route.md) |
 | [Do not rate-limit or detect message loops in the Broker](adr-no-broker-rate-limiting.md) |
 | [Reuse A2A's Message structure as the link message body](adr-a2a-message-body.md) |
 | [Refuse peer delivery while the Broker is offline](adr-offline-refuses-peer-delivery.md) |

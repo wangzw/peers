@@ -46,7 +46,7 @@ An agent registered with an inbox socket the caller's account owns takes the soc
 
 ## Decision
 
-Adopt one hash over two input forms: the agent ID is the lowercase hexadecimal SHA-256 of `session:` followed by the cleaned inbox socket path when the adapter states a socket its account owns, and followed by `acct/<uid>/<stable identifier string>` otherwise; the disambiguator is the shortest prefix, of 6 to 12 digits, that distinguishes the ID among the Broker's agents. An agent's name is what its adapter states; for a Claude Code session it is the session name normalized by Claude Code's matching rules, and a session whose normalized name is unusable does not register, with no substitute name. A Codex session takes the plain form, its stable identifier string being `codex:` followed by its thread id.
+Adopt one hash over two input forms: the agent ID is the lowercase hexadecimal SHA-256 of `session:` followed by the cleaned inbox socket path when the adapter states a socket its account owns, and followed by `acct/<uid>/<stable identifier string>` otherwise; the disambiguator is the shortest prefix, of 6 to 12 digits, that distinguishes the ID among the Broker's agents. An agent's name is what its adapter states; for a Claude Code session it is the session name normalized by Claude Code's matching rules, and a session whose normalized name is unusable does not register, with no substitute name. A Codex session takes the plain form, its stable identifier string being `codex:` followed by its thread id, and an opencode session takes the plain form with `opencode:` followed by its session id.
 
 ## Consequences
 

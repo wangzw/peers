@@ -8,6 +8,7 @@ Sending is a synchronous call that returns success, not sent, or Delivery unknow
 - For a person, the command-line client shows the message; whether the person reads it is unknowable.
 - For an IM conversation, the IM service posts it; whether anyone reads it is the service's business.
 - For the Codex agent type, the adapter sends the request over the session's app-server control socket, falling back to `codex queue`; the corresponding acceptance point is Codex reporting the message queued ([ADR-codex-delivery-through-control-socket](adr-codex-delivery-through-control-socket.md)).
+- For the opencode agent type, the adapter posts the message to the session's background service through its synthetic route; the acceptance point is the service answering that it added the message ([ADR-opencode-delivery-through-synthetic-route](adr-opencode-delivery-through-synthetic-route.md)).
 
 ## Options Considered
 
