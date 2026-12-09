@@ -22,22 +22,25 @@ import (
 // 1002), which relayproto does not name because the relay never sends it.
 const closeProtocolError = 1002
 
-// dialDataConn opens one data connection to the relay entry: a TCP connection
-// dialed through netdial with the relay-data purpose, TLS checked as
-// relayTLSConfig does, and one WebSocket upgrade carrying the bearer token. It
-// returns the connection as a net.Conn whose bytes are binary messages.
+// dialDataConn opens one data connection to the relay entry: a connection
+// dialed through netdial with the relay-data purpose, directly or through the
+// route's proxy, TLS checked as relayTLSConfig does, and one WebSocket upgrade
+// carrying the bearer token. It returns the connection as a net.Conn whose
+// bytes are binary messages.
 //
 // dialerTag is empty for a dialed connection and the dial event's dialer tag for
 // an accepted one; it becomes the tag of the returned connection's remote
 // address. onRelayClose is called with the code of a close frame the relay
 // sends, from the reading goroutine, and must not block; a nil hook is ignored.
-func dialDataConn(ctx context.Context, entry config.RelayEntry, token, dialerTag string, roots *x509.CertPool, source EntrySource, dialTimeout time.Duration, onRelayClose func(code int)) (net.Conn, error) {
+func dialDataConn(ctx context.Context, entry config.RelayEntry, route proxyRoute, token, dialerTag string, roots *x509.CertPool, source EntrySource, version string, dialTimeout time.Duration, onRelayClose func(code int)) (net.Conn, error) {
 	if dialTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, dialTimeout)
 		defer cancel()
 	}
-	raw, err := netdial.DialContext(netdial.WithPurpose(ctx, netdial.PurposeRelayData), "tcp", entry.Address)
+	raw, err := dialRelay(ctx, route, entry.Address, dialTimeout, roots, version, func(ctx context.Context, hop string) (net.Conn, error) {
+		return netdial.DialContext(netdial.WithPurpose(ctx, netdial.PurposeRelayData), "tcp", hop)
+	})
 	if err != nil {
 		return nil, transportError(entry, err)
 	}

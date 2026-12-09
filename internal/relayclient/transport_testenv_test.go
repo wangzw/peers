@@ -106,7 +106,7 @@ func runPurposeChild(t *testing.T) {
 		t.Fatal("the test authority PEM holds no certificate")
 	}
 	entry := config.RelayEntry{Name: "relay", Address: address}
-	clients := newHTTPClients(entry, roots, "purpose-test", 5*time.Second, EntryFromConfigFile)
+	clients := newHTTPClients(entry, proxyRoute{}, roots, "purpose-test", 5*time.Second, EntryFromConfigFile)
 
 	req, err := http.NewRequest(http.MethodGet, "https://"+address+relayproto.PathMe, nil)
 	if err != nil {
@@ -127,7 +127,7 @@ func runPurposeChild(t *testing.T) {
 	_, _ = io.Copy(io.Discard, body)
 	_ = body.Close()
 
-	conn, err := dialDataConn(context.Background(), entry, "prt_test", "", roots, EntryFromConfigFile, 5*time.Second, nil)
+	conn, err := dialDataConn(context.Background(), entry, proxyRoute{}, "prt_test", "", roots, EntryFromConfigFile, "purpose-test", 5*time.Second, nil)
 	if err != nil {
 		t.Fatalf("data dial: %v", err)
 	}

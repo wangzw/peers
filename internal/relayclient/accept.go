@@ -120,7 +120,7 @@ func (r *record) acceptDial(ctx context.Context, ev relayproto.Dial) {
 		return
 	}
 	dctx, cancel := context.WithTimeout(ctx, acceptDataConnLimit)
-	conn, derr := dialDataConn(dctx, r.entry, answer.Token, ev.DialerTag, r.client.rootCAs, r.client.source, r.client.settings.DialTimeout(), r.dataConnClosed)
+	conn, derr := dialDataConn(dctx, r.entry, r.route, answer.Token, ev.DialerTag, r.client.rootCAs, r.client.source, r.client.version, r.client.settings.DialTimeout(), r.dataConnClosed)
 	cancel()
 	if derr != nil {
 		r.handleAcceptFailure(asError(derr))

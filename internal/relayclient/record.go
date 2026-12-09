@@ -36,6 +36,7 @@ type record struct {
 	client *Client
 	entry  config.RelayEntry
 	gen    uint64
+	route  proxyRoute
 	http   *httpClients
 
 	ctx    context.Context
@@ -93,12 +94,20 @@ type dialWaitEntry struct {
 
 // newRecord returns a record for the entry with a fresh generation.
 func (c *Client) newRecord(e config.RelayEntry, gen uint64) *record {
+	route := c.route(e.Address)
+	if route.addr != "" {
+		c.logger.Info("relay_proxy_reached",
+			"relay", e.Name,
+			"proxy", route.addr,
+			"message", "relay "+e.Name+": reached through proxy "+route.addr)
+	}
 	ctx, cancel := context.WithCancel(c.ctx)
 	return &record{
 		client:         c,
 		entry:          e,
 		gen:            gen,
-		http:           newHTTPClients(e, c.rootCAs, c.version, c.settings.DialTimeout(), c.source),
+		route:          route,
+		http:           newHTTPClients(e, route, c.rootCAs, c.version, c.settings.DialTimeout(), c.source),
 		ctx:            ctx,
 		cancel:         cancel,
 		phase:          phaseProbe,
@@ -430,6 +439,7 @@ func (r *record) status() Status {
 	st := Status{
 		Name:        r.entry.Name,
 		Address:     r.entry.Address,
+		Proxy:       r.route.addr,
 		State:       r.stateLocked(),
 		Detail:      detail,
 		Stopped:     r.stop,

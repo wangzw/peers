@@ -453,6 +453,7 @@ func newClientFor(t *testing.T, entry config.RelayEntry, roots *x509.CertPool, i
 		RootCAs:    roots,
 		Clock:      clk,
 		Logger:     logger,
+		LookupEnv:  emptyEnv,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -460,6 +461,10 @@ func newClientFor(t *testing.T, entry config.RelayEntry, roots *x509.CertPool, i
 	t.Cleanup(c.Close)
 	return c
 }
+
+// emptyEnv reports no environment variable, so a proxy variable set on the
+// machine running the tests changes no result.
+func emptyEnv(string) (string, bool) { return "", false }
 
 // fastSettings returns the fast timings the tests use.
 func fastSettings() *fakeSettings {
@@ -1023,6 +1028,7 @@ func newTestClientWithSource(t *testing.T, r *relaytest.Relay, entry config.Rela
 		Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
 		OnRegistered: onRegistered,
 		EntrySource:  source,
+		LookupEnv:    emptyEnv,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -1052,6 +1058,7 @@ func newTestClientWithClock(t *testing.T, r *relaytest.Relay, entry config.Relay
 		RootCAs:    r.RootCAs(),
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Clock:      clk,
+		LookupEnv:  emptyEnv,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
