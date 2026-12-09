@@ -23,6 +23,9 @@ const (
 const (
 	// Product is the product the suite installs as /usr/local/libexec/peers-test.
 	Product = "peers-test"
+	// TestenvProduct is the product built with the peers_testenv tag, whose
+	// run-log cap the rotation test scales down with PEERS_TEST_LOG_SIZE_KIB.
+	TestenvProduct = "peers-testenv"
 	// RoleHelper is the helper-role program the suite installs as
 	// /usr/local/libexec/peers-e2e.
 	RoleHelper = "sysrole"
@@ -134,6 +137,7 @@ var (
 // fixtures are the binaries Build produces, in build order.
 var fixtures = []fixtureSpec{
 	{name: Product, pkg: "./cmd/peers"},
+	{name: TestenvProduct, pkg: "./cmd/peers", tags: []string{"peers_testenv"}},
 	{name: RoleHelper, pkg: "./test/e2e/darwinservice/sysrole"},
 	{name: OldRelease, pkg: "./cmd/peers", version: OldVersion, tags: []string{"peers_testenv"}},
 	{name: NextRelease, pkg: "./cmd/peers", version: NewVersion, edits: []sourceEdit{brokerDaemonMarkerEdit, brokerAgentMarkerEdit}},

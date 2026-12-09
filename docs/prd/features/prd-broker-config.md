@@ -136,8 +136,8 @@ A Broker MUST output its runtime log in a structured format.
 On macOS, a Broker or relay service installed at system or user level MUST keep its run log at no more than 10 MiB. Before a write that would pass the limit, the service MUST rename the log to `<name>.1`, keep at most `<name>.1` through `<name>.3`, and continue, without restarting, in a new file with the replaced file's mode and owner. A system-level service is installed by `peers service install` run as root; the system-level relay keeps running as the relay account. A process whose standard error is not its installed run-log file MUST NOT rotate any file.
 
 - **Acceptance**: A user-level Broker and a system-level relay each write more than 40 MiB of run log: `broker.log` and `relay.log` are each at most 10 MiB; `.1` through `.3` exist and `.4` does not; the newest event is in the current file; the process id is unchanged; and the relay's files are owned by the relay account with mode 0600. `peers service run` with its standard error redirected to a file creates no `.1`, and a process whose `PEERS_RUN_LOG` names a file other than the one its standard error is creates no `.1`. The end-to-end test runs against a `peers_testenv` build, whose run-log cap is scaled down to 10 KiB so the same thresholds are reached quickly.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/darwinservice/runlog_rotation_test.go` `TestREQBrokerConfig139_UserRunLogRotation` (a user-level Broker rotates its run log several times without a new process; a foreground run whose standard error is another file creates no `.1`); `test/e2e/darwinservice/system/runlog_rotation_test.go` `TestREQBrokerConfig139_SystemRelayRunLogRotation` (a system-level relay rotates its run log, and its files are owned by the relay account with mode `0600`); the inert case with `PEERS_RUN_LOG` naming another file is covered by `internal/runlog/rotate_test.go` `TestServiceOutputSubprocess`, which also covers the in-process rotation sequence
 
 ### REQ-broker-config-038
 

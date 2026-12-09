@@ -86,6 +86,7 @@ func TestMain(m *testing.M) {
 func installFixtures() error {
 	for _, name := range []string{
 		sysfixture.Product,
+		sysfixture.TestenvProduct,
 		sysfixture.RoleHelper,
 		sysfixture.OldRelease,
 		sysfixture.NextRelease,
