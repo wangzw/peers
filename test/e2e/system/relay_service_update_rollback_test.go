@@ -318,9 +318,9 @@ func TestRelayUpdate036RunningServicesBackOnOldVersion(t *testing.T) {
 	t.Run("REQ-update-036 the relay stays stopped when the Broker fails", func(t *testing.T) {
 		fake := relayUpdateFake(t, relayUpdateBrokerExitArtifact, relayUpdateBrokerExitChecksums)
 		relayUpdateInstallSystem(t, fake)
-		mustRun(t, "root", nil, selfUpdateBinary, "service", "stop", "--relay")
+		mustRunProgram(t, "root", nil, selfUpdateBinary, relayProgram, "stop")
 		if pid, running := relayMainPID(t, "root"); running {
-			t.Fatalf("the relay runs with pid %d after service stop --relay", pid)
+			t.Fatalf("the relay runs with pid %d after peers-relay stop", pid)
 		}
 		snap := relayUpdateSnapshotFor(t, "root", selfUpdateBinary)
 
@@ -444,8 +444,8 @@ func relayUpdatePostUpdateTimeoutEdits() []postUpdateSourceEdit {
 			// The post-update file does not import time, and the overlaid copy
 			// is not formatted, so the edit adds the import it uses.
 			path:        "internal/service/postupdate.go",
-			original:    "\t\"strings\"\n)",
-			replacement: "\t\"strings\"\n\t\"time\"\n)",
+			original:    "\t\"strings\"\n\n\t\"github.com/wangzw/peers/internal/progname\"\n)",
+			replacement: "\t\"strings\"\n\t\"time\"\n\n\t\"github.com/wangzw/peers/internal/progname\"\n)",
 		},
 		{
 			path:     "internal/service/postupdate.go",
@@ -552,8 +552,8 @@ func relayUpdateBrokerExitEdits() []postUpdateSourceEdit {
 		},
 		{
 			path:        "cmd/peers/broker_cmd.go",
-			original:    "\t\tRunE: func(cmd *cobra.Command, _ []string) error {\n",
-			replacement: "\t\tRunE: func(cmd *cobra.Command, _ []string) error {\n\t\t\ttime.Sleep(time.Second)\n\t\t\tos.Exit(1)\n",
+			original:    "\t\tRunE: func(cmd *cobra.Command, _ []string) error {\n\t\t\tif cmd.Flags().Changed(\"listen\")",
+			replacement: "\t\tRunE: func(cmd *cobra.Command, _ []string) error {\n\t\t\ttime.Sleep(time.Second)\n\t\t\tos.Exit(1)\n\t\t\tif cmd.Flags().Changed(\"listen\")",
 		},
 	}
 }
@@ -625,10 +625,10 @@ func relayUpdateInstallSystem(t *testing.T, fake *harness.FakeGitHub) string {
 	// services it installed running the old binary, and writing over a running
 	// executable fails with ETXTBSY.
 	if _, err := os.Stat(selfUpdateBinary); err == nil {
-		_ = runWithEnv(t, "root", nil, selfUpdateBinary, "service", "stop", "--relay")
-		_ = runWithEnv(t, "root", nil, selfUpdateBinary, "service", "stop")
-		_ = runWithEnv(t, "root", nil, selfUpdateBinary, "service", "remove", "--relay")
-		_ = runWithEnv(t, "root", nil, selfUpdateBinary, "service", "remove")
+		_ = runProgramAs(t, "root", nil, selfUpdateBinary, relayProgram, "stop")
+		_ = runProgramAs(t, "root", nil, selfUpdateBinary, brokerProgram, "stop")
+		_ = runProgramAs(t, "root", nil, selfUpdateBinary, relayProgram, "remove")
+		_ = runProgramAs(t, "root", nil, selfUpdateBinary, brokerProgram, "remove")
 	}
 
 	syscontainer.CopyReleaseArtifact(t, relayUpdateOldArtifact, selfUpdateBinary, 0o755)
@@ -641,8 +641,8 @@ func relayUpdateInstallSystem(t *testing.T, fake *harness.FakeGitHub) string {
 		"PEERS_TEST_UPDATE_API="+fake.URL(),
 		"PEERS_TEST_UPDATE_INITIAL_DELAY=3s")
 
-	mustRun(t, "root", nil, selfUpdateBinary, "service", "install")
-	mustRun(t, "root", nil, selfUpdateBinary, "service", "install", "--relay")
+	mustRunProgram(t, "root", nil, selfUpdateBinary, brokerProgram, "install")
+	mustRunProgram(t, "root", nil, selfUpdateBinary, relayProgram, "install")
 
 	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, relayUpdateOldVersion)
 	waitRelayRunning(t, "root", relayUpdateOldVersion)
@@ -667,7 +667,7 @@ func relayUpdateInstallUser(t *testing.T, account string, fake *harness.FakeGitH
 		"PEERS_TEST_UPDATE_API="+fake.URL(),
 		"PEERS_TEST_UPDATE_INITIAL_DELAY=3s")
 
-	mustRun(t, account, userEnv, target, "service", "install", "--relay")
+	mustRunProgram(t, account, userEnv, target, relayProgram, "install")
 
 	waitRelayRunning(t, account, relayUpdateOldVersion)
 	return target, userEnv

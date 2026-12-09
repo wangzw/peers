@@ -16,7 +16,7 @@ const relayEntryCommandAccount = "diruser"
 
 // TestREQBrokerConfig134_ChangeRefusedForNonOwner checks that an account that
 // may write the system relays file but does not own it cannot change a relay
-// entry: peers config relay change fails, names the owner and writes nothing.
+// entry: peers relay change fails, names the owner and writes nothing.
 func TestREQBrokerConfig134_ChangeRefusedForNonOwner(t *testing.T) {
 	if !syscontainer.InContainer() {
 		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
@@ -53,14 +53,14 @@ func TestREQBrokerConfig134_ChangeRefusedForNonOwner(t *testing.T) {
 
 	// The change must alter the file, or the editor would have nothing to
 	// replace and the owner rule would not apply; registration was false.
-	res := syscontainer.RunAs(t, relayEntryCommandAccount, nil, "config", "relay", "change", "home", "--register")
+	res := syscontainer.RunAs(t, relayEntryCommandAccount, nil, "relay", "change", "home", "--register")
 	if res.ExitCode != 1 {
-		t.Fatalf("config relay change as %s: exit %d, want 1\nstdout: %s\nstderr: %s",
+		t.Fatalf("relay change as %s: exit %d, want 1\nstdout: %s\nstderr: %s",
 			relayEntryCommandAccount, res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{
 		"/etc/peers/relays.yaml is owned by root:",
-		"with mode 0660, which peers config relay change cannot keep when it replaces the file",
+		"with mode 0660, which peers relay change cannot keep when it replaces the file",
 	} {
 		if !strings.Contains(res.Stdout+res.Stderr, want) {
 			t.Errorf("the refusal does not state %q:\n%s%s", want, res.Stdout, res.Stderr)

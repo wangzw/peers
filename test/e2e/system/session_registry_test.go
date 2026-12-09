@@ -67,7 +67,7 @@ func req088SystemBroker(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(req088SystemConfig), 0o755); err != nil {
 		t.Fatalf("creating %s: %v", filepath.Dir(req088SystemConfig), err)
 	}
-	broker := req088StartTracedBroker(t, "root", []string{"service", "run"}, e2eSystemSocketPath)
+	broker := req088StartTracedBroker(t, "root", e2eSystemSocketPath)
 	t.Cleanup(func() {
 		// A stale system socket would win the user Broker's selection below.
 		_ = os.RemoveAll(filepath.Dir(e2eSystemSocketPath))
@@ -103,7 +103,7 @@ func req088UserBroker(t *testing.T) {
 		t.Fatalf("removing %s before the Broker starts: %v", req088UserConfig, err)
 	}
 
-	broker := req088StartTracedBroker(t, "peer", []string{"service", "run"}, syscontainer.UserSocketPath(t, "peer"))
+	broker := req088StartTracedBroker(t, "peer", syscontainer.UserSocketPath(t, "peer"))
 
 	first := syscontainer.NewSession(t, "peer", "req088-u1")
 	second := syscontainer.NewSession(t, "peer", "req088-u2")
@@ -442,7 +442,7 @@ func (l *req088Log) String() string {
 	return l.buf.String()
 }
 
-func req088StartTracedBroker(t *testing.T, account string, argv []string, socketPath string) *req088Broker {
+func req088StartTracedBroker(t *testing.T, account string, socketPath string) *req088Broker {
 	t.Helper()
 
 	dir, err := os.MkdirTemp("", "req088-trace-")
@@ -455,9 +455,8 @@ func req088StartTracedBroker(t *testing.T, account string, argv []string, socket
 	}
 	tracePath := filepath.Join(dir, "trace")
 
-	args := []string{"-q", "-f", "-e", "trace=%file", "-s", "256", "-o", tracePath, syscontainer.PeersBinary()}
-	args = append(args, argv...)
-	cmd := syscontainer.Command(account, nil, "strace", args...)
+	cmd := syscontainer.Command(account, nil, "strace",
+		"-q", "-f", "-e", "trace=%file", "-s", "256", "-o", tracePath, releaseBroker, "run")
 	stderr := new(req088Log)
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {

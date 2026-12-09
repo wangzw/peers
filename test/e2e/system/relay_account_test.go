@@ -97,9 +97,9 @@ func TestRelayAccountCreatedAndPurged(t *testing.T) {
 
 	binary := relayAccountBinary(t)
 	configureRelayV2(t, "root", relayInstallDefaultAddress)
-	installed := runWithEnv(t, "root", nil, binary, "service", "install", "--relay")
+	installed := runProgramAs(t, "root", nil, binary, relayProgram, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as root: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as root: exit %d\nstdout: %s\nstderr: %s",
 			installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	waitRelayRunning(t, "root", relayInstallVersion(t, "root", nil))
@@ -164,7 +164,7 @@ func TestRelayAccountCreatedAndPurged(t *testing.T) {
 		// for the reinstall and the purge.
 		binary = relayAccountBinary(t)
 		configureRelayV2(t, "root", relayInstallDefaultAddress)
-		if res := runWithEnv(t, "root", nil, binary, "service", "install", "--relay"); res.ExitCode != 0 {
+		if res := runProgramAs(t, "root", nil, binary, relayProgram, "install"); res.ExitCode != 0 {
 			t.Fatalf("reinstalling the relay: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
@@ -189,7 +189,7 @@ func TestRelayAccountCreatedAndPurged(t *testing.T) {
 			"--shell", "/usr/sbin/nologin", "--comment", "peers relay", "peers-relay")
 
 		configureRelayV2(t, "root", relayInstallDefaultAddress)
-		if res := runWithEnv(t, "root", nil, binary, "service", "install", "--relay"); res.ExitCode != 0 {
+		if res := runProgramAs(t, "root", nil, binary, relayProgram, "install"); res.ExitCode != 0 {
 			t.Fatalf("installing over the pre-existing account: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
@@ -241,9 +241,9 @@ func TestRelayAccountReuseRefused(t *testing.T) {
 		})
 
 		groupsBefore := mustRun(t, "root", nil, "getent", "group").Stdout
-		res := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
+		res := syscontainer.RunAsProgram(t, "root", nil, relayProgram, "install")
 		if res.ExitCode == 0 {
-			t.Fatalf("service install --relay accepted an account with user id 0")
+			t.Fatalf("peers-relay install accepted an account with user id 0")
 		}
 		want := "cannot use the existing account peers-relay as the relay account: its user id is 0"
 		if !strings.Contains(res.Stdout+res.Stderr, want) {
@@ -266,9 +266,9 @@ func TestRelayAccountReuseRefused(t *testing.T) {
 		})
 
 		groupsBefore := mustRun(t, "root", nil, "getent", "group").Stdout
-		res := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
+		res := syscontainer.RunAsProgram(t, "root", nil, relayProgram, "install")
 		if res.ExitCode == 0 {
-			t.Fatalf("service install --relay accepted a relay group with another member")
+			t.Fatalf("peers-relay install accepted a relay group with another member")
 		}
 		want := "cannot use the existing group peers-relay as the relay group: it has members other than peers-relay: peer"
 		if !strings.Contains(res.Stdout+res.Stderr, want) {

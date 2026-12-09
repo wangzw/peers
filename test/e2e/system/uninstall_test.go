@@ -211,9 +211,8 @@ func startUninstallUserManager(t *testing.T, peerUID uint32) {
 
 func installUninstallUserService(t *testing.T, env []string, binary string) {
 	t.Helper()
-	res := runWithEnv(t, "peer", env, binary, "service", "install")
-	if res.ExitCode != 0 {
-		t.Fatalf("service install as peer: exit %d\nstdout: %s\nstderr: %s",
+	if res := runProgramAs(t, "peer", env, binary, brokerProgram, "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker install as peer: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	syscontainer.WaitFor(t, "the peer Broker socket", func() bool {
@@ -224,9 +223,8 @@ func installUninstallUserService(t *testing.T, env []string, binary string) {
 
 func installUninstallSystemService(t *testing.T, binary string) {
 	t.Helper()
-	res := runWithEnv(t, "root", nil, binary, "service", "install")
-	if res.ExitCode != 0 {
-		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s",
+	if res := runProgramAs(t, "root", nil, binary, brokerProgram, "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker install: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	syscontainer.WaitFor(t, "the system Broker socket "+uninstallSystemSocket, func() bool {

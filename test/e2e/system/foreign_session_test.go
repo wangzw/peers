@@ -127,9 +127,9 @@ func assertForeignRegistrationRefused(t *testing.T, result registerAgentResult) 
 func assertStatusAccounts(t *testing.T, want []string) {
 	t.Helper()
 
-	st := syscontainer.RunAs(t, "root", nil, "service", "status")
+	st := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status")
 	if st.ExitCode != 0 {
-		t.Fatalf("peers service status as root: exit %d\n%s\n%s", st.ExitCode, st.Stdout, st.Stderr)
+		t.Fatalf("peers-broker status as root: exit %d\n%s\n%s", st.ExitCode, st.Stdout, st.Stderr)
 	}
 	got := statusAgentAccounts(t, st.Stdout)
 	slices.Sort(got)

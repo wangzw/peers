@@ -205,7 +205,7 @@ func TestRelayUpdateRestartsRunningServices(t *testing.T) {
 
 	t.Run("REQ-update-014 with only the relay service installed and running", func(t *testing.T) {
 		target, env := relayUpdatePrepareUser(t, "peer", relayUpdateUserBrokerListen, false, true)
-		mustRun(t, "peer", env, target, "service", "remove")
+		mustRunProgram(t, "peer", env, target, brokerProgram, "remove")
 		beforeRelay, _ := relayMainPID(t, "peer")
 
 		res := relayUpdateRunUserSuccess(t, "peer", target, fake)
@@ -328,8 +328,8 @@ func TestRelayUpdateCommandDownloads(t *testing.T) {
 
 	t.Run("REQ-update-029 at the user level with every service stopped", func(t *testing.T) {
 		target, env := relayUpdatePrepareUser(t, "peer", relayUpdateUserBrokerListen, false, true)
-		mustRun(t, "peer", env, target, "service", "stop", "--relay")
-		mustRun(t, "peer", env, target, "service", "stop")
+		mustRunProgram(t, "peer", env, target, relayProgram, "stop")
+		mustRunProgram(t, "peer", env, target, brokerProgram, "stop")
 		commandFake := relayUpdateFake(t, relayUpdateNextArtifact, relayUpdateNextChecksums)
 
 		res := relayUpdateRunUserSuccess(t, "peer", target, commandFake)
@@ -365,8 +365,8 @@ func TestRelayUpdateCommandDownloads(t *testing.T) {
 
 	t.Run("REQ-update-029 at the system level with every service stopped", func(t *testing.T) {
 		relayUpdatePrepareSystem(t, false)
-		mustRun(t, "root", nil, selfUpdateBinary, "service", "stop", "--relay")
-		mustRun(t, "root", nil, selfUpdateBinary, "service", "stop")
+		mustRunProgram(t, "root", nil, selfUpdateBinary, relayProgram, "stop")
+		mustRunProgram(t, "root", nil, selfUpdateBinary, brokerProgram, "stop")
 		commandFake := relayUpdateFake(t, relayUpdateNextArtifact, relayUpdateNextChecksums)
 
 		res := relayUpdateRunSystemSuccess(t, commandFake)
@@ -429,9 +429,9 @@ func TestRelayUpdateOtherLevelUntouched(t *testing.T) {
 		}
 		selfUpdateWaitUserBrokerVersion(t, "peer", relayUpdateOldVersion)
 
-		status := runWithEnv(t, "peer", relayUserEnv(t, "peer"), selfUpdateBinary, "service", "status")
+		status := runProgramAs(t, "peer", relayUserEnv(t, "peer"), selfUpdateBinary, brokerProgram, "status")
 		if status.ExitCode != 0 {
-			t.Fatalf("peers service status as peer after the system update: exit %d\nstdout:\n%s\nstderr:\n%s",
+			t.Fatalf("peers-broker status as peer after the system update: exit %d\nstdout:\n%s\nstderr:\n%s",
 				status.ExitCode, status.Stdout, status.Stderr)
 		}
 		if !strings.Contains(status.Stdout, relayUpdateOldVersion) {
@@ -443,12 +443,25 @@ func TestRelayUpdateOtherLevelUntouched(t *testing.T) {
 			t.Errorf("peers --version as peer prints %q, want %q", got, "peers "+relayUpdateNewVersion)
 		}
 
-		mustRun(t, "peer", relayUserEnv(t, "peer"), "systemctl", "--user", "restart", "peers.service")
+		// The user unit starts the system installation's peers-broker link, so a
+		// restart after the system update starts the new version through the link.
+		runWithEnv(t, "peer", relayUserEnv(t, "peer"), "systemctl", "--user", "restart", "peers.service")
+		selfUpdateWaitUserBrokerVersion(t, "peer", relayUpdateNewVersion)
+		if state := selfUpdateUnitState(t, "peer", relayUserEnv(t, "peer"), "peers.service", "--user"); state != "active" {
+			t.Fatalf("the account's user Broker service is %q after a restart, want active", state)
+		}
+		if res := runProgramAs(t, "peer", relayUserEnv(t, "peer"), selfUpdateBinary, brokerProgram, "install"); res.ExitCode != 0 {
+			t.Fatalf("peers-broker install as peer: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+		if want := "ExecStart=" + filepath.Join(filepath.Dir(selfUpdateBinary), brokerProgram) + " run --allow-degraded"; !strings.Contains(string(updateReadFile(t, brokerUnitPath(t, "peer"))), want) {
+			t.Fatalf("the reinstalled user unit does not run through the program-name link; want %q in:\n%s",
+				want, updateReadFile(t, brokerUnitPath(t, "peer")))
+		}
 		selfUpdateWaitUserBrokerVersion(t, "peer", relayUpdateNewVersion)
 	})
 
 	t.Run("REQ-update-031: the account's own update leaves the system services unchanged", func(t *testing.T) {
-		_ = runWithEnv(t, "peer", relayUserEnv(t, "peer"), selfUpdateBinary, "service", "remove")
+		_ = runProgramAs(t, "peer", relayUserEnv(t, "peer"), selfUpdateBinary, brokerProgram, "remove")
 
 		relayUpdatePrepareSystem(t, false)
 		userTarget, _ := relayUpdatePrepareUser(t, "peer", relayUpdateUserBrokerListen, false, false)
@@ -488,11 +501,11 @@ func relayUpdateCheckRewrites(t *testing.T, account, level string, brokerRunning
 	}
 
 	if !brokerRunning {
-		mustRun(t, account, env, target, "service", "stop")
+		mustRunProgram(t, account, env, target, brokerProgram, "stop")
 		relayUpdateAssertStopped(t, account, "Broker")
 	}
 	if !relayRunning {
-		mustRun(t, account, env, target, "service", "stop", "--relay")
+		mustRunProgram(t, account, env, target, relayProgram, "stop")
 		relayUpdateAssertStopped(t, account, "relay")
 	}
 
@@ -578,24 +591,24 @@ func relayUpdateStageNextRelease(t *testing.T, artifact, checksums string, edits
 // relayUpdateBrokerUserMarkerEdit adds the next release's Broker marker to the
 // user Broker unit template.
 func relayUpdateBrokerUserMarkerEdit() postUpdateSourceEdit {
-	const original = "[Service]\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0077\n\n[Install]\nWantedBy=default.target"
+	const original = "[Service]\nType=simple\nExecStart=%s run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0077\n\n[Install]\nWantedBy=default.target"
 	return postUpdateSourceEdit{
 		path:     "internal/service/units.go",
 		original: original,
 		replacement: "[Service]\nEnvironment=\"" + relayUpdateBrokerEnv + "\"\n" +
-			"Type=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0077\n\n[Install]\nWantedBy=default.target",
+			"Type=simple\nExecStart=%s run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0077\n\n[Install]\nWantedBy=default.target",
 	}
 }
 
 // relayUpdateBrokerSystemMarkerEdit adds the next release's Broker marker to the
 // system Broker unit template.
 func relayUpdateBrokerSystemMarkerEdit() postUpdateSourceEdit {
-	const original = "[Service]\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022\nNoNewPrivileges=yes"
+	const original = "[Service]\nType=simple\nExecStart=%s run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022\nNoNewPrivileges=yes"
 	return postUpdateSourceEdit{
 		path:     "internal/service/units.go",
 		original: original,
 		replacement: "[Service]\nEnvironment=\"" + relayUpdateBrokerEnv + "\"\n" +
-			"Type=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022\nNoNewPrivileges=yes",
+			"Type=simple\nExecStart=%s run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022\nNoNewPrivileges=yes",
 	}
 }
 
@@ -610,10 +623,10 @@ func relayUpdatePrepareUser(t *testing.T, account, brokerListen string, check, w
 	target := filepath.Join(home, "bin", "peers")
 
 	if _, err := os.Stat(target); err == nil {
-		_ = runWithEnv(t, account, env, target, "service", "stop", "--relay")
-		_ = runWithEnv(t, account, env, target, "service", "stop")
-		_ = runWithEnv(t, account, env, target, "service", "remove", "--relay")
-		_ = runWithEnv(t, account, env, target, "service", "remove")
+		_ = runProgramAs(t, account, env, target, relayProgram, "stop")
+		_ = runProgramAs(t, account, env, target, brokerProgram, "stop")
+		_ = runProgramAs(t, account, env, target, relayProgram, "remove")
+		_ = runProgramAs(t, account, env, target, brokerProgram, "remove")
 	}
 
 	uid, gid := accountIDs(t, account)
@@ -641,9 +654,9 @@ func relayUpdatePrepareUser(t *testing.T, account, brokerListen string, check, w
 
 	waitUserManager(t, uint32(uid))
 
-	mustRun(t, account, env, target, "service", "install")
+	mustRunProgram(t, account, env, target, brokerProgram, "install")
 	if withRelay {
-		mustRun(t, account, env, target, "service", "install", "--relay")
+		mustRunProgram(t, account, env, target, relayProgram, "install")
 	}
 
 	selfUpdateWaitUserBrokerVersion(t, account, relayUpdateOldVersion)
@@ -659,10 +672,10 @@ func relayUpdatePrepareSystem(t *testing.T, check bool) {
 	t.Helper()
 
 	if _, err := os.Stat(selfUpdateBinary); err == nil {
-		_ = runWithEnv(t, "root", nil, selfUpdateBinary, "service", "stop", "--relay")
-		_ = runWithEnv(t, "root", nil, selfUpdateBinary, "service", "stop")
-		_ = runWithEnv(t, "root", nil, selfUpdateBinary, "service", "remove", "--relay")
-		_ = runWithEnv(t, "root", nil, selfUpdateBinary, "service", "remove")
+		_ = runProgramAs(t, "root", nil, selfUpdateBinary, relayProgram, "stop")
+		_ = runProgramAs(t, "root", nil, selfUpdateBinary, brokerProgram, "stop")
+		_ = runProgramAs(t, "root", nil, selfUpdateBinary, relayProgram, "remove")
+		_ = runProgramAs(t, "root", nil, selfUpdateBinary, brokerProgram, "remove")
 	}
 
 	syscontainer.CopyReleaseArtifact(t, relayUpdateOldArtifact, selfUpdateBinary, 0o755)
@@ -678,8 +691,8 @@ func relayUpdatePrepareSystem(t *testing.T, check bool) {
 		"update.check_interval": "1h",
 	})
 
-	mustRun(t, "root", nil, selfUpdateBinary, "service", "install")
-	mustRun(t, "root", nil, selfUpdateBinary, "service", "install", "--relay")
+	mustRunProgram(t, "root", nil, selfUpdateBinary, brokerProgram, "install")
+	mustRunProgram(t, "root", nil, selfUpdateBinary, relayProgram, "install")
 
 	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, relayUpdateOldVersion)
 	waitRelayRunning(t, "root", relayUpdateOldVersion)
@@ -697,7 +710,7 @@ func relayUpdateInstallUserBrokerOnSystemBinary(t *testing.T, account string) {
 
 	waitUserManager(t, uint32(uid))
 
-	mustRun(t, account, relayUserEnv(t, account), selfUpdateBinary, "service", "install")
+	mustRunProgram(t, account, relayUserEnv(t, account), selfUpdateBinary, brokerProgram, "install")
 	selfUpdateWaitUserBrokerVersion(t, account, relayUpdateOldVersion)
 }
 
@@ -768,15 +781,18 @@ func relayUpdateRestartUnit(t *testing.T, account, unit string) {
 	mustRun(t, account, env, "systemctl", args...)
 }
 
-// relayUpdateStartService starts kind at the level with service start.
+// relayUpdateStartService starts kind at the level.
 func relayUpdateStartService(t *testing.T, account, kind string) {
 	t.Helper()
 
-	args := []string{"service", "start"}
+	program := brokerProgram
 	if kind == "relay" {
-		args = append(args, "--relay")
+		program = relayProgram
 	}
-	mustRun(t, account, relayUserEnv(t, account), relayUpdateBinaryFor(t, account), args...)
+	if res := runProgramAs(t, account, relayUserEnv(t, account), relayUpdateBinaryFor(t, account), program, "start"); res.ExitCode != 0 {
+		t.Fatalf("%s start as %s: exit %d\nstdout:\n%s\nstderr:\n%s",
+			program, account, res.ExitCode, res.Stdout, res.Stderr)
+	}
 }
 
 func relayUpdateIsActive(t *testing.T, account, kind string) string {

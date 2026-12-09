@@ -926,8 +926,8 @@ func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reading the system unit %s: %v", installSystemUnitPath, err)
 		}
-		if want := "ExecStart=" + installPrefixBinary + " "; !strings.Contains(string(unit), want) {
-			t.Errorf("the system unit does not run %s; want %q in:\n%s", installPrefixBinary, want, unit)
+		if want := "ExecStart=" + installPrefixDir + "/peers-broker run --allow-degraded"; !strings.Contains(string(unit), want) {
+			t.Errorf("the system unit does not run the Broker through its link; want %q in:\n%s", want, unit)
 		}
 
 		waitInstallSocket(t, "/run/peers/broker.sock")
@@ -1255,13 +1255,14 @@ func TestREQBrokerConfig050_InstallScriptUserSummary(t *testing.T) {
 			"config:":    installHome + "/.peers/config.yaml (generated)",
 			"run log:":   "journalctl --user -u peers.service",
 			"audit log:": installHome + "/.peers/audit.log",
-			"start:":     "peers service start",
-			"stop:":      "peers service stop",
-			"restart:":   "peers service restart",
+			"start:":     "peers-broker start",
+			"stop:":      "peers-broker stop",
+			"restart:":   "peers-broker restart",
 			"uninstall:": "peers uninstall",
 		})
 		assertInstallScriptCommandsRun(t, res.Stdout, installAccount,
-			append(installUserEnv(), "PATH="+installHome+"/.local/bin:"+installPath), installHome)
+			append(installUserEnv(), "PATH="+installHome+"/.local/bin:"+installPath), installHome,
+			filepath.Dir(installUserPrefix))
 	})
 }
 
@@ -1290,12 +1291,12 @@ func TestREQBrokerConfig050_InstallScriptSystemSummary(t *testing.T) {
 			"config:":    installSystemConfigDir + "/config.yaml (generated)",
 			"run log:":   "journalctl -u peers.service",
 			"audit log:": systemAuditPath,
-			"start:":     "sudo peers service start",
-			"stop:":      "sudo peers service stop",
-			"restart:":   "sudo peers service restart",
+			"start:":     "sudo peers-broker start",
+			"stop:":      "sudo peers-broker stop",
+			"restart:":   "sudo peers-broker restart",
 			"uninstall:": "sudo peers uninstall",
 		})
-		assertInstallScriptCommandsRun(t, res.Stdout, "root", nil, "/")
+		assertInstallScriptCommandsRun(t, res.Stdout, "root", nil, "/", filepath.Dir(installSystemPrefix))
 	})
 }
 
@@ -1312,21 +1313,21 @@ func assertInstallScriptSummary(t *testing.T, output, level, start string, wants
 	}
 }
 
-// assertInstallScriptCommandsRun runs the start, stop, restart and uninstall
-// commands as the install script printed them.
-func assertInstallScriptCommandsRun(t *testing.T, output, account string, env []string, dir string) {
+// assertInstallScriptCommandsRun runs each command the summary printed from the
+// installation's own directory, which is where a person copies and runs it.
+func assertInstallScriptCommandsRun(t *testing.T, output, account string, env []string, dir, progDir string) {
 	t.Helper()
 	for _, label := range []string{"start:", "stop:", "restart:", "uninstall:"} {
-		args := printedCommandArgs(t, summaryValue(t, output, label))
+		prog, args := printedCommandArgs(t, summaryValue(t, output, label))
 		// The summary prints "peers uninstall" for a person at a terminal; the
 		// test passes --yes to skip the data question.
 		if label == "uninstall:" {
 			args = append(args, "--yes")
 		}
-		res := runInstallScriptAs(t, account, env, dir, "peers", args...)
+		res := runInstallScriptAs(t, account, env, dir, filepath.Join(progDir, prog), args...)
 		if res.ExitCode != 0 {
-			t.Errorf("peers %s from the summary: exit %d\nstdout:\n%s\nstderr:\n%s",
-				strings.Join(args, " "), res.ExitCode, res.Stdout, res.Stderr)
+			t.Errorf("%s %s from the summary: exit %d\nstdout:\n%s\nstderr:\n%s",
+				prog, strings.Join(args, " "), res.ExitCode, res.Stdout, res.Stderr)
 		}
 	}
 }
@@ -1700,13 +1701,13 @@ func assertUserInstall(t *testing.T) {
 	waitInstallUnitState(t, installAccount, installUserEnv(), "active", "--user")
 
 	found := false
-	for _, proc := range syscontainer.Pids("peers", "service", "run") {
+	for _, proc := range syscontainer.Pids(brokerProgram, "run") {
 		if proc.UID == installUID {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("no Broker process runs as uid %d: %v", installUID, syscontainer.Pids("peers", "service", "run"))
+		t.Fatalf("no Broker process runs as uid %d: %v", installUID, syscontainer.Pids(brokerProgram, "run"))
 	}
 }
 

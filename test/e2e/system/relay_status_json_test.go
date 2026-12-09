@@ -13,7 +13,7 @@ import (
 )
 
 // TestREQBrokerConfig144_UserLevelSystemRelayJSON checks that a user-level
-// peers service status --relay --json whose level has no relay but whose host
+// peers-relay status --json whose level has no relay but whose host
 // has a system-level one writes nothing to standard output and fails on
 // standard error as the text does.
 func TestREQBrokerConfig144_UserLevelSystemRelayJSON(t *testing.T) {
@@ -24,10 +24,10 @@ func TestREQBrokerConfig144_UserLevelSystemRelayJSON(t *testing.T) {
 
 	const account = "peer"
 	configureRelayV2(t, "root", relayInstallDefaultAddress)
-	mustRun(t, "root", nil, syscontainer.PeersBinary(), "service", "install", "--relay")
+	mustRunProgram(t, "root", nil, syscontainer.PeersBinary(), relayProgram, "install")
 
-	text := runWithEnv(t, account, nil, syscontainer.PeersBinary(), "service", "status", "--relay")
-	asJSON := runWithEnv(t, account, nil, syscontainer.PeersBinary(), "service", "status", "--relay", "--json")
+	text := runProgramAs(t, account, nil, syscontainer.PeersBinary(), relayProgram, "status")
+	asJSON := runProgramAs(t, account, nil, syscontainer.PeersBinary(), relayProgram, "status", "--json")
 	if text.ExitCode != 1 || asJSON.ExitCode != 1 {
 		t.Fatalf("status --relay exits %d (%d with --json), want 1\nstdout: %s\nstderr: %s",
 			text.ExitCode, asJSON.ExitCode, strings.TrimSpace(asJSON.Stdout), strings.TrimSpace(asJSON.Stderr))
@@ -38,7 +38,7 @@ func TestREQBrokerConfig144_UserLevelSystemRelayJSON(t *testing.T) {
 	if asJSON.Stderr == "" || asJSON.Stderr != text.Stderr {
 		t.Errorf("standard error with --json = %q, want the text's %q", asJSON.Stderr, text.Stderr)
 	}
-	for _, want := range []string{"installed at the system level", "sudo: sudo peers service status --relay"} {
+	for _, want := range []string{"installed at the system level", "sudo: sudo peers-relay status"} {
 		if !strings.Contains(asJSON.Stderr, want) {
 			t.Errorf("standard error with --json does not contain %q: %q", want, asJSON.Stderr)
 		}
