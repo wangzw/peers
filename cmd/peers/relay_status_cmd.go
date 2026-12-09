@@ -38,7 +38,7 @@ func (a *app) relayServiceStatus(asJSON bool) error {
 		return commandResult(exitFailure)
 	}
 	if view.Condition == service.RelayNotInstalled {
-		_, _ = fmt.Fprintf(a.stdout, "No relay service is installed at the %s level; install one with %speers service install --relay.\n", level, sudoPrefix(level))
+		_, _ = fmt.Fprintf(a.stdout, "No relay service is installed at the %s level; install one with %speers-relay install.\n", level, sudoPrefix(level))
 		return commandResult(exitFailure)
 	}
 	a.printRelayServiceStatus(view, level)
@@ -108,7 +108,7 @@ func (a *app) printRelayServiceStatus(view service.RelayView, level service.Leve
 	case service.RelayStarting:
 		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "state:", "starting")
 	case service.RelayNotRunning:
-		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "state:", fmt.Sprintf("not running; start it with %speers service start --relay", sudoPrefix(level)))
+		_, _ = fmt.Fprintf(a.stdout, "  %-13s %s\n", "state:", fmt.Sprintf("not running; start it with %speers-relay start", sudoPrefix(level)))
 	}
 }
 

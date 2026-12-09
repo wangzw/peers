@@ -482,8 +482,8 @@ func TestUpdateDegradedExitsThree(t *testing.T) {
 		euid int
 		want string
 	}{
-		{"user", 1000, "The Broker is running degraded; run peers service status to see why and how to fix it.\n"},
-		{"system", 0, "The Broker is running degraded; run sudo peers service status to see why and how to fix it.\n"},
+		{"user", 1000, "The Broker is running degraded; run peers-broker status to see why and how to fix it.\n"},
+		{"system", 0, "The Broker is running degraded; run sudo peers-broker status to see why and how to fix it.\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			newUpdateTestEnv(t)
@@ -996,7 +996,7 @@ func TestUpdateProbeReadsARestartedBrokerOfAnotherProtocolVersion(t *testing.T) 
 }
 
 // TestServiceStatusProbeStillReportsAProtocolVersionMismatch checks that the
-// probe peers service status uses keeps greeting the Broker and reporting the
+// probe peers-broker status uses keeps greeting the Broker and reporting the
 // mismatch.
 func TestServiceStatusProbeStillReportsAProtocolVersionMismatch(t *testing.T) {
 	socket := socktest.Path(t, "broker.sock")

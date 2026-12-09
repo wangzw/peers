@@ -162,10 +162,10 @@ func TestStatusDoesNotLaunchBroker(t *testing.T) {
 		t.Fatalf("stderr = %q, want empty", res.stderr)
 	}
 	forms := []string{
-		"Broker service, user level\n  state:        installed, not running; start it with peers service start\n",
-		"Broker service, system level\n  state:        installed, not running; start it with sudo peers service start\n",
-		"No Broker service is installed at the user or system level; install one with peers service install.\n",
-		"No Broker service is installed at the system level; install one with peers service install.\n",
+		"Broker service, user level\n  state:        installed, not running; start it with peers-broker start\n",
+		"Broker service, system level\n  state:        installed, not running; start it with sudo peers-broker start\n",
+		"No Broker service is installed at the user or system level; install one with peers-broker install.\n",
+		"No Broker service is installed at the system level; install one with peers-broker install.\n",
 	}
 	if !slices.Contains(forms, res.stdout) {
 		t.Fatalf("stdout = %q, want one of the no-Broker forms %q", res.stdout, forms)
@@ -420,10 +420,10 @@ func TestStatusDiagnosticsOnlyExitsOne(t *testing.T) {
 // matters queried.
 func TestStatusNoBrokerShowsBrokerServices(t *testing.T) {
 	const (
-		userForm   = "Broker service, user level\n  state:        installed, not running; start it with peers service start\n"
-		systemForm = "Broker service, system level\n  state:        installed, not running; start it with sudo peers service start\n"
-		noneForm   = "No Broker service is installed at the user or system level; install one with peers service install.\n"
-		rootNone   = "No Broker service is installed at the system level; install one with peers service install.\n"
+		userForm   = "Broker service, user level\n  state:        installed, not running; start it with peers-broker start\n"
+		systemForm = "Broker service, system level\n  state:        installed, not running; start it with sudo peers-broker start\n"
+		noneForm   = "No Broker service is installed at the user or system level; install one with peers-broker install.\n"
+		rootNone   = "No Broker service is installed at the system level; install one with peers-broker install.\n"
 	)
 	tests := []struct {
 		name        string
@@ -973,9 +973,7 @@ func TestLevelCommandsUseTheAccountSelector(t *testing.T) {
 }
 
 // TestServiceCommandsRejectLevelFlags checks that --system and --user are
-// unknown flags on every Broker-facing service command. status is the one of
-// these that takes --relay, so it is checked with the flag too; audit, online
-// and offline define no --relay.
+// unknown flags on every Broker-facing service command.
 func TestServiceCommandsRejectLevelFlags(t *testing.T) {
 	cases := []struct {
 		name string

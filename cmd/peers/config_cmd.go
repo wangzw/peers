@@ -71,7 +71,7 @@ func completeConfigKey(_ *cobra.Command, args []string, toComplete string) ([]st
 	return completeConfigCandidates(args, toComplete, true)
 }
 
-// completeConfigSetKey offers only the fixed keys, since peers config set refuses
+// completeConfigSetKey offers only the fixed keys, since peers-broker config set refuses
 // every key that begins with relays.
 func completeConfigSetKey(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	return completeConfigCandidates(args, toComplete, false)

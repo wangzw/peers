@@ -75,7 +75,7 @@ const relayUsageBlock = "\n" +
 	"  alice  1              2            2 KiB  -\n" +
 	"  bob    0              0            0 B    -\n"
 
-// TestRelayStatusMapsKindAndLevel checks that service status --relay reaches
+// TestRelayStatusMapsKindAndLevel checks that the relay status reaches
 // DescribeRelay with the relay kind at the account's level.
 func TestRelayStatusMapsKindAndLevel(t *testing.T) {
 	cases := []struct {
@@ -103,7 +103,7 @@ func TestRelayStatusMapsKindAndLevel(t *testing.T) {
 			a, _, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
 			if got := a.runRelay(context.Background(), []string{"status"}); got != exitOK {
-				t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+				t.Fatalf("run(peers-relay status) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if captured.Kind != service.KindRelay {
 				t.Errorf("Kind = %v, want KindRelay", captured.Kind)
@@ -213,7 +213,7 @@ func TestRelayStatusPrintsRelayRunning(t *testing.T) {
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
 			if got := a.runRelay(context.Background(), []string{"status"}); got != tc.wantOut {
-				t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, tc.wantOut, stderr.String())
+				t.Fatalf("run(peers-relay status) = %d, want %d (stderr %q)", got, tc.wantOut, stderr.String())
 			}
 			if stdout.String() != tc.want {
 				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.want)
@@ -225,7 +225,7 @@ func TestRelayStatusPrintsRelayRunning(t *testing.T) {
 	}
 }
 
-// runRelayStatus runs service status --relay over a view at euid, checks the
+// runRelayStatus runs the relay status over a view at euid, checks the
 // exit code, the printed block and an empty standard error, and returns the
 // printed block.
 func runRelayStatus(t *testing.T, view service.RelayView, euid, wantCode int, wantOut string) string {
@@ -237,7 +237,7 @@ func runRelayStatus(t *testing.T, view service.RelayView, euid, wantCode int, wa
 	a, stdout, stderr, stub := newDispatchApp("dev")
 	stub.euid = func() int { return euid }
 	if got := a.runRelay(context.Background(), []string{"status"}); got != wantCode {
-		t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, wantCode, stderr.String())
+		t.Fatalf("run(peers-relay status) = %d, want %d (stderr %q)", got, wantCode, stderr.String())
 	}
 	if stdout.String() != wantOut {
 		t.Fatalf("stdout = %q, want %q", stdout.String(), wantOut)
@@ -494,7 +494,7 @@ func TestRelayStatusPrintsUsageNone(t *testing.T) {
 	a, stdout, stderr, stub := newDispatchApp("dev")
 	stub.euid = func() int { return 1000 }
 	if got := a.runRelay(context.Background(), []string{"status"}); got != exitOK {
-		t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+		t.Fatalf("run(peers-relay status) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if want := "\nUsage: none\n"; !strings.HasSuffix(stdout.String(), want) {
 		t.Fatalf("stdout = %q, want it to end with %q", stdout.String(), want)
@@ -522,7 +522,7 @@ func TestRelayStatusEscapesUsageUserNames(t *testing.T) {
 	a, stdout, stderr, stub := newDispatchApp("dev")
 	stub.euid = func() int { return 1000 }
 	if got := a.runRelay(context.Background(), []string{"status"}); got != exitOK {
-		t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+		t.Fatalf("run(peers-relay status) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), `a\x1b[31mb`) {
 		t.Fatalf("stdout = %q, want the control character shown as an escape", stdout.String())
@@ -566,14 +566,14 @@ func TestRelayStatusPrintsStartingAndNotRunning(t *testing.T) {
 			name: "user not running",
 			euid: 1000,
 			view: service.RelayView{Condition: service.RelayNotRunning},
-			want: "Relay service, user level\n  state:        not running; start it with peers service start --relay\n",
+			want: "Relay service, user level\n  state:        not running; start it with peers-relay start\n",
 			code: exitFailure,
 		},
 		{
 			name: "system not running",
 			euid: 0,
 			view: service.RelayView{Condition: service.RelayNotRunning},
-			want: "Relay service, system level\n  state:        not running; start it with sudo peers service start --relay\n",
+			want: "Relay service, system level\n  state:        not running; start it with sudo peers-relay start\n",
 			code: exitFailure,
 		},
 	}
@@ -591,7 +591,7 @@ func TestRelayStatusPrintsStartingAndNotRunning(t *testing.T) {
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
 			if got := a.runRelay(context.Background(), []string{"status"}); got != tc.code {
-				t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, tc.code, stderr.String())
+				t.Fatalf("run(peers-relay status) = %d, want %d (stderr %q)", got, tc.code, stderr.String())
 			}
 			if stdout.String() != tc.want {
 				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.want)
@@ -614,12 +614,12 @@ func TestRelayStatusNotInstalled(t *testing.T) {
 		{
 			name: "user level",
 			euid: 1000,
-			want: "No relay service is installed at the user level; install one with peers service install --relay.\n",
+			want: "No relay service is installed at the user level; install one with peers-relay install.\n",
 		},
 		{
 			name: "system level",
 			euid: 0,
-			want: "No relay service is installed at the system level; install one with sudo peers service install --relay.\n",
+			want: "No relay service is installed at the system level; install one with sudo peers-relay install.\n",
 		},
 	}
 	for _, tc := range cases {
@@ -638,7 +638,7 @@ func TestRelayStatusNotInstalled(t *testing.T) {
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
 			if got := a.runRelay(context.Background(), []string{"status"}); got != exitFailure {
-				t.Fatalf("run(service status --relay) = %d, want %d", got, exitFailure)
+				t.Fatalf("run(peers-relay status) = %d, want %d", got, exitFailure)
 			}
 			if stdout.String() != tc.want {
 				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.want)
@@ -668,7 +668,7 @@ func TestRelayStatusUserLevelWithSystemService(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	if got := a.runRelay(context.Background(), []string{"status"}); got != exitFailure {
-		t.Fatalf("run(service status --relay) = %d, want %d", got, exitFailure)
+		t.Fatalf("run(peers-relay status) = %d, want %d", got, exitFailure)
 	}
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
@@ -695,7 +695,7 @@ func TestRelayStatusError(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	if got := a.runRelay(context.Background(), []string{"status"}); got != exitFailure {
-		t.Fatalf("run(service status --relay) = %d, want %d", got, exitFailure)
+		t.Fatalf("run(peers-relay status) = %d, want %d", got, exitFailure)
 	}
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
@@ -781,7 +781,7 @@ func writeRelayStatusRecord(t *testing.T, root, statusFile string, mutate func(*
 	return path
 }
 
-// runRelayStatusFile runs service status --relay without the DescribeRelay seam,
+// runRelayStatusFile runs the relay status without the DescribeRelay seam,
 // so the record is read from the file through relayServiceOptions' real
 // ReadStatus hook.
 func runRelayStatusFile(t *testing.T, root, statusFile string) (string, int) {
@@ -805,7 +805,7 @@ func TestRelayStatusReadsTheRecordFile(t *testing.T) {
 
 	out, code := runRelayStatusFile(t, root, statusFile)
 	if code != exitOK {
-		t.Fatalf("run(service status --relay) = %d, want %d", code, exitOK)
+		t.Fatalf("run(peers-relay status) = %d, want %d", code, exitOK)
 	}
 	wantLines := []string{
 		"Relay service, system level",
@@ -839,7 +839,7 @@ func TestRelayStatusReadsAnUnreadableRecordFile(t *testing.T) {
 
 	out, code := runRelayStatusFile(t, root, statusFile)
 	if code != exitFailure {
-		t.Fatalf("run(service status --relay) = %d, want %d", code, exitFailure)
+		t.Fatalf("run(peers-relay status) = %d, want %d", code, exitFailure)
 	}
 	if !strings.Contains(out, fmt.Sprintf("state:        running (pid %d); its status record cannot be read:", os.Getpid())) {
 		t.Errorf("stdout = %q, want the unreadable-record state", out)
@@ -897,7 +897,7 @@ func TestRelayStatusPrintsEveryWarningCode(t *testing.T) {
 	})
 }
 
-// relayStatusOutput runs service status --relay over an injected view and
+// relayStatusOutput runs the relay status over an injected view and
 // returns the printed block.
 func relayStatusOutput(t *testing.T, view service.RelayView, euid int) string {
 	t.Helper()
@@ -1030,7 +1030,7 @@ func TestRelayStatusPrintsTheDataDir(t *testing.T) {
 	}
 }
 
-// TestRelayStatusDoesNotContactTheBroker checks that status --relay reads the
+// TestRelayStatusDoesNotContactTheBroker checks that the relay status reads the
 // relay only and never the Broker.
 func TestRelayStatusDoesNotContactTheBroker(t *testing.T) {
 	setServiceSeams(t,
@@ -1071,7 +1071,7 @@ func TestRelayStatusReadsRecordsInEachState(t *testing.T) {
 		})
 		out, code := runRelayStatusFile(t, root, statusFile)
 		if code != exitOK {
-			t.Fatalf("run(service status --relay) = %d, want %d", code, exitOK)
+			t.Fatalf("run(peers-relay status) = %d, want %d", code, exitOK)
 		}
 		if want := "  tls:          off\n"; !strings.Contains(out, want) {
 			t.Errorf("stdout = %q, want a line %q", out, want)
@@ -1086,7 +1086,7 @@ func TestRelayStatusReadsRecordsInEachState(t *testing.T) {
 		})
 		out, code := runRelayStatusFile(t, root, statusFile)
 		if code != exitFailure {
-			t.Fatalf("run(service status --relay) = %d, want %d", code, exitFailure)
+			t.Fatalf("run(peers-relay status) = %d, want %d", code, exitFailure)
 		}
 		if want := fmt.Sprintf("state:        running (pid %d), not serving\n", os.Getpid()); !strings.Contains(out, want) {
 			t.Errorf("stdout = %q, want a line %q", out, want)
@@ -1100,7 +1100,7 @@ func TestRelayStatusReadsRecordsInEachState(t *testing.T) {
 		})
 		out, code := runRelayStatusFile(t, root, statusFile)
 		if code != exitOK {
-			t.Fatalf("run(service status --relay) = %d, want %d", code, exitOK)
+			t.Fatalf("run(peers-relay status) = %d, want %d", code, exitOK)
 		}
 		if want := "  note:         the relay has not updated its status since "; !strings.Contains(out, want) {
 			t.Errorf("stdout = %q, want a line %q", out, want)
@@ -1111,7 +1111,7 @@ func TestRelayStatusReadsRecordsInEachState(t *testing.T) {
 		root := t.TempDir()
 		out, code := runRelayStatusFile(t, root, statusFile)
 		if code != exitOK {
-			t.Fatalf("run(service status --relay) = %d, want %d", code, exitOK)
+			t.Fatalf("run(peers-relay status) = %d, want %d", code, exitOK)
 		}
 		if want := "  state:        starting\n"; !strings.Contains(out, want) {
 			t.Errorf("stdout = %q, want a line %q", out, want)

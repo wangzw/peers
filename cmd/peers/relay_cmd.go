@@ -165,7 +165,7 @@ func (a *app) newRelayUserListCommand() *cobra.Command {
 	return cmd
 }
 
-// relayUserListDocument is the one JSON document `peers relay user list --json`
+// relayUserListDocument is the one JSON document `peers-relay user list --json`
 // writes. Counters a usage source does not give are left out rather than
 // written as 0; a pointer stays non-nil for a real 0.
 type relayUserListDocument struct {
@@ -249,7 +249,7 @@ func relayUsageCounts(listing relay.UsageListing, user string) (registrations, c
 	return nil, nil, &bytes
 }
 
-// relayUserListFirstLine renders peers relay user list's first line, which
+// relayUserListFirstLine renders peers-relay user list's first line, which
 // names where the usage columns came from.
 func relayUserListFirstLine(lvl relay.Level, path string, listing relay.UsageListing) string {
 	line := fmt.Sprintf("Relay users in the %s-level relay's users file %s", relayLevelName(lvl), path)
@@ -510,15 +510,15 @@ func relayConnectHint(configFile string, settings relay.ConnectSettings, readErr
 	}
 	switch {
 	case readErr != nil:
-		return prefix + fmt.Sprintf("Cannot read %s: %s; run peers config relay add on the Broker's host with the relay.address and relay.tls of that file.\n", where, readErr)
+		return prefix + fmt.Sprintf("Cannot read %s: %s; run peers relay add on the Broker's host with the relay.address and relay.tls of that file.\n", where, readErr)
 	case settings.Address == "":
-		return prefix + fmt.Sprintf("This relay has no relay.address yet and serves nothing; set relay.address in %s and restart it, then run peers config relay add on the Broker's host.\n", where)
+		return prefix + fmt.Sprintf("This relay has no relay.address yet and serves nothing; set relay.address in %s and restart it, then run peers relay add on the Broker's host.\n", where)
 	}
 	keyArg := "-"
 	if keyFile != "" {
 		keyArg = relayShellQuote(keyFile)
 	}
-	line := "  peers config relay add " + relayHintName(settings.Address) +
+	line := "  peers relay add " + relayHintName(settings.Address) +
 		" --address " + relayShellQuote(settings.Address) + " --key-file " + keyArg
 	if settings.SelfSigned {
 		line += " --trust-self-signed"
@@ -814,7 +814,7 @@ func (a *app) newRelayKeyListCommand() *cobra.Command {
 	return cmd
 }
 
-// relayKeyListDocument is the one JSON document `peers relay key list --json`
+// relayKeyListDocument is the one JSON document `peers-relay key list --json`
 // writes. It carries key ids and states only: relayKeyRow holds neither a key
 // nor a hash, and the document is built only from it.
 type relayKeyListDocument struct {
@@ -940,7 +940,7 @@ func relayLevelName(lvl relay.Level) string {
 // relayNotInstalledText is the failure text for a users file that does not
 // exist; the system level is installed through sudo.
 func relayNotInstalledText(lvl relay.Level, path string) string {
-	install := "peers service install --relay"
+	install := "peers-relay install"
 	if lvl == relay.LevelSystem {
 		install = "sudo " + install
 	}

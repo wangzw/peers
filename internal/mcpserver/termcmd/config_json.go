@@ -37,8 +37,8 @@ type configEntryJSON struct {
 	Set   *bool           `json:"set,omitempty"`
 }
 
-// configDocument is the document `peers config list --json` and
-// `peers config get --json` write. Format comes first.
+// configDocument is the document `peers-broker config list --json` and
+// `peers-broker config get --json` write. Format comes first.
 type configDocument struct {
 	Format  int               `json:"format"`
 	Entries []configEntryJSON `json:"entries"`
