@@ -139,7 +139,7 @@ func Run(ctx context.Context, opts Options) error {
 		embedded:      opts.EmbeddedDial != nil,
 		sessionTopics: sessionTopics.get,
 	}
-	server := newMCPServer(version, h, log, instructionsFor(opts.EmbeddedDial != nil))
+	server := newMCPServer(version, h, log, instructionsFor(spec, opts.EmbeddedDial != nil))
 
 	// The update hint appends the available version to a tool result and never
 	// changes the result otherwise; a failed query only costs the hint.

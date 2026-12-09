@@ -928,7 +928,7 @@ func TestRunEmbeddedInstructionsAndRelaySentence(t *testing.T) {
 		fakelocal.Start(t, path, fakelocal.Handlers{CreatePairingKey: refuse})
 		h := startRunClient(t, opts)
 
-		if got := h.cs.InitializeResult().Instructions; got != instructionsFor(true) {
+		if got := h.cs.InitializeResult().Instructions; got != instructionsFor(claudeCodeSpec, true) {
 			t.Fatalf("Instructions = %q, want the embedded instructions", got)
 		}
 		text := textContent(t, callTool(t, h.cs, "create_pairing_key", map[string]any{}))

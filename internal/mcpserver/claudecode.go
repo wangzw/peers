@@ -13,7 +13,7 @@ import (
 var claudeCodeSpec = agentTypeSpec{
 	name:         AgentTypeClaudeCode,
 	timing:       registerAtStart,
-	instructions: instructionsFor,
+	instructions: instructionsForClaudeCode,
 	start:        startClaudeCode,
 	newWriter:    claudeCodeWriter,
 }

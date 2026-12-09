@@ -8,10 +8,10 @@ import (
 // TestInstructionsWithoutEmbeddedBroker checks that a session without an
 // embedded Broker receives the base instructions unchanged.
 func TestInstructionsWithoutEmbeddedBroker(t *testing.T) {
-	if got := instructionsFor(false); got != instructions {
-		t.Fatalf("instructionsFor(false) differs from the base instructions")
+	if got := instructionsFor(claudeCodeSpec, false); got != instructions {
+		t.Fatalf("instructionsFor(claudeCodeSpec, false) differs from the base instructions")
 	}
-	cs := connectTestClientWith(t, &stubToolSet{}, instructionsFor(false))
+	cs := connectTestClientWith(t, &stubToolSet{}, instructionsFor(claudeCodeSpec, false))
 	info := cs.InitializeResult()
 	if info == nil {
 		t.Fatal("no initialize result")
@@ -27,7 +27,7 @@ func TestInstructionsWithoutEmbeddedBroker(t *testing.T) {
 // TestInstructionsEmbeddedAddsSinglePromptItem checks that a session with an
 // embedded Broker receives the base items followed by the single-prompt item.
 func TestInstructionsEmbeddedAddsSinglePromptItem(t *testing.T) {
-	cs := connectTestClientWith(t, &stubToolSet{}, instructionsFor(true))
+	cs := connectTestClientWith(t, &stubToolSet{}, instructionsFor(claudeCodeSpec, true))
 	info := cs.InitializeResult()
 	if info == nil {
 		t.Fatal("no initialize result")

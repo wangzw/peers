@@ -25,9 +25,15 @@ const instructions = `This server connects this Claude Code session to other age
 // tool result.
 const instructionsEmbeddedItem = "- In a session that runs a single prompt, such as `claude -p` with the prompt as an argument, a message from another agent is read at the next tool result of the running turn; to wait for a reply, run a blocking command such as `sleep` and read the reply with that command's result. A message that arrives after the session has written its result is not delivered, and its sender gets `Not sent`."
 
-// instructionsFor returns the usage instructions for a session; a session with
-// an embedded Broker also gets the single-prompt item.
-func instructionsFor(embedded bool) string {
+// instructionsFor returns the usage instructions the agent type supplies; a
+// session with an embedded Broker passes embedded to it.
+func instructionsFor(spec agentTypeSpec, embedded bool) string {
+	return spec.instructions(embedded)
+}
+
+// instructionsForClaudeCode returns the Claude Code usage instructions; a
+// session with an embedded Broker also gets the single-prompt item.
+func instructionsForClaudeCode(embedded bool) string {
 	if !embedded {
 		return instructions
 	}
