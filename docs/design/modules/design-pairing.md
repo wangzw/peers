@@ -429,7 +429,7 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 | Limiting pairing attempts | Implemented | `internal/pairing/pairkey.go` (`attemptWindow`, `lookupAtRequest`, `undoAttempt`) |
 | Counting the connections through a relay per relay and dialer tag under a limit per relay | Implemented | `internal/pairing/audit.go`, `internal/pairing/pairkey.go` (`sourcePrefix`, `auditSourceMergeKey`, `lookupAtRequest`, `relayOfSource`) |
 | Persisting the peer table and roles | Implemented | `internal/pairing/peers.go`, `internal/pairing/store.go` (`peerTable`, `atomicWrite`) |
-| Sweeping the peer table's and identity's stale atomic-write temporary files | Not implemented | — |
+| Sweeping the peer table's and identity's stale atomic-write temporary files | Implemented | `internal/pairing/store.go` (`RemoveStaleTemps`), `internal/pairing/identity.go` (`identityKeyTempPattern`, `identityCertTempPattern`) |
 | Recording direct candidate addresses | Implemented | `internal/pairing/addresses.go` (`adoptKnown`, `mergeCandidates`) |
 | Recording relay candidate addresses | Implemented | `internal/pairing/addresses.go` (`filterKnown`, `adoptKnown`, `mergeCandidateList`) |
 | Refusing an advertised address list over the direct cap, its flag and its audit | Implemented | `internal/pairing/addresses.go` (`overAdvertisedCaps`, `adoptKnown`), `internal/pairing/handshake.go` (`dialerEntry`), `internal/pairing/peers.go` (`(*peerTable).updateSource`, `toPeer`), `internal/pairing/audit.go` (`auditAddressListRefused`) |

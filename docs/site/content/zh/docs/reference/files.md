@@ -16,13 +16,14 @@ Broker 把配置、身份、对端表、名录和审计日志放在固定位置�
 | `~/.peers/peers.json` | 已配对的对端，权限 `0600`。 |
 | `~/.peers/directory.json` | 本 Broker 已知的名片与公开 topic 声明。 |
 | `~/.peers/name-owners.json` | 名字归属表：每个名字的归属账户，以及名字最后一次被持有的时间，权限 `0600`。 |
+| `~/.peers/name-owners.json.corrupt-<time>` | 读不出来的名字归属表，Broker 下次写入时将它挪到一边；只保留最新的三份。 |
 | `~/.peers/audit.log` | 审计日志，权限 `0600`。 |
 | `~/.peers/audit.log.1` … `~/.peers/audit.log.<log.audit_keep>` | 轮转出的审计日志代，权限 `0600`；写入一条记录会使文件超过 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) MiB 时先轮转，保留最新的 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 代。 |
 | `/tmp/peers-<uid>/broker.sock` | 本机 socket，权限 `0600`。 |
 | `/tmp/peers-<uid>/broker.lock` | 账户锁，保证每个账户至多一个 Broker。 |
 | `/tmp/peers-<uid>/update.lock` | 更新锁，`peers update` 更新本账户的用户级时持有。 |
 
-`<uid>` 是账户的数字 ID。运行时目录权限为 `0700`。身份文件在 Broker 第一次启动时创建；`peers.json` 和 `directory.json` 在第一次有内容需要保存时出现。`peers.json` 保存已配对的对端；0.6.x 版本为某个对端记下的本地别名原样留在文件里，但不参与任何用途，对端按它自报的别名显示。以 root 运行的 Broker 就是系统级 Broker，所以它用 Linux 上的 `/run/peers`、macOS 上的 `/var/run/peers`。安装脚本不注册服务时会生成配置文件，`peers service run` 会以权限 `0700` 创建缺失的 `~/.peers`；文件不存在时，全部键都取默认值。
+`<uid>` 是账户的数字 ID。运行时目录权限为 `0700`。身份文件在 Broker 第一次启动时创建；`peers.json` 和 `directory.json` 在第一次有内容需要保存时出现。每次启动时，Broker 取得账户锁后会删除数据目录里中断的写入留下的临时文件，其他文件一概不动。`peers.json` 保存已配对的对端；0.6.x 版本为某个对端记下的本地别名原样留在文件里，但不参与任何用途，对端按它自报的别名显示。以 root 运行的 Broker 就是系统级 Broker，所以它用 Linux 上的 `/run/peers`、macOS 上的 `/var/run/peers`。安装脚本不注册服务时会生成配置文件，`peers service run` 会以权限 `0700` 创建缺失的 `~/.peers`；文件不存在时，全部键都取默认值。
 
 运行时目录通常是 `/tmp/peers-<uid>`。这个路径被别的账户占用时（是符号链接、不是目录，或是别的账户拥有的目录），Broker 改用后备目录：Linux 上是 `/run/user/<uid>/peers/`，macOS 上是 `getconf DARWIN_USER_TEMP_DIR` 给出的每用户临时目录下的 `peers/`。socket 与锁文件在其中沿用原来的文件名。Broker、会话与终端命令都会在这两处查找。后备目录的上级目录必须属于本账户，是目录而不是符号链接，并且组与其他人都没有任何权限；两处都不可用时，Broker 拒绝启动，错误写明占用者。root 的运行时目录不变。
 
@@ -38,6 +39,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `/var/lib/peers/peers.json` | 已配对的对端，权限 `0600`。 |
 | `/var/lib/peers/directory.json` | 本 Broker 已知的名片与公开 topic 声明。 |
 | `/var/lib/peers/name-owners.json` | 名字归属表：每个名字的归属账户，以及名字最后一次被持有的时间，权限 `0600`。 |
+| `/var/lib/peers/name-owners.json.corrupt-<time>` | 读不出来的名字归属表，Broker 下次写入时将它挪到一边；只保留最新的三份。 |
 | `/var/lib/peers/admin-group` | 本次安装创建的管理组名（创建过时才有），权限 `0600`。 |
 | `/var/log/peers/audit.log` | 审计日志，权限 `0600`。 |
 | `/var/log/peers/audit.log.1` … `/var/log/peers/audit.log.<log.audit_keep>` | 轮转出的审计日志代，权限 `0600`，同样按 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) 与 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 的规则。 |
@@ -46,13 +48,13 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `/run/peers/broker.lock` 或 `/var/run/peers/broker.lock` | 账户锁，与 socket 在同一目录。 |
 | `/run/peers/update.lock` 或 `/var/run/peers/update.lock` | 更新锁，`peers update` 更新系统级时持有。 |
 
-运行时目录权限为 `0755`。socket 的属组与权限取自 `broker.local_socket_group` 和 `broker.local_socket_mode`；权限默认为 `0666`，本机任何账户都能连接，随后由配置文件的权限决定各账户能做什么。
+运行时目录权限为 `0755`。socket 的属组与权限取自 `broker.local_socket_group` 和 `broker.local_socket_mode`；权限默认为 `0666`，本机任何账户都能连接，随后由配置文件的权限决定各账户能做什么。每次启动时，系统级 Broker 取得账户锁后会删除数据目录里中断的写入留下的临时文件，其他文件一概不动。
 
 ## 嵌入式 Broker
 
 嵌入式 Broker 是会话用 `peers mcp --embedded-broker` 在自己的 MCP 服务进程里运行的那个 Broker；怎样选择它见[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}})，选项见 [`peers mcp`]({{< relref "cli.md" >}}#peers-mcp)。不给 `--persist-dir` 时它不写任何文件：身份密钥、对端表、名录、名字归属与配置只留在该进程的内存里，审计记录写到该进程标准错误上的运行日志。它没有运行时目录、本机 socket 与账户锁。
 
-给出持久化目录 `P`（绝对路径）时，它把用户级 Broker 放在 `~/.peers` 里的那些文件放在 `P` 里，每个权限 `0600`。目录缺失时以权限 `0700` 创建；它是符号链接、不是目录、属于其他账户、给组或其他账户任何权限、是系统级或用户级 Broker 的数据目录，或者正被另一个运行中的嵌入式 Broker 使用，都会被拒绝。
+给出持久化目录 `P`（绝对路径）时，它把用户级 Broker 放在 `~/.peers` 里的那些文件放在 `P` 里，每个权限 `0600`。目录缺失时以权限 `0700` 创建；它是符号链接、不是目录、属于其他账户、给组或其他账户任何权限、是系统级或用户级 Broker 的数据目录，或者正被另一个运行中的嵌入式 Broker 使用，都会被拒绝。启动时它取得 `P/lock` 之后，会删除持久化目录里中断的写入留下的临时文件，其他文件一概不动。
 
 | 路径 | 内容 |
 |---|---|
@@ -62,6 +64,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | `P/peers.json` | 已配对的对端。临时对端永远不会写进去。 |
 | `P/directory.json` | 本 Broker 知道的名片与公开 topic 声明。 |
 | `P/name-owners.json` | 名字归属表：每个名字归哪个账户所有，以及每个名字上次被持有的时间。 |
+| `P/name-owners.json.corrupt-<time>` | 读不出来的名字归属表，Broker 下次写入时将它挪到一边；只保留最新的三份。 |
 | `P/audit.log` | 审计日志。 |
 | `P/audit.log.1` … `P/audit.log.<log.audit_keep>` | 轮转出的审计日志代，同样按 [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#配置键) 与 [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#配置键) 的规则。 |
 | `P/lock` | 让同一目录一次只被一个嵌入式 Broker 使用的锁。 |

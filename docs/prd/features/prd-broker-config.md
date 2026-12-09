@@ -1176,16 +1176,16 @@ A system Broker MUST decide whether a caller's account may read or write the Bro
 After setting aside an unreadable name-owner table as `name-owners.json.corrupt-<time>`, a Broker MUST keep only the three newest `name-owners.json.corrupt-*` files and remove the older ones. Only regular files count, and a directory or other non-regular entry with a matching name is neither counted nor removed.
 
 - **Acceptance**: Start with four older `name-owners.json.corrupt-*` files and a corrupt `name-owners.json`, then register an agent. Exactly the three newest set-aside files remain, the new one included; a non-regular entry with a matching name is left as it is.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/broker_data_files_test.go` `TestBrokerKeepsThreeNewestNameOwnerSetAsides`
 
 ### REQ-broker-config-141
 
 After taking its account lock, or for an embedded Broker the lock of its persistence directory, and before loading its data, a Broker MUST remove the temporary files an interrupted write of `directory.json`, `peers.json`, `name-owners.json`, the identity key or the identity certificate leaves in the data directory. It MUST NOT remove any other file and MUST NOT remove recursively.
 
 - **Acceptance**: Plant a temporary file of each kind an interrupted write leaves: `directory.json.tmp-<hex>`, `.peers.json.tmp-<hex>`, `.name-owners.json.tmp-<digits>`, `.identity.key-<digits>` and `.identity.crt-<digits>`, plus files whose names differ by one character. After start the five temporary files are gone, the others remain, and the fingerprint and peers are unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/broker_data_files_test.go` `TestBrokerSweepsStaleTemporariesAtStart`
 
 ### REQ-broker-config-142
 

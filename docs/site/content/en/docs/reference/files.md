@@ -16,13 +16,14 @@ The Broker keeps its configuration, identity, peer table, directory and audit lo
 | `~/.peers/peers.json` | Paired peers, mode `0600`. |
 | `~/.peers/directory.json` | Broker cards and public-topic declarations this Broker knows. |
 | `~/.peers/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held, mode `0600`. |
+| `~/.peers/name-owners.json.corrupt-<time>` | The unreadable name-owner table, set aside when the Broker next writes; the three newest set-asides are kept. |
 | `~/.peers/audit.log` | Audit log, mode `0600`. |
 | `~/.peers/audit.log.1` … `~/.peers/audit.log.<log.audit_keep>` | Rotated audit generations, mode `0600`; the audit log rotates before a record would push it past [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) MiB, and the newest [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) generations are kept. |
 | `/tmp/peers-<uid>/broker.sock` | Local socket, mode `0600`. |
 | `/tmp/peers-<uid>/broker.lock` | Account lock that allows one Broker per account. |
 | `/tmp/peers-<uid>/update.lock` | The update lock, held while `peers update` updates this account's user level. |
 
-`<uid>` is the numeric account ID. The runtime directory is mode `0700`. The identity files are created at the Broker's first start; `peers.json` and `directory.json` appear when the Broker first has something to store. `peers.json` holds the paired peers; a local alias that a 0.6.x release stored for a peer stays in the file unchanged but is not used, so the peer is shown under the alias it reports. A Broker run as root is the system Broker, so it uses `/run/peers` on Linux or `/var/run/peers` on macOS. The install script generates the configuration file when it registers no service, and `peers service run` creates a missing `~/.peers` with mode `0700`; when the file does not exist, every key takes its default value.
+`<uid>` is the numeric account ID. The runtime directory is mode `0700`. The identity files are created at the Broker's first start; `peers.json` and `directory.json` appear when the Broker first has something to store. At each start, after taking the account lock, the Broker removes the temporary files an interrupted write left in the data directory and removes no other file. `peers.json` holds the paired peers; a local alias that a 0.6.x release stored for a peer stays in the file unchanged but is not used, so the peer is shown under the alias it reports. A Broker run as root is the system Broker, so it uses `/run/peers` on Linux or `/var/run/peers` on macOS. The install script generates the configuration file when it registers no service, and `peers service run` creates a missing `~/.peers` with mode `0700`; when the file does not exist, every key takes its default value.
 
 The runtime directory is normally `/tmp/peers-<uid>`. When another account has taken that path (it is a symbolic link, it is not a directory or it is a directory owned by another account), the Broker uses a fallback directory: `/run/user/<uid>/peers/` on Linux, or `peers/` under the per-user temporary directory that `getconf DARWIN_USER_TEMP_DIR` reports on macOS. The socket and the lock files keep their names inside it. The Broker, sessions and the terminal commands look in both places. The fallback's parent directory must belong to the account, be a directory rather than a symbolic link and give no access to group or others; when neither location is usable, the Broker refuses to start and names the occupant. The runtime directory for root does not change.
 
@@ -38,6 +39,7 @@ Every minute, the Broker sets the account lock, the runtime directory and the lo
 | `/var/lib/peers/peers.json` | Paired peers, mode `0600`. |
 | `/var/lib/peers/directory.json` | Broker cards and public-topic declarations this Broker knows. |
 | `/var/lib/peers/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held, mode `0600`. |
+| `/var/lib/peers/name-owners.json.corrupt-<time>` | The unreadable name-owner table, set aside when the Broker next writes; the three newest set-asides are kept. |
 | `/var/lib/peers/admin-group` | The name of the admin group this installation created, if it created one, mode `0600`. |
 | `/var/log/peers/audit.log` | Audit log, mode `0600`. |
 | `/var/log/peers/audit.log.1` … `/var/log/peers/audit.log.<log.audit_keep>` | Rotated audit generations, mode `0600`, by the same [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) and [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) rule. |
@@ -46,13 +48,13 @@ Every minute, the Broker sets the account lock, the runtime directory and the lo
 | `/run/peers/broker.lock` or `/var/run/peers/broker.lock` | Account lock, in the same directory as the socket. |
 | `/run/peers/update.lock` or `/var/run/peers/update.lock` | The update lock, held while `peers update` updates the system level. |
 
-The runtime directory is mode `0755`. The socket's group and mode come from `broker.local_socket_group` and `broker.local_socket_mode`; the mode defaults to `0666`, which lets every local account connect, and the file permission on the configuration then decides what each account may do.
+The runtime directory is mode `0755`. The socket's group and mode come from `broker.local_socket_group` and `broker.local_socket_mode`; the mode defaults to `0666`, which lets every local account connect, and the file permission on the configuration then decides what each account may do. At each start, after taking the account lock, the system Broker removes the temporary files an interrupted write left in the data directory and removes no other file.
 
 ## Embedded Broker
 
 An embedded Broker is the Broker a session runs inside its own MCP server process with `peers mcp --embedded-broker`; [Run an embedded Broker]({{< relref "embedded-broker.md" >}}) describes selecting it and [`peers mcp`]({{< relref "cli.md" >}}#peers-mcp) its options. Without `--persist-dir` it writes no file: its identity key, peer table, directory, name ownership and configuration stay in the memory of that process, and its audit records go to its run log on the process's standard error. It has no runtime directory, local socket or account lock.
 
-With persistence directory `P`, an absolute path, it keeps the files a user Broker keeps in `~/.peers`, each mode `0600`. The directory is created with mode `0700` when it is missing, and refused when it is a symbolic link, is not a directory, belongs to another account, grants any permission to group or others, is a system or user Broker's data directory, or is in use by another running embedded Broker.
+With persistence directory `P`, an absolute path, it keeps the files a user Broker keeps in `~/.peers`, each mode `0600`. The directory is created with mode `0700` when it is missing, and refused when it is a symbolic link, is not a directory, belongs to another account, grants any permission to group or others, is a system or user Broker's data directory, or is in use by another running embedded Broker. At start, once it holds `P/lock`, it removes the temporary files an interrupted write left there and removes no other file.
 
 | Path | Contents |
 |---|---|
@@ -62,6 +64,7 @@ With persistence directory `P`, an absolute path, it keeps the files a user Brok
 | `P/peers.json` | Paired peers. An ephemeral peer is never written to it. |
 | `P/directory.json` | Broker cards and public-topic declarations this Broker knows. |
 | `P/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held. |
+| `P/name-owners.json.corrupt-<time>` | The unreadable name-owner table, set aside when the Broker next writes; the three newest set-asides are kept. |
 | `P/audit.log` | Audit log. |
 | `P/audit.log.1` … `P/audit.log.<log.audit_keep>` | Rotated audit generations, by the same [`log.audit_max_mib`]({{< relref "docs/reference/configuration" >}}#keys) and [`log.audit_keep`]({{< relref "docs/reference/configuration" >}}#keys) rule. |
 | `P/lock` | The lock that lets one embedded Broker use the directory at a time. |

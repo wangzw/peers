@@ -312,7 +312,7 @@ The directory is protected by one read-write lock. The checks and writes of issu
 | Record verification and hop-by-hop push | Implemented | `internal/directory/record.go` (`parseRecord`, `signRecord`), `internal/directory/reconcile.go` (`acceptBatch`) |
 | Expiry cleanup and count limits | Implemented | `internal/directory/store.go` (`accept`, `purgeExpired`, `load`) |
 | Version persistence and raising | Implemented | `internal/directory/version.go` (`nextVersion`), `internal/directory/persist.go` |
-| Sweeping the directory's stale atomic-write temporary files | Not implemented | — |
+| Sweeping the directory's stale atomic-write temporary files | Implemented | `internal/directory/persist.go` (`RemoveStaleTemps`) |
 | Startup check | Implemented | `internal/directory/publish.go` (`startupCheck`), `internal/directory/start.go` (`Start`) |
 | Computing the status of a known Broker | Implemented | `internal/directory/views.go` (`Brokers`, `viewStatus`), `internal/directory/usable.go` (`UsableAddress`) |
 | Relay items in cards and their usability by relay API key | Implemented | `internal/directory/record.go` (`knownAddrs`), `internal/directory/views.go` (`Brokers`, `viewPeerAddresses`, `CardsByAddress`), `internal/directory/publish.go` (`issueCardLocked`, `cardAddrsWithinCaps`), `internal/directory/usable.go` (`UsableAddress`, `RecognizeRelay`) |
