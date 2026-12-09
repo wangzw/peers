@@ -1306,3 +1306,32 @@ func TestResultBuildersMatchToolResults(t *testing.T) {
 	key.Note = ""
 	assertEqualJSON(t, "create_pairing_key result", key, built)
 }
+
+// TestListBrokersActsForCallRegistration checks that list_brokers reads through
+// the registration the calling tool carries, not the process's other one.
+func TestListBrokersActsForCallRegistration(t *testing.T) {
+	caller, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{
+				Local:   &localpb.LocalBrokerState{},
+				Brokers: []*localpb.BrokerInfo{{Alias: "caller"}},
+			}, nil
+		},
+	})
+	fallback, _ := newBrokerHandlersForTest(t, "agent-2", fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{
+				Local:   &localpb.LocalBrokerState{},
+				Brokers: []*localpb.BrokerInfo{{Alias: "fallback"}},
+			}, nil
+		},
+	})
+
+	out, err := fallback.ListBrokers(callRegistration(caller.st.Get()), NoArgs{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	if len(out.Brokers) != 1 || out.Brokers[0].Alias != "caller" {
+		t.Fatalf("list_brokers read %+v, want the caller's registration", out.Brokers)
+	}
+}

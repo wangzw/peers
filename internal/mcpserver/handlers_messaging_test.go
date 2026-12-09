@@ -478,3 +478,41 @@ func TestAgentStatusNameNames(t *testing.T) {
 		})
 	}
 }
+
+// TestListAgentsActsForCallRegistration checks that list_agents sends the agent
+// ID of the calling registration, not the process's other one.
+func TestListAgentsActsForCallRegistration(t *testing.T) {
+	pathA := fakelocal.SocketPath(t)
+	srvA := fakelocal.Start(t, pathA, fakelocal.Handlers{
+		ListAgents: func(_ context.Context, req *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: req.GetAgentId() + "@host"}, nil
+		},
+	})
+	clientA := messagingTestClient(t, pathA)
+
+	pathB := fakelocal.SocketPath(t)
+	srvB := fakelocal.Start(t, pathB, fakelocal.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "fallback@host"}, nil
+		},
+	})
+	fallback := messagingTestHandlers(messagingTestClient(t, pathB), "agent-2")
+
+	out, err := fallback.ListAgents(callRegistration(Status{
+		Phase:   PhaseConnected,
+		Client:  clientA,
+		AgentID: "agent-1",
+	}), ListAgentsIn{})
+	if err != nil {
+		t.Fatalf("ListAgents: %v", err)
+	}
+	if out.Self != "agent-1@host" {
+		t.Fatalf("self address = %q, want the caller's registration", out.Self)
+	}
+	if got := messagingCallsOf(srvA, "ListAgents"); len(got) != 1 {
+		t.Fatalf("the caller's Broker saw %d ListAgents calls, want 1", len(got))
+	}
+	if got := messagingCallsOf(srvB, "ListAgents"); len(got) != 0 {
+		t.Fatalf("the fallback Broker saw %d ListAgents calls, want none", len(got))
+	}
+}

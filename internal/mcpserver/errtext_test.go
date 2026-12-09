@@ -62,6 +62,12 @@ func newHandlers(st Status) *handlers {
 	return &handlers{st: store, access: &handlerAccess{client: st.Client, status: st}, log: nil}
 }
 
+// callRegistration returns a context that carries one registration for a
+// handler test whose process-wide fallback stands for another.
+func callRegistration(st Status) context.Context {
+	return withCallAccess(context.Background(), &handlerAccess{client: st.Client, status: st})
+}
+
 // TestPreflight checks the error for each session phase and the two ways a
 // connected session may answer a tool call.
 func TestPreflight(t *testing.T) {

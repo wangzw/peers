@@ -421,3 +421,26 @@ func TestConfigToolCallTimeouts(t *testing.T) {
 		checkBoundedError(t, "SetBrokerOnline", err, elapsed, "set_broker_online failed", "(code: internal)")
 	})
 }
+
+// TestGetConfigActsForCallRegistration checks that a tool call reads through the
+// registration it carries, not the process's other one.
+func TestGetConfigActsForCallRegistration(t *testing.T) {
+	caller, _ := newConfigTestHandler(t, fakelocal.Handlers{
+		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+			return &localpb.GetConfigResponse{Entries: []*localpb.ConfigEntry{{Key: "caller"}}}, nil
+		},
+	})
+	fallback, _ := newConfigTestHandler(t, fakelocal.Handlers{
+		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+			return &localpb.GetConfigResponse{Entries: []*localpb.ConfigEntry{{Key: "fallback"}}}, nil
+		},
+	})
+
+	out, err := fallback.GetConfig(callRegistration(caller.st.Get()), GetConfigIn{})
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	if len(out.Entries) != 1 || out.Entries[0].Key != "caller" {
+		t.Fatalf("get_config read %+v, want the caller's registration", out.Entries)
+	}
+}

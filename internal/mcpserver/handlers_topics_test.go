@@ -22,7 +22,9 @@ type directAccess struct {
 	agentID string
 }
 
-func (a *directAccess) Status() Status { return Status{} }
+func (a *directAccess) Status() Status {
+	return Status{Phase: PhaseConnected, Client: a.client, AgentID: a.agentID}
+}
 
 func (a *directAccess) Refresh() {}
 
@@ -602,5 +604,27 @@ func TestLeaveDefaultTopicsReportsListError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "list unavailable") {
 		t.Fatalf("LeaveTopic error = %v, want the listing failure", err)
+	}
+}
+
+// TestJoinTopicActsForCallRegistration checks that join_topic joins through the
+// registration the calling tool carries, not the process's other one.
+func TestJoinTopicActsForCallRegistration(t *testing.T) {
+	join := func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+		return &localpb.JoinTopicResponse{}, nil
+	}
+	caller, srvCaller := newTopicsHandlers(t, fakelocal.Handlers{JoinTopic: join}, "agent-1")
+	fallback, srvFallback := newTopicsHandlers(t, fakelocal.Handlers{JoinTopic: join}, "agent-2")
+
+	ctx := withCallAccess(context.Background(), caller.access)
+	if _, err := fallback.JoinTopic(ctx, JoinTopicIn{Name: "team"}); err != nil {
+		t.Fatalf("JoinTopic: %v", err)
+	}
+	joins := topicsJoinRequests(srvCaller)
+	if len(joins) != 1 || joins[0].GetAgentId() != "agent-1" {
+		t.Fatalf("the caller's Broker saw joins %v, want one as agent-1", joins)
+	}
+	if got := topicsJoinRequests(srvFallback); len(got) != 0 {
+		t.Fatalf("the fallback Broker saw %d joins, want none", len(got))
 	}
 }
