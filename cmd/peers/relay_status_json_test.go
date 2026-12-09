@@ -11,7 +11,7 @@ import (
 	"github.com/wangzw/peers/internal/testkit/refpage"
 )
 
-// runRelayStatusJSON runs service status --relay --json over view at euid and
+// runRelayStatusJSON runs the relay status --json over view at euid and
 // returns its standard output, standard error and exit code.
 func runRelayStatusJSON(t *testing.T, euid int, view service.RelayView) (string, string, int) {
 	t.Helper()
@@ -119,7 +119,7 @@ func TestRelayStatusJSONDocuments(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			stdout, stderr, code := runRelayStatusJSON(t, 1000, tc.view)
 			if code != tc.wantCode {
-				t.Fatalf("run(service status --relay --json) = %d, want %d (stderr %q)", code, tc.wantCode, stderr)
+				t.Fatalf("run(peers-relay status --json) = %d, want %d (stderr %q)", code, tc.wantCode, stderr)
 			}
 			if stderr != "" {
 				t.Fatalf("stderr = %q, want empty", stderr)
@@ -136,7 +136,7 @@ func TestRelayStatusJSONDocuments(t *testing.T) {
 func TestRelayStatusJSONSystemLevel(t *testing.T) {
 	stdout, _, code := runRelayStatusJSON(t, 0, service.RelayView{Condition: service.RelayStarting, PID: 7})
 	if code != exitOK {
-		t.Fatalf("run(service status --relay --json) = %d, want %d", code, exitOK)
+		t.Fatalf("run(peers-relay status --json) = %d, want %d", code, exitOK)
 	}
 	if want := `"level":"system"`; !strings.Contains(stdout, want) {
 		t.Fatalf("stdout = %q, want it to contain %q", stdout, want)

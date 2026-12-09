@@ -17,7 +17,7 @@ const statusServiceBroker = "broker"
 // statusStateRunning is the "state" of a Broker that answered the status call.
 const statusStateRunning = "running"
 
-// statusDocument is the document peers service status --json writes while a
+// statusDocument is the document peers-broker status --json writes while a
 // Broker answered. A Broker running diagnostics only gets a
 // diagnosticsOnlyDocument instead, which carries no offline, agents or relays.
 type statusDocument struct {

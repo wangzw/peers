@@ -178,9 +178,9 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				"  config:      /home/alice/.peers/config.yaml (generated)\n" +
 				"  run log:     journalctl --user -u peers.service\n" +
 				"  audit log:   /home/alice/.peers/audit.log\n" +
-				"  start:       peers service start\n" +
-				"  stop:        peers service stop\n" +
-				"  restart:     peers service restart\n" +
+				"  start:       peers-broker start\n" +
+				"  stop:        peers-broker stop\n" +
+				"  restart:     peers-broker restart\n" +
 				"  uninstall:   peers uninstall\n",
 		},
 		{
@@ -196,9 +196,9 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				"  config:      /home/alice/.peers/config.yaml (kept)\n" +
 				"  run log:     journalctl --user -u peers.service\n" +
 				"  audit log:   /home/alice/.peers/audit.log\n" +
-				"  start:       peers service start\n" +
-				"  stop:        peers service stop\n" +
-				"  restart:     peers service restart\n" +
+				"  start:       peers-broker start\n" +
+				"  stop:        peers-broker stop\n" +
+				"  restart:     peers-broker restart\n" +
 				"  uninstall:   peers uninstall\n",
 		},
 		{
@@ -219,9 +219,9 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				"  admin group: peers (created)\n" +
 				"  run log:     journalctl -u peers.service\n" +
 				"  audit log:   /var/log/peers/audit.log\n" +
-				"  start:       sudo peers service start\n" +
-				"  stop:        sudo peers service stop\n" +
-				"  restart:     sudo peers service restart\n" +
+				"  start:       sudo peers-broker start\n" +
+				"  stop:        sudo peers-broker stop\n" +
+				"  restart:     sudo peers-broker restart\n" +
 				"  uninstall:   sudo peers uninstall\n",
 		},
 		{
@@ -243,9 +243,9 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				"  admin group: peers (existing, members: alice, bob)\n" +
 				"  run log:     journalctl -u peers.service\n" +
 				"  audit log:   /var/log/peers/audit.log\n" +
-				"  start:       sudo peers service start\n" +
-				"  stop:        sudo peers service stop\n" +
-				"  restart:     sudo peers service restart\n" +
+				"  start:       sudo peers-broker start\n" +
+				"  stop:        sudo peers-broker stop\n" +
+				"  restart:     sudo peers-broker restart\n" +
 				"  uninstall:   sudo peers uninstall\n",
 		},
 		{
@@ -266,9 +266,9 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				"  admin group: peers (existing, no members listed)\n" +
 				"  run log:     journalctl -u peers.service\n" +
 				"  audit log:   /var/log/peers/audit.log\n" +
-				"  start:       sudo peers service start\n" +
-				"  stop:        sudo peers service stop\n" +
-				"  restart:     sudo peers service restart\n" +
+				"  start:       sudo peers-broker start\n" +
+				"  stop:        sudo peers-broker stop\n" +
+				"  restart:     sudo peers-broker restart\n" +
 				"  uninstall:   sudo peers uninstall\n",
 		},
 		{
@@ -287,9 +287,9 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 				"  admin group: peers (existing)\n" +
 				"  run log:     journalctl -u peers.service\n" +
 				"  audit log:   /var/log/peers/audit.log\n" +
-				"  start:       sudo peers service start\n" +
-				"  stop:        sudo peers service stop\n" +
-				"  restart:     sudo peers service restart\n" +
+				"  start:       sudo peers-broker start\n" +
+				"  stop:        sudo peers-broker stop\n" +
+				"  restart:     sudo peers-broker restart\n" +
 				"  uninstall:   sudo peers uninstall\n" +
 				"To delegate administration, run: chgrp peers /etc/peers/config.yaml && chmod 0660 /etc/peers/config.yaml\n",
 		},
@@ -334,9 +334,9 @@ func TestServiceInstallReportsDegraded(t *testing.T) {
 		"  config:      /home/alice/.peers/config.yaml (generated)\n" +
 		"  run log:     journalctl --user -u peers.service\n" +
 		"  audit log:   /home/alice/.peers/audit.log\n" +
-		"  start:       peers service start\n" +
-		"  stop:        peers service stop\n" +
-		"  restart:     peers service restart\n" +
+		"  start:       peers-broker start\n" +
+		"  stop:        peers-broker stop\n" +
+		"  restart:     peers-broker restart\n" +
 		"  uninstall:   peers uninstall\n"
 
 	cases := []struct {
@@ -377,7 +377,7 @@ func TestServiceInstallReportsDegraded(t *testing.T) {
 			if stdout.String() != summary {
 				t.Fatalf("stdout = %q, want the summary %q", stdout.String(), summary)
 			}
-			want := "The Broker is running degraded; run peers service status to see why and how to fix it.\n"
+			want := "The Broker is running degraded; run peers-broker status to see why and how to fix it.\n"
 			if stderr.String() != want {
 				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 			}
@@ -851,8 +851,8 @@ func TestServiceHelpPrintsUsage(t *testing.T) {
 	}
 }
 
-// TestServiceInstallRelaySelectsTheKindAndLevel checks that --relay makes the
-// install act on the relay kind at the account's level.
+// TestServiceInstallRelaySelectsTheKindAndLevel checks that the relay install
+// acts on the relay kind at the account's level.
 func TestServiceInstallRelaySelectsTheKindAndLevel(t *testing.T) {
 	cases := []struct {
 		euid int
@@ -895,7 +895,7 @@ func TestServiceInstallRelaySelectsTheKindAndLevel(t *testing.T) {
 			a, _, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
 			if got := a.runRelay(context.Background(), []string{"install"}); got != exitOK {
-				t.Fatalf("run(service install --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+				t.Fatalf("run(peers-relay install) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if len(installed) != 1 {
 				t.Fatalf("install called %d times, want 1", len(installed))
@@ -956,9 +956,9 @@ func TestRelayServiceOptionsFailWithoutAHomeDirectory(t *testing.T) {
 	}
 }
 
-// TestServiceInstallRelayFailsWithoutAHomeDirectory checks that install --relay
-// exits 1 without calling the installation when the relay options cannot
-// resolve the home directory.
+// TestServiceInstallRelayFailsWithoutAHomeDirectory checks that the relay
+// install exits 1 without calling the installation when the relay options
+// cannot resolve the home directory.
 func TestServiceInstallRelayFailsWithoutAHomeDirectory(t *testing.T) {
 	t.Setenv("HOME", "")
 	installCalls := 0
@@ -976,7 +976,7 @@ func TestServiceInstallRelayFailsWithoutAHomeDirectory(t *testing.T) {
 	a, _, stderr, stub := newDispatchApp("dev")
 	stub.euid = func() int { return 1000 }
 	if got := a.runRelay(context.Background(), []string{"install"}); got != exitFailure {
-		t.Fatalf("run(service install --relay) = %d, want %d (stderr %q)", got, exitFailure, stderr.String())
+		t.Fatalf("run(peers-relay install) = %d, want %d (stderr %q)", got, exitFailure, stderr.String())
 	}
 	if installCalls != 0 {
 		t.Errorf("install called %d times, want 0", installCalls)
@@ -1010,10 +1010,10 @@ func TestServiceInstallRelayPrintsTheSummary(t *testing.T) {
 				"  config:      /home/alice/.peers/relay.yaml (generated)\n" +
 				"  users:       /home/alice/.peers/relay-users.yaml (generated)\n" +
 				"  run log:     journalctl --user -u peers-relay.service\n" +
-				"  start:       peers service start --relay\n" +
-				"  stop:        peers service stop --relay\n" +
-				"  restart:     peers service restart --relay\n" +
-				"  remove:      peers service remove --relay\n" +
+				"  start:       peers-relay start\n" +
+				"  stop:        peers-relay stop\n" +
+				"  restart:     peers-relay restart\n" +
+				"  remove:      peers-relay remove\n" +
 				"  uninstall:   peers uninstall\n",
 		},
 		{
@@ -1030,10 +1030,10 @@ func TestServiceInstallRelayPrintsTheSummary(t *testing.T) {
 				"  config:      /etc/peers/relay.yaml (kept)\n" +
 				"  users:       /etc/peers/relay-users.yaml (kept)\n" +
 				"  run log:     journalctl -u peers-relay.service\n" +
-				"  start:       sudo peers service start --relay\n" +
-				"  stop:        sudo peers service stop --relay\n" +
-				"  restart:     sudo peers service restart --relay\n" +
-				"  remove:      sudo peers service remove --relay\n" +
+				"  start:       sudo peers-relay start\n" +
+				"  stop:        sudo peers-relay stop\n" +
+				"  restart:     sudo peers-relay restart\n" +
+				"  remove:      sudo peers-relay remove\n" +
 				"  uninstall:   sudo peers uninstall\n",
 		},
 		{
@@ -1052,13 +1052,13 @@ func TestServiceInstallRelayPrintsTheSummary(t *testing.T) {
 				"  config:      /home/alice/.peers/relay.yaml (generated)\n" +
 				"  users:       /home/alice/.peers/relay-users.yaml (generated)\n" +
 				"  run log:     journalctl --user -u peers-relay.service\n" +
-				"  start:       peers service start --relay\n" +
-				"  stop:        peers service stop --relay\n" +
-				"  restart:     peers service restart --relay\n" +
-				"  remove:      peers service remove --relay\n" +
+				"  start:       peers-relay start\n" +
+				"  stop:        peers-relay stop\n" +
+				"  restart:     peers-relay restart\n" +
+				"  remove:      peers-relay remove\n" +
 				"  uninstall:   peers uninstall\n" +
 				"The relay service was not started: /home/alice/.peers/relay.yaml does not set relay.address.\n" +
-				"Set relay.address there to the host:port Brokers use to reach this relay, then run peers service start --relay.\n",
+				"Set relay.address there to the host:port Brokers use to reach this relay, then run peers-relay start.\n",
 		},
 		{
 			name:   "system installed without relay.address",
@@ -1077,13 +1077,13 @@ func TestServiceInstallRelayPrintsTheSummary(t *testing.T) {
 				"  config:      /etc/peers/relay.yaml (generated)\n" +
 				"  users:       /etc/peers/relay-users.yaml (generated)\n" +
 				"  run log:     journalctl -u peers-relay.service\n" +
-				"  start:       sudo peers service start --relay\n" +
-				"  stop:        sudo peers service stop --relay\n" +
-				"  restart:     sudo peers service restart --relay\n" +
-				"  remove:      sudo peers service remove --relay\n" +
+				"  start:       sudo peers-relay start\n" +
+				"  stop:        sudo peers-relay stop\n" +
+				"  restart:     sudo peers-relay restart\n" +
+				"  remove:      sudo peers-relay remove\n" +
 				"  uninstall:   sudo peers uninstall\n" +
 				"The relay service was not started: /etc/peers/relay.yaml does not set relay.address.\n" +
-				"Set relay.address there to the host:port Brokers use to reach this relay, then run sudo peers service start --relay.\n",
+				"Set relay.address there to the host:port Brokers use to reach this relay, then run sudo peers-relay start.\n",
 		},
 	}
 	for _, tc := range cases {
@@ -1099,7 +1099,7 @@ func TestServiceInstallRelayPrintsTheSummary(t *testing.T) {
 				stub.euid = func() int { return 0 }
 			}
 			if got := a.runRelay(context.Background(), []string{"install"}); got != exitOK {
-				t.Fatalf("run(service install --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+				t.Fatalf("run(peers-relay install) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if stdout.String() != tc.want {
 				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.want)
@@ -1111,7 +1111,7 @@ func TestServiceInstallRelayPrintsTheSummary(t *testing.T) {
 	}
 }
 
-// TestServiceRemoveRelay checks the output of service remove --relay for each
+// TestServiceRemoveRelay checks the output of the relay remove for each
 // installation form.
 func TestServiceRemoveRelay(t *testing.T) {
 	cases := []struct {
@@ -1172,7 +1172,7 @@ func TestServiceRemoveRelay(t *testing.T) {
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
 			if got := a.runRelay(context.Background(), []string{"remove"}); got != exitOK {
-				t.Fatalf("run(service remove --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+				t.Fatalf("run(peers-relay remove) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if uninstall != 1 {
 				t.Fatalf("uninstall called %d times, want 1", uninstall)
@@ -1214,7 +1214,7 @@ func TestServiceRemoveRelayUserLevelWithoutUserService(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	if got := a.runRelay(context.Background(), []string{"remove"}); got != exitFailure {
-		t.Fatalf("run(service remove --relay) = %d, want %d", got, exitFailure)
+		t.Fatalf("run(peers-relay remove) = %d, want %d", got, exitFailure)
 	}
 	if uninstallCall != 0 {
 		t.Fatalf("uninstall calls = %d, want 0", uninstallCall)
@@ -1527,7 +1527,7 @@ func TestServiceControlDegraded(t *testing.T) {
 			if want := fmt.Sprintf("The %s-level Broker service has started.\n", tc.want); stdout.String() != want {
 				t.Errorf("stdout = %q, want %q", stdout.String(), want)
 			}
-			want := fmt.Sprintf("The Broker is running degraded; run %speers service status to see why and how to fix it.\n", tc.sudo)
+			want := fmt.Sprintf("The Broker is running degraded; run %speers-broker status to see why and how to fix it.\n", tc.sudo)
 			if stderr.String() != want {
 				t.Errorf("stderr = %q, want %q", stderr.String(), want)
 			}
@@ -1584,8 +1584,8 @@ func TestServiceControlDefaultOptionsError(t *testing.T) {
 	}
 }
 
-// TestServiceControlRelaySelectsTheKindAndLevel checks that --relay makes each
-// control verb act on the relay kind at the account's level.
+// TestServiceControlRelaySelectsTheKindAndLevel checks that each relay
+// control verb acts on the relay kind at the account's level.
 func TestServiceControlRelaySelectsTheKindAndLevel(t *testing.T) {
 	cases := []struct {
 		command  string
@@ -1725,7 +1725,7 @@ func TestServiceControlRelayNotInstalled(t *testing.T) {
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
 			if got := a.runRelay(context.Background(), []string{"start"}); got != exitFailure {
-				t.Fatalf("run(service start --relay) = %d, want %d", got, exitFailure)
+				t.Fatalf("run(peers-relay start) = %d, want %d", got, exitFailure)
 			}
 			if stdout.Len() != 0 {
 				t.Errorf("stdout = %q, want empty", stdout.String())

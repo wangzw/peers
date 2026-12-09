@@ -243,9 +243,9 @@ func (a *app) printInstalled(result service.Result, opts service.Options) {
 	}
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%s\n", "run log:", result.RunLog)
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%s\n", "audit log:", result.AuditLog)
-	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service start\n", "start:", sudo)
-	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service stop\n", "stop:", sudo)
-	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service restart\n", "restart:", sudo)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers-broker start\n", "start:", sudo)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers-broker stop\n", "stop:", sudo)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers-broker restart\n", "restart:", sudo)
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers uninstall\n", "uninstall:", sudo)
 	if !result.ConfigNew && result.AdminGroup != "" {
 		_, _ = fmt.Fprintf(a.stdout, "To delegate administration, run: chgrp %s %s && chmod 0660 %s\n",
@@ -276,14 +276,14 @@ func (a *app) printRelayInstalled(result service.Result, opts service.Options) {
 	}
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%s (%s)\n", "users:", result.UsersPath, usersState)
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%s\n", "run log:", result.RunLog)
-	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service start --relay\n", "start:", sudo)
-	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service stop --relay\n", "stop:", sudo)
-	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service restart --relay\n", "restart:", sudo)
-	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers service remove --relay\n", "remove:", sudo)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers-relay start\n", "start:", sudo)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers-relay stop\n", "stop:", sudo)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers-relay restart\n", "restart:", sudo)
+	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers-relay remove\n", "remove:", sudo)
 	_, _ = fmt.Fprintf(a.stdout, "  %-13s%speers uninstall\n", "uninstall:", sudo)
 	if result.Disabled {
 		_, _ = fmt.Fprintf(a.stdout, "The relay service was not started: %s does not set relay.address.\n", result.ConfigPath)
-		_, _ = fmt.Fprintf(a.stdout, "Set relay.address there to the host:port Brokers use to reach this relay, then run %speers service start --relay.\n", sudo)
+		_, _ = fmt.Fprintf(a.stdout, "Set relay.address there to the host:port Brokers use to reach this relay, then run %speers-relay start.\n", sudo)
 	}
 }
 
@@ -305,7 +305,7 @@ func (a *app) printServiceDegraded(level service.Level) {
 	if level == service.LevelSystem {
 		sudo = "sudo "
 	}
-	_, _ = fmt.Fprintf(a.stderr, "The Broker is running degraded; run %speers service status to see why and how to fix it.\n", sudo)
+	_, _ = fmt.Fprintf(a.stderr, "The Broker is running degraded; run %speers-broker status to see why and how to fix it.\n", sudo)
 }
 
 func (a *app) printServiceRemoval(result service.Result, opts service.Options) {

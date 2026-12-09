@@ -266,7 +266,7 @@ func pairingKeyErrorText(err error) string {
 
 // RunPeerList connects to the selected Broker and writes every other Broker it
 // knows as a table, or with asJSON as one JSON document. When the Broker runs
-// diagnostics only it writes nothing and returns the error naming peers service
+// diagnostics only it writes nothing and returns the error naming peers-broker
 // status.
 func RunPeerList(ctx context.Context, sel Selector, w io.Writer, asJSON bool) error {
 	client, _, closeConn, err := dial(ctx, sel)
@@ -278,7 +278,7 @@ func RunPeerList(ctx context.Context, sel Selector, w io.Writer, asJSON bool) er
 	resp, err := listBrokers(ctx, client)
 	if err != nil {
 		if errorCode(err) == localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED {
-			return errors.New("the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix")
+			return errors.New("the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers-broker status for the reason and the fix")
 		}
 		return describedError(err)
 	}
