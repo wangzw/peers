@@ -121,9 +121,9 @@ func user015HostA(t *testing.T) {
 		return true, ""
 	})
 
-	install := runWithEnv(t, "peer", userEnv, "peers", "service", "install")
+	install := runWithEnv(t, "peer", userEnv, releaseBroker, "install")
 	if install.ExitCode != 0 {
-		t.Fatalf("peers service install as peer: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker install as peer: exit %d\nstdout: %s\nstderr: %s",
 			install.ExitCode, strings.TrimSpace(install.Stdout), strings.TrimSpace(install.Stderr))
 	}
 	assertUserUnitEnabled(t, userEnv)
@@ -261,7 +261,7 @@ func solePeerBroker(t *testing.T, peerUID uint32) int {
 
 func peerBrokers(peerUID uint32) []syscontainer.ProcInfo {
 	var peer []syscontainer.ProcInfo
-	for _, proc := range syscontainer.Pids("peers", "service", "run") {
+	for _, proc := range syscontainer.Pids(brokerProgram, "run") {
 		if proc.UID == peerUID {
 			peer = append(peer, proc)
 		}
@@ -413,6 +413,20 @@ func mustRun(t *testing.T, account string, env []string, name string, args ...st
 	if res.ExitCode != 0 {
 		t.Fatalf("%s %s as %s: exit %d\nstdout: %s\nstderr: %s",
 			name, strings.Join(args, " "), account, res.ExitCode,
+			strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+	return res
+}
+
+// mustRunProgram is mustRun for a program-name command tree: exe runs with
+// argv[0] set to prog, so it needs no link beside it.
+func mustRunProgram(t *testing.T, account string, env []string, exe, prog string, args ...string) syscontainer.Result {
+	t.Helper()
+
+	res := runProgramAs(t, account, env, exe, prog, args...)
+	if res.ExitCode != 0 {
+		t.Fatalf("%s %s as %s: exit %d\nstdout: %s\nstderr: %s",
+			prog, strings.Join(args, " "), account, res.ExitCode,
 			strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	return res

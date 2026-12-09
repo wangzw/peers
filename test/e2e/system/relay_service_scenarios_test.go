@@ -27,34 +27,34 @@ import (
 	"github.com/wangzw/peers/test/e2e/syscontainer"
 )
 
-// relayScenarioStatus runs peers service status --relay as account.
+// relayScenarioStatus runs peers-relay status as account.
 func relayScenarioStatus(t *testing.T, account string, env []string) syscontainer.Result {
 	t.Helper()
-	return runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "status", "--relay")
+	return runWithEnv(t, account, env, releaseRelay, "status")
 }
 
-// relayScenarioStatusJSON runs peers service status --relay --json as account.
+// relayScenarioStatusJSON runs peers-relay status --json as account.
 func relayScenarioStatusJSON(t *testing.T, account string, env []string) syscontainer.Result {
 	t.Helper()
-	return runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "status", "--relay", "--json")
+	return runWithEnv(t, account, env, releaseRelay, "status", "--json")
 }
 
-// relayJSONDocument decodes one --json document of status --relay and checks
+// relayJSONDocument decodes one --json document of peers-relay status and checks
 // its exit code, its empty standard error and its one-line format.
 func relayJSONDocument(t *testing.T, res syscontainer.Result, wantCode int) map[string]json.RawMessage {
 	t.Helper()
 	if res.ExitCode != wantCode {
-		t.Fatalf("status --relay --json exited %d, want %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay status --json exited %d, want %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, wantCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	if res.Stderr != "" {
-		t.Fatalf("status --relay --json wrote to standard error: %q", res.Stderr)
+		t.Fatalf("peers-relay status --json wrote to standard error: %q", res.Stderr)
 	}
 	if !strings.HasSuffix(res.Stdout, "\n") || strings.Count(res.Stdout, "\n") != 1 {
-		t.Fatalf("status --relay --json did not write exactly one line:\n%q", res.Stdout)
+		t.Fatalf("peers-relay status --json did not write exactly one line:\n%q", res.Stdout)
 	}
 	if !strings.HasPrefix(res.Stdout, `{"format":1,`) {
-		t.Fatalf("status --relay --json does not begin with format 1:\n%s", res.Stdout)
+		t.Fatalf("peers-relay status --json does not begin with format 1:\n%s", res.Stdout)
 	}
 	var doc map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
@@ -474,7 +474,7 @@ func relayUsageMismatch(i int, got relayUsageDoc, want relay.UserUsage) string {
 	return ""
 }
 
-// TestREQBrokerConfig144_StatusRelayJSON checks the relay form of peers service
+// TestREQBrokerConfig144_StatusRelayJSON checks the relay form of peers-relay
 // status --json while it runs, starts, has a record that cannot be read, stops
 // and is removed; holding is checked by TestREQRelay060_HoldingInServiceStatus.
 func TestREQBrokerConfig144_StatusRelayJSON(t *testing.T) {
@@ -493,9 +493,9 @@ func TestREQBrokerConfig144_StatusRelayJSON(t *testing.T) {
 	})
 	// No update check, so available_version stays unset in this run.
 	setConfigValues(t, account, relayFilesFor(t, account).Config, map[string]any{"update.check": false})
-	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+	installed := runWithEnv(t, account, env, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	waitRelayRunning(t, account, version)
@@ -622,7 +622,7 @@ func TestREQBrokerConfig144_StatusRelayJSON(t *testing.T) {
 			fmt.Sprintf("record pid %d, main pid %d, version %q", record.PID, pid, record.Version)
 	})
 
-	mustRun(t, account, env, syscontainer.PeersBinary(), "service", "stop", "--relay")
+	mustRun(t, account, env, releaseRelay, "stop")
 	stopped := relayScenarioStatusJSON(t, account, env)
 	doc = relayJSONDocument(t, stopped, 1)
 	if got := relayJSONString(t, doc, "state"); got != "not_running" {
@@ -636,7 +636,7 @@ func TestREQBrokerConfig144_StatusRelayJSON(t *testing.T) {
 		t.Errorf("a stopped document carries a record member")
 	}
 
-	mustRun(t, account, env, syscontainer.PeersBinary(), "service", "remove", "--relay")
+	mustRun(t, account, env, releaseRelay, "remove")
 	removed := relayScenarioStatusJSON(t, account, env)
 	doc = relayJSONDocument(t, removed, 1)
 	if got := relayJSONString(t, doc, "state"); got != "not_installed" {
@@ -699,8 +699,8 @@ func waitRelayWarnings(t *testing.T, account string, markers ...string) {
 }
 
 // TestREQRelay060_HoldingInServiceStatus checks that a user-level relay service
-// whose configuration does not set relay.address holds: peers service status
-// --relay exits 1 and the warning names relay.address, the key a version 2 rule
+// whose configuration does not set relay.address holds: peers-relay status
+// exits 1 and the warning names relay.address, the key a version 2 rule
 // refuses beside it, and the install command. The other clauses of REQ-relay-060
 // run in relayreg (TestREQRelay060_StartFailures).
 func TestREQRelay060_HoldingInServiceStatus(t *testing.T) {
@@ -716,22 +716,22 @@ func TestREQRelay060_HoldingInServiceStatus(t *testing.T) {
 	// No relay.address is set, so install registers the relay disabled. A key a
 	// version 2 rule refuses, set beside the unset address, must not stop the
 	// holding relay once it is started, and must be named in the warning.
-	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+	installed := runWithEnv(t, account, env, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	setConfigValues(t, account, relayFilesFor(t, account).Config, map[string]any{"relay.max_connections": 100})
-	mustRun(t, account, env, syscontainer.PeersBinary(), "service", "start", "--relay")
+	mustRun(t, account, env, releaseRelay, "start")
 	waitRelayRunning(t, account, version)
-	waitRelayWarnings(t, account, "relay.address", "relay.max_connections", "relay.max_unauthenticated", "peers service install --relay")
+	waitRelayWarnings(t, account, "relay.address", "relay.max_connections", "relay.max_unauthenticated", "peers-relay install")
 
 	status := relayScenarioStatus(t, account, env)
 	if status.ExitCode != 1 {
-		t.Fatalf("peers service status --relay while holding: exit %d, want 1\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay status while holding: exit %d, want 1\nstdout: %s\nstderr: %s",
 			status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 	}
-	for _, want := range []string{"relay.address", "relay.max_connections", "relay.max_unauthenticated", "peers service install --relay"} {
+	for _, want := range []string{"relay.address", "relay.max_connections", "relay.max_unauthenticated", "peers-relay install"} {
 		if !strings.Contains(status.Stdout, want) {
 			t.Errorf("holding status does not name %q:\n%s", want, status.Stdout)
 		}
@@ -795,8 +795,8 @@ func TestREQRelay060_HoldingInServiceStatus(t *testing.T) {
 	}
 }
 
-// TestREQRelay079_WarningInServiceStatus checks that peers service status
-// --relay shows the relay.listen warning raised when relay.tls is off and the
+// TestREQRelay079_WarningInServiceStatus checks that peers-relay status
+// shows the relay.listen warning raised when relay.tls is off and the
 // relay listens on a non-loopback address. The relay-level part of
 // REQ-relay-079 runs in relayreg.
 func TestREQRelay079_WarningInServiceStatus(t *testing.T) {
@@ -814,9 +814,9 @@ func TestREQRelay079_WarningInServiceStatus(t *testing.T) {
 		"relay.tls":     "off",
 		"relay.listen":  "0.0.0.0:17444",
 	})
-	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+	installed := runWithEnv(t, account, env, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	waitRelayRunning(t, account, version)
@@ -824,7 +824,7 @@ func TestREQRelay079_WarningInServiceStatus(t *testing.T) {
 
 	status := relayScenarioStatus(t, account, env)
 	if status.ExitCode != 0 {
-		t.Fatalf("peers service status --relay: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay status: exit %d\nstdout: %s\nstderr: %s",
 			status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 	}
 	if !strings.Contains(status.Stdout, "relay.tls is off and relay.listen 0.0.0.0:17444 is not a loopback address") {
@@ -834,7 +834,7 @@ func TestREQRelay079_WarningInServiceStatus(t *testing.T) {
 
 // TestREQRelay104_RemovedKeysInServiceStatus checks that a relay serving with
 // the two removed certificate keys in its configuration warns about each, and
-// that peers service status --relay shows it. The relay-level start refusal of
+// that peers-relay status shows it. The relay-level start refusal of
 // REQ-relay-104 runs in relayreg.
 func TestREQRelay104_RemovedKeysInServiceStatus(t *testing.T) {
 	if !syscontainer.InContainer() {
@@ -851,9 +851,9 @@ func TestREQRelay104_RemovedKeysInServiceStatus(t *testing.T) {
 		"relay.tls_cert_file": "/nonexistent/relay.crt",
 		"relay.tls_key_file":  "/nonexistent/relay.key",
 	})
-	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+	installed := runWithEnv(t, account, env, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	waitRelayRunning(t, account, version)
@@ -861,7 +861,7 @@ func TestREQRelay104_RemovedKeysInServiceStatus(t *testing.T) {
 
 	status := relayScenarioStatus(t, account, env)
 	if status.ExitCode != 0 {
-		t.Fatalf("peers service status --relay: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay status: exit %d\nstdout: %s\nstderr: %s",
 			status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 	}
 	for _, key := range []string{"relay.tls_cert_file", "relay.tls_key_file"} {
@@ -946,8 +946,8 @@ func relayPageMemorySelfSigned(t *testing.T) int64 {
 	return figure
 }
 
-// relayStatusMemoryBytes parses the memory per relayed connection from peers
-// service status --relay output.
+// relayStatusMemoryBytes parses the memory per relayed connection from
+// peers-relay status output.
 func relayStatusMemoryBytes(t *testing.T, output string) int64 {
 	t.Helper()
 
@@ -969,7 +969,7 @@ func relayStatusMemoryBytes(t *testing.T, output string) int64 {
 // figure the Run a relay pages state, so the container compares against it.
 const relayStatusMemoryEnv = "PEERS_E2E_RELAY_MEMORY_PER_CONN"
 
-// TestREQRelay095_MemoryInServiceStatus checks that peers service status --relay
+// TestREQRelay095_MemoryInServiceStatus checks that peers-relay status
 // shows the status record's memory per relayed connection and that the figure is
 // the one the Run a relay pages state in English and in Chinese for the mode.
 // The transfer through one relayed connection and the two forwarding buffers
@@ -994,9 +994,9 @@ func TestREQRelay095_MemoryInServiceStatus(t *testing.T) {
 	version := relayInstallVersion(t, account, env)
 
 	configureRelayV2(t, account, "127.0.0.1:17444")
-	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+	installed := runWithEnv(t, account, env, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	waitRelayRunning(t, account, version)
@@ -1010,21 +1010,21 @@ func TestREQRelay095_MemoryInServiceStatus(t *testing.T) {
 	}
 	status := relayScenarioStatus(t, account, env)
 	if status.ExitCode != 0 {
-		t.Fatalf("peers service status --relay: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay status: exit %d\nstdout: %s\nstderr: %s",
 			status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 	}
 	shown := relayStatusMemoryBytes(t, status.Stdout)
 	if shown != perConn {
-		t.Errorf("peers service status --relay shows %d bytes per relayed connection, the status record holds %d", shown, perConn)
+		t.Errorf("peers-relay status shows %d bytes per relayed connection, the status record holds %d", shown, perConn)
 	}
 	if shown != pageBytes {
-		t.Errorf("peers service status --relay shows %d bytes per relayed connection, the Run a relay pages state %d", shown, pageBytes)
+		t.Errorf("peers-relay status shows %d bytes per relayed connection, the Run a relay pages state %d", shown, pageBytes)
 	}
 }
 
 // TestREQRelay089_UntrustedForwardingInServiceStatus checks that a forwarding
-// header from a peer outside relay.trusted_gateways makes peers service status
-// --relay state that the header was not trusted. The per-source counting runs
+// header from a peer outside relay.trusted_gateways makes peers-relay status
+// state that the header was not trusted. The per-source counting runs
 // in relayreg (TestREQRelay089_TrustedGatewaySource).
 func TestREQRelay089_UntrustedForwardingInServiceStatus(t *testing.T) {
 	if !syscontainer.InContainer() {
@@ -1041,9 +1041,9 @@ func TestREQRelay089_UntrustedForwardingInServiceStatus(t *testing.T) {
 		"relay.tls":     "off",
 		"relay.listen":  "127.0.0.1:17444",
 	})
-	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+	installed := runWithEnv(t, account, env, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	waitRelayRunning(t, account, version)
@@ -1065,7 +1065,7 @@ func TestREQRelay089_UntrustedForwardingInServiceStatus(t *testing.T) {
 	waitRelayWarnings(t, account, "outside relay.trusted_gateways")
 	status := relayScenarioStatus(t, account, env)
 	if status.ExitCode != 0 {
-		t.Fatalf("peers service status --relay: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay status: exit %d\nstdout: %s\nstderr: %s",
 			status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 	}
 	if !strings.Contains(status.Stdout, "outside relay.trusted_gateways") {
@@ -1125,16 +1125,16 @@ func startRelayUsagePair(t *testing.T) *relayUsageFixture {
 	env := relayInstallStartUserManager(t, account)
 	version := relayInstallVersion(t, account, env)
 	configureRelayV2(t, account, relayInstallDefaultAddress)
-	installed := runWithEnv(t, account, env, syscontainer.PeersBinary(), "service", "install", "--relay")
+	installed := runWithEnv(t, account, env, releaseRelay, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install as %s: exit %d\nstdout: %s\nstderr: %s",
 			account, installed.ExitCode, strings.TrimSpace(installed.Stdout), strings.TrimSpace(installed.Stderr))
 	}
 	waitRelayRunning(t, account, version)
 	// The relay reads the factor from its unit environment, which divides the
 	// per-minute tasks so the quiet window below spans two divided saves.
 	setRelayUnitEnv(t, account, "PEERS_TEST_RELAY_TIME_DIVISOR="+strconv.Itoa(relayUsageTimeDivisor))
-	mustRun(t, account, relayUserEnv(t, account), syscontainer.PeersBinary(), "service", "restart", "--relay")
+	mustRunProgram(t, account, relayUserEnv(t, account), syscontainer.PeersBinary(), relayProgram, "restart")
 	waitRelayRunning(t, account, version)
 	targetKey := issueRelayKey(t, account, relayUsageTarget)
 	senderKey := issueRelayKey(t, account, relayUsageSender)
@@ -1312,7 +1312,7 @@ func (f *relayUsageFixture) waitRelayedConnection(t *testing.T) {
 func (f *relayUsageFixture) stopRelay(t *testing.T) {
 	t.Helper()
 
-	mustRun(t, f.account, f.env, syscontainer.PeersBinary(), "service", "stop", "--relay")
+	mustRun(t, f.account, f.env, releaseRelay, "stop")
 	harness.Eventually(t, relayReadyBound, "the relay service to stop", func() (bool, string) {
 		if _, running := relayMainPID(t, f.account); running {
 			return false, "the service manager still reports a running relay"
@@ -1326,29 +1326,29 @@ func (f *relayUsageFixture) stopRelay(t *testing.T) {
 func (f *relayUsageFixture) startRelay(t *testing.T) {
 	t.Helper()
 
-	mustRun(t, f.account, f.env, syscontainer.PeersBinary(), "service", "start", "--relay")
+	mustRun(t, f.account, f.env, releaseRelay, "start")
 	waitRelayRunning(t, f.account, f.version)
 }
 
-// serviceStatus runs peers service status --relay for the relay's account.
+// serviceStatus runs peers-relay status for the relay's account.
 func (f *relayUsageFixture) serviceStatus(t *testing.T) string {
 	t.Helper()
 
 	res := relayScenarioStatus(t, f.account, f.env)
 	if res.ExitCode != 0 {
-		t.Fatalf("peers service status --relay: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay status: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	return res.Stdout
 }
 
-// userList runs peers relay user list for the relay's account.
+// userList runs peers-relay user list for the relay's account.
 func (f *relayUsageFixture) userList(t *testing.T) string {
 	t.Helper()
 
-	res := runWithEnv(t, f.account, f.env, syscontainer.PeersBinary(), "relay", "user", "list")
+	res := runWithEnv(t, f.account, f.env, releaseRelay, "user", "list")
 	if res.ExitCode != 0 {
-		t.Fatalf("peers relay user list: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay user list: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 	}
 	return res.Stdout
@@ -1406,8 +1406,8 @@ func relayRowBytes(t *testing.T, fields []string, at int, what string) int64 {
 	return int64(value * factor)
 }
 
-// TestREQRelay097_UsageInServiceStatus checks that peers service status --relay
-// and peers relay user list show the bytes the sender's Broker sent through the
+// TestREQRelay097_UsageInServiceStatus checks that peers-relay status
+// and peers-relay user list show the bytes the sender's Broker sent through the
 // relay and its current relayed connection, and zeros for a relay user without
 // traffic. Each table's columns differ, so the cells are read by position: the
 // status Usage table is USER, REGISTRATIONS, CONNECTIONS, SENT, QUOTA, and the
@@ -1520,8 +1520,8 @@ func TestREQRelay098_UsageSurvivesRestart(t *testing.T) {
 	}
 	// The unit restarts after the SIGKILL; start it explicitly as the
 	// requirement states, then wait for the new process.
-	if res := runWithEnv(t, f.account, f.env, syscontainer.PeersBinary(), "service", "start", "--relay"); res.ExitCode != 0 {
-		t.Logf("service start --relay after the SIGKILL exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+	if res := runWithEnv(t, f.account, f.env, releaseRelay, "start"); res.ExitCode != 0 {
+		t.Logf("peers-relay start after the SIGKILL exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	waitRelayRunning(t, f.account, f.version)
 	// Wait only for the relay to describe the sender again, not for the bytes

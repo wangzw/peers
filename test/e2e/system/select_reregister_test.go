@@ -104,7 +104,7 @@ func srWaitRegistered(t *testing.T, s *syscontainer.Session, what string) {
 
 func srMustStatus(t *testing.T, account string) string {
 	t.Helper()
-	res := syscontainer.RunAs(t, account, nil, "service", "status")
+	res := syscontainer.RunAsProgram(t, account, nil, brokerProgram, "status")
 	if res.ExitCode != 0 {
 		t.Fatalf("status as %s exited %d: %s", account, res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
@@ -199,7 +199,7 @@ func srBrokerProcs(t *testing.T, account string) []syscontainer.ProcInfo {
 	t.Helper()
 	uid := syscontainer.AccountUID(t, account)
 	var out []syscontainer.ProcInfo
-	for _, proc := range syscontainer.Pids("peers", "service", "run") {
+	for _, proc := range syscontainer.Pids(brokerProgram, "run") {
 		if proc.UID == uid {
 			out = append(out, proc)
 		}
@@ -257,7 +257,7 @@ func TestSrSelectMCPPIDs(t *testing.T) {
 		{PID: 101, PPID: launcher, UID: uid, Args: []string{exe, "mcp", "--agent-type", "claude-code"}},
 		{PID: 102, PPID: 101, UID: uid, Args: []string{exe, "mcp", "--agent-type", "claude-code"}},
 		{PID: 103, PPID: launcher, UID: uid + 1, Args: []string{exe, "mcp", "--agent-type", "claude-code"}},
-		{PID: 104, PPID: launcher, UID: uid, Args: []string{exe, "service", "run"}},
+		{PID: 104, PPID: launcher, UID: uid, Args: []string{exe, "run"}},
 		{PID: 105, PPID: launcher, UID: uid, Args: []string{"/tmp/peers", "mcp", "--agent-type", "claude-code"}},
 		{PID: 106, PPID: launcher, UID: uid, Args: []string{exe, "mcp", "--agent-type", "claude-code", "--verbose"}},
 		{PID: 107, PPID: launcher, UID: uid, Args: []string{"sh", "-c", "peers mcp --agent-type claude-code"}},
@@ -443,7 +443,7 @@ func TestReregisterUserBrokerReq037(t *testing.T) {
 		if !isError {
 			return false, "list_agents succeeded without a Broker"
 		}
-		for _, want := range []string{"no Broker is available", "peers service install", "peers service run"} {
+		for _, want := range []string{"no Broker is available", "peers-broker install", "peers-broker run"} {
 			if !strings.Contains(text, want) {
 				return false, text
 			}

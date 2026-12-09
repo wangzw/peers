@@ -246,8 +246,8 @@ func issueRelayKey(t *testing.T, account, name string) string {
 	t.Helper()
 
 	env := relayUserEnv(t, account)
-	exe := syscontainer.PeersBinary()
-	list := mustRun(t, account, env, exe, "relay", "user", "list")
+	exe := releaseRelay
+	list := mustRun(t, account, env, exe, "user", "list")
 	exists := false
 	for _, line := range strings.Split(list.Stdout, "\n") {
 		fields := strings.Fields(line)
@@ -257,7 +257,7 @@ func issueRelayKey(t *testing.T, account, name string) string {
 		}
 	}
 	if !exists {
-		mustRun(t, account, env, exe, "relay", "user", "add", name)
+		mustRun(t, account, env, exe, "user", "add", name)
 	}
 
 	before := 0
@@ -267,7 +267,7 @@ func issueRelayKey(t *testing.T, account, name string) string {
 		live = status.PID > 0 && procsig.Alive(status.PID)
 	}
 
-	issued := mustRun(t, account, env, exe, "relay", "key", "issue", name)
+	issued := mustRun(t, account, env, exe, "key", "issue", name)
 	key := ""
 	for _, line := range strings.Split(issued.Stdout, "\n") {
 		if candidate := strings.TrimSpace(line); strings.HasPrefix(candidate, "prk_") {
@@ -276,7 +276,7 @@ func issueRelayKey(t *testing.T, account, name string) string {
 		}
 	}
 	if key == "" {
-		t.Fatalf("peers relay key issue printed no key:\n%s%s", issued.Stdout, issued.Stderr)
+		t.Fatalf("peers-relay key issue printed no key:\n%s%s", issued.Stdout, issued.Stderr)
 	}
 
 	// A running relay adopts the users and keys file after a quiet period, and
@@ -341,16 +341,16 @@ func setBrokerRelayEntries(t *testing.T, account string, entries ...relayEntry) 
 	setConfigValues(t, account, brokerRelaysFile(t, account), keys)
 }
 
-// waitRelayState polls peers service status as account until the Relays row of
+// waitRelayState polls peers-broker status as account until the Relays row of
 // name has the state and a DETAIL containing detail; an empty detail matches
 // any.
 func waitRelayState(t *testing.T, account, name, state, detail string) {
 	t.Helper()
 
-	exe := syscontainer.PeersBinary()
+	exe := releaseBroker
 	env := relayUserEnv(t, account)
 	harness.Eventually(t, relayStateBound, "the Relays row of "+name+" to read "+state, func() (bool, string) {
-		res := runWithEnv(t, account, env, exe, "service", "status")
+		res := runWithEnv(t, account, env, exe, "status")
 		for _, line := range strings.Split(res.Stdout, "\n") {
 			fields := strings.Fields(line)
 			if len(fields) == 0 || fields[0] != name {
@@ -368,8 +368,8 @@ func waitRelayState(t *testing.T, account, name, state, detail string) {
 // environment entry in both relay systemd templates, which the post-update step
 // carries into the rewritten units.
 func relayDefinitionMarkerEdit() postUpdateSourceEdit {
-	const original = "[Service]\nType=simple\nExecStart=%s service run --relay\nRestart=always\nRestartSec=5\nUMask=0077\nLimitNOFILE=65536\n\n[Install]\nWantedBy=default.target\n`\n\nconst relaySystemdSystemTemplate = `[Unit]\nDescription=peers system relay\nDocumentation=https://github.com/wangzw/peers\nWants=network-online.target\nAfter=network-online.target\n\n[Service]\nType=simple\nUser=%s\nGroup=%s\nExecStart=%s service run --relay"
-	const withMarker = "[Service]\nEnvironment=\"" + relayNextUnitEnv + "\"\nType=simple\nExecStart=%s service run --relay\nRestart=always\nRestartSec=5\nUMask=0077\nLimitNOFILE=65536\n\n[Install]\nWantedBy=default.target\n`\n\nconst relaySystemdSystemTemplate = `[Unit]\nDescription=peers system relay\nDocumentation=https://github.com/wangzw/peers\nWants=network-online.target\nAfter=network-online.target\n\n[Service]\nEnvironment=\"" + relayNextUnitEnv + "\"\nType=simple\nUser=%s\nGroup=%s\nExecStart=%s service run --relay"
+	const original = "[Service]\nType=simple\nExecStart=%s run\nRestart=always\nRestartSec=5\nUMask=0077\nLimitNOFILE=65536\n\n[Install]\nWantedBy=default.target\n`\n\nconst relaySystemdSystemTemplate = `[Unit]\nDescription=peers system relay\nDocumentation=https://github.com/wangzw/peers\nWants=network-online.target\nAfter=network-online.target\n\n[Service]\nType=simple\nUser=%s\nGroup=%s\nExecStart=%s run"
+	const withMarker = "[Service]\nEnvironment=\"" + relayNextUnitEnv + "\"\nType=simple\nExecStart=%s run\nRestart=always\nRestartSec=5\nUMask=0077\nLimitNOFILE=65536\n\n[Install]\nWantedBy=default.target\n`\n\nconst relaySystemdSystemTemplate = `[Unit]\nDescription=peers system relay\nDocumentation=https://github.com/wangzw/peers\nWants=network-online.target\nAfter=network-online.target\n\n[Service]\nEnvironment=\"" + relayNextUnitEnv + "\"\nType=simple\nUser=%s\nGroup=%s\nExecStart=%s run"
 	return postUpdateSourceEdit{
 		path:        "internal/service/units.go",
 		original:    original,

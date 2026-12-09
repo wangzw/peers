@@ -39,7 +39,7 @@ func TestRelayServiceControl(t *testing.T) {
 	}
 
 	writeSystemListenConfig(t, relayControlSystemListen)
-	mustRun(t, "root", nil, releaseBinary, "service", "install")
+	mustRun(t, "root", nil, releaseBroker, "install")
 	waitForSocket(t, systemSocket)
 	relayControlInstallRelay(t, "root", "", releaseBinary)
 	version := relayControlPeersVersion(t, releaseBinary)
@@ -64,7 +64,7 @@ func TestRelayServiceControl(t *testing.T) {
 		}
 		res := relayControlRelayStatus(t, "root")
 		if res.ExitCode != 0 {
-			t.Fatalf("peers service status --relay: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-relay status: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
 		for _, want := range []string{
@@ -77,7 +77,7 @@ func TestRelayServiceControl(t *testing.T) {
 			}
 		}
 
-		stopped := runWithEnv(t, "root", nil, releaseBinary, "service", "stop", "--relay")
+		stopped := runWithEnv(t, "root", nil, releaseRelay, "stop")
 		relayControlRequireLine(t, stopped, "The system-level relay service has stopped.\n")
 		relayControlRequireRelayStoppedNow(t, "root")
 		res = relayControlRelayStatus(t, "root")
@@ -85,11 +85,11 @@ func TestRelayServiceControl(t *testing.T) {
 			t.Errorf("status after the stop: exit %d, want 1\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		if want := "not running; start it with sudo peers service start --relay"; !strings.Contains(res.Stdout, want) {
+		if want := "not running; start it with sudo peers-relay start"; !strings.Contains(res.Stdout, want) {
 			t.Errorf("status stdout = %q, want it to contain %q", strings.TrimSpace(res.Stdout), want)
 		}
 
-		started := runWithEnv(t, "root", nil, releaseBinary, "service", "start", "--relay")
+		started := runWithEnv(t, "root", nil, releaseRelay, "start")
 		relayControlRequireLine(t, started, "The system-level relay service has started.\n")
 		relayControlRequireRelayRunningNow(t, "root", 0)
 		requireBrokerUnchanged(t)
@@ -102,7 +102,7 @@ func TestRelayServiceControl(t *testing.T) {
 			t.Fatalf("the relay service is not running at the start of the sequence")
 		}
 
-		stopped := runWithEnv(t, "root", nil, releaseBinary, "service", "stop", "--relay")
+		stopped := runWithEnv(t, "root", nil, releaseRelay, "stop")
 		relayControlRequireLine(t, stopped, "The system-level relay service has stopped.\n")
 		relayControlRequireRelayStoppedNow(t, "root")
 		requireBrokerUnchanged(t)
@@ -110,12 +110,12 @@ func TestRelayServiceControl(t *testing.T) {
 			t.Errorf("stopping the relay changed its unit:\n%s", got)
 		}
 
-		started := runWithEnv(t, "root", nil, releaseBinary, "service", "start", "--relay")
+		started := runWithEnv(t, "root", nil, releaseRelay, "start")
 		relayControlRequireLine(t, started, "The system-level relay service has started.\n")
 		startedPID := relayControlRequireRelayRunningNow(t, "root", 0)
 		requireBrokerUnchanged(t)
 
-		restarted := runWithEnv(t, "root", nil, releaseBinary, "service", "restart", "--relay")
+		restarted := runWithEnv(t, "root", nil, releaseRelay, "restart")
 		relayControlRequireLine(t, restarted, "The system-level relay service has restarted.\n")
 		newPID := relayControlRequireRelayRunningNow(t, "root", startedPID)
 		requireBrokerUnchanged(t)
@@ -135,7 +135,7 @@ func TestRelayServiceControl(t *testing.T) {
 			t.Errorf("restarting the relay changed its unit:\n%s", got)
 		}
 
-		removed := runWithEnv(t, "root", nil, releaseBinary, "service", "remove", "--relay")
+		removed := runWithEnv(t, "root", nil, releaseRelay, "remove")
 		relayControlRequireLine(t, removed, "Removed the system-level relay service (peers-relay.service).\n")
 		relayControlWaitUnitGone(t, "root", relayUnitName)
 		if pid, running := relayMainPID(t, "root"); running || pid != 0 {
@@ -169,12 +169,12 @@ func TestRelayServiceControl(t *testing.T) {
 			name string
 			args []string
 		}{
-			{"stop", []string{"service", "stop"}},
-			{"start", []string{"service", "start"}},
-			{"restart", []string{"service", "restart"}},
-			{"remove", []string{"service", "remove"}},
+			{"stop", []string{"stop"}},
+			{"start", []string{"start"}},
+			{"restart", []string{"restart"}},
+			{"remove", []string{"remove"}},
 		} {
-			res := runWithEnv(t, "root", nil, releaseBinary, step.args...)
+			res := runWithEnv(t, "root", nil, releaseBroker, step.args...)
 			if res.ExitCode != 0 {
 				t.Fatalf("service %s of the Broker: exit %d\nstdout: %s\nstderr: %s",
 					step.name, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -207,9 +207,9 @@ func TestRelayServiceAlone(t *testing.T) {
 	waitRelayState(t, relayControlUserAccount, "alone", "registered", "")
 
 	t.Run("REQ-broker-config-082", func(t *testing.T) {
-		res := runWithEnv(t, "root", nil, releaseBinary, "service", "status")
+		res := runWithEnv(t, "root", nil, releaseBroker, "status")
 		if res.ExitCode != 1 {
-			t.Fatalf("peers service status with only the relay service: exit %d, want 1\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-broker status with only the relay service: exit %d, want 1\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
 		want := "No Broker service is installed at the system level"
@@ -230,7 +230,7 @@ func TestRelayServiceBothLevels(t *testing.T) {
 	relayControlStartUserManager(t)
 
 	writeSystemListenConfig(t, relayControlSystemListen)
-	mustRun(t, "root", nil, releaseBinary, "service", "install")
+	mustRun(t, "root", nil, releaseBroker, "install")
 	waitForSocket(t, systemSocket)
 	relayControlInstallRelay(t, "root", "", releaseBinary)
 	version := relayControlPeersVersion(t, releaseBinary)
@@ -256,15 +256,15 @@ func TestRelayServiceBothLevels(t *testing.T) {
 	t.Run("REQ-broker-config-101", func(t *testing.T) {
 		for _, command := range []string{"start", "stop", "restart", "remove"} {
 			res := runWithEnv(t, relayControlUserAccount, relayUserEnv(t, relayControlUserAccount),
-				releaseBinary, "service", command, "--relay")
+				releaseRelay, command)
 			if res.ExitCode != 1 {
-				t.Errorf("service %s --relay as %s: exit %d, want 1\nstdout: %s\nstderr: %s",
+				t.Errorf("service %s as %s: exit %d, want 1\nstdout: %s\nstderr: %s",
 					command, relayControlUserAccount, res.ExitCode,
 					strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 				continue
 			}
 			want := "no relay service is installed at the user level, but one is installed at the system level; " +
-				"run it with sudo: sudo peers service " + command + " --relay"
+				"run it with sudo: sudo peers-relay " + command
 			if !strings.Contains(res.Stderr, want) {
 				t.Errorf("service %s --relay stderr = %q, want it to contain %q",
 					command, strings.TrimSpace(res.Stderr), want)
@@ -280,7 +280,7 @@ func TestRelayServiceBothLevels(t *testing.T) {
 	writeAccountFile(t, relayControlUserAccount, brokerConfigFile(t, relayControlUserAccount),
 		fmt.Sprintf("broker:\n  listen: %q\n", relayControlUserListen))
 	mustRun(t, relayControlUserAccount, relayUserEnv(t, relayControlUserAccount),
-		releaseBinary, "service", "install")
+		releaseBroker, "install")
 	waitForSocket(t, syscontainer.UserSocketPath(t, relayControlUserAccount))
 	relayControlInstallRelay(t, relayControlUserAccount, relayControlUserRelayListen, releaseBinary)
 	waitRelayRunning(t, relayControlUserAccount, version)
@@ -293,17 +293,17 @@ func TestRelayServiceBothLevels(t *testing.T) {
 
 		// The ordinary account's commands act on its user-level relay and leave
 		// the system-level relay alone.
-		stopped := runWithEnv(t, relayControlUserAccount, userEnv, releaseBinary, "service", "stop", "--relay")
+		stopped := runWithEnv(t, relayControlUserAccount, userEnv, releaseRelay, "stop")
 		relayControlRequireLine(t, stopped, "The user-level relay service has stopped.\n")
 		relayControlRequireRelayStoppedNow(t, relayControlUserAccount)
 		requireSystemRelayUnchanged(t)
 
-		started := runWithEnv(t, relayControlUserAccount, userEnv, releaseBinary, "service", "start", "--relay")
+		started := runWithEnv(t, relayControlUserAccount, userEnv, releaseRelay, "start")
 		relayControlRequireLine(t, started, "The user-level relay service has started.\n")
 		userStartedPID := relayControlRequireRelayRunningNow(t, relayControlUserAccount, 0)
 		requireSystemRelayUnchanged(t)
 
-		restarted := runWithEnv(t, relayControlUserAccount, userEnv, releaseBinary, "service", "restart", "--relay")
+		restarted := runWithEnv(t, relayControlUserAccount, userEnv, releaseRelay, "restart")
 		relayControlRequireLine(t, restarted, "The user-level relay service has restarted.\n")
 		relayControlRequireRelayRunningNow(t, relayControlUserAccount, userStartedPID)
 		requireSystemRelayUnchanged(t)
@@ -341,25 +341,25 @@ func TestRelayServiceBothLevels(t *testing.T) {
 			}
 		}
 		systemCommand := func(args ...string) syscontainer.Result {
-			return runWithEnv(t, "root", syscontainer.SudoEnv(t, relayControlUserAccount), releaseBinary, args...)
+			return runWithEnv(t, "root", syscontainer.SudoEnv(t, relayControlUserAccount), releaseRelay, args...)
 		}
 
-		systemStopped := systemCommand("service", "stop", "--relay")
+		systemStopped := systemCommand("stop")
 		relayControlRequireLine(t, systemStopped, "The system-level relay service has stopped.\n")
 		relayControlRequireRelayStoppedNow(t, "root")
 		requireUserRelayUnchanged(t)
 
-		systemStarted := systemCommand("service", "start", "--relay")
+		systemStarted := systemCommand("start")
 		relayControlRequireLine(t, systemStarted, "The system-level relay service has started.\n")
 		systemStartedPID := relayControlRequireRelayRunningNow(t, "root", 0)
 		requireUserRelayUnchanged(t)
 
-		systemRestarted := systemCommand("service", "restart", "--relay")
+		systemRestarted := systemCommand("restart")
 		relayControlRequireLine(t, systemRestarted, "The system-level relay service has restarted.\n")
 		relayControlRequireRelayRunningNow(t, "root", systemStartedPID)
 		requireUserRelayUnchanged(t)
 
-		systemStatus := systemCommand("service", "status", "--relay")
+		systemStatus := systemCommand("status")
 		if systemStatus.ExitCode != 0 {
 			t.Errorf("status as root through sudo: exit %d\nstdout: %s\nstderr: %s",
 				systemStatus.ExitCode, strings.TrimSpace(systemStatus.Stdout), strings.TrimSpace(systemStatus.Stderr))
@@ -373,12 +373,12 @@ func TestRelayServiceBothLevels(t *testing.T) {
 		// system-level relay while the user-level relay still runs, and must
 		// leave that relay's main process, unit and Broker unchanged; removing
 		// the user-level relay afterwards leaves the user Broker untouched.
-		systemRemoved := systemCommand("service", "remove", "--relay")
+		systemRemoved := systemCommand("remove")
 		relayControlRequireLine(t, systemRemoved, "Removed the system-level relay service (peers-relay.service).\n")
 		relayControlWaitUnitGone(t, "root", relayUnitName)
 		requireUserRelayUnchanged(t)
 
-		userRemoved := runWithEnv(t, relayControlUserAccount, userEnv, releaseBinary, "service", "remove", "--relay")
+		userRemoved := runWithEnv(t, relayControlUserAccount, userEnv, releaseRelay, "remove")
 		relayControlRequireLine(t, userRemoved, "Removed the user-level relay service (peers-relay.service).\n")
 		relayControlWaitUnitGone(t, relayControlUserAccount, relayUnitName)
 		relayControlRequireUnitGone(t, "root", relayUnitName)
@@ -415,7 +415,7 @@ func TestRelayServiceStatus(t *testing.T) {
 		TrustSelfSigned: true,
 	})
 	mustRun(t, relayControlUserAccount, relayUserEnv(t, relayControlUserAccount),
-		releaseBinary, "service", "install")
+		releaseBroker, "install")
 	waitForSocket(t, syscontainer.UserSocketPath(t, relayControlUserAccount))
 	waitRelayState(t, relayControlUserAccount, "office", "registered", "")
 
@@ -425,7 +425,7 @@ func TestRelayServiceStatus(t *testing.T) {
 	t.Run("REQ-broker-config-108", func(t *testing.T) {
 		user := relayControlRelayStatus(t, relayControlUserAccount)
 		if user.ExitCode != 0 {
-			t.Fatalf("status --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-relay status as %s: exit %d\nstdout: %s\nstderr: %s",
 				relayControlUserAccount, user.ExitCode, strings.TrimSpace(user.Stdout), strings.TrimSpace(user.Stderr))
 		}
 		if want := "Relay service, user level"; !strings.Contains(user.Stdout, want) {
@@ -433,7 +433,7 @@ func TestRelayServiceStatus(t *testing.T) {
 		}
 		system := relayControlRelayStatus(t, "root")
 		if system.ExitCode != 0 {
-			t.Fatalf("status --relay as root: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-relay status as root: exit %d\nstdout: %s\nstderr: %s",
 				system.ExitCode, strings.TrimSpace(system.Stdout), strings.TrimSpace(system.Stderr))
 		}
 		if want := "Relay service, system level"; !strings.Contains(system.Stdout, want) {
@@ -444,7 +444,7 @@ func TestRelayServiceStatus(t *testing.T) {
 	t.Run("REQ-broker-config-114", func(t *testing.T) {
 		broker := relayControlBrokerStatus(t, relayControlUserAccount)
 		if broker.ExitCode != 0 {
-			t.Fatalf("peers service status as %s: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-broker status as %s: exit %d\nstdout: %s\nstderr: %s",
 				relayControlUserAccount, broker.ExitCode, strings.TrimSpace(broker.Stdout), strings.TrimSpace(broker.Stderr))
 		}
 		for _, want := range []string{"Agents (", "relay-status-agent@", "Relays (", "office"} {
@@ -455,7 +455,7 @@ func TestRelayServiceStatus(t *testing.T) {
 
 		relay := relayControlRelayStatus(t, relayControlUserAccount)
 		if relay.ExitCode != 0 {
-			t.Fatalf("status --relay as %s: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-relay status as %s: exit %d\nstdout: %s\nstderr: %s",
 				relayControlUserAccount, relay.ExitCode, strings.TrimSpace(relay.Stdout), strings.TrimSpace(relay.Stderr))
 		}
 		for _, unwanted := range []string{"Agents (", "Relays (", "relay-status-agent", "office"} {
@@ -479,7 +479,7 @@ func TestRelayServiceStatus(t *testing.T) {
 			relayControlRelayStatus(t, relayControlUserAccount),
 		} {
 			if res.ExitCode != 0 {
-				t.Fatalf("peers service status: exit %d\nstdout: %s\nstderr: %s",
+				t.Fatalf("peers-broker or peers-relay status: exit %d\nstdout: %s\nstderr: %s",
 					res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 			}
 			relayControlRequireVersionLine(t, res, current)
@@ -513,7 +513,7 @@ func TestRelayServiceStatus(t *testing.T) {
 		})
 		res := relayControlRelayStatus(t, relayControlUserAccount)
 		if res.ExitCode != 0 {
-			t.Fatalf("status --relay with a newer release: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-relay status with a newer release: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
 		for _, want := range []string{updateNewVersion, updateOldVersion, updateLine} {
@@ -528,8 +528,8 @@ func TestRelayServiceStatus(t *testing.T) {
 		// so a check that has not run yet cannot pass for "no newer release".
 		fake.SetRelease(harness.NewRelease(t, updateOldVersion, "linux", runtime.GOARCH, staged))
 		fake.ResetRequests()
-		mustRun(t, relayControlUserAccount, relayUserEnv(t, relayControlUserAccount),
-			staged, "service", "restart", "--relay")
+		mustRunProgram(t, relayControlUserAccount, relayUserEnv(t, relayControlUserAccount),
+			staged, relayProgram, "restart")
 		waitRelayRunning(t, relayControlUserAccount, updateOldVersion)
 		var seen time.Time
 		harness.Eventually(t, updateCheckArrivalBound, "the relay's version check", func() (bool, string) {
@@ -577,9 +577,9 @@ func TestRelayServiceStatusUsersWatchFailed(t *testing.T) {
 	env := relayUserEnv(t, relayControlUserAccount)
 	writeRelayUnitEnv(t, relayControlUserAccount, "PEERS_TEST_RELAY_USERS_WATCH=fail")
 	mustRun(t, relayControlUserAccount, env, "systemctl", "--user", "daemon-reload")
-	mustRun(t, relayControlUserAccount, env, releaseBinary, "service", "restart", "--relay")
+	mustRun(t, relayControlUserAccount, env, releaseRelay, "restart")
 
-	harness.Eventually(t, relayReadyBound, "the failed users watch to show in peers service status --relay", func() (bool, string) {
+	harness.Eventually(t, relayReadyBound, "the failed users watch to show in peers-relay status", func() (bool, string) {
 		res := relayControlRelayStatus(t, relayControlUserAccount)
 		if res.ExitCode != 0 {
 			return false, fmt.Sprintf("exit %d: %s", res.ExitCode, res.Stderr)
@@ -642,7 +642,7 @@ func relayApartHostA(t *testing.T) {
 		TrustSelfSigned: true,
 	})
 	mustRun(t, relayControlUserAccount, relayUserEnv(t, relayControlUserAccount),
-		releaseBinary, "service", "install")
+		releaseBroker, "install")
 	waitForSocket(t, syscontainer.UserSocketPath(t, relayControlUserAccount))
 	waitRelayState(t, relayControlUserAccount, "home", "registered", "")
 
@@ -674,7 +674,7 @@ func relayApartHostA(t *testing.T) {
 			map[string]string{"broker.alias": "relay-apart"})
 		harness.Eventually(t, relayStateBound, "the Broker to adopt the new alias", func() (bool, string) {
 			res := runWithEnv(t, relayControlUserAccount, relayUserEnv(t, relayControlUserAccount),
-				releaseBinary, "config", "get", "broker.alias")
+				releaseBroker, "config", "get", "broker.alias")
 			return strings.Contains(res.Stdout, "relay-apart"), res.Stdout
 		})
 
@@ -754,7 +754,10 @@ func relayControlInstallRelay(t *testing.T, account, listen, exe string) string 
 		items["relay.listen"] = listen
 	}
 	setRelayConfig(t, account, items)
-	mustRun(t, account, relayUserEnv(t, account), exe, "service", "install", "--relay")
+	if res := runProgramAs(t, account, relayUserEnv(t, account), exe, relayProgram, "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-relay install as %s: exit %d\nstdout: %s\nstderr: %s",
+			account, res.ExitCode, res.Stdout, res.Stderr)
+	}
 	return ""
 }
 
@@ -776,25 +779,25 @@ func relayControlRequireVersionLine(t *testing.T, res syscontainer.Result, versi
 	t.Errorf("the status output has no version line:\n%s", res.Stdout)
 }
 
-// relayControlRelayStatus runs peers service status --relay as account.
+// relayControlRelayStatus runs peers-relay status as account.
 func relayControlRelayStatus(t *testing.T, account string) syscontainer.Result {
 	t.Helper()
 
-	return runWithEnv(t, account, relayUserEnv(t, account), releaseBinary, "service", "status", "--relay")
+	return runWithEnv(t, account, relayUserEnv(t, account), releaseRelay, "status")
 }
 
-// relayControlBrokerStatus runs peers service status as account.
+// relayControlBrokerStatus runs peers-broker status as account.
 func relayControlBrokerStatus(t *testing.T, account string) syscontainer.Result {
 	t.Helper()
 
-	return runWithEnv(t, account, relayUserEnv(t, account), releaseBinary, "service", "status")
+	return runWithEnv(t, account, relayUserEnv(t, account), releaseBroker, "status")
 }
 
-// relayControlConfigList runs peers config list as account.
+// relayControlConfigList runs peers-broker config list as account.
 func relayControlConfigList(t *testing.T, account string) string {
 	t.Helper()
 
-	return mustRun(t, account, relayUserEnv(t, account), releaseBinary, "config", "list").Stdout
+	return mustRun(t, account, relayUserEnv(t, account), releaseBroker, "config", "list").Stdout
 }
 
 // relayControlBrokerUnitPath returns the systemd unit path of account's level.
@@ -940,26 +943,40 @@ func relayControlPrepareVersionCheck(t *testing.T) (string, *harness.FakeGitHub)
 	t.Helper()
 
 	userEnv := relayUserEnv(t, relayControlUserAccount)
-	mustRun(t, relayControlUserAccount, userEnv, releaseBinary, "service", "remove", "--relay")
-	mustRun(t, relayControlUserAccount, userEnv, releaseBinary, "service", "remove")
-	mustRun(t, "root", nil, releaseBinary, "service", "remove", "--relay")
+	mustRun(t, relayControlUserAccount, userEnv, releaseRelay, "remove")
+	mustRun(t, relayControlUserAccount, userEnv, releaseBroker, "remove")
+	mustRun(t, "root", nil, releaseRelay, "remove")
 	harness.Eventually(t, relayReadyBound, "the user Broker socket to disappear", func() (bool, string) {
 		_, err := os.Stat(syscontainer.UserSocketPath(t, relayControlUserAccount))
 		return err != nil, "the socket still exists"
 	})
 
-	staged := updateStagedOldBinary()
+	// The service install writes the program-name links beside the binary, so the
+	// staged release is copied to the account's writable directory; the artifact
+	// directory is mounted read-only.
+	staged := filepath.Join(accountHome(t, relayControlUserAccount), "bin", "peers")
+	uid, gid := accountIDs(t, relayControlUserAccount)
+	if err := os.MkdirAll(filepath.Dir(staged), 0o755); err != nil {
+		t.Fatalf("creating %s: %v", filepath.Dir(staged), err)
+	}
+	if err := os.Chown(filepath.Dir(staged), uid, gid); err != nil {
+		t.Fatalf("chown %s: %v", filepath.Dir(staged), err)
+	}
+	syscontainer.CopyReleaseArtifact(t, updateOldArtifact, staged, 0o755)
+	if err := os.Chown(staged, uid, gid); err != nil {
+		t.Fatalf("chown %s: %v", staged, err)
+	}
 	fake := harness.StartFakeGitHub(t, harness.NewRelease(t, updateOldVersion, "linux", runtime.GOARCH, staged))
 
-	mustRun(t, relayControlUserAccount, userEnv, staged, "service", "install")
+	mustRunProgram(t, relayControlUserAccount, userEnv, staged, brokerProgram, "install")
 	waitForSocket(t, syscontainer.UserSocketPath(t, relayControlUserAccount))
 
 	setRelayConfig(t, relayControlUserAccount, map[string]string{"update.check_interval": "1h"})
-	mustRun(t, relayControlUserAccount, userEnv, staged, "service", "install", "--relay")
+	mustRunProgram(t, relayControlUserAccount, userEnv, staged, relayProgram, "install")
 	setRelayUnitEnv(t, relayControlUserAccount,
 		"PEERS_TEST_UPDATE_API="+fake.URL(),
 		"PEERS_TEST_UPDATE_INITIAL_DELAY="+updateInitialCheckDelay.String())
-	mustRun(t, relayControlUserAccount, userEnv, staged, "service", "restart", "--relay")
+	mustRunProgram(t, relayControlUserAccount, userEnv, staged, relayProgram, "restart")
 	waitRelayRunning(t, relayControlUserAccount, updateOldVersion)
 	return staged, fake
 }
@@ -970,7 +987,7 @@ func relayControlRestartRelayForCheck(t *testing.T, account, exe, version string
 	t.Helper()
 
 	fake.ResetRequests()
-	mustRun(t, account, relayUserEnv(t, account), exe, "service", "restart", "--relay")
+	mustRunProgram(t, account, relayUserEnv(t, account), exe, relayProgram, "restart")
 	waitRelayRunning(t, account, version)
 	harness.Eventually(t, updateCheckArrivalBound, "the relay's version check", func() (bool, string) {
 		return fake.Requests() > 0, fmt.Sprintf("requests: %d", fake.Requests())

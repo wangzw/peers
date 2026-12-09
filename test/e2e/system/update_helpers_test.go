@@ -168,14 +168,14 @@ func updatePeerEnv(t *testing.T, account string) []string {
 func updateStatus(t *testing.T, exe string) syscontainer.Result {
 	t.Helper()
 	env := append(updatePeerEnv(t, "peer"), "PEERS_TEST_SOCKET="+syscontainer.UserSocketPath(t, "peer"))
-	return runWithEnv(t, "peer", env, exe, "service", "status")
+	return runProgramAs(t, "peer", env, exe, brokerProgram, "status")
 }
 
 // updateStatusJSON is updateStatus with the --json flag.
 func updateStatusJSON(t *testing.T, exe string) syscontainer.Result {
 	t.Helper()
 	env := append(updatePeerEnv(t, "peer"), "PEERS_TEST_SOCKET="+syscontainer.UserSocketPath(t, "peer"))
-	return runWithEnv(t, "peer", env, exe, "service", "status", "--json")
+	return runProgramAs(t, "peer", env, exe, brokerProgram, "status", "--json")
 }
 
 const updateStatusClientRole = "update-status-client"
@@ -265,9 +265,9 @@ func updateRequireFeature(t *testing.T) {
 func updateRequireNoUpdateAuditEvent(t *testing.T, account string, env []string) {
 	t.Helper()
 
-	res := syscontainer.RunAs(t, account, env, "service", "audit")
+	res := syscontainer.RunAsProgram(t, account, env, brokerProgram, "audit")
 	if res.ExitCode != 0 {
-		t.Fatalf("peers service audit as %s: exit %d\nstdout:\n%s\nstderr:\n%s",
+		t.Fatalf("peers-broker audit as %s: exit %d\nstdout:\n%s\nstderr:\n%s",
 			account, res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, line := range strings.Split(res.Stdout, "\n") {
@@ -338,9 +338,9 @@ func updateSetupUserService(t *testing.T) updateUserService {
 	userEnv := updatePeerEnv(t, "peer")
 	waitUserManager(t, peerUID)
 
-	install := runWithEnv(t, "peer", userEnv, target, "service", "install")
+	install := runProgramAs(t, "peer", userEnv, target, brokerProgram, "install")
 	if install.ExitCode != 0 {
-		t.Fatalf("peers service install as peer: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker install as peer: exit %d\nstdout: %s\nstderr: %s",
 			install.ExitCode, strings.TrimSpace(install.Stdout), strings.TrimSpace(install.Stderr))
 	}
 	syscontainer.WaitFor(t, "the user service socket "+syscontainer.UserSocketPath(t, "peer"), func() bool {

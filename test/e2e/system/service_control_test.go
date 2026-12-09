@@ -45,7 +45,7 @@ func TestServiceControl(t *testing.T) {
 			t.Fatal("the user service MainPID is zero after the install")
 		}
 
-		res := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "stop")
+		res := runWithEnv(t, "peer", userEnv, releaseBroker, "stop")
 		if res.ExitCode != 0 {
 			t.Fatalf("service stop as peer: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -67,7 +67,7 @@ func TestServiceControl(t *testing.T) {
 			t.Errorf("the system service MainPID = %d (found %v), want the unchanged %d", pid, ok, systemBefore)
 		}
 
-		res = syscontainer.RunAs(t, "root", nil, "service", "restart")
+		res = syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "restart")
 		if res.ExitCode != 0 {
 			t.Fatalf("service restart as root: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -86,7 +86,7 @@ func TestServiceControl(t *testing.T) {
 			t.Errorf("the user service MainPID = %d after restarting the system service, want 0", pid)
 		}
 
-		res = runWithEnv(t, "peer", userEnv, releaseBinary, "service", "start")
+		res = runWithEnv(t, "peer", userEnv, releaseBroker, "start")
 		if res.ExitCode != 0 {
 			t.Fatalf("service start as peer: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -110,12 +110,12 @@ func TestServiceControl(t *testing.T) {
 			return err == nil
 		})
 
-		res := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "start")
+		res := runWithEnv(t, "peer", userEnv, releaseBroker, "start")
 		if res.ExitCode != 1 {
 			t.Fatalf("service start as peer with only a system install: exit %d, want 1\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		for _, want := range []string{"no Broker service is installed at the user level", "but one is installed at the system level", "sudo peers service start"} {
+		for _, want := range []string{"no Broker service is installed at the user level", "but one is installed at the system level", "sudo peers-broker start"} {
 			if !strings.Contains(res.Stderr, want) {
 				t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(res.Stderr), want)
 			}
@@ -125,12 +125,12 @@ func TestServiceControl(t *testing.T) {
 	t.Run("no installed service names the level", func(t *testing.T) {
 		serviceControlReset(t)
 
-		res := syscontainer.RunAs(t, "root", nil, "service", "start")
+		res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "start")
 		if res.ExitCode != 1 {
 			t.Fatalf("service start as root with nothing installed: exit %d, want 1\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
-		for _, want := range []string{"no Broker service is installed at the system level", "install it with sudo peers service install"} {
+		for _, want := range []string{"no Broker service is installed at the system level", "install it with sudo peers-broker install"} {
 			if !strings.Contains(res.Stderr, want) {
 				t.Errorf("stderr = %q, want it to contain %q", strings.TrimSpace(res.Stderr), want)
 			}
@@ -147,7 +147,7 @@ func TestServiceControl(t *testing.T) {
 			t.Fatalf("the system unit %s does not pass --allow-degraded:\n%s", systemUnitPath, unit)
 		}
 
-		res := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "stop")
+		res := runWithEnv(t, "peer", userEnv, releaseBroker, "stop")
 		if res.ExitCode != 0 {
 			t.Fatalf("service stop as peer: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -163,7 +163,7 @@ func TestServiceControl(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = listener.Close() })
 
-		res = runWithEnv(t, "peer", userEnv, releaseBinary, "service", "start")
+		res = runWithEnv(t, "peer", userEnv, releaseBroker, "start")
 		if res.ExitCode != 3 {
 			t.Fatalf("service start with the port taken: exit %d, want 3\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
@@ -171,9 +171,9 @@ func TestServiceControl(t *testing.T) {
 		if want := "The user-level Broker service has started.\n"; res.Stdout != want {
 			t.Errorf("stdout = %q, want %q", res.Stdout, want)
 		}
-		status := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "status")
+		status := runWithEnv(t, "peer", userEnv, releaseBroker, "status")
 		if status.ExitCode != 0 {
-			t.Fatalf("peers service status in local-only degradation: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-broker status in local-only degradation: exit %d\nstdout: %s\nstderr: %s",
 				status.ExitCode, strings.TrimSpace(status.Stdout), strings.TrimSpace(status.Stderr))
 		}
 		for _, want := range []string{"Broker: degraded (local only):", "Fix:"} {
@@ -211,7 +211,7 @@ func serviceControlSetup(t *testing.T) []string {
 		return err == nil
 	})
 
-	install := runWithEnv(t, "peer", userEnv, releaseBinary, "service", "install")
+	install := runWithEnv(t, "peer", userEnv, releaseBroker, "install")
 	if install.ExitCode != 0 {
 		t.Fatalf("service install as peer: exit %d\nstdout: %s\nstderr: %s",
 			install.ExitCode, strings.TrimSpace(install.Stdout), strings.TrimSpace(install.Stderr))
@@ -234,7 +234,7 @@ func serviceControlReset(t *testing.T) []string {
 	waitUserManager(t, peerUID)
 
 	reset := func() {
-		_ = runWithEnv(t, "peer", userEnv, releaseBinary, "service", "remove")
+		_ = runWithEnv(t, "peer", userEnv, releaseBroker, "remove")
 		_ = runWithEnv(t, "peer", userEnv, "systemctl", "--user", "stop", "peers.service")
 		_ = runWithEnv(t, "peer", userEnv, "systemctl", "--user", "disable", "peers.service")
 		_ = os.Remove(userUnitPath(t))

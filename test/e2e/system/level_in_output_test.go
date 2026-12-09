@@ -54,30 +54,30 @@ func TestLevelInCommandOutput(t *testing.T) {
 // or audit log.
 func levelOutCommandsNameLevel(t *testing.T) {
 	// The system Broker, run as root.
-	levelOutExpectLine(t, "service offline as root",
-		levelOutPeers(t, levelOutSystemAccount, "service", "offline"),
+	levelOutExpectLine(t, "offline as root",
+		levelOutBroker(t, levelOutSystemAccount, "offline"),
 		"The system-level Broker is now offline.\n")
 	levelOutExpectConfig(t, levelOutSystemAccount, "broker.offline", "true")
-	levelOutExpectLine(t, "service online as root",
-		levelOutPeers(t, levelOutSystemAccount, "service", "online"),
+	levelOutExpectLine(t, "online as root",
+		levelOutBroker(t, levelOutSystemAccount, "online"),
 		"The system-level Broker is now online.\n")
 	levelOutExpectConfig(t, levelOutSystemAccount, "broker.offline", "false")
 	levelOutExpectLine(t, "config set as root",
-		levelOutPeers(t, levelOutSystemAccount, "config", "set", levelOutConfigKey, levelOutSystemNew),
+		levelOutBroker(t, levelOutSystemAccount, "config", "set", levelOutConfigKey, levelOutSystemNew),
 		"Changed "+levelOutConfigKey+" on the system-level Broker: "+levelOutConfigOld+" -> "+levelOutSystemNew+"\n")
 	levelOutExpectConfig(t, levelOutSystemAccount, levelOutConfigKey, levelOutSystemNew)
 
 	// The user Broker of peer, run as peer.
-	levelOutExpectLine(t, "service offline as peer",
-		levelOutPeers(t, levelOutPeerAccount, "service", "offline"),
+	levelOutExpectLine(t, "offline as peer",
+		levelOutBroker(t, levelOutPeerAccount, "offline"),
 		"The user-level Broker is now offline.\n")
 	levelOutExpectConfig(t, levelOutPeerAccount, "broker.offline", "true")
-	levelOutExpectLine(t, "service online as peer",
-		levelOutPeers(t, levelOutPeerAccount, "service", "online"),
+	levelOutExpectLine(t, "online as peer",
+		levelOutBroker(t, levelOutPeerAccount, "online"),
 		"The user-level Broker is now online.\n")
 	levelOutExpectConfig(t, levelOutPeerAccount, "broker.offline", "false")
 	levelOutExpectLine(t, "config set as peer",
-		levelOutPeers(t, levelOutPeerAccount, "config", "set", levelOutConfigKey, levelOutPeerNew),
+		levelOutBroker(t, levelOutPeerAccount, "config", "set", levelOutConfigKey, levelOutPeerNew),
 		"Changed "+levelOutConfigKey+" on the user-level Broker: "+levelOutConfigOld+" -> "+levelOutPeerNew+"\n")
 	levelOutExpectConfig(t, levelOutPeerAccount, levelOutConfigKey, levelOutPeerNew)
 
@@ -121,23 +121,23 @@ func levelOutStateChange(t *testing.T) {
 		out := levelOutAudit(t, at.account)
 		before := levelOutCountConfigSet(out, at.account, "broker.offline")
 
-		levelOutExpectLine(t, at.level+" service offline as "+at.account,
-			levelOutPeers(t, at.account, "service", "offline"),
+		levelOutExpectLine(t, at.level+" offline as "+at.account,
+			levelOutBroker(t, at.account, "offline"),
 			"The "+at.level+"-level Broker is now offline.\n")
 		levelOutExpectConfigSetCount(t, at.account, before+1)
 
-		levelOutExpectLine(t, at.level+" service offline again as "+at.account,
-			levelOutPeers(t, at.account, "service", "offline"),
+		levelOutExpectLine(t, at.level+" offline again as "+at.account,
+			levelOutBroker(t, at.account, "offline"),
 			"The "+at.level+"-level Broker was already offline; nothing changed.\n")
 		levelOutExpectConfigSetCount(t, at.account, before+1)
 
-		levelOutExpectLine(t, at.level+" service online as "+at.account,
-			levelOutPeers(t, at.account, "service", "online"),
+		levelOutExpectLine(t, at.level+" online as "+at.account,
+			levelOutBroker(t, at.account, "online"),
 			"The "+at.level+"-level Broker is now online.\n")
 		levelOutExpectConfigSetCount(t, at.account, before+2)
 
-		levelOutExpectLine(t, at.level+" service online again as "+at.account,
-			levelOutPeers(t, at.account, "service", "online"),
+		levelOutExpectLine(t, at.level+" online again as "+at.account,
+			levelOutBroker(t, at.account, "online"),
 			"The "+at.level+"-level Broker was already online; nothing changed.\n")
 		levelOutExpectConfigSetCount(t, at.account, before+2)
 	}
@@ -153,6 +153,17 @@ func levelOutPeers(t *testing.T, account string, args ...string) syscontainer.Re
 	return res
 }
 
+// levelOutBroker runs a peers-broker command as account.
+func levelOutBroker(t *testing.T, account string, args ...string) syscontainer.Result {
+	t.Helper()
+	res := syscontainer.RunAsProgram(t, account, nil, brokerProgram, args...)
+	if res.ExitCode != 0 {
+		t.Fatalf("peers-broker %s as %s: exit %d\nstdout:\n%s\nstderr:\n%s",
+			strings.Join(args, " "), account, res.ExitCode, res.Stdout, res.Stderr)
+	}
+	return res
+}
+
 func levelOutExpectLine(t *testing.T, what string, res syscontainer.Result, want string) {
 	t.Helper()
 	if res.Stdout != want {
@@ -162,7 +173,7 @@ func levelOutExpectLine(t *testing.T, what string, res syscontainer.Result, want
 
 func levelOutExpectConfig(t *testing.T, account, key, want string) {
 	t.Helper()
-	res := levelOutPeers(t, account, "config", "get", key)
+	res := levelOutBroker(t, account, "config", "get", key)
 	if got, want := strings.TrimSpace(res.Stdout), key+" = "+want; got != want {
 		t.Errorf("config get %s as %s = %q, want %q", key, account, got, want)
 	}
@@ -239,7 +250,7 @@ func levelOutIsFingerprint(s string) bool {
 
 func levelOutAudit(t *testing.T, account string) string {
 	t.Helper()
-	return levelOutPeers(t, account, "service", "audit").Stdout
+	return levelOutBroker(t, account, "audit").Stdout
 }
 
 func levelOutWaitAudit(t *testing.T, account, event, wantAccount string) {

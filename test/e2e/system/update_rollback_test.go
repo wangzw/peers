@@ -42,14 +42,14 @@ const (
 )
 
 const (
-	postUpdateSystemUnitHeader = "[Service]\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022"
-	postUpdateUserUnitHeader   = "[Service]\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0077"
+	postUpdateSystemUnitHeader = "[Service]\nType=simple\nExecStart=%s run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022"
+	postUpdateUserUnitHeader   = "[Service]\nType=simple\nExecStart=%s run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0077"
 	postUpdateRollbackMarker   = "PEERS_E2E_ROLLBACK=next-format"
 	// postUpdateSystemUnitMarked and postUpdateUserUnitMarked add an environment
 	// assignment only the next release's unit carries, so the rewrite and its
 	// rollback are observable.
-	postUpdateSystemUnitMarked = "[Service]\nEnvironment=\"" + postUpdateRollbackMarker + "\"\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022"
-	postUpdateUserUnitMarked   = "[Service]\nEnvironment=\"" + postUpdateRollbackMarker + "\"\nType=simple\nExecStart=%s service run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0077"
+	postUpdateSystemUnitMarked = "[Service]\nEnvironment=\"" + postUpdateRollbackMarker + "\"\nType=simple\nExecStart=%s run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0022"
+	postUpdateUserUnitMarked   = "[Service]\nEnvironment=\"" + postUpdateRollbackMarker + "\"\nType=simple\nExecStart=%s run --allow-degraded\nRestart=always\nRestartSec=5\nUMask=0077"
 
 	postUpdateRollbackError = "the next release rewrote the service definition and then failed: e2e"
 
@@ -188,9 +188,9 @@ func postUpdateRollbackInstall(t *testing.T, artifact, version string) {
 	// fails with ETXTBSY; stop it before replacing the file.
 	_ = runWithEnv(t, "root", nil, "systemctl", "stop", "peers.service")
 	syscontainer.CopyReleaseArtifact(t, artifact, selfUpdateBinary, 0o755)
-	res := syscontainer.RunAs(t, "root", nil, "service", "install")
+	res := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "install")
 	if res.ExitCode != 0 {
-		t.Fatalf("peers service install as root: exit %d\nstdout:\n%s\nstderr:\n%s",
+		t.Fatalf("peers-broker install as root: exit %d\nstdout:\n%s\nstderr:\n%s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, version)

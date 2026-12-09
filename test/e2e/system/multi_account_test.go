@@ -32,13 +32,13 @@ func TestREQBrokerConfig018_TwoAccountsShareSystemBroker(t *testing.T) {
 		t.Fatalf("the system Broker socket is not at %s: %v", e2eSystemSocketPath, err)
 	}
 	found := false
-	for _, proc := range syscontainer.Pids("peers", "service", "run") {
+	for _, proc := range syscontainer.Pids(brokerProgram, "run") {
 		if proc.PID == broker.PID {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("process %d does not appear in Pids(peers, service, run)", broker.PID)
+		t.Errorf("process %d does not appear in Pids(peers-broker, run)", broker.PID)
 	}
 
 	a := syscontainer.NewSession(t, "peer", "a1")
@@ -98,9 +98,9 @@ func TestREQBrokerConfig018_TwoAccountsShareSystemBroker(t *testing.T) {
 		return true, ""
 	})
 
-	status := syscontainer.RunAs(t, "root", nil, "service", "status")
+	status := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "status")
 	if status.ExitCode != 0 {
-		t.Fatalf("peers service status as root: exit %d\n%s\n%s", status.ExitCode, status.Stdout, status.Stderr)
+		t.Fatalf("peers-broker status as root: exit %d\n%s\n%s", status.ExitCode, status.Stdout, status.Stderr)
 	}
 	if !strings.Contains(status.Stdout, "Agents (3):") {
 		t.Fatalf("status does not list all three agents:\n%s", status.Stdout)

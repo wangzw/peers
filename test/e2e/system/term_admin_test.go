@@ -126,22 +126,22 @@ func termAdminHostA(t *testing.T) {
 	syscontainer.PairAwait(t, termAdminConnectedFile, termAdminConnectedWait)
 	hostAPeer := termAdminWaitPeer(t, "root", nil, "host A", "acceptor")
 
-	got := syscontainer.RunAs(t, "root", nil, "config", "get", termAdminConfigKey)
-	termAdminRequireOK(t, got, "peers config get as root")
+	got := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "config", "get", termAdminConfigKey)
+	termAdminRequireOK(t, got, "peers-broker config get as root")
 	wantGet := termAdminConfigKey + " = " + termAdminConfigOld
 	if !strings.Contains(got.Stdout, wantGet) {
 		t.Fatalf("config get does not print %q:\n%s", wantGet, got.Stdout)
 	}
 
-	set := syscontainer.RunAs(t, "root", nil, "config", "set", termAdminConfigKey, termAdminConfigNew)
-	termAdminRequireOK(t, set, "peers config set as root")
+	set := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "config", "set", termAdminConfigKey, termAdminConfigNew)
+	termAdminRequireOK(t, set, "peers-broker config set as root")
 	wantSet := "Changed " + termAdminConfigKey + " on the system-level Broker: " + termAdminConfigOld + " -> " + termAdminConfigNew
 	if got := strings.TrimSpace(set.Stdout); got != wantSet {
 		t.Fatalf("config set printed %q, want %q", got, wantSet)
 	}
 
-	gotAfter := syscontainer.RunAs(t, "root", nil, "config", "get", termAdminConfigKey)
-	termAdminRequireOK(t, gotAfter, "peers config get as root after the change")
+	gotAfter := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "config", "get", termAdminConfigKey)
+	termAdminRequireOK(t, gotAfter, "peers-broker config get as root after the change")
 	wantGetAfter := termAdminConfigKey + " = " + termAdminConfigNew
 	if !strings.Contains(gotAfter.Stdout, wantGetAfter) {
 		t.Fatalf("config get does not print %q after the change:\n%s", wantGetAfter, gotAfter.Stdout)
@@ -166,7 +166,7 @@ func termAdminHostA(t *testing.T) {
 		{event: "unpaired", account: "root"},
 	})
 
-	denied := syscontainer.RunAs(t, "other", nil, "config", "set", termAdminConfigKey, termAdminDeniedConfigValue)
+	denied := syscontainer.RunAsProgram(t, "other", nil, brokerProgram, "config", "set", termAdminConfigKey, termAdminDeniedConfigValue)
 	if denied.ExitCode != 1 {
 		t.Fatalf("config set as other without write permission exited %d, want 1\nstdout:\n%s\nstderr:\n%s",
 			denied.ExitCode, denied.Stdout, denied.Stderr)
@@ -177,14 +177,14 @@ func termAdminHostA(t *testing.T) {
 			termAdminSystemConfig, denied.Stderr)
 	}
 
-	afterDenied := syscontainer.RunAs(t, "root", nil, "config", "get", termAdminConfigKey)
-	termAdminRequireOK(t, afterDenied, "peers config get after the refused change")
+	afterDenied := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "config", "get", termAdminConfigKey)
+	termAdminRequireOK(t, afterDenied, "peers-broker config get after the refused change")
 	if want := termAdminConfigKey + " = " + termAdminConfigNew; !strings.Contains(afterDenied.Stdout, want) {
 		t.Fatalf("config get after the refused change does not print %q:\n%s", want, afterDenied.Stdout)
 	}
 
-	audit := syscontainer.RunAs(t, "root", nil, "service", "audit")
-	termAdminRequireOK(t, audit, "peers service audit as root")
+	audit := syscontainer.RunAsProgram(t, "root", nil, brokerProgram, "audit")
+	termAdminRequireOK(t, audit, "peers-broker audit as root")
 	for _, event := range []string{"pairing_key_created", "config_set"} {
 		if termAdminHasAuditEvent(audit.Stdout, event, "other") {
 			t.Errorf("host A's audit records %s by other, but the call was refused:\n%s", event, audit.Stdout)
@@ -457,7 +457,7 @@ func termAdminWaitAudit(t *testing.T, account string, env []string, host string,
 
 	harness.Eventually(t, termAdminCallWait, host+"'s audit log to record "+termAdminEventNames(wants)+" in order",
 		func() (bool, string) {
-			res := syscontainer.RunAs(t, account, env, "service", "audit")
+			res := syscontainer.RunAsProgram(t, account, env, brokerProgram, "audit")
 			if res.ExitCode != 0 {
 				return false, fmt.Sprintf("exit %d: %s", res.ExitCode, res.Stderr)
 			}

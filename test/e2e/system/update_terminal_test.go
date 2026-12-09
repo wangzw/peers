@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -81,7 +82,7 @@ func TestREQUpdate009_UserLevelRewritesAndRestarts(t *testing.T) {
 	if !strings.Contains(afterUnit, postUpdateNextUnitMarker) {
 		t.Fatalf("the user unit was not rewritten in the next version's format:\n%s", afterUnit)
 	}
-	if want := "ExecStart=" + target + " service run --allow-degraded"; !strings.Contains(afterUnit, want) {
+	if want := "ExecStart=" + filepath.Join(filepath.Dir(target), brokerProgram) + " run --allow-degraded"; !strings.Contains(afterUnit, want) {
 		t.Fatalf("the rewritten user unit does not contain %q:\n%s", want, afterUnit)
 	}
 	envRes := runWithEnv(t, "peer", userEnv, "systemctl", "--user", "show", "-p", "Environment", "peers.service")
@@ -162,7 +163,9 @@ func updateStoppedSystemScenario(t *testing.T, fake *harness.FakeGitHub) {
 		t.Fatalf("the stopped system Broker reports MainPID %d (found %v), want none", pid, ok)
 	}
 
-	mustRun(t, "root", nil, selfUpdateBinary, "service", "start")
+	if res := runProgramAs(t, "root", nil, selfUpdateBinary, brokerProgram, "start"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker start as root: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
 	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, postUpdateNewVersion)
 	env := runWithEnv(t, "root", nil, "systemctl", "show", "-p", "Environment", "peers.service")
 	if env.ExitCode != 0 || !strings.Contains(env.Stdout, postUpdateNextUnitEnv) {
@@ -200,7 +203,9 @@ func updateStoppedUserScenario(t *testing.T, fake *harness.FakeGitHub) {
 		t.Fatalf("the stopped user Broker reports MainPID %d, want none", pid)
 	}
 
-	mustRun(t, "peer", userEnv, target, "service", "start")
+	if res := runProgramAs(t, "peer", userEnv, target, brokerProgram, "start"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker start as peer: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
 	selfUpdateWaitUserBrokerVersion(t, "peer", postUpdateNewVersion)
 	envShow := runWithEnv(t, "peer", userEnv, "systemctl", "--user", "show", "-p", "Environment", "peers.service")
 	if envShow.ExitCode != 0 || !strings.Contains(envShow.Stdout, postUpdateNextUnitEnv) {
@@ -279,8 +284,8 @@ func TestREQUpdate031_OtherLevelUntouched(t *testing.T) {
 	userTarget, userEnv := selfUpdateSetupUserServiceFrom(t, "peer", postUpdateOldArtifact)
 	unitPath := userUnitPath(t)
 	unit := postUpdateReadFile(t, unitPath)
-	from := "ExecStart=" + userTarget + " service run --allow-degraded"
-	to := "ExecStart=" + selfUpdateBinary + " service run --allow-degraded"
+	from := "ExecStart=" + filepath.Join(filepath.Dir(userTarget), brokerProgram) + " run --allow-degraded"
+	to := "ExecStart=" + filepath.Join(filepath.Dir(selfUpdateBinary), brokerProgram) + " run --allow-degraded"
 	if got := strings.Count(unit, from); got != 1 {
 		t.Fatalf("the user unit has %d matches of %q, want exactly 1:\n%s", got, from, unit)
 	}
@@ -307,13 +312,37 @@ func TestREQUpdate031_OtherLevelUntouched(t *testing.T) {
 		t.Fatalf("the user unit changed across the system update\nbefore:\n%s\nafter:\n%s", userUnit, got)
 	}
 	selfUpdateWaitUserBrokerVersion(t, "peer", postUpdateOldVersion)
+	status := runProgramAs(t, "peer", userEnv, selfUpdateBinary, brokerProgram, "status")
+	if status.ExitCode != 0 || !strings.Contains(status.Stdout, postUpdateOldVersion) {
+		t.Fatalf("peers-broker status as peer after the system update: exit %d, want it to name the running old version %s\nstdout:\n%s\nstderr:\n%s",
+			status.ExitCode, postUpdateOldVersion, status.Stdout, status.Stderr)
+	}
 
-	mustRun(t, "peer", userEnv, "systemctl", "--user", "restart", "peers.service")
+	// The user unit starts the system installation's peers-broker link, so a
+	// restart after the system update starts the new version through the link.
+	runWithEnv(t, "peer", userEnv, "systemctl", "--user", "restart", "peers.service")
+	selfUpdateWaitUserBrokerVersion(t, "peer", postUpdateNewVersion)
+	if state := selfUpdateUnitState(t, "peer", userEnv, "peers.service", "--user"); state != "active" {
+		t.Fatalf("the user Broker service is %q after a restart, want active", state)
+	}
+
+	// U reinstalls it as that account through the program-name link; it then runs
+	// the new version.
+	if res := runProgramAs(t, "peer", userEnv, selfUpdateBinary, brokerProgram, "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker install as peer: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if want := "ExecStart=" + filepath.Join(filepath.Dir(selfUpdateBinary), brokerProgram) + " run --allow-degraded"; !strings.Contains(postUpdateReadFile(t, unitPath), want) {
+		t.Fatalf("the reinstalled user unit does not run through the program-name link; want %q in:\n%s", want, postUpdateReadFile(t, unitPath))
+	}
 	selfUpdateWaitUserBrokerVersion(t, "peer", postUpdateNewVersion)
 
-	mustRun(t, "peer", userEnv, userTarget, "uninstall", "--yes")
+	// Reinstate U's own user service on the old artifact, so the user-level
+	// update below replaces it.
+	if res := runProgramAs(t, "peer", userEnv, selfUpdateBinary, brokerProgram, "remove"); res.ExitCode != 0 {
+		t.Fatalf("peers-broker remove as peer: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
 	updateTerminalRestoreUserBinary(t, userTarget)
-	mustRun(t, "peer", userEnv, userTarget, "service", "install")
+	mustRunProgram(t, "peer", userEnv, userTarget, brokerProgram, "install")
 	syscontainer.WaitFor(t, "the reinstalled user service socket", func() bool {
 		_, err := os.Stat(syscontainer.UserSocketPath(t, "peer"))
 		return err == nil
