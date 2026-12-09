@@ -1,7 +1,9 @@
 package mcpserver
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -250,6 +252,134 @@ func TestRunHandshakeWithoutBroker(t *testing.T) {
 
 	if got := len(listTools(t, cs)); got != 12 {
 		t.Fatalf("ListTools returned %d tools, want 12", got)
+	}
+}
+
+// rawRPCClient writes newline-delimited JSON-RPC over a net.Conn, so a test can
+// send the requests an agent program sends before the MCP client library takes
+// over the connection.
+type rawRPCClient struct {
+	conn net.Conn
+	r    *bufio.Reader
+	w    *bufio.Writer
+}
+
+func newRawRPCClient(conn net.Conn) *rawRPCClient {
+	return &rawRPCClient{conn: conn, r: bufio.NewReader(conn), w: bufio.NewWriter(conn)}
+}
+
+func (c *rawRPCClient) write(t *testing.T, msg map[string]any) {
+	t.Helper()
+	b, err := json.Marshal(msg)
+	if err != nil {
+		t.Fatalf("marshal %v: %v", msg, err)
+	}
+	if _, err := c.w.Write(append(b, '\n')); err != nil {
+		t.Fatalf("write request: %v", err)
+	}
+	if err := c.w.Flush(); err != nil {
+		t.Fatalf("flush request: %v", err)
+	}
+}
+
+func (c *rawRPCClient) request(t *testing.T, id int, method string, params any) {
+	t.Helper()
+	msg := map[string]any{"jsonrpc": "2.0", "id": id, "method": method}
+	if params != nil {
+		msg["params"] = params
+	}
+	c.write(t, msg)
+}
+
+func (c *rawRPCClient) notify(t *testing.T, method string, params any) {
+	t.Helper()
+	msg := map[string]any{"jsonrpc": "2.0", "method": method}
+	if params != nil {
+		msg["params"] = params
+	}
+	c.write(t, msg)
+}
+
+// reply reads messages until one carries id, so a notification the server sends
+// unsolicited does not prevent matching the reply.
+func (c *rawRPCClient) reply(t *testing.T, id int) map[string]any {
+	t.Helper()
+	if err := c.conn.SetReadDeadline(time.Now().Add(eventTimeout)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	defer func() { _ = c.conn.SetReadDeadline(time.Time{}) }()
+	for {
+		line, err := c.r.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read reply for id %d: %v", id, err)
+		}
+		var msg map[string]any
+		if err := json.Unmarshal([]byte(line), &msg); err != nil {
+			t.Fatalf("decode reply %q: %v", strings.TrimSpace(line), err)
+		}
+		if got, ok := msg["id"].(float64); ok && int(got) == id {
+			return msg
+		}
+	}
+}
+
+// TestRunServerDiscoverBeforeInitialize checks that Codex's first request, a
+// server/discover sent before initialize, gets an error reply and the session
+// continues through initialize and a tool call, rather than closing or going
+// silent on the unknown method.
+func TestRunServerDiscoverBeforeInitialize(t *testing.T) {
+	opts := runTestOptions(t, nil)
+	opts.target = &localclient.Target{Path: socktest.Path(t, "missing.sock"), Kind: localclient.KindUser}
+
+	serverConn, clientConn := net.Pipe()
+	t.Cleanup(func() {
+		_ = clientConn.Close()
+		_ = serverConn.Close()
+	})
+	opts.Transport = &mcp.IOTransport{Reader: serverConn, Writer: serverConn}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, opts) }()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			_ = err
+		case <-time.After(eventTimeout):
+			t.Error("Run did not return after cancel")
+		}
+	})
+
+	client := newRawRPCClient(clientConn)
+
+	client.request(t, 1, "server/discover", map[string]any{
+		"_meta": map[string]any{"protocolVersion": "2026-07-28"},
+	})
+	if discover := client.reply(t, 1); discover["error"] == nil {
+		t.Fatalf("server/discover reply = %v, want a JSON-RPC error", discover)
+	}
+
+	client.request(t, 2, "initialize", map[string]any{
+		"protocolVersion": "2025-06-18",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "codex-mcp-client", "version": "0.175.0"},
+	})
+	if initReply := client.reply(t, 2); initReply["error"] != nil {
+		t.Fatalf("initialize failed after server/discover: %v", initReply["error"])
+	} else if initReply["result"] == nil {
+		t.Fatalf("initialize reply = %v, want a result", initReply)
+	}
+
+	client.notify(t, "notifications/initialized", nil)
+	client.request(t, 3, "tools/call", map[string]any{
+		"name":      "list_brokers",
+		"arguments": map[string]any{},
+	})
+	if call := client.reply(t, 3); call["error"] != nil {
+		t.Fatalf("tools/call failed after server/discover: %v", call["error"])
+	} else if call["result"] == nil {
+		t.Fatalf("tools/call reply = %v, want a result", call)
 	}
 }
 
