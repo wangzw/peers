@@ -11,7 +11,7 @@ peers 会检查自己有没有新版本，由你在终端安装。检查是自�
 
 Broker 的正式发布版本启动后会检查 GitHub：先等约一分钟，检查一次，此后默认每 24 小时检查一次。检查在 Broker 进程里进行，一个 Broker 覆盖连到它的所有会话。
 
-有新版本时，两个地方会显示。`peers service status` 的最后一行如下，其中 `<latest>` 是最新版本，`<current>` 是正在运行的 Broker 报告的版本；只有系统级 Broker 才带 `sudo `：
+有新版本时，两个地方会显示。`peers-broker status` 的最后一行如下，其中 `<latest>` 是最新版本，`<current>` 是正在运行的 Broker 报告的版本；只有系统级 Broker 才带 `sudo `：
 
 ```text
 Update: <latest> available (running <current>); run [sudo ]peers update
@@ -43,9 +43,9 @@ peers update
 
 整个更新由命令在自己的进程里完成。它先在任何下载之前拒绝以下情形：二进制不是正式发布版本；执行者不是 root，而二进制正是系统级服务定义启动的文件；已安装的某个定义启动的是另一个二进制；目标目录不接受新建文件；macOS 上当前会话无法重启正在运行的用户级服务；该级别的更新锁被占用。然后它查询最新的正式发布版本，在改动任何东西之前询问；回答 `y` 或 `yes` 才会继续，其他回答会取消更新，什么都不改。已经是最新版本时，命令输出 `peers {{< release >}} is up to date`，直接退出，不做任何改动。
 
-你确认之后，命令在旧二进制旁保存一个硬链接，并保存该级别每个已安装定义的字节与权限模式。它下载适用于本平台与架构的发布包，与 `checksums.txt` 比对，再运行新二进制确认它报出的版本符合预期。然后它替换二进制，并运行新二进制里隐藏的 post-update 步骤，由这一步把该级别的每个已安装定义按新格式重写，中继服务的定义只在它的配置设置了 `relay.address` 时才重写。systemd 的 drop-in 与 macOS plist 里的 `EnvironmentVariables` 都保留。已停止服务的定义也会重写，服务仍然停止：下次启动它时才运行新版本。Linux 上，命令随后检查服务管理器已加载重写后的定义。最后它重启开始时正在运行的每个服务，并最多等 60 秒，让每个服务报出新版本。确认的提问写到标准错误。
+你确认之后，命令在旧二进制旁保存一个硬链接，并保存该级别每个已安装定义的字节与权限模式。它下载适用于本平台与架构的发布包，与 `checksums.txt` 比对，再运行新二进制确认它报出的版本符合预期。然后它替换二进制，并运行新二进制里隐藏的 post-update 步骤，由这一步把该级别的每个已安装定义按新格式重写；中继服务的定义只在它的配置设置了 `relay.address` 时整体重写，没有设置时只重写它的启动命令。systemd 的 drop-in 与 macOS plist 里的 `EnvironmentVariables` 都保留。已停止服务的定义也会重写，服务仍然停止：下次启动它时才运行新版本。Linux 上，命令随后检查服务管理器已加载重写后的定义。最后它重启开始时正在运行的每个服务，并最多等 60 秒，让每个服务报出新版本。确认的提问写到标准错误。
 
-如果服务定义是更早的版本写下的，启动命令里会带一个级别参数，而本版本的 `service run` 不接受它，因此这些定义启动失败。这样的安装要重跑安装脚本，系统级安装用 `sudo`，而不是运行 `peers update`：脚本会装上本版本并重写这些定义。手工替换二进制不行。本版本之前做出的 MCP 注册也不带 `--agent-type`，脚本会保留它，所以先用 `claude mcp remove -s user peer` 删除，再执行一次脚本，然后用 `/mcp` 重新连接服务。步骤见[从发布包安装]({{< relref "install.md" >}}#从发布包安装)。
+如果服务定义是更早的版本写下的，启动命令里会带一个级别参数，而本版本的 `peers-broker run` 不接受它，因此这些定义启动失败。这样的安装要重跑安装脚本，系统级安装用 `sudo`，而不是运行 `peers update`：脚本会装上本版本并重写这些定义。手工替换二进制不行。本版本之前做出的 MCP 注册也不带 `--agent-type`，脚本会保留它，所以先用 `claude mcp remove -s user peer` 删除，再执行一次脚本，然后用 `/mcp` 重新连接服务。步骤见[从发布包安装]({{< relref "install.md" >}}#从发布包安装)。
 
 输出如下：
 
@@ -90,7 +90,7 @@ sudo peers update
 
 该级别的中继服务随 Broker 服务一起更新。当中继的配置设置了 `relay.address` 时，命令按新版本的格式重写该级别的中继服务定义。正在运行的中继服务在 Broker 服务之后重启，并且必须通过状态记录报出新版本，更新才算成功；已停止的中继服务保持停止，下次启动时运行新版本。后续步骤失败时，回滚会恢复中继服务定义，并再次重启它重启过的中继服务。该级别没有中继服务定义时，更新与以前完全相同。
 
-如果中继来自一个说中继协议版本 1 的发行版，也就是 v0.8.0 及更早的版本，更新照常完成，Broker 服务运行新发行版。中继服务被重启并运行新发行版，但不提供任何服务：它的配置没有设置 `relay.address`，新发行版的中继处于等待状态。新发行版在设置 `relay.address` 后会拒绝的键，例如低于 `relay.max_unauthenticated` 的 `relay.max_connections`，不会让中继停下，只会出现在同一条警告里。版本 1 的中继留下的配置文件正是本版本在等待状态下接受的状态：用户级为账户所有、权限 `0600`，系统级为 root 所有、权限 `0600`；所以警告不为它写组或权限项，安装会把它交给中继服务所用的组与权限。更新不停止、不禁用、也不迁移任何东西：中继的服务定义、配置文件、用户与密钥文件，连同它们的属主和模式，都保持原样；系统级也不会创建中继账户。中继在输出里的那一行仍是通常的 `Restarted the <level>-level relay service; it runs peers <latest>.`，随后 `[sudo ]peers service status --relay` 显示：
+如果中继来自一个说中继协议版本 1 的发行版，也就是 v0.8.0 及更早的版本，更新照常完成，Broker 服务运行新发行版。中继服务被重启并运行新发行版，但不提供任何服务：它的配置没有设置 `relay.address`，新发行版的中继处于等待状态。新发行版在设置 `relay.address` 后会拒绝的键，例如低于 `relay.max_unauthenticated` 的 `relay.max_connections`，不会让中继停下，只会出现在同一条警告里。版本 1 的中继留下的配置文件正是本版本在等待状态下接受的状态：用户级为账户所有、权限 `0600`，系统级为 root 所有、权限 `0600`；所以警告不为它写组或权限项，安装会把它交给中继服务所用的组与权限。中继在输出里的那一行仍是通常的 `Restarted the <level>-level relay service; it runs peers <latest>.`，随后 `[sudo ]peers-relay status` 显示：
 
 ```text
 Relay service, <level> level
@@ -109,6 +109,14 @@ Warnings:
 
 中继服务在输出中有一行：运行中时为 `Restarted the <level>-level relay service; it runs peers <latest>.`；已停止时为 `The <level>-level relay service is not running and was not started; it runs peers <latest> when next started.`。已经是最新版本、而正在运行的中继服务报告的版本更旧时，命令还会输出 `The <level>-level relay service runs peers <old>; restart it with [sudo ]peers-relay restart.`
 
+### 从引入程序名之前的版本更新
+
+从 v0.7.0 到 v0.10.0 的版本只安装一个二进制，服务定义直接启动它，没有 `peers-broker` 与 `peers-relay` 这两个链接。更新这样的安装无需额外步骤：更新会在二进制旁边创建这两个链接，并把该级别的每个服务定义重写成经各自的链接启动程序，Broker 的定义启动 `<dir>/peers-broker run --allow-degraded`，中继的定义启动 `<dir>/peers-relay run`。原来在运行的服务会经重写后的定义重启到新发行版并继续运行；已停止的服务保持停止，下次启动时运行新发行版。配置没有设置 `relay.address` 的中继只重写启动命令，所以重启后它照常持守、不提供任何服务，直到设置 `relay.address`，如[更新中继服务](#更新中继服务)所述。更新会完成，不触发回滚，也不需要用户操作。
+
+用户级服务的定义如果启动的是系统级安装的二进制，系统级更新不会重写它，因为更新只改一个级别：它继续运行旧版本，直到重启；重启后会失败，因为新二进制不再接受旧的命令路径。该账户用 `peers-broker install`（Broker 服务）或 `peers-relay install`（中继服务）重新安装它，之后它就会经程序名链接运行新版本。
+
+中继条目在本版本中也移到 `relays.yaml`。配置文件里遗留的 `relays` 段会被忽略，Broker 会在运行日志里给出点名 `relays.yaml` 的警告；更新不会把这些条目搬过去。请手工把每个条目移进 `relays.yaml`，或者用 `peers relay add` 重新创建。条目进入 `relays.yaml` 之前，Broker 不会使用旧段里的任何中继。
+
 ### 没有 Broker 服务时
 
 该级别没有安装 Broker 服务时，命令只替换二进制，不启动任何东西。提问之后只有二进制那一行；手动启动的 Broker 一直运行旧版本，直到你重启它。
@@ -117,7 +125,9 @@ Warnings:
 
 替换二进制之后的任何一步失败，命令都会恢复旧二进制与保存的定义，重启这次更新重启过的服务，并最多等 60 秒让它们报出旧版本。随后它输出原因与 `Rolled back to peers <old>: the binary and the service definitions were restored; <services> run peers <old> again.`，其中 `<services>` 列出更新重启过的 Broker 服务与中继服务，并以退出码 1 结束。该级别回到更新前的版本。
 
-回滚步骤本身失败时，命令不重试。它输出 `Rollback failed: <reason>` 以及实际状态：磁盘上二进制的版本；每个恢复不了的定义及其路径；原来在运行的服务现在是否在运行。命令以退出码 1 结束，不输出成功字样；再次更新之前，先用 `peers --version` 与 `peers service status` 核对。
+从引入程序名之前的版本更新之后回滚，会恢复旧二进制和更新前保存的定义。更新创建的 `peers-broker` 与 `peers-relay` 两个链接留在二进制旁边；它们是指向 `peers` 的相对链接，恢复后的旧版本忽略它们，它们也不会造成影响。
+
+回滚步骤本身失败时，命令不重试。它输出 `Rollback failed: <reason>` 以及实际状态：磁盘上二进制的版本；每个恢复不了的定义及其路径；原来在运行的服务现在是否在运行。命令以退出码 1 结束，不输出成功字样；再次更新之前，先用 `peers --version` 与 `peers-broker status` 核对。
 
 替换二进制之前，`SIGINT`、`SIGTERM` 与 `SIGHUP` 会取消更新，什么都不改。替换之后，其中第一个信号会触发回滚；其后的信号，包括回滚期间的信号，一律忽略。`SIGKILL` 可能让更新停在半途；备份链接留在二进制旁边，下一次该级别运行 `peers update` 时会报告它：这次更新成功就删掉链接，否则原样保留。
 
@@ -146,9 +156,9 @@ Warnings:
 要让 Broker 不再检查：
 
 ```sh
-peers config set update.check false
+peers-broker config set update.check false
 ```
 
-提示会立刻消失：`peers service status` 不再打印 `Update` 一行，会话也不再出现更新提示。无法访问 GitHub 的主机可以一直关着检查；只有你自己运行 `peers update` 时，命令才会访问 GitHub。
+提示会立刻消失：`peers-broker status` 不再打印 `Update` 一行，会话也不再出现更新提示。无法访问 GitHub 的主机可以一直关着检查；只有你自己运行 `peers update` 时，命令才会访问 GitHub。
 
 [安全模型]({{< relref "/docs/security" >}})说明检查发出的网络访问。

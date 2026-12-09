@@ -2,7 +2,7 @@
 title: Uninstall
 linkTitle: Uninstall
 weight: 13
-description: "peers uninstall removes a user or system installation, asks whether to keep the data and leaves removing only the service to peers service remove."
+description: "peers uninstall removes a user or system installation, asks whether to keep the data and leaves removing only the service to peers-broker remove and peers-relay remove."
 ---
 
 To remove this account's installation, run:
@@ -19,13 +19,13 @@ sudo peers uninstall
 
 The account that runs the command decides the level. Root removes the system installation. Another account removes its own user installation; when the host has only the system installation, the command asks whether to remove it and runs `sudo` when you answer `y`. When an ordinary account has both levels installed, it removes the user one and then says how to remove the system one.
 
-The uninstall also removes the shell completion files and man pages that the install script wrote.
+The uninstall also removes the `peers-broker` and `peers-relay` links beside the binary when they point at it, and leaves any other file of those names. It removes the three completion files per shell and the man pages that the install script wrote.
 
 The command removes the relay service of the level before the Broker service. With `--purge` it also removes the relay's configuration file, its users and keys file, its data directory and the relay drop-in directory, so relay API keys issued before the uninstall do not work after a new installation. A data directory that `relay.data_dir` names outside the paths the purge removes is kept, and the command prints `kept the relay data directory <dir>: relay.data_dir in <config file> names it, and --purge removes only <default data dir>`; one inside them, such as a directory under `/etc/peers` at the system level or under `~/.peers` at the user level, is removed with them. At system level it also removes `/var/lib/peers-relay/`, on Linux `/run/peers-relay/`, and on macOS `/var/log/peers-relay/`, and, when the installation created them, the relay account and group, printing `removed account peers-relay` and `removed group peers-relay`; an account and a group that existed before the installation stay. Without `--purge`, all of the relay's files stay.
 
 ## Keep or delete the data
 
-The account's peers data directory, `~/.peers`, belongs to the account itself, not to its user-level installation: it holds the configuration, identity, audit and service logs, and the chat sessions with their message records. Root is asked `Also remove configuration, identity, audit and service logs? [y/N]`; any other account is asked `Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in <data directory>? [y/N]`, where `<data directory>` is the absolute path of the account's `~/.peers`. The command keeps the data unless you answer `y`.
+The account's peers data directory, `~/.peers`, belongs to the account itself, not to its user-level installation: it holds the configuration, the relay entries file `relays.yaml`, identity, audit and service logs, and the chat sessions with their message records. Root is asked `Also remove configuration, identity, audit and service logs? [y/N]`; any other account is asked `Also remove configuration, identity, audit and service logs, and the chat sessions and their message records in <data directory>? [y/N]`, where `<data directory>` is the absolute path of the account's `~/.peers`. The command keeps the data unless you answer `y`.
 
 An account other than root that gives `--purge` without `--yes` is asked `Remove <data directory>, including the chat sessions and their message records? [y/N]` before anything is read or removed. Any answer other than `y` prints `Nothing was removed.` and exits with code 0.
 
@@ -41,7 +41,7 @@ The command removes the MCP registration of the account that ran `sudo`, or of t
 
 ## Remove only the service
 
-To stop and remove the service but keep the binary, run `peers service remove`, or `sudo peers service remove` for the system service. Add `--relay` to remove only the relay service; its configuration, users and keys file and data directory stay. [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall) gives the exit codes and the rest of the behavior.
+To stop and remove the service but keep the binary, run `peers-broker remove`, or `sudo peers-broker remove` for the system service. Run `peers-relay remove`, with `sudo` at system level, to remove only the relay service; its configuration, users and keys file and data directory stay. [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall) gives the exit codes and the rest of the behavior.
 
 ## Embedded Brokers
 
