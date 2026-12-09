@@ -136,6 +136,96 @@ func TestRewriteDefinitions(t *testing.T) {
 	}
 }
 
+// TestRewriteDefinitionsKeepsProxyEnvironment checks that the post-update
+// rewrite keeps a Linux drop-in's proxy variables byte for byte and a macOS
+// plist's HTTPS_PROXY and NO_PROXY, adding PEERS_RUN_LOG beside them.
+func TestRewriteDefinitionsKeepsProxyEnvironment(t *testing.T) {
+	const (
+		proxyValue = "http://proxy.example:3128"
+		noProxy    = "localhost,127.0.0.1,.internal"
+		dropInBody = "[Service]\nEnvironment=HTTPS_PROXY=" + proxyValue + " NO_PROXY=" + noProxy + "\n"
+	)
+	cases := []struct {
+		name   string
+		darwin bool
+		system bool
+		path   string
+	}{
+		{name: "linux user", path: "home/alice/.config/systemd/user/peers.service"},
+		{name: "linux system", system: true, path: "etc/systemd/system/peers.service"},
+		{name: "darwin user", darwin: true, path: "Users/alice/Library/LaunchAgents/io.github.wangzw.peers.plist"},
+		{name: "darwin system", darwin: true, system: true, path: "Library/LaunchDaemons/io.github.wangzw.peers.plist"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := baseOptions(t)
+			if tc.darwin {
+				opts.GOOS = "darwin"
+				opts.Home = "/Users/alice"
+				opts.UID = 501
+				opts.EUID = 501
+			}
+			if tc.system {
+				opts.Level = LevelSystem
+				opts.EUID = 0
+				if tc.darwin {
+					opts.UID = 0
+				}
+			}
+			var cmds []string
+			opts.Run = recordCommands(&cmds)
+
+			if tc.darwin {
+				var rendered string
+				if tc.system {
+					r, err := LaunchDaemonPlist(opts.Exe)
+					if err != nil {
+						t.Fatalf("render the plist: %v", err)
+					}
+					rendered = r
+				} else {
+					r, err := LaunchAgentPlist(opts.Exe, filepath.Join(opts.Home, "Library", "Logs", "peers", "broker.log"))
+					if err != nil {
+						t.Fatalf("render the plist: %v", err)
+					}
+					rendered = r
+				}
+				old := plistWithEnvironment(rendered, []plistEnvironmentEntry{
+					{Name: "HTTPS_PROXY", Value: proxyValue},
+					{Name: "NO_PROXY", Value: noProxy},
+				})
+				expected := withPlistEnvironment(rendered, []plistEnvironmentEntry{
+					{Name: "HTTPS_PROXY", Value: proxyValue},
+					{Name: "NO_PROXY", Value: noProxy},
+				})
+				fsPath := writeRootedFile(t, opts, tc.path, old, 0o640)
+				if err := RewriteDefinitions(opts); err != nil {
+					t.Fatalf("RewriteDefinitions: %v", err)
+				}
+				if got := mustReadFile(t, fsPath); got != expected {
+					t.Errorf("plist = %q, want %q", got, expected)
+				}
+				return
+			}
+
+			unitPath := writeRootedFile(t, opts, tc.path, "stale definition\n", 0o644)
+			dropIn := filepath.Join(filepath.Dir(unitPath), UnitName+".d", "proxy.conf")
+			if err := os.MkdirAll(filepath.Dir(dropIn), 0o755); err != nil {
+				t.Fatalf("create the drop-in directory: %v", err)
+			}
+			if err := os.WriteFile(dropIn, []byte(dropInBody), 0o644); err != nil {
+				t.Fatalf("write the drop-in: %v", err)
+			}
+			if err := RewriteDefinitions(opts); err != nil {
+				t.Fatalf("RewriteDefinitions: %v", err)
+			}
+			if got := mustReadFile(t, dropIn); got != dropInBody {
+				t.Errorf("drop-in = %q, want it untouched as %q", got, dropInBody)
+			}
+		})
+	}
+}
+
 // TestRewriteDefinitionsCoversBothKinds checks that a level's Broker and relay
 // definitions are each rewritten in their own kind's format, keep their mode,
 // leave a drop-in beside either unit untouched, and that only Linux reloads the
