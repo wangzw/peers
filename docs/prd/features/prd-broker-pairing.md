@@ -511,7 +511,7 @@ A Broker MUST keep a peer that paired as an [ephemeral peer](../../glossary.md) 
 
 - **Acceptance**: Broker A pairs with ephemeral peer E, which initiates, with ephemeral peer G, which accepts through a relay, and with peer F, which is not ephemeral. Restart A: A's list of peers contains F and neither E nor G, and E's attempts to re-establish its link are refused as from a Broker A has not paired with.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/ephemeral_peers_test.go` `TestEphemeralPeers/REQ-broker-pairing-066 kept in memory only`
 
 ### REQ-broker-pairing-067
 
@@ -519,7 +519,7 @@ A Broker MUST remove an ephemeral peer whose link has been down for longer than 
 
 - **Acceptance**: A is the acceptor of ephemeral peer E and the dialer of ephemeral peer G through relay R. Interrupt E's link for less than `link.reconnect_grace`: A still lists E once the link returns. Stop E's and G's processes: once `link.reconnect_grace` has passed, A's `list_brokers` lists neither, and R receives no further dial from A to G's relay address.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/ephemeral_peers_test.go` `TestEphemeralPeers/REQ-broker-pairing-067 removed after the grace`
 
 ### REQ-broker-pairing-068
 
@@ -527,7 +527,7 @@ A Broker MUST remove an ephemeral peer whose link has been down for longer than 
 
 - **Acceptance**: Broker A is paired with ephemeral peer E and with peer F, which is not ephemeral: both listings mark E as ephemeral and F as not ephemeral.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/ephemeral_peers_test.go` `TestEphemeralPeers/REQ-broker-pairing-068 marked in both listings`
 
 ## Data Requirements
 

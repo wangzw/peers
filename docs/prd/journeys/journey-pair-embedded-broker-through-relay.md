@@ -57,4 +57,4 @@ Session E exchanged messages with an agent on B without a Broker installed on E'
 
 ## End-to-End Test
 
-Not implemented
+`test/e2e/journey_embedded_test.go` `TestJourneyPairEmbeddedBrokerThroughRelay/steps and outcome`; the alternate paths are covered by `TestJourneyPairEmbeddedBrokerThroughRelay/the embedded side holds the key` and `TestJourneyPairEmbeddedBrokerThroughRelay/a persistence directory keeps the peer`.
