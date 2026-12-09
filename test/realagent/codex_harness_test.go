@@ -5,7 +5,9 @@ package realagent
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,17 +21,16 @@ import (
 // main cannot be imported for.
 const stubDefaultText = "STUB-REPLY-OK"
 
-const stubAfterToolText = "STUB-REPLY-AFTER-TOOL"
-
 // harnessOptions configures one scenario's container.
 type harnessOptions struct {
 	// recorder registers the recording MCP server in the Codex home.
 	recorder bool
 	// queueProbe makes the recorder try codex queue on every tool call.
 	queueProbe bool
-	// configExtra is appended to the Codex configuration, before the provider
-	// table; the Q8 probe passes nothing so Codex defaults apply.
-	configExtra string
+	// queueWithHome passes CODEX_HOME to the recorder through the MCP server's
+	// env table, the setup REQ-agent-messaging-120 requires for a non-default
+	// home.
+	queueWithHome bool
 }
 
 // harness is one container with a stub model, a Codex home and a workspace.
@@ -106,10 +107,6 @@ func (h *harness) writeConfig() {
 	var b strings.Builder
 	b.WriteString("model = \"stub-model\"\n")
 	b.WriteString("model_provider = \"stub\"\n\n")
-	if h.opts.configExtra != "" {
-		b.WriteString(strings.TrimRight(h.opts.configExtra, "\n"))
-		b.WriteString("\n\n")
-	}
 	b.WriteString("[projects.\"/ra/work\"]\ntrust_level = \"trusted\"\n\n")
 	if h.opts.recorder {
 		b.WriteString("[mcp_servers.recorder]\n")
@@ -120,6 +117,9 @@ func (h *harness) writeConfig() {
 		if h.opts.queueProbe {
 			b.WriteString("RECORDER_QUEUE = \"1\"\n")
 			b.WriteString("RECORDER_QUEUE_MARKER = \"RECORDER-QUEUED\"\n")
+		}
+		if h.opts.queueWithHome {
+			fmt.Fprintf(&b, "CODEX_HOME = \"%s\"\n", h.c.Path("codexhome"))
 		}
 		b.WriteString("\n")
 	}
@@ -159,24 +159,16 @@ func (h *harness) StartTUI(session string) {
 	if err := h.c.NewSession(session, h.c.Path("work"), env, "/usr/local/bin/codex"); err != nil {
 		h.t.Fatalf("starting Codex: %v", err)
 	}
-	h.WaitScreen(session, "Ask Codex to do anything", 90*time.Second)
+	h.waitReady(session)
 }
 
-// StartTUINamed starts the program with the given arguments instead of the
-// default codex invocation.
-func (h *harness) StartTUINamed(session string, command ...string) {
+// waitReady waits until the program accepts input. The prompt line appears
+// before the program is ready; the footer's key hints appear after startup.
+func (h *harness) waitReady(session string) {
 	h.t.Helper()
-	env := []string{
-		"HOME=" + h.c.Path("home"),
-		"CODEX_HOME=" + h.c.Path("codexhome"),
-		"TERM=xterm-256color",
-		"LANG=C.UTF-8",
-		"PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
-	}
-	if err := h.c.NewSession(session, h.c.Path("work"), env, command...); err != nil {
-		h.t.Fatalf("starting the program: %v", err)
-	}
 	h.WaitScreen(session, "Ask Codex to do anything", 90*time.Second)
+	h.WaitScreen(session, "← for agents", 90*time.Second)
+	time.Sleep(time.Second)
 }
 
 // Send types one prompt and presses Enter.
@@ -188,6 +180,20 @@ func (h *harness) Send(session, text string) {
 	time.Sleep(300 * time.Millisecond)
 	if err := h.c.SendKey(session, "Enter"); err != nil {
 		h.t.Fatalf("pressing Enter in %s: %v", session, err)
+	}
+}
+
+// SendCommand types a slash command and submits it. The TUI opens the command
+// palette as the text is typed, so the Enter needs a longer pause than a plain
+// prompt's Enter.
+func (h *harness) SendCommand(session, command string) {
+	h.t.Helper()
+	if err := h.c.SendText(session, command); err != nil {
+		h.t.Fatalf("typing %q into %s: %v", command, session, err)
+	}
+	time.Sleep(900 * time.Millisecond)
+	if err := h.c.SendKey(session, "Enter"); err != nil {
+		h.t.Fatalf("submitting %q in %s: %v", command, session, err)
 	}
 }
 
@@ -295,15 +301,20 @@ func (h *harness) readJSONLines(path string) []map[string]any {
 	reader := bufio.NewReader(f)
 	for {
 		line, err := reader.ReadString('\n')
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				h.t.Fatalf("reading %s: %v", path, err)
+			}
+			// A last line without its newline is a write in progress; skip it
+			// rather than parse half a line.
+			return out
+		}
 		if line = strings.TrimSpace(line); line != "" {
 			var entry map[string]any
 			if jsonErr := json.Unmarshal([]byte(line), &entry); jsonErr != nil {
 				h.t.Fatalf("log line in %s is not JSON: %v\n%s", path, jsonErr, line)
 			}
 			out = append(out, entry)
-		}
-		if err != nil {
-			return out
 		}
 	}
 }
