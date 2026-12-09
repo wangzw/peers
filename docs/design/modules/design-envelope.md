@@ -9,6 +9,7 @@
 - Compute the signature a receiving Claude Code session sees after cleaning, so the Broker can tell when a display address or sender field needs its disambiguator (`REQ-agent-messaging-029`, `REQ-agent-messaging-037`).
 - Decide whether a signature passes unchanged through the receiver's and the transport library's cleaning, so a signature that would be altered is never written.
 - Escape the envelope tags in a message body, and compute the number of bytes a message and its signature encode to as one inbox frame, so the Broker enforces the 1 000 000-byte cap before any delivery is attempted (`REQ-agent-messaging-023`, `REQ-agent-messaging-026`).
+- Compose the envelope a message reaches an agent program in, for the inbox frame and for a Codex queued message.
 - Decide whether a topic name is legal, so the Broker's topic registry and a chat session share one rule for what a topic may be called.
 
 ### Non-Responsibilities
@@ -56,6 +57,10 @@ func SignatureIntact(sig string) bool
 
 // EscapeBody returns body with every envelope start and end tag escaped.
 func EscapeBody(body string) string
+
+// Wrap returns the text a delivery carries: the signature envelope around the
+// body, with the body escaped as EscapeBody does.
+func Wrap(sender, body string) string
 
 // FrameSize returns the number of bytes sig and text encode to as one inbox
 // frame, the terminating newline excluded.
@@ -129,5 +134,6 @@ A topic name is legal when it is non-empty, valid UTF-8, at most 256 bytes long,
 | Signature cleaning | Implemented | `internal/envelope/signature.go` `CleanSignature` |
 | Intact-signature check | Implemented | `internal/envelope/signature.go` `SignatureIntact` |
 | Body escaping | Implemented | `internal/envelope/frame.go` `EscapeBody` |
+| Envelope composition | Not implemented | — |
 | Frame size | Implemented | `internal/envelope/frame.go` `FrameSize`, `MaxFrameBytes` |
 | Topic-name rule | Not implemented | — |
