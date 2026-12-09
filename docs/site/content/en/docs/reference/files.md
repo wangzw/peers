@@ -1,10 +1,10 @@
 ---
 title: Files and paths
 weight: 4
-description: "A user or system Broker keeps its configuration, identity, peer table, directory, audit log, service definitions, completions and logs in fixed locations, and the chat client keeps its sessions in the account's home directory. The relay service keeps its configuration, users and keys, data and status in fixed locations of its own."
+description: "A user or system Broker keeps its configuration, identity, peer table, directory, audit log, service definitions, completions and logs in fixed locations, an embedded Broker keeps the same files in its persistence directory or writes none, and the chat client keeps its sessions in the account's home directory. The relay service keeps its configuration, users and keys, data and status in fixed locations of its own."
 ---
 
-The Broker keeps its configuration, identity, peer table, directory and audit log in fixed locations. The command-line chat client keeps its chat sessions under the account's home directory. The Broker's locations are chosen by the deployment level: a user Broker serves one account, and a system Broker runs as root and serves every permitted account on the host.
+The Broker keeps its configuration, identity, peer table, directory and audit log in fixed locations. The command-line chat client keeps its chat sessions under the account's home directory. The Broker's locations are chosen by the form it takes: a user Broker serves one account, and a system Broker runs as root and serves every permitted account on the host; an embedded Broker runs inside one session's MCP server process and writes no file unless it is given a persistence directory.
 
 ## User Broker
 
@@ -45,6 +45,23 @@ Every minute, the Broker sets the account lock, the runtime directory and the lo
 | `/run/peers/update.lock` or `/var/run/peers/update.lock` | The update lock, held while `peers update` updates the system level. |
 
 The runtime directory is mode `0755`. The socket's group and mode come from `broker.local_socket_group` and `broker.local_socket_mode`; the mode defaults to `0666`, which lets every local account connect, and the file permission on the configuration then decides what each account may do.
+
+## Embedded Broker
+
+An embedded Broker is the Broker a session runs inside its own MCP server process with `peers mcp --embedded-broker`; [Run an embedded Broker]({{< relref "embedded-broker.md" >}}) describes selecting it and [`peers mcp`]({{< relref "cli.md" >}}#peers-mcp) its options. Without `--persist-dir` it writes no file: its identity key, peer table, directory, name ownership and configuration stay in the memory of that process, and its audit records go to its run log on the process's standard error. It has no runtime directory, local socket or account lock.
+
+With persistence directory `P`, an absolute path, it keeps the files a user Broker keeps in `~/.peers`, each mode `0600`. The directory is created with mode `0700` when it is missing, and refused when it is a symbolic link, is not a directory, belongs to another account, grants any permission to group or others, is a system or user Broker's data directory, or is in use by another running embedded Broker.
+
+| Path | Contents |
+|---|---|
+| `P/config.yaml` | Configuration, read once at start; a change another program makes during a run is not adopted. |
+| `P/identity.key` | The Broker's private key. |
+| `P/identity.crt` | The self-signed certificate that matches the key. |
+| `P/peers.json` | Paired peers. An ephemeral peer is never written to it. |
+| `P/directory.json` | Broker cards and public-topic declarations this Broker knows. |
+| `P/name-owners.json` | The name-owner table: the account that owns each name and when each name was last held. |
+| `P/audit.log` | Audit log. |
+| `P/lock` | The lock that lets one embedded Broker use the directory at a time. |
 
 ## Chat sessions
 
