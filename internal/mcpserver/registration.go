@@ -98,6 +98,51 @@ func (c *registrationController) setSource(source identitySource) {
 	c.mu.Unlock()
 }
 
+// observeCallIdentity opens the registration for the first identity it sees;
+// an existing one is never replaced, even when the call names another session.
+func (c *registrationController) observeCallIdentity(id identity) {
+	c.mu.Lock()
+	ended := c.ended || c.stopped
+	reg := c.reg
+	opening := c.opening
+	same := reg != nil && c.regStableID == id.stableID
+	c.mu.Unlock()
+	switch {
+	case ended, opening:
+		return
+	case same:
+		// The identity is the one already registered.
+		return
+	case reg != nil:
+		// Another session's identity holds its own registration; none is closed
+		// because another session called.
+		return
+	}
+	c.openRegistration(id)
+}
+
+// noCallIdentity records a tool call without an identity; an existing or
+// opening registration is left as it is.
+func (c *registrationController) noCallIdentity() {
+	c.mu.Lock()
+	ended := c.ended || c.stopped
+	busy := c.reg != nil || c.opening
+	c.mu.Unlock()
+	if ended || busy {
+		return
+	}
+	detail := c.spec.noCallIdentityText
+	c.st.Update(func(st *Status) { *st = Status{Phase: PhaseNoCallIdentity, Detail: detail} })
+}
+
+// awaitRegistration waits until the registration attempt has an outcome, at
+// most max, inside the call's own context; preflight then reports that state.
+func (c *registrationController) awaitRegistration(ctx context.Context, max time.Duration) {
+	c.st.wait(ctx, max, func(st Status) bool {
+		return st.Phase != PhaseStarting
+	})
+}
+
 // stop ends the identity source, closes the registration and shuts the
 // on-demand connection, so no Broker call outlives Run.
 func (c *registrationController) stop() {

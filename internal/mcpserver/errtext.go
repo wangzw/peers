@@ -40,6 +40,9 @@ const (
 	textNoRecord      = "no Claude Code session record matches this session's inbox socket"
 	textNameUnusable  = "this session cannot register because the session name %s"
 	textSessionEnded  = "this session has ended"
+	// textNoCallIdentity is the explanation for a call without an identity when
+	// the agent type supplies none of its own.
+	textNoCallIdentity = "this tool call carried no session identity, so this session cannot register"
 
 	textSendLost    = "lost contact with the Broker before it answered; the message may have been delivered, and sending it again may deliver it twice"
 	textConnectLost = "lost contact with the Broker before it answered. The pairing may still have completed; call list_brokers to check."

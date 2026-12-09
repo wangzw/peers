@@ -233,6 +233,25 @@ func TestPreflight(t *testing.T) {
 			needAgent: true,
 			wantNoErr: true,
 		},
+		{
+			name: "no identity in call",
+			status: Status{
+				Phase:  PhaseNoCallIdentity,
+				Detail: "Codex sent no thread id with this tool call, so this session cannot register",
+			},
+			tool:      "list_agents",
+			kind:      callGeneric,
+			needAgent: true,
+			want:      "list_agents failed: Codex sent no thread id with this tool call, so this session cannot register (code: not_registered)",
+		},
+		{
+			name:      "no identity in call without the agent type's text",
+			status:    Status{Phase: PhaseNoCallIdentity},
+			tool:      "list_agents",
+			kind:      callGeneric,
+			needAgent: true,
+			want:      "list_agents failed: " + textNoCallIdentity + " (code: not_registered)",
+		},
 	}
 
 	for _, tt := range tests {

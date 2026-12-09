@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
@@ -97,5 +98,42 @@ func TestHandlerEmbeddedFailureText(t *testing.T) {
 	want = "get_config failed: " + detail + " (code: internal)"
 	if got == nil || got.Error() != want {
 		t.Fatalf("clientError = %v, want %q", got, want)
+	}
+}
+
+// TestStatusStoreWaitStopsAtDeadline checks that a wait with no matching status
+// ends at its own limit.
+func TestStatusStoreWaitStopsAtDeadline(t *testing.T) {
+	store := &statusStore{}
+	store.Update(func(s *Status) { *s = Status{Phase: PhaseStarting} })
+
+	start := time.Now()
+	store.wait(context.Background(), 20*time.Millisecond, func(st Status) bool {
+		return st.Phase != PhaseStarting
+	})
+	if elapsed := time.Since(start); elapsed < 10*time.Millisecond {
+		t.Fatalf("wait returned after %s, want about the 20ms limit", elapsed)
+	}
+	if got := store.Get().Phase; got != PhaseStarting {
+		t.Fatalf("phase = %v, want %v", got, PhaseStarting)
+	}
+}
+
+// TestStatusStoreWaitWakesOnUpdate checks that a matching update ends the wait
+// before its limit.
+func TestStatusStoreWaitWakesOnUpdate(t *testing.T) {
+	store := &statusStore{}
+	store.Update(func(s *Status) { *s = Status{Phase: PhaseStarting} })
+	go func() {
+		time.Sleep(5 * time.Millisecond)
+		store.Update(func(s *Status) { *s = Status{Phase: PhaseConnected} })
+	}()
+
+	start := time.Now()
+	store.wait(context.Background(), 5*time.Second, func(st Status) bool {
+		return st.Phase == PhaseConnected
+	})
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("wait did not wake on the update: %s", elapsed)
 	}
 }

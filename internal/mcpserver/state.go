@@ -12,7 +12,7 @@ import (
 	"github.com/wangzw/peers/internal/localclient"
 )
 
-// Phase is the adapter state a tool call sees. The first four are the states the
+// Phase is the adapter state a tool call sees. The first five are the states the
 // adapter has before a registration exists; the rest mirror the registration
 // runtime's phase and the Broker's answers on the stream.
 type Phase int
@@ -28,6 +28,10 @@ const (
 	PhaseNameUnusable
 	// PhaseSessionEnded means the record was deleted or now names another socket.
 	PhaseSessionEnded
+	// PhaseNoCallIdentity means a tool call carried no identity its agent type
+	// reads while no registration exists; Detail is the agent type's
+	// explanation.
+	PhaseNoCallIdentity
 	// PhaseStarting means a registration was opened and no attempt has an
 	// outcome yet.
 	PhaseStarting
@@ -72,6 +76,9 @@ type Status struct {
 type statusStore struct {
 	mu sync.Mutex
 	st Status
+	// changed is closed and replaced by Update, waking every waiter; nil when
+	// nothing waits.
+	changed chan struct{}
 }
 
 // Get returns a copy of the current Status.
@@ -81,11 +88,39 @@ func (s *statusStore) Get() Status {
 	return s.st
 }
 
-// Update calls f while holding the lock.
+// Update calls f while holding the lock and wakes every waiter.
 func (s *statusStore) Update(f func(*Status)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f(&s.st)
+	if s.changed != nil {
+		close(s.changed)
+		s.changed = nil
+	}
+}
+
+// wait blocks until done reports true for the stored Status, or until max or
+// ctx ends.
+func (s *statusStore) wait(ctx context.Context, max time.Duration, done func(Status) bool) {
+	ctx, cancel := context.WithTimeout(ctx, max)
+	defer cancel()
+	for {
+		s.mu.Lock()
+		if done(s.st) {
+			s.mu.Unlock()
+			return
+		}
+		if s.changed == nil {
+			s.changed = make(chan struct{})
+		}
+		ch := s.changed
+		s.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // registrationAccess is what a tool call needs from the registration: the
@@ -165,6 +200,12 @@ func (h *handlers) preflight(ctx context.Context, tool string, kind callKind, ne
 		return st, toolError(phrase, fmt.Sprintf(textNameUnusable, st.Detail), localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
 	case PhaseSessionEnded:
 		return st, toolError(phrase, textSessionEnded, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
+	case PhaseNoCallIdentity:
+		body := st.Detail
+		if body == "" {
+			body = textNoCallIdentity
+		}
+		return st, toolError(phrase, body, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
 	case PhaseStarting:
 		return st, toolError(phrase, textStarting, localpb.ErrorCode_ERROR_CODE_INTERNAL)
 	case PhaseUnavailable:
