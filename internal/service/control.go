@@ -113,7 +113,7 @@ func Stop(opts Options) (Result, error) {
 			return res, err
 		}
 		budget := stopBound(opts)
-		if err := waitServiceUnloaded(opts, domain, time.Now().Add(budget), budget, unloadAdvice(opts, domain, "service stop")); err != nil {
+		if err := waitServiceUnloaded(opts, domain, time.Now().Add(budget), budget, unloadAdvice(opts, domain, opts.Kind.Program()+" stop")); err != nil {
 			return res, err
 		}
 	}
@@ -184,7 +184,7 @@ func restartService(opts Options) (Result, string, time.Time, error) {
 		}
 		if _, statErr := os.Lstat(rooted(opts, plist)); statErr != nil {
 			if errors.Is(statErr, fs.ErrNotExist) {
-				return res, domain, started, fmt.Errorf("cannot restart the service: it is loaded in %s but its plist %s is missing; run `%s` to restore it before restarting", domain, plist, installHint(opts))
+				return res, domain, started, fmt.Errorf("cannot restart the service: it is loaded in %s but its plist %s is missing; run `%s` to restore it before restarting", domain, plist, installProgramHint(opts))
 			}
 			return res, domain, started, fmt.Errorf("cannot inspect %s: %w", plist, statErr)
 		}
@@ -194,7 +194,7 @@ func restartService(opts Options) (Result, string, time.Time, error) {
 		// launchctl bootout returns while the job is still being torn down, and
 		// an immediate bootstrap fails with exit 5.
 		budget := stopBound(opts)
-		if err := waitServiceUnloaded(opts, domain, time.Now().Add(budget), budget, unloadAdvice(opts, domain, "service restart")); err != nil {
+		if err := waitServiceUnloaded(opts, domain, time.Now().Add(budget), budget, unloadAdvice(opts, domain, opts.Kind.Program()+" restart")); err != nil {
 			return res, domain, started, err
 		}
 		if err := enableAndBootstrap(opts, domain, &res); err != nil {
@@ -269,7 +269,7 @@ func checkRelayAccountForControl(opts Options, command string) error {
 	if found {
 		return nil
 	}
-	return fmt.Errorf("cannot %s the service: the relay account %s does not exist; run sudo peers service install --relay to create it", command, user)
+	return fmt.Errorf("cannot %s the service: the relay account %s does not exist; run sudo peers-relay install to create it", command, user)
 }
 
 // relayDefinitionRunsAsUser reports whether the installed definition starts
@@ -437,11 +437,7 @@ func definitionStartLink(opts Options, defPath string) (string, bool, error) {
 // installProgramHint names the command that recreates a kind's program-name
 // link and rewrites its definition, with sudo at the system level.
 func installProgramHint(opts Options) string {
-	name := progname.Broker
-	if opts.Kind == KindRelay {
-		name = progname.Relay
-	}
-	hint := name + " install"
+	hint := opts.Kind.Program() + " install"
 	if opts.Level == LevelSystem {
 		return "sudo " + hint
 	}
