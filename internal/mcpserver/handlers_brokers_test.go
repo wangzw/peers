@@ -1127,62 +1127,6 @@ func TestBrokerToolCallTimeouts(t *testing.T) {
 	})
 }
 
-// TestBrokerStatusNames names each Broker status in words.
-func TestBrokerStatusNames(t *testing.T) {
-	tests := []struct {
-		in   localpb.BrokerStatus
-		want string
-	}{
-		{localpb.BrokerStatus_BROKER_STATUS_CONNECTED, "connected"},
-		{localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE, "connectable"},
-		{localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE, "not_directly_reachable"},
-		{localpb.BrokerStatus_BROKER_STATUS_UNSPECIFIED, ""},
-	}
-	for _, tt := range tests {
-		if got := brokerStatusName(tt.in); got != tt.want {
-			t.Fatalf("brokerStatusName(%v) = %q, want %q", tt.in, got, tt.want)
-		}
-	}
-}
-
-// TestBrokerRoleNames names each peer role in words.
-func TestBrokerRoleNames(t *testing.T) {
-	tests := []struct {
-		in   localpb.PeerRole
-		want string
-	}{
-		{localpb.PeerRole_PEER_ROLE_DIALER, "dialer"},
-		{localpb.PeerRole_PEER_ROLE_ACCEPTOR, "acceptor"},
-		{localpb.PeerRole_PEER_ROLE_UNSPECIFIED, ""},
-	}
-	for _, tt := range tests {
-		if got := peerRoleName(tt.in); got != tt.want {
-			t.Fatalf("peerRoleName(%v) = %q, want %q", tt.in, got, tt.want)
-		}
-	}
-}
-
-// TestBrokerLinkStateNames names each link state in words.
-func TestBrokerLinkStateNames(t *testing.T) {
-	tests := []struct {
-		in   localpb.LinkState
-		want string
-	}{
-		{localpb.LinkState_LINK_STATE_DIALING, "dialing"},
-		{localpb.LinkState_LINK_STATE_WAITING, "waiting"},
-		{localpb.LinkState_LINK_STATE_HANDSHAKING, "handshaking"},
-		{localpb.LinkState_LINK_STATE_ESTABLISHED, "established"},
-		{localpb.LinkState_LINK_STATE_BACKOFF, "backoff"},
-		{localpb.LinkState_LINK_STATE_REJECTED, "rejected"},
-		{localpb.LinkState_LINK_STATE_UNSPECIFIED, ""},
-	}
-	for _, tt := range tests {
-		if got := linkStateName(tt.in); got != tt.want {
-			t.Fatalf("linkStateName(%v) = %q, want %q", tt.in, got, tt.want)
-		}
-	}
-}
-
 // TestCreatePairingKeyEmbeddedRelaySentence checks that an embedded Broker's
 // invalid_argument refusal appends the base hint and then the --relay sentence,
 // and that a refusal of another code and a success keep their text.

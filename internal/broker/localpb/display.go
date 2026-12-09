@@ -44,6 +44,57 @@ func RelayStateName(state RelayState) string {
 	}
 }
 
+// BrokerStatusName returns the name tool results carry for status: "connected",
+// "connectable", "not_directly_reachable", or the empty string for an unset or
+// unknown value.
+func BrokerStatusName(status BrokerStatus) string {
+	switch status {
+	case BrokerStatus_BROKER_STATUS_CONNECTED:
+		return "connected"
+	case BrokerStatus_BROKER_STATUS_CONNECTABLE:
+		return "connectable"
+	case BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE:
+		return "not_directly_reachable"
+	default:
+		return ""
+	}
+}
+
+// PeerRoleName returns the name tool results carry for role: "dialer",
+// "acceptor", or the empty string for an unset or unknown value.
+func PeerRoleName(role PeerRole) string {
+	switch role {
+	case PeerRole_PEER_ROLE_DIALER:
+		return "dialer"
+	case PeerRole_PEER_ROLE_ACCEPTOR:
+		return "acceptor"
+	default:
+		return ""
+	}
+}
+
+// LinkStateName returns the name tool results carry for state: "dialing",
+// "waiting", "handshaking", "established", "backoff", "rejected", or the empty
+// string for an unset or unknown value.
+func LinkStateName(state LinkState) string {
+	switch state {
+	case LinkState_LINK_STATE_DIALING:
+		return "dialing"
+	case LinkState_LINK_STATE_WAITING:
+		return "waiting"
+	case LinkState_LINK_STATE_HANDSHAKING:
+		return "handshaking"
+	case LinkState_LINK_STATE_ESTABLISHED:
+		return "established"
+	case LinkState_LINK_STATE_BACKOFF:
+		return "backoff"
+	case LinkState_LINK_STATE_REJECTED:
+		return "rejected"
+	default:
+		return ""
+	}
+}
+
 // LinkPathName returns the name tool results and terminal output carry for
 // path: "direct", "relayed", or the empty string for an unset or unknown
 // value.

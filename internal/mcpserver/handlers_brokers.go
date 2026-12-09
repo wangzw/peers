@@ -89,15 +89,15 @@ func brokerOut(b *localpb.BrokerInfo) BrokerOut {
 		Addresses:    make([]AddressOut, 0, len(b.GetAdvertisedAddresses())),
 		IsPeer:       b.GetIsPeer(),
 		Ephemeral:    b.GetEphemeral(),
-		Status:       brokerStatusName(b.GetStatus()),
+		Status:       localpb.BrokerStatusName(b.GetStatus()),
 		StatusDetail: b.GetStatusDetail(),
 	}
 	for _, a := range b.GetAdvertisedAddresses() {
 		out.Addresses = append(out.Addresses, AddressOut{Kind: a.GetKind(), Addr: a.GetAddr()})
 	}
 	if b.GetIsPeer() {
-		out.LocalRole = peerRoleName(b.GetRole())
-		out.LinkState = linkStateName(b.GetLinkState())
+		out.LocalRole = localpb.PeerRoleName(b.GetRole())
+		out.LinkState = localpb.LinkStateName(b.GetLinkState())
 		out.LinkPath = localpb.LinkPathName(b.GetLinkPath())
 		if b.GetLinkPath() == localpb.LinkPath_LINK_PATH_RELAYED {
 			out.RelayAddress = b.GetRelayAddress()
@@ -113,49 +113,6 @@ func brokerOut(b *localpb.BrokerInfo) BrokerOut {
 		}
 	}
 	return out
-}
-
-func brokerStatusName(s localpb.BrokerStatus) string {
-	switch s {
-	case localpb.BrokerStatus_BROKER_STATUS_CONNECTED:
-		return "connected"
-	case localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE:
-		return "connectable"
-	case localpb.BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE:
-		return "not_directly_reachable"
-	default:
-		return ""
-	}
-}
-
-func peerRoleName(r localpb.PeerRole) string {
-	switch r {
-	case localpb.PeerRole_PEER_ROLE_DIALER:
-		return "dialer"
-	case localpb.PeerRole_PEER_ROLE_ACCEPTOR:
-		return "acceptor"
-	default:
-		return ""
-	}
-}
-
-func linkStateName(s localpb.LinkState) string {
-	switch s {
-	case localpb.LinkState_LINK_STATE_DIALING:
-		return "dialing"
-	case localpb.LinkState_LINK_STATE_WAITING:
-		return "waiting"
-	case localpb.LinkState_LINK_STATE_HANDSHAKING:
-		return "handshaking"
-	case localpb.LinkState_LINK_STATE_ESTABLISHED:
-		return "established"
-	case localpb.LinkState_LINK_STATE_BACKOFF:
-		return "backoff"
-	case localpb.LinkState_LINK_STATE_REJECTED:
-		return "rejected"
-	default:
-		return ""
-	}
 }
 
 // ConnectBroker pairs this Broker with another one; registration is not

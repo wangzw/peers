@@ -118,6 +118,68 @@ func TestBrokerInfoReachabilityFields(t *testing.T) {
 	}
 }
 
+// TestBrokerStatusNames checks the name of each Broker status, including unset
+// and unknown values.
+func TestBrokerStatusNames(t *testing.T) {
+	cases := []struct {
+		status BrokerStatus
+		name   string
+	}{
+		{BrokerStatus_BROKER_STATUS_CONNECTED, "connected"},
+		{BrokerStatus_BROKER_STATUS_CONNECTABLE, "connectable"},
+		{BrokerStatus_BROKER_STATUS_NOT_DIRECTLY_REACHABLE, "not_directly_reachable"},
+		{BrokerStatus_BROKER_STATUS_UNSPECIFIED, ""},
+		{BrokerStatus(99), ""},
+	}
+	for _, tc := range cases {
+		if got := BrokerStatusName(tc.status); got != tc.name {
+			t.Errorf("BrokerStatusName(%v) = %q, want %q", tc.status, got, tc.name)
+		}
+	}
+}
+
+// TestPeerRoleNames checks the name of each peer role, including unset and
+// unknown values.
+func TestPeerRoleNames(t *testing.T) {
+	cases := []struct {
+		role PeerRole
+		name string
+	}{
+		{PeerRole_PEER_ROLE_DIALER, "dialer"},
+		{PeerRole_PEER_ROLE_ACCEPTOR, "acceptor"},
+		{PeerRole_PEER_ROLE_UNSPECIFIED, ""},
+		{PeerRole(99), ""},
+	}
+	for _, tc := range cases {
+		if got := PeerRoleName(tc.role); got != tc.name {
+			t.Errorf("PeerRoleName(%v) = %q, want %q", tc.role, got, tc.name)
+		}
+	}
+}
+
+// TestLinkStateNames checks the name of each link state, including unset and
+// unknown values.
+func TestLinkStateNames(t *testing.T) {
+	cases := []struct {
+		state LinkState
+		name  string
+	}{
+		{LinkState_LINK_STATE_DIALING, "dialing"},
+		{LinkState_LINK_STATE_WAITING, "waiting"},
+		{LinkState_LINK_STATE_HANDSHAKING, "handshaking"},
+		{LinkState_LINK_STATE_ESTABLISHED, "established"},
+		{LinkState_LINK_STATE_BACKOFF, "backoff"},
+		{LinkState_LINK_STATE_REJECTED, "rejected"},
+		{LinkState_LINK_STATE_UNSPECIFIED, ""},
+		{LinkState(99), ""},
+	}
+	for _, tc := range cases {
+		if got := LinkStateName(tc.state); got != tc.name {
+			t.Errorf("LinkStateName(%v) = %q, want %q", tc.state, got, tc.name)
+		}
+	}
+}
+
 // TestLinkPathNames checks the name of each link path, including unset and
 // unknown values.
 func TestLinkPathNames(t *testing.T) {

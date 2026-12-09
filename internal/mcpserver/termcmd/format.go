@@ -689,21 +689,30 @@ func brokerStatusName(v localpb.BrokerStatus) string {
 	if v == localpb.BrokerStatus_BROKER_STATUS_UNSPECIFIED {
 		return emptyCell
 	}
-	return enumLabel(localpb.BrokerStatus_name, "BROKER_STATUS_", int32(v))
+	if name := localpb.BrokerStatusName(v); name != "" {
+		return name
+	}
+	return strconv.Itoa(int(v))
 }
 
 func peerRoleName(v localpb.PeerRole) string {
 	if v == localpb.PeerRole_PEER_ROLE_UNSPECIFIED {
 		return emptyCell
 	}
-	return enumLabel(localpb.PeerRole_name, "PEER_ROLE_", int32(v))
+	if name := localpb.PeerRoleName(v); name != "" {
+		return name
+	}
+	return strconv.Itoa(int(v))
 }
 
 func linkStateName(v localpb.LinkState) string {
 	if v == localpb.LinkState_LINK_STATE_UNSPECIFIED {
 		return emptyCell
 	}
-	return enumLabel(localpb.LinkState_name, "LINK_STATE_", int32(v))
+	if name := localpb.LinkStateName(v); name != "" {
+		return name
+	}
+	return strconv.Itoa(int(v))
 }
 
 func auditEventName(v localpb.AuditEventKind) string {
