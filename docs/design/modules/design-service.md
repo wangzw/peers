@@ -212,7 +212,7 @@ Every path below is fixed and read by other components: the install script reads
 | Relay unit (Linux) | `$XDG_CONFIG_HOME/systemd/user/peers-relay.service` | `/etc/systemd/system/peers-relay.service` |
 | Broker plist (macOS), label `io.github.wangzw.peers` | `~/Library/LaunchAgents/io.github.wangzw.peers.plist`, domain `gui/<uid>` | `/Library/LaunchDaemons/io.github.wangzw.peers.plist`, domain `system` |
 | Relay plist (macOS), label `io.github.wangzw.peers.relay` | `~/Library/LaunchAgents/io.github.wangzw.peers.relay.plist` | `/Library/LaunchDaemons/io.github.wangzw.peers.relay.plist` |
-| Broker configuration, data, audit log | `~/.peers/config.yaml`, `~/.peers/` | `/etc/peers/config.yaml`, `/var/lib/peers/`, `/var/log/peers/audit.log` and the rotated generations `audit.log.<n>` |
+| Broker configuration, data, audit log | `~/.peers/config.yaml`, `~/.peers/relays.yaml`, `~/.peers/` | `/etc/peers/config.yaml`, `/etc/peers/relays.yaml`, `/var/lib/peers/`, `/var/log/peers/audit.log` and the rotated generations `audit.log.<n>` |
 | Relay configuration file | `~/.peers/relay.yaml`, the account's, mode `0600` | `/etc/peers/relay.yaml`, root and the relay group, mode `0640` |
 | Relay users and keys file | `~/.peers/relay-users.yaml`, the account's, mode `0600` | `/etc/peers/relay-users.yaml`, root and the relay group, mode `0640` |
 | Relay data directory | `~/.peers/relay/`, or the directory `relay.data_dir` names, which the installation does not create, mode `0700` | `/var/lib/peers-relay/`, or the directory `relay.data_dir` names, which the installation does not create, the relay account, mode `0700` |

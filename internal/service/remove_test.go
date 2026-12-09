@@ -327,6 +327,7 @@ func TestRemoveRuntimeDir(t *testing.T) {
 func TestPurgeDataLinuxUser(t *testing.T) {
 	opts := baseOptions(t)
 	writeFileUnder(t, opts.Root, "/home/alice/.peers/config.yaml", "broker: {}\n")
+	writeFileUnder(t, opts.Root, "/home/alice/.peers/relays.yaml", "relays: {}\n")
 	writeFileUnder(t, opts.Root, "/home/alice/.peers/identity.key", "key")
 	writeFileUnder(t, opts.Root, "/home/alice/.peers/relay.yaml", "relay: {}\n")
 	writeFileUnder(t, opts.Root, "/home/alice/.peers/relay-users.yaml", "users: []\n")
@@ -351,6 +352,9 @@ func TestPurgeDataLinuxUser(t *testing.T) {
 			t.Errorf("%s still exists: %v", path, err)
 		}
 	}
+	if _, err := os.Stat(filepath.Join(opts.Root, "/home/alice/.peers/relays.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("relays.yaml still exists: %v", err)
+	}
 }
 
 // TestPurgeDataLinuxSystem checks that a Linux system purge removes the
@@ -362,6 +366,7 @@ func TestPurgeDataLinuxSystem(t *testing.T) {
 	opts.EUID = 0
 
 	writeFileUnder(t, opts.Root, "/etc/peers/config.yaml", "broker: {}\n")
+	writeFileUnder(t, opts.Root, "/etc/peers/relays.yaml", "relays: {}\n")
 	writeFileUnder(t, opts.Root, "/etc/peers/relay.yaml", "relay: {}\n")
 	writeFileUnder(t, opts.Root, "/etc/peers/relay-users.yaml", "users: []\n")
 	writeFileUnder(t, opts.Root, "/var/lib/peers/identity.key", "key")
@@ -415,6 +420,9 @@ func TestPurgeDataLinuxSystem(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(opts.Root, path)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s still exists: %v", path, err)
 		}
+	}
+	if _, err := os.Stat(filepath.Join(opts.Root, "/etc/peers/relays.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("relays.yaml still exists: %v", err)
 	}
 }
 
@@ -508,6 +516,7 @@ func TestPurgeDataDarwinUser(t *testing.T) {
 	opts.GOOS = "darwin"
 	opts.Home = "/Users/alice"
 	writeFileUnder(t, opts.Root, "/Users/alice/.peers/config.yaml", "broker: {}\n")
+	writeFileUnder(t, opts.Root, "/Users/alice/.peers/relays.yaml", "relays: {}\n")
 	writeFileUnder(t, opts.Root, "/Users/alice/.peers/relay.yaml", "relay: {}\n")
 	writeFileUnder(t, opts.Root, "/Users/alice/Library/Logs/peers/broker.log", "log\n")
 	writeFileUnder(t, opts.Root, "/Users/alice/Library/Logs/peers/relay.log", "log\n")
@@ -521,6 +530,7 @@ func TestPurgeDataDarwinUser(t *testing.T) {
 		t.Errorf("removed = %q, want %q", removed, want)
 	}
 	for _, path := range []string{
+		"/Users/alice/.peers/relays.yaml",
 		"/Users/alice/.peers/relay.yaml",
 		"/Users/alice/Library/Logs/peers/relay.log",
 	} {
@@ -541,6 +551,7 @@ func TestPurgeDataDarwinSystem(t *testing.T) {
 	opts.EUID = 0
 
 	writeFileUnder(t, opts.Root, "/etc/peers/config.yaml", "broker: {}\n")
+	writeFileUnder(t, opts.Root, "/etc/peers/relays.yaml", "relays: {}\n")
 	writeFileUnder(t, opts.Root, "/etc/peers/relay.yaml", "relay: {}\n")
 	writeFileUnder(t, opts.Root, "/var/lib/peers/identity.key", "key")
 	writeFileUnder(t, opts.Root, "/var/lib/peers/relay/relay-status.json", "{}\n")
@@ -573,6 +584,9 @@ func TestPurgeDataDarwinSystem(t *testing.T) {
 	want := []string{"/etc/peers", "/var/lib/peers", "/var/log/peers-relay", "/var/log/peers", "group ops"}
 	if !slices.Equal(removed, want) {
 		t.Errorf("removed = %q, want %q", removed, want)
+	}
+	if _, err := os.Stat(filepath.Join(opts.Root, "/etc/peers/relays.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("relays.yaml still exists: %v", err)
 	}
 	if !slices.Contains(cmds, "dseditgroup -o delete ops") {
 		t.Errorf("commands = %q, want dseditgroup -o delete ops", cmds)
