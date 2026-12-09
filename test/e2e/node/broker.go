@@ -13,14 +13,18 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/progname"
 )
 
 const (
-	// brokerStderrPrefix copies the startup-failure line prefix cmd/peers's
-	// (*app).run writes; a product wording change must update this constant.
-	brokerStderrPrefix  = "peers service run: "
-	brokerProbeInterval = 50 * time.Millisecond
-	brokerProbeTimeout  = 250 * time.Millisecond
+	// brokerStderrPrefix copies the startup-failure line prefix the peers-broker
+	// tree writes; a product wording change must update this constant.
+	brokerStderrPrefix = "peers-broker run: "
+	// brokerStderrPrefixOld is the prefix a release before the program names
+	// writes for the same line.
+	brokerStderrPrefixOld = "peers service run: "
+	brokerProbeInterval   = 50 * time.Millisecond
+	brokerProbeTimeout    = 250 * time.Millisecond
 	// defaultBrokerBound is the bound used when the caller passes 0: ten
 	// seconds for the Broker to bind its socket, plus three.
 	defaultBrokerBound = 13 * time.Second
@@ -31,9 +35,13 @@ const (
 type BrokerSpec struct {
 	// Path is the peers binary.
 	Path string
-	// Args follow "service run" on the command line, for example
+	// Args follow the run words on the command line, for example
 	// ["--listen", "127.0.0.1:41234"].
 	Args []string
+	// Release names the peers release Path runs. An empty release means the
+	// working tree; a release before the program names takes the old service
+	// run words.
+	Release string
 	// Env is the complete environment, normally built by BaseEnv.Build.
 	Env []string
 	// LogPath receives standard output and standard error, appended.
@@ -119,7 +127,11 @@ func StartBroker(ctx context.Context, spec BrokerSpec, bound time.Duration) (*Br
 		return nil, StartResult{}, fmt.Errorf("node: opening broker log %s: %w", spec.LogPath, err)
 	}
 
-	cmd := exec.Command(spec.Path, append([]string{"service", "run"}, spec.Args...)...)
+	prog := progname.Broker
+	if beforeProgramNames(spec.Release) {
+		prog = progname.Client
+	}
+	cmd := progname.Command(context.Background(), spec.Path, prog, append(RunArgs(spec.Release), spec.Args...)...)
 	cmd.Env = spec.Env
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
@@ -207,6 +219,15 @@ func brokerHello(ctx context.Context, socket string) bool {
 }
 
 func lastBrokerStderr(logPath string) string {
+	if line := lastStderr(logPath, brokerStderrPrefix); line != "" {
+		return line
+	}
+	return lastStderr(logPath, brokerStderrPrefixOld)
+}
+
+// lastStderr returns the last line of logPath that starts with prefix, without
+// it.
+func lastStderr(logPath, prefix string) string {
 	file, err := os.Open(logPath)
 	if err != nil {
 		return ""
@@ -218,7 +239,7 @@ func lastBrokerStderr(logPath string) string {
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimRight(scanner.Text(), "\r")
-		if rest, ok := strings.CutPrefix(line, brokerStderrPrefix); ok {
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
 			last = rest
 		}
 	}

@@ -13,7 +13,7 @@ import (
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
-// relayScript writes a stand-in for `peers service run --relay`. It writes its
+// relayScript writes a stand-in for the peers-relay run process. It writes its
 // own pid to $RELAY_STATUS_FILE, prints a line naming $RELAY_TAG, and exits 0
 // on SIGTERM.
 func relayScript(t *testing.T) string {
@@ -173,7 +173,7 @@ func TestCtlRelayProcLongBound(t *testing.T) {
 // becoming ready is a result, not a failed request.
 func TestCtlRelayProcStartFailureIsResult(t *testing.T) {
 	failPath := filepath.Join(t.TempDir(), "relay-fail")
-	script := "#!/bin/sh\necho 'peers service run: boom' >&2\nexit 1\n"
+	script := "#!/bin/sh\necho 'peers-relay run: boom' >&2\nexit 1\n"
 	if err := os.WriteFile(failPath, []byte(script), 0o700); err != nil {
 		t.Fatalf("writing the failing stand-in: %v", err)
 	}

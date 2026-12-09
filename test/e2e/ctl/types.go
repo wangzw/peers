@@ -233,7 +233,7 @@ type SessionWaitNoConnectionsResult struct {
 type BrokerStartRequest struct {
 	// Path overrides the peers binary; empty uses the node's binary.
 	Path string `json:"path,omitempty"`
-	// Args follow "service run" on the command line.
+	// Args follow the run words on the command line.
 	Args []string `json:"args,omitempty"`
 	// ConfigYAML is the Broker configuration written before start.
 	ConfigYAML string `json:"config_yaml,omitempty"`
@@ -536,7 +536,7 @@ type CertRecorderStatsResult struct {
 
 // RelayProcStartRequest starts the product relay process.
 type RelayProcStartRequest struct {
-	// Args follow "service run --relay" on the command line.
+	// Args follow the run words on the command line.
 	Args []string `json:"args,omitempty"`
 	// Env adds environment variables to the relay process.
 	Env map[string]string `json:"env,omitempty"`

@@ -31,7 +31,7 @@ func relayProcStartContext(bound time.Duration) (context.Context, context.Cancel
 
 // RelayProcSpec describes the product relay process to start on a node.
 type RelayProcSpec struct {
-	// Args follow "service run --relay" on the command line.
+	// Args follow the run words on the command line.
 	Args []string
 	// Env adds variables to the relay environment, on top of the node's base
 	// environment.
