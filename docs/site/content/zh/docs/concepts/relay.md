@@ -8,13 +8,13 @@ description: "中继是一个单独部署的服务，在两个无法直接连接
 
 ## 谁运行它
 
-中继由管理员运行在两个 Broker 都能到达的主机上。中继是一个独立的 peers 服务，与 Broker 服务分开，由同一个 `peers` 二进制运行，像 Broker 服务一样装在系统级或用户级，用 `peers service install --relay` 以及其余 `peers service … --relay` 命令操作。它位于终止 TLS 的网关之后，或者使用自己生成的自签名证书；只有在配置设置了 `relay.address` 时才提供服务，没有这个地址时它照常运行、不提供任何服务，并说明该设置什么。
+中继由管理员运行在两个 Broker 都能到达的主机上。中继是一个独立的 peers 服务，与 Broker 服务分开，由 `peers-relay` 程序运行（它是与 `peers` 同一二进制、位于其旁的符号链接），像 Broker 服务一样装在系统级或用户级，用 `peers-relay install` 以及其余 `peers-relay` 命令操作。它位于终止 TLS 的网关之后，或者使用自己生成的自签名证书；只有在配置设置了 `relay.address` 时才提供服务，没有这个地址时它照常运行、不提供任何服务，并说明该设置什么。
 
-中继用户与中继 API 密钥在中继主机上用 `peers relay user …` 与 `peers relay key …` 管理。密钥在签发时只显示一次。停用一个用户或吊销一把密钥，会立即结束它的注册与连接。
+中继用户与中继 API 密钥在中继主机上用 `peers-relay user …` 与 `peers-relay key …` 管理。密钥在签发时只显示一次。停用一个用户或吊销一把密钥，会立即结束它的注册与连接。
 
 ## Broker 一侧
 
-Broker 在配置文件旁的中继条目文件 `relays.yaml` 里列出它使用的中继。每个条目有地址、中继 API 密钥（用 `peers config relay add` 或 `change` 从文件或标准输入设置）、是否信任中继的自签名证书，以及是否注册。
+Broker 在配置文件旁的中继条目文件 `relays.yaml` 里列出它使用的中继。每个条目有地址、中继 API 密钥（用 `peers relay add` 或 `change` 从文件或标准输入设置）、是否信任中继的自签名证书，以及是否注册。
 
 嵌入式 Broker 是例外：它的中继条目只来自会话 MCP 服务配置里的 `--relay` 选项，每个条目的中继 API 密钥只来自该进程的环境变量 `PEERS_RELAY_API_KEY_<NAME>`；有持久化目录且没有 `--relay` 选项时，才使用 `P/relays.yaml` 里的条目与密钥。`set_config` 拒绝每个中继条目键，并点明 `--relay` 选项，所以条目只在重启会话、改用其他选项时改变。选项语法见 [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp)，细节见[运行嵌入式 Broker]({{< relref "/docs/guides/embedded-broker" >}})。
 

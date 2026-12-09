@@ -23,7 +23,7 @@ curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh |
 
 ## 配置文件在哪里？
 
-用户级 Broker 读 `~/.peers/config.yaml`，系统级 Broker 读 `/etc/peers/config.yaml`。`peers service install` 在该级别的文件不存在时生成它。没有文件时，每个键都取默认值，Broker 照常运行。生成的文件与修改方法见[配置键]({{< relref "reference/configuration.md" >}})。
+用户级 Broker 读 `~/.peers/config.yaml`，系统级 Broker 读 `/etc/peers/config.yaml`。`peers-broker install` 在该级别的文件不存在时生成它。中继条目放在与它并列的 `relays.yaml` 里。没有文件时，每个键都取默认值，Broker 照常运行。生成的文件与修改方法见[配置键]({{< relref "reference/configuration.md" >}})。
 
 ## 支持哪些平台？
 
@@ -51,11 +51,11 @@ opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模�
 
 ## 需要手动启动 Broker 吗？
 
-会话不会自己启动本账户的用户级 Broker，也不会启动系统级 Broker。主机上已经有你能使用的系统级 Broker 时，只需注册 MCP 服务，会话会连接到它。否则需要自己启动：用 `peers service install` 把它安装为用户级服务，安装完成就会启动，此后随登录启动；另一种做法是在 Claude Code 之外的终端里运行 `peers service run`。会话唯一会自己运行的 Broker 是嵌入式 Broker：会话的 MCP 服务配置选中它时，`peers mcp` 进程在里面运行它，主机上不必安装或启动任何 Broker。安装脚本已经安装并启动它所安装级别的 Broker 服务，用它装好之后无需再做这一步，除非传了 `--no-service`，或者主机没有服务管理器。见[把 Broker 安装为服务]({{< relref "guides/run-as-service.md" >}})与[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})。
+会话不会自己启动本账户的用户级 Broker，也不会启动系统级 Broker。主机上已经有你能使用的系统级 Broker 时，只需注册 MCP 服务，会话会连接到它。否则需要自己启动：用 `peers-broker install` 把它安装为用户级服务，安装完成就会启动，此后随登录启动；另一种做法是在 Claude Code 之外的终端里运行 `peers-broker run`。会话唯一会自己运行的 Broker 是嵌入式 Broker：会话的 MCP 服务配置选中它时，`peers mcp` 进程在里面运行它，主机上不必安装或启动任何 Broker。安装脚本已经安装并启动它所安装级别的 Broker 服务，用它装好之后无需再做这一步，除非传了 `--no-service`，或者主机没有服务管理器。见[把 Broker 安装为服务]({{< relref "guides/run-as-service.md" >}})与[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})。
 
 ## 没有 Broker 在运行时会怎样？
 
-会话使用用户级或系统级 Broker 而没有 Broker 在运行时，工具调用返回错误，说明该怎么做，具体视情形而定。MCP 服务进程不会启动用户级或系统级 Broker。有两种情形得到同一条提示：第一次查找时既找不到用户级 Broker 也找不到系统级 Broker，以及用户级 Broker 的 socket 消失、拒绝连接（例如被强杀之后）。提示先说明：本机如有系统级 Broker，请管理员启动它；再给出两种运行用户级 Broker 的方法：`peers service install`，或在 Claude Code 之外的终端里运行 `peers service run`。原先连在系统级 Broker 上的会话因该 Broker 未运行而失去连接后，提示联系管理员；本账户是 root 时，提示用 `peers service start` 启动它。Broker 在运行时仍可能拒绝本会话，错误会说明原因。Broker 拒绝本会话的连接时，原因可能是本账户或整台主机的连接数已达到上限，调用返回 `the Broker is running but refused this connection; this account or the whole host may have reached its connection limit, so retry shortly.`，错误码为 `internal`。Broker 拒绝登记时，调用照原样转述 Broker 的说明：账户已持有的 Agent 数达到 `broker.max_agents_per_account` 允许的数量（默认 256）时，返回 `cannot register: account <account> already holds <n> agents, the limit set by broker.max_agents_per_account`，错误码为 `quota_exceeded`，其中 `<n>` 是该账户持有的 Agent 数。这两种拒绝都不必手动重试：MCP 服务会在后台自行重连，本账户的其他会话或连接结束并释放名额后，会话才能接入；主机连接总数达到上限时，则要等主机上任一连接结束。只要会话保持登记，一个会话就算一个 Agent，无论它开多少条连接；账户已达上限时，要等它的某个 Agent 被移除，新会话才登记得进来。会话以系统级 Broker 为目标时，错误还会说明这次连接遇到了什么。系统级 Broker 能够应答但没有完成连接时，报告 `the system Broker is running but is not answering: <error>; this session retries in the background, and if this persists, ask the administrator to check it.`，错误码为 `internal`。本账户无法到达系统级 Broker 的 socket，或因其他原因连接失败时，报告 `cannot reach the system Broker at <path>: <error>; this session retries in the background.`，错误码同样为 `internal`，并且不会声称 Broker 在运行。socket 由别的账户应答时，作为安全检查报告，错误会指出 socket 路径与应答的 uid，例如 `the system Broker socket <path> is served by uid <uid>, not root`；会话拒绝连接这个 socket，不把数据交给一个不属于自己的进程。这几种情况都在后台继续重试，也都不提示启动 Broker；只有 Broker 没有运行时，才提示请管理员启动它。用户级 Broker 能够应答但连接建不起来，或者登记之后连接中断时，报告 Broker 不可用，并说明 MCP 服务会在后台重试，不给出启动方法。启动 Broker 之后，会话不必重新连接 MCP 服务。需要 Broker 的终端命令，例如 `peers broker list`，做法相同：只查找正在运行的 Broker，不会启动它。会话的 MCP 服务配置选中嵌入式 Broker 时，不属于以上任何一种情形：它自己运行一个 Broker，所以即使主机上根本没有 Broker，也不会被提示没有 Broker 可用；嵌入式 Broker 启动失败则由每个工具调用报告。见[命令行]({{< relref "reference/cli.md" >}})与 [MCP 工具]({{< relref "reference/mcp-tools.md" >}}#嵌入式-broker)。
+会话使用用户级或系统级 Broker 而没有 Broker 在运行时，工具调用返回错误，说明该怎么做，具体视情形而定。MCP 服务进程不会启动用户级或系统级 Broker。有两种情形得到同一条提示：第一次查找时既找不到用户级 Broker 也找不到系统级 Broker，以及用户级 Broker 的 socket 消失、拒绝连接（例如被强杀之后）。提示先说明：本机如有系统级 Broker，请管理员启动它；再给出两种运行用户级 Broker 的方法：`peers-broker install`，或在 Claude Code 之外的终端里运行 `peers-broker run`。原先连在系统级 Broker 上的会话因该 Broker 未运行而失去连接后，提示联系管理员；本账户是 root 时，提示用 `peers-broker start` 启动它。Broker 在运行时仍可能拒绝本会话，错误会说明原因。Broker 拒绝本会话的连接时，原因可能是本账户或整台主机的连接数已达到上限，调用返回 `the Broker is running but refused this connection; this account or the whole host may have reached its connection limit, so retry shortly.`，错误码为 `internal`。Broker 拒绝登记时，调用照原样转述 Broker 的说明：账户已持有的 Agent 数达到 `broker.max_agents_per_account` 允许的数量（默认 256）时，返回 `cannot register: account <account> already holds <n> agents, the limit set by broker.max_agents_per_account`，错误码为 `quota_exceeded`，其中 `<n>` 是该账户持有的 Agent 数。这两种拒绝都不必手动重试：MCP 服务会在后台自行重连，本账户的其他会话或连接结束并释放名额后，会话才能接入；主机连接总数达到上限时，则要等主机上任一连接结束。只要会话保持登记，一个会话就算一个 Agent，无论它开多少条连接；账户已达上限时，要等它的某个 Agent 被移除，新会话才登记得进来。会话以系统级 Broker 为目标时，错误还会说明这次连接遇到了什么。系统级 Broker 能够应答但没有完成连接时，报告 `the system Broker is running but is not answering: <error>; this session retries in the background, and if this persists, ask the administrator to check it.`，错误码为 `internal`。本账户无法到达系统级 Broker 的 socket，或因其他原因连接失败时，报告 `cannot reach the system Broker at <path>: <error>; this session retries in the background.`，错误码同样为 `internal`，并且不会声称 Broker 在运行。socket 由别的账户应答时，作为安全检查报告，错误会指出 socket 路径与应答的 uid，例如 `the system Broker socket <path> is served by uid <uid>, not root`；会话拒绝连接这个 socket，不把数据交给一个不属于自己的进程。这几种情况都在后台继续重试，也都不提示启动 Broker；只有 Broker 没有运行时，才提示请管理员启动它。用户级 Broker 能够应答但连接建不起来，或者登记之后连接中断时，报告 Broker 不可用，并说明 MCP 服务会在后台重试，不给出启动方法。启动 Broker 之后，会话不必重新连接 MCP 服务。需要 Broker 的终端命令，例如 `peers broker list`，做法相同：只查找正在运行的 Broker，不会启动它。会话的 MCP 服务配置选中嵌入式 Broker 时，不属于以上任何一种情形：它自己运行一个 Broker，所以即使主机上根本没有 Broker，也不会被提示没有 Broker 可用；嵌入式 Broker 启动失败则由每个工具调用报告。见[命令行]({{< relref "reference/cli.md" >}})与 [MCP 工具]({{< relref "reference/mcp-tools.md" >}}#嵌入式-broker)。
 
 ## 一个账户能运行多个 Broker 吗？
 
@@ -87,7 +87,7 @@ opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模�
 
 ## 能关闭更新检查吗？
 
-能。运行 `peers config set update.check false`，`Update` 一行和会话里的提示会立刻消失，之后不再检查。中继服务按它自己的 `update.check` 键检查更新，这个键在它的配置文件里设置，`peers config` 不管它；见[中继配置键]({{< relref "reference/relay-configuration.md" >}})。检查与更新的工作方式见[更新 peers]({{< relref "guides/update.md" >}})，检查向 GitHub 发送什么见[安全模型]({{< relref "security.md" >}})。
+能。运行 `peers-broker config set update.check false`，`Update` 一行和会话里的提示会立刻消失，之后不再检查。中继服务按它自己的 `update.check` 键检查更新，这个键在它的配置文件里设置，`peers-broker config` 不管它；见[中继配置键]({{< relref "reference/relay-configuration.md" >}})。检查与更新的工作方式见[更新 peers]({{< relref "guides/update.md" >}})，检查向 GitHub 发送什么见[安全模型]({{< relref "security.md" >}})。
 
 ## 两台主机如何开始互相信任？
 
@@ -139,15 +139,15 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 
 ## 谁能修改 Broker 的配置？
 
-对 Broker 配置文件有写权限的账户可以用 `set_config` 或 `peers config set` 修改配置，用 `create_pairing_key` 或 `peers key create` 生成一次性配对密钥，用 `connect_broker` 与 `disconnect_broker`，或 `peers broker connect` 与 `peers broker disconnect` 配对和解除配对；读权限允许读取配置和审计日志。终端命令按执行命令的账户判定权限。管理组成员不用 `sudo` 就能管理系统级 Broker：本账户没有运行自己的用户级 Broker 时，`peers service status`、`audit`、`online`、`offline` 直接连到它，`peers config`、`peers key`、`peers broker` 也一样；`peers service start`、`stop`、`restart`、`install`、`remove` 仍需 `sudo`；管理员用 `sudo` 执行命令时，系统级 Broker 按 root 的权限判定。嵌入式 Broker 不检查配置文件权限：只有本会话自己的 MCP 服务进程能到达它，所以会话的 Agent 可以修改它的配置、生成一次性配对密钥、配对和解除配对，都不需要任何文件权限。见[管理权限]({{< relref "guides/management-permissions.md" >}})，管理组的说明见[管理组]({{< relref "guides/management-permissions.md" >}}#管理组)一节。
+对 Broker 配置文件有写权限的账户可以用 `set_config` 或 `peers-broker config set` 修改配置，用 `create_pairing_key` 或 `peers key create` 生成一次性配对密钥，用 `connect_broker` 与 `disconnect_broker`，或 `peers broker connect` 与 `peers broker disconnect` 配对和解除配对；读权限允许读取配置和审计日志。终端命令按执行命令的账户判定权限。管理组成员不用 `sudo` 就能管理系统级 Broker：本账户没有运行自己的用户级 Broker 时，`peers-broker status`、`audit`、`online`、`offline` 直接连到它，`peers-broker config`、`peers key`、`peers broker` 也一样；`peers-broker start`、`stop`、`restart`、`install`、`remove` 仍需 `sudo`；管理员用 `sudo` 执行命令时，系统级 Broker 按 root 的权限判定。嵌入式 Broker 不检查配置文件权限：只有本会话自己的 MCP 服务进程能到达它，所以会话的 Agent 可以修改它的配置、生成一次性配对密钥、配对和解除配对，都不需要任何文件权限。见[管理权限]({{< relref "guides/management-permissions.md" >}})，管理组的说明见[管理组]({{< relref "guides/management-permissions.md" >}}#管理组)一节。
 
 ## 端口被占用时会怎样？
 
-前台运行的 Broker 启动失败。另一个进程占用地址时，新装或重装会失败，说明地址已被占用，不注册服务。已经安装为服务的 Broker 在启动时发现端口被占用，会进入仅本机降级：本机 Agent 照常工作，生成配对密钥失败，对端连不进来。它不会另选地址或端口；腾出端口，或者修改监听地址，不用重启就会恢复。见[配置键]({{< relref "reference/configuration.md" >}})与 [peers service install]({{< relref "reference/cli.md" >}}#peers-service-install)。
+前台运行的 Broker 启动失败。另一个进程占用地址时，新装或重装会失败，说明地址已被占用，不注册服务。已经安装为服务的 Broker 在启动时发现端口被占用，会进入仅本机降级：本机 Agent 照常工作，生成配对密钥失败，对端连不进来。它不会另选地址或端口；腾出端口，或者修改监听地址，不用重启就会恢复。见[配置键]({{< relref "reference/configuration.md" >}})与 [peers-broker install]({{< relref "reference/cli.md" >}}#peers-service-install)。
 
 ## 怎么看运行日志和审计记录？
 
-用 `peers service status` 查看本 Broker 的版本、别名、指纹、地址与 Agent，用 `peers broker list` 查看其他 Broker 及其链路，用 `peers service audit` 查看审计日志。Broker 处于降级运行时，`peers service status` 会给出原因与修复方法。把 Broker 安装为服务，运行日志由服务管理器保存：Linux 上用 `journalctl --user -u peers.service`，系统级服务用 `journalctl -u peers.service`；macOS 上用户级服务写入 `~/Library/Logs/peers/broker.log`，系统级写入 `/var/log/peers/broker.log`。在终端运行 `peers service run`，日志就留在那个终端里。嵌入式 Broker 的运行日志写到 MCP 服务进程的标准错误，没有持久化目录时审计记录也写到这里，无论 `log.level` 设成什么都不影响；有目录时，审计记录追加到该目录下的 `audit.log`。没有任何终端命令能到达嵌入式 Broker，它的状态只能经 `get_config` 与 `list_brokers` 看到。见[文件与路径]({{< relref "reference/files.md" >}})的“日志”一节与[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})。
+用 `peers-broker status` 查看本 Broker 的版本、别名、指纹、地址与 Agent，用 `peers relay list` 查看它的中继条目及其状态，用 `peers broker list` 查看其他 Broker 及其链路，用 `peers-broker audit` 查看审计日志。Broker 处于降级运行时，`peers-broker status` 会给出原因与修复方法。把 Broker 安装为服务，运行日志由服务管理器保存：Linux 上用 `journalctl --user -u peers.service`，系统级服务用 `journalctl -u peers.service`；macOS 上用户级服务写入 `~/Library/Logs/peers/broker.log`，系统级写入 `/var/log/peers/broker.log`。在终端运行 `peers-broker run`，日志就留在那个终端里。嵌入式 Broker 的运行日志写到 MCP 服务进程的标准错误，没有持久化目录时审计记录也写到这里，无论 `log.level` 设成什么都不影响；有目录时，审计记录追加到该目录下的 `audit.log`。没有任何终端命令能到达嵌入式 Broker，它的状态只能经 `get_config` 与 `list_brokers` 看到。见[文件与路径]({{< relref "reference/files.md" >}})的“日志”一节与[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})。
 
 ## 无界面的 Claude Code 会话能收到消息吗？
 

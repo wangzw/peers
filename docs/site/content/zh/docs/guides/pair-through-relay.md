@@ -14,7 +14,7 @@ description: "通过双方都能到达的中继，把无法直接互连的两个
 ## 开始之前
 
 - 两个 Broker 都在运行，彼此尚未配对。两者都运行支持中继的版本；不支持中继的旧版本 Broker 无法通过中继配对。
-- 两位用户各持有一个中继 API 密钥，属于同一个中继。中继管理员用 `peers relay user add <user>` 创建用户，用 `peers relay key issue <user>` 签发密钥；密钥只显示一次，所以管理员要在 `peers` 之外把它交给用户。自己也在运行中继的用户，就在中继主机上完成这两步。相关命令见[创建中继用户与密钥]({{< relref "run-relay.md" >}}#创建中继用户与密钥)。
+- 两位用户各持有一个中继 API 密钥，属于同一个中继。中继管理员用 `peers-relay user add <user>` 创建用户，用 `peers-relay key issue <user>` 签发密钥；密钥只显示一次，所以管理员要在 `peers` 之外把它交给用户。自己也在运行中继的用户，就在中继主机上完成这两步。相关命令见[创建中继用户与密钥]({{< relref "run-relay.md" >}}#创建中继用户与密钥)。
 - 每个 Broker 的 `relays.yaml` 都用该用户的密钥写明了这个中继，下一节说明写法。两个条目写的是同一个中继；条目名称本身只是本地标签，不必相同。
 - 两台主机都能到达中继。两台主机之间不需要互相可达。
 - 运行会话或终端命令的账户对各自 Broker 的 `relays.yaml` 有写权限。
@@ -23,7 +23,7 @@ description: "通过双方都能到达的中继，把无法直接互连的两个
 
 ## 添加中继条目
 
-用 `peers relay add` 添加中继条目（relay entry），它替你修改 Broker 的中继条目文件。该文件是配置文件旁的 `relays.yaml`：用户级 Broker 的是 `~/.peers/relays.yaml`，系统级 Broker 的是 `/etc/peers/relays.yaml`，由 root 或管理组成员写入（见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}})）。以有写权限的账户运行：
+用 `peers relay add` 添加中继条目（relay entry），它替你修改 Broker 的中继条目文件。该文件是配置文件旁的 `relays.yaml`：用户级 Broker 的是 `~/.peers/relays.yaml`，系统级 Broker 的是 `/etc/peers/relays.yaml`，与配置文件保持相同的属主、属组和权限；系统级的属主是 root，管理组可以写入（见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}})）。命令直接写这个文件，所以以 root 或文件属主的身份运行；管理组成员改用手工编辑文件：
 
 ```sh
 peers relay add home --address relay.example.net --key-file -
@@ -122,7 +122,7 @@ NO_PROXY=localhost,127.0.0.1,.internal
 
 ## 检查注册
 
-在需要通过中继被到达的一侧，确认 `register` 为 `true`，并等待中继状态（relay state）稳定。`peers-broker status` 的 Relays 表按配置顺序列出每个中继的 NAME、ADDRESS、STATE、USER、CONNECTIONS、SENT 和 DETAIL，其中中间三列分别是该条目密钥所属的中继用户、它的中继连接数与其上限，以及它已发出的字节数，都是中继最近一次报告的值；`list_brokers` 的 `relays` 项只给出 `name`、`address`、`state` 和 `detail`。状态是以下四种之一：
+在需要通过中继被到达的一侧，确认 `register` 为 `true`，并等待中继状态（relay state）稳定。`peers-broker status` 的 Relays 表按配置顺序列出每个中继的 NAME、ADDRESS、STATE、USER、CONNECTIONS、SENT 和 DETAIL，其中中间三列分别是该条目密钥所属的中继用户、它的中继连接数与其上限，以及它已发出的字节数，都是中继最近一次报告的值。`peers relay list` 列出同样的条目及其状态，对 `relays.yaml` 有读权限的账户还能看到它们的文件设置；`list_brokers` 的 `relays` 项只给出 `name`、`address`、`state` 和 `detail`。状态是以下四种之一：
 
 - `registered`：Broker 在该中继上持有中继注册，拨号方可以经那里到达它。DETAIL 为空。
 - `registering`：已设为注册，但尚未持有注册，Broker 仍在尝试。DETAIL 给出最近一次失败，不含中继名称与地址，例如 `relay unreachable: <cause>`、`relay certificate could not be verified: <sentence>` 或 `relay refused: this relay user exceeded a limit: <limit> (<value>)`；等待期间它结尾是 `; next attempt at <time>`，中继要求等待时是 `; the relay asked to wait until <time>; next attempt at <time>`，中继要求的等待超过 10 分钟时再附 ` (the wait the relay asked for is capped at 10 minutes)`。第一次失败之前为空。

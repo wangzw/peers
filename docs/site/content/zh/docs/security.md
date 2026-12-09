@@ -28,7 +28,7 @@ Broker 被用户设为公开之后，才会发布写着指纹、别名和对外�
 
 能连到监听端口的主机也能发起连接。未认证的连接有上限：每个来源最多 8 条，来源按一个 IPv4 地址（一个 /32）或一个 IPv6 的 /64 划分；全部来源合计最多 64 条。TLS 握手确认指纹属于已配对的对端后，该连接不占这部分名额，改为每个指纹最多 2 条。认证之前，一条连接最多发送 64 KiB，HTTP/2 头部列表最多 16 KiB。因此一个来源的大量连接挤不掉其他来源的配对，也挤不掉已配对 Broker 的链路重建。
 
-被拒绝的连接会留下记录。未配对的主机连进来被拒绝时，审计日志记一条 `connection_rejected`，`detail` 通常是 `not a peer from <source>`，其中是对方的 IPv4 地址或 IPv6 的 /64 网段。连接读不出来源地址时，`detail` 是 `not a peer`；合并窗口用满后，更多来源并入一条 `detail` 为 `other sources` 的记录。能读取 Broker 配置文件的账户，都能用 `peers service audit` 看到这些记录。
+被拒绝的连接会留下记录。未配对的主机连进来被拒绝时，审计日志记一条 `connection_rejected`，`detail` 通常是 `not a peer from <source>`，其中是对方的 IPv4 地址或 IPv6 的 /64 网段。连接读不出来源地址时，`detail` 是 `not a peer`；合并窗口用满后，更多来源并入一条 `detail` 为 `other sources` 的记录。能读取 Broker 配置文件的账户，都能用 `peers-broker audit` 看到这些记录。
 
 ## 中继
 
@@ -47,13 +47,13 @@ Broker 被用户设为公开之后，才会发布写着指纹、别名和对外�
 
 中继用户能按拨号上限允许的速率探测某个已注册 Broker 是否在线；两个中继用户还能用目标 Broker 几秒内就关闭的连接，合起来占满一个目标中继用户的中继连接上限。由注册声明里的公钥，中继可以把同一 Broker 在不同中继之间关联起来，所以每个中继一个会合标识并不能让 Broker 的注册不可关联。同时持有一次拨号两把中继令牌的一方，可以把两条数据连接对接起来。按驱逐接纳连接仍然允许拥有大量来源的攻击者驱逐需要一秒以上才能推进的连接，中继前面的网关或网络必须吸收这一点。可信网关必须在每个请求上追加或覆盖客户端地址头。
 
-Broker 在任何一条通往中继的连接上发送中继 API 密钥之前，先在 TLS 握手中按中继的主机名，对照公共证书颁发机构核对中继的证书，核对不过的中继收不到密钥。中继条目可以设置 `relays.<name>.trust_self_signed`，改为接受写明中继主机、且在有效期内的自签名证书；对这份证书，Broker 不固定、不记录，也不在连接之间比较，所以中继生成新证书后照样被接受。Agent 工具和 `peers config set` 都不能修改这项设置。
+Broker 在任何一条通往中继的连接上发送中继 API 密钥之前，先在 TLS 握手中按中继的主机名，对照公共证书颁发机构核对中继的证书，核对不过的中继收不到密钥。中继条目可以设置 `relays.<name>.trust_self_signed`，改为接受写明中继主机、且在有效期内的自签名证书；对这份证书，Broker 不固定、不记录，也不在连接之间比较，所以中继生成新证书后照样被接受。Agent 工具和 `peers-broker config set` 都不能修改这项设置。
 
 自签名设置放弃了中继 API 密钥对主动网络攻击者的防护，换来的是不需要证书颁发机构：路径上的攻击者只要出示一份写明同一主机的自签名证书，就能拿到密钥，并以那个中继用户的身份使用那台中继。无论哪种情况，链路的端到端保护都不变，因为两个 Broker 仍在经中继的连接内部互相核对。
 
-中继 API 密钥只授予使用中继的权限，不参与 Broker 之间的认证；经中继到达的连接，由被拨号的 Broker 按与直接连接（direct connection）相同的规则接纳。在中继这一端，`peers relay key issue` 或 `peers relay user add --issue-key`（都不带 `--key-file`）签发时把新密钥显示一次，带 `--key-file` 时改为写入一个新文件，中继只保存它的哈希；`peers relay key revoke` 把密钥标记为已撤销并继续按该状态列出它，`peers relay user disable` 或 `peers relay user remove` 让一个用户的密钥失效，以失效密钥认证的连接会立即关闭。密钥不出现在日志里，也不出现在中继的其他输出里。
+中继 API 密钥只授予使用中继的权限，不参与 Broker 之间的认证；经中继到达的连接，由被拨号的 Broker 按与直接连接（direct connection）相同的规则接纳。在中继这一端，`peers-relay key issue` 或 `peers-relay user add --issue-key`（都不带 `--key-file`）签发时把新密钥显示一次，带 `--key-file` 时改为写入一个新文件，中继只保存它的哈希；`peers-relay key revoke` 把密钥标记为已撤销并继续按该状态列出它，`peers-relay user disable` 或 `peers-relay user remove` 让一个用户的密钥失效，以失效密钥认证的连接会立即关闭。密钥不出现在日志里，也不出现在中继的其他输出里。
 
-Broker 向中继出示的密钥是 Broker 的 `relays.yaml`（配置文件旁的中继条目文件）里的 `relays.<name>.api_key`。它可以通过编辑这个文件来设置，也可以用 `peers config relay add` 和 `change` 设置：这两个命令从 `--key-file` 指定的文件或标准输入读取密钥，从不从命令行参数读取；没有任何命令、工具或状态输出会显示或返回它，智能体工具也不能设置或修改它。嵌入式 Broker 的中继 API 密钥不来自 `--relay` 选项或其他参数：由 `--relay` 点名的条目，密钥只来自它的 MCP 服务进程的环境变量；有持久化目录且没有 `--relay` 选项时，条目连同密钥都来自该目录里的 `P/relays.yaml`。变量在启动时读取一次，随后从进程环境里删除，子进程不会继承它们；密钥绝不出现在命令行上，因为主机上每个账户都能在进程列表里看到命令行。启动报错点名条目，绝不引用密钥的值。文件以明文保存它，所以能读 `relays.yaml` 的账户就能读到密钥并用它连到中继：系统级 Broker 的这个文件归 `peers` 组所有，组内账户可读。
+Broker 向中继出示的密钥是 Broker 的 `relays.yaml`（配置文件旁的中继条目文件）里的 `relays.<name>.api_key`。它可以通过编辑这个文件来设置，也可以用 `peers relay add` 和 `change` 设置：这两个命令从 `--key-file` 指定的文件或标准输入读取密钥，从不从命令行参数读取；没有任何命令、工具或状态输出会显示或返回它，智能体工具也不能设置或修改它。嵌入式 Broker 的中继 API 密钥不来自 `--relay` 选项或其他参数：由 `--relay` 点名的条目，密钥只来自它的 MCP 服务进程的环境变量；有持久化目录且没有 `--relay` 选项时，条目连同密钥都来自该目录里的 `P/relays.yaml`。变量在启动时读取一次，随后从进程环境里删除，子进程不会继承它们；密钥绝不出现在命令行上，因为主机上每个账户都能在进程列表里看到命令行。启动报错点名条目，绝不引用密钥的值。文件以明文保存它，所以能读 `relays.yaml` 的账户就能读到密钥并用它连到中继；`relays.yaml` 与配置文件的属主、属组和权限相同，所以系统级 Broker 的 `relays.yaml` 归 `peers` 组所有，组内账户可读。
 
 中继没有网络管理接口，没有本机管理接口，也没有自己的管理员账户。用户与密钥文件（users and keys file）是它唯一的管理途径，谁可以管理中继由对该文件的写权限决定；系统级中继的配置文件和用户与密钥文件归 root 和中继账户的组所有，权限为 0640；中继以中继账户运行，能读这两个文件但改不了它们，管理组对它们没有任何权限。用户级中继的这两个文件归运行它的账户所有。
 
@@ -121,7 +121,7 @@ opencode 会话自己不做接收端的限流，也没有去重规则。约束�
 
 peers 自己也会限制 topic 变更：加入与退出按账户限速，本机 topic 的数量与单个 topic 的成员数有上限，见[上限]({{< relref "/docs/concepts/topics" >}}#上限)。配对 Broker 发来的成员名单每个 topic 最多 4096 条，每条链路合计最多 16384 条；超过任一上限时整帧丢弃，Broker 日志记一条警告，链路保持连接。被丢弃的那一帧里的成员，要等链路重新建立后才会出现。超过 4 MiB 的帧在发送前就被拒绝，链路不会断开。
 
-链路本身也有入站上限。一条连接最多排队 4096 个状态帧，状态帧负载合计最多 64 MiB，排队中的与正在处理的帧都计入；超过任一上限，本 Broker 关闭这一条连接，由拨号方按常规退避重连。同一个对端同时最多运行 64 个请求处理函数，该对端的各条连接共用这份名额；名额用尽时，本 Broker 暂停读取该对端，直到有一个请求完成，不报错，也不关闭链路。`peers broker list` 与 `list_brokers` 对这种断开的链路在 detail 里给出原因：`the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`。审计记录里另有 `link_down` 记录，detail 为 `inbound_limit`，用 `peers service audit` 查看。
+链路本身也有入站上限。一条连接最多排队 4096 个状态帧，状态帧负载合计最多 64 MiB，排队中的与正在处理的帧都计入；超过任一上限，本 Broker 关闭这一条连接，由拨号方按常规退避重连。同一个对端同时最多运行 64 个请求处理函数，该对端的各条连接共用这份名额；名额用尽时，本 Broker 暂停读取该对端，直到有一个请求完成，不报错，也不关闭链路。`peers broker list` 与 `list_brokers` 对这种断开的链路在 detail 里给出原因：`the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`。审计记录里另有 `link_down` 记录，detail 为 `inbound_limit`，用 `peers-broker audit` 查看。
 
 ## 操作系统账户是隔离边界
 
@@ -146,10 +146,10 @@ Broker 还会把所报告每个 Agent 的登记账户名一并交给对端，系
 检查失败只写一条 Debug 级日志，不影响其他功能；检查结果只保存在内存里，Broker 重启后不再保留。要停止检查，执行：
 
 ```sh
-peers config set update.check false
+peers-broker config set update.check false
 ```
 
-设置生效后，`peers service status` 里的 `Update` 一行和会话里的提示会立刻消失。没有外网的主机关掉检查即可；`peers update` 只在你手动执行时才访问网络。下载使用命令所在进程的代理环境变量。
+设置生效后，`peers-broker status` 里的 `Update` 一行和会话里的提示会立刻消失。没有外网的主机关掉检查即可；`peers update` 只在你手动执行时才访问网络。下载使用命令所在进程的代理环境变量。
 
 更新只在确认之后进行。`peers update` 会先征求确认，你输入 y 或 yes，或者加上 `--yes` 之后才安装。替换之前，发布包会先用 SHA-256 与 `checksums.txt` 比对，解压时只取名为 `peers` 的普通文件，新二进制的 `--version` 必须报告预期的版本。替换之前的任何一步失败，原有的二进制保持原样。系统级安装以 root 更新：调用者不是 root、而正在运行的二进制正是系统级服务定义启动的那个文件时，命令在提问之前、在任何下载之前就拒绝执行。替换之前，命令会检查二进制所在目录能否接纳新文件。更新过程见[更新 peers]({{< relref "guides/update.md" >}})。
 

@@ -8,13 +8,13 @@ A relay is a separately deployed service that carries the bytes of a pairing or 
 
 ## Who runs it
 
-An administrator runs a relay on a host both Brokers can reach. A relay is a peers service of its own, independent of the Broker service and run by the same `peers` binary, installed at the system level or the user level like the Broker service, with `peers service install --relay` and the other `peers service … --relay` commands. It runs behind a gateway that terminates TLS, or with a self-signed certificate it generates itself, and it serves only when its configuration sets `relay.address`; without that address it runs, serves nothing and says what to set.
+An administrator runs a relay on a host both Brokers can reach. A relay is a peers service of its own, independent of the Broker service and run by the `peers-relay` program, a symbolic link to the same binary as `peers` beside it, installed at the system level or the user level like the Broker service, with `peers-relay install` and the other `peers-relay` commands. It runs behind a gateway that terminates TLS, or with a self-signed certificate it generates itself, and it serves only when its configuration sets `relay.address`; without that address it runs, serves nothing and says what to set.
 
-Relay users and relay API keys are managed on the relay host with `peers relay user …` and `peers relay key …`. A key is shown once when it is issued. Disabling a user or revoking a key ends its registrations and connections at once.
+Relay users and relay API keys are managed on the relay host with `peers-relay user …` and `peers-relay key …`. A key is shown once when it is issued. Disabling a user or revoking a key ends its registrations and connections at once.
 
 ## The Broker side
 
-A Broker lists its relays in the relay entries file `relays.yaml` beside its configuration file. Each entry has an address, a relay API key, which `peers config relay add` and `change` set from a file or standard input, whether to trust the relay's self-signed certificate and whether to register.
+A Broker lists its relays in the relay entries file `relays.yaml` beside its configuration file. Each entry has an address, a relay API key, which `peers relay add` and `change` set from a file or standard input, whether to trust the relay's self-signed certificate and whether to register.
 
 An embedded Broker is the exception: its relay entries come only from the `--relay` options of its session's MCP server configuration, and each entry's relay API key comes only from that process's environment variable `PEERS_RELAY_API_KEY_<NAME>`; with a persistence directory and no `--relay` option, the entries and keys in `P/relays.yaml` apply. `set_config` refuses every relay entry key and names the `--relay` option, so the entries change only when the session restarts with different options. [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp) gives the option syntax and [Run an embedded Broker]({{< relref "/docs/guides/embedded-broker" >}}) the details.
 
