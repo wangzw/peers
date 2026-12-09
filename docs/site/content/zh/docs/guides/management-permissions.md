@@ -9,15 +9,15 @@ description: "工具和命令改动 Broker 的范围，不超过调用账户手�
 
 ## 规则
 
-| 操作 | 对配置文件所需的权限 |
+| 操作 | 对文件所需的权限 |
 |---|---|
 | `list_agents`、`list_topics`、`join_topic`、`leave_topic`、`send_message` | 无 |
 | `list_brokers`、`peers broker list` | 无 |
 | `get_config`、`peers config list`、`peers service audit` | 读 |
 | `peers service status` | 无；有读权限时多列出其他账户的 Agent |
 | `set_config`、`peers config set` | 写；中继条目一律拒绝 |
-| `peers config relay add`、`peers config relay change`、`peers config relay remove` | 写，且须为 root 或文件属主 |
-| `peers config relay list` | 读 |
+| `peers config relay add`、`peers config relay change`、`peers config relay remove` | 写 `relays.yaml`，且须为 root 或文件属主 |
+| `peers config relay list` | 读 `relays.yaml` |
 | `set_broker_online`、`peers service offline`、`peers service online` | 写 |
 | `create_pairing_key`、`peers key create` | 写 |
 | `connect_broker`、`peers broker connect` | 写 |
@@ -27,7 +27,7 @@ description: "工具和命令改动 Broker 的范围，不超过调用账户手�
 
 拥有配置文件的组的成员不用 `sudo` 就能管理 Broker。`peers service status`、`audit`、`online`、`offline` 连到服务本账户的 Broker；与 `peers config`、`peers key`、`peers broker` 一样，本账户没有用户级 Broker 时直接连到系统级 Broker，运行着用户级 Broker 时则连到那个用户级 Broker，要管理系统级 Broker 就得加 `sudo`。`peers service start`、`stop`、`restart` 直接调用 `systemctl` 或 `launchctl`，`peers service install`、`remove` 创建或删除系统级服务，这几条仍需 `sudo`。管理员用 `sudo` 执行终端命令时按 root 的权限判定，所以无论文件的属组是什么，管理员都能用这种方式管理 Broker。[会话或命令使用哪个 Broker]({{< relref "system-broker.md" >}}#会话或命令使用哪个-broker)一节介绍选择顺序。
 
-中继条目另有规则。`set_config` 和 `peers config set` 一律拒绝 `relays.*` 键；中继条目只能用 `peers config relay add`、`change`、`remove`，或手工编辑文件来增删改。这几个命令直接写配置文件，所以只有 root 或文件属主能运行；管理组成员可以读取和列出中继条目，但不能经 Broker 在不加 `sudo` 的情况下修改其中一条。组的成员本来就能写这个文件时，也可以直接手工编辑，或以 root、文件属主的身份运行命令。
+中继条目另有规则。它们放在配置文件旁的 `relays.yaml` 里，两个文件保持同样的属主、属组与权限。`set_config` 和 `peers config set` 一律拒绝 `relays.*` 键；中继条目只能用 `peers config relay add`、`change`、`remove`，或手工编辑 `relays.yaml` 来增删改。这几个命令直接写 `relays.yaml`，所以只有 root 或文件属主能运行；管理组成员可以读取和列出中继条目，但不能经 Broker 在不加 `sudo` 的情况下修改其中一条。组的成员本来就能写 `relays.yaml` 时，也可以直接手工编辑，或以 root、文件属主的身份运行命令。
 
 检查识别的是操作系统账户，不是人，也不是模型。同一账户下的任何进程，无论经工具还是从终端，都能发起同样的调用。
 
@@ -68,5 +68,5 @@ chgrp peers /etc/peers/config.yaml && chmod 0660 /etc/peers/config.yaml
 
 - Claude Code 自己的权限设置决定一次工具调用是否需要你批准，这只管工具；终端命令不经过 Claude Code 的权限确认。文件权限检查与此独立，工具调用要文件权限检查和会话里的批准都允许才会执行。
 - 工具和终端命令都不能设置 `pairing.static_key`，也不能读取它的取值。`get_config` 与 `peers config list` 只报告它是否已设置，`set_config` 与 `peers config set` 对它总是失败。要设置、更换或删除它，直接编辑配置文件；Broker 无需重启就会采用改动。
-- 权限不足的错误不会改变任何状态：配置、对端和有效的配对密钥都保持原样。终端命令权限不足时，Broker 给出的错误会写到标准错误，其中包含配置文件的路径，命令以退出码 1 结束。
+- 权限不足的错误不会改变任何状态：配置、对端和有效的配对密钥都保持原样。终端命令权限不足时，Broker 给出的错误会写到标准错误，其中包含所操作文件的路径，命令以退出码 1 结束。
 - 配置文件权限检查在单独的进程里执行，槽位数量固定。槽位全部占用时，需要检查的命令会失败：`peers config set` 把 `peers config set: quota_exceeded: Too many configuration access checks are running; try again shortly.` 写到标准错误，以退出码 1 结束。稍后重试即可。

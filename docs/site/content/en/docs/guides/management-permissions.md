@@ -9,15 +9,15 @@ The tools and the terminal commands can change a Broker only as far as the calli
 
 ## The rule
 
-| Operation | Required access to the configuration file |
+| Operation | Required access to the file |
 |---|---|
 | `list_agents`, `list_topics`, `join_topic`, `leave_topic`, `send_message` | none |
 | `list_brokers`, `peers broker list` | none |
 | `get_config`, `peers config list`, `peers service audit` | read |
 | `peers service status` | none; read adds other accounts' agents |
 | `set_config`, `peers config set` | write; relay entries are refused |
-| `peers config relay add`, `peers config relay change`, `peers config relay remove` | write, as root or the file's owner |
-| `peers config relay list` | read |
+| `peers config relay add`, `peers config relay change`, `peers config relay remove` | write `relays.yaml`, as root or its owner |
+| `peers config relay list` | read `relays.yaml` |
 | `set_broker_online`, `peers service offline`, `peers service online` | write |
 | `create_pairing_key`, `peers key create` | write |
 | `connect_broker`, `peers broker connect` | write |
@@ -27,7 +27,7 @@ A user Broker's configuration file belongs to the account that runs it, so these
 
 Members of the group that owns the configuration file manage the Broker without `sudo`. `peers service status`, `audit`, `online` and `offline` talk to the Broker that serves the account; like `peers config`, `peers key` and `peers broker`, they reach the system Broker directly when this account runs no user Broker, and connect to its user Broker when it runs one, so run them with `sudo` to manage the system Broker. `peers service start`, `stop` and `restart` call `systemctl` or `launchctl` directly, and `peers service install` and `remove` create or delete the system service, so these still need `sudo`. An account that runs the terminal commands with `sudo` is checked as root, so an administrator can manage the Broker that way whatever the file's group is. The section [Which Broker a session or command uses]({{< relref "system-broker.md" >}}#which-broker-a-session-or-command-uses) describes the order.
 
-Relay entries have their own rule. `set_config` and `peers config set` refuse every `relays.*` key, and relay entries are added, changed and removed only with `peers config relay add`, `change` and `remove`, or by editing the file. These commands write the configuration file directly, so they run only as root or as the file's owner; a member of the admin group can read and list relay entries but cannot change one through the Broker without `sudo`. When the group can write the file, edit it by hand instead, or run the command as root or as the file's owner.
+Relay entries have their own rule. They live in `relays.yaml` beside the configuration file, and the two files keep the same owner, group and mode. `set_config` and `peers config set` refuse every `relays.*` key, and relay entries are added, changed and removed only with `peers config relay add`, `change` and `remove`, or by editing `relays.yaml`. These commands write `relays.yaml` directly, so they run only as root or as the file's owner; a member of the admin group can read and list relay entries but cannot change one through the Broker without `sudo`. When the group can write `relays.yaml`, edit it by hand instead, or run the command as root or as the file's owner.
 
 The check identifies an operating-system account, not a person or a model. Any process running under the same account can make the same calls, whether through the tools or from the terminal.
 
@@ -68,5 +68,5 @@ Being allowed to use the Broker and being allowed to manage it are separate. The
 
 - Claude Code's own permission settings decide whether a tool call needs your approval. They apply to the tools only: the terminal commands do not go through Claude Code's approval. The file check is independent of both; a tool call runs only when the file check and the approval both allow it.
 - Neither the tools nor the terminal commands can set `pairing.static_key` or read its value. `get_config` and `peers config list` report only whether it is set, and `set_config` and `peers config set` always fail for it. Edit the configuration file to set, replace or delete it; the Broker applies the change without a restart.
-- A permission error changes nothing: the configuration, the peers and the valid pairing keys stay as they were. When a terminal command lacks the required permission, the Broker's error message, which includes the path of the configuration file, is written to standard error, and the command exits with code 1.
+- A permission error changes nothing: the configuration, the peers and the valid pairing keys stay as they were. When a terminal command lacks the required permission, the Broker's error message, which includes the path of the file it acts on, is written to standard error, and the command exits with code 1.
 - A configuration-file permission check runs in a separate process with a fixed number of slots. When all slots are busy, a command that needs one fails; `peers config set` prints `peers config set: quota_exceeded: Too many configuration access checks are running; try again shortly.` to standard error and exits with code 1. Retrying shortly is enough.

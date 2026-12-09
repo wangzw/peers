@@ -10,7 +10,7 @@ A user Broker's configuration directory `~/.peers` must have mode 0700, so that 
 
 ## The generated file
 
-`peers service install` writes the template only when the file for its level does not exist; an existing file is left unchanged. The template lists every key, with one line of explanation above each. A key with a fixed default is written out with that value. The five keys whose default is empty or computed at runtime are written as comments with an example instead: `broker.alias`, whose default is computed at runtime, and `broker.advertise`, `broker.advertise_extra`, `broker.local_socket_group` and `pairing.static_key`, which default to empty. The `relays` section has no entry by default, so the template writes the whole section, the `relays:` line included, as a comment: an example entry named `home` carries all four fields, each below a line describing it, with a placeholder API key that is not a real key. Removing one leading `# ` from every line of that block turns it into one entry; fill in a real address and API key before relying on it. Uncomment a line and fill in a valid value, and the change takes effect while the Broker runs, like any other valid change. A Broker started without a configuration file does not get a template.
+`peers service install` writes the template only when the file for its level does not exist; an existing file is left unchanged. The template lists every key, with one line of explanation above each. A key with a fixed default is written out with that value. The five keys whose default is empty or computed at runtime are written as comments with an example instead: `broker.alias`, whose default is computed at runtime, and `broker.advertise`, `broker.advertise_extra`, `broker.local_socket_group` and `pairing.static_key`, which default to empty. Uncomment a line and fill in a valid value, and the change takes effect while the Broker runs, like any other valid change. A Broker started without a configuration file does not get a template. The template has no `relays` section: relay entries live in `relays.yaml` beside the file, described under [Relay entries](#relay-entries).
 
 The two templates differ in three places. The first line names the level: `# peers user Broker configuration.` or `# peers system Broker configuration.` The opening comment differs: the user template says the file belongs to the account alone, while the system template explains that granting a group read access to the file lets that group's accounts read the configuration, the full status and the audit log, and granting write access lets them change the configuration and manage pairing. The user template also notes after `broker.local_socket_group` and `broker.local_socket_mode` that those keys apply to the system Broker only.
 
@@ -25,7 +25,7 @@ The template begins with a comment block:
 # and reads or writes the file.
 ```
 
-The file groups its keys into sections. The `broker` section comes between this opening comment and `pairing`; the `relays` section follows `pairing` as a commented example, and the `topics`, `directory`, `send`, `link` and `log` sections follow it. The excerpt below omits them and shows the `pairing` section:
+The file groups its keys into sections. The `broker` section comes between this opening comment and `pairing`, and the `topics`, `directory`, `send`, `link` and `log` sections follow it. The excerpt below omits them and shows the `pairing` section:
 
 ```yaml
 pairing:
@@ -37,6 +37,33 @@ pairing:
   # static_key: ""
   # Fill in 16 to 128 random characters, for example the output of `openssl rand -hex 32`. An empty value leaves the static key unset.
 ```
+
+## Relay entries
+
+Relay entries do not live in the configuration file. A user Broker keeps them in `~/.peers/relays.yaml` and a system Broker in `/etc/peers/relays.yaml`, beside the configuration file; an embedded Broker keeps them in `P/relays.yaml` inside its persistence directory. A missing file means the Broker has no relay entry, and nothing moves entries from the configuration file, so create the file when it does not exist. A file that peers creates has the configuration file's owner, group and mode; with no configuration file it belongs to the caller with mode `0600`. Changing an entry needs write permission on `relays.yaml`, and reading entries needs read permission. The installation does not create the file.
+
+The file is one YAML document with a top-level `relays` mapping, in the same entry format and with the same rules as the configuration file: at most 1 MiB, and no YAML anchors, aliases or merge keys. A commented example, the one the configuration file template used to carry, is:
+
+```yaml
+# relays:
+#   home:
+#     # The relay's host or host:port; the port defaults to 443.
+#     address: relay.example.net
+#     # The relay API key this Broker presents: prk_ followed by 52 characters; replace the placeholder with a real key.
+#     api_key: REPLACE-WITH-RELAY-API-KEY
+#     # Whether this Broker keeps a relay registration at the relay.
+#     register: true
+#     # Whether this Broker accepts the relay's self-signed certificate that names its host; false verifies the certificate against public certificate authorities.
+#     trust_self_signed: false
+```
+
+Removing one leading `# ` from every line turns it into one entry; fill in a real address and API key before relying on it. The four entry keys are in the [Keys](#keys) table below.
+
+The Broker watches `relays.yaml` as it watches the configuration file. A valid change, made by hand or by `peers config relay`, takes effect while it runs; an invalid file keeps every current entry and writes an error to the run log.
+
+A `relays` section left in the configuration file is ignored: the Broker neither reads nor validates it, so the section never refuses the start, and it stays in the file byte for byte. The run log carries one warning naming `relays.yaml`, and `peers service status` prints an `ignored:` line naming the configuration file and the relay entries file. The relay entry commands never read the section. To move the entries by hand, create `relays.yaml` beside the configuration file with that file's owner, group and mode, move the `relays` section into it unchanged, and delete the section from the configuration file. A running system or user Broker adopts both changes, and an embedded Broker reads them at its next start.
+
+An embedded Broker reads its entries only from `P/relays.yaml`; `--relay` options replace them and are written there, and a `relays` section in `P/config.yaml` is ignored with the same warning.
 
 ## Keys
 
@@ -55,10 +82,10 @@ pairing:
 | `pairing.static_key` | secret string | empty | A pre-provisioned static pairing key, 16 to 128 characters. The key is active as soon as it is set. Generate one with `openssl rand -hex 32`, which produces 64 hexadecimal characters. | No, file only |
 | `pairing.max_failures` | integer | `5` | Failed verifications allowed before a one-time pairing key is discarded. | Yes |
 | `pairing.max_attempts_per_minute` | integer | `10` | Unmatched pairing requests allowed per source per minute, where a source is one IPv4 address, one IPv6 /64 or, for a request that arrives through a relay, the relay together with the dialer tag the relay gives the dialing relay user. All requests through one relay are limited to 4 times this and all sources together to 10 times this, both fixed factors. Requests matched by the static key do not count, except when they arrive through a relay. | Yes |
-| `relays.<name>.address` | string | required | The relay's `host` or `host:port`; a missing port means 443. Two entries whose canonical addresses are equal are invalid. | No; `peers config relay` |
-| `relays.<name>.api_key` | secret string | required | The relay API key this Broker presents to the relay on every connection: `prk_` followed by 52 characters. An entry without it, or with a key of another form, is invalid. | No; `peers config relay` |
-| `relays.<name>.register` | boolean | `true` | Whether this Broker keeps a relay registration at the relay and advertises its relay address there; at most 4 entries may be `true`. Dialing through the relay does not depend on it. | No; `peers config relay` |
-| `relays.<name>.trust_self_signed` | boolean | `false` | Whether this Broker accepts the relay's self-signed certificate when it names the relay's host and is within its validity period. With `false`, a relay whose certificate does not verify against the public certificate authorities is refused. A leftover `relays.<name>.fingerprint` is no longer used and is ignored, with a warning. | No; `peers config relay` |
+| `relays.<name>.address` | string | required | The relay's `host` or `host:port`; a missing port means 443. Two entries whose canonical addresses are equal are invalid. | No; `peers config relay` in `relays.yaml` |
+| `relays.<name>.api_key` | secret string | required | The relay API key this Broker presents to the relay on every connection: `prk_` followed by 52 characters. An entry without it, or with a key of another form, is invalid. | No; `peers config relay` in `relays.yaml` |
+| `relays.<name>.register` | boolean | `true` | Whether this Broker keeps a relay registration at the relay and advertises its relay address there; at most 4 entries may be `true`. Dialing through the relay does not depend on it. | No; `peers config relay` in `relays.yaml` |
+| `relays.<name>.trust_self_signed` | boolean | `false` | Whether this Broker accepts the relay's self-signed certificate when it names the relay's host and is within its validity period. With `false`, a relay whose certificate does not verify against the public certificate authorities is refused. A leftover `relays.<name>.fingerprint` is no longer used and is ignored, with a warning. | No; `peers config relay` in `relays.yaml` |
 | `topics.auto_join` | boolean | `true` | Whether sessions join their default topics automatically. | Yes |
 | `directory.reconcile_interval` | duration | `10m` | How often paired Brokers reconcile their directories. | Yes |
 | `directory.max_records` | integer | `1000` | Maximum number of records in the directory. | Yes |
@@ -88,7 +115,7 @@ The update check contacts GitHub. [Security model]({{< relref "docs/security" >}
 
 When `broker.alias` is not set, a system Broker uses the first segment of the system hostname, the part before the first `.`. A user Broker uses that segment, a `.` and the name of the account that runs it, for example `workstation` and `workstation.alice`. The alias does not depend on the listen address, the listen port or the advertised addresses. A character outside the alias character set is replaced with `-`. When the account name cannot be found or is empty, the decimal uid takes its place, for example `workstation.1000`. When the hostname cannot be read or is empty, the hostname part is `broker`. An alias longer than 24 characters is shortened first in its hostname part, which keeps at least 1 character, and, if it is still too long, then in its account part. After shortening, trailing `.` and `-` are removed; when the account part is the uid, it is the uid that is shortened. Set `broker.alias` to choose the alias yourself.
 
-An embedded Broker, the Broker inside a `peers mcp --embedded-broker` process (see [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp)), reads no configuration file of a deployment level and watches no file for changes. It holds `broker.listen`, `broker.advertise`, `broker.advertise_extra`, `broker.local_socket_group` and `broker.local_socket_mode` at an empty value, because it listens on no address and serves a local socket pair inside its own process; a value for one of them in its persistence directory is ignored with a warning that names the key, and `set_config` refuses each with `an embedded Broker listens on no address and has no local socket; <key> cannot be set`. It holds no static pairing key: a value for `pairing.static_key` in the persistence directory is ignored with a warning that names the key. With `--persist-dir`, it reads that directory's `config.yaml` once at start and keeps every other key from it, and it writes its relay entries there when `--relay` options replace them; a change another writer makes to the file afterwards is not adopted. Without a persistence directory, every key takes its default or the value `set_config` sets, and every record stays in memory. `log.audit_max_mib` and `log.audit_keep` apply to its `audit.log`; without a persistence directory the embedded Broker accepts them and they have no effect.
+An embedded Broker, the Broker inside a `peers mcp --embedded-broker` process (see [`peers mcp`]({{< relref "/docs/reference/cli" >}}#peers-mcp)), reads no configuration file of a deployment level and watches no file for changes. It holds `broker.listen`, `broker.advertise`, `broker.advertise_extra`, `broker.local_socket_group` and `broker.local_socket_mode` at an empty value, because it listens on no address and serves a local socket pair inside its own process; a value for one of them in its persistence directory is ignored with a warning that names the key, and `set_config` refuses each with `an embedded Broker listens on no address and has no local socket; <key> cannot be set`. It holds no static pairing key: a value for `pairing.static_key` in the persistence directory is ignored with a warning that names the key. With `--persist-dir`, it reads that directory's `config.yaml` once at start and keeps every other key from it; its relay entries are in that directory's `relays.yaml`, which `--relay` options replace, and a `relays` section in `config.yaml` is ignored with the same warning. A change another writer makes to either file afterwards is not adopted. Without a persistence directory, every key takes its default or the value `set_config` sets, and every record stays in memory. `log.audit_max_mib` and `log.audit_keep` apply to its `audit.log`; without a persistence directory the embedded Broker accepts them and they have no effect.
 
 ## Types and constraints
 
@@ -119,6 +146,6 @@ At startup, any of these stops the Broker, with or without `--allow-degraded`. D
 
 ## Changing the configuration
 
-`set_config` takes the new value as text and returns the old and new values. `peers config set` does the same from the terminal and follows the same rules. When either changes a key that the template left commented out, it uncomments that line at the same position and writes the new value, leaving the rest of the file unchanged. When the file does not exist, the file it creates holds only that key. Neither can change `pairing.static_key`, and neither can change `broker.listen` while the Broker runs with `--listen`. Neither `set_config` nor `peers config set` changes a relay entry: entries are added, changed and removed with [`peers config relay add`, `change` and `remove`]({{< relref "/docs/reference/cli" >}}#peers-config-relay-add) or by editing the file. A change to `update.check_interval` does not interrupt the current check cycle and applies from the next one. Setting `update.check` to false stops the checks and clears the reported version. When the file is edited by hand, the Broker applies the valid changes; a key whose value is invalid keeps its old value and the Broker writes an error to its log.
+`set_config` takes the new value as text and returns the old and new values. `peers config set` does the same from the terminal and follows the same rules. When either changes a key that the template left commented out, it uncomments that line at the same position and writes the new value, leaving the rest of the file unchanged. When the file does not exist, the file it creates holds only that key. Neither can change `pairing.static_key`, and neither can change `broker.listen` while the Broker runs with `--listen`. Neither `set_config` nor `peers config set` changes a relay entry: entries are added, changed and removed with [`peers config relay add`, `change` and `remove`]({{< relref "/docs/reference/cli" >}}#peers-config-relay-add) or by editing `relays.yaml`. A change to `update.check_interval` does not interrupt the current check cycle and applies from the next one. Setting `update.check` to false stops the checks and clears the reported version. When the file is edited by hand, the Broker applies the valid changes; a key whose value is invalid keeps its old value and the Broker writes an error to its log.
 
 The file locations and their permissions are listed under [Files and paths]({{< relref "docs/reference/files" >}}). Which topics sessions join by default is described under [Project configuration file]({{< relref "docs/reference/project-config" >}}).

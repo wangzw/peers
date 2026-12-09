@@ -15,15 +15,15 @@ description: "通过双方都能到达的中继，把无法直接互连的两个
 
 - 两个 Broker 都在运行，彼此尚未配对。两者都运行支持中继的版本；不支持中继的旧版本 Broker 无法通过中继配对。
 - 两位用户各持有一个中继 API 密钥，属于同一个中继。中继管理员用 `peers relay user add <user>` 创建用户，用 `peers relay key issue <user>` 签发密钥；密钥只显示一次，所以管理员要在 `peers` 之外把它交给用户。自己也在运行中继的用户，就在中继主机上完成这两步。相关命令见[创建中继用户与密钥]({{< relref "run-relay.md" >}}#创建中继用户与密钥)。
-- 每个 Broker 的配置文件都用该用户的密钥写明了这个中继，下一节说明写法。两个条目写的是同一个中继；条目名称本身只是本地标签，不必相同。
+- 每个 Broker 的 `relays.yaml` 都用该用户的密钥写明了这个中继，下一节说明写法。两个条目写的是同一个中继；条目名称本身只是本地标签，不必相同。
 - 两台主机都能到达中继。两台主机之间不需要互相可达。
-- 运行会话或终端命令的账户对各自的 Broker 配置文件有写权限。
+- 运行会话或终端命令的账户对各自 Broker 的 `relays.yaml` 有写权限。
 - 用户级 Broker 把文件放在 `~/.peers`，这个目录必须是 0700 权限。首次启动时 Broker 会按此权限创建目录。在此之前创建目录的人（例如要先写配置文件），运行 `mkdir -m 700 ~/.peers`，因为组或其他账户能访问的目录会让 Broker 拒绝启动，报 `cannot use <path>: must not be accessible by group or other`；以 `--allow-degraded` 启动的服务改为降级运行。已存在的目录用 `chmod 700 ~/.peers` 修正。权限要求见[配置键]({{< relref "/docs/reference/configuration" >}})。
 - 两位用户之间有一条 peers 之外的可信途径，用来传递配对密钥。密钥为何不能经由 Agent 转交，见[安全模型]({{< relref "/docs/security" >}})。
 
 ## 添加中继条目
 
-用 `peers config relay add` 添加中继条目（relay entry），它替你修改 Broker 的配置文件。用户级 Broker 的配置文件是 `~/.peers/config.yaml`；系统级 Broker 的是 `/etc/peers/config.yaml`，由 root 或管理组成员写入（见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}})）。以有写权限的账户运行：
+用 `peers config relay add` 添加中继条目（relay entry），它替你修改 Broker 的中继条目文件。该文件是配置文件旁的 `relays.yaml`：用户级 Broker 的是 `~/.peers/relays.yaml`，系统级 Broker 的是 `/etc/peers/relays.yaml`，由 root 或管理组成员写入（见[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}})）。以有写权限的账户运行：
 
 ```sh
 peers config relay add home --address relay.example.net --key-file -
@@ -35,14 +35,14 @@ Broker 在运行时，命令会等它采纳改动并报告结果。添加成功�
 
 `peers config relay change home` 修改你给出的字段（`--address`、`--key-file`、`--register=<bool>`、`--trust-self-signed=<bool>`），`peers config relay remove home` 删除条目，`peers config relay list` 列出每个条目的地址、注册设置、自签名设置、密钥是否已设置以及中继状态。任何工具都不能修改中继条目，`peers config set` 也不能。
 
-也可以直接编辑配置文件来添加条目；Broker 会采纳运行期间新建或修改的文件。文件不存在时（没有运行 `peers service install` 就启动的 Broker 没有配置文件，而 `peers service install` 会写出模板），创建文件并把权限设为 0600：
+也可以直接编辑 `relays.yaml` 来添加条目；Broker 会采纳运行期间新建或修改的文件。文件不存在时（安装过程不创建它），按配置文件的属主、属组与权限创建；没有配置文件时，以本账户为属主、权限 0600 创建。用户级 Broker 的配置文件权限为 0600，所以在用户级就是这样：
 
 ```sh
-touch ~/.peers/config.yaml
-chmod 600 ~/.peers/config.yaml
+touch ~/.peers/relays.yaml
+chmod 600 ~/.peers/relays.yaml
 ```
 
-在 `relays` 下，一个条目如下：
+在顶层 `relays` 映射下，一个条目如下：
 
 ```yaml
 relays:
@@ -53,11 +53,11 @@ relays:
     trust_self_signed: false
 ```
 
-`<name>` 是本地标签，显示在 `peers service status` 的 Relays 表和 `list_brokers` 里。`address` 是中继的主机名，中继不在 443 端口监听时再加上 `:<port>`。`api_key` 是中继管理员交给用户的中继 API 密钥；没有任何命令或工具会显示它，设置或替换它无需重启即可生效。证书由公共证书颁发机构签发的中继，`trust_self_signed` 保持 `false`，Broker 会按中继的主机验证证书。只有确知某个中继出示自签名证书，比如你自己运行的中继，才把它设为 `true`：Broker 此后接受写明中继主机、且在有效期内的自签名证书，并且不记住关于它的任何信息。`peers config set` 和工具都不能修改这个键。条目里遗留的 `fingerprint` 键已不再使用，会被忽略；Broker 会在运行日志里给出警告，`peers service status` 也会一直列出这个键，直到你把它删掉。`register: true` 让 Broker 在中继上保持一个中继注册（relay registration），并在那里发布本 Broker 的中继地址（relay address）；`register: false` 仍允许本 Broker 通过该中继拨号，但不注册，也不发布中继地址。最多四个条目可以设为 `register: true`。每个键及其默认值见[配置键]({{< relref "/docs/reference/configuration" >}})。
+`<name>` 是本地标签，显示在 `peers service status` 的 Relays 表和 `list_brokers` 里。`address` 是中继的主机名，中继不在 443 端口监听时再加上 `:<port>`。`api_key` 是中继管理员交给用户的中继 API 密钥；没有任何命令或工具会显示它，设置或替换它无需重启即可生效。证书由公共证书颁发机构签发的中继，`trust_self_signed` 保持 `false`，Broker 会按中继的主机验证证书。只有确知某个中继出示自签名证书，比如你自己运行的中继，才把它设为 `true`：Broker 此后接受写明中继主机、且在有效期内的自签名证书，并且不记住关于它的任何信息。`peers config set` 和工具都不能修改这个键。条目里遗留的 `fingerprint` 键已不再使用，会被忽略；Broker 会在运行日志里给出警告，`peers service status` 也会一直列出这个键，直到你把它删掉。`register: true` 让 Broker 在中继上保持一个中继注册（relay registration），并在那里发布本 Broker 的中继地址（relay address）；`register: false` 仍允许本 Broker 通过该中继拨号，但不注册，也不发布中继地址。最多四个条目可以设为 `register: true`。每个键及其默认值见[配置键]({{< relref "/docs/reference/configuration" >}})。配置文件里遗留的 `relays` 段不会被读取：Broker 会忽略它，并在运行日志和 `peers service status` 里给出警告，所以要把条目搬进 `relays.yaml`，再从配置文件里删掉这个段。
 
 ## 嵌入式 Broker
 
-嵌入式 Broker 不读部署级别的配置文件。它的中继条目来自会话 MCP 服务配置里的 `--relay` 选项；有持久化目录且没有 `--relay` 选项时，条目连同密钥都来自该目录里保存的配置。带 `--relay` 选项时，每个条目的中继 API 密钥来自环境变量 `PEERS_RELAY_API_KEY_<NAME>`，其中 `<NAME>` 是条目名转为大写并把 `-` 换成 `_` 之后的写法：
+嵌入式 Broker 不读部署级别的配置文件。它的中继条目来自会话 MCP 服务配置里的 `--relay` 选项；有持久化目录且没有 `--relay` 选项时，条目连同密钥都来自该目录里的 `P/relays.yaml`。带 `--relay` 选项时，每个条目的中继 API 密钥来自环境变量 `PEERS_RELAY_API_KEY_<NAME>`，其中 `<NAME>` 是条目名转为大写并把 `-` 换成 `_` 之后的写法：
 
 ```text
 --relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]
@@ -73,7 +73,7 @@ relays:
 
 - `registered`：Broker 在该中继上持有中继注册，拨号方可以经那里到达它。DETAIL 为空。
 - `registering`：已设为注册，但尚未持有注册，Broker 仍在尝试。DETAIL 给出最近一次失败，不含中继名称与地址，例如 `relay unreachable: <cause>`、`relay certificate could not be verified: <sentence>` 或 `relay refused: this relay user exceeded a limit: <limit> (<value>)`；等待期间它结尾是 `; next attempt at <time>`，中继要求等待时是 `; the relay asked to wait until <time>; next attempt at <time>`，中继要求的等待超过 10 分钟时再附 ` (the wait the relay asked for is capped at 10 minutes)`。第一次失败之前为空。
-- `registration failed`：DETAIL 是下列之一：`relay rejected the API key: the relay does not know this key; this relay is not used until its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts`（把 `the relay does not know this key` 换成 `the key was revoked` 或 `the relay user of this key is disabled` 时同理）、`its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts`，或 `the relay states that its address is <canonical>; relay entry <name> names it <address>, and the two must match; check that <canonical> is the relay you intend, and only then change the entry with peers config relay change <name> --address <canonical>`。先让管理员签发有效密钥，或停掉同一身份的另一处注册，再修改条目或重启 Broker；在此之前不会重试。
+- `registration failed`：DETAIL 是下列之一：`relay rejected the API key: the relay does not know this key; this relay is not used until its entry changes, with peers config relay change <name> or in relays.yaml, or the Broker restarts`（把 `the relay does not know this key` 换成 `the key was revoked` 或 `the relay user of this key is disabled` 时同理）、`its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change <name> or in relays.yaml, or the Broker restarts`，或 `the relay states that its address is <canonical>; relay entry <name> names it <address>, and the two must match; check that <canonical> is the relay you intend, and only then change the entry with peers config relay change <name> --address <canonical>`。先让管理员签发有效密钥，或停掉同一身份的另一处注册，再修改条目或重启 Broker；在此之前不会重试。
 - `registration off`：条目设了 `register: false`。在经该中继拨号成功或条目改变之前，DETAIL 是 `the latest dial through this relay failed: <message>`；在拨号等待期内是 `dials through this relay wait until <time> as the relay asked`；拨号停止后是 `dialing through this relay has stopped: <the stop's text>`。
 
 Broker 会自行重试 `registering` 的中继：丢失注册后几秒内就回来，其余情况下等待逐次增长，并且对要求它等待的中继最多等 10 分钟。`registration failed` 的中继只在该中继的条目变化或 Broker 重启后恢复；任何命令和配对都不会让它恢复。
@@ -115,13 +115,13 @@ peers broker connect relay://relay.example.net:443/<rendezvous id> --key <key>
 | 原因 | 处理办法 |
 |---|---|
 | `relay unreachable: relay <name> (<host:port>): <cause>` | 连不到中继。检查中继的 `host:port` 以及它的服务是否在运行；没有向对方 Broker 发出任何内容。原因 `the relay does not speak relay protocol version 2` 表示该中继运行的是另一个协议版本的发布；`protocol error (<field>)` 表示中继发来一个 Broker 不接受其形式的值，Broker 只给出字段名，不展示该值。 |
-| `relay certificate could not be verified: relay <name> (<host:port>): <cause>` | 中继的证书没有通过核对，Broker 没有向中继发送密钥。原因部分说明问题所在：证书由不受信任的颁发机构签发，证书没有写明这个主机，或者证书已过期或尚未生效。如果原因说中继出示的是自签名证书，并且这个中继是你自己的，就在配置文件里设置 `relays.<name>.trust_self_signed: true` 来信任它；否则请中继管理员为中继换用公共证书颁发机构签发的证书，或者检查条目里的地址。 |
+| `relay certificate could not be verified: relay <name> (<host:port>): <cause>` | 中继的证书没有通过核对，Broker 没有向中继发送密钥。原因部分说明问题所在：证书由不受信任的颁发机构签发，证书没有写明这个主机，或者证书已过期或尚未生效。如果原因说中继出示的是自签名证书，并且这个中继是你自己的，就在 `relays.yaml` 里设置 `relays.<name>.trust_self_signed: true` 来信任它；否则请中继管理员为中继换用公共证书颁发机构签发的证书，或者检查条目里的地址。 |
 | `relay rejected the API key: relay <name> (<host:port>): the relay does not know this key`、`...: the key was revoked`、`...: the relay user of this key is disabled` | 请中继管理员签发有效密钥，并用 `peers config relay change <name> --key-file <path>` 设置。在条目变化或 Broker 重启之前，本 Broker 不再使用该中继。已移除的中继用户的密钥按未知处理。 |
-| `no API key for the relay named in the address: <host:port> has no entry in the configuration file; add one with peers config relay add`，以及以 `; the relay of entry <name> (<entry address>) states that its address is <host:port>, and the addresses must match` 结尾的变体 | 本 Broker 没有这个中继的条目。用该用户的密钥添加一个；当另一条目的中继以这个地址自称时，该条目的地址必须使用中继自己的写法。 |
+| `no API key for the relay named in the address: <host:port> has no entry in relays.yaml; add one with peers config relay add`，以及以 `; the relay of entry <name> (<entry address>) states that its address is <host:port>, and the addresses must match` 结尾的变体 | 本 Broker 没有这个中继的条目。用该用户的密钥添加一个；当另一条目的中继以这个地址自称时，该条目的地址必须使用中继自己的写法。 |
 | `target not registered at the relay: relay <name> (<host:port>)`，以及附加句 `; the relay states that its address is <canonical>, and relay addresses must use the spelling of the relay's own address` | 对方 Broker 在该中继上没有注册。检查它的 Relays 表；它可能仍在 `registering`，设了 `register: false`，或已经丢失注册。 |
 | `the endpoint reached through relay <host:port> is not the Broker the address names; it presented fingerprint <fingerprint>` | 拨号方在出示自己的证书或任何配对材料之前就停下了；没有建立信任，双方都不保存对方。句中给出的指纹就是应答方的身份。检查中继的 `host:port` 与密钥，重新发起配对。 |
 | `relay refused: this relay user exceeded a limit: relay <name> (<host:port>): <limit> (<value>)`，中继给出等待时间时后面还有 `; retry after <duration>` | 这个中继用户在中继上超过了某个上限。按给出的时间等待，或请中继管理员提高上限。该上限是 `registrations`、`relayed connections`、`attempts per minute`、`pending dials to one relay user`、`share of one relay user's relayed connections`（不显示数值）、`control-plane connections` 或 `dials to this target per minute` 之一。 |
 | `relay is full: relay <name> (<host:port>) carries as many connections as it allows` | 中继承载的中继连接数已达到它允许的上限。稍后再试，或请中继管理员提高 `relay.max_relayed_connections`。 |
 | `relay cannot join the connection at this time: relay <name> (<host:port>): <cause>` | 中继无法把两条数据连接汇合到一起。原因是 `the target is at a limit of its relay user`、`the target did not answer`、`the target declined`、`the data connection started too late`、`the data connection was already taken` 或 `the other side did not connect` 之一。稍后再试；若是上限，请管理员提高。 |
 
-经本 Broker 已停止使用的中继发起配对时，配对会失败，且不会连接该中继。报错文本是 `relay rejected the API key: relay <name> (<host:port>): <cause>; this relay is not used until its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts`，或 `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change <name> or in the configuration file, or the Broker restarts`。这样的配对不会有任何请求到达该中继。中继要求等待时，等待结束之前经该中继的配对会立即以该原因失败。经中继失败的配对不会重试：在你重新发起配对之前，不会有新的连接为该次配对到达中继。
+经本 Broker 已停止使用的中继发起配对时，配对会失败，且不会连接该中继。报错文本是 `relay rejected the API key: relay <name> (<host:port>): <cause>; this relay is not used until its entry changes, with peers config relay change <name> or in relays.yaml, or the Broker restarts`，或 `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change <name> or in relays.yaml, or the Broker restarts`。这样的配对不会有任何请求到达该中继。中继要求等待时，等待结束之前经该中继的配对会立即以该原因失败。经中继失败的配对不会重试：在你重新发起配对之前，不会有新的连接为该次配对到达中继。

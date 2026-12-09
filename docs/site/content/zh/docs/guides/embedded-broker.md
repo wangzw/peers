@@ -69,9 +69,9 @@ Claude Code 依据会话的 MCP 服务配置启动 `peers mcp`。`--embedded-bro
 
 不带 `--persist-dir` 时，嵌入式 Broker 不写任何文件。它的身份密钥、对端、目录记录、名字归属和配置只存在于 MCP 服务进程的内存里，每次启动都是新的身份。
 
-给出持久化目录 P 时，P 不存在就按 0700 权限创建；Broker 在 P 里保存身份密钥、对端、目录、名字归属和配置、中继条目以及离线状态。这些文件只有运行会话的账户能读能写。之后用 P 启动的会话拥有相同的指纹和对端，它与某个对端的链路无需新密钥即可恢复。
+给出持久化目录 P 时，P 不存在就按 0700 权限创建；Broker 在 P 里保存身份密钥、对端、目录、名字归属，配置文件 `config.yaml`、中继条目文件 `relays.yaml`，以及离线状态。这些文件只有运行会话的账户能读能写。之后用 P 启动的会话拥有相同的指纹和对端，它与某个对端的链路无需新密钥即可恢复。
 
-有持久化目录且不给 `--relay` 选项时，中继条目及其密钥来自 P。给了 `--relay` 选项，它会替换 P 里存的全部中继条目。
+有持久化目录且不给 `--relay` 选项时，中继条目及其密钥来自 `P/relays.yaml`。给了 `--relay` 选项，它会替换那里存的全部中继条目；`P/config.yaml` 里遗留的 `relays` 段会被忽略，并在会话日志里给出警告。
 
 P 是符号链接、不是目录、属于其他账户、给组或其他账户任何权限，或者本身就是系统级或用户级 Broker 的数据目录时，都会被拒绝。另一个正在运行的嵌入式 Broker 用着 P 时同样拒绝，工具调用会点名该目录和那个进程：`the persistence directory <P> is in use by the embedded Broker of MCP server process <pid>; start this session with another persistence directory or none`；读不到 pid 时，同一段文字里的 `the embedded Broker of MCP server process <pid>` 换成 `another MCP server process`。
 
