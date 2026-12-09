@@ -16,13 +16,12 @@ func (a *app) newConfigCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "config",
 		Short:   "Read and change the Broker configuration",
-		GroupID: groupLocal,
+		GroupID: groupConfig,
 	}
 	cmd.AddCommand(
 		a.newConfigListCommand(),
 		a.newConfigGetCommand(),
 		a.newConfigSetCommand(),
-		a.newConfigRelayCommand(),
 	)
 	return cmd
 }

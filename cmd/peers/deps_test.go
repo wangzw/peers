@@ -161,6 +161,19 @@ func (s *stubDeps) deps() deps {
 	}
 }
 
+// assertNoCalls fails when any broker, relay, MCP, status, audit or update seam
+// was reached.
+func (s *stubDeps) assertNoCalls(t *testing.T) {
+	t.Helper()
+
+	if len(s.brokerCalls)+len(s.relayCalls)+len(s.startCalls)+s.mcpCalls+
+		len(s.statusCalls)+len(s.auditCalls)+len(s.runCalls) > 0 {
+		t.Fatalf("a command reached a dependency: broker %v, relay %v, embedded %v, mcp %d, status %d, audit %d, update %d",
+			s.brokerCalls, s.relayCalls, s.startCalls, s.mcpCalls,
+			len(s.statusCalls), len(s.auditCalls), len(s.runCalls))
+	}
+}
+
 // TestExitCodeForIsDistinctPerStartupFailure checks that each startup failure
 // maps to a dedicated exit code.
 func TestExitCodeForIsDistinctPerStartupFailure(t *testing.T) {

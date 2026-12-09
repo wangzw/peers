@@ -96,7 +96,7 @@ func TestServiceInstallTakesTheLevelFromTheAccount(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"service", "install"}); got != exitOK {
+			if got := a.runBroker(context.Background(), []string{"install"}); got != exitOK {
 				t.Fatalf("run(service install) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if optionsCalls != 1 || installCalls != 1 {
@@ -126,8 +126,8 @@ func TestServiceInstallMapsAdminGroup(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"service", "install"}, ""},
-		{[]string{"service", "install", "--admin-group", "broker-ops"}, "broker-ops"},
+		{[]string{"install"}, ""},
+		{[]string{"install", "--admin-group", "broker-ops"}, "broker-ops"},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -145,7 +145,7 @@ func TestServiceInstallMapsAdminGroup(t *testing.T) {
 
 			a, _, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return 0 }
-			if got := a.run(context.Background(), tc.args); got != exitOK {
+			if got := a.runBroker(context.Background(), tc.args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
 			}
 			if installed.AdminGroup != tc.want {
@@ -306,7 +306,7 @@ func TestServiceInstallPrintsTheSummary(t *testing.T) {
 			if tc.system {
 				stub.euid = func() int { return 0 }
 			}
-			if got := a.run(context.Background(), []string{"service", "install"}); got != exitOK {
+			if got := a.runBroker(context.Background(), []string{"install"}); got != exitOK {
 				t.Fatalf("run(service install) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if stdout.String() != tc.want {
@@ -371,7 +371,7 @@ func TestServiceInstallReportsDegraded(t *testing.T) {
 			)
 
 			a, stdout, stderr, _ := newDispatchApp("0.1.2")
-			if got := a.run(context.Background(), []string{"service", "install"}); got != exitServiceDegraded {
+			if got := a.runBroker(context.Background(), []string{"install"}); got != exitServiceDegraded {
 				t.Fatalf("run(service install) = %d, want %d", got, exitServiceDegraded)
 			}
 			if stdout.String() != summary {
@@ -445,7 +445,7 @@ func TestServiceUninstall(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"service", "remove"}); got != exitOK {
+			if got := a.runBroker(context.Background(), []string{"remove"}); got != exitOK {
 				t.Fatalf("run(service remove) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if uninstallCall != 1 {
@@ -484,7 +484,7 @@ func TestServiceRemoveUserLevelWithoutUserService(t *testing.T) {
 	})
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"service", "remove"}); got != exitFailure {
+	if got := a.runBroker(context.Background(), []string{"remove"}); got != exitFailure {
 		t.Fatalf("run(service remove) = %d, want %d", got, exitFailure)
 	}
 	if uninstallCall != 0 {
@@ -493,7 +493,7 @@ func TestServiceRemoveUserLevelWithoutUserService(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
-	want := "peers service remove: no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service remove\n"
+	want := "peers-broker remove: no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service remove\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -514,13 +514,13 @@ func TestServiceReportsErrors(t *testing.T) {
 		)
 
 		a, stdout, stderr, _ := newDispatchApp("dev")
-		if got := a.run(context.Background(), []string{"service", "install"}); got != exitFailure {
+		if got := a.runBroker(context.Background(), []string{"install"}); got != exitFailure {
 			t.Fatalf("run(service install) = %d, want %d", got, exitFailure)
 		}
 		if installCalls != 0 {
 			t.Fatalf("install calls = %d, want 0", installCalls)
 		}
-		if want := "peers service install: no executable\n"; stderr.String() != want {
+		if want := "peers-broker install: no executable\n"; stderr.String() != want {
 			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 		}
 		if stdout.Len() != 0 {
@@ -538,10 +538,10 @@ func TestServiceReportsErrors(t *testing.T) {
 		)
 
 		a, stdout, stderr, _ := newDispatchApp("dev")
-		if got := a.run(context.Background(), []string{"service", "install"}); got != exitFailure {
+		if got := a.runBroker(context.Background(), []string{"install"}); got != exitFailure {
 			t.Fatalf("run(service install) = %d, want %d", got, exitFailure)
 		}
-		if want := "peers service install: systemctl failed\n"; stderr.String() != want {
+		if want := "peers-broker install: systemctl failed\n"; stderr.String() != want {
 			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 		}
 		if stdout.Len() != 0 {
@@ -560,10 +560,10 @@ func TestServiceReportsErrors(t *testing.T) {
 		setInstalledSeam(t, func(service.Options) (bool, error) { return true, nil })
 
 		a, stdout, stderr, _ := newDispatchApp("dev")
-		if got := a.run(context.Background(), []string{"service", "remove"}); got != exitFailure {
+		if got := a.runBroker(context.Background(), []string{"remove"}); got != exitFailure {
 			t.Fatalf("run(service remove) = %d, want %d", got, exitFailure)
 		}
-		if want := "peers service remove: systemctl failed\n"; stderr.String() != want {
+		if want := "peers-broker remove: systemctl failed\n"; stderr.String() != want {
 			t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 		}
 		if stdout.Len() != 0 {
@@ -581,45 +581,45 @@ func TestServiceUsageErrors(t *testing.T) {
 		want       string
 		wantStderr string
 	}{
-		{args: []string{"service"}, want: "Usage:"},
+		{args: []string{}, want: "Usage:"},
 		{
-			args:       []string{"service", "bogus"},
-			wantStderr: usageDiagnostic("peers service", `unknown command "bogus" for "peers service"`),
+			args:       []string{"bogus"},
+			wantStderr: usageDiagnostic("peers-broker", `unknown command "bogus" for "peers-broker"`),
 		},
 		{
-			args:       []string{"service", "install", "extra"},
-			wantStderr: usageDiagnostic("peers service install", `unexpected argument "extra"`),
+			args:       []string{"install", "extra"},
+			wantStderr: usageDiagnostic("peers-broker install", `unexpected argument "extra"`),
 		},
 		{
-			args:       []string{"service", "install", "--bogus"},
-			wantStderr: usageDiagnostic("peers service install", "unknown flag: --bogus"),
+			args:       []string{"install", "--bogus"},
+			wantStderr: usageDiagnostic("peers-broker install", "unknown flag: --bogus"),
 		},
 		{
-			args:       []string{"service", "install", "--system"},
-			wantStderr: usageDiagnostic("peers service install", "unknown flag: --system"),
+			args:       []string{"install", "--system"},
+			wantStderr: usageDiagnostic("peers-broker install", "unknown flag: --system"),
 		},
 		{
-			args:       []string{"service", "install", "--admin-group", "ops"},
+			args:       []string{"install", "--admin-group", "ops"},
 			euid:       1000,
-			wantStderr: usageDiagnostic("peers service install", "--admin-group applies only to the system-level Broker service; run the command with sudo"),
+			wantStderr: usageDiagnostic("peers-broker install", "--admin-group applies only to the system-level Broker service; run the command with sudo"),
 		},
 		{
-			args:       []string{"service", "install", "--admin-group", "-ops"},
+			args:       []string{"install", "--admin-group", "-ops"},
 			euid:       0,
-			wantStderr: usageDiagnostic("peers service install", `invalid --admin-group "-ops": a group name must start with a lowercase letter or underscore and contain only lowercase letters, digits, underscores and hyphens`),
+			wantStderr: usageDiagnostic("peers-broker install", `invalid --admin-group "-ops": a group name must start with a lowercase letter or underscore and contain only lowercase letters, digits, underscores and hyphens`),
 		},
 		{
-			args:       []string{"service", "install", "--admin-group", "Ops"},
+			args:       []string{"install", "--admin-group", "Ops"},
 			euid:       0,
-			wantStderr: usageDiagnostic("peers service install", `invalid --admin-group "Ops": a group name must start with a lowercase letter or underscore and contain only lowercase letters, digits, underscores and hyphens`),
+			wantStderr: usageDiagnostic("peers-broker install", `invalid --admin-group "Ops": a group name must start with a lowercase letter or underscore and contain only lowercase letters, digits, underscores and hyphens`),
 		},
 		{
-			args:       []string{"service", "remove", "extra"},
-			wantStderr: usageDiagnostic("peers service remove", `unexpected argument "extra"`),
+			args:       []string{"remove", "extra"},
+			wantStderr: usageDiagnostic("peers-broker remove", `unexpected argument "extra"`),
 		},
 		{
-			args:       []string{"service", "remove", "--user"},
-			wantStderr: usageDiagnostic("peers service remove", "unknown flag: --user"),
+			args:       []string{"remove", "--user"},
+			wantStderr: usageDiagnostic("peers-broker remove", "unknown flag: --user"),
 		},
 	}
 	for _, tc := range cases {
@@ -642,7 +642,7 @@ func TestServiceUsageErrors(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), tc.args); got != exitUsage {
+			if got := a.runBroker(context.Background(), tc.args); got != exitUsage {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitUsage, stderr.String())
 			}
 			if calls != 0 {
@@ -710,8 +710,8 @@ func TestServiceCommandsInjectTheStatusProbe(t *testing.T) {
 
 				a, _, stderr, stub := newDispatchApp("dev")
 				stub.euid = func() int { return level.euid }
-				args := []string{"service", command}
-				if got := a.run(context.Background(), args); got != exitOK {
+				args := []string{command}
+				if got := a.runBroker(context.Background(), args); got != exitOK {
 					t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
 				}
 				if len(captured) != 1 {
@@ -784,8 +784,8 @@ func TestServiceCommandsProbeAtTheSelectedLevel(t *testing.T) {
 
 				a, _, stderr, stub := newDispatchApp("dev")
 				stub.euid = func() int { return level.euid }
-				args := []string{"service", command}
-				if got := a.run(context.Background(), args); got != exitOK {
+				args := []string{command}
+				if got := a.runBroker(context.Background(), args); got != exitOK {
 					t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
 				}
 				if len(captured) != 1 {
@@ -816,9 +816,9 @@ func TestServiceHelpPrintsUsage(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"service", "--help"}, "peers service"},
-		{[]string{"service", "install", "--help"}, "peers service install"},
-		{[]string{"service", "remove", "--help"}, "peers service remove"},
+		{[]string{"--help"}, "peers-broker"},
+		{[]string{"install", "--help"}, "peers-broker install"},
+		{[]string{"remove", "--help"}, "peers-broker remove"},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -838,7 +838,7 @@ func TestServiceHelpPrintsUsage(t *testing.T) {
 			)
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
-			if got := a.run(context.Background(), tc.args); got != exitOK {
+			if got := a.runBroker(context.Background(), tc.args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitOK)
 			}
 			if !strings.Contains(stdout.String(), "Usage:") || !strings.Contains(stdout.String(), tc.want) {
@@ -894,7 +894,7 @@ func TestServiceInstallRelaySelectsTheKindAndLevel(t *testing.T) {
 
 			a, _, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"service", "install", "--relay"}); got != exitOK {
+			if got := a.runRelay(context.Background(), []string{"install"}); got != exitOK {
 				t.Fatalf("run(service install --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if len(installed) != 1 {
@@ -975,7 +975,7 @@ func TestServiceInstallRelayFailsWithoutAHomeDirectory(t *testing.T) {
 
 	a, _, stderr, stub := newDispatchApp("dev")
 	stub.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"service", "install", "--relay"}); got != exitFailure {
+	if got := a.runRelay(context.Background(), []string{"install"}); got != exitFailure {
 		t.Fatalf("run(service install --relay) = %d, want %d (stderr %q)", got, exitFailure, stderr.String())
 	}
 	if installCalls != 0 {
@@ -1098,7 +1098,7 @@ func TestServiceInstallRelayPrintsTheSummary(t *testing.T) {
 			if tc.system {
 				stub.euid = func() int { return 0 }
 			}
-			if got := a.run(context.Background(), []string{"service", "install", "--relay"}); got != exitOK {
+			if got := a.runRelay(context.Background(), []string{"install"}); got != exitOK {
 				t.Fatalf("run(service install --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if stdout.String() != tc.want {
@@ -1171,7 +1171,7 @@ func TestServiceRemoveRelay(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"service", "remove", "--relay"}); got != exitOK {
+			if got := a.runRelay(context.Background(), []string{"remove"}); got != exitOK {
 				t.Fatalf("run(service remove --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if uninstall != 1 {
@@ -1213,7 +1213,7 @@ func TestServiceRemoveRelayUserLevelWithoutUserService(t *testing.T) {
 	})
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"service", "remove", "--relay"}); got != exitFailure {
+	if got := a.runRelay(context.Background(), []string{"remove"}); got != exitFailure {
 		t.Fatalf("run(service remove --relay) = %d, want %d", got, exitFailure)
 	}
 	if uninstallCall != 0 {
@@ -1222,16 +1222,16 @@ func TestServiceRemoveRelayUserLevelWithoutUserService(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
-	want := "peers service remove: no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service remove --relay\n"
+	want := "peers-relay remove: no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service remove --relay\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 }
 
-// TestServiceInstallRejectsAdminGroupWithRelay checks that --admin-group with
-// --relay is a usage error before anything runs, as root and as another
-// account alike.
-func TestServiceInstallRejectsAdminGroupWithRelay(t *testing.T) {
+// TestRelayInstallRejectsAdminGroup checks that peers-relay install defines no
+// --admin-group, so the flag is an unknown-flag usage error before anything
+// runs, as root and as another account alike.
+func TestRelayInstallRejectsAdminGroup(t *testing.T) {
 	for _, euid := range []int{0, 1000} {
 		t.Run(fmt.Sprintf("euid=%d", euid), func(t *testing.T) {
 			var calls int
@@ -1249,8 +1249,8 @@ func TestServiceInstallRejectsAdminGroupWithRelay(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return euid }
-			if got := a.run(context.Background(), []string{"service", "install", "--relay", "--admin-group", "ops"}); got != exitUsage {
-				t.Fatalf("run(service install --relay --admin-group ops) = %d, want %d", got, exitUsage)
+			if got := a.runRelay(context.Background(), []string{"install", "--admin-group", "ops"}); got != exitUsage {
+				t.Fatalf("run(peers-relay install --admin-group ops) = %d, want %d", got, exitUsage)
 			}
 			if calls != 0 {
 				t.Fatalf("install calls = %d, want 0", calls)
@@ -1258,9 +1258,8 @@ func TestServiceInstallRejectsAdminGroupWithRelay(t *testing.T) {
 			if stdout.Len() != 0 {
 				t.Fatalf("stdout = %q, want empty", stdout.String())
 			}
-			want := usageDiagnostic("peers service install", "--admin-group applies only to the system-level Broker service, not to the relay service")
-			if stderr.String() != want {
-				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+			if !strings.Contains(stderr.String(), "unknown flag: --admin-group") {
+				t.Fatalf("stderr = %q, want it to name the unknown flag", stderr.String())
 			}
 		})
 	}
@@ -1340,8 +1339,8 @@ func TestServiceControlMapsVerbAndLevel(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			args := []string{"service", tc.command}
-			if got := a.run(context.Background(), args); got != exitOK {
+			args := []string{tc.command}
+			if got := a.runBroker(context.Background(), args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
 			}
 			if optionsCalls != 1 {
@@ -1370,9 +1369,9 @@ func TestServiceControlRejectsArguments(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"service", "start", "--system"}, "unknown flag: --system"},
-		{[]string{"service", "stop", "--user"}, "unknown flag: --user"},
-		{[]string{"service", "restart", "extra"}, `unexpected argument "extra"`},
+		{[]string{"start", "--system"}, "unknown flag: --system"},
+		{[]string{"stop", "--user"}, "unknown flag: --user"},
+		{[]string{"restart", "extra"}, `unexpected argument "extra"`},
 	}
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
@@ -1396,7 +1395,7 @@ func TestServiceControlRejectsArguments(t *testing.T) {
 			})
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
-			if got := a.run(context.Background(), tc.args); got != exitUsage {
+			if got := a.runBroker(context.Background(), tc.args); got != exitUsage {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitUsage)
 			}
 			if stdout.Len() != 0 {
@@ -1420,10 +1419,10 @@ func TestServiceControlHelp(t *testing.T) {
 				},
 			})
 			a, stdout, stderr, _ := newDispatchApp("dev")
-			if got := a.run(context.Background(), []string{"service", command, "--help"}); got != exitOK {
-				t.Fatalf("run(service %s --help) = %d, want %d", command, got, exitOK)
+			if got := a.runBroker(context.Background(), []string{command, "--help"}); got != exitOK {
+				t.Fatalf("run(peers-broker %s --help) = %d, want %d", command, got, exitOK)
 			}
-			if !strings.Contains(stdout.String(), "peers service "+command) {
+			if !strings.Contains(stdout.String(), "peers-broker "+command) {
 				t.Errorf("stdout = %q, want the %s usage", stdout.String(), command)
 			}
 			if stderr.Len() != 0 {
@@ -1476,13 +1475,13 @@ func TestServiceControlNotInstalled(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"service", "start"}); got != exitFailure {
+			if got := a.runBroker(context.Background(), []string{"start"}); got != exitFailure {
 				t.Fatalf("run(service start) = %d, want %d", got, exitFailure)
 			}
 			if stdout.Len() != 0 {
 				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
-			if want := "peers service start: " + tc.want + "\n"; stderr.String() != want {
+			if want := "peers-broker start: " + tc.want + "\n"; stderr.String() != want {
 				t.Errorf("stderr = %q, want %q", stderr.String(), want)
 			}
 		})
@@ -1522,7 +1521,7 @@ func TestServiceControlDegraded(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"service", "start"}); got != exitServiceDegraded {
+			if got := a.runBroker(context.Background(), []string{"start"}); got != exitServiceDegraded {
 				t.Fatalf("run(service start) = %d, want %d", got, exitServiceDegraded)
 			}
 			if want := fmt.Sprintf("The %s-level Broker service has started.\n", tc.want); stdout.String() != want {
@@ -1547,13 +1546,13 @@ func TestServiceControlFailure(t *testing.T) {
 	})
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"service", "stop"}); got != exitFailure {
+	if got := a.runBroker(context.Background(), []string{"stop"}); got != exitFailure {
 		t.Fatalf("run(service stop) = %d, want %d", got, exitFailure)
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("stdout = %q, want empty after a failure", stdout.String())
 	}
-	if want := "peers service stop: systemctl failed\n"; stderr.String() != want {
+	if want := "peers-broker stop: systemctl failed\n"; stderr.String() != want {
 		t.Errorf("stderr = %q, want %q", stderr.String(), want)
 	}
 }
@@ -1571,7 +1570,7 @@ func TestServiceControlDefaultOptionsError(t *testing.T) {
 	})
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"service", "restart"}); got != exitFailure {
+	if got := a.runBroker(context.Background(), []string{"restart"}); got != exitFailure {
 		t.Fatalf("run(service restart) = %d, want %d", got, exitFailure)
 	}
 	if calls != 0 {
@@ -1580,7 +1579,7 @@ func TestServiceControlDefaultOptionsError(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Errorf("stdout = %q, want empty", stdout.String())
 	}
-	if want := "peers service restart: no executable\n"; stderr.String() != want {
+	if want := "peers-broker restart: no executable\n"; stderr.String() != want {
 		t.Errorf("stderr = %q, want %q", stderr.String(), want)
 	}
 }
@@ -1641,8 +1640,8 @@ func TestServiceControlRelaySelectsTheKindAndLevel(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			args := []string{"service", tc.command, "--relay"}
-			if got := a.run(context.Background(), args); got != exitOK {
+			args := []string{tc.command}
+			if got := a.runRelay(context.Background(), args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
 			}
 			if len(calls) != 1 || calls[0] != tc.command {
@@ -1725,13 +1724,13 @@ func TestServiceControlRelayNotInstalled(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"service", "start", "--relay"}); got != exitFailure {
+			if got := a.runRelay(context.Background(), []string{"start"}); got != exitFailure {
 				t.Fatalf("run(service start --relay) = %d, want %d", got, exitFailure)
 			}
 			if stdout.Len() != 0 {
 				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
-			if want := "peers service start: " + tc.want + "\n"; stderr.String() != want {
+			if want := "peers-relay start: " + tc.want + "\n"; stderr.String() != want {
 				t.Errorf("stderr = %q, want %q", stderr.String(), want)
 			}
 		})
@@ -1762,11 +1761,11 @@ func TestServiceRelayRejectsLevelFlags(t *testing.T) {
 				})
 
 				a, _, stderr, _ := newDispatchApp("dev")
-				args := []string{"service", command, "--relay", flag}
-				if got := a.run(context.Background(), args); got != exitUsage {
+				args := []string{command, flag}
+				if got := a.runRelay(context.Background(), args); got != exitUsage {
 					t.Fatalf("run(%q) = %d, want %d (stderr %q)", args, got, exitUsage, stderr.String())
 				}
-				if want := usageDiagnostic("peers service "+command, "unknown flag: "+flag); stderr.String() != want {
+				if want := usageDiagnostic("peers-relay "+command, "unknown flag: "+flag); stderr.String() != want {
 					t.Errorf("stderr = %q, want %q", stderr.String(), want)
 				}
 				if called {

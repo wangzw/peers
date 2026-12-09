@@ -3,10 +3,22 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"github.com/spf13/cobra"
+	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/internal/progname"
+	"github.com/wangzw/peers/internal/relay"
+	"github.com/wangzw/peers/internal/relay/relayusers"
+	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/testkit/refpage"
+	"io"
+	"io/fs"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"syscall"
@@ -24,11 +36,11 @@ var _ string = version
 // exitFailure rather than the Go runtime's status 2.
 func TestRunGuardedTurnsAPanicIntoExitFailure(t *testing.T) {
 	var stderr bytes.Buffer
-	code := runGuarded(&stderr, func() int { panic("boom") })
+	code := runGuarded(&stderr, progname.Broker, func() int { panic("boom") })
 	if code != exitFailure {
 		t.Fatalf("runGuarded(panic) = %d, want %d", code, exitFailure)
 	}
-	if got, want := stderr.String(), "peers: internal error: boom\n"; got != want {
+	if got, want := stderr.String(), "peers-broker: internal error: boom\n"; got != want {
 		t.Errorf("stderr = %q, want %q", got, want)
 	}
 }
@@ -52,7 +64,7 @@ func newDispatchApp(ver string) (*app, *bytes.Buffer, *bytes.Buffer, *stubDeps) 
 func TestVersionPrintsInjectedVersion(t *testing.T) {
 	a, stdout, stderr, _ := newDispatchApp("v1.2.3")
 
-	if got := a.run(context.Background(), []string{"--version"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"--version"}); got != exitOK {
 		t.Fatalf("run(--version) = %d, want %d", got, exitOK)
 	}
 	if want := "peers v1.2.3\n"; stdout.String() != want {
@@ -71,7 +83,7 @@ func TestMainVersionContract(t *testing.T) {
 	}
 
 	a, stdout, stderr, _ := newDispatchApp(version)
-	if got := a.run(context.Background(), []string{"--version"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"--version"}); got != exitOK {
 		t.Fatalf("run(--version) = %d, want %d", got, exitOK)
 	}
 	if want := "peers dev\n"; stdout.String() != want {
@@ -87,7 +99,7 @@ func TestMainVersionContract(t *testing.T) {
 func TestVersionRejectsExtraArguments(t *testing.T) {
 	a, _, _, _ := newDispatchApp("v1.2.3")
 
-	if got := a.run(context.Background(), []string{"--version", "x"}); got != exitUsage {
+	if got := a.runClient(context.Background(), []string{"--version", "x"}); got != exitUsage {
 		t.Fatalf("run(--version x) = %d, want %d", got, exitUsage)
 	}
 }
@@ -97,7 +109,7 @@ func TestVersionRejectsExtraArguments(t *testing.T) {
 func TestNoArgumentsPrintsUsageToStderr(t *testing.T) {
 	a, stdout, stderr, _ := newDispatchApp("dev")
 
-	if got := a.run(context.Background(), nil); got != exitUsage {
+	if got := a.runClient(context.Background(), nil); got != exitUsage {
 		t.Fatalf("run() = %d, want %d", got, exitUsage)
 	}
 	if !strings.Contains(stderr.String(), "Usage:") {
@@ -118,7 +130,7 @@ func TestHelpPrintsUsageToStdout(t *testing.T) {
 		t.Run(arg, func(t *testing.T) {
 			a, stdout, stderr, _ := newDispatchApp("dev")
 
-			if got := a.run(context.Background(), []string{arg}); got != exitOK {
+			if got := a.runClient(context.Background(), []string{arg}); got != exitOK {
 				t.Fatalf("run(%s) = %d, want %d", arg, got, exitOK)
 			}
 			out := stdout.String()
@@ -138,35 +150,490 @@ func TestHelpPrintsUsageToStdout(t *testing.T) {
 	}
 }
 
-// TestHelpListsTheFiveCommandGroups checks that help lists the five groups in
-// order, with the Messaging group before the Relay group, and the completion
-// command.
-func TestHelpListsTheFiveCommandGroups(t *testing.T) {
-	a, stdout, stderr, _ := newDispatchApp("dev")
+// TestProgramTrees checks each program's root path, its visible top-level
+// commands and its help groups in order.
+func TestProgramTrees(t *testing.T) {
+	cases := []struct {
+		prog     string
+		build    func(*app) *cobra.Command
+		commands []string
+		groups   []string
+	}{
+		{
+			prog:     "peers",
+			build:    newClientRoot,
+			commands: []string{"broker", "key", "relay", "chat", "update", "uninstall", "completion"},
+			groups:   []string{"Pairing:", "Messaging:", "Relays:", "Installation:"},
+		},
+		{
+			prog:     "peers-broker",
+			build:    newBrokerRoot,
+			commands: []string{"run", "install", "remove", "start", "stop", "restart", "status", "online", "offline", "audit", "config"},
+			groups:   []string{"Service:", "Broker:", "Configuration:"},
+		},
+		{
+			prog:     "peers-relay",
+			build:    newRelayRoot,
+			commands: []string{"run", "install", "remove", "start", "stop", "restart", "status", "user", "key"},
+			groups:   []string{"Service:", "Users and keys:"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.prog, func(t *testing.T) {
+			a, _, _, _ := newDispatchApp("dev")
+			root := tc.build(a)
+			if got := root.CommandPath(); got != tc.prog {
+				t.Fatalf("root path = %q, want %q", got, tc.prog)
+			}
 
-	if got := a.run(context.Background(), []string{"-h"}); got != exitOK {
-		t.Fatalf("run(-h) = %d, want %d", got, exitOK)
+			var commands []string
+			for _, child := range root.Commands() {
+				if !child.Hidden {
+					commands = append(commands, child.Name())
+				}
+			}
+			sort.Strings(commands)
+			wantCommands := append([]string(nil), tc.commands...)
+			sort.Strings(wantCommands)
+			if strings.Join(commands, " ") != strings.Join(wantCommands, " ") {
+				t.Errorf("visible top-level commands = %v, want %v", commands, wantCommands)
+			}
+
+			var groups []string
+			for _, group := range root.Groups() {
+				groups = append(groups, group.Title)
+			}
+			if strings.Join(groups, " ") != strings.Join(tc.groups, " ") {
+				t.Errorf("help groups = %v, want %v", groups, tc.groups)
+			}
+		})
 	}
-	out := stdout.String()
-	for _, want := range []string{"Pairing:", "Local Broker:", "Messaging:", "Relay:", "Installation:", "completion", "chat"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("help does not contain %q:\n%s", want, out)
+}
+
+// TestDispatchByProgramName checks that argv[0] selects the tree: the two
+// program names show their own usage, any other name runs the client, a
+// program-name link runs its tree, and --version prints "peers <version>"
+// under every name.
+func TestDispatchByProgramName(t *testing.T) {
+	cases := []struct {
+		name  string
+		prog  string
+		usage string
+	}{
+		{"broker", progname.Broker, "peers-broker [command]"},
+		{"relay", progname.Relay, "peers-relay [command]"},
+		{"other name", "x", "peers [command]"},
+		{"update helper", ".peers-update-1", "peers [command]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, code := runTestBinary(t, tc.prog, "--version")
+			if code != exitOK {
+				t.Fatalf("--version exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+			}
+			if want := "peers 0.0.0-cmdtest\n"; stdout != want {
+				t.Errorf("--version stdout = %q, want %q", stdout, want)
+			}
+			if stderr != "" {
+				t.Errorf("--version stderr = %q, want empty", stderr)
+			}
+
+			stdout, stderr, code = runTestBinary(t, tc.prog, "-h")
+			if code != exitOK {
+				t.Fatalf("-h exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+			}
+			if !strings.Contains(stdout, "Usage:") || !strings.Contains(stdout, tc.usage) {
+				t.Errorf("-h stdout = %q, want it to contain %q", stdout, tc.usage)
+			}
+			if stderr != "" {
+				t.Errorf("-h stderr = %q, want empty", stderr)
+			}
+		})
+	}
+
+	t.Run("symbolic link", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), progname.Broker)
+		if err := os.Symlink(testBinary, link); err != nil {
+			t.Fatalf("create link: %v", err)
+		}
+		cmd := exec.Command(link, "-h")
+		cmd.Env = os.Environ()
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("run the link: %v (stderr %q)", err, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "peers-broker [command]") {
+			t.Errorf("link -h stdout = %q, want the broker usage", stdout.String())
+		}
+	})
+}
+
+// TestNoRelayFlagInTheAdministrationTrees checks that no command of the
+// peers-broker and peers-relay trees defines --relay.
+func TestNoRelayFlagInTheAdministrationTrees(t *testing.T) {
+	a, _, _, _ := newDispatchApp("dev")
+	for _, root := range []*cobra.Command{newBrokerRoot(a), newRelayRoot(a)} {
+		var walk func(*cobra.Command)
+		walk = func(cmd *cobra.Command) {
+			if cmd.Flags().Lookup("relay") != nil || cmd.PersistentFlags().Lookup("relay") != nil {
+				t.Errorf("%s defines --relay", cmd.CommandPath())
+			}
+			for _, child := range cmd.Commands() {
+				walk(child)
+			}
+		}
+		walk(root)
+	}
+}
+
+// TestRemovedCommandPathsExitTwo checks that every old command path is an
+// unknown command or flag of the tree its program name now selects. It runs the
+// command line in process over stubs and recorders, so a path that still
+// resolved fails here instead of starting a Broker, installing a service,
+// rewriting a service definition or writing a relay users file.
+func TestRemovedCommandPathsExitTwo(t *testing.T) {
+	cases := []struct {
+		prog string
+		args []string
+	}{
+		{progname.Client, []string{"service", "run"}},
+		{progname.Client, []string{"service", "start", "--relay"}},
+		{progname.Client, []string{"service", "status"}},
+		{progname.Client, []string{"service", "status", "--relay"}},
+		{progname.Client, []string{"service", "install"}},
+		{progname.Client, []string{"config", "list"}},
+		{progname.Client, []string{"config", "set", "k", "v"}},
+		{progname.Client, []string{"config", "relay", "list"}},
+		{progname.Client, []string{"relay", "user", "list"}},
+		{progname.Client, []string{"relay", "key", "list"}},
+		{progname.Client, []string{"relay", "key", "issue", "u"}},
+		{progname.Broker, []string{"config", "relay", "list"}},
+		{progname.Broker, []string{"service", "status"}},
+		{progname.Broker, []string{"run", "--relay"}},
+		{progname.Broker, []string{"status", "--relay"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.prog+" "+strings.Join(tc.args, " "), func(t *testing.T) {
+			a, stdout, stderr, stub := newDispatchApp("dev")
+			serviceCalls := forbidServiceCalls(t)
+			relayCalls := forbidRelayCalls(a)
+
+			if got := a.run(context.Background(), tc.prog, tc.args); got != exitUsage {
+				t.Fatalf("exit code = %d, want %d (stderr %q)", got, exitUsage, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+			if !strings.Contains(stderr.String(), "unknown") {
+				t.Errorf("stderr = %q, want an unknown-command or unknown-flag error", stderr.String())
+			}
+			stub.assertNoCalls(t)
+			serviceCalls.assertNone(t)
+			relayCalls.assertNone(t)
+		})
+	}
+
+	// The relay user and key words are real commands of the peers-relay tree, so
+	// the client tree's rejection is checked again through the binary with a
+	// sandbox account, proving that the old paths write nothing even when they
+	// name commands that would.
+	t.Run("relay user and key files unchanged", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("the user-level relay files are resolved under HOME; as root the old paths would resolve /etc/peers")
+		}
+		sb := newSandbox(t)
+		dir := filepath.Join(sb.home, ".peers")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatalf("create the relay directory: %v", err)
+		}
+		usersFile := filepath.Join(dir, "relay-users.yaml")
+		if err := os.WriteFile(usersFile, relayusers.Template(), 0o600); err != nil {
+			t.Fatalf("write the users file: %v", err)
+		}
+		if _, err := relayusers.AddUser(usersFile, "u", "", nil); err != nil {
+			t.Fatalf("add a relay user: %v", err)
+		}
+
+		before := snapshotSandbox(t, sb)
+		for _, args := range [][]string{
+			{"relay", "user", "list"},
+			{"relay", "key", "list"},
+			{"relay", "key", "issue", "u"},
+		} {
+			res := runProgram(t, sb, progname.Client, processTimeout, args...)
+			if res.code != exitUsage {
+				t.Fatalf("peers %s exit code = %d, want %d (stderr %q)", strings.Join(args, " "), res.code, exitUsage, res.stderr)
+			}
+			if !strings.Contains(res.stderr, "unknown") {
+				t.Errorf("peers %s stderr = %q, want an unknown-command error", strings.Join(args, " "), res.stderr)
+			}
+		}
+		if after := snapshotSandbox(t, sb); !reflect.DeepEqual(before, after) {
+			t.Fatalf("an old relay path changed the sandbox:\nbefore %v\nafter  %v", before, after)
+		}
+	})
+}
+
+// removedCommandCalls records the dependencies a removed command path must not
+// reach.
+type removedCommandCalls struct {
+	names []string
+}
+
+func (c *removedCommandCalls) record(name string) {
+	c.names = append(c.names, name)
+}
+
+func (c *removedCommandCalls) assertNone(t *testing.T) {
+	t.Helper()
+	if len(c.names) > 0 {
+		t.Fatalf("a removed command path reached %v", c.names)
+	}
+}
+
+// forbidServiceCalls replaces the installation, removal and control seams with
+// recorders, so a removed command path that still resolved reports the seam it
+// reached instead of writing a service definition or calling systemctl.
+func forbidServiceCalls(t *testing.T) *removedCommandCalls {
+	t.Helper()
+
+	calls := &removedCommandCalls{}
+	setServiceSeams(t,
+		func(service.Level) (service.Options, error) {
+			calls.record("service options")
+			return service.Options{}, nil
+		},
+		func(service.Options) (service.Result, error) {
+			calls.record("install")
+			return service.Result{}, nil
+		},
+		func(service.Options) (service.Result, error) {
+			calls.record("remove")
+			return service.Result{}, nil
+		},
+	)
+	setControlSeams(t, controlSeams{
+		options: func(service.Level) (service.Options, error) {
+			calls.record("control options")
+			return service.Options{}, nil
+		},
+		start: func(service.Options) (service.Result, error) {
+			calls.record("start")
+			return service.Result{}, nil
+		},
+		stop: func(service.Options) (service.Result, error) {
+			calls.record("stop")
+			return service.Result{}, nil
+		},
+		restart: func(service.Options) (service.Result, error) {
+			calls.record("restart")
+			return service.Result{}, nil
+		},
+	})
+	setInstalledSeam(t, func(service.Options) (bool, error) {
+		calls.record("installed")
+		return false, nil
+	})
+	return calls
+}
+
+// forbidRelayCalls replaces every relay file and relay entry seam with a
+// recorder returning an error, so a removed command path that still resolved
+// fails before it can read or write a relay file or a configuration file.
+func forbidRelayCalls(a *app) *removedCommandCalls {
+	calls := &removedCommandCalls{}
+	reached := func(name string) error {
+		calls.record(name)
+		return errors.New("a removed command path reached a relay seam")
+	}
+
+	a.deps.runConfigGet = func(context.Context, string, io.Writer, bool) error { return reached("runConfigGet") }
+	a.deps.runConfigSet = func(context.Context, string, string, io.Writer) error { return reached("runConfigSet") }
+	a.deps.runSetOnline = func(context.Context, bool, io.Writer) error { return reached("runSetOnline") }
+	a.deps.relayStatus = func(context.Context) (termcmd.RelayStatus, error) {
+		return termcmd.RelayStatus{}, reached("relayStatus")
+	}
+	a.deps.relayRead = func(config.RelayFiles) (*config.RelayEntries, error) { return nil, reached("relayRead") }
+	a.deps.relayEdit = func(config.RelayFiles, func(*config.RelayEntries) error) (string, error) {
+		return "", reached("relayEdit")
+	}
+	a.deps.relayFiles = func(config.Mode) (config.RelayFiles, error) { return config.RelayFiles{}, reached("relayFiles") }
+	a.deps.now = func() time.Time { calls.record("now"); return time.Time{} }
+	a.deps.sleep = func(time.Duration) { calls.record("sleep") }
+	a.deps.terminalInput = func(io.Reader) bool { calls.record("terminalInput"); return false }
+	a.deps.readTerminalLine = func(io.Reader) (string, error) { return "", reached("readTerminalLine") }
+	a.deps.relayUsersFile = func(int) (relay.Level, string, error) {
+		return relay.LevelUser, "", reached("relayUsersFile")
+	}
+	a.deps.relayConnectSettings = func(int) (string, relay.ConnectSettings, error) {
+		return "", relay.ConnectSettings{}, reached("relayConnectSettings")
+	}
+	a.deps.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return nil, nil, reached("relayList") }
+	a.deps.relayAddUser = func(string, string, string, *relayusers.IssueRequest) (*relayusers.Issued, error) {
+		return nil, reached("relayAddUser")
+	}
+	a.deps.relaySetDisabled = func(string, string, bool) (bool, string, error) {
+		return false, "", reached("relaySetDisabled")
+	}
+	a.deps.relayRemoveUser = func(string, string) (int, string, error) { return 0, "", reached("relayRemoveUser") }
+	a.deps.relayIssueKey = func(string, string, string, string) (relayusers.Issued, error) {
+		return relayusers.Issued{}, reached("relayIssueKey")
+	}
+	a.deps.relayStatusFile = func(int) (string, error) { return "", reached("relayStatusFile") }
+	a.deps.relayPaths = func(int) (relay.Paths, error) { return relay.Paths{}, reached("relayPaths") }
+	a.deps.relayUsage = func(relay.Paths) relay.UsageListing {
+		calls.record("relayUsage")
+		return relay.UsageListing{}
+	}
+	a.deps.relayWaitAdopted = func(context.Context, relay.AdoptionRequest) (relay.AdoptionResult, error) {
+		return relay.AdoptionResult{}, reached("relayWaitAdopted")
+	}
+	a.deps.relayRevokeKey = func(string, string) (relayusers.Revoked, error) {
+		return relayusers.Revoked{}, reached("relayRevokeKey")
+	}
+	return calls
+}
+
+// forbidPostUpdateCalls replaces the post-update step's seams with recorders, so
+// a removed internal path that still resolved cannot rewrite a service
+// definition.
+func forbidPostUpdateCalls(t *testing.T) *removedCommandCalls {
+	t.Helper()
+
+	calls := &removedCommandCalls{}
+	previousOptions, previousRewrite := postUpdateOptionsFn, postUpdateFn
+	postUpdateOptionsFn = func(service.Level) (service.Options, error) {
+		calls.record("post-update options")
+		return service.Options{}, nil
+	}
+	postUpdateFn = func(service.Options) error {
+		calls.record("post-update")
+		return nil
+	}
+	t.Cleanup(func() {
+		postUpdateOptionsFn, postUpdateFn = previousOptions, previousRewrite
+	})
+	return calls
+}
+
+// snapshotSandbox records every file under the sandbox's home and runtime root
+// with its content.
+func snapshotSandbox(t *testing.T, sb *sandbox) map[string]string {
+	t.Helper()
+
+	files := snapshotTree(t, sb.home)
+	for name, content := range snapshotTree(t, sb.root) {
+		files["runtime/"+name] = content
+	}
+	return files
+}
+
+// snapshotTree records every regular file under root with its content.
+func snapshotTree(t *testing.T, root string) map[string]string {
+	t.Helper()
+
+	files := make(map[string]string)
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		files[rel] = string(content)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk %s: %v", root, err)
+	}
+	return files
+}
+
+// TestProgramNameErrors checks the usage errors of the two program names: an
+// unknown command names the program, a bare call prints its usage, and a
+// command of another tree is an unknown command. It runs in process over stubs,
+// so the post-update step remains a recorder rather than a rewrite.
+func TestProgramNameErrors(t *testing.T) {
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	if got := a.run(context.Background(), progname.Broker, []string{"bogus"}); got != exitUsage {
+		t.Fatalf("peers-broker bogus exit code = %d, want %d (stderr %q)", got, exitUsage, stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), `peers-broker: unknown command "bogus" for "peers-broker"`) {
+		t.Errorf("stderr = %q, want it to name the program and the command", stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "Run 'peers-broker --help' for usage.") {
+		t.Errorf("stderr = %q, want the help hint", stderr.String())
+	}
+
+	for _, prog := range []string{progname.Broker, progname.Relay} {
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		if got := a.run(context.Background(), prog, nil); got != exitUsage {
+			t.Errorf("%s with no arguments exit code = %d, want %d", prog, got, exitUsage)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("%s stdout = %q, want empty", prog, stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "Usage:") || !strings.Contains(stderr.String(), prog+" [command]") {
+			t.Errorf("%s stderr = %q, want its usage", prog, stderr.String())
 		}
 	}
-	for _, ordered := range [][2]string{
-		{"Local Broker:", "Messaging:"},
-		{"Messaging:", "Relay:"},
-		{"Local Broker:", "Relay:"},
-		{"Relay:", "Installation:"},
+
+	for _, tc := range []struct {
+		prog, command string
+	}{
+		{progname.Broker, "internal"},
+		{progname.Relay, "mcp"},
 	} {
-		first := strings.Index(out, ordered[0])
-		second := strings.Index(out, ordered[1])
-		if first < 0 || second < 0 || first > second {
-			t.Errorf("help does not list %q before %q:\n%s", ordered[0], ordered[1], out)
-		}
+		t.Run(tc.prog+" "+tc.command, func(t *testing.T) {
+			a, stdout, stderr, _ := newDispatchApp("dev")
+			calls := forbidPostUpdateCalls(t)
+
+			if got := a.run(context.Background(), tc.prog, []string{tc.command, "post-update"}); got != exitUsage {
+				t.Fatalf("%s %s exit code = %d, want %d (stderr %q)", tc.prog, tc.command, got, exitUsage, stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+			calls.assertNone(t)
+		})
 	}
-	if stderr.Len() != 0 {
-		t.Fatalf("stderr = %q, want empty", stderr.String())
+}
+
+// TestCompletionPerProgramName checks that each name generates its own script
+// and that only the client lists completion in its help.
+func TestCompletionPerProgramName(t *testing.T) {
+	for _, prog := range []string{progname.Client, progname.Broker, progname.Relay} {
+		t.Run(prog, func(t *testing.T) {
+			stdout, stderr, code := runTestBinary(t, prog, "completion", "bash")
+			if code != exitOK {
+				t.Fatalf("completion bash exit code = %d, want %d (stderr %q)", code, exitOK, stderr)
+			}
+			if want := "bash completion V2 for " + prog; !strings.Contains(stdout, want) {
+				t.Errorf("stdout does not contain %q:\n%s", want, stdout)
+			}
+
+			stdout, _, code = runTestBinary(t, prog, "-h")
+			if code != exitOK {
+				t.Fatalf("-h exit code = %d, want %d", code, exitOK)
+			}
+			listsCompletion := strings.Contains(stdout, "completion")
+			if want := prog == progname.Client; listsCompletion != want {
+				t.Errorf("%s -h lists completion = %v, want %v", prog, listsCompletion, want)
+			}
+		})
 	}
 }
 
@@ -186,7 +653,9 @@ func TestCommandShortDescriptionsStartWithCapitalLetter(t *testing.T) {
 			walk(child)
 		}
 	}
-	walk(a.newRootCommand())
+	for _, root := range []*cobra.Command{newClientRoot(a), newBrokerRoot(a), newRelayRoot(a)} {
+		walk(root)
+	}
 }
 
 // TestCompletionBashWritesAScript checks that completion bash writes a bash
@@ -194,7 +663,7 @@ func TestCommandShortDescriptionsStartWithCapitalLetter(t *testing.T) {
 func TestCompletionBashWritesAScript(t *testing.T) {
 	a, stdout, stderr, _ := newDispatchApp("dev")
 
-	if got := a.run(context.Background(), []string{"completion", "bash"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"completion", "bash"}); got != exitOK {
 		t.Fatalf("run(completion bash) = %d, want %d", got, exitOK)
 	}
 	if !strings.Contains(stdout.String(), "bash completion V2 for peers") {
@@ -210,7 +679,7 @@ func TestCompletionBashWritesAScript(t *testing.T) {
 func TestUnknownOptionIsUsageError(t *testing.T) {
 	a, stdout, stderr, _ := newDispatchApp("dev")
 
-	if got := a.run(context.Background(), []string{"--bogus"}); got != exitUsage {
+	if got := a.runClient(context.Background(), []string{"--bogus"}); got != exitUsage {
 		t.Fatalf("run(--bogus) = %d, want %d", got, exitUsage)
 	}
 	if !strings.Contains(stderr.String(), "unknown flag") {
@@ -221,15 +690,15 @@ func TestUnknownOptionIsUsageError(t *testing.T) {
 	}
 }
 
-// TestUsageNamesBrokerFlags checks that service run --help lists its Broker
-// flags.
+// TestUsageNamesBrokerFlags checks that peers-broker run --help lists its
+// Broker flags.
 func TestUsageNamesBrokerFlags(t *testing.T) {
 	a, stdout, _, _ := newDispatchApp("dev")
 
-	if got := a.run(context.Background(), []string{"service", "run", "--help"}); got != exitOK {
-		t.Fatalf("run(service run --help) = %d, want %d", got, exitOK)
+	if got := a.runBroker(context.Background(), []string{"run", "--help"}); got != exitOK {
+		t.Fatalf("run(peers-broker run --help) = %d, want %d", got, exitOK)
 	}
-	for _, want := range []string{"peers service run", "--listen string", "--allow-degraded", "--relay"} {
+	for _, want := range []string{"peers-broker run", "--listen string", "--allow-degraded"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("usage does not contain %q:\n%s", want, stdout.String())
 		}
@@ -241,15 +710,15 @@ func TestUsageNamesBrokerFlags(t *testing.T) {
 	}
 }
 
-// TestUsageNamesServiceInstallFlags checks that service install --help lists
-// its installation flags.
+// TestUsageNamesServiceInstallFlags checks that peers-broker install --help
+// lists its installation flags.
 func TestUsageNamesServiceInstallFlags(t *testing.T) {
 	a, stdout, _, _ := newDispatchApp("dev")
 
-	if got := a.run(context.Background(), []string{"service", "install", "--help"}); got != exitOK {
-		t.Fatalf("run(service install --help) = %d, want %d", got, exitOK)
+	if got := a.runBroker(context.Background(), []string{"install", "--help"}); got != exitOK {
+		t.Fatalf("run(peers-broker install --help) = %d, want %d", got, exitOK)
 	}
-	for _, want := range []string{"peers service install", "--admin-group string", "--relay"} {
+	for _, want := range []string{"peers-broker install", "--admin-group string"} {
 		if !strings.Contains(stdout.String(), want) {
 			t.Errorf("usage does not contain %q:\n%s", want, stdout.String())
 		}
@@ -266,7 +735,7 @@ func TestUsageNamesServiceInstallFlags(t *testing.T) {
 func TestUnknownCommand(t *testing.T) {
 	a, _, stderr, _ := newDispatchApp("dev")
 
-	if got := a.run(context.Background(), []string{"frobnicate"}); got != exitUsage {
+	if got := a.runClient(context.Background(), []string{"frobnicate"}); got != exitUsage {
 		t.Fatalf("run(frobnicate) = %d, want %d", got, exitUsage)
 	}
 	if !strings.Contains(stderr.String(), `unknown command "frobnicate"`) {
@@ -302,7 +771,7 @@ func TestParentCommandsExitWithUsage(t *testing.T) {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			a, stdout, stderr, _ := newDispatchApp("dev")
 
-			if got := a.run(context.Background(), tc.args); got != exitUsage {
+			if got := a.runClient(context.Background(), tc.args); got != exitUsage {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitUsage, stderr.String())
 			}
 			if stdout.Len() != 0 {
@@ -326,7 +795,7 @@ func TestParentCommandsExitWithUsage(t *testing.T) {
 func TestCompletionDoesNotOfferHelp(t *testing.T) {
 	a, stdout, stderr, _ := newDispatchApp("dev")
 
-	if got := a.run(context.Background(), []string{"__complete", ""}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"__complete", ""}); got != exitOK {
 		t.Fatalf("run(__complete \"\") = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	for _, line := range strings.Split(stdout.String(), "\n") {
@@ -361,7 +830,7 @@ func TestUnknownInternalCommandIsHidden(t *testing.T) {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			a, stdout, stderr, _ := newDispatchApp("dev")
 
-			if got := a.run(context.Background(), tc.args); got != exitUsage {
+			if got := a.runClient(context.Background(), tc.args); got != exitUsage {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitUsage)
 			}
 			if got := stderr.String(); got != tc.want {
@@ -402,18 +871,28 @@ func (p refProblem) String() string {
 }
 
 // TestReferencePageCLI checks that the English and Chinese command reference
-// pages agree with the command tree.
+// pages of each program agree with that program's command tree.
 func TestReferencePageCLI(t *testing.T) {
 	a, _, _, _ := newDispatchApp("dev")
-	root := a.newRootCommand()
 
-	for _, lang := range refpage.Langs {
-		t.Run(lang, func(t *testing.T) {
-			problems := referenceCLIProblems(refpage.Read(t, lang, "cli"), lang, root)
-			for _, problem := range problems {
-				t.Error(problem)
-			}
-		})
+	pages := []struct {
+		prog string
+		page string
+	}{
+		{progname.Client, "cli"},
+		{progname.Broker, "cli-broker"},
+		{progname.Relay, "cli-relay"},
+	}
+	for _, p := range pages {
+		for _, lang := range refpage.Langs {
+			t.Run(p.prog+"/"+lang, func(t *testing.T) {
+				root := a.newRootCommandFor(p.prog)
+				problems := referenceCLIProblems(refpage.Read(t, lang, p.page), lang, root, p.prog)
+				for _, problem := range problems {
+					t.Error(problem)
+				}
+			})
+		}
 	}
 }
 
@@ -423,7 +902,7 @@ func TestReferencePageCLIFixtures(t *testing.T) {
 	for _, lang := range refpage.Langs {
 		t.Run(lang, func(t *testing.T) {
 			base := referenceFixturePage(lang)
-			if problems := referenceCLIProblems([]byte(base), lang, newReferenceFixtureTree()); len(problems) != 0 {
+			if problems := referenceCLIProblems([]byte(base), lang, newReferenceFixtureTree(), "peers"); len(problems) != 0 {
 				t.Fatalf("the fixture page should match the fixture tree, got %v", problems)
 			}
 
@@ -539,7 +1018,7 @@ func TestReferencePageCLIFixtures(t *testing.T) {
 					if tc.page != nil {
 						src = tc.page(src)
 					}
-					problems := referenceCLIProblems([]byte(src), lang, tree)
+					problems := referenceCLIProblems([]byte(src), lang, tree, "peers")
 					if tc.wantNone {
 						if len(problems) != 0 {
 							t.Fatalf("got problems %v, want none", problems)
@@ -553,8 +1032,31 @@ func TestReferencePageCLIFixtures(t *testing.T) {
 	}
 }
 
-func referenceCLIProblems(src []byte, lang string, root *cobra.Command) []refProblem {
-	sections := refpage.CommandSections(src, lang, "peers")
+// TestReferencePageBrokerFixtures checks that the comparison reads
+// peers-broker headings as broker sections and reports a dropped one.
+func TestReferencePageBrokerFixtures(t *testing.T) {
+	root := &cobra.Command{Use: "peers-broker"}
+	root.Flags().Bool("version", false, "print the version and exit")
+	run := &cobra.Command{Use: "run"}
+	run.Flags().Bool("listen", false, "listen on an address")
+	root.AddCommand(run)
+
+	src := "# Broker administration commands\n\n" +
+		"## peers-broker --version\n\nPrints the version.\n\n" +
+		"## peers-broker run\n\n- `--listen` listens.\n"
+	for _, lang := range refpage.Langs {
+		if problems := referenceCLIProblems([]byte(src), lang, root, "peers-broker"); len(problems) != 0 {
+			t.Fatalf("%s: the broker fixture page should match, got %v", lang, problems)
+		}
+		dropped := referenceCLIProblems([]byte(dropSection(src, "## peers-broker run")), lang, root, "peers-broker")
+		if len(dropped) == 0 {
+			t.Fatalf("%s: a dropped broker section was not reported", lang)
+		}
+	}
+}
+
+func referenceCLIProblems(src []byte, lang string, root *cobra.Command, prog string) []refProblem {
+	sections := refpage.CommandSections(src, lang, prog)
 	commands := commandIndex(root)
 
 	named := make(map[string]bool)
@@ -877,36 +1379,41 @@ func dropLinePrefix(src, prefix string) string {
 	return strings.Join(out, "\n")
 }
 
-// TestAdminCommandsRegistered checks that the broker and key nouns are direct
-// children of the root command.
+// TestAdminCommandsRegistered checks that the client root holds the pairing,
+// messaging, relay and installation commands and neither service nor config.
 func TestAdminCommandsRegistered(t *testing.T) {
 	a, _, _ := newTermcmdApp(&termcmdStub{})
-	root := a.newRootCommand()
-	for _, name := range []string{"broker", "key"} {
+	root := newClientRoot(a)
+	for _, name := range []string{"broker", "key", "relay", "chat", "update", "uninstall"} {
 		cmd, _, err := root.Find([]string{name})
 		if err != nil || cmd.Name() != name {
 			t.Errorf("root command has no %q command", name)
 		}
 	}
+	for _, name := range []string{"service", "config"} {
+		if cmd, _, err := root.Find([]string{name}); err == nil && cmd.Name() == name {
+			t.Errorf("root command still has %q", name)
+		}
+	}
 }
 
-// TestServiceHelpListsNoLevelFlags checks that the help of service and of each
-// of its ten subcommands lists neither removed level flag.
+// TestServiceHelpListsNoLevelFlags checks that the help of peers-broker and of
+// each of its ten service commands lists neither removed level flag.
 func TestServiceHelpListsNoLevelFlags(t *testing.T) {
-	paths := [][]string{{"service"}}
+	paths := [][]string{{}}
 	for _, sub := range []string{"run", "install", "remove", "start", "stop", "restart", "status", "audit", "online", "offline"} {
-		paths = append(paths, []string{"service", sub})
+		paths = append(paths, []string{sub})
 	}
 	for _, path := range paths {
 		t.Run(strings.Join(path, " "), func(t *testing.T) {
 			a, stdout, _, _ := newDispatchApp("dev")
 			args := append(append([]string{}, path...), "--help")
-			if got := a.run(context.Background(), args); got != exitOK {
+			if got := a.run(context.Background(), progname.Broker, args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d", args, got, exitOK)
 			}
 			for _, flag := range []string{"--system", "--user"} {
 				if strings.Contains(stdout.String(), flag) {
-					t.Errorf("help of peers %s lists %s:\n%s", strings.Join(path, " "), flag, stdout.String())
+					t.Errorf("help of peers-broker %s lists %s:\n%s", strings.Join(path, " "), flag, stdout.String())
 				}
 			}
 		})

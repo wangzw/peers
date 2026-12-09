@@ -1,6 +1,6 @@
 ---
 title: Files and paths
-weight: 4
+weight: 7
 description: "A user or system Broker keeps its configuration, identity, peer table, directory, audit log, service definitions, completions and logs in fixed locations, an embedded Broker keeps the same files in its persistence directory or writes none, and the chat client keeps its sessions in the account's home directory. The relay service keeps its configuration, users and keys, data and status in fixed locations of its own."
 ---
 

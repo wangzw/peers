@@ -1,6 +1,6 @@
 ---
 title: Project configuration file
-weight: 5
+weight: 8
 description: "A .peers.yaml file in a project names the topics that sessions started there join automatically, so every checkout of the repository gets them."
 ---
 

@@ -316,7 +316,7 @@ func TestUninstallUsageErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			a, _, stderr, _ := newDispatchApp("dev")
-			if got := a.run(context.Background(), tc.args); got != exitUsage {
+			if got := a.runClient(context.Background(), tc.args); got != exitUsage {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitUsage)
 			}
 			errOut := stderr.String()
@@ -336,7 +336,7 @@ func TestUninstallUsageErrors(t *testing.T) {
 // TestUninstallHelp checks that help lists the command's flags.
 func TestUninstallHelp(t *testing.T) {
 	a, stdout, _, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"uninstall", "-h"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "-h"}); got != exitOK {
 		t.Fatalf("run(uninstall -h) = %d, want %d", got, exitOK)
 	}
 	out := stdout.String()
@@ -408,7 +408,7 @@ func TestUninstallRootSystemLevel(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --purge) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	if want := []string{"service", "mcp", "runtime", "purge", "others", "binary"}; !slices.Equal(rec.steps, want) {
@@ -471,7 +471,7 @@ func TestUninstallRootPurgeSkipsDataQuestion(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
 	if strings.Contains(stderr.String(), rootDataPromptLiteral) {
@@ -514,7 +514,7 @@ func TestUninstallPurgePrintsTheRelayAccountAndGroup(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
 	for _, want := range []string{"removed account peers-relay\n", "removed group peers-relay\n"} {
@@ -560,7 +560,7 @@ func TestUninstallRootPurgeWithTerminalSkipsDataQuestion(t *testing.T) {
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
 	withTerminalAnswer(t, a, "n\n")
-	if got := a.run(context.Background(), []string{"uninstall", "--purge"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--purge"}); got != exitOK {
 		t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
 	if strings.Contains(stderr.String(), rootDataPromptLiteral) {
@@ -591,7 +591,7 @@ func TestUninstallRootNotInstalled(t *testing.T) {
 
 	a, stdout, _, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall"}); got != exitOK {
 		t.Fatalf("run(uninstall) = %d, want %d", got, exitOK)
 	}
 	if !strings.Contains(stdout.String(), "not installed") {
@@ -654,7 +654,7 @@ func TestUninstallRootNoServiceInstallation(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	if !slices.Equal(rec.mcpBinaries, []string{resolved}) || rec.mcpFor != "bob" {
@@ -718,7 +718,7 @@ func TestUninstallAccountNoServiceAtDefaultPrefix(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	if rec.mcpFor != "" || !slices.Equal(rec.mcpBinaries, []string{exe}) {
@@ -766,7 +766,7 @@ func TestUninstallNoServiceOutsideTheDefaultPrefix(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall"}); got != exitOK {
 		t.Fatalf("run(uninstall) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	if !strings.Contains(stdout.String(), "not installed") {
@@ -832,7 +832,7 @@ func TestUninstallKeepsADownloadedCopyWhenNoUnitFileExists(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	if want := []string{"service", "runtime"}; !slices.Equal(rec.steps, want) {
@@ -903,7 +903,7 @@ func TestUninstallAccountUserLevelKeepsData(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	if want := []string{"service", "mcp", "runtime", "binary"}; !slices.Equal(rec.steps, want) {
@@ -946,7 +946,7 @@ func TestUninstallAccountHintsAtSystemLevel(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
 	if !strings.Contains(stdout.String(), "sudo peers uninstall") {
@@ -990,7 +990,7 @@ func TestUninstallAccountOnlySystemRefused(t *testing.T) {
 			}
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return 1000 }
-			if got := a.run(context.Background(), args); got != exitFailure {
+			if got := a.runClient(context.Background(), args); got != exitFailure {
 				t.Fatalf("run(%q) = %d, want %d (stderr %s)", args, got, exitFailure, stderr)
 			}
 			if len(rec.steps) != 0 {
@@ -1032,7 +1032,7 @@ func TestUninstallAccountOnlySystemDoesNotRunSudo(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall"}); got != exitFailure {
 		t.Fatalf("run(uninstall) = %d, want %d", got, exitFailure)
 	}
 	if len(rec.steps) != 0 {
@@ -1073,7 +1073,7 @@ func TestUninstallAccountOnlySystemYesRunsSudo(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
 	if calls != 1 {
@@ -1124,7 +1124,7 @@ func TestUninstallAccountOnlySystemTerminalAnswersYesRunsSudo(t *testing.T) {
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return 1000 }
 			withTerminalAnswer(t, a, "y\n")
-			if got := a.run(context.Background(), tc.args); got != exitOK {
+			if got := a.runClient(context.Background(), tc.args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr)
 			}
 			if !slices.Equal(gotArgs, tc.want) {
@@ -1152,7 +1152,7 @@ func TestUninstallAccountOnlySystemTerminalDeclines(t *testing.T) {
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
 	withTerminalAnswer(t, a, "\n")
-	if got := a.run(context.Background(), []string{"uninstall"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall"}); got != exitOK {
 		t.Fatalf("run(uninstall) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
 	if !strings.Contains(stdout.String(), "Run: sudo peers uninstall --yes") {
@@ -1194,7 +1194,7 @@ func TestUninstallStopsAfterAFailedStep(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	if !strings.Contains(stderr.String(), "cannot stop and remove the service") {
@@ -1249,7 +1249,7 @@ func TestUninstallPrintsTheCodexRegistrationOutcome(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
 	claudeLine := "removed the peer MCP registration\n"
@@ -1282,7 +1282,7 @@ func TestUninstallStopsWhenTheCodexRegistrationFails(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	if !strings.Contains(stderr.String(), "cannot remove the Codex MCP registration") {
@@ -1352,7 +1352,7 @@ func TestUninstallKeepsABinaryOfAnotherAccount(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
 	out := stdout.String()
@@ -1403,7 +1403,7 @@ func TestUninstallReportsPathsRemovedBeforeAPurgeFailure(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --purge) = %d, want %d", got, exitFailure)
 	}
 	if !strings.Contains(stdout.String(), "removed /home/alice/.peers") {
@@ -1462,7 +1462,7 @@ func TestUninstallRejectsRelativeHomeBeforeAnyStep(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--purge"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--purge"}); got != exitFailure {
 		t.Errorf("run(uninstall --purge) = %d, want %d", got, exitFailure)
 	}
 	if !strings.Contains(stderr.String(), "home directory") {
@@ -1532,7 +1532,7 @@ func runBinaryDeletion(t *testing.T, binary, exe string) (removed bool, output s
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	return removed, stdout.String()
@@ -1626,7 +1626,7 @@ func runBinaryDeletionWithScript(t *testing.T, binary, exe, script string) (remo
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	return removed, stdout.String(), marker
@@ -1673,7 +1673,7 @@ func TestUninstallRemovesTheServiceBinary(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	if !removed {
@@ -1766,7 +1766,7 @@ func TestUninstallRemovesTheProgramNameLinks(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	out := stdout.String()
@@ -1830,7 +1830,7 @@ func TestUninstallKeepsALegacyDefinitionsLinkTarget(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	if _, err := os.Lstat(linkPath); !os.IsNotExist(err) {
@@ -1891,7 +1891,7 @@ func TestUninstallKeepsProgramNameFilesThatAreNotLinks(t *testing.T) {
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return 0 }
-			if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+			if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 				t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 			}
 			out := stdout.String()
@@ -1932,7 +1932,7 @@ func TestUninstallKeepsTheLinksWhenItKeepsTheBinary(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	out := stdout.String()
@@ -1968,7 +1968,7 @@ func TestUninstallKeepsAProgramNameLinkItCannotResolve(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	out := stdout.String()
@@ -2021,7 +2021,7 @@ func TestUninstallKeepsAProgramNameLinkOfAnotherAccount(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	if !strings.Contains(stdout.String(), "kept /home/alice/bin/peers-broker: it belongs to another account") {
@@ -2068,7 +2068,7 @@ func TestUninstallUserLevelLeavesSystemLinksAlone(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	for _, name := range []string{"peers", "peers-broker", "peers-relay"} {
@@ -2109,7 +2109,7 @@ func TestUninstallSudoUsesTheClientBinary(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	if sudoExe != full {
@@ -2317,7 +2317,7 @@ func TestUninstallWithoutTerminalNeedsYes(t *testing.T) {
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), tc.args); got != exitFailure {
+			if got := a.runClient(context.Background(), tc.args); got != exitFailure {
 				t.Fatalf("run(%q) = %d, want %d (stdout %q, stderr %q)", tc.args, got, exitFailure, stdout, stderr)
 			}
 			if !strings.Contains(stderr.String(), "--yes") {
@@ -2374,7 +2374,7 @@ func TestUninstallPurgeWithoutTerminalNeedsYes(t *testing.T) {
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"uninstall", "--purge"}); got != exitFailure {
+			if got := a.runClient(context.Background(), []string{"uninstall", "--purge"}); got != exitFailure {
 				t.Fatalf("run(uninstall --purge) = %d, want %d (stdout %q, stderr %q)", got, exitFailure, stdout, stderr)
 			}
 			if !strings.Contains(stderr.String(), "--yes") {
@@ -2422,7 +2422,7 @@ func TestUninstallAnswersYesToTheDataQuestion(t *testing.T) {
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
 	withTerminalAnswer(t, a, "y\n")
-	if got := a.run(context.Background(), []string{"uninstall"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall"}); got != exitOK {
 		t.Fatalf("run(uninstall) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
 	if !strings.Contains(stderr.String(), accountDataPromptLiteral) {
@@ -2485,7 +2485,7 @@ func TestUninstallRemovesCompletionsAndManPages(t *testing.T) {
 
 		a, stdout, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 0 }
-		if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
+		if got := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
 			t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %q)", got, exitOK, stderr)
 		}
 		for _, path := range installed {
@@ -2540,7 +2540,7 @@ func TestUninstallRemovesCompletionsAndManPages(t *testing.T) {
 
 		a, _, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 1000 }
-		if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 			t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 		}
 		for _, path := range installed {
@@ -2587,7 +2587,7 @@ func TestUninstallKeepsACompletionForAnotherProgram(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
 	for path := range files {
@@ -2634,7 +2634,7 @@ func TestUninstallRemovesTheCompletionsTheProgramGenerates(t *testing.T) {
 	var installed []string
 	for _, generator := range generators {
 		for _, name := range []string{progname.Client, progname.Broker, progname.Relay} {
-			rootCmd := app.newRootCommand()
+			rootCmd := app.newRootCommandFor(name)
 			rootCmd.Use = name
 			var buf bytes.Buffer
 			if err := generator.gen(rootCmd, &buf); err != nil {
@@ -2652,7 +2652,7 @@ func TestUninstallRemovesTheCompletionsTheProgramGenerates(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	for _, path := range installed {
@@ -2695,7 +2695,7 @@ func TestUninstallKeepsForeignFilesAtInstallationPaths(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(root, foreign)); err != nil {
@@ -2839,7 +2839,7 @@ func TestUninstallAccountPurgeConfirmation(t *testing.T) {
 		a, stdout, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 1000 }
 		withTerminalAnswer(t, a, "y\n")
-		if got := a.run(context.Background(), []string{"uninstall", "--purge"}); got != exitOK {
+		if got := a.runClient(context.Background(), []string{"uninstall", "--purge"}); got != exitOK {
 			t.Fatalf("run(uninstall --purge) = %d, want %d (stdout %q, stderr %q)", got, exitOK, stdout, stderr)
 		}
 		if want := purgePromptLiteral; stderr.String() != want {
@@ -2869,7 +2869,7 @@ func TestUninstallAccountPurgeConfirmation(t *testing.T) {
 		a, stdout, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 1000 }
 		withTerminalAnswer(t, a, "\n")
-		if got := a.run(context.Background(), []string{"uninstall", "--purge"}); got != exitOK {
+		if got := a.runClient(context.Background(), []string{"uninstall", "--purge"}); got != exitOK {
 			t.Fatalf("run(uninstall --purge) = %d, want %d", got, exitOK)
 		}
 		if want := purgePromptLiteral; stderr.String() != want {
@@ -2902,7 +2902,7 @@ func TestUninstallAccountPurgeConfirmation(t *testing.T) {
 				a, _, stderr, _ := newDispatchApp("dev")
 				a.deps.euid = func() int { return 1000 }
 				withTerminalAnswer(t, a, answer)
-				if got := a.run(context.Background(), []string{"uninstall"}); got != exitOK {
+				if got := a.runClient(context.Background(), []string{"uninstall"}); got != exitOK {
 					t.Fatalf("run(uninstall) = %d, want %d", got, exitOK)
 				}
 				want := accountDataPromptLiteral
@@ -2951,7 +2951,7 @@ func TestUninstallDataOnlyPurgeWithSystemInstallation(t *testing.T) {
 
 		a, stdout, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 1000 }
-		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); gotCode != exitOK {
+		if gotCode := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); gotCode != exitOK {
 			t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %q)", gotCode, exitOK, stderr)
 		}
 		if got.Level != service.LevelUser {
@@ -2994,7 +2994,7 @@ func TestUninstallDataOnlyPurgeWithSystemInstallation(t *testing.T) {
 		a, _, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 1000 }
 		withTerminalLines(t, a, "y\n", "y\n")
-		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge"}); gotCode != exitOK {
+		if gotCode := a.runClient(context.Background(), []string{"uninstall", "--purge"}); gotCode != exitOK {
 			t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %q)", gotCode, exitOK, stderr)
 		}
 		if want := purgePromptLiteral + uninstallSystemPrompt; stderr.String() != want {
@@ -3020,7 +3020,7 @@ func TestUninstallDataOnlyPurgeWithSystemInstallation(t *testing.T) {
 		a, stdout, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 1000 }
 		withTerminalAnswer(t, a, "\n")
-		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge"}); gotCode != exitOK {
+		if gotCode := a.runClient(context.Background(), []string{"uninstall", "--purge"}); gotCode != exitOK {
 			t.Fatalf("run(uninstall --purge) = %d, want %d", gotCode, exitOK)
 		}
 		if got, want := stdout.String(), "Nothing was removed.\n"; got != want {
@@ -3045,7 +3045,7 @@ func TestUninstallDataOnlyPurgeWithSystemInstallation(t *testing.T) {
 
 		a, stdout, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 1000 }
-		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); gotCode != exitFailure {
+		if gotCode := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); gotCode != exitFailure {
 			t.Fatalf("run(uninstall --purge --yes) = %d, want %d", gotCode, exitFailure)
 		}
 		if !strings.Contains(stderr.String(), "cannot remove the data") {
@@ -3081,7 +3081,7 @@ func TestUninstallDataOnlyPurgeWithoutSystemInstallation(t *testing.T) {
 
 		a, stdout, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 1000 }
-		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); gotCode != exitOK {
+		if gotCode := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); gotCode != exitOK {
 			t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %q)", gotCode, exitOK, stderr)
 		}
 		if got.Level != service.LevelUser {
@@ -3115,7 +3115,7 @@ func TestUninstallDataOnlyPurgeWithoutSystemInstallation(t *testing.T) {
 
 		a, stdout, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 1000 }
-		if code := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); code != exitOK {
+		if code := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); code != exitOK {
 			t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %q)", code, exitOK, stderr)
 		}
 		if !slices.Equal(rec.steps, []string{"purge"}) {
@@ -3142,7 +3142,7 @@ func TestUninstallDataOnlyPurgeWithoutSystemInstallation(t *testing.T) {
 		a, stdout, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 1000 }
 		withTerminalAnswer(t, a, "y\n")
-		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge"}); gotCode != exitOK {
+		if gotCode := a.runClient(context.Background(), []string{"uninstall", "--purge"}); gotCode != exitOK {
 			t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %q)", gotCode, exitOK, stderr)
 		}
 		if want := purgePromptLiteral; stderr.String() != want {
@@ -3170,7 +3170,7 @@ func TestUninstallDataOnlyPurgeWithoutSystemInstallation(t *testing.T) {
 		a, stdout, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 1000 }
 		withTerminalAnswer(t, a, "\n")
-		if gotCode := a.run(context.Background(), []string{"uninstall", "--purge"}); gotCode != exitOK {
+		if gotCode := a.runClient(context.Background(), []string{"uninstall", "--purge"}); gotCode != exitOK {
 			t.Fatalf("run(uninstall --purge) = %d, want %d", gotCode, exitOK)
 		}
 		if got, want := stdout.String(), "Nothing was removed.\n"; got != want {
@@ -3212,7 +3212,7 @@ func TestUninstallWithoutPurgeOrDataReportsNotInstalled(t *testing.T) {
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return 1000 }
-			if got := a.run(context.Background(), tc.args); got != exitOK {
+			if got := a.runClient(context.Background(), tc.args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitOK)
 			}
 			if !strings.Contains(stdout.String(), "peers is not installed") {
@@ -3246,7 +3246,7 @@ func TestUninstallPrintsTheRemovedLink(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
 	want := "removed the link /home/alice/.peers (its target " + target + " is kept)"
@@ -3309,7 +3309,7 @@ func TestUninstallRootKeepsAccountData(t *testing.T) {
 		a, stdout, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 0 }
 		withTerminalAnswer(t, a, "\n")
-		if got := a.run(context.Background(), []string{"uninstall"}); got != exitOK {
+		if got := a.runClient(context.Background(), []string{"uninstall"}); got != exitOK {
 			t.Fatalf("run(uninstall) = %d, want %d (stderr %q)", got, exitOK, stderr)
 		}
 		if stderr.String() != rootDataPromptLiteral {
@@ -3335,7 +3335,7 @@ func TestUninstallRootKeepsAccountData(t *testing.T) {
 
 		a, _, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 0 }
-		if code := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); code != exitOK {
+		if code := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); code != exitOK {
 			t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %q)", code, exitOK, stderr)
 		}
 		assertSystemOnly(t, calls)
@@ -3359,7 +3359,7 @@ func TestUninstallRootKeepsAccountData(t *testing.T) {
 		a, _, stderr, _ := newDispatchApp("dev")
 		a.deps.euid = func() int { return 0 }
 		withTerminalAnswer(t, a, "n\n")
-		if code := a.run(context.Background(), []string{"uninstall", "--purge"}); code != exitOK {
+		if code := a.runClient(context.Background(), []string{"uninstall", "--purge"}); code != exitOK {
 			t.Fatalf("run(uninstall --purge) = %d, want %d (stderr %q)", code, exitOK, stderr)
 		}
 		assertSystemOnly(t, calls)
@@ -3445,7 +3445,7 @@ func TestUninstallRelayOnly(t *testing.T) {
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+			if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 				t.Fatalf("run(uninstall --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 			}
 			if want := []service.Kind{service.KindRelay, service.KindBroker}; !slices.Equal(kinds, want) {
@@ -3514,7 +3514,7 @@ func TestUninstallRemovesTheRelayBeforeTheBroker(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
 	if want := []service.Kind{service.KindRelay, service.KindBroker}; !slices.Equal(kinds, want) {
@@ -3568,7 +3568,7 @@ func TestUninstallARelayFailureStopsBeforeTheBroker(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	if !strings.Contains(stderr.String(), "cannot stop and remove the relay service: permission denied") {
@@ -3602,7 +3602,7 @@ func TestUninstallAccountOnlyASystemRelayRunsSudo(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
 	if want := []string{"uninstall", "--yes"}; !slices.Equal(gotArgs, want) {
@@ -3667,7 +3667,7 @@ func TestUninstallTwoDefinitionsWithDifferentBinaries(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
 	if want := []string{brokerBinary, relayBinary}; !slices.Equal(gotBinaries, want) {
@@ -3736,7 +3736,7 @@ func TestUninstallRelayNothingToRemoveAndSecondRun(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
 	if !strings.Contains(stdout.String(), "No relay service is installed at the user level; nothing was removed.") {
@@ -3748,7 +3748,7 @@ func TestUninstallRelayNothingToRemoveAndSecondRun(t *testing.T) {
 
 	installedNow = false
 	stdout.Reset()
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("second run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
 	if !strings.Contains(stdout.String(), "peers is not installed") {
@@ -3797,7 +3797,7 @@ func TestUninstallPurgeDataGetsTheLevelOptionsOnce(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --purge --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
 	}
 	if calls != 1 {
@@ -3908,7 +3908,7 @@ func TestUninstallOptionsFailure(t *testing.T) {
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return 1000 }
-			if got := a.run(context.Background(), []string{"uninstall"}); got != exitFailure {
+			if got := a.runClient(context.Background(), []string{"uninstall"}); got != exitFailure {
 				t.Fatalf("run(uninstall) = %d, want %d", got, exitFailure)
 			}
 			if want := "cannot determine the options: no home directory"; !strings.Contains(stderr.String(), want) {
@@ -3952,7 +3952,7 @@ func TestUninstallInspectionFailure(t *testing.T) {
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"uninstall"}); got != exitFailure {
+			if got := a.runClient(context.Background(), []string{"uninstall"}); got != exitFailure {
 				t.Fatalf("run(uninstall) = %d, want %d", got, exitFailure)
 			}
 			if want := "cannot inspect the installation: broken unit file"; !strings.Contains(stderr.String(), want) {
@@ -3984,7 +3984,7 @@ func TestUninstallExecutableLookupFailure(t *testing.T) {
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"uninstall"}); got != exitFailure {
+			if got := a.runClient(context.Background(), []string{"uninstall"}); got != exitFailure {
 				t.Fatalf("run(uninstall) = %d, want %d", got, exitFailure)
 			}
 			if want := "cannot locate the executable: no executable"; !strings.Contains(stderr.String(), want) {
@@ -4017,7 +4017,7 @@ func TestUninstallConfirmReadFailure(t *testing.T) {
 			a.deps.euid = func() int { return 1000 }
 			withTerminal(t)
 			a.stdin = errorReader{err: errors.New("read failed")}
-			if got := a.run(context.Background(), []string{"uninstall"}); got != exitFailure {
+			if got := a.runClient(context.Background(), []string{"uninstall"}); got != exitFailure {
 				t.Fatalf("run(uninstall) = %d, want %d", got, exitFailure)
 			}
 			if want := tc.step; !strings.Contains(stderr.String(), want) {
@@ -4063,7 +4063,7 @@ func TestUninstallSudoFailure(t *testing.T) {
 
 			a, _, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return 1000 }
-			if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+			if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 				t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 			}
 			if !strings.Contains(stderr.String(), tc.step) {
@@ -4155,7 +4155,7 @@ func TestUninstallSystemSkipsTheRegistrationOfUnknownAccounts(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
 	if want := "skipped the peer MCP registration; run claude mcp remove -s user peer, codex mcp remove peer, and remove the peer entry from opencode's mcp.servers in each account"; !strings.Contains(stdout.String(), want) {
@@ -4174,7 +4174,7 @@ func TestUninstallServiceBinaryInspectionFailure(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	if want := "cannot read the service definition: unreadable unit"; !strings.Contains(stderr.String(), want) {
@@ -4191,7 +4191,7 @@ func TestUninstallLevelExecutableLookupFailure(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	if want := "cannot locate the executable: no executable"; !strings.Contains(stderr.String(), want) {
@@ -4225,7 +4225,7 @@ func TestUninstallLevelFindsTheInstallationBinary(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
 	if !slices.Equal(gotBinaries, []string{exe}) {
@@ -4250,7 +4250,7 @@ func TestUninstallMCPRemovalFailure(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	if want := "cannot remove the MCP registration: claude failed"; !strings.Contains(stderr.String(), want) {
@@ -4270,7 +4270,7 @@ func TestUninstallCompletionRemovalFailure(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	errOut := stderr.String()
@@ -4290,7 +4290,7 @@ func TestUninstallRuntimeDirFailure(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	if want := "cannot remove the runtime directory: busy"; !strings.Contains(stderr.String(), want) {
@@ -4310,7 +4310,7 @@ func TestUninstallOtherAccountsFailure(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	if want := "cannot list other accounts' Brokers: no account database"; !strings.Contains(stderr.String(), want) {
@@ -4327,7 +4327,7 @@ func TestUninstallOtherAccountsWithoutKnownBinary(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
 	out := stdout.String()
@@ -4363,7 +4363,7 @@ func TestUninstallBinaryRemovalFailure(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	if want := "cannot remove the binary: cannot remove " + binary + ": permission denied"; !strings.Contains(stderr.String(), want) {
@@ -4383,7 +4383,7 @@ func TestUninstallKeepsACompletionDirectory(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
 	if want := "kept " + filepath.Join(root, dir) + ": it is a directory"; !strings.Contains(stdout.String(), want) {
@@ -4411,7 +4411,7 @@ func TestUninstallCompletionReadFailure(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	if want := "cannot read " + full; !strings.Contains(stderr.String(), want) {
@@ -4440,7 +4440,7 @@ func TestUninstallCompletionDanglingSymlink(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
 	out := stdout.String()
@@ -4483,7 +4483,7 @@ func TestUninstallManPageRemovalFailure(t *testing.T) {
 
 	a, _, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 0 }
-	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	if want := "cannot remove the shell completions and man pages: cannot remove " + filepath.Join(manDir, "peers.1"); !strings.Contains(stderr.String(), want) {
@@ -4795,7 +4795,7 @@ func TestUninstallDataOnlyPurgeWithoutATerminal(t *testing.T) {
 
 			a, stdout, stderr, _ := newDispatchApp("dev")
 			a.deps.euid = func() int { return 1000 }
-			if got := a.run(context.Background(), []string{"uninstall", "--purge"}); got != exitFailure {
+			if got := a.runClient(context.Background(), []string{"uninstall", "--purge"}); got != exitFailure {
 				t.Fatalf("run(uninstall --purge) = %d, want %d", got, exitFailure)
 			}
 			if !strings.Contains(stderr.String(), tc.want) {
@@ -4850,7 +4850,7 @@ func TestUninstallPurgeConfirmationReadFailure(t *testing.T) {
 	a.deps.euid = func() int { return 1000 }
 	withTerminal(t)
 	a.stdin = errorReader{err: errors.New("read failed")}
-	if got := a.run(context.Background(), []string{"uninstall", "--purge"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--purge"}); got != exitFailure {
 		t.Fatalf("run(uninstall --purge) = %d, want %d", got, exitFailure)
 	}
 	want := "cannot confirm the data removal: cannot read the answer: read failed"

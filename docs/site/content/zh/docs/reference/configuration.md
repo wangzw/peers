@@ -1,6 +1,6 @@
 ---
 title: 配置键
-weight: 3
+weight: 5
 description: "Broker 读取它所在部署级别的配置文件，这是一个 YAML 文件，每个键都可省略，每个键的类型、默认值和含义都有说明。"
 ---
 

@@ -54,7 +54,7 @@ func TestUninstallPurgesTheAccountDatabaseHome(t *testing.T) {
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
 	a.deps.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"uninstall", "--purge", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --purge --yes) = %d, want %d\nstdout: %s\nstderr: %s", got, exitOK, stdout, stderr)
 	}
 	if _, err := os.Stat(accountData); !os.IsNotExist(err) {

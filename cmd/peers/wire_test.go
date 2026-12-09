@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/chat"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"io"
@@ -404,11 +405,11 @@ func startAccountSelection(t *testing.T) (*rpcHits, *app, *bytes.Buffer) {
 	return hits, a, stderr
 }
 
-func assertAccountRouting(t *testing.T, a *app, hits *rpcHits, args []string, method string, stderr *bytes.Buffer) {
+func assertAccountRouting(t *testing.T, a *app, prog string, hits *rpcHits, args []string, method string, stderr *bytes.Buffer) {
 	t.Helper()
 
 	before := hits.count(method)
-	if got := a.run(context.Background(), args); got != exitOK {
+	if got := a.run(context.Background(), prog, args); got != exitOK {
 		t.Fatalf("%v = %d, want %d (stderr %q)", args, got, exitOK, stderr.String())
 	}
 	if got := hits.count(method) - before; got != 1 {
@@ -420,28 +421,28 @@ func assertAccountRouting(t *testing.T, a *app, hits *rpcHits, args []string, me
 // Broker the account selector picks.
 func TestStatusUsesTheAccountSelector(t *testing.T) {
 	hits, a, stderr := startAccountSelection(t)
-	assertAccountRouting(t, a, hits, []string{"service", "status"}, "Status", stderr)
+	assertAccountRouting(t, a, progname.Broker, hits, []string{"status"}, "Status", stderr)
 }
 
 // TestAuditUsesTheAccountSelector checks that service audit reaches the Broker
 // the account selector picks.
 func TestAuditUsesTheAccountSelector(t *testing.T) {
 	hits, a, stderr := startAccountSelection(t)
-	assertAccountRouting(t, a, hits, []string{"service", "audit"}, "Audit", stderr)
+	assertAccountRouting(t, a, progname.Broker, hits, []string{"audit"}, "Audit", stderr)
 }
 
 // TestOnlineUsesTheAccountSelector checks that service online reaches the
 // Broker the account selector picks.
 func TestOnlineUsesTheAccountSelector(t *testing.T) {
 	hits, a, stderr := startAccountSelection(t)
-	assertAccountRouting(t, a, hits, []string{"service", "online"}, "SetConfig", stderr)
+	assertAccountRouting(t, a, progname.Broker, hits, []string{"online"}, "SetConfig", stderr)
 }
 
 // TestOfflineUsesTheAccountSelector checks that service offline reaches the
 // Broker the account selector picks.
 func TestOfflineUsesTheAccountSelector(t *testing.T) {
 	hits, a, stderr := startAccountSelection(t)
-	assertAccountRouting(t, a, hits, []string{"service", "offline"}, "SetConfig", stderr)
+	assertAccountRouting(t, a, progname.Broker, hits, []string{"offline"}, "SetConfig", stderr)
 }
 
 // TestRealDepsPeerNames checks that the completion dep returns the paired
