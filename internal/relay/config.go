@@ -587,38 +587,45 @@ func (c Config) engineConfig(tlsConfig *tls.Config) relayserver.Config {
 // parseRelayConfig returns the document's root mapping, or nil for an empty
 // or comment-only file.
 func parseRelayConfig(data []byte) (*yaml.Node, error) {
+	_, root, err := parseRelayConfigDoc(data)
+	return root, err
+}
+
+// parseRelayConfigDoc returns the parsed document and its root mapping, both nil
+// for an empty or comment-only file.
+func parseRelayConfigDoc(data []byte) (document, root *yaml.Node, err error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	var doc yaml.Node
-	err := dec.Decode(&doc)
+	err = dec.Decode(&doc)
 	if errors.Is(err, io.EOF) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("parse error: %w", err)
+		return nil, nil, fmt.Errorf("parse error: %w", err)
 	}
 	var extra yaml.Node
 	if err := dec.Decode(&extra); err == nil && extra.Kind != 0 {
-		return nil, errors.New("multiple YAML documents")
+		return nil, nil, errors.New("multiple YAML documents")
 	} else if err != nil && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("parse error: %w", err)
+		return nil, nil, fmt.Errorf("parse error: %w", err)
 	}
-	root := &doc
+	root = &doc
 	if root.Kind == yaml.DocumentNode {
 		if len(root.Content) == 0 {
-			return nil, nil
+			return nil, nil, nil
 		}
 		root = root.Content[0]
 	}
 	if root == nil || root.Kind == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if err := checkRelayConfigStructure(root, 1); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if root.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("top level must be a mapping at line %d, column %d", root.Line, root.Column)
+		return nil, nil, fmt.Errorf("top level must be a mapping at line %d, column %d", root.Line, root.Column)
 	}
-	return root, nil
+	return &doc, root, nil
 }
 
 const maxRelayConfigNesting = 32
@@ -1147,7 +1154,7 @@ const relayConfigTemplate = `# peers relay configuration file.
 # host:port Brokers use to reach this relay, then start the relay. It listens
 # with a self-signed certificate on port 443 when relay.address names no port
 # and on port 17444 when it names one, unless relay.tls or relay.listen says
-# otherwise. Change this file only by editing it; peers config does not manage it.
+# otherwise. Change this file by editing it or with the peers-relay config set command.
 
 relay:
   # The address Brokers use to reach this relay, as host or host:port; the port defaults to 443.
