@@ -268,8 +268,8 @@ Updating a level on which a relay service of a release that speaks relay protoco
 A `peers update` that succeeds MUST remove every `.peers-rollback-*` link and every stale `.peers-update-*` file, the staged binary and the check file included, that it found next to the binary when it took the update lock, and MUST report each removed link. An update that fails or rolls back MUST leave them and report each link as left in place.
 
 - **Acceptance**: Plant a `.peers-rollback-*` link and a staged `.peers-update-*` file, then run a successful update. Both are gone, and the output names the link as removed. Make the update fail instead: both remain and the `left in place` line is printed.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/update_test.go` `TestREQUpdate043_SuccessfulUpdateRemovesLeftovers`, `TestREQUpdate043_FailedUpdateKeepsLeftovers`
 
 ### REQ-update-044
 
