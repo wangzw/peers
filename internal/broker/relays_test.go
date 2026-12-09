@@ -138,6 +138,42 @@ func TestStatusAndListBrokersRelays(t *testing.T) {
 	})
 }
 
+// TestStatusCarriesRelayProxy checks that Status carries the proxy each relay is
+// reached through and that ListBrokers carries none.
+func TestStatusCarriesRelayProxy(t *testing.T) {
+	states := []relayclient.Status{
+		{Name: "home", Address: "relay.example.net:443", State: relayclient.Registering, Proxy: "proxy.example:3128"},
+		{Name: "direct", Address: "relay2.example.net:443", State: relayclient.Registering},
+	}
+	fake := &fakeRelayStates{states: states}
+	tb := newTestBroker(t, func(d *Deps) { d.Relays = fake })
+
+	status, err := tb.b.Status(context.Background(), &localpb.StatusRequest{})
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	relays := status.GetRelays()
+	if len(relays) != 2 {
+		t.Fatalf("Status relays = %v, want two", relays)
+	}
+	if got := relays[0].GetProxy(); got != "proxy.example:3128" {
+		t.Errorf("home proxy = %q, want %q", got, "proxy.example:3128")
+	}
+	if got := relays[1].GetProxy(); got != "" {
+		t.Errorf("direct proxy = %q, want empty", got)
+	}
+
+	list, err := tb.b.ListBrokers(context.Background(), &localpb.ListBrokersRequest{})
+	if err != nil {
+		t.Fatalf("ListBrokers: %v", err)
+	}
+	for _, relay := range list.GetRelays() {
+		if got := relay.GetProxy(); got != "" {
+			t.Errorf("ListBrokers relay %q proxy = %q, want empty", relay.GetName(), got)
+		}
+	}
+}
+
 // TestStatusCarriesRelayFacts checks that Status carries each relay's waits,
 // notice and relay user with its limits, usage and read time, and that the
 // quota members appear only when the relay imposes a quota. ListBrokers keeps

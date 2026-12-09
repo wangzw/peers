@@ -54,6 +54,7 @@ func relaysInfo(states []relayclient.Status) []*localpb.RelayInfo {
 			Notice:           s.Notice,
 			RelayUser:        relayUserInfo(s.Facts),
 			Stopped:          s.Stopped != relayclient.NotStopped,
+			Proxy:            s.Proxy,
 		})
 	}
 	return out

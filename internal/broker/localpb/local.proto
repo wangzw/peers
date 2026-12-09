@@ -332,6 +332,10 @@ message RelayInfo {
   // stopped is set while the Broker has stopped using the relay until its entry
   // changes or the Broker restarts. Filled in Status only.
   bool stopped = 10;
+  // proxy is the host:port of the HTTP proxy the relay is reached through;
+  // empty when the connection is direct or the proxy variable is unusable.
+  // Filled in Status only.
+  string proxy = 11;
 }
 
 // RelayUser is the relay user an entry's key belongs to, from the relay's

@@ -2969,7 +2969,11 @@ type RelayInfo struct {
 	RelayUser *RelayUser `protobuf:"bytes,9,opt,name=relay_user,json=relayUser,proto3" json:"relay_user,omitempty"`
 	// stopped is set while the Broker has stopped using the relay until its entry
 	// changes or the Broker restarts. Filled in Status only.
-	Stopped       bool `protobuf:"varint,10,opt,name=stopped,proto3" json:"stopped,omitempty"`
+	Stopped bool `protobuf:"varint,10,opt,name=stopped,proto3" json:"stopped,omitempty"`
+	// proxy is the host:port of the HTTP proxy the relay is reached through;
+	// empty when the connection is direct or the proxy variable is unusable.
+	// Filled in Status only.
+	Proxy         string `protobuf:"bytes,11,opt,name=proxy,proto3" json:"proxy,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3072,6 +3076,13 @@ func (x *RelayInfo) GetStopped() bool {
 		return x.Stopped
 	}
 	return false
+}
+
+func (x *RelayInfo) GetProxy() string {
+	if x != nil {
+		return x.Proxy
+	}
+	return ""
 }
 
 // RelayUser is the relay user an entry's key belongs to, from the relay's
@@ -5097,7 +5108,7 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	" \x01(\tR\frelayAddress\x12M\n" +
 	"\freachability\x18\v \x01(\x0e2).internal.broker.localpb.PeerReachabilityR\freachability\x12I\n" +
 	"\x12reachability_since\x18\f \x01(\v2\x1a.google.protobuf.TimestampR\x11reachabilitySince\x12\x1c\n" +
-	"\tephemeral\x18\r \x01(\bR\tephemeral\"\xd4\x03\n" +
+	"\tephemeral\x18\r \x01(\bR\tephemeral\"\xea\x03\n" +
 	"\tRelayInfo\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aaddress\x18\x02 \x01(\tR\aaddress\x129\n" +
@@ -5110,7 +5121,8 @@ const file_internal_broker_localpb_local_proto_rawDesc = "" +
 	"\n" +
 	"relay_user\x18\t \x01(\v2\".internal.broker.localpb.RelayUserR\trelayUser\x12\x18\n" +
 	"\astopped\x18\n" +
-	" \x01(\bR\astopped\"\xe0\x01\n" +
+	" \x01(\bR\astopped\x12\x14\n" +
+	"\x05proxy\x18\v \x01(\tR\x05proxy\"\xe0\x01\n" +
 	"\tRelayUser\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x15\n" +
 	"\x06key_id\x18\x02 \x01(\tR\x05keyId\x12<\n" +
