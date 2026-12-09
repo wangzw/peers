@@ -15,6 +15,7 @@ const AgentTypeCodex = "codex"
 var codexSpec = agentTypeSpec{
 	name:               AgentTypeCodex,
 	timing:             registerOnFirstToolCall,
+	sessionScope:       sessionPerIdentity,
 	instructions:       instructionsForCodex,
 	identityFromCall:   codexIdentityFromCall,
 	noCallIdentityText: "Codex sent no thread id with this tool call, so this session cannot register",
