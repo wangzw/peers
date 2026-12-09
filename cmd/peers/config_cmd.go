@@ -8,6 +8,10 @@ import (
 	"github.com/wangzw/peers/internal/broker"
 )
 
+// jsonFlagHelp is the help text of the --json option of the terminal commands
+// that write one JSON document instead of their text output.
+const jsonFlagHelp = "print the result as one JSON document"
+
 func (a *app) newConfigCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "config",
@@ -24,26 +28,32 @@ func (a *app) newConfigCommand() *cobra.Command {
 }
 
 func (a *app) newConfigListCommand() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List every configuration item",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return a.deps.runConfigGet(cmd.Context(), "", a.stdout)
+			return a.deps.runConfigGet(cmd.Context(), "", a.stdout, asJSON)
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
+	return cmd
 }
 
 func (a *app) newConfigGetCommand() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:               "get <key>",
 		Short:             "Show one configuration item",
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeConfigKey,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return a.deps.runConfigGet(cmd.Context(), args[0], a.stdout)
+			return a.deps.runConfigGet(cmd.Context(), args[0], a.stdout, asJSON)
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
+	return cmd
 }
 
 func (a *app) newConfigSetCommand() *cobra.Command {

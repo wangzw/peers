@@ -272,7 +272,7 @@ func TestRealDepsCallTheirTermcmdFunction(t *testing.T) {
 	}{
 		{
 			name: "runConfigGet", method: "GetConfig", wantHead: "broker.alias = hostA\n",
-			run: func(w io.Writer) error { return d.runConfigGet(ctx, "broker.alias", w) },
+			run: func(w io.Writer) error { return d.runConfigGet(ctx, "broker.alias", w, false) },
 		},
 		{
 			name: "runConfigSet", method: "SetConfig", wantHead: "Changed broker.alias on the Broker: old -> new\n",

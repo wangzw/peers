@@ -168,6 +168,69 @@ func TestConfigGetCallsRunner(t *testing.T) {
 	}
 }
 
+// TestConfigJSONFlag checks that --json reaches the runner on config list and
+// config get.
+func TestConfigJSONFlag(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    []string
+		wantKey string
+	}{
+		{"list", []string{"config", "list", "--json"}, ""},
+		{"get", []string{"config", "get", "log.level", "--json"}, "log.level"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &termcmdStub{}
+			a, stdout, stderr := newTermcmdApp(stub)
+
+			if got := a.run(context.Background(), tc.args); got != exitOK {
+				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
+			}
+			if len(stub.configGetCalls) != 1 {
+				t.Fatalf("runConfigGet called %d times, want 1", len(stub.configGetCalls))
+			}
+			call := stub.configGetCalls[0]
+			if call.key != tc.wantKey || !call.asJSON {
+				t.Fatalf("runConfigGet got (%q, json=%v), want (%q, json=true)", call.key, call.asJSON, tc.wantKey)
+			}
+			if stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Fatalf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
+// TestConfigJSONFlagScope checks that --json is local to config list and config
+// get and that both carry the shared help text.
+func TestConfigJSONFlagScope(t *testing.T) {
+	a, _, _ := newTermcmdApp(&termcmdStub{})
+	root := a.newRootCommand()
+
+	for _, path := range [][]string{{"config", "list"}, {"config", "get"}} {
+		cmd, _, err := root.Find(path)
+		if err != nil {
+			t.Fatalf("find %v: %v", path, err)
+		}
+		flag := cmd.Flags().Lookup("json")
+		if flag == nil {
+			t.Fatalf("%v has no --json flag", path)
+		}
+		if flag.Usage != jsonFlagHelp {
+			t.Errorf("%v --json help = %q, want %q", path, flag.Usage, jsonFlagHelp)
+		}
+	}
+	for _, path := range [][]string{{"config", "set"}, {"service", "status"}} {
+		cmd, _, err := root.Find(path)
+		if err != nil {
+			t.Fatalf("find %v: %v", path, err)
+		}
+		if cmd.Flags().Lookup("json") != nil {
+			t.Errorf("%v has a --json flag, want it local to config list and config get", path)
+		}
+	}
+}
+
 // TestConfigSetCallsRunner checks that config set passes the key and value to
 // the runner.
 func TestConfigSetCallsRunner(t *testing.T) {
@@ -208,6 +271,14 @@ func TestConfigCommandErrorsExitOne(t *testing.T) {
 		},
 		{
 			name: "config get", args: []string{"config", "get", "broker.alias"}, command: "config get",
+			prepare: func(s *termcmdStub) { s.configGetErr = errDenied },
+		},
+		{
+			name: "config list json", args: []string{"config", "list", "--json"}, command: "config list",
+			prepare: func(s *termcmdStub) { s.configGetErr = errDenied },
+		},
+		{
+			name: "config get json", args: []string{"config", "get", "broker.alias", "--json"}, command: "config get",
 			prepare: func(s *termcmdStub) { s.configGetErr = errDenied },
 		},
 		{
@@ -257,6 +328,11 @@ func TestConfigUsageErrors(t *testing.T) {
 			name:       "config get unknown flag",
 			args:       []string{"config", "get", "--bogus"},
 			wantStderr: usageDiagnostic("peers config get", "unknown flag: --bogus"),
+		},
+		{
+			name:       "config set has no json flag",
+			args:       []string{"config", "set", "--json"},
+			wantStderr: usageDiagnostic("peers config set", "unknown flag: --json"),
 		},
 		{
 			name:       "config get without key",

@@ -205,7 +205,24 @@ peers config list [flags]
 
 `pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。时长按 Go 的形式打印，例如 `10m0s`；`get_config` 会把它缩成 `10m`。
 
-除 `-h`/`--help` 外没有选项。需要 Broker 配置文件的读权限；用户级 Broker 下，本账户本来就具备该权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+- `--json` 把结果打印成一个 JSON 文档，不再逐行打印：`{"format":1,"entries":[...]}`，`format` 在最前，`entries` 按 `key` 排序。每项有 `key`、`type`（`string`、`bool`、`int`、`duration`、`string_list` 或 `secret`），除密钥项外还有 `value`；密钥项只有 `set`（true 或 false）而没有 `value`，密钥的值永不打印。时长用 Go 的形式（`10m0s`），空字符串列表写成 `[]`。例如：
+
+```json
+{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"},{"key":"pairing.static_key","type":"secret","set":true},{"key":"probe.interval","type":"duration","value":"10m0s"}]}
+```
+
+文档的成员如下：
+
+| 成员 | 类型 | 何时出现 | 含义 |
+|---|---|---|---|
+| `format` | 整数 | 总是 | 文档格式，`1` |
+| `entries` | 数组 | 总是 | 配置项，按 `key` 排序 |
+| `entries[].key` | 字符串 | 总是 | 配置键 |
+| `entries[].type` | 字符串 | 总是 | 取值的种类 |
+| `entries[].value` | 该项类型的 JSON 值 | 除密钥项外的每一项 | 取值；时长用 Go 的形式，空字符串列表写成 `[]` |
+| `entries[].set` | 布尔 | 只有密钥项 | 密钥是否已设置；其值永不打印 |
+
+需要 Broker 配置文件的读权限；用户级 Broker 下，本账户本来就具备该权限。不加 `--json` 时，文本输出、标准错误与退出码都不变。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers config get
 
@@ -217,7 +234,22 @@ peers config get <key> [flags]
 
 `pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。时长按 Go 的形式打印（`10m0s`），与 `peers config list` 相同；`get_config` 会把它缩成 `10m`。未知的键会失败。shell 补全会给出配置键。
 
-需要 Broker 配置文件的读权限；用户级 Broker 下，本账户本来就具备该权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+- `--json` 打印与 `peers config list` 相同的文档，只含一项。`format` 在最前，`entries` 里是该项的 `key` 与 `type`，以及 `value`，密钥项则是 `set`。例如：
+
+```json
+{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"}]}
+```
+
+| 成员 | 类型 | 何时出现 | 含义 |
+|---|---|---|---|
+| `format` | 整数 | 总是 | 文档格式，`1` |
+| `entries` | 数组 | 总是 | 所请求的那一项 |
+| `entries[].key` | 字符串 | 总是 | 配置键 |
+| `entries[].type` | 字符串 | 总是 | 取值的种类 |
+| `entries[].value` | 该项类型的 JSON 值 | 除密钥项外的每一项 | 取值；时长用 Go 的形式，空字符串列表写成 `[]` |
+| `entries[].set` | 布尔 | 只有密钥项 | 密钥是否已设置；其值永不打印 |
+
+需要 Broker 配置文件的读权限；用户级 Broker 下，本账户本来就具备该权限。不加 `--json` 时，文本输出、标准错误与退出码都不变，未知的键仍然失败。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers config set
 

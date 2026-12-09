@@ -98,8 +98,9 @@ func RunAudit(ctx context.Context, sel Selector, limit uint32, w io.Writer) erro
 }
 
 // RunConfigGet connects to the selected Broker and writes the requested
-// configuration entries to w. An empty key asks for every entry.
-func RunConfigGet(ctx context.Context, sel Selector, key string, w io.Writer) error {
+// configuration entries to w. An empty key asks for every entry. With asJSON it
+// writes one JSON document of the entries sorted by key.
+func RunConfigGet(ctx context.Context, sel Selector, key string, asJSON bool, w io.Writer) error {
 	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
@@ -112,6 +113,9 @@ func RunConfigGet(ctx context.Context, sel Selector, key string, w io.Writer) er
 	resp, err := client.GetConfig(callCtx, &localpb.GetConfigRequest{Key: key})
 	if err != nil {
 		return describedError(err)
+	}
+	if asJSON {
+		return WriteJSON(w, configDocumentOf(resp.GetEntries()))
 	}
 	return WriteConfigEntries(w, resp.GetEntries())
 }

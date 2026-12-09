@@ -217,8 +217,9 @@ func TestAuditPermissionDenied(t *testing.T) {
 }
 
 type configGetCall struct {
-	key string
-	out io.Writer
+	key    string
+	out    io.Writer
+	asJSON bool
 }
 
 type configSetCall struct {
@@ -299,8 +300,8 @@ func (s *termcmdStub) deps() deps {
 			s.auditLimit = limit
 			return s.auditErr
 		},
-		runConfigGet: func(_ context.Context, key string, stdout io.Writer) error {
-			s.configGetCalls = append(s.configGetCalls, configGetCall{key: key, out: stdout})
+		runConfigGet: func(_ context.Context, key string, stdout io.Writer, asJSON bool) error {
+			s.configGetCalls = append(s.configGetCalls, configGetCall{key: key, out: stdout, asJSON: asJSON})
 			return s.configGetErr
 		},
 		runConfigSet: func(_ context.Context, key, value string, stdout io.Writer) error {

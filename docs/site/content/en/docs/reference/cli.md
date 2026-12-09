@@ -205,7 +205,24 @@ Prints every configuration item of a running Broker, one per line as `<key> = <v
 
 `pairing.static_key` is printed as `set` or `unset`, never by value. A duration is printed in Go's form, for example `10m0s`; `get_config` trims it to `10m`.
 
-The command takes no options apart from `-h`/`--help`. Requires read permission on the Broker's configuration file; on a user Broker the account has it. A usage error exits with code 2; any other failure exits with code 1.
+- `--json` prints the result as one JSON document instead of the lines: `{"format":1,"entries":[...]}`, `format` first and `entries` sorted by `key`. Each entry has a `key`, a `type` (`string`, `bool`, `int`, `duration`, `string_list` or `secret`) and, except for a secret, a `value`; a secret has `set` (true or false) and no `value`, and no secret value is ever printed. A duration is in Go's form (`10m0s`) and an empty string list is `[]`. For example:
+
+```json
+{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"},{"key":"pairing.static_key","type":"secret","set":true},{"key":"probe.interval","type":"duration","value":"10m0s"}]}
+```
+
+The document's members are:
+
+| Member | Type | When present | Meaning |
+|---|---|---|---|
+| `format` | integer | always | the document format, `1` |
+| `entries` | array | always | the configuration items, sorted by `key` |
+| `entries[].key` | string | always | the configuration key |
+| `entries[].type` | string | always | the value's kind |
+| `entries[].value` | JSON value of the entry's type | every entry except a secret | the value; a duration is its Go form, and an empty string list is `[]` |
+| `entries[].set` | boolean | a secret only | whether the secret is set; its value is never printed |
+
+Requires read permission on the Broker's configuration file; on a user Broker the account has it. The text output, the standard error and the exit codes are the same without `--json`. A usage error exits with code 2; any other failure exits with code 1.
 
 ## peers config get
 
@@ -217,7 +234,22 @@ Prints the named configuration item as `<key> = <value>`. Only one key is read; 
 
 `pairing.static_key` is printed as `set` or `unset`, never by value. A duration is printed in Go's form (`10m0s`), as in `peers config list`, unlike `get_config` (`10m`). An unknown key fails. The shell completion offers the configuration keys.
 
-Requires read permission on the Broker's configuration file; on a user Broker the account has it. A usage error exits with code 2; any other failure exits with code 1.
+- `--json` prints the same document as `peers config list`, with one entry. It has `format` first and `entries` with the entry's `key` and `type`, and either `value`, or `set` for a secret. For example:
+
+```json
+{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"}]}
+```
+
+| Member | Type | When present | Meaning |
+|---|---|---|---|
+| `format` | integer | always | the document format, `1` |
+| `entries` | array | always | the one item requested |
+| `entries[].key` | string | always | the configuration key |
+| `entries[].type` | string | always | the value's kind |
+| `entries[].value` | JSON value of the entry's type | every entry except a secret | the value; a duration is its Go form, and an empty string list is `[]` |
+| `entries[].set` | boolean | a secret only | whether the secret is set; its value is never printed |
+
+Requires read permission on the Broker's configuration file; on a user Broker the account has it. The text output, the standard error and the exit codes are the same without `--json`, and an unknown key still fails. A usage error exits with code 2; any other failure exits with code 1.
 
 ## peers config set
 

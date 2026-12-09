@@ -527,7 +527,7 @@ func TestRunConfigGetAll(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got); err != nil {
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "", false, &got); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 
@@ -560,7 +560,7 @@ func TestRunConfigGetOneKey(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "broker.alias", &got); err != nil {
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "broker.alias", false, &got); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 	if want := "broker.alias = hostA\n"; got.String() != want {
@@ -581,8 +581,103 @@ func TestRunConfigGetEmpty(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got); err != nil {
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "", false, &got); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
+	}
+	if got.Len() != 0 {
+		t.Errorf("RunConfigGet wrote %q, want nothing", got.String())
+	}
+}
+
+// TestRunConfigGetJSON checks that the JSON path writes one document of the
+// entries sorted by key.
+func TestRunConfigGetJSON(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	resp := &localpb.GetConfigResponse{Entries: []*localpb.ConfigEntry{
+		{Key: "pairing.static_key", Value: secretValue(true)},
+		{Key: "broker.alias", Value: stringValue("hostA")},
+	}}
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+			return resp, nil
+		},
+	})
+
+	var got bytes.Buffer
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "", true, &got); err != nil {
+		t.Fatalf("RunConfigGet: %v", err)
+	}
+	want := `{"format":1,"entries":[` +
+		`{"key":"broker.alias","type":"string","value":"hostA"},` +
+		`{"key":"pairing.static_key","type":"secret","set":true}` +
+		`]}` + "\n"
+	if got.String() != want {
+		t.Errorf("RunConfigGet output = %q, want %q", got.String(), want)
+	}
+}
+
+// TestRunConfigGetJSONOneKey checks that a key asked with --json gives the
+// document with that one entry and passes the key to the Broker.
+func TestRunConfigGetJSONOneKey(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	resp := &localpb.GetConfigResponse{Entries: []*localpb.ConfigEntry{
+		{Key: "broker.alias", Value: stringValue("hostA")},
+	}}
+	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+			return resp, nil
+		},
+	})
+
+	var got bytes.Buffer
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "broker.alias", true, &got); err != nil {
+		t.Fatalf("RunConfigGet: %v", err)
+	}
+	want := `{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"}]}` + "\n"
+	if got.String() != want {
+		t.Errorf("RunConfigGet output = %q, want %q", got.String(), want)
+	}
+	if req := requestOf[*localpb.GetConfigRequest](t, srv, "GetConfig"); req.GetKey() != "broker.alias" {
+		t.Errorf("GetConfig key = %q, want broker.alias", req.GetKey())
+	}
+}
+
+// TestRunConfigGetJSONEmptyReply checks that an empty reply is an empty entries
+// array.
+func TestRunConfigGetJSONEmptyReply(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+			return &localpb.GetConfigResponse{}, nil
+		},
+	})
+
+	var got bytes.Buffer
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "", true, &got); err != nil {
+		t.Fatalf("RunConfigGet: %v", err)
+	}
+	if want := `{"format":1,"entries":[]}` + "\n"; got.String() != want {
+		t.Errorf("RunConfigGet output = %q, want %q", got.String(), want)
+	}
+}
+
+// TestRunConfigGetJSONErrorWritesNothing checks that a Broker error on the JSON
+// path writes no document.
+func TestRunConfigGetJSONErrorWritesNothing(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+			return nil, fakelocal.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
+				Code:    localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
+				Message: "unknown configuration key",
+			})
+		},
+	})
+
+	var got bytes.Buffer
+	err := RunConfigGet(t.Context(), fixedSelector(path), "unknown.key", true, &got)
+	if err == nil {
+		t.Fatal("RunConfigGet returned nil, want an error")
 	}
 	if got.Len() != 0 {
 		t.Errorf("RunConfigGet wrote %q, want nothing", got.String())
@@ -1968,7 +2063,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 				}}
 			},
 			run: func(ctx context.Context, sel Selector, w io.Writer) error {
-				return RunConfigGet(ctx, sel, "directory.max_records", w)
+				return RunConfigGet(ctx, sel, "directory.max_records", false, w)
 			},
 		},
 		{
@@ -2106,7 +2201,7 @@ func TestRunCommandsSelectorError(t *testing.T) {
 	}{
 		{"RunStatus", func(w *bytes.Buffer) error { return RunStatus(t.Context(), sel, w) }},
 		{"RunAudit", func(w *bytes.Buffer) error { return RunAudit(t.Context(), sel, 0, w) }},
-		{"RunConfigGet", func(w *bytes.Buffer) error { return RunConfigGet(t.Context(), sel, "k", w) }},
+		{"RunConfigGet", func(w *bytes.Buffer) error { return RunConfigGet(t.Context(), sel, "k", false, w) }},
 		{"RunConfigSet", func(w *bytes.Buffer) error { return RunConfigSet(t.Context(), sel, "k", "v", w) }},
 		{"RunSetOnline", func(w *bytes.Buffer) error { return RunSetOnline(t.Context(), sel, true, w) }},
 		{"RunPairingKeyCreate", func(w *bytes.Buffer) error { return RunPairingKeyCreate(t.Context(), sel, 0, w, false) }},

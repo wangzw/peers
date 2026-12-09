@@ -92,7 +92,7 @@ type deps struct {
 	runSetOnline     func(ctx context.Context, online bool, stdout io.Writer) error
 	serviceInstalled func(level service.Level) (bool, error)
 
-	runConfigGet func(ctx context.Context, key string, stdout io.Writer) error
+	runConfigGet func(ctx context.Context, key string, stdout io.Writer, asJSON bool) error
 	runConfigSet func(ctx context.Context, key, value string, stdout io.Writer) error
 
 	// The relay entry commands' seams: the running Broker's relay status, the

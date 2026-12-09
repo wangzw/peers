@@ -99,8 +99,8 @@ func realDeps(version string) deps {
 		runAudit: func(ctx context.Context, stdout io.Writer, limit uint32) error {
 			return termcmd.RunAudit(ctx, findBroker, limit, stdout)
 		},
-		runConfigGet: func(ctx context.Context, key string, stdout io.Writer) error {
-			return termcmd.RunConfigGet(ctx, findBroker, key, stdout)
+		runConfigGet: func(ctx context.Context, key string, stdout io.Writer, asJSON bool) error {
+			return termcmd.RunConfigGet(ctx, findBroker, key, asJSON, stdout)
 		},
 		runConfigSet: func(ctx context.Context, key, value string, stdout io.Writer) error {
 			return termcmd.RunConfigSet(ctx, findBroker, key, value, stdout)
