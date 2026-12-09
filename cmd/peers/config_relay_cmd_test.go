@@ -41,7 +41,7 @@ func TestConfigRelayDefaultPortDisplay(t *testing.T) {
 	a := &app{stdout: &buf}
 	for _, verb := range []string{"add", "change", "remove"} {
 		buf.Reset()
-		if err := a.reportRelayWrite(verb, "home", "relay.example.net:443", relayTarget{level: "user", path: "/tmp/config.yaml"}); err != nil {
+		if err := a.reportRelayWrite(verb, "home", "relay.example.net:443", relayTarget{level: "user", files: config.RelayFiles{RelaysFile: "/tmp/relays.yaml"}}); err != nil {
 			t.Fatalf("reportRelayWrite(%s): %v", verb, err)
 		}
 		if strings.Contains(buf.String(), "relay.example.net:443") {
@@ -52,10 +52,10 @@ func TestConfigRelayDefaultPortDisplay(t *testing.T) {
 		}
 	}
 	buf.Reset()
-	if err := a.reportRelayWrite("add", "home", "relay.example.net:17444", relayTarget{level: "user", path: "/tmp/config.yaml"}); err != nil {
+	if err := a.reportRelayWrite("add", "home", "relay.example.net:17444", relayTarget{level: "user", files: config.RelayFiles{RelaysFile: "/tmp/relays.yaml"}}); err != nil {
 		t.Fatalf("reportRelayWrite: %v", err)
 	}
-	if want := "Added relay entry home (relay.example.net:17444) to the user-level Broker's configuration file /tmp/config.yaml."; !strings.Contains(buf.String(), want) {
+	if want := "Added relay entry home (relay.example.net:17444) to the user-level Broker's relay entries file /tmp/relays.yaml."; !strings.Contains(buf.String(), want) {
 		t.Errorf("line = %q, want %q", buf.String(), want)
 	}
 
@@ -110,6 +110,7 @@ type relayCmdEnv struct {
 	app            *app
 	stdout, stderr *bytes.Buffer
 	path           string
+	configPath     string
 	status         func(call int) (termcmd.RelayStatus, error)
 	statusCalls    int
 	now            time.Time
@@ -127,19 +128,24 @@ type relayCmdEnv struct {
 func newRelayCmdEnv(t *testing.T, body string, status func(call int) (termcmd.RelayStatus, error)) *relayCmdEnv {
 	t.Helper()
 	dir := t.TempDir()
-	path := filepath.Join(dir, "config.yaml")
+	configPath := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(configPath, []byte("broker:\n  alias: box\n"), 0o600); err != nil {
+		t.Fatalf("write configuration file: %v", err)
+	}
+	path := filepath.Join(dir, "relays.yaml")
 	if body != "" {
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatalf("write config file: %v", err)
+			t.Fatalf("write relays file: %v", err)
 		}
 	}
 	env := &relayCmdEnv{
-		stdout: new(bytes.Buffer),
-		stderr: new(bytes.Buffer),
-		path:   path,
-		status: status,
-		now:    relayCmdStart,
-		euid:   1000,
+		stdout:     new(bytes.Buffer),
+		stderr:     new(bytes.Buffer),
+		path:       path,
+		configPath: configPath,
+		status:     status,
+		now:        relayCmdStart,
+		euid:       1000,
 	}
 	env.stdin = strings.NewReader("")
 	env.app = &app{
@@ -157,10 +163,10 @@ func newRelayCmdEnv(t *testing.T, body string, status func(call int) (termcmd.Re
 			},
 			relayRead: config.ReadRelayEntries,
 			relayEdit: config.EditRelayEntries,
-			configFilePath: func(mode config.Mode) (string, error) {
+			relayFiles: func(mode config.Mode) (config.RelayFiles, error) {
 				env.mode = mode
 				env.modeCalls++
-				return env.path, nil
+				return config.RelayFiles{ConfigFile: configPath, RelaysFile: path}, nil
 			},
 			now:           func() time.Time { return env.now },
 			sleep:         func(d time.Duration) { env.sleeps++; env.now = env.now.Add(d) },
@@ -195,7 +201,7 @@ func relayStatusFromFile(t *testing.T, path, level string, entry func(call int) 
 				return termcmd.RelayStatus{}, err
 			}
 		}
-		st := termcmd.RelayStatus{Level: level, ConfigDigest: relayCmdDigest(data)}
+		st := termcmd.RelayStatus{Level: level, RelaysDigest: relayCmdDigest(data)}
 		if call > 1 {
 			st.Relays = entry(call)
 		}
@@ -262,7 +268,7 @@ func TestConfigRelayAddNoBroker(t *testing.T) {
 	if code := env.run("add", "office", "--address", "Office.Example.NET.:17447", "--key-file", "-"); code != exitOK {
 		t.Fatalf("add returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
 	}
-	first := fmt.Sprintf("Added relay entry office (office.example.net:17447) to the user-level Broker's configuration file %s.", env.path)
+	first := fmt.Sprintf("Added relay entry office (office.example.net:17447) to the user-level Broker's relay entries file %s.", env.path)
 	requireRelayCmdLine(t, env.stdout.String(), first)
 	requireRelayCmdLine(t, env.stdout.String(), "No Broker is running; the change applies when the Broker starts.")
 	if strings.Contains(env.stdout.String(), relayCmdSecret) || strings.Contains(env.stderr.String(), relayCmdSecret) {
@@ -645,7 +651,7 @@ func TestConfigRelayInterruptedWhileWaiting(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 		env.status = func(int) (termcmd.RelayStatus, error) {
-			return termcmd.RelayStatus{Level: "user", ConfigDigest: "sha256:unmatched"}, nil
+			return termcmd.RelayStatus{Level: "user", RelaysDigest: "sha256:unmatched"}, nil
 		}
 
 		if code := env.app.run(ctx, []string{"config", "relay", "remove", "home"}); code != exitFailure {
@@ -717,7 +723,7 @@ func TestConfigRelayAddNotAdopted(t *testing.T) {
 	env := newRelayCmdEnv(t, relayCmdHome, nil)
 	before := relayCmdDigest([]byte(relayCmdHome))
 	env.status = func(int) (termcmd.RelayStatus, error) {
-		return termcmd.RelayStatus{Level: "user", ConfigDigest: before}, nil
+		return termcmd.RelayStatus{Level: "user", RelaysDigest: before}, nil
 	}
 	env.setStdin(strings.NewReader(relayCmdSecret + "\n"))
 
@@ -776,6 +782,58 @@ func TestConfigRelayAddEarlierRelease(t *testing.T) {
 	}
 	if got := readRelayCmdFile(t, env.path); got != before {
 		t.Error("the file changed")
+	}
+}
+
+// TestConfigRelayAddEarlierReleaseDigest checks that a running Broker of an
+// earlier release, which reports a configuration digest but no relays digest,
+// cannot adopt the change: the command writes, prints the earlier-release text
+// and exits 1.
+func TestConfigRelayAddEarlierReleaseDigest(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdHome, nil)
+	env.status = func(int) (termcmd.RelayStatus, error) {
+		return termcmd.RelayStatus{Level: "user", ConfigDigest: relayCmdDigest([]byte(relayCmdHome))}, nil
+	}
+	env.setStdin(strings.NewReader(relayCmdSecret + "\n"))
+
+	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-"); code != exitFailure {
+		t.Fatalf("add returned %d, want %d", code, exitFailure)
+	}
+	requireRelayCmdLine(t, env.stdout.String(), earlierReleaseRelayText)
+	if !strings.Contains(readRelayCmdFile(t, env.path), "office.example.net:17447") {
+		t.Error("the change did not reach the file")
+	}
+}
+
+// TestConfigRelayIgnoresConfigSection checks that the relay entry commands read
+// and write only relays.yaml: the configuration file's relays section is
+// neither listed nor changed, and the configuration file keeps its bytes.
+func TestConfigRelayIgnoresConfigSection(t *testing.T) {
+	env := newRelayCmdEnv(t, relayCmdHome, nil)
+	configBody := "broker:\n  alias: box\nrelays:\n  legacy:\n    address: legacy.example.net:17444\n    api_key: " + relayCmdSecret + "\n"
+	if err := os.WriteFile(env.configPath, []byte(configBody), 0o600); err != nil {
+		t.Fatalf("write configuration file: %v", err)
+	}
+	env.setStdin(strings.NewReader(relayCmdSecret + "\n"))
+
+	if code := env.run("list"); code != exitOK {
+		t.Fatalf("list returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+	}
+	if strings.Contains(env.stdout.String(), "legacy") {
+		t.Errorf("list shows the configuration file's section entry:\n%s", env.stdout.String())
+	}
+	if !strings.Contains(env.stdout.String(), "home") {
+		t.Errorf("list does not show the relays file's entry:\n%s", env.stdout.String())
+	}
+
+	if code := env.run("change", "legacy", "--register=false"); code != exitFailure {
+		t.Fatalf("change legacy returned %d, want %d", code, exitFailure)
+	}
+	if !strings.Contains(env.stderr.String(), "does not exist") {
+		t.Errorf("stderr = %q, want the unknown-entry text", env.stderr.String())
+	}
+	if got := readRelayCmdFile(t, env.configPath); got != configBody {
+		t.Errorf("the configuration file changed:\n%s", got)
 	}
 }
 
@@ -945,7 +1003,7 @@ func TestConfigRelayAdoptionRetriedAfterStatusError(t *testing.T) {
 	env := newRelayCmdEnv(t, relayCmdBody, nil)
 	env.status = func(call int) (termcmd.RelayStatus, error) {
 		if call == 1 {
-			return termcmd.RelayStatus{Level: "user", ConfigDigest: relayCmdDigest([]byte(relayCmdBody))}, nil
+			return termcmd.RelayStatus{Level: "user", RelaysDigest: relayCmdDigest([]byte(relayCmdBody))}, nil
 		}
 		if call == 2 {
 			return termcmd.RelayStatus{}, errors.New("status is temporarily unavailable")
@@ -954,7 +1012,7 @@ func TestConfigRelayAdoptionRetriedAfterStatusError(t *testing.T) {
 		if err != nil {
 			return termcmd.RelayStatus{}, err
 		}
-		return termcmd.RelayStatus{Level: "user", ConfigDigest: relayCmdDigest(data)}, nil
+		return termcmd.RelayStatus{Level: "user", RelaysDigest: relayCmdDigest(data)}, nil
 	}
 
 	if code := env.run("remove", "home"); code != exitOK {
@@ -976,7 +1034,7 @@ func TestConfigRelayAddNoBrokerAsRoot(t *testing.T) {
 	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-"); code != exitOK {
 		t.Fatalf("add returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
 	}
-	requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Added relay entry office (office.example.net:17447) to the system-level Broker's configuration file %s.", env.path))
+	requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Added relay entry office (office.example.net:17447) to the system-level Broker's relay entries file %s.", env.path))
 	if env.mode != config.ModeSystem {
 		t.Errorf("mode = %v, want system", env.mode)
 	}
@@ -986,7 +1044,7 @@ func TestConfigRelayAddNoBrokerAsRoot(t *testing.T) {
 // command cannot keep the owner of.
 func TestConfigRelayKeepOwnerErrorText(t *testing.T) {
 	env := newRelayCmdEnv(t, relayCmdBody, nil)
-	env.app.deps.relayEdit = func(string, func(*config.RelayEntries) error) (string, error) {
+	env.app.deps.relayEdit = func(config.RelayFiles, func(*config.RelayEntries) error) (string, error) {
 		return "", &config.KeepOwnerError{Path: env.path, Owner: "alice", Group: "staff", Mode: 0o640}
 	}
 
@@ -1034,8 +1092,8 @@ func TestConfigRelayWaitStopsOnCancelledContext(t *testing.T) {
 // TestConfigRelayFirstLineBeforeWriteError checks that a failure after the edit
 // is written still prints the first line, built from the edit's own entries.
 func TestConfigRelayFirstLineBeforeWriteError(t *testing.T) {
-	failingEdit := func(path string, edit func(*config.RelayEntries) error) (string, error) {
-		entries, err := config.ReadRelayEntries(path)
+	failingEdit := func(files config.RelayFiles, edit func(*config.RelayEntries) error) (string, error) {
+		entries, err := config.ReadRelayEntries(files)
 		if err != nil {
 			return "", err
 		}
@@ -1053,7 +1111,7 @@ func TestConfigRelayFirstLineBeforeWriteError(t *testing.T) {
 		if code := env.run("add", "office", "--address", "other.example.net:17447", "--key-file", "-"); code != exitFailure {
 			t.Fatalf("add returned %d, want %d", code, exitFailure)
 		}
-		requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Added relay entry office (other.example.net:17447) to the user-level Broker's configuration file %s.", env.path))
+		requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Added relay entry office (other.example.net:17447) to the user-level Broker's relay entries file %s.", env.path))
 	})
 
 	t.Run("change", func(t *testing.T) {
@@ -1063,7 +1121,7 @@ func TestConfigRelayFirstLineBeforeWriteError(t *testing.T) {
 		if code := env.run("change", "home", "--address", "other.example.net:17445", "--register=false"); code != exitFailure {
 			t.Fatalf("change returned %d, want %d", code, exitFailure)
 		}
-		requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Changed relay entry home (other.example.net:17445) in the user-level Broker's configuration file %s.", env.path))
+		requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Changed relay entry home (other.example.net:17445) in the user-level Broker's relay entries file %s.", env.path))
 		if !strings.Contains(env.stderr.String(), "syncing the directory failed") {
 			t.Errorf("stderr = %q, want the write error", env.stderr.String())
 		}
@@ -1076,7 +1134,7 @@ func TestConfigRelayFirstLineBeforeWriteError(t *testing.T) {
 		if code := env.run("remove", "home"); code != exitFailure {
 			t.Fatalf("remove returned %d, want %d", code, exitFailure)
 		}
-		requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Removed relay entry home (relay.example.net:17444) from the user-level Broker's configuration file %s.", env.path))
+		requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Removed relay entry home (relay.example.net:17444) from the user-level Broker's relay entries file %s.", env.path))
 	})
 }
 
@@ -1177,7 +1235,7 @@ func TestConfigRelayChangeRemovesObsolete(t *testing.T) {
 	if strings.Contains(data, "fingerprint") {
 		t.Errorf("the fingerprint field is still present:\n%s", data)
 	}
-	requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Changed relay entry home (relay.example.net:17444) in the user-level Broker's configuration file %s.", env.path))
+	requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Changed relay entry home (relay.example.net:17444) in the user-level Broker's relay entries file %s.", env.path))
 }
 
 // TestConfigRelayChangeOptions checks that change applies the named fields.
@@ -1193,7 +1251,7 @@ func TestConfigRelayChangeOptions(t *testing.T) {
 			t.Errorf("the file does not hold %q:\n%s", want, data)
 		}
 	}
-	requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Changed relay entry home (other.example.net:17445) in the user-level Broker's configuration file %s.", env.path))
+	requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Changed relay entry home (other.example.net:17445) in the user-level Broker's relay entries file %s.", env.path))
 }
 
 // TestConfigRelayRemove checks the remove line, the no-Broker line and the file.
@@ -1203,7 +1261,7 @@ func TestConfigRelayRemove(t *testing.T) {
 	if code := env.run("remove", "home"); code != exitOK {
 		t.Fatalf("remove returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
 	}
-	requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Removed relay entry home (relay.example.net:17444) from the user-level Broker's configuration file %s.", env.path))
+	requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Removed relay entry home (relay.example.net:17444) from the user-level Broker's relay entries file %s.", env.path))
 	requireRelayCmdLine(t, env.stdout.String(), "No Broker is running; the change applies when the Broker starts.")
 	if strings.Contains(readRelayCmdFile(t, env.path), "home:") {
 		t.Errorf("the entry was not removed:\n%s", readRelayCmdFile(t, env.path))
@@ -1469,7 +1527,7 @@ func TestConfigRelayWaitNeverUsesAnExpiredDeadline(t *testing.T) {
 				if deadline, ok := ctx.Deadline(); ok && !env.now.Before(deadline) {
 					expired++
 				}
-				return termcmd.RelayStatus{ConfigDigest: "sha256:other"}, nil
+				return termcmd.RelayStatus{RelaysDigest: "sha256:other"}, nil
 			}
 			if err := tc.wait(env.app); err == nil {
 				t.Fatal("wait returned nil, want the timeout error")

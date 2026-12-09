@@ -96,13 +96,13 @@ type deps struct {
 	runConfigSet func(ctx context.Context, key, value string, stdout io.Writer) error
 
 	// The relay entry commands' seams: the running Broker's relay status, the
-	// configuration file's reader and editor, the file each mode uses, the clock
-	// the adoption and outcome waits use, and the key input's terminal check and
-	// line read.
+	// relays file's reader and editor, the files each mode uses, the clock the
+	// adoption and outcome waits use, and the key input's terminal check and line
+	// read.
 	relayStatus         func(ctx context.Context) (termcmd.RelayStatus, error)
-	relayRead           func(path string) (*config.RelayEntries, error)
-	relayEdit           func(path string, edit func(*config.RelayEntries) error) (string, error)
-	configFilePath      func(mode config.Mode) (string, error)
+	relayRead           func(files config.RelayFiles) (*config.RelayEntries, error)
+	relayEdit           func(files config.RelayFiles, edit func(*config.RelayEntries) error) (string, error)
+	relayFiles          func(mode config.Mode) (config.RelayFiles, error)
 	now                 func() time.Time
 	sleep               func(time.Duration)
 	terminalInput       func(io.Reader) bool

@@ -168,15 +168,25 @@ func RelaysDigest() string
 // Close.
 func IgnoredRelaysSection() string
 
-// EditRelayEntries applies edit to the relay entries of the configuration file
-// at path and returns the digest, in ConfigDigest's form, of the bytes now in the
-// file. It applies the load rules, keeps every comment and every other key, and
-// keeps the owner, group and permission bits or returns *KeepOwnerError. A
-// missing file is created with mode 0600 and the caller as owner.
-func EditRelayEntries(path string, edit func(*RelayEntries) error) (digest string, err error)
+// RelayFiles names the files a relay entry command works with: RelaysFile is
+// read and edited, and ConfigFile only gives a newly created RelaysFile its
+// owner, group and mode.
+type RelayFiles struct {
+    ConfigFile string
+    RelaysFile string
+}
 
-// ReadRelayEntries reads the relay entries of path without writing it.
-func ReadRelayEntries(path string) (*RelayEntries, error)
+// EditRelayEntries applies edit to the relay entries of f.RelaysFile and
+// returns the digest, in ConfigDigest's form, of the bytes now in the file. It
+// applies the load rules, keeps every comment and every other key, and keeps
+// the owner, group and permission bits or returns *KeepOwnerError. A missing
+// file is created with f.ConfigFile's owner, group and mode, or mode 0600 and
+// the caller as owner when that file is missing. It never reads or writes the
+// configuration file's relays section.
+func EditRelayEntries(f RelayFiles, edit func(*RelayEntries) error) (digest string, err error)
+
+// ReadRelayEntries reads the relay entries of f.RelaysFile without writing it.
+func ReadRelayEntries(f RelayFiles) (*RelayEntries, error)
 
 // RelayEntries is opaque and keeps the file order. Its methods are Entries()
 // []RelayEntry (API keys included), ObsoleteFields(name string) []string (the
@@ -214,9 +224,10 @@ func ValidRelayName(name string) bool
 // replaced by "_".
 func RelayKeyVariable(name string) string
 
-// FilePath returns the configuration file a Broker of the mode uses for the
-// calling account, computed as Load computes PathSet.ConfigFile.
-func FilePath(mode Mode) (string, error)
+// RelayFilesFor returns the configuration and relays files a Broker of the mode
+// uses for the calling account, computed as Load computes PathSet.ConfigFile
+// and PathSet.RelaysFile.
+func RelayFilesFor(mode Mode) (RelayFiles, error)
 
 // SubscribeRelays registers a change notification for the relay entries; each
 // notification carries the whole list before and after and is delivered in commit
@@ -358,7 +369,7 @@ type PathSet struct {
 }
 ```
 
-`Mode` has the values `ModeSystem`, `ModeUser` and `ModeEmbedded`; `Load` takes the first two and `LoadEmbedded` loads `ModeEmbedded`. `Template` and `FilePath` serve only the first two, and an embedded Broker, which has no runtime directory and no account lock, calls neither `CheckRuntimeDir` nor `AccountLock`. `Relays` returns the entries of an embedded Broker in the order of its `--relay` options, or in the order of `P/relays.yaml` when they come from there. `ConfigDigest` and `RelaysDigest` are empty for an embedded Broker, which no `peers config relay` command reaches.
+`Mode` has the values `ModeSystem`, `ModeUser` and `ModeEmbedded`; `Load` takes the first two and `LoadEmbedded` loads `ModeEmbedded`. `Template` and `RelayFilesFor` serve only the first two, and an embedded Broker, which has no runtime directory and no account lock, calls neither `CheckRuntimeDir` nor `AccountLock`. `Relays` returns the entries of an embedded Broker in the order of its `--relay` options, or in the order of `P/relays.yaml` when they come from there. `ConfigDigest` and `RelaysDigest` are empty for an embedded Broker, which no `peers config relay` command reaches.
 
 Semantics of calling an exported function before loading: `Get`, `Set` and `ReadAudit` return `ErrNotLoaded`; `All` and `Advertised` return `nil`; `Secret` returns the empty string; `Paths` returns the zero value; `Validate`, `Subscribe` and `SubscribeAdvertised` are assembly errors and panic directly; `Audit` writes a run log at error level and drops the event; `FlushAudit` and `Close` do nothing. `Load` succeeds only once; a second call returns `ErrAlreadyLoaded`. After `Close` the package returns to the unloaded state and the exported functions behave as above: `Set` returns `ErrNotLoaded`, `Secret` returns the empty string, the rest as when unloaded. `Relays` returns `nil` and `HasRelayKey` returns false before loading; `SubscribeRelays` before loading is an assembly error and panics. Errors are exported as sentinel values (`ErrNotLoaded`, `ErrAlreadyLoaded`, `ErrUnknownKey`, `ErrSecretKey`, `ErrListenOverridden`, `ErrInvalidValue`, `ErrInvalidCombination`, `ErrTooManyAddresses`, `ErrTooManyRelayAddresses`, `ErrUnknownRelay`, `ErrRelayEntryReadOnly`, `ErrRelayEntryExists`, `ErrEmbeddedFixed`, `ErrFileWrite`), which callers tell apart with `errors.Is`. When the audit log is unavailable, `Load` wraps the error with a distinguishable sentinel and exports that sentinel; when the data directory is unavailable, `broker`'s assembler wraps the error with the same sentinel while opening the identity, peer table and directory. `broker` uses `errors.Is` against this sentinel to decide whether to enter diagnostics only; the rest of `Load`'s failures carry no such marker.
 
@@ -623,18 +634,18 @@ The configuration file's `relays` section is never parsed as entries and never v
 
 ### Editing Relay Entries
 
-`EditRelayEntries` and `ReadRelayEntries` serve the `peers config relay` commands and no other caller. Both read the file without following a symbolic link and refuse one with `<path> is a symbolic link; peers config relay changes only a regular file`, and both apply the load rules of the `relays` section, failing with that error, which names the key and never the key's value. `ReadRelayEntries` writes nothing; `EditRelayEntries`:
+`EditRelayEntries` and `ReadRelayEntries` serve the `peers config relay` commands and no other caller. Both take a `RelayFiles`, read `RelaysFile` only and never the configuration file's `relays` section; a section left there is neither listed nor changed. Both read the file without following a symbolic link and refuse one with `<path> is a symbolic link; peers config relay changes only a regular file`, and both apply the load rules of the `relays` section, failing with that error, which names the key and never the key's value. `ReadRelayEntries` writes nothing; `EditRelayEntries`:
 
 - opens the file for reading and writing without following a link, so an account without write permission fails at the open with an error naming the path;
 - refuses, before writing anything, when the caller is neither root nor the file's owner, and when the temporary file cannot be given the original owner, group and permission bits, with a `*KeepOwnerError{Path, Owner, Group string; Mode fs.FileMode}`, the owner and group by name, the number when there is none, and the mode as four octal digits;
 - parses the file, calls `edit` and checks the resulting bytes with every relay rule and a parse of the whole file; a failure writes nothing;
 - keeps every comment and every key and value outside the edited entry; the YAML encoder may normalize indentation;
 - `Add` appends the entry at the end of the `relays` section, creating the section when it is absent, with the four fields `address` (canonical), `api_key`, `register` and `trust_self_signed`; `Change` replaces named fields in place, keeping their comments, appends absent ones and removes the entry's obsolete fields; `Remove` removes the entry;
-- writes a temporary file in the same directory under a name other than the configuration file's base name, gives it the original owner, group and permission bits, syncs it, checks that the configuration file still holds the bytes it read (otherwise `<path> changed while it was being edited; run the command again` and writes nothing), renames it over the file and syncs the directory; any failure removes the temporary file; the replacement carries no access control list, as the relay's replacement of its users and keys file also states ([design-relay](design-relay.md));
+- writes a temporary file in the same directory under a name other than the relays file's base name, gives it the original owner, group and permission bits, syncs it, checks that the relays file still holds the bytes it read (otherwise `<path> changed while it was being edited; run the command again` and writes nothing), renames it over the file and syncs the directory; any failure removes the temporary file; the replacement carries no access control list, as the relay's replacement of its users and keys file also states ([design-relay](design-relay.md));
 - when the result equals the bytes read, writes nothing and returns their digest;
 - when the bytes are in the file but the directory cannot be synced, returns their digest together with the error, so the command reports the write it did make.
 
-A missing file reads as no entries; `EditRelayEntries` then creates it, with its directory, as the Broker's own first write does, with mode `0600` and the caller as owner. It creates the file by linking the temporary file to the path, so a file another writer created first is kept and the command fails with `<path> changed while it was being edited; run the command again`. The functions return the digest of the bytes now in the file in `ConfigDigest`'s form, and the Broker adopts the result through its file watch and audits it as any file change (`REQ-broker-config-134`).
+A missing file reads as no entries; `EditRelayEntries` then creates it, with its directory, as the Broker's own first write does: with `f.ConfigFile`'s owner, group and mode, or mode `0600` and the caller as owner when that file is missing. It creates the file by linking the temporary file to the path, so a file another writer created first is kept and the command fails with `<path> changed while it was being edited; run the command again`. The functions return the digest of the bytes now in the file in `ConfigDigest`'s form, and the Broker adopts the result through its file watch and audits it as any file change (`REQ-broker-config-134`).
 
 ### Audit Log Representation and Merging
 
@@ -731,7 +742,7 @@ No validation function of `config` calls `pairing`, and while holding its own lo
 | Relay entries, their validation, reading and refusal of a change through `Set` | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/api.go` (`parseRelaysSection`, `normalizeRelayField`, `checkRelayEntries`, `setLocked`, `ObsoleteKeys`) |
 | The digests of the configuration file and of relays.yaml the Broker last adopted | Implemented | `internal/config/api.go`, `internal/config/state.go`, `internal/config/load.go` (`ConfigDigest`, `RelaysDigest`, `digestString`, `enqueueDigestLocked`, `enqueueRelaysDigestLocked`, `load`) |
 | Reading relays.yaml, watching it, and ignoring a relays section left in the configuration file | Implemented | `internal/config/relaysfile.go`, `internal/config/state.go`, `internal/config/watch.go`, `internal/config/load.go` (`readRelaysFile`, `loadRelaysFile`, `reloadRelaysLocked`, `adoptIgnoredRelaysSection`, `ignoredRelaysSectionWarning`, `watchedBaseNames`) |
-| Editing relay entries in the file, keeping its comments, owner, group and mode | Implemented | `internal/config/relayedit.go` (`EditRelayEntries`, `ReadRelayEntries`, `RelayEntries`, `FilePath`) |
+| Editing relay entries in relays.yaml, keeping its comments, owner, group and mode | Implemented | `internal/config/relayedit.go` (`EditRelayEntries`, `ReadRelayEntries`, `RelayEntries`, `RelayFilesFor`) |
 | Relay items in the advertised address list and the cap of 4 | Implemented | `internal/config/advertise.go`, `internal/config/state.go`, `internal/config/load.go`, `internal/config/api.go` (`relayItems`, `composeAdvertised`, `SetLocalFingerprint`, `Advertised`) |
 | The relay API key as a secret configuration key | Implemented | `internal/config/relays.go`, `internal/config/state.go`, `internal/config/api.go` (`parseRelaysSection`, `relayFieldValue`, `Get`, `All`, `Secret`, `setLocked`) |
 | The `link.direct_probe_interval` configuration key | Implemented | `internal/config/keys.go` (`link.direct_probe_interval` in `keyTable`, `nonNegativeDuration`, `parseNode`) |
