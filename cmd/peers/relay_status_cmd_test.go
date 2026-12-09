@@ -102,7 +102,7 @@ func TestRelayStatusMapsKindAndLevel(t *testing.T) {
 
 			a, _, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != exitOK {
+			if got := a.runRelay(context.Background(), []string{"status"}); got != exitOK {
 				t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if captured.Kind != service.KindRelay {
@@ -212,7 +212,7 @@ func TestRelayStatusPrintsRelayRunning(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != tc.wantOut {
+			if got := a.runRelay(context.Background(), []string{"status"}); got != tc.wantOut {
 				t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, tc.wantOut, stderr.String())
 			}
 			if stdout.String() != tc.want {
@@ -236,7 +236,7 @@ func runRelayStatus(t *testing.T, view service.RelayView, euid, wantCode int, wa
 	setDescribeRelaySeam(t, func(service.Options) (service.RelayView, error) { return view, nil })
 	a, stdout, stderr, stub := newDispatchApp("dev")
 	stub.euid = func() int { return euid }
-	if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != wantCode {
+	if got := a.runRelay(context.Background(), []string{"status"}); got != wantCode {
 		t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, wantCode, stderr.String())
 	}
 	if stdout.String() != wantOut {
@@ -493,7 +493,7 @@ func TestRelayStatusPrintsUsageNone(t *testing.T) {
 	})
 	a, stdout, stderr, stub := newDispatchApp("dev")
 	stub.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != exitOK {
+	if got := a.runRelay(context.Background(), []string{"status"}); got != exitOK {
 		t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if want := "\nUsage: none\n"; !strings.HasSuffix(stdout.String(), want) {
@@ -521,7 +521,7 @@ func TestRelayStatusEscapesUsageUserNames(t *testing.T) {
 	})
 	a, stdout, stderr, stub := newDispatchApp("dev")
 	stub.euid = func() int { return 1000 }
-	if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != exitOK {
+	if got := a.runRelay(context.Background(), []string{"status"}); got != exitOK {
 		t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), `a\x1b[31mb`) {
@@ -590,7 +590,7 @@ func TestRelayStatusPrintsStartingAndNotRunning(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != tc.code {
+			if got := a.runRelay(context.Background(), []string{"status"}); got != tc.code {
 				t.Fatalf("run(service status --relay) = %d, want %d (stderr %q)", got, tc.code, stderr.String())
 			}
 			if stdout.String() != tc.want {
@@ -637,7 +637,7 @@ func TestRelayStatusNotInstalled(t *testing.T) {
 
 			a, stdout, stderr, stub := newDispatchApp("dev")
 			stub.euid = func() int { return tc.euid }
-			if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != exitFailure {
+			if got := a.runRelay(context.Background(), []string{"status"}); got != exitFailure {
 				t.Fatalf("run(service status --relay) = %d, want %d", got, exitFailure)
 			}
 			if stdout.String() != tc.want {
@@ -667,13 +667,13 @@ func TestRelayStatusUserLevelWithSystemService(t *testing.T) {
 	})
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != exitFailure {
+	if got := a.runRelay(context.Background(), []string{"status"}); got != exitFailure {
 		t.Fatalf("run(service status --relay) = %d, want %d", got, exitFailure)
 	}
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
-	want := "peers service status: no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service status --relay\n"
+	want := "peers-relay status: no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service status --relay\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -694,13 +694,13 @@ func TestRelayStatusError(t *testing.T) {
 	})
 
 	a, stdout, stderr, _ := newDispatchApp("dev")
-	if got := a.run(context.Background(), []string{"service", "status", "--relay"}); got != exitFailure {
+	if got := a.runRelay(context.Background(), []string{"status"}); got != exitFailure {
 		t.Fatalf("run(service status --relay) = %d, want %d", got, exitFailure)
 	}
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
-	if want := "peers service status: cannot read the relay status record: permission denied\n"; stderr.String() != want {
+	if want := "peers-relay status: cannot read the relay status record: permission denied\n"; stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 }
@@ -789,7 +789,7 @@ func runRelayStatusFile(t *testing.T, root, statusFile string) (string, int) {
 	setServiceSeams(t, relayStatusOptionsForFile(t, root, statusFile), nil, nil)
 	a, stdout, stderr, stub := newDispatchApp("dev")
 	stub.euid = func() int { return 0 }
-	code := a.run(context.Background(), []string{"service", "status", "--relay"})
+	code := a.runRelay(context.Background(), []string{"status"})
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
@@ -907,7 +907,7 @@ func relayStatusOutput(t *testing.T, view service.RelayView, euid int) string {
 	setDescribeRelaySeam(t, func(service.Options) (service.RelayView, error) { return view, nil })
 	a, stdout, stderr, stub := newDispatchApp("dev")
 	stub.euid = func() int { return euid }
-	_ = a.run(context.Background(), []string{"service", "status", "--relay"})
+	_ = a.runRelay(context.Background(), []string{"status"})
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
 	}
@@ -1046,8 +1046,8 @@ func TestRelayStatusDoesNotContactTheBroker(t *testing.T) {
 
 	stub := &termcmdStub{}
 	a, stdout, stderr := newTermcmdApp(stub)
-	if got := runService(a, "status", "--relay"); got != exitOK {
-		t.Fatalf("service status --relay = %d, want %d (stderr %q)", got, exitOK, stderr.String())
+	if got := a.runRelay(context.Background(), []string{"status"}); got != exitOK {
+		t.Fatalf("peers-relay status = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if stub.statusCalls != 0 {
 		t.Fatalf("runStatus called %d times, want 0", stub.statusCalls)

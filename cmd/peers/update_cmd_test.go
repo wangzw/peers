@@ -202,7 +202,7 @@ func TestUpdateBuildsTheRunOptions(t *testing.T) {
 			stub.euid = func() int { return tc.euid }
 			a.deps = stub.deps()
 
-			if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
+			if got := a.runClient(context.Background(), []string{"update", "--yes"}); got != exitOK {
 				t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if len(stub.runCalls) != 1 {
@@ -290,7 +290,7 @@ func TestUpdateBuildsTheRelayServiceOperations(t *testing.T) {
 				return nil
 			}
 
-			if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
+			if got := a.runClient(context.Background(), []string{"update", "--yes"}); got != exitOK {
 				t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 			}
 			if got := stub.runCalls[0].Level; got != tc.level {
@@ -397,7 +397,7 @@ func TestUpdateConfirmHonoursYes(t *testing.T) {
 	}
 	a.deps = stub.deps()
 
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"update", "--yes"}); got != exitOK {
 		t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if !confirmed {
@@ -422,7 +422,7 @@ func TestUpdateConfirmRefusesWithoutATerminal(t *testing.T) {
 	}
 	a.deps = stub.deps()
 
-	if got := a.run(context.Background(), []string{"update"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"update"}); got != exitFailure {
 		t.Fatalf("run(update) = %d, want %d", got, exitFailure)
 	}
 	if !strings.Contains(stderr.String(), "--yes") {
@@ -447,7 +447,7 @@ func TestUpdateConfirmAsksTheQuestion(t *testing.T) {
 	a.deps = stub.deps()
 	withTerminalAnswer(t, a, "y\n")
 
-	if got := a.run(context.Background(), []string{"update"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"update"}); got != exitOK {
 		t.Fatalf("run(update) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if !confirmed {
@@ -466,7 +466,7 @@ func TestUpdateErrorKeepsTheCommandPrefixOnTheFirstLine(t *testing.T) {
 	stub.runErr = errors.New("first line\nsecond line")
 	a.deps = stub.deps()
 
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitFailure {
+	if got := a.runClient(context.Background(), []string{"update", "--yes"}); got != exitFailure {
 		t.Fatalf("run(update --yes) = %d, want %d", got, exitFailure)
 	}
 	if want := "peers update: first line\nsecond line\n"; stderr.String() != want {
@@ -492,7 +492,7 @@ func TestUpdateDegradedExitsThree(t *testing.T) {
 			stub.runOutcome = update.Outcome{Degraded: true}
 			a.deps = stub.deps()
 
-			if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitServiceDegraded {
+			if got := a.runClient(context.Background(), []string{"update", "--yes"}); got != exitServiceDegraded {
 				t.Fatalf("run(update --yes) = %d, want %d", got, exitServiceDegraded)
 			}
 			if stderr.String() != tc.want {
@@ -780,7 +780,7 @@ func TestUpdateServicesRunCommandsInTheirOwnProcessGroup(t *testing.T) {
 		return update.Outcome{}, nil
 	}
 	a.deps = stub.deps()
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"update", "--yes"}); got != exitOK {
 		t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 
@@ -815,7 +815,7 @@ func TestUpdateSubscribesTheInterruptSignals(t *testing.T) {
 	a, _, stderr, stub := newDispatchApp("v0.1.1")
 	a.deps = stub.deps()
 
-	if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"update", "--yes"}); got != exitOK {
 		t.Fatalf("run(update --yes) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	want := []os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP}
@@ -833,7 +833,7 @@ func TestUpdateTargetFailure(t *testing.T) {
 		a, _, stderr, stub := newDispatchApp("0.1.1")
 		a.deps = stub.deps()
 
-		if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitFailure {
+		if got := a.runClient(context.Background(), []string{"update", "--yes"}); got != exitFailure {
 			t.Fatalf("run(update --yes) = %d, want %d", got, exitFailure)
 		}
 		if want := "cannot locate the executable: no executable"; !strings.Contains(stderr.String(), want) {
@@ -850,7 +850,7 @@ func TestUpdateTargetFailure(t *testing.T) {
 		a, _, stderr, stub := newDispatchApp("0.1.1")
 		a.deps = stub.deps()
 
-		if got := a.run(context.Background(), []string{"update", "--yes"}); got != exitFailure {
+		if got := a.runClient(context.Background(), []string{"update", "--yes"}); got != exitFailure {
 			t.Fatalf("run(update --yes) = %d, want %d", got, exitFailure)
 		}
 		if want := "cannot resolve the executable"; !strings.Contains(stderr.String(), want) {
@@ -875,7 +875,7 @@ func TestUpdateUsageErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			a, stdout, stderr, stub := newDispatchApp("0.1.1")
-			if got := a.run(context.Background(), tc.args); got != exitUsage {
+			if got := a.runClient(context.Background(), tc.args); got != exitUsage {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitUsage)
 			}
 			errOut := stderr.String()
@@ -901,7 +901,7 @@ func TestUpdateUsageErrors(t *testing.T) {
 // TestUpdateHelpPrintsUsage checks that --help prints the update usage.
 func TestUpdateHelpPrintsUsage(t *testing.T) {
 	a, stdout, stderr, _ := newDispatchApp("0.1.1")
-	if got := a.run(context.Background(), []string{"update", "--help"}); got != exitOK {
+	if got := a.runClient(context.Background(), []string{"update", "--help"}); got != exitOK {
 		t.Fatalf("run(update --help) = %d, want %d", got, exitOK)
 	}
 	out := stdout.String()

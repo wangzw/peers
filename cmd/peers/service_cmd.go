@@ -66,65 +66,50 @@ func statusProbeFor(opts service.Options) func(socketPath string) (service.Degra
 	}
 }
 
-func (a *app) serviceCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:     "service",
-		Short:   "Run and manage the local Broker service",
-		Long:    "service runs the local Broker in the foreground and installs, controls and inspects its service.",
-		GroupID: groupLocal,
+// installOptions builds the options the installation of kind runs with: the
+// Broker's include its readiness probe, the relay's bind the relay module.
+func installOptions(kind service.Kind, level service.Level) (service.Options, error) {
+	if kind == service.KindRelay {
+		return relayServiceOptions(level)
 	}
-	cmd.AddCommand(
-		a.serviceRunCommand(),
-		a.serviceInstallCommand(),
-		a.serviceRemoveCommand(),
-		a.serviceControlCommand("start", "Start the local Broker service"),
-		a.serviceControlCommand("stop", "Stop the local Broker service"),
-		a.serviceControlCommand("restart", "Restart the local Broker service"),
-		a.serviceStatusCommand(),
-		a.serviceOnlineCommand(),
-		a.serviceOfflineCommand(),
-		a.serviceAuditCommand(),
-	)
-	return cmd
+	return brokerServiceOptions(level)
 }
 
-func (a *app) serviceInstallCommand() *cobra.Command {
-	var (
-		adminGroup string
-		relay      bool
-	)
+// removeOptions builds the options the removal of kind runs with. The Broker's
+// need no readiness probe.
+func removeOptions(kind service.Kind, level service.Level) (service.Options, error) {
+	if kind == service.KindRelay {
+		return relayServiceOptions(level)
+	}
+	return defaultOptionsFn(level)
+}
+
+func (a *app) serviceInstallCommand(kind service.Kind) *cobra.Command {
+	var adminGroup string
+	short := "Install the local Broker service"
+	if kind == service.KindRelay {
+		short = "Install the relay service"
+	}
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Install the local Broker service",
+		Short: short,
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			level := service.LevelOf(a.deps.euid())
-			// The --relay usage error takes precedence over the non-root one.
-			if relay && cmd.Flags().Changed("admin-group") {
-				return usageErrorf("--admin-group applies only to the system-level Broker service, not to the relay service")
-			}
-			if cmd.Flags().Changed("admin-group") && level != service.LevelSystem {
+			if kind == service.KindBroker && cmd.Flags().Changed("admin-group") && level != service.LevelSystem {
 				return usageErrorf("--admin-group applies only to the system-level Broker service; run the command with sudo")
 			}
-			if !service.ValidAdminGroupName(adminGroup) {
+			if kind == service.KindBroker && !service.ValidAdminGroupName(adminGroup) {
 				return usageErrorf("invalid --admin-group %q: a group name must start with a lowercase letter or underscore and contain only lowercase letters, digits, underscores and hyphens", adminGroup)
 			}
 
-			var (
-				opts service.Options
-				err  error
-			)
-			if relay {
-				opts, err = relayServiceOptions(level)
-			} else {
-				opts, err = brokerServiceOptions(level)
-			}
+			opts, err := installOptions(kind, level)
 			if err != nil {
 				return err
 			}
 			// Only an explicit --admin-group reaches the installation, so a group
 			// the administrator accepted can be told from the default.
-			if cmd.Flags().Changed("admin-group") {
+			if kind == service.KindBroker && cmd.Flags().Changed("admin-group") {
 				opts.AdminGroup = adminGroup
 			}
 			result, err := installFn(opts)
@@ -141,28 +126,24 @@ func (a *app) serviceInstallCommand() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&adminGroup, "admin-group", service.DefaultAdminGroup, "group that administers a system Broker")
-	cmd.Flags().BoolVar(&relay, "relay", false, "install the relay service of the caller's level instead of the Broker service")
+	if kind == service.KindBroker {
+		cmd.Flags().StringVar(&adminGroup, "admin-group", service.DefaultAdminGroup, "group that administers a system Broker")
+	}
 	return cmd
 }
 
-func (a *app) serviceRemoveCommand() *cobra.Command {
-	var relay bool
-	cmd := &cobra.Command{
+func (a *app) serviceRemoveCommand(kind service.Kind) *cobra.Command {
+	short := "Remove the local Broker service"
+	if kind == service.KindRelay {
+		short = "Remove the relay service"
+	}
+	return &cobra.Command{
 		Use:   "remove",
-		Short: "Remove the local Broker service",
+		Short: short,
 		Args:  noPositionalArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			level := service.LevelOf(a.deps.euid())
-			var (
-				opts service.Options
-				err  error
-			)
-			if relay {
-				opts, err = relayServiceOptions(level)
-			} else {
-				opts, err = defaultOptionsFn(level)
-			}
+			opts, err := removeOptions(kind, level)
 			if err != nil {
 				return err
 			}
@@ -179,8 +160,6 @@ func (a *app) serviceRemoveCommand() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&relay, "relay", false, "remove the relay service of the caller's level instead of the Broker service")
-	return cmd
 }
 
 func (a *app) refuseUserRemoveWithSystemService(opts service.Options) error {
@@ -199,23 +178,14 @@ func (a *app) refuseUserRemoveWithSystemService(opts service.Options) error {
 	return nil
 }
 
-func (a *app) serviceControlCommand(name, short string) *cobra.Command {
-	var relay bool
-	cmd := &cobra.Command{
+func (a *app) serviceControlCommand(kind service.Kind, name, short string) *cobra.Command {
+	return &cobra.Command{
 		Use:   name,
 		Short: short,
 		Args:  noPositionalArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			level := service.LevelOf(a.deps.euid())
-			var (
-				opts service.Options
-				err  error
-			)
-			if relay {
-				opts, err = relayServiceOptions(level)
-			} else {
-				opts, err = brokerServiceOptions(level)
-			}
+			opts, err := installOptions(kind, level)
 			if err != nil {
 				return err
 			}
@@ -244,8 +214,6 @@ func (a *app) serviceControlCommand(name, short string) *cobra.Command {
 			return err
 		},
 	}
-	cmd.Flags().BoolVar(&relay, "relay", false, "act on the relay service of the caller's level instead of the Broker service")
-	return cmd
 }
 
 func (a *app) printServiceAction(command string, opts service.Options) {

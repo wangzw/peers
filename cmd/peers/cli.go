@@ -7,15 +7,6 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// Help group IDs; every visible command belongs to one of them.
-const (
-	groupPairing   = "pairing"
-	groupLocal     = "local"
-	groupMessaging = "messaging"
-	groupRelay     = "relay"
-	groupInstall   = "install"
-)
-
 var errNeedsYes = errors.New("standard input is not a terminal; pass --yes to proceed without asking")
 
 type exitError struct {

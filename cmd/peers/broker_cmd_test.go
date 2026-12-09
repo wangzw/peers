@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/service"
 	"net"
@@ -98,7 +99,12 @@ func newBrokerCmdApp(stub *stubDeps) (*app, *bytes.Buffer, *bytes.Buffer) {
 }
 
 func runServiceRun(a *app, args ...string) int {
-	return a.run(context.Background(), append([]string{"service", "run"}, args...))
+	return a.runBroker(context.Background(), append([]string{"run"}, args...))
+}
+
+// runRelayServiceRun runs peers-relay run.
+func runRelayServiceRun(a *app, args ...string) int {
+	return a.runRelay(context.Background(), append([]string{"run"}, args...))
 }
 
 func brokerLastLine(s string) string {
@@ -191,12 +197,12 @@ func TestBrokerStartupFailureExitCodes(t *testing.T) {
 			if code := runServiceRun(a); code != tc.code {
 				t.Fatalf("service run returned %d, want %d", code, tc.code)
 			}
-			const want = "peers service run: startup failed"
+			const want = "peers-broker run: startup failed"
 			if tc.code == exitUsage {
 				if !strings.Contains(stderr.String(), want+"\n") {
 					t.Errorf("stderr = %q, want the diagnostic %q", stderr.String(), want)
 				}
-				if !strings.Contains(stderr.String(), "Run 'peers service run --help' for usage.") {
+				if !strings.Contains(stderr.String(), "Run 'peers-broker run --help' for usage.") {
 					t.Errorf("stderr = %q, want the usage hint", stderr.String())
 				}
 			} else if brokerLastLine(stderr.String()) != want {
@@ -206,7 +212,7 @@ func TestBrokerStartupFailureExitCodes(t *testing.T) {
 	}
 }
 
-// TestBrokerPassesNoLevel checks that service run passes no level: root and an
+// TestBrokerPassesNoLevel checks that peers-broker run passes no level: root and an
 // account alike reach the Broker with the same options.
 func TestBrokerPassesNoLevel(t *testing.T) {
 	for _, euid := range []int{0, 1000} {
@@ -280,8 +286,8 @@ func TestBrokerHelpGoesToStdout(t *testing.T) {
 	if code := runServiceRun(a, "-h"); code != exitOK {
 		t.Fatalf("service run returned %d, want %d", code, exitOK)
 	}
-	if !strings.Contains(stdout.String(), "peers service run") {
-		t.Errorf("stdout = %q, want the service run usage", stdout.String())
+	if !strings.Contains(stdout.String(), "peers-broker run") {
+		t.Errorf("stdout = %q, want the broker run usage", stdout.String())
 	}
 	if stderr.Len() != 0 {
 		t.Errorf("stderr = %q, want empty", stderr.String())
@@ -292,37 +298,34 @@ func TestBrokerHelpGoesToStdout(t *testing.T) {
 }
 
 // TestBrokerRejectsLevelFlags checks that --system and --user are unknown flags
-// on service run, with and without --relay.
+// on peers-broker run.
 func TestBrokerRejectsLevelFlags(t *testing.T) {
 	for _, flag := range []string{"--system", "--user"} {
-		for _, extra := range [][]string{nil, {"--relay"}} {
-			t.Run(flag+"_"+fmt.Sprint(extra), func(t *testing.T) {
-				stub := &stubDeps{}
-				a, _, stderr := newBrokerCmdApp(stub)
+		t.Run(flag, func(t *testing.T) {
+			stub := &stubDeps{}
+			a, _, stderr := newBrokerCmdApp(stub)
 
-				args := append(append([]string{}, extra...), flag)
-				if code := runServiceRun(a, args...); code != exitUsage {
-					t.Fatalf("service run %q returned %d, want %d", args, code, exitUsage)
-				}
-				if !strings.Contains(stderr.String(), "unknown flag: "+flag) {
-					t.Errorf("stderr = %q, want it to name the unknown flag", stderr.String())
-				}
-				if len(stub.brokerCalls) != 0 || len(stub.relayCalls) != 0 {
-					t.Errorf("runBroker called %d times and runRelay %d, want 0", len(stub.brokerCalls), len(stub.relayCalls))
-				}
-			})
-		}
+			if code := runServiceRun(a, flag); code != exitUsage {
+				t.Fatalf("peers-broker run %q returned %d, want %d", flag, code, exitUsage)
+			}
+			if !strings.Contains(stderr.String(), "unknown flag: "+flag) {
+				t.Errorf("stderr = %q, want it to name the unknown flag", stderr.String())
+			}
+			if len(stub.brokerCalls) != 0 || len(stub.relayCalls) != 0 {
+				t.Errorf("runBroker called %d times and runRelay %d, want 0", len(stub.brokerCalls), len(stub.relayCalls))
+			}
+		})
 	}
 }
 
-// TestRelayRunsInsteadOfBroker checks that --relay calls runRelay and never
-// runBroker, with the command's version.
+// TestRelayRunsInsteadOfBroker checks that peers-relay run calls runRelay and
+// never runBroker, with the command's version.
 func TestRelayRunsInsteadOfBroker(t *testing.T) {
 	stub := &stubDeps{}
 	a, _, stderr := newBrokerCmdApp(stub)
 
-	if code := runServiceRun(a, "--relay"); code != exitOK {
-		t.Fatalf("service run --relay returned %d, want %d (stderr %q)", code, exitOK, stderr.String())
+	if code := runRelayServiceRun(a); code != exitOK {
+		t.Fatalf("peers-relay run returned %d, want %d (stderr %q)", code, exitOK, stderr.String())
 	}
 	if len(stub.relayCalls) != 1 {
 		t.Fatalf("runRelay called %d times, want 1", len(stub.relayCalls))
@@ -336,20 +339,20 @@ func TestRelayRunsInsteadOfBroker(t *testing.T) {
 }
 
 // TestRelayRejectsBrokerFlags checks that --listen and --allow-degraded are
-// usage errors with --relay and call neither entry point.
+// unknown flags on peers-relay run and call neither entry point.
 func TestRelayRejectsBrokerFlags(t *testing.T) {
 	for _, args := range [][]string{
-		{"--relay", "--listen", "127.0.0.1:17444"},
-		{"--relay", "--allow-degraded"},
+		{"--listen", "127.0.0.1:17444"},
+		{"--allow-degraded"},
 	} {
 		stub := &stubDeps{}
 		a, _, stderr := newBrokerCmdApp(stub)
 
-		if code := runServiceRun(a, args...); code != exitUsage {
-			t.Fatalf("service run %q returned %d, want %d", args, code, exitUsage)
+		if code := runRelayServiceRun(a, args...); code != exitUsage {
+			t.Fatalf("peers-relay run %q returned %d, want %d", args, code, exitUsage)
 		}
-		if !strings.Contains(stderr.String(), args[1]) {
-			t.Errorf("stderr = %q, want it to name %q", stderr.String(), args[1])
+		if !strings.Contains(stderr.String(), "unknown flag: "+args[0]) {
+			t.Errorf("stderr = %q, want it to name %q", stderr.String(), args[0])
 		}
 		if len(stub.brokerCalls) != 0 || len(stub.relayCalls) != 0 {
 			t.Errorf("runBroker called %d times and runRelay %d, want 0", len(stub.brokerCalls), len(stub.relayCalls))
@@ -362,8 +365,8 @@ func TestRelayRejectsBrokerFlags(t *testing.T) {
 func TestRelayExitCodes(t *testing.T) {
 	stub := &stubDeps{relayErr: errors.New("relay.address is not set")}
 	a, _, stderr := newBrokerCmdApp(stub)
-	if code := runServiceRun(a, "--relay"); code != exitFailure {
-		t.Fatalf("service run --relay returned %d, want %d", code, exitFailure)
+	if code := runRelayServiceRun(a); code != exitFailure {
+		t.Fatalf("peers-relay run returned %d, want %d", code, exitFailure)
 	}
 	if !strings.Contains(stderr.String(), "relay.address is not set") {
 		t.Errorf("stderr = %q, want the relay error", stderr.String())
@@ -371,8 +374,8 @@ func TestRelayExitCodes(t *testing.T) {
 
 	stub = &stubDeps{}
 	a, _, stderr = newBrokerCmdApp(stub)
-	if code := runServiceRun(a, "--relay"); code != exitOK {
-		t.Fatalf("service run --relay returned %d, want %d (stderr %q)", code, exitOK, stderr.String())
+	if code := runRelayServiceRun(a); code != exitOK {
+		t.Fatalf("peers-relay run returned %d, want %d (stderr %q)", code, exitOK, stderr.String())
 	}
 }
 
@@ -483,8 +486,7 @@ func skipSystemBrokerAsRoot(t *testing.T) {
 func startBrokerTerminal(t *testing.T, sb *sandbox, args ...string) *brokerProc {
 	t.Helper()
 
-	command := append([]string{"service", "run"}, args...)
-	cmd := exec.Command(testBinary, command...)
+	cmd := progname.Command(context.Background(), testBinary, progname.Broker, append([]string{"run"}, args...)...)
 	cmd.Env = sb.env()
 	cmd.WaitDelay = waitDelay
 	stderr := &lockedBuffer{}
@@ -587,7 +589,7 @@ func TestBrokerSecondInstanceFailsWithAnotherListenAddress(t *testing.T) {
 	if code := second.wait(processTimeout); code != exitAlreadyRunning {
 		t.Fatalf("second exit code = %d, want %d (stderr: %s)", code, exitAlreadyRunning, second.stderr.String())
 	}
-	reason := second.lastStderrLine("peers service run: ")
+	reason := second.lastStderrLine("peers-broker run: ")
 	if !strings.Contains(reason, "already running") {
 		t.Fatalf("second stderr line = %q, want it to contain %q", reason, "already running")
 	}
@@ -621,7 +623,7 @@ func TestBrokerListenAddressUnavailable(t *testing.T) {
 	if code := p.wait(processTimeout); code != exitListenUnavailable {
 		t.Fatalf("exit code = %d, want %d (stderr: %s)", code, exitListenUnavailable, p.stderr.String())
 	}
-	reason := p.lastStderrLine("peers service run: ")
+	reason := p.lastStderrLine("peers-broker run: ")
 	if !strings.Contains(reason, addr) {
 		t.Fatalf("stderr line = %q, want it to contain %q", reason, addr)
 	}
@@ -643,7 +645,7 @@ func TestBrokerInvalidConfig(t *testing.T) {
 		if code := p.wait(processTimeout); code != exitInvalidConfig {
 			t.Fatalf("exit code = %d, want %d (stderr: %s)", code, exitInvalidConfig, p.stderr.String())
 		}
-		reason := p.lastStderrLine("peers service run: ")
+		reason := p.lastStderrLine("peers-broker run: ")
 		if !strings.Contains(reason, "config file parse error") {
 			t.Fatalf("stderr line = %q, want it to contain %q", reason, "config file parse error")
 		}
@@ -661,7 +663,7 @@ func TestBrokerInvalidConfig(t *testing.T) {
 		if code := p.wait(processTimeout); code != exitInvalidConfig {
 			t.Fatalf("exit code = %d, want %d (stderr: %s)", code, exitInvalidConfig, p.stderr.String())
 		}
-		reason := p.lastStderrLine("peers service run: ")
+		reason := p.lastStderrLine("peers-broker run: ")
 		if !strings.Contains(reason, sb.configPath()) {
 			t.Fatalf("stderr line = %q, want it to name the config file %q", reason, sb.configPath())
 		}
@@ -787,7 +789,7 @@ func TestBrokerRuntimeDirBadPermissions(t *testing.T) {
 	if code := p.wait(processTimeout); code != exitRuntimeDir {
 		t.Fatalf("exit code = %d, want %d (stderr: %s)", code, exitRuntimeDir, p.stderr.String())
 	}
-	reason := p.lastStderrLine("peers service run: ")
+	reason := p.lastStderrLine("peers-broker run: ")
 	if !strings.Contains(reason, dir) {
 		t.Fatalf("stderr line = %q, want it to name the runtime directory %q", reason, dir)
 	}
@@ -807,7 +809,7 @@ func TestBrokerInvalidListenValue(t *testing.T) {
 	if stderr := p.stderr.String(); !strings.Contains(stderr, "--listen") {
 		t.Fatalf("stderr = %q, want it to mention %q", stderr, "--listen")
 	}
-	if stderr := p.stderr.String(); !strings.Contains(stderr, "peers service run") {
+	if stderr := p.stderr.String(); !strings.Contains(stderr, "peers-broker run") {
 		t.Fatalf("stderr = %q, want the broker usage", stderr)
 	}
 }

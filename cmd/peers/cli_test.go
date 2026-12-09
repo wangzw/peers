@@ -70,7 +70,9 @@ func TestNoCommandHasALevelFlag(t *testing.T) {
 			walk(child)
 		}
 	}
-	walk(a.newRootCommand())
+	for _, root := range []*cobra.Command{newClientRoot(a), newBrokerRoot(a), newRelayRoot(a)} {
+		walk(root)
+	}
 }
 
 // TestAddYesFlag checks that -y and --yes set the yes flag.

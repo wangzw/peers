@@ -15,48 +15,39 @@ type setOnlineCall struct {
 	out    io.Writer
 }
 
-func serviceSubcommand(t *testing.T, a *app, name string) *cobra.Command {
+func brokerSubcommand(t *testing.T, a *app, name string) *cobra.Command {
 	t.Helper()
 
-	service, _, err := a.newRootCommand().Find([]string{"service"})
-	if err != nil || service == nil || service.Name() != "service" {
-		t.Fatalf("find service command: %v", err)
-	}
-	child, _, err := service.Find([]string{name})
+	child, _, err := newBrokerRoot(a).Find([]string{name})
 	if err != nil || child == nil || child.Name() != name {
-		t.Fatalf("find service %s command: %v", name, err)
+		t.Fatalf("find peers-broker %s command: %v", name, err)
 	}
 	return child
 }
 
-// TestOfflineOnlineRegistered checks that the service group has the offline and
-// online commands.
+// TestOfflineOnlineRegistered checks that the peers-broker tree has the offline
+// and online commands.
 func TestOfflineOnlineRegistered(t *testing.T) {
 	a, _, _ := newTermcmdApp(&termcmdStub{})
 	for _, name := range []string{"offline", "online"} {
-		serviceSubcommand(t, a, name)
+		brokerSubcommand(t, a, name)
 	}
 }
 
-// TestTopLevelUsageListsOfflineOnline checks that the top-level help lists the
-// service group and the service help lists offline and online.
+// TestTopLevelUsageListsOfflineOnline checks that the peers-broker help lists
+// the Broker group and offline and online.
 func TestTopLevelUsageListsOfflineOnline(t *testing.T) {
 	a, stdout, stderr := newTermcmdApp(&termcmdStub{})
 
-	if got := a.run(context.Background(), []string{"--help"}); got != exitOK {
+	if got := a.runBroker(context.Background(), []string{"--help"}); got != exitOK {
 		t.Fatalf("run(--help) = %d, want %d", got, exitOK)
 	}
-	if !strings.Contains(stdout.String(), "service") {
-		t.Errorf("top-level usage does not mention the service group:\n%s", stdout.String())
-	}
-
-	stdout.Reset()
-	if got := a.run(context.Background(), []string{"service", "--help"}); got != exitOK {
-		t.Fatalf("run(service --help) = %d, want %d", got, exitOK)
+	if !strings.Contains(stdout.String(), "Broker:") {
+		t.Errorf("top-level usage does not mention the Broker group:\n%s", stdout.String())
 	}
 	for _, want := range []string{"offline", "online"} {
 		if !strings.Contains(stdout.String(), want) {
-			t.Errorf("service usage does not mention %q:\n%s", want, stdout.String())
+			t.Errorf("top-level usage does not mention %q:\n%s", want, stdout.String())
 		}
 	}
 	if stderr.Len() != 0 {
@@ -79,8 +70,8 @@ func TestOfflineOnlineCallRunner(t *testing.T) {
 			stub := &termcmdStub{}
 			a, stdout, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), []string{"service", tc.command}); got != exitOK {
-				t.Fatalf("run(service %s) = %d, want %d (stderr %q)", tc.command, got, exitOK, stderr.String())
+			if got := a.runBroker(context.Background(), []string{tc.command}); got != exitOK {
+				t.Fatalf("run(%s) = %d, want %d (stderr %q)", tc.command, got, exitOK, stderr.String())
 			}
 			if len(stub.setOnlineCalls) != 1 {
 				t.Fatalf("runSetOnline called %d times, want 1", len(stub.setOnlineCalls))
@@ -105,10 +96,10 @@ func TestOfflineErrorExitsOne(t *testing.T) {
 	stub := &termcmdStub{setOnlineErr: errors.New("permission_denied: write denied")}
 	a, stdout, stderr := newTermcmdApp(stub)
 
-	if got := a.run(context.Background(), []string{"service", "offline"}); got != exitFailure {
-		t.Fatalf("run(service offline) = %d, want %d", got, exitFailure)
+	if got := a.runBroker(context.Background(), []string{"offline"}); got != exitFailure {
+		t.Fatalf("run(offline) = %d, want %d", got, exitFailure)
 	}
-	if want := "peers service offline: permission_denied: write denied\n"; stderr.String() != want {
+	if want := "peers-broker offline: permission_denied: write denied\n"; stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 	if stdout.Len() != 0 {
@@ -124,21 +115,21 @@ func TestOfflineRejectsArguments(t *testing.T) {
 			stub := &termcmdStub{}
 			a, _, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), []string{"service", command, "extra"}); got != exitUsage {
-				t.Fatalf("run(service %s extra) = %d, want %d", command, got, exitUsage)
+			if got := a.runBroker(context.Background(), []string{command, "extra"}); got != exitUsage {
+				t.Fatalf("run(%s extra) = %d, want %d", command, got, exitUsage)
 			}
 			if len(stub.setOnlineCalls) != 0 {
 				t.Fatalf("runSetOnline called %d times, want 0", len(stub.setOnlineCalls))
 			}
-			if want := usageDiagnostic("peers service "+command, `unexpected argument "extra"`); stderr.String() != want {
+			if want := usageDiagnostic("peers-broker "+command, `unexpected argument "extra"`); stderr.String() != want {
 				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 			}
 
 			a, stdout, _ := newTermcmdApp(&termcmdStub{})
-			if got := a.run(context.Background(), []string{"service", command, "-h"}); got != exitOK {
-				t.Fatalf("run(service %s -h) = %d, want %d", command, got, exitOK)
+			if got := a.runBroker(context.Background(), []string{command, "-h"}); got != exitOK {
+				t.Fatalf("run(%s -h) = %d, want %d", command, got, exitOK)
 			}
-			if want := "peers service " + command; !strings.Contains(stdout.String(), want) {
+			if want := "peers-broker " + command; !strings.Contains(stdout.String(), want) {
 				t.Fatalf("usage output = %q, want it to contain %q", stdout.String(), want)
 			}
 		})

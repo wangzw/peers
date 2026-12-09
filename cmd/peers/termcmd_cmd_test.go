@@ -14,8 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 )
@@ -76,7 +79,7 @@ func TestStatusThroughExplicitSocket(t *testing.T) {
 	fakelocal.Start(t, sock, fakelocal.SampleHandlers(nil, nil))
 	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+sock)
 
-	res := runCLI(t, sb, processTimeout, "service", "status")
+	res := runProgram(t, sb, progname.Broker, processTimeout, "status")
 	if res.code != exitOK {
 		t.Fatalf("exit code = %d, want 0 (stderr %q)", res.code, res.stderr)
 	}
@@ -105,7 +108,7 @@ func TestStatusExplicitSocketUnavailable(t *testing.T) {
 
 	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+missing)
 
-	res := runCLI(t, sb, processTimeout, "service", "status")
+	res := runProgram(t, sb, progname.Broker, processTimeout, "status")
 	if res.code != exitFailure {
 		t.Fatalf("exit code = %d, want %d (stderr %q)", res.code, exitFailure, res.stderr)
 	}
@@ -132,7 +135,7 @@ func TestStatusPrefersUserBroker(t *testing.T) {
 	}
 	fake := fakelocal.Start(t, filepath.Join(dir, "broker.sock"), fakelocal.SampleHandlers(nil, nil))
 
-	res := runCLI(t, sb, processTimeout, "service", "status")
+	res := runProgram(t, sb, progname.Broker, processTimeout, "status")
 	if res.code != exitOK {
 		t.Fatalf("exit code = %d, want 0 (stderr %q)", res.code, res.stderr)
 	}
@@ -151,7 +154,7 @@ func TestStatusDoesNotLaunchBroker(t *testing.T) {
 
 	sb := newSandbox(t)
 
-	res := runCLI(t, sb, processTimeout, "service", "status")
+	res := runProgram(t, sb, progname.Broker, processTimeout, "status")
 	if res.code != exitFailure {
 		t.Fatalf("exit code = %d, want %d (stdout %q, stderr %q)", res.code, exitFailure, res.stdout, res.stderr)
 	}
@@ -181,7 +184,7 @@ func TestAuditThroughExplicitSocket(t *testing.T) {
 	fakelocal.Start(t, sock, fakelocal.SampleHandlers(reqs, nil))
 	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+sock)
 
-	res := runCLI(t, sb, processTimeout, "service", "audit", "--limit", "2")
+	res := runProgram(t, sb, progname.Broker, processTimeout, "audit", "--limit", "2")
 	if res.code != exitOK {
 		t.Fatalf("exit code = %d, want 0 (stderr %q)", res.code, res.stderr)
 	}
@@ -204,11 +207,11 @@ func TestAuditPermissionDenied(t *testing.T) {
 	fakelocal.Start(t, sock, fakelocal.SampleHandlers(reqs, fakelocal.PermissionDenied("not allowed")))
 	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+sock)
 
-	res := runCLI(t, sb, processTimeout, "service", "audit")
+	res := runProgram(t, sb, progname.Broker, processTimeout, "audit")
 	if res.code != exitFailure {
 		t.Fatalf("exit code = %d, want %d (stderr %q)", res.code, exitFailure, res.stderr)
 	}
-	if want := "peers service audit: permission_denied: not allowed\n"; res.stderr != want {
+	if want := "peers-broker audit: permission_denied: not allowed\n"; res.stderr != want {
 		t.Fatalf("stderr = %q, want %q", res.stderr, want)
 	}
 	if res.stdout != "" {
@@ -352,7 +355,7 @@ func newTermcmdApp(s *termcmdStub) (*app, *bytes.Buffer, *bytes.Buffer) {
 }
 
 func runService(a *app, args ...string) int {
-	return a.run(context.Background(), append([]string{"service"}, args...))
+	return a.runBroker(context.Background(), args)
 }
 
 // TestStatusCallsRunner checks that service status reaches the runner with the
@@ -387,7 +390,7 @@ func TestStatusErrorExitsOne(t *testing.T) {
 	if got := runService(a, "status"); got != exitFailure {
 		t.Fatalf("service status returned %d, want %d", got, exitFailure)
 	}
-	if want := "peers service status: permission_denied: x\n"; stderr.String() != want {
+	if want := "peers-broker status: permission_denied: x\n"; stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 	if stdout.Len() != 0 {
@@ -482,7 +485,7 @@ func TestStatusNoBrokerInstalledQueryErrorFails(t *testing.T) {
 			if got := runService(a, "status"); got != exitFailure {
 				t.Fatalf("service status returned %d, want %d", got, exitFailure)
 			}
-			if want := "peers service status: cannot inspect the unit\n"; stderr.String() != want {
+			if want := "peers-broker status: cannot inspect the unit\n"; stderr.String() != want {
 				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 			}
 			if stdout.Len() != 0 {
@@ -547,15 +550,24 @@ func TestStatusJSONPassesTheFlag(t *testing.T) {
 // TestStatusJSONFlagRegistered checks the --json flag the reference page reads.
 func TestStatusJSONFlagRegistered(t *testing.T) {
 	a, _, _ := newTermcmdApp(&termcmdStub{})
-	flag := a.serviceStatusCommand().Flags().Lookup("json")
-	if flag == nil {
-		t.Fatal("service status has no --json flag")
+	commands := []struct {
+		name string
+		cmd  *cobra.Command
+	}{
+		{"peers-broker status", a.serviceStatusBrokerCommand()},
+		{"peers-relay status", a.serviceStatusRelayCommand()},
 	}
-	if want := "print the result as one JSON document"; flag.Usage != want {
-		t.Fatalf("--json usage = %q, want %q", flag.Usage, want)
-	}
-	if !strings.HasPrefix(flag.DefValue, "false") {
-		t.Fatalf("--json default = %q, want false", flag.DefValue)
+	for _, tc := range commands {
+		flag := tc.cmd.Flags().Lookup("json")
+		if flag == nil {
+			t.Fatalf("%s has no --json flag", tc.name)
+		}
+		if want := "print the result as one JSON document"; flag.Usage != want {
+			t.Fatalf("%s --json usage = %q, want %q", tc.name, flag.Usage, want)
+		}
+		if !strings.HasPrefix(flag.DefValue, "false") {
+			t.Fatalf("%s --json default = %q, want false", tc.name, flag.DefValue)
+		}
 	}
 }
 
@@ -667,7 +679,7 @@ func TestStatusJSONErrorWritesNothing(t *testing.T) {
 	if got := runService(a, "status", "--json"); got != exitFailure {
 		t.Fatalf("service status returned %d, want %d", got, exitFailure)
 	}
-	if want := "peers service status: permission_denied: x\n"; stderr.String() != want {
+	if want := "peers-broker status: permission_denied: x\n"; stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 	if stdout.Len() != 0 {
@@ -699,7 +711,7 @@ func TestStatusJSONUsageErrors(t *testing.T) {
 			if stdout.Len() != 0 {
 				t.Fatalf("stdout = %q, want empty", stdout.String())
 			}
-			if want := usageDiagnostic("peers service status", tc.item); stderr.String() != want {
+			if want := usageDiagnostic("peers-broker status", tc.item); stderr.String() != want {
 				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 			}
 		})
@@ -712,28 +724,29 @@ func TestStatusJSONUsageErrors(t *testing.T) {
 func TestNoBrokerErrorOtherCommandsUnchanged(t *testing.T) {
 	tests := []struct {
 		name string
+		prog string
 		args []string
 		path string
 		stub *termcmdStub
 	}{
-		{"service audit", []string{"service", "audit"}, "service audit", &termcmdStub{auditErr: localclient.ErrNoBroker}},
-		{"service online", []string{"service", "online"}, "service online", &termcmdStub{setOnlineErr: localclient.ErrNoBroker}},
-		{"service offline", []string{"service", "offline"}, "service offline", &termcmdStub{setOnlineErr: localclient.ErrNoBroker}},
-		{"broker list", []string{"broker", "list"}, "broker list", &termcmdStub{peerListErr: localclient.ErrNoBroker}},
-		{"broker connect", []string{"broker", "connect", "hostb.example:17443", "--key", "one-time-key"}, "broker connect", &termcmdStub{peerConnectErr: localclient.ErrNoBroker}},
-		{"broker disconnect", []string{"broker", "disconnect", "hostB"}, "broker disconnect", &termcmdStub{peerDisconnectErr: localclient.ErrNoBroker}},
-		{"key create", []string{"key", "create"}, "key create", &termcmdStub{pairingKeyErr: localclient.ErrNoBroker}},
-		{"config get", []string{"config", "get", "broker.alias"}, "config get", &termcmdStub{configGetErr: localclient.ErrNoBroker}},
-		{"config set", []string{"config", "set", "broker.alias", "x"}, "config set", &termcmdStub{configSetErr: localclient.ErrNoBroker}},
+		{"service audit", progname.Broker, []string{"audit"}, "audit", &termcmdStub{auditErr: localclient.ErrNoBroker}},
+		{"service online", progname.Broker, []string{"online"}, "online", &termcmdStub{setOnlineErr: localclient.ErrNoBroker}},
+		{"service offline", progname.Broker, []string{"offline"}, "offline", &termcmdStub{setOnlineErr: localclient.ErrNoBroker}},
+		{"broker list", progname.Client, []string{"broker", "list"}, "broker list", &termcmdStub{peerListErr: localclient.ErrNoBroker}},
+		{"broker connect", progname.Client, []string{"broker", "connect", "hostb.example:17443", "--key", "one-time-key"}, "broker connect", &termcmdStub{peerConnectErr: localclient.ErrNoBroker}},
+		{"broker disconnect", progname.Client, []string{"broker", "disconnect", "hostB"}, "broker disconnect", &termcmdStub{peerDisconnectErr: localclient.ErrNoBroker}},
+		{"key create", progname.Client, []string{"key", "create"}, "key create", &termcmdStub{pairingKeyErr: localclient.ErrNoBroker}},
+		{"config get", progname.Broker, []string{"config", "get", "broker.alias"}, "config get", &termcmdStub{configGetErr: localclient.ErrNoBroker}},
+		{"config set", progname.Broker, []string{"config", "set", "broker.alias", "x"}, "config set", &termcmdStub{configSetErr: localclient.ErrNoBroker}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			a, stdout, stderr := newTermcmdApp(tc.stub)
 
-			if got := a.run(context.Background(), tc.args); got != exitFailure {
+			if got := a.run(context.Background(), tc.prog, tc.args); got != exitFailure {
 				t.Fatalf("%v returned %d, want %d", tc.args, got, exitFailure)
 			}
-			if want := "peers " + tc.path + ": " + localclient.ErrNoBroker.Error() + "\n"; stderr.String() != want {
+			if want := tc.prog + " " + tc.path + ": " + localclient.ErrNoBroker.Error() + "\n"; stderr.String() != want {
 				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 			}
 			if stdout.Len() != 0 {
@@ -758,7 +771,7 @@ func TestStatusRejectsUnknownFlag(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
-	if want := usageDiagnostic("peers service status", "unknown flag: --bogus"); stderr.String() != want {
+	if want := usageDiagnostic("peers-broker status", "unknown flag: --bogus"); stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 }
@@ -775,7 +788,7 @@ func TestStatusRejectsArguments(t *testing.T) {
 	if stub.statusCalls != 0 {
 		t.Fatalf("runStatus called %d times, want 0", stub.statusCalls)
 	}
-	if want := usageDiagnostic("peers service status", `unexpected argument "x"`); stderr.String() != want {
+	if want := usageDiagnostic("peers-broker status", `unexpected argument "x"`); stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 }
@@ -792,7 +805,7 @@ func TestAuditRejectsArguments(t *testing.T) {
 	if stub.auditCalls != 0 {
 		t.Fatalf("runAudit called %d times, want 0", stub.auditCalls)
 	}
-	if want := usageDiagnostic("peers service audit", `unexpected argument "x"`); stderr.String() != want {
+	if want := usageDiagnostic("peers-broker audit", `unexpected argument "x"`); stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 }
@@ -836,10 +849,10 @@ func TestAuditLimitRange(t *testing.T) {
 		args   []string
 		prefix string
 	}{
-		{"above uint32", []string{"--limit", "4294967296"}, "peers service audit: "},
-		{"negative", []string{"--limit", "-1"}, "peers service audit: "},
-		{"not a number", []string{"--limit", "x"}, "peers service audit: "},
-		{"json with not a number", []string{"--json", "--limit", "x"}, "peers service audit: "},
+		{"above uint32", []string{"--limit", "4294967296"}, "peers-broker audit: "},
+		{"negative", []string{"--limit", "-1"}, "peers-broker audit: "},
+		{"not a number", []string{"--limit", "x"}, "peers-broker audit: "},
+		{"json with not a number", []string{"--json", "--limit", "x"}, "peers-broker audit: "},
 		{"single dash", []string{"-limit", "7"}, ""},
 	}
 	for _, tc := range cases {
@@ -885,10 +898,10 @@ func TestAuditJSONFlag(t *testing.T) {
 		t.Fatalf("stdout = %q, stderr = %q, want both empty", stdout.String(), stderr.String())
 	}
 
-	root := a.newRootCommand()
-	cmd, _, err := root.Find([]string{"service", "audit"})
+	root := a.newRootCommandFor(progname.Broker)
+	cmd, _, err := root.Find([]string{"audit"})
 	if err != nil {
-		t.Fatalf("find service audit: %v", err)
+		t.Fatalf("find peers-broker audit: %v", err)
 	}
 	flag := cmd.Flags().Lookup("json")
 	if flag == nil {
@@ -908,7 +921,7 @@ func TestAuditJSONErrorExitsOne(t *testing.T) {
 	if got := runService(a, "audit", "--json"); got != exitFailure {
 		t.Fatalf("service audit returned %d, want %d", got, exitFailure)
 	}
-	if want := "peers service audit: permission_denied: x\n"; stderr.String() != want {
+	if want := "peers-broker audit: permission_denied: x\n"; stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 	if stdout.Len() != 0 {
@@ -924,7 +937,7 @@ func TestAuditErrorExitsOne(t *testing.T) {
 	if got := runService(a, "audit"); got != exitFailure {
 		t.Fatalf("service audit returned %d, want %d", got, exitFailure)
 	}
-	if want := "peers service audit: permission_denied: x\n"; stderr.String() != want {
+	if want := "peers-broker audit: permission_denied: x\n"; stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 	if stdout.Len() != 0 {
@@ -969,7 +982,6 @@ func TestServiceCommandsRejectLevelFlags(t *testing.T) {
 		args []string
 	}{
 		{"status", []string{"status"}},
-		{"status --relay", []string{"status", "--relay"}},
 		{"audit", []string{"audit"}},
 		{"online", []string{"online"}},
 		{"offline", []string{"offline"}},
@@ -984,7 +996,7 @@ func TestServiceCommandsRejectLevelFlags(t *testing.T) {
 				if got := runService(a, args...); got != exitUsage {
 					t.Fatalf("service %s returned %d, want %d", strings.Join(args, " "), got, exitUsage)
 				}
-				if want := usageDiagnostic("peers service "+tc.args[0], "unknown flag: "+flag); stderr.String() != want {
+				if want := usageDiagnostic("peers-broker "+tc.args[0], "unknown flag: "+flag); stderr.String() != want {
 					t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 				}
 				if stub.statusCalls != 0 || stub.auditCalls != 0 || len(stub.setOnlineCalls) != 0 {

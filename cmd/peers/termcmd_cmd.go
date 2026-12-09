@@ -27,16 +27,13 @@ func parseAuditLimit(value string) (uint64, error) {
 	return parsed, nil
 }
 
-func (a *app) serviceStatusCommand() *cobra.Command {
-	var relay, asJSON bool
+func (a *app) serviceStatusBrokerCommand() *cobra.Command {
+	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show the status of the selected Broker",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if relay {
-				return a.relayServiceStatus(asJSON)
-			}
 			if err := a.deps.runStatus(cmd.Context(), a.stdout, asJSON); err != nil {
 				// The status already names the cause and the repair, so a
 				// diagnostics-only Broker fails without repeating them.
@@ -55,7 +52,20 @@ func (a *app) serviceStatusCommand() *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().BoolVar(&relay, "relay", false, "show the relay service of the caller's level instead of the Broker")
+	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
+	return cmd
+}
+
+func (a *app) serviceStatusRelayCommand() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show the status of the relay service",
+		Args:  noPositionalArgs,
+		RunE: func(_ *cobra.Command, _ []string) error {
+			return a.relayServiceStatus(asJSON)
+		},
+	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
 	return cmd
 }

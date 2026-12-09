@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/wangzw/peers/internal/broker"
+	"github.com/wangzw/peers/internal/progname"
 )
 
 func configCalls(s *termcmdStub) int {
@@ -45,7 +46,7 @@ func TestConfigKeyCompletion(t *testing.T) {
 	}
 
 	a, _, _ := newTermcmdApp(&termcmdStub{})
-	root := a.newRootCommand()
+	root := newBrokerRoot(a)
 	getCmd, _, err := root.Find([]string{"config", "get"})
 	if err != nil {
 		t.Fatalf("find config get: %v", err)
@@ -92,7 +93,7 @@ func TestConfigKeyCompletion(t *testing.T) {
 func TestConfigCompletionEndToEnd(t *testing.T) {
 	a, stdout, _ := newTermcmdApp(&termcmdStub{})
 
-	if got := a.run(context.Background(), []string{"__complete", "config", "get", ""}); got != exitOK {
+	if got := a.runBroker(context.Background(), []string{"__complete", "config", "get", ""}); got != exitOK {
 		t.Fatalf("run(__complete config get) = %d, want %d", got, exitOK)
 	}
 	if !strings.Contains(stdout.String(), "log.level") {
@@ -100,11 +101,12 @@ func TestConfigCompletionEndToEnd(t *testing.T) {
 	}
 }
 
-// TestConfigCommandsAreWired checks that config is under the local group with
-// its three verbs and key completion on the two key-taking verbs.
+// TestConfigCommandsAreWired checks that config is under the configuration
+// group of peers-broker with its three verbs and key completion on the two
+// key-taking verbs.
 func TestConfigCommandsAreWired(t *testing.T) {
 	a, _, _ := newTermcmdApp(&termcmdStub{})
-	root := a.newRootCommand()
+	root := newBrokerRoot(a)
 
 	configCmd, _, err := root.Find([]string{"config"})
 	if err != nil {
@@ -113,8 +115,8 @@ func TestConfigCommandsAreWired(t *testing.T) {
 	if configCmd.Name() != "config" {
 		t.Fatalf("root command reached %q, want config", configCmd.CommandPath())
 	}
-	if configCmd.GroupID != groupLocal {
-		t.Errorf("config group = %q, want %q", configCmd.GroupID, groupLocal)
+	if configCmd.GroupID != groupConfig {
+		t.Errorf("config group = %q, want %q", configCmd.GroupID, groupConfig)
 	}
 	for _, name := range []string{"list", "get", "set"} {
 		if _, _, err := configCmd.Find([]string{name}); err != nil {
@@ -148,7 +150,7 @@ func TestConfigGetCallsRunner(t *testing.T) {
 			stub := &termcmdStub{}
 			a, stdout, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), tc.args); got != exitOK {
+			if got := a.runBroker(context.Background(), tc.args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
 			}
 			if len(stub.configGetCalls) != 1 {
@@ -184,7 +186,7 @@ func TestConfigJSONFlag(t *testing.T) {
 			stub := &termcmdStub{}
 			a, stdout, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), tc.args); got != exitOK {
+			if got := a.runBroker(context.Background(), tc.args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
 			}
 			if len(stub.configGetCalls) != 1 {
@@ -205,9 +207,9 @@ func TestConfigJSONFlag(t *testing.T) {
 // it and that they carry the shared help text.
 func TestConfigJSONFlagScope(t *testing.T) {
 	a, _, _ := newTermcmdApp(&termcmdStub{})
-	root := a.newRootCommand()
+	root := a.newRootCommandFor(progname.Broker)
 
-	for _, path := range [][]string{{"config", "list"}, {"config", "get"}, {"service", "status"}} {
+	for _, path := range [][]string{{"config", "list"}, {"config", "get"}, {"status"}} {
 		cmd, _, err := root.Find(path)
 		if err != nil {
 			t.Fatalf("find %v: %v", path, err)
@@ -220,7 +222,7 @@ func TestConfigJSONFlagScope(t *testing.T) {
 			t.Errorf("%v --json help = %q, want %q", path, flag.Usage, jsonFlagHelp)
 		}
 	}
-	for _, path := range [][]string{{"config", "set"}, {"service", "online"}} {
+	for _, path := range [][]string{{"config", "set"}, {"online"}} {
 		cmd, _, err := root.Find(path)
 		if err != nil {
 			t.Fatalf("find %v: %v", path, err)
@@ -237,7 +239,7 @@ func TestConfigSetCallsRunner(t *testing.T) {
 	stub := &termcmdStub{}
 	a, stdout, stderr := newTermcmdApp(stub)
 
-	if got := a.run(context.Background(), []string{"config", "set", "log.level", "debug"}); got != exitOK {
+	if got := a.runBroker(context.Background(), []string{"config", "set", "log.level", "debug"}); got != exitOK {
 		t.Fatalf("run(config set) = %d, want %d (stderr %q)", got, exitOK, stderr.String())
 	}
 	if len(stub.configSetCalls) != 1 {
@@ -292,10 +294,10 @@ func TestConfigCommandErrorsExitOne(t *testing.T) {
 			tc.prepare(stub)
 			a, stdout, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), tc.args); got != exitFailure {
+			if got := a.runBroker(context.Background(), tc.args); got != exitFailure {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitFailure)
 			}
-			if want := "peers " + tc.command + ": permission_denied: not allowed\n"; stderr.String() != want {
+			if want := "peers-broker " + tc.command + ": permission_denied: not allowed\n"; stderr.String() != want {
 				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 			}
 			if stdout.Len() != 0 {
@@ -317,42 +319,42 @@ func TestConfigUsageErrors(t *testing.T) {
 		{
 			name:       "config unknown verb",
 			args:       []string{"config", "bogus"},
-			wantStderr: usageDiagnostic("peers config", `unknown command "bogus" for "peers config"`),
+			wantStderr: usageDiagnostic("peers-broker config", `unknown command "bogus" for "peers-broker config"`),
 		},
 		{
 			name:       "config list extra argument",
 			args:       []string{"config", "list", "x"},
-			wantStderr: usageDiagnostic("peers config list", `unexpected argument "x"`),
+			wantStderr: usageDiagnostic("peers-broker config list", `unexpected argument "x"`),
 		},
 		{
 			name:       "config get unknown flag",
 			args:       []string{"config", "get", "--bogus"},
-			wantStderr: usageDiagnostic("peers config get", "unknown flag: --bogus"),
+			wantStderr: usageDiagnostic("peers-broker config get", "unknown flag: --bogus"),
 		},
 		{
 			name:       "config set has no json flag",
 			args:       []string{"config", "set", "--json"},
-			wantStderr: usageDiagnostic("peers config set", "unknown flag: --json"),
+			wantStderr: usageDiagnostic("peers-broker config set", "unknown flag: --json"),
 		},
 		{
 			name:       "config get without key",
 			args:       []string{"config", "get"},
-			wantStderr: usageDiagnostic("peers config get", "accepts 1 arg(s), received 0"),
+			wantStderr: usageDiagnostic("peers-broker config get", "accepts 1 arg(s), received 0"),
 		},
 		{
 			name:       "config get extra argument",
 			args:       []string{"config", "get", "a", "b"},
-			wantStderr: usageDiagnostic("peers config get", "accepts 1 arg(s), received 2"),
+			wantStderr: usageDiagnostic("peers-broker config get", "accepts 1 arg(s), received 2"),
 		},
 		{
 			name:       "config set missing value",
 			args:       []string{"config", "set", "key"},
-			wantStderr: usageDiagnostic("peers config set", "accepts 2 arg(s), received 1"),
+			wantStderr: usageDiagnostic("peers-broker config set", "accepts 2 arg(s), received 1"),
 		},
 		{
 			name:       "config set extra argument",
 			args:       []string{"config", "set", "k", "v", "x"},
-			wantStderr: usageDiagnostic("peers config set", "accepts 2 arg(s), received 3"),
+			wantStderr: usageDiagnostic("peers-broker config set", "accepts 2 arg(s), received 3"),
 		},
 	}
 	for _, tc := range cases {
@@ -360,7 +362,7 @@ func TestConfigUsageErrors(t *testing.T) {
 			stub := &termcmdStub{}
 			a, stdout, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), tc.args); got != exitUsage {
+			if got := a.runBroker(context.Background(), tc.args); got != exitUsage {
 				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitUsage)
 			}
 			if calls := configCalls(stub); calls != 0 {
@@ -375,7 +377,7 @@ func TestConfigUsageErrors(t *testing.T) {
 				}
 				return
 			}
-			if !strings.Contains(stderr.String(), "Usage:") || !strings.Contains(stderr.String(), "peers config") {
+			if !strings.Contains(stderr.String(), "Usage:") || !strings.Contains(stderr.String(), "peers-broker config") {
 				t.Fatalf("stderr = %q, want the config usage", stderr.String())
 			}
 		})
@@ -390,21 +392,21 @@ func TestConfigHelp(t *testing.T) {
 		args      []string
 		wantUsage string
 	}{
-		{"config -h", []string{"config", "-h"}, "peers config"},
-		{"config --help", []string{"config", "--help"}, "peers config"},
-		{"config list -h", []string{"config", "list", "-h"}, "peers config list"},
-		{"config list --help", []string{"config", "list", "--help"}, "peers config list"},
-		{"config get -h", []string{"config", "get", "-h"}, "peers config get <key>"},
-		{"config get after key", []string{"config", "get", "broker.alias", "--help"}, "peers config get <key>"},
-		{"config set --help", []string{"config", "set", "--help"}, "peers config set <key> <value>"},
-		{"config set after value", []string{"config", "set", "k", "v", "-h"}, "peers config set <key> <value>"},
+		{"config -h", []string{"config", "-h"}, "peers-broker config"},
+		{"config --help", []string{"config", "--help"}, "peers-broker config"},
+		{"config list -h", []string{"config", "list", "-h"}, "peers-broker config list"},
+		{"config list --help", []string{"config", "list", "--help"}, "peers-broker config list"},
+		{"config get -h", []string{"config", "get", "-h"}, "peers-broker config get <key>"},
+		{"config get after key", []string{"config", "get", "broker.alias", "--help"}, "peers-broker config get <key>"},
+		{"config set --help", []string{"config", "set", "--help"}, "peers-broker config set <key> <value>"},
+		{"config set after value", []string{"config", "set", "k", "v", "-h"}, "peers-broker config set <key> <value>"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			stub := &termcmdStub{}
 			a, stdout, stderr := newTermcmdApp(stub)
 
-			if got := a.run(context.Background(), tc.args); got != exitOK {
+			if got := a.runBroker(context.Background(), tc.args); got != exitOK {
 				t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
 			}
 			if calls := configCalls(stub); calls != 0 {
