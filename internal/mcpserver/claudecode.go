@@ -1,0 +1,86 @@
+package mcpserver
+
+import (
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/inbox"
+)
+
+// claudeCodeSpec is the agent type that serves a Claude Code session.
+var claudeCodeSpec = agentTypeSpec{
+	name:         AgentTypeClaudeCode,
+	timing:       registerAtStart,
+	instructions: instructionsFor,
+	start:        startClaudeCode,
+	newWriter:    claudeCodeWriter,
+}
+
+// identityStatus returns the status id carries, or the unspecified value when
+// it reports none.
+func identityStatus(id identity) localpb.AgentStatus {
+	if id.status == nil {
+		return localpb.AgentStatus_AGENT_STATUS_UNSPECIFIED
+	}
+	return *id.status
+}
+
+// startClaudeCode reads the Claude Code environment and watches the session's
+// own registry record. It returns nil when the environment names no inbox
+// socket, so the adapter registers nothing for its life.
+func startClaudeCode(env typeEnv, log *slog.Logger, report func(identityEvent)) identitySource {
+	socketPath := env.getenv("CLAUDE_CODE_MESSAGING_SOCKET")
+	configDir := env.getenv("CLAUDE_CONFIG_DIR")
+	// Read the child token before scrubbing it from the process environment.
+	// env.getenv keeps the value, so the writer still receives it.
+	_ = env.getenv("CLAUDE_CODE_MESSAGING_TOKEN")
+	_ = os.Unsetenv("CLAUDE_CODE_MESSAGING_TOKEN")
+	if socketPath == "" {
+		return nil
+	}
+	cleaned := filepath.Clean(socketPath)
+	return watchSession(configDir, socketPath, log, func(ev sessionEvent) {
+		report(claudeCodeIdentityEvent(cleaned, ev))
+	})
+}
+
+// claudeCodeIdentityEvent translates one session record event into the identity
+// event the controller handles.
+func claudeCodeIdentityEvent(cleanedSocketPath string, ev sessionEvent) identityEvent {
+	switch ev.Kind {
+	case sessionEnded:
+		return identityEvent{kind: identityEnded, phase: PhaseSessionEnded}
+	case sessionFound, sessionChanged:
+		if ev.Record.NameErr != nil {
+			return identityEvent{
+				kind:   identityUnusable,
+				phase:  PhaseNameUnusable,
+				detail: ev.Record.NameErr.Rule,
+			}
+		}
+		status := ev.Record.Status
+		kind := identityChanged
+		if ev.Kind == sessionFound {
+			kind = identityFound
+		}
+		return identityEvent{
+			kind: kind,
+			id: identity{
+				name:            ev.Record.Name,
+				stableID:        cleanedSocketPath,
+				inboxSocketPath: cleanedSocketPath,
+				status:          &status,
+			},
+		}
+	}
+	return identityEvent{}
+}
+
+// claudeCodeWriter returns the writer that delivers into the session's inbox
+// socket, carrying the child token. The socket path is the raw environment
+// value, not the cleaned path the registration statement carries.
+func claudeCodeWriter(env typeEnv, id identity, log *slog.Logger) deliveryWriter {
+	return newSessionWriter(env.getenv("CLAUDE_CODE_MESSAGING_SOCKET"), env.getenv("CLAUDE_CODE_MESSAGING_TOKEN"), inbox.Deliver, log)
+}

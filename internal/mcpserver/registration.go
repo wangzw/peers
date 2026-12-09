@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
-	"path/filepath"
 	"sync"
 	"time"
 
@@ -35,19 +34,19 @@ const (
 // is made before the next event is handled, because the watch serializes
 // onEvent.
 type registrationController struct {
-	log        *slog.Logger
-	client     *adapter.Client
-	st         *statusStore
-	topics     *sessionTopicList
-	onDemand   *onDemandConn
-	writer     *sessionWriter
-	socketPath string
+	log      *slog.Logger
+	client   *adapter.Client
+	st       *statusStore
+	topics   *sessionTopicList
+	onDemand *onDemandConn
+	spec     agentTypeSpec
+	env      typeEnv
 	// wait pauses between retries of a default topic refused for quota; nil
 	// sleeps on a real timer.
 	wait func(ctx context.Context, d time.Duration) error
 
 	mu              sync.Mutex
-	watch           *sessionWatch
+	source          identitySource
 	reg             *adapter.Registration
 	opening         bool
 	regName         string
@@ -84,29 +83,36 @@ type registrationController struct {
 	beforePendingForget func()
 }
 
-// start begins watching the session record; the initial lookup runs before it
-// returns and may open the registration.
-func (c *registrationController) start(configDir, socketPath string) {
+// begin prepares the controller to start an identity source: it creates the
+// context that owns the Broker calls the source may start.
+func (c *registrationController) begin() {
 	c.mu.Lock()
 	c.stopCtx, c.stopCancel = context.WithCancel(context.Background())
 	c.mu.Unlock()
-	c.watch = watchSession(configDir, socketPath, c.log, c.onSessionEvent)
 }
 
-// stop ends the watch, closes the registration and shuts the on-demand
-// connection, so no Broker call outlives Run.
+// setSource records the identity source the controller stops and rereads.
+func (c *registrationController) setSource(source identitySource) {
+	c.mu.Lock()
+	c.source = source
+	c.mu.Unlock()
+}
+
+// stop ends the identity source, closes the registration and shuts the
+// on-demand connection, so no Broker call outlives Run.
 func (c *registrationController) stop() {
 	c.mu.Lock()
 	c.stopped = true
 	cancel := c.stopCancel
 	c.stopCancel = nil
-	watch := c.watch
+	source := c.source
+	c.source = nil
 	c.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	if watch != nil {
-		watch.Stop()
+	if source != nil {
+		source.Stop()
 	}
 
 	c.mu.Lock()
@@ -120,27 +126,33 @@ func (c *registrationController) stop() {
 	c.pendingWG.Wait()
 }
 
-func (c *registrationController) onSessionEvent(ev sessionEvent) {
-	switch ev.Kind {
-	case sessionEnded:
-		c.endSession()
+// onIdentityEvent brings the registration in line with the identity source's
+// events.
+func (c *registrationController) onIdentityEvent(ev identityEvent) {
+	switch ev.kind {
+	case identityEnded:
+		c.endSession(ev.phase)
+	case identityUnusable:
+		c.mu.Lock()
+		ended := c.ended || c.stopped
+		c.mu.Unlock()
+		if ended {
+			return
+		}
+		c.setUnusable(ev.phase, ev.detail)
 	default:
-		c.handleRecord(ev.Record)
+		c.handleIdentity(ev.id)
 	}
 }
 
-// handleRecord brings the registration in line with a usable record: it opens
-// the first registration, then reports a rename or a status change. A record
-// whose name is unusable ends the registration and enters "name not usable".
-func (c *registrationController) handleRecord(rec sessionRecord) {
+// handleIdentity brings the registration in line with a usable identity: it
+// opens the first registration, then reports a rename or a status change. A
+// name the runtime refuses ends the registration and enters "name not usable".
+func (c *registrationController) handleIdentity(id identity) {
 	c.mu.Lock()
 	ended := c.ended || c.stopped
 	c.mu.Unlock()
 	if ended {
-		return
-	}
-	if rec.NameErr != nil {
-		c.setUnusable(rec.NameErr)
 		return
 	}
 
@@ -150,56 +162,57 @@ func (c *registrationController) handleRecord(rec sessionRecord) {
 	regStatus := c.regStatus
 	c.mu.Unlock()
 	if reg == nil {
-		c.openRegistration(rec)
+		c.openRegistration(id)
 		return
 	}
 
-	if rec.Name != regName {
-		if err := reg.ReportName(rec.Name); err != nil {
+	if id.name != regName {
+		if err := reg.ReportName(id.name); err != nil {
 			var nameErr *envelope.NameError
 			if errors.As(err, &nameErr) {
-				c.setUnusable(nameErr)
+				c.setUnusable(PhaseNameUnusable, nameErr.Rule)
 				return
 			}
 		}
 		c.mu.Lock()
-		c.regName = rec.Name
+		c.regName = id.name
 		c.mu.Unlock()
 	}
-	if rec.Status != regStatus {
-		_ = reg.ReportStatus(rec.Status)
+	if status := identityStatus(id); status != regStatus {
+		_ = reg.ReportStatus(status)
 		c.mu.Lock()
-		c.regStatus = rec.Status
+		c.regStatus = status
 		c.mu.Unlock()
 	}
 }
 
-// openRegistration states the session's identity through the runtime with the
-// name, the cleaned socket path as both the stable identifier string and the
-// inbox socket path, and the mapped status.
-func (c *registrationController) openRegistration(rec sessionRecord) {
+// openRegistration states the identity through the runtime and attaches the
+// writer its agent type builds for it.
+func (c *registrationController) openRegistration(id identity) {
 	c.mu.Lock()
 	if c.ended || c.stopped || c.reg != nil {
 		c.mu.Unlock()
 		return
 	}
 	c.opening = true
-	c.regName = rec.Name
-	c.regStatus = rec.Status
+	c.regName = id.name
+	c.regStatus = identityStatus(id)
 	topics := append([]adapter.Topic(nil), c.membership...)
 	c.mu.Unlock()
 
 	c.st.Update(func(st *Status) { *st = Status{Phase: PhaseStarting} })
 
-	cleaned := filepath.Clean(c.socketPath)
-	status := rec.Status
-	statement := adapter.Statement{
-		Name:            rec.Name,
-		StableID:        cleaned,
-		InboxSocketPath: cleaned,
-		Status:          &status,
+	var writer deliveryWriter
+	if c.spec.newWriter != nil {
+		writer = c.spec.newWriter(c.env, id, c.log)
 	}
-	h := &registrationHandler{writer: c.writer, ctrl: c}
+	statement := adapter.Statement{
+		Name:            id.name,
+		StableID:        id.stableID,
+		InboxSocketPath: id.inboxSocketPath,
+		Status:          id.status,
+	}
+	h := &registrationHandler{writer: writer, ctrl: c}
 	reg := c.client.Open(statement, h, adapter.Options{
 		Topics:       topics,
 		OnComplete:   c.onComplete,
@@ -231,14 +244,16 @@ func (c *registrationController) openRegistration(rec sessionRecord) {
 	}
 }
 
-func (c *registrationController) setUnusable(nameErr *envelope.NameError) {
+// setUnusable closes the registration and enters phase with detail.
+func (c *registrationController) setUnusable(phase Phase, detail string) {
 	c.closeRegistration()
 	c.st.Update(func(st *Status) {
-		*st = Status{Phase: PhaseNameUnusable, Detail: nameErr.Rule}
+		*st = Status{Phase: phase, Detail: detail}
 	})
 }
 
-func (c *registrationController) endSession() {
+// endSession closes the registration and enters the given end phase.
+func (c *registrationController) endSession(phase Phase) {
 	c.mu.Lock()
 	if c.ended {
 		c.mu.Unlock()
@@ -248,7 +263,7 @@ func (c *registrationController) endSession() {
 	c.mu.Unlock()
 	c.closeRegistration()
 	c.st.Update(func(st *Status) {
-		*st = Status{Phase: PhaseSessionEnded}
+		*st = Status{Phase: phase}
 	})
 }
 
@@ -618,8 +633,11 @@ func (c *registrationController) waitFor(ctx context.Context, d time.Duration) e
 }
 
 func (c *registrationController) Refresh() {
-	if c.watch != nil {
-		c.watch.Refresh()
+	c.mu.Lock()
+	source := c.source
+	c.mu.Unlock()
+	if source != nil {
+		source.Refresh()
 	}
 }
 
@@ -675,7 +693,7 @@ func (c *registrationController) Leave(ctx context.Context, name string) ([]stri
 // registrationHandler is one registration's handler: the writer answers
 // deliveries and the controller records state.
 type registrationHandler struct {
-	writer *sessionWriter
+	writer deliveryWriter
 	ctrl   *registrationController
 
 	mu        sync.Mutex
@@ -687,7 +705,7 @@ type registrationHandler struct {
 var _ adapter.Handler = (*registrationHandler)(nil)
 
 func (h *registrationHandler) Deliver(ctx context.Context, d adapter.Delivery) adapter.Outcome {
-	return h.writer.write(ctx, d)
+	return h.writer.Write(ctx, d)
 }
 
 func (h *registrationHandler) State(s adapter.State) {

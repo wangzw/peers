@@ -1013,8 +1013,7 @@ func TestRegistrationOnCompleteBeforeHandle(t *testing.T) {
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
 		}},
-		onDemand:   &onDemandConn{connector: connector},
-		socketPath: sock,
+		onDemand: &onDemandConn{connector: connector},
 	}
 	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
 	t.Cleanup(ctrl.stop)
@@ -1026,7 +1025,13 @@ func TestRegistrationOnCompleteBeforeHandle(t *testing.T) {
 	ctrl.mu.Unlock()
 	ctrl.onComplete(context.Background(), &adapter.Registration{}, true, true)
 
-	ctrl.openRegistration(sessionRecord{Name: "API Worker", Status: localpb.AgentStatus_AGENT_STATUS_IDLE})
+	status := localpb.AgentStatus_AGENT_STATUS_IDLE
+	ctrl.openRegistration(identity{
+		name:            "API Worker",
+		stableID:        filepath.Clean(sock),
+		inboxSocketPath: filepath.Clean(sock),
+		status:          &status,
+	})
 	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
 		t.Fatalf("Complete: %v", err)
@@ -1057,8 +1062,7 @@ func TestRegistrationPendingJoinSurvivesAttachAttempt(t *testing.T) {
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
 		}},
-		onDemand:   &onDemandConn{connector: connector},
-		socketPath: sock,
+		onDemand: &onDemandConn{connector: connector},
 	}
 	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
 	t.Cleanup(ctrl.stop)
@@ -1081,7 +1085,13 @@ func TestRegistrationPendingJoinSurvivesAttachAttempt(t *testing.T) {
 	}
 	t.Cleanup(func() { releaseOnce.Do(func() { close(release) }) })
 
-	ctrl.openRegistration(sessionRecord{Name: "API Worker", Status: localpb.AgentStatus_AGENT_STATUS_IDLE})
+	status := localpb.AgentStatus_AGENT_STATUS_IDLE
+	ctrl.openRegistration(identity{
+		name:            "API Worker",
+		stableID:        filepath.Clean(sock),
+		inboxSocketPath: filepath.Clean(sock),
+		status:          &status,
+	})
 	select {
 	case <-entered:
 	case <-time.After(eventTimeout):
@@ -1137,8 +1147,7 @@ func TestRegistrationPendingJoinIsNotRepeatedAfterLeave(t *testing.T) {
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
 		}},
-		onDemand:   &onDemandConn{connector: connector},
-		socketPath: sock,
+		onDemand: &onDemandConn{connector: connector},
 		wait: func(ctx context.Context, _ time.Duration) error {
 			parkOnce.Do(func() { close(parked) })
 			select {
@@ -1249,8 +1258,7 @@ func TestRegistrationPendingJoinAfterLeaveInWindow(t *testing.T) {
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
 		}},
-		onDemand:   &onDemandConn{connector: connector},
-		socketPath: sock,
+		onDemand: &onDemandConn{connector: connector},
 	}
 	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
 	t.Cleanup(ctrl.stop)
@@ -1369,8 +1377,7 @@ func TestRegistrationPendingJoinAfterLeftBeforeForget(t *testing.T) {
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
 		}},
-		onDemand:   &onDemandConn{connector: connector},
-		socketPath: sock,
+		onDemand: &onDemandConn{connector: connector},
 	}
 	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
 	t.Cleanup(ctrl.stop)
@@ -1515,8 +1522,7 @@ func TestRegistrationFailedLeaveDropsPending(t *testing.T) {
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
 		}},
-		onDemand:   &onDemandConn{connector: connector},
-		socketPath: sock,
+		onDemand: &onDemandConn{connector: connector},
 	}
 	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
 	t.Cleanup(ctrl.stop)
@@ -1595,8 +1601,7 @@ func TestRegistrationDefaultLookupDoesNotRejoinUserLeftTopic(t *testing.T) {
 			<-lookupRelease
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
 		}},
-		onDemand:   &onDemandConn{connector: connector},
-		socketPath: sock,
+		onDemand: &onDemandConn{connector: connector},
 	}
 	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
 	t.Cleanup(ctrl.stop)
@@ -1698,8 +1703,7 @@ func TestRegistrationPendingDefaultJoinKeepsUserDeclaration(t *testing.T) {
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
 		}},
-		onDemand:   &onDemandConn{connector: connector},
-		socketPath: sock,
+		onDemand: &onDemandConn{connector: connector},
 	}
 	ctrl.beforePendingJoin = func() {
 		enterOnce.Do(func() { close(entered) })
@@ -1815,8 +1819,7 @@ func TestRegistrationLateDefaultDoesNotRejoinUserLeftTopic(t *testing.T) {
 			}
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
 		}},
-		onDemand:   &onDemandConn{connector: connector},
-		socketPath: sock,
+		onDemand: &onDemandConn{connector: connector},
 	}
 	ctrl.stopCtx, ctrl.stopCancel = context.WithCancel(context.Background())
 	t.Cleanup(ctrl.stop)
@@ -2355,5 +2358,19 @@ func TestPublishUnavailableEmbeddedFailed(t *testing.T) {
 	st := ctrl.st.Get()
 	if st.Phase != PhaseEmbeddedFailed || st.Detail != detail || st.Remedy != "" {
 		t.Fatalf("status = %+v, want the embedded failure with its detail and no remedy", st)
+	}
+}
+
+// TestRegistrationUnusableAfterEndKeepsPhase checks that an unusable identity
+// event after the session ended changes nothing.
+func TestRegistrationUnusableAfterEndKeepsPhase(t *testing.T) {
+	ctrl := &registrationController{
+		log: runTestLogger(),
+		st:  &statusStore{},
+	}
+	ctrl.endSession(PhaseSessionEnded)
+	ctrl.onIdentityEvent(identityEvent{kind: identityUnusable, phase: PhaseNameUnusable, detail: `contains "@"`})
+	if got := ctrl.st.Get().Phase; got != PhaseSessionEnded {
+		t.Fatalf("phase = %v, want %v", got, PhaseSessionEnded)
 	}
 }

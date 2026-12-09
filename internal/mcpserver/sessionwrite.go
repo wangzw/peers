@@ -26,6 +26,11 @@ func newSessionWriter(socketPath, token string, deliver deliverFunc, log *slog.L
 	return &sessionWriter{socketPath: socketPath, token: token, deliver: deliver, log: log}
 }
 
+// Write answers one delivery; it satisfies deliveryWriter.
+func (w *sessionWriter) Write(ctx context.Context, d adapter.Delivery) adapter.Outcome {
+	return w.write(ctx, d)
+}
+
 func (w *sessionWriter) write(ctx context.Context, d adapter.Delivery) adapter.Outcome {
 	if ctx.Err() != nil {
 		return adapter.NotAccepted

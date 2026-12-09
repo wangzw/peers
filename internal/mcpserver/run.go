@@ -5,12 +5,12 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/inbox"
 	"github.com/wangzw/peers/internal/localclient"
 )
 
@@ -67,18 +67,18 @@ func Run(ctx context.Context, opts Options) error {
 		getwd = os.Getwd
 	}
 
-	// The environment is read once, and the child token is removed before
-	// anything starts a child process; its value lives only in the writer.
-	socketPath := getenv("CLAUDE_CODE_MESSAGING_SOCKET")
-	configDir := getenv("CLAUDE_CONFIG_DIR")
-	token := getenv("CLAUDE_CODE_MESSAGING_TOKEN")
-	_ = os.Unsetenv("CLAUDE_CODE_MESSAGING_TOKEN")
+	spec := claudeCodeSpec
 
 	dir, err := getwd()
 	haveDir := err == nil
 	if err != nil {
 		log.Error("cannot determine the working directory; no default topic will be joined", "error", err)
 	}
+	workDir := ""
+	if haveDir {
+		workDir = dir
+	}
+	env := typeEnv{getenv: envOnce(getenv), workDir: workDir}
 
 	defaultTopics := opts.defaultTopics
 	if defaultTopics == nil {
@@ -106,13 +106,14 @@ func Run(ctx context.Context, opts Options) error {
 		EmbeddedDial:    opts.EmbeddedDial,
 	})
 	ctrl := &registrationController{
-		log:        log,
-		client:     adapter.NewClient(connector, log),
-		st:         st,
-		topics:     sessionTopics,
-		onDemand:   &onDemandConn{connector: connector},
-		socketPath: socketPath,
-		wait:       opts.topicWait,
+		log:      log,
+		client:   adapter.NewClient(connector, log),
+		st:       st,
+		topics:   sessionTopics,
+		onDemand: &onDemandConn{connector: connector},
+		wait:     opts.topicWait,
+		spec:     spec,
+		env:      env,
 	}
 
 	h := &handlers{
@@ -140,12 +141,14 @@ func Run(ctx context.Context, opts Options) error {
 		fallbackCurrent: version,
 	}).middleware)
 
-	if socketPath == "" {
-		st.Update(func(s *Status) { *s = Status{Phase: PhaseNoSocket} })
-	} else {
-		ctrl.writer = newSessionWriter(socketPath, token, inbox.Deliver, log)
+	if spec.timing == registerAtStart && spec.start != nil {
+		ctrl.begin()
 		st.Update(func(s *Status) { *s = Status{Phase: PhaseNoRecord} })
-		ctrl.start(configDir, socketPath)
+		if source := spec.start(env, log, ctrl.onIdentityEvent); source == nil {
+			st.Update(func(s *Status) { *s = Status{Phase: PhaseNoSocket} })
+		} else {
+			ctrl.setSource(source)
+		}
 	}
 
 	transport := opts.Transport
@@ -166,4 +169,24 @@ func Run(ctx context.Context, opts Options) error {
 	// Broker call outlives the process.
 	ctrl.stop()
 	return nil
+}
+
+// envOnce wraps an environment reader so each name is read once and later reads
+// return the first value. An agent type reads the environment before scrubbing a
+// child token from the process, and its writer needs the captured value later.
+func envOnce(getenv func(string) string) func(string) string {
+	var (
+		mu     sync.Mutex
+		values = make(map[string]string)
+	)
+	return func(name string) string {
+		mu.Lock()
+		defer mu.Unlock()
+		if v, ok := values[name]; ok {
+			return v
+		}
+		v := getenv(name)
+		values[name] = v
+		return v
+	}
 }
