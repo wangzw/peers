@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -21,7 +22,7 @@ import (
 var sdCellSeparator = regexp.MustCompile(`\s{2,}`)
 
 // TestStatusAndBrokerListDivision checks the division between the two terminal
-// commands on local hosts: `peers service status` describes this Broker and
+// commands on local hosts: `peers-broker status` describes this Broker and
 // `peers broker list` describes the others.
 func TestStatusAndBrokerListDivision(t *testing.T) {
 	t.Parallel()
@@ -76,10 +77,10 @@ func TestStatusAndBrokerListDivision(t *testing.T) {
 		status := sdStatus(t, b)
 		for _, broker := range []*localpb.BrokerInfo{connected, down, card} {
 			if alias := broker.GetAlias(); strings.Contains(status, alias) {
-				t.Errorf("peers service status names another Broker's alias %q:\n%s", alias, status)
+				t.Errorf("peers-broker status names another Broker's alias %q:\n%s", alias, status)
 			}
 			if fp := hex.EncodeToString(broker.GetFingerprint()); strings.Contains(status, fp) {
-				t.Errorf("peers service status names another Broker's fingerprint %q:\n%s", fp, status)
+				t.Errorf("peers-broker status names another Broker's fingerprint %q:\n%s", fp, status)
 			}
 		}
 
@@ -246,12 +247,18 @@ func sdRun(t *testing.T, d *discNode, args ...string) harness.ExecResult {
 	return d.Exec(t, append([]string{sdBinary(t)}, args...), nil)
 }
 
-// sdStatus runs peers service status and returns its standard output.
+// sdRunProgram runs one command under program on d.
+func sdRunProgram(t *testing.T, d *discNode, program string, args ...string) harness.ExecResult {
+	t.Helper()
+	return d.ExecProgram(t, append([]string{sdBinary(t)}, args...), program, nil)
+}
+
+// sdStatus runs peers-broker status and returns its standard output.
 func sdStatus(t *testing.T, d *discNode) string {
 	t.Helper()
-	res := sdRun(t, d, "service", "status")
+	res := sdRunProgram(t, d, progname.Broker, "status")
 	if res.ExitCode != 0 {
-		t.Fatalf("%s: peers service status exited %d\nstdout: %s\nstderr: %s", d.name, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("%s: peers-broker status exited %d\nstdout: %s\nstderr: %s", d.name, res.ExitCode, res.Stdout, res.Stderr)
 	}
 	return res.Stdout
 }
@@ -298,7 +305,7 @@ func sdStatusValue(t *testing.T, status, label string) string {
 			return strings.TrimPrefix(line, label)
 		}
 	}
-	t.Fatalf("peers service status has no %q line:\n%s", label, status)
+	t.Fatalf("peers-broker status has no %q line:\n%s", label, status)
 	return ""
 }
 

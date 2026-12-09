@@ -187,7 +187,7 @@ func rwcWaitRegistrationDetail(t *testing.T, session *harness.Session, host *har
 		t.Fatalf("%v", err)
 	}
 	if got := relays[name].Detail; !strings.Contains(got, "; next attempt at ") {
-		t.Fatalf("peers service status detail is %q, want it to state the next attempt", got)
+		t.Fatalf("peers-broker status detail is %q, want it to state the next attempt", got)
 	}
 	return detail
 }

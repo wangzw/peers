@@ -13,13 +13,14 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
 // TestRelayThroughHTTPProxy covers reaching a relay through an HTTP CONNECT
 // proxy named by HTTPS_PROXY: registration, a relayed link and messages through
-// the proxy, the proxy named in peers service status, a NO_PROXY bypass, a proxy
+// the proxy, the proxy named in peers-broker status, a NO_PROXY bypass, a proxy
 // that requires authentication, a pairing failure whose reason carries the
 // proxy sentence, and the relay's certificate check inside the tunnel.
 func TestRelayThroughHTTPProxy(t *testing.T) {
@@ -52,11 +53,11 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 		rstStartBroker(t, hostB, rstEntryConfig(relay.Entry(relayProxyName, keyB, false)), rstEntryRelays(relay.Entry(relayProxyName, keyB, false)))
 		rsWaitRegistered(t, relay, 1)
 
-		// peers service status names the proxy the relay is reached through.
+		// peers-broker status names the proxy the relay is reached through.
 		harness.Eventually(t, harness.EventTimeout, "the status names the proxy", func() (bool, string) {
 			out, ok := relayProxyStatusOutput(t, hostA)
 			if !ok {
-				return false, "peers service status failed"
+				return false, "peers-broker status failed"
 			}
 			want := "relay " + relayProxyName + ": reached through proxy " + proxy.Addr()
 			return strings.Contains(out, want), out
@@ -229,12 +230,12 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 		harness.Eventually(t, harness.EventTimeout, "the relay shows the 407 detail", func() (bool, string) {
 			out, ok := relayProxyStatusOutput(t, hostA)
 			if !ok {
-				return false, "peers service status failed"
+				return false, "peers-broker status failed"
 			}
 			return strings.Contains(out, "requires authentication"), out
 		})
 		if out, _ := relayProxyStatusOutput(t, hostA); strings.Contains(out, wrong) || strings.Contains(out, password) {
-			t.Fatal("peers service status contains the proxy password")
+			t.Fatal("peers-broker status contains the proxy password")
 		}
 		// The --json document gives the relay's proxy member as the proxy's
 		// host:port, never the credentials.
@@ -405,7 +406,7 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 		harness.Eventually(t, harness.EventTimeout, "the relay shows the certificate detail", func() (bool, string) {
 			out, ok := relayProxyStatusOutput(t, hostA)
 			if !ok {
-				return false, "peers service status failed"
+				return false, "peers-broker status failed"
 			}
 			return strings.Contains(out, "certificate could not be verified"), out
 		})
@@ -486,11 +487,11 @@ func relayProxyItem(items []map[string]json.RawMessage, name string) map[string]
 	return nil
 }
 
-// relayProxyStatusOutput runs peers service status on host and returns its
+// relayProxyStatusOutput runs peers-broker status on host and returns its
 // standard output; ok is false when the command failed.
 func relayProxyStatusOutput(t *testing.T, host *harness.Node) (string, bool) {
 	t.Helper()
-	res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "status"}, nil)
+	res := host.ExecProgram(t, []string{"/usr/local/bin/peers", "status"}, progname.Broker, nil)
 	if res.ExitCode != 0 {
 		return res.Stdout + res.Stderr, false
 	}

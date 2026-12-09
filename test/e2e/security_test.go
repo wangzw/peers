@@ -19,6 +19,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -337,9 +338,9 @@ func TestPrivateTopicNamesStayHome(t *testing.T) {
 			t.Fatalf("hostB's Broker log does not record its own session %q; the absence checks are blind", observerName)
 		}
 
-		status := bNode.Exec(t, []string{"/usr/local/bin/peers", "service", "status"}, nil)
+		status := bNode.ExecProgram(t, []string{"/usr/local/bin/peers", "status"}, progname.Broker, nil)
 		if status.ExitCode != 0 {
-			t.Fatalf("peers service status on hostB exited %d: %s", status.ExitCode, status.Stderr)
+			t.Fatalf("peers-broker status on hostB exited %d: %s", status.ExitCode, status.Stderr)
 		}
 		secAssertAbsent(t, "hostB status output", status.Stdout+status.Stderr, secretTopic, workerName)
 		secAssertAbsent(t, "hostB Broker log", string(brokerLog), secretTopic, workerName)

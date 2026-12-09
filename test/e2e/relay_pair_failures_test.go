@@ -182,8 +182,8 @@ func TestRelayPairingFailureReasons(t *testing.T) {
 		key := rpfCreateKey(t, opA)
 		address := rpfAddressAt(t, key, relay1.Address())
 		got := rpfCheck(t, "no API key for the relay", hostD, opD, address, key.Key,
-			"relay_failed", "add one with peers config relay add",
-			"no API key for the relay named in the address", "add one with peers config relay add")
+			"relay_failed", "add one with peers relay add",
+			"no API key for the relay named in the address", "add one with peers relay add")
 		cases = append(cases, got)
 		aFingerprint, dFingerprint := rpfIdentityFingerprint(t, hostA), rpfIdentityFingerprint(t, hostD)
 		if rpfLists(t, hostA, dFingerprint) {
@@ -339,11 +339,11 @@ func rpfWaitProbe(t *testing.T, faulty *harness.FaultyRelay, apiKey string) {
 	})
 }
 
-// rpfWaitRelayState waits until peers service status shows the relay entry name
+// rpfWaitRelayState waits until peers-broker status shows the relay entry name
 // at state with a detail containing detail.
 func rpfWaitRelayState(t *testing.T, host *harness.Node, name, state, detail string) {
 	t.Helper()
-	harness.Eventually(t, harness.EventTimeout, "peers service status shows relay "+name+" as "+state, func() (bool, string) {
+	harness.Eventually(t, harness.EventTimeout, "peers-broker status shows relay "+name+" as "+state, func() (bool, string) {
 		relays, err := rsStatusRelays(t, host)
 		if err != nil {
 			return false, err.Error()

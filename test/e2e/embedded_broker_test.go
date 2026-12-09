@@ -19,6 +19,7 @@ import (
 
 	peerconfig "github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -475,16 +476,16 @@ func TestEmbeddedBroker(t *testing.T) {
 			t.Fatalf("the embedded session's self address carries the user Broker's fingerprint %q: it registered with the user Broker", got)
 		}
 
-		res := host.Exec(t, []string{ebMCPBinary, "service", "status"}, nil)
+		res := host.ExecProgram(t, []string{ebMCPBinary, "status"}, progname.Broker, nil)
 		if res.ExitCode != 0 {
-			t.Fatalf("peers service status: exit %d: %s", res.ExitCode, res.Stderr)
+			t.Fatalf("peers-broker status: exit %d: %s", res.ExitCode, res.Stderr)
 		}
 		if !strings.Contains(res.Stdout, "ub@") {
-			t.Fatalf("peers service status does not list the user Broker's agent:\n%s", res.Stdout)
+			t.Fatalf("peers-broker status does not list the user Broker's agent:\n%s", res.Stdout)
 		}
 		for _, agent := range []string{"emb@", "emb-late@"} {
 			if strings.Contains(res.Stdout, agent) {
-				t.Fatalf("peers service status lists the embedded session's agent %q:\n%s", agent, res.Stdout)
+				t.Fatalf("peers-broker status lists the embedded session's agent %q:\n%s", agent, res.Stdout)
 			}
 		}
 	})
@@ -519,11 +520,15 @@ func TestEmbeddedBroker(t *testing.T) {
 		})
 
 		// Commands that talk to the user Broker never name the embedded Broker.
-		for _, argv := range [][]string{
-			{ebMCPBinary, "broker", "list"},
-			{ebMCPBinary, "service", "status"},
+		for _, command := range []struct {
+			program string
+			args    []string
+		}{
+			{progname.Client, []string{"broker", "list"}},
+			{progname.Broker, []string{"status"}},
 		} {
-			res := host.Exec(t, argv, nil)
+			argv := append([]string{ebMCPBinary}, command.args...)
+			res := host.ExecProgram(t, argv, command.program, nil)
 			if res.ExitCode != 0 {
 				t.Fatalf("%v: exit %d: %s", argv, res.ExitCode, res.Stderr)
 			}

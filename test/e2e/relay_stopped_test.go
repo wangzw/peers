@@ -283,7 +283,7 @@ const rstSlowReconnect = `link:
 
 // TestRelayDialDetails checks REQ-broker-discovery-023 and -025: on a relay
 // whose registration is off, the detail carries the latest dial failure in
-// list_brokers and in the Relays table of peers service status, and changing
+// list_brokers and in the Relays table of peers-broker status, and changing
 // the relay's entry clears it while the relay stays unreachable or its key
 // stays invalid.
 func TestRelayDialDetails(t *testing.T) {
@@ -530,11 +530,11 @@ func rstDialCounter(t *testing.T, c *harness.Cluster, nodeName, relayAddr string
 	return c.DialCounter(t, nodeName, relayAddr)
 }
 
-// rstWaitStatusDetailEmpty waits until the Relays table of peers service status
+// rstWaitStatusDetailEmpty waits until the Relays table of peers-broker status
 // shows the named relay with an empty detail. An empty cell is rendered as "-".
 func rstWaitStatusDetailEmpty(t *testing.T, host *harness.Node, name string) {
 	t.Helper()
-	harness.Eventually(t, harness.EventTimeout, "peers service status shows relay "+name+" with no detail", func() (bool, string) {
+	harness.Eventually(t, harness.EventTimeout, "peers-broker status shows relay "+name+" with no detail", func() (bool, string) {
 		relays, err := rsStatusRelays(t, host)
 		if err != nil {
 			return false, err.Error()
@@ -593,6 +593,6 @@ func rstRelayCommand(t *testing.T, relay *harness.RelayNode, args ...string) {
 	t.Helper()
 	res := relay.Command(t, args...)
 	if res.ExitCode != 0 {
-		t.Fatalf("peers relay %v exited %d: %s%s", args, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay %v exited %d: %s%s", args, res.ExitCode, res.Stdout, res.Stderr)
 	}
 }

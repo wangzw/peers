@@ -32,7 +32,7 @@ const (
 )
 
 // TestRelayEntryCommandOutcomes checks the acceptance of REQ-broker-config-134:
-// peers config relay add exits 1 and reports registration failed over an entry
+// peers relay add exits 1 and reports registration failed over an entry
 // address that spells the relay otherwise than its canonical address, naming
 // both addresses; it exits 1 over a key the relay rejects, reporting
 // registration failed and the cause; and with --register=false it adds the
@@ -60,10 +60,10 @@ func TestRelayEntryCommandOutcomes(t *testing.T) {
 	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers))
 
 	t.Run("address spelled otherwise than canonical", func(t *testing.T) {
-		res := hostA.Exec(t, []string{"/usr/local/bin/peers", "config", "relay", "add", reoSpelledName,
+		res := hostA.Exec(t, []string{"/usr/local/bin/peers", "relay", "add", reoSpelledName,
 			"--address", entryAddress, "--key-file", goodKeyFile}, nil)
 		if res.ExitCode != 1 {
-			t.Fatalf("peers config relay add exited %d, want 1: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers relay add exited %d, want 1: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		combined := res.Stdout + res.Stderr
 		for _, phrase := range []string{reoSpelledName, entryAddress, reoCanonical, reoRegistration} {
@@ -74,10 +74,10 @@ func TestRelayEntryCommandOutcomes(t *testing.T) {
 	})
 
 	t.Run("key the relay rejects", func(t *testing.T) {
-		res := hostA.Exec(t, []string{"/usr/local/bin/peers", "config", "relay", "add", reoUnknownName,
+		res := hostA.Exec(t, []string{"/usr/local/bin/peers", "relay", "add", reoUnknownName,
 			"--address", reoCanonical, "--key-file", unknownKeyFile}, nil)
 		if res.ExitCode != 1 {
-			t.Fatalf("peers config relay add exited %d, want 1: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers relay add exited %d, want 1: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		combined := res.Stdout + res.Stderr
 		for _, phrase := range []string{reoRegistration, reoUnknownCause} {
@@ -90,13 +90,13 @@ func TestRelayEntryCommandOutcomes(t *testing.T) {
 	t.Run("registration off", func(t *testing.T) {
 		// The rejected-key subtest left an entry at this address, and one address
 		// holds one entry, so remove it first.
-		if res := hostA.Exec(t, []string{"/usr/local/bin/peers", "config", "relay", "remove", reoUnknownName}, nil); res.ExitCode != 0 {
-			t.Fatalf("peers config relay remove %s exited %d: %s%s", reoUnknownName, res.ExitCode, res.Stdout, res.Stderr)
+		if res := hostA.Exec(t, []string{"/usr/local/bin/peers", "relay", "remove", reoUnknownName}, nil); res.ExitCode != 0 {
+			t.Fatalf("peers relay remove %s exited %d: %s%s", reoUnknownName, res.ExitCode, res.Stdout, res.Stderr)
 		}
-		res := hostA.Exec(t, []string{"/usr/local/bin/peers", "config", "relay", "add", reoOffName,
+		res := hostA.Exec(t, []string{"/usr/local/bin/peers", "relay", "add", reoOffName,
 			"--address", reoCanonical, "--key-file", goodKeyFile, "--register=false"}, nil)
 		if res.ExitCode != 0 {
-			t.Fatalf("peers config relay add exited %d, want 0: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers relay add exited %d, want 0: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		if combined := res.Stdout + res.Stderr; !strings.Contains(combined, reoAccepted) {
 			t.Fatalf("the output %q does not state %q", combined, reoAccepted)
@@ -154,7 +154,7 @@ func TestRelayEntryWaitsThroughRetries(t *testing.T) {
 
 	done := make(chan harness.ExecResult, 1)
 	go func() {
-		done <- hostA.ExecTimeout(t, []string{"/usr/local/bin/peers", "config", "relay", "add", "home",
+		done <- hostA.ExecTimeout(t, []string{"/usr/local/bin/peers", "relay", "add", "home",
 			"--address", reoCanonical, "--key-file", goodKeyFile}, nil, 90*time.Second)
 	}()
 
@@ -196,10 +196,10 @@ func TestRelayEntryWaitsThroughRetries(t *testing.T) {
 	select {
 	case addRes = <-done:
 	case <-time.After(100 * time.Second):
-		t.Fatal("peers config relay add did not return within 100 seconds")
+		t.Fatal("peers relay add did not return within 100 seconds")
 	}
 	if addRes.ExitCode != 0 {
-		t.Fatalf("peers config relay add exited %d, want 0: %s%s", addRes.ExitCode, addRes.Stdout, addRes.Stderr)
+		t.Fatalf("peers relay add exited %d, want 0: %s%s", addRes.ExitCode, addRes.Stdout, addRes.Stderr)
 	}
 	if !strings.Contains(addRes.Stdout, "The Broker adopted it; relay home is registered.") {
 		t.Fatalf("the command output %q does not state the registration", addRes.Stdout)
@@ -216,10 +216,10 @@ func TestRelayEntryWaitsThroughRetries(t *testing.T) {
 	// probe: the Broker stops using the relay and the command reports it.
 	unknownKeyFile := filepath.Join(hostA.AccountHome(), "unknown.key")
 	reoWriteKeyFile(t, hostA, unknownKeyFile, rsUnissuedKey("z"))
-	res := hostA.ExecTimeout(t, []string{"/usr/local/bin/peers", "config", "relay", "change", "home",
+	res := hostA.ExecTimeout(t, []string{"/usr/local/bin/peers", "relay", "change", "home",
 		"--register=false", "--key-file", unknownKeyFile}, nil, 30*time.Second)
 	if res.ExitCode != 1 {
-		t.Fatalf("peers config relay change exited %d, want 1: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers relay change exited %d, want 1: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{"The Broker adopted it; relay home is registration off: ", "the relay does not know this key"} {
 		if !strings.Contains(res.Stdout, want) {
