@@ -131,7 +131,7 @@ func TestRelayUpdateOverProtocolV1LaunchAgent(t *testing.T) {
 	}
 	relayV1DarwinAssertPortClosed(t, listen)
 	status := relayServiceStatus(t)
-	for _, want := range []string{"not serving", "relay.address", "peers service install --relay"} {
+	for _, want := range []string{"not serving", "relay.address", "peers-relay install"} {
 		if !strings.Contains(status.Stdout+status.Stderr, want) {
 			t.Errorf("the holding relay's status does not contain %q:\n%s", want, status.Stdout+status.Stderr)
 		}
@@ -144,8 +144,8 @@ func TestRelayUpdateOverProtocolV1LaunchAgent(t *testing.T) {
 	// The operator's steps: set the version 2 configuration and install the
 	// relay again.
 	writeRelayV2DarwinConfig(t)
-	if res := dsutil.Run(t, old, "service", "install", "--relay"); res.ExitCode != 0 {
-		t.Fatalf("service install --relay with the version 2 configuration: exit %d\nstdout:%s\nstderr:%s",
+	if res := dsutil.RunProgram(t, old, "peers-relay", "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-relay install with the version 2 configuration: exit %d\nstdout:%s\nstderr:%s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	record = waitRelayV1DarwinRecord(t, relayV1DarwinNewVersion, relayV1DarwinListen, true)

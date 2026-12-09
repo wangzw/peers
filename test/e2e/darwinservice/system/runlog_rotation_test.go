@@ -49,16 +49,16 @@ func TestREQBrokerConfig139_SystemRelayRunLogRotation(t *testing.T) {
 	})
 
 	installRootBinary(t, fixturePath(t, sysfixture.TestenvProduct), installedBinary)
-	if res := runRelayService(t, "service", "install", "--relay"); res.ExitCode != 0 {
-		t.Fatalf("service install --relay: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := runRelayService(t, "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-relay install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	// The first installation creates the relay account and the log directory
 	// without starting the relay, so a stale log can be removed now.
 	removeRelayRunLogFiles(t, relayRunLogPath)
 	setRelayConfigV2(t, "127.0.0.1:17444")
 	addRelayDaemonEnvironment(t, "PEERS_TEST_LOG_SIZE_KIB", "1")
-	if res := runRelayService(t, "service", "install", "--relay"); res.ExitCode != 0 {
-		t.Fatalf("service install --relay with relay.address: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := runRelayService(t, "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-relay install with relay.address: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	uid := dsclID(t, "/Users/_peers-relay", "UniqueID")
 	gid := dsclID(t, "/Groups/_peers-relay", "PrimaryGroupID")

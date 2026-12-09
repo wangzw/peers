@@ -48,9 +48,9 @@ func TestSystemInstallCountsNestedAdminGroupMember(t *testing.T) {
 	_ = os.Remove(adminGroupRecordPath)
 	_ = os.Remove(systemConfigPath)
 
-	res := dsutil.Run(t, installedBinary, "service", "install")
+	res := dsutil.RunProgram(t, installedBinary, "peers-broker", "install")
 	if res.ExitCode == 0 {
-		t.Fatalf("service install succeeded although the peers group lists the nested group %s\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-broker install succeeded although the peers group lists the nested group %s\nstdout: %s\nstderr: %s",
 			nestedGroupProbe, res.Stdout, res.Stderr)
 	}
 	combined := res.Stdout + res.Stderr

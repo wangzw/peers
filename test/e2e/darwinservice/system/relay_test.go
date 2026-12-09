@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 	"github.com/wangzw/peers/test/e2e/darwinservice/sysfixture"
 	"github.com/wangzw/peers/test/e2e/harness"
@@ -76,9 +77,9 @@ func exerciseRelayService(t *testing.T) {
 		}
 	})
 
-	installed := runRelayService(t, "service", "install", "--relay")
+	installed := runRelayService(t, "install")
 	if installed.ExitCode != 0 {
-		t.Fatalf("service install --relay: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay install: exit %d\nstdout: %s\nstderr: %s",
 			installed.ExitCode, installed.Stdout, installed.Stderr)
 	}
 	for _, want := range []string{
@@ -86,7 +87,7 @@ func exerciseRelayService(t *testing.T) {
 		relayConfigPath() + " (generated)",
 		relayUsersPath() + " (generated)",
 		"The relay service was not started: " + relayConfigPath() + " does not set relay.address.",
-		"Set relay.address there to the host:port Brokers use to reach this relay, then run " + prefix + "peers service start --relay.",
+		"Set relay.address there to the host:port Brokers use to reach this relay, then run " + prefix + "peers-relay start.",
 	} {
 		if !strings.Contains(installed.Stdout, want) {
 			t.Errorf("the install output does not contain %q:\n%s", want, installed.Stdout)
@@ -102,7 +103,7 @@ func exerciseRelayService(t *testing.T) {
 		t.Fatalf("the relay plist %s after install: %v", plist, err)
 	}
 	args := relayPlistArguments(t, plist)
-	if want := []string{installedBinary, "service", "run", "--relay"}; !slices.Equal(args, want) {
+	if want := []string{progname.Path(installedBinary, progname.Relay), "run"}; !slices.Equal(args, want) {
 		t.Errorf("ProgramArguments of %s = %q, want %q", plist, args, want)
 	}
 	for _, flag := range []string{"--system", "--user"} {
@@ -130,9 +131,9 @@ func exerciseRelayService(t *testing.T) {
 	fingerprint := ""
 	setRelayConfigV2(t, "127.0.0.1:17444")
 
-	started := runRelayService(t, "service", "start", "--relay")
+	started := runRelayService(t, "start")
 	if started.ExitCode != 0 {
-		t.Fatalf("service start --relay: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay start: exit %d\nstdout: %s\nstderr: %s",
 			started.ExitCode, started.Stdout, started.Stderr)
 	}
 	if want := fmt.Sprintf("The %s-level relay service has started.\n", level); started.Stdout != want {
@@ -149,7 +150,7 @@ func exerciseRelayService(t *testing.T) {
 	relayBeforeBroker := relayPID(domain)
 	assertRelayStatusRunning(t, level, relayBeforeBroker, version)
 
-	refused := dsutil.RunWithin(t, serviceStartBound, installedBinary, "service", "run", "--relay")
+	refused := dsutil.RunWithinEnvProgram(t, serviceStartBound, nil, installedBinary, progname.Relay, "run")
 	if refused.ExitCode == 0 {
 		t.Errorf("a foreground run as root served the system-level relay")
 	}
@@ -159,7 +160,7 @@ func exerciseRelayService(t *testing.T) {
 
 	assertRelaySystemAccountAndFiles(t, relayBeforeBroker)
 
-	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
+	if res := dsutil.RunProgram(t, installedBinary, progname.Broker, "install"); res.ExitCode != 0 {
 		t.Fatalf("installing the %s-level Broker service: exit %d\nstdout: %s\nstderr: %s",
 			level, res.ExitCode, res.Stdout, res.Stderr)
 	}
@@ -169,9 +170,9 @@ func exerciseRelayService(t *testing.T) {
 			level, relayBeforeBroker, got)
 	}
 
-	restarted := runRelayService(t, "service", "restart", "--relay")
+	restarted := runRelayService(t, "restart")
 	if restarted.ExitCode != 0 {
-		t.Fatalf("service restart --relay: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay restart: exit %d\nstdout: %s\nstderr: %s",
 			restarted.ExitCode, restarted.Stdout, restarted.Stderr)
 	}
 	if want := fmt.Sprintf("The %s-level relay service has restarted.\n", level); restarted.Stdout != want {
@@ -184,9 +185,9 @@ func exerciseRelayService(t *testing.T) {
 		t.Errorf("restarting the relay changed the Broker pid from %d to %d", brokerPID, got)
 	}
 
-	stopped := runRelayService(t, "service", "stop", "--relay")
+	stopped := runRelayService(t, "stop")
 	if stopped.ExitCode != 0 {
-		t.Fatalf("service stop --relay: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay stop: exit %d\nstdout: %s\nstderr: %s",
 			stopped.ExitCode, stopped.Stdout, stopped.Stderr)
 	}
 	if want := fmt.Sprintf("The %s-level relay service has stopped.\n", level); stopped.Stdout != want {
@@ -195,18 +196,18 @@ func exerciseRelayService(t *testing.T) {
 	waitForRelayGone(t, domain, serviceStopBound)
 	statusRes := relayServiceStatus(t)
 	if statusRes.ExitCode != 1 {
-		t.Errorf("peers service status --relay with the relay stopped: exit %d, want 1\nstdout: %s\nstderr: %s",
+		t.Errorf("peers-relay status with the relay stopped: exit %d, want 1\nstdout: %s\nstderr: %s",
 			statusRes.ExitCode, statusRes.Stdout, statusRes.Stderr)
 	}
-	if want := "not running; start it with " + prefix + "peers service start --relay"; !strings.Contains(statusRes.Stdout, want) {
+	if want := "not running; start it with " + prefix + "peers-relay start"; !strings.Contains(statusRes.Stdout, want) {
 		t.Errorf("status stdout = %q, want it to contain %q", strings.TrimSpace(statusRes.Stdout), want)
 	}
 	if got := launchdPID(domain); got != brokerPID {
 		t.Errorf("stopping the relay changed the Broker pid from %d to %d", brokerPID, got)
 	}
 
-	if started := runRelayService(t, "service", "start", "--relay"); started.ExitCode != 0 {
-		t.Fatalf("service start --relay after a stop: exit %d\nstdout: %s\nstderr: %s",
+	if started := runRelayService(t, "start"); started.ExitCode != 0 {
+		t.Fatalf("peers-relay start after a stop: exit %d\nstdout: %s\nstderr: %s",
 			started.ExitCode, started.Stdout, started.Stderr)
 	}
 	waitRelayRunning(t, version, fingerprint)
@@ -214,9 +215,9 @@ func exerciseRelayService(t *testing.T) {
 		t.Errorf("starting the relay again changed the Broker pid from %d to %d", brokerPID, got)
 	}
 
-	removed := runRelayService(t, "service", "remove", "--relay")
+	removed := runRelayService(t, "remove")
 	if removed.ExitCode != 0 {
-		t.Fatalf("service remove --relay: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay remove: exit %d\nstdout: %s\nstderr: %s",
 			removed.ExitCode, removed.Stdout, removed.Stderr)
 	}
 	if want := fmt.Sprintf("Removed the %s-level relay service (%s).\n", level, relayServiceLabel); removed.Stdout != want {
@@ -273,7 +274,7 @@ func TestRelayUpdateLaunchd(t *testing.T) {
 
 		newPID := waitForNewRelayPID(t, "system", beforePID, updateRestartBound)
 		waitRelayRunning(t, updateNewVersion, fingerprint)
-		waitForRelayLaunchdArguments(t, "system", []string{installedBinary, "service", "run", "--relay"})
+		waitForRelayLaunchdArguments(t, "system", []string{progname.Path(installedBinary, progname.Relay), "run"})
 		waitForRelayLaunchdEnvironment(t, "system", relayNextEnvName, relayNextEnvValue)
 		t.Logf("the relay restarted on peers %s with pid %d (was %d)", updateNewVersion, newPID, beforePID)
 	})
@@ -281,8 +282,8 @@ func TestRelayUpdateLaunchd(t *testing.T) {
 	t.Run("REQ-update-009: a stopped relay's plist is rewritten and not loaded", func(t *testing.T) {
 		installOldRelease(t)
 		fingerprint := installRunningSystemRelay(t)
-		if res := runRelayService(t, "service", "stop", "--relay"); res.ExitCode != 0 {
-			t.Fatalf("service stop --relay: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+		if res := runRelayService(t, "stop"); res.ExitCode != 0 {
+			t.Fatalf("peers-relay stop: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		waitForRelayGone(t, "system", serviceStopBound)
 
@@ -310,8 +311,8 @@ func TestRelayUpdateLaunchd(t *testing.T) {
 			t.Errorf("the stopped relay runs with pid %d after the update", pid)
 		}
 
-		if started := runRelayService(t, "service", "start", "--relay"); started.ExitCode != 0 {
-			t.Fatalf("service start --relay after the update: exit %d\nstdout: %s\nstderr: %s",
+		if started := runRelayService(t, "start"); started.ExitCode != 0 {
+			t.Fatalf("peers-relay start after the update: exit %d\nstdout: %s\nstderr: %s",
 				started.ExitCode, started.Stdout, started.Stderr)
 		}
 		waitRelayRunning(t, updateNewVersion, fingerprint)
@@ -360,19 +361,19 @@ func TestRelayUpdateLaunchd(t *testing.T) {
 
 func runRelayService(t *testing.T, args ...string) dsutil.Result {
 	t.Helper()
-	return dsutil.Run(t, installedBinary, args...)
+	return dsutil.RunProgram(t, installedBinary, progname.Relay, args...)
 }
 
 func relayServiceStatus(t *testing.T) dsutil.Result {
 	t.Helper()
-	return runRelayService(t, "service", "status", "--relay")
+	return runRelayService(t, "status")
 }
 
 func assertRelayStatusRunning(t *testing.T, level string, pid int, version string) {
 	t.Helper()
 	res := relayServiceStatus(t)
 	if res.ExitCode != 0 {
-		t.Fatalf("peers service status --relay: exit %d\nstdout: %s\nstderr: %s",
+		t.Fatalf("peers-relay status: exit %d\nstdout: %s\nstderr: %s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{
@@ -397,7 +398,7 @@ func installedPeersVersion(t *testing.T) string {
 func resetRelayService(t *testing.T) {
 	t.Helper()
 	// A failure to start the installed binary must not fail the cleanup.
-	ignoreRun(installedBinary, "service", "remove", "--relay")
+	ignoreRunProgram(installedBinary, "peers-relay", "remove")
 	_ = exec.Command("launchctl", "bootout", "system/"+relayServiceLabel).Run()
 	_ = os.Remove(relayDaemonPlistPath)
 	_ = os.Remove(relaySystemConfigPath)
@@ -655,12 +656,12 @@ func installRunningSystemRelay(t *testing.T) string {
 	// the second install starts the relay. Installing first keeps the order of
 	// the account creation and the configuration file from mattering.
 	fingerprint := ""
-	if res := runRelayService(t, "service", "install", "--relay"); res.ExitCode != 0 {
-		t.Fatalf("service install --relay: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := runRelayService(t, "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-relay install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	setRelayConfigV2(t, "127.0.0.1:17444")
-	if res := runRelayService(t, "service", "install", "--relay"); res.ExitCode != 0 {
-		t.Fatalf("service install --relay: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
+	if res := runRelayService(t, "install"); res.ExitCode != 0 {
+		t.Fatalf("peers-relay install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	waitRelayRunning(t, updateOldVersion, fingerprint)
 	return fingerprint
