@@ -329,10 +329,14 @@ func TestRelayDialDetails(t *testing.T) {
 		rstWaitDetailEmpty(t, opB, rstRelayName)
 		rstWaitStatusDetailEmpty(t, hostB, rstRelayName)
 
-		// The link is relayed now; blocking the relay and resetting that
-		// connection makes the next attempt fail.
+		// The link is relayed now; blocking the relay and resetting every
+		// connection to it makes the next attempt fail. Reset every connection
+		// rather than picking one: the relayed link holds both a data connection
+		// and a control connection, and the block resets an existing connection
+		// at its next byte, so waiting for a single connection races the data
+		// connection's own reset.
 		undo = c.Block(t, "hostB", c.Addr("relay1", "net"))
-		c.ResetConn(t, "hostB", rstOneConn(t, c, "hostB", relay.Address()))
+		c.ResetConnsTo(t, "hostB", relay.Address())
 		rsWaitRelay(t, opB, rstRelayName, rsRegistrationOff, "relay unreachable")
 		rsWaitStatusRelay(t, hostB, rstRelayName, rsRegistrationOff, "relay unreachable")
 
