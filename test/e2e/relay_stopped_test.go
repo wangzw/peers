@@ -59,7 +59,7 @@ func TestRelayStoppedPairing(t *testing.T) {
 		cnt := rstDialCounter(t, c, "hostB", relay.Address())
 		before := cnt()
 		rstPairFails(t, "case (a)", hostB, opB, address, key.Key, []string{
-			relay.Address(), "relay rejected the API key", "configuration file", "restarts"})
+			relay.Address(), "relay rejected the API key", "relays.yaml", "restarts"})
 		if after := cnt(); after != before {
 			t.Fatalf("the Broker opened %d connections to the relay while stopped", after-before)
 		}
@@ -110,7 +110,7 @@ func TestRelayStoppedPairing(t *testing.T) {
 		cnt := rstDialCounter(t, c, "hostB", relay.Address())
 		before := cnt()
 		rstPairFails(t, "case (a) disabled user", hostB, opB, rstRelayAddress(t, key), key.Key, []string{
-			relay.Address(), "relay rejected the API key", "configuration file", "restarts"})
+			relay.Address(), "relay rejected the API key", "relays.yaml", "restarts"})
 		if after := cnt(); after != before {
 			t.Fatalf("the Broker opened %d connections to the relay while stopped", after-before)
 		}
@@ -178,7 +178,7 @@ func TestRelayStoppedPairing(t *testing.T) {
 		cnt := rstDialCounter(t, c, "hostB", faulty.Addr())
 		before := cnt()
 		rstPairFails(t, "case (b)", hostB, opB, rstRelayAddress(t, key), key.Key, []string{
-			faulty.Addr(), "superseded by another registration under the same identity", "configuration file", "restarts"})
+			faulty.Addr(), "superseded by another registration under the same identity", "relays.yaml", "restarts"})
 		if after := cnt(); after != before {
 			t.Fatalf("the Broker opened %d connections to the relay while stopped", after-before)
 		}
@@ -247,7 +247,7 @@ func TestRelayStoppedPairing(t *testing.T) {
 		cnt := rstDialCounter(t, c, "hostB", relay.Address())
 		before := cnt()
 		rstPairFails(t, "case (c)", hostB, opB, rstRelayAddress(t, key), key.Key, []string{
-			relay.Address(), "relay rejected the API key", "configuration file", "restarts"})
+			relay.Address(), "relay rejected the API key", "relays.yaml", "restarts"})
 		if after := cnt(); after != before {
 			t.Fatalf("the Broker opened %d connections to the relay while stopped", after-before)
 		}

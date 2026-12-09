@@ -108,12 +108,12 @@ func TestRelayEntryCommandOutcomes(t *testing.T) {
 				Register bool   `yaml:"register"`
 			} `yaml:"relays"`
 		}
-		if err := yaml.Unmarshal(hostA.ReadConfig(t), &doc); err != nil {
-			t.Fatalf("decoding the configuration file: %v", err)
+		if err := yaml.Unmarshal(hostA.ReadRelays(t), &doc); err != nil {
+			t.Fatalf("decoding the relay entries file: %v", err)
 		}
 		entry, ok := doc.Relays[reoOffName]
 		if !ok {
-			t.Fatalf("the configuration file has no relay entry %q", reoOffName)
+			t.Fatalf("the relay entries file has no relay entry %q", reoOffName)
 		}
 		if entry.Address != reoCanonical {
 			t.Fatalf("the entry's address is %q, want %q", entry.Address, reoCanonical)

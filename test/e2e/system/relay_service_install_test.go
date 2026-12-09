@@ -838,7 +838,7 @@ func TestRelayDefaultPortSystemLevel(t *testing.T) {
 		if added.ExitCode != 0 {
 			t.Fatalf("config relay add: exit %d\nstdout: %s\nstderr: %s", added.ExitCode, added.Stdout, added.Stderr)
 		}
-		want := fmt.Sprintf("Added relay entry r (%s) to the user-level Broker's configuration file %s.", host, brokerConfigFile(t, account))
+		want := fmt.Sprintf("Added relay entry r (%s) to the user-level Broker's relay entries file %s.", host, brokerRelaysFile(t, account))
 		if !strings.Contains(added.Stdout, want) {
 			t.Errorf("config relay add output = %q, want it to contain %q", added.Stdout, want)
 		}
@@ -846,12 +846,12 @@ func TestRelayDefaultPortSystemLevel(t *testing.T) {
 			t.Errorf("relays.r.address = %q, want %q", got, canonical)
 		}
 		// peers config get normalizes; the stored file is read directly too.
-		data, readErr := os.ReadFile(brokerConfigFile(t, account))
+		data, readErr := os.ReadFile(brokerRelaysFile(t, account))
 		if readErr != nil {
-			t.Fatalf("read the Broker configuration file: %v", readErr)
+			t.Fatalf("read the Broker relay entries file: %v", readErr)
 		}
 		if !strings.Contains(string(data), "address: 127.0.0.1:443") {
-			t.Errorf("the Broker configuration file does not store address: 127.0.0.1:443:\n%s", data)
+			t.Errorf("the Broker relay entries file does not store address: 127.0.0.1:443:\n%s", data)
 		}
 		waitRelayState(t, account, "r", "registered", "")
 		before := relayDefaultPortAdvertised(t, account, env)

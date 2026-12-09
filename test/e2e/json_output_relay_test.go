@@ -35,10 +35,11 @@ func TestRelayPairingJSONOutput(t *testing.T) {
 	apiKey, _ := relay.IssueKey(t, "alice")
 	rsWaitKeys(t, relay, 1)
 
-	config := harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: relayAddr, APIKey: apiKey, Register: true}))
-	rstStartBroker(t, aNode, config)
-	rstStartBroker(t, bNode, config)
+	config := harness.ConfigYAML(harness.FastTimers)
+	relays := harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: relayAddr, APIKey: apiKey, Register: true})
+	rstStartBroker(t, aNode, config, relays)
+	rstStartBroker(t, bNode, config, relays)
 
 	opA := rstOperator(t, aNode)
 	defer opA.End(t)

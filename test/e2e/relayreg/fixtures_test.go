@@ -335,11 +335,17 @@ func issueKeyNoWait(t *testing.T, rn *harness.RelayNode, user string) (key, id, 
 	return key, id, res.Stdout
 }
 
-// setRelayEntry rewrites the Broker's relays file with entries; a running
-// Broker reloads the file.
+// setRelayEntry writes entries into the Broker's relays file, keeping the
+// entries already there; a running Broker reloads the file. With no entries it
+// writes an empty relays file, which leaves no relay entry.
 func setRelayEntry(t *testing.T, broker *harness.Node, entries ...harness.RelayEntry) {
 	t.Helper()
-	broker.WriteRelays(t, harness.RelayEntriesYAML(entries...))
+	if len(entries) == 0 {
+		broker.WriteRelays(t, "")
+		return
+	}
+	relays := harness.ConfigYAML(string(broker.ReadRelays(t)), harness.RelayEntriesYAML(entries...))
+	broker.WriteRelays(t, relays)
 }
 
 // waitRelayState waits until the Broker reports the relay entry name in state.

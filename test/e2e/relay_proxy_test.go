@@ -47,8 +47,8 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 		// A cannot dial the relay directly; its Broker reaches it through the
 		// proxy on hostC.
 		c.Block(t, "hostA", relay.Address())
-		relayProxyStartBroker(t, hostA, rstEntryConfig(relay.Entry(relayProxyName, keyA, true)), relayProxyEnv(proxyURL))
-		rstStartBroker(t, hostB, rstEntryConfig(relay.Entry(relayProxyName, keyB, false)))
+		relayProxyStartBroker(t, hostA, rstEntryConfig(relay.Entry(relayProxyName, keyA, true)), rstEntryRelays(relay.Entry(relayProxyName, keyA, true)), relayProxyEnv(proxyURL))
+		rstStartBroker(t, hostB, rstEntryConfig(relay.Entry(relayProxyName, keyB, false)), rstEntryRelays(relay.Entry(relayProxyName, keyB, false)))
 		rsWaitRegistered(t, relay, 1)
 
 		// peers service status names the proxy the relay is reached through.
@@ -131,13 +131,14 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 		hostA := c.Node("hostA")
 		// The first relay cannot be dialed directly; only the second is exempt.
 		c.Block(t, "hostA", relay1.Address())
-		config := harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+		config := harness.ConfigYAML(harness.FastTimers)
+		relays := harness.RelayEntriesYAML(
 			relay1.Entry("r1", key1, true),
 			relay2.Entry("r2", key2, true),
-		))
+		)
 		env := relayProxyEnv(proxyURL)
 		env["NO_PROXY"] = relay2Host
-		relayProxyStartBroker(t, hostA, config, env)
+		relayProxyStartBroker(t, hostA, config, relays, env)
 		rsWaitRegistered(t, relay1, 1)
 		rsWaitRegistered(t, relay2, 1)
 
@@ -174,7 +175,8 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 		c.Block(t, "hostA", relay.Address())
 
 		entry := rstEntryConfig(relay.Entry(relayProxyName, keyA, true))
-		relayProxyStartBroker(t, hostA, entry, relayProxyEnv("http://"+user+":"+wrong+"@"+proxy.Addr()))
+		relays := rstEntryRelays(relay.Entry(relayProxyName, keyA, true))
+		relayProxyStartBroker(t, hostA, entry, relays, relayProxyEnv("http://"+user+":"+wrong+"@"+proxy.Addr()))
 
 		// The relay stays registering with the 407 detail, and neither the status
 		// nor the run log carries the password.
@@ -247,7 +249,7 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 
 		// Restart with the right password; the Broker registers.
 		hostA.StopBroker(t, syscall.SIGTERM)
-		relayProxyStartBroker(t, hostA, entry, relayProxyEnv("http://"+user+":"+password+"@"+proxy.Addr()))
+		relayProxyStartBroker(t, hostA, entry, relays, relayProxyEnv("http://"+user+":"+password+"@"+proxy.Addr()))
 		rsWaitRegistered(t, relay, 1)
 	})
 
@@ -275,9 +277,9 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 		hostA, hostB := c.Node("hostA"), c.Node("hostB")
 		// The target registers directly; the dialing Broker reaches the relay
 		// only through a proxy that rejects its credentials.
-		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(relayProxyName, keyA, true)))
+		rstStartBroker(t, hostA, rstEntryConfig(relay.Entry(relayProxyName, keyA, true)), rstEntryRelays(relay.Entry(relayProxyName, keyA, true)))
 		rsWaitRegistered(t, relay, 1)
-		relayProxyStartBroker(t, hostB, rstEntryConfig(relay.Entry(relayProxyName, keyB, false)), relayProxyEnv("http://"+user+":"+wrong+"@"+proxy.Addr()))
+		relayProxyStartBroker(t, hostB, rstEntryConfig(relay.Entry(relayProxyName, keyB, false)), rstEntryRelays(relay.Entry(relayProxyName, keyB, false)), relayProxyEnv("http://"+user+":"+wrong+"@"+proxy.Addr()))
 
 		alice := rjAgent(t, hostA, "alice")
 		defer alice.End(t)
@@ -328,7 +330,7 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 
 		hostA := c.Node("hostA")
 		c.Block(t, "hostA", relay.Address())
-		relayProxyStartBroker(t, hostA, rstEntryConfig(relay.Entry(relayProxyName, keyA, true)), relayProxyEnv("http://"+proxy.Addr()))
+		relayProxyStartBroker(t, hostA, rstEntryConfig(relay.Entry(relayProxyName, keyA, true)), rstEntryRelays(relay.Entry(relayProxyName, keyA, true)), relayProxyEnv("http://"+proxy.Addr()))
 
 		// The relay stays registering with the certificate detail, and no request
 		// line reached the endpoint behind the tunnel.
@@ -354,8 +356,8 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 		// Both Brokers have HTTPS_PROXY set and no relay entry, so the proxy
 		// could only see a dial that is not a connection to a relay.
 		config := harness.ConfigYAML(harness.FastTimers)
-		relayProxyStartBroker(t, hostA, config, relayProxyEnv("http://"+proxy.Addr()))
-		relayProxyStartBroker(t, hostB, config, relayProxyEnv("http://"+proxy.Addr()))
+		relayProxyStartBroker(t, hostA, config, "", relayProxyEnv("http://"+proxy.Addr()))
+		relayProxyStartBroker(t, hostB, config, "", relayProxyEnv("http://"+proxy.Addr()))
 		alice := rjAgent(t, hostA, "alice")
 		defer alice.End(t)
 		bob := rjAgent(t, hostB, "bob")
@@ -382,11 +384,11 @@ func relayProxyEnv(proxyURL string) map[string]string {
 	return map[string]string{"HTTPS_PROXY": proxyURL, "NO_PROXY": "", "no_proxy": ""}
 }
 
-// relayProxyStartBroker starts a Broker with env and fails the test unless it
-// runs.
-func relayProxyStartBroker(t *testing.T, host *harness.Node, config string, env map[string]string) {
+// relayProxyStartBroker starts a Broker with the given relays.yaml content and
+// env and fails the test unless it runs.
+func relayProxyStartBroker(t *testing.T, host *harness.Node, config, relays string, env map[string]string) {
 	t.Helper()
-	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, Env: env})
+	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: relays, Env: env})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}

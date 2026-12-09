@@ -212,9 +212,12 @@ func proxyVarsInstall(t *testing.T, target string) {
 	setConfigValues(t, "root", selfUpdateConfigPath, map[string]any{
 		"broker.listen": ":17443",
 		"update.check":  false,
-		"relays." + proxyVarsRelayName + ".address":           target,
-		"relays." + proxyVarsRelayName + ".api_key":           key,
-		"relays." + proxyVarsRelayName + ".trust_self_signed": true,
+	})
+	setBrokerRelayEntries(t, "root", relayEntry{
+		Name:            proxyVarsRelayName,
+		Address:         target,
+		APIKey:          key,
+		TrustSelfSigned: true,
 	})
 	mustRun(t, "root", nil, selfUpdateBinary, "service", "install")
 	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, relayUpdateOldVersion)
