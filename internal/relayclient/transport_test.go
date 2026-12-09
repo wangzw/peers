@@ -295,8 +295,12 @@ func TestOnlyHTTP11IsOffered(t *testing.T) {
 
 func TestIdleRequestConnectionClosedAfter30Seconds(t *testing.T) {
 	if testing.Short() {
-		t.Skip("waits for the 30-second idle timeout")
+		t.Skip("waits for the idle timeout")
 	}
+	const idleTimeout = time.Second
+	previous := requestIdleTimeout
+	requestIdleTimeout = idleTimeout
+	t.Cleanup(func() { requestIdleTimeout = previous })
 	idleAt := make(chan time.Time, 1)
 	closedAt := make(chan time.Time, 1)
 	srv := startRelayServerWith(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -331,11 +335,29 @@ func TestIdleRequestConnectionClosedAfter30Seconds(t *testing.T) {
 	select {
 	case closed := <-closedAt:
 		waited := closed.Sub(idle)
-		if waited < 25*time.Second || waited > 40*time.Second {
-			t.Fatalf("idle connection closed after %v, want about 30 seconds", waited)
+		// net/http measures the idle timeout in real time, so the window keeps
+		// the original absolute margins around the scaled value rather than
+		// scaling them: five seconds below it and ten above. A one-second value
+		// leaves the lower margin below zero, so only the upper one applies.
+		if lower := idleTimeout - 5*time.Second; lower > 0 && waited < lower {
+			t.Fatalf("idle connection closed after %v, before %v", waited, lower)
 		}
-	case <-time.After(45 * time.Second):
+		if upper := idleTimeout + 10*time.Second; waited > upper {
+			t.Fatalf("idle connection closed after %v, want about %v", waited, idleTimeout)
+		}
+	case <-time.After(idleTimeout + 15*time.Second):
 		t.Fatal("the idle connection was not closed")
+	}
+}
+
+// TestTransportTimeoutsAreTheReleaseValues checks the idle and response-header
+// timeouts, the two waits net/http measures in real time.
+func TestTransportTimeoutsAreTheReleaseValues(t *testing.T) {
+	if requestIdleTimeout != 30*time.Second {
+		t.Errorf("requestIdleTimeout = %v, want 30s", requestIdleTimeout)
+	}
+	if relayResponseHeaderTimeout != 15*time.Second {
+		t.Errorf("relayResponseHeaderTimeout = %v, want 15s", relayResponseHeaderTimeout)
 	}
 }
 
@@ -572,6 +594,10 @@ func TestCloseClosesAnIdleRequestConnection(t *testing.T) {
 // headers fails the request once the header bound passes, independent of the
 // probe deadline.
 func TestResponseHeadersBounded(t *testing.T) {
+	const headerTimeout = time.Second
+	previous := relayResponseHeaderTimeout
+	relayResponseHeaderTimeout = headerTimeout
+	t.Cleanup(func() { relayResponseHeaderTimeout = previous })
 	stop := make(chan struct{})
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		select {
@@ -596,13 +622,17 @@ func TestResponseHeadersBounded(t *testing.T) {
 		_, derr := doRequest(reqCtx, clients.request, entry, nil, req)
 		done <- derr
 	}()
+	// net/http measures the response-header timeout in real time, and this wait
+	// also covers the TLS handshake before the timer starts, so the bound keeps
+	// the original absolute margin of three seconds above the scaled value
+	// rather than scaling it.
 	select {
 	case derr := <-done:
 		e, ok := derr.(*Error)
 		if !ok || e == nil || !strings.HasPrefix(e.Error(), "relay unreachable:") {
 			t.Fatalf("error = %v, want a relay-unreachable error", derr)
 		}
-	case <-time.After(18 * time.Second):
+	case <-time.After(headerTimeout + 3*time.Second):
 		t.Fatal("the response-header bound did not fire")
 	}
 }
