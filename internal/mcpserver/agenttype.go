@@ -71,11 +71,24 @@ type identitySource interface {
 	Stop()
 }
 
+// sessionScope says how many sessions one MCP server process serves.
+type sessionScope int
+
+const (
+	// oneSessionPerProcess keeps one registration for the process; a new
+	// identity replaces it.
+	oneSessionPerProcess sessionScope = iota
+	// sessionPerIdentity holds one registration per identity, and each tool call
+	// runs under the registration of the identity it names.
+	sessionPerIdentity
+)
+
 // agentTypeSpec is everything the adapter needs to know about one agent
 // program.
 type agentTypeSpec struct {
 	name         string
 	timing       registrationTiming
+	sessionScope sessionScope
 	instructions func(embedded bool) string
 	// start: registerAtStart only. Begins the identity source. The agent type
 	// removes the child token from the process environment before anything

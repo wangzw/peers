@@ -37,6 +37,18 @@ func TestAgentTypeForUnknown(t *testing.T) {
 	}
 }
 
+// TestAgentTypeScopeClaudeCode checks that a Claude Code session keeps one
+// registration for the process.
+func TestAgentTypeScopeClaudeCode(t *testing.T) {
+	spec, ok := agentTypeFor(AgentTypeClaudeCode)
+	if !ok {
+		t.Fatalf("agentTypeFor(%q) did not find a spec", AgentTypeClaudeCode)
+	}
+	if spec.sessionScope != oneSessionPerProcess {
+		t.Fatalf("claude-code scope = %v, want oneSessionPerProcess", spec.sessionScope)
+	}
+}
+
 // TestAgentTypeSpecsMatchTiming checks that each spec carries the hooks its
 // registration timing needs, and that a type registering on a call carries the
 // call hooks.
@@ -47,8 +59,9 @@ func TestAgentTypeSpecsMatchTiming(t *testing.T) {
 	// The per-call hooks are checked on a synthetic spec until such a type joins
 	// the table.
 	perCall := agentTypeSpec{
-		name:   "per-call",
-		timing: registerOnFirstToolCall,
+		name:         "per-call",
+		timing:       registerOnFirstToolCall,
+		sessionScope: sessionPerIdentity,
 		identityFromCall: func(map[string]any, typeEnv) (identity, bool) {
 			return identity{name: "from-call"}, true
 		},
@@ -80,6 +93,10 @@ func checkSpecHooks(t *testing.T, spec agentTypeSpec) {
 		}
 		if spec.noCallIdentityText == "" {
 			t.Errorf("%s: a registerOnFirstToolCall spec has no noCallIdentityText", spec.name)
+		}
+		if spec.sessionScope != sessionPerIdentity {
+			t.Errorf("%s: a registerOnFirstToolCall spec has scope %v, want sessionPerIdentity",
+				spec.name, spec.sessionScope)
 		}
 	default:
 		t.Errorf("%s: unknown registration timing %v", spec.name, spec.timing)
