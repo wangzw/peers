@@ -30,6 +30,16 @@ type persistReadErrorOps struct {
 
 func (o persistReadErrorOps) ReadFile(string) ([]byte, error) { return nil, o.err }
 
+// persistKeepTempOps fails the rename and keeps the temporary file, so a test
+// can inspect the name the real writer produced.
+type persistKeepTempOps struct {
+	realFileOps
+}
+
+func (persistKeepTempOps) Rename(_, _ string) error { return errors.New("rename failed") }
+
+func (persistKeepTempOps) Remove(string) error { return nil }
+
 func mustSaveFile(t *testing.T, dir string, highest uint64, recs []fileRecord) {
 	t.Helper()
 	if err := saveFile(realFileOps{}, dir, highest, recs); err != nil {
@@ -256,5 +266,110 @@ func TestLinkAcceptsPersistInMaintenance(t *testing.T) {
 	}
 	if got := atomic.LoadInt32(&writes); got != 2 {
 		t.Fatalf("the local card made the directory file write %d times in total, want 2", got)
+	}
+}
+
+// TestRemoveStaleTemps checks that the sweep removes the temporary file the
+// real writer leaves behind and nothing else in dir.
+func TestRemoveStaleTemps(t *testing.T) {
+	dir := t.TempDir()
+	if err := atomicWrite(persistKeepTempOps{}, filepath.Join(dir, fileName), []byte("x")); err == nil {
+		t.Fatalf("atomicWrite with a failing rename = nil, want an error")
+	}
+	planted, err := filepath.Glob(filepath.Join(dir, fileName+".tmp-*"))
+	if err != nil || len(planted) != 1 {
+		t.Fatalf("the writer's temporary = %v, %v, want exactly one", planted, err)
+	}
+
+	keep := []string{
+		fileName,
+		"peers.json",
+		"identity.key",
+		"identity.crt",
+		"name-owners.json",
+		"config.yaml",
+		"x" + fileName + ".tmp-0123456789abcdef",
+		fileName + ".tmp-",
+		fileName + ".tmp-0123",
+		fileName + ".tmp-0123456789ABCDEF",
+		fileName + ".tmp-0123456789abcde",
+		fileName + ".tmp-0123456789abcdefx",
+		".peers.json.tmp-0123456789abcdef",
+		".peers-config-1",
+		".peers-install-1",
+		".session-abc.json",
+	}
+	for _, name := range keep {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("keep"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	// The writer's fallback suffix is time.Now().UnixNano(), an 18- or 19-digit
+	// decimal; a 19-digit one must match the same pattern.
+	plantedDecimal := filepath.Join(dir, fileName+".tmp-1234567890123456789")
+	if err := os.WriteFile(plantedDecimal, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", plantedDecimal, err)
+	}
+	dirAsTemp := filepath.Join(dir, fileName+".tmp-fedcba9876543210")
+	if err := os.Mkdir(dirAsTemp, 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", dirAsTemp, err)
+	}
+	linkAsTemp := filepath.Join(dir, fileName+".tmp-1111111111111111")
+	if err := os.Symlink(dirAsTemp, linkAsTemp); err != nil {
+		t.Fatalf("symlink %s: %v", linkAsTemp, err)
+	}
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", sub, err)
+	}
+	subTemp := filepath.Join(sub, fileName+".tmp-2222222222222222")
+	if err := os.WriteFile(subTemp, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", subTemp, err)
+	}
+
+	if err := RemoveStaleTemps(dir); err != nil {
+		t.Fatalf("RemoveStaleTemps = %v, want nil", err)
+	}
+	if _, err := os.Stat(planted[0]); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the writer's temporary after the sweep = %v, want it removed", err)
+	}
+	if _, err := os.Stat(plantedDecimal); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the 19-digit decimal temporary after the sweep = %v, want it removed", err)
+	}
+	for _, name := range keep {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("%s after the sweep = %v, want it untouched", name, err)
+		}
+	}
+	for _, path := range []string{dirAsTemp, linkAsTemp, subTemp} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("%s after the sweep = %v, want it untouched", path, err)
+		}
+	}
+
+	if err := RemoveStaleTemps(filepath.Join(dir, "missing")); err != nil {
+		t.Fatalf("RemoveStaleTemps on a missing dir = %v, want nil", err)
+	}
+}
+
+// TestRemoveStaleTempsUnremovable checks that a removal error is returned after
+// the other matches were tried. Removing a file from a read-only directory only
+// fails for an unprivileged account.
+func TestRemoveStaleTempsUnremovable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("skip: a read-only directory does not stop removal as root")
+	}
+	dir := t.TempDir()
+	stuck := filepath.Join(dir, fileName+".tmp-0123456789abcdef")
+	if err := os.WriteFile(stuck, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", stuck, err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("chmod %s: %v", dir, err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	if err := RemoveStaleTemps(dir); err == nil {
+		t.Fatalf("RemoveStaleTemps in a read-only dir = nil, want the removal error")
 	}
 }

@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 )
 
@@ -102,4 +104,54 @@ func randomSuffix() string {
 		return fmt.Sprintf("%d", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(b[:])
+}
+
+// staleTempPattern matches the temporary file atomicWrite creates: the file
+// name, then randomSuffix's 16 lower-case hex digits or, when the random source
+// fails, the 18- or 19-digit decimal of time.Now().UnixNano() it falls back to.
+var staleTempPattern = regexp.MustCompile(
+	`^` + regexp.QuoteMeta(fileName+".tmp-") + `(?:[0-9a-f]{16}|[0-9]{18,19})$`)
+
+// RemoveStaleTemps removes the temporary files an interrupted atomic write of
+// directory.json left in dir. It removes only regular files whose whole name
+// matches the writer's pattern, never recursing, and returns the first removal
+// error other than not-exist after trying every match. A missing dir reports no
+// error.
+func RemoveStaleTemps(dir string) error {
+	return removeStaleTemps(dir, staleTempPattern)
+}
+
+func removeStaleTemps(dir string, pattern *regexp.Regexp) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var first error
+	for _, e := range entries {
+		if !pattern.MatchString(e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) && first == nil {
+				first = err
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if first == nil {
+				first = err
+			}
+		}
+	}
+	return first
 }
