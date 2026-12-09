@@ -7,7 +7,7 @@ description: "Provide a relay that joins two Brokers which cannot reach each oth
 
 A relay joins two Brokers that cannot reach each other and copies the bytes between them without being able to read them. It is not a Broker: it hosts no agents, holds no peers and trusts neither Broker. It only forwards an encrypted connection, so the two Brokers still trust each other by their fingerprints exactly as on a direct connection.
 
-A host can run a relay service, a Broker service or both, at user level for one account or at system level for the whole host. The `peers` binary runs the relay; there is no separate relay program.
+A host can run a relay service, a Broker service or both, at user level for one account or at system level for the whole host. The `peers-relay` program runs the relay; it is a symbolic link to the same binary as `peers`, beside it, and the program name selects the relay's command tree.
 
 ## Before you start
 
@@ -19,10 +19,10 @@ A host can run a relay service, a Broker service or both, at user level for one 
 Run the install command as the account that will own the relay, or with `sudo` for the system level:
 
 ```sh
-peers service install --relay
+peers-relay install
 ```
 
-At user level the install writes `~/.peers/relay.yaml` and `~/.peers/relay-users.yaml` (owner: the account, mode `0600`) and creates `~/.peers/relay/` (mode `0700`). At system level it writes `/etc/peers/relay.yaml` and `/etc/peers/relay-users.yaml` (owner: root, group: the relay account's group `peers-relay`, mode `0640`) and creates `/var/lib/peers-relay/` (owner: the relay account, mode `0700`). At system level it also adopts an existing configuration or users and keys file that is root's with mode `0600`, as a relay updated from v0.8.0 leaves it: it gives the file the relay group and mode `0640`. The install creates the relay account and group `peers-relay` (`_peers-relay` on macOS) unless they exist, reusing an existing account only when its user id is not 0 and the relay group is its primary group, and an existing group only when it has no other member. The relay runs as that account, on Linux with only the capability to bind ports below 1024. Administration with `peers relay` at system level needs `sudo`. Do not add members to the relay group, since a member reads the relay's configuration and key hashes.
+At user level the install writes `~/.peers/relay.yaml` and `~/.peers/relay-users.yaml` (owner: the account, mode `0600`) and creates `~/.peers/relay/` (mode `0700`). At system level it writes `/etc/peers/relay.yaml` and `/etc/peers/relay-users.yaml` (owner: root, group: the relay account's group `peers-relay`, mode `0640`) and creates `/var/lib/peers-relay/` (owner: the relay account, mode `0700`). At system level it also adopts an existing configuration or users and keys file that is root's with mode `0600`, as a relay updated from v0.8.0 leaves it: it gives the file the relay group and mode `0640`. The install creates the relay account and group `peers-relay` (`_peers-relay` on macOS) unless they exist, reusing an existing account only when its user id is not 0 and the relay group is its primary group, and an existing group only when it has no other member. The relay runs as that account, on Linux with only the capability to bind ports below 1024. Administration with `peers-relay` at system level needs `sudo`. Do not add members to the relay group, since a member reads the relay's configuration and key hashes.
 
 When the relay's configuration file does not set `relay.address`, the install registers the service but does not start it, and the summary closes with:
 
@@ -35,10 +35,10 @@ At system level the second line ends `then run sudo peers-relay start.`
 
 ## Set the relay's address
 
-Set `relay.address` to the host that Brokers use to reach the relay, followed by `:<port>` unless they reach it on port 443, in the canonical form the relay reports. Edit the relay's configuration file directly; `peers config` neither reads nor changes the relay's configuration. Then start the relay:
+Set `relay.address` to the host that Brokers use to reach the relay, followed by `:<port>` unless they reach it on port 443, in the canonical form the relay reports. Edit the relay's configuration file directly or change one key with `peers-relay config set`; `peers-broker config` neither reads nor changes the relay's configuration, and `peers-relay config` does not read or change the Broker's. Then start the relay:
 
 ```sh
-peers service start --relay
+peers-relay start
 ```
 
 A relay started without `relay.address` keeps running and serves nothing. It writes a `relay: warning` record at level `warn` whose `message` field is:
@@ -48,6 +48,10 @@ relay.address is not set in /home/alice/.peers/relay.yaml, so the relay serves n
 ```
 
 The same warning is in the status record, under `warnings`. When another key of the file would be refused once `relay.address` is set, the message names that key, or both keys of a rule that spans two, before the command. At the user level it also names the file when its mode is not `0600`. At the system level it names no group or mode for a file that is root's with mode `0600`, the state the installation adopts, or root with the relay group and mode `0640`. For another state it names the file's owner, group and mode and the state to reach: the full rule's root, relay group and mode `0640` when the relay group exists, and otherwise root's with mode `0600`, which the installation then adopts and gives the relay group and mode `0640`. Starting the relay without the address is what keeps a relay updated from an earlier release running until its configuration is corrected.
+
+## Change the relay's configuration
+
+`peers-relay config list` and `peers-relay config get <key>` read the relay's configuration file and need read permission on it; `peers-relay config set <key> <value>` changes one key and needs write permission, which at the system level is root's alone. `set` validates the whole resulting configuration with the relay's own loader before writing, so a value the relay would refuse is not written, then writes the file atomically, keeping its owner, group and mode, and edits the YAML so that the file's comments and the order of its keys stay. A key that applies only at the next start is reported as such; the running relay adopts the file as it adopts any edit. `list` and `get` write an address in canonical form with its port, and a missing file fails with a hint to `peers-relay install`. [Relay configuration]({{< relref "/docs/reference/relay-configuration" >}}) lists every key and its default.
 
 ## Choose a deployment
 
@@ -70,7 +74,7 @@ Set `relay.tls: self_signed`, the default. The relay listens with HTTPS on `:443
 Each Broker that uses the relay sets the self-signed trust control for its entry:
 
 ```sh
-peers config relay change <name> --trust-self-signed
+peers relay change <name> --trust-self-signed
 ```
 
 ## Choose the port
@@ -82,18 +86,18 @@ With `relay.tls: self_signed` the relay listens on `:443` when `relay.address` n
 Each Broker that uses the relay authenticates with a relay API key issued to a relay user. On the relay host, create a user and issue a key in one step:
 
 ```sh
-peers relay user add alice --issue-key
+peers-relay user add alice --issue-key
 ```
 
-The two separate commands do the same: `peers relay user add alice` and `peers relay key issue alice`.
+The two separate commands do the same: `peers-relay user add alice` and `peers-relay key issue alice`.
 
-The key is shown once, followed by the `peers config relay add` command that connects a Broker to this relay with it, to be run on the Broker's host; the command takes the relay's address from `relay.address` and adds `--trust-self-signed` when `relay.tls` is `self_signed`. Hand it to its Broker user through a channel outside `peers`, as you would a pairing key. With `--key-file <path>`, `key issue` and `user add --issue-key` write the key to a new file with mode 0600 instead of showing it.
+The key is shown once, followed by the `peers relay add` command that connects a Broker to this relay with it, to be run on the Broker's host; the command takes the relay's address from `relay.address` and adds `--trust-self-signed` when `relay.tls` is `self_signed`. Hand it to its Broker user through a channel outside `peers`, as you would a pairing key. With `--key-file <path>`, `key issue` and `user add --issue-key` write the key to a new file with mode 0600 instead of showing it.
 
-`peers relay key issue`, `peers relay key revoke`, `peers relay user disable`, `peers relay user enable`, `peers relay user remove` and `peers relay user add --issue-key` return once the running relay has adopted the change, so it works as soon as the command returns. With no relay running, or while it holds without an address, the change takes effect when the relay starts and serves. If the relay does not confirm the change within 10 seconds, the command says why and exits 1.
+`peers-relay key issue`, `peers-relay key revoke`, `peers-relay user disable`, `peers-relay user enable`, `peers-relay user remove` and `peers-relay user add --issue-key` return once the running relay has adopted the change, so it works as soon as the command returns. With no relay running, or while it holds without an address, the change takes effect when the relay starts and serves. If the relay does not confirm the change within 10 seconds, the command says why and exits 1.
 
-`peers relay user list` shows the users with their state and key count. `peers relay user disable` and `peers relay user enable` turn a user's keys off and on, and `peers relay user remove` deletes the user and its keys. `peers relay key list` shows a user's keys, and `peers relay key revoke` marks one revoked; it stays listed as revoked. Every change applies at once, without a restart, and connections authenticated with a key that is no longer valid are closed at once. When the relay cannot watch the users and keys file, it reads it every 2 seconds, and `peers service status --relay` shows a `Warnings:` line saying that watching failed and why.
+`peers-relay user list` shows the users with their state and key count. `peers-relay user disable` and `peers-relay user enable` turn a user's keys off and on, and `peers-relay user remove` deletes the user and its keys. `peers-relay key list` shows a user's keys, and `peers-relay key revoke` marks one revoked; it stays listed as revoked. Every change applies at once, without a restart, and connections authenticated with a key that is no longer valid are closed at once. When the relay cannot watch the users and keys file, it reads it every 2 seconds, and `peers-relay status` shows a `Warnings:` line saying that watching failed and why.
 
-`peers relay` acts on the level that follows from the account running it: root and the relay account act on the system-level relay's users and keys file, and only root can change it; any other account acts on its own user-level file. Every command names the level and the file it changed. Write permission on that file decides who may change it; there is no admin group for the relay. [Command line]({{< relref "/docs/reference/cli" >}}) lists every command and flag.
+`peers-relay` acts on the level that follows from the account running it: root and the relay account act on the system-level relay's users and keys file, and only root can change it; any other account acts on its own user-level file. Every command names the level and the file it changed. Write permission on that file decides who may change it; there is no admin group for the relay. [Command line]({{< relref "/docs/reference/cli-relay" >}}) lists every command and flag.
 
 ## Set limits
 
@@ -119,7 +123,7 @@ At start, and again whenever an adopted configuration changes `relay.max_relayed
 
 The available memory is the relay's control group limit when one is set and the system's memory otherwise; a `GOMEMLIMIT` byte count smaller than that replaces it. When the limit comes from a control group and `GOMEMLIMIT` is not set, the relay sets the Go runtime's soft memory limit to 90% of the available memory.
 
-When the caps need more than half of the available memory, the relay writes a `relay: configured caps may exceed memory` line to its log and a `memory_caps` warning under `Warnings:` in `peers service status --relay`. The warning names the key whose term is larger and a value of it that brings the need within half:
+When the caps need more than half of the available memory, the relay writes a `relay: configured caps may exceed memory` line to its log and a `memory_caps` warning under `Warnings:` in `peers-relay status`. The warning names the key whose term is larger and a value of it that brings the need within half:
 
 ```text
 relay.max_relayed_connections 512 and relay.max_connections 2048 need about 184 MiB, more than half of the 320 MiB available to the relay (cgroup); lower relay.max_relayed_connections to 292 or give the relay more memory
@@ -133,9 +137,9 @@ go test -run '^$' -bench '^BenchmarkMemoryPerRelayedConnection$' -benchtime 1x .
 
 ## See usage
 
-The relay counts, for each relay user, the payload bytes it has sent through the relay, the relayed connections it has opened, the time it has waited for bandwidth, and when it began counting. While the relay runs, `peers service status --relay` and `peers relay user list` show each relay user's registrations, open relayed connections and bytes sent; while it does not run, `peers relay user list` shows the bytes sent as last saved. The time waited for bandwidth goes to the usage log, and the start of counting goes to the saved usage and the status record; no command prints either in a table.
+The relay counts, for each relay user, the payload bytes it has sent through the relay, the relayed connections it has opened, the time it has waited for bandwidth, and when it began counting. While the relay runs, `peers-relay status` and `peers-relay user list` show each relay user's registrations, open relayed connections and bytes sent; while it does not run, `peers-relay user list` shows the bytes sent as last saved. The time waited for bandwidth goes to the usage log, and the start of counting goes to the saved usage and the status record; no command prints either in a table.
 
-In `peers service status --relay`, right after the relayed connections come two lines for the bytes the relay has forwarded and the memory one relayed connection takes, and after the warnings a `Usage` section lists one row per relay user:
+In `peers-relay status`, right after the relayed connections come two lines for the bytes the relay has forwarded and the memory one relayed connection takes, and after the warnings a `Usage` section lists one row per relay user:
 
 ```text
   bytes forwarded: 1.2 MiB
@@ -149,7 +153,7 @@ Usage (2):
 
 `REGISTRATIONS` is the registrations the relay user holds, `CONNECTIONS` its open relayed connections, and `SENT` the payload bytes it has sent. `QUOTA` is `-` in this release, because a traffic quota cannot be set. The `bytes forwarded:` line, the `memory:` line and the `Usage` section appear only while a relay runs, and with no relay user the section reads `Usage: none`.
 
-`peers relay user list` adds the columns `REGISTRATIONS`, `CONNECTIONS`, `SENT` and `QUOTA` to its table. While the relay runs, the first line is `Relay users in the <level>-level relay's users file <path>:` and the counts come from the running relay; a relay user the record does not list shows `-` in all three:
+`peers-relay user list` adds the columns `REGISTRATIONS`, `CONNECTIONS`, `SENT` and `QUOTA` to its table. While the relay runs, the first line is `Relay users in the <level>-level relay's users file <path>:` and the counts come from the running relay; a relay user the record does not list shows `-` in all three:
 
 ```text
 Relay users in the <level>-level relay's users file <path>:
@@ -178,7 +182,7 @@ The relay saves the counters to `<data dir>/usage.json` every minute while a cou
 
 ## Check the relay
 
-Run `peers service status --relay`, with `sudo` for the system-level service. The output describes the running relay:
+Run `peers-relay status`, with `sudo` for the system-level service. The output describes the running relay:
 
 ```text
 Relay service, <level> level
@@ -248,11 +252,11 @@ The answer is one JSON object whose `versions` is `[2]`. A relay that does not a
 
 ## Stop, restart and remove
 
-Run `peers service stop --relay`, `peers service restart --relay` and `peers service remove --relay`, with `sudo` at system level. `remove` stops and unregisters the service and deletes only its definition; the configuration, users and keys, data and logs stay. A restart, including the one `peers update` performs, drops every relay registration and relayed connection and every relay token on the relay; Brokers register again and re-establish their links on their own, so no Broker needs to be told.
+Run `peers-relay stop`, `peers-relay restart` and `peers-relay remove`, with `sudo` at system level. `remove` stops and unregisters the service and deletes only its definition; the configuration, users and keys, data and logs stay. A restart, including the one `peers update` performs, drops every relay registration and relayed connection and every relay token on the relay; Brokers register again and re-establish their links on their own, so no Broker needs to be told.
 
 ## Upgrade a relay from protocol version 1
 
-Relays and Brokers of v0.8.0 and earlier speak relay protocol version 1, and neither can use a relay or a Broker of this release. Running `peers update` on such a relay host completes the update: the Broker service runs the new release, and the relay service keeps running without serving, because its configuration does not set `relay.address`. Its log and `[sudo ]peers service status --relay` carry the warning that [Set the relay's address](#set-the-relays-address) quotes, naming any other item the relay would refuse once the address is set.
+Relays and Brokers of v0.8.0 and earlier speak relay protocol version 1, and neither can use a relay or a Broker of this release. Running `peers update` on such a relay host completes the update: the Broker service runs the new release, and the relay service keeps running without serving, because its configuration does not set `relay.address`. Its log and `[sudo ]peers-relay status` carry the warning that [Set the relay's address](#set-the-relays-address) quotes, naming any other item the relay would refuse once the address is set.
 
 To make the relay serve relay protocol version 2, in this order:
 
@@ -260,10 +264,10 @@ To make the relay serve relay protocol version 2, in this order:
 2. Set `relay.tls`: `self_signed` (the default) without a gateway, or `off` behind one, whose addresses go in `relay.trusted_gateways`.
 3. Delete `relay.tls_cert_file` and `relay.tls_key_file`. This release's relay does not use them, and while they remain it ignores them with a warning.
 4. Correct everything the warning names, which the relay refuses once `relay.address` is set: every other key, such as a `relay.max_connections` below `relay.max_unauthenticated`, and at the user level a configuration file whose mode is not `0600`. At the system level a version 1 configuration file is root's with mode `0600`, which this release accepts while holding, so the warning names no group or mode for it; the installation in the next step gives it the relay group and mode `0640`.
-5. Run `[sudo ]peers service install --relay`. At system level it creates the relay account and group, gives the configuration file and the users and keys file the relay group and mode `0640`, creates `/var/lib/peers-relay/`, and rewrites the service definition so that the relay runs as the relay account, as [Install the relay service](#install-the-relay-service) describes. It restarts the relay, which then serves version 2.
-6. Check with `[sudo ]peers service status --relay`, which shows `address` and `tls`.
+5. Run `[sudo ]peers-relay install`. At system level it creates the relay account and group, gives the configuration file and the users and keys file the relay group and mode `0640`, creates `/var/lib/peers-relay/`, and rewrites the service definition so that the relay runs as the relay account, as [Install the relay service](#install-the-relay-service) describes. It restarts the relay, which then serves version 2.
+6. Check with `[sudo ]peers-relay status`, which shows `address` and `tls`.
 
-Every Broker that uses the relay also updates to this release. For a relay in `self_signed` mode, each Broker confirms the relay's certificate with `peers config relay change <name> --trust-self-signed`.
+Every Broker that uses the relay also updates to this release. For a relay in `self_signed` mode, each Broker confirms the relay's certificate with `peers relay change <name> --trust-self-signed`.
 
 The directory `/var/lib/peers/relay/` that the earlier relay used holds no file this release's relay uses; it stays until `peers uninstall --purge` removes it.
 
