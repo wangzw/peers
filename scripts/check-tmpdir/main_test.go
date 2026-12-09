@@ -153,14 +153,17 @@ func moduleRoot(t *testing.T) string {
 	}
 }
 
-// withoutMakeflags drops the variables that would carry this make run's flags
-// and jobserver into the nested make.
-func withoutMakeflags(env []string) []string {
+// withoutCallerMakeVars drops the make flags and jobserver and the variables a
+// calling make exports from its command line, which would otherwise change
+// what the started make plans.
+func withoutCallerMakeVars(env []string) []string {
 	kept := make([]string, 0, len(env))
 	for _, entry := range env {
 		name, _, _ := strings.Cut(entry, "=")
 		switch name {
-		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL":
+		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL",
+			"COVER_DIR", "COVER_TOTAL", "COVER_PACKAGE", "COVER_INPUTS", "COVER_FORMAT",
+			"E2E_TIER", "E2E_PKGS", "E2E_RUN", "JOBS":
 			continue
 		}
 		kept = append(kept, entry)
@@ -173,7 +176,7 @@ func makeRun(ctx context.Context, t *testing.T, makePath, dir, tmpdir string, ar
 	t.Helper()
 	cmd := exec.CommandContext(ctx, makePath, args...)
 	cmd.Dir = dir
-	cmd.Env = append(withoutMakeflags(os.Environ()), "TMPDIR="+tmpdir)
+	cmd.Env = append(withoutCallerMakeVars(os.Environ()), "TMPDIR="+tmpdir)
 	return cmd
 }
 
@@ -284,6 +287,25 @@ func TestMakeTmpdirCheckAcceptsOutsideTmpdir(t *testing.T) {
 	}
 }
 
+// checkPlanTargets is the order make -n check plans the gates in: the guard
+// first in check and in each gate it guards.
+var checkPlanTargets = []string{
+	"tmpdir-check", "lint", "e2e-shards-check", "proto-lint", "gen-check",
+	"test", "tmpdir-check", "e2e", "tmpdir-check", "cover-check", "docs-check",
+}
+
+// planTargets returns the targets a make -n check plan starts, in order.
+func planTargets(out []byte) []string {
+	var targets []string
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) >= 3 && filepath.Base(fields[0]) == "make" && fields[1] == "--no-print-directory" {
+			targets = append(targets, fields[2])
+		}
+	}
+	return targets
+}
+
 // TestMakeCheckPlanListsTmpdirCheckFirst checks that make -n check still plans
 // every gate in order, with the guard first in check and in each gate it
 // guards, and that nothing else about the plan changed.
@@ -295,22 +317,28 @@ func TestMakeCheckPlanListsTmpdirCheckFirst(t *testing.T) {
 		t.Fatalf("make -n check: %v\n%s", err, out)
 	}
 
-	var targets []string
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Fields(strings.TrimSpace(line))
-		if len(fields) >= 3 && filepath.Base(fields[0]) == "make" && fields[1] == "--no-print-directory" {
-			targets = append(targets, fields[2])
-		}
-	}
-	want := []string{
-		"tmpdir-check", "lint", "e2e-shards-check", "proto-lint", "gen-check",
-		"test", "tmpdir-check", "e2e", "tmpdir-check", "cover-check", "docs-check",
-	}
-	if !reflect.DeepEqual(targets, want) {
-		t.Fatalf("make -n check plans %v, want %v:\n%s", targets, want, out)
+	if got := planTargets(out); !reflect.DeepEqual(got, checkPlanTargets) {
+		t.Fatalf("make -n check plans %v, want %v:\n%s", got, checkPlanTargets, out)
 	}
 	if !strings.Contains(string(out), "go build ./...") {
 		t.Errorf("make -n check does not plan the test round's go build:\n%s", out)
+	}
+}
+
+// TestMakeCheckPlanIgnoresCallerCoverDir checks that the plan a nested make
+// prints does not depend on a variable the calling make exported from its
+// command line, as make test-as-root exports an empty COVER_DIR into the test
+// process.
+func TestMakeCheckPlanIgnoresCallerCoverDir(t *testing.T) {
+	t.Setenv("COVER_DIR", "")
+	makePath := makeBinary(t)
+	root := moduleRoot(t)
+	out, err := makeRun(t.Context(), t, makePath, root, t.TempDir(), "-n", "check").CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n check with COVER_DIR empty in the environment: %v\n%s", err, out)
+	}
+	if got := planTargets(out); !reflect.DeepEqual(got, checkPlanTargets) {
+		t.Fatalf("make -n check plans %v, want %v:\n%s", got, checkPlanTargets, out)
 	}
 }
 
