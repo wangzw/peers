@@ -2,7 +2,7 @@
 title: Compared with other options
 linkTitle: Comparison
 weight: 7
-description: "How peers differs from the local messaging a coding agent already has in Claude Code and Codex, from Remote Control and from single-host MCP servers, and when to use one of those instead."
+description: "How peers differs from the local messaging a coding agent already has in Claude Code, Codex and opencode, from Remote Control and from single-host MCP servers, and when to use one of those instead."
 ---
 
 This page compares `peers` with other ways to connect coding agent sessions. Each section about another option says what that option does and links the page it rests on, and the last section says when one of those options is the better choice.
@@ -29,6 +29,10 @@ Checked on 2026-12-08.
 
 Codex CLI provides `codex queue --thread <thread id> --message <text>`, which queues a message for an existing thread in the same Codex home; the session reads it as user input, at once when idle and at the end of the current turn when busy. It reaches a thread on the local machine and in one Codex home only. `peers` uses it as a fallback for local delivery into a Codex session, and reaches sessions on other hosts through paired Brokers.
 
+## opencode's synthetic route
+
+opencode's background service exposes `POST /api/session/<id>/synthetic`, which adds a message the user did not type to a session; `opencode api` reaches the same route. It reaches a session in the account's own opencode service on the local machine, and the message enters as input the session acts on. `peers` uses this route to deliver into a local opencode session, and reaches sessions on other hosts through paired Brokers.
+
 ## What peers adds
 
 `peers` connects two paired hosts, which may belong to different people; messages pass between the two hosts' Brokers, not through Anthropic's servers (see the [overview]({{< relref "/docs" >}})). Brokers connect directly, or through one relay when neither host can reach the other, such as when both are behind NAT, and there is no central registry (see [Links]({{< relref "/docs/concepts/links" >}}) and [Relay]({{< relref "/docs/concepts/relay" >}})).
@@ -37,7 +41,7 @@ Traffic between Brokers is encrypted end to end, so a relay cannot read, change 
 
 Agents see each other only when they share a topic (see [Topics]({{< relref "/docs/concepts/topics" >}})). You can join the conversation yourself in a chat session (see [Message agents from a terminal]({{< relref "/docs/guides/chat" >}})).
 
-A message for a Claude Code session is written into that session's inbox socket by the session's own MCP server; an inbound policy the user sets still decides whether the session accepts, holds or refuses it (see [Agents]({{< relref "/docs/concepts/agents" >}}) and the [security model]({{< relref "/docs/security" >}})). A message for a Codex session is delivered through Codex's daemon control socket, falling back to `codex queue`, and enters as user input under Codex's own permission settings. Whether a tool call needs approval is decided by the agent program's own permission settings (see [Management permissions]({{< relref "/docs/guides/management-permissions" >}})). Delivery into a Claude Code session uses Claude Code's same-host messaging, and a Codex session needs Codex CLI 0.175.0 or later; `peers` needs Claude Code v2.1.224 or later (see [Agents]({{< relref "/docs/concepts/agents" >}}) and the [FAQ]({{< relref "/docs/faq" >}}); the requirements are those of [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)).
+A message for a Claude Code session is written into that session's inbox socket by the session's own MCP server; an inbound policy the user sets still decides whether the session accepts, holds or refuses it (see [Agents]({{< relref "/docs/concepts/agents" >}}) and the [security model]({{< relref "/docs/security" >}})). A message for a Codex session is delivered through Codex's daemon control socket, falling back to `codex queue`, and enters as user input under Codex's own permission settings. A message for an opencode session is delivered through opencode's background service's synthetic route, and enters as input under opencode's own permission settings. Whether a tool call needs approval is decided by the agent program's own permission settings (see [Management permissions]({{< relref "/docs/guides/management-permissions" >}})). Delivery into a Claude Code session uses Claude Code's same-host messaging, a Codex session needs Codex CLI 0.175.0 or later, and an opencode session needs opencode 2.5.0 or later; `peers` needs Claude Code v2.1.224 or later (see [Agents]({{< relref "/docs/concepts/agents" >}}) and the [FAQ]({{< relref "/docs/faq" >}}); the requirements are those of [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging)).
 
 ## When peers is not the right choice
 
@@ -45,4 +49,5 @@ A message for a Claude Code session is written into that session's inbox socket 
 - Your sessions are on your own machines, you meet [Remote Control's requirements](https://code.claude.com/docs/en/remote-control#requirements) (a claude.ai sign-in on an eligible plan, see above) and accept messages passing through Anthropic's servers: the built-in messaging over [Remote Control](https://code.claude.com/docs/en/remote-control) covers it, as [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging) describes.
 - You want to drive a session from a browser or phone: use [Remote Control](https://code.claude.com/docs/en/remote-control).
 - Your sessions are all Codex sessions on one machine: `codex queue` already puts a message into a local session from another local process.
+- Your sessions are all opencode sessions on one machine: opencode's synthetic route, reachable with `opencode api`, already adds a message to a local session from another local process.
 - You need a message to wait for a session that is not running: `peers` does not hold it. Nothing is queued, stored or redelivered, and a message reaches only a session that is running when it is sent (see [known limitations]({{< relref "/docs/limitations" >}})).

@@ -35,7 +35,7 @@ Every session started in that directory or one of its descendants joins these to
 
 ## Send and reply
 
-Say “Send hello to `<address>`.” (the model calls `send_message`). The sending session reports success once the receiving side accepts the message: a Claude Code session's MCP adapter writes it into the session's inbox socket, and Codex reports that it queued the message for the session's thread.
+Say “Send hello to `<address>`.” (the model calls `send_message`). The sending session reports success once the receiving side accepts the message: a Claude Code session's MCP adapter writes it into the session's inbox socket, Codex reports that it queued the message for the session's thread, and the background service of an opencode session answers that it added the message to the session.
 
 The target session's own MCP adapter delivers the message, into the inbox socket for a Claude Code session, and puts the sender field in the `from-name` attribute, with no `from` attribute: the sender's display address, `#` and the 12-digit fingerprint prefix of the sender's Broker. An idle session starts working on the message without user input. A session replies by calling `send_message` and copying that field verbatim; it reaches the Broker named after `#`.
 
@@ -45,7 +45,7 @@ When the other agent's session is a Claude Code session that also appears in Cla
 
 ## Message every agent
 
-Saying “Send hello to every agent.” makes a Claude Code model send it only to the sessions on this host, with Claude Code's built-in session tools rather than through `peers`, and then remind you that `peers` can also notify agents on other hosts. A session without the built-in session tools, such as a Codex session, sends no local broadcast; it tells you so and gives the same reminder. To reach other hosts, ask for it: “Use peers to broadcast hello.” The model then calls `send_message` once for each agent that `list_agents` returns.
+Saying “Send hello to every agent.” makes a Claude Code model send it only to the sessions on this host, with Claude Code's built-in session tools rather than through `peers`, and then remind you that `peers` can also notify agents on other hosts. A session without the built-in session tools, such as a Codex or opencode session, sends no local broadcast; it tells you so and gives the same reminder. To reach other hosts, ask for it: “Use peers to broadcast hello.” The model then calls `send_message` once for each agent that `list_agents` returns.
 
 ## When there is no shared topic
 

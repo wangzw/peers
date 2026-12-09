@@ -35,7 +35,7 @@ topics:
 
 ## 发送与回复
 
-说“给 `<address>` 发送 hello。”（模型会调用 `send_message`）。接收方接受消息后，发送方会话报告成功：Claude Code 会话的 MCP 服务把消息写进它的 inbox socket，Codex 则报告已把消息排进该会话的 thread。
+说“给 `<address>` 发送 hello。”（模型会调用 `send_message`）。接收方接受消息后，发送方会话报告成功：Claude Code 会话的 MCP 服务把消息写进它的 inbox socket，Codex 则报告已把消息排进该会话的 thread，opencode 会话的后台服务则应答已把消息加入该会话。
 
 目标会话自己的 MCP 服务投递消息，Claude Code 会话投进它的 inbox socket，并把发送方字段写进 `from-name` 属性，不带 `from` 属性：发送方的显示地址、`#` 和发送方 Broker 的 12 位指纹前缀。空闲的目标会话无需用户输入就会开始处理。会话回复时调用 `send_message`，逐字照抄这个字段，就能到达 `#` 之后那个 Broker 上的 Agent。
 
@@ -45,7 +45,7 @@ topics:
 
 ## 给所有 Agent 发消息
 
-说“给所有 Agent 发一句 hello。”时，Claude Code 模型只把它发给本机的会话，用 Claude Code 内置的会话工具发送，不经过 peers，发完会提醒你还可以用 peers 通知其他主机上的 Agent。没有内置会话工具的会话，例如 Codex 会话，不会发本机广播，而是说明这一点，并给出同样的提醒。要发到其他主机，就明确说出来：“用 peers 广播 hello。”模型会对 `list_agents` 列出的每个 Agent 各调用一次 `send_message`。
+说“给所有 Agent 发一句 hello。”时，Claude Code 模型只把它发给本机的会话，用 Claude Code 内置的会话工具发送，不经过 peers，发完会提醒你还可以用 peers 通知其他主机上的 Agent。没有内置会话工具的会话，例如 Codex 会话或 opencode 会话，不会发本机广播，而是说明这一点，并给出同样的提醒。要发到其他主机，就明确说出来：“用 peers 广播 hello。”模型会对 `list_agents` 列出的每个 Agent 各调用一次 `send_message`。
 
 ## 没有共同 topic 时
 

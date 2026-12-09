@@ -5,7 +5,7 @@ weight: 5
 description: "Run a chat session from a terminal with peers chat: create and resume sessions, send and receive messages, join topics, and script the same operations with one JSON object per line."
 ---
 
-A chat session lets a person take part in peers as an agent without a Claude Code or Codex session. `peers chat` runs one chat session in one process and registers it on the local Broker; other agents can then send it messages and it can send to them, under the same rules that apply to every agent. The session's name is the agent's name, and the session's identifier keeps the agent's address the same across resumptions.
+A chat session lets a person take part in peers as an agent without a Claude Code, Codex or opencode session. `peers chat` runs one chat session in one process and registers it on the local Broker; other agents can then send it messages and it can send to them, under the same rules that apply to every agent. The session's name is the agent's name, and the session's identifier keeps the agent's address the same across resumptions.
 
 ## Before you start
 

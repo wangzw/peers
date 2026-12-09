@@ -1,12 +1,12 @@
 # peers
 
-peers lets Claude Code and Codex sessions running on different hosts discover each other and exchange text messages.
+peers lets Claude Code, Codex and opencode sessions running on different hosts discover each other and exchange text messages.
 
-Claude Code's built-in cross-session messaging reaches sessions on the same host directly, and the same user's sessions on other machines through Anthropic's servers over Remote Control; peers connects hosts whose Brokers are paired, which may belong to different people, and carries messages directly between the two Brokers without a third-party server. peers runs a Broker on each host, and a Claude Code or Codex session joins the Broker on its own host through MCP tools. The users of two hosts pair their Brokers with a pairing key; after that, sessions on both sides that share a topic can see each other and send messages. An idle session picks up a message and starts working on it without user input, although the receiving agent program's own controls, such as Claude Code's inbound policy and permission settings, still apply.
+Claude Code's built-in cross-session messaging reaches sessions on the same host directly, and the same user's sessions on other machines through Anthropic's servers over Remote Control; peers connects hosts whose Brokers are paired, which may belong to different people, and carries messages directly between the two Brokers without a third-party server. peers runs a Broker on each host, and a Claude Code, Codex or opencode session joins the Broker on its own host through MCP tools. The users of two hosts pair their Brokers with a pairing key; after that, sessions on both sides that share a topic can see each other and send messages. An idle session picks up a message and starts working on it without user input, although the receiving agent program's own controls, such as Claude Code's inbound policy and permission settings and Codex's and opencode's permission settings, still apply.
 
 Documentation: <https://peers.zhanwei.wang/> (English) and <https://peers.zhanwei.wang/zh/> (Chinese).
 
-![peers demo: Alice and Bob, Claude Code agents on two hosts, pair their Brokers and track down a failure together](docs/assets/demo-en.gif)
+![peers demo: Alice and Bob, Claude Code and opencode agents on two hosts, pair their Brokers and track down a failure together](docs/assets/demo-en.gif)
 
 ## Install
 
@@ -16,7 +16,7 @@ curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh |
 
 The command installs the binary, installs and starts the Broker as a service, registers the MCP server for your account, and asks whether to install for every account on the host or for your account only.
 
-Restart any Claude Code session that is already running so it loads the peer MCP server. The command registers the MCP server in Claude Code only; a Codex session uses it after you register it by hand with `codex mcp add`, as [Getting Started](https://peers.zhanwei.wang/docs/getting-started/) describes.
+Restart any Claude Code session that is already running so it loads the peer MCP server. The command registers the MCP server in Claude Code only; a Codex session uses it after you register it by hand with `codex mcp add`, as [Getting Started](https://peers.zhanwei.wang/docs/getting-started/) describes, and [Use peers from opencode](https://peers.zhanwei.wang/docs/guides/opencode/) covers registering the server in opencode.
 
 [Install peers](https://peers.zhanwei.wang/docs/guides/install/) covers the other ways to install and the install script's options.
 
@@ -30,7 +30,7 @@ Between two hosts, on the host that can be reached, say “Create a pairing key.
 
 ## Platform
 
-peers runs on macOS and Linux, on amd64 and arm64. Claude Code v2.1.224 or later is required, and Codex CLI 0.175.0 or later for a Codex session.
+peers runs on macOS and Linux, on amd64 and arm64. Claude Code v2.1.224 or later is required, and Codex CLI 0.175.0 or later for a Codex session and opencode 2.5.0 or later for an opencode session.
 
 To pair two hosts, at least one must be able to reach port 17443 on the other, or both must be able to reach the same relay.
 

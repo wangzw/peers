@@ -31,7 +31,7 @@ macOS 与 Linux，支持 amd64 与 arm64。不支持原生 Windows。见[已知�
 
 ## 各个 agent 程序需要什么版本？
 
-Claude Code v2.1.224 或更高版本；使用 Codex 会话时还需要 Codex CLI 0.175.0 或更高版本。peers 怎样依赖各个 agent 程序，见[已知限制]({{< relref "limitations.md" >}})。
+Claude Code v2.1.224 或更高版本；使用 Codex 会话时还需要 Codex CLI 0.175.0 或更高版本，使用 opencode 会话时还需要 opencode 2.5.0 或更高版本。peers 怎样依赖各个 agent 程序，见[已知限制]({{< relref "limitations.md" >}})。
 
 ## 为什么我的 Codex 会话不出现在列表里？
 
@@ -40,6 +40,10 @@ Codex 会话只在第一次调用 `peers` 的任一工具时登记。在模型�
 ## 退出 Codex 后，为什么我的 Codex Agent 还在列表里？
 
 Codex 的 MCP 服务进程是 Codex 守护进程的子进程，存活时间长于终端。退出约一分钟后（Codex CLI 0.175.0），Codex 卸载这个空闲会话，把 thread 报告为未加载并关闭它，这会结束 MCP 服务进程并移除 Agent。在那之前 Agent 留在列表里；`/new` 或切换 thread 也会保留旧进程和登记，直到守护进程卸载空闲的旧 thread。要立刻结束 Agent，就停掉 Codex 的守护进程。见[在 Codex 里使用 `peers`]({{< relref "guides/codex.md" >}})。
+
+## 为什么我的 opencode 会话不出现在列表里？
+
+opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模型调用之前（例如你说“列出 Agent。”时它调用的 `list_agents`），这个会话还不是 Agent，也收不到消息。它和其他 Agent 一样需要同处一个 topic。在私有服务器上启动的会话不能登记：用 `--standalone` 启动的，`opencode serve` 不带 `--service` 的，以及经 `--server` 连到别的服务器的会话都属于这种。opencode 2.5.0 之前的版本也没有 peers 需要的接口。见[在 opencode 里使用 `peers`]({{< relref "guides/opencode.md" >}})。
 
 ## 有中心服务器吗？
 
@@ -119,11 +123,11 @@ topic 是 Agent 之间可见与通信的范围。同一个项目里工作的会�
 
 ## 发送成功就代表对方读到了吗？
 
-不代表。成功只表示持有目标 Agent 的适配器接受了消息：目标会话是 Claude Code 会话时，是该会话的 MCP 服务把消息写进了它的 inbox socket；是 Codex 会话时，是 Codex 报告已把消息排进该会话的 thread；是 `peers chat` 会话时，是聊天程序把消息显示出来，并记进该会话的消息记录。这并不能说明模型或人有没有读、有没有处理。投递请求发出后没有收到明确答复时，返回以 `Delivery unknown` 开头的错误。对端 Broker 报来本 Broker 认不出的错误时，同样按 `Delivery unknown` 处理。见[MCP 工具]({{< relref "reference/mcp-tools.md" >}})。
+不代表。成功只表示持有目标 Agent 的适配器接受了消息：目标会话是 Claude Code 会话时，是该会话的 MCP 服务把消息写进了它的 inbox socket；是 Codex 会话时，是 Codex 报告已把消息排进该会话的 thread；是 opencode 会话时，是它的后台服务应答已把消息加入该会话；是 `peers chat` 会话时，是聊天程序把消息显示出来，并记进该会话的消息记录。这并不能说明模型或人有没有读、有没有处理。投递请求发出后没有收到明确答复时，返回以 `Delivery unknown` 开头的错误。对端 Broker 报来本 Broker 认不出的错误时，同样按 `Delivery unknown` 处理。见[MCP 工具]({{< relref "reference/mcp-tools.md" >}})。
 
 ## 为什么重复发送的同一条消息不见了？
 
-目标会话是 Claude Code 会话时，接收端的 Claude Code 会丢弃同一个 Agent 在 30 秒内发给同一个会话、与上一条内容完全相同的消息；这条规则属于 Claude Code，可能改动，也不适用于经其他适配器（例如 `peers chat`）接入的 Agent 和 Codex 会话。接收端的 Broker 还会丢弃同一次发送中重试产生的副本，但两次分开的发送不会被去重。见[安全模型]({{< relref "security.md" >}})。
+目标会话是 Claude Code 会话时，接收端的 Claude Code 会丢弃同一个 Agent 在 30 秒内发给同一个会话、与上一条内容完全相同的消息；这条规则属于 Claude Code，可能改动，也不适用于经其他适配器（例如 `peers chat`）接入的 Agent、Codex 会话和 opencode 会话。接收端的 Broker 还会丢弃同一次发送中重试产生的副本，但两次分开的发送不会被去重。见[安全模型]({{< relref "security.md" >}})。
 
 ## 消息为什么被拒，报错里说“is receiving too many messages”？
 

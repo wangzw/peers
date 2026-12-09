@@ -9,6 +9,8 @@ description: "嵌入式 Broker 在一个会话的 MCP 服务进程里运行，�
 
 Codex 会话也能这样运行；它的 MCP 服务进程可能比终端活得更久，见[在 Codex 里使用 `peers`]({{< relref "codex.md" >}})。
 
+opencode 会话也能这样运行。opencode 的后台服务为每个工作目录启动一个 MCP 服务进程，所以 `--persist-dir` 要写在 opencode 的项目配置（`<project>/opencode.json`）里，不要写在全局配置里：否则两个目录的进程会共用一个持久化目录，第二个启动失败。注册方式见[在 opencode 里使用 `peers`]({{< relref "opencode.md" >}})。
+
 ## 何时使用
 
 在 CI 运行器、容器、没有服务管理器的主机上，或者一次性会话里使用嵌入式 Broker：凡是没装 Broker、也没在运行 Broker，而安装或启动一个又不可能或不需要的地方都适用。选择嵌入式 Broker 的会话，在完全没有 Broker 的主机上也能工作。同一个账户下的多个会话可以各跑一个，它们与该账户的用户级 Broker 同时运行，互不影响。

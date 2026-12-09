@@ -83,13 +83,15 @@ Broker 根据操作系统为本机 socket 另一端进程提供的凭据判断�
 
 对 Codex 会话，MCP 服务把每条消息交给 Codex 守护进程的控制套接字，位置在 `CODEX_HOME/app-server-control/` 下，并在请求里声明它需要的实验性 API 能力。这个套接字位于 0700 权限的目录里，自身权限为 0600，只有会话所属的账户能到达，所以消息正文从不出现在命令行上。套接字不存在，或把请求当作不支持而拒绝时，MCP 服务回落到 `codex queue`，此时命令运行期间消息正文会出现在进程列表里，主机上每个账户都能读到；运行日志为每个 MCP 服务进程记一条警告，说明原因。该会话的 Codex home 里没有这个 thread 时，两种途径都不接受。131 071 字节的参数限制只适用于回落途径。在 Codex 的默认权限（“Workspace (Ask for approval)”）下，每次 MCP 工具调用都要批准；收到的消息作为用户输入进入，会话按 Codex 自己的权限设置处理它。Codex 会话没有可以暂扣或拒绝消息的入站策略。
 
+对 opencode 会话，MCP 服务把每条消息交给 opencode 后台服务的 synthetic 路由 `POST /api/session/<id>/synthetic`，请求发给回环地址，并用 Basic 认证带上它从账户自己的状态目录里读到的服务记录密码；密码只发往回环 IP 地址，也从不写进日志。终端显示 `◈ peers: message from <sender>` 这个标签，不显示消息正文，正文由模型读取。默认情况下，opencode 直接执行 MCP 工具调用和 shell 命令，不询问；由投递消息启动的回合也一样，所以配对主机发来的消息会成为会话不经提示就执行的输入。要让这样的回合先询问，就把 opencode 的 `permission.bash` 设为 `ask`，执行 shell 命令前会询问；把 `permission.peer_<tool>`（例如 `peer_send_message`）或 `permission.*` 设为 `ask`，调用 peers 工具前会询问；只设 `execute` 或服务器名不会询问。判断会话是否由本账户的后台服务提供，只决定是否登记：私有服务器与后台服务共用会话库，所以同账户的本机进程只要知道私有会话 id，仍能让后台服务接受发给它的消息。
+
 Broker 可以在任何位置启动，会话内或会话外都一样：它既不读取任何账户的会话注册表，也不写入任何会话，所以运行在哪里都无关紧要。系统级 Broker 作为服务运行；用户级 Broker 由服务管理器启动，或由用户在终端里启动；嵌入式 Broker 在一个会话的 MCP 服务进程里运行，随会话结束而结束。能使用本机系统级 Broker 的账户不需要用户级 Broker；正在运行的用户级 Broker 优先于系统级 Broker。嵌入式 Broker 不是该账户的用户级 Broker，不计入一个账户只运行一个实例的限制，也不服务运行它的 MCP 服务以外的任何进程；一个账户下可以同时运行多个嵌入式 Broker 和它的用户级 Broker。
 
 原生 Windows 不支持，因为那里的 inbox 连接强制要求认证行。
 
 ## 收到的内容按不可信处理
 
-发送方名字含 `@` 的消息，`list_topics` 返回的公开 topic 名与简介，以及 `list_brokers` 返回的其他 Broker 的地址，都来自其他 Agent 或 Broker，可能位于另一台主机或另一个账户之下，peers 一概不核实。会话说明只告诉模型这类内容从哪里来；会话拿这类内容做什么，取决于 agent 程序自己的控制，而不取决于 peers：Claude Code 的入站控制与权限设置，以及 Codex 的权限设置。`list_agents` 返回的 Agent 名字、地址与账户，以及对端 Agent 的 `account`，都由它们的 Broker 报告，未经核实。
+发送方名字含 `@` 的消息，`list_topics` 返回的公开 topic 名与简介，以及 `list_brokers` 返回的其他 Broker 的地址，都来自其他 Agent 或 Broker，可能位于另一台主机或另一个账户之下，peers 一概不核实。会话说明只告诉模型这类内容从哪里来；会话拿这类内容做什么，取决于 agent 程序自己的控制，而不取决于 peers：Claude Code 的入站控制与权限设置，Codex 的权限设置，以及 opencode 的权限设置。`list_agents` 返回的 Agent 名字、地址与账户，以及对端 Agent 的 `account`，都由它们的 Broker 报告，未经核实。
 
 投递的文本放在一段固定的信封里，信封标明发送方。消息正文里出现信封的起始或结束标签时，不论大小写，peers 都在 `<` 之后插入一个反斜杠，使它作为普通文本显示，正文因此伪造不了信封的任何一端。已知限制：HTML 实体、零宽字符与同形字符不转义；它们只改变正文在会话里的显示，不改变信封对消息的署名。
 
@@ -114,6 +116,8 @@ Not sent: Broker <alias> said: "<session> is receiving too many messages from yo
 peers 写入时不带回复地址，而且写入一个会话的每条消息都来自该会话自己的 MCP 服务进程，所以接收方会话收到的全部消息都算同一个发送方，共用一个令牌桶，不论来自哪个 Agent。Claude Code 自带的循环检测依赖消息里记录的经过路径，peers 的消息没有这项记录，因此两个 Agent 之间的循环只能靠接收端的限速约束。Claude Code 可以改动上述限速值和 30 秒规则，也可以远程调整它们。
 
 Codex 会话自己不做接收端的限流，也没有去重规则。约束发给它的消息的只有接收方 Broker 按对端的限制；同一个 Broker 上两个 Agent 之间的消息也不受 Broker 限制。
+
+opencode 会话自己不做接收端的限流，也没有去重规则。约束发给它的消息的只有接收方 Broker 按对端的限制；同一个 Broker 上两个 Agent 之间的消息也不受 Broker 限制。
 
 peers 自己也会限制 topic 变更：加入与退出按账户限速，本机 topic 的数量与单个 topic 的成员数有上限，见[上限]({{< relref "/docs/concepts/topics" >}}#上限)。配对 Broker 发来的成员名单每个 topic 最多 4096 条，每条链路合计最多 16384 条；超过任一上限时整帧丢弃，Broker 日志记一条警告，链路保持连接。被丢弃的那一帧里的成员，要等链路重新建立后才会出现。超过 4 MiB 的帧在发送前就被拒绝，链路不会断开。
 

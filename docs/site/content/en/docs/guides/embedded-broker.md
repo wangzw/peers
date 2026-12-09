@@ -9,6 +9,8 @@ An embedded Broker runs inside the MCP server process of one session and serves 
 
 A Codex session can run one the same way; its MCP server process can outlive the terminal, as [Use `peers` from Codex]({{< relref "codex.md" >}}) describes.
 
+An opencode session can run one the same way. opencode's background service starts one MCP server process per working directory, so give `--persist-dir` in opencode's project configuration (`<project>/opencode.json`), not the global one: two directories' processes would otherwise share one persistence directory and the second would fail to start. [Use `peers` from opencode]({{< relref "opencode.md" >}}) describes the registration.
+
 ## When to use it
 
 Use an embedded Broker on a CI runner, in a container, on a host with no service manager, or for a disposable session: wherever no Broker is installed or running, and installing or starting one is not possible or not wanted. A session that selects an embedded Broker works on a host that has no Broker at all. Several sessions under one account may each run one, and they run alongside the account's user Broker without affecting it.
