@@ -3,6 +3,7 @@ package termcmd
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 	"google.golang.org/grpc"
@@ -208,7 +210,7 @@ func TestRunPeerListNoPermissionText(t *testing.T) {
 	var got bytes.Buffer
 	err := RunPeerList(t.Context(), func(context.Context) (string, Dialer, error) {
 		return "", nil, &localclient.NoPermissionError{Path: socket, Kind: localclient.KindSystem}
-	}, &got)
+	}, &got, false)
 	if err == nil {
 		t.Fatal("RunPeerList returned nil, want an error")
 	}
@@ -938,7 +940,7 @@ func TestRunPeerList(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunPeerList(t.Context(), fixedSelector(path), &got); err != nil {
+	if err := RunPeerList(t.Context(), fixedSelector(path), &got, false); err != nil {
 		t.Fatalf("RunPeerList: %v", err)
 	}
 	var want bytes.Buffer
@@ -963,7 +965,7 @@ func TestRunPeerListEmpty(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunPeerList(t.Context(), fixedSelector(path), &got); err != nil {
+	if err := RunPeerList(t.Context(), fixedSelector(path), &got, false); err != nil {
 		t.Fatalf("RunPeerList: %v", err)
 	}
 	if want := "Brokers: none\n"; got.String() != want {
@@ -993,7 +995,7 @@ func TestRunPeerListIgnoresLocalState(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunPeerList(t.Context(), fixedSelector(path), &got); err != nil {
+	if err := RunPeerList(t.Context(), fixedSelector(path), &got, false); err != nil {
 		t.Fatalf("RunPeerList: %v", err)
 	}
 	var want bytes.Buffer
@@ -1010,6 +1012,228 @@ func TestRunPeerListIgnoresLocalState(t *testing.T) {
 	}
 	if n := methodCalls(srv, "Status"); n != 0 {
 		t.Errorf("Status calls = %d, want 0", n)
+	}
+}
+
+// peerListJSONDoc is the decoded `peers broker list --json` document.
+type peerListJSONDoc struct {
+	Format  int               `json:"format"`
+	Brokers []json.RawMessage `json:"brokers"`
+}
+
+func decodePeerListJSON(t *testing.T, out string) peerListJSONDoc {
+	t.Helper()
+	if n := strings.Count(out, "\n"); n != 1 {
+		t.Fatalf("the document has %d newlines, want one line: %q", n, out)
+	}
+	body := strings.TrimSuffix(out, "\n")
+	if !strings.HasPrefix(body, `{"format":1,"brokers":`) {
+		t.Fatalf("the document does not start with format 1 and brokers: %q", body)
+	}
+	var doc peerListJSONDoc
+	if err := json.Unmarshal([]byte(body), &doc); err != nil {
+		t.Fatalf("the document does not parse: %v\n%s", err, body)
+	}
+	return doc
+}
+
+// TestRunPeerListJSON checks that RunPeerList with asJSON writes one document
+// whose entries are the list_brokers entries, in the Broker's order, for a
+// direct peer, a relayed peer keeping its relay port, an ephemeral peer
+// reconnecting and a non-peer.
+func TestRunPeerListJSON(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	since := time.Date(2026, 11, 18, 10, 15, 0, 0, time.UTC)
+	brokers := []*localpb.BrokerInfo{
+		{
+			Alias:               "direct",
+			Fingerprint:         bytes.Repeat([]byte{0x01}, 32),
+			IsPeer:              true,
+			Status:              localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
+			Role:                localpb.PeerRole_PEER_ROLE_DIALER,
+			LinkState:           localpb.LinkState_LINK_STATE_ESTABLISHED,
+			LinkPath:            localpb.LinkPath_LINK_PATH_DIRECT,
+			Reachability:        localpb.PeerReachability_PEER_REACHABILITY_CONNECTED,
+			AdvertisedAddresses: []*localpb.AdvertisedAddress{{Kind: "direct", Addr: "direct.example:17443"}},
+		},
+		{
+			Alias:        "relayed",
+			Fingerprint:  bytes.Repeat([]byte{0x02}, 32),
+			IsPeer:       true,
+			Status:       localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
+			Role:         localpb.PeerRole_PEER_ROLE_ACCEPTOR,
+			LinkState:    localpb.LinkState_LINK_STATE_ESTABLISHED,
+			LinkPath:     localpb.LinkPath_LINK_PATH_RELAYED,
+			RelayAddress: "relay.example:443",
+		},
+		{
+			Alias:             "eph",
+			Fingerprint:       bytes.Repeat([]byte{0x03}, 32),
+			IsPeer:            true,
+			Ephemeral:         true,
+			Status:            localpb.BrokerStatus_BROKER_STATUS_CONNECTED,
+			Reachability:      localpb.PeerReachability_PEER_REACHABILITY_RECONNECTING,
+			ReachabilitySince: timestamppb.New(since),
+		},
+		{
+			Alias:       "card",
+			Fingerprint: bytes.Repeat([]byte{0x04}, 32),
+			IsPeer:      false,
+			Status:      localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE,
+		},
+	}
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}, Brokers: brokers}, nil
+		},
+	})
+
+	var got bytes.Buffer
+	if err := RunPeerList(t.Context(), fixedSelector(path), &got, true); err != nil {
+		t.Fatalf("RunPeerList: %v", err)
+	}
+	doc := decodePeerListJSON(t, got.String())
+	if doc.Format != 1 {
+		t.Fatalf("format = %d, want 1", doc.Format)
+	}
+	if len(doc.Brokers) != len(brokers) {
+		t.Fatalf("got %d entries, want %d", len(doc.Brokers), len(brokers))
+	}
+	for i, b := range brokers {
+		want, err := json.Marshal(mcpserver.BrokerOutOf(b))
+		if err != nil {
+			t.Fatalf("marshal entry %d: %v", i, err)
+		}
+		if string(doc.Brokers[i]) != string(want) {
+			t.Errorf("entry %d = %s, want %s", i, doc.Brokers[i], want)
+		}
+	}
+	if !strings.Contains(got.String(), `"relay_address":"relay.example:443"`) {
+		t.Errorf("the relayed entry does not keep its relay port: %s", got.String())
+	}
+	if !strings.Contains(got.String(), `"ephemeral":true`) {
+		t.Errorf("the ephemeral entry is not marked: %s", got.String())
+	}
+}
+
+// TestRunPeerListJSONEmpty checks that no known Broker gives "brokers": [].
+func TestRunPeerListJSONEmpty(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}}, nil
+		},
+	})
+
+	var got bytes.Buffer
+	if err := RunPeerList(t.Context(), fixedSelector(path), &got, true); err != nil {
+		t.Fatalf("RunPeerList: %v", err)
+	}
+	if want := `{"format":1,"brokers":[]}` + "\n"; got.String() != want {
+		t.Errorf("RunPeerList output = %q, want %q", got.String(), want)
+	}
+}
+
+// TestRunPeerListJSONIgnoresLocalState checks that the document carries no
+// member about this Broker, whatever its offline or degraded state.
+func TestRunPeerListJSONIgnoresLocalState(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{
+				Local: &localpb.LocalBrokerState{
+					Offline: true,
+					Degraded: &localpb.DegradedState{
+						Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
+						Reason: "listen address :17443 is unavailable",
+						Fix:    "peers config set broker.listen <free address>",
+					},
+				},
+				Brokers: []*localpb.BrokerInfo{{Alias: "peer1", IsPeer: true}},
+			}, nil
+		},
+	})
+
+	var got bytes.Buffer
+	if err := RunPeerList(t.Context(), fixedSelector(path), &got, true); err != nil {
+		t.Fatalf("RunPeerList: %v", err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(strings.TrimSuffix(got.String(), "\n")), &fields); err != nil {
+		t.Fatalf("the document does not parse: %v", err)
+	}
+	for _, key := range []string{"local", "offline", "degraded"} {
+		if _, ok := fields[key]; ok {
+			t.Errorf("the document carries %q: %s", key, got.String())
+		}
+	}
+}
+
+// TestRunPeerListJSONEscapesStatusDetail checks that a status detail with a
+// newline and U+202E is carried exactly and written escaped on one line.
+func TestRunPeerListJSONEscapesStatusDetail(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	detail := "line one\nline two" + string(rune(0x202E)) + " tail"
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return &localpb.ListBrokersResponse{
+				Local:   &localpb.LocalBrokerState{},
+				Brokers: []*localpb.BrokerInfo{{Alias: "peer1", IsPeer: true, StatusDetail: detail}},
+			}, nil
+		},
+	})
+
+	var got bytes.Buffer
+	if err := RunPeerList(t.Context(), fixedSelector(path), &got, true); err != nil {
+		t.Fatalf("RunPeerList: %v", err)
+	}
+	if strings.ContainsRune(got.String(), 0x202E) {
+		t.Errorf("the document carries a raw U+202E: %q", got.String())
+	}
+	backslash := string(rune('\\'))
+	for _, esc := range []string{backslash + "n", backslash + "u202e"} {
+		if !strings.Contains(got.String(), esc) {
+			t.Errorf("the document does not carry %q: %q", esc, got.String())
+		}
+	}
+	var doc struct {
+		Brokers []struct {
+			StatusDetail string `json:"status_detail"`
+		} `json:"brokers"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSuffix(got.String(), "\n")), &doc); err != nil {
+		t.Fatalf("the document does not parse: %v", err)
+	}
+	if len(doc.Brokers) != 1 || doc.Brokers[0].StatusDetail != detail {
+		t.Errorf("status_detail = %q, want %q", doc.Brokers[0].StatusDetail, detail)
+	}
+}
+
+// TestRunPeerListJSONDiagnosticsOnly checks that a diagnostics-only Broker
+// writes nothing to standard output and keeps the text error.
+func TestRunPeerListJSONDiagnosticsOnly(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fail, err := status.New(codes.FailedPrecondition, "config parse failed").WithDetails(&localpb.ErrorDetail{
+		Code:    localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED,
+		Message: "config parse failed",
+	})
+	if err != nil {
+		t.Fatalf("building the error detail: %v", err)
+	}
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			return nil, fail.Err()
+		},
+	})
+
+	var got bytes.Buffer
+	err = RunPeerList(t.Context(), fixedSelector(path), &got, true)
+	want := "the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix"
+	if err == nil || err.Error() != want {
+		t.Fatalf("RunPeerList error = %v, want %q", err, want)
+	}
+	if got.Len() != 0 {
+		t.Errorf("RunPeerList wrote %q, want nothing", got.String())
 	}
 }
 
@@ -1079,7 +1303,7 @@ func TestRunPeerListBrokerDegraded(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err = RunPeerList(t.Context(), fixedSelector(path), &got)
+	err = RunPeerList(t.Context(), fixedSelector(path), &got, false)
 	want := "the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix"
 	if err == nil || err.Error() != want {
 		t.Fatalf("RunPeerList error = %v, want %q", err, want)
@@ -1343,7 +1567,7 @@ func TestRunPeerListSelectorError(t *testing.T) {
 	var got bytes.Buffer
 	err := RunPeerList(t.Context(), func(context.Context) (string, Dialer, error) {
 		return "", nil, errors.New(noBroker)
-	}, &got)
+	}, &got, false)
 	if want := "cannot reach the Broker: " + noBroker; err == nil || err.Error() != want {
 		t.Fatalf("RunPeerList error = %v, want %q", err, want)
 	}
@@ -1463,7 +1687,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 				}}
 			},
 			run: func(ctx context.Context, sel Selector, w io.Writer) error {
-				return RunPeerList(ctx, sel, w)
+				return RunPeerList(ctx, sel, w, false)
 			},
 		},
 		{
@@ -1572,7 +1796,7 @@ func TestRunCommandsSelectorError(t *testing.T) {
 		{"RunConfigSet", func(w *bytes.Buffer) error { return RunConfigSet(t.Context(), sel, "k", "v", w) }},
 		{"RunSetOnline", func(w *bytes.Buffer) error { return RunSetOnline(t.Context(), sel, true, w) }},
 		{"RunPairingKeyCreate", func(w *bytes.Buffer) error { return RunPairingKeyCreate(t.Context(), sel, 0, w) }},
-		{"RunPeerList", func(w *bytes.Buffer) error { return RunPeerList(t.Context(), sel, w) }},
+		{"RunPeerList", func(w *bytes.Buffer) error { return RunPeerList(t.Context(), sel, w, false) }},
 		{"RunPeerConnect", func(w *bytes.Buffer) error {
 			return RunPeerConnect(t.Context(), sel, "a", "k", w)
 		}},

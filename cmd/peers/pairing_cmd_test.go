@@ -93,6 +93,45 @@ func TestPeerListCallsRunner(t *testing.T) {
 	}
 }
 
+// TestPeerListJSONFlag checks that broker list registers --json with its help
+// text and passes it to the runner as true and false.
+func TestPeerListJSONFlag(t *testing.T) {
+	stub := &termcmdStub{}
+	a, _, _ := newTermcmdApp(stub)
+
+	cmd := findCommand(t, a, "broker", "list")
+	flag := cmd.Flags().Lookup("json")
+	if flag == nil {
+		t.Fatal("broker list has no --json flag")
+	}
+	if flag.Usage != "print the result as one JSON document" {
+		t.Errorf("--json usage = %q, want the shared help text", flag.Usage)
+	}
+
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"broker", "list"}, false},
+		{[]string{"broker", "list", "--json"}, true},
+	} {
+		stub := &termcmdStub{}
+		a, stdout, stderr := newTermcmdApp(stub)
+		if got := a.run(context.Background(), tc.args); got != exitOK {
+			t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
+		}
+		if len(stub.peerListJSON) != 1 {
+			t.Fatalf("runPeerList called %d times, want 1", len(stub.peerListJSON))
+		}
+		if stub.peerListJSON[0] != tc.want {
+			t.Errorf("run(%q) reached the runner with asJSON %v, want %v", tc.args, stub.peerListJSON[0], tc.want)
+		}
+		if stdout.Len() != 0 || stderr.Len() != 0 {
+			t.Errorf("run(%q) wrote stdout %q and stderr %q, want both empty", tc.args, stdout.String(), stderr.String())
+		}
+	}
+}
+
 // TestPeerConnectCallsRunner checks that broker connect passes the address, key
 // and alias to the runner in either flag order.
 func TestPeerConnectCallsRunner(t *testing.T) {
@@ -330,6 +369,11 @@ func TestPairingUsageErrors(t *testing.T) {
 		{
 			name:       "broker list extra argument",
 			args:       []string{"broker", "list", "x"},
+			wantStderr: usageDiagnostic("peers broker list", `unexpected argument "x"`),
+		},
+		{
+			name:       "broker list --json with an extra argument",
+			args:       []string{"broker", "list", "--json", "x"},
 			wantStderr: usageDiagnostic("peers broker list", `unexpected argument "x"`),
 		},
 		{

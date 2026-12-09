@@ -383,4 +383,4 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | Update hint | Partially implemented | `internal/mcpserver/updatehint.go` `updateHint`, `middleware`, `take`, `query`, `hintText`; `internal/mcpserver/update_status.go` `queryUpdateStatus`, `brokerUpdateStatus`; `internal/mcpserver/run.go` (the middleware registration) |
 | Tool call timeouts | Partially implemented | `internal/mcpserver/state.go` `withRPCTimeout`, `handlerRPCTimeout`; `internal/mcpserver/handlers_messaging.go` `sendMessageRPCTimeout`; `internal/mcpserver/handlers_brokers.go` `connectBrokerRPCTimeout` |
 | `set_broker_online` | Implemented | `internal/mcpserver/handlers_config.go` `SetBrokerOnline`; `internal/mcpserver/tools.go` `SetBrokerOnlineIn`, `SetBrokerOnlineOut` |
-| `--json` writer for the terminal commands | Not implemented | — |
+| `--json` writer for the terminal commands | Implemented | `internal/mcpserver/termcmd/json.go` `WriteJSON`, `EncodeJSONValue` |

@@ -41,6 +41,8 @@ Use "peers [command] --help" for more information about a command.
 
 命令输出里，以 `host:port` 指称的中继在端口为 443 时省略端口，写作 `relay.example.com`，其他端口照写，写作 `relay.example.com:17444`；IPv6 主机保留方括号。中继地址 `relay://<host:port>/<rendezvous id>` 始终带端口，因为它会被粘进 `peers broker connect` 这类命令，而要求写端口的早期版本 Broker 也必须能接受它；`peers config get` 和 `peers config list` 输出的取值，以及打印出来供在另一台主机上运行的命令行，同样带端口。命令中凡是接受中继 `host:port` 的参数，例如 `peers config relay add` 的 `--address`，都可以省略端口，省略即为 443。
 
+多个命令接受 `--json`。带上它时，命令向标准输出写一份紧凑的单行 JSON 文档，标准输出上别无他物，文档的第一个成员是值为 1 的 `format`。在同一 format 之内，版本只会新增成员、枚举词和状态值；删除或重命名成员、改变成员的类型、单位或含义、或省略一个一直存在的成员，都是破坏性变更。标准错误和退出码与不带 `--json` 的同一运行一致，不写错误对象。命令以退出码 0 结束时文档是完整的；`peers service status`、`peers broker connect` 与 `peers key create` 所述的退出码 1 状态里也完整；只有 `peers service audit` 的流在第一个事件之后失败时才会留下截断的文档。字符串按原样写出，不做文本输出那样的清洗：`\n`、`\r`、`\t`、`\b`、`\f` 保留短转义，其余控制字符或格式字符写成 `\uXXXX`，U+FFFF 以上的字符写成代理对。配置项中的密钥只给出是否已设置，中继 API 密钥只给出标识和状态。`peers chat new` 与 `peers chat resume` 的 `--json` 是另一个选项，选择会话的行模式。下面各小节说明各命令的选项与文档。
+
 ## peers --version
 
 打印 `peers <version>` 后退出。构建时未注入版本号的二进制报告 `peers dev`。
@@ -57,7 +59,33 @@ peers broker list [flags]
 
 `DETAIL` 给出对端没有连上的原因，Broker 没有原因时写 `-`。除了对端处于 `reconnecting` 或 `unreachable` 时开头的那条原因（见下文），Broker 在八种情况下填写这一列：对端一侧已解除配对，`the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect`；双方角色不符，`both Brokers consider themselves the dialer for this pair; pair again to fix the roles`；链路协议版本不兼容，`link protocol version incompatible with this peer; upgrade the older Broker`，本方是接受方时后面还有 `: peer speaks link protocol version <N>`；本 Broker 因对端发送的状态帧超过入站上限而关闭的链路，`the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`；拨号方最近一次经中继的尝试连到了别的端点，`the endpoint reached through relay <host:port> is not the Broker the address names`；拨号方最近一次经中继的尝试在中继上没有找到对端的注册，`target not registered at the relay <host:port>`；拨号方最近一次经中继的尝试被中继拒绝，`relay <host:port> refused: this relay user exceeded a limit: <limit> (<value>)`，其中 `<limit>` 是本 Broker 中继用户的限额，中继没有报告限额值时省略 ` (<value>)`，或者是 `relay <host:port> is full` 或 `relay <host:port> cannot join the connection at this time`；以及对外地址列表被拒绝的对端，`the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`。多种原因同时适用时，各段文字用 `; ` 连接。中继在拒绝时给出等待时间，拨号方因此在经该中继的下一次尝试前等待；等待期间，拒绝文字之后接 `dials through this relay wait until <time> as the relay asked`。时间为 RFC 3339 格式的 UTC 时间，最晚为拒绝后 10 分钟；前一段文字已以同一时间结尾时，时间处写作 `then`。这个时间过去后，这段文字不再出现。对端处于 `reconnecting` 或 `unreachable` 时，`DETAIL` 以链路未能建立的最新原因开头，用词与向它发送消息时的报错一致：`no link has been established since this Broker started`、`none of its addresses could be reached`、`the connection was lost`、`the peer stopped reading and this Broker's send queue filled`、`the peer broke the link protocol`，或上面提到的某段文字；上面其余的文字随后列出，与原因相同的那段不再重复。对端为 `connected` 时，其余原因让 `DETAIL` 写 `-`。
 
-除 `-h`/`--help` 外没有选项。不需要权限，每个账户都能看到全部对端。用法错误以退出码 2 结束，其余失败以退出码 1 结束。Broker 以仅诊断降级运行时，命令不向标准输出写任何内容，以退出码 1 失败并输出 `peers broker list: the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix`。
+- `--json` 把列表作为一份 JSON 文档输出，而不是表格（见下）。
+
+带 `--json` 时，命令输出 `brokers`，其中每一项与 `list_brokers` 返回的条目完全一致，顺序、成员和取值都照原样，未知的枚举值也一样保留。文档不含关于本 Broker 的任何成员，其离线或降级状态也包括在内；没有已知 Broker 时输出 `"brokers": []`。例如：
+
+```json
+{"format":1,"brokers":[{"alias":"hostb","fingerprint":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","advertised_addresses":[{"kind":"direct","addr":"hostb.example:17443"}],"is_peer":true,"ephemeral":false,"status":"connected","role":"acceptor","link_state":"established","link_path":"direct","reachability":"connected"}]}
+```
+
+文档给出 `format` 与 `brokers`；`brokers` 的每一项给出：
+
+| 成员 | 类型 | 何时出现 | 含义 |
+|---|---|---|---|
+| `alias` | 字符串 | 总是 | Broker 公布的别名，没有时为 `""` |
+| `fingerprint` | 字符串 | 总是 | Broker 的指纹，64 个小写十六进制数字 |
+| `advertised_addresses` | 数组 | 总是 | Broker 对外公布的地址，每项是带 `kind` 与 `addr` 的对象，没有时为 `[]` |
+| `is_peer` | 布尔 | 总是 | 该 Broker 是否与本 Broker 配对 |
+| `ephemeral` | 布尔 | 总是 | 该对端是否声明自己是临时对端 |
+| `status` | 字符串 | 总是 | 发现状态：`connected`、`connectable` 或 `not_directly_reachable` |
+| `role` | 字符串 | 仅对端 | 本 Broker 在这对配对中的角色：`dialer` 或 `acceptor` |
+| `link_state` | 字符串 | 仅对端 | `dialing`、`waiting`、`handshaking`、`established`、`backoff` 或 `rejected` |
+| `link_path` | 字符串 | 仅已建立的对端链路 | `direct` 或 `relayed` |
+| `relay_address` | 字符串 | 仅经中继的链路 | 中继的 `host:port`，带端口 |
+| `reachability` | 字符串 | 仅对端 | `connected`、`reconnecting` 或 `unreachable` |
+| `reachability_since` | 字符串 | reconnecting 或 unreachable | 该状态开始的时刻，按 RFC 3339 UTC 写出 |
+| `status_detail` | 字符串 | 有时 | 对端未连通的原因 |
+
+不带 `--json` 时，除 `-h`/`--help` 外没有选项。不需要权限，每个账户都能看到全部对端。用法错误以退出码 2 结束，其余失败以退出码 1 结束。Broker 以仅诊断降级运行时，命令不向标准输出写任何内容，以退出码 1 失败并输出 `peers broker list: the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix`。
 
 ## peers broker connect
 

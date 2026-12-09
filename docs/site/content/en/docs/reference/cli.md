@@ -41,6 +41,8 @@ Use "peers [command] --help" for more information about a command.
 
 In command output, a relay named by its `host:port` is written without the port when the port is 443, as `relay.example.com`, and with it otherwise, as `relay.example.com:17444`; an IPv6 host keeps its brackets. A relay address `relay://<host:port>/<rendezvous id>` always carries its port, because it is pasted into commands such as `peers broker connect`, which Brokers of earlier releases that require the port must accept; a value that `peers config get` and `peers config list` print, and a command line printed to be run on another host, carry it too. Where a command takes a relay's `host:port`, such as `--address` of `peers config relay add`, the port may be left out and means 443.
 
+Several commands accept `--json`. With it, a command writes one compact JSON document on one line to standard output and nothing else there, whose first member is `format` with the value 1. Within format 1 a release only adds members, enum words and state values; removing or renaming a member, changing a member's type, unit or meaning, or leaving out a member that was always present is a breaking change. Standard error and the exit code are those of the same run without `--json`, and no error object is written. A document is complete when the command exits 0, and in the exit-1 states that `peers service status`, `peers broker connect` and `peers key create` describe; only a `peers service audit` stream that fails after its first event leaves a truncated document. A string is written exactly rather than cleaned as the text output cleans it: `\n`, `\r`, `\t`, `\b` and `\f` keep their short escapes, every other control or format character is `\uXXXX`, and a character above U+FFFF is a surrogate pair. A configuration secret gives only whether it is set, and a relay API key only its identifier and state. The `--json` of `peers chat new` and `peers chat resume` is a different option: it selects the session's line mode. Each section below states its command's flag and document.
+
 ## peers --version
 
 Prints `peers <version>` and exits. A binary built without the version linker flag reports `peers dev`.
@@ -57,7 +59,33 @@ Lists every other Broker known to a running Broker, including Brokers that are n
 
 `DETAIL` gives the reason a peer is not connected, and is `-` when the Broker has none. Besides the reason that starts it for a peer that is `reconnecting` or `unreachable` (below), the Broker fills it in eight cases: a peer that was unpaired on the other side, `the peer no longer recognizes this Broker as its peer (it was unpaired on that side); redialing has stopped; pair again to reconnect`; a role mismatch, `both Brokers consider themselves the dialer for this pair; pair again to fix the roles`; an incompatible link protocol version, `link protocol version incompatible with this peer; upgrade the older Broker`, continued on the accepting side by `: peer speaks link protocol version <N>`; a link this Broker closed because the peer sent more state frames than the inbound limit allows, `the peer sent more state frames than this Broker's inbound limit allows on one connection; the link was closed and will reconnect after a backoff; check the audit log for the link_down record`; the dialer's latest attempt through a relay reaching another endpoint, `the endpoint reached through relay <host:port> is not the Broker the address names`; the dialer's latest attempt through a relay finding no registration of the peer there, `target not registered at the relay <host:port>`; the dialer's latest attempt through a relay being refused by the relay, `relay <host:port> refused: this relay user exceeded a limit: <limit> (<value>)`, naming the limit of this Broker's relay user, with ` (<value>)` left out when the relay has not reported the value, `relay <host:port> is full` or `relay <host:port> cannot join the connection at this time`; and a peer whose advertised address list was refused, `the peer's advertised address list exceeded the limit (more than 8 direct or more than 4 relay items) and was not adopted`. When more than one reason applies, the texts are joined with `; `. While the dialer waits before its next attempt through a relay because the relay stated a wait when it refused, the refusal text is followed by `dials through this relay wait until <time> as the relay asked`, the time in RFC 3339 UTC and at most 10 minutes after the refusal, with `then` in place of the time when the text before it ends with the same time; the text is left out once that time has passed. For a peer that is `reconnecting` or `unreachable`, `DETAIL` starts with the latest reason a link with it is not established, in the words a send to it reports: `no link has been established since this Broker started`, `none of its addresses could be reached`, `the connection was lost`, `the peer stopped reading and this Broker's send queue filled`, `the peer broke the link protocol`, or one of the texts above; the other texts above follow, and a text equal to that reason is not repeated. For a `connected` peer, other reasons leave `DETAIL` as `-`.
 
-The command takes no options apart from `-h`/`--help`. It requires no permission and shows every peer to every account. A usage error exits with code 2; any other failure exits with code 1. When the Broker runs degraded in diagnostics-only mode, the command writes nothing to standard output and fails with `peers broker list: the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix`, exiting with code 1.
+- `--json` prints the list as one JSON document instead of the table (below).
+
+With `--json` the command writes `brokers`, whose entries are exactly the entries `list_brokers` returns, in the Broker's order and with their members and values, an unknown enum value included. The document gives no member about this Broker, its offline or degraded state included, and with no known Broker it gives `"brokers": []`. For example:
+
+```json
+{"format":1,"brokers":[{"alias":"hostb","fingerprint":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","advertised_addresses":[{"kind":"direct","addr":"hostb.example:17443"}],"is_peer":true,"ephemeral":false,"status":"connected","role":"acceptor","link_state":"established","link_path":"direct","reachability":"connected"}]}
+```
+
+The document gives `format` and `brokers`; each item of `brokers` gives:
+
+| Member | Type | Present | Meaning |
+|---|---|---|---|
+| `alias` | string | always | the alias the Broker publishes, `""` when it has none |
+| `fingerprint` | string | always | the Broker's fingerprint, 64 lowercase hex digits |
+| `advertised_addresses` | array | always | the addresses the Broker advertises, each an object with `kind` and `addr`, `[]` when none |
+| `is_peer` | boolean | always | whether the Broker is paired with this one |
+| `ephemeral` | boolean | always | whether the peer declared itself an ephemeral peer |
+| `status` | string | always | the discovery state: `connected`, `connectable` or `not_directly_reachable` |
+| `role` | string | peer only | this Broker's role in the pair, `dialer` or `acceptor` |
+| `link_state` | string | peer only | `dialing`, `waiting`, `handshaking`, `established`, `backoff` or `rejected` |
+| `link_path` | string | established peer link only | `direct` or `relayed` |
+| `relay_address` | string | relayed link only | the relay's `host:port`, with its port |
+| `reachability` | string | peer only | `connected`, `reconnecting` or `unreachable` |
+| `reachability_since` | string | reconnecting or unreachable | when that state began, in RFC 3339 UTC |
+| `status_detail` | string | when present | the reason a peer is not connected |
+
+Without `--json` the command takes no options apart from `-h`/`--help`. It requires no permission and shows every peer to every account. A usage error exits with code 2; any other failure exits with code 1. When the Broker runs degraded in diagnostics-only mode, the command writes nothing to standard output and fails with `peers broker list: the Broker cannot list other Brokers while it runs degraded (diagnostics only); run peers service status for the reason and the fix`, exiting with code 1.
 
 ## peers broker connect
 

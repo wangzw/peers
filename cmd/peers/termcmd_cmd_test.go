@@ -259,6 +259,7 @@ type termcmdStub struct {
 	pairingKeyLifetimes []time.Duration
 	pairingKeyErr       error
 	peerListCalls       []io.Writer
+	peerListJSON        []bool
 	peerListErr         error
 	peerConnectCalls    []peerConnectCall
 	peerConnectErr      error
@@ -313,8 +314,9 @@ func (s *termcmdStub) deps() deps {
 			s.pairingKeyLifetimes = append(s.pairingKeyLifetimes, lifetime)
 			return s.pairingKeyErr
 		},
-		runPeerList: func(_ context.Context, stdout io.Writer) error {
+		runPeerList: func(_ context.Context, stdout io.Writer, asJSON bool) error {
 			s.peerListCalls = append(s.peerListCalls, stdout)
+			s.peerListJSON = append(s.peerListJSON, asJSON)
 			return s.peerListErr
 		},
 		runPeerConnect: func(_ context.Context, address, key string, stdout io.Writer) error {

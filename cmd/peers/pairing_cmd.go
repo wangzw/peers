@@ -19,15 +19,18 @@ func (a *app) newBrokerCommand() *cobra.Command {
 		Short:   "Manage the Brokers this host is paired with",
 		GroupID: groupPairing,
 	}
-	broker.AddCommand(
-		&cobra.Command{
-			Use:   "list",
-			Short: "List the Brokers this host knows about",
-			Args:  noPositionalArgs,
-			RunE: func(cmd *cobra.Command, _ []string) error {
-				return a.deps.runPeerList(cmd.Context(), a.stdout)
-			},
+	list := &cobra.Command{
+		Use:   "list",
+		Short: "List the Brokers this host knows about",
+		Args:  noPositionalArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			asJSON, _ := cmd.Flags().GetBool("json")
+			return a.deps.runPeerList(cmd.Context(), a.stdout, asJSON)
 		},
+	}
+	list.Flags().Bool("json", false, "print the result as one JSON document")
+	broker.AddCommand(
+		list,
 		a.newBrokerConnectCommand(),
 		a.newBrokerDisconnectCommand(),
 	)

@@ -284,7 +284,7 @@ func TestRealDepsCallTheirTermcmdFunction(t *testing.T) {
 		},
 		{
 			name: "runPeerList", method: "ListBrokers", wantHead: "Brokers: none\n",
-			run: func(w io.Writer) error { return d.runPeerList(ctx, w) },
+			run: func(w io.Writer) error { return d.runPeerList(ctx, w, false) },
 		},
 		{
 			name: "runPeerConnect", method: "Connect", wantHead: "Paired the Broker with hostB (",

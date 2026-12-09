@@ -128,8 +128,8 @@ func realDeps(version string) deps {
 		runPairingKeyCreate: func(ctx context.Context, lifetime time.Duration, stdout io.Writer) error {
 			return termcmd.RunPairingKeyCreate(ctx, findBroker, lifetime, stdout)
 		},
-		runPeerList: func(ctx context.Context, stdout io.Writer) error {
-			return termcmd.RunPeerList(ctx, findBroker, stdout)
+		runPeerList: func(ctx context.Context, stdout io.Writer, asJSON bool) error {
+			return termcmd.RunPeerList(ctx, findBroker, stdout, asJSON)
 		},
 		runPeerConnect: func(ctx context.Context, address, key string, stdout io.Writer) error {
 			return termcmd.RunPeerConnect(ctx, findBroker, address, key, stdout)

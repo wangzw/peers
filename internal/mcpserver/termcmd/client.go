@@ -14,6 +14,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/internal/mcpserver"
 )
 
 // UnaryTimeout bounds a unary call to the Local service that has no deadline of
@@ -225,9 +226,10 @@ func pairingKeyErrorText(err error) string {
 }
 
 // RunPeerList connects to the selected Broker and writes every other Broker it
-// knows as a table. When the Broker runs diagnostics only it writes nothing and
-// returns the error naming peers service status.
-func RunPeerList(ctx context.Context, sel Selector, w io.Writer) error {
+// knows as a table, or with asJSON as one JSON document. When the Broker runs
+// diagnostics only it writes nothing and returns the error naming peers service
+// status.
+func RunPeerList(ctx context.Context, sel Selector, w io.Writer, asJSON bool) error {
 	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
@@ -241,7 +243,28 @@ func RunPeerList(ctx context.Context, sel Selector, w io.Writer) error {
 		}
 		return describedError(err)
 	}
+	if asJSON {
+		return writeBrokerListJSON(w, resp.GetBrokers())
+	}
 	return WriteBrokerList(w, resp.GetBrokers())
+}
+
+// brokerListJSON is the `peers broker list --json` document. Each entry is the
+// list_brokers entry unchanged, and the document says nothing about this Broker.
+type brokerListJSON struct {
+	Format  int                   `json:"format"`
+	Brokers []mcpserver.BrokerOut `json:"brokers"`
+}
+
+func writeBrokerListJSON(w io.Writer, brokers []*localpb.BrokerInfo) error {
+	doc := brokerListJSON{
+		Format:  1,
+		Brokers: make([]mcpserver.BrokerOut, 0, len(brokers)),
+	}
+	for _, b := range brokers {
+		doc.Brokers = append(doc.Brokers, mcpserver.BrokerOutOf(b))
+	}
+	return WriteJSON(w, doc)
 }
 
 // RunPeerConnect connects to the selected Broker and pairs with the Broker at
