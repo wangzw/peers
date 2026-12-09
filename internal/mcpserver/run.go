@@ -38,12 +38,15 @@ type Options struct {
 	// emptyAgentType lets tests leave AgentType empty, meaning claude-code. The
 	// command always passes a value, so production never sets it.
 	emptyAgentType bool
-	getenv         func(string) string
-	getwd          func() (string, error)
-	target         *localclient.Target
-	defaultTopics  func(ctx context.Context, dir string) adapter.DefaultTopicsResult
-	topicWait      func(ctx context.Context, d time.Duration) error
-	updateStatus   updateStatusSource
+	// spec, when non-nil, stands in for the spec agentTypeFor returns; tests
+	// use it for an agent type that is not in the table.
+	spec          *agentTypeSpec
+	getenv        func(string) string
+	getwd         func() (string, error)
+	target        *localclient.Target
+	defaultTopics func(ctx context.Context, dir string) adapter.DefaultTopicsResult
+	topicWait     func(ctx context.Context, d time.Duration) error
+	updateStatus  updateStatusSource
 }
 
 // Run serves the MCP server "peer" until ctx is done or the client closes the
@@ -83,6 +86,9 @@ func Run(ctx context.Context, opts Options) error {
 	spec, ok := agentTypeFor(agentType)
 	if !ok {
 		return fmt.Errorf("mcpserver: unsupported agent type %q", agentType)
+	}
+	if opts.spec != nil {
+		spec = *opts.spec
 	}
 
 	dir, err := getwd()
@@ -165,7 +171,18 @@ func Run(ctx context.Context, opts Options) error {
 		} else {
 			ctrl.setSource(source)
 		}
+	} else if spec.timing == registerOnFirstToolCall {
+		// The identity arrives with a tool call, so the process starts by
+		// waiting for one; begin gives the controller the context its default
+		// topic joins run under.
+		ctrl.begin()
+		st.Update(func(s *Status) { *s = Status{Phase: PhaseAwaitingCall} })
 	}
+
+	// The call-identity middleware is added after the update hint, so it runs
+	// first; the hint query of the same call then finds the registration the
+	// call opened.
+	server.AddReceivingMiddleware((&callIdentity{spec: spec, ctrl: ctrl, env: env}).middleware)
 
 	transport := opts.Transport
 	if transport == nil {

@@ -310,6 +310,23 @@ type SetBrokerOnlineOut struct {
 	Changed bool `json:"changed"`
 }
 
+// toolNeedsAgent says whether a tool call needs this session's agent identity;
+// it is the one source of the Tools table's Agent column.
+var toolNeedsAgent = map[string]bool{
+	"list_agents":        true,
+	"send_message":       true,
+	"list_topics":        true,
+	"join_topic":         true,
+	"leave_topic":        true,
+	"list_brokers":       false,
+	"connect_broker":     false,
+	"disconnect_broker":  false,
+	"create_pairing_key": false,
+	"get_config":         false,
+	"set_config":         false,
+	"set_broker_online":  false,
+}
+
 type toolSet interface {
 	ListAgents(ctx context.Context, in ListAgentsIn) (ListAgentsOut, error)
 	SendMessage(ctx context.Context, in SendMessageIn) (SendMessageOut, error)
