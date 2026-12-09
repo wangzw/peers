@@ -34,7 +34,7 @@ func TestDegradedFixHints(t *testing.T) {
 				err:   errors.Join(ErrListenUnavailable, listenErr),
 				paths: paths,
 			},
-			want: "peers config set broker.listen <free address>, or edit broker.listen in /etc/peers/config.yaml",
+			want: "peers-broker config set broker.listen <free address>, or edit broker.listen in /etc/peers/config.yaml",
 		},
 		{
 			name: "listen system",
@@ -43,7 +43,7 @@ func TestDegradedFixHints(t *testing.T) {
 				err:   errors.Join(ErrListenUnavailable, listenErr),
 				paths: paths,
 			},
-			want: "sudo peers config set broker.listen <free address>, or edit broker.listen in /etc/peers/config.yaml with sudo",
+			want: "sudo peers-broker config set broker.listen <free address>, or edit broker.listen in /etc/peers/config.yaml with sudo",
 		},
 		{
 			name: "low port user",
@@ -69,7 +69,7 @@ func TestDegradedFixHints(t *testing.T) {
 				step: "identity", err: wrapDataUnavailable(dataKindIdentity, errors.New("permission denied")),
 				paths: paths,
 			},
-			want: "check the owner and permissions of /var/lib/peers, then run peers service restart; otherwise the Broker retries every minute",
+			want: "check the owner and permissions of /var/lib/peers, then run peers-broker restart; otherwise the Broker retries every minute",
 		},
 		{
 			name: "data directory system",
@@ -77,7 +77,7 @@ func TestDegradedFixHints(t *testing.T) {
 				step: "identity", err: wrapDataUnavailable(dataKindIdentity, errors.New("permission denied")),
 				paths: paths, system: true,
 			},
-			want: "check the owner and permissions of /var/lib/peers, then run sudo peers service restart; otherwise the Broker retries every minute",
+			want: "check the owner and permissions of /var/lib/peers, then run sudo peers-broker restart; otherwise the Broker retries every minute",
 		},
 		{
 			name: "audit log user",
@@ -88,7 +88,7 @@ func TestDegradedFixHints(t *testing.T) {
 					Err:   errors.New("cannot open /var/log/peers/audit.log: permission denied"),
 				},
 			},
-			want: "check the owner and permissions of /var/log/peers/audit.log, then run peers service restart; otherwise the Broker retries every minute",
+			want: "check the owner and permissions of /var/log/peers/audit.log, then run peers-broker restart; otherwise the Broker retries every minute",
 		},
 		{
 			name: "invalid configuration value",
@@ -115,7 +115,7 @@ func TestDegradedFixHints(t *testing.T) {
 					Err:   errors.New("cannot open /var/log/peers/audit.log: permission denied"),
 				},
 			},
-			want: "check the owner and permissions of /var/log/peers/audit.log, then run sudo peers service restart; otherwise the Broker retries every minute",
+			want: "check the owner and permissions of /var/log/peers/audit.log, then run sudo peers-broker restart; otherwise the Broker retries every minute",
 		},
 	}
 	for _, tc := range cases {

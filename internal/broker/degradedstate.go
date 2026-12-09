@@ -177,9 +177,9 @@ func dataFix(kind dataKind, paths config.PathSet, system bool) string {
 
 func restartCommand(system bool) string {
 	if system {
-		return "sudo peers service restart"
+		return "sudo peers-broker restart"
 	}
-	return "peers service restart"
+	return "peers-broker restart"
 }
 
 func listenFix(err error, paths config.PathSet, system bool) string {
@@ -198,9 +198,9 @@ func listenFix(err error, paths config.PathSet, system bool) string {
 		if system {
 			edit += " with sudo"
 		}
-		return fmt.Sprintf("%speers config set broker.listen <free address>, or %s", sudo, edit)
+		return fmt.Sprintf("%speers-broker config set broker.listen <free address>, or %s", sudo, edit)
 	}
-	return sudo + "peers config set broker.listen <free address>"
+	return sudo + "peers-broker config set broker.listen <free address>"
 }
 
 func genericFix(step string, err error, paths config.PathSet, system bool) string {

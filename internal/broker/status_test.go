@@ -380,7 +380,7 @@ func TestBrokerStatusAndListBrokersCarryDegraded(t *testing.T) {
 		Level:  localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY,
 		Step:   "listen",
 		Reason: "listen address :17443 is unavailable: address already in use",
-		Fix:    "peers config set broker.listen <free address>",
+		Fix:    "peers-broker config set broker.listen <free address>",
 	}
 	b.setDegraded(state)
 

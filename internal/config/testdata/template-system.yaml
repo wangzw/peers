@@ -26,7 +26,7 @@ broker:
   local_socket_mode: "0666"
   # Agents one account may hold on this Broker at once; a change applies to agents created afterwards.
   max_agents_per_account: 256
-  # Refuse messages from other hosts while keeping links; peers service offline / online.
+  # Refuse messages from other hosts while keeping links; peers-broker offline / online.
   offline: false
   # Whether this Broker is public.
   public: false
