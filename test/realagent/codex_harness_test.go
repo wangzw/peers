@@ -1,0 +1,309 @@
+//go:build realagent
+
+package realagent
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wangzw/peers/test/realagent/driver"
+)
+
+// The stub's default answer; it mirrors stubmodel.DefaultText, which package
+// main cannot be imported for.
+const stubDefaultText = "STUB-REPLY-OK"
+
+const stubAfterToolText = "STUB-REPLY-AFTER-TOOL"
+
+// harnessOptions configures one scenario's container.
+type harnessOptions struct {
+	// recorder registers the recording MCP server in the Codex home.
+	recorder bool
+	// queueProbe makes the recorder try codex queue on every tool call.
+	queueProbe bool
+	// configExtra is appended to the Codex configuration, before the provider
+	// table; the Q8 probe passes nothing so Codex defaults apply.
+	configExtra string
+}
+
+// harness is one container with a stub model, a Codex home and a workspace.
+type harness struct {
+	t    *testing.T
+	c    *driver.Container
+	opts harnessOptions
+
+	stubPort    int
+	controlPath string
+	stubLogPath string
+	codexHome   string
+	recorderLog string
+}
+
+func newHarness(t *testing.T, opts harnessOptions) *harness {
+	t.Helper()
+	root := t.TempDir()
+	for _, dir := range []string{"work", "home", "codexhome", "stub", "recorder", "tmux"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatalf("creating %s: %v", dir, err)
+		}
+	}
+	image := driver.BuildImage(t, "codex.Dockerfile")
+	c := driver.Start(t, image, root)
+
+	h := &harness{
+		t:           t,
+		c:           c,
+		opts:        opts,
+		controlPath: filepath.Join(root, "stub", "control.json"),
+		stubLogPath: filepath.Join(root, "stub", "requests.jsonl"),
+		codexHome:   filepath.Join(root, "codexhome"),
+	}
+
+	stubBinary := c.HostPath("stub/stubmodel")
+	driver.BuildProgram(t, "./test/realagent/stubmodel", stubBinary)
+	if err := c.StartDaemon(nil, "stub/stdout.log", c.Path("stub/stubmodel"),
+		"-listen", "127.0.0.1:0",
+		"-control", c.Path("stub/control.json"),
+		"-log", c.Path("stub/requests.jsonl"),
+		"-port-file", c.Path("stub/port"),
+	); err != nil {
+		t.Fatalf("starting the stub model: %v", err)
+	}
+	portFile := c.HostPath("stub/port")
+	portDeadline := time.Now().Add(30 * time.Second)
+	for {
+		data, err := os.ReadFile(portFile)
+		if err == nil {
+			if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &h.stubPort); err == nil {
+				break
+			}
+		}
+		if time.Now().After(portDeadline) {
+			diagnostics, _ := c.Exec(nil, "sh", "-c",
+				"cat /ra/stub/stdout.log 2>&1; echo ---; ps -eo pid,ppid,args; echo ---; ls -la /ra/stub")
+			t.Fatalf("the stub model wrote no port file within 30s: %v\ncontainer state:\n%s", err, diagnostics)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+
+	if opts.recorder {
+		driver.BuildProgram(t, "./test/realagent/recorder", c.HostPath("recorder/recorder"))
+		h.recorderLog = filepath.Join(root, "recorder", "recorder.jsonl")
+	}
+	h.writeConfig()
+	return h
+}
+
+// writeConfig writes the Codex home: the stub as the only model provider, and
+// the recorder MCP server when the scenario needs one.
+func (h *harness) writeConfig() {
+	var b strings.Builder
+	b.WriteString("model = \"stub-model\"\n")
+	b.WriteString("model_provider = \"stub\"\n\n")
+	if h.opts.configExtra != "" {
+		b.WriteString(strings.TrimRight(h.opts.configExtra, "\n"))
+		b.WriteString("\n\n")
+	}
+	b.WriteString("[projects.\"/ra/work\"]\ntrust_level = \"trusted\"\n\n")
+	if h.opts.recorder {
+		b.WriteString("[mcp_servers.recorder]\n")
+		b.WriteString("command = \"/ra/recorder/recorder\"\n")
+		b.WriteString("startup_timeout_sec = 20\n\n")
+		b.WriteString("[mcp_servers.recorder.env]\n")
+		b.WriteString("RECORDER_LOG = \"/ra/recorder/recorder.jsonl\"\n")
+		if h.opts.queueProbe {
+			b.WriteString("RECORDER_QUEUE = \"1\"\n")
+			b.WriteString("RECORDER_QUEUE_MARKER = \"RECORDER-QUEUED\"\n")
+		}
+		b.WriteString("\n")
+	}
+	fmt.Fprintf(&b, "[model_providers.stub]\n")
+	fmt.Fprintf(&b, "name = \"Stub\"\n")
+	fmt.Fprintf(&b, "base_url = \"http://127.0.0.1:%d/v1\"\n", h.stubPort)
+	fmt.Fprintf(&b, "wire_api = \"responses\"\n")
+	fmt.Fprintf(&b, "requires_openai_auth = false\n")
+	if err := os.WriteFile(filepath.Join(h.codexHome, "config.toml"), []byte(b.String()), 0o644); err != nil {
+		h.t.Fatalf("writing the Codex configuration: %v", err)
+	}
+}
+
+// SetControl replaces the stub's script. The file is replaced in one rename,
+// because the stub re-reads it while requests are in flight.
+func (h *harness) SetControl(body string) {
+	h.t.Helper()
+	tmp := h.controlPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(body), 0o644); err != nil {
+		h.t.Fatalf("writing the control file: %v", err)
+	}
+	if err := os.Rename(tmp, h.controlPath); err != nil {
+		h.t.Fatalf("replacing the control file: %v", err)
+	}
+}
+
+// StartTUI starts codex in a tmux session and waits for its prompt.
+func (h *harness) StartTUI(session string) {
+	h.t.Helper()
+	env := []string{
+		"HOME=" + h.c.Path("home"),
+		"CODEX_HOME=" + h.c.Path("codexhome"),
+		"TERM=xterm-256color",
+		"LANG=C.UTF-8",
+		"PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+	}
+	if err := h.c.NewSession(session, h.c.Path("work"), env, "/usr/local/bin/codex"); err != nil {
+		h.t.Fatalf("starting Codex: %v", err)
+	}
+	h.WaitScreen(session, "Ask Codex to do anything", 90*time.Second)
+}
+
+// StartTUINamed starts the program with the given arguments instead of the
+// default codex invocation.
+func (h *harness) StartTUINamed(session string, command ...string) {
+	h.t.Helper()
+	env := []string{
+		"HOME=" + h.c.Path("home"),
+		"CODEX_HOME=" + h.c.Path("codexhome"),
+		"TERM=xterm-256color",
+		"LANG=C.UTF-8",
+		"PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+	}
+	if err := h.c.NewSession(session, h.c.Path("work"), env, command...); err != nil {
+		h.t.Fatalf("starting the program: %v", err)
+	}
+	h.WaitScreen(session, "Ask Codex to do anything", 90*time.Second)
+}
+
+// Send types one prompt and presses Enter.
+func (h *harness) Send(session, text string) {
+	h.t.Helper()
+	if err := h.c.SendText(session, text); err != nil {
+		h.t.Fatalf("typing into %s: %v", session, err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if err := h.c.SendKey(session, "Enter"); err != nil {
+		h.t.Fatalf("pressing Enter in %s: %v", session, err)
+	}
+}
+
+// SendKey presses one named key in a session.
+func (h *harness) SendKey(session, key string) {
+	h.t.Helper()
+	if err := h.c.SendKey(session, key); err != nil {
+		h.t.Fatalf("pressing %s in %s: %v", key, session, err)
+	}
+}
+
+// Screen returns the session's captured screen.
+func (h *harness) Screen(session string) string {
+	h.t.Helper()
+	screen, err := h.c.Capture(session)
+	if err != nil {
+		h.t.Fatalf("capturing %s: %v", session, err)
+	}
+	return screen
+}
+
+// WaitScreen waits for a session's screen to contain want, and reports the
+// last screen when it does not.
+func (h *harness) WaitScreen(session, want string, timeout time.Duration) {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		screen := h.Screen(session)
+		if strings.Contains(screen, want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("screen %s did not show %q within %s; last screen:\n%s", session, want, timeout, screen)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// QuitTUI asks Codex to quit and waits for the session to end.
+func (h *harness) QuitTUI(session string) {
+	h.t.Helper()
+	_ = h.c.SendText(session, "/quit")
+	time.Sleep(300 * time.Millisecond)
+	_ = h.c.SendKey(session, "Enter")
+	driver.WaitFor(h.t, 30*time.Second, "the tmux session "+session+" to end", func() (bool, error) {
+		return !h.sessionExists(session), nil
+	})
+}
+
+func (h *harness) sessionExists(session string) bool {
+	ok, _ := h.c.HasSession(session)
+	return ok
+}
+
+// StubLogContains reports whether the stub's request log contains text.
+func (h *harness) StubLogContains(text string) bool {
+	data, err := os.ReadFile(h.stubLogPath)
+	return err == nil && strings.Contains(string(data), text)
+}
+
+// WaitStubContains waits for the stub's request log to contain text.
+func (h *harness) WaitStubContains(text string, timeout time.Duration) {
+	h.t.Helper()
+	driver.WaitFor(h.t, timeout, "the stub's request log to contain "+text, func() (bool, error) {
+		return h.StubLogContains(text), nil
+	})
+}
+
+// StubRequestBodyContains returns the request-body text of the first logged
+// model request that contains want.
+func (h *harness) StubRequestBodyContains(want string) string {
+	h.t.Helper()
+	for _, entry := range h.readJSONLines(h.stubLogPath) {
+		if entry["kind"] != "request" {
+			continue
+		}
+		body, err := json.Marshal(entry["body"])
+		if err != nil {
+			continue
+		}
+		if strings.Contains(string(body), want) {
+			return string(body)
+		}
+	}
+	return ""
+}
+
+// RecorderEvents returns the recording MCP server's log entries.
+func (h *harness) RecorderEvents() []map[string]any {
+	h.t.Helper()
+	return h.readJSONLines(h.recorderLog)
+}
+
+func (h *harness) readJSONLines(path string) []map[string]any {
+	h.t.Helper()
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		h.t.Fatalf("opening %s: %v", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	var out []map[string]any
+	reader := bufio.NewReader(f)
+	for {
+		line, err := reader.ReadString('\n')
+		if line = strings.TrimSpace(line); line != "" {
+			var entry map[string]any
+			if jsonErr := json.Unmarshal([]byte(line), &entry); jsonErr != nil {
+				h.t.Fatalf("log line in %s is not JSON: %v\n%s", path, jsonErr, line)
+			}
+			out = append(out, entry)
+		}
+		if err != nil {
+			return out
+		}
+	}
+}
