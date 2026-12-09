@@ -28,13 +28,16 @@ type configDocument struct {
 	// current values.
 	empty       bool
 	headComment string
-	// relays holds the parsed relay entries in file order; relaysObsolete holds
-	// the full keys of the relay fields no longer used, in file order; and
-	// relaysInvalid holds the reason an invalid relays section was rejected,
-	// which Load refuses and reload does not adopt.
+	// hasRelaysSection reports that the document has a top-level relays key.
+	hasRelaysSection bool
+	// relays holds the relay entries of a document parsed as a relays file, in
+	// file order, and relaysObsolete the full keys of the relay fields no longer
+	// used, in file order. A document parsed as a configuration file never holds
+	// them: parseConfigFile does not parse the configuration file's relays
+	// section, which is ignored because Load and reload read relays.yaml instead.
 	relays         []RelayEntry
 	relaysObsolete []string
-	relaysInvalid  error
+	relaysParsed   bool
 	// raw holds the exact bytes the document was parsed from; bytes returns them
 	// verbatim when raw is set, so every path that edits a node must clear it
 	// first or the edit is never written.
@@ -150,6 +153,12 @@ func parseConfigFile(data []byte) (configDocument, error) {
 		return configDocument{}, fmt.Errorf("config file parse error: top level must be a mapping at line %d, column %d", root.Line, root.Column)
 	}
 	for _, section := range knownSections() {
+		if section == "relays" {
+			// The relays key is not a key-table section and its value is not
+			// parsed here: a configuration file's section is ignored, and
+			// readRelaysFile parses a relays file through parseRelaysDocument.
+			continue
+		}
 		n, ok := findSection(root, section)
 		if !ok {
 			continue
@@ -159,14 +168,10 @@ func parseConfigFile(data []byte) (configDocument, error) {
 			return configDocument{}, fmt.Errorf("config file parse error: section %q must be a mapping at line %d, column %d", section, line, column)
 		}
 	}
-	if relaysNode, ok := findSection(root, "relays"); ok {
-		entries, obsolete, err := parseRelaysSection(relaysNode)
-		if err != nil {
-			doc.relaysInvalid = err
-		} else {
-			doc.relays = entries
-			doc.relaysObsolete = obsolete
-		}
+	// A configuration file's relays section is recorded as present but never
+	// parsed: readRelaysFile parses a relays file through parseRelaysDocument.
+	if _, ok := findSection(root, "relays"); ok {
+		doc.hasRelaysSection = true
 	}
 	doc.document = &parsed
 	doc.root = root
@@ -186,6 +191,40 @@ func parseConfigFile(data []byte) (configDocument, error) {
 	}
 	doc.raw = append([]byte(nil), data...)
 	return doc, nil
+}
+
+// parseRelaysDocument parses data as a configuration-shaped document and then
+// reads its top-level relays mapping into the document's relay entries. It is
+// how relays.yaml and a relay editor's file are read. parseConfigFile never
+// parses the section: it keeps the raw bytes and the node tree, so that a
+// configuration file's ignored section is written back unchanged and stays when
+// another key is set, and holds no relay entry.
+func parseRelaysDocument(data []byte) (configDocument, error) {
+	doc, err := parseConfigFile(data)
+	if err != nil {
+		return configDocument{}, err
+	}
+	if err := doc.loadRelaysSection(); err != nil {
+		return configDocument{}, err
+	}
+	return doc, nil
+}
+
+// loadRelaysSection reads the document's top-level relays mapping into its relay
+// entries. A document without the key holds none.
+func (d *configDocument) loadRelaysSection() error {
+	n, ok := findSection(d.root, "relays")
+	if !ok {
+		return nil
+	}
+	entries, obsolete, err := parseRelaysSection(n)
+	if err != nil {
+		return err
+	}
+	d.relays = entries
+	d.relaysObsolete = obsolete
+	d.relaysParsed = true
+	return nil
 }
 
 // leadingComment returns the whole file when it contains only blank lines and
@@ -427,9 +466,6 @@ func (d *configDocument) setKey(key string, v Value) error {
 						d.present = parsed.present
 						d.invalid = parsed.invalid
 						d.empty = parsed.empty
-						d.relays = parsed.relays
-						d.relaysObsolete = parsed.relaysObsolete
-						d.relaysInvalid = parsed.relaysInvalid
 						d.raw = replaced
 						d.values[key] = copyValue(v)
 						d.present[key] = true
@@ -596,8 +632,13 @@ func (d *configDocument) verify(data []byte) error {
 			return fmt.Errorf("%w: encoded config file changed key %s", ErrFileWrite, name)
 		}
 	}
-	if !relaysEqual(d.relays, back.relays) {
-		return fmt.Errorf("%w: encoded config file changed the relay entries", ErrFileWrite)
+	if d.relaysParsed {
+		if err := back.loadRelaysSection(); err != nil {
+			return fmt.Errorf("%w: encoded config file is invalid: %v", ErrFileWrite, err)
+		}
+		if !relaysEqual(d.relays, back.relays) {
+			return fmt.Errorf("%w: encoded config file changed the relay entries", ErrFileWrite)
+		}
 	}
 	return nil
 }

@@ -33,6 +33,10 @@ func (c *core) load(mode Mode, listenOverride string) error {
 	if err := c.adoptValues(&doc, listenOverride); err != nil {
 		return err
 	}
+	c.adoptIgnoredRelaysSection(&doc)
+	if err := c.loadRelaysFile(); err != nil {
+		return err
+	}
 	if err := c.validateLoadedValues(); err != nil {
 		return err
 	}
@@ -112,15 +116,6 @@ func (c *core) adoptValues(doc *configDocument, listenOverride string) error {
 			continue
 		}
 		c.values[name] = defaultValue(spec, defaultContext{})
-	}
-
-	if doc.relaysInvalid != nil {
-		return doc.relaysInvalid
-	}
-	c.relays = copyRelays(doc.relays)
-	c.relaysObsolete = copyStrings(doc.relaysObsolete)
-	for _, key := range c.relaysObsolete {
-		c.logger.Warn(obsoleteKeyWarning(key))
 	}
 
 	if override {

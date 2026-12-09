@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -78,6 +79,13 @@ func newEmbeddedTestCore(t *testing.T, logger *slog.Logger) *core {
 func writeEmbeddedConfig(t *testing.T, dir, body string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeEmbeddedRelays(t *testing.T, dir, body string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, "relays.yaml"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -160,6 +168,7 @@ pairing:
 	want := PathSet{
 		DataDir:    p,
 		ConfigFile: filepath.Join(p, "config.yaml"),
+		RelaysFile: filepath.Join(p, "relays.yaml"),
 		AuditLog:   filepath.Join(p, "audit.log"),
 	}
 	if got := Paths(); got != want {
@@ -367,8 +376,8 @@ func TestLoadEmbeddedRelayOptionsInMemory(t *testing.T) {
 }
 
 // TestLoadEmbeddedRelayOptionsCreateConfigFile checks that the options are
-// written to the persistence directory when it holds no configuration file,
-// with mode 0600.
+// written to relays.yaml in the persistence directory when it holds no
+// configuration file, with mode 0600, and never to config.yaml.
 func TestLoadEmbeddedRelayOptionsCreateConfigFile(t *testing.T) {
 	installCoreForTest(t, nil)
 	t.Cleanup(Close)
@@ -387,21 +396,24 @@ func TestLoadEmbeddedRelayOptionsCreateConfigFile(t *testing.T) {
 	if got := Relays(); !relaysEqual(got, want) {
 		t.Errorf("Relays() = %+v, want %+v", got, want)
 	}
-	path := filepath.Join(p, "config.yaml")
+	if _, err := os.Stat(filepath.Join(p, "config.yaml")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("config.yaml exists, err %v; the relay options must not write it", err)
+	}
+	path := filepath.Join(p, "relays.yaml")
 	info, err := os.Stat(path)
 	if err != nil {
-		t.Fatalf("cannot stat the written configuration file: %v", err)
+		t.Fatalf("cannot stat the written relays file: %v", err)
 	}
 	if info.Mode().Perm() != 0o600 {
-		t.Errorf("configuration file mode = %o, want 0600", info.Mode().Perm())
+		t.Errorf("relays file mode = %o, want 0600", info.Mode().Perm())
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("cannot read the written configuration file: %v", err)
+		t.Fatalf("cannot read the written relays file: %v", err)
 	}
-	back, err := parseConfigFile(data)
+	back, err := parseRelaysDocument(data)
 	if err != nil {
-		t.Fatalf("parseConfigFile() error = %v", err)
+		t.Fatalf("parseRelaysDocument() error = %v", err)
 	}
 	if !relaysEqual(back.relays, want) {
 		t.Errorf("stored relays = %+v, want %+v", back.relays, want)
@@ -409,17 +421,22 @@ func TestLoadEmbeddedRelayOptionsCreateConfigFile(t *testing.T) {
 }
 
 // TestLoadEmbeddedRelayOptionsReplaceStored checks that the options replace the
-// entries stored in the persistence directory as a whole, keeping the other
-// configuration keys.
+// entries stored in relays.yaml as a whole, keeping the configuration file
+// unchanged.
 func TestLoadEmbeddedRelayOptionsReplaceStored(t *testing.T) {
 	installCoreForTest(t, nil)
 	t.Cleanup(Close)
 
 	p := t.TempDir()
-	writeEmbeddedConfig(t, p, "broker:\n  public: true\nrelays:\n  old:\n    address: old.example.net:17444\n    api_key: "+testRelayKey("old")+"\n")
+	writeEmbeddedConfig(t, p, "broker:\n  public: true\n")
+	writeEmbeddedRelays(t, p, "relays:\n  old:\n    address: old.example.net:17444\n    api_key: "+testRelayKey("old")+"\n")
+	configBefore, err := os.ReadFile(filepath.Join(p, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	key := testRelayKey("new")
 	want := []RelayEntry{{Name: "new", Address: "new.example.net:443", APIKey: key, Register: true}}
-	err := LoadEmbedded(EmbeddedOptions{
+	err = LoadEmbedded(EmbeddedOptions{
 		PersistDir: p,
 		Relays:     []RelayEntry{{Name: "new", Address: "new.example.net", APIKey: key, Register: true}},
 		Logger:     slog.New(&recordHandler{}),
@@ -430,13 +447,13 @@ func TestLoadEmbeddedRelayOptionsReplaceStored(t *testing.T) {
 	if got := Relays(); !relaysEqual(got, want) {
 		t.Errorf("Relays() = %+v, want %+v", got, want)
 	}
-	data, err := os.ReadFile(filepath.Join(p, "config.yaml"))
+	data, err := os.ReadFile(filepath.Join(p, "relays.yaml"))
 	if err != nil {
-		t.Fatalf("cannot read the configuration file: %v", err)
+		t.Fatalf("cannot read the relays file: %v", err)
 	}
-	back, err := parseConfigFile(data)
+	back, err := parseRelaysDocument(data)
 	if err != nil {
-		t.Fatalf("parseConfigFile() error = %v", err)
+		t.Fatalf("parseRelaysDocument() error = %v", err)
 	}
 	if !relaysEqual(back.relays, want) {
 		t.Errorf("stored relays = %+v, want %+v", back.relays, want)
@@ -444,12 +461,12 @@ func TestLoadEmbeddedRelayOptionsReplaceStored(t *testing.T) {
 	if v, err := Get("broker.public"); err != nil || !v.Bool {
 		t.Errorf("Get(broker.public) = %v, %v; want true", v, err)
 	}
-	info, err := os.Stat(filepath.Join(p, "config.yaml"))
+	configAfter, err := os.ReadFile(filepath.Join(p, "config.yaml"))
 	if err != nil {
-		t.Fatalf("cannot stat the configuration file: %v", err)
+		t.Fatalf("cannot read the configuration file: %v", err)
 	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("configuration file mode = %o, want 0600", info.Mode().Perm())
+	if string(configAfter) != string(configBefore) {
+		t.Errorf("the configuration file changed:\nbefore %q\nafter %q", configBefore, configAfter)
 	}
 }
 
@@ -461,7 +478,7 @@ func TestLoadEmbeddedStoredRelays(t *testing.T) {
 
 	p := t.TempDir()
 	key := testRelayKey("stored")
-	writeEmbeddedConfig(t, p, "relays:\n  home:\n    address: Relay.Example.Net.:17444\n    api_key: "+key+"\n    trust_self_signed: true\n")
+	writeEmbeddedRelays(t, p, "relays:\n  home:\n    address: Relay.Example.Net.:17444\n    api_key: "+key+"\n    trust_self_signed: true\n")
 	if err := LoadEmbedded(EmbeddedOptions{PersistDir: p, Logger: slog.New(&recordHandler{})}); err != nil {
 		t.Fatalf("LoadEmbedded() error = %v", err)
 	}
@@ -503,12 +520,12 @@ func TestLoadEmbeddedStoredRelayInvalid(t *testing.T) {
 	installCoreForTest(t, nil)
 
 	p := t.TempDir()
-	writeEmbeddedConfig(t, p, "relays:\n  home:\n    address: \"bad!host:17444\"\n    api_key: "+testRelayKey("home")+"\n")
+	writeEmbeddedRelays(t, p, "relays:\n  home:\n    address: \"bad!host:17444\"\n    api_key: "+testRelayKey("home")+"\n")
 	err := LoadEmbedded(EmbeddedOptions{PersistDir: p, Logger: slog.New(&recordHandler{})})
 	if !errors.Is(err, ErrInvalidValue) {
 		t.Fatalf("LoadEmbedded() error = %v, want ErrInvalidValue", err)
 	}
-	for _, want := range []string{"relays.home.address", filepath.Join(p, "config.yaml")} {
+	for _, want := range []string{"relays.home.address", filepath.Join(p, "relays.yaml")} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not name %q: %v", want, err)
 		}
@@ -523,13 +540,17 @@ func TestLoadEmbeddedStoredRelayInvalid(t *testing.T) {
 // error, for the configuration file the startup relays go to and the audit log
 // opened for the run.
 func TestLoadEmbeddedPersistenceWriteFailuresAreDataUnavailable(t *testing.T) {
-	t.Run("the configuration file write fails", func(t *testing.T) {
+	t.Run("the relays file write fails", func(t *testing.T) {
 		rec := &recordHandler{}
 		c := newEmbeddedTestCore(t, slog.New(rec))
-		c.writeFile = func(string, []byte, Mode) error { return errors.New("disk full") }
+		// A directory at the relays path makes the write fail.
+		p := t.TempDir()
+		if err := os.Mkdir(filepath.Join(p, "relays.yaml"), 0o700); err != nil {
+			t.Fatal(err)
+		}
 
 		err := c.loadEmbedded(EmbeddedOptions{
-			PersistDir: t.TempDir(),
+			PersistDir: p,
 			Relays:     []RelayEntry{{Name: "home", Address: "relay.example.net", APIKey: testRelayKey("home"), Register: true}},
 			Logger:     slog.New(rec),
 		})
@@ -579,5 +600,139 @@ func TestLoadEmbeddedAdoptsAuditKeys(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(p, "audit.log.2")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("keep 1 left audit.log.2 in the persistence directory")
+	}
+}
+
+// statInfo is a fake os.FileInfo that reports a chosen mode and owner.
+type statInfo struct {
+	mode os.FileMode
+	sys  *syscall.Stat_t
+}
+
+func (s statInfo) Name() string       { return "" }
+func (s statInfo) Size() int64        { return 0 }
+func (s statInfo) Mode() os.FileMode  { return s.mode }
+func (s statInfo) ModTime() time.Time { return time.Time{} }
+func (s statInfo) IsDir() bool        { return false }
+func (s statInfo) Sys() any           { return s.sys }
+
+// TestEmbeddedRelaysFileOwnership checks that a relays.yaml the --relay options
+// create takes the configuration file's owner, group and mode, and 0600 without
+// a configuration file. The first case reports through the stat seam an owner
+// and group different from the process's, so the created file's numbers must
+// come from the configuration file rather than from the process.
+func TestEmbeddedRelaysFileOwnership(t *testing.T) {
+	t.Run("with a configuration file", func(t *testing.T) {
+		installCoreForTest(t, nil)
+		t.Cleanup(Close)
+		p := t.TempDir()
+
+		fakeUID, fakeGID := os.Geteuid()+4242, os.Getegid()+4343
+		if fakeGID == os.Getegid() {
+			t.Fatal("the fake group equals the process's effective group; the test cannot discriminate")
+		}
+		oldStat := statRelaysOwnerFile
+		statRelaysOwnerFile = func(string) (os.FileInfo, error) {
+			return statInfo{mode: 0o640, sys: &syscall.Stat_t{Uid: uint32(fakeUID), Gid: uint32(fakeGID)}}, nil
+		}
+		t.Cleanup(func() { statRelaysOwnerFile = oldStat })
+
+		var gotUID, gotGID int
+		chownCalled := false
+		oldChown := editorChown
+		editorChown = func(_ *os.File, uid, gid int) error {
+			chownCalled = true
+			gotUID, gotGID = uid, gid
+			return nil
+		}
+		t.Cleanup(func() { editorChown = oldChown })
+
+		key := testRelayKey("home")
+		if err := LoadEmbedded(EmbeddedOptions{
+			PersistDir: p,
+			Relays:     []RelayEntry{{Name: "home", Address: "relay.example.net", APIKey: key, Register: true}},
+			Logger:     slog.New(&recordHandler{}),
+		}); err != nil {
+			t.Fatalf("LoadEmbedded() error = %v", err)
+		}
+		if !chownCalled {
+			t.Fatal("the chown seam was not used for a new relays.yaml")
+		}
+		if gotUID != fakeUID || gotGID != fakeGID {
+			t.Errorf("chown called with %d:%d, want the configuration file's %d:%d", gotUID, gotGID, fakeUID, fakeGID)
+		}
+		info, err := os.Stat(filepath.Join(p, "relays.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o640 {
+			t.Errorf("relays file mode = %o, want the configuration file's 0640", info.Mode().Perm())
+		}
+	})
+
+	t.Run("without a configuration file", func(t *testing.T) {
+		installCoreForTest(t, nil)
+		t.Cleanup(Close)
+		p := t.TempDir()
+		key := testRelayKey("home")
+		if err := LoadEmbedded(EmbeddedOptions{
+			PersistDir: p,
+			Relays:     []RelayEntry{{Name: "home", Address: "relay.example.net", APIKey: key, Register: true}},
+			Logger:     slog.New(&recordHandler{}),
+		}); err != nil {
+			t.Fatalf("LoadEmbedded() error = %v", err)
+		}
+		info, err := os.Stat(filepath.Join(p, "relays.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("relays file mode = %o, want 0600", info.Mode().Perm())
+		}
+		uid, gid := configOwner(t, filepath.Join(p, "relays.yaml"))
+		if uid != os.Geteuid() || gid != os.Getegid() {
+			t.Errorf("relays file owner = %d:%d, want the process's %d:%d", uid, gid, os.Geteuid(), os.Getegid())
+		}
+	})
+}
+
+// TestEmbeddedRelaysFileReadFailureDataUnavailable checks that a P/relays.yaml
+// that cannot be read is a data availability error, classified like a
+// P/config.yaml that cannot be read.
+func TestEmbeddedRelaysFileReadFailureDataUnavailable(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+	p := t.TempDir()
+	writeEmbeddedConfig(t, p, "broker:\n  public: true\n")
+	if err := os.Mkdir(filepath.Join(p, "relays.yaml"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := LoadEmbedded(EmbeddedOptions{PersistDir: p, Logger: slog.New(&recordHandler{})})
+	if !errors.Is(err, ErrDataUnavailable) {
+		t.Fatalf("LoadEmbedded() error = %v, want ErrDataUnavailable", err)
+	}
+}
+
+// TestEmbeddedIgnoredRelaysSection checks that a relays section in P/config.yaml
+// is ignored with the Warn line and that P/relays.yaml's entries are used.
+func TestEmbeddedIgnoredRelaysSection(t *testing.T) {
+	installCoreForTest(t, nil)
+	t.Cleanup(Close)
+	p := t.TempDir()
+	writeEmbeddedConfig(t, p, "broker:\n  public: true\nrelays:\n  legacy:\n    address: legacy.example.net:17444\n    api_key: "+relayTestSecret+"\n")
+	writeEmbeddedRelays(t, p, relaysFileHomeBody())
+	rec := &recordHandler{}
+	if err := LoadEmbedded(EmbeddedOptions{PersistDir: p, Logger: slog.New(rec)}); err != nil {
+		t.Fatalf("LoadEmbedded() error = %v", err)
+	}
+	entries := Relays()
+	if len(entries) != 1 || entries[0].Name != "home" {
+		t.Fatalf("Relays() = %+v, want only the home entry from relays.yaml", entries)
+	}
+	if got, want := IgnoredRelaysSection(), filepath.Join(p, "config.yaml"); got != want {
+		t.Errorf("IgnoredRelaysSection() = %q, want %q", got, want)
+	}
+	if n := countIgnoredWarnings(rec.snapshot(), filepath.Join(p, "relays.yaml")); n != 1 {
+		t.Errorf("%d Warn lines naming relays.yaml, want 1", n)
 	}
 }

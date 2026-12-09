@@ -88,12 +88,9 @@ func ReadRelayEntries(path string) (*RelayEntries, error) {
 }
 
 func newRelayEntries(path string, data []byte) (*RelayEntries, error) {
-	doc, err := parseConfigFile(data)
+	doc, err := parseRelaysDocument(data)
 	if err != nil {
 		return nil, err
-	}
-	if doc.relaysInvalid != nil {
-		return nil, doc.relaysInvalid
 	}
 	return &RelayEntries{path: path, raw: data, doc: doc, entries: copyRelays(doc.relays)}, nil
 }
@@ -244,25 +241,15 @@ func encodeRelayDocument(doc *configDocument) ([]byte, error) {
 }
 
 func validateRelayBytes(data []byte) (configDocument, error) {
-	doc, err := parseConfigFile(data)
-	if err != nil {
-		return configDocument{}, err
-	}
-	if doc.relaysInvalid != nil {
-		return configDocument{}, doc.relaysInvalid
-	}
-	return doc, nil
+	return parseRelaysDocument(data)
 }
 
 // apply runs fn on a fresh parse of the entries' bytes, validates the result
 // and adopts it only when it changed.
 func (r *RelayEntries) apply(fn func(*configDocument) error) error {
-	doc, err := parseConfigFile(r.raw)
+	doc, err := parseRelaysDocument(r.raw)
 	if err != nil {
 		return err
-	}
-	if doc.relaysInvalid != nil {
-		return doc.relaysInvalid
 	}
 	beforeEntries := copyRelays(doc.relays)
 	beforeObsolete := copyStrings(doc.relaysObsolete)

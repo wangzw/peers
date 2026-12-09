@@ -1187,3 +1187,20 @@ func TestSetSystemCreatesConfigFileWith0600(t *testing.T) {
 		t.Errorf("system Broker created the config file with mode %04o, want 0600", perm)
 	}
 }
+
+// TestParseConfigFileDoesNotParseRelays checks that a configuration file's
+// relays section is recorded as present but neither parsed into entries nor
+// kept, so a loaded configuration document holds no relay API key.
+func TestParseConfigFileDoesNotParseRelays(t *testing.T) {
+	body := "broker:\n  public: true\nrelays:\n  home:\n    address: home.example.net:17444\n    api_key: " + relayTestSecret + "\n"
+	doc, err := parseConfigFile([]byte(body))
+	if err != nil {
+		t.Fatalf("parseConfigFile() error = %v", err)
+	}
+	if !doc.hasRelaysSection {
+		t.Error("hasRelaysSection = false, want true")
+	}
+	if doc.relaysParsed || len(doc.relays) != 0 {
+		t.Fatalf("parseConfigFile parsed the relays section: parsed=%v entries=%d", doc.relaysParsed, len(doc.relays))
+	}
+}

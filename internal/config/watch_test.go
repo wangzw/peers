@@ -47,6 +47,7 @@ func newWatchCore(t *testing.T, body string, background bool, routes addressSour
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeRelaysSibling(t, path, body)
 	if err := c.load(ModeUser, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -460,5 +461,114 @@ func TestConfigWatcherHasNoPeriodicRescan(t *testing.T) {
 	mu.Unlock()
 	if len(got) != 0 {
 		t.Fatalf("the watcher created tickers %v; the periodic rescan must not exist", got)
+	}
+}
+
+// TestWatchReloadsBothFiles checks that an event for either base name reloads and
+// that an event for another file does not.
+func TestWatchReloadsBothFiles(t *testing.T) {
+	c, configPath, relaysPath := newRelaysFileCore(t)
+	writeRelaysTestFile(t, configPath, "broker:\n  public: false\n")
+	writeRelaysTestFile(t, relaysPath, relaysFileHomeBody())
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	w := &configWatcher{c: c}
+
+	writeRelaysTestFile(t, relaysPath, "relays:\n  home:\n    address: relay.example.net:17444\n    api_key: "+relayTestSecret+"\n    register: false\n")
+	w.handleFSEvent(fsnotify.Event{Name: relaysPath, Op: fsnotify.Write})
+	if got := relaysWithLock(c); len(got) != 1 || got[0].Register {
+		t.Fatalf("entries = %+v after a relays event, want home not registering", got)
+	}
+
+	writeRelaysTestFile(t, configPath, "broker:\n  public: true\n")
+	w.handleFSEvent(fsnotify.Event{Name: configPath, Op: fsnotify.Write})
+	c.mu.Lock()
+	public := c.values["broker.public"].Bool
+	c.mu.Unlock()
+	if !public {
+		t.Fatal("broker.public was not adopted after a configuration event")
+	}
+
+	writeRelaysTestFile(t, relaysPath, "relays:\n  home:\n    address: relay.example.net:17444\n    api_key: "+relayTestSecret+"\n    register: true\n")
+	w.handleFSEvent(fsnotify.Event{Name: filepath.Join(filepath.Dir(relaysPath), "other.yaml"), Op: fsnotify.Write})
+	if got := relaysWithLock(c); len(got) != 1 || got[0].Register {
+		t.Fatalf("entries = %+v after an unrelated event, want the previous ones", got)
+	}
+}
+
+// TestConfigWatchDebounceRelaysFile checks that the watcher's run loop, not only
+// the handleFSEvent seam, arms the debounce for a relays.yaml event and adopts
+// the new entries when it fires. It fails when run accepts only the configuration
+// file's base name.
+func TestConfigWatchDebounceRelaysFile(t *testing.T) {
+	c, configPath, relaysPath := newRelaysFileCore(t)
+	writeRelaysTestFile(t, configPath, "broker:\n  public: false\n")
+	writeRelaysTestFile(t, relaysPath, "relays: {}\n")
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	installCoreForTest(t, c)
+	c.mu.Lock()
+	c.noBackground = false
+	c.mu.Unlock()
+
+	const debounce = 37 * time.Millisecond
+	fake := newFakeWatchTimer()
+	armed := make(chan struct{})
+	var once sync.Once
+	oldNewTimer := newWatchTimer
+	newWatchTimer = func(time.Duration) watchTimer {
+		once.Do(func() { close(armed) })
+		return fake
+	}
+	defer func() { newWatchTimer = oldNewTimer }()
+
+	w, err := startWatchWithDebounce(c, debounce)
+	if err != nil {
+		t.Fatalf("startWatchWithDebounce error = %v", err)
+	}
+	if w == nil || w.fsw == nil {
+		if w != nil {
+			w.stop()
+		}
+		t.Skip("fsnotify is unavailable on this host; the run loop cannot receive a relays.yaml event")
+	}
+	defer w.stop()
+
+	c.mu.Lock()
+	subscribers := len(c.relaySubs)
+	c.mu.Unlock()
+	changes := make(chan []RelayEntry, 1)
+	SubscribeRelays(func(old, next []RelayEntry) { changes <- next })
+	t.Cleanup(func() {
+		c.mu.Lock()
+		c.relaySubs = c.relaySubs[:subscribers]
+		c.mu.Unlock()
+	})
+
+	writeRelaysTestFile(t, relaysPath, relaysFileHomeBody())
+
+	select {
+	case <-armed:
+	case <-time.After(eventTimeout):
+		t.Fatal("the run loop did not arm the debounce for a relays.yaml event; it may accept only the configuration file's base name")
+	}
+	if got := relaysWithLock(c); len(got) != 0 {
+		t.Fatalf("entries = %+v while the debounce timer is armed, want none", got)
+	}
+
+	fake.fire()
+
+	select {
+	case next := <-changes:
+		if len(next) != 1 || next[0].Name != "home" {
+			t.Fatalf("notification = %+v, want the home entry", next)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("the reload did not run after the debounce fired")
+	}
+	if got := relaysWithLock(c); len(got) != 1 || got[0].Name != "home" {
+		t.Fatalf("entries = %+v after the debounce fired, want the home entry", got)
 	}
 }

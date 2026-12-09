@@ -611,20 +611,20 @@ func TestConfigDigestKeptAfterEmptyFile(t *testing.T) {
 	}
 }
 
-// TestConfigDigestKeptWhenReloadNotAdopted checks that an invalid relays
-// section, an unparsable file and a failed write leave the digest as it was.
+// TestConfigDigestKeptWhenReloadNotAdopted checks that an invalid relays.yaml,
+// an unparsable file and a failed write leave the matching digest as it was.
 func TestConfigDigestKeptWhenReloadNotAdopted(t *testing.T) {
-	t.Run("invalid relays section", func(t *testing.T) {
+	t.Run("invalid relays.yaml keeps the relays digest", func(t *testing.T) {
 		c, path := newRelayCore(t, relaySetBody)
 		installCoreForTest(t, c)
-		before := ConfigDigest()
+		before := RelaysDigest()
 
 		ncWriteConfig(t, path, strings.Replace(relaySetBody, "api_key: "+relayTestSecret, "api_key: not-a-key", 1))
 		c.rescanOnce()
 		ncDrain(t, c)
 
-		if got := ConfigDigest(); got != before {
-			t.Fatalf("ConfigDigest() after an invalid relays section = %q, want the previous %q", got, before)
+		if got := RelaysDigest(); got != before {
+			t.Fatalf("RelaysDigest() after an invalid relays.yaml = %q, want the previous %q", got, before)
 		}
 	})
 
@@ -659,12 +659,12 @@ func TestConfigDigestKeptWhenReloadNotAdopted(t *testing.T) {
 	})
 }
 
-// TestConfigDigestVisibleAfterRelaySubscriber checks that a new digest is not
-// visible while a relay subscriber of the same adoption is still running.
-func TestConfigDigestVisibleAfterRelaySubscriber(t *testing.T) {
+// TestRelaysDigestVisibleAfterRelaySubscriber checks that a new relays digest is
+// not visible while a relay subscriber of the same adoption is still running.
+func TestRelaysDigestVisibleAfterRelaySubscriber(t *testing.T) {
 	c, path := newRelayCore(t, relaySetBody)
 	installCoreForTest(t, c)
-	before := ConfigDigest()
+	before := RelaysDigest()
 
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -682,14 +682,14 @@ func TestConfigDigestVisibleAfterRelaySubscriber(t *testing.T) {
 	case <-time.After(eventTimeout):
 		t.Fatal("the relay subscriber did not run")
 	}
-	if got := ConfigDigest(); got != before {
-		t.Errorf("ConfigDigest() while the relay subscriber runs = %q, want the previous %q", got, before)
+	if got := RelaysDigest(); got != before {
+		t.Errorf("RelaysDigest() while the relay subscriber runs = %q, want the previous %q", got, before)
 	}
 	close(release)
 	ncDrain(t, c)
 
-	if got, want := ConfigDigest(), digestOf(readConfigBytes(t, path)); got != want {
-		t.Fatalf("ConfigDigest() after the relay subscriber returns = %q, want %q", got, want)
+	if got, want := RelaysDigest(), digestOf(readConfigBytes(t, c.paths.RelaysFile)); got != want {
+		t.Fatalf("RelaysDigest() after the relay subscriber returns = %q, want %q", got, want)
 	}
 }
 
@@ -2755,6 +2755,7 @@ func ncWriteConfig(t *testing.T, path, body string) {
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	writeRelaysSibling(t, path, body)
 }
 
 // TestConfigNotificationSetAdvertised checks that a Set on a listen-group key
@@ -3265,4 +3266,174 @@ func TestREQEmbeddedBroker014_DefaultAliasAccountPart(t *testing.T) {
 			t.Fatalf("Warn lines during SetLocalFingerprint = %d, want 1", warns)
 		}
 	})
+}
+
+// TestIgnoredRelaysSectionReload checks that adding the relays section on a
+// configuration reload writes the Warn line once and sets the path, removing it
+// clears the path, and neither changes the entries or the relays digest.
+func TestIgnoredRelaysSectionReload(t *testing.T) {
+	c, configPath, relaysPath := newRelaysFileCore(t)
+	writeRelaysTestFile(t, configPath, "broker:\n  listen: 127.0.0.1:7777\n")
+	writeRelaysTestFile(t, relaysPath, relaysFileHomeBody())
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	installCoreForTest(t, c)
+	beforeEntries := Relays()
+	beforeDigest := RelaysDigest()
+
+	rec := &recordHandler{}
+	c.mu.Lock()
+	c.logger = slog.New(rec)
+	c.mu.Unlock()
+
+	writeRelaysTestFile(t, configPath, "broker:\n  listen: 127.0.0.1:7777\nrelays:\n  legacy:\n    address: legacy.example.net:17444\n    api_key: "+relayTestSecret+"\n")
+	c.rescanOnce()
+	if got := IgnoredRelaysSection(); got != configPath {
+		t.Errorf("IgnoredRelaysSection() after adding the section = %q, want %q", got, configPath)
+	}
+	if n := countIgnoredWarnings(rec.snapshot(), relaysPath); n != 1 {
+		t.Errorf("%d Warn lines after adding the section, want 1", n)
+	}
+
+	writeRelaysTestFile(t, configPath, "broker:\n  listen: 127.0.0.1:7777\n")
+	c.rescanOnce()
+	if got := IgnoredRelaysSection(); got != "" {
+		t.Errorf("IgnoredRelaysSection() after removing the section = %q, want empty", got)
+	}
+	if n := countIgnoredWarnings(rec.snapshot(), relaysPath); n != 1 {
+		t.Errorf("%d Warn lines after removing the section, want still 1", n)
+	}
+	if got := Relays(); !relaysEqual(got, beforeEntries) {
+		t.Errorf("entries changed from %+v to %+v", beforeEntries, got)
+	}
+	if got := RelaysDigest(); got != beforeDigest {
+		t.Errorf("RelaysDigest() changed from %q to %q", beforeDigest, got)
+	}
+}
+
+// TestInvalidRelaysFileReloadKeeps checks that a reload of an invalid relays.yaml
+// keeps every current entry.
+func TestInvalidRelaysFileReloadKeeps(t *testing.T) {
+	invalid := "relays:\n  home:\n    address: \"bad!host:17444\"\n    api_key: " + relayTestSecret + "\n"
+	c, configPath, relaysPath := newRelaysFileCore(t)
+	writeRelaysTestFile(t, configPath, "broker:\n  listen: 127.0.0.1:7777\n")
+	writeRelaysTestFile(t, relaysPath, relaysFileHomeBody())
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	before := relaysWithLock(c)
+
+	writeRelaysTestFile(t, relaysPath, invalid)
+	c.rescanOnce()
+	after := relaysWithLock(c)
+	if !relaysEqual(after, before) {
+		t.Fatalf("entries changed from %+v to %+v", before, after)
+	}
+}
+
+// TestRelaysFileReloadAdopts checks that a hand edit of relays.yaml, creating the
+// missing file included, adopts the change, writes one audit record per changed
+// relay key, notifies once, and moves the relays digest to the new bytes.
+func TestRelaysFileReloadAdopts(t *testing.T) {
+	c, configPath, relaysPath := newRelaysFileCore(t)
+	writeRelaysTestFile(t, configPath, "broker:\n  listen: 127.0.0.1:7777\n")
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	installCoreForTest(t, c)
+	beforeDigest := RelaysDigest()
+
+	changes := make(chan []RelayEntry, 4)
+	SubscribeRelays(func(old, new []RelayEntry) { changes <- new })
+
+	writeRelaysTestFile(t, relaysPath, relaysFileHomeBody())
+	c.rescanOnce()
+
+	select {
+	case next := <-changes:
+		if len(next) != 1 || next[0].Name != "home" {
+			t.Fatalf("notification = %+v, want the home entry", next)
+		}
+	case <-time.After(eventTimeout):
+		t.Fatal("no relay notification arrived")
+	}
+	ncDrain(t, c)
+
+	records := relayChangedEvents(t, c)
+	for _, field := range []string{"address", "register", "trust_self_signed"} {
+		if _, ok := records["relays.home."+field]; !ok {
+			t.Errorf("no config_file_changed record for relays.home.%s: %v", field, records)
+		}
+	}
+	if got, want := RelaysDigest(), digestString(readRelaysTestFile(t, relaysPath)); got != want {
+		t.Errorf("RelaysDigest() = %q, want %q", got, want)
+	}
+	if beforeDigest == RelaysDigest() {
+		t.Error("RelaysDigest() did not change after the file was created")
+	}
+	select {
+	case extra := <-changes:
+		t.Errorf("a second relay notification arrived: %+v", extra)
+	default:
+	}
+}
+
+// TestConfigEditLeavesRelays checks that a configuration file edit changes no
+// relay entry and leaves the relays digest as it was.
+func TestConfigEditLeavesRelays(t *testing.T) {
+	c, configPath, relaysPath := newRelaysFileCore(t)
+	writeRelaysTestFile(t, configPath, "broker:\n  public: false\n")
+	writeRelaysTestFile(t, relaysPath, relaysFileHomeBody())
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	installCoreForTest(t, c)
+	beforeEntries := Relays()
+	beforeDigest := RelaysDigest()
+
+	writeRelaysTestFile(t, configPath, "broker:\n  public: true\n")
+	c.rescanOnce()
+	ncDrain(t, c)
+
+	if !relaysEqual(Relays(), beforeEntries) {
+		t.Errorf("entries changed from %+v to %+v after a config edit", beforeEntries, Relays())
+	}
+	if got := RelaysDigest(); got != beforeDigest {
+		t.Errorf("RelaysDigest() changed from %q to %q after a config edit", beforeDigest, got)
+	}
+}
+
+// TestSetNamesRelaysFile checks that a relay key's Set refusal names relays.yaml
+// and that a Set of another key keeps an ignored relays section in the
+// configuration file.
+func TestSetNamesRelaysFile(t *testing.T) {
+	c, configPath, relaysPath := newRelaysFileCore(t)
+	writeRelaysTestFile(t, configPath, "# keep me\nbroker:\n  public: false\nrelays:\n  legacy:\n    address: legacy.example.net:17444\n    api_key: "+relayTestSecret+"\n")
+	writeRelaysTestFile(t, relaysPath, relaysFileHomeBody())
+	if err := c.load(ModeUser, ""); err != nil {
+		t.Fatalf("load() error = %v", err)
+	}
+	installCoreForTest(t, c)
+
+	_, err := Set(Actor{}, "relays.home.register", boolValue(false))
+	if !errors.Is(err, ErrRelayEntryReadOnly) {
+		t.Fatalf("Set(relays.home.register) error = %v, want ErrRelayEntryReadOnly", err)
+	}
+	if want := relayRefusalText(relaysPath, "home", false); err.Error() != want {
+		t.Errorf("refusal = %q, want %q", err.Error(), want)
+	}
+
+	relaysBefore := readRelaysTestFile(t, relaysPath)
+	if _, err := Set(Actor{}, "broker.public", boolValue(true)); err != nil {
+		t.Fatalf("Set(broker.public) error = %v", err)
+	}
+	ncDrain(t, c)
+	configAfter := string(readRelaysTestFile(t, configPath))
+	if !strings.Contains(configAfter, "relays:") || !strings.Contains(configAfter, "legacy:") {
+		t.Errorf("Set removed the ignored relays section:\n%s", configAfter)
+	}
+	if got := readRelaysTestFile(t, relaysPath); !bytes.Equal(got, relaysBefore) {
+		t.Error("Set wrote relays.yaml")
+	}
 }

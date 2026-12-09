@@ -55,68 +55,20 @@ func TestTemplateModesParseAndLoadDefaults(t *testing.T) {
 	}
 }
 
-// TestTemplateRelayExampleIsOneEntry checks that the template leaves the relays
-// section commented out and that uncommenting the example block yields one
-// entry named home.
-func TestTemplateRelayExampleIsOneEntry(t *testing.T) {
+// TestTemplateHasNoRelaysSection checks that neither mode's template carries a
+// relays section, active or commented: relay entries live only in relays.yaml.
+func TestTemplateHasNoRelaysSection(t *testing.T) {
 	for _, mode := range []Mode{ModeUser, ModeSystem} {
 		body := string(Template(mode))
-		doc, err := parseConfigFile([]byte(body))
-		if err != nil {
-			t.Fatalf("%s mode template does not parse: %v", modeName(mode), err)
-		}
-		if _, ok := findSection(doc.root, "relays"); ok {
-			t.Errorf("%s mode template writes a relays section, want it commented out", modeName(mode))
-		}
-		if !strings.Contains(body, relaysTemplateBlock) {
-			t.Fatalf("%s mode template does not contain the relays block:\n%s", modeName(mode), body)
-		}
-		uncommented := uncommentRelayBlock(relaysTemplateBlock)
-		// The placeholder is not of the valid key form, so substituting a real
-		// key is what makes the uncommented example a loadable configuration.
-		uncommented = strings.Replace(uncommented, "api_key: REPLACE-WITH-RELAY-API-KEY", "api_key: "+testRelayKey("example"), 1)
-		doc, err = parseConfigFile([]byte(uncommented))
-		if err != nil {
-			t.Fatalf("the uncommented relays block does not parse: %v", err)
-		}
-		n, ok := findSection(doc.root, "relays")
-		if !ok {
-			t.Fatalf("the uncommented relays block has no relays section:\n%s", uncommented)
-		}
-		entries, _, err := parseRelaysSection(n)
-		if err != nil {
-			t.Fatalf("the uncommented relays block is invalid: %v", err)
-		}
-		if len(entries) != 1 {
-			t.Fatalf("the uncommented relays block gives %d entries, want 1", len(entries))
-		}
-		got := entries[0]
-		if got.Name != "home" {
-			t.Errorf("entry name = %q, want %q", got.Name, "home")
-		}
-		if got.Address != "relay.example.net:443" {
-			t.Errorf("entry address = %q, want %q", got.Address, "relay.example.net:443")
-		}
-		if got.APIKey != testRelayKey("example") {
-			t.Errorf("the example API key is not the substituted key")
-		}
-		if got.TrustSelfSigned {
-			t.Errorf("entry trust_self_signed is true, want false")
-		}
-		if !got.Register {
-			t.Errorf("entry register is false, want true")
+		for _, line := range strings.Split(body, "\n") {
+			trimmed := strings.TrimSpace(line)
+			bare := strings.TrimLeft(strings.TrimPrefix(trimmed, "#"), " \t")
+			if strings.HasPrefix(bare, "relays:") {
+				t.Errorf("%s mode template has a relays section:\n%s", modeName(mode), body)
+				break
+			}
 		}
 	}
-}
-
-// uncommentRelayBlock removes one leading "# " from each line of a template
-// block.
-func uncommentRelayBlock(block string) string {
-	lines := strings.Split(block, "\n")
-	for i, line := range lines {
-		lines[i] = strings.TrimPrefix(line, "# ")
-	}
-	return strings.Join(lines, "\n")
 }
 
 // TestTemplateListsEachKeyOnceAndDocumentsIt checks that the template lists
@@ -135,13 +87,6 @@ func TestTemplateListsEachKeyOnceAndDocumentsIt(t *testing.T) {
 				t.Errorf("%s (%s mode) appears %d times in the template, want exactly once", name, modeName(mode), n)
 			}
 		}
-		for _, field := range relayFields {
-			re := regexp.MustCompile(`(?m)^#\s+` + regexp.QuoteMeta(field) + `\s*:`)
-			if n := len(re.FindAllStringIndex(body, -1)); n != 1 {
-				t.Errorf("relay field %s (%s mode) appears %d times in the template, want exactly once", field, modeName(mode), n)
-			}
-		}
-
 		last := -1
 		for _, section := range templateSections {
 			i := strings.Index(body, "\n"+section+":\n")

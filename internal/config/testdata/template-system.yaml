@@ -40,17 +40,6 @@ pairing:
   # static_key: ""
   # Fill in 16 to 128 random characters, for example the output of `openssl rand -hex 32`. An empty value leaves the static key unset.
 
-# relays:
-#   home:
-#     # The relay's host or host:port; the port defaults to 443.
-#     address: relay.example.net
-#     # The relay API key this Broker presents: prk_ followed by 52 characters; replace the placeholder with a real key.
-#     api_key: REPLACE-WITH-RELAY-API-KEY
-#     # Whether this Broker keeps a relay registration at the relay.
-#     register: true
-#     # Whether this Broker accepts the relay's self-signed certificate that names its host; false verifies the certificate against public certificate authorities.
-#     trust_self_signed: false
-
 topics:
   # Whether to join the default topic automatically.
   auto_join: true

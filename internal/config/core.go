@@ -77,11 +77,17 @@ type core struct {
 
 	file              *configDocument
 	lastFileHash      [32]byte
+	lastRelaysHash    [32]byte
 	lastIgnoredListen string
 	// digest is ConfigDigest's value: sha256: and the hash of the configuration
 	// bytes this Broker last adopted. It is written only on the notification
 	// queue, after the adoption's other notifications, and under c.mu.
 	digest string
+	// relaysDigest is RelaysDigest's value, written like digest.
+	relaysDigest string
+	// ignoredRelaysSection reports that the configuration file holds a relays
+	// section that is ignored because relay entries come only from relays.yaml.
+	ignoredRelaysSection bool
 
 	closed        bool
 	noBackground  bool

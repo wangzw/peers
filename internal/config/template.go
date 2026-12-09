@@ -44,21 +44,6 @@ var templateExamples = map[string]templateExample{
 
 const systemOnlyNote = " This key applies to the system Broker only."
 
-// relaysTemplateBlock is the commented example of a relay entry. Every line
-// starts at column 0, so removing one leading "# " from each gives one valid
-// entry.
-const relaysTemplateBlock = `# relays:
-#   home:
-#     # The relay's host or host:port; the port defaults to 443.
-#     address: relay.example.net
-#     # The relay API key this Broker presents: prk_ followed by 52 characters; replace the placeholder with a real key.
-#     api_key: REPLACE-WITH-RELAY-API-KEY
-#     # Whether this Broker keeps a relay registration at the relay.
-#     register: true
-#     # Whether this Broker accepts the relay's self-signed certificate that names its host; false verifies the certificate against public certificate authorities.
-#     trust_self_signed: false
-`
-
 // Template returns the configuration file template for mode; a key with a
 // fixed default carries that value, and a key without one appears as an
 // inactive example.
@@ -115,10 +100,6 @@ func Template(mode Mode) []byte {
 				text = shortestDuration(v.Duration)
 			}
 			fmt.Fprintf(&b, "  # %s\n  %s: %s\n", doc, leaf, text)
-		}
-		if section == "pairing" {
-			b.WriteByte('\n')
-			b.WriteString(relaysTemplateBlock)
 		}
 	}
 	return []byte(b.String())

@@ -25,7 +25,7 @@ func (c *core) getLocked(key string) (Value, error) {
 		}
 		entry, found := c.relayEntryLocked(name)
 		if !found {
-			return Value{}, &unknownRelayError{name: name, path: c.paths.ConfigFile}
+			return Value{}, &unknownRelayError{name: name, path: c.paths.RelaysFile}
 		}
 		return relayFieldValue(entry, field), nil
 	}
@@ -303,7 +303,7 @@ func (c *core) setLocked(actor Actor, key string, v Value) (Value, error) {
 			return Value{}, &relayEntryReadOnlyError{embedded: true}
 		}
 		_, found := c.relayEntryLocked(name)
-		return Value{}, &relayEntryReadOnlyError{name: name, path: c.paths.ConfigFile, add: !found}
+		return Value{}, &relayEntryReadOnlyError{name: name, path: c.paths.RelaysFile, add: !found}
 	}
 	spec, ok := lookupKey(key)
 	if !ok {
@@ -523,6 +523,21 @@ func (c *core) enqueueDigestLocked(data []byte) {
 	})
 }
 
+// enqueueRelaysDigestLocked makes the relays digest visible after the relay
+// notifications of the same adoption, like enqueueDigestLocked. The caller holds
+// c.mu.
+func (c *core) enqueueRelaysDigestLocked(data []byte) {
+	digest := digestString(data)
+	c.notify.enqueue(func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.closed {
+			return
+		}
+		c.relaysDigest = digest
+	})
+}
+
 func ptrValue(v Value) *Value {
 	out := copyValue(v)
 	return &out
@@ -672,6 +687,9 @@ func (c *core) reloadFromDisk() {
 	if _, err := c.reloadLocked(); err != nil {
 		c.logger.Error("config: reload failed", "error", err)
 	}
+	if err := c.reloadRelaysLocked(); err != nil {
+		c.logger.Error("config: reload failed", "error", err)
+	}
 }
 
 type configBytes struct {
@@ -715,6 +733,14 @@ func (c *core) reloadLocked() (configBytes, error) {
 		return read, nil
 	}
 	c.file = &doc
+	// A configuration file change re-evaluates the ignored relays section; the
+	// relay entries themselves come from relays.yaml and are left alone.
+	if doc.hasRelaysSection != c.ignoredRelaysSection {
+		c.ignoredRelaysSection = doc.hasRelaysSection
+		if doc.hasRelaysSection {
+			c.logger.Warn(ignoredRelaysSectionWarning(c.paths.ConfigFile, c.paths.RelaysFile))
+		}
+	}
 
 	// Snapshot the pre-reload values. Adoption writes into c.values, so a
 	// reference to the live map would make every later comparison see the new
@@ -987,7 +1013,6 @@ func (c *core) reloadLocked() (configBytes, error) {
 	}
 
 	oldAdvertised := copyAddresses(c.advertised)
-	oldRelays := copyRelays(c.relays)
 	for _, name := range group {
 		if valueEqual(candidate[name], values[name]) {
 			continue
@@ -1000,27 +1025,6 @@ func (c *core) reloadLocked() (configBytes, error) {
 	c.publishAuditLimitsLocked()
 	if !c.listenOverride && !valueEqual(candidate["broker.listen"], values["broker.listen"]) {
 		c.effectiveListen = effective
-	}
-
-	// The relays section is decided as one group: an invalid entry keeps every
-	// relay key at its old value while the other sections reload as usual. The
-	// entries and the obsolete keys are adopted together; a change of the
-	// obsolete keys alone writes no audit record and notifies no subscriber,
-	// but still writes the Warn line of every entry that has the field.
-	var relayAdoptions []relayAdoption
-	relaysChanged := false
-	if doc.relaysInvalid != nil {
-		c.logger.Error("config: keeping the current relay entries; the relays section is invalid", "error", doc.relaysInvalid)
-	} else if !relaysEqual(oldRelays, doc.relays) || !stringsEqual(c.relaysObsolete, doc.relaysObsolete) {
-		relaysChanged = !relaysEqual(oldRelays, doc.relays)
-		if relaysChanged {
-			relayAdoptions = relayAuditAdoptions(oldRelays, doc.relays)
-		}
-		c.relays = copyRelays(doc.relays)
-		c.relaysObsolete = copyStrings(doc.relaysObsolete)
-		for _, key := range c.relaysObsolete {
-			c.logger.Warn(obsoleteKeyWarning(key))
-		}
 	}
 
 	recomputed := false
@@ -1045,24 +1049,68 @@ func (c *core) reloadLocked() (configBytes, error) {
 		}
 		c.notifyKeyLocked(a.key, a.old, a.new)
 	}
-	if relaysChanged {
-		for _, a := range relayAdoptions {
-			c.auditAppend(Event{Event: EventConfigFileChanged, Key: a.key, Old: a.old, New: a.new})
-		}
-		c.notifyRelaysLocked(oldRelays, c.relays)
-	}
 	if !sameAddresses(oldAdvertised, c.advertised) {
 		c.notifyAdvertisedLocked(oldAdvertised, c.advertised)
 	}
 	if !valueEqual(c.values["broker.address_check_interval"], values["broker.address_check_interval"]) {
 		c.startAddressTickerLocked(c.values["broker.address_check_interval"].Duration)
 	}
-	// A section the package kept is not adopted, so its digest stays at the
-	// previous adoption's.
-	if doc.relaysInvalid == nil {
-		c.enqueueDigestLocked(data)
-	}
+	c.enqueueDigestLocked(data)
 	return read, nil
+}
+
+// reloadRelaysLocked reads relays.yaml and adopts its entries under the same
+// rule the configuration file's relays section had: an invalid file keeps every
+// current entry. A change writes one config_file_changed record per changed
+// relay key, notifies the relay subscribers once and then moves the relays
+// digest through the notification queue.
+func (c *core) reloadRelaysLocked() error {
+	if c.paths.RelaysFile == "" {
+		return nil
+	}
+	read, doc, err := c.readRelaysFile()
+	if err != nil {
+		c.logger.Error("config: keeping the current relay entries; relays.yaml cannot be used", "error", err)
+		return nil
+	}
+	hash := sha256.Sum256(read.data)
+	if hash == c.lastRelaysHash {
+		return nil
+	}
+	c.lastRelaysHash = hash
+
+	old := copyRelays(c.relays)
+	oldObsolete := copyStrings(c.relaysObsolete)
+	changed := !relaysEqual(old, doc.relays)
+	var adoptions []relayAdoption
+	if changed {
+		adoptions = relayAuditAdoptions(old, doc.relays)
+	}
+	c.relays = copyRelays(doc.relays)
+	c.relaysObsolete = copyStrings(doc.relaysObsolete)
+	if !stringsEqual(oldObsolete, c.relaysObsolete) {
+		for _, key := range c.relaysObsolete {
+			c.logger.Warn(obsoleteKeyWarning(key))
+		}
+	}
+
+	oldAdvertised := copyAddresses(c.advertised)
+	if newList, err := c.buildAdvertised(c.values, c.effectiveListen, false); err == nil {
+		c.advertised = c.composeAdvertised(newList)
+	} else {
+		c.advertised = c.composeAdvertised(directAddresses(c.advertised))
+	}
+	for _, a := range adoptions {
+		c.auditAppend(Event{Event: EventConfigFileChanged, Key: a.key, Old: a.old, New: a.new})
+	}
+	if changed {
+		c.notifyRelaysLocked(old, c.relays)
+	}
+	if !sameAddresses(oldAdvertised, c.advertised) {
+		c.notifyAdvertisedLocked(oldAdvertised, c.advertised)
+	}
+	c.enqueueRelaysDigestLocked(read.data)
+	return nil
 }
 
 func (c *core) noteIgnoredListen(doc configDocument) {

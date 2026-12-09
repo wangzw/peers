@@ -468,7 +468,7 @@ Other failures a tool call can meet:
 | The caller's account lacks the required permission | `permission_denied`, naming the missing permission and the configuration file |
 | `set_config` changes `broker.listen` while a startup parameter gives the listen address | `invalid_argument`, saying this run's listen address comes from a startup parameter and the file is unchanged |
 | `set_config` changes a secret key | `invalid_argument`, saying the key can be set only in the configuration file |
-| `set_config` changes a key of a relay entry | `invalid_argument`, with the Broker's text naming `peers config relay change <name>` and `remove <name>`, or `add <name>`, and the configuration file |
+| `set_config` changes a key of a relay entry | `invalid_argument`, with the Broker's text naming `peers config relay change <name>` and `remove <name>`, or `add <name>`, and the relay entries file |
 | Any tool that needs the Broker, while the embedded Broker failed to start | `internal`, `the embedded Broker did not start: <cause>` |
 | `set_config` changes a fixed key of an embedded Broker (`broker.listen`, `broker.advertise`, `broker.advertise_extra`, `broker.local_socket_group`, `broker.local_socket_mode`) | `invalid_argument`, `an embedded Broker listens on no address and has no local socket; <key> cannot be set` |
 | `set_config` changes a key of a relay entry on an embedded Broker | `invalid_argument`, with the Broker's text naming the `--relay` option of the session's MCP server configuration |

@@ -42,6 +42,7 @@ func TestResolvePaths(t *testing.T) {
 			want: PathSet{
 				RuntimeDir: runtimeDirPath(1000),
 				ConfigFile: filepath.Join(base, ".peers", "config.yaml"),
+				RelaysFile: filepath.Join(base, ".peers", "relays.yaml"),
 				DataDir:    filepath.Join(base, ".peers"),
 				AuditLog:   filepath.Join(base, ".peers", "audit.log"),
 			},
@@ -53,6 +54,7 @@ func TestResolvePaths(t *testing.T) {
 			want: PathSet{
 				RuntimeDir: wantRoot,
 				ConfigFile: "/etc/peers/config.yaml",
+				RelaysFile: "/etc/peers/relays.yaml",
 				DataDir:    "/var/lib/peers",
 				AuditLog:   "/var/log/peers/audit.log",
 			},
@@ -1418,6 +1420,7 @@ func TestREQBrokerConfig022_PathRulesBothModes(t *testing.T) {
 	wantUser := PathSet{
 		RuntimeDir: "/tmp/peers-4242",
 		ConfigFile: filepath.Join(userData, "config.yaml"),
+		RelaysFile: filepath.Join(userData, "relays.yaml"),
 		DataDir:    userData,
 		AuditLog:   filepath.Join(userData, "audit.log"),
 	}
@@ -1433,6 +1436,7 @@ func TestREQBrokerConfig022_PathRulesBothModes(t *testing.T) {
 	wantSystem := PathSet{
 		RuntimeDir: "/tmp/peers-4242",
 		ConfigFile: "/etc/peers/config.yaml",
+		RelaysFile: "/etc/peers/relays.yaml",
 		DataDir:    "/var/lib/peers",
 		AuditLog:   "/var/log/peers/audit.log",
 	}

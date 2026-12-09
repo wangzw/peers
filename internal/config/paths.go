@@ -49,6 +49,7 @@ func (c *core) resolvePaths() (PathSet, error) {
 			RuntimeDir:         runtimeDir,
 			RuntimeDirFallback: choice.fallback,
 			ConfigFile:         filepath.Join(dataDir, "config.yaml"),
+			RelaysFile:         filepath.Join(dataDir, "relays.yaml"),
 			DataDir:            dataDir,
 			AuditLog:           filepath.Join(dataDir, "audit.log"),
 		}, nil
@@ -60,6 +61,7 @@ func (c *core) resolvePaths() (PathSet, error) {
 			RuntimeDir:         runtimeDir,
 			RuntimeDirFallback: choice.fallback,
 			ConfigFile:         "/etc/peers/config.yaml",
+			RelaysFile:         "/etc/peers/relays.yaml",
 			DataDir:            "/var/lib/peers",
 			AuditLog:           "/var/log/peers/audit.log",
 		}, nil
