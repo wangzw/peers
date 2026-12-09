@@ -147,6 +147,8 @@ type mcpRunOptions struct {
 	// server select a Broker.
 	EmbeddedDial         func(ctx context.Context) (net.Conn, error)
 	LocalProtocolVersion uint32
+	// AgentType is the parsed --agent-type value.
+	AgentType string
 }
 
 // mcpEmbeddedBroker is a started embedded Broker as the mcp command uses it.

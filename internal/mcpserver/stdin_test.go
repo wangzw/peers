@@ -406,8 +406,9 @@ func testRunReadsStdinThroughPoller(t *testing.T, newPair func(*testing.T) (r, w
 	go func() {
 		defer close(done)
 		_ = Run(ctx, Options{
-			getenv: func(string) string { return "" },
-			getwd:  func() (string, error) { return dir, nil },
+			emptyAgentType: true,
+			getenv:         func(string) string { return "" },
+			getwd:          func() (string, error) { return dir, nil },
 		})
 	}()
 

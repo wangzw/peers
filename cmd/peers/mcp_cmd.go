@@ -97,7 +97,7 @@ func (a *app) mcpCmd(ctx context.Context, args []string) int {
 		// after Run returns, whether or not it returned an error.
 		defer embedded.Stop()
 	}
-	runOptions := mcpRunOptions{LocalProtocolVersion: local}
+	runOptions := mcpRunOptions{LocalProtocolVersion: local, AgentType: agentType.value}
 	if embedded != nil {
 		runOptions.EmbeddedDial = embedded.DialLocal
 	}

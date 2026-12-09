@@ -22,7 +22,7 @@ func init() {
 }
 
 func mcpRole() int {
-	if err := Run(context.Background(), Options{}); err != nil {
+	if err := Run(context.Background(), Options{emptyAgentType: true}); err != nil {
 		return 1
 	}
 	return 0

@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -29,13 +30,20 @@ type Options struct {
 	// passed to localclient.ConnectorOptions.EmbeddedDial and no Broker is
 	// selected, while nil selects one through Find.
 	EmbeddedDial func(ctx context.Context) (net.Conn, error)
+	// AgentType is the --agent-type value naming the agent program this server
+	// adapts. It is required; an empty value is accepted only when
+	// emptyAgentType is set, which tests use.
+	AgentType string
 
-	getenv        func(string) string
-	getwd         func() (string, error)
-	target        *localclient.Target
-	defaultTopics func(ctx context.Context, dir string) adapter.DefaultTopicsResult
-	topicWait     func(ctx context.Context, d time.Duration) error
-	updateStatus  updateStatusSource
+	// emptyAgentType lets tests leave AgentType empty, meaning claude-code. The
+	// command always passes a value, so production never sets it.
+	emptyAgentType bool
+	getenv         func(string) string
+	getwd          func() (string, error)
+	target         *localclient.Target
+	defaultTopics  func(ctx context.Context, dir string) adapter.DefaultTopicsResult
+	topicWait      func(ctx context.Context, d time.Duration) error
+	updateStatus   updateStatusSource
 }
 
 // Run serves the MCP server "peer" until ctx is done or the client closes the
@@ -43,10 +51,11 @@ type Options struct {
 // in the background, and a Broker failure never makes Run return. When ctx is
 // cancelled, Run stops the record watch, closes the registration stream and the
 // on-demand connection, and waits for both before returning. Run installs no
-// signal handler: cmd cancels ctx on SIGINT and SIGTERM. Run always returns nil:
-// a closed transport or a cancelled ctx is a normal shutdown; an error from the
-// MCP server itself is only logged, and Broker failures show up in the adapter
-// state.
+// signal handler: cmd cancels ctx on SIGINT and SIGTERM. Run returns an error
+// only for an agent type without a spec, before the MCP handshake; otherwise it
+// always returns nil: a closed transport or a cancelled ctx is a normal
+// shutdown, an error from the MCP server itself is only logged, and Broker
+// failures show up in the adapter state.
 func Run(ctx context.Context, opts Options) error {
 	log := opts.Logger
 	if log == nil {
@@ -67,7 +76,14 @@ func Run(ctx context.Context, opts Options) error {
 		getwd = os.Getwd
 	}
 
-	spec := claudeCodeSpec
+	agentType := opts.AgentType
+	if agentType == "" && opts.emptyAgentType {
+		agentType = AgentTypeClaudeCode
+	}
+	spec, ok := agentTypeFor(agentType)
+	if !ok {
+		return fmt.Errorf("mcpserver: unsupported agent type %q", agentType)
+	}
 
 	dir, err := getwd()
 	haveDir := err == nil

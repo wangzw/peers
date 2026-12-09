@@ -129,10 +129,11 @@ func runTestOptions(t *testing.T, env map[string]string) Options {
 	t.Helper()
 	dir := t.TempDir()
 	return Options{
-		Logger: runTestLogger(),
-		getenv: func(name string) string { return env[name] },
-		getwd:  func() (string, error) { return dir, nil },
-		target: &localclient.Target{Path: socktest.Path(t, "user.sock"), Kind: localclient.KindUser},
+		Logger:         runTestLogger(),
+		emptyAgentType: true,
+		getenv:         func(name string) string { return env[name] },
+		getwd:          func() (string, error) { return dir, nil },
+		target:         &localclient.Target{Path: socktest.Path(t, "user.sock"), Kind: localclient.KindUser},
 		defaultTopics: func(context.Context, string) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Settled: true}
 		},
@@ -955,4 +956,33 @@ func TestRunEmbeddedInstructionsAndRelaySentence(t *testing.T) {
 			t.Fatalf("create_pairing_key error = %q, want no --relay sentence", text)
 		}
 	})
+}
+
+// TestRunRejectsUnknownAgentType checks that Run returns an error for an
+// --agent-type value without a spec, before the MCP handshake.
+func TestRunRejectsUnknownAgentType(t *testing.T) {
+	err := Run(context.Background(), Options{AgentType: "gemini"})
+	if err == nil {
+		t.Fatal("Run accepted an unknown agent type")
+	}
+	if !strings.Contains(err.Error(), "gemini") {
+		t.Fatalf("error = %q, want it to name the value", err)
+	}
+}
+
+// TestEnvOnceReturnsFirstValue checks that envOnce reads each name once and
+// keeps the first value after the underlying reader changes.
+func TestEnvOnceReturnsFirstValue(t *testing.T) {
+	value := "first"
+	getenv := envOnce(func(string) string { return value })
+	if got := getenv("PEERS_TEST_KEY"); got != "first" {
+		t.Fatalf("first read = %q, want first", got)
+	}
+	value = "second"
+	if got := getenv("PEERS_TEST_KEY"); got != "first" {
+		t.Fatalf("second read = %q, want the first value", got)
+	}
+	if got := getenv("PEERS_TEST_OTHER"); got != "second" {
+		t.Fatalf("new key = %q, want the current value", got)
+	}
 }
