@@ -1264,16 +1264,16 @@ A change of relays.yaml while the Broker runs MUST be adopted as `REQ-broker-con
 `peers service install`, run again over an installed service, MUST keep the proxy variables an administrator put in a systemd drop-in directory or in a launchd plist's `EnvironmentVariables` dictionary, at both levels and on both platforms, so the Broker service and the relay service still see them after the reinstall. The installation MUST NOT touch a systemd drop-in directory, and MUST carry a plist's `EnvironmentVariables` into the rewritten plist. This requirement does not cover a variable written into the generated systemd unit file, which installation regenerates.
 
 - **Acceptance**: On Linux, set `HTTPS_PROXY` in a drop-in and run `peers service install` again: `systemctl show -p Environment` still carries it, and the Broker still reaches its relay through the proxy. On macOS, set `HTTPS_PROXY` in a plist `EnvironmentVariables` dictionary, keeping `PEERS_RUN_LOG`, and run `peers service install` again: the plist still carries it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/broker_config_157_158_test.go` `TestProxyVariablesKeptAcrossReinstallAndUpdate` (Linux system level: the drop-ins of the Broker service and of the relay service stay byte for byte, `systemctl show -p Environment` still carries `HTTPS_PROXY` and `NO_PROXY` for both, and the Broker still registers at its relay through the proxy after each reinstall); the Linux user level's drop-in and the macOS plists at both levels, for both the Broker and the relay, are covered by `TestInstallKeepsProxyEnvironment` in `internal/service/install_test.go`
 
 ### REQ-broker-config-158
 
 `peers update` MUST keep the proxy variables an administrator put in a systemd drop-in directory or in a launchd plist's `EnvironmentVariables` dictionary, at both levels and on both platforms, so the Broker service and the relay service still see them after the update. The post-update rewrite MUST NOT touch a systemd drop-in directory, and MUST carry a plist's `EnvironmentVariables` into the rewritten plist. This requirement does not cover a variable written into the generated systemd unit file, which update regenerates.
 
 - **Acceptance**: On Linux, set `HTTPS_PROXY` in a drop-in and run `peers update` to a new binary: `systemctl show -p Environment` still carries it, and the Broker still reaches its relay through the proxy. On macOS, set `HTTPS_PROXY` in a plist `EnvironmentVariables` dictionary, keeping `PEERS_RUN_LOG`, and run `peers update`: the plist still carries it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/broker_config_157_158_test.go` `TestProxyVariablesKeptAcrossReinstallAndUpdate` (Linux system level: the drop-ins of the Broker service and of the relay service stay byte for byte, `systemctl show -p Environment` still carries `HTTPS_PROXY` and `NO_PROXY` for both, and the Broker still registers at its relay through the proxy after the update to the new binary); the Linux user level's drop-in and the macOS plists at both levels, for both the Broker and the relay, are covered by `TestRewriteDefinitionsKeepsProxyEnvironment` and `TestRewriteDefinitionsCoversBothKinds` in `internal/service/postupdate_test.go`
 
 ### REQ-broker-config-159
 

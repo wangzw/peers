@@ -444,9 +444,9 @@ func TestInstallKeepsExistingSystemConfig(t *testing.T) {
 
 // TestInstallKeepsProxyEnvironment checks that a Linux systemd drop-in and a
 // macOS plist's EnvironmentVariables that name a proxy survive Install over an
-// existing installation and the post-update RewriteDefinitions: the drop-in byte
-// for byte, the plist's HTTPS_PROXY and NO_PROXY beside a PEERS_RUN_LOG set to
-// the generated value.
+// existing installation and the post-update RewriteDefinitions, for both the
+// Broker and the relay: the drop-in byte for byte, the plist's HTTPS_PROXY and
+// NO_PROXY beside a PEERS_RUN_LOG set to the generated value.
 func TestInstallKeepsProxyEnvironment(t *testing.T) {
 	const (
 		proxyValue = "http://proxy.example:3128"
@@ -531,6 +531,109 @@ func TestInstallKeepsProxyEnvironment(t *testing.T) {
 
 			unitPath := writeRootedFile(t, opts, tc.unit, "stale definition\n", 0o644)
 			dropIn := filepath.Join(filepath.Dir(unitPath), UnitName+".d", "proxy.conf")
+			if err := os.MkdirAll(filepath.Dir(dropIn), 0o755); err != nil {
+				t.Fatalf("create the drop-in directory: %v", err)
+			}
+			if err := os.WriteFile(dropIn, []byte(dropInBody), 0o644); err != nil {
+				t.Fatalf("write the drop-in: %v", err)
+			}
+			if _, err := Install(opts); err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+			if got := mustReadFile(t, dropIn); got != dropInBody {
+				t.Errorf("after Install drop-in = %q, want it untouched as %q", got, dropInBody)
+			}
+			if err := RewriteDefinitions(opts); err != nil {
+				t.Fatalf("RewriteDefinitions: %v", err)
+			}
+			if got := mustReadFile(t, dropIn); got != dropInBody {
+				t.Errorf("after RewriteDefinitions drop-in = %q, want it untouched as %q", got, dropInBody)
+			}
+		})
+	}
+
+	relayCases := []struct {
+		name  string
+		level Level
+		goos  string
+		unit  string
+	}{
+		{name: "relay linux user", level: LevelUser, goos: "linux", unit: "home/alice/.config/systemd/user/" + RelayUnitName},
+		{name: "relay linux system", level: LevelSystem, goos: "linux", unit: "etc/systemd/system/" + RelayUnitName},
+		{name: "relay darwin user", level: LevelUser, goos: "darwin", unit: "Users/alice/Library/LaunchAgents/" + RelayLabel + ".plist"},
+		{name: "relay darwin system", level: LevelSystem, goos: "darwin", unit: "Library/LaunchDaemons/" + RelayLabel + ".plist"},
+	}
+	for _, tc := range relayCases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := relayOptions(t, tc.level, tc.goos)
+			var cmds []string
+			started := false
+			if tc.goos == "darwin" {
+				domain := "gui/501"
+				if tc.level == LevelSystem {
+					domain = "system"
+				}
+				target := domain + "/" + RelayLabel
+				opts.Run = func(name string, args ...string) ([]byte, error) {
+					cmds = append(cmds, strings.Join(append([]string{name}, args...), " "))
+					switch {
+					case len(args) == 2 && args[0] == "print" && args[1] == domain:
+						return []byte("com.apple.launchd\n"), nil
+					case len(args) == 2 && args[0] == "print" && args[1] == target:
+						if started {
+							return []byte("state = running\n\tpid = 4242\n"), nil
+						}
+						return []byte("Could not find service"), exitError(t, 113)
+					case len(args) > 0 && args[0] == "bootout":
+						return nil, exitError(t, 3)
+					case len(args) > 0 && args[0] == "bootstrap":
+						started = true
+					}
+					return nil, nil
+				}
+			} else {
+				opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+			}
+			opts.Ready = readyAfterStart(&started)
+
+			if tc.goos == "darwin" {
+				var rendered string
+				var err error
+				if tc.level == LevelSystem {
+					rendered, err = RelayLaunchDaemonPlist(opts.Exe)
+				} else {
+					rendered, err = RelayLaunchAgentPlist(opts.Exe, filepath.Join(opts.Home, "Library", "Logs", "peers", "relay.log"))
+				}
+				if err != nil {
+					t.Fatalf("render the plist: %v", err)
+				}
+				old := plistWithEnvironment(rendered, []plistEnvironmentEntry{
+					{Name: "HTTPS_PROXY", Value: proxyValue},
+					{Name: "NO_PROXY", Value: noProxy},
+					{Name: "PEERS_RUN_LOG", Value: "/old/run.log"},
+				})
+				expected := withPlistEnvironment(rendered, []plistEnvironmentEntry{
+					{Name: "HTTPS_PROXY", Value: proxyValue},
+					{Name: "NO_PROXY", Value: noProxy},
+				})
+				fsPath := writeRootedFile(t, opts, tc.unit, old, 0o644)
+				if _, err := Install(opts); err != nil {
+					t.Fatalf("Install: %v", err)
+				}
+				if got := mustReadFile(t, fsPath); got != expected {
+					t.Errorf("after Install plist = %q, want %q", got, expected)
+				}
+				if err := RewriteDefinitions(opts); err != nil {
+					t.Fatalf("RewriteDefinitions: %v", err)
+				}
+				if got := mustReadFile(t, fsPath); got != expected {
+					t.Errorf("after RewriteDefinitions plist = %q, want %q", got, expected)
+				}
+				return
+			}
+
+			unitFS := writeRootedFile(t, opts, tc.unit, "stale definition\n", 0o644)
+			dropIn := filepath.Join(filepath.Dir(unitFS), RelayUnitName+".d", "proxy.conf")
 			if err := os.MkdirAll(filepath.Dir(dropIn), 0o755); err != nil {
 				t.Fatalf("create the drop-in directory: %v", err)
 			}
