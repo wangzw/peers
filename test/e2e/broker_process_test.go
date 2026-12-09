@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -66,7 +67,7 @@ func TestBrokerProcessLocal(t *testing.T) {
 			if !r.IsError {
 				return false, "list_agents succeeded without a Broker"
 			}
-			for _, want := range []string{"no Broker is available", "peers service install", "peers service run"} {
+			for _, want := range []string{"no Broker is available", "peers-broker install", "peers-broker run"} {
 				if !strings.Contains(r.Text, want) {
 					return false, r.Text
 				}
@@ -107,7 +108,11 @@ func TestBrokerProcessLocal(t *testing.T) {
 
 		bin := harness.BuildBinary(t, runtime.GOOS, runtime.GOARCH, "peers_testenv")
 		out := t.TempDir()
-		host.Exec(t, []string{"sh", "-c", bpConcurrentStartScript, "sh", bin, listen, out}, nil)
+		link := filepath.Join(out, progname.Broker)
+		if err := os.Symlink(bin, link); err != nil {
+			t.Fatalf("linking %s as %s: %v", bin, progname.Broker, err)
+		}
+		host.Exec(t, []string{"sh", "-c", bpConcurrentStartScript, "sh", link, listen, out}, nil)
 
 		codes, err := filepath.Glob(filepath.Join(out, "*.code"))
 		if err != nil {
@@ -165,7 +170,7 @@ func TestBrokerProcessLocal(t *testing.T) {
 		}
 
 		other := host.FreeAddr(t)
-		second := host.Exec(t, []string{bin, "service", "run", "--listen", other}, nil)
+		second := host.ExecProgram(t, []string{bin, "run", "--listen", other}, progname.Broker, nil)
 		if second.ExitCode != 3 {
 			t.Fatalf("a second Broker exited %d, want 3: %s", second.ExitCode, strings.TrimSpace(second.Stderr))
 		}
@@ -244,7 +249,7 @@ const bpConcurrentStartScript = `
 bin=$1; listen=$2; out=$3
 i=1
 while [ $i -le 5 ]; do
-  ( "$bin" service run --listen "$listen" >/dev/null 2>"$out/$i.err"; echo $? >"$out/$i.code" ) </dev/null >/dev/null 2>&1 &
+  ( "$bin" run --listen "$listen" >/dev/null 2>"$out/$i.err"; echo $? >"$out/$i.code" ) </dev/null >/dev/null 2>&1 &
   i=$((i+1))
 done
 n=0
@@ -328,7 +333,7 @@ func TestBrokerProcessInContainer(t *testing.T) {
 			if !r.IsError {
 				return false, "list_agents succeeded while every address was taken"
 			}
-			for _, want := range []string{"no Broker is available", "peers service install", "peers service run"} {
+			for _, want := range []string{"no Broker is available", "peers-broker install", "peers-broker run"} {
 				if !strings.Contains(r.Text, want) {
 					return false, r.Text
 				}
@@ -482,7 +487,7 @@ func bpHasSubcommand(args []string, kind string) bool {
 		return true
 	}
 	if kind == "broker" {
-		return len(args) >= 3 && args[1] == "service" && args[2] == "run"
+		return len(args) >= 2 && filepath.Base(args[0]) == progname.Broker && args[1] == "run"
 	}
 	return len(args) >= 2 && args[1] == kind
 }
@@ -581,7 +586,7 @@ func bpWaitVisible(t *testing.T, observer *harness.Session, address string) {
 }
 
 // The only permitted non-JSON line is the final failure line cmd writes as
-// "peers service run: ..."; a normal SIGTERM shutdown writes none.
+// "peers-broker run: ..."; a normal SIGTERM shutdown writes none.
 func bpCheckStructuredLog(t *testing.T, data []byte, forbidden string) {
 	t.Helper()
 
@@ -597,7 +602,7 @@ func bpCheckStructuredLog(t *testing.T, data []byte, forbidden string) {
 		if line == "" {
 			continue
 		}
-		if rest, ok := strings.CutPrefix(line, "peers service run: "); ok {
+		if rest, ok := strings.CutPrefix(line, "peers-broker run: "); ok {
 			if i != len(lines)-1 {
 				t.Fatalf("a failure line appears before the end of the log: %q", line)
 			}

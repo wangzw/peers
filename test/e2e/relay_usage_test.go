@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -46,7 +47,7 @@ func rusStartBroker(t *testing.T, host *harness.Node, config string, env map[str
 // TestRelayUsageInStatus checks REQ-broker-config-136: a Broker's relay entry
 // holds a key of relay user alice, whose limit is 32 relayed connections, and
 // the Broker holds one relayed link through that relay over which it sent N
-// bytes. Within five minutes of the transfer the Relays table of peers service
+// bytes. Within five minutes of the transfer the Relays table of peers-broker
 // status shows alice, 1/32 relayed connections and at least N bytes sent, while
 // the relays item of list_brokers keeps its four fields and gains no usage
 // fields.
@@ -109,7 +110,7 @@ func TestRelayUsageInStatus(t *testing.T) {
 	rusAssertRelayFields(t, sender)
 }
 
-// rusWaitRelayUsage waits until the Relays table of peers service status shows
+// rusWaitRelayUsage waits until the Relays table of peers-broker status shows
 // the named relay with the USER cell naming user, the CONNECTIONS cell showing
 // conns and the SENT cell showing at least bytesAtLeast bytes.
 func rusWaitRelayUsage(t *testing.T, host *harness.Node, name, user, conns string, bytesAtLeast int64) {
@@ -146,13 +147,13 @@ func rusWaitRelayUsage(t *testing.T, host *harness.Node, name, user, conns strin
 	})
 }
 
-// rusRelayRows runs peers service status and returns the Relays table header and
+// rusRelayRows runs peers-broker status and returns the Relays table header and
 // one cell slice per row, keyed by the row's name.
 func rusRelayRows(t *testing.T, host *harness.Node) ([]string, map[string][]string, error) {
 	t.Helper()
-	res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "status"}, nil)
+	res := host.ExecProgram(t, []string{"/usr/local/bin/peers", "status"}, progname.Broker, nil)
 	if res.ExitCode != 0 {
-		return nil, nil, fmt.Errorf("peers service status exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+		return nil, nil, fmt.Errorf("peers-broker status exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 	}
 	lines := strings.Split(res.Stdout, "\n")
 	for i := 0; i < len(lines); i++ {

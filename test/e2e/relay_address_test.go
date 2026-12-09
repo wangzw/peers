@@ -73,16 +73,16 @@ func TestRelayCanonicalAddress(t *testing.T) {
 			t.Fatalf("the relay detail %q does not state %q", detail, phrase)
 		}
 	}
-	// The detail may suggest peers config relay change only where it also says
+	// The detail may suggest peers relay change only where it also says
 	// that the address is the one the relay states for itself and tells the
 	// reader to check it first: "the relay states that its address is
 	// <canonical>; ... check that <canonical> is the relay you intend, and only
-	// then change the entry with peers config relay change <name> --address
+	// then change the entry with peers relay change <name> --address
 	// <canonical>".
-	if strings.Contains(detail, "peers config relay change") {
+	if strings.Contains(detail, "peers relay change") {
 		for _, phrase := range []string{"the relay states", "check that"} {
 			if !strings.Contains(detail, phrase) {
-				t.Fatalf("the relay detail suggests peers config relay change without stating %q: %q", phrase, detail)
+				t.Fatalf("the relay detail suggests peers relay change without stating %q: %q", phrase, detail)
 			}
 		}
 	}
@@ -141,7 +141,7 @@ func rcaRegistrationRequests(t *testing.T, relay *harness.RelayNode) int {
 	return n
 }
 
-// rcaIssueKey issues a relay API key with peers relay key issue and returns the
+// rcaIssueKey issues a relay API key with peers-relay key issue and returns the
 // key and its id. It does not use RelayNode.IssueKey because that helper probes
 // the relay at its canonical address from the relay node, and a canonical name
 // need not resolve there; the command itself waits until the running relay has
@@ -150,7 +150,7 @@ func rcaIssueKey(t *testing.T, relay *harness.RelayNode, user string) (key, id s
 	t.Helper()
 	res := relay.Command(t, "key", "issue", user)
 	if res.ExitCode != 0 {
-		t.Fatalf("peers relay key issue %s exited %d: %s%s", user, res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay key issue %s exited %d: %s%s", user, res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		line = strings.TrimSpace(line)
@@ -163,7 +163,7 @@ func rcaIssueKey(t *testing.T, relay *harness.RelayNode, user string) (key, id s
 		}
 	}
 	if key == "" || id == "" {
-		t.Fatalf("peers relay key issue %s printed no key and id: %q", user, res.Stdout)
+		t.Fatalf("peers-relay key issue %s printed no key and id: %q", user, res.Stdout)
 	}
 	return key, id
 }

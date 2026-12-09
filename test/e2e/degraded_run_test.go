@@ -15,6 +15,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -23,6 +24,7 @@ import (
 func TestDegradedRun(t *testing.T) {
 	c := harness.Up(t, harness.TopoFlat(2))
 	host := c.Node("hostA")
+	brokerBin := progname.Path("/usr/local/bin/peers", progname.Broker)
 
 	identity := filepath.Join(host.AccountHome(), ".peers", "identity.key")
 	audit := filepath.Join(host.AccountHome(), ".peers", "audit.log")
@@ -72,7 +74,7 @@ func TestDegradedRun(t *testing.T) {
 
 	t.Run("REQ-broker-config-056 foreground failures exit", func(t *testing.T) {
 		host.WriteConfig(t, "broker: [unclosed\n")
-		res := drExec(t, []string{"/usr/local/bin/peers", "service", "run"}, nil)
+		res := drExec(t, []string{brokerBin, "run"}, nil)
 		if res.ExitCode == 0 {
 			t.Fatalf("a Broker with an unparsable configuration exited 0: %s", res.Stderr)
 		}
@@ -81,7 +83,7 @@ func TestDegradedRun(t *testing.T) {
 		}
 		drNoSocket(t)
 
-		res = drExec(t, []string{"/usr/local/bin/peers", "service", "run", "--allow-degraded"}, nil)
+		res = drExec(t, []string{brokerBin, "run", "--allow-degraded"}, nil)
 		if res.ExitCode == 0 {
 			t.Fatalf("a degraded Broker with an unparsable configuration exited 0: %s", res.Stderr)
 		}
@@ -92,7 +94,7 @@ func TestDegradedRun(t *testing.T) {
 
 		host.WriteConfig(t, drConfig(":17443"))
 		held := c.HoldPort(t, "hostA", ":17443")
-		res = drExec(t, []string{"/usr/local/bin/peers", "service", "run"}, nil)
+		res = drExec(t, []string{brokerBin, "run"}, nil)
 		if res.ExitCode != 4 {
 			t.Fatalf("the Broker exited %d with 17443 held, want 4: %s", res.ExitCode, res.Stderr)
 		}
@@ -109,7 +111,7 @@ func TestDegradedRun(t *testing.T) {
 		drStop(t)
 		drChmod(t, host, identity, "000")
 		t.Cleanup(func() { drChmod(t, host, identity, "600") })
-		res = drExec(t, []string{"/usr/local/bin/peers", "service", "run"}, nil)
+		res = drExec(t, []string{brokerBin, "run"}, nil)
 		if res.ExitCode == 0 {
 			t.Fatalf("a Broker with an unreadable identity exited 0: %s", res.Stderr)
 		}
@@ -125,7 +127,7 @@ func TestDegradedRun(t *testing.T) {
 		if !first.Running {
 			t.Fatalf("the first Broker did not start: exit %d: %s", first.ExitCode, first.StderrLast)
 		}
-		res := host.Exec(t, []string{"/usr/local/bin/peers", "service", "run", "--allow-degraded"}, nil)
+		res := host.ExecProgram(t, []string{"/usr/local/bin/peers", "run", "--allow-degraded"}, progname.Broker, nil)
 		if res.ExitCode != 3 {
 			t.Fatalf("a second degraded Broker exited %d, want 3: %s", res.ExitCode, res.Stderr)
 		}
@@ -217,12 +219,12 @@ func TestDegradedRun(t *testing.T) {
 			})
 		}
 
-		status := drExec(t, []string{"/usr/local/bin/peers", "service", "status"}, nil)
+		status := drExec(t, []string{brokerBin, "status"}, nil)
 		if status.ExitCode == 0 {
-			t.Fatalf("peers service status exited 0 while diagnostics only: %s", status.Stdout)
+			t.Fatalf("peers-broker status exited 0 while diagnostics only: %s", status.Stdout)
 		}
 		if status.Stderr != "" {
-			t.Fatalf("peers service status stderr = %q, want empty", status.Stderr)
+			t.Fatalf("peers-broker status stderr = %q, want empty", status.Stderr)
 		}
 		wantLine := "Broker: degraded (diagnostics only): " + resp.GetDegraded().GetReason()
 		if !strings.Contains(status.Stdout, wantLine) {
@@ -240,8 +242,8 @@ func TestDegradedRun(t *testing.T) {
 				t.Fatalf("peers broker list exited 0 in diagnostics only:\nstdout: %s\nstderr: %s", res.Stdout, res.Stderr)
 			}
 			out := res.Stdout + res.Stderr
-			if !strings.Contains(out, "peers service status") {
-				t.Fatalf("peers broker list does not point to peers service status:\nstdout: %s\nstderr: %s", res.Stdout, res.Stderr)
+			if !strings.Contains(out, "peers-broker status") {
+				t.Fatalf("peers broker list does not point to peers-broker status:\nstdout: %s\nstderr: %s", res.Stdout, res.Stderr)
 			}
 			if strings.Contains(out, "Fix:") {
 				t.Fatalf("peers broker list prints the fix line:\nstdout: %s\nstderr: %s", res.Stdout, res.Stderr)
@@ -327,9 +329,9 @@ func TestDegradedRun(t *testing.T) {
 			}
 		}
 
-		status := drExec(t, []string{"/usr/local/bin/peers", "service", "status"}, nil)
+		status := drExec(t, []string{brokerBin, "status"}, nil)
 		if status.ExitCode != 0 {
-			t.Fatalf("peers service status in local-only degradation: exit %d\nstdout: %s\nstderr: %s",
+			t.Fatalf("peers-broker status in local-only degradation: exit %d\nstdout: %s\nstderr: %s",
 				status.ExitCode, status.Stdout, status.Stderr)
 		}
 		for _, want := range []string{"Broker: degraded (local only):", ":17443"} {
