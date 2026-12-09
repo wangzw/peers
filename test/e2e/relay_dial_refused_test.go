@@ -51,15 +51,15 @@ func TestRelayDialRefusedNotice(t *testing.T) {
 	// Only A registers. alice is the target's relay user with one relayed
 	// connection allowed, so the one relayed link B holds fills it; B and C
 	// keep their default limits and never register.
-	rplStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rplStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rplRelayName, Address: relay1.Address(), APIKey: keyA, Register: true},
-	)))
-	rplStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rplStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rplRelayName, Address: relay1.Address(), APIKey: keyB, Register: false},
-	)))
-	rplStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rplStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rplRelayName, Address: relay1.Address(), APIKey: keyC, Register: false},
-	)))
+	))
 	rplWaitRegistered(t, relay1, 1)
 
 	opA := rplOperator(t, hostA)

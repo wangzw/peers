@@ -93,19 +93,19 @@ func rsrSourcesPerRelay(t *testing.T) {
 	keyU2, _ := relay1.IssueKey(t, "u2")
 
 	hostA, hostB, hostC, hostD := c.Node("hostA"), c.Node("hostB"), c.Node("hostC"), c.Node("hostD")
-	admStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	admStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r1", Address: relay1.Address(), APIKey: keyM, Register: false},
-	)))
-	admStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, "log:\n  level: debug\n", harness.RelayEntriesYAML(
+	))
+	admStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, "log:\n  level: debug\n"), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r1", Address: relay1.Address(), APIKey: keyB1, Register: true},
 		harness.RelayEntry{Name: "r2", Address: relay2.Address(), APIKey: keyB2, Register: true},
-	)))
-	admStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	admStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r2", Address: relay2.Address(), APIKey: keyC, Register: false},
-	)))
-	admStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	admStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r1", Address: relay1.Address(), APIKey: keyU2, Register: false},
-	)))
+	))
 	admWaitRegistered(t, relay1, 1)
 	admWaitRegistered(t, relay2, 1)
 
@@ -259,16 +259,16 @@ func rsrFreshTagsPerRelayLimit(t *testing.T) {
 
 	hostA, hostB, hostC, hostD := c.Node("hostA"), c.Node("hostB"), c.Node("hostC"), c.Node("hostD")
 	admStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers))
-	admStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, "log:\n  level: debug\n", harness.RelayEntriesYAML(
+	admStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, "log:\n  level: debug\n"), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r1", Address: faulty.Addr(), APIKey: relayKeyOf("b"), Register: true},
 		harness.RelayEntry{Name: "r2", Address: relay2.Address(), APIKey: keyB2, Register: true},
-	)))
-	admStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	admStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r2", Address: relay2.Address(), APIKey: keyC, Register: false},
-	)))
-	admStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	admStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r1", Address: faulty.Addr(), APIKey: relayKeyOf("d"), Register: false},
-	)))
+	))
 	rweWaitRegistered(t, faulty, rsRendezvousID(t, faulty.Addr(), admIdentityFingerprint(t, hostB)))
 	admWaitRegistered(t, relay2, 1)
 
@@ -357,12 +357,12 @@ func rsrStaticKeyAttempts(t *testing.T) {
 	// B does not listen, so the static-key pairings go through R1.
 	admStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers,
 		"broker:\n  listen: \"\"\n",
-		fmt.Sprintf("pairing:\n  static_key: %q\n  max_attempts_per_minute: %d\n", staticKey, maxAttempts),
-		harness.RelayEntriesYAML(harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyB, Register: true})))
-	admStartBroker(t, c.Node("hostA"), harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyB, Register: false})))
-	admStartBroker(t, c.Node("hostC"), harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyC, Register: false})))
+		fmt.Sprintf("pairing:\n  static_key: %q\n  max_attempts_per_minute: %d\n", staticKey, maxAttempts)),
+		harness.RelayEntriesYAML(harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyB, Register: true}))
+	admStartBroker(t, c.Node("hostA"), harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyB, Register: false}))
+	admStartBroker(t, c.Node("hostC"), harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyC, Register: false}))
 	admWaitRegistered(t, relay, 1)
 
 	opA := admOperator(t, c.Node("hostA"))

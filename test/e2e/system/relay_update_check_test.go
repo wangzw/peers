@@ -184,18 +184,20 @@ func relayUpdate032HostA(t *testing.T) {
 
 	secondKey := relayStatusIssueKey(t, "alice")
 	relayStatusWaitAdopted(t, r.paths.StatusFile, 1, 2)
-	config := fmt.Sprintf(`broker:
+	config := `broker:
   listen: ""
-relays:
+update:
+  check: false
+`
+	relays := fmt.Sprintf(`relays:
   home:
     address: %q
     api_key: %q
     trust_self_signed: true
     register: true
-update:
-  check: false
 `, r.addr, r.key)
 	writeAccountFile(t, "peer", "/home/peer/.peers/config.yaml", config)
+	writeAccountFile(t, "peer", "/home/peer/.peers/relays.yaml", relays)
 	syscontainer.PairWrite(t, relay032InfoFile, []byte(r.addr+"\n"+secondKey+"\n"))
 	syscontainer.StartUserBroker(t, "peer")
 
@@ -246,18 +248,20 @@ func relayUpdate032HostB(t *testing.T) {
 		t.Fatalf("the relay info is %q, want an address line and a key line", info)
 	}
 	relayAddr, otherKey := info[0], info[1]
-	config := fmt.Sprintf(`broker:
+	config := `broker:
   listen: ""
-relays:
+update:
+  check: false
+`
+	relays := fmt.Sprintf(`relays:
   home:
     address: %q
     api_key: %q
     trust_self_signed: true
     register: true
-update:
-  check: false
 `, relayAddr, otherKey)
 	writeAccountFile(t, "other", "/home/other/.peers/config.yaml", config)
+	writeAccountFile(t, "other", "/home/other/.peers/relays.yaml", relays)
 	syscontainer.StartUserBroker(t, "other")
 
 	otherSess := syscontainer.NewSession(t, "other", "upd032other")

@@ -726,6 +726,8 @@ func TestExportedTypeShapes(t *testing.T) {
 	var _ = (func() string)((*Node)(nil).AccountHome)
 	var _ = (func(testing.TB, string))((*Node)(nil).WriteConfig)
 	var _ = (func(testing.TB) []byte)((*Node)(nil).ReadConfig)
+	var _ = (func(testing.TB, string))((*Node)(nil).WriteRelays)
+	var _ = (func(testing.TB) []byte)((*Node)(nil).ReadRelays)
 	var _ = (func(testing.TB, string) []byte)((*Node)(nil).ReadFile)
 
 	var _ = (func(testing.TB, string, map[string]any) Result)((*Session)(nil).Call)

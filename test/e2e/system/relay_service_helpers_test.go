@@ -304,8 +304,8 @@ type relayEntry struct {
 	TrustSelfSigned bool
 }
 
-// startRegisteringBroker writes entries into account's Broker configuration
-// and runs a foreground user Broker listening on listen.
+// startRegisteringBroker writes entries into account's relay entries file and
+// runs a foreground user Broker listening on listen.
 func startRegisteringBroker(t *testing.T, account, listen string, entries ...relayEntry) *syscontainer.Proc {
 	t.Helper()
 
@@ -316,8 +316,19 @@ func startRegisteringBroker(t *testing.T, account, listen string, entries ...rel
 	return syscontainer.StartUserBrokerPath(t, syscontainer.PeersBinary(), account, nil, "--listen", listen)
 }
 
-// setBrokerRelayEntries writes the entries into account's Broker configuration
-// file, keeping the file's owner and mode.
+// brokerRelaysFile returns account's level's relay entries file, relays.yaml
+// beside the Broker's configuration file.
+func brokerRelaysFile(t *testing.T, account string) string {
+	t.Helper()
+
+	if account == "root" {
+		return "/etc/peers/relays.yaml"
+	}
+	return filepath.Join(accountHome(t, account), ".peers", "relays.yaml")
+}
+
+// setBrokerRelayEntries writes the entries into account's relay entries file,
+// keeping the file's owner and mode. The entries are read only from relays.yaml.
 func setBrokerRelayEntries(t *testing.T, account string, entries ...relayEntry) {
 	t.Helper()
 
@@ -327,7 +338,7 @@ func setBrokerRelayEntries(t *testing.T, account string, entries ...relayEntry) 
 		keys["relays."+entry.Name+".api_key"] = entry.APIKey
 		keys["relays."+entry.Name+".trust_self_signed"] = entry.TrustSelfSigned
 	}
-	setConfigValues(t, account, brokerConfigFile(t, account), keys)
+	setConfigValues(t, account, brokerRelaysFile(t, account), keys)
 }
 
 // waitRelayState polls peers service status as account until the Relays row of

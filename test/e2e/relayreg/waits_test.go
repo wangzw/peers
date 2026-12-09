@@ -106,7 +106,8 @@ func TestREQRelay030_WaitGrowsToReconnectMax(t *testing.T) {
 	rn.AddUser(t, "alice")
 	key, _ := rn.IssueKey(t, "alice")
 	hostA := c.Node("hostA")
-	entryYAML := harness.ConfigYAML(fastReconnect, harness.RelayEntriesYAML(rn.Entry("home", key, true)))
+	entryYAML := harness.ConfigYAML(fastReconnect)
+	entryRelays := harness.RelayEntriesYAML(rn.Entry("home", key, true))
 
 	// Replace the relay with a recorder that accepts each registration attempt,
 	// records its arrival and closes it before the TLS handshake. The Broker
@@ -114,7 +115,7 @@ func TestREQRelay030_WaitGrowsToReconnectMax(t *testing.T) {
 	// registration failure under the growing wait.
 	rn.Stop(t, syscall.SIGTERM)
 	recorder := startAttemptRecorder(t, c, rn)
-	mustStartBroker(t, hostA, entryYAML)
+	mustStartBroker(t, hostA, entryYAML, entryRelays)
 	attempts := waitLegs(t, recorder, 6)[:6]
 	waits := legWaits(attempts)
 	// The base doubles from reconnect_min to reconnect_max and stays there; the
@@ -306,9 +307,9 @@ func TestREQRelay032_RefusalRetryAfterBoundsWaits(t *testing.T) {
 		RetryAfter: retry,
 	})
 	hostA := c.Node("hostA")
-	mustStartBroker(t, hostA, harness.ConfigYAML(fastReconnect, harness.RelayEntriesYAML(harness.RelayEntry{
+	mustStartBroker(t, hostA, harness.ConfigYAML(fastReconnect), harness.RelayEntriesYAML(harness.RelayEntry{
 		Name: "home", Address: addr, APIKey: unissuedKey, Register: true,
-	})))
+	}))
 
 	legs := waitRegistrationLegs(t, faulty, 2)
 	checkBackoff(t, "the wait after a retry_after longer than reconnect_max", legs[1].At.Sub(legs[0].At), max(retry, reconnectMax))
@@ -366,9 +367,9 @@ func TestREQRelay033_CertificateFailureWaits(t *testing.T) {
 		Listen: ":17444", CertPEM: leaf.CertPEM, KeyPEM: leaf.KeyPEM,
 	})
 	addr := net.JoinHostPort(c.Addr("relay2", "net"), "17444")
-	mustStartBroker(t, c.Node("hostA"), harness.ConfigYAML(fastReconnect, harness.RelayEntriesYAML(harness.RelayEntry{
+	mustStartBroker(t, c.Node("hostA"), harness.ConfigYAML(fastReconnect), harness.RelayEntriesYAML(harness.RelayEntry{
 		Name: "home", Address: addr, APIKey: unissuedKey, Register: true,
-	})))
+	}))
 
 	legs := waitLegs(t, faulty, 4)
 	for i := 1; i < len(legs); i++ {
@@ -478,7 +479,7 @@ func relay030Grace(t *testing.T) {
 	key, _ := rn.IssueKey(t, "alice")
 	profile := fmt.Sprintf("link:\n  reconnect_min: %s\n  reconnect_max: %s\n  reconnect_grace: %s\n", min, max, grace)
 	hostA := c.Node("hostA")
-	mustStartBroker(t, hostA, harness.ConfigYAML(profile, harness.RelayEntriesYAML(rn.Entry("home", key, true))))
+	mustStartBroker(t, hostA, harness.ConfigYAML(profile), harness.RelayEntriesYAML(rn.Entry("home", key, true)))
 	waitRelayState(t, hostA, "home", "registered", "")
 
 	// The loss time is taken before the stop; the attempt times come from the

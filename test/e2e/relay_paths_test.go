@@ -46,11 +46,11 @@ func TestRelayLinkPaths(t *testing.T) {
 	hostA, hostB, hostC := c.Node("hostA"), c.Node("hostB"), c.Node("hostC")
 	// A dials through the relay with its registration there set off.
 	rstStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers,
-		"link:\n  direct_probe_interval: 1m\n",
-		harness.RelayEntriesYAML(harness.RelayEntry{Name: rpkRelayName, Address: relay.Address(), APIKey: aKey, Register: false})))
+		"link:\n  direct_probe_interval: 1m\n"),
+		harness.RelayEntriesYAML(harness.RelayEntry{Name: rpkRelayName, Address: relay.Address(), APIKey: aKey, Register: false}))
 	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers))
-	rstStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		relay.Entry(rpkRelayName, cKey, true))))
+	rstStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+		relay.Entry(rpkRelayName, cKey, true)))
 	rsWaitRegistered(t, relay, 1)
 
 	opA := rstOperator(t, hostA)
@@ -115,10 +115,10 @@ func TestRelayDirectProbeOff(t *testing.T) {
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	rstStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers,
-		"link:\n  direct_probe_interval: 0\n",
-		harness.RelayEntriesYAML(harness.RelayEntry{Name: rpkRelayName, Address: relay.Address(), APIKey: aKey, Register: false})))
-	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		relay.Entry(rpkRelayName, bKey, true))))
+		"link:\n  direct_probe_interval: 0\n"),
+		harness.RelayEntriesYAML(harness.RelayEntry{Name: rpkRelayName, Address: relay.Address(), APIKey: aKey, Register: false}))
+	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+		relay.Entry(rpkRelayName, bKey, true)))
 	rsWaitRegistered(t, relay, 1)
 
 	opA := rstOperator(t, hostA)

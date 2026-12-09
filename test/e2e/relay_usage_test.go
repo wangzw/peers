@@ -57,10 +57,10 @@ func TestRelayUsageInStatus(t *testing.T) {
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	// A holds alice's key and registers; B, the dialer, holds bob's key, so the
 	// one relayed connection is counted for both relay users separately.
-	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: key, Register: true})))
-	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyB, Register: false})))
+	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: key, Register: true}))
+	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyB, Register: false}))
 	rsWaitRegistered(t, relay, 1)
 	// No direct path: the link, and so the message, must go through the relay.
 	c.BlockPair(t, "hostA", "hostB")

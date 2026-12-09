@@ -23,10 +23,10 @@ func TestREQBrokerDiscovery021_RelayAddressUsableWithKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("canonicalizing the relay address: %v", err)
 	}
-	relayConfig := "relays:\n  home:\n    address: " + relay +
-		"\n    api_key: " + relayKeyOf("relay-cards") + "\n    register: false"
+	relaysYAML := "relays:\n  home:\n    address: " + relay +
+		"\n    api_key: " + relayKeyOf("relay-cards") + "\n    register: false\n"
 
-	b := discNewNode(t, "relay-cards-b", relayConfig, false)
+	b := discNewNodeRelays(t, "relay-cards-b", "", relaysYAML, false)
 	c := discNewNode(t, "relay-cards-c", "", false)
 	discPair(t, b, c)
 

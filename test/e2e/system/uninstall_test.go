@@ -282,6 +282,7 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 
 		installUninstallUserService(t, env, uninstallPeerBinary)
 		identity := uninstallIdentity(t, uninstallUserDataDir)
+		writeAccountFile(t, "peer", filepath.Join(uninstallUserDataDir, "relays.yaml"), "relays: {}\n")
 
 		res := runWithAnswer(t, "peer", env, "\n", uninstallPeerBinary, "uninstall")
 		if res.ExitCode != 0 {
@@ -304,6 +305,7 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 		}
 		for _, kept := range []string{
 			filepath.Join(uninstallUserDataDir, "config.yaml"),
+			filepath.Join(uninstallUserDataDir, "relays.yaml"),
 			filepath.Join(uninstallUserDataDir, "identity.crt"),
 			filepath.Join(uninstallUserDataDir, "audit.log"),
 		} {
@@ -330,6 +332,7 @@ func TestUninstallREQBrokerConfig051UserLevel(t *testing.T) {
 		for _, gone := range []string{
 			uninstallUserUnit,
 			uninstallUserDropIn,
+			filepath.Join(uninstallUserDataDir, "relays.yaml"),
 			uninstallUserDataDir,
 			uninstallPeerBinary,
 		} {
@@ -360,6 +363,7 @@ func TestUninstallREQBrokerConfig051SystemLevel(t *testing.T) {
 		installUninstallFakeClaude(t, "")
 		installUninstallSystemService(t, uninstallSystemCopy)
 		identity := uninstallIdentity(t, uninstallSystemDataDir)
+		syscontainer.WriteSystemRelays(t, "relays: {}\n")
 		if !uninstallGroupExists(t) {
 			t.Fatal("the admin group does not exist after the installation")
 		}
@@ -378,6 +382,7 @@ func TestUninstallREQBrokerConfig051SystemLevel(t *testing.T) {
 		}
 		for _, kept := range []string{
 			filepath.Join(uninstallSystemConfigDir, "config.yaml"),
+			filepath.Join(uninstallSystemConfigDir, "relays.yaml"),
 			filepath.Join(uninstallSystemDataDir, "identity.crt"),
 			filepath.Join(uninstallSystemLogDir, "audit.log"),
 		} {
@@ -416,6 +421,7 @@ func TestUninstallREQBrokerConfig051SystemLevel(t *testing.T) {
 		gone := []string{
 			uninstallSystemUnit,
 			uninstallSystemDropIn,
+			filepath.Join(uninstallSystemConfigDir, "relays.yaml"),
 			uninstallSystemConfigDir,
 			uninstallSystemDataDir,
 			uninstallSystemLogDir,

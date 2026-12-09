@@ -97,26 +97,26 @@ func TestRelayPairingFailureReasons(t *testing.T) {
 	spelledDialerKey := relayKeyOf("c")
 	revokedKey := relayKeyOf("d")
 	disabledKey := relayKeyOf("e")
-	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rpfRelayName, Address: relay1.Address(), APIKey: keyA1, Register: true},
 		harness.RelayEntry{Name: "r2", Address: relay2.Address(), APIKey: keyA2, Register: true},
 		harness.RelayEntry{Name: "spelled", Address: rpfSpelledAddress, APIKey: spelledKey, Register: true},
-	)))
-	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rpfRelayName, Address: relay1.Address(), APIKey: keyB1, Register: false},
 		harness.RelayEntry{Name: "r2", Address: relay2.Address(), APIKey: rpfUnissuedKey("a"), Register: false},
-	)))
-	rpfStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rpfStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rpfRelayName, Address: relay1.Address(), APIKey: rpfUnissuedKey("b"), Register: false},
 		harness.RelayEntry{Name: "revoked", Address: revoked.Addr(), APIKey: revokedKey, Register: false},
 		// Registration is on so the relay's canonical address, which differs from
 		// this entry's spelling, leaves the observable address-mismatch state the
 		// test waits for. Dials continue through the entry.
 		harness.RelayEntry{Name: "spelled-ip", Address: net.JoinHostPort(c.Addr("relay2", "net"), "39995"), APIKey: spelledDialerKey, Register: true},
-	)))
-	rpfStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rpfStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "disabled", Address: disabled.Addr(), APIKey: disabledKey, Register: false},
-	)))
+	))
 	rpfWaitRegistered(t, relay1, 1)
 	rpfWaitRegistered(t, relay2, 1)
 	rweWaitRegistered(t, spelled, rsRendezvousID(t, rpfSpelledAddress, rpfIdentityFingerprint(t, hostA)))
@@ -359,9 +359,9 @@ func rpfWaitRelayState(t *testing.T, host *harness.Node, name, state, detail str
 	})
 }
 
-func rpfStartBroker(t *testing.T, host *harness.Node, config string) {
+func rpfStartBroker(t *testing.T, host *harness.Node, config string, relays ...string) {
 	t.Helper()
-	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: strings.Join(relays, "")})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}

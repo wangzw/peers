@@ -15,42 +15,40 @@ import (
 const relayEntryCommandAccount = "diruser"
 
 // TestREQBrokerConfig134_ChangeRefusedForNonOwner checks that an account that
-// may write the system configuration file but does not own it cannot change a
-// relay entry: peers config relay change fails, names the owner and writes
-// nothing.
+// may write the system relays file but does not own it cannot change a relay
+// entry: peers config relay change fails, names the owner and writes nothing.
 func TestREQBrokerConfig134_ChangeRefusedForNonOwner(t *testing.T) {
 	if !syscontainer.InContainer() {
 		syscontainer.Run(t, syscontainer.Plain, syscontainer.AsRoot("REQ-broker-config-118"))
 		return
 	}
 
-	config := "broker:\n  alias: sys\n" +
-		"relays:\n  home:\n    address: 127.0.0.1:17449\n    api_key: " + unissuedRelayKey() + "\n    register: false\n"
-	syscontainer.StartSystemBroker(t, config)
+	syscontainer.WriteSystemRelays(t, "relays:\n  home:\n    address: 127.0.0.1:17449\n    api_key: "+unissuedRelayKey()+"\n    register: false\n")
+	syscontainer.StartSystemBroker(t, "broker:\n  alias: sys\n")
 
-	// Hand the root-owned file to the account's group with a group-writable
-	// mode, so the account may write it without owning it.
+	// Hand the root-owned relays file to the account's group with a
+	// group-writable mode, so the account may write it without owning it.
 	gid := relayEntryCommandGroupGID(t)
-	if err := os.Chown("/etc/peers/config.yaml", 0, gid); err != nil {
+	if err := os.Chown("/etc/peers/relays.yaml", 0, gid); err != nil {
 		t.Fatalf("chown: %v", err)
 	}
-	if err := os.Chmod("/etc/peers/config.yaml", 0o660); err != nil {
+	if err := os.Chmod("/etc/peers/relays.yaml", 0o660); err != nil {
 		t.Fatalf("chmod: %v", err)
 	}
-	before, err := os.ReadFile("/etc/peers/config.yaml")
+	before, err := os.ReadFile("/etc/peers/relays.yaml")
 	if err != nil {
-		t.Fatalf("reading the configuration file: %v", err)
+		t.Fatalf("reading relays.yaml: %v", err)
 	}
-	fileInfo, err := os.Stat("/etc/peers/config.yaml")
+	fileInfo, err := os.Stat("/etc/peers/relays.yaml")
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
 	fileStat, ok := fileInfo.Sys().(*syscall.Stat_t)
 	if !ok {
-		t.Fatal("the configuration file has no owner information")
+		t.Fatal("relays.yaml has no owner information")
 	}
 	if fileStat.Uid != 0 {
-		t.Fatalf("the configuration file owner uid = %d, want 0", fileStat.Uid)
+		t.Fatalf("relays.yaml owner uid = %d, want 0", fileStat.Uid)
 	}
 
 	// The change must alter the file, or the editor would have nothing to
@@ -61,7 +59,7 @@ func TestREQBrokerConfig134_ChangeRefusedForNonOwner(t *testing.T) {
 			relayEntryCommandAccount, res.ExitCode, res.Stdout, res.Stderr)
 	}
 	for _, want := range []string{
-		"/etc/peers/config.yaml is owned by root:",
+		"/etc/peers/relays.yaml is owned by root:",
 		"with mode 0660, which peers config relay change cannot keep when it replaces the file",
 	} {
 		if !strings.Contains(res.Stdout+res.Stderr, want) {
@@ -69,19 +67,19 @@ func TestREQBrokerConfig134_ChangeRefusedForNonOwner(t *testing.T) {
 		}
 	}
 
-	after, err := os.ReadFile("/etc/peers/config.yaml")
+	after, err := os.ReadFile("/etc/peers/relays.yaml")
 	if err != nil {
-		t.Fatalf("rereading the configuration file: %v", err)
+		t.Fatalf("rereading relays.yaml: %v", err)
 	}
 	if string(after) != string(before) {
-		t.Errorf("the refused change rewrote the configuration file:\nbefore:\n%s\nafter:\n%s", before, after)
+		t.Errorf("the refused change rewrote relays.yaml:\nbefore:\n%s\nafter:\n%s", before, after)
 	}
-	info, err := os.Stat("/etc/peers/config.yaml")
+	info, err := os.Stat("/etc/peers/relays.yaml")
 	if err != nil {
 		t.Fatalf("stat: %v", err)
 	}
 	if info.Mode().Perm() != 0o660 {
-		t.Errorf("the configuration file mode = %#o, want 0660", info.Mode().Perm())
+		t.Errorf("relays.yaml mode = %#o, want 0660", info.Mode().Perm())
 	}
 }
 

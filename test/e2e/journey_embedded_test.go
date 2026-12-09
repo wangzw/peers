@@ -40,8 +40,8 @@ func TestJourneyPairEmbeddedBrokerThroughRelay(t *testing.T) {
 		rsWaitKeys(t, relay, 2)
 
 		// B is the long-running Broker that registers at R and issues the key.
-		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers,
-			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, true))))
+		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers),
+			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, true)))
 		rsWaitRegistered(t, relay, 1)
 		bop := ebOperator(t, hostB)
 		bagent := ebAgent(t, hostB, "bagent", "")
@@ -117,8 +117,8 @@ func TestJourneyPairEmbeddedBrokerThroughRelay(t *testing.T) {
 		keyBob, _ := relay.IssueKey(t, "bob")
 		rsWaitKeys(t, relay, 2)
 
-		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers,
-			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, true))))
+		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers),
+			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, true)))
 		rsWaitRegistered(t, relay, 1)
 		bop := ebOperator(t, hostB)
 		ebSetConfig(t, bop, "link.reconnect_grace", epGrace.String()).MustOK(t)
@@ -178,8 +178,8 @@ func TestJourneyPairEmbeddedBrokerThroughRelay(t *testing.T) {
 		keyBob, _ := relay.IssueKey(t, "bob")
 		rsWaitKeys(t, relay, 2)
 
-		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers,
-			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, true))))
+		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers),
+			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, true)))
 		rsWaitRegistered(t, relay, 1)
 		bop := ebOperator(t, hostB)
 		ebSetConfig(t, bop, "link.reconnect_grace", epGrace.String()).MustOK(t)

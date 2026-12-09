@@ -132,8 +132,9 @@ func startRelayCluster(t *testing.T, spec relayClusterSpec) *relayCluster {
 			entry.TrustSelfSigned = ref.TrustSelfSigned
 			entries = append(entries, entry)
 		}
-		config := harness.ConfigYAML(spec.BrokerConfig[name], harness.RelayEntriesYAML(entries...))
-		start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+		config := harness.ConfigYAML(spec.BrokerConfig[name])
+		relays := harness.RelayEntriesYAML(entries...)
+		start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: relays})
 		if !start.Running {
 			t.Fatalf("the Broker on %s did not start: exit code %d: %s", name, start.ExitCode, strings.TrimSpace(start.StderrLast))
 		}
@@ -228,9 +229,9 @@ func brokerFingerprint(t testing.TB, broker *harness.Node) [32]byte {
 
 // mustStartBroker starts a Broker on node with config and fails the test when it
 // does not run.
-func mustStartBroker(t testing.TB, node *harness.Node, config string) {
+func mustStartBroker(t testing.TB, node *harness.Node, config string, relays ...string) {
 	t.Helper()
-	start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: strings.Join(relays, "")})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}
@@ -334,12 +335,11 @@ func issueKeyNoWait(t *testing.T, rn *harness.RelayNode, user string) (key, id, 
 	return key, id, res.Stdout
 }
 
-// setRelayEntry rewrites the Broker's configuration file with entries while
-// keeping its other keys; a running Broker reloads the file.
+// setRelayEntry rewrites the Broker's relays file with entries; a running
+// Broker reloads the file.
 func setRelayEntry(t *testing.T, broker *harness.Node, entries ...harness.RelayEntry) {
 	t.Helper()
-	config := harness.ConfigYAML(string(broker.ReadConfig(t)), harness.RelayEntriesYAML(entries...))
-	broker.WriteConfig(t, config)
+	broker.WriteRelays(t, harness.RelayEntriesYAML(entries...))
 }
 
 // waitRelayState waits until the Broker reports the relay entry name in state.

@@ -58,12 +58,12 @@ func TestRelayRegistrationLiveness(t *testing.T) {
 	rsWaitKeys(t, relay1, 2)
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
-	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: relay1.Address(), APIKey: key, Register: true},
-	)))
-	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: relay1.Address(), APIKey: keyB, Register: false},
-	)))
+	))
 	opA := rpfOperator(t, hostA)
 	defer opA.End(t)
 	rsWaitState(t, opA, "r", rsRegistered)

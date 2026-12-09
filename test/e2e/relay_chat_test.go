@@ -42,10 +42,10 @@ func TestRelayChatClientStaysLocal(t *testing.T) {
 	rcjWaitKeys(t, relay)
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
-	rcjStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		relay.Entry("r", keyA, true))))
-	brokerB := rcjStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		relay.Entry("r", keyB, false))))
+	rcjStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+		relay.Entry("r", keyA, true)))
+	brokerB := rcjStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+		relay.Entry("r", keyB, false)))
 	rcjWaitRegistered(t, relay)
 
 	opA := rcjOperator(t, hostA)
@@ -165,9 +165,9 @@ func rcjHasLine(chat *harness.Chat, match func(chatEvent) bool) bool {
 	return false
 }
 
-func rcjStartBroker(t *testing.T, host *harness.Node, config string) harness.BrokerStart {
+func rcjStartBroker(t *testing.T, host *harness.Node, config string, relays ...string) harness.BrokerStart {
 	t.Helper()
-	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: strings.Join(relays, "")})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}

@@ -57,11 +57,11 @@ func TestRelayCertificateVerifiedAtGateway(t *testing.T) {
 	rsWaitKeys(t, relay1, 1)
 
 	hostA := c.Node("hostA")
-	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r1", Address: relay1.Address(), APIKey: keys["r1"], Register: true},
 		harness.RelayEntry{Name: "r2", Address: relay2.Address(), APIKey: keys["r2"], Register: true},
 		harness.RelayEntry{Name: "r3", Address: relay3.Address(), APIKey: keys["r3"], Register: true},
-	)))
+	))
 
 	op := rpfOperator(t, hostA)
 	defer op.End(t)
@@ -107,9 +107,9 @@ func TestRelaySelfSignedTrustControl(t *testing.T) {
 	rpfWaitKeys(t, relay1, 1)
 
 	hostA := c.Node("hostA")
-	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: relay1.Address(), APIKey: key, Register: true},
-	)))
+	))
 
 	op := rsOperator(t, hostA)
 	defer op.End(t)
@@ -126,9 +126,9 @@ func TestRelaySelfSignedTrustControl(t *testing.T) {
 	}
 	trlAssertNoKey(t, relay1, keyID)
 
-	hostA.WriteConfig(t, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	hostA.WriteRelays(t, harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: relay1.Address(), APIKey: key, Register: true, TrustSelfSigned: true},
-	)))
+	))
 	rsWaitRegistered(t, relay1, 1)
 
 	before, ok := relay1.Status(t)
@@ -177,9 +177,9 @@ func TestRelaySelfSignedTrustControl(t *testing.T) {
 	})
 
 	hostB := c.Node("hostB")
-	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "s", Address: faulty.Addr(), APIKey: relayKeyOf("s"), Register: true, TrustSelfSigned: true},
-	)))
+	))
 	opB := rpfOperator(t, hostB)
 	defer opB.End(t)
 	trlWaitRelay(t, opB, "s", rsRegistering,
@@ -190,9 +190,9 @@ func TestRelaySelfSignedTrustControl(t *testing.T) {
 	// is off fails certificate verification and names the self-signed remedy,
 	// through both connect_broker and peers broker connect (REQ-relay-016).
 	hostC := c.Node("hostC")
-	rpfStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: relay1.Address(), APIKey: key, Register: false},
-	)))
+	))
 	opC := rpfOperator(t, hostC)
 	defer opC.End(t)
 	pairing := rpfCreateKey(t, op)

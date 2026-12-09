@@ -72,9 +72,9 @@ func ebTrust(t *testing.T, c *harness.Cluster, hosts ...string) {
 
 // ebStartBroker starts a long-running Broker on node with config and fails the
 // test when it does not become ready.
-func ebStartBroker(t *testing.T, node *harness.Node, config string) harness.BrokerStart {
+func ebStartBroker(t *testing.T, node *harness.Node, config string, relays ...string) harness.BrokerStart {
 	t.Helper()
-	start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: strings.Join(relays, "")})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}
@@ -786,8 +786,8 @@ func TestEmbeddedBroker(t *testing.T) {
 		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers))
 		bop := ebOperator(t, hostB)
 		bagent := ebAgent(t, hostB, "bagent", "")
-		ebStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers,
-			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyCarl, true))))
+		ebStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers),
+			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyCarl, true)))
 		cop := ebOperator(t, hostC)
 		cagent := ebAgent(t, hostC, "cagent", "")
 		rsWaitRegistered(t, relay, 1)
@@ -846,8 +846,8 @@ func TestEmbeddedBroker(t *testing.T) {
 		keyBob, _ := relay.IssueKey(t, "bob")
 		rsWaitKeys(t, relay, 2)
 
-		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers,
-			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, false))))
+		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers),
+			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, false)))
 		bop := ebOperator(t, hostB)
 		bagent := ebAgent(t, hostB, "bagent", "")
 
@@ -920,6 +920,14 @@ func TestEmbeddedBroker(t *testing.T) {
 			Env:  map[string]string{ebRelayKeyEnv(ebRelayName): keyR},
 		})
 		rsWaitRegistered(t, relayR, 1)
+		// The entries the --relay options gave are stored in the persistence
+		// directory's relays.yaml, and config.yaml carries no relays section.
+		if got := host.ReadFile(t, p1+"/relays.yaml"); !strings.Contains(string(got), "address: "+relayR.Address()) {
+			t.Fatalf("the persistence directory's relays.yaml does not hold the entry:\n%s", got)
+		}
+		if got := host.Exec(t, []string{"sh", "-c", "cat " + p1 + "/config.yaml 2>/dev/null"}, nil); strings.Contains(got.Stdout, "relays:") {
+			t.Fatalf("the persistence directory's config.yaml holds a relays section:\n%s", got.Stdout)
+		}
 		end(first)
 		ebWaitRegistrations(t, relayR, 0)
 
@@ -962,6 +970,10 @@ func TestEmbeddedBroker(t *testing.T) {
 				t.Fatalf("the replaced entry r is still listed as %s", key)
 			}
 		}
+		// The new --relay options replaced the stored entries in relays.yaml.
+		if got := host.ReadFile(t, p2+"/relays.yaml"); !strings.Contains(string(got), "  s:") || strings.Contains(string(got), "  r:") {
+			t.Fatalf("the persistence directory's relays.yaml does not hold only the replacement entry:\n%s", got)
+		}
 
 		res := host.Exec(t, []string{ebMCPBinary, "mcp", "--agent-type", "claude-code", "--embedded-broker",
 			"--relay", "r=127.0.0.1:1,api_key=prk_thehiddenvalue"}, nil)
@@ -988,8 +1000,8 @@ func TestEmbeddedBroker(t *testing.T) {
 		keyBob, _ := relay.IssueKey(t, "bob")
 		rsWaitKeys(t, relay, 2)
 
-		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers,
-			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, false))))
+		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers),
+			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, false)))
 		bop := ebOperator(t, hostB)
 
 		emb := ebStartReady(t, hostA, ebSpec{
@@ -1021,8 +1033,8 @@ func TestEmbeddedBroker(t *testing.T) {
 		keyBob, _ := relay.IssueKey(t, "bob")
 		rsWaitKeys(t, relay, 2)
 
-		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers,
-			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, false))))
+		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers),
+			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, false)))
 		bop := ebOperator(t, hostB)
 		bagent := ebAgent(t, hostB, "bagent", "")
 
@@ -1033,6 +1045,11 @@ func TestEmbeddedBroker(t *testing.T) {
 			Env:  map[string]string{ebRelayKeyEnv(ebRelayName): keyEmb},
 		})
 		rsWaitRegistered(t, relay, 1)
+		// The stored entries live in the persistence directory's relays.yaml; the
+		// next session without --relay reads them from there.
+		if got := hostA.ReadFile(t, persistDir+"/relays.yaml"); !strings.Contains(string(got), "address: "+relay.Address()) {
+			t.Fatalf("the persistence directory's relays.yaml does not hold the entry:\n%s", got)
+		}
 
 		key := pairCreateKey(t, first)
 		connected := pairConnect(t, bop, rstRelayAddress(t, key), key.Key)
@@ -1080,8 +1097,8 @@ func TestEmbeddedBroker(t *testing.T) {
 
 		ebStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers))
 		bop := ebOperator(t, hostB)
-		ebStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers,
-			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, false))))
+		ebStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers),
+			harness.RelayEntriesYAML(relay.Entry(ebRelayName, keyBob, false)))
 		cop := ebOperator(t, hostC)
 		ebStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers))
 		dop := ebOperator(t, hostD)

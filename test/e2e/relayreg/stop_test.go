@@ -83,10 +83,11 @@ func TestREQRelay034_SupersededStopsConnections(t *testing.T) {
 		Listen: ":17444", Address: addr, CertPEM: leaf.CertPEM, KeyPEM: leaf.KeyPEM,
 	})
 	hostA := c.Node("hostA")
-	config := harness.ConfigYAML(fastReconnect, harness.RelayEntriesYAML(harness.RelayEntry{
+	config := harness.ConfigYAML(fastReconnect)
+	relays := harness.RelayEntriesYAML(harness.RelayEntry{
 		Name: "home", Address: addr, APIKey: unissuedKey, Register: true,
-	}))
-	mustStartBroker(t, hostA, config)
+	})
+	mustStartBroker(t, hostA, config, relays)
 	waitRelayState(t, hostA, "home", "registered", "")
 
 	id, err := relayaddr.ID(addr, brokerFingerprint(t, hostA))

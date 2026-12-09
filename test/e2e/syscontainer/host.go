@@ -24,6 +24,7 @@ import (
 const (
 	peersBinary      = "/usr/local/bin/peers"
 	systemConfigPath = "/etc/peers/config.yaml"
+	systemRelaysPath = "/etc/peers/relays.yaml"
 	systemSocketPath = "/run/peers/broker.sock"
 	// accountPath is the fixed PATH of every account process.
 	accountPath = "/usr/bin:/bin:/usr/sbin:/sbin"
@@ -411,18 +412,35 @@ func getentGroupIDs(name string) []string {
 
 func writeSystemConfig(t *testing.T, configYAML string) {
 	t.Helper()
-	dir := filepath.Dir(systemConfigPath)
+	writeSystemFile(t, systemConfigPath, configYAML)
+}
+
+// WriteSystemRelays writes yaml to the system relays file, /etc/peers/relays.yaml,
+// owned by root with mode 0600, as the system Broker's relay entries.
+func WriteSystemRelays(t *testing.T, yaml string) {
+	t.Helper()
+	if !InContainer() {
+		t.Fatalf("syscontainer: WriteSystemRelays runs inside the container")
+	}
+	writeSystemFile(t, systemRelaysPath, yaml)
+}
+
+// writeSystemFile writes yaml to path in /etc/peers, owned by root with mode
+// 0600.
+func writeSystemFile(t *testing.T, path, yaml string) {
+	t.Helper()
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("syscontainer: creating %s: %v", dir, err)
 	}
-	if err := os.WriteFile(systemConfigPath, []byte(configYAML), 0o600); err != nil {
-		t.Fatalf("syscontainer: writing %s: %v", systemConfigPath, err)
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+		t.Fatalf("syscontainer: writing %s: %v", path, err)
 	}
-	if err := os.Chmod(systemConfigPath, 0o600); err != nil {
-		t.Fatalf("syscontainer: chmod %s: %v", systemConfigPath, err)
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatalf("syscontainer: chmod %s: %v", path, err)
 	}
-	if err := os.Chown(systemConfigPath, 0, 0); err != nil {
-		t.Fatalf("syscontainer: chown %s: %v", systemConfigPath, err)
+	if err := os.Chown(path, 0, 0); err != nil {
+		t.Fatalf("syscontainer: chown %s: %v", path, err)
 	}
 }
 

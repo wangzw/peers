@@ -65,9 +65,9 @@ func rwcRegistrationWaitCap(t *testing.T) {
 	})
 
 	hostA := c.Node("hostA")
-	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rwcRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true},
-	)))
+	))
 	op := rpfOperator(t, hostA)
 	defer op.End(t)
 
@@ -107,11 +107,11 @@ func rwcRelinkWaitCap(t *testing.T) {
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	// A does not listen, so B's only candidate is A's relay address.
 	rstStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers,
-		"broker:\n  listen: \"\"\n",
-		harness.RelayEntriesYAML(harness.RelayEntry{Name: rwcRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true})))
+		"broker:\n  listen: \"\"\n"),
+		harness.RelayEntriesYAML(harness.RelayEntry{Name: rwcRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true}))
 	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers,
-		fmt.Sprintf("link:\n  reconnect_max: %s\n  reconnect_grace: %s\n", rwcReconnectMax, rwcReconnectGrace),
-		harness.RelayEntriesYAML(harness.RelayEntry{Name: rwcRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("b"), Register: false})))
+		fmt.Sprintf("link:\n  reconnect_max: %s\n  reconnect_grace: %s\n", rwcReconnectMax, rwcReconnectGrace)),
+		harness.RelayEntriesYAML(harness.RelayEntry{Name: rwcRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("b"), Register: false}))
 
 	idA := rsRendezvousID(t, faulty.Addr(), rsIdentityFingerprint(t, hostA))
 	rweWaitRegistered(t, faulty, idA)

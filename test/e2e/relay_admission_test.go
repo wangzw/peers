@@ -38,9 +38,9 @@ func TestRelayAdmission(t *testing.T) {
 	keyM, _ := relay.IssueKey(t, "mallory")
 
 	hostA := c.Node("hostA")
-	admStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	admStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: "r", Address: relay.Address(), APIKey: keyA, Register: true},
-	)))
+	))
 	admWaitRegistered(t, relay, 1)
 
 	id := admRelayID(t, hostA, relay.Address())
@@ -90,9 +90,9 @@ func TestRelayAdmission(t *testing.T) {
 	}
 }
 
-func admStartBroker(t *testing.T, host *harness.Node, config string) {
+func admStartBroker(t *testing.T, host *harness.Node, config string, relays ...string) {
 	t.Helper()
-	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: strings.Join(relays, "")})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}

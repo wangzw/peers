@@ -48,9 +48,10 @@ func TestEphemeralPeers(t *testing.T) {
 
 		// A is a long-running Broker that dials G through R; it needs a relay
 		// key but registers nowhere.
-		configA := harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-			harness.RelayEntry{Name: ebRelayName, Address: relay.Address(), APIKey: keyA, Register: false}))
-		ebStartBroker(t, hostA, configA)
+		configA := harness.ConfigYAML(harness.FastTimers)
+		relaysA := harness.RelayEntriesYAML(
+			harness.RelayEntry{Name: ebRelayName, Address: relay.Address(), APIKey: keyA, Register: false})
+		ebStartBroker(t, hostA, configA, relaysA)
 		aop := ebOperator(t, hostA)
 
 		// F is a long-running Broker, so it is not ephemeral.
@@ -156,8 +157,8 @@ func TestEphemeralPeers(t *testing.T) {
 		keyGina, _ := relay.IssueKey(t, "gina")
 		rsWaitKeys(t, relay, 2)
 
-		ebStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-			harness.RelayEntry{Name: ebRelayName, Address: relay.Address(), APIKey: keyA, Register: false})))
+		ebStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+			harness.RelayEntry{Name: ebRelayName, Address: relay.Address(), APIKey: keyA, Register: false}))
 		aop := ebOperator(t, hostA)
 		ebSetConfig(t, aop, "link.reconnect_grace", epGrace.String()).MustOK(t)
 		ebSetConfig(t, aop, "link.reconnect_min", epReconnectMin.String()).MustOK(t)

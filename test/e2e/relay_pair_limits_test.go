@@ -100,21 +100,21 @@ func TestRelayPairingLimitRefusals(t *testing.T) {
 	rplWaitKeys(t, relay1, 3)
 
 	hostA, hostB, hostC, hostD := c.Node("hostA"), c.Node("hostB"), c.Node("hostC"), c.Node("hostD")
-	rplStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	rplStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rplRelayName, Address: relay1.Address(), APIKey: keyA1, Register: true},
 		harness.RelayEntry{Name: "faulty", Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true},
-	)))
-	rplStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rplStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rplRelayName, Address: relay1.Address(), APIKey: keyB, Register: false},
-	)))
-	rplStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rplStartBroker(t, hostC, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rplRelayName, Address: relay1.Address(), APIKey: keyC1, Register: false},
 		harness.RelayEntry{Name: "faulty", Address: faulty.Addr(), APIKey: relayKeyOf("c"), Register: false},
-	)))
-	rplStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
+	))
+	rplStartBroker(t, hostD, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rplRelayName, Address: relay1.Address(), APIKey: keyB, Register: false},
 		harness.RelayEntry{Name: "faulty", Address: faulty.Addr(), APIKey: relayKeyOf("b"), Register: false},
-	)))
+	))
 	rplWaitRegistered(t, relay1, 1)
 	rweWaitRegistered(t, faulty, rsRendezvousID(t, faulty.Addr(), rsIdentityFingerprint(t, hostA)))
 
@@ -397,9 +397,9 @@ func rplAddressAt(t *testing.T, key mcpserver.CreatePairingKeyOut, relayAddr str
 	return ""
 }
 
-func rplStartBroker(t *testing.T, host *harness.Node, config string) {
+func rplStartBroker(t *testing.T, host *harness.Node, config string, relays ...string) {
 	t.Helper()
-	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: strings.Join(relays, "")})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}

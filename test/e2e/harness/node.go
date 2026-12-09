@@ -160,6 +160,10 @@ type BrokerSpec struct {
 	// starts when it is non-empty. An empty value leaves the file alone.
 	ConfigYAML string
 
+	// RelaysYAML replaces the account's relays.yaml before the Broker starts
+	// when it is non-empty. An empty value leaves the file alone.
+	RelaysYAML string
+
 	// Env adds to or overrides the node's base environment, for example
 	// {"PEERS_TEST_CLOCK_FILE": path}. A value of "" removes the key.
 	Env map[string]string
@@ -382,6 +386,8 @@ type backend interface {
 	accountHome() string
 	writeConfig(t testing.TB, yaml string)
 	readConfig(t testing.TB) []byte
+	writeRelays(t testing.TB, yaml string)
+	readRelays(t testing.TB) []byte
 	readFile(t testing.TB, path string) []byte
 	workspace(t testing.TB, kind, origin, projectYAML string) string
 }
@@ -521,6 +527,19 @@ func (n *Node) WriteConfig(t testing.TB, yaml string) {
 func (n *Node) ReadConfig(t testing.TB) []byte {
 	t.Helper()
 	return n.impl.readConfig(t)
+}
+
+// WriteRelays replaces the account's relays.yaml with yaml.
+func (n *Node) WriteRelays(t testing.TB, yaml string) {
+	t.Helper()
+	n.impl.writeRelays(t, yaml)
+}
+
+// ReadRelays returns the raw bytes of the account's relays.yaml, or nil when
+// the file does not exist.
+func (n *Node) ReadRelays(t testing.TB) []byte {
+	t.Helper()
+	return n.impl.readRelays(t)
 }
 
 // ReadFile returns the contents of path as the node's account reads it.

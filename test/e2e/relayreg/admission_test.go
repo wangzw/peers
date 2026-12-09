@@ -750,7 +750,7 @@ func TestREQRelay093_DefaultLimits(t *testing.T) {
 		// Each peer started again within the two-minute grace period is linked
 		// again at the next redial, within one reconnect_min plus a margin.
 		for _, node := range []string{"hostB", "hostC", "hostD"} {
-			mustStartBroker(t, rc.broker(t, node), harness.ConfigYAML(harness.RelayEntriesYAML(rn.Entry("home", uKey, true))))
+			mustStartBroker(t, rc.broker(t, node), "", harness.RelayEntriesYAML(rn.Entry("home", uKey, true)))
 			node := node
 			harness.Eventually(t, 10*time.Second, "the restarted peer's link to come back", func() (bool, string) {
 				return linkConnected(t, rc.broker(t, "hostA"), aliases[node]), "the link to the restarted peer is not connected"

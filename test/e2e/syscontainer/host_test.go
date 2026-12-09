@@ -6,12 +6,45 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 const startAndWaitHelperSocket = "SYSCONTAINER_START_AND_WAIT_HELPER_SOCKET"
+
+// TestWriteSystemRelays checks that WriteSystemRelays installs
+// /etc/peers/relays.yaml owned by root with mode 0600. It runs only inside the
+// root system container, where /etc/peers is the test container's own
+// directory.
+func TestWriteSystemRelays(t *testing.T) {
+	if !InContainer() || os.Geteuid() != 0 {
+		t.Skip("WriteSystemRelays writes a root-owned /etc/peers/relays.yaml; it runs inside the root system container")
+	}
+	const body = "relays:\n  home:\n    address: relay.example.net:17444\n"
+	WriteSystemRelays(t, body)
+	t.Cleanup(func() { _ = os.Remove(systemRelaysPath) })
+
+	info, err := os.Stat(systemRelaysPath)
+	if err != nil {
+		t.Fatalf("stat %s: %v", systemRelaysPath, err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %04o, want 0600", info.Mode().Perm())
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != 0 || st.Gid != 0 {
+		t.Errorf("owner = %v, want root:root", info.Sys())
+	}
+	data, err := os.ReadFile(systemRelaysPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", systemRelaysPath, err)
+	}
+	if string(data) != body {
+		t.Errorf("content = %q, want %q", data, body)
+	}
+}
 
 // TestStartAndWaitRejectsAStaleSocket pins the rule that startAndWait returns
 // only once the process it started is accepting on a socket of its own. The

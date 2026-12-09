@@ -64,11 +64,11 @@ func TestRelayTargetNotRegistered(t *testing.T) {
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	configA := harness.ConfigYAML(harness.FastTimers,
-		"broker:\n  listen: \"\"\n",
-		harness.RelayEntriesYAML(harness.RelayEntry{Name: rtnRelayName, Address: relay.Address(), APIKey: keyA, Register: true}))
-	rpfStartBroker(t, hostA, configA)
-	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers, harness.RelayEntriesYAML(
-		harness.RelayEntry{Name: rtnRelayName, Address: relay.Address(), APIKey: keyB, Register: true})))
+		"broker:\n  listen: \"\"\n")
+	relaysA := harness.RelayEntriesYAML(harness.RelayEntry{Name: rtnRelayName, Address: relay.Address(), APIKey: keyA, Register: true})
+	rpfStartBroker(t, hostA, configA, relaysA)
+	rpfStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+		harness.RelayEntry{Name: rtnRelayName, Address: relay.Address(), APIKey: keyB, Register: true}))
 	rsWaitRegistered(t, relay, 2)
 	c.BlockPair(t, "hostA", "hostB")
 
