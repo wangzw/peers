@@ -30,7 +30,7 @@ The process opens the run-log path itself and writes there, as it does the Audit
 
 ## Decision
 
-Adopt rotation in the process that writes each file. The audit writer rotates the audit file by size before a record would pass `log.audit_max_mib`, keeping `log.audit_keep` generations, under the lock every audit write takes. On macOS the run-log writer rotates the installed run-log file it holds as standard error before a write would pass 10 MiB, keeping three generations, when the environment names that file.
+Adopt rotation in the process that writes each file. The audit writer rotates the audit file by size before a record would pass `log.audit_max_mib`, keeping `log.audit_keep` generations, under the lock every audit write takes. On macOS the run-log writer rotates the installed run-log file it holds as standard error before a write would pass 10 MiB, keeping three generations, when the environment names that file. It takes no lock of its own, checks the environment against descriptor 2 once at start, renames the generations from the highest down so each shift overwrites the oldest, and replaces descriptor 2 and, when descriptor 1 was the same file at start, descriptor 1. A failed rotation step keeps the process writing its current descriptor and reporting at most once a minute, and the writer retries the remaining step at most once a minute without shifting the generations twice.
 
 ## Consequences
 
@@ -41,7 +41,7 @@ An audit file stays within its configured size and a macOS run log within 10 MiB
 - Output a macOS service writes before the program starts is not bounded by rotation.
 - Rotation deletes audit generations beyond `log.audit_keep`, so the system removes audit records by dropping the oldest generation or by an uninstallation that removes the data.
 - An outside rotation of the audit file, by an administrator or a log-rotation program, writes a stale inode and would need the Broker restarted to follow the rename.
-- On macOS the rotating writer must give the new file the old file's mode and owner and move it onto descriptors 1 and 2, so the run log's implementation is more than a writer over a file.
+- On macOS the rotating writer must give the new file the old file's mode and owner and move it onto descriptor 2 and, when they were the same file at start, descriptor 1, so the run log's implementation is more than a writer over a file.
 
 ## Invalidation Conditions
 
