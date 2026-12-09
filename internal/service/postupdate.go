@@ -13,6 +13,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/wangzw/peers/internal/progname"
 )
 
 type savedUnit struct {
@@ -130,14 +132,22 @@ func (e *RestoreError) Error() string {
 
 // RewriteDefinitions rewrites the definitions installed at opts' level in this
 // binary's format, naming opts.Exe: the Broker's, and the relay's only while
-// the level's relay configuration sets relay.address. It keeps a definition's
-// mode, carries over a plist's EnvironmentVariables, and creates nothing for a
-// kind with no definition file. On Linux it then runs daemon-reload; on macOS it
-// runs no launchctl command. Any failure restores every file already rewritten,
-// reloads again on Linux, and returns the first failure with any restore failure
-// appended.
+// the level's relay configuration sets relay.address. While it does not, only
+// the relay definition's start command is rewritten to the peers-relay link and
+// the rest of the file is left byte for byte. It keeps a definition's mode,
+// carries over a plist's EnvironmentVariables, and creates nothing for a kind
+// with no definition file. It first ensures the program-name links beside
+// opts.Exe, on every run. On Linux it then runs daemon-reload; on macOS it runs
+// no launchctl command. Any failure restores every file already rewritten,
+// reloads again on Linux, and returns the first failure with any restore
+// failure appended.
 func RewriteDefinitions(opts Options) error {
 	if err := checkPlatform(opts, "rewrite the service definition"); err != nil {
+		return err
+	}
+	// The update always runs this step, so the links are ensured before any
+	// definition is read, a level without a definition included.
+	if err := opts.ensureLinks(opts.Exe); err != nil {
 		return err
 	}
 	slots, err := definitionSlots(opts)
@@ -154,18 +164,25 @@ func RewriteDefinitions(opts Options) error {
 		if !unit.exists {
 			continue
 		}
+		var content string
 		if slot.kind == KindRelay {
-			rewrite, err := rewriteRelayAllowed(opts)
-			if err != nil {
-				return rollBackRewrite(opts, rewritten, err)
+			rewrite, allowedErr := rewriteRelayAllowed(opts)
+			if allowedErr != nil {
+				return rollBackRewrite(opts, rewritten, allowedErr)
 			}
-			if !rewrite {
-				continue
+			if rewrite {
+				content, err = renderDefinition(opts, slot.kind, slot.path)
+			} else {
+				content, err = rewriteRelayStartCommand(opts, slot.path, string(unit.content))
 			}
+		} else {
+			content, err = renderDefinition(opts, slot.kind, slot.path)
 		}
-		content, err := renderDefinition(opts, slot.kind, slot.path)
 		if err != nil {
 			return rollBackRewrite(opts, rewritten, err)
+		}
+		if content == string(unit.content) {
+			continue
 		}
 		if err := writeFileAtomic(rooted(opts, slot.path), content, unit.mode); err != nil {
 			return rollBackRewrite(opts, rewritten, err)
@@ -182,12 +199,123 @@ func RewriteDefinitions(opts Options) error {
 	return nil
 }
 
+// rewriteRelayStartCommand rewrites only the relay definition's start command to
+// the peers-relay link beside opts.Exe, leaving every other byte as it is.
+func rewriteRelayStartCommand(opts Options, path, content string) (string, error) {
+	link := progname.Path(opts.Exe, progname.Relay)
+	var (
+		out string
+		err error
+	)
+	if opts.GOOS == "darwin" {
+		out, err = rewritePlistProgramArguments(content, link)
+	} else {
+		out, err = rewriteUnitExecStart(content, link)
+	}
+	if err != nil {
+		return "", fmt.Errorf("cannot rewrite the start command of %s: %w", path, err)
+	}
+	return out, nil
+}
+
+// rewriteUnitExecStart replaces the first ExecStart= line of the unit's
+// [Service] section, together with the continuation lines it joins, with one
+// that runs link, keeping the line's indentation and end of line and every
+// other byte. Spaces around the key are ignored.
+func rewriteUnitExecStart(content, link string) (string, error) {
+	exec, err := systemdExecStart(link)
+	if err != nil {
+		return "", err
+	}
+	want := "ExecStart=" + exec + " run"
+	lines := strings.SplitAfter(content, "\n")
+	var out strings.Builder
+	inService := false
+	replaced := false
+	for i := 0; i < len(lines); i++ {
+		raw := lines[i]
+		body := strings.TrimSuffix(raw, "\n")
+		trimmed := strings.TrimSpace(body)
+		switch {
+		case trimmed == "[Service]":
+			inService = true
+		case strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]"):
+			inService = false
+		case inService && !replaced:
+			if key, _, ok := strings.Cut(trimmed, "="); ok && strings.TrimSpace(key) == "ExecStart" {
+				indent := body[:len(body)-len(strings.TrimLeft(body, " \t"))]
+				// A line that ends with a backslash continues on the next, so the
+				// whole continued line is replaced; leaving the continuation
+				// behind would put stray text in the unit.
+				for continuedLine(lines[i]) && i+1 < len(lines) {
+					i++
+				}
+				out.WriteString(indent + want + lineEnding(lines[i]))
+				replaced = true
+				continue
+			}
+		}
+		out.WriteString(raw)
+	}
+	if !replaced {
+		return "", errors.New("no ExecStart= line in the [Service] section")
+	}
+	return out.String(), nil
+}
+
+// lineEnding returns the end of line a SplitAfter line carries, "\n" or "".
+func lineEnding(raw string) string {
+	body := strings.TrimSuffix(raw, "\n")
+	return raw[len(body):]
+}
+
+// continuedLine reports whether line ends with a backslash, joining it to the
+// next line.
+func continuedLine(line string) bool {
+	body := strings.TrimRight(strings.TrimSuffix(line, "\n"), " \t")
+	return strings.HasSuffix(body, "\\")
+}
+
+// rewritePlistProgramArguments replaces the ProgramArguments array of the plist
+// at content with exactly link and run, keeping every other byte. The link must
+// be an absolute path, and only whitespace may sit between the key and the
+// array.
+func rewritePlistProgramArguments(content, link string) (string, error) {
+	if err := validatePath("executable", link); err != nil {
+		return "", err
+	}
+	const key = "<key>ProgramArguments</key>"
+	ki := strings.Index(content, key)
+	if ki < 0 {
+		return "", errors.New("no ProgramArguments key")
+	}
+	rest := content[ki+len(key):]
+	ai := strings.Index(rest, "<array>")
+	if ai < 0 {
+		return "", errors.New("ProgramArguments is not an array")
+	}
+	if strings.TrimSpace(rest[:ai]) != "" {
+		return "", errors.New("ProgramArguments is not followed by an array")
+	}
+	inner := rest[ai+len("<array>"):]
+	ae := strings.Index(inner, "</array>")
+	if ae < 0 {
+		return "", errors.New("ProgramArguments array is not closed")
+	}
+	want := "\n\t\t<string>" + escapeXML(link) + "</string>\n\t\t<string>run</string>\n\t"
+	if inner[:ae] == want {
+		return content, nil
+	}
+	prefix := content[:ki+len(key)] + rest[:ai] + "<array>"
+	return prefix + want + inner[ae:], nil
+}
+
 // rewriteRelayAllowed reports whether the post-update step may rewrite the
 // level's relay definition. It may only while the level's relay configuration
 // sets relay.address, which it asks through the relay hook AddressSet with the
 // level's configuration file. It needs the Paths and AddressSet hooks. A
 // configuration that cannot be read or does not parse is reported as false with
-// no error, so the step leaves the relay's definition as it is.
+// no error, so the step rewrites only the relay definition's start command.
 func rewriteRelayAllowed(opts Options) (bool, error) {
 	if err := opts.Relay.rewriteHooksError(); err != nil {
 		return false, err
