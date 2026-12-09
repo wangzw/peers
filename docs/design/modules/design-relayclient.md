@@ -76,7 +76,11 @@ type Clock interface {
     Now() time.Time
     AfterFunc(d time.Duration, f func()) (stop func() bool)
 }
+```
 
+The `Clock` is the time source of every wait and time limit of the client, except the HTTP transport's own idle and response-header timeouts, which `net/http` measures in real time. A test that drives the client's clock can wait for the channel the client reports each live loop's timer arm on, so it advances the clock only after the arm.
+
+```go
 func (c *Client) Start()
 func (c *Client) Reconfigure(entries []config.RelayEntry)
 func (c *Client) Dial(ctx context.Context, relay, id string) (net.Conn, error)

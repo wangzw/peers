@@ -411,7 +411,9 @@ type Options struct {
 	OnAttemptWait func(when time.Time)
 }
 
-// Clock is the time source of every wait and time limit of the client.
+// Clock is the time source of every wait and time limit of the client, except
+// the HTTP transport's own idle and response-header timeouts, which net/http
+// measures in real time.
 type Clock interface {
 	// Now returns the current time.
 	Now() time.Time

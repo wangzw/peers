@@ -284,8 +284,25 @@ func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.C
 		})
 	}
 
-	ticker := time.NewTicker(heartbeat)
-	defer ticker.Stop()
+	// Each heartbeat is armed on the client's clock and re-armed once it fires,
+	// so the keepalive cadence and the silence deadline run on the same time
+	// source.
+	heartbeatCh := make(chan struct{}, 1)
+	var heartbeatStop func() bool
+	armHeartbeat := func() {
+		heartbeatStop = r.client.clock.AfterFunc(heartbeat, func() {
+			select {
+			case heartbeatCh <- struct{}{}:
+			default:
+			}
+		})
+	}
+	armHeartbeat()
+	defer func() {
+		if heartbeatStop != nil {
+			heartbeatStop()
+		}
+	}()
 	silent := 3 * heartbeat
 	silenceCh := make(chan struct{}, 1)
 	var silenceStop func() bool
@@ -313,6 +330,12 @@ func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.C
 			silenceStop()
 		}
 	}()
+	if r.client.liveArmed != nil {
+		select {
+		case r.client.liveArmed <- struct{}{}:
+		default:
+		}
+	}
 	for {
 		select {
 		case <-r.ctx.Done():
@@ -343,7 +366,8 @@ func (r *record) live(body io.ReadCloser, sse *sseStream, streamCancel context.C
 			}
 			stop()
 			return liveResult{err: lostRegistrationError(r.entry), lost: true}
-		case <-ticker.C:
+		case <-heartbeatCh:
+			armHeartbeat()
 			launchKeepalive()
 		case kerr := <-keepaliveCh:
 			if kerr != nil {
