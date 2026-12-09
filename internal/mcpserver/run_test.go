@@ -970,6 +970,18 @@ func TestRunRejectsUnknownAgentType(t *testing.T) {
 	}
 }
 
+// TestRunRejectsEmptyAgentType checks that Run rejects the zero Options, so a
+// caller cannot get claude-code by leaving the agent type empty.
+func TestRunRejectsEmptyAgentType(t *testing.T) {
+	err := Run(context.Background(), Options{})
+	if err == nil {
+		t.Fatal("Run accepted an empty agent type")
+	}
+	if !strings.Contains(err.Error(), "agent type") {
+		t.Fatalf("error = %q, want it to name the agent type", err)
+	}
+}
+
 // TestEnvOnceReturnsFirstValue checks that envOnce reads each name once and
 // keeps the first value after the underlying reader changes.
 func TestEnvOnceReturnsFirstValue(t *testing.T) {
