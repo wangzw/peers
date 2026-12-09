@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -110,6 +111,20 @@ type chatListRow struct {
 	ID      string
 	Running string
 	Created string
+}
+
+// chatListDocument is the document of peers chat list --json.
+type chatListDocument struct {
+	Format   int             `json:"format"`
+	Sessions []chatListEntry `json:"sessions"`
+}
+
+// chatListEntry is one session of the peers chat list --json document.
+type chatListEntry struct {
+	Name      string `json:"name"`
+	ID        string `json:"id"`
+	Running   bool   `json:"running"`
+	CreatedAt string `json:"created_at"`
 }
 
 var chatOpSeq atomic.Uint64
@@ -385,6 +400,30 @@ func chatList(t *testing.T, host *harness.Node) []chatListRow {
 		rows = append(rows, chatListRow{Name: fields[0], ID: fields[1], Running: fields[2], Created: fields[3]})
 	}
 	return rows
+}
+
+// chatListJSON runs peers chat list --json to completion, requires exit 0 and
+// one compact JSON value on one line, and returns the document and the raw
+// standard output.
+func chatListJSON(t *testing.T, host *harness.Node) (chatListDocument, string) {
+	t.Helper()
+	res := chatRun(t, host, "chat", "list", "--json")
+	if res.ExitCode != 0 {
+		t.Fatalf("peers chat list --json exit code = %d; standard error: %q", res.ExitCode, res.Stderr)
+	}
+	dec := json.NewDecoder(strings.NewReader(res.Stdout))
+	var doc chatListDocument
+	if err := dec.Decode(&doc); err != nil {
+		t.Fatalf("decoding the chat list document: %v; standard output: %q", err, res.Stdout)
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		t.Fatalf("the chat list output holds more than one value: %q (decoding the second: %v)", res.Stdout, err)
+	}
+	if !strings.HasPrefix(res.Stdout, `{"format":1,`) || !strings.HasSuffix(res.Stdout, "\n") || strings.Count(res.Stdout, "\n") != 1 {
+		t.Fatalf("the chat list output is not one line beginning with format 1: %q", res.Stdout)
+	}
+	return doc, res.Stdout
 }
 
 func chatFindRow(rows []chatListRow, name string) (chatListRow, bool) {
@@ -1393,6 +1432,67 @@ func TestChatSessionManagement(t *testing.T) {
 		rows := chatList(t, host)
 		if len(rows) != 1 || rows[0].ID != session.ID {
 			t.Fatalf("the list = %+v, want only alice with identifier %s", rows, session.ID)
+		}
+	})
+
+	t.Run("REQ-human-channel-038 list --json", func(t *testing.T) {
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "chat-list-json"})
+		chatBroker(t, host, "list-json")
+		ws := host.Workspace(t, "plain", "", "")
+
+		empty, raw := chatListJSON(t, host)
+		if empty.Format != 1 {
+			t.Fatalf("the empty document format = %d, want 1", empty.Format)
+		}
+		if empty.Sessions == nil || len(empty.Sessions) != 0 {
+			t.Fatalf("an account with no session gives sessions %v, want []", empty.Sessions)
+		}
+		if raw != "{\"format\":1,\"sessions\":[]}\n" {
+			t.Fatalf("the empty document = %q, want {\"format\":1,\"sessions\":[]} and a newline", raw)
+		}
+
+		bob, bobSession := chatStartNew(t, host, "bob", ws)
+		chatStop(t, bob)
+		alice, aliceSession := chatStartNew(t, host, "alice", ws)
+
+		doc, _ := chatListJSON(t, host)
+		if doc.Format != 1 {
+			t.Fatalf("the document format = %d, want 1", doc.Format)
+		}
+		if len(doc.Sessions) != 2 || doc.Sessions[0].Name != "alice" || doc.Sessions[1].Name != "bob" {
+			t.Fatalf("the sessions = %+v, want alice then bob", doc.Sessions)
+		}
+		rows := chatList(t, host)
+		for i, want := range []struct {
+			name    string
+			id      string
+			running string
+		}{
+			{"alice", aliceSession.ID, "yes"},
+			{"bob", bobSession.ID, "no"},
+		} {
+			entry := doc.Sessions[i]
+			if entry.ID != want.id || entry.Running != (want.running == "yes") {
+				t.Fatalf("the entry %+v, want identifier %s and running %s", entry, want.id, want.running)
+			}
+			row, ok := chatFindRow(rows, want.name)
+			if !ok || row.ID != entry.ID || row.Created != entry.CreatedAt || row.Running != want.running {
+				t.Fatalf("the table row for %s = %+v, want identifier %s, created %s and running %s", want.name, row, entry.ID, entry.CreatedAt, want.running)
+			}
+			if at, err := time.Parse(time.RFC3339, entry.CreatedAt); err != nil || at.Location() != time.UTC {
+				t.Fatalf("the entry for %s has created_at %q, want an RFC 3339 UTC time", want.name, entry.CreatedAt)
+			}
+		}
+
+		chatStop(t, alice)
+
+		doc, _ = chatListJSON(t, host)
+		if len(doc.Sessions) != 2 || doc.Sessions[0].Running || doc.Sessions[1].Running {
+			t.Fatalf("after both ended the sessions = %+v, want alice and bob stopped", doc.Sessions)
+		}
+		rows = chatList(t, host)
+		if len(rows) != 2 || rows[0].Running != "no" || rows[1].Running != "no" {
+			t.Fatalf("the table after both ended = %+v, want two stopped sessions", rows)
 		}
 	})
 }

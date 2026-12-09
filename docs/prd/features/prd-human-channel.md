@@ -297,8 +297,8 @@ The command-line client MUST NOT connect to a relay.
 `peers chat list --json` MUST write one document giving `sessions`, each session giving `name`, `id`, `running` as a JSON boolean and `created_at` in RFC 3339 UTC, ordered by name. A session whose file cannot be read MUST still be reported on standard error and left out of `sessions`, and the command MUST exit 0. `--json` on `peers chat new` and `peers chat resume` keeps its meaning of selecting line mode and writes no such document.
 
 - **Acceptance**: After creating the sessions `alice` and `bob`, with `alice` running, `peers chat list --json` gives both, ordered by name, `running` true for `alice` and false for `bob`, each with its identifier and `created_at`. An account with no chat session gives `"sessions": []`. A session whose file cannot be read is reported on standard error, left out of `sessions`, and the command exits 0.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/chat_test.go` `TestChatSessionManagement/REQ-human-channel-038 list --json`
 
 ## Data Requirements
 
