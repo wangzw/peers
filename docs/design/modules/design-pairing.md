@@ -113,6 +113,10 @@ func (p *Pairing) Sign(data []byte) []byte
 func Verify(pub, data, sig []byte) bool
 func FingerprintOf(pub []byte) Fingerprint
 
+// RemoveStaleTemps removes the peers.json and identity atomic-write temporary files
+// in dir; broker calls it at startup before opening the identity and peer table.
+func RemoveStaleTemps(dir string) error
+
 // Transport is injected by broker during assembly, implemented in the link package.
 // expect, when non-empty, lists the fingerprints the endpoint may present.
 type Transport interface {
@@ -144,6 +148,8 @@ type EndpointMismatchError struct {
 ```
 
 `Peer.Ephemeral` is true for an entry committed from the other side's ephemeral declaration. `pairing`'s internal `settings` interface gains `Ephemeral()`, which `configSettings` answers with `config.Paths().InMemory`, and the declaration this Broker sends is that value. A pairing with the same fingerprint replaces the entry and its flag.
+
+`RemoveStaleTemps` removes, in `dir` only, the files whose names match `.peers.json.tmp-<16 hex digits>` or its decimal fallback `.peers.json.tmp-<digits>`, `.identity.key-<digits>` and `.identity.crt-<digits>`, the temporary names this package's atomic writes create; it removes no other name and nothing recursively, and returns the first error other than not-exist after trying all. `broker` calls it at startup before opening the identity and peer table, when a temporary file present while the account lock or `P/lock` is held belongs to a dead process (`REQ-broker-config-141`).
 
 `PairConn` is a TLS connection `link` hands to the handshake; `pairing` only sends and receives raw frames through it and does not parse link frames:
 
@@ -423,6 +429,7 @@ Between deleting or replacing the pre-provisioned static key and an in-progress 
 | Limiting pairing attempts | Implemented | `internal/pairing/pairkey.go` (`attemptWindow`, `lookupAtRequest`, `undoAttempt`) |
 | Counting the connections through a relay per relay and dialer tag under a limit per relay | Implemented | `internal/pairing/audit.go`, `internal/pairing/pairkey.go` (`sourcePrefix`, `auditSourceMergeKey`, `lookupAtRequest`, `relayOfSource`) |
 | Persisting the peer table and roles | Implemented | `internal/pairing/peers.go`, `internal/pairing/store.go` (`peerTable`, `atomicWrite`) |
+| Sweeping the peer table's and identity's stale atomic-write temporary files | Not implemented | — |
 | Recording direct candidate addresses | Implemented | `internal/pairing/addresses.go` (`adoptKnown`, `mergeCandidates`) |
 | Recording relay candidate addresses | Implemented | `internal/pairing/addresses.go` (`filterKnown`, `adoptKnown`, `mergeCandidateList`) |
 | Refusing an advertised address list over the direct cap, its flag and its audit | Implemented | `internal/pairing/addresses.go` (`overAdvertisedCaps`, `adoptKnown`), `internal/pairing/handshake.go` (`dialerEntry`), `internal/pairing/peers.go` (`(*peerTable).updateSource`, `toPeer`), `internal/pairing/audit.go` (`auditAddressListRefused`) |

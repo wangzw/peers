@@ -72,9 +72,15 @@ func (d *Directory) CardsByAddress(address string) []pairing.CardRef // satisfie
 func (d *Directory) OnCard(f func(fp Fingerprint, addresses []config.AdvertisedAddr))
 func RecognizeRelay(address string) (canonical, relay string, ok bool) // reports whether address is a relay address and, when it is, its canonical spelling and relay
 func (d *Directory) UsableAddress(a config.AdvertisedAddr) bool
+
+// RemoveStaleTemps removes the directory.json atomic-write temporary files in dir;
+// broker calls it at startup before opening the data directory.
+func RemoveStaleTemps(dir string) error
 ```
 
 `Deps`'s four collaborating interfaces each carry one external dependency: `Identity` provides the local fingerprint, the 32-byte raw Ed25519 public key and signing; `PeerTable` provides peer determination, the peer list and the alias each peer last reported; `Links` sends and receives reconciliation frames, subscribes to link establishment and teardown, and queries link state; `Settings` provides whether public, the alias, the advertised address list, the data directory (an empty string with no error when `config` reports that records stay in memory), the various limits, whether a relay API key is configured for a relay (`HasRelayKey(relay string) bool`, taking the relay's canonical `host:port`) and the audit writer (`Audit(e config.Event)`). `NewIdentity` takes the local public key from `(*pairing.Pairing).PublicKey()` and checks that it matches `Fingerprint()`. `Start` is called by `broker`'s directory assembler during the components' `Start` phase, before `link` begins listening and dialing; `Close` is called during shutdown and is callable repeatedly.
+
+`RemoveStaleTemps` removes, in `dir` only, the files whose names match `directory.json.tmp-<16 hex digits>` or its decimal fallback `directory.json.tmp-<digits>`, the temporary names this package's write creates; it removes no other name and nothing recursively, and returns the first error other than not-exist after trying all. `broker` calls it at startup before opening the data directory, when a temporary file present while the account lock or `P/lock` is held belongs to a dead process (`REQ-broker-config-141`).
 
 Errors a caller observes:
 
@@ -306,6 +312,7 @@ The directory is protected by one read-write lock. The checks and writes of issu
 | Record verification and hop-by-hop push | Implemented | `internal/directory/record.go` (`parseRecord`, `signRecord`), `internal/directory/reconcile.go` (`acceptBatch`) |
 | Expiry cleanup and count limits | Implemented | `internal/directory/store.go` (`accept`, `purgeExpired`, `load`) |
 | Version persistence and raising | Implemented | `internal/directory/version.go` (`nextVersion`), `internal/directory/persist.go` |
+| Sweeping the directory's stale atomic-write temporary files | Not implemented | — |
 | Startup check | Implemented | `internal/directory/publish.go` (`startupCheck`), `internal/directory/start.go` (`Start`) |
 | Computing the status of a known Broker | Implemented | `internal/directory/views.go` (`Brokers`, `viewStatus`), `internal/directory/usable.go` (`UsableAddress`) |
 | Relay items in cards and their usability by relay API key | Implemented | `internal/directory/record.go` (`knownAddrs`), `internal/directory/views.go` (`Brokers`, `viewPeerAddresses`, `CardsByAddress`), `internal/directory/publish.go` (`issueCardLocked`, `cardAddrsWithinCaps`), `internal/directory/usable.go` (`UsableAddress`, `RecognizeRelay`) |

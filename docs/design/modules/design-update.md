@@ -179,7 +179,7 @@ At the start the procedure records, for each kind at the level, whether its defi
 | Old definitions | Bytes and mode of every installed definition of the level, in memory (`service.SaveDefinitions`) | The command exits |
 | Restart set | The services whose restart the procedure issued | The command exits |
 
-The hard link costs no copy and survives the rename, so the old binary stays on disk under the link's name. A link left by a killed process is reported by the next `peers update` of the level, which names it and leaves it in place. The report gives the line `peers update: <path> is left from an earlier peers update that did not finish; it was left in place`.
+The hard link costs no copy and survives the rename, so the old binary stays on disk under the link's name. A link left by a killed process is reported by the next `peers update` of the level. A successful update, still holding `update.lock`, removes every reported link and the stale `.peers-update-*` files beside the binary that it found when it took `update.lock`, the staged binary and the check file included, and prints `peers update: <path> was left from an earlier peers update that did not finish; removed` for each link; an `.peers-update-*` file that a concurrent update removes first, because it took the file as its own write probe, does not fail this update. An update that fails or rolls back leaves them and prints the line `peers update: <path> is left from an earlier peers update that did not finish; it was left in place` (`REQ-update-043`).
 
 ### State at a Glance
 
@@ -212,7 +212,7 @@ A Linux host has a system installation of peers 0.7.0 at `/usr/local/bin/peers`:
 | 6 | Loaded check: both units' loaded `ExecStart` and `Environment` equal those on disk | 0.7.1 | 0.7.1 format | Unchanged |
 | 7 | `systemctl restart peers.service`; the relay service is not touched | 0.7.1 | 0.7.1 format | Broker 0.7.1 (1290), relay stopped |
 | 8 | `Status` on `/run/peers/broker.sock` from process 1290 reports 0.7.1 | 0.7.1 | 0.7.1 format | Unchanged |
-| 9 | Remove the link; report | 0.7.1 | 0.7.1 format | Broker 0.7.1, relay stopped; `peers service start --relay` later runs it on 0.7.1 with the new unit |
+| 9 | Remove the link and any stale `.peers-update-*` file; report | 0.7.1 | 0.7.1 format | Broker 0.7.1, relay stopped; `peers service start --relay` later runs it on 0.7.1 with the new unit |
 
 Had the relay service been running and failed to start at step 7, the rollback would rename the link back over the target (0.7.0 on disk), write both saved units back and run `daemon-reload` (0.7.0 format), restart the Broker service and the relay service, which were both restarted at step 7, and wait until both report 0.7.0, then exit 1 with `Rolled back to peers 0.7.0: …`. Services of `alice`'s user level running `/usr/local/bin/peers` keep their process ids and their 0.7.0 code throughout.
 
@@ -229,7 +229,7 @@ A second example is an update over a relay of relay protocol version 1. A Linux 
 | 7 | Loaded check: the relay unit is unchanged and loaded | 0.9.0 | Unchanged | Unchanged |
 | 8 | Restart both services | 0.9.0 | Unchanged | Broker 0.9.0; relay 0.9.0 under its version 1 definition |
 | 9 | The Broker reports 0.9.0. The relay holds without serving and writes `/run/peers/relay-status.json` with its process id, 0.9.0 and the warning that names `relay.address` and the commands; 0.8.0's updater reads that record and accepts it | 0.9.0 | Unchanged | Unchanged |
-| 10 | Remove the link; report both services restarted | 0.9.0 | Unchanged | Broker 0.9.0, relay 0.9.0 holding |
+| 10 | Remove the link and any stale `.peers-update-*` file; report both services restarted | 0.9.0 | Unchanged | Broker 0.9.0, relay 0.9.0 holding |
 
 `sudo peers service status --relay` then shows that the relay runs without serving and why. The operator sets `relay.address` and the other version 2 keys, and runs `sudo peers service install --relay`, which creates the relay account and group, gives the configuration file and the users and keys file the relay group and mode `0640`, creates `/var/lib/peers-relay/`, rewrites the definition to run the relay as the relay account and restarts it. The relay then serves version 2 and writes `/run/peers-relay/relay-status.json`; a later `sudo peers update` rewrites the relay's definition as it rewrites the Broker's.
 
@@ -249,7 +249,7 @@ A second example is an update over a relay of relay protocol version 1. A Linux 
 | 10 | Linux: `service.DefinitionsLoaded` | Rollback |
 | 11 | Restart each service that was running at step 2, the Broker service before the relay service, without waiting for readiness between them (Linux `systemctl restart`, macOS `bootout`, unload wait, `enable`, `bootstrap`). A stopped service is not started (`REQ-update-030`) | Rollback |
 | 12 | Wait: one 60-second deadline from the return of the last restart. Poll every 250 milliseconds. The Broker service reports when its level's local socket answers from the main process id and `Status.current_version` is the new version, which a Broker in diagnostics only also answers. The probe reads `Status` without a preceding `Hello`, so a restarted Broker whose local protocol version differs from the running binary's still answers. The relay service reports when its status record's `pid` is the main process id, that process is alive and `version` is the new version. The record is read at the level's path and, when that names no live process, at each path where a relay holding under a version 1 definition writes it, with the owner rule of that path (the relay hook `V1StatusFiles`), so an update over a relay that still holds completes too. A report of another version, an exit of the service, or the deadline fails the update | Rollback |
-| 13 | Remove the backup link; print the result | — |
+| 13 | Remove the backup link, the leftover links reported, and the stale `.peers-update-*` files beside the binary, both found when the lock was taken; print the result, naming each removed link | — |
 
 The 60-second wait limit is a constant, not a configuration item (`REQ-update-035`); a binary built with the `peers_testenv` build tag reads `PEERS_TEST_UPDATE_WAIT` to shorten it, and a release build does not contain that code. The 60 seconds cover launchd's 10-second throttle, a service manager's restart delay and a service's startup up to the point where it answers with its version.
 
@@ -310,3 +310,4 @@ One update of a level runs at a time: the lock is an exclusive `flock` on the le
 | Update over a relay of a release with relay protocol version 1: the relay's definition kept while `relay.address` is unset, the report of a holding relay read at its version 1 path | Implemented | `internal/service/postupdate.go` `RewriteDefinitions`, `internal/service/relayreport.go` `ReadRelayReport` |
 | Rollback of binary and definitions after any later failure | Implemented | `internal/update/run.go` `Run` |
 | Rollback failure report, signals, update lock | Implemented | `internal/update/run.go` `Run` |
+| Removing the leftover rollback links and stale update files after a successful update | Not implemented | — |

@@ -263,6 +263,14 @@ Updating a level on which a relay service of a release that speaks relay protoco
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_service_update_v1_test.go` `TestRelayUpdateOverProtocolV1UserLevel`, `TestRelayUpdateOverProtocolV1SystemLevel` (Linux), `test/e2e/darwinservice/relay_update_v1_test.go` `TestRelayUpdateOverProtocolV1LaunchAgent` (macOS)
 
+### REQ-update-043
+
+A `peers update` that succeeds MUST remove every `.peers-rollback-*` link and every stale `.peers-update-*` file, the staged binary and the check file included, that it found next to the binary when it took the update lock, and MUST report each removed link. An update that fails or rolls back MUST leave them and report each link as left in place.
+
+- **Acceptance**: Plant a `.peers-rollback-*` link and a staged `.peers-update-*` file, then run a successful update. Both are gone, and the output names the link as removed. Make the update fail instead: both remain and the `left in place` line is printed.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Assumptions and Dependencies
 
 - Release artifacts are hosted on GitHub Releases, and each official release carries an installation package for this platform and architecture and a `checksums.txt`.

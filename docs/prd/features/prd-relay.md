@@ -849,6 +849,14 @@ A directory that `relay.data_dir` names MUST exist when the relay starts and MUS
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/datadir_test.go` `TestREQRelay109_NamedDataDirectoryChecked`
 
+### REQ-relay-112
+
+When the relay sets aside `usage.json` or `usage.json.bak` as `<name>.unreadable-<time>`, it MUST, after writing the `relay: usage file unreadable` line, keep only the three newest set-aside regular files of that name and remove the older ones. A directory or other non-regular entry with a matching name is neither counted nor removed.
+
+- **Acceptance**: With four older `usage.json.unreadable-*` files and four older `usage.json.bak.unreadable-*` files present and an unreadable `usage.json`, start the relay. The three newest `usage.json.unreadable-*` files and the three newest `usage.json.bak.unreadable-*` files remain, counted separately, and the Error line names the new set-aside; a non-regular entry with a matching name is left as it is.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 A relay keeps relay registrations, nonces, dials and relay tokens in memory only, so after a restart it holds none until Brokers register again. It stores no message content. It stores its relay users and a hash of each relay API key (`REQ-relay-023`), with each key's note, in its users and keys file; write permission on that file decides who administers relay users and keys (`REQ-relay-042`). The users and keys file keeps a revoked key's hash, marked revoked. The users and keys file, the relay's configuration file and its data directory belong to the relay service and are apart from the Broker's (`REQ-broker-config-090`). At system level the configuration file and the users and keys file are root's alone (`REQ-relay-062`); at user level they belong to the account whose relay it is (`REQ-relay-063`). Write permission on the relay's configuration file decides who changes the relay's configuration, which is done by editing that file. In its data directory the relay keeps the certificate and key it generates in `self_signed` mode and the secret from which it computes dialer tags. Its log holds one line per relayed connection (`REQ-relay-027`). A Broker keeps the fact that it has stopped connecting to a relay (`REQ-relay-034`) only in memory; a restart clears it.

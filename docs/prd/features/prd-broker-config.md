@@ -101,11 +101,19 @@ The audit log MUST NOT record pairing key values or message bodies.
 
 ### REQ-broker-config-009
 
-A user whose account has read permission on the configuration file of a system or user Broker MUST be able to view that Broker's audit log in the local terminal.
+A user whose account has read permission on the configuration file of a system or user Broker MUST be able to view that Broker's audit log in the local terminal, the rotated generations it keeps (`REQ-broker-config-138`) included.
 
-- **Acceptance**: Run the command to view the audit log in the terminal as an account with read permission and the output contains all audit records produced earlier; run it as an account without read permission and get an insufficient permission error.
+- **Acceptance**: Run the command to view the audit log in the terminal as an account with read permission and the output contains all audit records produced earlier that the kept generations hold; run it as an account without read permission and get an insufficient permission error.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/permission_test.go` `TestREQBrokerConfig009_AuditNeedsReadPermissionOnSystemBroker` (system: the output an account with read permission sees corresponds one-to-one with all the Broker's audit records; an account without read permission is refused); `test/e2e/config_tools_test.go` `TestConfigTools/TerminalAuditCommand` (user: the output corresponds one-to-one with `Oracle.Audit`)
+
+### REQ-broker-config-138
+
+A Broker that writes an audit file, an embedded Broker's `P/audit.log` included, MUST NOT let that file grow past `log.audit_max_mib` MiB. Before appending a record that would, it MUST rotate: remove the rotated generations at or beyond `log.audit_keep`, rename each kept `audit.log.<k>` to `audit.log.<k+1>` from the highest down, rename the current file to `audit.log.1`, and continue in a new `audit.log` with the replaced file's mode, owner and group, without losing or splitting a record. At most `log.audit_keep` rotated generations remain, so with `log.audit_keep: 2` the directory holds `audit.log`, `audit.log.1` and `audit.log.2`. A single record larger than the limit is written whole, and when a rotation step fails the writer keeps writing to the file it holds. `log.audit_max_mib` defaults to 10 and accepts 0 to 1024, where 0 never rotates. `log.audit_keep` defaults to 5 and accepts 1 to 100. Both keys apply at the next write without a restart. An embedded Broker without a persistence directory accepts both keys and they have no effect.
+
+- **Acceptance**: With `log.audit_max_mib: 1` and `log.audit_keep: 2`, make changes until the file has rotated at least four times: the directory holds exactly `audit.log`, `audit.log.1` and `audit.log.2`; each is at most 1 MiB and every line parses; together they hold the newest records with no gap, ending at the last change; `peers service audit` lists those records, oldest first, and none older; and `--limit 10` gives the newest ten. The new `audit.log` has the mode and owner of the file it replaced. The same holds for an embedded Broker's `P/audit.log`, its files inspected, and an embedded Broker without a persistence directory accepts both keys and writes no file. With `log.audit_max_mib: 0` the file passes 1 MiB and no `audit.log.1` appears. The end-to-end test runs these checks against a `peers_testenv` build, whose size unit is scaled down so that the same thresholds are reached quickly.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-broker-config-010
 
@@ -122,6 +130,14 @@ A Broker MUST output its runtime log in a structured format.
 - **Acceptance**: Every line of the runtime log can be parsed as one record, with the fields time, level and event name.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/broker_process_test.go` `TestBrokerProcessInContainer/REQ-broker-config-011 structured log`
+
+### REQ-broker-config-139
+
+On macOS, a Broker or relay service installed at system or user level MUST keep its run log at no more than 10 MiB. Before a write that would pass the limit, the service MUST rename the log to `<name>.1`, keep at most `<name>.1` through `<name>.3`, and continue, without restarting, in a new file with the replaced file's mode and owner. A system-level service is installed by `peers service install` run as root; the system-level relay keeps running as the relay account. A process whose standard error is not its installed run-log file MUST NOT rotate any file.
+
+- **Acceptance**: A user-level Broker and a system-level relay each write more than 40 MiB of run log: `broker.log` and `relay.log` are each at most 10 MiB; `.1` through `.3` exist and `.4` does not; the newest event is in the current file; the process id is unchanged; and the relay's files are owned by the relay account with mode 0600. `peers service run` with its standard error redirected to a file creates no `.1`, and a process whose `PEERS_RUN_LOG` names a file other than the one its standard error is creates no `.1`. The end-to-end test runs against a `peers_testenv` build, whose run-log cap is scaled down to 10 KiB so the same thresholds are reached quickly.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ### REQ-broker-config-038
 
@@ -527,7 +543,7 @@ Uninstallation MUST ask `Also remove configuration, identity, audit and service 
 
 `peers uninstall --purge`, run as root, or run by any other account with `--yes`, MUST, without the data prompt, remove everything listed in `REQ-broker-config-051` and `REQ-broker-config-053`; afterward none of these paths has this system's files or directories, and the service definition, binary and MCP registration do not exist; the admin group is removed only when the installation record proves this project created it, and without a record it is kept with the reason and the manual removal command output.
 
-- **Acceptance**: On a host with a completed user and system installation, one paired peer and produced audit records, run `peers uninstall --purge` as root, and as the account with `--yes`: the command does not ask about the data; afterward the configuration file and configuration directory, data directory, audit log and runtime directory do not exist, the Broker service cannot be found in the service manager, and `claude mcp get peer` reports not registered; with an installation record `getent group peers` (on macOS `dscl . -read /Groups/peers`) reports it does not exist, and without a record the admin group is kept and the reason and the manual removal command are output.
+- **Acceptance**: On a host with a completed user and system installation, one paired peer and produced audit records, run `peers uninstall --purge` as root, and as the account with `--yes`: the command does not ask about the data; afterward the configuration file and configuration directory, data directory, audit log and its rotated generations, and runtime directory do not exist, the Broker service cannot be found in the service manager, and `claude mcp get peer` reports not registered; with an installation record `getent group peers` (on macOS `dscl . -read /Groups/peers`) reports it does not exist, and without a record the admin group is kept and the reason and the manual removal command are output.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/uninstall_test.go` `TestUninstallREQBrokerConfig051UserLevel`, `TestUninstallREQBrokerConfig051SystemLevel`, `TestUninstallREQBrokerConfig051UnrecordedGroup`, `TestUninstallREQBrokerConfig054OtherAccountBroker`
 
@@ -1107,9 +1123,25 @@ A system Broker MUST decide whether a caller's account may read or write the Bro
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/root_helper_test.go` `TestBrokerHelperRealIdentity`
 
+### REQ-broker-config-140
+
+After setting aside an unreadable name-owner table as `name-owners.json.corrupt-<time>`, a Broker MUST keep only the three newest `name-owners.json.corrupt-*` files and remove the older ones. Only regular files count, and a directory or other non-regular entry with a matching name is neither counted nor removed.
+
+- **Acceptance**: Start with four older `name-owners.json.corrupt-*` files and a corrupt `name-owners.json`, then register an agent. Exactly the three newest set-aside files remain, the new one included; a non-regular entry with a matching name is left as it is.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-141
+
+After taking its account lock, or for an embedded Broker the lock of its persistence directory, and before loading its data, a Broker MUST remove the temporary files an interrupted write of `directory.json`, `peers.json`, `name-owners.json`, the identity key or the identity certificate leaves in the data directory. It MUST NOT remove any other file and MUST NOT remove recursively.
+
+- **Acceptance**: Plant a temporary file of each kind an interrupted write leaves: `directory.json.tmp-<hex>`, `.peers.json.tmp-<hex>`, `.name-owners.json.tmp-<digits>`, `.identity.key-<digits>` and `.identity.crt-<digits>`, plus files whose names differ by one character. After start the five temporary files are gone, the others remain, and the fingerprint and peers are unchanged.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
-A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and is not deleted by the system. A relay API key is stored in the Broker's configuration file, and any account that can read the configuration file can read it. An embedded Broker without a persistence directory keeps its configuration, relay API keys included, only in memory and writes its audit records to its run log; one with a persistence directory keeps them in that directory, readable only by the account running the session (`REQ-embedded-broker-010`, `REQ-embedded-broker-015`). An embedded Broker decides no permission by these files (`REQ-embedded-broker-009`).
+A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and no record is rewritten; the system removes records only by dropping the oldest rotated generation beyond `log.audit_keep`, so `log.audit_keep: 2` leaves `audit.log`, `audit.log.1` and `audit.log.2` (`REQ-broker-config-138`), or by an uninstallation that removes the data. A relay API key is stored in the Broker's configuration file, and any account that can read the configuration file can read it. An embedded Broker without a persistence directory keeps its configuration, relay API keys included, only in memory and writes its audit records to its run log; one with a persistence directory keeps them in that directory, readable only by the account running the session (`REQ-embedded-broker-010`, `REQ-embedded-broker-015`). An embedded Broker decides no permission by these files (`REQ-embedded-broker-009`).
 
 An account's peers data directory is `~/.peers` in that account's home directory. It holds the data of that account's user-level peers services and, under `~/.peers/chat/`, its chat sessions, whether or not the account has a user-level installation.
 
