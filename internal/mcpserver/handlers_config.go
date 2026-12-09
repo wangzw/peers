@@ -15,7 +15,7 @@ import (
 func (h *handlers) GetConfig(ctx context.Context, in GetConfigIn) (GetConfigOut, error) {
 	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
 	defer cancel()
-	st, err := h.preflight(ctx, "get_config", callGeneric, false)
+	st, err := h.preflight(ctx, "get_config", callGeneric)
 	if err != nil {
 		return GetConfigOut{}, err
 	}
@@ -35,7 +35,7 @@ func (h *handlers) GetConfig(ctx context.Context, in GetConfigIn) (GetConfigOut,
 func (h *handlers) SetConfig(ctx context.Context, in SetConfigIn) (SetConfigOut, error) {
 	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
 	defer cancel()
-	st, err := h.preflight(ctx, "set_config", callGeneric, false)
+	st, err := h.preflight(ctx, "set_config", callGeneric)
 	if err != nil {
 		return SetConfigOut{}, err
 	}
@@ -60,7 +60,7 @@ func (h *handlers) SetConfig(ctx context.Context, in SetConfigIn) (SetConfigOut,
 func (h *handlers) SetBrokerOnline(ctx context.Context, in SetBrokerOnlineIn) (SetBrokerOnlineOut, error) {
 	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
 	defer cancel()
-	st, err := h.preflight(ctx, "set_broker_online", callGeneric, false)
+	st, err := h.preflight(ctx, "set_broker_online", callGeneric)
 	if err != nil {
 		return SetBrokerOnlineOut{}, err
 	}

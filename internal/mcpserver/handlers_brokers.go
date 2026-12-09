@@ -33,7 +33,7 @@ const connectBrokerRPCTimeout = 50 * time.Second
 func (h *handlers) ListBrokers(ctx context.Context, in NoArgs) (ListBrokersOut, error) {
 	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
 	defer cancel()
-	st, err := h.preflight(ctx, "list_brokers", callGeneric, false)
+	st, err := h.preflight(ctx, "list_brokers", callGeneric)
 	if err != nil {
 		return ListBrokersOut{}, err
 	}
@@ -122,7 +122,7 @@ func BrokerOutOf(b *localpb.BrokerInfo) BrokerOut {
 func (h *handlers) ConnectBroker(ctx context.Context, in ConnectBrokerIn) (ConnectBrokerOut, error) {
 	ctx, cancel := withRPCTimeout(ctx, h.connectTimeout, connectBrokerRPCTimeout)
 	defer cancel()
-	st, err := h.preflight(ctx, "connect_broker", callConnect, false)
+	st, err := h.preflight(ctx, "connect_broker", callConnect)
 	if err != nil {
 		return ConnectBrokerOut{}, err
 	}
@@ -159,7 +159,7 @@ func ConnectBrokerOutOf(resp *localpb.ConnectResponse) ConnectBrokerOut {
 func (h *handlers) DisconnectBroker(ctx context.Context, in DisconnectBrokerIn) (DisconnectBrokerOut, error) {
 	ctx, cancel := withRPCTimeout(ctx, h.rpcTimeout, handlerRPCTimeout)
 	defer cancel()
-	st, err := h.preflight(ctx, "disconnect_broker", callGeneric, false)
+	st, err := h.preflight(ctx, "disconnect_broker", callGeneric)
 	if err != nil {
 		return DisconnectBrokerOut{}, err
 	}
@@ -198,7 +198,7 @@ func (h *handlers) CreatePairingKey(ctx context.Context, in CreatePairingKeyIn) 
 		lifetime = parsed
 	}
 
-	st, err := h.preflight(ctx, "create_pairing_key", callGeneric, false)
+	st, err := h.preflight(ctx, "create_pairing_key", callGeneric)
 	if err != nil {
 		return CreatePairingKeyOut{}, err
 	}

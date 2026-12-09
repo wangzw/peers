@@ -189,11 +189,14 @@ func (h *handlers) statusFor(ctx context.Context) Status {
 }
 
 // preflight returns the Status a tool call may use, or the error whose text is
-// shown to the model when the call must not reach the Broker. A call that needs
-// the agent identity rereads the session record first and fails at once in any
-// state without a registered agent; the other calls use the registration's
-// connection, or one opened on demand, in every state.
-func (h *handlers) preflight(ctx context.Context, tool string, kind callKind, needAgent bool) (Status, error) {
+// shown to the model when the call must not reach the Broker. Whether the call
+// needs the agent identity comes from toolNeedsAgent, the one source of the
+// Tools table's Agent column. A call that needs the agent identity rereads the
+// session record first and fails at once in any state without a registered
+// agent; the other calls use the registration's connection, or one opened on
+// demand, in every state.
+func (h *handlers) preflight(ctx context.Context, tool string, kind callKind) (Status, error) {
+	needAgent := toolNeedsAgent[tool]
 	access := h.accessFor(ctx)
 	if needAgent && access != nil {
 		access.Refresh()

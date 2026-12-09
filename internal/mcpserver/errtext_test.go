@@ -83,65 +83,57 @@ func TestPreflight(t *testing.T) {
 		status    Status
 		tool      string
 		kind      callKind
-		needAgent bool
 		want      string
 		wantNoErr bool
 	}{
 		{
-			name:      "starting",
-			status:    Status{Phase: PhaseStarting},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: the connection to the Broker is still being set up; retry shortly (code: internal)",
+			name:   "starting",
+			status: Status{Phase: PhaseStarting},
+			tool:   "list_agents",
+			kind:   callGeneric,
+			want:   "list_agents failed: the connection to the Broker is still being set up; retry shortly (code: internal)",
 		},
 		{
-			name:      "unavailable generic",
-			status:    Status{Phase: PhaseUnavailable, Detail: unavailableDetail},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: " + unavailableDetail + " (code: internal)",
+			name:   "unavailable generic",
+			status: Status{Phase: PhaseUnavailable, Detail: unavailableDetail},
+			tool:   "list_agents",
+			kind:   callGeneric,
+			want:   "list_agents failed: " + unavailableDetail + " (code: internal)",
 		},
 		{
-			name:      "unavailable send",
-			status:    Status{Phase: PhaseUnavailable, Detail: unavailableDetail},
-			tool:      "send_message",
-			kind:      callSend,
-			needAgent: true,
-			want:      "Not sent: " + unavailableDetail + " (code: internal)",
+			name:   "unavailable send",
+			status: Status{Phase: PhaseUnavailable, Detail: unavailableDetail},
+			tool:   "send_message",
+			kind:   callSend,
+			want:   "Not sent: " + unavailableDetail + " (code: internal)",
 		},
 		{
-			name:      "unavailable without a reason",
-			status:    Status{Phase: PhaseUnavailable},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: the Broker is unavailable; retrying in the background. (code: internal)",
+			name:   "unavailable without a reason",
+			status: Status{Phase: PhaseUnavailable},
+			tool:   "list_agents",
+			kind:   callGeneric,
+			want:   "list_agents failed: the Broker is unavailable; retrying in the background. (code: internal)",
 		},
 		{
-			name:      "no Broker",
-			status:    Status{Phase: PhaseNoBroker},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: " + noBroker + " (code: internal)",
+			name:   "no Broker",
+			status: Status{Phase: PhaseNoBroker},
+			tool:   "list_agents",
+			kind:   callGeneric,
+			want:   "list_agents failed: " + noBroker + " (code: internal)",
 		},
 		{
-			name:      "no system Broker",
-			status:    Status{Phase: PhaseNoBroker, Detail: noSystemBroker},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: " + noSystemBroker + " (code: internal)",
+			name:   "no system Broker",
+			status: Status{Phase: PhaseNoBroker, Detail: noSystemBroker},
+			tool:   "list_agents",
+			kind:   callGeneric,
+			want:   "list_agents failed: " + noSystemBroker + " (code: internal)",
 		},
 		{
-			name:      "no system Broker as root",
-			status:    Status{Phase: PhaseNoBroker, Detail: "the system Broker is unavailable; start it with `peers service start`"},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: the system Broker is unavailable; start it with `peers service start` (code: internal)",
+			name:   "no system Broker as root",
+			status: Status{Phase: PhaseNoBroker, Detail: "the system Broker is unavailable; start it with `peers service start`"},
+			tool:   "list_agents",
+			kind:   callGeneric,
+			want:   "list_agents failed: the system Broker is unavailable; start it with `peers service start` (code: internal)",
 		},
 		{
 			name: "Broker rejected the registration",
@@ -150,10 +142,9 @@ func TestPreflight(t *testing.T) {
 				Detail:     "cannot register: account alice already has 1 open registrations",
 				RejectCode: localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
 			},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: cannot register: account alice already has 1 open registrations (code: quota_exceeded)",
+			tool: "list_agents",
+			kind: callGeneric,
+			want: "list_agents failed: cannot register: account alice already has 1 open registrations (code: quota_exceeded)",
 		},
 		{
 			name: "Broker refused the handshake",
@@ -162,18 +153,16 @@ func TestPreflight(t *testing.T) {
 				Detail:     "the Broker is running but refused this connection; this account or the whole host may have reached its connection limit, so retry shortly.",
 				RejectCode: localpb.ErrorCode_ERROR_CODE_INTERNAL,
 			},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: the Broker is running but refused this connection; this account or the whole host may have reached its connection limit, so retry shortly. (code: internal)",
+			tool: "list_agents",
+			kind: callGeneric,
+			want: "list_agents failed: the Broker is running but refused this connection; this account or the whole host may have reached its connection limit, so retry shortly. (code: internal)",
 		},
 		{
-			name:      "version mismatch",
-			status:    Status{Phase: PhaseVersionMismatch, Detail: mismatchDetail, Remedy: remedy},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: " + mismatchDetail + ". To fix it, " + remedy + " (code: version_mismatch)",
+			name:   "version mismatch",
+			status: Status{Phase: PhaseVersionMismatch, Detail: mismatchDetail, Remedy: remedy},
+			tool:   "list_agents",
+			kind:   callGeneric,
+			want:   "list_agents failed: " + mismatchDetail + ". To fix it, " + remedy + " (code: version_mismatch)",
 		},
 		{
 			name: "connected not registered",
@@ -181,10 +170,9 @@ func TestPreflight(t *testing.T) {
 				Phase:         PhaseConnected,
 				NotRegistered: localpb.NotRegisteredReason_NOT_REGISTERED_REASON_NAME_UNUSABLE,
 			},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: this session is not registered as an agent: the session name is unusable (empty, or contains @ or *); rename the session (code: not_registered)",
+			tool: "list_agents",
+			kind: callGeneric,
+			want: "list_agents failed: this session is not registered as an agent: the session name is unusable (empty, or contains @ or *); rename the session (code: not_registered)",
 		},
 		{
 			name: "connected not registered send",
@@ -192,10 +180,9 @@ func TestPreflight(t *testing.T) {
 				Phase:         PhaseConnected,
 				NotRegistered: localpb.NotRegisteredReason_NOT_REGISTERED_REASON_UNSPECIFIED,
 			},
-			tool:      "send_message",
-			kind:      callSend,
-			needAgent: true,
-			want:      "Not sent: this session is not registered as an agent: registration is still in progress (code: not_registered)",
+			tool: "send_message",
+			kind: callSend,
+			want: "Not sent: this session is not registered as an agent: registration is still in progress (code: not_registered)",
 		},
 		{
 			name: "connected degraded with an agent needed",
@@ -204,10 +191,9 @@ func TestPreflight(t *testing.T) {
 				NotRegistered:       localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED,
 				NotRegisteredDetail: "config parse failed",
 			},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: config parse failed (code: broker_degraded)",
+			tool: "list_agents",
+			kind: callGeneric,
+			want: "list_agents failed: config parse failed (code: broker_degraded)",
 		},
 		{
 			name: "connected degraded without needAgent",
@@ -219,7 +205,6 @@ func TestPreflight(t *testing.T) {
 			},
 			tool:      "list_brokers",
 			kind:      callGeneric,
-			needAgent: false,
 			wantNoErr: true,
 		},
 		{
@@ -231,7 +216,6 @@ func TestPreflight(t *testing.T) {
 			},
 			tool:      "list_brokers",
 			kind:      callGeneric,
-			needAgent: false,
 			wantNoErr: true,
 		},
 		{
@@ -239,7 +223,6 @@ func TestPreflight(t *testing.T) {
 			status:    Status{Phase: PhaseConnected, Client: stubLocalClient{}, AgentID: "id1"},
 			tool:      "list_agents",
 			kind:      callGeneric,
-			needAgent: true,
 			wantNoErr: true,
 		},
 		{
@@ -248,25 +231,23 @@ func TestPreflight(t *testing.T) {
 				Phase:  PhaseNoCallIdentity,
 				Detail: "Codex sent no thread id with this tool call, so this session cannot register",
 			},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: Codex sent no thread id with this tool call, so this session cannot register (code: not_registered)",
+			tool: "list_agents",
+			kind: callGeneric,
+			want: "list_agents failed: Codex sent no thread id with this tool call, so this session cannot register (code: not_registered)",
 		},
 		{
-			name:      "no identity in call without the agent type's text",
-			status:    Status{Phase: PhaseNoCallIdentity},
-			tool:      "list_agents",
-			kind:      callGeneric,
-			needAgent: true,
-			want:      "list_agents failed: " + textNoCallIdentity + " (code: not_registered)",
+			name:   "no identity in call without the agent type's text",
+			status: Status{Phase: PhaseNoCallIdentity},
+			tool:   "list_agents",
+			kind:   callGeneric,
+			want:   "list_agents failed: " + textNoCallIdentity + " (code: not_registered)",
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h := newHandlers(tt.status)
-			gotStatus, err := h.preflight(context.Background(), tt.tool, tt.kind, tt.needAgent)
+			gotStatus, err := h.preflight(context.Background(), tt.tool, tt.kind)
 			if tt.wantNoErr {
 				if err != nil {
 					t.Fatalf("preflight returned error %q, want none", err)
@@ -297,7 +278,7 @@ func TestPreflightVersionRemedies(t *testing.T) {
 	)
 	for _, remedy := range []string{user, system, env} {
 		h := newHandlers(Status{Phase: PhaseVersionMismatch, Detail: detail, Remedy: remedy})
-		_, err := h.preflight(context.Background(), "list_agents", callGeneric, true)
+		_, err := h.preflight(context.Background(), "list_agents", callGeneric)
 		if err == nil {
 			t.Fatalf("preflight with remedy %q returned no error", remedy)
 		}
@@ -351,7 +332,7 @@ func TestPreflightNotRegisteredReasons(t *testing.T) {
 	}
 	for _, tt := range tests {
 		h := newHandlers(Status{Phase: PhaseConnected, NotRegistered: tt.reason})
-		_, err := h.preflight(context.Background(), "list_agents", callGeneric, true)
+		_, err := h.preflight(context.Background(), "list_agents", callGeneric)
 		if err == nil {
 			t.Fatalf("reason %v: preflight returned no error", tt.reason)
 		}
@@ -372,7 +353,7 @@ func TestPreflightAccountHelperFailure(t *testing.T) {
 		Phase:         PhaseConnected,
 		NotRegistered: localpb.NotRegisteredReason_NOT_REGISTERED_REASON_ACCOUNT_HELPER_FAILED,
 	})
-	_, err := h.preflight(context.Background(), "list_agents", callGeneric, true)
+	_, err := h.preflight(context.Background(), "list_agents", callGeneric)
 	if err == nil {
 		t.Fatal("preflight returned no error")
 	}
@@ -393,7 +374,7 @@ func TestPreflightBrokerDegradedWithoutDetail(t *testing.T) {
 		Phase:         PhaseConnected,
 		NotRegistered: localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED,
 	})
-	_, err := h.preflight(context.Background(), "list_agents", callGeneric, true)
+	_, err := h.preflight(context.Background(), "list_agents", callGeneric)
 	if err == nil {
 		t.Fatal("preflight returned no error")
 	}
@@ -412,7 +393,7 @@ func TestPreflightNotRegisteredDetail(t *testing.T) {
 			NotRegistered:       localpb.NotRegisteredReason_NOT_REGISTERED_REASON_NAME_UNUSABLE,
 			NotRegisteredDetail: `the session name contains "@"`,
 		})
-		_, err := h.preflight(context.Background(), "list_agents", callGeneric, true)
+		_, err := h.preflight(context.Background(), "list_agents", callGeneric)
 		if err == nil {
 			t.Fatal("preflight returned no error")
 		}
@@ -427,7 +408,7 @@ func TestPreflightNotRegisteredDetail(t *testing.T) {
 			Phase:         PhaseConnected,
 			NotRegistered: localpb.NotRegisteredReason_NOT_REGISTERED_REASON_NAME_UNUSABLE,
 		})
-		_, err := h.preflight(context.Background(), "list_agents", callGeneric, true)
+		_, err := h.preflight(context.Background(), "list_agents", callGeneric)
 		if err == nil {
 			t.Fatal("preflight returned no error")
 		}

@@ -30,7 +30,7 @@ func topicPartialError(tool, handledVerb, failedVerb, failed string, handled []s
 }
 
 func (h *handlers) ListTopics(ctx context.Context, _ NoArgs) (ListTopicsOut, error) {
-	st, err := h.preflight(ctx, "list_topics", callGeneric, true)
+	st, err := h.preflight(ctx, "list_topics", callGeneric)
 	if err != nil {
 		return ListTopicsOut{}, err
 	}
@@ -55,7 +55,7 @@ func (h *handlers) ListTopics(ctx context.Context, _ NoArgs) (ListTopicsOut, err
 }
 
 func (h *handlers) JoinTopic(ctx context.Context, in JoinTopicIn) (TopicsOut, error) {
-	if _, err := h.preflight(ctx, "join_topic", callGeneric, true); err != nil {
+	if _, err := h.preflight(ctx, "join_topic", callGeneric); err != nil {
 		return TopicsOut{}, err
 	}
 	access := h.accessFor(ctx)
@@ -97,7 +97,7 @@ func (h *handlers) joinDefaultTopics(ctx context.Context, access registrationAcc
 }
 
 func (h *handlers) LeaveTopic(ctx context.Context, in LeaveTopicIn) (TopicsOut, error) {
-	st, err := h.preflight(ctx, "leave_topic", callGeneric, true)
+	st, err := h.preflight(ctx, "leave_topic", callGeneric)
 	if err != nil {
 		return TopicsOut{}, err
 	}

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -1115,5 +1117,108 @@ func TestReferencePageToolsFixtures(t *testing.T) {
 				wantProblem(t, problems, lang, tc.want...)
 			})
 		}
+	}
+}
+
+// TestToolNeedsAgentMatchesToolsTable checks that toolNeedsAgent, the one
+// source of the Tools table's Agent column, holds every declared tool and marks
+// it as the design document's table does.
+func TestToolNeedsAgentMatchesToolsTable(t *testing.T) {
+	cs := connectTestClient(t, &stubToolSet{})
+	declared := listTools(t, cs)
+	table := designToolsAgentColumn(t)
+
+	for name := range declared {
+		marked, ok := toolNeedsAgent[name]
+		if !ok {
+			t.Errorf("toolNeedsAgent has no entry for declared tool %q", name)
+			continue
+		}
+		want, ok := table[name]
+		if !ok {
+			t.Errorf("the design document's Tools table has no Agent column entry for %q", name)
+			continue
+		}
+		if marked != want {
+			t.Errorf("toolNeedsAgent[%q] = %v, want %v from the design table", name, marked, want)
+		}
+	}
+	for name := range toolNeedsAgent {
+		if _, ok := declared[name]; !ok {
+			t.Errorf("toolNeedsAgent names %q, which is not a declared tool", name)
+		}
+	}
+	for name := range table {
+		if _, ok := declared[name]; !ok {
+			t.Errorf("the design table names %q, which is not a declared tool", name)
+		}
+	}
+}
+
+// designToolsAgentColumn returns the Agent column of the Tools table in
+// design-mcpserver.md, keyed by tool name.
+func designToolsAgentColumn(t *testing.T) map[string]bool {
+	t.Helper()
+	path := repoFilePath(t, "docs/design/modules/design-mcpserver.md")
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	out := make(map[string]bool)
+	inTable := false
+	for _, line := range strings.Split(string(src), "\n") {
+		if !inTable {
+			if strings.HasPrefix(line, "| Tool | Parameters |") {
+				inTable = true
+			}
+			continue
+		}
+		if !strings.HasPrefix(line, "|") {
+			break
+		}
+		cells := strings.Split(strings.Trim(line, "|"), "|")
+		if len(cells) < 5 {
+			continue
+		}
+		name := strings.Trim(strings.TrimSpace(cells[0]), "`")
+		if name == "Tool" || strings.HasPrefix(name, "---") {
+			continue
+		}
+		agent := strings.TrimSpace(cells[4])
+		switch agent {
+		case "Yes":
+			out[name] = true
+		case "No":
+			out[name] = false
+		default:
+			t.Fatalf("tool %q: Agent column = %q, want Yes or No", name, agent)
+		}
+	}
+	if !inTable {
+		t.Fatal("design-mcpserver.md has no Tools table")
+	}
+	if len(out) == 0 {
+		t.Fatal("the Tools table names no tools")
+	}
+	return out
+}
+
+// repoFilePath returns the absolute path of a file in the repository, found by
+// walking up from the test's working directory to go.mod.
+func repoFilePath(t *testing.T, rel string) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return filepath.Join(dir, filepath.FromSlash(rel))
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatal("no go.mod found above the working directory")
+		}
+		dir = parent
 	}
 }
