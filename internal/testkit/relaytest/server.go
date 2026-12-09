@@ -207,6 +207,7 @@ func (s *relayServer) startAt(t testing.TB, addr string) {
 	users := newUserSource(usersList)
 	engine, err := relay.New(cfg, relay.Deps{
 		Users: users, Limits: limits, Usage: s.usage, Events: s.events, DialerTagKey: tagKey,
+		Clock: s.opts.Clock,
 	})
 	if err != nil {
 		_ = ln.Close()

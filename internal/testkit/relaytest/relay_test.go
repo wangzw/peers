@@ -24,6 +24,7 @@ import (
 
 // TestNew checks that New returns a relay whose Close is idempotent.
 func TestNew(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	if r == nil {
 		t.Fatal("New returned nil")
@@ -99,6 +100,7 @@ func get(t *testing.T, c *http.Client, url, key string) (int, []byte) {
 // TestMeAnswersUserAndAddress checks that GET /v2/me names the relay user of a
 // configured key and the relay's canonical address.
 func TestMeAnswersUserAndAddress(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{Users: []User{{Name: "home", Keys: []Key{{ID: "aaaaaaaa", Secret: homeKey}}}}})
 	c := client(t, r)
 	status, body := get(t, c, "https://"+r.Addr()+relayproto.PathMe, homeKey)
@@ -120,6 +122,7 @@ func TestMeAnswersUserAndAddress(t *testing.T) {
 // TestRequestsRedactCredentials checks that a recorded request carries no key or
 // token text.
 func TestRequestsRedactCredentials(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	c := client(t, r)
 	get(t, c, "https://"+r.Addr()+relayproto.PathMe, plainKey)
@@ -142,6 +145,7 @@ func TestRequestsRedactCredentials(t *testing.T) {
 // TestRefuseNextOnlyOnce checks that a refusal takes effect on the next matching
 // request only.
 func TestRefuseNextOnlyOnce(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	c := client(t, r)
 	r.RefuseNext(tplMe, relayproto.ErrorBody{Error: relayproto.ErrorObject{
@@ -159,6 +163,7 @@ func TestRefuseNextOnlyOnce(t *testing.T) {
 
 // TestWrongFormNext checks that a wrong-form value lands in the named field.
 func TestWrongFormNext(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	c := client(t, r)
 	r.WrongFormNext(tplMe, "address", "not an address")
@@ -174,6 +179,7 @@ func TestWrongFormNext(t *testing.T) {
 
 // TestRedirectNext checks that a 307 answer reaches the client.
 func TestRedirectNext(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	c := client(t, r)
 	r.RedirectNext(tplMe, "http://example.test/elsewhere")
@@ -186,6 +192,7 @@ func TestRedirectNext(t *testing.T) {
 // TestOversizeHeaders checks that a scripted answer carries headers of the
 // requested size.
 func TestOversizeHeaders(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	c := client(t, r)
 	r.OversizeHeadersNext(tplMe, 40<<10)
@@ -203,6 +210,7 @@ func TestOversizeHeaders(t *testing.T) {
 // TestOversizeBody checks that a scripted answer carries a body of the requested
 // size.
 func TestOversizeBody(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	c := client(t, r)
 	r.OversizeBodyNext(tplMe, 20<<10)
@@ -215,6 +223,7 @@ func TestOversizeBody(t *testing.T) {
 // TestManualMode checks that manual mode hands the raw request to the test and
 // that Close ends the exchange.
 func TestManualMode(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{Manual: true})
 	c := client(t, r)
 	done := make(chan int, 1)
@@ -240,6 +249,7 @@ func TestManualMode(t *testing.T) {
 // TestSelfSigned checks that a self-signed relay serves a leaf signed by its own
 // key and exposes no root pool.
 func TestSelfSigned(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{SelfSigned: true})
 	if r.RootCAs() != nil {
 		t.Error("RootCAs is not nil for a self-signed relay")
@@ -268,6 +278,7 @@ func TestSelfSigned(t *testing.T) {
 // TestRestartKeepsAddress checks that a restart keeps the address and serves
 // again.
 func TestRestartKeepsAddress(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	addr := r.Addr()
 	r.Restart(t)
@@ -284,6 +295,7 @@ func TestRestartKeepsAddress(t *testing.T) {
 // TestUserSourceHasUser checks the HasUser rule: a held user is reported
 // whatever the state of its keys, a removed one is not.
 func TestUserSourceHasUser(t *testing.T) {
+	t.Parallel()
 	valid := newUserSource([]User{{Name: "home", Keys: []Key{{ID: "aaaaaaaa", Secret: "s"}}}})
 	if !valid.HasUser("home") {
 		t.Error("HasUser(home) = false for a held user")
@@ -306,6 +318,7 @@ func TestUserSourceHasUser(t *testing.T) {
 // reaches the client through the scripting middleware and that the relay then
 // reports the registration as live.
 func TestRegistrationStream(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	identity := NewIdentity(t)
 	rendezvous, err := relayaddr.ID(r.Addr(), identity.Fingerprint())
@@ -362,9 +375,51 @@ func TestRegistrationStream(t *testing.T) {
 	r.WaitRegistered(t, rendezvous)
 }
 
+// TestManualClockHeartbeat checks that with Options.Clock the engine sends a
+// registration stream's heartbeat only when the test advances the clock past
+// the heartbeat interval.
+func TestManualClockHeartbeat(t *testing.T) {
+	t.Parallel()
+	const heartbeat = 5 * time.Second
+	clock := NewClock(time.Now())
+	r := New(t, Options{Clock: clock, Durations: Durations{
+		HeartbeatInterval:   heartbeat,
+		RegistrationTimeout: 60 * time.Second,
+	}})
+	p := newProtoPeer(t, r, protoKey("a"))
+	p.register()
+	events := make(chan struct {
+		name, data string
+		err        error
+	}, 1)
+	go func() {
+		name, data, err := p.nextEventQuiet()
+		events <- struct {
+			name, data string
+			err        error
+		}{name, data, err}
+	}()
+	select {
+	case ev := <-events:
+		t.Fatalf("event %q arrived before the clock advanced", ev.name)
+	case <-time.After(200 * time.Millisecond):
+	}
+	clock.WaitArmedFor(t, heartbeat)
+	clock.Advance(heartbeat)
+	select {
+	case ev := <-events:
+		if ev.err != nil || ev.name != relayproto.EventHeartbeat {
+			t.Fatalf("event after the advance = %q (err %v), want heartbeat", ev.name, ev.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no heartbeat arrived after the clock advanced one interval")
+	}
+}
+
 // TestRefuseNextCarriesFields checks that a refusal carries its error object's
 // fields and acts on the next matching request only.
 func TestRefuseNextCarriesFields(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	p := newProtoPeer(t, r, protoKey("a"))
 	retry := int64(5000)
@@ -393,6 +448,7 @@ func TestRefuseNextCarriesFields(t *testing.T) {
 // TestWrongFormRegisteredAddress checks that a wrong-form value lands in a
 // registration-stream event field.
 func TestWrongFormRegisteredAddress(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	r.WrongFormNext(tplRegistrations, "registered.address", "not-an-address")
 	p := newProtoPeer(t, r, protoKey("a"))
@@ -409,6 +465,7 @@ func TestWrongFormRegisteredAddress(t *testing.T) {
 // TestWrongFormKeyInvalidCode checks that a wrong-form value lands in a
 // key_invalid event's code.
 func TestWrongFormKeyInvalidCode(t *testing.T) {
+	t.Parallel()
 	key := protoKey("a")
 	r := New(t, Options{Users: []User{{Name: "home", Keys: []Key{{ID: "aaaaaaaa", Secret: key}}}}})
 	r.WrongFormNext(tplRegistrations, "key_invalid.code", "not-a-code")
@@ -431,6 +488,7 @@ func TestWrongFormKeyInvalidCode(t *testing.T) {
 // TestWrongFormDialerTag checks that a wrong-form value lands in a dial event's
 // dialer_tag.
 func TestWrongFormDialerTag(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	r.WrongFormNext(tplRegistrations, "dial.dialer_tag", "not-a-tag")
 	target := newProtoPeer(t, r, protoKey("a"))
@@ -444,6 +502,7 @@ func TestWrongFormDialerTag(t *testing.T) {
 // TestOversizeLine checks that the stream can send a line over the client's
 // bound.
 func TestOversizeLine(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	r.OversizeLineNext(9 << 10)
 	p := newProtoPeer(t, r, protoKey("a"))
@@ -474,6 +533,7 @@ func TestOversizeLine(t *testing.T) {
 // TestSupersedeEvent checks that Supersede sends a superseded event on the
 // registration.
 func TestSupersedeEvent(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	p := newProtoPeer(t, r, protoKey("a"))
 	p.register()
@@ -488,6 +548,7 @@ func TestSupersedeEvent(t *testing.T) {
 // TestHoldNextDialAnswer checks that a dial answer is held until the release is
 // called.
 func TestHoldNextDialAnswer(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	target := newProtoPeer(t, r, protoKey("a"))
 	target.register()
@@ -523,6 +584,7 @@ func TestHoldNextDialAnswer(t *testing.T) {
 // TestDropNextDialEvent checks that a dial's answer is delivered but no dial
 // notification reaches the target.
 func TestDropNextDialEvent(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{Durations: Durations{AcceptTimeout: 2 * time.Second}})
 	target := newProtoPeer(t, r, protoKey("a"))
 	target.register()
@@ -537,7 +599,9 @@ func TestDropNextDialEvent(t *testing.T) {
 // TestSetDialAnswerAndEventEndpointsSeparately checks that the answer and the
 // dial notification carry the endpoints set for each.
 func TestSetDialAnswerAndEventEndpointsSeparately(t *testing.T) {
+	t.Parallel()
 	t.Run("answer", func(t *testing.T) {
+		t.Parallel()
 		r := New(t, Options{})
 		target := newProtoPeer(t, r, protoKey("a"))
 		target.register()
@@ -552,6 +616,7 @@ func TestSetDialAnswerAndEventEndpointsSeparately(t *testing.T) {
 		}
 	})
 	t.Run("event", func(t *testing.T) {
+		t.Parallel()
 		r := New(t, Options{})
 		target := newProtoPeer(t, r, protoKey("a"))
 		target.register()
@@ -595,6 +660,7 @@ func dialAndAccept(t *testing.T, dialer, target *protoPeer) (relayproto.DialResp
 
 // TestSetKeyStateStates checks each key state the relay can adopt.
 func TestSetKeyStateStates(t *testing.T) {
+	t.Parallel()
 	key := protoKey("a")
 	r := New(t, Options{Users: []User{{Name: "home", Keys: []Key{{ID: "aaaaaaaa", Secret: key}}}}})
 	p := newProtoPeer(t, r, key)
@@ -632,6 +698,7 @@ func meRefusalCode(t *testing.T, p *protoPeer) string {
 // TestKeyRevokedClosesSpliceWith4002 checks that revoking a key closes a
 // spliced data connection with 4002.
 func TestKeyRevokedClosesSpliceWith4002(t *testing.T) {
+	t.Parallel()
 	key := protoKey("a")
 	r := New(t, Options{Users: []User{{Name: "home", Keys: []Key{{ID: "aaaaaaaa", Secret: key}}}}})
 	target := newProtoPeer(t, r, key)
@@ -651,6 +718,7 @@ func TestKeyRevokedClosesSpliceWith4002(t *testing.T) {
 
 // TestSetUsersRemovesUser checks that SetUsers drops a removed relay user.
 func TestSetUsersRemovesUser(t *testing.T) {
+	t.Parallel()
 	key := protoKey("a")
 	r := New(t, Options{Users: []User{{Name: "home", Keys: []Key{{ID: "aaaaaaaa", Secret: key}}}}})
 	r.SetUsers(User{Name: "other", Keys: []Key{{ID: "bbbbbbbb", Secret: protoKey("b")}}})
@@ -666,6 +734,7 @@ func TestSetUsersRemovesUser(t *testing.T) {
 // TestRestartRefusesOldToken checks that a token from before a restart is
 // refused as token_invalid.
 func TestRestartRefusesOldToken(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	target := newProtoPeer(t, r, protoKey("a"))
 	target.register()
@@ -688,17 +757,26 @@ func TestRestartRefusesOldToken(t *testing.T) {
 // TestStallRegistrations checks that StallRegistrations stops the heartbeats of
 // the streams open at the call.
 func TestStallRegistrations(t *testing.T) {
-	r := New(t, Options{Durations: Durations{
+	t.Parallel()
+	clock := NewClock(time.Now())
+	r := New(t, Options{Clock: clock, Durations: Durations{
 		HeartbeatInterval:   5 * time.Second,
 		RegistrationTimeout: 60 * time.Second,
 	}})
 	p := newProtoPeer(t, r, protoKey("a"))
 	p.register()
-	if name, _, ok := p.eventWithin(7 * time.Second); !ok || name != relayproto.EventHeartbeat {
+	clock.WaitArmedFor(t, 5*time.Second)
+	clock.Advance(5 * time.Second)
+	if name, _, ok := p.eventWithin(2 * time.Second); !ok || name != relayproto.EventHeartbeat {
 		t.Fatalf("event before the stall = %q, want heartbeat", name)
 	}
+	// The engine re-arms the heartbeat after it writes one, so wait for the
+	// re-arm before the second advance: otherwise no timer is due and the test
+	// would pass even if the stall wrote a heartbeat.
+	clock.WaitArmedFor(t, 5*time.Second)
 	r.StallRegistrations()
-	if name, _, ok := p.eventWithin(6 * time.Second); ok {
+	clock.Advance(5 * time.Second)
+	if name, _, ok := p.eventWithin(500 * time.Millisecond); ok {
 		t.Fatalf("event %q arrived after the stall", name)
 	}
 }
@@ -706,6 +784,7 @@ func TestStallRegistrations(t *testing.T) {
 // TestManualModeContextEnds checks that a cancelled request ends the exchange in
 // manual mode.
 func TestManualModeContextEnds(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{Manual: true})
 	p := newProtoPeer(t, r, protoKey("a"))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -739,6 +818,7 @@ func TestManualModeContextEnds(t *testing.T) {
 // TestSetUsersUpdatesLimits checks that limits changed through SetUsers reach a
 // running engine: GET /v2/me reports the new value for the relay user.
 func TestSetUsersUpdatesLimits(t *testing.T) {
+	t.Parallel()
 	key := "prk_" + strings.Repeat("0", 52)
 	user := User{Name: "home", Keys: []Key{{ID: "aaaaaaaa", Secret: key}}, Limits: Limits{Registrations: 2}}
 	r := New(t, Options{Users: []User{user}})
@@ -770,6 +850,7 @@ func registrationsLimit(t *testing.T, c *http.Client, r *Relay, key string) int6
 // TestHoldNextDialAnswerActsOnce checks that only the next dial answer is held:
 // a second dial answers without any release.
 func TestHoldNextDialAnswerActsOnce(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	target := newProtoPeer(t, r, protoKey("a"))
 	target.register()
@@ -801,6 +882,7 @@ func TestHoldNextDialAnswerActsOnce(t *testing.T) {
 // TestDropNextDialEventActsOnce checks that only the next dial notification is
 // dropped: a dial to another target reaches it.
 func TestDropNextDialEventActsOnce(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	first := newProtoPeer(t, r, protoKey("a"))
 	first.register()
@@ -820,6 +902,7 @@ func TestDropNextDialEventActsOnce(t *testing.T) {
 // TestSetDialAnswerEndpointsActsOnce checks that only the next dial answer states
 // the set endpoints: a second answer carries the engine's own endpoints.
 func TestSetDialAnswerEndpointsActsOnce(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	target := newProtoPeer(t, r, protoKey("a"))
 	target.register()
@@ -840,6 +923,7 @@ func TestSetDialAnswerEndpointsActsOnce(t *testing.T) {
 // TestSetDialEventEndpointsActsOnce checks that only the next dial notification
 // states the set endpoints: a second notification carries the engine's own.
 func TestSetDialEventEndpointsActsOnce(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	target := newProtoPeer(t, r, protoKey("a"))
 	target.register()
@@ -860,6 +944,7 @@ func TestSetDialEventEndpointsActsOnce(t *testing.T) {
 // TestOversizeLineActsOnce checks that only the next registration stream sends an
 // oversize line: a later stream stays within the bound.
 func TestOversizeLineActsOnce(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	r.OversizeLineNext(9 << 10)
 	first := newProtoPeer(t, r, protoKey("a"))
@@ -877,6 +962,7 @@ func TestOversizeLineActsOnce(t *testing.T) {
 // TestStallNextRegistrationActsOnce checks that only the next registration is
 // stalled: the registration after it is answered with a registered event.
 func TestStallNextRegistrationActsOnce(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{Durations: Durations{
 		HeartbeatInterval:   5 * time.Second,
 		RegistrationTimeout: 60 * time.Second,
@@ -930,6 +1016,7 @@ func (p *protoPeer) acceptAsync(dialID string) <-chan acceptOutcome {
 // TestHoldNextAcceptAnswerActsOnce checks that only the next accept answer is
 // held: an accept made while the first is still held answers on its own.
 func TestHoldNextAcceptAnswerActsOnce(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	target := newProtoPeer(t, r, protoKey("a"))
 	target.register()
@@ -1013,6 +1100,7 @@ func (p *protoPeer) getAsync(path string) <-chan error {
 // the dials holds only the next matching request: one made while the first is
 // still held answers on its own.
 func TestHoldNextAnswerActsOnce(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	p := newProtoPeer(t, r, protoKey("a"))
 	release := r.HoldNextAnswer(relayproto.PathMe)
@@ -1046,6 +1134,7 @@ func TestHoldNextAnswerActsOnce(t *testing.T) {
 // TestInjectEventNeedsOneOpenStream checks that InjectEvent writes only when
 // exactly one stream is open, and reports false with none or with two.
 func TestInjectEventNeedsOneOpenStream(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{Durations: Durations{
 		HeartbeatInterval:   60 * time.Second,
 		RegistrationTimeout: 600 * time.Second,
@@ -1098,7 +1187,9 @@ func hasLineOver(p *protoPeer, n int, d time.Duration) bool {
 // stops only the streams open at the call: a stream opened later keeps its
 // heartbeats.
 func TestStallRegistrationsActsOnOpenStreamsOnly(t *testing.T) {
-	r := New(t, Options{Durations: Durations{
+	t.Parallel()
+	clock := NewClock(time.Now())
+	r := New(t, Options{Clock: clock, Durations: Durations{
 		HeartbeatInterval:   5 * time.Second,
 		RegistrationTimeout: 60 * time.Second,
 	}})
@@ -1107,7 +1198,8 @@ func TestStallRegistrationsActsOnOpenStreamsOnly(t *testing.T) {
 	r.StallRegistrations()
 	later := newProtoPeer(t, r, protoKey("c"))
 	later.register()
-	if name, _, ok := later.eventWithin(7 * time.Second); !ok || name != relayproto.EventHeartbeat {
+	clock.Advance(5 * time.Second)
+	if name, _, ok := later.eventWithin(2 * time.Second); !ok || name != relayproto.EventHeartbeat {
 		t.Fatalf("a later stream event = %q, want heartbeat", name)
 	}
 }
@@ -1116,7 +1208,9 @@ func TestStallRegistrationsActsOnOpenStreamsOnly(t *testing.T) {
 // stream for its rendezvous id: a second call reports no registration, and
 // another stream keeps its heartbeats.
 func TestSupersedeActsOnItsRegistrationOnly(t *testing.T) {
-	r := New(t, Options{Durations: Durations{
+	t.Parallel()
+	clock := NewClock(time.Now())
+	r := New(t, Options{Clock: clock, Durations: Durations{
 		HeartbeatInterval:   5 * time.Second,
 		RegistrationTimeout: 60 * time.Second,
 	}})
@@ -1127,14 +1221,20 @@ func TestSupersedeActsOnItsRegistrationOnly(t *testing.T) {
 	if !r.Supersede(first.rendezvous) {
 		t.Fatal("the first Supersede reported no registration")
 	}
-	deadline := time.Now().Add(8 * time.Second)
+	// The superseded stream is written and then refused, so the engine sees it
+	// end on its next write, which the clock's next heartbeat drives.
+	clock.Advance(5 * time.Second)
+	deadline := time.Now().Add(2 * time.Second)
 	for r.Registered(first.rendezvous) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
+	}
+	if r.Registered(first.rendezvous) {
+		t.Fatal("the superseded registration stayed live")
 	}
 	if r.Supersede(first.rendezvous) {
 		t.Fatal("the second Supersede reported a registration that was already ended")
 	}
-	if name, _, ok := other.eventWithin(7 * time.Second); !ok || name != relayproto.EventHeartbeat {
+	if name, _, ok := other.eventWithin(2 * time.Second); !ok || name != relayproto.EventHeartbeat {
 		t.Fatalf("the other stream event = %q, want heartbeat", name)
 	}
 }
@@ -1142,6 +1242,7 @@ func TestSupersedeActsOnItsRegistrationOnly(t *testing.T) {
 // TestSetKeyStateActsOnItsKeyOnly checks that SetKeyState changes only the named
 // key: another valid key of the same relay user still authenticates.
 func TestSetKeyStateActsOnItsKeyOnly(t *testing.T) {
+	t.Parallel()
 	keyA, keyB := protoKey("a"), protoKey("b")
 	r := New(t, Options{Users: []User{{Name: "home", Keys: []Key{
 		{ID: "aaaaaaaa", Secret: keyA},
@@ -1161,6 +1262,7 @@ func TestSetKeyStateActsOnItsKeyOnly(t *testing.T) {
 // TestSetUsersActsOnTheNewSet checks that SetUsers adopts exactly the new set: a
 // removed key is refused and a key of the new set is accepted.
 func TestSetUsersActsOnTheNewSet(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{Users: []User{{Name: "home", Keys: []Key{{ID: "aaaaaaaa", Secret: protoKey("a")}}}}})
 	r.SetUsers(User{Name: "other", Keys: []Key{{ID: "bbbbbbbb", Secret: protoKey("b")}}})
 	if code := meRefusalCode(t, newProtoPeer(t, r, protoKey("a"))); code != string(relayproto.CodeKeyUnknown) {
@@ -1174,6 +1276,7 @@ func TestSetUsersActsOnTheNewSet(t *testing.T) {
 // TestRestartServesNewConnections checks that Restart drops the old state but
 // serves a fresh registration and splice normally.
 func TestRestartServesNewConnections(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	target := newProtoPeer(t, r, protoKey("a"))
 	target.register()
@@ -1202,6 +1305,7 @@ func TestRestartServesNewConnections(t *testing.T) {
 // TestRequestScriptsActOnce checks that each request-answer script affects the
 // next matching request only: the request after the scripted one is normal.
 func TestRequestScriptsActOnce(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	p := newProtoPeer(t, r, protoKey("a"))
 	p.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -1624,6 +1728,7 @@ const dialHoldTimeout = 300 * time.Millisecond
 // TestSpliceCarriesBytesBothWays checks that the relay joins two data
 // connections and carries payload in both directions.
 func TestSpliceCarriesBytesBothWays(t *testing.T) {
+	t.Parallel()
 	r := New(t, Options{})
 	dialer := newProtoPeer(t, r, protoKey("d"))
 	target := newProtoPeer(t, r, protoKey("t"))
