@@ -1341,7 +1341,7 @@ func TestRunPeerConnect(t *testing.T) {
 			srv := fakelocal.Start(t, path, h)
 
 			var got bytes.Buffer
-			err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", &got)
+			err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", &got, false)
 			if err != nil {
 				t.Fatalf("RunPeerConnect: %v", err)
 			}
@@ -1424,7 +1424,7 @@ func TestRunPeerConnectLinkOutcome(t *testing.T) {
 			}))
 
 			var got bytes.Buffer
-			err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", &got)
+			err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", &got, false)
 			if tc.wantErr {
 				if !errors.Is(err, ErrLinkNotEstablished) {
 					t.Fatalf("RunPeerConnect error = %v, want ErrLinkNotEstablished", err)
@@ -1457,7 +1457,190 @@ func TestRunPeerConnectRelayFailed(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "key", &got)
+	err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "key", &got, false)
+	if err == nil || err.Error() != "relay_failed: "+message {
+		t.Fatalf("RunPeerConnect error = %v, want %q", err, "relay_failed: "+message)
+	}
+	if got.Len() != 0 {
+		t.Errorf("RunPeerConnect wrote %q, want nothing", got.String())
+	}
+}
+
+// TestRunPeerConnectJSON checks that with asJSON RunPeerConnect writes one
+// document whose members other than format and level are the connect_broker
+// result, for each link outcome, and returns ErrLinkNotEstablished after writing
+// it when the link failed or is not up yet.
+func TestRunPeerConnectJSON(t *testing.T) {
+	fingerprint := bytes.Repeat([]byte{0xcd}, 32)
+	level := localpb.ServiceLevel_SERVICE_LEVEL_USER
+	cases := []struct {
+		name        string
+		outcome     localpb.ConnectLinkOutcome
+		path        localpb.LinkPath
+		relay       string
+		detail      string
+		wantOutcome string // overrides the tool result for an unknown enum
+		wantPath    string
+		wantErr     bool
+	}{
+		{
+			name:    "established direct",
+			outcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+			path:    localpb.LinkPath_LINK_PATH_DIRECT,
+		},
+		{
+			name:    "established relayed",
+			outcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_ESTABLISHED,
+			path:    localpb.LinkPath_LINK_PATH_RELAYED,
+			relay:   "relay.example:443",
+		},
+		{
+			name:    "failed with a detail",
+			outcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_FAILED,
+			detail:  "both Brokers consider themselves the dialer for this pair; pair again to fix the roles",
+			wantErr: true,
+		},
+		{
+			name:    "not established without a detail",
+			outcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_NOT_ESTABLISHED,
+			wantErr: true,
+		},
+		{
+			name:    "earlier release reports no outcome",
+			outcome: localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_UNSPECIFIED,
+		},
+		{
+			name:        "unknown outcome and path are decimal strings",
+			outcome:     localpb.ConnectLinkOutcome(99),
+			path:        localpb.LinkPath(99),
+			wantOutcome: "99",
+			wantPath:    "99",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := fakelocal.SocketPath(t)
+			resp := &localpb.ConnectResponse{
+				Alias:        "hostB",
+				Fingerprint:  fingerprint,
+				ShownHost:    "hostb",
+				LinkOutcome:  tc.outcome,
+				LinkPath:     tc.path,
+				RelayAddress: tc.relay,
+				StatusDetail: tc.detail,
+			}
+			fakelocal.Start(t, path, withLevel(level, fakelocal.Handlers{
+				Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+					return resp, nil
+				},
+			}))
+
+			var got bytes.Buffer
+			err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", &got, true)
+			if tc.wantErr {
+				if !errors.Is(err, ErrLinkNotEstablished) {
+					t.Fatalf("RunPeerConnect error = %v, want ErrLinkNotEstablished", err)
+				}
+			} else if err != nil {
+				t.Fatalf("RunPeerConnect: %v", err)
+			}
+
+			if n := strings.Count(got.String(), "\n"); n != 1 {
+				t.Fatalf("the document has %d newlines, want one: %q", n, got.String())
+			}
+			body := strings.TrimSuffix(got.String(), "\n")
+			if !strings.HasPrefix(body, `{"format":1,`) {
+				t.Errorf("the document does not start with format 1: %s", body)
+			}
+			var doc map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(body), &doc); err != nil {
+				t.Fatalf("the document does not parse: %v\n%s", err, body)
+			}
+			if string(doc["format"]) != "1" {
+				t.Errorf("format = %s, want 1", doc["format"])
+			}
+			if string(doc["level"]) != `"user"` {
+				t.Errorf("level = %s, want user", doc["level"])
+			}
+			wantOut := mcpserver.ConnectBrokerOutOf(resp)
+			if tc.wantOutcome != "" {
+				wantOut.LinkOutcome = tc.wantOutcome
+			}
+			if tc.wantPath != "" {
+				wantOut.LinkPath = tc.wantPath
+			}
+			want, err := json.Marshal(wantOut)
+			if err != nil {
+				t.Fatalf("marshal the tool result: %v", err)
+			}
+			var wantMap map[string]json.RawMessage
+			if err := json.Unmarshal(want, &wantMap); err != nil {
+				t.Fatalf("unmarshal the tool result: %v", err)
+			}
+			for k, v := range wantMap {
+				if string(doc[k]) != string(v) {
+					t.Errorf("member %q = %s, want %s", k, doc[k], v)
+				}
+			}
+			if len(doc) != len(wantMap)+2 {
+				t.Errorf("the document has %d members, want %d", len(doc), len(wantMap)+2)
+			}
+			if tc.wantOutcome != "" && string(doc["link_outcome"]) != fmt.Sprintf("%q", tc.wantOutcome) {
+				t.Errorf("link_outcome = %s, want the decimal string %q", doc["link_outcome"], tc.wantOutcome)
+			}
+			if tc.wantPath != "" && string(doc["link_path"]) != fmt.Sprintf("%q", tc.wantPath) {
+				t.Errorf("link_path = %s, want the decimal string %q", doc["link_path"], tc.wantPath)
+			}
+			if strings.Contains(got.String(), "one-time-key") {
+				t.Errorf("the document carries the --key value: %q", got.String())
+			}
+			if tc.relay != "" && !strings.Contains(body, `"relay_address":"relay.example:443"`) {
+				t.Errorf("the relayed document does not keep the relay port: %s", body)
+			}
+		})
+	}
+}
+
+// TestRunPeerConnectJSONNoLevel checks that a Broker that reports no level gives
+// a document without a level member.
+func TestRunPeerConnectJSONNoLevel(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+			return &localpb.ConnectResponse{Alias: "hostB"}, nil
+		},
+	})
+
+	var got bytes.Buffer
+	if err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", &got, true); err != nil {
+		t.Fatalf("RunPeerConnect: %v", err)
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(strings.TrimSuffix(got.String(), "\n")), &doc); err != nil {
+		t.Fatalf("the document does not parse: %v", err)
+	}
+	if _, ok := doc["level"]; ok {
+		t.Errorf("the document carries a level: %q", got.String())
+	}
+}
+
+// TestRunPeerConnectJSONRelayFailed checks that a pairing failure writes nothing
+// to standard output with the unchanged error.
+func TestRunPeerConnectJSONRelayFailed(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	const message = "relay rejected the API key: relay relay1 (relay.example:17444)"
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+			return nil, fakelocal.ErrorStatus(codes.Unavailable, &localpb.ErrorDetail{
+				Code:        localpb.ErrorCode_ERROR_CODE_RELAY_FAILED,
+				Message:     message,
+				RelayReason: localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED,
+			})
+		},
+	})
+
+	var got bytes.Buffer
+	err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "key", &got, true)
 	if err == nil || err.Error() != "relay_failed: "+message {
 		t.Fatalf("RunPeerConnect error = %v, want %q", err, "relay_failed: "+message)
 	}
@@ -1698,7 +1881,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 				}}
 			},
 			run: func(ctx context.Context, sel Selector, w io.Writer) error {
-				return RunPeerConnect(ctx, sel, "hostb.example:17443", "one-time-key", w)
+				return RunPeerConnect(ctx, sel, "hostb.example:17443", "one-time-key", w, false)
 			},
 		},
 		{
@@ -1798,7 +1981,7 @@ func TestRunCommandsSelectorError(t *testing.T) {
 		{"RunPairingKeyCreate", func(w *bytes.Buffer) error { return RunPairingKeyCreate(t.Context(), sel, 0, w) }},
 		{"RunPeerList", func(w *bytes.Buffer) error { return RunPeerList(t.Context(), sel, w, false) }},
 		{"RunPeerConnect", func(w *bytes.Buffer) error {
-			return RunPeerConnect(t.Context(), sel, "a", "k", w)
+			return RunPeerConnect(t.Context(), sel, "a", "k", w, false)
 		}},
 		{"RunPeerDisconnect", func(w *bytes.Buffer) error { return RunPeerDisconnect(t.Context(), sel, "b", w) }},
 		{"PeerNames", func(*bytes.Buffer) error {
@@ -1863,7 +2046,7 @@ func TestRunAuditReturnsWriteError(t *testing.T) {
 func TestRunPeerConnectReturnsWriteError(t *testing.T) {
 	path := fakelocal.SocketPath(t)
 	fakelocal.Start(t, path, fakelocal.AdminHandlers())
-	err := RunPeerConnect(t.Context(), fixedSelector(path), "peer", "key", &failWriter{allow: 0})
+	err := RunPeerConnect(t.Context(), fixedSelector(path), "peer", "key", &failWriter{allow: 0}, false)
 	if !errors.Is(err, errWriter) {
 		t.Fatalf("RunPeerConnect error = %v, want %v", err, errWriter)
 	}

@@ -48,7 +48,8 @@ func (a *app) newBrokerConnectCommand() *cobra.Command {
 			if key == "" {
 				return usageErrorf("missing --key")
 			}
-			if err := a.deps.runPeerConnect(cmd.Context(), args[0], key, a.stdout); err != nil {
+			asJSON, _ := cmd.Flags().GetBool("json")
+			if err := a.deps.runPeerConnect(cmd.Context(), args[0], key, a.stdout, asJSON); err != nil {
 				// The result lines already state the link's state, so a link
 				// that is not up fails without repeating them.
 				if errors.Is(err, termcmd.ErrLinkNotEstablished) {
@@ -60,6 +61,7 @@ func (a *app) newBrokerConnectCommand() *cobra.Command {
 		},
 	}
 	cmd.Flags().String("key", "", "one-time pairing key printed by the other Broker")
+	cmd.Flags().Bool("json", false, "print the result as one JSON document")
 	return cmd
 }
 

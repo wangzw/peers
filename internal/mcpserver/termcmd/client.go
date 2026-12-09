@@ -268,13 +268,13 @@ func writeBrokerListJSON(w io.Writer, brokers []*localpb.BrokerInfo) error {
 }
 
 // RunPeerConnect connects to the selected Broker and pairs with the Broker at
-// address. The result lines go to w. The call is not bounded by UnaryTimeout:
-// the Broker's pairing handshake has its own ten-second timeout, and its wait
-// for the link is bounded too, so a deadline of the same length would cancel
-// the call before the Broker could report either. It returns
-// ErrLinkNotEstablished after writing the lines when the reply says the link
-// failed or is not up yet.
-func RunPeerConnect(ctx context.Context, sel Selector, address, key string, w io.Writer) error {
+// address. The result lines, or with asJSON the JSON document, go to w. The call
+// is not bounded by UnaryTimeout: the Broker's pairing handshake has its own
+// ten-second timeout, and its wait for the link is bounded too, so a deadline of
+// the same length would cancel the call before the Broker could report either.
+// It returns ErrLinkNotEstablished after writing the result when the reply says
+// the link failed or is not up yet.
+func RunPeerConnect(ctx context.Context, sel Selector, address, key string, w io.Writer, asJSON bool) error {
 	client, level, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
@@ -288,7 +288,15 @@ func RunPeerConnect(ctx context.Context, sel Selector, address, key string, w io
 	if err != nil {
 		return errors.New(Describe(err))
 	}
-	if err := WritePairingResult(w, level, resp); err != nil {
+	if asJSON {
+		out := mcpserver.ConnectBrokerOutOf(resp)
+		out.LinkOutcome = connectLinkOutcomeJSON(resp.GetLinkOutcome())
+		out.LinkPath = linkPathJSON(resp.GetLinkPath())
+		doc := brokerConnectJSON{Format: 1, Level: levelName(level), ConnectBrokerOut: out}
+		if err := WriteJSON(w, doc); err != nil {
+			return err
+		}
+	} else if err := WritePairingResult(w, level, resp); err != nil {
 		return err
 	}
 	switch resp.GetLinkOutcome() {
@@ -297,6 +305,38 @@ func RunPeerConnect(ctx context.Context, sel Selector, address, key string, w io
 		return ErrLinkNotEstablished
 	}
 	return nil
+}
+
+// brokerConnectJSON is the `peers broker connect --json` document: the
+// connect_broker result with this Broker's level in front of it.
+type brokerConnectJSON struct {
+	Format int    `json:"format"`
+	Level  string `json:"level,omitempty"`
+	mcpserver.ConnectBrokerOut
+}
+
+// connectLinkOutcomeJSON is the document's link_outcome: the name of a known
+// value, the decimal number of an unknown one, and empty for a value the Broker
+// did not report.
+func connectLinkOutcomeJSON(v localpb.ConnectLinkOutcome) string {
+	if v == localpb.ConnectLinkOutcome_CONNECT_LINK_OUTCOME_UNSPECIFIED {
+		return ""
+	}
+	if name := localpb.ConnectLinkOutcomeName(v); name != "" {
+		return name
+	}
+	return fmt.Sprint(int32(v))
+}
+
+// linkPathJSON is the document's link_path, written the same way.
+func linkPathJSON(v localpb.LinkPath) string {
+	if v == localpb.LinkPath_LINK_PATH_UNSPECIFIED {
+		return ""
+	}
+	if name := localpb.LinkPathName(v); name != "" {
+		return name
+	}
+	return fmt.Sprint(int32(v))
 }
 
 // RunPeerDisconnect connects to the selected Broker, removes one paired Broker

@@ -97,12 +97,33 @@ Pairs this Broker with another Broker, waits for the link to the new peer and pr
 
 - `address` is written `host:port`, a relay address `relay://<host:port>/<rendezvous id>`, or either inside `hostname(...)`. It may come before or after the options.
 - `--key <key>` is a one-time pairing key created on the other Broker, or its pre-provisioned static key. The value is required, and only the double-dash form is accepted.
+- `--json` prints the pairing result as one JSON document instead of the lines (below).
+
+With `--json` the command writes `level`, `alias`, `fingerprint`, `shown_host`, `link_outcome`, `link_path`, `relay_address` and `status_detail`, named and present as `connect_broker` gives them, with `level` left out when the Broker reports none. For example, an established link through a relay:
+
+```json
+{"format":1,"level":"user","alias":"hostb","fingerprint":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","link_outcome":"established","link_path":"relayed","relay_address":"relay.example:443"}
+```
+
+The document gives `format` and, when known, `level` (`user` or `system`); the other members are:
+
+| Member | Type | Present | Meaning |
+|---|---|---|---|
+| `alias` | string | always | the peer Broker's alias |
+| `fingerprint` | string | always | the peer Broker's fingerprint, 64 lowercase hex digits |
+| `shown_host` | string | when the address carried a hostname | the host shown to the user |
+| `link_outcome` | string | unless a Broker of an earlier release reports none | `established`, `failed` or `not_established` |
+| `link_path` | string | established link | `direct` or `relayed` |
+| `relay_address` | string | relayed link | the relay's `host:port`, with its port |
+| `status_detail` | string | when present | the reason the link is not established |
+
+The `--key` value appears in neither standard output nor standard error.
 
 When this Broker holds a broker card for a host name or globally routable IP address and the Broker there presents a fingerprint that matches none of the cards held for it, the pairing fails with `pairing_rejected`.
 
 A pairing through a relay that fails at the relay fails with `relay_failed`, printed as `peers broker connect: relay_failed: <reason>`, where `<reason>` begins with one of `relay unreachable`, `relay certificate could not be verified`, `relay rejected the API key`, `no API key for the relay named in the address`, `target not registered at the relay`, `the endpoint reached through relay <host:port> is not the Broker the address names`, `relay refused: this relay user exceeded a limit`, `relay is full` or `relay cannot join the connection at this time`. When this Broker has stopped using the relay, the pairing fails without contacting it, and the line names the relay, says whether the relay rejected the API key, and why, or the Broker's registration was superseded by another registration under the same identity, and says that changing that relay's entry, with `peers config relay change <name>` or in the configuration file, or restarting the Broker resumes it.
 
-Requires write permission on the Broker's configuration file. The command exits with code 0 when the link is established or when a Broker of an earlier release reports no link state, and with code 1, writing nothing to standard error, when the link failed or is not established yet; the pairing has completed in each of these cases. Interrupting the command while it waits does not undo a pairing that has completed; `peers broker list` shows whether the peer was added. A usage error exits with code 2; any other failure exits with code 1.
+Requires write permission on the Broker's configuration file. The command exits with code 0 when the link is established or when a Broker of an earlier release reports no link state, and with code 1, writing nothing to standard error, when the link failed or is not established yet; the pairing has completed in each of these cases. In that exit-1 state the `--json` document is written in full, and a pairing failure writes nothing to standard output. Interrupting the command while it waits does not undo a pairing that has completed; `peers broker list` shows whether the peer was added. A usage error exits with code 2; any other failure exits with code 1.
 
 ## peers broker disconnect
 

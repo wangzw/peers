@@ -97,12 +97,33 @@ peers broker connect <address> [flags]
 
 - `address` 写成 `host:port`、中继地址 `relay://<host:port>/<rendezvous id>`，或把其中任一写法放进 `hostname(...)`。它可以写在选项之前或之后。
 - `--key <key>` 是对方 Broker 上生成的一次性配对密钥，或对方配置的预置静态密钥。必须给出，且只接受双横线写法。
+- `--json` 把配对结果作为一份 JSON 文档输出，而不是这两行（见下）。
+
+带 `--json` 时，命令输出 `level`、`alias`、`fingerprint`、`shown_host`、`link_outcome`、`link_path`、`relay_address` 与 `status_detail`，名称与出现与否都和 `connect_broker` 一致，Broker 不报告级别时省略 `level`。例如经中继建立的链路：
+
+```json
+{"format":1,"level":"user","alias":"hostb","fingerprint":"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd","link_outcome":"established","link_path":"relayed","relay_address":"relay.example:443"}
+```
+
+文档给出 `format`，以及已知时的 `level`（`user` 或 `system`）；其余成员为：
+
+| 成员 | 类型 | 何时出现 | 含义 |
+|---|---|---|---|
+| `alias` | 字符串 | 总是 | 对端 Broker 的别名 |
+| `fingerprint` | 字符串 | 总是 | 对端 Broker 的指纹，64 个小写十六进制数字 |
+| `shown_host` | 字符串 | 地址带主机名时 | 展示给用户的主机 |
+| `link_outcome` | 字符串 | 较早版本的 Broker 不报告它时除外 | `established`、`failed` 或 `not_established` |
+| `link_path` | 字符串 | 链路已建立 | `direct` 或 `relayed` |
+| `relay_address` | 字符串 | 经中继的链路 | 中继的 `host:port`，带端口 |
+| `status_detail` | 字符串 | 有时 | 链路未建立的原因 |
+
+`--key` 的取值不出现在标准输出与标准错误里。
 
 本 Broker 持有的名片里，有写着某个主机名或全局可路由 IP 地址的，而在那里应答的 Broker 出示的指纹与为这个地址持有的任一张名片都对不上时，配对以 `pairing_rejected` 失败。
 
 经中继的配对在中继处失败时，以 `relay_failed` 失败，打印为 `peers broker connect: relay_failed: <reason>`，其中 `<reason>` 以其中一种原因为开头：`relay unreachable`、`relay certificate could not be verified`、`relay rejected the API key`、`no API key for the relay named in the address`、`target not registered at the relay`、`the endpoint reached through relay <host:port> is not the Broker the address names`、`relay refused: this relay user exceeded a limit`、`relay is full` 或 `relay cannot join the connection at this time`。本 Broker 已停用该中继时，这次配对不会连接它；该行会点出该中继，说明是它拒绝了 API 密钥及原因，还是本 Broker 的登记被同一身份下的另一次登记取代，并说明改动该中继的条目（用 `peers config relay change <name>`，或改配置文件）或重启 Broker 即可恢复使用。
 
-需要 Broker 配置文件的写权限。链路已建立时，或较早版本的 Broker 不报告链路状态时，命令以退出码 0 结束；链路失败或尚未建立时以退出码 1 结束，标准错误不输出任何内容；这些情况配对都已完成。命令等待期间中断不会撤销已经完成的配对；`peers broker list` 显示对端是否已加入。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+需要 Broker 配置文件的写权限。链路已建立时，或较早版本的 Broker 不报告链路状态时，命令以退出码 0 结束；链路失败或尚未建立时以退出码 1 结束，标准错误不输出任何内容；这些情况配对都已完成。这一退出码 1 状态下 `--json` 文档完整写出，配对失败时标准输出不写任何内容。命令等待期间中断不会撤销已经完成的配对；`peers broker list` 显示对端是否已加入。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers broker disconnect
 

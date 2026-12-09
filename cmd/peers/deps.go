@@ -109,7 +109,7 @@ type deps struct {
 	readTerminalLine    func(io.Reader) (string, error)
 	runPairingKeyCreate func(ctx context.Context, lifetime time.Duration, stdout io.Writer) error
 	runPeerList         func(ctx context.Context, stdout io.Writer, asJSON bool) error
-	runPeerConnect      func(ctx context.Context, address, key string, stdout io.Writer) error
+	runPeerConnect      func(ctx context.Context, address, key string, stdout io.Writer, asJSON bool) error
 	runPeerDisconnect   func(ctx context.Context, broker string, stdout io.Writer) error
 	peerNames           func(ctx context.Context) ([]string, error)
 

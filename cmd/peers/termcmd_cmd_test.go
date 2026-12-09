@@ -231,6 +231,7 @@ type peerConnectCall struct {
 	address string
 	key     string
 	out     io.Writer
+	json    bool
 }
 
 type termcmdStub struct {
@@ -319,9 +320,9 @@ func (s *termcmdStub) deps() deps {
 			s.peerListJSON = append(s.peerListJSON, asJSON)
 			return s.peerListErr
 		},
-		runPeerConnect: func(_ context.Context, address, key string, stdout io.Writer) error {
+		runPeerConnect: func(_ context.Context, address, key string, stdout io.Writer, asJSON bool) error {
 			s.peerConnectCalls = append(s.peerConnectCalls, peerConnectCall{
-				address: address, key: key, out: stdout,
+				address: address, key: key, out: stdout, json: asJSON,
 			})
 			return s.peerConnectErr
 		},

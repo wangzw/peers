@@ -188,19 +188,66 @@ func TestPeerConnectCallsRunner(t *testing.T) {
 }
 
 // TestPeerConnectLinkNotEstablishedExitsOne checks that a link that failed or is
-// not up yet exits 1 without repeating the written lines on standard error.
+// not up yet exits 1 without repeating the written result on standard error,
+// with and without --json.
 func TestPeerConnectLinkNotEstablishedExitsOne(t *testing.T) {
-	stub := &termcmdStub{peerConnectErr: termcmd.ErrLinkNotEstablished}
-	a, stdout, stderr := newTermcmdApp(stub)
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"without --json", []string{"broker", "connect", "peer.example:17443", "--key", "secret"}},
+		{"with --json", []string{"broker", "connect", "peer.example:17443", "--key", "secret", "--json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &termcmdStub{peerConnectErr: termcmd.ErrLinkNotEstablished}
+			a, stdout, stderr := newTermcmdApp(stub)
 
-	if got := a.run(context.Background(), []string{"broker", "connect", "peer.example:17443", "--key", "secret"}); got != exitFailure {
-		t.Fatalf("run(broker connect) = %d, want %d", got, exitFailure)
+			if got := a.run(context.Background(), tc.args); got != exitFailure {
+				t.Fatalf("run(%q) = %d, want %d", tc.args, got, exitFailure)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q, want empty", stderr.String())
+			}
+		})
 	}
-	if stdout.Len() != 0 {
-		t.Fatalf("stdout = %q, want empty", stdout.String())
+}
+
+// TestPeerConnectJSONFlag checks that broker connect registers --json with its
+// help text and passes it to the runner as true and false.
+func TestPeerConnectJSONFlag(t *testing.T) {
+	stub := &termcmdStub{}
+	a, _, _ := newTermcmdApp(stub)
+
+	cmd := findCommand(t, a, "broker", "connect")
+	flag := cmd.Flags().Lookup("json")
+	if flag == nil {
+		t.Fatal("broker connect has no --json flag")
 	}
-	if stderr.Len() != 0 {
-		t.Fatalf("stderr = %q, want empty", stderr.String())
+	if flag.Usage != "print the result as one JSON document" {
+		t.Errorf("--json usage = %q, want the shared help text", flag.Usage)
+	}
+
+	for _, tc := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"broker", "connect", "peer.example:17443", "--key", "secret"}, false},
+		{[]string{"broker", "connect", "peer.example:17443", "--key", "secret", "--json"}, true},
+	} {
+		stub := &termcmdStub{}
+		a, _, stderr := newTermcmdApp(stub)
+		if got := a.run(context.Background(), tc.args); got != exitOK {
+			t.Fatalf("run(%q) = %d, want %d (stderr %q)", tc.args, got, exitOK, stderr.String())
+		}
+		if len(stub.peerConnectCalls) != 1 {
+			t.Fatalf("runPeerConnect called %d times, want 1", len(stub.peerConnectCalls))
+		}
+		if stub.peerConnectCalls[0].json != tc.want {
+			t.Errorf("run(%q) reached the runner with asJSON %v, want %v", tc.args, stub.peerConnectCalls[0].json, tc.want)
+		}
 	}
 }
 

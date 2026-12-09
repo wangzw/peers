@@ -289,7 +289,7 @@ func TestRealDepsCallTheirTermcmdFunction(t *testing.T) {
 		{
 			name: "runPeerConnect", method: "Connect", wantHead: "Paired the Broker with hostB (",
 			run: func(w io.Writer) error {
-				return d.runPeerConnect(ctx, "hostb.example:17443", "one-time-key", w)
+				return d.runPeerConnect(ctx, "hostb.example:17443", "one-time-key", w, false)
 			},
 		},
 		{
