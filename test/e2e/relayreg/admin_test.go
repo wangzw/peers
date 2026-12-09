@@ -13,7 +13,7 @@ import (
 )
 
 // TestREQRelay017_AdministratorCreatesUserAndKey checks that a relay
-// administrator can create a user and issue a key through peers relay, and that
+// administrator can create a user and issue a key through peers-relay, and that
 // a Broker configured with the key registers.
 func TestREQRelay017_AdministratorCreatesUserAndKey(t *testing.T) {
 	rc := startRelayCluster(t, relayClusterSpec{Brokers: 2, Relays: 1})
@@ -43,7 +43,7 @@ func TestREQRelay040_IssuedKeyIsShownAndRegisters(t *testing.T) {
 	rn.AddUser(t, "bob")
 	res := rn.Command(t, "key", "issue", "bob")
 	if res.ExitCode != 0 {
-		t.Fatalf("peers relay key issue bob: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay key issue bob: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	var key string
 	for _, line := range strings.Split(res.Stdout, "\n") {
@@ -69,7 +69,7 @@ func TestREQRelay040_KeyWrittenToFile(t *testing.T) {
 
 	res := rn.Command(t, "key", "issue", "alice", "--key-file", keyFile)
 	if res.ExitCode != 0 {
-		t.Fatalf("peers relay key issue --key-file: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay key issue --key-file: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if strings.Contains(res.Stdout, "prk_") || strings.Contains(res.Stderr, "prk_") {
 		t.Fatalf("the command's output holds the key value:\n%s%s", res.Stdout, res.Stderr)
@@ -95,7 +95,7 @@ func TestREQRelay040_KeyWrittenToFile(t *testing.T) {
 	before := string(rc.c.Node(rn.Node()).ReadFile(t, keyFile))
 	again := rn.Command(t, "key", "issue", "alice", "--key-file", keyFile)
 	if again.ExitCode == 0 {
-		t.Fatalf("peers relay key issue --key-file over an existing file succeeded")
+		t.Fatalf("peers-relay key issue --key-file over an existing file succeeded")
 	}
 	if !strings.Contains(again.Stderr, "the file exists; no key was issued") {
 		t.Errorf("the failure does not name the existing file: %s", again.Stderr)
@@ -112,7 +112,7 @@ func TestREQRelay105_UserAddIssuesKey(t *testing.T) {
 	rn := rc.relay(t, "relay1")
 	res := rn.Command(t, "user", "add", "alice", "--issue-key", "--key-note", "laptop")
 	if res.ExitCode != 0 {
-		t.Fatalf("peers relay user add --issue-key: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-relay user add --issue-key: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if !strings.Contains(res.Stdout, "Created relay user alice") || !strings.Contains(res.Stdout, "has adopted the key") {
 		t.Errorf("the output lacks the created user or the adoption line:\n%s", res.Stdout)
@@ -129,7 +129,7 @@ func TestREQRelay105_UserAddIssuesKey(t *testing.T) {
 	keyFile := home + "/bob.key"
 	fileRes := rn.Command(t, "user", "add", "bob", "--issue-key", "--key-file", keyFile)
 	if fileRes.ExitCode != 0 {
-		t.Fatalf("peers relay user add --issue-key --key-file: exit code %d: %s%s", fileRes.ExitCode, fileRes.Stdout, fileRes.Stderr)
+		t.Fatalf("peers-relay user add --issue-key --key-file: exit code %d: %s%s", fileRes.ExitCode, fileRes.Stdout, fileRes.Stderr)
 	}
 	if strings.Contains(fileRes.Stdout, "prk_") {
 		t.Errorf("the output holds the key value:\n%s", fileRes.Stdout)
@@ -201,7 +201,7 @@ func TestREQRelay041_TwoKeysForOneUser(t *testing.T) {
 
 	list := rn.Command(t, "key", "list", "alice")
 	if list.ExitCode != 0 {
-		t.Fatalf("peers relay key list alice: exit code %d: %s%s", list.ExitCode, list.Stdout, list.Stderr)
+		t.Fatalf("peers-relay key list alice: exit code %d: %s%s", list.ExitCode, list.Stdout, list.Stderr)
 	}
 	if !strings.Contains(list.Stdout, firstID) || !strings.Contains(list.Stdout, secondID) {
 		t.Fatalf("the listing does not show both key ids %s and %s:\n%s", firstID, secondID, list.Stdout)

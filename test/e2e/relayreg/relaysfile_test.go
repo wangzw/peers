@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -34,13 +35,13 @@ func TestREQBrokerConfig154_RelaysFile(t *testing.T) {
 	waitRelayState(t, hostA, "home", "registered", "")
 
 	t.Run("REQ-broker-config-154: entries live in relays.yaml", func(t *testing.T) {
-		res := hostA.Exec(t, []string{"peers", "config", "relay", "list"}, nil)
+		res := hostA.Exec(t, []string{"peers", "relay", "list"}, nil)
 		if res.ExitCode != 0 {
-			t.Fatalf("config relay list: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("relay list: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		for _, want := range []string{"home", addr, "registered", "set"} {
 			if !strings.Contains(res.Stdout, want) {
-				t.Errorf("config relay list does not show %q:\n%s", want, res.Stdout)
+				t.Errorf("relay list does not show %q:\n%s", want, res.Stdout)
 			}
 		}
 		op := rc.peer(t, "hostA", "cfg154op")
@@ -91,18 +92,18 @@ func TestREQBrokerConfig154_RelaysFile(t *testing.T) {
 		before := hostA.ReadConfig(t)
 
 		addr := net.JoinHostPort(rc.c.Addr("relay1", "net"), "17444")
-		res := pipeRelayKey(t, hostA, key, "config", "relay", "add", "home", "--address", addr, "--key-file", "-")
+		res := pipeRelayKey(t, hostA, key, "relay", "add", "home", "--address", addr, "--key-file", "-")
 		if res.ExitCode != 0 {
-			t.Fatalf("config relay add: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("relay add: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 		}
 		if !strings.Contains(res.Stdout, fmt.Sprintf("to the user-level Broker's relay entries file %s.", relaysPath)) {
-			t.Errorf("config relay add printed %q, want the relays file path", res.Stdout)
+			t.Errorf("relay add printed %q, want the relays file path", res.Stdout)
 		}
 		if after := hostA.ReadConfig(t); !bytes.Equal(before, after) {
-			t.Errorf("config relay add rewrote the configuration file:\nbefore:\n%s\nafter:\n%s", before, after)
+			t.Errorf("relay add rewrote the configuration file:\nbefore:\n%s\nafter:\n%s", before, after)
 		}
 		if got := string(hostA.ReadRelays(t)); !strings.Contains(got, "home:") {
-			t.Errorf("config relay add did not write relays.yaml:\n%s", got)
+			t.Errorf("relay add did not write relays.yaml:\n%s", got)
 		}
 		stat := hostA.Exec(t, []string{"stat", "-c", "%a", relaysPath}, nil)
 		if strings.TrimSpace(stat.Stdout) != "640" {
@@ -141,21 +142,21 @@ func TestREQBrokerConfig155_SectionIgnored(t *testing.T) {
 	}
 	warnsBefore := strings.Count(string(hostA.BrokerLog(t)), "ignoring the relays section")
 
-	res := hostA.Exec(t, []string{"peers", "service", "status"}, nil)
+	res := hostA.ExecProgram(t, []string{"peers", "status"}, progname.Broker, nil)
 	if res.ExitCode != 0 {
-		t.Fatalf("peers service status: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("peers-broker status: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	want := "ignored: the relays section of " + configPath + "; relay entries are read only from " + relaysPath + "; move the entries there and remove the section from " + configPath
 	if !strings.Contains(res.Stdout, want) {
 		t.Errorf("service status does not state %q:\n%s", want, res.Stdout)
 	}
 
-	res = hostA.Exec(t, []string{"peers", "config", "relay", "list"}, nil)
+	res = hostA.Exec(t, []string{"peers", "relay", "list"}, nil)
 	if res.ExitCode != 0 {
-		t.Fatalf("config relay list: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+		t.Fatalf("relay list: exit %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	if strings.Contains(res.Stdout, "legacy") {
-		t.Errorf("config relay list shows the configuration file's section entry:\n%s", res.Stdout)
+		t.Errorf("relay list shows the configuration file's section entry:\n%s", res.Stdout)
 	}
 	op := rc.peer(t, "hostA", "cfg155op")
 	if _, ok := configEntry(t, op.sess, "relays.legacy.address"); ok {
@@ -193,9 +194,9 @@ func TestREQBrokerConfig155_SectionIgnored(t *testing.T) {
 		t.Errorf("get_config relays.legacy.address = %q (present %v) after the move, want %q", got, ok, legacyAddr)
 	}
 	harness.Eventually(t, harness.EventTimeout, "the ignored-section warning to stop", func() (bool, string) {
-		res := hostA.Exec(t, []string{"peers", "service", "status"}, nil)
+		res := hostA.ExecProgram(t, []string{"peers", "status"}, progname.Broker, nil)
 		if res.ExitCode != 0 {
-			return false, fmt.Sprintf("peers service status: exit %d", res.ExitCode)
+			return false, fmt.Sprintf("peers-broker status: exit %d", res.ExitCode)
 		}
 		return !strings.Contains(res.Stdout, "ignored: the relays section of"), "the warning is still shown"
 	})

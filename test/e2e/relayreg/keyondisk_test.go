@@ -75,10 +75,10 @@ func TestREQRelay044_KeyNeverListed(t *testing.T) {
 	} {
 		res := rn.Command(t, args...)
 		if res.ExitCode != 0 {
-			t.Fatalf("peers relay %v: exit code %d: %s%s", args, res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers-relay %v: exit code %d: %s%s", args, res.ExitCode, res.Stdout, res.Stderr)
 		}
 		if strings.Contains(res.Stdout, key) || strings.Contains(res.Stderr, key) {
-			t.Fatalf("the output of peers relay %v holds the key value:\n%s", args, res.Stdout)
+			t.Fatalf("the output of peers-relay %v holds the key value:\n%s", args, res.Stdout)
 		}
 	}
 
@@ -133,7 +133,7 @@ func TestREQRelay044_KeyNeverListed(t *testing.T) {
 
 	revoke := rn.Command(t, "key", "revoke", rc.keyID(t, "relay1", "alice"))
 	if revoke.ExitCode != 0 {
-		t.Fatalf("peers relay key revoke: exit code %d: %s%s", revoke.ExitCode, revoke.Stdout, revoke.Stderr)
+		t.Fatalf("peers-relay key revoke: exit code %d: %s%s", revoke.ExitCode, revoke.Stdout, revoke.Stderr)
 	}
 	if strings.Contains(revoke.Stdout, key) || strings.Contains(revoke.Stderr, key) {
 		t.Fatalf("the revoke output holds the key value:\n%s", revoke.Stdout)
@@ -144,7 +144,7 @@ func TestREQRelay044_KeyNeverListed(t *testing.T) {
 	} {
 		res := rn.Command(t, args...)
 		if res.ExitCode != 0 {
-			t.Fatalf("peers relay %v: exit code %d: %s%s", args, res.ExitCode, res.Stdout, res.Stderr)
+			t.Fatalf("peers-relay %v: exit code %d: %s%s", args, res.ExitCode, res.Stdout, res.Stderr)
 		}
 		if strings.Contains(res.Stdout, key) {
 			t.Fatalf("the listing of a revoked key holds the key value:\n%s", res.Stdout)
@@ -155,7 +155,7 @@ func TestREQRelay044_KeyNeverListed(t *testing.T) {
 	keyFile := rc.c.Node(rn.Node()).AccountHome() + "/neverlisted.key"
 	fileRes := rn.Command(t, "key", "issue", "bob", "--key-file", keyFile)
 	if fileRes.ExitCode != 0 {
-		t.Fatalf("peers relay key issue --key-file: exit code %d: %s%s", fileRes.ExitCode, fileRes.Stdout, fileRes.Stderr)
+		t.Fatalf("peers-relay key issue --key-file: exit code %d: %s%s", fileRes.ExitCode, fileRes.Stdout, fileRes.Stderr)
 	}
 	fileKey := strings.TrimSpace(string(rc.c.Node(rn.Node()).ReadFile(t, keyFile)))
 	if fileKey == "" {
