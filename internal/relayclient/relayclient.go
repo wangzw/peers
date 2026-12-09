@@ -26,6 +26,9 @@ type Status struct {
 	Name string
 	// Address is the entry's canonical host:port.
 	Address string
+	// Proxy is the host:port of the HTTP proxy the relay is reached through;
+	// empty when the connection is direct or the proxy variable is unusable.
+	Proxy string
 	// State is the relay's registration state.
 	State State
 	// Detail is the text of the latest failure or stop shown with the state.
@@ -409,6 +412,13 @@ type Options struct {
 	// attempt as it starts, on its own goroutine, so the hook never stalls the
 	// record's loop and no probe or registration-off wait is reported.
 	OnAttemptWait func(when time.Time)
+	// LookupEnv reads the proxy variables; nil means os.LookupEnv. New reads
+	// them once, so a change needs a process restart.
+	LookupEnv func(string) (string, bool)
+	// route selects how a relay address is reached; nil means the proxy
+	// variables LookupEnv reads. Tests set it to force a route the
+	// environment's loopback rules would otherwise bypass.
+	route func(address string) proxyRoute
 }
 
 // Clock is the time source of every wait and time limit of the client, except

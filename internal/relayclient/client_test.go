@@ -467,6 +467,7 @@ func clientWithRoots(t *testing.T, entry config.RelayEntry, identity *relaytest.
 		OnAccepted: onAccepted,
 		RootCAs:    roots,
 		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		LookupEnv:  emptyEnv,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

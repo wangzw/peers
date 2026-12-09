@@ -47,15 +47,19 @@ type httpClients struct {
 // stream client holds one connection for the life of the registration stream;
 // the request client pools at most two idle connections for 30 seconds. Every
 // connection runs its TLS handshake within dialTimeout.
-func newHTTPClients(entry config.RelayEntry, roots *x509.CertPool, version string, dialTimeout time.Duration, source EntrySource) *httpClients {
+func newHTTPClients(entry config.RelayEntry, route proxyRoute, roots *x509.CertPool, version string, dialTimeout time.Duration, source EntrySource) *httpClients {
 	tlsConfig := relayTLSConfig(entry, roots, source)
 	newClient := func(purpose netdial.Purpose, pooled bool) *http.Client {
 		transport := &http.Transport{
-			// No proxy from the environment: a connection to a relay is made
-			// directly, through netdial, so HTTPS_PROXY has no effect.
+			// The tunnel to the relay, direct or through the environment's
+			// proxy, comes from DialContext; net/http's own proxy handling
+			// stays off so the test dial proxy and its fault injection keep
+			// working.
 			Proxy: nil,
 			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-				return netdial.DialContext(netdial.WithPurpose(ctx, purpose), network, address)
+				return dialRelay(ctx, route, address, dialTimeout, roots, version, func(ctx context.Context, hop string) (net.Conn, error) {
+					return netdial.DialContext(netdial.WithPurpose(ctx, purpose), "tcp", hop)
+				})
 			},
 			TLSClientConfig:        tlsConfig.Clone(),
 			ForceAttemptHTTP2:      false,
@@ -186,12 +190,19 @@ func requestError(entry config.RelayEntry, err error) *Error {
 
 // transportError maps a dial, handshake or request failure to an *Error: a
 // certificate the check refused becomes CertificateUnverified with its fixed
+// sentence, a failed proxy step becomes Unreachable with the proxy's fixed
 // sentence, and anything else Unreachable carrying the cause.
 func transportError(entry config.RelayEntry, err error) *Error {
-	var sentence *certificateSentenceError
-	if errors.As(err, &sentence) {
+	var certificate *certificateSentenceError
+	if errors.As(err, &certificate) {
 		e := &Error{Reason: CertificateUnverified, Name: entry.Name, Relay: entry.Address, Cause: err}
-		e.sentence = sentence.sentence
+		e.sentence = certificate.sentence
+		return e
+	}
+	var proxy *proxySentenceError
+	if errors.As(err, &proxy) {
+		e := &Error{Reason: Unreachable, Name: entry.Name, Relay: entry.Address, Cause: err}
+		e.sentence = proxy.sentence
 		return e
 	}
 	return &Error{Reason: Unreachable, Name: entry.Name, Relay: entry.Address, Cause: err}

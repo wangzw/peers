@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +30,9 @@ type Client struct {
 	onRegistered  func(relay string)
 	onAttemptWait func(when time.Time)
 	version       string
+	// route returns how a relay address is reached, directly or through the
+	// proxy the environment named at New; it never changes after New.
+	route func(address string) proxyRoute
 	// source is where the entries came from; every *Error the client returns
 	// records it, so its texts give the remedy that fits.
 	source EntrySource
@@ -91,6 +95,18 @@ func New(opts Options) (*Client, error) {
 			binary.LittleEndian.Uint64(seed[8:]),
 		))
 	}
+	lookupEnv := opts.LookupEnv
+	if lookupEnv == nil {
+		lookupEnv = os.LookupEnv
+	}
+	env := readProxyEnv(lookupEnv)
+	if env.unusable != "" {
+		logger.Error("the environment names an unusable relay proxy", "variable", env.variable, "detail", env.unusable)
+	}
+	route := opts.route
+	if route == nil {
+		route = env.routeFor
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{
 		settings:      opts.Settings,
@@ -102,6 +118,7 @@ func New(opts Options) (*Client, error) {
 		onRegistered:  opts.OnRegistered,
 		onAttemptWait: opts.OnAttemptWait,
 		version:       opts.Version,
+		route:         route,
 		source:        opts.EntrySource,
 		ctx:           ctx,
 		cancel:        cancel,
