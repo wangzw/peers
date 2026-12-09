@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -26,11 +27,12 @@ const relayOutcomeBound = 60 * time.Second
 
 // relayTarget is the Broker and relays file a relay entry command acts on.
 type relayTarget struct {
-	status  termcmd.RelayStatus
-	running bool
-	level   string
-	mode    config.Mode
-	files   config.RelayFiles
+	status      termcmd.RelayStatus
+	running     bool
+	level       string
+	mode        config.Mode
+	files       config.RelayFiles
+	noBrokerErr error
 }
 
 // relaysPath returns the path every output line names.
@@ -140,7 +142,15 @@ func (a *app) relayTarget(ctx context.Context, requireLevel bool) (relayTarget, 
 	if !errors.Is(err, localclient.ErrNoBroker) {
 		return relayTarget{}, err
 	}
-	return a.relayTargetAt(termcmd.RelayStatus{}, false)
+	noBrokerErr := err
+	target, targetErr := a.relayTargetAt(termcmd.RelayStatus{}, false)
+	if targetErr != nil {
+		return relayTarget{}, targetErr
+	}
+	// list fails as peers broker list does when it cannot read relays.yaml and
+	// no Broker runs; the other commands report the missing file on their own.
+	target.noBrokerErr = noBrokerErr
+	return target, nil
 }
 
 func (a *app) relayTargetAt(status termcmd.RelayStatus, running bool) (relayTarget, error) {
@@ -284,21 +294,33 @@ type relayListDocument struct {
 	Entries []relayListEntryJSON `json:"entries"`
 }
 
-// relayListEntryJSON is one entry of a relay list document. APIKeySet is always
-// true because every entry the document reads carries a key, and the key itself
-// is never read into the document.
+// relayListEntryJSON is one entry of a relay list document. Register,
+// TrustSelfSigned and APIKeySet come from the file and are left out when the
+// account may not read it; APIKeySet is always true because every entry the
+// document reads carries a key, and the key itself is never read into the
+// document. State, User, Connections, ConnectionLimit and Detail are the live
+// members of the relay of the same name and address, named as the relays of the
+// status document name them; User, Connections and ConnectionLimit are left out
+// until the relay has answered.
 type relayListEntryJSON struct {
 	Name            string   `json:"name"`
 	Address         string   `json:"address"`
-	Register        bool     `json:"register"`
-	TrustSelfSigned bool     `json:"trust_self_signed"`
-	APIKeySet       bool     `json:"api_key_set"`
+	Register        *bool    `json:"register,omitempty"`
+	TrustSelfSigned *bool    `json:"trust_self_signed,omitempty"`
+	APIKeySet       *bool    `json:"api_key_set,omitempty"`
+	State           string   `json:"state"`
+	User            *string  `json:"user,omitempty"`
+	Connections     *int64   `json:"connections,omitempty"`
+	ConnectionLimit *int64   `json:"connection_limit,omitempty"`
+	Detail          string   `json:"detail"`
 	ObsoleteFields  []string `json:"obsolete_fields,omitempty"`
 }
 
 // relayListDocumentOf builds the document from the file's entries in file
 // order. Address is the canonical host:port the file holds, not the display
-// form the table writes.
+// form the table writes. The live members come from the running Broker's relay
+// of the same name and address and are empty when no Broker runs or none
+// matches.
 func relayListDocumentOf(target relayTarget, entries *config.RelayEntries, list []config.RelayEntry) relayListDocument {
 	doc := relayListDocument{
 		Format:  relayListFormatVersion,
@@ -307,14 +329,53 @@ func relayListDocumentOf(target relayTarget, entries *config.RelayEntries, list 
 		Entries: make([]relayListEntryJSON, 0, len(list)),
 	}
 	for _, entry := range list {
-		doc.Entries = append(doc.Entries, relayListEntryJSON{
+		register, trust, keySet := entry.Register, entry.TrustSelfSigned, true
+		out := relayListEntryJSON{
 			Name:            entry.Name,
 			Address:         entry.Address,
-			Register:        entry.Register,
-			TrustSelfSigned: entry.TrustSelfSigned,
-			APIKeySet:       true,
+			Register:        &register,
+			TrustSelfSigned: &trust,
+			APIKeySet:       &keySet,
 			ObsoleteFields:  entries.ObsoleteFields(entry.Name),
-		})
+		}
+		if target.running {
+			if status := relayStatusNamed(target.status.Relays, entry.Name, entry.Address); status != nil {
+				out.State = status.State
+				out.Detail = status.Detail
+				if status.Answered {
+					user := status.User
+					connections, limit := status.Connections, status.ConnectionLimit
+					out.User = &user
+					out.Connections = &connections
+					out.ConnectionLimit = &limit
+				}
+			}
+		}
+		doc.Entries = append(doc.Entries, out)
+	}
+	return doc
+}
+
+// relayLiveDocumentOf builds the document from the running Broker's relays when
+// the account may not read relays.yaml: the live members only, with the file
+// members left out.
+func relayLiveDocumentOf(target relayTarget) relayListDocument {
+	doc := relayListDocument{
+		Format:  relayListFormatVersion,
+		Level:   target.level,
+		File:    target.relaysPath(),
+		Entries: make([]relayListEntryJSON, 0, len(target.status.Relays)),
+	}
+	for _, relay := range target.status.Relays {
+		out := relayListEntryJSON{Name: relay.Name, Address: relay.Address, State: relay.State, Detail: relay.Detail}
+		if relay.Answered {
+			user := relay.User
+			connections, limit := relay.Connections, relay.ConnectionLimit
+			out.User = &user
+			out.Connections = &connections
+			out.ConnectionLimit = &limit
+		}
+		doc.Entries = append(doc.Entries, out)
 	}
 	return doc
 }
@@ -326,27 +387,58 @@ func (a *app) runConfigRelayList(ctx context.Context, asJSON bool) error {
 	}
 	entries, err := a.deps.relayRead(target.files)
 	if err != nil {
-		return err
+		if !errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+		// The account may use the Broker but may not read relays.yaml: the live
+		// columns still come from the running Broker.
+		if !target.running {
+			if target.noBrokerErr != nil {
+				return target.noBrokerErr
+			}
+			return err
+		}
+		return a.writeRelayLiveList(target, asJSON)
 	}
 	list := entries.Entries()
 	if asJSON {
 		return termcmd.WriteJSON(a.stdout, relayListDocumentOf(target, entries, list))
 	}
 	if len(list) == 0 {
-		_, err := fmt.Fprintf(a.stdout, "No relay entry in %s.\n", target.relaysPath())
-		return err
-	}
-	if err := writeRelayEntryTable(a.stdout, list, target); err != nil {
-		return err
-	}
-	for _, entry := range list {
-		for _, key := range entries.ObsoleteFields(entry.Name) {
-			if _, err := fmt.Fprintf(a.stdout, "ignored: %s is no longer used; remove it with peers config relay change %s\n", key, entry.Name); err != nil {
-				return err
+		if _, err := fmt.Fprintf(a.stdout, "No relay entry in %s.\n", target.relaysPath()); err != nil {
+			return err
+		}
+	} else {
+		if err := writeRelayEntryTable(a.stdout, list, target); err != nil {
+			return err
+		}
+		for _, entry := range list {
+			for _, key := range entries.ObsoleteFields(entry.Name) {
+				if _, err := fmt.Fprintf(a.stdout, "ignored: %s is no longer used; remove it with peers config relay change %s\n", key, entry.Name); err != nil {
+					return err
+				}
 			}
 		}
 	}
+	if !target.running {
+		_, err := fmt.Fprintln(a.stdout, "No Broker is running; the relay entries are shown with no state.")
+		return err
+	}
 	return nil
+}
+
+// writeRelayLiveList prints the running Broker's relays when the account may
+// not read relays.yaml: the live columns only, then one line naming the file and
+// the missing permission.
+func (a *app) writeRelayLiveList(target relayTarget, asJSON bool) error {
+	if asJSON {
+		return termcmd.WriteJSON(a.stdout, relayLiveDocumentOf(target))
+	}
+	if err := writeRelayLiveTable(a.stdout, target.status.Relays); err != nil {
+		return err
+	}
+	_, err := fmt.Fprintf(a.stdout, "Cannot read %s: permission denied; showing the running Broker's relays only.\n", target.relaysPath())
+	return err
 }
 
 func relayEntryNamed(entries *config.RelayEntries, name string) *config.RelayEntry {
@@ -603,19 +695,26 @@ func relayStatusNamed(relays []termcmd.RelayEntryStatus, name, address string) *
 	return nil
 }
 
+// writeRelayEntryTable writes the list's table. STATE, USER, CONNECTIONS and
+// DETAIL come from the running Broker's relay of the same name and address and
+// are "-" when it runs no matching relay or none at all; the USER and
+// CONNECTIONS cells are the ones the Relays table of peers-broker status
+// prints.
 func writeRelayEntryTable(w io.Writer, entries []config.RelayEntry, target relayTarget) error {
 	tw := tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
-	header := []string{"NAME", "ADDRESS", "REGISTER", "TRUST-SELF-SIGNED", "API-KEY", "STATE", "DETAIL"}
+	header := []string{"NAME", "ADDRESS", "REGISTER", "TRUST-SELF-SIGNED", "API-KEY", "STATE", "USER", "CONNECTIONS", "DETAIL"}
 	if _, err := fmt.Fprintf(tw, "  %s\n", strings.Join(header, "\t")); err != nil {
 		return err
 	}
 	for _, entry := range entries {
-		state, detail := "-", "-"
+		state, user, connections, detail := "-", "-", "-", "-"
 		if target.running {
 			if status := relayStatusNamed(target.status.Relays, entry.Name, entry.Address); status != nil {
 				if status.State != "" {
 					state = status.State
 				}
+				user = termcmd.RelayUserCell(status.User)
+				connections = termcmd.RelayConnectionsCell(status.Answered, status.Connections, status.ConnectionLimit)
 				if status.Detail != "" {
 					detail = status.Detail
 				}
@@ -628,6 +727,40 @@ func writeRelayEntryTable(w io.Writer, entries []config.RelayEntry, target relay
 			strconv.FormatBool(entry.TrustSelfSigned),
 			"set",
 			state,
+			user,
+			connections,
+			detail,
+		}
+		if _, err := fmt.Fprintf(tw, "  %s\n", strings.Join(row, "\t")); err != nil {
+			return err
+		}
+	}
+	return tw.Flush()
+}
+
+// writeRelayLiveTable writes the list's table when the account may not read
+// relays.yaml: the live columns only, in the order the Broker returns its
+// relays.
+func writeRelayLiveTable(w io.Writer, relays []termcmd.RelayEntryStatus) error {
+	tw := tabwriter.NewWriter(w, 0, 8, 2, ' ', 0)
+	header := []string{"NAME", "ADDRESS", "STATE", "USER", "CONNECTIONS", "DETAIL"}
+	if _, err := fmt.Fprintf(tw, "  %s\n", strings.Join(header, "\t")); err != nil {
+		return err
+	}
+	for _, relay := range relays {
+		state, detail := "-", "-"
+		if relay.State != "" {
+			state = relay.State
+		}
+		if relay.Detail != "" {
+			detail = relay.Detail
+		}
+		row := []string{
+			relay.Name,
+			relayaddr.Display(relay.Address),
+			state,
+			termcmd.RelayUserCell(relay.User),
+			termcmd.RelayConnectionsCell(relay.Answered, relay.Connections, relay.ConnectionLimit),
 			detail,
 		}
 		if _, err := fmt.Fprintf(tw, "  %s\n", strings.Join(row, "\t")); err != nil {
