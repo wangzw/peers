@@ -97,7 +97,7 @@ Relay service, <level> level
   started:      <RFC 3339 UTC>
 
 Warnings:
-  relay.address is not set in <relay configuration file>, so the relay serves nothing: set it to the host:port Brokers use to reach this relay, update the Brokers that use this relay to this release, then run [sudo ]peers service install --relay
+  relay.address is not set in <relay configuration file>, so the relay serves nothing: set it to the host:port Brokers use to reach this relay, update the Brokers that use this relay to this release, then run [sudo ]peers-relay install
   no longer used and ignored: relay.tls_cert_file, relay.tls_key_file; remove them from <relay configuration file>
 ```
 
@@ -105,7 +105,7 @@ Warnings:
 
 已安装的中继服务定义启动的是另一个二进制时，命令在任何下载之前拒绝执行，错误为 `the <level>-level relay service starts <path>, not <binary>; run <path> update`。
 
-中继服务在输出中有一行：运行中时为 `Restarted the <level>-level relay service; it runs peers <latest>.`；已停止时为 `The <level>-level relay service is not running and was not started; it runs peers <latest> when next started.`。已经是最新版本、而正在运行的中继服务报告的版本更旧时，命令还会输出 `The <level>-level relay service runs peers <old>; restart it with [sudo ]peers service restart --relay.`
+中继服务在输出中有一行：运行中时为 `Restarted the <level>-level relay service; it runs peers <latest>.`；已停止时为 `The <level>-level relay service is not running and was not started; it runs peers <latest> when next started.`。已经是最新版本、而正在运行的中继服务报告的版本更旧时，命令还会输出 `The <level>-level relay service runs peers <old>; restart it with [sudo ]peers-relay restart.`
 
 ### 没有 Broker 服务时
 

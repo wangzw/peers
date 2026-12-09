@@ -79,7 +79,7 @@ The relay service does not start until its configuration sets `relay.address`. W
 
 ```
 The relay service was not started: /home/alice/.peers/relay.yaml does not set relay.address.
-Set relay.address there to the host:port Brokers use to reach this relay, then run peers service start --relay.
+Set relay.address there to the host:port Brokers use to reach this relay, then run peers-relay start.
 ```
 
 Set `relay.address` in the configuration file and start the service. Start, stop, restart and remove the relay service with `peers service start --relay`, `peers service stop --relay`, `peers service restart --relay` and `peers service remove --relay`:
@@ -88,7 +88,7 @@ Set `relay.address` in the configuration file and start the service. Start, stop
 peers service start --relay
 ```
 
-Add `sudo` for the system-level relay service. `peers service remove --relay` stops the relay and removes only its definition; the configuration and users files and the data directory stay. A foreground run of the system-level relay as root is refused and prints `a system-level relay runs as account peers-relay; start the service with sudo peers service start --relay, or run it in the foreground with sudo -u peers-relay peers service run --relay`.
+Add `sudo` for the system-level relay service. `peers service remove --relay` stops the relay and removes only its definition; the configuration and users files and the data directory stay. A foreground run of the system-level relay as root is refused and prints `a system-level relay runs as account peers-relay; start the service with sudo peers-relay start, or run it in the foreground with sudo -u peers-relay peers-relay run`.
 
 Run `peers service status --relay` to see the relay service of your level. The command reads the service manager and the relay's status record and never contacts a Broker:
 

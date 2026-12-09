@@ -28,10 +28,10 @@ peers service install --relay
 
 ```text
 The relay service was not started: /home/alice/.peers/relay.yaml does not set relay.address.
-Set relay.address there to the host:port Brokers use to reach this relay, then run peers service start --relay.
+Set relay.address there to the host:port Brokers use to reach this relay, then run peers-relay start.
 ```
 
-系统级安装时第二行末尾是 `then run sudo peers service start --relay.`。
+系统级安装时第二行末尾是 `then run sudo peers-relay start.`。
 
 ## 设置中继地址
 
@@ -44,7 +44,7 @@ peers service start --relay
 没有设置 `relay.address` 就启动的中继会继续运行，但不提供任何服务。它输出一条 `warn` 级别的 `relay: warning` 记录，其中 `message` 字段是：
 
 ```text
-relay.address is not set in /home/alice/.peers/relay.yaml, so the relay serves nothing: set it to the host:port Brokers use to reach this relay, update the Brokers that use this relay to this release, then run peers service install --relay
+relay.address is not set in /home/alice/.peers/relay.yaml, so the relay serves nothing: set it to the host:port Brokers use to reach this relay, update the Brokers that use this relay to this release, then run peers-relay install
 ```
 
 状态记录里的 `warnings` 也有同一条警告。设置 `relay.address` 之后会被拒绝的其他键也会写进这条消息：写出该键，跨两个键的规则写出两个键，都写在命令之前。用户级下，文件权限不是 `0600` 时也会写出该文件。系统级下，属主为 root、权限为 `0600` 的文件（安装接管的状态），以及属主为 root、属组为中继组、权限为 `0640` 的文件，都不写组或权限项。其他状态才写出文件的属主、属组和权限以及应改成的状态：中继组已存在时是完整规则要求的属主 root、中继组和权限 `0640`；中继组尚不存在时是属主 root、权限 `0600`，安装随后会接管该文件，把它交给中继组、权限设为 `0640`。正是这个不设置地址也能运行的状态，让从旧版本升级上来的中继在配置改正之前不会停掉。
