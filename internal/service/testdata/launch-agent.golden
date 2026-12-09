@@ -23,5 +23,10 @@
 	<string>/Users/alice/Library/Logs/peers/broker.log</string>
 	<key>StandardErrorPath</key>
 	<string>/Users/alice/Library/Logs/peers/broker.log</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PEERS_RUN_LOG</key>
+		<string>/Users/alice/Library/Logs/peers/broker.log</string>
+	</dict>
 </dict>
 </plist>

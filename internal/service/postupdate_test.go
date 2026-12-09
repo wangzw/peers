@@ -80,10 +80,13 @@ func TestRewriteDefinitions(t *testing.T) {
 			}
 			old := "stale definition\n"
 			if tc.darwin {
+				// The installed definition predates PEERS_RUN_LOG: it carries
+				// only the entry the rewrite has to keep.
 				const env = "\t<key>EnvironmentVariables</key>\n\t<dict>\n" +
 					"\t\t<key>HTTPS_PROXY</key>\n\t\t<string>http://proxy.example:8080</string>\n" +
 					"\t</dict>\n"
-				old = strings.Replace(rendered, "</dict>\n</plist>", env+"</dict>\n</plist>", 1)
+				old = removePlistEnvironment(rendered)
+				old = strings.Replace(old, "</dict>\n</plist>", env+"</dict>\n</plist>", 1)
 			}
 			fsPath := writeRootedFile(t, opts, tc.path, old, 0o640)
 
@@ -109,6 +112,11 @@ func TestRewriteDefinitions(t *testing.T) {
 			}
 			if got := mustReadFile(t, fsPath); got != want {
 				t.Errorf("definition = %q, want %q", got, want)
+			}
+			if tc.darwin {
+				if n := strings.Count(want, "<key>EnvironmentVariables</key>"); n != 1 {
+					t.Errorf("the rewritten plist has %d EnvironmentVariables keys, want 1:\n%s", n, want)
+				}
 			}
 			assertMode(t, fsPath, 0o640)
 			if !tc.darwin {
@@ -330,8 +338,9 @@ func TestRewriteDefinitionsRewritesOnlyTheRelayDefinition(t *testing.T) {
 	}
 }
 
-// plistWithEnvironment inserts an EnvironmentVariables dictionary before the
-// closing dictionary of a rendered plist.
+// plistWithEnvironment is a plist an older version installed: it carries the
+// entries and no PEERS_RUN_LOG, which the render's EnvironmentVariables block
+// would add.
 func plistWithEnvironment(rendered string, entries []plistEnvironmentEntry) string {
 	var block strings.Builder
 	block.WriteString("\t<key>EnvironmentVariables</key>\n\t<dict>\n")
@@ -339,7 +348,8 @@ func plistWithEnvironment(rendered string, entries []plistEnvironmentEntry) stri
 		fmt.Fprintf(&block, "\t\t<key>%s</key>\n\t\t<string>%s</string>\n", entry.Name, entry.Value)
 	}
 	block.WriteString("\t</dict>\n")
-	return strings.Replace(rendered, "</dict>\n</plist>", block.String()+"</dict>\n</plist>", 1)
+	content := removePlistEnvironment(rendered)
+	return strings.Replace(content, "</dict>\n</plist>", block.String()+"</dict>\n</plist>", 1)
 }
 
 // TestSaveDefinitionsAndRestoreCoversBothKinds checks that saving and restoring
@@ -813,22 +823,16 @@ func TestWithPlistEnvironmentMergesGeneratedAndKeptEntries(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render the plist: %v", err)
 	}
-	const generated = "\t<key>EnvironmentVariables</key>\n\t<dict>\n" +
-		"\t\t<key>BOTH</key>\n\t\t<string>new</string>\n" +
-		"\t\t<key>GENERATED</key>\n\t\t<string>only-new</string>\n" +
-		"\t</dict>\n"
-	content := strings.Replace(rendered, "</dict>\n</plist>", generated+"</dict>\n</plist>", 1)
 
-	got := withPlistEnvironment(content, []plistEnvironmentEntry{
-		{Name: "BOTH", Value: "old"},
+	got := withPlistEnvironment(rendered, []plistEnvironmentEntry{
+		{Name: "PEERS_RUN_LOG", Value: "/elsewhere/broker.log"},
 		{Name: "KEPT", Value: "only-old"},
 	})
 	if n := strings.Count(got, "<key>EnvironmentVariables</key>"); n != 1 {
 		t.Fatalf("the merged plist has %d EnvironmentVariables keys, want 1:\n%s", n, got)
 	}
 	for _, want := range []string{
-		"<key>BOTH</key>\n\t\t<string>new</string>",
-		"<key>GENERATED</key>\n\t\t<string>only-new</string>",
+		"<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers/broker.log</string>",
 		"<key>KEPT</key>\n\t\t<string>only-old</string>",
 		"<key>ProgramArguments</key>",
 	} {
@@ -836,8 +840,35 @@ func TestWithPlistEnvironmentMergesGeneratedAndKeptEntries(t *testing.T) {
 			t.Errorf("the merged plist lost %q:\n%s", want, got)
 		}
 	}
-	if strings.Contains(got, "<string>old</string>") {
+	if strings.Contains(got, "/elsewhere/broker.log") {
 		t.Errorf("a generated entry did not win over the kept entry of the same name:\n%s", got)
+	}
+}
+
+// TestRewriteDefinitionsFreshPlistIsUnchanged checks that rewriting a plist this
+// binary rendered, with no kept entries, leaves it byte for byte the same, so a
+// repeated update writes nothing new.
+func TestRewriteDefinitionsFreshPlistIsUnchanged(t *testing.T) {
+	opts := baseOptions(t)
+	opts.GOOS = "darwin"
+	opts.Home = "/Users/alice"
+	opts.UID = 501
+	opts.EUID = 501
+	var cmds []string
+	opts.Run = recordCommands(&cmds)
+
+	rendered, err := LaunchAgentPlist(opts.Exe, "/Users/alice/Library/Logs/peers/broker.log")
+	if err != nil {
+		t.Fatalf("render the definition: %v", err)
+	}
+	path := "Users/alice/Library/LaunchAgents/io.github.wangzw.peers.plist"
+	fsPath := writeRootedFile(t, opts, path, rendered, 0o644)
+
+	if err := RewriteDefinitions(opts); err != nil {
+		t.Fatalf("RewriteDefinitions: %v", err)
+	}
+	if got := mustReadFile(t, fsPath); got != rendered {
+		t.Errorf("definition = %q, want the untouched render %q", got, rendered)
 	}
 }
 
