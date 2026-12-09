@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 )
 
@@ -93,6 +94,67 @@ func tempSuffix() string {
 		return hex.EncodeToString(b[:])
 	}
 	return fmt.Sprintf("%d", time.Now().UnixNano())
+}
+
+// peersTempPattern matches the temporary file atomicWrite creates next to
+// peers.json: the dotted base name, then tempSuffix's 16 lower-case hex digits
+// or, when the random source fails, the 18- or 19-digit decimal of
+// time.Now().UnixNano().
+var peersTempPattern = regexp.MustCompile(
+	`^` + regexp.QuoteMeta("."+peersFileName+".tmp-") + `(?:[0-9a-f]{16}|[0-9]{18,19})$`)
+
+// RemoveStaleTemps removes the temporary files an interrupted atomic write left
+// in dir: the peers.json temporaries and the identity key and certificate
+// temporaries writeIdentityTempFile creates. It removes only regular files
+// whose whole name matches one of the writers' patterns, never recursing, and
+// returns the first removal error other than not-exist after trying every
+// match. A missing dir reports no error.
+func RemoveStaleTemps(dir string) error {
+	return removeStaleTemps(dir, peersTempPattern, identityKeyTempPattern, identityCertTempPattern)
+}
+
+func removeStaleTemps(dir string, patterns ...*regexp.Regexp) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var first error
+	for _, e := range entries {
+		if !matchesAny(patterns, e.Name()) {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) && first == nil {
+				first = err
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if first == nil {
+				first = err
+			}
+		}
+	}
+	return first
+}
+
+func matchesAny(patterns []*regexp.Regexp, name string) bool {
+	for _, pattern := range patterns {
+		if pattern.MatchString(name) {
+			return true
+		}
+	}
+	return false
 }
 
 func readFileOrNotExist(ops fileOps, path string) (data []byte, missing bool, err error) {

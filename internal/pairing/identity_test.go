@@ -906,3 +906,32 @@ func TestGenerateIdentityInMemory(t *testing.T) {
 		t.Fatal("two in-memory identities share a fingerprint")
 	}
 }
+
+// TestIdentityTempFileNamesMatchSweep checks that the temporary files the real
+// identity writer produces carry the names RemoveStaleTemps sweeps.
+func TestIdentityTempFileNamesMatchSweep(t *testing.T) {
+	dir := t.TempDir()
+	keyTmp, err := writeIdentityTempFile(dir, filepath.Join(dir, identityKeyFileName), []byte("key"))
+	if err != nil {
+		t.Fatalf("writeIdentityTempFile for the key: %v", err)
+	}
+	certTmp, err := writeIdentityTempFile(dir, filepath.Join(dir, identityCertFileName), []byte("cert"))
+	if err != nil {
+		t.Fatalf("writeIdentityTempFile for the certificate: %v", err)
+	}
+	if !identityKeyTempPattern.MatchString(filepath.Base(keyTmp)) {
+		t.Fatalf("the key temporary %q does not match %q", filepath.Base(keyTmp), identityKeyTempPattern)
+	}
+	if !identityCertTempPattern.MatchString(filepath.Base(certTmp)) {
+		t.Fatalf("the certificate temporary %q does not match %q", filepath.Base(certTmp), identityCertTempPattern)
+	}
+
+	if err := RemoveStaleTemps(dir); err != nil {
+		t.Fatalf("RemoveStaleTemps = %v, want nil", err)
+	}
+	for _, path := range []string{keyTmp, certTmp} {
+		if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s after the sweep = %v, want it removed", path, err)
+		}
+	}
+}

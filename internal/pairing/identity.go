@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"regexp"
 	"syscall"
 	"time"
 )
@@ -28,6 +29,13 @@ const (
 	identityCertPEMType = "CERTIFICATE"
 
 	identityFileMode os.FileMode = 0o600
+)
+
+// The temporary files writeIdentityTempFile creates for the key and the
+// certificate; os.CreateTemp appends decimal digits to the pattern.
+var (
+	identityKeyTempPattern  = regexp.MustCompile(`^` + regexp.QuoteMeta("."+identityKeyFileName+"-") + `[0-9]+$`)
+	identityCertTempPattern = regexp.MustCompile(`^` + regexp.QuoteMeta("."+identityCertFileName+"-") + `[0-9]+$`)
 )
 
 // ed25519SubjectPublicKeyInfoPrefix is the DER SubjectPublicKeyInfo header x509

@@ -135,3 +135,131 @@ func TestNewMemoryPeerTableKeepsEntriesWithoutFile(t *testing.T) {
 		t.Fatal("the entry survived remove")
 	}
 }
+
+// keepTempOps fails the rename and keeps the temporary file, so a test can
+// inspect the name the real writer produced.
+type keepTempOps struct {
+	fileOps
+}
+
+func (keepTempOps) Rename(_, _ string) error { return errors.New("injected rename failure") }
+
+func (keepTempOps) Remove(string) error { return nil }
+
+// TestRemoveStaleTemps checks that the sweep removes the temporaries of
+// peers.json and the identity files that the writers leave behind and nothing
+// else in dir.
+func TestRemoveStaleTemps(t *testing.T) {
+	dir := t.TempDir()
+	if err := atomicWrite(keepTempOps{fileOps: realFileOps{}}, filepath.Join(dir, peersFileName), []byte("x"), 0o600); err == nil {
+		t.Fatalf("atomicWrite with a failing rename = nil, want an error")
+	}
+	planted, err := filepath.Glob(filepath.Join(dir, "."+peersFileName+".tmp-*"))
+	if err != nil || len(planted) != 1 {
+		t.Fatalf("the writer's temporary = %v, %v, want exactly one", planted, err)
+	}
+
+	keep := []string{
+		peersFileName,
+		identityKeyFileName,
+		identityCertFileName,
+		"name-owners.json",
+		"directory.json",
+		"config.yaml",
+		"x." + peersFileName + ".tmp-0123456789abcdef",
+		"." + peersFileName + ".tmp-",
+		"." + peersFileName + ".tmp-0123",
+		"." + peersFileName + ".tmp-0123456789ABCDEF",
+		"." + peersFileName + ".tmp-0123456789abcde",
+		"." + peersFileName + ".tmp-0123456789abcdefx",
+		"." + identityKeyFileName + "-",
+		"." + identityKeyFileName + "-abc",
+		"." + identityCertFileName + "-x",
+		".peers-config-1",
+		".peers-install-1",
+		".session-abc.json",
+		".name-owners.json.tmp-1",
+		"directory.json.tmp-0123456789abcdef",
+	}
+	for _, name := range keep {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("keep"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	plantedIdentity := []string{
+		"." + identityKeyFileName + "-12345",
+		"." + identityCertFileName + "-67890",
+	}
+	for _, name := range plantedIdentity {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("temp"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	// The writer's fallback suffix is time.Now().UnixNano(), an 18- or 19-digit
+	// decimal; a 19-digit one must match the same pattern.
+	plantedDecimal := filepath.Join(dir, "."+peersFileName+".tmp-1234567890123456789")
+	if err := os.WriteFile(plantedDecimal, []byte("temp"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", plantedDecimal, err)
+	}
+	dirAsTemp := filepath.Join(dir, "."+peersFileName+".tmp-fedcba9876543210")
+	if err := os.Mkdir(dirAsTemp, 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", dirAsTemp, err)
+	}
+	linkAsTemp := filepath.Join(dir, "."+peersFileName+".tmp-1111111111111111")
+	if err := os.Symlink(dirAsTemp, linkAsTemp); err != nil {
+		t.Fatalf("symlink %s: %v", linkAsTemp, err)
+	}
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", sub, err)
+	}
+	subTemp := filepath.Join(sub, "."+peersFileName+".tmp-2222222222222222")
+	if err := os.WriteFile(subTemp, []byte("keep"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", subTemp, err)
+	}
+
+	if err := RemoveStaleTemps(dir); err != nil {
+		t.Fatalf("RemoveStaleTemps = %v, want nil", err)
+	}
+	for _, name := range append(append(append([]string(nil), planted...), plantedIdentity...), plantedDecimal) {
+		if _, err := os.Stat(name); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("%s after the sweep = %v, want it removed", name, err)
+		}
+	}
+	for _, name := range keep {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("%s after the sweep = %v, want it untouched", name, err)
+		}
+	}
+	for _, path := range []string{dirAsTemp, linkAsTemp, subTemp} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("%s after the sweep = %v, want it untouched", path, err)
+		}
+	}
+
+	if err := RemoveStaleTemps(filepath.Join(dir, "missing")); err != nil {
+		t.Fatalf("RemoveStaleTemps on a missing dir = %v, want nil", err)
+	}
+}
+
+// TestRemoveStaleTempsUnremovable checks that a removal error is returned.
+// Removing a file from a read-only directory only fails for an unprivileged
+// account.
+func TestRemoveStaleTempsUnremovable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("skip: a read-only directory does not stop removal as root")
+	}
+	dir := t.TempDir()
+	stuck := filepath.Join(dir, "."+peersFileName+".tmp-0123456789abcdef")
+	if err := os.WriteFile(stuck, []byte("x"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", stuck, err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatalf("chmod %s: %v", dir, err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+
+	if err := RemoveStaleTemps(dir); err == nil {
+		t.Fatalf("RemoveStaleTemps in a read-only dir = nil, want the removal error")
+	}
+}
