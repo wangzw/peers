@@ -29,18 +29,18 @@ type NotInstalledError struct {
 
 func (e *NotInstalledError) Error() string {
 	kind := e.Kind.String()
-	flag := ""
+	program := "peers-broker"
 	if e.Kind == KindRelay {
-		flag = " --relay"
+		program = "peers-relay"
 	}
 	if e.AtSystemLevel {
-		return fmt.Sprintf("no %s service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service %s%s", kind, e.Command, flag)
+		return fmt.Sprintf("no %s service is installed at the user level, but one is installed at the system level; run it with sudo: sudo %s %s", kind, program, e.Command)
 	}
 	sudo := ""
 	if e.Level == LevelSystem {
 		sudo = "sudo "
 	}
-	return fmt.Sprintf("no %s service is installed at the %s level; install it with %speers service install%s", kind, e.Level, sudo, flag)
+	return fmt.Sprintf("no %s service is installed at the %s level; install it with %s%s install", kind, e.Level, sudo, program)
 }
 
 // Is makes every not-installed error match ErrNotInstalled.

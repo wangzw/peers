@@ -537,7 +537,7 @@ func TestNotInstalledAtTheUserLevelWithASystemService(t *testing.T) {
 	if !notInstalled.AtSystemLevel {
 		t.Errorf("AtSystemLevel = false, want true when the system unit reports installed")
 	}
-	const want = "no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service start"
+	const want = "no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers-broker start"
 	if err.Error() != want {
 		t.Errorf("error = %q, want %q", err, want)
 	}
@@ -1752,32 +1752,32 @@ func TestNotInstalledErrorTextsForBothKinds(t *testing.T) {
 		{
 			name: "Broker user",
 			err:  &NotInstalledError{Command: "start", Kind: KindBroker, Level: LevelUser},
-			want: "no Broker service is installed at the user level; install it with peers service install",
+			want: "no Broker service is installed at the user level; install it with peers-broker install",
 		},
 		{
 			name: "Broker system",
 			err:  &NotInstalledError{Command: "start", Kind: KindBroker, Level: LevelSystem},
-			want: "no Broker service is installed at the system level; install it with sudo peers service install",
+			want: "no Broker service is installed at the system level; install it with sudo peers-broker install",
 		},
 		{
 			name: "relay user",
 			err:  &NotInstalledError{Command: "start", Kind: KindRelay, Level: LevelUser},
-			want: "no relay service is installed at the user level; install it with peers service install --relay",
+			want: "no relay service is installed at the user level; install it with peers-relay install",
 		},
 		{
 			name: "relay system",
 			err:  &NotInstalledError{Command: "start", Kind: KindRelay, Level: LevelSystem},
-			want: "no relay service is installed at the system level; install it with sudo peers service install --relay",
+			want: "no relay service is installed at the system level; install it with sudo peers-relay install",
 		},
 		{
 			name: "Broker at the system level from the user level",
 			err:  &NotInstalledError{Command: "start", Kind: KindBroker, Level: LevelUser, AtSystemLevel: true},
-			want: "no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service start",
+			want: "no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers-broker start",
 		},
 		{
 			name: "relay at the system level from the user level",
 			err:  &NotInstalledError{Command: "start", Kind: KindRelay, Level: LevelUser, AtSystemLevel: true},
-			want: "no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service start --relay",
+			want: "no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers-relay start",
 		},
 	}
 	for _, tc := range cases {
@@ -1804,7 +1804,7 @@ func TestStartRelayNotInstalledReportsTheKind(t *testing.T) {
 	if notInstalled.Kind != KindRelay || notInstalled.Level != LevelUser {
 		t.Errorf("NotInstalledError = %+v, want the relay kind at the user level", notInstalled)
 	}
-	if want := "no relay service is installed at the user level; install it with peers service install --relay"; err.Error() != want {
+	if want := "no relay service is installed at the user level; install it with peers-relay install"; err.Error() != want {
 		t.Errorf("error = %q, want %q", err, want)
 	}
 }

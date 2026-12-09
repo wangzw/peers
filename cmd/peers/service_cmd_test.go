@@ -493,7 +493,7 @@ func TestServiceRemoveUserLevelWithoutUserService(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
-	want := "peers-broker remove: no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service remove\n"
+	want := "peers-broker remove: no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers-broker remove\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -1222,7 +1222,7 @@ func TestServiceRemoveRelayUserLevelWithoutUserService(t *testing.T) {
 	if stdout.Len() != 0 {
 		t.Fatalf("stdout = %q, want empty", stdout.String())
 	}
-	want := "peers-relay remove: no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service remove --relay\n"
+	want := "peers-relay remove: no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers-relay remove\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
@@ -1446,20 +1446,20 @@ func TestServiceControlNotInstalled(t *testing.T) {
 			name:  "user level",
 			euid:  1000,
 			level: service.LevelUser,
-			want:  "no Broker service is installed at the user level; install it with peers service install",
+			want:  "no Broker service is installed at the user level; install it with peers-broker install",
 		},
 		{
 			name:  "user level with a system service",
 			euid:  1000,
 			level: service.LevelUser,
 			atSys: true,
-			want:  "no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service start",
+			want:  "no Broker service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers-broker start",
 		},
 		{
 			name:  "system level",
 			euid:  0,
 			level: service.LevelSystem,
-			want:  "no Broker service is installed at the system level; install it with sudo peers service install",
+			want:  "no Broker service is installed at the system level; install it with sudo peers-broker install",
 		},
 	}
 	for _, tc := range cases {
@@ -1693,20 +1693,20 @@ func TestServiceControlRelayNotInstalled(t *testing.T) {
 			name:  "user level",
 			euid:  1000,
 			level: service.LevelUser,
-			want:  "no relay service is installed at the user level; install it with peers service install --relay",
+			want:  "no relay service is installed at the user level; install it with peers-relay install",
 		},
 		{
 			name:  "user level with a system service",
 			euid:  1000,
 			level: service.LevelUser,
 			atSys: true,
-			want:  "no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service start --relay",
+			want:  "no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers-relay start",
 		},
 		{
 			name:  "system level",
 			euid:  0,
 			level: service.LevelSystem,
-			want:  "no relay service is installed at the system level; install it with sudo peers service install --relay",
+			want:  "no relay service is installed at the system level; install it with sudo peers-relay install",
 		},
 	}
 	for _, tc := range cases {

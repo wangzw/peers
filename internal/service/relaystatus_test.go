@@ -359,7 +359,7 @@ func TestDescribeRelayLinux(t *testing.T) {
 		if notInstalled.Command != "status" || notInstalled.Kind != KindRelay || notInstalled.Level != LevelUser || !notInstalled.AtSystemLevel {
 			t.Errorf("NotInstalledError = %+v, want status/relay/user with AtSystemLevel", notInstalled)
 		}
-		const want = "no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service status --relay"
+		const want = "no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers-relay status"
 		if got := err.Error(); got != want {
 			t.Errorf("error = %q, want %q", got, want)
 		}

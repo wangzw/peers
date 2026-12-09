@@ -53,17 +53,17 @@ func TestNotInstalledErrorRelayText(t *testing.T) {
 		{
 			name: "user level",
 			err:  &NotInstalledError{Command: "start", Kind: KindRelay, Level: LevelUser},
-			want: "no relay service is installed at the user level; install it with peers service install --relay",
+			want: "no relay service is installed at the user level; install it with peers-relay install",
 		},
 		{
 			name: "system level",
 			err:  &NotInstalledError{Command: "restart", Kind: KindRelay, Level: LevelSystem},
-			want: "no relay service is installed at the system level; install it with sudo peers service install --relay",
+			want: "no relay service is installed at the system level; install it with sudo peers-relay install",
 		},
 		{
 			name: "system level has one",
 			err:  &NotInstalledError{Command: "stop", Kind: KindRelay, Level: LevelUser, AtSystemLevel: true},
-			want: "no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers service stop --relay",
+			want: "no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers-relay stop",
 		},
 	}
 	for _, tc := range cases {
