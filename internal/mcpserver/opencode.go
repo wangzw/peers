@@ -1,6 +1,11 @@
 package mcpserver
 
-import "strings"
+import (
+	"path/filepath"
+	"strings"
+
+	"github.com/wangzw/peers/internal/envelope"
+)
 
 // opencodeAgentType is the --agent-type value for an opencode session.
 const opencodeAgentType = "opencode"
@@ -41,7 +46,25 @@ func opencodeIdentityFromCall(meta map[string]any, env typeEnv) (identity, bool)
 		return identity{}, false
 	}
 	return identity{
-		name:     opencodeAgentType,
+		name:     opencodeName(env.workDir),
 		stableID: opencodeAgentType + ":" + sessionID,
 	}, true
+}
+
+// opencodeName returns the agent name for an opencode session: the base name of
+// the MCP process's working directory normalized and checked by the envelope
+// rules, or opencode when the directory is unknown or the result fails them.
+func opencodeName(workDir string) string {
+	if workDir == "" {
+		return opencodeAgentType
+	}
+	base := filepath.Base(workDir)
+	if base == "." || base == string(filepath.Separator) {
+		return opencodeAgentType
+	}
+	name := envelope.NormalizeName(base)
+	if envelope.CheckName(name) != nil {
+		return opencodeAgentType
+	}
+	return name
 }

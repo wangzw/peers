@@ -57,6 +57,39 @@ func TestOpencodeIdentityFromCall(t *testing.T) {
 	}
 }
 
+// TestOpencodeName checks that the working directory's base name is normalized
+// and checked, and that an unusable one falls back to opencode.
+func TestOpencodeName(t *testing.T) {
+	cases := []struct {
+		name    string
+		workDir string
+		want    string
+	}{
+		{"spaces and case", "/work/API Service", "api-service"},
+		{"surrounding spaces", "/work/ billing ", "billing"},
+		{"at sign", "/work/a@b", "opencode"},
+		{"empty base name", "/work/.", "opencode"},
+		{"root", "/", "opencode"},
+		{"unknown directory", "", "opencode"},
+		{"long name", "/work/" + strings.Repeat("a", 200), strings.Repeat("a", 128)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := opencodeName(tc.workDir); got != tc.want {
+				t.Fatalf("opencodeName(%q) = %q, want %q", tc.workDir, got, tc.want)
+			}
+		})
+	}
+
+	id, ok := opencodeIdentityFromCall(map[string]any{opencodeSessionMetaKey: "ses_a"}, typeEnv{workDir: "/work/API Service"})
+	if !ok {
+		t.Fatal("opencodeIdentityFromCall did not find the identity")
+	}
+	if id.name != "api-service" {
+		t.Fatalf("identity name = %q, want the working directory's normalized base name", id.name)
+	}
+}
+
 // TestValidOpencodeSessionID checks the tail length and character rules.
 func TestValidOpencodeSessionID(t *testing.T) {
 	cases := []struct {
