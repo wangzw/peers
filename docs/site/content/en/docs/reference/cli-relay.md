@@ -26,6 +26,9 @@ Users and keys:
   key         Manage the relay API keys
   user        Manage the relay users
 
+Configuration:
+  config      Read and change the relay configuration
+
 Flags:
   -h, --help      help for peers-relay
       --version   print the version and exit
@@ -232,6 +235,52 @@ peers-relay key revoke <key id> [flags]
 Marks a relay API key revoked; the key stays listed by `peers-relay key list` with its state, and the relay refuses it. It prints `Revoked relay API key <id> of relay user <user> in the <level>-level relay's users file <path>.`, then `The running <level>-level relay (pid <pid>) has adopted the revocation; the key is refused now.` or `No <level>-level relay is running; the change takes effect when the relay starts.` When the relay does not confirm the change within 10 seconds, the command exits 1 with `cannot confirm that the running <level>-level relay (pid <pid>) adopted the revocation of relay API key <id>: <reason>; Brokers using the key may keep working until the relay adopts the file`. A key already revoked prints `Relay API key <id> of relay user <user> is already revoked; the <level>-level relay's users file <path> was not changed.`, exits 0 and does not wait. The id is compared after it is lowercased. An argument shaped like a relay API key is refused, so a key value is never echoed.
 
 The command takes no options apart from `-h`/`--help`. It needs write permission on the users and keys file. A usage error exits with code 2; any other failure exits with code 1.
+
+## peers-relay config list
+
+```
+peers-relay config list [flags]
+```
+
+Prints the fixed keys of the relay's configuration file with the value the file sets or the default, one per line as `<key> = <value>`, sorted by `key`. Every `user_limits.<user>.<limit>` the file sets is listed too, in the same key order. A derived default is printed at its effective value: `relay.listen` as the address the relay binds, `relay.data_dir` as the level's data directory and `limits.control_connections` as four times `limits.registrations`. An address is printed in canonical form, with its port. An empty value is printed `-`, a duration in Go's form such as `10s`, a boolean as `true` or `false`, an integer in decimal and a list as `[127.0.0.1, 10.0.0.0/8]`.
+
+The file is `~/.peers/relay.yaml` at the user level and `/etc/peers/relay.yaml` at the system level; the command reads the one of the level of the account that runs it and needs read permission on it; without that permission it fails with `<path>: permission denied`. A file that does not exist fails with `<path>: the relay configuration file does not exist; run peers-relay install to create it`. A file the relay would refuse fails, naming every error the loader reports in file order.
+
+- `--json` prints the result as one JSON document instead of the lines: `{"format":1,"entries":[...]}`, `format` first and `entries` sorted by `key`. Each entry has a `key`, a `type` (`string`, `bool`, `int`, `duration` or `string_list`) and a `value` of that JSON type; a duration is in Go's form (`10s`) and an empty string list is `[]`. For example:
+
+```json
+{"format":1,"entries":[{"key":"log.level","type":"string","value":"debug"},{"key":"relay.trusted_gateways","type":"string_list","value":["127.0.0.1"]}]}
+```
+
+A usage error exits with code 2; any other failure exits with code 1.
+
+## peers-relay config get
+
+```
+peers-relay config get <key> [flags]
+```
+
+Prints the named configuration item as `<key> = <value>`, with the value spellings of `peers-relay config list`; an address is in canonical form, with its port. An unknown key fails. The obsolete keys `relay.tls_cert_file` and `relay.tls_key_file` fail, each naming the key as no longer used, and a quota key fails as not implemented. The shell completion offers the fixed keys. The command needs read permission on the configuration file of its level, as `peers-relay config list` states.
+
+- `--json` prints the same document as `peers-relay config list`, with one entry. For example:
+
+```json
+{"format":1,"entries":[{"key":"relay.address","type":"string","value":"relay.example.test:17444"}]}
+```
+
+A usage error exits with code 2; any other failure exits with code 1.
+
+## peers-relay config set
+
+```
+peers-relay config set <key> <value> [flags]
+```
+
+Changes one key of the relay's configuration file. The command parses `value` as one YAML value: an integer key takes an integer, a duration key a duration such as `15m`, a boolean key `true` or `false`, and `relay.trusted_gateways` a flow sequence such as `[127.0.0.1, 10.0.0.0/8]`. It edits the YAML document, so the file keeps its comments and the order of its keys, and a key the template leaves commented out is uncommented in place. It validates the whole resulting configuration with the relay's loader before writing; a key or value the loader refuses fails, names every error and leaves the file unchanged. It replaces the file atomically, keeping its owner, group and mode (`0600` at the user level, root, group `peers-relay` and mode `0640` at the system level).
+
+On success it prints `Changed <key> in the <level>-level relay configuration file <path>: <old> -> <new>`. For `relay.address`, `relay.tls`, `relay.listen` and `relay.data_dir`, which apply only at the next start, setting a different value prints a second line: `The change applies at the next start of the relay service; restart it with peers-relay restart.` Every other key applies while the relay runs, and the running relay adopts the change through its watch of the file, as it adopts an edited file.
+
+The command needs write permission on the configuration file: at the user level the account's own, at the system level root's, so a system-level `config set` runs as root. The shell completion offers the fixed keys. A missing file fails with the hint to `peers-relay install`; a file that is a symbolic link is refused; a replacement that cannot keep the file's owner, group or mode fails with nothing replaced. A usage error exits with code 2; any other failure exits with code 1.
 
 ## peers-relay run
 

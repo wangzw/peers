@@ -174,8 +174,8 @@ func TestProgramTrees(t *testing.T) {
 		{
 			prog:     "peers-relay",
 			build:    newRelayRoot,
-			commands: []string{"run", "install", "remove", "start", "stop", "restart", "status", "user", "key"},
-			groups:   []string{"Service:", "Users and keys:"},
+			commands: []string{"run", "install", "remove", "start", "stop", "restart", "status", "user", "key", "config"},
+			groups:   []string{"Service:", "Users and keys:", "Configuration:"},
 		},
 	}
 	for _, tc := range cases {

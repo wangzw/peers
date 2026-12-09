@@ -1,0 +1,215 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/spf13/cobra"
+
+	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/internal/relay"
+)
+
+// relayConfigFormat is the "format" member of the --json document the relay
+// config commands write.
+const relayConfigFormat = 1
+
+func (a *app) newRelayConfigCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "config",
+		Short: "Read and change the relay configuration",
+	}
+	cmd.AddCommand(
+		a.newRelayConfigListCommand(),
+		a.newRelayConfigGetCommand(),
+		a.newRelayConfigSetCommand(),
+	)
+	return cmd
+}
+
+func (a *app) newRelayConfigListCommand() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List every configuration item",
+		Args:  noPositionalArgs,
+		RunE: func(*cobra.Command, []string) error {
+			return a.runRelayConfigList(asJSON)
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
+	return cmd
+}
+
+func (a *app) newRelayConfigGetCommand() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:               "get <key>",
+		Short:             "Show one configuration item",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeRelayConfigKey,
+		RunE: func(_ *cobra.Command, args []string) error {
+			return a.runRelayConfigGet(args[0], asJSON)
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, jsonFlagHelp)
+	return cmd
+}
+
+func (a *app) newRelayConfigSetCommand() *cobra.Command {
+	return &cobra.Command{
+		Use:               "set <key> <value>",
+		Short:             "Change one configuration item",
+		Args:              cobra.ExactArgs(2),
+		ValidArgsFunction: completeRelayConfigKey,
+		RunE: func(_ *cobra.Command, args []string) error {
+			return a.runRelayConfigSet(args[0], args[1])
+		},
+	}
+}
+
+// runRelayConfigList prints every key of the level's relay configuration file,
+// one per line as "<key> = <value>", or as one JSON document with asJSON.
+func (a *app) runRelayConfigList(asJSON bool) error {
+	paths, err := a.deps.relayConfigPaths(a.deps.euid())
+	if err != nil {
+		return err
+	}
+	entries, err := a.deps.relayConfigList(paths.ConfigFile, paths.DataDir)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return termcmd.WriteJSON(a.stdout, relayConfigDocumentOf(entries))
+	}
+	return writeRelayConfigEntries(a.stdout, entries)
+}
+
+// runRelayConfigGet prints one key of the level's relay configuration file as
+// "<key> = <value>", or as one JSON document with asJSON.
+func (a *app) runRelayConfigGet(key string, asJSON bool) error {
+	paths, err := a.deps.relayConfigPaths(a.deps.euid())
+	if err != nil {
+		return err
+	}
+	entry, err := a.deps.relayConfigGet(paths.ConfigFile, paths.DataDir, key)
+	if err != nil {
+		return err
+	}
+	if asJSON {
+		return termcmd.WriteJSON(a.stdout, relayConfigDocumentOf([]relay.ConfigEntry{entry}))
+	}
+	return writeRelayConfigEntries(a.stdout, []relay.ConfigEntry{entry})
+}
+
+// runRelayConfigSet changes one key of the level's relay configuration file and
+// prints the change, with a second line when the change applies only at the next
+// start.
+func (a *app) runRelayConfigSet(key, value string) error {
+	paths, err := a.deps.relayConfigPaths(a.deps.euid())
+	if err != nil {
+		return err
+	}
+	change, err := a.deps.relayConfigSet(paths.ConfigFile, paths.DataDir, key, value)
+	if err != nil {
+		return err
+	}
+	oldText, newText := relayConfigValueText(change.Old), relayConfigValueText(change.New)
+	if _, err := fmt.Fprintf(a.stdout, "Changed %s in the %s-level relay configuration file %s: %s -> %s\n",
+		change.Key, relayLevelName(paths.Level), change.Path, oldText, newText); err != nil {
+		return err
+	}
+	if !change.NextStart || oldText == newText {
+		return nil
+	}
+	_, err = io.WriteString(a.stdout, "The change applies at the next start of the relay service; restart it with peers-relay restart.\n")
+	return err
+}
+
+func writeRelayConfigEntries(w io.Writer, entries []relay.ConfigEntry) error {
+	sorted := append([]relay.ConfigEntry(nil), entries...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Key < sorted[j].Key })
+	for _, entry := range sorted {
+		if _, err := fmt.Fprintf(w, "%s = %s\n", entry.Key, relayConfigValueText(entry.Value)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// relayConfigValueText renders a configuration value as peers-broker config
+// list does: an empty string is "-", a list is "[a, b]", and an integer, a
+// boolean and a duration keep their Go spellings.
+func relayConfigValueText(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return "-"
+	case string:
+		if v == "" {
+			return "-"
+		}
+		return v
+	case bool:
+		return strconv.FormatBool(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case []string:
+		return "[" + strings.Join(v, ", ") + "]"
+	default:
+		return fmt.Sprint(value)
+	}
+}
+
+// relayConfigDocument is the document peers-relay config list --json and
+// peers-relay config get --json write; Format comes first.
+type relayConfigDocument struct {
+	Format  int                    `json:"format"`
+	Entries []relayConfigEntryJSON `json:"entries"`
+}
+
+// relayConfigEntryJSON is one entry of the configuration document.
+type relayConfigEntryJSON struct {
+	Key   string `json:"key"`
+	Type  string `json:"type"`
+	Value any    `json:"value"`
+}
+
+func relayConfigDocumentOf(entries []relay.ConfigEntry) relayConfigDocument {
+	sorted := append([]relay.ConfigEntry(nil), entries...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Key < sorted[j].Key })
+	doc := relayConfigDocument{Format: relayConfigFormat, Entries: make([]relayConfigEntryJSON, 0, len(sorted))}
+	for _, entry := range sorted {
+		doc.Entries = append(doc.Entries, relayConfigEntryJSON{
+			Key:   entry.Key,
+			Type:  entry.Type,
+			Value: relayConfigJSONValue(entry.Value),
+		})
+	}
+	return doc
+}
+
+// relayConfigJSONValue leaves an empty string list an empty array rather than
+// null.
+func relayConfigJSONValue(value any) any {
+	if values, ok := value.([]string); ok && values == nil {
+		return []string{}
+	}
+	return value
+}
+
+func completeRelayConfigKey(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	names := relay.ConfigKeyNames()
+	matches := make([]string, 0, len(names))
+	for _, name := range names {
+		if strings.HasPrefix(name, toComplete) {
+			matches = append(matches, name)
+		}
+	}
+	return matches, cobra.ShellCompDirectiveNoFileComp
+}
