@@ -1,6 +1,11 @@
 package main
 
 import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -238,5 +243,266 @@ func TestRunNamesForRejectsUnknownDeclaredTest(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "declares TestMissing") {
 		t.Fatalf("runNamesFor error = %v, want an unknown declared test", err)
+	}
+}
+
+func TestParseFullTier(t *testing.T) {
+	got, err := parseFullTier(`
+# a comment
+./test/e2e TestA
+./test/e2e/system TestS1
+`)
+	if err != nil {
+		t.Fatalf("parseFullTier: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("entries = %d, want 2", len(got))
+	}
+	if got[0].pkg != "./test/e2e" || got[0].test != "TestA" {
+		t.Errorf("first entry = %+v", got[0])
+	}
+	if got[1].pkg != "./test/e2e/system" || got[1].test != "TestS1" {
+		t.Errorf("second entry = %+v", got[1])
+	}
+}
+
+func TestParseFullTierRejects(t *testing.T) {
+	for name, text := range map[string]string{
+		"malformed":     "./test/e2e TestA extra",
+		"empty package": "TestA",
+		"duplicate":     "./test/e2e TestA\n./test/e2e TestA",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := parseFullTier(text); err == nil {
+				t.Fatalf("parseFullTier accepted %q", text)
+			}
+		})
+	}
+}
+
+// fakeImports resolves the package spellings a full-tier list uses to import
+// paths without running the go tool.
+func fakeImports(m map[string][]string) func(string) ([]string, error) {
+	return func(pkg string) ([]string, error) {
+		ps, ok := m[pkg]
+		if !ok {
+			return nil, fmt.Errorf("no import paths for %s", pkg)
+		}
+		return ps, nil
+	}
+}
+
+func TestVerifyFullTierAccepts(t *testing.T) {
+	shards, all, tests := fixture()
+	importsOf := fakeImports(map[string][]string{"./test/e2e": {"example.com/peers/test/e2e"}})
+	// TestC leaves TestB in top-b's half of the split top-level package, so
+	// every shard still runs a test.
+	if err := verifyFullTier([]fullTierEntry{{pkg: "./test/e2e", test: "TestC"}}, shards, all, tests, importsOf); err != nil {
+		t.Fatalf("verifyFullTier: %v", err)
+	}
+}
+
+func TestVerifyFullTierRejectsPackageOutsideE2E(t *testing.T) {
+	shards, all, tests := fixture()
+	err := verifyFullTier([]fullTierEntry{{pkg: "./internal/foo", test: "TestA"}}, shards, all, tests, fakeImports(nil))
+	if err == nil || !strings.Contains(err.Error(), "not under ./test/e2e/...") {
+		t.Fatalf("verifyFullTier error = %v, want a package outside ./test/e2e/...", err)
+	}
+}
+
+func TestVerifyFullTierRejectsUnknownTest(t *testing.T) {
+	shards, all, tests := fixture()
+	importsOf := fakeImports(map[string][]string{"./test/e2e": {"example.com/peers/test/e2e"}})
+	err := verifyFullTier([]fullTierEntry{{pkg: "./test/e2e", test: "TestMissing"}}, shards, all, tests, importsOf)
+	if err == nil || !strings.Contains(err.Error(), "is not a top-level test of") {
+		t.Fatalf("verifyFullTier error = %v, want a name that is not a test of its package", err)
+	}
+}
+
+func TestVerifyFullTierRejectsNameInAnotherPackage(t *testing.T) {
+	shards, all, tests := fixture()
+	tests["example.com/peers/test/e2e/harness"] = []string{"TestHelper", "TestA"}
+	importsOf := fakeImports(map[string][]string{"./test/e2e/harness": {"example.com/peers/test/e2e/harness"}})
+	err := verifyFullTier([]fullTierEntry{{pkg: "./test/e2e/harness", test: "TestA"}}, shards, all, tests, importsOf)
+	if err == nil || !strings.Contains(err.Error(), "also a top-level test of") {
+		t.Fatalf("verifyFullTier error = %v, want a name declared in another package", err)
+	}
+}
+
+func TestVerifyFullTierRejectsShardWhoseTestsAreAllFullTier(t *testing.T) {
+	shards, all, tests := fixture()
+	importsOf := fakeImports(map[string][]string{"./test/e2e/system": {"example.com/peers/test/e2e/system"}})
+	err := verifyFullTier([]fullTierEntry{{pkg: "./test/e2e/system", test: "TestSystem"}}, shards, all, tests, importsOf)
+	if err == nil || !strings.Contains(err.Error(), "would run no test") {
+		t.Fatalf("verifyFullTier error = %v, want a shard whose selected tests are all full-tier", err)
+	}
+}
+
+// TestEmbeddedFullTierList checks the list embedded in the binary: it parses,
+// holds the 75 names the necessity report selects, and the -skip regex that
+// -print skip prints matches each of them and no test the shard table names
+// outside the list.
+func TestEmbeddedFullTierList(t *testing.T) {
+	entries, err := parseFullTier(fullTierText)
+	if err != nil {
+		t.Fatalf("parseFullTier: %v", err)
+	}
+	if len(entries) != 75 {
+		t.Fatalf("full-tier list has %d entries, want 75", len(entries))
+	}
+	shards, err := parseTable(tableText)
+	if err != nil {
+		t.Fatalf("parseTable: %v", err)
+	}
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.test
+	}
+	if got, want := fullTierRegex(entries), runRegex(names); got != want {
+		t.Fatalf("fullTierRegex = %q, want %q", got, want)
+	}
+	re := compile(names)
+	if re == nil {
+		t.Fatal("the full-tier -skip regex is empty")
+	}
+	listed := map[string]bool{}
+	for _, e := range entries {
+		listed[e.test] = true
+		if !re.MatchString(e.test) {
+			t.Errorf("skip regex does not match listed %s", e.test)
+		}
+	}
+	inTable := map[string]bool{}
+	for _, s := range shards {
+		for _, name := range s.tests {
+			inTable[name] = true
+			if listed[name] {
+				continue
+			}
+			if re.MatchString(name) {
+				t.Errorf("skip regex matches %s, which the full-tier list does not name", name)
+			}
+		}
+	}
+	for _, e := range entries {
+		if !inTable[e.test] {
+			t.Errorf("%s %s is full-tier but the shard table assigns it to no shard", e.pkg, e.test)
+		}
+	}
+}
+
+// makeDropEnv removes variables that would change a dry run, so each test sees
+// the defaults and the values it passes.
+var makeDropEnv = map[string]bool{
+	"MAKEFLAGS": true,
+	"MAKELEVEL": true,
+	"E2E_TIER":  true,
+	"COVER_DIR": true,
+	"E2E_PKGS":  true,
+	"E2E_RUN":   true,
+}
+
+// runMake runs make in dir and returns its combined output and exit code. A
+// non-zero exit is returned as a code, not a test failure, so a test can assert
+// the guard's exit 2.
+func runMake(t *testing.T, dir string, extra map[string]string, args ...string) (string, int) {
+	t.Helper()
+	var env []string
+	for _, kv := range os.Environ() {
+		if k, _, _ := strings.Cut(kv, "="); makeDropEnv[k] {
+			continue
+		}
+		env = append(env, kv)
+	}
+	for k, v := range extra {
+		env = append(env, k+"="+v)
+	}
+	cmd := exec.Command("make", append([]string{"-C", dir}, args...)...)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return string(out), 0
+	}
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		t.Fatalf("make %v: %v", args, err)
+	}
+	return string(out), ee.ExitCode()
+}
+
+// moduleRoot returns the repository root from this package's directory.
+func moduleRoot(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatalf("filepath.Abs: %v", err)
+	}
+	return root
+}
+
+func TestMakeCheckRunsGateTier(t *testing.T) {
+	out, code := runMake(t, moduleRoot(t), nil, "-n", "check")
+	if code != 0 {
+		t.Fatalf("make -n check exited %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, "E2E_TIER='gate'") {
+		t.Errorf("make -n check does not pass the gate tier to the e2e step:\n%s", out)
+	}
+	if !strings.Contains(out, "tier='gate'") {
+		t.Errorf("make -n check does not print the e2e recipe's gate tier:\n%s", out)
+	}
+}
+
+func TestMakeCheckFullTierOverride(t *testing.T) {
+	out, code := runMake(t, moduleRoot(t), nil, "-n", "check", "E2E_TIER=full")
+	if code != 0 {
+		t.Fatalf("make -n check E2E_TIER=full exited %d:\n%s", code, out)
+	}
+	if !strings.Contains(out, "E2E_TIER='full'") || !strings.Contains(out, "tier='full'") {
+		t.Errorf("make -n check E2E_TIER=full does not print the full tier:\n%s", out)
+	}
+}
+
+func TestMakeE2EDefaultsToFullTier(t *testing.T) {
+	ciEnv := map[string]string{
+		"E2E_PKGS": "./test/e2e/relayreg",
+		"E2E_RUN":  "^(TestREQBrokerConfig076_NoKeyInOutput)$",
+	}
+	for _, args := range [][]string{
+		{"-n", "e2e"},
+		{"-n", "e2e", "JOBS=4"},
+	} {
+		out, code := runMake(t, moduleRoot(t), ciEnv, args...)
+		if code != 0 {
+			t.Fatalf("make %v exited %d:\n%s", args, code, out)
+		}
+		if !strings.Contains(out, "tier='full'") {
+			t.Errorf("make %v does not print the full tier:\n%s", args, out)
+		}
+	}
+}
+
+func TestMakeRejectsUnknownTier(t *testing.T) {
+	for _, c := range []struct {
+		target string
+		guard  string
+	}{
+		{"e2e", "e2e: E2E_TIER must be full or gate"},
+		{"check", "check: E2E_TIER must be full or gate"},
+	} {
+		out, code := runMake(t, moduleRoot(t), nil, c.target, "E2E_TIER=x")
+		if code != 2 {
+			t.Errorf("make %s E2E_TIER=x exited %d, want 2:\n%s", c.target, code, out)
+			continue
+		}
+		if !strings.Contains(out, c.guard) {
+			t.Errorf("make %s E2E_TIER=x exited 2 without the %q guard message:\n%s", c.target, c.guard, out)
+		}
+		if strings.Contains(out, "go test") {
+			t.Errorf("make %s E2E_TIER=x exited 2 after starting a go test run:\n%s", c.target, out)
+		}
+		if c.target == "check" && strings.Contains(out, "--no-print-directory lint") {
+			t.Errorf("make check E2E_TIER=x exited 2 after starting the lint gate:\n%s", out)
+		}
 	}
 }

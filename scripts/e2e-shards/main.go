@@ -1,6 +1,7 @@
 // Command e2e-shards reads the shard table and prints one shard's packages or
 // -run regex, or checks that the table covers every package and test exactly
-// once. The table is described in e2e-shards.txt.
+// once. It also reads the full-tier list whose names the gate tier skips. The
+// table is described in e2e-shards.txt and the list in e2e-full-tier.txt.
 package main
 
 import (
@@ -17,16 +18,26 @@ import (
 //go:embed e2e-shards.txt
 var tableText string
 
+//go:embed e2e-full-tier.txt
+var fullTierText string
+
 type shard struct {
 	name     string
 	packages []string
 	tests    []string
 }
 
+// fullTierEntry is one line of the full-tier list: a package spelled as in the
+// shard table and a top-level test of it.
+type fullTierEntry struct {
+	pkg  string
+	test string
+}
+
 func main() {
 	name := flag.String("shard", "", "shard name")
-	print := flag.String("print", "", "print the shard's packages or -run regex")
-	check := flag.Bool("check", false, "check that the table covers every package and test exactly once")
+	print := flag.String("print", "", "print the shard's packages or -run regex, or the gate -skip regex")
+	check := flag.Bool("check", false, "check that the table covers every package and test exactly once, and that the full-tier list is valid")
 	flag.Parse()
 
 	shards, err := parseTable(tableText)
@@ -39,6 +50,12 @@ func main() {
 		if err := runCheck(shards); err != nil {
 			fail(err)
 		}
+	case *print == "skip":
+		entries, err := parseFullTier(fullTierText)
+		if err != nil {
+			fail(err)
+		}
+		_, _ = fmt.Println(fullTierRegex(entries))
 	case *print != "":
 		s, err := findShard(shards, *name)
 		if err != nil {
@@ -63,7 +80,7 @@ func main() {
 			}
 			_, _ = fmt.Println(runRegex(names))
 		default:
-			fail(fmt.Errorf("-print must be packages or run, not %q", *print))
+			fail(fmt.Errorf("-print must be packages, run or skip, not %q", *print))
 		}
 	default:
 		fail(fmt.Errorf("one of -check or -print is required"))
@@ -134,6 +151,33 @@ func parseTable(text string) ([]shard, error) {
 		return nil, fmt.Errorf("the shard table is empty")
 	}
 	return shards, nil
+}
+
+// parseFullTier parses the full-tier list. Each non-comment line is
+// "<package> <test>".
+func parseFullTier(text string) ([]fullTierEntry, error) {
+	var entries []fullTierEntry
+	seen := map[fullTierEntry]bool{}
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		switch {
+		case len(fields) == 1:
+			return nil, fmt.Errorf("line %d: test %s has no package", i+1, fields[0])
+		case len(fields) != 2:
+			return nil, fmt.Errorf("line %d: want \"<package> <test>\", got %q", i+1, line)
+		}
+		e := fullTierEntry{pkg: fields[0], test: fields[1]}
+		if seen[e] {
+			return nil, fmt.Errorf("line %d: %s %s is listed twice", i+1, e.pkg, e.test)
+		}
+		seen[e] = true
+		entries = append(entries, e)
+	}
+	return entries, nil
 }
 
 func findShard(shards []shard, name string) (shard, error) {
@@ -245,6 +289,16 @@ func runRegex(names []string) string {
 	return "^(" + strings.Join(quoted, "|") + ")$"
 }
 
+// fullTierRegex returns the -skip regexp for the full-tier list: the anchored
+// regexp of its test names, or "" when the list is empty.
+func fullTierRegex(entries []fullTierEntry) string {
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.test
+	}
+	return runRegex(names)
+}
+
 func compile(names []string) *regexp.Regexp {
 	expr := runRegex(names)
 	if expr == "" {
@@ -289,12 +343,34 @@ func runCheck(shards []shard) error {
 	if err := verify(expanded, all, testsByPkg); err != nil {
 		return err
 	}
+
+	entries, err := parseFullTier(fullTierText)
+	if err != nil {
+		return err
+	}
+	imports := map[string][]string{}
+	importsOf := func(pattern string) ([]string, error) {
+		if ps, ok := imports[pattern]; ok {
+			return ps, nil
+		}
+		ps, err := l.packages(pattern)
+		if err != nil {
+			return nil, err
+		}
+		sort.Strings(ps)
+		imports[pattern] = ps
+		return ps, nil
+	}
+	if err := verifyFullTier(entries, expanded, all, testsByPkg, importsOf); err != nil {
+		return err
+	}
+
 	total := 0
 	for _, p := range all {
 		total += len(testsByPkg[p])
 	}
-	_, _ = fmt.Printf("e2e-shards: ok: %d packages and %d top-level tests are assigned exactly once across %d shards\n",
-		len(all), total, len(expanded))
+	_, _ = fmt.Printf("e2e-shards: ok: %d packages and %d top-level tests are assigned exactly once across %d shards, %d of them full-tier\n",
+		len(all), total, len(expanded), len(entries))
 	return nil
 }
 
@@ -363,6 +439,112 @@ func verify(shards []shard, all []string, testsByPkg map[string][]string) error 
 	}
 	if len(testErrs) > 0 {
 		return fmt.Errorf("%s", strings.Join(testErrs, "\n"))
+	}
+	return nil
+}
+
+// verifyFullTier checks the full-tier list against the shard table and the
+// tests the go tool reports. importsOf expands a package spelling used in the
+// shard table and the list, such as ./test/e2e, to the import paths it names.
+// A listed name must be a top-level test of the package it is listed for, must
+// not also be a top-level test of another package (go test -skip matches a name
+// in every package the command runs), and must leave every shard some test to
+// run in every package it lists.
+func verifyFullTier(entries []fullTierEntry, shards []shard, all []string, testsByPkg map[string][]string, importsOf func(string) ([]string, error)) error {
+	inAll := map[string]bool{}
+	for _, p := range all {
+		inAll[p] = true
+	}
+	type testKey struct{ pkg, test string }
+	type resolved struct {
+		pkg  string
+		test string
+		pkgs map[string]bool
+	}
+	listed := map[testKey]bool{}
+	var verified []resolved
+
+	var errs []string
+	for _, e := range entries {
+		if e.pkg != "./test/e2e" && !strings.HasPrefix(e.pkg, "./test/e2e/") {
+			errs = append(errs, fmt.Sprintf("%s %s: package %s is not under ./test/e2e/...", e.pkg, e.test, e.pkg))
+			continue
+		}
+		imports, err := importsOf(e.pkg)
+		if err != nil {
+			return err
+		}
+		if len(imports) == 0 {
+			errs = append(errs, fmt.Sprintf("%s %s: package %s names no package under ./test/e2e/...", e.pkg, e.test, e.pkg))
+			continue
+		}
+		r := resolved{pkg: e.pkg, test: e.test, pkgs: map[string]bool{}}
+		found := false
+		for _, p := range imports {
+			if !inAll[p] {
+				errs = append(errs, fmt.Sprintf("%s %s: package %s is not under ./test/e2e/...", e.pkg, e.test, p))
+				continue
+			}
+			r.pkgs[p] = true
+			for _, t := range testsByPkg[p] {
+				if t == e.test {
+					found = true
+					listed[testKey{p, e.test}] = true
+				}
+			}
+		}
+		if !found {
+			errs = append(errs, fmt.Sprintf("%s %s: %s is not a top-level test of %s", e.pkg, e.test, e.test, e.pkg))
+		}
+		verified = append(verified, r)
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "\n"))
+	}
+
+	for _, r := range verified {
+		for _, p := range all {
+			if r.pkgs[p] {
+				continue
+			}
+			for _, t := range testsByPkg[p] {
+				if t == r.test {
+					errs = append(errs, fmt.Sprintf("%s %s: %s is also a top-level test of %s", r.pkg, r.test, r.test, p))
+				}
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "\n"))
+	}
+
+	owners := packageOwners(shards)
+	for _, s := range shards {
+		names, err := runNamesFor(s, owners, func(pkg string) ([]string, error) {
+			return testsByPkg[pkg], nil
+		})
+		if err != nil {
+			return err
+		}
+		re := compile(names)
+		for _, p := range s.packages {
+			selected, full := 0, true
+			for _, t := range testsByPkg[p] {
+				if re != nil && !re.MatchString(t) {
+					continue
+				}
+				selected++
+				if !listed[testKey{p, t}] {
+					full = false
+				}
+			}
+			if selected > 0 && full {
+				errs = append(errs, fmt.Sprintf("shard %s would run no test in package %s: every test it selects is full-tier", s.name, p))
+			}
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "\n"))
 	}
 	return nil
 }

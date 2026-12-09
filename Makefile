@@ -88,6 +88,15 @@ GIT ?= git
 # Total timeout of the end-to-end test binary, passed to go test -timeout.
 E2E_TIMEOUT ?= 70m
 
+# The end-to-end tier a run takes. full runs every test; gate adds -skip with
+# the names listed in scripts/e2e-shards/e2e-full-tier.txt. make e2e and CI run
+# the full tier by default. make check runs the gate tier unless the caller set
+# E2E_TIER on the command line or in the environment; $(origin ...) is read here,
+# before the default below assigns E2E_TIER, so an explicit value reaches both
+# the guard and the e2e recipe it forwards.
+CHECK_E2E_TIER := $(if $(filter command line environment,$(origin E2E_TIER)),$(E2E_TIER),gate)
+E2E_TIER ?= full
+
 # Packages the e2e target runs and an optional -run regex selecting top-level
 # tests. The defaults run every e2e package and every test. ci.yml sets both to
 # run one shard; scripts/e2e-shards prints the values for that shard.
@@ -345,8 +354,14 @@ SYSTEMD_REBUILD_LEDGER ?= /tmp/ape2e-systemd-rebuilds.log
 # it shows are the inherited access ACL's mask, not a group permission. The
 # report binary comes from go run ./scripts/testreport in the pipeline, so the
 # recipe creates no temporary directory.
+#
+# The first step rejects an E2E_TIER other than full or gate before any work. In
+# the gate tier the recipe prints the full-tier list it skips and passes -skip
+# with the regex scripts/e2e-shards prints; in the full tier it runs every test.
 e2e:
 	@status=0; \
+	tier='$(E2E_TIER)'; \
+	case "$$tier" in full|gate) ;; *) echo "e2e: E2E_TIER must be full or gate, not '$$tier'" >&2; exit 2 ;; esac; \
 	coverdir='$(COVER_DIR)'; \
 	cleanup() { case "$$coverdir" in /*) if [ -d "$$coverdir/e2e" ]; then find "$$coverdir/e2e" \( -type d -o -user "$$(id -u)" \) -exec chmod go-w {} + 2>/dev/null || true; fi ;; esac; }; \
 	trap cleanup EXIT HUP INT TERM; \
@@ -364,9 +379,15 @@ e2e:
 	else \
 		unset E2E_COVER_DIR; \
 	fi; \
+	skiparg=""; \
+	if [ "$$tier" = gate ]; then \
+		skipregex="$$(go run ./scripts/e2e-shards -print skip)" || { echo "e2e: computing the gate tier's -skip regex failed" >&2; exit 1; }; \
+		echo "e2e: gate tier: skipping the tests listed in scripts/e2e-shards/e2e-full-tier.txt"; \
+		if [ -n "$$skipregex" ]; then skiparg="-skip '$$skipregex'"; fi; \
+	fi; \
 	runarg=""; \
 	if [ -n '$(E2E_RUN)' ]; then runarg="-run '$(E2E_RUN)'"; fi; \
-	bash -o pipefail -c 'go test -tags e2e -count=1 -timeout $(E2E_TIMEOUT) -json -p $(JOBS) -parallel $(JOBS) '"$$runarg"' $(E2E_PKGS) | go run ./scripts/testreport -label e2e -progress -' || status=$$?; \
+	bash -o pipefail -c 'go test -tags e2e -count=1 -timeout $(E2E_TIMEOUT) -json -p $(JOBS) -parallel $(JOBS) '"$$runarg"' '"$$skiparg"' $(E2E_PKGS) | go run ./scripts/testreport -label e2e -progress -' || status=$$?; \
 	if [ -s $(SYSTEMD_REBUILD_LEDGER) ]; then \
 		echo "e2e: systemd container rebuilds:"; \
 		cat $(SYSTEMD_REBUILD_LEDGER); \
@@ -511,18 +532,20 @@ release-check:
 # the order also holds when the caller passes -j. The guard runs before any
 # gate: an empty CHECK_COVER_DIR means the caller passed COVER_DIR=, and a
 # relative one would otherwise fail in the test round only after lint,
-# proto-lint and gen-check; both are rejected here. The test and e2e runs
+# proto-lint and gen-check; both are rejected here, and so is an E2E_TIER other
+# than full or gate. The test and e2e runs
 # collect coverage into CHECK_COVER_DIR, which cover-check then enforces with
 # the locked defaults; that collection makes them need setfacl from the acl
 # package. The guard line carries '+' so make -n executes it too.
 check:
 	+@if [ -z '$(CHECK_COVER_DIR)' ]; then echo "check: COVER_DIR is empty; make check collects coverage and needs a directory, so pass an absolute COVER_DIR or leave COVER_DIR unset to use $(CURDIR)/.cover" >&2; exit 2; fi; \
-	case '$(CHECK_COVER_DIR)' in /*) ;; *) echo "check: COVER_DIR must name an absolute path (got '$(CHECK_COVER_DIR)')" >&2; exit 2 ;; esac
+	case '$(CHECK_COVER_DIR)' in /*) ;; *) echo "check: COVER_DIR must name an absolute path (got '$(CHECK_COVER_DIR)')" >&2; exit 2 ;; esac; \
+	case '$(CHECK_E2E_TIER)' in full|gate) ;; *) echo "check: E2E_TIER must be full or gate, not '$(CHECK_E2E_TIER)'" >&2; exit 2 ;; esac
 	$(MAKE) --no-print-directory lint
 	$(MAKE) --no-print-directory e2e-shards-check
 	$(MAKE) --no-print-directory proto-lint
 	$(MAKE) --no-print-directory gen-check
 	$(MAKE) --no-print-directory test COVER_DIR='$(CHECK_COVER_DIR)'
-	$(MAKE) --no-print-directory e2e COVER_DIR='$(CHECK_COVER_DIR)'
+	$(MAKE) --no-print-directory e2e COVER_DIR='$(CHECK_COVER_DIR)' E2E_TIER='$(CHECK_E2E_TIER)'
 	$(MAKE) --no-print-directory cover-check COVER_DIR='$(CHECK_COVER_DIR)' COVER_TOTAL='$(CHECK_COVER_TOTAL)' COVER_PACKAGE='$(CHECK_COVER_PACKAGE)' COVER_INPUTS='$(CHECK_COVER_INPUTS)'
 	$(MAKE) --no-print-directory docs-check

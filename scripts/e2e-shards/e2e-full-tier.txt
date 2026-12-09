@@ -1,0 +1,110 @@
+# e2e-full-tier.txt lists the end-to-end tests make check skips.
+#
+# The tests stay assigned to their CI shards in e2e-shards.txt, so CI runs them
+# on every push to main and on every pull request, and so does a plain make e2e.
+# make check runs the gate tier and skips every name here through the -skip
+# regex that "go run ./scripts/e2e-shards -print skip" prints.
+#
+# A test enters this list only by the architect's decision, from the necessity
+# analysis in .workflow/train-speed/necessity-report.md and the owner's choice.
+# CI runs the list, so a defect one of these tests would catch surfaces there; a
+# full-tier failure on main is a broken main, filed as a Bug issue and fixed by
+# a top-priority unit.
+#
+# Format, one test per line:
+#
+#   <package> <test>
+#
+# The package is spelled as in e2e-shards.txt, and "#" starts a comment line.
+
+# The top-level test/e2e package's infrastructure fixture self-checks. Each
+# starts a container topology to exercise a harness primitive that the product
+# tests already use, so a broken primitive fails a product test in the gate
+# first, and the harness packages have unit tests of the same code.
+./test/e2e TestInfraRelayTopology
+./test/e2e TestInfraNAT
+./test/e2e TestInfraCutRestore
+./test/e2e TestInfraDialProxyRecording
+./test/e2e TestInfraBlock
+./test/e2e TestInfraPortForward
+./test/e2e TestInfraMITMRedirect
+./test/e2e TestInfraFlatV6
+./test/e2e TestInfraRelayGatewayStarted
+./test/e2e TestInfraRelayGatewayTrust
+./test/e2e TestInfraRelaySelfSigned
+./test/e2e TestInfraRelayNodeConnLog
+./test/e2e TestInfraRelayNodeLifecycle
+./test/e2e TestInfraRelayScriptedClient
+./test/e2e TestInfraRelayNodeFaultyRelay
+./test/e2e TestInfraRelayPathsSeparateDirectPath
+./test/e2e TestInfraRelayPathsReadFourTuple
+./test/e2e TestInfraRelayPathsEndOneConnection
+./test/e2e TestInfraRelayPathsStallOneConnection
+./test/e2e TestInfraRelayPathsBlockTwoPairs
+./test/e2e TestInfraRelayPathsBlockPairWithCut
+./test/e2e TestInfraRelayPathsStallAndReset
+./test/e2e TestInfraRelayPathsBlockPairCleanup
+
+# The remaining top-level test/e2e tests: version-mismatch and milestone smoke
+# checks whose behaviour unit tests and the gate's other tests already assert,
+# and a hostname alias bound whose defaults unit tests cover.
+./test/e2e TestLongHostnameAlias
+./test/e2e TestEchoedTopicDigestsRevealNothing
+./test/e2e TestLinkVersionMismatchAndRecovery
+./test/e2e TestPairingVersionMismatch
+./test/e2e TestM1SameHostRoundTrip
+
+# The relay registration package: supersession, wait growth, bandwidth and
+# rendezvous-ID checks whose relayclient and relay unit tests cover the same
+# logic, beside the same package's tests that stay in the gate.
+./test/e2e/relayreg TestREQRelay050_SupersededOnOldConnectionIsIgnored
+./test/e2e/relayreg TestREQRelay030_WaitGrowsToReconnectMax
+./test/e2e/relayreg TestREQRelay066_BandwidthThrottlesAndStaysOpen
+./test/e2e/relayreg TestREQRelay032_RefusalRetryAfterBoundsWaits
+./test/e2e/relayreg TestREQRelay081_RendezvousIDFormat
+
+# The system package: installation, remote-install, service-status and relay
+# update rollback variants whose script and command unit tests assert the same
+# logic, beside the same package's tests that stay in the gate.
+./test/e2e/system TestHarnessInnerFailurePropagates
+./test/e2e/system TestRelayFilePermissionsSystemLevel
+./test/e2e/system TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory
+./test/e2e/system TestREQBrokerConfig048_InstallScriptUserFlag
+./test/e2e/system TestREQUpdate004_YesSkipsPrompt
+./test/e2e/system TestREQBrokerConfig047_InstallScriptUpgradePrompt
+./test/e2e/system TestREQRelay104_RemovedKeysInServiceStatus
+./test/e2e/system TestRelayServiceStatusUsersWatchFailed
+./test/e2e/system TestREQBrokerConfig042_RemoteInstallTruncatedScript
+./test/e2e/system TestREQBrokerConfig042_RemoteInstallPinnedVersion
+./test/e2e/system TestREQBrokerConfig042_RemoteInstallUnknownVersion
+./test/e2e/system TestREQBrokerConfig042_RemoteInstallArchiveWithoutInstallScript
+./test/e2e/system TestREQRelay089_UntrustedForwardingInServiceStatus
+./test/e2e/system TestREQBrokerConfig042_RemoteInstallChecksumMismatch
+./test/e2e/system TestRelayUpdateCommandDownloads
+./test/e2e/system TestREQBrokerConfig040_UserInstallWritesTemplate
+./test/e2e/system TestHarnessAccountsAndBinary
+./test/e2e/system TestHarnessSystemBrokerAndSessions
+./test/e2e/system TestHarnessSystemService
+./test/e2e/system TestHarnessSystemImagePresets
+./test/e2e/system TestREQBrokerConfig083_SystemInstallRegistersAgentType
+./test/e2e/system TestREQBrokerConfig041_SystemInstallIntoAccountOwnedDirectory
+./test/e2e/system TestREQBrokerConfig041_SystemInstallCreatesMissingDirectory
+./test/e2e/system TestREQBrokerConfig041_SystemInstallWritesIntoTheSudoUsersDirectory
+./test/e2e/system TestREQBrokerConfig044_InstallScriptLevelPromptDefaultsToUser
+./test/e2e/system TestREQBrokerConfig046_InstallScriptWithoutTerminal
+./test/e2e/system TestREQBrokerConfig048_InstallScriptSystemFlag
+./test/e2e/system TestREQBrokerConfig050_InstallScriptUserSummary
+./test/e2e/system TestREQBrokerConfig050_InstallScriptSystemSummary
+./test/e2e/system TestRelayAccountReuseRefused
+./test/e2e/system TestREQRelay079_WarningInServiceStatus
+./test/e2e/system TestREQRelay095_MemoryInServiceStatus
+./test/e2e/system TestRelayUpdate011DefinitionNotLoaded
+./test/e2e/system TestRelayUpdate011RelayDoesNotStart
+./test/e2e/system TestRelayUpdate011RelayOnAnotherVersion
+./test/e2e/system TestRelayUpdateWithoutPostUpdateStep
+./test/e2e/system TestSystemSocketGroupUnknownRejected
+./test/e2e/system TestUninstallREQBrokerConfig125DataQuestion
+./test/e2e/system TestUninstallREQBrokerConfig051NoService
+./test/e2e/system TestREQUpdate009_StoppedUserServiceRunsNewDefinitionWhenStarted
+./test/e2e/system TestREQUpdate003_SessionHintOncePerSession
+./test/e2e/system TestREQUpdate004_RefusedUpdateChangesNothing

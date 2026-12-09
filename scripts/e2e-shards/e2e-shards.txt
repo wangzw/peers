@@ -15,6 +15,11 @@
 # package is named by exactly one of them, so a test cannot silently drop out
 # of the gate.
 #
+# A test assigned here also runs in CI, even when it is listed in
+# e2e-full-tier.txt: full-tier tests stay in their shards, and the gate skips
+# them through that list instead. make check runs the gate tier; a plain
+# make e2e, CI and "make check E2E_TIER=full" run the full tier.
+#
 # top-b is the catch-all shard for top-level tests: a new test of the top-level
 # test/e2e package goes there unless it belongs with the tests in another
 # shard. The relay end-to-end tests belong in top-relay.
