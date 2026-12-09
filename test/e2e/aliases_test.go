@@ -30,11 +30,12 @@ const alTopic = "t"
 // Broker whose own alias equals a peer's, and unpairing by alias or prefix on a
 // flat network.
 func TestAliases(t *testing.T) {
-	// The default alias takes the first dot-separated label, so the injected
+	// The default alias takes the first dot-separated label, so the topology's
 	// hostname carries a domain.
-	t.Setenv("HOSTA_NAME", "hostA.example.com")
-
-	c := harness.Up(t, harness.TopoFlat(2).WithHostImage("hostA", harness.AccountImage(t, "alice")))
+	topo := harness.TopoFlat(2).
+		WithHostImage("hostA", harness.AccountImage(t, "alice")).
+		WithHostname("hostA", "hostA.example.com")
+	c := harness.Up(t, topo)
 
 	// hostA's image carries the alice account with the peer uid and home
 	// directory; the Broker and sessions it starts run as alice.
@@ -228,9 +229,7 @@ func TestAliases(t *testing.T) {
 // TestLongHostnameAlias checks that a long hostname is shortened before the
 // account so the default alias stays at most 24 characters.
 func TestLongHostnameAlias(t *testing.T) {
-	t.Setenv("HOSTA_NAME", "abcdefghijklmnopqrstuvwxyz0123")
-
-	c := harness.Up(t, harness.TopoFlat(2))
+	c := harness.Up(t, harness.TopoFlat(2).WithHostname("hostA", "abcdefghijklmnopqrstuvwxyz0123"))
 	xNode, yNode := c.Node("hostA"), c.Node("hostB")
 	alStartBroker(t, xNode, alConfig())
 	alStartBroker(t, yNode, alConfig())

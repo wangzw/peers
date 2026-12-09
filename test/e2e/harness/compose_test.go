@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -377,6 +378,55 @@ func TestWithHostImage(t *testing.T) {
 	if len(doc.Services) != 1 || doc.Services["hostA"].Image != "peers-e2e:legacy" {
 		t.Fatalf("override services = %+v, want hostA on peers-e2e:legacy", doc.Services)
 	}
+}
+
+// TestWithHostname checks that WithHostname names hostA for one project only,
+// that the value wins over one in the process environment, and that any host
+// other than hostA is refused.
+func TestWithHostname(t *testing.T) {
+	// A flat topology's own environment without its subnet function, which
+	// would reserve a Docker network; this test must run in the unit job, where
+	// Docker is absent.
+	base := Topology{
+		file:  "flat.yaml",
+		nodes: []string{"hostA", "hostB"},
+		env:   map[string]string{"COMPOSE_PROFILES": "2"},
+	}
+	tagged := base.WithHostname("hostA", "hostA.example.com")
+	if tagged.env["HOSTA_NAME"] != "hostA.example.com" {
+		t.Fatalf("env = %v, want HOSTA_NAME on the topology", tagged.env)
+	}
+	if _, ok := base.env["HOSTA_NAME"]; ok {
+		t.Fatalf("WithHostname changed the original topology: %v", base.env)
+	}
+	if got, want := tagged.env["COMPOSE_PROFILES"], base.env["COMPOSE_PROFILES"]; got != want {
+		t.Fatalf("COMPOSE_PROFILES = %q, want the original %q", got, want)
+	}
+
+	t.Setenv("HOSTA_NAME", "from-the-shell")
+	c := &Cluster{t: t, image: "peers-e2e:test", ctlDirs: map[string]string{}}
+	env := c.buildEnv(t, tagged)
+	var got []string
+	for _, entry := range env {
+		if value, ok := strings.CutPrefix(entry, "HOSTA_NAME="); ok {
+			got = append(got, value)
+		}
+	}
+	if len(got) == 0 || got[len(got)-1] != "hostA.example.com" {
+		t.Fatalf("environment HOSTA_NAME values = %v, want the last to be hostA.example.com", got)
+	}
+
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			t.Fatalf("WithHostname accepted hostB")
+		}
+		msg := fmt.Sprint(recovered)
+		if !strings.Contains(msg, "host must be hostA") || !strings.Contains(msg, `got "hostB"`) {
+			t.Fatalf("WithHostname panicked with %q, want a message naming the caller's mistake", msg)
+		}
+	}()
+	base.WithHostname("hostB", "hostB.example.com")
 }
 
 // registerTestRelease records image as a release image, so releaseOfImage sees

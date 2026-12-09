@@ -130,6 +130,26 @@ func (t Topology) WithHostImage(host, image string) Topology {
 	return t
 }
 
+// hostnameEnvVar is the compose variable the topologies read for hostA's
+// hostname.
+const hostnameEnvVar = "HOSTA_NAME"
+
+// WithHostname sets hostA's hostname for this project only. hostA is the only
+// host this method sets; any other host panics. The receiver is not modified,
+// as WithHostImage.
+func (t Topology) WithHostname(host, name string) Topology {
+	if host != "hostA" {
+		panic(fmt.Sprintf("harness.Topology.WithHostname: host must be hostA, got %q", host))
+	}
+	env := make(map[string]string, len(t.env)+1)
+	for key, value := range t.env {
+		env[key] = value
+	}
+	env[hostnameEnvVar] = name
+	t.env = env
+	return t
+}
+
 // TopoSingle is one host on one internal network. Its view is empty: the
 // network has no default route, and a test that needs an address writes one.
 var TopoSingle = Topology{
