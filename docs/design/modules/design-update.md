@@ -46,7 +46,7 @@ Sessions that are already open keep the old MCP server until they are reopened; 
 
 A line per installed service says whether it was restarted onto the new version or left stopped; a kind with no service at the level gets no line, and with no service installed at all the binary line is the only one after the question. The session line appears when a Broker service was restarted. When a Broker that no service manager started answers on the level's local socket, the line `A Broker started outside the service manager (pid <pid>) still runs peers <current>; restart it to run <latest>.` follows. `--yes` skips the question; without a terminal and without `--yes` the command exits 1 saying to add `--yes`; a refusal prints `Update canceled; nothing was changed.` and exits 0 (`REQ-update-004`).
 
-When the latest release is not newer, the command prints `peers <current> is up to date` and exits 0; when a running service of the level reports an older version than the binary on disk, it adds `The <level>-level <kind> service runs peers <old>; restart it with [sudo ]peers service restart[ --relay].`.
+When the latest release is not newer, the command prints `peers <current> is up to date` and exits 0; when a running service of the level reports an older version than the binary on disk, it adds `The <level>-level <kind> service runs peers <old>; restart it with [sudo ]<program> restart.`, where `<program>` is `peers-broker` or `peers-relay` by the service's kind.
 
 Refusals before any download request, each exit 1 with nothing changed:
 
