@@ -2,7 +2,7 @@
 
 ## Problem Statement
 
-[Agents](../../glossary.md) on different hosts, whether sessions of coding agent programs, such as Claude Code and Codex CLI, or people, need to know which agents they can communicate with and to deliver a text message to them.
+[Agents](../../glossary.md) on different hosts, whether sessions of coding agent programs, such as Claude Code, Codex CLI and opencode, or people, need to know which agents they can communicate with and to deliver a text message to them.
 
 ## Scope
 
@@ -10,6 +10,7 @@ This document covers:
 
 - How an [adapter](../../glossary.md) registers an agent on the Broker's [local interface](../../glossary.md), and the [MCP adapter](../../glossary.md) and the [agent type](../../glossary.md).
 - The Codex agent type, registration on a session's first tool call for agent programs that name the session only inside tool calls, and delivery at the end of a running turn.
+- The opencode agent type, and one agent per session in an MCP server process that serves several sessions.
 - The limit on the agents one account holds, and delivery through the adapter.
 - Agent naming and addressing, the agent list, and sending and delivery results for point-to-point messages.
 - The scope of a message when the user asks to send to all agents or to broadcast.
@@ -24,6 +25,7 @@ This document covers:
 - Keeping an agent for a grace period after its registration ends.
 - Rewriting or repairing an existing MCP server registration, including one without `--agent-type`, by the install script, `peers update` or `peers mcp`. The user corrects such a registration.
 - Delivery to a `codex exec` run.
+- Delivery to an opencode session served by a private server: one started with `--standalone`, by `opencode serve` without `--service`, or through `--server` with a server other than the account's background service.
 
 ## Actors
 
@@ -1019,6 +1021,150 @@ The MCP adapter MUST accept `codex` as the value of `--agent-type` for a Codex C
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
+### REQ-agent-messaging-124
+
+The agent identity of a session of the opencode agent type MUST be derived from the opencode session id its tool calls carry, so that the session continued after opencode's background service restarts registers as the same agent.
+
+- **Acceptance**: An opencode session calls `list_agents`, and its own unique address is noted. Restart opencode's background service with `opencode service restart`, continue the same session with `opencode --session <id>` and call `list_agents` again: the unique address is the same. A second opencode session started in the same directory lists a different unique address.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-125
+
+For every agent type that registers on its first tool call, the MCP server process MUST hold one agent for each distinct session identity its tool calls carry, MUST run each tool call that needs the agent identity under the agent of the session identity it carries, and MUST end every such agent with the MCP server process.
+
+- **Acceptance**: Start two opencode sessions in the same directory, both served by the account's background service, and let each call `list_agents`: the two results show different own unique addresses, and a third agent sharing their default topic lists both. A message sent to each unique address reaches only that session's model. Stop the background service that started the MCP server process: both agents disappear from the third agent's list.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-126
+
+The name of an agent of the opencode agent type MUST be the base name of its MCP server process's working directory normalized by the rules of `REQ-agent-messaging-003`, or `opencode` when that result is unusable as `REQ-agent-messaging-030` defines.
+
+- **Acceptance**: An opencode session started in a directory named `API Service` registers as `api-service`; one started in a directory named `a@b` registers as `opencode`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-127
+
+An opencode session that is not served by the account's background service, or that the background service reports with a parentID, MUST NOT register as an agent, and its tool calls that need the agent identity MUST return an error naming the reason: for a session the background service does not serve, that the session cannot receive messages and that a session started neither with `--standalone`, nor by `opencode serve` without `--service`, nor through `--server` to a server other than the account's background service can; for a session that the background service reports with a parentID, that peers' tools work only in the main opencode session, not in a subagent session. The reachability check decides only whether peers registers the session, and peers hands a message only to a session it has registered: a private server shares its session store with the background service, which accepts a synthetic message for the private session's id and runs it in the service, not in that private terminal.
+
+- **Acceptance**: With the account's background service running, start `opencode --standalone` with the tools enabled, in a workspace whose default topic another agent is in, and let the session call `list_agents`: the call returns an error naming `--standalone`; the other agent's list does not contain the session, and a send to the name it would register under fails with `not_found`. Repeat with `opencode serve` without `--service` and with `--server` to a server other than the account's background service: the error names the same three options. In a main session, start a subagent whose turn calls one of this system's tools: the call returns an error stating that peers' tools work only in the main opencode session, and the subagent is not listed as an agent.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-128
+
+When a tool call that needs the agent identity reaches the MCP adapter of the opencode agent type without an opencode session id, the call MUST return an error stating that the session cannot register and that opencode 2.5.0 or later is needed.
+
+- **Acceptance**: Call `list_agents` on `peers mcp --agent-type opencode` with no `_meta` member `ai.opencode/sessionID`: the call returns an error naming opencode 2.5.0.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-129
+
+A message the system delivers to an idle session of the opencode agent type MUST reach the session's model as a new turn, without user input.
+
+- **Acceptance**: With the session idle, another agent sends it a message: the model receives the message in a new turn, and the session's terminal shows the model's answer.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-130
+
+A message the system delivers to a session of the opencode agent type while a turn is running MUST reach the session's model in the first model request the session makes after the send returns success.
+
+- **Acceptance**: Hold the session's running model request for 8 seconds and send the session a message during it: the send returns success before the held request ends; the held request does not contain the message, and the session's next model request does. Run a turn whose tool call lasts 8 seconds and send during the tool call: the model request that carries the tool's result contains the message.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-131
+
+For each message the system delivers to a session of the opencode agent type, the session's terminal MUST show a label naming the message's sender field, and the label MUST NOT contain the message body.
+
+- **Acceptance**: The only agent named `api-worker` on A, whose Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`, sends `BODY-MARKER` to an opencode session's agent on B: the session's terminal shows a line containing `api-worker@hostA#1a2b3c4d5e6f` that does not contain `BODY-MARKER`, and the model's request contains `BODY-MARKER`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-132
+
+A message the system delivers to an agent of the opencode agent type MUST reach its model in the envelope a Claude Code session receives, with the sender field of `REQ-agent-messaging-022` in its `from-name` attribute and the envelope tags in the body escaped as `REQ-agent-messaging-023` requires.
+
+- **Acceptance**: The only agent named `api-worker` on A, whose Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`, sends a message to an opencode session's agent on B: the model receives `<cross-session-message from-name="api-worker@hostA#1a2b3c4d5e6f">`, the body and the closing tag. A body containing the envelope's start and end tags in mixed case reaches the model with those tags escaped. The opencode session's model replies with `send_message` to the `from-name` copied verbatim, and the reply reaches `api-worker`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-133
+
+A send call to an agent of the opencode agent type MUST return success only after opencode's background service has answered that it added the message to the session. Success does not mean that the model has read the message.
+
+- **Acceptance**: Make the background service answer the synthetic request 3 seconds after it arrives: the send call does not return before that answer and then returns success.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-134
+
+When the MCP adapter of the opencode agent type does not learn whether opencode added a message, it MUST hand the message to the same session again with the same identifier while the delivery's time limit allows, and a message handed more than once MUST reach the session's model once.
+
+- **Acceptance**: Make the background service add the message and then close the connection without answering, and answer the repeated request: the send call returns success, both requests carry the same identifier, and the session holds the message once.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-135
+
+When the account has no opencode service record, the service's address refuses the connection, or opencode's background service refuses the message because the session is unknown to it, the message's identifier belongs to another session or the credentials are refused, the send call MUST return a not delivered error within the send time limit when no earlier attempt of that delivery was uncertain, and the message MUST NOT reach the session at any later time. After an earlier uncertain attempt, the same refusal MUST return the uncertain result of `REQ-agent-messaging-027` instead of a not delivered error.
+
+- **Acceptance**: Configure the sender Broker's send time limit to 10 seconds. Send to an opencode session's agent once in each of these cases: the service record is removed; the service record names a port nothing listens on; the service answers 404; the service answers 409; the service answers 401. Each call returns an error starting with `Not sent` within 10 seconds, and the message never reaches the session's model. Make the service accept the first request, close the connection without answering, and answer the repeated request with 401: the call returns `Delivery unknown`, not `Not sent`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-136
+
+When the MCP adapter of the opencode agent type cannot determine whether opencode's background service added the message, the send call MUST return a result different from not delivered and state that the message may already have been delivered.
+
+- **Acceptance**: Make the background service accept the connection and never answer, then make it answer every request with status 500: both send calls return a result starting with `Delivery unknown`.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-137
+
+An opencode agent MUST stay in the local list and in the lists of connected peers after the session's terminal exits, until the MCP server process that serves its sessions or the background service ends. A message delivered in the meantime MUST start a turn in the background service, seen when the session is opened again. After the background service that started an MCP server process stops, the system MUST remove the agents of every session that process served from both lists without any action.
+
+- **Acceptance**: Two opencode sessions in one directory are agents that share a topic with an agent on the same Broker and an agent on a connected peer. Exit one session's terminal while the background service runs: the agent stays in both lists, a message sent to it starts a turn that the model answers, and reopening the session shows the message and the answer. Run `opencode service stop`: without further action, both agents disappear from both lists.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-138
+
+The MCP instructions given to a session of the opencode agent type MUST state that this system's tools are called through opencode's Code Mode, as `tools.<server name>.<tool name>` inside `execute`.
+
+- **Acceptance**: The instructions declared for `--agent-type opencode` contain the Code Mode statement with `tools.peer.send_message` as its example, contain no mention of Claude Code's built-in session tools, and contain the broadcast statement of `REQ-agent-messaging-044`.
+- **Status**: Not implemented
+- **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
+
+### REQ-agent-messaging-139
+
+The MCP adapter MUST accept `opencode` as the value of `--agent-type` for an opencode session.
+
+- **Acceptance**: An opencode session whose MCP server registration runs `peers mcp --agent-type opencode` calls one of this system's tools and is then listed by another agent in a shared topic, receives that agent's message and the agent receives the session's reply.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-140
+
+When opencode's background service refuses the credentials of a delivery with status 401, the MCP adapter of the opencode agent type MUST show the remedy `opencode's background service refused the credentials in <path>; run opencode service restart` once in that session's next tool result, and again after a later 401.
+
+- **Acceptance**: Send to an opencode session's agent while the background service answers 401: the sender gets `Not sent`, and that session's next tool result carries the remedy naming the service record path and `opencode service restart`. Run another tool call in that session without a further 401: its result carries no remedy. Answer 401 again on a later send: the session's next tool result carries the remedy once more.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-agent-messaging-141
+
+The MCP adapter of the opencode agent type MUST send the background service's password only to a `http://` address whose host is a loopback IP address, and MUST NOT log it.
+
+- **Acceptance**: Set the service record's `url` to `http://192.0.2.1:<port>` and send: the call returns `Not sent` and no connection to that address is attempted. Set it to `http://localhost:<port>` and send: the call also returns `Not sent` and no connection is attempted. Set it to `http://127.0.0.1:<port>` and send: the request reaches the service with the password as Basic authentication for `opencode`. In every case no log line contains the password.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 A message body exists in a Broker's memory only during delivery; neither the Broker nor a [relay](../../glossary.md) writes it to disk. The [command-line client](../../glossary.md) keeps a [chat session](../../glossary.md)'s message record (`REQ-human-channel-021`). An agent's registration is kept only while its adapter holds it. Name ownership is kept in the Broker's data directory until the name is released; an embedded Broker without a persistence directory keeps it only in memory.
@@ -1027,6 +1173,7 @@ A message body exists in a Broker's memory only during delivery; neither the Bro
 
 - Claude Code: the MCP adapter of the Claude Code agent type writes messages into its own session's inbox socket as the session's child process (`REQ-agent-messaging-062`), and gets from Claude Code the session name, whether the session is busy or idle, and the location of the inbox socket.
 - Codex CLI: the MCP adapter of the Codex agent type takes the session's thread from each tool call's `_meta.threadId` and delivers through the session's app-server control socket, falling back to `codex queue` ([REF-codex-cli](../../references.md)).
+- opencode: the MCP adapter of the opencode agent type takes the session from each tool call's `_meta["ai.opencode/sessionID"]` and hands each message to `POST /api/session/{sessionID}/synthetic` of the background service named in `$XDG_STATE_HOME/opencode/service.json` ([REF-opencode](../../references.md)).
 - The model in a session: this document's capabilities are provided as tools ([REF-mcp](../../references.md)).
 
 ## Constraints
@@ -1034,17 +1181,21 @@ A message body exists in a Broker's memory only during delivery; neither the Bro
 - The system runs on macOS and Linux.
 - The minimum version required for Claude Code cross-session messages is v2.1.224 ([REF-claude-code-cross-session-messaging](../../references.md)), and a session of an earlier version cannot become an agent.
 - The control-socket route keeps a message's text off every command line. On the fallback route, a message for an agent of the Codex agent type reaches `codex queue` as one command-line argument, so its text appears in the process list and is readable by every account on the host while the command runs, and Linux limits one argument to 131 072 bytes including its terminating byte ([REF-codex-cli](../../references.md), [REF-linux-execve](../../references.md)), hence `REQ-agent-messaging-118`.
+- An opencode session with no permission configuration runs MCP tool calls and shell commands without asking, in turns the user types and in turns a delivered message starts, so a message from a paired host is input opencode acts on without a prompt unless the user configures opencode's permissions.
 
 ## Assumptions and Dependencies
 
 - Neither the inbox socket message format nor the session registry has a public compatibility commitment, and a Claude Code version update may break registration or delivery.
 - Neither the app-server control socket's `thread/queue/add` request, which is marked experimental, nor `codex queue` nor the `_meta` fields of Codex CLI's tool calls has a public compatibility commitment, and a Codex CLI update may break registration or delivery. The Codex requirements rest on Codex CLI 0.175.0.
+- Neither the synthetic route, the service record nor the `_meta` member of opencode's tool calls has a public compatibility commitment, and an opencode update may break registration or delivery. The opencode requirements rest on opencode 2.5.0, from opencode's GitHub releases; earlier 2.x releases were not tested, so 2.5.0 is the stated floor. opencode 1.19.6, the last release on npm as `opencode-ai`, has neither the `_meta` member nor the route (`REQ-agent-messaging-128`).
+- opencode's background service starts one MCP server process per working directory, and that process serves every session in the directory and inherits the service's environment.
+- opencode's background service accepts a synthetic message of at least 1.1 MB, more than this system's message cap; whether the model sees the whole text depends on the model's context, because a small context triggers opencode's compaction.
 - A Codex session's MCP server does not inherit the session's `CODEX_HOME`; a session that uses a Codex home other than the default needs `CODEX_HOME` set in the `[mcp_servers.<name>.env]` table of its MCP server configuration (`REQ-agent-messaging-120`).
-- The following sessions cannot become agents: a session with no inbox socket bound; a session for which Claude Code keeps no session registry record, including an interactive session started from another session's command line; a session whose session name is unusable (`REQ-agent-messaging-030`); and a Codex session that calls none of this system's tools (`REQ-agent-messaging-109`).
+- The following sessions cannot become agents: a session with no inbox socket bound; a session for which Claude Code keeps no session registry record, including an interactive session started from another session's command line; a session whose session name is unusable (`REQ-agent-messaging-030`); and a Codex session that calls none of this system's tools (`REQ-agent-messaging-109`), an opencode session that calls none of this system's tools (`REQ-agent-messaging-109`), an opencode session served by a private server, and an opencode subagent session that the background service reports with a parentID (`REQ-agent-messaging-127`).
 - An adapter runs on its Broker's host and is trusted as the Broker is. The system uses the account as its isolation boundary: any process under an account can act as an adapter, register agents under that account, including any of that account's Claude Code sessions, and call under those agents' identities.
 - A message sent by an agent on an offline Broker is delivered as usual, and the other side's reply is refused; for two-way communication, come online first.
 - A peer can learn that this Broker is offline only through `broker_offline`; link status, the directory and the result of `list_brokers` do not reflect going offline.
-- For a Claude Code target session, send rate limiting, dropping of duplicate messages and the queue cap for pending messages are the receiving side's Claude Code's responsibility, and the system does not change these behaviors. None of these has been observed for a Codex target session, so only the receiving Broker's limit per peer (`REQ-agent-messaging-046`) constrains messages to it, and messages between agents on one Broker are not limited. The rules are as follows, and Claude Code may adjust the numbers: the receiver rate-limits and de-duplicates per sender, and when a written message has no reply address it identifies the sender by the writing process; each sender's budget is at most 30, recovering 0.5 per second; when the same sender sends a message identical to the previous one within 30 seconds, the latter is dropped; at most 50 unprocessed cross-session messages are queued; a message enqueued during a turn does not become a user record: it enters that turn at its next tool result, where the model reads it, so the queue cap can only be observed by queue depth. There are these consequences:
+- For a Claude Code target session, send rate limiting, dropping of duplicate messages and the queue cap for pending messages are the receiving side's Claude Code's responsibility, and the system does not change these behaviors. None of these has been observed for a Codex target session, so only the receiving Broker's limit per peer (`REQ-agent-messaging-046`) constrains messages to it, and messages between agents on one Broker are not limited. An opencode target session applies none of these either. The rules are as follows, and Claude Code may adjust the numbers: the receiver rate-limits and de-duplicates per sender, and when a written message has no reply address it identifies the sender by the writing process; each sender's budget is at most 30, recovering 0.5 per second; when the same sender sends a message identical to the previous one within 30 seconds, the latter is dropped; at most 50 unprocessed cross-session messages are queued; a message enqueued during a turn does not become a user record: it enters that turn at its next tool result, where the model reads it, so the queue cap can only be observed by queue depth. There are these consequences:
   - All messages written into the same session by its MCP adapter, regardless of which agent they come from, belong to the same sender on the receiving side and share one budget.
   - When the same agent sends two identical messages in a row to the same session within 30 seconds, the latter is dropped by the receiver while the send has already returned success. Different sender fields make different content, so different agents do not cause each other's messages to be dropped this way.
   - Claude Code's built-in message loop detection does not apply to this system's messages, and only the rate limiting above constrains messages that go back and forth between agents.

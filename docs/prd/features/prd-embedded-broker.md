@@ -217,6 +217,14 @@ The MCP adapter MUST run an embedded Broker for a session of the Codex agent typ
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
+### REQ-embedded-broker-025
+
+The MCP adapter MUST run an embedded Broker for the sessions of the opencode agent type it serves as it does for a Claude Code session.
+
+- **Acceptance**: An opencode session whose MCP server registration runs `peers mcp --agent-type opencode --embedded-broker --relay <spec>` pairs through the relay with a Broker on another host, and an agent there sends to the session's agent: the message reaches the session's model.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 Without a persistence directory, an embedded Broker's identity key, peers, directory records, name ownership records and configuration exist only in the memory of the MCP server process and end with it, and its audit records are written with its run log to the standard error of that process, whatever its log level (`REQ-embedded-broker-023`). With a persistence directory, the same data is stored in that directory, relay API keys included, readable only by the account running the session.

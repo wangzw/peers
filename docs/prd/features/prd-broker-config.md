@@ -1275,6 +1275,22 @@ When the `codex` command is found for the account the install script registers t
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
+### REQ-broker-config-162
+
+When the `opencode` command is found for the account the install script registers the MCP server for, the install script MUST read that account's global opencode configuration file and, when the file holds no MCP server named `peer`, register the MCP server in it with `opencode mcp add --global` under the name `peer` with `--agent-type opencode` (`REQ-agent-messaging-139`); it MUST leave an existing `peer` entry unchanged, noting when its command differs from the one it would register, and MUST run nothing and print that command when the file has comments, cannot be read or is not valid JSON. The install script's output MUST state that new opencode sessions get peers without restarting the background service.
+
+- **Acceptance**: With an `opencode` command on the account's `PATH` and no global opencode configuration, complete a user installation and a system installation with the install script: in each case the global opencode configuration of the account that ran the installation (for a system installation, the account that ran sudo) holds `mcp.servers.peer` of type `local` whose command is the installed binary's path followed by `mcp`, `--agent-type` and `opencode`, and the install output states that new opencode sessions get peers without restarting the background service. Run the script again with the entry in place: the file is unchanged. Change the entry's command and run the script again: the entry is left unchanged and the output notes the difference. Add a comment to the file and run the script again: nothing is run and the output prints the `opencode mcp add --global` command. Without an `opencode` command, the install script completes and prints that opencode was not found. With `--no-mcp`, no agent program's registration is made.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-163
+
+`peers uninstall` MUST remove the MCP server named `peer` from the uninstalling account's global opencode configuration when that server runs the binary being removed with `mcp --agent-type opencode`, keeping the other members, their order and the file's mode, and MUST print manual steps instead when the file has comments.
+
+- **Acceptance**: After an installation that registered peers in opencode, `peers uninstall`: the global opencode configuration holds no MCP server named `peer`, every other member is present in its original order, and the file has its previous mode. A `peer` server in that configuration that runs another program is left unchanged. After an installation into a configuration with comments that holds the `peer` entry, `peers uninstall`: the file is unchanged and the command prints manual steps to remove the `peer` entry.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 A Broker's configuration and audit log are stored on the local disk, and who can read and who can change them is decided by their file permissions. A user Broker's configuration file and audit log belong to the account running it, and only that account can read and write them. A system Broker's configuration file by default can be read and written only by root and the admin group. The audit log is append-only and no record is rewritten; the system removes records only by dropping the oldest rotated generation beyond `log.audit_keep`, so `log.audit_keep: 2` leaves `audit.log`, `audit.log.1` and `audit.log.2` (`REQ-broker-config-138`), or by an uninstallation that removes the data. A relay API key is stored in the Broker's configuration file, and any account that can read the configuration file can read it. An embedded Broker without a persistence directory keeps its configuration, relay API keys included, only in memory and writes its audit records to its run log; one with a persistence directory keeps them in that directory, readable only by the account running the session (`REQ-embedded-broker-010`, `REQ-embedded-broker-015`). An embedded Broker decides no permission by these files (`REQ-embedded-broker-009`).
