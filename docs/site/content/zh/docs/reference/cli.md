@@ -501,6 +501,44 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
 
 `<latest>` 是最新版本，`<current_version>` 是正在运行的 Broker 报告的版本；只有级别为 `system` 时才出现 `sudo `。没有可用版本时不输出这一行。关闭 `update.check` 后它立即消失：Broker 不再检查，也不再报告可用版本。两个更新相关的键见[配置键]({{< relref "docs/reference/configuration" >}})。
 - `--relay` 改为显示执行者所在级别的中继服务，而不是 Broker。它读取服务管理器与中继的状态记录，完全不连接 Broker。
+- `--json` 把结果写成一份 JSON 文档，取代这里描述的文字行，遵循上面该标志条目给出的规则。退出码与不带该选项的运行相同；不写出文档的失败仍像原来那样在标准错误写它的那一行。
+
+  Broker 应答时，文档如下：
+
+  ```json
+  {"format":1,"service":"broker","level":"user","state":"running","version":"0.10.0","alias":"host-a","fingerprint":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","advertised_addresses":[{"kind":"direct","addr":"host-a.example:17443"}],"offline":false,"agents":[],"relays":[],"obsolete_keys":[],"available_version":"0.11.0"}
+  ```
+
+  | 成员 | 类型 | 出现时机 | 含义 |
+  |---|---|---|---|
+  | `format` | 整数 | 总是 | 1。 |
+  | `service` | 字符串 | 总是 | `broker`。 |
+  | `level` | 字符串 | Broker 给出级别时 | `user` 或 `system`。 |
+  | `state` | 字符串 | 总是 | Broker 应答时为 `running`；否则为 `not_running`、`not_installed` 或 `no_permission`。 |
+  | `version` | 字符串 | Broker 应答时 | Broker 报告的版本。 |
+  | `alias` | 字符串 | Broker 应答时 | 本 Broker 的有效别名。 |
+  | `fingerprint` | 字符串 | Broker 应答且有时 | 本 Broker 的指纹，64 位小写十六进制。 |
+  | `advertised_addresses` | `{kind, addr}` 数组 | Broker 应答时 | 本 Broker 的地址，按原有顺序；没有时写 `[]`。 |
+  | `offline` | 布尔值 | Broker 应答且不处于仅诊断降级时 | 是否拒绝来自其他主机的消息。 |
+  | `degraded` | `{level, reason, fix}` | 只在降级运行时 | `level` 为 `local_only` 或 `diagnostics_only`。 |
+  | `agents` | `{address, account, status, topics, previous_name}` 数组 | Broker 应答且不处于仅诊断降级时 | Agent 列表，按地址排序；`topics` 已排序，没有时写 `[]`；Broker 不报告 `status` 时略去该成员，`previous_name` 只在 Agent 有时出现。 |
+  | `relays` | `{name, address, state, detail, user, connections, connection_limit, bytes_sent, notice}` 数组 | Broker 应答且不处于仅诊断降级时 | 已配置的中继，按配置顺序；`address` 保留端口。`user`、`connections`、`connection_limit` 与 `bytes_sent` 在中继答复之后才出现。 |
+  | `obsolete_keys` | 字符串数组 | 始终 | 被忽略的键，Broker 没有忽略任何键时写 `[]`。 |
+  | `available_version` | 字符串 | 只在已知有更新的发布版本时 | 最新版本。 |
+
+  `state` 取表格给出的那个小写词，中继与 Agent 的状态取 `STATE` 与 `STATUS` 列的小写词，保留其中的空格。命令不认识的枚举值写成它的十进制字符串。字符串是 Broker 提供的原文，不用文字行的转义形式；控制字符和 Unicode 格式字符写成 JSON 转义。仅诊断降级时，文档只写 `format`、`service`、它给出的 `level`、`state`、`version`、`alias`、有指纹时的 `fingerprint`、`advertised_addresses` 与 `degraded`，并以退出码 1 结束。
+
+  没有正在应答的 Broker 时，命令写出下列文档之一，不向标准错误写任何内容，并以退出码 1 结束：
+
+  ```json
+  {"format":1,"service":"broker","level":"user","state":"not_running"}
+  {"format":1,"service":"broker","level":"system","state":"not_installed"}
+  {"format":1,"service":"broker","level":"system","state":"no_permission"}
+  ```
+
+  `level` 取 `user` 或 `system`：`not_running` 取装有 Broker 服务的级别，`not_installed` 取调用方自己的级别，`no_permission` 取本账户无权访问的 socket 的级别。
+
+  不带 `--json` 时，输出就是这里描述的文字，逐字节不变。
 
 命令与账户选择器选中的 Broker 通信，没有按级别选择的选项：先找本账户正在运行的用户级 Broker，再找本账户有权使用的系统级 Broker。只有本账户有用户级 Broker 在运行且命令需要作用于系统级 Broker 时，才需要 `sudo`。
 

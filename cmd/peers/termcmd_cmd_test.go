@@ -240,6 +240,7 @@ type termcmdStub struct {
 
 	statusCalls int
 	statusOut   io.Writer
+	statusJSON  []bool
 	statusErr   error
 
 	installedLevels []service.Level
@@ -283,9 +284,10 @@ func (s *termcmdStub) deps() deps {
 			}
 			return 1000
 		},
-		runStatus: func(_ context.Context, stdout io.Writer) error {
+		runStatus: func(_ context.Context, stdout io.Writer, asJSON bool) error {
 			s.statusCalls++
 			s.statusOut = stdout
+			s.statusJSON = append(s.statusJSON, asJSON)
 			return s.statusErr
 		},
 		serviceInstalled: func(level service.Level) (bool, error) {
@@ -514,6 +516,193 @@ func TestStatusNoPermissionReportsDenial(t *testing.T) {
 	}
 	if len(stub.installedLevels) != 0 {
 		t.Fatalf("installed query levels = %v, want none", stub.installedLevels)
+	}
+}
+
+// TestStatusJSONPassesTheFlag checks that --json reaches the runner and that a
+// run without it passes false.
+func TestStatusJSONPassesTheFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		want bool
+	}{
+		{"without --json", []string{"status"}, false},
+		{"with --json", []string{"status", "--json"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &termcmdStub{}
+			a, _, _ := newTermcmdApp(stub)
+
+			if got := runService(a, tc.args...); got != exitOK {
+				t.Fatalf("service status returned %d, want %d", got, exitOK)
+			}
+			if len(stub.statusJSON) != 1 || stub.statusJSON[0] != tc.want {
+				t.Fatalf("runStatus JSON flags = %v, want [%v]", stub.statusJSON, tc.want)
+			}
+		})
+	}
+}
+
+// TestStatusJSONFlagRegistered checks the --json flag the reference page reads.
+func TestStatusJSONFlagRegistered(t *testing.T) {
+	a, _, _ := newTermcmdApp(&termcmdStub{})
+	flag := a.serviceStatusCommand().Flags().Lookup("json")
+	if flag == nil {
+		t.Fatal("service status has no --json flag")
+	}
+	if want := "print the result as one JSON document"; flag.Usage != want {
+		t.Fatalf("--json usage = %q, want %q", flag.Usage, want)
+	}
+	if !strings.HasPrefix(flag.DefValue, "false") {
+		t.Fatalf("--json default = %q, want false", flag.DefValue)
+	}
+}
+
+// TestStatusJSONNoBroker checks the document of each state where no Broker
+// answered, with exit 1, nothing on standard error and the levels the text form
+// queries.
+func TestStatusJSONNoBroker(t *testing.T) {
+	tests := []struct {
+		name        string
+		euid        int
+		installed   map[service.Level]bool
+		wantOut     string
+		wantQueries []service.Level
+	}{
+		{
+			"user level installed", 1000,
+			map[service.Level]bool{service.LevelUser: true},
+			`{"format":1,"service":"broker","level":"user","state":"not_running"}` + "\n",
+			[]service.Level{service.LevelUser},
+		},
+		{
+			"only the system level installed", 1000,
+			map[service.Level]bool{service.LevelSystem: true},
+			`{"format":1,"service":"broker","level":"system","state":"not_running"}` + "\n",
+			[]service.Level{service.LevelUser, service.LevelSystem},
+		},
+		{
+			"no service installed", 1000,
+			nil,
+			`{"format":1,"service":"broker","level":"user","state":"not_installed"}` + "\n",
+			[]service.Level{service.LevelUser, service.LevelSystem},
+		},
+		{
+			"root with the system level installed", 0,
+			map[service.Level]bool{service.LevelSystem: true},
+			`{"format":1,"service":"broker","level":"system","state":"not_running"}` + "\n",
+			[]service.Level{service.LevelSystem},
+		},
+		{
+			"root with no service installed", 0,
+			nil,
+			`{"format":1,"service":"broker","level":"system","state":"not_installed"}` + "\n",
+			[]service.Level{service.LevelSystem},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &termcmdStub{
+				euid:      func() int { return tc.euid },
+				installed: tc.installed,
+				statusErr: localclient.ErrNoBroker,
+			}
+			a, stdout, stderr := newTermcmdApp(stub)
+
+			if got := runService(a, "status", "--json"); got != exitFailure {
+				t.Fatalf("service status returned %d, want %d", got, exitFailure)
+			}
+			if stdout.String() != tc.wantOut {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.wantOut)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q, want empty", stderr.String())
+			}
+			if !slices.Equal(stub.installedLevels, tc.wantQueries) {
+				t.Fatalf("installed query levels = %v, want %v", stub.installedLevels, tc.wantQueries)
+			}
+		})
+	}
+}
+
+// TestStatusJSONNoPermission checks the document of a denied socket: the level
+// of the denial and no other statement.
+func TestStatusJSONNoPermission(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		kind localclient.Kind
+		want string
+	}{
+		{"system socket", localclient.KindSystem, `{"format":1,"service":"broker","level":"system","state":"no_permission"}` + "\n"},
+		{"user socket", localclient.KindUser, `{"format":1,"service":"broker","level":"user","state":"no_permission"}` + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			denied := &localclient.NoPermissionError{Path: "/run/peers/broker.sock", Kind: tc.kind}
+			stub := &termcmdStub{statusErr: fmt.Errorf("cannot reach the Broker: %w", denied)}
+			a, stdout, stderr := newTermcmdApp(stub)
+
+			if got := runService(a, "status", "--json"); got != exitFailure {
+				t.Fatalf("service status returned %d, want %d", got, exitFailure)
+			}
+			if stdout.String() != tc.want {
+				t.Fatalf("stdout = %q, want %q", stdout.String(), tc.want)
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("stderr = %q, want empty", stderr.String())
+			}
+			if len(stub.installedLevels) != 0 {
+				t.Fatalf("installed query levels = %v, want none", stub.installedLevels)
+			}
+		})
+	}
+}
+
+// TestStatusJSONErrorWritesNothing checks that a failing run keeps its standard
+// error line and exit code and writes nothing to standard output in JSON mode.
+func TestStatusJSONErrorWritesNothing(t *testing.T) {
+	stub := &termcmdStub{statusErr: errors.New("permission_denied: x")}
+	a, stdout, stderr := newTermcmdApp(stub)
+
+	if got := runService(a, "status", "--json"); got != exitFailure {
+		t.Fatalf("service status returned %d, want %d", got, exitFailure)
+	}
+	if want := "peers service status: permission_denied: x\n"; stderr.String() != want {
+		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+	}
+	if stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want empty", stdout.String())
+	}
+}
+
+// TestStatusJSONUsageErrors checks that --json changes no usage error: an
+// unknown flag and a positional argument both exit 2 before the runner.
+func TestStatusJSONUsageErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		item string
+	}{
+		{"unknown flag", []string{"status", "--json", "--bogus"}, "unknown flag: --bogus"},
+		{"positional argument", []string{"status", "--json", "x"}, `unexpected argument "x"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &termcmdStub{}
+			a, stdout, stderr := newTermcmdApp(stub)
+
+			if got := runService(a, tc.args...); got != exitUsage {
+				t.Fatalf("service status returned %d, want %d", got, exitUsage)
+			}
+			if stub.statusCalls != 0 {
+				t.Fatalf("runStatus called %d times, want 0", stub.statusCalls)
+			}
+			if stdout.Len() != 0 {
+				t.Fatalf("stdout = %q, want empty", stdout.String())
+			}
+			if want := usageDiagnostic("peers service status", tc.item); stderr.String() != want {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
+			}
+		})
 	}
 }
 

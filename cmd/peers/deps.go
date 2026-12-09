@@ -87,7 +87,7 @@ type deps struct {
 	startEmbedded func(ctx context.Context, o broker.EmbeddedOptions) mcpEmbeddedBroker
 	runMCP        func(ctx context.Context, o mcpRunOptions) error
 
-	runStatus        func(ctx context.Context, stdout io.Writer) error
+	runStatus        func(ctx context.Context, stdout io.Writer, asJSON bool) error
 	runAudit         func(ctx context.Context, stdout io.Writer, limit uint32, asJSON bool) error
 	runSetOnline     func(ctx context.Context, online bool, stdout io.Writer) error
 	serviceInstalled func(level service.Level) (bool, error)

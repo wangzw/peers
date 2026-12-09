@@ -43,10 +43,11 @@ type Dialer = func() (*grpc.ClientConn, localpb.LocalClient, error)
 type Selector func(ctx context.Context) (socketPath string, dial Dialer, err error)
 
 // RunStatus connects to the selected Broker, checks that both ends speak the
-// same local protocol version and writes the Broker status to w. It returns
-// ErrDiagnosticsOnly after writing the status lines when the Broker runs
-// diagnostics only.
-func RunStatus(ctx context.Context, sel Selector, w io.Writer) error {
+// same local protocol version and writes the Broker status to w: the text lines
+// by default, or one JSON document when asJSON is set. It returns
+// ErrDiagnosticsOnly after writing the status when the Broker runs diagnostics
+// only.
+func RunStatus(ctx context.Context, sel Selector, w io.Writer, asJSON bool) error {
 	client, level, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
@@ -60,7 +61,11 @@ func RunStatus(ctx context.Context, sel Selector, w io.Writer) error {
 	if err != nil {
 		return describedError(err)
 	}
-	if err := WriteStatus(w, level, resp); err != nil {
+	if asJSON {
+		if err := writeStatusDocument(w, level, resp); err != nil {
+			return err
+		}
+	} else if err := WriteStatus(w, level, resp); err != nil {
 		return err
 	}
 	if resp.GetDegraded().GetLevel() == localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY {

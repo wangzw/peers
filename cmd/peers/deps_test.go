@@ -13,6 +13,7 @@ import (
 
 type stubStatusCall struct {
 	stdout io.Writer
+	asJSON bool
 }
 
 type stubAuditCall struct {
@@ -29,7 +30,7 @@ type stubDeps struct {
 	protocolVersions  func() (local, link uint32)
 	startEmbedded     func(ctx context.Context, o broker.EmbeddedOptions) mcpEmbeddedBroker
 	runMCP            func(ctx context.Context, o mcpRunOptions) error
-	runStatus         func(ctx context.Context, stdout io.Writer) error
+	runStatus         func(ctx context.Context, stdout io.Writer, asJSON bool) error
 	runAudit          func(ctx context.Context, stdout io.Writer, limit uint32, asJSON bool) error
 	serviceInstalled  func(level service.Level) (bool, error)
 
@@ -123,10 +124,10 @@ func (s *stubDeps) deps() deps {
 			}
 			return s.mcpErr
 		},
-		runStatus: func(ctx context.Context, stdout io.Writer) error {
-			s.statusCalls = append(s.statusCalls, stubStatusCall{stdout: stdout})
+		runStatus: func(ctx context.Context, stdout io.Writer, asJSON bool) error {
+			s.statusCalls = append(s.statusCalls, stubStatusCall{stdout: stdout, asJSON: asJSON})
 			if s.runStatus != nil {
-				return s.runStatus(ctx, stdout)
+				return s.runStatus(ctx, stdout, asJSON)
 			}
 			return s.statusErr
 		},

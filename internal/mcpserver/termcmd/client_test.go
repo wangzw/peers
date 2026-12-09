@@ -128,7 +128,7 @@ func TestRunStatusUsesSelectedSocket(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunStatus(t.Context(), fixedSelector(path), &got); err != nil {
+	if err := RunStatus(t.Context(), fixedSelector(path), &got, false); err != nil {
 		t.Fatalf("RunStatus: %v", err)
 	}
 
@@ -167,7 +167,7 @@ func TestRunStatusDiagnosticsOnly(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err := RunStatus(t.Context(), fixedSelector(path), &got)
+	err := RunStatus(t.Context(), fixedSelector(path), &got, false)
 	if !errors.Is(err, ErrDiagnosticsOnly) {
 		t.Fatalf("RunStatus error = %v, want ErrDiagnosticsOnly", err)
 	}
@@ -193,7 +193,7 @@ func TestRunStatusSelectorError(t *testing.T) {
 	var got bytes.Buffer
 	err := RunStatus(t.Context(), func(context.Context) (string, Dialer, error) {
 		return "", nil, errors.New(noBroker)
-	}, &got)
+	}, &got, false)
 	if err == nil || err.Error() != want {
 		t.Fatalf("RunStatus error = %v, want %q", err, want)
 	}
@@ -232,7 +232,7 @@ func TestRunStatusUnreachable(t *testing.T) {
 	path := socktest.Path(t, "missing.sock")
 	var got bytes.Buffer
 	err := within(t, eventTimeout, func() error {
-		return RunStatus(t.Context(), fixedSelector(path), &got)
+		return RunStatus(t.Context(), fixedSelector(path), &got, false)
 	})
 	if err == nil {
 		t.Fatal("RunStatus returned nil, want an error")
@@ -257,7 +257,7 @@ func TestRunStatusHelloUnavailableNeutralizesMessage(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err := RunStatus(t.Context(), fixedSelector(path), &got)
+	err := RunStatus(t.Context(), fixedSelector(path), &got, false)
 	if err == nil {
 		t.Fatal("RunStatus returned nil, want an error")
 	}
@@ -283,7 +283,7 @@ func TestRunStatusVersionMismatch(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err := RunStatus(t.Context(), fixedSelector(path), &got)
+	err := RunStatus(t.Context(), fixedSelector(path), &got, false)
 	var vm *VersionMismatchError
 	if !errors.As(err, &vm) {
 		t.Fatalf("RunStatus error = %v, want *VersionMismatchError", err)
@@ -310,7 +310,7 @@ func TestRunStatusHelloVersionMismatchError(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err := RunStatus(t.Context(), fixedSelector(path), &got)
+	err := RunStatus(t.Context(), fixedSelector(path), &got, false)
 	if err == nil {
 		t.Fatal("RunStatus returned nil, want an error")
 	}
@@ -337,7 +337,7 @@ func TestRunStatusPermissionDenied(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err := RunStatus(t.Context(), fixedSelector(path), &got)
+	err := RunStatus(t.Context(), fixedSelector(path), &got, false)
 	if err == nil {
 		t.Fatal("RunStatus returned nil, want an error")
 	}
@@ -2199,7 +2199,7 @@ func TestRunCommandsSelectorError(t *testing.T) {
 		name string
 		run  func(w *bytes.Buffer) error
 	}{
-		{"RunStatus", func(w *bytes.Buffer) error { return RunStatus(t.Context(), sel, w) }},
+		{"RunStatus", func(w *bytes.Buffer) error { return RunStatus(t.Context(), sel, w, false) }},
 		{"RunAudit", func(w *bytes.Buffer) error { return RunAudit(t.Context(), sel, 0, w, false) }},
 		{"RunConfigGet", func(w *bytes.Buffer) error { return RunConfigGet(t.Context(), sel, "k", w, false) }},
 		{"RunConfigSet", func(w *bytes.Buffer) error { return RunConfigSet(t.Context(), sel, "k", "v", w) }},
@@ -2232,7 +2232,7 @@ func TestRunCommandsSelectorError(t *testing.T) {
 // TestRunStatusReturnsWriteError returns the writer's error.
 func TestRunStatusReturnsWriteError(t *testing.T) {
 	client := &stubLocalClient{status: &localpb.StatusResponse{}}
-	err := RunStatus(t.Context(), stubSelector(t, client), &failWriter{allow: 0})
+	err := RunStatus(t.Context(), stubSelector(t, client), &failWriter{allow: 0}, false)
 	if !errors.Is(err, errWriter) {
 		t.Fatalf("RunStatus error = %v, want %v", err, errWriter)
 	}
@@ -2299,12 +2299,64 @@ func TestRunStatusReturnsDialerOpenError(t *testing.T) {
 		}, nil
 	}
 	var out bytes.Buffer
-	err := RunStatus(t.Context(), sel, &out)
+	err := RunStatus(t.Context(), sel, &out, false)
 	if err == nil || !strings.Contains(err.Error(), "the dialer refused") {
 		t.Fatalf("RunStatus error = %v, want the dialer's error", err)
 	}
 	if out.Len() != 0 {
 		t.Fatalf("RunStatus wrote %q, want nothing", out.String())
+	}
+}
+
+// TestRunStatusJSONDiagnosticsOnly checks that the JSON run writes the document
+// and still reports a diagnostics-only Broker.
+func TestRunStatusJSONDiagnosticsOnly(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, fakelocal.Handlers{
+		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
+			return &localpb.StatusResponse{
+				CurrentVersion: "0.10.0",
+				Degraded: &localpb.DegradedState{
+					Level:  localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY,
+					Reason: "broken",
+					Fix:    "repair",
+				},
+			}, nil
+		},
+	})
+
+	var got bytes.Buffer
+	err := RunStatus(t.Context(), fixedSelector(path), &got, true)
+	if !errors.Is(err, ErrDiagnosticsOnly) {
+		t.Fatalf("RunStatus error = %v, want ErrDiagnosticsOnly", err)
+	}
+	const want = `{"format":1,"service":"broker","state":"running","version":"0.10.0","alias":"",` +
+		`"advertised_addresses":[],` +
+		`"degraded":{"level":"diagnostics_only","reason":"broken","fix":"repair"}}` + "\n"
+	if got.String() != want {
+		t.Errorf("document:\ngot  %s\nwant %s", got.String(), want)
+	}
+}
+
+// TestRunStatusJSONWithoutDiagnosticsOnly checks the exit-0 JSON path: the
+// document ends in one newline and RunStatus returns nil.
+func TestRunStatusJSONWithoutDiagnosticsOnly(t *testing.T) {
+	path := fakelocal.SocketPath(t)
+	fakelocal.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, fakelocal.Handlers{
+		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
+			return &localpb.StatusResponse{CurrentVersion: "0.10.0", Alias: "host-a"}, nil
+		},
+	}))
+
+	var got bytes.Buffer
+	if err := RunStatus(t.Context(), fixedSelector(path), &got, true); err != nil {
+		t.Fatalf("RunStatus: %v", err)
+	}
+	if !strings.HasPrefix(got.String(), `{"format":1,"service":"broker","level":"system","state":"running"`) {
+		t.Errorf("document = %s, want it to start with the format, service, level and state", got.String())
+	}
+	if n := strings.Count(got.String(), "\n"); n != 1 {
+		t.Errorf("document holds %d newlines, want 1", n)
 	}
 }
 

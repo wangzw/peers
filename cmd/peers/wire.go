@@ -93,8 +93,8 @@ func realDeps(version string) deps {
 				EmbeddedDial:         o.EmbeddedDial,
 			})
 		},
-		runStatus: func(ctx context.Context, stdout io.Writer) error {
-			return termcmd.RunStatus(ctx, findBroker, stdout)
+		runStatus: func(ctx context.Context, stdout io.Writer, asJSON bool) error {
+			return termcmd.RunStatus(ctx, findBroker, stdout, asJSON)
 		},
 		runAudit: func(ctx context.Context, stdout io.Writer, limit uint32, asJSON bool) error {
 			return termcmd.RunAudit(ctx, findBroker, limit, stdout, asJSON)

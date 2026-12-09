@@ -201,13 +201,13 @@ func TestConfigJSONFlag(t *testing.T) {
 	}
 }
 
-// TestConfigJSONFlagScope checks that --json is local to config list and config
-// get and that both carry the shared help text.
+// TestConfigJSONFlagScope checks that --json is local to the commands that take
+// it and that they carry the shared help text.
 func TestConfigJSONFlagScope(t *testing.T) {
 	a, _, _ := newTermcmdApp(&termcmdStub{})
 	root := a.newRootCommand()
 
-	for _, path := range [][]string{{"config", "list"}, {"config", "get"}} {
+	for _, path := range [][]string{{"config", "list"}, {"config", "get"}, {"service", "status"}} {
 		cmd, _, err := root.Find(path)
 		if err != nil {
 			t.Fatalf("find %v: %v", path, err)
@@ -220,13 +220,13 @@ func TestConfigJSONFlagScope(t *testing.T) {
 			t.Errorf("%v --json help = %q, want %q", path, flag.Usage, jsonFlagHelp)
 		}
 	}
-	for _, path := range [][]string{{"config", "set"}, {"service", "status"}} {
+	for _, path := range [][]string{{"config", "set"}, {"service", "online"}} {
 		cmd, _, err := root.Find(path)
 		if err != nil {
 			t.Fatalf("find %v: %v", path, err)
 		}
 		if cmd.Flags().Lookup("json") != nil {
-			t.Errorf("%v has a --json flag, want it local to config list and config get", path)
+			t.Errorf("%v has a --json flag, want it local to the commands that take it", path)
 		}
 	}
 }

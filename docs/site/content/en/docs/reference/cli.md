@@ -501,6 +501,44 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
 
 `<latest>` is the newest release and `<current_version>` the version the running Broker reports; `sudo ` appears only when the level is `system`. No newer release means no such line. Turning off `update.check` removes the line: the Broker stops checking and stops reporting an available version. [Configuration keys]({{< relref "docs/reference/configuration" >}}) lists the two update keys.
 - `--relay` shows the relay service of the caller's level instead of the Broker. It reads the service manager and the relay's status record and never contacts a Broker.
+- `--json` prints the result as one JSON document instead of the text lines described here, under the rules the flag's paragraph gives above. The exit codes are those of the run without the flag; a failure that writes no document writes its line to standard error as without the flag.
+
+  While a Broker answers the document is:
+
+  ```json
+  {"format":1,"service":"broker","level":"user","state":"running","version":"0.10.0","alias":"host-a","fingerprint":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","advertised_addresses":[{"kind":"direct","addr":"host-a.example:17443"}],"offline":false,"agents":[],"relays":[],"obsolete_keys":[],"available_version":"0.11.0"}
+  ```
+
+  | Member | Type | When present | Meaning |
+  |---|---|---|---|
+  | `format` | integer | always | 1. |
+  | `service` | string | always | `broker`. |
+  | `level` | string | when the Broker names one | `user` or `system`. |
+  | `state` | string | always | `running` while the Broker answers; otherwise `not_running`, `not_installed` or `no_permission`. |
+  | `version` | string | while the Broker answers | The version it reports. |
+  | `alias` | string | while the Broker answers | This Broker's effective alias. |
+  | `fingerprint` | string | while the Broker answers and has one | This Broker's fingerprint, 64 lowercase hexadecimal digits. |
+  | `advertised_addresses` | array of `{kind, addr}` | while the Broker answers | This Broker's addresses in order, `[]` when there are none. |
+  | `offline` | boolean | while the Broker answers and is not diagnostics only | Whether it refuses messages from other hosts. |
+  | `degraded` | `{level, reason, fix}` | only during a degraded run | `level` is `local_only` or `diagnostics_only`. |
+  | `agents` | array of `{address, account, status, topics, previous_name}` | while the Broker answers and is not diagnostics only | The agents, sorted by address; `topics` is sorted and `[]` when there are none, `status` is left out when the Broker does not report one, and `previous_name` appears only when the agent has one. |
+  | `relays` | array of `{name, address, state, detail, user, connections, connection_limit, bytes_sent, notice}` | while the Broker answers and is not diagnostics only | The configured relays in configuration order; `address` keeps its port. `user`, `connections`, `connection_limit` and `bytes_sent` appear once the relay has answered. |
+  | `obsolete_keys` | array of strings | always | The ignored keys, `[]` when the Broker ignores none. |
+  | `available_version` | string | only when a newer release is known | The newest release. |
+
+  `state` is the lowercase word the table gives, and the relay and agent states are the lowercase words of the `STATE` and `STATUS` columns with their spaces kept. An enum value the command does not know is written as its decimal string. Strings are the exact text the Broker supplies, not the escaped form the text lines use; a control character or Unicode format character is written as a JSON escape. A diagnostics-only run writes only `format`, `service`, the `level` it names, `state`, `version`, `alias`, `fingerprint` when it has one, `advertised_addresses` and `degraded`, and exits with code 1.
+
+  A run without an answering Broker writes one of these documents, nothing to standard error and exits with code 1:
+
+  ```json
+  {"format":1,"service":"broker","level":"user","state":"not_running"}
+  {"format":1,"service":"broker","level":"system","state":"not_installed"}
+  {"format":1,"service":"broker","level":"system","state":"no_permission"}
+  ```
+
+  `level` is `user` or `system`: for `not_running` the level whose Broker service is installed, for `not_installed` the caller's own level, and for `no_permission` the level of the socket the account may not reach.
+
+  Without `--json` the output is the text described here, byte for byte.
 
 The command talks to the Broker the account selector chooses, with no option to select a level: this account's running user Broker first, then the system Broker this account may use. `sudo` is needed only when this account runs a user-level Broker and the command must act on the system Broker.
 
