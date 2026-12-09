@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/node"
 	"gopkg.in/yaml.v3"
@@ -241,10 +242,10 @@ func Up(t *testing.T, topo Topology) *Cluster {
 		hookless:     hooklessNodes(topo.hostImages),
 	}
 
-	// Each node gets a t.TempDir mounted at /ctl; it is created once, not per up
-	// attempt, so the mount path stays stable across a retry.
+	// Each node gets a control directory mounted at /ctl; it is created once,
+	// not per up attempt, so the mount path stays stable across a retry.
 	for _, node := range topo.nodes {
-		c.ctlDirs[node] = t.TempDir()
+		c.ctlDirs[node] = newControlDir(t)
 	}
 	// Compose substitutes the variables of every declared service, including
 	// one a profile keeps stopped, so a service the topology does not start
@@ -253,7 +254,7 @@ func Up(t *testing.T, topo Topology) *Cluster {
 		if _, ok := c.ctlDirs[service]; ok {
 			continue
 		}
-		c.ctlDirs[service] = t.TempDir()
+		c.ctlDirs[service] = newControlDir(t)
 	}
 
 	// Register the teardown after the temporary directories so it runs before
@@ -385,6 +386,16 @@ func (c *Cluster) Node(name string) *Node {
 	}}
 	c.nodes[name] = n
 	return n
+}
+
+// newControlDir returns the host directory mounted at /ctl on a node. The node
+// agent's control socket sits at ctl.sock inside it and the test dials the same
+// path on the host, so that path must fit the kernel's sun_path limit. It is
+// created through socktest.Dir rather than t.TempDir, whose path carries the
+// test name and overflows under a short TMPDIR and a long test name.
+func newControlDir(tb testing.TB) string {
+	tb.Helper()
+	return socktest.Dir(tb)
 }
 
 // CTLDir returns the host directory mounted at /ctl on node.

@@ -5,9 +5,10 @@ package syscontainer
 import (
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 const startAndWaitHelperSocket = "SYSCONTAINER_START_AND_WAIT_HELPER_SOCKET"
@@ -19,7 +20,7 @@ const startAndWaitHelperSocket = "SYSCONTAINER_START_AND_WAIT_HELPER_SOCKET"
 // Proc. The helper runs in a child test process because startAndWait fails the
 // test it is given.
 func TestStartAndWaitRejectsAStaleSocket(t *testing.T) {
-	socket := filepath.Join(t.TempDir(), "broker.sock")
+	socket := socktest.Path(t, "broker.sock")
 	if err := os.WriteFile(socket, []byte("stale"), 0o600); err != nil {
 		t.Fatalf("placing the stale socket file: %v", err)
 	}
