@@ -3,6 +3,7 @@
 package relay
 
 import (
+	"context"
 	"testing"
 	"time"
 )
@@ -35,4 +36,19 @@ func TestRelayTimeScaleReleaseKeepsEveryDuration(t *testing.T) {
 	if got := scale.scale(validConfig().TokenLifetime); got != validConfig().TokenLifetime {
 		t.Fatalf("the scale of the token lifetime = %v, want the release %v", got, validConfig().TokenLifetime)
 	}
+}
+
+// TestRelayTimeScaleReleaseKeepsTheMinuteLoop checks that a server a release
+// build's New returns ignores PEERS_TEST_RELAY_TIME_DIVISOR even when the
+// variable is set: its per-minute loop arms a timer of one real minute.
+func TestRelayTimeScaleReleaseKeepsTheMinuteLoop(t *testing.T) {
+	t.Setenv("PEERS_TEST_RELAY_TIME_DIVISOR", "10")
+	srv, _, clock, _, _ := newRoutingServer(t)
+	t.Cleanup(func() {
+		if err := srv.Shutdown(context.Background()); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+	})
+	srv.ensureStarted()
+	clock.WaitArmedFor(t, time.Minute)
 }
