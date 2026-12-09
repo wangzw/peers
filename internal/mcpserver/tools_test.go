@@ -565,6 +565,20 @@ func TestInstructions(t *testing.T) {
 			t.Errorf("codex instructions do not state the broadcast rule, missing %q", want)
 		}
 	}
+
+	opencode := instructionsForOpencode(false)
+	for _, want := range []string{
+		"tools.peer.send_message",
+		"not offered as direct tools",
+		"tell the user that a local broadcast cannot be done",
+	} {
+		if !strings.Contains(opencode, want) {
+			t.Errorf("opencode instructions do not contain %q", want)
+		}
+	}
+	if strings.Contains(opencode, "Claude Code's built-in session tools") {
+		t.Errorf("opencode instructions mention Claude Code's built-in session tools")
+	}
 }
 
 // TestToolDescriptionsMarkUntrustedDirectoryContent checks that the tools mark

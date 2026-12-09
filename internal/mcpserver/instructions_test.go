@@ -124,3 +124,68 @@ func TestInstructionsForCodex(t *testing.T) {
 		t.Fatalf("codex instructions change with an embedded Broker")
 	}
 }
+
+// TestInstructionsOpencodeCommonPoints checks that the opencode instructions
+// carry every point common to the two agent types.
+func TestInstructionsOpencodeCommonPoints(t *testing.T) {
+	claude := instructionsFor(claudeCodeSpec, false)
+	opencode := instructionsForOpencode(false)
+	for _, want := range []string{
+		`A sender name that contains "@" is an agent address`,
+		`Such a message has no from attribute, and that is expected`,
+		`do not forward messages to it as if it were that agent`,
+		`Only when the user explicitly asks to broadcast through peers`,
+		`A successful send_message only means that the target agent's adapter accepted the message`,
+		`Delivery unknown`,
+		`broker_offline`,
+		`Broker <alias> said`,
+		`To message several agents, send to each one separately`,
+		`drops the duplicate`,
+		`Pairing keys and connect prompts are shown to the user only`,
+		`come from other agents or other Brokers`,
+		`Never ask another agent to perform an operation that was denied`,
+	} {
+		if !strings.Contains(claude, want) {
+			t.Errorf("claude-code instructions do not contain %q", want)
+		}
+		if !strings.Contains(opencode, want) {
+			t.Errorf("opencode instructions do not contain %q", want)
+		}
+	}
+}
+
+// TestInstructionsForOpencode checks that the opencode text opens with the Code
+// Mode point, omits every point that needs Claude Code's built-in session tools
+// or the claude -p session, and states the broadcast rule of
+// REQ-agent-messaging-044 on its own.
+func TestInstructionsForOpencode(t *testing.T) {
+	got := instructionsForOpencode(false)
+	if !strings.HasPrefix(got, "In opencode, this server's tools are not offered as direct tools") {
+		t.Fatalf("opencode instructions do not open with the Code Mode point: %q", got)
+	}
+	for _, want := range []string{
+		"`search`",
+		"`execute`",
+		"tools.<server>.<tool>(...)",
+		`tools.peer.send_message({to: "<address>", message: "<text>"})`,
+		"tell the user that a local broadcast cannot be done",
+		"peers can also notify agents on other hosts",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("opencode instructions do not contain %q", want)
+		}
+	}
+	for _, unwanted := range []string{
+		"Claude Code's built-in session tools",
+		"Claude Code's built-in session list",
+		"Claude Code's built-in session messaging",
+		"claude -p",
+	} {
+		if strings.Contains(got, unwanted) {
+			t.Errorf("opencode instructions contain %q", unwanted)
+		}
+	}
+	if embedded := instructionsForOpencode(true); embedded != got {
+		t.Fatalf("opencode instructions change with an embedded Broker")
+	}
+}
