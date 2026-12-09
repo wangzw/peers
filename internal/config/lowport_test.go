@@ -344,7 +344,7 @@ func TestRejectReloadedLowPortReportsVerificationFailure(t *testing.T) {
 	if got := c.values["broker.listen"].String; got != "127.0.0.1:7777" {
 		t.Fatalf("broker.listen = %q after the rejected reload, want 127.0.0.1:7777", got)
 	}
-	events, err := c.readAudit(time.Time{})
+	events, err := c.readAudit(time.Time{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

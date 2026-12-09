@@ -702,15 +702,16 @@ func AppendAudit(path string, e Event) error {
 	return a.append(e)
 }
 
-// ReadAudit returns the records at or after since in time order, including any
-// merge window still in memory. An embedded Broker without a persistence
-// directory returns no record.
-func ReadAudit(since time.Time) ([]Event, error) {
+// ReadAudit returns the records at or after since from the kept generations, the
+// current file and the open merge windows, sorted by time, oldest first; with limit
+// greater than zero it returns only the newest limit of them. An embedded Broker
+// without a persistence directory returns no record.
+func ReadAudit(since time.Time, limit int) ([]Event, error) {
 	c := currentCore()
 	if c == nil {
 		return nil, ErrNotLoaded
 	}
-	return c.readAudit(since)
+	return c.readAudit(since, limit)
 }
 
 // FlushAudit writes every open audit merge window now, as its expiry would, and

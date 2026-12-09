@@ -68,8 +68,9 @@ type ConfigSource interface {
 	SetLocalFingerprint(fp [32]byte)
 	// Audit appends an event to the audit log.
 	Audit(e config.Event)
-	// ReadAudit returns the events recorded since the given time.
-	ReadAudit(since time.Time) ([]config.Event, error)
+	// ReadAudit returns the events recorded since the given time, only the
+	// newest limit of them when limit is above zero.
+	ReadAudit(since time.Time, limit int) ([]config.Event, error)
 	// ConfigDigest returns the digest of the configuration bytes this Broker
 	// last adopted, in config.ConfigDigest's form.
 	ConfigDigest() string
@@ -146,8 +147,8 @@ func (packageConfig) SetLocalFingerprint(fp [32]byte) { config.SetLocalFingerpri
 
 func (packageConfig) Audit(e config.Event) { config.Audit(e) }
 
-func (packageConfig) ReadAudit(since time.Time) ([]config.Event, error) {
-	return config.ReadAudit(since)
+func (packageConfig) ReadAudit(since time.Time, limit int) ([]config.Event, error) {
+	return config.ReadAudit(since, limit)
 }
 
 func (packageConfig) ConfigDigest() string { return config.ConfigDigest() }

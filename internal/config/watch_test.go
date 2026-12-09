@@ -70,7 +70,7 @@ func aliasOf(t *testing.T, c *core) string {
 
 func countEvent(t *testing.T, c *core, kind EventKind, key string) int {
 	t.Helper()
-	events, err := c.readAudit(time.Time{})
+	events, err := c.readAudit(time.Time{}, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

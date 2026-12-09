@@ -478,7 +478,7 @@ peers service offline [flags]
 peers service audit [flags]
 ```
 
-按时间顺序逐行打印正在运行的 Broker 的审计日志，然后退出。它不启动 Broker，运行期间也不跟随新事件。
+按时间顺序逐行打印正在运行的 Broker 的审计日志，然后退出。它不启动 Broker，运行期间也不跟随新事件。除当前文件外，它还读取审计文件旁保留的轮转世代，因此在某个世代被删除之前，输出跨过轮转仍然连续。
 
 每行先是 RFC 3339 UTC 格式的事件时间，接着是事件名，然后是 `actor`、`account`、`peer`、`key`、`old`、`new`、`count`、`detail` 中非空的字段，按这个顺序排列；空字段略去。知道别名时 `peer` 写成 `<alias>(<fingerprint>)`，否则只写指纹。含空格、引号或等号的字段加引号。事件名有 `config_set`、`config_file_changed`、`pairing_key_created`、`pairing_succeeded`、`pairing_failed`、`link_up`、`link_down`、`unpaired`、`connection_rejected`、`rejected_by_peer`、`config_rejected`、`address_list_refused` 与 `card_invalid`。`update_applied`、`update_failed` 与 `local_alias_assigned` 只出现在旧版本写下的审计日志里：本版本能读出它们，但都不再写入。
 

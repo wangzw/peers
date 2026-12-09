@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bufio"
 	"bytes"
 	"container/heap"
 	"context"
@@ -239,6 +240,12 @@ var auditRotateOpenFile = func(path string, mode os.FileMode) (*os.File, error) 
 // auditRenameFile is the rename a rotation step uses; a seam for the
 // failed-rename path.
 var auditRenameFile = os.Rename
+
+// auditOpenGeneration opens a rotated audit file without following a symbolic
+// link; a seam so a test can count the files a limited read opens.
+var auditOpenGeneration = func(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW, 0)
+}
 
 // The explicit chmod corrects a permissive umask; an existing file keeps its
 // own mode, owner and group.
@@ -748,7 +755,9 @@ func (a *auditLog) orderedPendingLocked() []*pendingAudit {
 
 // Filtering compares a merged window's first event time, so a window that
 // opened before since is omitted even if a later event in it falls after since.
-func (a *auditLog) read(since time.Time) ([]Event, error) {
+// The kept generations are read newest first and the read stops as soon as an
+// older one cannot change the result.
+func (a *auditLog) read(since time.Time, limit int) ([]Event, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed {
@@ -760,49 +769,157 @@ func (a *auditLog) read(since time.Time) ([]Event, error) {
 	if _, err := a.file.Seek(0, io.SeekStart); err != nil {
 		return nil, fmt.Errorf("cannot seek in the audit log %s: %w", a.path, err)
 	}
-	data, err := io.ReadAll(a.file)
+	heldInfo, err := a.file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("cannot stat the audit log %s: %w", a.path, err)
+	}
+	current, oldest, err := a.readRecordsLocked(a.file, a.path)
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the audit log %s: %w", a.path, err)
 	}
-	events := make([]Event, 0, bytes.Count(data, []byte{'\n'}))
-	for len(data) > 0 {
-		var line []byte
-		if i := bytes.IndexByte(data, '\n'); i >= 0 {
-			line, data = data[:i], data[i+1:]
-		} else {
-			line, data = data, nil
-		}
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		event, err := decodeEvent(line)
-		if err != nil {
-			a.logger.Error("config: skipping unreadable audit record", "path", a.path, "err", err)
-			continue
-		}
-		if !since.IsZero() && event.Time.Before(since) {
-			continue
-		}
-		events = append(events, event)
-	}
+	events := make([]Event, 0, len(current)+len(a.expiry))
+	events = appendRecordsWithin(events, current, since)
 	for _, pending := range a.orderedPendingLocked() {
 		event := pending.event
 		if pending.occurrences > 1 {
 			event.Count = pending.occurrences
 		}
-		if !since.IsZero() && event.Time.Before(since) {
+		if since.IsZero() || !event.Time.Before(since) {
+			events = append(events, event)
+		}
+	}
+	for _, path := range a.auditGenerationPathsLocked() {
+		if auditReadCanStop(events, oldest, since, limit) {
+			break
+		}
+		file, err := auditOpenGeneration(path)
+		if err != nil {
+			// A missing generation or a symbolic link of that name is not read.
 			continue
 		}
-		events = append(events, event)
+		info, statErr := file.Stat()
+		if statErr == nil && os.SameFile(heldInfo, info) {
+			// A failed create leaves the held descriptor named like a
+			// generation; the current-file read above already returned its
+			// records, so reading it again would return each one twice.
+			_ = file.Close()
+			continue
+		}
+		records, recordOldest, err := a.readRecordsLocked(file, path)
+		_ = file.Close()
+		if err != nil {
+			a.logger.Error("config: cannot read a rotated audit log", "path", path, "err", err)
+			continue
+		}
+		events = appendRecordsWithin(events, records, since)
+		if recordOldest != (time.Time{}) && (oldest.IsZero() || recordOldest.Before(oldest)) {
+			oldest = recordOldest
+		}
 	}
 	sort.SliceStable(events, func(i, j int) bool {
 		return events[i].Time.Before(events[j].Time)
 	})
+	if limit > 0 && len(events) > limit {
+		events = events[len(events)-limit:]
+	}
 	// MergeKey is an in-memory grouping aid, never part of a returned record.
 	for index := range events {
 		events[index].MergeKey = ""
 	}
 	return events, nil
+}
+
+// appendRecordsWithin appends the records at or after since.
+func appendRecordsWithin(events, records []Event, since time.Time) []Event {
+	for _, event := range records {
+		if since.IsZero() || !event.Time.Before(since) {
+			events = append(events, event)
+		}
+	}
+	return events
+}
+
+// readRecordsLocked decodes the records of one audit file, line by line, and
+// returns them with the oldest record time.
+func (a *auditLog) readRecordsLocked(file *os.File, path string) ([]Event, time.Time, error) {
+	reader := bufio.NewReader(file)
+	var events []Event
+	var oldest time.Time
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(bytes.TrimSpace(line)) > 0 {
+			event, decodeErr := decodeEvent(line)
+			if decodeErr != nil {
+				a.logger.Error("config: skipping unreadable audit record", "path", path, "err", decodeErr)
+			} else {
+				events = append(events, event)
+				if oldest.IsZero() || event.Time.Before(oldest) {
+					oldest = event.Time
+				}
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return events, oldest, nil
+			}
+			return events, oldest, err
+		}
+	}
+}
+
+// auditGenerationPathsLocked lists the rotated files beside the audit log,
+// newest first.
+func (a *auditLog) auditGenerationPathsLocked() []string {
+	dir := filepath.Dir(a.path)
+	base := filepath.Base(a.path)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		a.logger.Error("config: cannot list the audit log directory", "path", dir, "err", err)
+		return nil
+	}
+	type generation struct {
+		number int
+		path   string
+	}
+	var generations []generation
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		number, ok := auditGenerationNumber(entry.Name(), base)
+		if !ok {
+			continue
+		}
+		generations = append(generations, generation{number, filepath.Join(dir, entry.Name())})
+	}
+	sort.Slice(generations, func(i, j int) bool { return generations[i].number < generations[j].number })
+	paths := make([]string, len(generations))
+	for i, generation := range generations {
+		paths[i] = generation.path
+	}
+	return paths
+}
+
+// auditReadCanStop reports whether no older generation can change the result:
+// its records are more than the merge window older than what the read stops
+// at, the window being the latitude records have to be written out of order.
+func auditReadCanStop(events []Event, oldest, since time.Time, limit int) bool {
+	if oldest.IsZero() {
+		return false
+	}
+	if !since.IsZero() && oldest.Before(since.Add(-auditMergeWindow)) {
+		return true
+	}
+	if limit <= 0 || len(events) < limit {
+		return false
+	}
+	times := make([]time.Time, len(events))
+	for i, event := range events {
+		times[i] = event.Time
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
+	limitTime := times[len(times)-limit]
+	return oldest.Before(limitTime.Add(-auditMergeWindow))
 }
 
 func (a *auditLog) close() error {
@@ -1115,7 +1232,7 @@ func (c *core) loggerOr() *slog.Logger {
 	return defaultLogger()
 }
 
-func (c *core) readAudit(since time.Time) ([]Event, error) {
+func (c *core) readAudit(since time.Time, limit int) ([]Event, error) {
 	// An embedded Broker without a persistence directory has no audit file, and
 	// its records are run-log events, so it reads back no record.
 	if c.paths.InMemory {
@@ -1127,7 +1244,7 @@ func (c *core) readAudit(since time.Time) ([]Event, error) {
 	if log == nil {
 		return nil, ErrNotLoaded
 	}
-	return log.read(since)
+	return log.read(since, limit)
 }
 
 // flushAudit writes every open merge window now and leaves the audit log open.

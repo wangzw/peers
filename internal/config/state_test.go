@@ -867,7 +867,7 @@ func TestConfigReloadInvalidStaticKeyDoesNotLeakToLog(t *testing.T) {
 		t.Fatalf("pairing.static_key = %q after an invalid reload, want the previous key", kept)
 	}
 
-	events, err := c.readAudit(time.Time{})
+	events, err := c.readAudit(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit: %v", err)
 	}
@@ -1945,7 +1945,7 @@ func gapValue(t *testing.T, c *core, key string) Value {
 
 func gapEvent(t *testing.T, c *core, kind EventKind, key string) (Event, bool) {
 	t.Helper()
-	events, err := c.readAudit(time.Time{})
+	events, err := c.readAudit(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit: %v", err)
 	}

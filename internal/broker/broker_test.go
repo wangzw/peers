@@ -178,7 +178,7 @@ func TestFakeConfigReadAuditSince(t *testing.T) {
 		f.Audit(config.Event{Time: base.Add(time.Duration(i) * time.Minute), Event: config.EventConfigSet})
 	}
 
-	events, err := f.ReadAudit(base.Add(time.Minute))
+	events, err := f.ReadAudit(base.Add(time.Minute), 0)
 	if err != nil {
 		t.Fatalf("ReadAudit: %v", err)
 	}
@@ -189,9 +189,20 @@ func TestFakeConfigReadAuditSince(t *testing.T) {
 		t.Errorf("ReadAudit times = %v, %v, want the second and third events", events[0].Time, events[1].Time)
 	}
 
+	events, err = f.ReadAudit(base, 1)
+	if err != nil {
+		t.Fatalf("ReadAudit with a limit: %v", err)
+	}
+	if len(events) != 1 || !events[0].Time.Equal(base.Add(2*time.Minute)) {
+		t.Errorf("ReadAudit with limit 1 = %v, want the newest event", events)
+	}
+	if f.readAuditLimit != 1 {
+		t.Errorf("ReadAudit received limit %d, want 1", f.readAuditLimit)
+	}
+
 	wantErr := errors.New("injected read failure")
 	f.readAuditErr = wantErr
-	events, err = f.ReadAudit(base)
+	events, err = f.ReadAudit(base, 0)
 	if !errors.Is(err, wantErr) {
 		t.Fatalf("ReadAudit error = %v, want %v", err, wantErr)
 	}
@@ -433,7 +444,9 @@ type fakeConfig struct {
 	setErr       error
 	parseErr     error
 	readAuditErr error
-	closeCount   int
+	// readAuditLimit is the limit the last ReadAudit call received.
+	readAuditLimit int
+	closeCount     int
 
 	embeddedLoads []config.EmbeddedOptions
 	sourceCalls   []string
@@ -765,9 +778,10 @@ func (f *fakeConfig) ConfigDigest() string {
 	return f.digest
 }
 
-func (f *fakeConfig) ReadAudit(since time.Time) ([]config.Event, error) {
+func (f *fakeConfig) ReadAudit(since time.Time, limit int) ([]config.Event, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.readAuditLimit = limit
 	if f.readAuditErr != nil {
 		return nil, f.readAuditErr
 	}
@@ -776,6 +790,9 @@ func (f *fakeConfig) ReadAudit(since time.Time) ([]config.Event, error) {
 		if !e.Time.Before(since) {
 			out = append(out, e)
 		}
+	}
+	if limit > 0 && len(out) > limit {
+		out = out[len(out)-limit:]
 	}
 	return out, nil
 }

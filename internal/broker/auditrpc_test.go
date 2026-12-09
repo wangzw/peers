@@ -112,6 +112,9 @@ func TestAuditLimitKeepsNewest(t *testing.T) {
 			t.Errorf("event %d detail = %q, want %q (newest kept, oldest first)", i, got.Detail, want[i].Detail)
 		}
 	}
+	if tb.cfg.readAuditLimit != 2 {
+		t.Errorf("ReadAudit received limit %d, want the request's 2", tb.cfg.readAuditLimit)
+	}
 }
 
 // TestAuditLimitLargerThanLog checks that a limit larger than the log returns
@@ -127,6 +130,9 @@ func TestAuditLimitLargerThanLog(t *testing.T) {
 	}
 	if len(stream.sent) != len(events) {
 		t.Fatalf("sent %d events, want %d", len(stream.sent), len(events))
+	}
+	if tb.cfg.readAuditLimit != 10 {
+		t.Errorf("ReadAudit received limit %d, want the request's 10", tb.cfg.readAuditLimit)
 	}
 }
 

@@ -167,7 +167,7 @@ func TestPackageAPIWithoutLoad(t *testing.T) {
 	if Paths() != (PathSet{}) {
 		t.Fatal("Paths before Load did not return the zero value")
 	}
-	if _, err := ReadAudit(time.Time{}); err == nil {
+	if _, err := ReadAudit(time.Time{}, 0); err == nil {
 		t.Fatal("ReadAudit before Load did not fail")
 	}
 	Audit(Event{Event: EventLinkUp})

@@ -238,7 +238,7 @@ func TestAuditWritesThroughLoadedCore(t *testing.T) {
 
 	Audit(Event{Event: EventConfigSet, Key: "broker.public", Actor: "tester", Account: "tester"})
 
-	events, err := ReadAudit(time.Time{})
+	events, err := ReadAudit(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("ReadAudit: %v", err)
 	}
@@ -248,6 +248,37 @@ func TestAuditWritesThroughLoadedCore(t *testing.T) {
 		}
 	}
 	t.Fatalf("ReadAudit returned %d events without the config_set record just audited", len(events))
+}
+
+// TestReadAuditLimitReturnsTheNewest checks that the package-level ReadAudit
+// returns only the newest records when given a limit.
+func TestReadAuditLimitReturnsTheNewest(t *testing.T) {
+	c, _ := newValueCore(t, "", "")
+	installCoreForTest(t, c)
+
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for i := 0; i < 4; i++ {
+		Audit(Event{
+			Time:   base.Add(time.Duration(i) * time.Minute),
+			Event:  EventLinkUp,
+			Detail: fmt.Sprintf("record-%d", i),
+		})
+	}
+
+	events, err := ReadAudit(time.Time{}, 2)
+	if err != nil {
+		t.Fatalf("ReadAudit: %v", err)
+	}
+	if len(events) != 2 || events[0].Detail != "record-2" || events[1].Detail != "record-3" {
+		t.Errorf("ReadAudit with limit 2 = %v, want the newest two records", eventDetails(events))
+	}
+	all, err := ReadAudit(time.Time{}, 0)
+	if err != nil {
+		t.Fatalf("ReadAudit without a limit: %v", err)
+	}
+	if len(all) != 4 {
+		t.Errorf("ReadAudit without a limit returned %d records, want 4", len(all))
+	}
 }
 
 // TestAppendAuditReportsOpenFailure checks that AppendAudit reports a log it
@@ -690,13 +721,13 @@ func TestEmbeddedInMemoryReadAuditReturnsNoRecord(t *testing.T) {
 	if err := LoadEmbedded(EmbeddedOptions{Logger: slog.New(&recordHandler{})}); err != nil {
 		t.Fatalf("LoadEmbedded() error = %v", err)
 	}
-	if events, err := ReadAudit(time.Time{}); err != nil || len(events) != 0 {
+	if events, err := ReadAudit(time.Time{}, 0); err != nil || len(events) != 0 {
 		t.Fatalf("ReadAudit() before a change = %d records, %v; want none, nil", len(events), err)
 	}
 	if _, err := Set(Actor{Account: "ana"}, "broker.alias", stringValue("embed.alias")); err != nil {
 		t.Fatalf("Set(broker.alias) error = %v", err)
 	}
-	if events, err := ReadAudit(time.Time{}); err != nil || len(events) != 0 {
+	if events, err := ReadAudit(time.Time{}, 0); err != nil || len(events) != 0 {
 		t.Fatalf("ReadAudit() after a change = %d records, %v; want none, nil", len(events), err)
 	}
 }
@@ -760,7 +791,7 @@ func TestEmbeddedInMemoryMergeWindowFlushedByFlushAudit(t *testing.T) {
 	if records := auditRunLogRecords(rec.snapshot()); len(records) != 0 {
 		t.Fatalf("run log holds %d audit events before FlushAudit, want 0", len(records))
 	}
-	if events, err := ReadAudit(time.Time{}); err != nil || len(events) != 0 {
+	if events, err := ReadAudit(time.Time{}, 0); err != nil || len(events) != 0 {
 		t.Fatalf("ReadAudit() = %d records, %v; want 0, nil", len(events), err)
 	}
 
@@ -822,7 +853,7 @@ func TestEmbeddedPersistMergeWindowFlushedByFlushAudit(t *testing.T) {
 	if records[0].Count != 2 {
 		t.Errorf("flushed count = %d, want 2", records[0].Count)
 	}
-	events, err := ReadAudit(time.Time{})
+	events, err := ReadAudit(time.Time{}, 0)
 	if err != nil || len(events) != 1 {
 		t.Fatalf("ReadAudit() = %d records, %v; want 1, nil", len(events), err)
 	}

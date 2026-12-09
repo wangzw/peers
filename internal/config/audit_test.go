@@ -80,7 +80,7 @@ func TestREQBrokerConfig006_SetWritesAudit(t *testing.T) {
 		t.Fatalf("append config_set: %v", err)
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestREQBrokerConfig006_SecretAuditOnlyKey(t *testing.T) {
 		}
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestREQBrokerConfig007_AllEventKinds(t *testing.T) {
 		}
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -225,7 +225,7 @@ func TestAuditRefusalEventKindsRoundTrip(t *testing.T) {
 		})
 	}
 
-	events, err := ReadAudit(time.Time{})
+	events, err := ReadAudit(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("ReadAudit: %v", err)
 	}
@@ -269,7 +269,7 @@ func TestREQBrokerConfig007_ActorAccountPeer(t *testing.T) {
 		t.Fatalf("append: %v", err)
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -332,7 +332,7 @@ func TestREQBrokerConfig008_SecretNeverPersisted(t *testing.T) {
 	if bytes.Contains(logs.Bytes(), []byte(sentinel)) {
 		t.Fatalf("sentinel secret appears in the run log")
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -403,7 +403,7 @@ func TestREQBrokerConfig009_ReadAuditSinceAndOrder(t *testing.T) {
 		}
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -418,7 +418,7 @@ func TestREQBrokerConfig009_ReadAuditSinceAndOrder(t *testing.T) {
 	}
 
 	since := base.Add(time.Minute)
-	filtered, err := log.read(since)
+	filtered, err := log.read(since, 0)
 	if err != nil {
 		t.Fatalf("read audit log with since: %v", err)
 	}
@@ -435,7 +435,7 @@ func TestREQBrokerConfig009_ReadAuditSinceAndOrder(t *testing.T) {
 	if err := log.append(Event{Time: base, Event: EventLinkDown, Detail: "second"}); err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	events, err = log.read(time.Time{})
+	events, err = log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -474,7 +474,7 @@ func TestConfigAuditMergeCount(t *testing.T) {
 		t.Fatalf("append: %v", err)
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -522,7 +522,7 @@ func TestConfigAuditMergePairingFailed(t *testing.T) {
 		t.Fatalf("append: %v", err)
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -554,7 +554,7 @@ func TestConfigAuditMergePairingFailedByReason(t *testing.T) {
 		}
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -595,7 +595,7 @@ func TestConfigAuditMergeKeyNotPersisted(t *testing.T) {
 		t.Fatalf("merge key was persisted to the audit file: %s", data)
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -653,7 +653,7 @@ func TestConfigAuditMergeRefusalEventsBySource(t *testing.T) {
 				}
 			}
 
-			pending, err := log.read(time.Time{})
+			pending, err := log.read(time.Time{}, 0)
 			if err != nil {
 				t.Fatalf("read the open window: %v", err)
 			}
@@ -734,7 +734,7 @@ func TestConfigAuditMergeRefusalSeparatesKinds(t *testing.T) {
 	clock.Advance(auditMergeWindow)
 	timers.fireAll()
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -873,7 +873,7 @@ func TestConfigAuditMergeRefusalKeyNotPersisted(t *testing.T) {
 		}
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -910,7 +910,7 @@ func TestConfigAuditConnectionRejectedBySource(t *testing.T) {
 			t.Fatalf("append: %v", err)
 		}
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -932,7 +932,7 @@ func TestConfigAuditMergeClockRollback(t *testing.T) {
 	if err := log.append(Event{Time: base.Add(-time.Minute), Event: EventConnectionRejected, Peer: peer}); err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -977,7 +977,7 @@ func TestConfigAuditMergeHoldsEventsInMemory(t *testing.T) {
 		t.Fatalf("file has %d records before the window closed, want 0", len(records))
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -1015,7 +1015,7 @@ func TestConfigAuditMergeWindowStartsAtFirstEvent(t *testing.T) {
 		t.Errorf("expired window time = %s, want %s", records[0].Time, base)
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -1045,7 +1045,7 @@ func TestConfigAuditMergeWindowIncludesBoundary(t *testing.T) {
 	if records := auditFileRecords(t, path); len(records) != 0 {
 		t.Fatalf("file has %d records, want both events held in one open window", len(records))
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -1178,7 +1178,7 @@ func TestConfigAuditWindowExpiryFlushesThroughTimer(t *testing.T) {
 	if !records[0].Time.Equal(base) {
 		t.Errorf("flushed record time = %s, want %s", records[0].Time, base)
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -1302,7 +1302,7 @@ func TestConfigAuditReadMergesFileAndPendingInTimeOrder(t *testing.T) {
 		}
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -1352,7 +1352,7 @@ func TestConfigAuditAppendOnlyFile(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("append: %v", err)
 		}
-		if _, err := log.read(time.Time{}); err != nil {
+		if _, err := log.read(time.Time{}, 0); err != nil {
 			t.Fatalf("read: %v", err)
 		}
 	}
@@ -1454,7 +1454,7 @@ func TestConfigAuditMalformedLineSkipped(t *testing.T) {
 	if err := log.append(Event{Time: base.Add(time.Second), Event: EventLinkDown}); err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -1492,7 +1492,7 @@ func TestConfigAuditZeroTimeUsesClock(t *testing.T) {
 	if err := log.append(Event{Event: EventLinkUp}); err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -1528,7 +1528,7 @@ func TestConfigAuditValueKindsRoundTrip(t *testing.T) {
 			t.Fatalf("append %#v: %v", value, err)
 		}
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -1569,7 +1569,7 @@ func TestConfigAuditCloseIsIdempotent(t *testing.T) {
 	if err := log.append(Event{Time: auditTestClock(t), Event: EventLinkUp}); err == nil {
 		t.Fatal("append after close returned no error")
 	}
-	if _, err := log.read(time.Time{}); err == nil {
+	if _, err := log.read(time.Time{}, 0); err == nil {
 		t.Fatal("read after close returned no error")
 	}
 }
@@ -1594,7 +1594,7 @@ func TestConfigAuditCloseConcurrentWithAudit(t *testing.T) {
 			<-start
 			for index := 0; index < perWorker; index++ {
 				c.auditAppend(Event{Time: when, Event: EventLinkUp})
-				_, _ = c.readAudit(time.Time{})
+				_, _ = c.readAudit(time.Time{}, 0)
 			}
 		}()
 	}
@@ -1607,7 +1607,7 @@ func TestConfigAuditCloseConcurrentWithAudit(t *testing.T) {
 	close(start)
 	wait.Wait()
 
-	if _, err := c.readAudit(time.Time{}); err != ErrNotLoaded {
+	if _, err := c.readAudit(time.Time{}, 0); err != ErrNotLoaded {
 		t.Fatalf("ReadAudit after Close = %v, want ErrNotLoaded", err)
 	}
 }
@@ -1648,7 +1648,7 @@ func TestConfigAuditConcurrentAppendAndRead(t *testing.T) {
 					return
 				default:
 				}
-				if _, err := log.read(time.Time{}); err != nil {
+				if _, err := log.read(time.Time{}, 0); err != nil {
 					errs <- err
 					return
 				}
@@ -1670,7 +1670,7 @@ func TestConfigAuditConcurrentAppendAndRead(t *testing.T) {
 	if got := bytes.Count(data, []byte{'\n'}); got != writers*perWriter {
 		t.Fatalf("file has %d lines, want %d", got, writers*perWriter)
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -2041,7 +2041,7 @@ func TestConfigAuditCapAppliesToPairingFailed(t *testing.T) {
 			t.Fatalf("append pairing_failed %d: %v", index, err)
 		}
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -2110,7 +2110,7 @@ func TestOpenAuditUsesRealClockAndReportsUnknownKind(t *testing.T) {
 	if err := log.append(Event{Event: EventLinkUp}); err != nil {
 		t.Fatalf("append link_up: %v", err)
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -2431,7 +2431,7 @@ func TestEmbeddedAuditReadReturnsNoRecord(t *testing.T) {
 	if err := log.append(Event{Time: auditTestClock(t), Event: EventConfigSet, Key: "broker.alias"}); err != nil {
 		t.Fatalf("append: %v", err)
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
@@ -2510,7 +2510,7 @@ func TestAuditAppendStripsSecretKindValues(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("append link_up: %v", err)
 	}
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -2550,7 +2550,7 @@ func TestAuditAppendWriteFailureIsLogged(t *testing.T) {
 	if !strings.Contains(logs.String(), "cannot append audit record") {
 		t.Errorf("write failure was not logged: %q", logs.String())
 	}
-	if _, err := log.read(time.Time{}); err == nil {
+	if _, err := log.read(time.Time{}, 0); err == nil {
 		t.Fatal("read from a closed file returned no error")
 	} else if !strings.Contains(err.Error(), "cannot seek in the audit log") {
 		t.Errorf("read error = %v", err)
@@ -2575,7 +2575,7 @@ func TestAuditReadSkipsBlankAndUnterminatedLines(t *testing.T) {
 		t.Fatalf("close raw append: %v", err)
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -2601,14 +2601,14 @@ func TestAuditReadSinceFiltersPendingWindow(t *testing.T) {
 		t.Fatalf("append connection_rejected: %v", err)
 	}
 
-	all, err := log.read(time.Time{})
+	all, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
 	if len(all) != 1 {
 		t.Fatalf("got %d events without a filter, want the pending window", len(all))
 	}
-	filtered, err := log.read(base.Add(time.Minute))
+	filtered, err := log.read(base.Add(time.Minute), 0)
 	if err != nil {
 		t.Fatalf("read audit log with since: %v", err)
 	}
@@ -2773,7 +2773,7 @@ func TestAuditSummaryWindowClosesOnExpiredEvent(t *testing.T) {
 		t.Errorf("expired summary time = %s, want %s", records[0].Time, base)
 	}
 
-	events, err := log.read(time.Time{})
+	events, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit log: %v", err)
 	}
@@ -2927,7 +2927,7 @@ func TestAuditReadReportsReadFailure(t *testing.T) {
 		t.Fatalf("open audit log over an empty write-only file: %v", err)
 	}
 	t.Cleanup(func() { _ = log.close() })
-	if _, err := log.read(time.Time{}); err == nil {
+	if _, err := log.read(time.Time{}, 0); err == nil {
 		t.Fatal("read from a write-only file returned no error")
 	} else if !strings.Contains(err.Error(), "cannot read the audit log") {
 		t.Errorf("read error = %v", err)
@@ -3301,7 +3301,7 @@ func TestConfigAuditRotationFailureLogsOnceAMinute(t *testing.T) {
 	if got := strings.Count(logs.String(), "config_audit_rotate_failed"); got != 1 {
 		t.Fatalf("rotation failures logged %d times within a minute, want 1", got)
 	}
-	records, err := log.read(time.Time{})
+	records, err := log.read(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read the held file: %v", err)
 	}
@@ -3393,6 +3393,354 @@ func TestConfigAuditRotationFailedCreateRetriesOnlyCreate(t *testing.T) {
 		}
 		if !bytes.Equal(before, after) {
 			t.Errorf("the retried create changed %s", name)
+		}
+	}
+}
+
+// openFixedClockAudit opens an audit log whose clock stays at base.
+func openFixedClockAudit(t *testing.T, path string, base time.Time) *auditLog {
+	t.Helper()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	log, err := openAudit(path, func() time.Time { return base }, logger)
+	if err != nil {
+		t.Fatalf("open audit log: %v", err)
+	}
+	t.Cleanup(func() { _ = log.close() })
+	return log
+}
+
+// sameAuditEvents reports whether got and want hold the same records in the
+// same order.
+func sameAuditEvents(got, want []Event) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if !got[i].Time.Equal(want[i].Time) || got[i].Event != want[i].Event || got[i].Detail != want[i].Detail {
+			return false
+		}
+	}
+	return true
+}
+
+func eventDetails(events []Event) []string {
+	details := make([]string, len(events))
+	for i, event := range events {
+		details[i] = event.Detail
+	}
+	return details
+}
+
+// TestConfigAuditReadAcrossGenerationsWithLimit checks that reading covers the
+// kept generations, sorts by time and trims to the newest limit, including a
+// flushed window and records written out of time order within the window.
+func TestConfigAuditReadAcrossGenerationsWithLimit(t *testing.T) {
+	base := auditTestClock(t)
+	path := filepath.Join(t.TempDir(), "audit.log")
+	log := openFixedClockAudit(t, path, base)
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 400, keep: 3} }
+
+	if err := log.append(Event{
+		Time:     base,
+		Event:    EventConnectionRejected,
+		MergeKey: "source:203.0.113.7/32",
+		Detail:   "rejected",
+	}); err != nil {
+		t.Fatalf("open the merge window: %v", err)
+	}
+	offsets := []time.Duration{1, 2, 3, 4, 6, 5, 7, 8, 9, 10, 11, 12}
+	for i, minutes := range offsets {
+		if err := log.append(Event{
+			Time:   base.Add(minutes * time.Minute),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(i),
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	log.flush()
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "audit.log.1")); err != nil {
+		t.Fatalf("the records did not rotate: %v", err)
+	}
+
+	all, err := log.read(time.Time{}, 0)
+	if err != nil {
+		t.Fatalf("read every generation: %v", err)
+	}
+	var onDisk []Event
+	for _, name := range auditDirectoryNames(t, filepath.Dir(path)) {
+		if name == "audit.log" || strings.HasPrefix(name, "audit.log.") {
+			onDisk = append(onDisk, auditFileRecords(t, filepath.Join(filepath.Dir(path), name))...)
+		}
+	}
+	sort.SliceStable(onDisk, func(i, j int) bool { return onDisk[i].Time.Before(onDisk[j].Time) })
+	if !sameAuditEvents(all, onDisk) {
+		t.Fatalf("the read returned %v, want the kept generations' records %v", eventDetails(all), eventDetails(onDisk))
+	}
+	if len(all) >= len(offsets)+1 {
+		t.Fatalf("the read kept %d records, want fewer than all %d", len(all), len(offsets)+1)
+	}
+	for limit := 1; limit <= len(all)+2; limit++ {
+		got, err := log.read(time.Time{}, limit)
+		if err != nil {
+			t.Fatalf("read with limit %d: %v", limit, err)
+		}
+		want := all
+		if limit < len(all) {
+			want = all[len(all)-limit:]
+		}
+		if !sameAuditEvents(got, want) {
+			t.Errorf("read with limit %d = %v, want the newest records %v", limit, eventDetails(got), eventDetails(want))
+		}
+	}
+
+	since := all[3].Time
+	filtered, err := log.read(since, 0)
+	if err != nil {
+		t.Fatalf("read since %v: %v", since, err)
+	}
+	if !sameAuditEvents(filtered, all[3:]) {
+		t.Errorf("read since %v = %v, want %v", since, eventDetails(filtered), eventDetails(all[3:]))
+	}
+	filtered, err = log.read(since, 2)
+	if err != nil {
+		t.Fatalf("read since %v with limit 2: %v", since, err)
+	}
+	if !sameAuditEvents(filtered, all[len(all)-2:]) {
+		t.Errorf("read since %v with limit 2 = %v, want the newest two %v",
+			since, eventDetails(filtered), eventDetails(all[len(all)-2:]))
+	}
+}
+
+// TestConfigAuditReadSkipsMissingAndLinkedGenerations checks that a missing
+// middle generation is skipped and a symbolic link named like one is not
+// followed.
+func TestConfigAuditReadSkipsMissingAndLinkedGenerations(t *testing.T) {
+	base := auditTestClock(t)
+	path := filepath.Join(t.TempDir(), "audit.log")
+	log := openFixedClockAudit(t, path, base)
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 400, keep: 3} }
+
+	for i := 0; i < 20; i++ {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(i) * time.Minute),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(i),
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	dir := filepath.Dir(path)
+	gen2 := filepath.Join(dir, "audit.log.2")
+	if _, err := os.Stat(gen2); err != nil {
+		t.Fatalf("the setup did not fill audit.log.2: %v", err)
+	}
+	all, err := log.read(time.Time{}, 0)
+	if err != nil {
+		t.Fatalf("read every generation: %v", err)
+	}
+	removed := map[string]bool{}
+	for _, event := range auditFileRecords(t, gen2) {
+		removed[event.Detail] = true
+	}
+	if err := os.Remove(gen2); err != nil {
+		t.Fatalf("remove audit.log.2: %v", err)
+	}
+	var want []Event
+	for _, event := range all {
+		if !removed[event.Detail] {
+			want = append(want, event)
+		}
+	}
+	if len(want) == len(all) {
+		t.Fatal("the missing generation held no kept record")
+	}
+
+	target := filepath.Join(t.TempDir(), "elsewhere.log")
+	line, err := encodeEvent(Event{Time: base, Event: EventLinkUp, Detail: "symlinked"})
+	if err != nil {
+		t.Fatalf("encode the linked record: %v", err)
+	}
+	if err := os.WriteFile(target, line, 0o600); err != nil {
+		t.Fatalf("write the link target: %v", err)
+	}
+	if err := os.Symlink(target, gen2); err != nil {
+		t.Fatalf("create the generation link: %v", err)
+	}
+
+	got, err := log.read(time.Time{}, 0)
+	if err != nil {
+		t.Fatalf("read with a linked generation: %v", err)
+	}
+	if !sameAuditEvents(got, want) {
+		t.Errorf("read with a linked generation = %v, want %v (the link is not followed)",
+			eventDetails(got), eventDetails(want))
+	}
+}
+
+// TestConfigAuditReadStopsBeforeOlderGenerations checks that a limited read
+// opens no older generation once it cannot change the result.
+func TestConfigAuditReadStopsBeforeOlderGenerations(t *testing.T) {
+	base := auditTestClock(t)
+	path := filepath.Join(t.TempDir(), "audit.log")
+	log := openFixedClockAudit(t, path, base)
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 400, keep: 5} }
+
+	for i := 0; i < 12; i++ {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(i) * time.Hour),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(i),
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	generations := 0
+	for _, name := range auditDirectoryNames(t, filepath.Dir(path)) {
+		if name != "audit.log" && strings.HasPrefix(name, "audit.log.") {
+			generations++
+		}
+	}
+	if generations < 3 {
+		t.Fatalf("the setup made %d generations, want at least 3", generations)
+	}
+
+	original := auditOpenGeneration
+	opened := 0
+	auditOpenGeneration = func(name string) (*os.File, error) {
+		opened++
+		return original(name)
+	}
+	t.Cleanup(func() { auditOpenGeneration = original })
+
+	opened = 0
+	if _, err := log.read(time.Time{}, 1); err != nil {
+		t.Fatalf("read with limit 1: %v", err)
+	}
+	if opened >= generations {
+		t.Errorf("the limited read opened %d of %d generations, want fewer", opened, generations)
+	}
+
+	opened = 0
+	if _, err := log.read(time.Time{}, 0); err != nil {
+		t.Fatalf("read every generation: %v", err)
+	}
+	if opened != generations {
+		t.Errorf("the full read opened %d generations, want %d", opened, generations)
+	}
+}
+
+// TestConfigAuditReadStartsAtTheNewestGeneration checks that a read takes the
+// generations newest first: with one record an hour each generation is far
+// older than the merge window, so starting at the oldest one stops before the
+// newer generations that hold records after since or the newest records.
+func TestConfigAuditReadStartsAtTheNewestGeneration(t *testing.T) {
+	base := auditTestClock(t)
+	path := filepath.Join(t.TempDir(), "audit.log")
+	log := openFixedClockAudit(t, path, base)
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 400, keep: 5} }
+
+	// Eight records fill audit.log.1 through audit.log.4, each with two
+	// records an hour apart; the current file holds the last one.
+	const records = 9
+	for i := 0; i < records; i++ {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(i) * time.Hour),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(i),
+		}); err != nil {
+			t.Fatalf("append %d: %v", i, err)
+		}
+	}
+	dir := filepath.Dir(path)
+	for _, name := range []string{"audit.log.1", "audit.log.2", "audit.log.3", "audit.log.4"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("%s does not exist: %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "audit.log.5")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the setup made more than four generations")
+	}
+
+	event := func(i int) Event {
+		return Event{Time: base.Add(time.Duration(i) * time.Hour), Event: EventLinkUp, Detail: rotationDetail(i)}
+	}
+	wantFrom2 := []Event{event(4), event(5), event(6), event(7), event(8)}
+	got, err := log.read(base.Add(4*time.Hour), 0)
+	if err != nil {
+		t.Fatalf("read since the first record of audit.log.2: %v", err)
+	}
+	if !sameAuditEvents(got, wantFrom2) {
+		t.Errorf("read since audit.log.2's first record = %v, want %v", eventDetails(got), eventDetails(wantFrom2))
+	}
+
+	newest, err := log.read(time.Time{}, 3)
+	if err != nil {
+		t.Fatalf("read the newest three: %v", err)
+	}
+	if want := wantFrom2[len(wantFrom2)-3:]; !sameAuditEvents(newest, want) {
+		t.Errorf("read with limit 3 = %v, want the newest three on disk %v", eventDetails(newest), eventDetails(want))
+	}
+}
+
+// TestConfigAuditReadAfterFailedCreateCountsEachRecordOnce checks that the
+// held descriptor, renamed to audit.log.1 by a rotation whose create failed, is
+// read once as the current file and not again as a generation.
+func TestConfigAuditReadAfterFailedCreateCountsEachRecordOnce(t *testing.T) {
+	log, path, _ := newRotationTestLog(t)
+	log.limits = func() auditLimits { return auditLimits{maxBytes: 300, keep: 2} }
+
+	original := auditRotateOpenFile
+	failNext := true
+	auditRotateOpenFile = func(name string, mode os.FileMode) (*os.File, error) {
+		if failNext {
+			failNext = false
+			return nil, errors.New("injected create failure")
+		}
+		return original(name, mode)
+	}
+	t.Cleanup(func() { auditRotateOpenFile = original })
+
+	base := auditTestClock(t)
+	writes := 0
+	write := func() {
+		if err := log.append(Event{
+			Time:   base.Add(time.Duration(writes) * time.Second),
+			Event:  EventLinkUp,
+			Detail: rotationDetail(writes),
+		}); err != nil {
+			t.Fatalf("append %d: %v", writes, err)
+		}
+		writes++
+	}
+	for i := 0; i < 20; i++ {
+		write()
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			break
+		}
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the injected create failure did not take effect")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "audit.log.1")); err != nil {
+		t.Fatalf("the held descriptor was not renamed to audit.log.1: %v", err)
+	}
+
+	records, err := log.read(time.Time{}, 0)
+	if err != nil {
+		t.Fatalf("read after the failed create: %v", err)
+	}
+	if len(records) != writes {
+		t.Fatalf("the read returned %d records for %d writes", len(records), writes)
+	}
+	seen := make(map[string]int, writes)
+	for _, record := range records {
+		seen[record.Detail]++
+	}
+	for i := 0; i < writes; i++ {
+		if got := seen[rotationDetail(i)]; got != 1 {
+			t.Errorf("record %d appears %d times, want once", i, got)
 		}
 	}
 }

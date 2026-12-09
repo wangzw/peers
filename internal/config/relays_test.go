@@ -757,7 +757,7 @@ func TestRelayGetErrorsAndValidationPanics(t *testing.T) {
 // relayChangedEvents returns the config_file_changed records of keyed relay keys.
 func relayChangedEvents(t *testing.T, c *core) map[string]Event {
 	t.Helper()
-	events, err := c.readAudit(time.Time{})
+	events, err := c.readAudit(time.Time{}, 0)
 	if err != nil {
 		t.Fatalf("read audit: %v", err)
 	}

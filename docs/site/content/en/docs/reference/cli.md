@@ -478,7 +478,7 @@ The state is the `broker.offline` configuration key, so it survives a restart. T
 peers service audit [flags]
 ```
 
-Prints the audit log from a running Broker, one line per event, in time order, then exits. It does not start a Broker and does not follow new events while it runs.
+Prints the audit log from a running Broker, one line per event, in time order, then exits. It does not start a Broker and does not follow new events while it runs. It reads the kept rotated generations beside the audit file as well as the current file, so the output continues across a rotation until a generation is removed.
 
 Each line holds the event time as RFC 3339 in UTC, the event name, then the non-empty fields `actor`, `account`, `peer`, `key`, `old`, `new`, `count` and `detail`, in that order; an empty field is left out. `peer` is `<alias>(<fingerprint>)` when the alias is known and the fingerprint otherwise. A value that contains a space, a quote or an equals sign is quoted. The event names are `config_set`, `config_file_changed`, `pairing_key_created`, `pairing_succeeded`, `pairing_failed`, `link_up`, `link_down`, `unpaired`, `connection_rejected`, `rejected_by_peer`, `config_rejected`, `address_list_refused` and `card_invalid`. `update_applied`, `update_failed` and `local_alias_assigned` appear only in audit logs written by older versions: this version reads them and writes none.
 
