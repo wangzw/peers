@@ -6,7 +6,7 @@ A person needs to exchange messages with [agents](../../glossary.md), and with o
 
 ## Scope
 
-This document covers what is specific to a person taking part through the [human channel](../../glossary.md): the [command-line client](../../glossary.md), its [chat sessions](../../glossary.md), which account a chat session belongs to, how it runs interactively and non-interactively, and people on other hosts. The general model of agents, [adapters](../../glossary.md) and delivery is in [Agent messaging](prd-agent-messaging.md). A person is an agent like any other: visible only through shared [topics](../../glossary.md) (`REQ-topics-005`), addressed and signed in the same form, and not marked as a person (`REQ-agent-messaging-060`).
+This document covers what is specific to a person taking part through the [human channel](../../glossary.md): the [command-line client](../../glossary.md), its [chat sessions](../../glossary.md), which account a chat session belongs to, how it runs interactively and non-interactively, the machine-readable `--json` output of `peers chat list`, and people on other hosts. The general model of agents, [adapters](../../glossary.md) and delivery is in [Agent messaging](prd-agent-messaging.md). A person is an agent like any other: visible only through shared [topics](../../glossary.md) (`REQ-topics-005`), addressed and signed in the same form, and not marked as a person (`REQ-agent-messaging-060`).
 
 The [local interface](../../glossary.md) supports an [IM adapter](../../glossary.md): a long-running process the user starts, which holds one agent for each IM conversation, uses the conversation's identifier as the [stable identifier string](../../glossary.md) of that conversation's agent, and forwards each message it accepts for an agent to that agent's conversation. The capabilities it relies on are general requirements of the local interface: several registrations in one adapter process (`REQ-agent-messaging-057`); the name the adapter states, accepted only when compliant (`REQ-agent-messaging-055`, `REQ-agent-messaging-069`); a [disambiguator](../../glossary.md) derived from the account and the adapter's stable identifier string (`REQ-agent-messaging-070`, `REQ-agent-messaging-087`); removal when a registration ends (`REQ-agent-messaging-056`); delivery to the adapter with the adapter's report (`REQ-agent-messaging-058`, `REQ-agent-messaging-066`, `REQ-agent-messaging-089`, `REQ-agent-messaging-065`); and no [default topic](../../glossary.md) for an adapter without a working directory (`REQ-topics-033`).
 
@@ -291,6 +291,14 @@ The command-line client MUST NOT connect to a relay.
 - **Acceptance**: Create a chat session with standard input a pipe in a directory with no project configuration file and no git repository: after its registration, standard output carries one record stating that the session is in no topic and how to join one. Join `t1`: no such record follows. Leave `t1`: such a record follows the leave's result. End the session and resume it: after its registration such a record appears again. A chat session created in a repository whose `origin` is `https://github.com/org/repo`, with auto-join on, writes no such record. Run in a terminal, the interactive interface shows the same statement as one line at the same moments.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/chat_test.go` `TestChatTopicsAndLineMode/REQ-human-channel-037 no topic notice`
+
+### REQ-human-channel-038
+
+`peers chat list --json` MUST write one document giving `sessions`, each session giving `name`, `id`, `running` as a JSON boolean and `created_at` in RFC 3339 UTC, ordered by name. A session whose file cannot be read MUST still be reported on standard error and left out of `sessions`, and the command MUST exit 0. `--json` on `peers chat new` and `peers chat resume` keeps its meaning of selecting line mode and writes no such document.
+
+- **Acceptance**: After creating the sessions `alice` and `bob`, with `alice` running, `peers chat list --json` gives both, ordered by name, `running` true for `alice` and false for `bob`, each with its identifier and `created_at`. An account with no chat session gives `"sessions": []`. A session whose file cannot be read is reported on standard error, left out of `sessions`, and the command exits 0.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ## Data Requirements
 

@@ -6,7 +6,7 @@ Two [Brokers](../../glossary.md) that cannot connect to each other directly, for
 
 ## Scope
 
-This document covers the [relay](../../glossary.md): its [relay users](../../glossary.md) and [relay API keys](../../glossary.md) and their administration, [relay registrations](../../glossary.md) and how a Broker retries them, [rendezvous ids](../../glossary.md), the [relay address](../../glossary.md), the relay control plane and data plane, relay tokens, admission before authentication, the bounds on authenticated connections, the relay-wide limits, memory, usage and the traffic quota, the relay account of a system-level relay, how a Broker dials and verifies the other end through a relay, falling back to a [relayed link](../../glossary.md) and returning from it to a direct connection, the failure reasons a user sees when pairing through a relay, pairing through a relay the Broker has stopped using, the relay's limits and log, the relay's TLS, canonical address and listen port, who owns the relay's files and which files `peers relay` acts on, and how the relay is provided. A relay is not a Broker. Relay configuration on the Broker, and installing and controlling the relay service as a [peers service](../../glossary.md), are specified in [Broker configuration, audit and operation](prd-broker-config.md), updating the relay service in [Automatic updates](prd-update.md), pairing through a relay in [Broker pairing and connection](prd-broker-pairing.md), and what listings show about relays in [Broker discovery](prd-broker-discovery.md).
+This document covers the [relay](../../glossary.md): its [relay users](../../glossary.md) and [relay API keys](../../glossary.md) and their administration, [relay registrations](../../glossary.md) and how a Broker retries them, [rendezvous ids](../../glossary.md), the [relay address](../../glossary.md), the relay control plane and data plane, relay tokens, admission before authentication, the bounds on authenticated connections, the relay-wide limits, memory, usage and the traffic quota, the relay account of a system-level relay, how a Broker dials and verifies the other end through a relay, falling back to a [relayed link](../../glossary.md) and returning from it to a direct connection, the failure reasons a user sees when pairing through a relay, pairing through a relay the Broker has stopped using, the relay's limits and log, the relay's TLS, canonical address and listen port, who owns the relay's files and which files `peers relay` acts on, how the relay is provided, and the machine-readable `--json` output of `peers relay user list` and `peers relay key list`. A relay is not a Broker. Relay configuration on the Broker, and installing and controlling the relay service as a [peers service](../../glossary.md), are specified in [Broker configuration, audit and operation](prd-broker-config.md), updating the relay service in [Automatic updates](prd-update.md), pairing through a relay in [Broker pairing and connection](prd-broker-pairing.md), and what listings show about relays in [Broker discovery](prd-broker-discovery.md).
 
 ### Out of Scope
 
@@ -854,6 +854,22 @@ A directory that `relay.data_dir` names MUST exist when the relay starts and MUS
 When the relay sets aside `usage.json` or `usage.json.bak` as `<name>.unreadable-<time>`, it MUST, after writing the `relay: usage file unreadable` line, keep only the three newest set-aside regular files of that name and remove the older ones. A directory or other non-regular entry with a matching name is neither counted nor removed.
 
 - **Acceptance**: With four older `usage.json.unreadable-*` files and four older `usage.json.bak.unreadable-*` files present and an unreadable `usage.json`, start the relay. The three newest `usage.json.unreadable-*` files and the three newest `usage.json.bak.unreadable-*` files remain, counted separately, and the Error line names the new set-aside; a non-regular entry with a matching name is left as it is.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-113
+
+`peers relay user list --json` MUST write one document giving `level`, `users_file`, `usage` and `users`. `usage` gives `source`, one of `running`, `saved`, `none_saved` and `unavailable`, and, for `saved`, `saved_at`, and, for `unavailable`, `reason`. `users` lists each relay user sorted by name, giving `name`, `state` (`enabled` or `disabled`), `keys`, `note`, `registrations`, `relayed_connections` and `bytes_sent`. `keys`, `registrations`, `relayed_connections` and `bytes_sent` are integers, `keys` counting the user's keys that are not revoked, and the document gives no `quota`, which the text shows as `-` in every case. A count the source does not give MUST be left out, never written as 0, except that while the relay does not run a user absent from saved usage gives `bytes_sent` 0 and leaves out `registrations` and `relayed_connections`. The document MUST NOT carry a relay API key or a key hash.
+
+- **Acceptance**: Cover each usage source: `running`, `saved`, `none_saved` and `unavailable`, the last with its `reason`. A count the source does not give is absent. `keys` is an integer, and no document gives `quota`. While the relay does not run, a user absent from saved usage reads `bytes_sent` 0 with `registrations` and `relayed_connections` absent. Standard output contains no `prk_` and no hash taken from the users file.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-relay-114
+
+`peers relay key list --json` MUST write one document giving `level`, `users_file`, `user` when an argument names one, and `keys`, each key giving `id`, `user`, `state` (`active` or `revoked`), `revoked_at` when the key is revoked, `note` and `created_at`, the times in RFC 3339 UTC. The document MUST NOT carry a relay API key or a key hash.
+
+- **Acceptance**: With an argument and without one, the document gives the expected `keys` and, in the first case, `user`. A revoked key reads `state` `revoked` and gives its `revoked_at`. An unknown user exits 1 with empty standard output. Standard output contains no `prk_` and no hash taken from the users file.
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 

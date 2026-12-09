@@ -6,7 +6,7 @@ When a user wants to connect to a [Broker](../../glossary.md), they need to know
 
 ## Scope
 
-This document covers a Broker being public or not, the propagation and expiry of cards within the connected network, and the listing and status of known Brokers: whether `list_brokers` shows a peer's link as direct or relayed and through which [relay](../../glossary.md), the [relay state](../../glossary.md) and the detail of each configured relay that `list_brokers` and the Relays table of `peers service status` show, what `peers broker list` shows about other Brokers, the status detail `list_brokers` and `peers broker list` show for a peer whose re-establishment attempt a relay joined to another endpoint or refused because of a limit, or whose advertised address list this Broker refused, when a Broker counts as connectable through a [relay address](../../glossary.md), when a card counts as invalid because of the number of its addresses, and the audit record of such a card.
+This document covers a Broker being public or not, the propagation and expiry of cards within the connected network, and the listing and status of known Brokers: whether `list_brokers` shows a peer's link as direct or relayed and through which [relay](../../glossary.md), the [relay state](../../glossary.md) and the detail of each configured relay that `list_brokers` and the Relays table of `peers service status` show, what `peers broker list` shows about other Brokers, the status detail `list_brokers` and `peers broker list` show for a peer whose re-establishment attempt a relay joined to another endpoint or refused because of a limit, or whose advertised address list this Broker refused, when a Broker counts as connectable through a [relay address](../../glossary.md), when a card counts as invalid because of the number of its addresses, the audit record of such a card, and the machine-readable `--json` output of `peers broker list`.
 
 ### Out of Scope
 
@@ -320,6 +320,14 @@ For a peer that is reconnecting or unreachable, `status_detail` in `list_brokers
 - **Acceptance**: In each state of `REQ-broker-pairing-062`, `peers broker list` shows the same state and time as `list_brokers` taken at the same moment; a non-peer shows `-` for both.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/peer_reachability_list_test.go` `TestPeerReachabilityListed`; the non-peer half is covered by `test/e2e/discovery_test.go` `TestDiscoveryCardReachesWholeNetwork`
+
+### REQ-broker-discovery-038
+
+`peers broker list --json` MUST write one document giving `brokers`, whose entries have exactly the members and values of the `brokers` entries in the `list_brokers` result, an unknown enum value included as `list_brokers` writes it, in the order the Broker returns them. The document MUST give no member about this Broker, its offline or degraded state included.
+
+- **Acceptance**: Cover a direct peer (`link_path` `direct`), a relayed peer (`link_path` `relayed`, with `relay_address` keeping its `:443` port), a non-peer and an ephemeral peer, each entry's members equal to the `list_brokers` entry's. With this Broker offline, and separately in local only degraded run, the document lists the other Brokers and carries no member about this Broker's offline or degraded state. Diagnostics only exits 1 with empty standard output. Standard error and the exit code otherwise are the text's.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ## Data Requirements
 

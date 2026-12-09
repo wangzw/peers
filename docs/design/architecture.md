@@ -173,7 +173,7 @@ Collaboration that has no arrow in the graph but is needed at run time is done b
 
 `cmd/peers` assembles the embedded Broker inside `peers mcp` and hands `mcpserver` an injected in-process dialer, which `mcpserver` passes to `localclient`, so `mcpserver` still references no part of `broker` and the graph gains no arrow for it; the relay entries the embedded Broker takes are `config` values that `cmd/peers` builds over its existing arrow to `config`, which `peers config relay` and the command wiring already use ([broker](modules/design-broker.md), [mcpserver](modules/design-mcpserver.md)).
 
-`cmd/peers` is the assembly entry point and has no design document of its own; the commands are specified where their behaviour is: `peers service run`, the Broker-facing terminal commands and their exit codes in [broker](modules/design-broker.md), service installation and control and `peers uninstall` in [service](modules/design-service.md), `peers update` in [update](modules/design-update.md), `peers relay` in [relay](modules/design-relay.md), `peers chat` in [chat](modules/design-chat.md) and `peers mcp` in [mcpserver](modules/design-mcpserver.md). The `service status` and `service audit` clients live in `termcmd`, a subpackage of `mcpserver` that selects the Broker through `localclient`, and `pairingprompt`, which generates the pairing connection prompt, is also its subpackage, without changing the dependency graph. The command line is built with cobra, which generates the command tree, help groups, usage and shell completion ([ADR-cli-framework](../adr/adr-cli-framework.md)); cobra is an external dependency of `cmd/peers` and does not appear in the project package dependency graph.
+`cmd/peers` is the assembly entry point and has no design document of its own; the commands are specified where their behaviour is: `peers service run`, the Broker-facing terminal commands and their exit codes in [broker](modules/design-broker.md), service installation and control and `peers uninstall` in [service](modules/design-service.md), `peers update` in [update](modules/design-update.md), `peers relay` in [relay](modules/design-relay.md), `peers chat` in [chat](modules/design-chat.md) and `peers mcp` in [mcpserver](modules/design-mcpserver.md). The `service status` and `service audit` clients live in `termcmd`, a subpackage of `mcpserver` that selects the Broker through `localclient`, and `pairingprompt`, which generates the pairing connection prompt, is also its subpackage, without changing the dependency graph. The terminal commands write each `--json` document through `termcmd.WriteJSON`, the single writer, and `termcmd` imports its parent `mcpserver` for the `BrokerOut` shape that `broker list` reuses; both sit inside one module node, so the graph gains no arrow, and `mcpserver` does not import `termcmd`. The command line is built with cobra, which generates the command tree, help groups, usage and shell completion ([ADR-cli-framework](../adr/adr-cli-framework.md)); cobra is an external dependency of `cmd/peers` and does not appear in the project package dependency graph.
 
 ## Logical Deployment Architecture
 
@@ -329,6 +329,8 @@ Fingerprints are 32 raw binary bytes on the wire, not a hex string; hex is for d
 
 The advertised address message consists of a kind and an address; the kinds produced are `direct`, written `host:port`, and `relay`, written as a relay address `relay://<host:port>/<rendezvous id>`. The kind is a string rather than an enum, so that an unknown kind can be carried as is and skipped where used ([ADR-advertised-address](../adr/adr-advertised-address.md), [config](modules/design-config.md), [relayaddr](modules/design-relayaddr.md)).
 
+The `--json` output of a terminal command is a second external contract, for scripts. A command given `--json` writes one compact JSON document on one line, whose first member is `format` with the value 1, and nothing else on standard output ([ADR-terminal-json-output](../adr/adr-terminal-json-output.md)). Removing or renaming a member, changing a member's type, unit or meaning, or leaving out a member that was always present is a breaking change and needs a new format. Member names are the names the MCP tools and the status record use for the same data, and otherwise snake_case. A string is written exactly, rather than cleaned as the text output cleans it: `\n`, `\r`, `\t`, `\b` and `\f` keep their short escapes, every other escaped character is `\uXXXX`, a character above U+FFFF is a surrogate pair, and the escaped set is the C0 controls, DEL, the C1 controls, U+2028, U+2029 and the format characters (Cf). A time is RFC 3339 UTC, a duration the form `peers config set` accepts, and a relay address canonical with its port. Standard error and the exit code are those of the run without `--json`, and no error object is written; a configuration secret gives only whether it is set and a relay API key only its identifier and state. `cmd/peers` writes every document through `termcmd.WriteJSON`, which produces one compact document and a newline with HTML escaping off and the same escaping of control and format characters, and builds a document written in parts, such as the streamed audit, with `termcmd.EncodeJSONValue`.
+
 ### Authentication and Authorization Boundaries
 
 | Boundary | Authentication | Authorization scope |
@@ -463,7 +465,7 @@ The extension points reserved in the design are below, with the rules in the own
 | [envelope](modules/design-envelope.md) | Implemented |
 | [mcpserver](modules/design-mcpserver.md) | Partially implemented |
 | [inbox](modules/design-inbox.md) | Implemented |
-| [chat](modules/design-chat.md) | Implemented |
+| [chat](modules/design-chat.md) | Partially implemented |
 | [topic](modules/design-topic.md) | Partially implemented |
 | [link](modules/design-link.md) | Implemented |
 | [pairing](modules/design-pairing.md) | Implemented |
@@ -474,6 +476,6 @@ The extension points reserved in the design are below, with the rules in the own
 | [relayws](modules/design-relayws.md) | Implemented |
 | [relayclient](modules/design-relayclient.md) | Implemented |
 | [relayserver](modules/design-relayserver.md) | Implemented |
-| [relay](modules/design-relay.md) | Implemented |
-| [service](modules/design-service.md) | Implemented |
+| [relay](modules/design-relay.md) | Partially implemented |
+| [service](modules/design-service.md) | Partially implemented |
 | [update](modules/design-update.md) | Partially implemented |

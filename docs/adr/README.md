@@ -109,6 +109,7 @@ This directory records the architecture decisions in force in peers whose reason
 | Decision |
 |---|
 | [Build the command line on cobra and group commands by noun and verb](adr-cli-framework.md) |
+| [A terminal command's `--json` output is one versioned document per run](adr-terminal-json-output.md) |
 
 ## External dependencies
 

@@ -6,7 +6,7 @@ Before the [Brokers](../../glossary.md) on two hosts communicate, each user need
 
 ## Scope
 
-This document covers a Broker's identity and alias, the generation and use of pairing keys, pairing, keeping and restoring links, unpairing, and how a Broker keeps and removes an [ephemeral peer](../../glossary.md), including pairing and links through a [relay](../../glossary.md) as a Broker takes part in them. The relay itself is specified in [Relay](prd-relay.md).
+This document covers a Broker's identity and alias, the generation and use of pairing keys, pairing, keeping and restoring links, unpairing, and how a Broker keeps and removes an [ephemeral peer](../../glossary.md), including pairing and links through a [relay](../../glossary.md) as a Broker takes part in them, and the machine-readable `--json` output of `peers broker connect` and `peers key create`. The relay itself is specified in [Relay](prd-relay.md).
 
 ### Out of Scope
 
@@ -528,6 +528,22 @@ A Broker MUST remove an ephemeral peer whose link has been down for longer than 
 - **Acceptance**: Broker A is paired with ephemeral peer E and with peer F, which is not ephemeral: both listings mark E as ephemeral and F as not ephemeral.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/ephemeral_peers_test.go` `TestEphemeralPeers/REQ-broker-pairing-068 marked in both listings`
+
+### REQ-broker-pairing-069
+
+`peers key create --json` MUST write one document giving `level`, `key`, `expires_at`, `shown_addresses` and `connect_prompt`, named and valued as `create_pairing_key` gives them; `level` is left out when it is unknown, and `connect_prompt` when no address can be shown. When a Broker of an earlier release ignored a chosen `--expires-in`, the command MUST write the document and exit 1 with its standard-error line, as the text does.
+
+- **Acceptance**: The key in the document pairs with another Broker, and `expires_at` is the run's start time plus the `--expires-in` given, in RFC 3339 UTC to the second; with no flag it is 10 minutes after the run starts. `connect_prompt` is absent exactly when the text prints no prompt. The key and the connection prompt appear in neither the run log nor the audit log.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-pairing-070
+
+`peers broker connect <address> --key <key> --json` MUST write one document giving `level`, `alias`, `fingerprint`, `shown_host`, `link_outcome`, `link_path`, `relay_address` and `status_detail`, named, valued and present as `connect_broker` gives them; `level` is left out when it is unknown. When the link failed or is not established yet, the command MUST write the document and exit 1 with nothing on standard error, as the text does. A pairing failure MUST write nothing to standard output.
+
+- **Acceptance**: A direct pairing and a relayed pairing each write the document, the relayed one with `relay_address` keeping its `:443` port. A link that is not established writes the document and exits 1 with nothing on standard error. A refused key exits 1 with empty standard output and its standard-error line. Standard error and the exit code otherwise are the text's.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
 
 ## Data Requirements
 

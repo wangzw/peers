@@ -290,15 +290,17 @@ A key given a file is written before the users file is replaced: the key is gene
 | Command | Effect |
 |---|---|
 | `peers relay user add <user> [--note <text>] [--issue-key [--key-note <text>] [--key-file <path>]]` | create an enabled user, optionally with one issued key |
-| `peers relay user list` | list users: NAME, STATE (`enabled` or `disabled`), KEYS (the number of keys that are not revoked), REGISTRATIONS, CONNECTIONS, SENT, QUOTA, NOTE |
+| `peers relay user list [--json]` | list users: NAME, STATE (`enabled` or `disabled`), KEYS (the number of keys that are not revoked), REGISTRATIONS, CONNECTIONS, SENT, QUOTA, NOTE |
 | `peers relay user disable <user>` | set `disabled: true` |
 | `peers relay user enable <user>` | set `disabled: false` |
 | `peers relay user remove <user>` | delete the user and its keys |
 | `peers relay key issue <user> [--note <text>] [--key-file <path>]` | generate a key, store its hash and print the key once, or write it to a file |
-| `peers relay key list [<user>]` | list keys: ID, USER, STATE (`active` or `revoked <RFC 3339 UTC>`), NOTE, CREATED |
+| `peers relay key list [<user>] [--json]` | list keys: ID, USER, STATE (`active` or `revoked <RFC 3339 UTC>`), NOTE, CREATED |
 | `peers relay key revoke <key id>` | mark the key revoked |
 
 `peers relay user list` reads each relay user's usage from the status record of a running relay whose `pid` is alive, or, when no relay runs or the record is missing, from the usage file in the directory its configuration file names through `relay.data_dir`, or the level's data directory when the key is unset; it never writes or renames either file and reads them with the checks of the status record and usage readers. While the relay runs, REGISTRATIONS, CONNECTIONS and SENT come from the user's `usage` record, and a relay user the record does not list shows `-` in all three; while it does not run, REGISTRATIONS and CONNECTIONS are `-`, SENT comes from the usage file, and a relay user the file does not hold or a relay with no saved usage shows `0 B`. QUOTA is `-` in every case in this release. The first line names the users file and, while the relay does not run, whether the usage was saved at an RFC 3339 UTC time, no usage was saved yet, or the usage is not shown and why; an unreadable status record, usage file or configuration file, or an invalid `relay.data_dir`, leaves the usage columns `-` and does not fail the command. `peers service status --relay` shows `bytes forwarded:` and `memory:` lines and a `Usage` section for a running relay.
+
+With `--json`, `peers relay user list` writes `level`, `users_file`, `usage` and `users` (REQ-relay-113). `usage` gives `source` (`running`, `saved`, `none_saved` or `unavailable`) and, for `saved`, `saved_at`, and, for `unavailable`, `reason`. `users` lists each relay user sorted by name, giving `name`, `state` (`enabled` or `disabled`), `keys`, `note`, `registrations`, `relayed_connections` and `bytes_sent`; a count the source does not give is left out rather than written as 0, except that while the relay does not run a user absent from saved usage gives `bytes_sent` 0 and leaves out `registrations` and `relayed_connections`. With `--json`, `peers relay key list` writes `level`, `users_file`, `user` when an argument names one, and `keys`, each giving `id`, `user`, `state` (`active` or `revoked`), `revoked_at` when the key is revoked, `note` and `created_at`, the times in RFC 3339 UTC (REQ-relay-114). Neither document carries a relay API key or a key hash.
 
 Output of a changing command, on standard output:
 
@@ -583,3 +585,4 @@ An adoption calls the engine's `SetUsers` outside the program's own locks and th
 | Usage in the status record and the user list | Implemented | `internal/relay/status.go` `Status.Usage`, `UserUsage`, `ReadUsage`, `UsageForListing`; `internal/relay/bytes.go` `FormatBytes`; `cmd/peers/relay_cmd.go` `relayUsageCells`, `relayUserListFirstLine` |
 | Memory check | Implemented | `internal/relay/memcheck.go` `memoryCheck`, `requiredMemory`, `suggestedCap`; `internal/relay/memory.go` `availableMemory`; `internal/relay/status.go` `Status.Memory`, `Memory` |
 | `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`; `internal/relay/relayusers/edit.go`, `internal/relay/relayusers/replace.go`; `internal/relay/adoption.go` `WaitAdopted` |
+| `--json` for `peers relay user list` and `peers relay key list` | Not implemented | — |

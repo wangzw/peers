@@ -49,11 +49,11 @@ The commands appear in the `Messaging:` help group. `peers chat` without a subco
 |---|---|---|
 | `peers chat new <name>` | `--json`, `--topic <name>` (repeatable) | Creates a chat session named `<name>` in the current working directory, with the topics named by `--topic` as its first membership, and runs it in this process. |
 | `peers chat resume <name-or-id>` | `--json` | Runs an existing chat session. The argument is compared with the identifiers of the account's sessions first and with their names second. |
-| `peers chat list` | | Prints a table with the columns `NAME`, `ID`, `RUNNING` (`yes` or `no`) and `CREATED` (UTC, RFC 3339), one row per session, ordered by name. Needs no Broker. |
+| `peers chat list` | `--json` | Prints a table with the columns `NAME`, `ID`, `RUNNING` (`yes` or `no`) and `CREATED` (UTC, RFC 3339), one row per session, ordered by name. Needs no Broker. With `--json`, writes one document giving `sessions`, each `name`, `id`, `running` (a JSON boolean) and `created_at` (RFC 3339 UTC), ordered by name, an unreadable session still reported on standard error and left out with exit 0 (REQ-human-channel-038). |
 | `peers chat rename <old> <new>` | | Renames a session that is not running. `<old>` is a name or identifier, resolved as `resume` resolves it. Needs no Broker. |
 | `peers chat delete <name-or-id>` | | Deletes a session that is not running, with its message record, without asking. Needs no Broker. |
 
-`--json` selects line mode on a terminal; line mode is selected without it whenever standard input is not a terminal. Otherwise `new` and `resume` run the interactive interface. A chat session's name and identifier are not secret, and the identifier may be given on the command line (`REQ-human-channel-015`).
+On `new` and `resume`, `--json` selects line mode on a terminal; line mode is selected without it whenever standard input is not a terminal, and otherwise those two run the interactive interface. On `list`, `--json` selects the JSON document instead of the table. A chat session's name and identifier are not secret, and the identifier may be given on the command line (`REQ-human-channel-015`).
 
 `--topic` may be given more than once, and a name given twice counts once; a comma is part of the name. The topics it names are not default topics: they are stored in `topics` at creation and joined on the first registration whatever the auto-join switches say, while a join or leave without a name still acts only on `default_topics`.
 
@@ -428,3 +428,4 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 | Message record | Implemented | `internal/chat/record.go` (`appendRecord`, `readRecords`), `internal/chat/running.go` (`Running.Append`, `Running.Records`) and `internal/chat/runner.go` (`(*session).Deliver`) |
 | Interactive interface | Implemented | `internal/chat/interactive.go` (`interactive`, `editor`), `internal/chat/escape.go` (`escapeText`) |
 | Line mode | Implemented | `internal/chat/linemode.go` (`newLineMode`, `lineMode.started`, `lineMode.replay`, `lineMode.state`, `lineMode.message`, `lineMode.result`, `lineMode.warning`, `lineMode.serve`) |
+| `peers chat list --json` | Not implemented | — |
