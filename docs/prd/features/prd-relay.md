@@ -861,16 +861,16 @@ When the relay sets aside `usage.json` or `usage.json.bak` as `<name>.unreadable
 `peers relay user list --json` MUST write one document giving `level`, `users_file`, `usage` and `users`. `usage` gives `source`, one of `running`, `saved`, `none_saved` and `unavailable`, and, for `saved`, `saved_at`, and, for `unavailable`, `reason`. `users` lists each relay user sorted by name, giving `name`, `state` (`enabled` or `disabled`), `keys`, `note`, `registrations`, `relayed_connections` and `bytes_sent`. `keys`, `registrations`, `relayed_connections` and `bytes_sent` are integers, `keys` counting the user's keys that are not revoked, and the document gives no `quota`, which the text shows as `-` in every case. A count the source does not give MUST be left out, never written as 0, except that while the relay does not run a user absent from saved usage gives `bytes_sent` 0 and leaves out `registrations` and `relayed_connections`. The document MUST NOT carry a relay API key or a key hash.
 
 - **Acceptance**: Cover each usage source: `running`, `saved`, `none_saved` and `unavailable`, the last with its `reason`. A count the source does not give is absent. `keys` is an integer, and no document gives `quota`. While the relay does not run, a user absent from saved usage reads `bytes_sent` 0 with `registrations` and `relayed_connections` absent. Standard output contains no `prk_` and no hash taken from the users file.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/json_test.go` `TestREQRelay113_UserListJSON` and `cmd/peers/relay_cmd_test.go` `TestRelayUserListJSON` (the `none_saved` and `unavailable` usage sources, the latter with its `reason`)
 
 ### REQ-relay-114
 
 `peers relay key list --json` MUST write one document giving `level`, `users_file`, `user` when an argument names one, and `keys`, each key giving `id`, `user`, `state` (`active` or `revoked`), `revoked_at` when the key is revoked, `note` and `created_at`, the times in RFC 3339 UTC. The document MUST NOT carry a relay API key or a key hash.
 
 - **Acceptance**: With an argument and without one, the document gives the expected `keys` and, in the first case, `user`. A revoked key reads `state` `revoked` and gives its `revoked_at`. An unknown user exits 1 with empty standard output. Standard output contains no `prk_` and no hash taken from the users file.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/json_test.go` `TestREQRelay114_KeyListJSON`
 
 ### REQ-relay-115
 
