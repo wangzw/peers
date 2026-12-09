@@ -546,6 +546,23 @@ func TestInstructions(t *testing.T) {
 			t.Errorf("instructions contain %q", unwanted)
 		}
 	}
+
+	// REQ-agent-messaging-122: the codex instructions mention no Claude Code
+	// built-in session tool and state the broadcast rule of
+	// REQ-agent-messaging-044.
+	codex := instructionsFor(codexSpec, false)
+	if strings.Contains(codex, "built-in") {
+		t.Errorf("codex instructions mention Claude Code's built-in session tools: %q", codex)
+	}
+	for _, want := range []string{
+		"do not send it through peers on their behalf",
+		"tell the user that a local broadcast cannot be done",
+		"peers can also notify agents on other hosts",
+	} {
+		if !strings.Contains(codex, want) {
+			t.Errorf("codex instructions do not state the broadcast rule, missing %q", want)
+		}
+	}
 }
 
 // TestToolDescriptionsMarkUntrustedDirectoryContent checks that the tools mark
