@@ -589,5 +589,5 @@ An adoption calls the engine's `SetUsers` outside the program's own locks and th
 | Usage in the status record and the user list | Implemented | `internal/relay/status.go` `Status.Usage`, `UserUsage`, `ReadUsage`, `UsageForListing`; `internal/relay/bytes.go` `FormatBytes`; `cmd/peers/relay_cmd.go` `relayUsageCells`, `relayUserListFirstLine` |
 | Memory check | Implemented | `internal/relay/memcheck.go` `memoryCheck`, `requiredMemory`, `suggestedCap`; `internal/relay/memory.go` `availableMemory`; `internal/relay/status.go` `Status.Memory`, `Memory` |
 | `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`; `internal/relay/relayusers/edit.go`, `internal/relay/relayusers/replace.go`; `internal/relay/adoption.go` `WaitAdopted` |
-| `peers-relay config list`, `get` and `set` | Not implemented | — |
+| `peers-relay config list`, `get` and `set` | Implemented | `internal/relay/configedit.go` `ListConfigValues`, `GetConfigValue`, `SetConfigValue`; `cmd/peers/relay_config_cmd.go`; `cmd/peers/wire.go` `relayPathsForLevel` |
 | `--json` for `peers relay user list` and `peers relay key list` | Implemented | `cmd/peers/relay_cmd.go` `newRelayUserListDocument`, `newRelayKeyListDocument` |
