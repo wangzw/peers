@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,10 +20,24 @@ const (
 	// successful probe spends before the link changes), one list_brokers poll
 	// (HandlerRPCPollBound), and the project-wide three-second margin.
 	rpkProbeBound = time.Minute + harness.FastDialTimeout + harness.HandlerRPCPollBound + 3*time.Second
-	// rpkOffWindow is more than five minutes, the observation REQ-broker-config-094
-	// requires with the interval at 0.
-	rpkOffWindow = 5*time.Minute + 20*time.Second
+	// rpkDivisor divides link.direct_probe_interval in the test build, so the
+	// default five minutes takes effect as 9.375 seconds.
+	rpkDivisor = 32
+	// rpkOffWindow is the default interval at the test's divisor plus today's
+	// twenty-second margin. An implementation that treated 0 as the default
+	// interval would probe at 9.375 s and be observed inside this window.
+	rpkOffWindow = 5*time.Minute/rpkDivisor + 20*time.Second
 )
+
+// rpkStartBroker starts a Broker with env added to its environment and the
+// given relays.yaml written before it starts.
+func rpkStartBroker(t *testing.T, host *harness.Node, config string, env map[string]string, relays ...string) {
+	t.Helper()
+	start := host.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: strings.Join(relays, ""), Env: env})
+	if !start.Running {
+		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
+	}
+}
 
 // TestRelayLinkPaths checks the path a peer link takes: direct first, relayed
 // once the direct path is blocked even with the dialer's registration off, and
@@ -114,8 +129,9 @@ func TestRelayDirectProbeOff(t *testing.T) {
 	rsWaitKeys(t, relay, 2)
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
-	rstStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers,
+	rpkStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers,
 		"link:\n  direct_probe_interval: 0\n"),
+		map[string]string{"PEERS_TEST_LINK_WAIT_DIVISOR": fmt.Sprint(rpkDivisor)},
 		harness.RelayEntriesYAML(harness.RelayEntry{Name: rpkRelayName, Address: relay.Address(), APIKey: aKey, Register: false}))
 	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		relay.Entry(rpkRelayName, bKey, true)))

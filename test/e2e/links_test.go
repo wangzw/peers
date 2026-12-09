@@ -459,9 +459,18 @@ func lkShownAddress(t *testing.T, c *harness.Cluster, node string, op *harness.S
 	return ""
 }
 
-func lkStartBroker(t *testing.T, node *harness.Node, config string) {
+func lkStartBroker(t *testing.T, node *harness.Node, config string, env ...map[string]string) {
 	t.Helper()
-	start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
+	spec := harness.BrokerSpec{ConfigYAML: config}
+	for _, extra := range env {
+		for key, value := range extra {
+			if spec.Env == nil {
+				spec.Env = map[string]string{}
+			}
+			spec.Env[key] = value
+		}
+	}
+	start := node.StartBroker(t, spec)
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}
