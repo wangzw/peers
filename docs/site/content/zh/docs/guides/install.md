@@ -214,7 +214,7 @@ claude mcp get peer
 
 [用一条命令安装]({{< relref "/docs/getting-started" >}})以及用发布包脚本安装，这两种方式都会替你启动服务。如果安装时用了 `--no-service`、主机没有服务管理器，或者手动安装，就要自己启动 Broker。
 
-会话只连接 Broker，不会启动它。主机上已经有你能使用的系统级 Broker 时，跳过这一步，会话会连接到它。
+会话只连接 Broker，不会启动它；例外是在自己的 MCP 服务进程里运行嵌入式 Broker 的会话（见[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}})），它不需要任何安装。主机上已经有你能使用的系统级 Broker 时，跳过这一步，会话会连接到它。
 
 否则，安装用户级服务，安装完成就会启动，此后随登录启动：
 

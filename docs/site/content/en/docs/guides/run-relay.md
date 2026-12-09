@@ -1,7 +1,7 @@
 ---
 title: Run a relay
 linkTitle: Run a relay
-weight: 9
+weight: 10
 description: "Provide a relay that joins two Brokers which cannot reach each other: set its address, put it behind a gateway or let it use a self-signed certificate, create relay users and keys, and set its limits."
 ---
 

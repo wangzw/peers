@@ -41,7 +41,7 @@ peers 的工具由模型调用，用自然语言提出要求即可；它们不�
 
 ## 在两台主机之间互发消息
 
-两台主机中至少有一台能连到另一台上的 17443 端口，除非两台都能连到同一台中继（relay）。配对之前，确认两台主机上的 Broker 都在运行；直连时两台都用默认配置。
+两台主机中至少有一台能连到另一台上的 17443 端口，除非两台都能连到同一台中继（relay）。配对之前，确认两台主机上的 Broker 都在运行；直连时两台都用默认配置。这些前提针对安装为服务或在终端里运行的 Broker。
 
 1. 在能被对方连到的那台主机上说“生成一个配对密钥。”并批准这次调用（模型会调用 `create_pairing_key`），或者在终端运行 `peers key create`。
 2. 结果给出一个一次性配对密钥、它的失效时间、本机 Broker 的地址，以及一段填好密钥与本机 Broker 全部地址、可直接粘贴的连接提示词。密钥和地址分开显示，地址不属于密钥。把这段提示词经 peers 之外的途径交给另一台主机的用户，不要让 Agent 转发；原因见[安全模型]({{< relref "security.md" >}}#配对与指纹)。
@@ -50,6 +50,10 @@ peers 的工具由模型调用，用自然语言提出要求即可；它们不�
 
 两边的会话能互相看见之后，用另一台主机的 Agent 地址说“给 `<address>` 发送 hello。”（模型会调用 `send_message`）。`list_agents` 给出的 `unique_address` 总能路由，照抄对方消息里的发送方字段也可以。消息写入接收方会话的 inbox socket 后，发送方会话报告成功。
 
-`create_pairing_key`、`connect_broker` 等管理工具以及对应的终端命令，要求对 Broker 的配置文件有写权限。你自己的用户级 Broker 的配置文件属于你的账户；系统级 Broker 上，谁拥有这个权限见[管理组]({{< relref "guides/management-permissions.md" >}}#管理组)。
+`create_pairing_key`、`connect_broker` 等管理工具以及对应的终端命令，要求对已安装 Broker 的配置文件有写权限。你自己的用户级 Broker 的配置文件属于你的账户；系统级 Broker 上，谁拥有这个权限见[管理组]({{< relref "guides/management-permissions.md" >}}#管理组)。
 
 调用 `connect_broker` 或运行 `peers broker connect` 的一方是拨号方，网络中断后由它重新建立链路；接受方不主动拨号。密钥过期、配对因过于频繁被拒、两台 Broker 的链路协议版本不同、展示的地址连不上等情形见[两台主机配对]({{< relref "guides/pair-hosts.md" >}})。
+
+### 不安装服务
+
+会话也可以在自己的 MCP 服务进程里运行一个嵌入式 Broker，主机上不用安装任何东西。它不监听任何 TCP 地址，可向直接地址或中继地址发起配对，只经中继注册接受配对。[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})介绍怎样选择它、怎样经中继配对。

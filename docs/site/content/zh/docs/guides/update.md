@@ -1,7 +1,7 @@
 ---
 title: 更新
 linkTitle: 更新
-weight: 11
+weight: 12
 description: "peers 自动检查 GitHub 上的新版本，由你在终端安装；命令按新格式重写一个级别的服务定义，重启正在运行的服务，后面的步骤失败时整体回滚。"
 ---
 

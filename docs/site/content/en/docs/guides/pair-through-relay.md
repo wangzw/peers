@@ -55,6 +55,18 @@ relays:
 
 `<name>` is a local label shown in the Relays table and in `list_brokers`. `address` is the relay's host, followed by `:<port>` when the relay does not listen on port 443. `api_key` is the relay API key the relay administrator gave the user; no command and no tool shows it, and setting or replacing it takes effect without a restart. `trust_self_signed` stays `false` for a relay whose certificate is issued by a public certificate authority, which the Broker verifies for the relay's host. Set it to `true` only for a relay you know presents a self-signed certificate, such as one you run yourself: the Broker then accepts a self-signed certificate that names the relay's host and is within its validity period, and remembers nothing about it. Neither `peers config set` nor the tools can change it. A `fingerprint` key left in an entry is no longer used and is ignored; the Broker logs a warning, and `peers service status` lists the key until you remove it. `register: true` keeps a relay registration at the relay and advertises this Broker's relay address there; `register: false` still lets this Broker dial through the relay, but it registers nothing and advertises no relay address. At most four entries may set `register: true`. [Configuration keys]({{< relref "/docs/reference/configuration" >}}) lists every key and its default.
 
+## Embedded Broker
+
+An embedded Broker reads no deployment configuration file. Its relay entries come from `--relay` options in the session's MCP server configuration; with a persistence directory and no `--relay` option, they come from the configuration stored in that directory, keys included. With `--relay` options, each entry's relay API key comes from the environment variable `PEERS_RELAY_API_KEY_<NAME>`, where `<NAME>` is the entry name in upper case with `-` replaced by `_`:
+
+```text
+--relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]
+```
+
+An entry set to register holds a relay registration at the relay and advertises the embedded Broker's relay address there, so another Broker can reach it and initiate pairing with it; `register` defaults to true. A session that only initiates pairing can give its entry `register=false`, because pairing at a relay address needs only the entry and its key, not a registration. At most four entries may set register.
+
+A `--relay` entry that fails at startup makes every tool call that needs the Broker fail until the session restarts: an unset or empty key variable, a key in the wrong form, a duplicate entry name, an address that does not canonicalize, or more than four entries set to register. [Run an embedded Broker]({{< relref "embedded-broker.md" >}}#when-the-broker-fails-to-start) covers the startup failures and their texts, the key environment variable, and the rest of the embedded Broker's relay handling.
+
 ## Check the registration
 
 On the side that should be reachable through the relay, check that `register` is `true` and that the relay state settles. The Relays table of `peers service status` lists each configured relay with its NAME, ADDRESS, STATE, USER, CONNECTIONS, SENT and DETAIL, the middle three being the relay user of the entry's key, its relayed connections against its limit and the bytes it has sent, as the relay last reported them; the `relays` item of `list_brokers` carries `name`, `address`, `state` and `detail`. The state is one of four:

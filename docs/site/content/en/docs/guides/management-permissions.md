@@ -1,7 +1,7 @@
 ---
 title: Manage a Broker by file permission
 linkTitle: Management permissions
-weight: 10
+weight: 11
 description: "Tools and commands can change a Broker only as far as the caller could change its configuration file by hand; admin group members manage it without sudo."
 ---
 

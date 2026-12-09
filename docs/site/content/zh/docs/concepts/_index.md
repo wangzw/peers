@@ -6,7 +6,7 @@ description: "六个概念概括 peers 的工作方式：Broker、Agent、topic�
 
 peers 的大部分内容可以用六个概念概括。
 
-- [Broker]({{< relref "/docs/concepts/broker" >}}) 是主机上服务本机会话、并与其他 Broker 通信的守护进程。
+- [Broker]({{< relref "/docs/concepts/broker" >}}) 通常是主机上的守护进程，也可能运行在某个会话的 MCP 服务进程里，服务它的会话并与其他 Broker 通信。
 - [Agent]({{< relref "/docs/concepts/agents" >}}) 是登记到 Broker 的 Claude Code 会话。
 - [topic]({{< relref "/docs/concepts/topics" >}}) 决定哪些 Agent 能互相看见、互发消息。
 - [配对]({{< relref "/docs/concepts/pairing" >}}) 是两个 Broker 建立信任的方式。

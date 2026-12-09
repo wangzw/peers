@@ -214,7 +214,7 @@ The output shows `Scope: User config`. A session started afterwards lists `peer`
 
 [Installing with one command]({{< relref "/docs/getting-started" >}}) or with the archive script starts the service for you. If you installed with `--no-service`, on a host without a service manager, or by hand, start the Broker yourself.
 
-Sessions connect to a Broker but never start one. If the host already has a system Broker you can use, skip this step; the session connects to it.
+Sessions connect to a Broker but never start one, except a session that runs an embedded Broker inside its own MCP server process ([Run an embedded Broker]({{< relref "embedded-broker.md" >}})), which needs no installation. If the host already has a system Broker you can use, skip this step; the session connects to it.
 
 Otherwise, install the user service; the install starts it right away, and from then on it starts at login:
 

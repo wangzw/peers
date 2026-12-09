@@ -1,7 +1,7 @@
 ---
 title: 卸载
 linkTitle: 卸载
-weight: 12
+weight: 13
 description: "peers uninstall 移除用户级或系统级安装，询问是否保留数据；只移除服务由 peers service remove 完成。"
 ---
 
@@ -42,3 +42,9 @@ root 以外的账户只给 `--purge` 而不给 `--yes` 时，命令在读取或�
 ## 只卸载服务
 
 只想停止并移除服务、保留二进制时，运行 `peers service remove`，系统级服务用 `sudo peers service remove`。加 `--relay` 则只移除中继服务，它的配置文件、用户及密钥文件与数据目录都保留。退出码与其余行为见 [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall)。
+
+## 嵌入式 Broker
+
+嵌入式 Broker 只存在于运行它的会话期间，会话结束它就结束。不给持久化目录时它不写任何文件，会话结束后磁盘上没有需要删除的东西。给了持久化目录时，会话结束后该目录及其中的文件都会保留：身份密钥、对端、目录记录、名字归属记录、配置与审计日志，只有运行会话的账户能读能写。
+
+`peers uninstall` 不移除持久化目录：它移除安装，加 `--purge` 时只移除该层级的数据路径，因此不再有会话使用该目录时请自行删除。位于 `~/.peers` 内的持久化目录是例外：用户层级的 `peers uninstall --purge` 会移除整个 `~/.peers`，该目录也随之移除。

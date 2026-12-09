@@ -5,7 +5,7 @@ weight: 7
 description: "Run the Broker as a user or system service that starts at login or boot, keeps running across restarts and can be started, stopped and removed."
 ---
 
-A Claude Code session connects to a Broker but never starts one. You start a Broker either by installing it as a service or by running it in a terminal. A service starts the Broker right away, starts it at login or at boot, keeps it running and brings it back after a machine restart.
+A Claude Code session connects to a Broker but never starts a service. You start a Broker in one of three ways: install it as a service, run it in a terminal, or let a session run an embedded Broker inside its own MCP server process, with no installation on the host ([Run an embedded Broker]({{< relref "embedded-broker.md" >}})). A service starts the Broker right away, starts it at login or at boot, keeps it running and brings it back after a machine restart.
 
 The install command already installs and starts the service, so this page covers a manual installation or installing the service after `--no-service` or on a host without a service manager. The sections on stopping a Broker you started in a terminal and on uninstalling a service apply to every installation.
 

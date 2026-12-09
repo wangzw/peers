@@ -12,12 +12,12 @@ description: "链路是两个已配对 Broker 之间唯一的长期连接，由�
 
 ## 直接连接与中继连接
 
-Broker 之间直接连接，或者经过双方共用的[中继]({{< relref "/docs/concepts/relay" >}})（relay）连接。消息不经第三个 Broker 转发，也没有集中式注册中心。两台主机互相都无法连接时，例如双方都在 NAT 之后，两个 Broker 可以经过中继配对并建立链路；中继只转送加密的字节，读不到内容。经中继时，每个 Broker 各自向中继地址建立自己的 HTTPS 连接，中继把两条连接汇合到一起。拨号方先尝试直接地址，一旦有直接连接可用就切回直接连接。步骤见[两台主机通过中继配对]({{< relref "/docs/guides/pair-through-relay" >}})。
+Broker 之间直接连接，或者经过双方共用的[中继]({{< relref "/docs/concepts/relay" >}})（relay）连接。消息不经第三个 Broker 转发，也没有集中式注册中心。嵌入式 Broker 没有监听器，所以它要么自己拨号对方，要么由对方经它持有注册的中继到达它。两台主机互相都无法连接时，例如双方都在 NAT 之后，两个 Broker 可以经过中继配对并建立链路；中继只转送加密的字节，读不到内容。经中继时，每个 Broker 各自向中继地址建立自己的 HTTPS 连接，中继把两条连接汇合到一起。拨号方先尝试直接地址，一旦有直接连接可用就切回直接连接。步骤见[两台主机通过中继配对]({{< relref "/docs/guides/pair-through-relay" >}})。
 
 链路上的全部流量都加密。
 
 系统不缓存、不持久化、也不重投消息。一次发送要么写入目标会话的 inbox socket 并报告成功，要么返回以 `Not sent` 开头的错误，要么因为请求已经发出但没有收到确定答复而报告送达情况未知；请求从未发出的发送不会报告送达情况未知。对端 Broker 报来本 Broker 认不出的错误时，按 `Delivery unknown` 处理。是否重发由发送方 Agent 决定。一次发送内部的重试，由接收方 Broker 按消息标识去重。送达情况未知之后再发，算一条新消息，目标会话可能收到两份。
 
-每个 Broker 按自己观察到的情况，把每个对端记为已连接、重连中或不可达，所以一对 Broker 的两边可能暂时不一致。链路断开后，对端在 `link.reconnect_grace` 这段时间内处于重连中，默认 2 分钟：它的 Agent 仍然列出、仍可寻址，发给其中某个 Agent 的消息在 `send.request_timeout` 内等待链路恢复，拨号方每隔 `link.reconnect_min` 重试一次。超过这段时间、本 Broker 启动后还没建立过链路、对端以只有用户才能消除的原因拒绝链路，或者一轮里试过的每个中继都说对端未在那里注册且自链路断开以来没有重启过时，对端即为不可达：它的 Agent 不再列出，发给其中某个 Agent 的消息立即以 `Not sent` 失败，并说明对端从何时起不可达以及最近一次的原因。
+每个 Broker 按自己观察到的情况，把每个对端记为已连接、重连中或不可达，所以一对 Broker 的两边可能暂时不一致。链路断开后，对端在 `link.reconnect_grace` 这段时间内处于重连中，默认 2 分钟：它的 Agent 仍然列出、仍可寻址，发给其中某个 Agent 的消息在 `send.request_timeout` 内等待链路恢复，拨号方每隔 `link.reconnect_min` 重试一次。超过这段时间、本 Broker 启动后还没建立过链路、对端以只有用户才能消除的原因拒绝链路，或者一轮里试过的每个中继都说对端未在那里注册且自链路断开以来没有重启过时，对端即为不可达：它的 Agent 不再列出，发给其中某个 Agent 的消息立即以 `Not sent` 失败，并说明对端从何时起不可达以及最近一次的原因。链路中断超过 `link.reconnect_grace` 后，本 Broker 把临时对端（ephemeral peer）移除；如果本 Broker 是它的拨号方，也停止向它拨号。临时对端见[配对]({{< relref "/docs/concepts/pairing" >}}#临时对端)。
 
 链路两端的信任从何而来，见[配对]({{< relref "/docs/concepts/pairing" >}})；链路使用的地址见[Broker]({{< relref "/docs/concepts/broker" >}})；配对与协作的步骤见[两台主机配对]({{< relref "/docs/guides/pair-hosts" >}})和[在同一个 topic 里协作]({{< relref "/docs/guides/collaborate-in-topic" >}})；一次发送最多等待多久，见[配置键]({{< relref "/docs/reference/configuration" >}})。

@@ -41,7 +41,7 @@ A message that arrives through `peers` carries the sender field in the envelope'
 
 ## Send a message between two hosts
 
-One host must be able to reach port 17443 on the other, unless both hosts can reach the same relay. Before pairing, make sure the Broker is running on both hosts; a direct connection uses each host's default configuration.
+One host must be able to reach port 17443 on the other, unless both hosts can reach the same relay. Before pairing, make sure the Broker is running on both hosts; a direct connection uses each host's default configuration. These prerequisites are for a Broker installed as a service or run in a terminal.
 
 1. On the host that can be reached, say “Create a pairing key.” and approve the call (the model calls `create_pairing_key`), or run `peers key create` in a terminal.
 2. The result gives a one-time key, its expiry time, this Broker's addresses and a paste-ready connect prompt that names the key and those addresses. The key and the addresses are shown separately; the addresses are not part of the key. Pass the prompt to the other host's user through a channel outside `peers`, and do not let an agent forward the key or the prompt; [the security model]({{< relref "security.md" >}}#pairing-and-fingerprints) explains why.
@@ -50,6 +50,10 @@ One host must be able to reach port 17443 on the other, unless both hosts can re
 
 Once the sessions on both hosts see each other, say “Send hello to `<address>`.” with the other host's agent address: the `unique_address` that `list_agents` gives always routes, and so does the sender field of a message from that agent (the model calls `send_message`). The sending session reports success once the message is written into the receiving session's inbox socket.
 
-`create_pairing_key`, `connect_broker` and the other management tools, and their terminal forms, need write permission on the Broker's configuration file. Your own user Broker's file belongs to your account; for a system Broker, [the admin group]({{< relref "guides/management-permissions.md" >}}#the-admin-group) covers who holds that permission.
+`create_pairing_key`, `connect_broker` and the other management tools, and their terminal forms, need write permission on the installed Broker's configuration file. Your own user Broker's file belongs to your account; for a system Broker, [the admin group]({{< relref "guides/management-permissions.md" >}}#the-admin-group) covers who holds that permission.
 
 The side that calls `connect_broker` or runs `peers broker connect` is the dialer and re-establishes the link after a network drop; the accepting side does not dial. [Pair two hosts]({{< relref "guides/pair-hosts.md" >}}) covers what to do when a key has expired, a pairing is refused as too frequent, the two Brokers speak different link protocol versions or the shown address does not work.
+
+### Without installing a service
+
+A session can run an embedded Broker inside its own MCP server process instead, with nothing installed on the host. It listens on no TCP address, initiates pairing at a direct or relay address, and accepts pairing only through a relay at which it holds a registration. [Run an embedded Broker]({{< relref "guides/embedded-broker.md" >}}) covers how to select one and pair through a relay.

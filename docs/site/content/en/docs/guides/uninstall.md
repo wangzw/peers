@@ -1,7 +1,7 @@
 ---
 title: Uninstall
 linkTitle: Uninstall
-weight: 12
+weight: 13
 description: "peers uninstall removes a user or system installation, asks whether to keep the data and leaves removing only the service to peers service remove."
 ---
 
@@ -42,3 +42,9 @@ The command removes the MCP registration of the account that ran `sudo`, or of t
 ## Remove only the service
 
 To stop and remove the service but keep the binary, run `peers service remove`, or `sudo peers service remove` for the system service. Add `--relay` to remove only the relay service; its configuration, users and keys file and data directory stay. [`peers uninstall`]({{< relref "/docs/reference/cli" >}}#peers-uninstall) gives the exit codes and the rest of the behavior.
+
+## Embedded Brokers
+
+An embedded Broker lives only as long as the session that runs it. Without a persistence directory it writes no file, so ending the session leaves nothing on disk to remove. With one, the directory and the files in it stay after the session ends: the identity key, peers, directory records, name ownership records, configuration and audit log, readable and writable only by the account that ran the session.
+
+`peers uninstall` does not remove a persistence directory: it removes the installation and, with `--purge`, only the data paths of its level, so delete the directory yourself when no session uses it any more. A persistence directory inside `~/.peers` is the exception: `peers uninstall --purge` at the user level removes the whole `~/.peers`, and the directory with it.

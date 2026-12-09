@@ -55,6 +55,18 @@ relays:
 
 `<name>` 是本地标签，显示在 `peers service status` 的 Relays 表和 `list_brokers` 里。`address` 是中继的主机名，中继不在 443 端口监听时再加上 `:<port>`。`api_key` 是中继管理员交给用户的中继 API 密钥；没有任何命令或工具会显示它，设置或替换它无需重启即可生效。证书由公共证书颁发机构签发的中继，`trust_self_signed` 保持 `false`，Broker 会按中继的主机验证证书。只有确知某个中继出示自签名证书，比如你自己运行的中继，才把它设为 `true`：Broker 此后接受写明中继主机、且在有效期内的自签名证书，并且不记住关于它的任何信息。`peers config set` 和工具都不能修改这个键。条目里遗留的 `fingerprint` 键已不再使用，会被忽略；Broker 会在运行日志里给出警告，`peers service status` 也会一直列出这个键，直到你把它删掉。`register: true` 让 Broker 在中继上保持一个中继注册（relay registration），并在那里发布本 Broker 的中继地址（relay address）；`register: false` 仍允许本 Broker 通过该中继拨号，但不注册，也不发布中继地址。最多四个条目可以设为 `register: true`。每个键及其默认值见[配置键]({{< relref "/docs/reference/configuration" >}})。
 
+## 嵌入式 Broker
+
+嵌入式 Broker 不读部署级别的配置文件。它的中继条目来自会话 MCP 服务配置里的 `--relay` 选项；有持久化目录且没有 `--relay` 选项时，条目连同密钥都来自该目录里保存的配置。带 `--relay` 选项时，每个条目的中继 API 密钥来自环境变量 `PEERS_RELAY_API_KEY_<NAME>`，其中 `<NAME>` 是条目名转为大写并把 `-` 换成 `_` 之后的写法：
+
+```text
+--relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]
+```
+
+设为 register 的条目在中继上持有中继注册，并在那里发布嵌入式 Broker 的中继地址，因而对方 Broker 能到达它并发起配对；`register` 默认为 true。只发起配对的会话可以把条目的 `register` 设为 false，因为在中继地址上配对只需要这个条目和它的密钥，不需要注册。最多四个条目可以设为 register。
+
+`--relay` 条目在启动时失败，会让每个需要 Broker 的工具调用都失败，直到会话重启：密钥变量未设置或为空、密钥格式不对、条目名重复、地址无法规范化，或者设为 register 的条目超过四个。启动失败及其报错原文、密钥环境变量，以及嵌入式 Broker 中继处理的其余内容，见[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}}#启动失败时)。
+
 ## 检查注册
 
 在需要通过中继被到达的一侧，确认 `register` 为 `true`，并等待中继状态（relay state）稳定。`peers service status` 的 Relays 表按配置顺序列出每个中继的 NAME、ADDRESS、STATE、USER、CONNECTIONS、SENT 和 DETAIL，其中中间三列分别是该条目密钥所属的中继用户、它的中继连接数与其上限，以及它已发出的字节数，都是中继最近一次报告的值；`list_brokers` 的 `relays` 项只给出 `name`、`address`、`state` 和 `detail`。状态是以下四种之一：

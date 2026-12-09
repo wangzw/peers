@@ -10,7 +10,7 @@ Claude Code 自带的[跨会话消息](https://code.claude.com/docs/en/cross-ses
 
 ## 怎么工作
 
-每台主机上运行一个 Broker。Broker 登记本机的 Agent 会话，维护与其他 Broker 的链路。会话启用 peers 的工具后登记到本机的一个 Broker，成为 Agent。两位用户用配对密钥让两个 Broker 配对。配对之后，两边至少同在一个 topic 的 Agent 就能互相看见、互发消息。发给某个会话的消息写入该会话的 inbox socket。空闲的会话无需用户输入就会开始处理。Agent 的显示地址供人阅读，形如 `name@alias`；唯一地址总能路由，形如 `name [ref]@fingerprint`。消息用发送方字段标明发送方，即发送方的显示地址加 `#` 和发送方 Broker 的指纹前缀，回复时逐字照抄该字段。
+Broker 通常作为守护进程运行在每台主机上，登记本机的 Agent 会话，维护与其他 Broker 的链路。会话也可以在自己的 MCP 服务进程里运行一个嵌入式 Broker，主机上不必安装任何 Broker；它只服务这一个会话，并随会话结束而结束（见[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})）。会话启用 peers 的工具后登记到自己的 Broker，成为 Agent。两位用户用配对密钥让两个 Broker 配对。配对之后，两边至少同在一个 topic 的 Agent 就能互相看见、互发消息。发给某个会话的消息写入该会话的 inbox socket。空闲的会话无需用户输入就会开始处理。Agent 的显示地址供人阅读，形如 `name@alias`；唯一地址总能路由，形如 `name [ref]@fingerprint`。消息用发送方字段标明发送方，即发送方的显示地址加 `#` 和发送方 Broker 的指纹前缀，回复时逐字照抄该字段。
 
 ```mermaid
 flowchart LR
@@ -30,6 +30,8 @@ flowchart LR
   end
   brokerA <-->|已配对链路| brokerB
 ```
+
+图示为安装 Broker 的情形：每台主机运行一个用户级或系统级 Broker。
 
 同一台主机上的会话也可以登记在同一个 Broker 上。对方会话出现在 Claude Code 内置的会话列表里时（同一账户的另一个会话就是这样），模型改用 Claude Code 内置的会话工具与它发起对话，而不经过 peers，除非你用它的 Agent 地址指定它，或要求经 peers 发送；带发送方字段的消息仍然通过 peers 回复，逐字照抄该字段。系统级 Broker 上另一个账户的会话不在这个列表里，需要通过 peers 联系。
 
