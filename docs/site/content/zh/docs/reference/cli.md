@@ -821,7 +821,36 @@ peers relay user list [flags]
 
 中继运行时，首行为 `Relay users in the <level>-level relay's users file <path>:`，`REGISTRATIONS`、`CONNECTIONS` 与 `SENT` 取自它的状态记录；记录里没有列出的用户，这三列都写 `-`。中继没在运行时，`REGISTRATIONS` 与 `CONNECTIONS` 为 `-`，`SENT` 取自已保存的用量，已保存的用量里没有该用户或尚未保存过用量时写 `0 B`；此时首行是 `Relay users in the <level>-level relay's users file <path> (the relay is not running; usage as saved at <saved_at>):`、`Relay users in the <level>-level relay's users file <path> (the relay is not running; no usage saved yet):` 与 `Relay users in the <level>-level relay's users file <path> (usage not shown: <reason>):` 三者之一。状态记录、用量文件或配置文件读不出来，或者 `relay.data_dir` 的值无效时，用量各列都写 `-`，这不算命令失败。
 
-除 `-h`/`--help` 外没有选项。需要用户与密钥文件的读权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+带 `--json` 时，命令改为输出一行 JSON 文档，不再输出表格，最前面的成员是 `"format": 1`：
+
+```json
+{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","registrations":2,"relayed_connections":1,"bytes_sent":4096}]}
+```
+
+文档的成员如下：
+
+| 成员 | 类型 | 何时出现 | 含义 |
+| --- | --- | --- | --- |
+| `format` | 数字 | 总是 | 文档格式，值为 `1`；读取方只依赖自己认识的成员。 |
+| `level` | 字符串 | 总是 | `user` 或 `system`，即读取的是哪一级的用户与密钥文件。 |
+| `users_file` | 字符串 | 总是 | 用户与密钥文件的路径。 |
+| `usage.source` | 字符串 | 总是 | 用量数值的来源：`running`、`saved`、`none_saved` 或 `unavailable`。 |
+| `usage.saved_at` | 字符串 | `usage.source` 为 `saved` | 用量的保存时间，RFC 3339 UTC，精确到秒。 |
+| `usage.reason` | 字符串 | `usage.source` 为 `unavailable` | 用量没有显示的原因。 |
+| `users` | 数组 | 总是 | 每个中继用户一个对象，按名称排序；没有用户时为 `[]`。 |
+| `users[].name` | 字符串 | 总是 | 中继用户的名称。 |
+| `users[].state` | 字符串 | 总是 | `enabled` 或 `disabled`。 |
+| `users[].keys` | 数字 | 总是 | 该用户未撤销的中继 API 密钥数量。 |
+| `users[].note` | 字符串 | 总是 | 用户的备注，为空时为 `""`。 |
+| `users[].registrations` | 数字 | 见下文 | 该用户持有的中继注册数。 |
+| `users[].relayed_connections` | 数字 | 见下文 | 该用户打开着的中继连接数。 |
+| `users[].bytes_sent` | 数字 | 见下文 | 该用户已发出的载荷字节数。 |
+
+用量来源给不出的数值会被省略，绝不写成 `0`。中继运行时，这三个数值都取自它的状态记录，记录里没有列出的用户一个都没有。中继没在运行时，`registrations` 与 `relayed_connections` 省略，`bytes_sent` 取已保存的值；已保存的用量里没有该用户或尚未保存过用量时，该值为 `0`。用量不可用时，这三个都不出现。
+
+- `--json` 把结果作为一行 JSON 文档输出，不再输出表格。
+
+除 `-h`/`--help` 与 `--json` 外没有选项。需要用户与密钥文件的读权限。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers relay user disable
 

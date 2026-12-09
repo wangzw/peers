@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 )
@@ -126,7 +127,8 @@ func (a *app) newRelayUserAddCommand() *cobra.Command {
 }
 
 func (a *app) newRelayUserListCommand() *cobra.Command {
-	return &cobra.Command{
+	var asJSON bool
+	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List relay users",
 		Args:  noPositionalArgs,
@@ -145,6 +147,10 @@ func (a *app) newRelayUserListCommand() *cobra.Command {
 				return err
 			}
 			listing := a.deps.relayUsage(paths)
+			sort.SliceStable(users, func(i, j int) bool { return users[i].Name < users[j].Name })
+			if asJSON {
+				return termcmd.WriteJSON(a.stdout, newRelayUserListDocument(lvl, path, listing, users))
+			}
 			if _, err := fmt.Fprintln(a.stdout, relayUserListFirstLine(lvl, path, listing)); err != nil {
 				return err
 			}
@@ -152,7 +158,6 @@ func (a *app) newRelayUserListCommand() *cobra.Command {
 				_, err := fmt.Fprintln(a.stdout, "Relay users: none")
 				return err
 			}
-			sort.SliceStable(users, func(i, j int) bool { return users[i].Name < users[j].Name })
 			rows := make([][]string, 0, len(users))
 			for _, user := range users {
 				state := "enabled"
@@ -169,6 +174,92 @@ func (a *app) newRelayUserListCommand() *cobra.Command {
 				[]string{"NAME", "STATE", "KEYS", "REGISTRATIONS", "CONNECTIONS", "SENT", "QUOTA", "NOTE"}, rows)
 		},
 	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the result as one JSON document")
+	return cmd
+}
+
+// relayUserListDocument is the one JSON document `peers relay user list --json`
+// writes. Counters a usage source does not give are left out rather than
+// written as 0; a pointer stays non-nil for a real 0.
+type relayUserListDocument struct {
+	Format    int                `json:"format"`
+	Level     string             `json:"level"`
+	UsersFile string             `json:"users_file"`
+	Usage     relayUsageDocument `json:"usage"`
+	Users     []relayUserEntry   `json:"users"`
+}
+
+type relayUsageDocument struct {
+	Source  string `json:"source"`
+	SavedAt string `json:"saved_at,omitempty"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+type relayUserEntry struct {
+	Name               string `json:"name"`
+	State              string `json:"state"`
+	Keys               int    `json:"keys"`
+	Note               string `json:"note"`
+	Registrations      *int   `json:"registrations,omitempty"`
+	RelayedConnections *int   `json:"relayed_connections,omitempty"`
+	BytesSent          *int64 `json:"bytes_sent,omitempty"`
+}
+
+func newRelayUserListDocument(lvl relay.Level, path string, listing relay.UsageListing, users []relayUserRow) relayUserListDocument {
+	doc := relayUserListDocument{
+		Format:    1,
+		Level:     relayLevelName(lvl),
+		UsersFile: path,
+		Usage:     relayUsageDocumentOf(listing),
+		Users:     make([]relayUserEntry, 0, len(users)),
+	}
+	for _, user := range users {
+		state := "enabled"
+		if user.Disabled {
+			state = "disabled"
+		}
+		entry := relayUserEntry{Name: user.Name, State: state, Keys: user.Keys, Note: user.Note}
+		entry.Registrations, entry.RelayedConnections, entry.BytesSent = relayUsageCounts(listing, user.Name)
+		doc.Users = append(doc.Users, entry)
+	}
+	return doc
+}
+
+// relayUsageDocumentOf maps a usage listing to the document's usage member,
+// following the order relayUserListFirstLine uses.
+func relayUsageDocumentOf(listing relay.UsageListing) relayUsageDocument {
+	switch {
+	case listing.Unavailable != "":
+		return relayUsageDocument{Source: "unavailable", Reason: listing.Unavailable}
+	case listing.Running:
+		return relayUsageDocument{Source: "running"}
+	case listing.NoneSaved:
+		return relayUsageDocument{Source: "none_saved"}
+	default:
+		return relayUsageDocument{Source: "saved", SavedAt: listing.SavedAt.UTC().Format(time.RFC3339)}
+	}
+}
+
+// relayUsageCounts returns the registrations, relayed connections and bytes
+// sent a user shows, following relayUsageCells. A count the source does not
+// give is nil and so left out; a real 0 is a non-nil pointer to 0.
+func relayUsageCounts(listing relay.UsageListing, user string) (registrations, connections *int, sent *int64) {
+	if listing.Unavailable != "" {
+		return nil, nil, nil
+	}
+	u, ok := listing.Users[user]
+	if listing.Running {
+		if !ok {
+			return nil, nil, nil
+		}
+		registrations, connections = &u.Registrations, &u.RelayedConnections
+		return registrations, connections, &u.BytesSent
+	}
+	bytes := int64(0)
+	if ok {
+		bytes = u.BytesSent
+	}
+	return nil, nil, &bytes
 }
 
 // relayUserListFirstLine renders peers relay user list's first line, which

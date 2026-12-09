@@ -821,7 +821,36 @@ Prints a first line naming the users and keys file and where the usage columns c
 
 While a relay runs, the first line is `Relay users in the <level>-level relay's users file <path>:`, and `REGISTRATIONS`, `CONNECTIONS` and `SENT` come from its status record; a user the record does not list shows `-` in all three. While no relay runs, `REGISTRATIONS` and `CONNECTIONS` are `-` and `SENT` comes from the saved usage, `0 B` for a user the saved usage does not hold or when nothing was saved, and the first line is one of `Relay users in the <level>-level relay's users file <path> (the relay is not running; usage as saved at <saved_at>):`, `Relay users in the <level>-level relay's users file <path> (the relay is not running; no usage saved yet):` and `Relay users in the <level>-level relay's users file <path> (usage not shown: <reason>):`. An unreadable status record, usage file or configuration file, or an invalid `relay.data_dir`, leaves the usage columns `-` and is not a failure of the command.
 
-The command takes no options apart from `-h`/`--help`. It needs read permission on the users and keys file. A usage error exits with code 2; any other failure exits with code 1.
+With `--json` the command writes one JSON document on a line instead of the table, `"format": 1` first:
+
+```json
+{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","registrations":2,"relayed_connections":1,"bytes_sent":4096}]}
+```
+
+The document's members are:
+
+| Member | Type | When present | Meaning |
+| --- | --- | --- | --- |
+| `format` | number | always | The format of the document, `1`; a reader relies only on the members it knows. |
+| `level` | string | always | `user` or `system`, the level whose users file was read. |
+| `users_file` | string | always | The path of the users and keys file. |
+| `usage.source` | string | always | Where the counts come from: `running`, `saved`, `none_saved` or `unavailable`. |
+| `usage.saved_at` | string | `usage.source` is `saved` | When the usage was saved, RFC 3339 UTC to the second. |
+| `usage.reason` | string | `usage.source` is `unavailable` | Why the usage is not shown. |
+| `users` | array | always | One object per relay user, sorted by name; `[]` when there is none. |
+| `users[].name` | string | always | The relay user's name. |
+| `users[].state` | string | always | `enabled` or `disabled`. |
+| `users[].keys` | number | always | The number of the user's relay API keys that are not revoked. |
+| `users[].note` | string | always | The user's note, `""` when empty. |
+| `users[].registrations` | number | see below | The relay registrations the user holds. |
+| `users[].relayed_connections` | number | see below | The user's open relayed connections. |
+| `users[].bytes_sent` | number | see below | The payload bytes the user has sent. |
+
+A count the usage source does not give is left out and never written as `0`. While the relay runs, all three counts come from its status record, and a user the record does not list has none of them. While it does not run, `registrations` and `relayed_connections` are left out and `bytes_sent` is the saved value, `0` for a user the saved usage does not hold or when nothing was saved. When the usage is unavailable, none of the three is present.
+
+- `--json` prints the result as one JSON document instead of the table.
+
+Apart from `-h`/`--help` and `--json`, the command takes no options. It needs read permission on the users and keys file. A usage error exits with code 2; any other failure exits with code 1.
 
 ## peers relay user disable
 

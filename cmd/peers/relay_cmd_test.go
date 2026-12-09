@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/spf13/cobra"
@@ -333,6 +334,206 @@ func TestRelayUserList(t *testing.T) {
 			"Relay users: none\n"
 		if got := stdout.String(); got != want {
 			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+}
+
+// TestRelayUserListJSON checks the one JSON document `peers relay user list
+// --json` writes for each usage source, over the same users as
+// TestRelayUserList.
+func TestRelayUserListJSON(t *testing.T) {
+	users := []relayUserRow{
+		{Name: "carol", Disabled: true, Keys: 0},
+		{Name: "alice", Note: "home lab", Keys: 2},
+	}
+	tests := []struct {
+		name  string
+		usage func(relay.Paths) relay.UsageListing
+		want  string
+	}{
+		{
+			name: "running relay",
+			usage: func(relay.Paths) relay.UsageListing {
+				return relay.UsageListing{Running: true, Users: map[string]relay.UserUsage{
+					"alice": {User: "alice", Registrations: 2, RelayedConnections: 1, BytesSent: 4096},
+				}}
+			},
+			want: `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","registrations":2,"relayed_connections":1,"bytes_sent":4096},{"name":"carol","state":"disabled","keys":0,"note":""}]}` + "\n",
+		},
+		{
+			name: "usage as saved at",
+			usage: func(relay.Paths) relay.UsageListing {
+				return relay.UsageListing{SavedAt: time.Date(2026, 12, 5, 10, 15, 0, 0, time.UTC),
+					Users: map[string]relay.UserUsage{"alice": {BytesSent: 245760}}}
+			},
+			want: `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"saved","saved_at":"2026-12-05T10:15:00Z"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","bytes_sent":245760},{"name":"carol","state":"disabled","keys":0,"note":"","bytes_sent":0}]}` + "\n",
+		},
+		{
+			name:  "no usage saved",
+			usage: func(relay.Paths) relay.UsageListing { return relay.UsageListing{NoneSaved: true} },
+			want:  `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"none_saved"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab","bytes_sent":0},{"name":"carol","state":"disabled","keys":0,"note":"","bytes_sent":0}]}` + "\n",
+		},
+		{
+			name: "usage unavailable",
+			usage: func(relay.Paths) relay.UsageListing {
+				return relay.UsageListing{Unavailable: "/run/peers/relay-status.json does not parse"}
+			},
+			want: `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"unavailable","reason":"/run/peers/relay-status.json does not parse"},"users":[{"name":"alice","state":"enabled","keys":2,"note":"home lab"},{"name":"carol","state":"disabled","keys":0,"note":""}]}` + "\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+				d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+				d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return users, nil, nil }
+				d.relayPaths = func(int) (relay.Paths, error) { return relay.Paths{Level: relay.LevelSystem}, nil }
+				d.relayUsage = func(relay.Paths) relay.UsageListing { return tc.usage(relay.Paths{}) }
+			})
+			if code := a.run(context.Background(), []string{"relay", "user", "list", "--json"}); code != exitOK {
+				t.Fatalf("run(relay user list --json) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+			}
+			if got := stdout.String(); got != tc.want {
+				t.Errorf("stdout = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	t.Run("real zero stays, left-out count is absent", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{{Name: "alice", Keys: 1}, {Name: "bob", Disabled: true}}, nil, nil
+			}
+			d.relayPaths = func(int) (relay.Paths, error) { return relay.Paths{Level: relay.LevelSystem}, nil }
+			d.relayUsage = func(relay.Paths) relay.UsageListing {
+				return relay.UsageListing{Running: true, Users: map[string]relay.UserUsage{
+					"alice": {Registrations: 0, RelayedConnections: 0, BytesSent: 0},
+				}}
+			}
+		})
+		if code := a.run(context.Background(), []string{"relay", "user", "list", "--json"}); code != exitOK {
+			t.Fatalf("run(relay user list --json) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		want := `{"format":1,"level":"system","users_file":"/etc/peers/relay-users.yaml","usage":{"source":"running"},"users":[{"name":"alice","state":"enabled","keys":1,"note":"","registrations":0,"relayed_connections":0,"bytes_sent":0},{"name":"bob","state":"disabled","keys":0,"note":""}]}` + "\n"
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("empty list", func(t *testing.T) {
+		a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelUser, userUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return nil, nil, nil }
+		})
+		if code := a.run(context.Background(), []string{"relay", "user", "list", "--json"}); code != exitOK {
+			t.Fatalf("run(relay user list --json) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		want := `{"format":1,"level":"user","users_file":"/home/alice/.peers/relay-users.yaml","usage":{"source":"none_saved"},"users":[]}` + "\n"
+		if got := stdout.String(); got != want {
+			t.Errorf("stdout = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("control characters escaped and round-trip", func(t *testing.T) {
+		note := "a\x01b\u2028c"
+		a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+			d.relayUsersFile = func(int) (relay.Level, string, error) { return relay.LevelSystem, systemUsersFile, nil }
+			d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+				return []relayUserRow{{Name: "alice", Note: note}}, nil, nil
+			}
+			d.relayPaths = func(int) (relay.Paths, error) { return relay.Paths{Level: relay.LevelSystem}, nil }
+			d.relayUsage = func(relay.Paths) relay.UsageListing { return relay.UsageListing{NoneSaved: true} }
+		})
+		if code := a.run(context.Background(), []string{"relay", "user", "list", "--json"}); code != exitOK {
+			t.Fatalf("run(relay user list --json) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		wire := stdout.String()
+		if !strings.Contains(wire, `"note":"a\u0001b\u2028c"`) {
+			t.Errorf("stdout = %q, want the control character and U+2028 escaped", wire)
+		}
+		var doc struct {
+			Users []struct {
+				Note string `json:"note"`
+			} `json:"users"`
+		}
+		if err := json.Unmarshal([]byte(wire), &doc); err != nil {
+			t.Fatalf("stdout does not decode: %v", err)
+		}
+		if len(doc.Users) != 1 || doc.Users[0].Note != note {
+			t.Errorf("decoded note = %q, want %q", doc.Users[0].Note, note)
+		}
+	})
+
+	t.Run("help names the flag", func(t *testing.T) {
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		if code := a.run(context.Background(), []string{"relay", "user", "list", "--help"}); code != exitOK {
+			t.Fatalf("run(relay user list --help) = %d, want %d (stderr %q)", code, exitOK, stderr.String())
+		}
+		for _, want := range []string{"--json", "print the result as one JSON document"} {
+			if !strings.Contains(stdout.String(), want) {
+				t.Errorf("help does not mention %q:\n%s", want, stdout.String())
+			}
+		}
+	})
+}
+
+// TestRelayUserListJSONErrors checks that a failing read exits 1 with empty
+// standard output and the same standard error under --json.
+func TestRelayUserListJSONErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		lvl  relay.Level
+		err  error
+		want string
+	}{
+		{
+			name: "missing file",
+			lvl:  relay.LevelUser,
+			err:  fmt.Errorf("open: %w", fs.ErrNotExist),
+			want: "peers relay user list: no user-level relay is installed for this account: /home/alice/.peers/relay-users.yaml does not exist; install one with peers service install --relay\n",
+		},
+		{
+			name: "permission",
+			lvl:  relay.LevelSystem,
+			err:  fmt.Errorf("open: %w", fs.ErrPermission),
+			want: "peers relay user list: cannot read /etc/peers/relay-users.yaml: permission denied\n",
+		},
+		{
+			name: "other read failure",
+			lvl:  relay.LevelSystem,
+			err:  errors.New("status record is corrupt"),
+			want: "peers relay user list: status record is corrupt\n",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := relayPathFor(tc.lvl)
+			a, stdout, stderr := newRelayTestApp(1000, func(d *deps) {
+				d.relayUsersFile = func(int) (relay.Level, string, error) { return tc.lvl, path, nil }
+				d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) { return nil, nil, tc.err }
+			})
+			if code := a.run(context.Background(), []string{"relay", "user", "list", "--json"}); code != exitFailure {
+				t.Fatalf("run(relay user list --json) = %d, want %d (stderr %q)", code, exitFailure, stderr.String())
+			}
+			if got := stderr.String(); got != tc.want {
+				t.Errorf("stderr = %q, want %q", got, tc.want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+		})
+	}
+
+	t.Run("positional argument", func(t *testing.T) {
+		a, stdout, stderr, _ := newDispatchApp("dev")
+		if code := a.run(context.Background(), []string{"relay", "user", "list", "alice", "--json"}); code != exitUsage {
+			t.Fatalf("run(relay user list alice --json) = %d, want %d", code, exitUsage)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", stdout.String())
+		}
+		if stderr.Len() == 0 {
+			t.Error("stderr is empty, want a usage diagnostic")
 		}
 	})
 }
