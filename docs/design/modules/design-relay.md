@@ -585,7 +585,7 @@ An adoption calls the engine's `SetUsers` outside the program's own locks and th
 | Dialer tag key | Implemented | `internal/relay/tagkey.go` `loadOrCreateTagKey` |
 | Version check | Implemented | `internal/relay/versioncheck.go` `startVersionCheck` |
 | Usage file | Implemented | `internal/relay/usage.go` `loadUsage`, `saveUsage`, `pruneSetAsideUsage`; `internal/relay/usagestore.go` `newUsageStore`, `(*usageStore).Load`, `(*usageStore).Save` |
-| Keeping the three newest usage set-aside files | Not implemented | — |
+| Keeping the three newest usage set-aside files | Implemented | `internal/relay/usage.go` `pruneSetAsideUsage`; `internal/relay/usagestore.go` `(*usageStore).Load` |
 | Usage in the status record and the user list | Implemented | `internal/relay/status.go` `Status.Usage`, `UserUsage`, `ReadUsage`, `UsageForListing`; `internal/relay/bytes.go` `FormatBytes`; `cmd/peers/relay_cmd.go` `relayUsageCells`, `relayUserListFirstLine` |
 | Memory check | Implemented | `internal/relay/memcheck.go` `memoryCheck`, `requiredMemory`, `suggestedCap`; `internal/relay/memory.go` `availableMemory`; `internal/relay/status.go` `Status.Memory`, `Memory` |
 | `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`; `internal/relay/relayusers/edit.go`, `internal/relay/relayusers/replace.go`; `internal/relay/adoption.go` `WaitAdopted` |

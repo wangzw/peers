@@ -174,7 +174,7 @@ Relay users in the <level>-level relay's users file <path> (usage not shown: <re
 {"time":"2026-12-05T10:00:00Z","level":"INFO","event":"relay: usage","user":"alice","bytes_sent":1000,"bytes_sent_total":5000,"relayed_connections":2,"relayed_connections_opened":1,"registrations":3,"throttled":"1.5s"}
 ```
 
-中继把计数保存到 `<data dir>/usage.json`，有计数变化时每分钟保存一次，正常停止时再保存一次，并把上一次的保存留作 `usage.json.bak`，所以崩溃最多丢失最后一分钟的计数。读不出来的文件会另存为 `usage.json.unreadable-<UTC 时间>`；中继改用备份继续计数并给出 `usage_restored` 警告，两份都不可用时从零开始并给出 `usage_reset` 警告。从用户与密钥文件里移除的中继用户会丢掉计数，再次添加时从零开始。
+中继把计数保存到 `<data dir>/usage.json`，有计数变化时每分钟保存一次，正常停止时再保存一次，并把上一次的保存留作 `usage.json.bak`，所以崩溃最多丢失最后一分钟的计数。读不出来的文件会另存为 `usage.json.unreadable-<UTC 时间>`；中继改用备份继续计数并给出 `usage_restored` 警告，两份都不可用时从零开始并给出 `usage_reset` 警告。中继对 `usage.json` 和 `usage.json.bak` 分别计数，各保留最新的三个另存文件，更早的删除。从用户与密钥文件里移除的中继用户会丢掉计数，再次添加时从零开始。
 
 ## 检查中继
 

@@ -174,7 +174,7 @@ Every `relay.usage_log_interval`, 15 minutes by default, the relay writes one `r
 {"time":"2026-12-05T10:00:00Z","level":"INFO","event":"relay: usage","user":"alice","bytes_sent":1000,"bytes_sent_total":5000,"relayed_connections":2,"relayed_connections_opened":1,"registrations":3,"throttled":"1.5s"}
 ```
 
-The relay saves the counters to `<data dir>/usage.json` every minute while a count changed, and at an orderly stop, keeping the previous save as `usage.json.bak`, so a crash loses at most the last minute. A file it cannot read is set aside as `usage.json.unreadable-<UTC time>`, and the relay continues from the backup, warning `usage_restored`, or from zero, warning `usage_reset`, when neither is usable. A relay user removed from the users and keys file loses its counters, so adding it again starts from zero.
+The relay saves the counters to `<data dir>/usage.json` every minute while a count changed, and at an orderly stop, keeping the previous save as `usage.json.bak`, so a crash loses at most the last minute. A file it cannot read is set aside as `usage.json.unreadable-<UTC time>`, and the relay continues from the backup, warning `usage_restored`, or from zero, warning `usage_reset`, when neither is usable. The relay keeps the three newest set-aside files of each name, `usage.json` and `usage.json.bak` counted separately, and removes the older ones. A relay user removed from the users and keys file loses its counters, so adding it again starts from zero.
 
 ## Check the relay
 

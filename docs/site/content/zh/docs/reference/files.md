@@ -97,7 +97,7 @@ Broker 每分钟把账户锁、运行时目录与本机 socket 的时间戳设�
 | 拨号方标签密钥 | `<data dir>/dialer-tag.key` | `<data dir>/dialer-tag.key` | 中继的账户；`0600`；32 字节。 |
 | 用量文件 | `<data dir>/usage.json` | `<data dir>/usage.json` | 中继的账户；`0600`。 |
 | 用量文件备份 | `<data dir>/usage.json.bak` | `<data dir>/usage.json.bak` | 同用量文件。 |
-| 另存的用量文件 | `<data dir>/usage.json.unreadable-<UTC 时间>` | `<data dir>/usage.json.unreadable-<UTC 时间>` | 同用量文件。 |
+| 另存的用量文件 | `<data dir>/usage.json.unreadable-<UTC 时间>`、`<data dir>/usage.json.bak.unreadable-<UTC 时间>` | `<data dir>/usage.json.unreadable-<UTC 时间>`、`<data dir>/usage.json.bak.unreadable-<UTC 时间>` | 同用量文件；每个名字至多保留三个。 |
 | 锁文件 | `<runtime dir>/relay.lock` | Linux 上为 `/run/peers-relay/relay.lock`，macOS 上为 `/var/lib/peers-relay/run/relay.lock` | 用户级为运行中继的账户，系统级为中继账户；`0600`。 |
 | 状态记录文件 | `<runtime dir>/relay-status.json` | Linux 上为 `/run/peers-relay/relay-status.json`，macOS 上为 `/var/lib/peers-relay/run/relay-status.json` | 用户级为运行中继的账户，系统级为中继账户；`0600`。 |
 | 中继账户记录 | - | `/var/lib/peers/relay-account` | root；`0600`。 |

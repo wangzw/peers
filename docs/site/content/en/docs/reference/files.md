@@ -97,7 +97,7 @@ The relay service keeps its own files, with no path shared with the Broker servi
 | Dialer tag key | `<data dir>/dialer-tag.key` | `<data dir>/dialer-tag.key` | The relay's account; `0600`; 32 bytes. |
 | Usage file | `<data dir>/usage.json` | `<data dir>/usage.json` | The relay's account; `0600`. |
 | Usage file backup | `<data dir>/usage.json.bak` | `<data dir>/usage.json.bak` | As the usage file. |
-| Set-aside usage file | `<data dir>/usage.json.unreadable-<UTC time>` | `<data dir>/usage.json.unreadable-<UTC time>` | As the usage file. |
+| Set-aside usage file | `<data dir>/usage.json.unreadable-<UTC time>`, `<data dir>/usage.json.bak.unreadable-<UTC time>` | `<data dir>/usage.json.unreadable-<UTC time>`, `<data dir>/usage.json.bak.unreadable-<UTC time>` | As the usage file; at most three of each name are kept. |
 | Lock file | `<runtime dir>/relay.lock` | `/run/peers-relay/relay.lock` on Linux, `/var/lib/peers-relay/run/relay.lock` on macOS | The account that runs the user-level relay, and the relay account at the system level; `0600`. |
 | Status record file | `<runtime dir>/relay-status.json` | `/run/peers-relay/relay-status.json` on Linux, `/var/lib/peers-relay/run/relay-status.json` on macOS | The account that runs the user-level relay, and the relay account at the system level; `0600`. |
 | Relay account record | - | `/var/lib/peers/relay-account` | root; `0600`. |
