@@ -624,6 +624,7 @@ func TestConfigTemplate(t *testing.T) {
 		"# address: relay.example.test\n",
 		"# The address Brokers use to reach this relay, as host or host:port; the port defaults to 443.",
 		"with a self-signed certificate on port 443 when relay.address names no port\n# and on port 17444 when it names one",
+		"Change this file by editing it or with the peers-relay config set command.",
 	} {
 		if !strings.Contains(template, want) {
 			t.Errorf("the template does not hold %q", want)
