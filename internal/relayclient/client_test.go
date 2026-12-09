@@ -307,8 +307,10 @@ func TestLiveRecordProbesPeriodically(t *testing.T) {
 	clk := newFakeClock()
 	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
 	c := newTestClientWithClock(t, r, entry, relaytest.NewIdentity(t), nil, clk)
+	armed := watchLiveArmed(c)
 	c.Start()
 	waitFor(t, 5*time.Second, "registered", func() bool { return stateOf(c) == Registered })
+	waitLiveArmed(t, armed)
 	before := countMe(r)
 	clk.Advance(6 * time.Minute)
 	waitFor(t, 3*time.Second, "a second probe while live", func() bool { return countMe(r) > before })
@@ -353,10 +355,13 @@ func TestRelayBytesNotInErrorText(t *testing.T) {
 // TestHaltStopsKeepalives checks that a key refusal on an accept ends the live
 // stream, so no keepalive follows.
 func TestHaltStopsKeepalives(t *testing.T) {
-	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
-		HeartbeatInterval: 5 * time.Second, RegistrationTimeout: 10 * time.Second,
+	t.Parallel()
+	const heartbeat = 5 * time.Second
+	clock := relaytest.NewClock(time.Now())
+	r := relaytest.New(t, relaytest.Options{Clock: clock, Durations: relaytest.Durations{
+		HeartbeatInterval: heartbeat, RegistrationTimeout: 10 * time.Second,
 	}})
-	target := newAcceptClient(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, relaytest.NewIdentity(t), nil, nil)
+	target := newAcceptClientWithClock(t, r, config.RelayEntry{Name: "target", Address: r.Addr(), APIKey: validKey("b"), Register: true}, relaytest.NewIdentity(t), nil, nil, clock)
 	startTarget(t, target)
 	rec := target.find(r.Addr())
 	if rec == nil {
@@ -365,9 +370,9 @@ func TestHaltStopsKeepalives(t *testing.T) {
 	r.RefuseNext(acceptRoute, relayproto.ErrorBody{Error: relayproto.ErrorObject{Code: relayproto.CodeKeyRevoked}})
 	rec.onDial(usableDialEvent(t, r.Addr(), "dl", "tag"))
 	waitFor(t, 5*time.Second, "the record to halt", func() bool { return stateOf(target) == RegistrationFailed })
-	time.Sleep(500 * time.Millisecond)
 	before := countSuffix(r, "POST", "/keepalive")
-	time.Sleep(6 * time.Second)
+	clock.Advance(2 * heartbeat)
+	time.Sleep(time.Second)
 	if after := countSuffix(r, "POST", "/keepalive"); after != before {
 		t.Fatalf("keepalives continued after the halt: %d -> %d", before, after)
 	}
@@ -485,14 +490,20 @@ func countPath(r *relaytest.Relay, method, prefix string) int {
 // TestNonceAnswerBounded checks that a held POST /v2/nonces fails the attempt
 // with a relay-unreachable text once the nonce bound passes.
 func TestNonceAnswerBounded(t *testing.T) {
+	t.Parallel()
 	r := relaytest.New(t, relaytest.Options{})
 	release := r.HoldNextAnswer("/v2/nonces")
 	t.Cleanup(release)
 	identity := relaytest.NewIdentity(t)
 	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
-	c := clientWithRoots(t, entry, identity, r.RootCAs(), 2*time.Second, nil)
+	clk := newFakeClock()
+	c := newTestClientWithClock(t, r, entry, identity, nil, clk)
 	c.Start()
-	waitFor(t, 13*time.Second, "the nonce bound", func() bool {
+	waitFor(t, 3*time.Second, "the held nonce request", func() bool {
+		return countPath(r, "POST", relayproto.PathNonces) > 0
+	})
+	clk.Advance(11 * time.Second)
+	waitFor(t, 3*time.Second, "the nonce bound", func() bool {
 		states := c.States()
 		return len(states) == 1 && strings.HasPrefix(states[0].Detail, "relay unreachable:")
 	})
@@ -537,71 +548,62 @@ func TestTLSHandshakeBounded(t *testing.T) {
 }
 
 // TestLiveProbeKeepsStreamRunning checks that a held live-phase probe leaves
-// keepalives and silence detection running. Both the silence deadline and the
-// wait before the client's next attempt run on the client clock, so the test
-// advances a fake clock rather than waiting the three heartbeat intervals out in
-// real time, and does not advance it after the loss, so the client cannot
-// re-register before the test has seen the loss. The keepalive cadence runs on a
-// real ticker, so the real waits below only bound how long the test waits for a
-// keepalive that ticker makes due, not a correctness margin.
+// keepalives and silence detection running. Everything runs on the client's
+// clock, so the test advances it rather than waiting the heartbeat intervals
+// out in real time, and does not advance it after the loss, so the client
+// cannot re-register before the test has seen the loss.
 func TestLiveProbeKeepsStreamRunning(t *testing.T) {
+	t.Parallel()
 	const heartbeat = 5 * time.Second
-	silent := 3 * heartbeat
-	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
+	const silent = 3 * heartbeat
+	clk := relaytest.NewClock(time.Now())
+	r := relaytest.New(t, relaytest.Options{Clock: clk, Durations: relaytest.Durations{
 		HeartbeatInterval:   heartbeat,
 		RegistrationTimeout: 10 * time.Second,
 	}})
-	clk := newFakeClock()
 	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
 	c := newTestClientWithClock(t, r, entry, relaytest.NewIdentity(t), nil, clk)
+	armed := watchLiveArmed(c)
 	registerOnce(t, c)
-
-	// Stall the stream before the probe is held, so no heartbeat can move the
-	// silence deadline once the fake clock moves. Wait one real keepalive interval
-	// first: it proves the registration live and lets any heartbeat already
-	// written reach the client, so the last stream event sits at the clock's start.
-	r.StallRegistrations()
-	beforeDrain := countPath(r, "POST", "/v2/registrations/")
-	waitFor(t, 2*heartbeat, "a keepalive after the stall", func() bool {
-		return countPath(r, "POST", "/v2/registrations/") > beforeDrain
-	})
-
-	// The silence deadline is three heartbeats after the last event; the held
-	// probe's timeout is 15 s after the probe starts. Move the fake clock one
-	// heartbeat past the last event before the probe starts, so the two deadlines
-	// fall at different fake times and the silence deadline stays one heartbeat
-	// short of the probe's timeout.
-	clk.Advance(heartbeat)
-
-	release := r.HoldNextAnswer("/v2/me")
-	t.Cleanup(release)
+	waitLiveArmed(t, armed)
 	rec := c.find(entry.Address)
-	beforeMe := countPath(r, "GET", "/v2/me")
-	rec.dataConnClosed(int(relayproto.CloseKeyInvalid))
-	waitFor(t, 5*time.Second, "the held live probe", func() bool { return countPath(r, "GET", "/v2/me") > beforeMe })
 
-	// Keepalives keep flowing while the probe answer is held.
+	// Stall the stream before any advance, so no heartbeat can move the silence
+	// deadline once the clock moves; the registered event is the last stream
+	// event, at the clock's start. The keepalive the advance starts proves the
+	// registration live.
+	r.StallRegistrations()
+	clk.Advance(heartbeat)
 	beforeKeepalive := countPath(r, "POST", "/v2/registrations/")
-	waitFor(t, 2*heartbeat, "a keepalive while the probe is held", func() bool {
+	waitFor(t, time.Second, "a keepalive after the stall", func() bool {
 		return countPath(r, "POST", "/v2/registrations/") > beforeKeepalive
 	})
 
-	// Advance the rest of the way to the silence deadline, which with the one
-	// heartbeat head start is now one heartbeat short of the probe's timeout, so
-	// the loss is declared while the probe answer is still held. The wait before
-	// the next attempt is on the same fake clock, so the client cannot re-register
-	// until the clock moves again and the lost state stays observable.
-	clk.Advance(silent - heartbeat + time.Second)
-	waitFor(t, 5*time.Second, "the registration loss while the probe is held", func() bool {
+	release := r.HoldNextAnswer("/v2/me")
+	t.Cleanup(release)
+	beforeMe := countPath(r, "GET", "/v2/me")
+	rec.dataConnClosed(int(relayproto.CloseKeyInvalid))
+	waitFor(t, time.Second, "the held live probe", func() bool { return countPath(r, "GET", "/v2/me") > beforeMe })
+
+	// Keepalives keep flowing while the probe answer is held.
+	before := countPath(r, "POST", "/v2/registrations/")
+	clk.Advance(heartbeat)
+	waitFor(t, time.Second, "a keepalive while the probe is held", func() bool {
+		return countPath(r, "POST", "/v2/registrations/") > before
+	})
+
+	// Advance past the silence deadline, three heartbeats after the last stream
+	// event at T+0 and one second beyond it, while the held probe's fifteen-second
+	// timeout, started at T+5, is still ahead: the loss is declared while the
+	// probe answer is held, not after the probe gave up. The wait before the next
+	// attempt is on the same clock, so the client cannot re-register until the
+	// clock moves again and the lost state stays observable.
+	clk.Advance(silent - 2*heartbeat + time.Second)
+	waitFor(t, time.Second, "the registration loss while the probe is held", func() bool {
 		return stateOf(c) != Registered
 	})
 	release()
 }
-
-// keepaliveCadenceMargin is how far past one heartbeat interval the cadence
-// test waits for the next keepalive, allowing for scheduling and the request's
-// trip to the relay.
-const keepaliveCadenceMargin = 3 * time.Second
 
 // TestKeepaliveEveryHeartbeatWhileAnAnswerIsHeld checks that a keepalive is
 // started on every heartbeat interval whatever the state of the previous one:
@@ -609,22 +611,28 @@ const keepaliveCadenceMargin = 3 * time.Second
 // heartbeat later, so a slow answer cannot halve the cadence the relay's
 // registration timeout is measured against.
 func TestKeepaliveEveryHeartbeatWhileAnAnswerIsHeld(t *testing.T) {
+	t.Parallel()
 	const heartbeat = 5 * time.Second
-	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
+	clk := relaytest.NewClock(time.Now())
+	r := relaytest.New(t, relaytest.Options{Clock: clk, Durations: relaytest.Durations{
 		HeartbeatInterval:   heartbeat,
 		RegistrationTimeout: 60 * time.Second,
 	}})
 	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
-	c := clientWithRoots(t, entry, relaytest.NewIdentity(t), r.RootCAs(), 2*time.Second, nil)
+	c := newTestClientWithClock(t, r, entry, relaytest.NewIdentity(t), nil, clk)
+	armed := watchLiveArmed(c)
 	registerOnce(t, c)
+	waitLiveArmed(t, armed)
 
 	release := r.HoldNextKeepaliveAnswer()
 	t.Cleanup(release)
-	waitFor(t, 8*time.Second, "the first keepalive, whose answer is held", func() bool {
+	clk.Advance(heartbeat)
+	waitFor(t, time.Second, "the first keepalive, whose answer is held", func() bool {
 		return countRoute(r, "POST", "/keepalive") >= 1
 	})
 	first := countRoute(r, "POST", "/keepalive")
-	waitFor(t, heartbeat+keepaliveCadenceMargin, "the second keepalive one heartbeat after the first, while the first answer is held", func() bool {
+	clk.Advance(heartbeat)
+	waitFor(t, time.Second, "the second keepalive one heartbeat after the first, while the first answer is held", func() bool {
 		return countRoute(r, "POST", "/keepalive") > first
 	})
 }
@@ -634,12 +642,13 @@ func TestKeepaliveEveryHeartbeatWhileAnAnswerIsHeld(t *testing.T) {
 // (*record).keepalive goroutine survives it.
 func TestCloseCancelsAndWaitsForHeldKeepalive(t *testing.T) {
 	const heartbeat = 5 * time.Second
-	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
+	clk := relaytest.NewClock(time.Now())
+	r := relaytest.New(t, relaytest.Options{Clock: clk, Durations: relaytest.Durations{
 		HeartbeatInterval:   heartbeat,
 		RegistrationTimeout: 60 * time.Second,
 	}})
 	entry := config.RelayEntry{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}
-	c := clientWithRoots(t, entry, relaytest.NewIdentity(t), r.RootCAs(), 2*time.Second, nil)
+	c := newTestClientWithClock(t, r, entry, relaytest.NewIdentity(t), nil, clk)
 	rec := c.find(entry.Address)
 	if rec == nil {
 		t.Fatal("no record for the entry")
@@ -652,11 +661,14 @@ func TestCloseCancelsAndWaitsForHeldKeepalive(t *testing.T) {
 		delay: closeKeepaliveSettle,
 		match: func(req *http.Request) bool { return strings.HasSuffix(req.URL.Path, "/keepalive") },
 	}
+	armed := watchLiveArmed(c)
 	registerOnce(t, c)
+	waitLiveArmed(t, armed)
 
 	release := r.HoldNextKeepaliveAnswer()
 	t.Cleanup(release)
-	waitFor(t, 8*time.Second, "the keepalive whose answer is held", func() bool {
+	clk.Advance(heartbeat)
+	waitFor(t, time.Second, "the keepalive whose answer is held", func() bool {
 		return countRoute(r, "POST", "/keepalive") >= 1
 	})
 	if !hasFrame(keepaliveFrame) {
@@ -959,6 +971,7 @@ func TestRelayMessageLoggedAtDebug(t *testing.T) {
 // TestKeepaliveRefusalMessageLoggedAtDebug checks that a refusal answering a
 // keepalive with a message reaches a Debug run-log line and never the detail.
 func TestKeepaliveRefusalMessageLoggedAtDebug(t *testing.T) {
+	t.Parallel()
 	const heartbeat = 5 * time.Second
 	r := relaytest.New(t, relaytest.Options{Durations: relaytest.Durations{
 		HeartbeatInterval:   heartbeat,
@@ -970,6 +983,7 @@ func TestKeepaliveRefusalMessageLoggedAtDebug(t *testing.T) {
 		Message: "relay-keepalive-secret",
 	}})
 	log := &syncBuffer{}
+	clk := newFakeClock()
 	settings := &fakeSettings{
 		relays: []config.RelayEntry{{Name: "home", Address: r.Addr(), APIKey: validKey("a"), Register: true}},
 		min:    40 * time.Millisecond, max: 80 * time.Millisecond, grace: 200 * time.Millisecond, dial: 2 * time.Second,
@@ -980,13 +994,18 @@ func TestKeepaliveRefusalMessageLoggedAtDebug(t *testing.T) {
 		OnAccepted: func(net.Conn) {},
 		RootCAs:    r.RootCAs(),
 		Logger:     slog.New(slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Clock:      clk,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	t.Cleanup(c.Close)
+	armed := watchLiveArmed(c)
 	c.Start()
-	waitFor(t, 2*heartbeat, "the keepalive refusal at Debug", func() bool {
+	waitFor(t, 5*time.Second, "registered", func() bool { return stateOf(c) == Registered })
+	waitLiveArmed(t, armed)
+	clk.Advance(heartbeat)
+	waitFor(t, time.Second, "the keepalive refusal at Debug", func() bool {
 		return strings.Contains(log.String(), "relay-keepalive-secret")
 	})
 	found := false

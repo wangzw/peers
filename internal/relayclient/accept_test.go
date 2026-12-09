@@ -71,6 +71,12 @@ func (l *lockedBuffer) String() string {
 // handler.
 func newAcceptClient(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, identity *relaytest.Identity, onAccepted func(net.Conn), handler slog.Handler) *Client {
 	t.Helper()
+	return newAcceptClientWithClock(t, r, entry, identity, onAccepted, handler, nil)
+}
+
+// newAcceptClientWithClock builds a Client with clk as its Clock.
+func newAcceptClientWithClock(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, identity *relaytest.Identity, onAccepted func(net.Conn), handler slog.Handler, clk Clock) *Client {
+	t.Helper()
 	if onAccepted == nil {
 		onAccepted = func(net.Conn) {}
 	}
@@ -90,6 +96,7 @@ func newAcceptClient(t *testing.T, r *relaytest.Relay, entry config.RelayEntry, 
 		OnAccepted: onAccepted,
 		RootCAs:    r.RootCAs(),
 		Logger:     slog.New(handler),
+		Clock:      clk,
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
