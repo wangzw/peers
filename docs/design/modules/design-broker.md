@@ -975,7 +975,8 @@ How a message reaches an agent not on the local host is a second extension point
 | Directory assembly: public switch, public topic adapter and non-peer listing | Implemented | `internal/broker/diradapter.go` (`directoryAdapter`), `internal/broker/dirassemble.go` (`directoryAssembler`, `directoryComponent`), `internal/broker/discoveryrelay.go` (`publicChanged`) |
 | Relay client assembly | Implemented | `internal/broker/relayassemble.go` (`relayAssembler`), `internal/broker/laterelay.go` (`lateRelayDialer`), `internal/broker/relaycomponent.go` (`relayComponent`), `internal/broker/run.go` (`Run`) |
 | Relay facts in `Status` | Implemented | `internal/broker/relays.go`, `internal/broker/status.go` |
-| Relay row naming the proxy host and port, and the `proxy` member of the `relays` item | Not implemented | — |
+| Relay row naming the proxy host and port | Implemented | `internal/broker/relays.go` (`relaysInfo`), `internal/broker/localpb/local.proto` (`RelayInfo.proxy`), `internal/mcpserver/termcmd/format.go` (`writeRelays`) |
+| `proxy` member of the `relays` item of `service status --json` | Not implemented | — |
 | Redial when a relay registration returns | Implemented | `internal/broker/relayassemble.go` |
 | Pairing and peer management local calls | Partially implemented | `internal/broker/connect_rpc.go` (`Connect`), `internal/broker/disconnect_rpc.go`, `internal/broker/pairkey_rpc.go`, `internal/broker/listbrokers.go` (`ListBrokers`), `internal/broker/peerinfo.go` (`peerStatusDetail`, `sortBrokerInfos`) |
 | Relay failure reasons in `Connect` | Implemented | `internal/broker/peererrors.go` (`connectError`), `internal/broker/peeraudit.go` (`connectEvent`), `internal/broker/errors.go` (`toStatus`, `grpcCode`), `internal/broker/localpb/local.proto` (`RelayFailureReason`) |
