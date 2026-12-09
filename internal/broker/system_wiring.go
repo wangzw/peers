@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/wangzw/peers/internal/broker/helper"
+	"github.com/wangzw/peers/internal/progname"
 )
 
 // helperAccess is the part of *helper.AccessChecker used by the system Broker.
@@ -66,12 +67,16 @@ func (a systemAssembler) Assemble(_ context.Context, _ ConfigSource, deps *Deps,
 	if err != nil {
 		return nil, fmt.Errorf("locating the peers executable: %w", err)
 	}
+	client, err := progname.ClientBinary(exe)
+	if err != nil {
+		return nil, fmt.Errorf("locating the peers executable: %w", err)
+	}
 	newDeps := a.newDeps
 	if newDeps == nil {
 		newDeps = newSystemDeps
 	}
 	deps.AllowCaller = func(Caller) bool { return true }
-	asm.Access = newDeps(exe, deps.Logger)
+	asm.Access = newDeps(client, deps.Logger)
 	return nil, nil
 }
 

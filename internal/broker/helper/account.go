@@ -1,6 +1,7 @@
 package helper
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"syscall"
 
 	"github.com/wangzw/peers/internal/accountdb"
+	"github.com/wangzw/peers/internal/progname"
 )
 
 // Account is one entry of the account database.
@@ -111,18 +113,15 @@ func accessCheckCommand(exe string, acct Account) *exec.Cmd {
 }
 
 func commandFor(exe string, args []string, acct Account) *exec.Cmd {
-	cmd := &exec.Cmd{
-		Path: exe,
-		Args: append([]string{exe}, args...),
-		Env: []string{
-			"HOME=" + acct.Home,
-			"USER=" + acct.Name,
-			"LOGNAME=" + acct.Name,
-			"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
-		},
-		Dir:         "/",
-		SysProcAttr: &syscall.SysProcAttr{Setpgid: true},
+	cmd := progname.Command(context.Background(), exe, progname.Client, args...)
+	cmd.Env = []string{
+		"HOME=" + acct.Home,
+		"USER=" + acct.Name,
+		"LOGNAME=" + acct.Name,
+		"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
 	}
+	cmd.Dir = "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	setParentDeathSignal(cmd.SysProcAttr)
 	return cmd
 }
