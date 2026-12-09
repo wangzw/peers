@@ -23,7 +23,7 @@ const (
 
 // probeInterval is how often a record refreshes GET /v2/me while not halted.
 // It is a variable so a test can shorten it.
-var probeInterval = 5 * time.Minute
+var probeInterval = relayProbeInterval()
 
 // logLimit tracks the Warn lines of one kind a record writes.
 type logLimit struct {
