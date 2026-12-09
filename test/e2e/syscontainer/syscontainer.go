@@ -158,32 +158,31 @@ func buildTestBinary() (string, func(), error) {
 }
 
 var (
-	systemImagesOnce sync.Once
+	systemImageBuild imageBuildGuard
 	systemImageTags  map[bool]string
-	systemImageErr   error
 )
 
-// systemImage builds the systemd-derived image once per test process and
-// returns its tag; the tag covers the base image, the system Dockerfile and
-// every file the Dockerfile copies, and an existing image with that tag is
-// reused. bare selects the image built without the relay account and group, for
-// the tests that exercise creating them; the default image carries them.
+// systemImage builds the systemd-derived image once per test process after a
+// successful build and returns its tag, and the next test that needs the image
+// builds it again after a failure. The tag covers the base image, the system
+// Dockerfile and every file the Dockerfile copies, and an existing image with
+// that tag is reused. bare selects the image built without the relay account
+// and group, for the tests that exercise creating them; the default image
+// carries them.
 func systemImage(t *testing.T, bare bool) string {
 	t.Helper()
 
 	base := harness.Image(t)
-	systemImagesOnce.Do(func() {
-		systemImageTags = map[bool]string{}
+	if err := systemImageBuild.Do(func() error {
+		tags := map[bool]string{}
 		dir, err := composeDir()
 		if err != nil {
-			systemImageErr = err
-			return
+			return err
 		}
 		for _, b := range []bool{false, true} {
 			tag, err := systemImageTagFor(base, dir, b)
 			if err != nil {
-				systemImageErr = err
-				return
+				return err
 			}
 			if !imageExists(tag) {
 				args := []string{"build", "--build-arg", "BASE=" + base}
@@ -194,15 +193,15 @@ func systemImage(t *testing.T, bare bool) string {
 				cmd := exec.Command("docker", args...)
 				cmd.Env = os.Environ()
 				if out, err := cmd.CombinedOutput(); err != nil {
-					systemImageErr = fmt.Errorf("docker build of the system image: %w\n%s", err, strings.TrimSpace(string(out)))
-					return
+					return fmt.Errorf("docker build of the system image: %w\n%s", err, strings.TrimSpace(string(out)))
 				}
 			}
-			systemImageTags[b] = tag
+			tags[b] = tag
 		}
-	})
-	if systemImageErr != nil {
-		t.Fatalf("syscontainer: %v", systemImageErr)
+		systemImageTags = tags
+		return nil
+	}); err != nil {
+		t.Fatalf("syscontainer: %v", err)
 	}
 	tag := systemImageTags[bare]
 	if tag == "" {
