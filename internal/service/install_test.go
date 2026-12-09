@@ -442,6 +442,181 @@ func TestInstallKeepsExistingSystemConfig(t *testing.T) {
 	}
 }
 
+// TestInstallKeepsProxyEnvironment checks that a Linux systemd drop-in and a
+// macOS plist's EnvironmentVariables that name a proxy survive Install over an
+// existing installation and the post-update RewriteDefinitions: the drop-in byte
+// for byte, the plist's HTTPS_PROXY and NO_PROXY beside a PEERS_RUN_LOG set to
+// the generated value.
+func TestInstallKeepsProxyEnvironment(t *testing.T) {
+	const (
+		proxyValue = "http://proxy.example:3128"
+		noProxy    = "localhost,127.0.0.1,.internal"
+		dropInBody = "[Service]\nEnvironment=HTTPS_PROXY=" + proxyValue + " NO_PROXY=" + noProxy + "\n"
+	)
+	cases := []struct {
+		name   string
+		darwin bool
+		system bool
+		unit   string
+	}{
+		{name: "linux user", unit: "home/alice/.config/systemd/user/peers.service"},
+		{name: "linux system", system: true, unit: "etc/systemd/system/peers.service"},
+		{name: "darwin user", darwin: true, unit: "Users/alice/Library/LaunchAgents/io.github.wangzw.peers.plist"},
+		{name: "darwin system", darwin: true, system: true, unit: "Library/LaunchDaemons/io.github.wangzw.peers.plist"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := baseOptions(t)
+			if tc.darwin {
+				opts.GOOS = "darwin"
+				opts.Home = "/Users/alice"
+				opts.UID = 501
+				opts.EUID = 501
+			}
+			if tc.system {
+				opts.Level = LevelSystem
+				opts.EUID = 0
+				if tc.darwin {
+					opts.UID = 0
+				}
+			}
+			var cmds []string
+			started := false
+			if tc.darwin {
+				opts.Run = launchctlRun(t, &cmds, &started)
+			} else {
+				opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+			}
+			opts.Ready = readyAfterStart(&started)
+
+			if tc.darwin {
+				var rendered, expected string
+				if tc.system {
+					r, err := LaunchDaemonPlist(opts.Exe)
+					if err != nil {
+						t.Fatalf("render the plist: %v", err)
+					}
+					rendered = r
+				} else {
+					r, err := LaunchAgentPlist(opts.Exe, filepath.Join(opts.Home, "Library", "Logs", "peers", "broker.log"))
+					if err != nil {
+						t.Fatalf("render the plist: %v", err)
+					}
+					rendered = r
+				}
+				old := plistWithEnvironment(rendered, []plistEnvironmentEntry{
+					{Name: "HTTPS_PROXY", Value: proxyValue},
+					{Name: "NO_PROXY", Value: noProxy},
+					{Name: "PEERS_RUN_LOG", Value: "/old/run.log"},
+				})
+				expected = withPlistEnvironment(rendered, []plistEnvironmentEntry{
+					{Name: "HTTPS_PROXY", Value: proxyValue},
+					{Name: "NO_PROXY", Value: noProxy},
+				})
+				fsPath := writeRootedFile(t, opts, tc.unit, old, 0o644)
+				if _, err := Install(opts); err != nil {
+					t.Fatalf("Install: %v", err)
+				}
+				if got := mustReadFile(t, fsPath); got != expected {
+					t.Errorf("after Install plist = %q, want %q", got, expected)
+				}
+				if err := RewriteDefinitions(opts); err != nil {
+					t.Fatalf("RewriteDefinitions: %v", err)
+				}
+				if got := mustReadFile(t, fsPath); got != expected {
+					t.Errorf("after RewriteDefinitions plist = %q, want %q", got, expected)
+				}
+				return
+			}
+
+			unitPath := writeRootedFile(t, opts, tc.unit, "stale definition\n", 0o644)
+			dropIn := filepath.Join(filepath.Dir(unitPath), UnitName+".d", "proxy.conf")
+			if err := os.MkdirAll(filepath.Dir(dropIn), 0o755); err != nil {
+				t.Fatalf("create the drop-in directory: %v", err)
+			}
+			if err := os.WriteFile(dropIn, []byte(dropInBody), 0o644); err != nil {
+				t.Fatalf("write the drop-in: %v", err)
+			}
+			if _, err := Install(opts); err != nil {
+				t.Fatalf("Install: %v", err)
+			}
+			if got := mustReadFile(t, dropIn); got != dropInBody {
+				t.Errorf("after Install drop-in = %q, want it untouched as %q", got, dropInBody)
+			}
+			if err := RewriteDefinitions(opts); err != nil {
+				t.Fatalf("RewriteDefinitions: %v", err)
+			}
+			if got := mustReadFile(t, dropIn); got != dropInBody {
+				t.Errorf("after RewriteDefinitions drop-in = %q, want it untouched as %q", got, dropInBody)
+			}
+		})
+	}
+}
+
+// TestInstallDropsUnitEnvironment checks that an Environment= line written into
+// the generated systemd unit is not kept by a reinstall or the post-update
+// rewrite: both write the template again, so a proxy variable belongs in a
+// drop-in or an EnvironmentFile=.
+func TestInstallDropsUnitEnvironment(t *testing.T) {
+	opts := baseOptions(t)
+	var cmds []string
+	started := false
+	opts.Run = recordCommandsUntil(&cmds, &started, "restart")
+	opts.Ready = readyAfterStart(&started)
+
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	const unit = "home/alice/.config/systemd/user/peers.service"
+	path := filepath.Join(opts.Root, unit)
+	want, err := SystemdUserUnit(opts.Exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const envLine = "Environment=HTTPS_PROXY=http://user:password@proxy.example:3128\n"
+	edited := strings.Replace(want, "[Service]\n", "[Service]\n"+envLine, 1)
+	writeRootedFile(t, opts, unit, edited, 0o644)
+
+	if _, err := Install(opts); err != nil {
+		t.Fatalf("Install over the edited unit: %v", err)
+	}
+	if got := mustReadFile(t, path); got != want {
+		t.Errorf("after a reinstall the unit = %q, want the template without the Environment= line %q", got, want)
+	}
+
+	writeRootedFile(t, opts, unit, edited, 0o644)
+	if err := RewriteDefinitions(opts); err != nil {
+		t.Fatalf("RewriteDefinitions: %v", err)
+	}
+	if got := mustReadFile(t, path); got != want {
+		t.Errorf("after the rewrite the unit = %q, want the template without the Environment= line %q", got, want)
+	}
+}
+
+// launchctlRun returns a fake launchctl runner that records its commands and
+// reports whether it was bootstrapped, for both a user and a system
+// installation.
+func launchctlRun(t *testing.T, cmds *[]string, started *bool) func(string, ...string) ([]byte, error) {
+	t.Helper()
+	return func(name string, args ...string) ([]byte, error) {
+		*cmds = append(*cmds, strings.Join(append([]string{name}, args...), " "))
+		switch {
+		case len(args) == 2 && args[0] == "print" && args[1] == "gui/501":
+			return []byte("com.apple.launchd\n"), nil
+		case len(args) == 2 && args[0] == "print":
+			if *started {
+				return []byte("state = running\n\tpid = 4242\n"), nil
+			}
+			return []byte("Could not find service"), exitError(t, 113)
+		case len(args) > 0 && args[0] == "bootout":
+			return nil, exitError(t, 3)
+		case len(args) > 0 && args[0] == "bootstrap":
+			*started = true
+		}
+		return nil, nil
+	}
+}
+
 func systemInstallWithGroupRun(t *testing.T, opts *Options, gid int) (cmds *[]string, created *bool) {
 	t.Helper()
 	cmds = &[]string{}
