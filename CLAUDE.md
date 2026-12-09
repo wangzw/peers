@@ -86,5 +86,5 @@ Shared test support under `internal/testkit/` takes the scope of the module it s
 
 ### Rules
 
-- A change is breaking when it removes, renames or changes the meaning of an MCP tool name or parameter, a configuration key, the one-time pairing key format, a link frame, the local interface version, the exported API of a package under `pkg/peers`, a requirement id, a JSON output of a terminal command (a member removed, renamed, changed in type, unit or meaning, or always present before and left out), or a glossary term used by an interface.
+- A change is breaking when it removes, renames or changes the meaning of an MCP tool name or parameter, a configuration key, a command path or a program name of `peers`, `peers-broker` or `peers-relay`, the one-time pairing key format, a link frame, the local interface version, the exported API of a package under `pkg/peers`, a requirement id, a JSON output of a terminal command (a member removed, renamed, changed in type, unit or meaning, or always present before and left out), or a glossary term used by an interface.
 - Within a JSON output `format` version, a release only adds members, enum words and state values.

@@ -271,6 +271,14 @@ A `peers update` that succeeds MUST remove every `.peers-rollback-*` link and ev
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
+### REQ-update-044
+
+Updating a level installed by a release before the program names MUST complete without a rollback and without action by the user; afterwards both links exist beside the binary, every service definition of the level starts its program through its link, and each service that was running runs the new release.
+
+- **Acceptance**: With 0.10.0 installed and its Broker service and relay service running, at user level and at system level on Linux and at user level on macOS, run `peers update` to the new release: the command reports success and is not rolled back, `peers-broker` and `peers-relay` exist beside the binary as symbolic links, each definition's start command names its link, and both services run the new release. The relay's definition, except its start command, is unchanged.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Assumptions and Dependencies
 
 - Release artifacts are hosted on GitHub Releases, and each official release carries an installation package for this platform and architecture and a `checksums.txt`.

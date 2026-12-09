@@ -1051,6 +1051,54 @@ The start command in a service definition that peers writes MUST carry no parame
 - **Status**: Not implemented
 - **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-120` (the Linux Broker half), `test/e2e/darwinservice/system/darwin_test.go` `TestSystemService` and `test/e2e/darwinservice/darwin_test.go` `TestUserService` (the macOS Broker half, which assert `ProgramArguments`), `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel` (the Linux relay half), `test/e2e/darwinservice/relay_test.go` `TestRelayServiceUserLaunchAgent`, `test/e2e/darwinservice/system/relay_test.go` `TestRelayServiceLaunchDaemon` (the macOS relay half). The implementation and the tests on both platforms exist, but no macOS service test has run yet, which is the part keeping the status at Not implemented.
 
+### REQ-broker-config-148
+
+The `peers` binary MUST run the command tree chosen by the base name it is started under: `peers-broker` runs the Broker service's administration commands, `peers-relay` runs the relay service's administration commands, and any other name, `peers` included, runs the client commands. The command paths `peers service`, `peers config`, `peers relay user`, `peers relay key` and `peers-broker config relay` MUST exist under no program name.
+
+- **Acceptance**: Each program's help lists only its own commands. `peers service status`, `peers config list`, `peers relay user list`, `peers relay key list` and `peers-broker config relay list` each exit 2 with an unknown-command error and name no new path. `peers-broker status` works. A copy of the binary named `x` runs the client tree.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-149
+
+`peers --version`, `peers-broker --version` and `peers-relay --version` MUST each print exactly `peers <version>`.
+
+- **Acceptance**: Run the three commands on one installed binary: each output is the single line `peers <version>`, and the version is the same in all three.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-150
+
+The install script, `peers-broker install`, `peers-relay install` and `peers update` MUST leave `peers-broker` and `peers-relay` beside the binary as symbolic links whose relative target names the binary. An absent name MUST be created and a symbolic link whose target text differs from the binary's base name MUST be replaced; a link whose target text equals the binary's base name MUST NOT be written; any other file of that name MUST make the step fail. A failure after the first link changed leaves that link. A client binary whose base name is `peers-broker` or `peers-relay` MUST be refused.
+
+- **Acceptance**: Install on a host with no such names beside the binary: both exist as symbolic links beside the binary, each relative target being the binary's base name. Record one link's modification time and run the step again: it is unchanged. Replace one link with a symbolic link to another file and run the step again: the link is replaced and points at the binary. Replace one name with a regular file and run the step: it fails, and the regular file is unchanged. Remove both names, put a regular file at the second name, and run the step: it creates the first link, fails at the second, and the first link remains. Run the step from a copy of the binary named `peers-broker`: it is refused and neither name is created. Run `peers update` on an installation made by a release before the program names: both links exist afterwards.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-151
+
+A service definition that peers writes MUST start the Broker service as `peers-broker run --allow-degraded` and the relay service as `peers-relay run`, each through the link beside the installed binary.
+
+- **Acceptance**: Install the Broker service and the relay service at the user level on Linux and on macOS: the Broker definition's start command is the absolute path of the `peers-broker` link followed by `run --allow-degraded`, and the relay definition's start command is the absolute path of the `peers-relay` link followed by `run`. Start each service: each process runs the new release.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-152
+
+`peers uninstall` MUST remove `peers-broker` and `peers-relay` beside each binary it removes only when they are symbolic links resolving to that binary, and MUST leave any other file of those names.
+
+- **Acceptance**: With the binary and both links installed, run `peers uninstall`: the binary and both links are gone. Install again, replace `peers-relay` with a regular file, and run `peers uninstall`: the binary and `peers-broker` are gone, and the regular file `peers-relay` remains.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
+### REQ-broker-config-153
+
+For each shell the install script supports, it MUST install a completion for each of `peers`, `peers-broker` and `peers-relay` that completes that program's command tree, and `peers uninstall` MUST remove all three.
+
+- **Acceptance**: Install on a host with bash, zsh and fish: for each shell, the completion of each program name exists and completes only that program's tree, so `peers-broker <TAB>` offers its own commands and none of the client's. Run `peers uninstall`: all three completions are gone.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ### REQ-broker-config-121
 
 Reading and modifying configuration in the terminal MUST cover every option of the Broker's configuration other than the relay list, the direct probe interval and the limit on the agents one account holds (`REQ-broker-config-072`, `REQ-broker-config-074`, `REQ-agent-messaging-092`), except that the pre-provisioned static key is set only in the configuration file (`REQ-broker-pairing-051`) and reading configuration does not show its value (`REQ-broker-pairing-030`).

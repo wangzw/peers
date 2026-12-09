@@ -329,6 +329,14 @@ For a peer that is reconnecting or unreachable, `status_detail` in `list_brokers
 - **Status**: Not implemented
 - **E2E test**: Not implemented
 
+### REQ-broker-discovery-039
+
+`peers relay list` MUST show one row per relay entry of the Broker chosen by the account selector. Every account that can use the Broker MUST see each entry's name, address without port 443, relay state, relay user, relayed connections against their limit and detail, read from the running Broker as the Relays table of `peers-broker status` reads them (`REQ-broker-discovery-034`). An account with read permission on the `relays.yaml` file MUST also see, in file order, each entry's registration setting, self-signed trust setting and whether its key is set, and the `ignored:` lines `peers relay list` prints; without that permission those columns MUST be left out, with one line naming the file and the missing permission. While no Broker runs, an account with read permission on `relays.yaml` MUST get the file's entries with no state and a line stating that the Broker is not running; an account without that permission MUST fail as `peers broker list` does with no Broker. `peers relay list` MUST NOT show a relay API key.
+
+- **Acceptance**: On a system Broker with entries R1, set to register with a key, and R2, with registration off and no key: an account without read permission on `relays.yaml` runs `peers relay list` and gets R1 and R2 with name, address without port 443, relay state, relay user, relayed connections against their limit and detail, without the registration, trust and key-set columns, and one line names `relays.yaml` and the missing read permission, exit 0. An account with read permission gets the same rows plus R1's registration on, its trust setting and its key set, and R2's registration off and its key not set. Stop the Broker: the account with read permission gets the file's entries with no state and a line stating that the Broker is not running, exit 0, and the account without it fails as `peers broker list` does with no Broker. No output contains a relay API key.
+- **Status**: Not implemented
+- **E2E test**: Not implemented
+
 ## Data Requirements
 
 The directory is stored on the local disk and can still be listed after the Broker restarts; an embedded Broker keeps it in its persistence directory, or only in memory when it has none (`REQ-embedded-broker-010`). A card carries only a fingerprint, an alias and an advertised address list, and no agents, topic membership or configuration.

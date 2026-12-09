@@ -25,13 +25,13 @@ Reorder the commands with a third-party framework, keeping old spellings such as
 
 ### Introduce cobra, reorder the commands as noun + verb, and keep no old command
 
-cobra generates the command tree, help groups, usage and shell completion, as well as man pages ([REF-cobra](../references.md)). The nouns match the MCP tools and the glossary: a peer is `broker`, a pairing key is `key`, all operations on the local peers services fall under `service`, and configuration falls under `config`; actions on the whole installation stay at the top level as `update`, `uninstall` and `completion`.
+cobra generates the command tree, help groups, usage and shell completion, as well as man pages ([REF-cobra](../references.md)). The nouns match the MCP tools and the glossary: a peer is `broker`, a pairing key is `key`, and actions on the whole installation stay at the top level as `update`, `uninstall` and `completion`; how the commands are split across the program names is the subject of [ADR-program-names](adr-program-names.md).
 
 **Adopted**; see Decision.
 
 ## Decision
 
-Build the command line with cobra, which generates help, usage, grouping, shell completion and man pages. The command tree is organized as noun + verb, with `mcp` and `internal` hidden.
+Build the command line with cobra, which generates help, usage, grouping, shell completion and man pages. The command tree is organized as noun + verb, with `mcp` and `internal` hidden, and the program name chooses the tree that runs ([ADR-program-names](adr-program-names.md)).
 
 Compatibility with old commands is not considered: keep no old command and offer no aliases, so old spellings may stop working at once. The old top-level commands and nouns such as `peer` and `pairing-key` no longer exist.
 

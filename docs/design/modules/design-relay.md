@@ -342,6 +342,10 @@ A command that finds nothing to change (`disable` of a disabled user, `enable` o
 - the file does not parse or validate: the parse error with its line;
 - an unknown user or key id, a user name that already exists, or a name or note that breaks the rules of the users and keys file.
 
+#### Configuration Commands
+
+`peers-relay config list`, `peers-relay config get <key>` and `peers-relay config set <key> <value>` read and change the relay's configuration file of the level ([ADR-program-names](../../adr/adr-program-names.md), `REQ-relay-115` through `REQ-relay-117`). `list` and `get` need read permission on the file and fail naming it without it; `set` needs write permission, which at the system level is root's alone. `set` validates the whole resulting configuration with the relay's loader before writing, writes through a temporary file and `rename` with the file's owner, group and mode kept (`REQ-relay-103`), and edits the YAML node so that the file's comments and the order of its keys are kept. A key that applies only at the next start is reported as such; the command does not wait for a running relay to adopt the change, which the relay does as it adopts an edited file. An address `list` or `get` shows is written in canonical form with its port. A missing file fails with a hint to `peers-relay install`. `list` and `get` take `--json`, whose document gives `entries` sorted by `key`, each entry giving `key`, `type` and `value`, a secret carrying `set` instead of `value`, the shape `peers-broker config list` writes (`REQ-broker-config-145`, `REQ-relay-115`).
+
 ### Status Record File
 
 The relay reports to local commands through this file, read by `peers service status --relay`, by the readiness wait of `peers service install|start|restart --relay` and by `peers update`. It is one JSON object:
@@ -585,4 +589,5 @@ An adoption calls the engine's `SetUsers` outside the program's own locks and th
 | Usage in the status record and the user list | Implemented | `internal/relay/status.go` `Status.Usage`, `UserUsage`, `ReadUsage`, `UsageForListing`; `internal/relay/bytes.go` `FormatBytes`; `cmd/peers/relay_cmd.go` `relayUsageCells`, `relayUserListFirstLine` |
 | Memory check | Implemented | `internal/relay/memcheck.go` `memoryCheck`, `requiredMemory`, `suggestedCap`; `internal/relay/memory.go` `availableMemory`; `internal/relay/status.go` `Status.Memory`, `Memory` |
 | `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`; `internal/relay/relayusers/edit.go`, `internal/relay/relayusers/replace.go`; `internal/relay/adoption.go` `WaitAdopted` |
+| `peers-relay config list`, `get` and `set` | Not implemented | — |
 | `--json` for `peers relay user list` and `peers relay key list` | Not implemented | — |
