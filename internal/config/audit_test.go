@@ -4001,6 +4001,52 @@ func TestConfigAuditAppendWhileRotationLosesNoLine(t *testing.T) {
 	}
 }
 
+// TestConfigAuditAppendCreatesFileRemovedByRotation checks that an append whose
+// plain open finds the file a rotation removed between the two opens creates the
+// file again and writes its record, so the record is not lost.
+func TestConfigAuditAppendCreatesFileRemovedByRotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "audit.log")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("seed audit log: %v", err)
+	}
+	original := auditOpenExistingFile
+	fired := false
+	auditOpenExistingFile = func(name string) (*os.File, error) {
+		if !fired {
+			fired = true
+			// A rotation renames the current file away between the exclusive
+			// create and this open.
+			if err := os.Remove(name); err != nil {
+				return nil, err
+			}
+		}
+		return original(name)
+	}
+	t.Cleanup(func() { auditOpenExistingFile = original })
+
+	if err := AppendAudit(path, Event{
+		Time:   auditTestClock(t),
+		Event:  EventLinkUp,
+		Detail: rotationDetail(0),
+	}); err != nil {
+		t.Fatalf("AppendAudit: %v", err)
+	}
+	if !fired {
+		t.Fatal("the seam did not remove the audit file between the two opens")
+	}
+	records := auditFileRecords(t, path)
+	if len(records) != 1 || records[0].Detail != rotationDetail(0) {
+		t.Fatalf("audit.log holds %d records, want the appended one", len(records))
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("stat audit.log: %v", err)
+	}
+	if got := info.Mode().Perm(); got != auditFileMode {
+		t.Fatalf("created audit file mode = %04o, want %04o", got, auditFileMode)
+	}
+}
+
 // TestConfigAuditWindowFlushedAfterRotationLandsInNewFile checks that a merge
 // window flushed after a rotation is written to the file rotation continues in.
 func TestConfigAuditWindowFlushedAfterRotationLandsInNewFile(t *testing.T) {

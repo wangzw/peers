@@ -231,6 +231,12 @@ var auditCreateFile = createOrOpenAuditFile
 
 var auditChmodFile = func(file *os.File, mode os.FileMode) error { return file.Chmod(mode) }
 
+// auditOpenExistingFile opens the audit file the exclusive create found already
+// present; a seam for a rotation that renames it away between the two opens.
+var auditOpenExistingFile = func(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0)
+}
+
 // auditRotateOpenFile creates or opens the file a rotation continues in,
 // refusing a symbolic link. It is a seam for the failed-create path.
 var auditRotateOpenFile = func(path string, mode os.FileMode) (*os.File, error) {
@@ -247,21 +253,38 @@ var auditOpenGeneration = func(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW, 0)
 }
 
+// auditCreateAttempts bounds the exclusive-create retries of one open. A
+// rotation renames the current file away and creates the next one, so an open
+// that finds the file gone between its exclusive create and its plain open
+// retries the create and writes to whichever generation is current.
+const auditCreateAttempts = 3
+
 // The explicit chmod corrects a permissive umask; an existing file keeps its
 // own mode, owner and group.
 func createOrOpenAuditFile(path string) (*os.File, error) {
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|os.O_APPEND, auditFileMode)
-	if err == nil {
-		if chmodErr := auditChmodFile(file, auditFileMode); chmodErr != nil {
-			_ = file.Close()
-			return nil, chmodErr
+	var missed error
+	for attempt := 0; attempt < auditCreateAttempts; attempt++ {
+		file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|os.O_APPEND, auditFileMode)
+		if err == nil {
+			if chmodErr := auditChmodFile(file, auditFileMode); chmodErr != nil {
+				_ = file.Close()
+				return nil, chmodErr
+			}
+			return file, nil
 		}
-		return file, nil
+		if !errors.Is(err, os.ErrExist) {
+			return nil, err
+		}
+		file, err = auditOpenExistingFile(path)
+		if err == nil {
+			return file, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		missed = err
 	}
-	if !errors.Is(err, os.ErrExist) {
-		return nil, err
-	}
-	return os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0)
+	return nil, missed
 }
 
 func terminatePartialLine(file *os.File) error {
