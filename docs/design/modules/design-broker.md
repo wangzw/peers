@@ -409,7 +409,7 @@ The agent record exists only in memory and is identified by the agent ID ([ADR-a
 | `Status` | The status the adapter last reported, one of `idle`, `busy`, `waiting`, `shell`; `idle` when the adapter has reported none; unknown when reported as `AGENT_STATUS_UNSPECIFIED`, which is its value on the wire |
 | `Registrations` | The agent's open registrations in the order they attached |
 
-The Broker keeps neither the stable identifier string nor the inbox socket path once the ID is derived, and never logs, returns or shows them; logs carry the first 12 characters of `ID`. A Codex session registers in the plain form, its stable identifier string being `codex:` followed by its thread id.
+The Broker keeps neither the stable identifier string nor the inbox socket path once the ID is derived, and never logs, returns or shows them; logs carry the first 12 characters of `ID`. A Codex session registers in the plain form, its stable identifier string being `codex:` followed by its thread id. An opencode session registers in the plain form, its stable identifier string being `opencode:` followed by its session id.
 
 A registration record exists for each open `RegisterAgent` stream: the caller's account, the agent ID once registered, the stream's state, the downstream event queue, the next `delivery_id` and the table of deliveries queued or handed and not yet settled, keyed by `delivery_id`.
 

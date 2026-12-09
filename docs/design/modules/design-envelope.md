@@ -9,7 +9,7 @@
 - Compute the signature a receiving Claude Code session sees after cleaning, so the Broker can tell when a display address or sender field needs its disambiguator (`REQ-agent-messaging-029`, `REQ-agent-messaging-037`).
 - Decide whether a signature passes unchanged through the receiver's and the transport library's cleaning, so a signature that would be altered is never written.
 - Escape the envelope tags in a message body, and compute the number of bytes a message and its signature encode to as one inbox frame, so the Broker enforces the 1 000 000-byte cap before any delivery is attempted (`REQ-agent-messaging-023`, `REQ-agent-messaging-026`).
-- Compose the envelope a message reaches an agent program in, for the inbox frame and for a Codex queued message.
+- Compose the envelope a message reaches an agent program in, for the inbox frame, for a Codex queued message and for an opencode synthetic message.
 - Decide whether a topic name is legal, so the Broker's topic registry and a chat session share one rule for what a topic may be called.
 
 ### Non-Responsibilities
