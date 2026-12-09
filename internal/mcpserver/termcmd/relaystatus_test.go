@@ -18,7 +18,8 @@ func failingSelector(err error) Selector {
 }
 
 // TestReadRelayStatusMapsAndCleans checks the level, digest and cleaned relay
-// entries the command sees.
+// entries the command sees, and that Answered follows the relay user the relay
+// reported, empty name included.
 func TestReadRelayStatusMapsAndCleans(t *testing.T) {
 	path := fakelocal.SocketPath(t)
 	fakelocal.Start(t, path, fakelocal.Handlers{
@@ -30,6 +31,7 @@ func TestReadRelayStatusMapsAndCleans(t *testing.T) {
 				Relays: []*localpb.RelayInfo{
 					{Name: "home\n", Address: "relay.example.net:17444", State: localpb.RelayState_RELAY_STATE_REGISTERED, Detail: "tab\there", RelayUser: &localpb.RelayUser{Name: "alice\n"}},
 					{Name: "backup", Address: "backup.example.net:17446", State: localpb.RelayState_RELAY_STATE_REGISTRATION_FAILED, Detail: ""},
+					{Name: "spare", Address: "spare.example.net:17447", State: localpb.RelayState_RELAY_STATE_REGISTERED, RelayUser: &localpb.RelayUser{}},
 				},
 			}, nil
 		},
@@ -42,15 +44,18 @@ func TestReadRelayStatusMapsAndCleans(t *testing.T) {
 	if st.Level != "system" || st.ConfigDigest != "sha256:abc" || st.RelaysDigest != "sha256:def" {
 		t.Errorf("status header = %+v, want level system and both digests", st)
 	}
-	if len(st.Relays) != 2 {
-		t.Fatalf("relays = %+v, want two", st.Relays)
+	if len(st.Relays) != 3 {
+		t.Fatalf("relays = %+v, want three", st.Relays)
 	}
 	first := st.Relays[0]
-	if first.Name != "home " || first.Address != "relay.example.net:17444" || first.State != "registered" || first.Detail != "tab here" || first.User != "alice " {
-		t.Errorf("first relay = %+v, want cleaned values and the cleaned relay user", first)
+	if first.Name != "home " || first.Address != "relay.example.net:17444" || first.State != "registered" || first.Detail != "tab here" || first.User != "alice " || !first.Answered {
+		t.Errorf("first relay = %+v, want cleaned values, the cleaned relay user and answered", first)
 	}
-	if second := st.Relays[1]; second.State != "registration failed" || second.Detail != "" || second.User != "" {
-		t.Errorf("second relay = %+v, want an empty user", second)
+	if second := st.Relays[1]; second.State != "registration failed" || second.Detail != "" || second.User != "" || second.Answered {
+		t.Errorf("second relay = %+v, want an empty user and not answered", second)
+	}
+	if third := st.Relays[2]; !third.Answered || third.User != "" {
+		t.Errorf("third relay = %+v, want answered with an empty user", third)
 	}
 }
 

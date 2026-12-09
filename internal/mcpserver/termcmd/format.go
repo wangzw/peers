@@ -153,8 +153,8 @@ func writeRelays(w io.Writer, resp *localpb.StatusResponse) error {
 	for _, r := range relays {
 		user, connections, sent := emptyCell, emptyCell, emptyCell
 		if u := r.GetRelayUser(); u != nil {
-			user = cell(u.GetName())
-			connections = fmt.Sprintf("%d/%d", u.GetUsage().GetRelayedConnections(), u.GetLimits().GetRelayedConnections())
+			user = RelayUserCell(u.GetName())
+			connections = RelayConnectionsCell(true, u.GetUsage().GetRelayedConnections(), u.GetLimits().GetRelayedConnections())
 			sent = formatBytes(u.GetUsage().GetBytesSent())
 		}
 		rows = append(rows, []string{
@@ -576,6 +576,22 @@ func cell(v string) string {
 		return emptyCell
 	}
 	return sanitizeText(v)
+}
+
+// RelayUserCell renders the USER cell of one relay entry's user: the user's
+// name, or "-" when the relay reported no name.
+func RelayUserCell(name string) string {
+	return cell(name)
+}
+
+// RelayConnectionsCell renders the CONNECTIONS cell of one relay entry: its
+// user's relayed connections and their limit as used/limit, or "-" when the
+// relay has not answered.
+func RelayConnectionsCell(answered bool, used, limit int64) string {
+	if !answered {
+		return emptyCell
+	}
+	return fmt.Sprintf("%d/%d", used, limit)
 }
 
 func yesNo(v bool) string {

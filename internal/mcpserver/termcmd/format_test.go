@@ -344,6 +344,72 @@ func TestWriteStatusRelays(t *testing.T) {
 	}
 }
 
+// TestRelayUserCells checks the USER and CONNECTIONS cells the status table and
+// the relay entry list share: the user's name and used/limit, "-" when the
+// relay has not answered, and "-" for the name but the used/limit when it
+// answered with no user name.
+func TestRelayUserCells(t *testing.T) {
+	if got := RelayUserCell("alice"); got != "alice" {
+		t.Errorf("RelayUserCell(alice) = %q, want alice", got)
+	}
+	if got := RelayUserCell(""); got != "-" {
+		t.Errorf("RelayUserCell(empty) = %q, want -", got)
+	}
+	if got := RelayConnectionsCell(true, 1, 32); got != "1/32" {
+		t.Errorf("RelayConnectionsCell(answered, 1, 32) = %q, want 1/32", got)
+	}
+	if got := RelayConnectionsCell(true, 0, 0); got != "0/0" {
+		t.Errorf("RelayConnectionsCell(answered, 0, 0) = %q, want 0/0", got)
+	}
+	if got := RelayConnectionsCell(false, 0, 0); got != "-" {
+		t.Errorf("RelayConnectionsCell(not answered) = %q, want -", got)
+	}
+
+	resp := &localpb.StatusResponse{Relays: []*localpb.RelayInfo{
+		{
+			Name:    "primary",
+			Address: "relay.example.net:17444",
+			State:   localpb.RelayState_RELAY_STATE_REGISTERED,
+			RelayUser: &localpb.RelayUser{
+				Name:   "alice",
+				Limits: &localpb.RelayLimits{RelayedConnections: 32},
+				Usage:  &localpb.RelayUsage{RelayedConnections: 1},
+			},
+		},
+		{
+			Name:      "empty",
+			Address:   "relay.example.net:17445",
+			State:     localpb.RelayState_RELAY_STATE_REGISTERED,
+			RelayUser: &localpb.RelayUser{},
+		},
+	}}
+	var buf bytes.Buffer
+	if err := WriteStatus(&buf, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+		t.Fatalf("WriteStatus: %v", err)
+	}
+	rows := make(map[string][]string)
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if cells := tableCells(line); len(cells) > 0 && (cells[0] == "primary" || cells[0] == "empty") {
+			rows[cells[0]] = cells
+		}
+	}
+	if rows["primary"] == nil || rows["empty"] == nil {
+		t.Fatalf("WriteStatus output = %q, want the primary and empty relay rows", buf.String())
+	}
+	if got, want := rows["primary"][3], RelayUserCell("alice"); got != want {
+		t.Errorf("status USER cell = %q, want the shared helper's %q", got, want)
+	}
+	if got, want := rows["primary"][4], RelayConnectionsCell(true, 1, 32); got != want {
+		t.Errorf("status CONNECTIONS cell = %q, want the shared helper's %q", got, want)
+	}
+	if got := rows["empty"][3]; got != "-" {
+		t.Errorf("answered without a user name USER cell = %q, want -", got)
+	}
+	if got := rows["empty"][4]; got != "0/0" {
+		t.Errorf("answered without a user name CONNECTIONS cell = %q, want 0/0", got)
+	}
+}
+
 // TestWriteStatusRelayDefaultPort checks that the ADDRESS cell drops the port
 // of a relay on port 443 and keeps the port of one on another port.
 func TestWriteStatusRelayDefaultPort(t *testing.T) {

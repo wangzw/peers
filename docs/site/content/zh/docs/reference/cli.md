@@ -246,12 +246,14 @@ peers relay remove <name>
 peers relay list [flags]
 ```
 
-按文件顺序每个条目输出一行，列为 NAME、ADDRESS、REGISTER、TRUST-SELF-SIGNED、API-KEY、STATE 与 DETAIL。REGISTER 与 TRUST-SELF-SIGNED 为 `true` 或 `false`，API-KEY 一律为 `set`。STATE 与 DETAIL 取自正在运行的 Broker 中名称和地址都相同的 relay，没有 Broker 运行或没有对应 relay 时为 `-`；DETAIL 为空时也为 `-`。表格下面每个已停用字段输出一行 `ignored: relays.<name>.fingerprint is no longer used; remove it with peers relay change <name>`。文件里没有条目时输出 `No relay entry in <path>.`
+按文件顺序每个条目输出一行，列为 NAME、ADDRESS、REGISTER、TRUST-SELF-SIGNED、API-KEY、STATE、USER、CONNECTIONS 与 DETAIL。REGISTER 与 TRUST-SELF-SIGNED 为 `true` 或 `false`，API-KEY 一律为 `set`。STATE、USER、CONNECTIONS 与 DETAIL 取自正在运行的 Broker 中名称和地址都相同的 relay，没有 Broker 运行或没有对应 relay 时为 `-`；CONNECTIONS 是该用户的中继连接数，写作已用/上限，STATE 或 DETAIL 为空时也为 `-`，而 USER 与 CONNECTIONS 两格与 `peers-broker status` 的 Relays 表相同。表格下面每个已停用字段输出一行 `ignored: relays.<name>.fingerprint is no longer used; remove it with peers relay change <name>`。文件里没有条目时输出 `No relay entry in <path>.`
 
-- `--json` 打印一个 JSON 文档代替表格：`{"format":1,"level":...,"file":...,"entries":[...]}`，`format` 在最前。`level` 是读取中继条目文件的层级，`file` 是该文件的路径，即 relays.yaml，`entries` 按文件顺序列出条目。每个条目有 `name`、`address`（规范形式，带端口）、`register`、`trust_self_signed` 与 `api_key_set`，后者一律为 `true`；任何密钥都不会打印。表格为该条目打印 `ignored:` 行时，该条目还有 `obsolete_fields`，即那些行报告的键名。文件里没有条目时给出 `"entries":[]`。例如：
+没有 `relays.yaml` 读权限的账户只看到实时的列，即 NAME、ADDRESS、STATE、USER、CONNECTIONS 与 DETAIL，取自正在运行的 Broker，注册、信任与密钥三列以及 `ignored:` 行都略去，并输出一行 `Cannot read <path>: permission denied; showing the running Broker's relays only.`，退出码 0。没有 Broker 运行时，有读权限的账户得到文件里的条目，四个实时列都是 `-`，并输出一行 `No Broker is running; the relay entries are shown with no state.`；没有该权限的账户像没有 Broker 时的 `peers broker list` 一样失败。任何输出都不含中继 API 密钥。
+
+- `--json` 打印一个 JSON 文档代替表格：`{"format":1,"level":...,"file":...,"entries":[...]}`，`format` 在最前。`level` 是读取中继条目文件的层级，`file` 是该文件的路径，即 relays.yaml，`entries` 按文件顺序列出条目。每个条目有 `name`、`address`（规范形式，带端口）、`register`、`trust_self_signed` 与 `api_key_set`，后者一律为 `true`；任何密钥都不会打印。条目还有 `state` 与 `detail`，取自正在运行的 Broker 中名称和地址都相同的 relay，没有 Broker 运行或没有对应 relay 时为空；该 relay 应答之后，还有 `user`、`connections` 与 `connection_limit`，命名与 `peers-broker status` 的 relays 相同。表格为该条目打印 `ignored:` 行时，该条目还有 `obsolete_fields`，即那些行报告的键名。没有 `relays.yaml` 读权限的账户只得到实时成员，即 `name`、`address`、`state`、`detail`，以及该 relay 应答之后的 `user`、`connections` 与 `connection_limit`；`register`、`trust_self_signed`、`api_key_set` 与 `obsolete_fields` 略去。没有 Broker 运行时不写文档，像文本那样失败。文件里没有条目时给出 `"entries":[]`。例如：
 
 ```json
-{"format":1,"level":"user","file":"/home/user/.peers/relays.yaml","entries":[{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"obsolete_fields":["relays.home.fingerprint"]}]}
+{"format":1,"level":"user","file":"/home/user/.peers/relays.yaml","entries":[{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"state":"registered","user":"alice","connections":1,"connection_limit":32,"detail":"","obsolete_fields":["relays.home.fingerprint"]}]}
 ```
 
 | 成员 | 类型 | 何时出现 | 含义 |
@@ -262,12 +264,17 @@ peers relay list [flags]
 | `entries` | 数组 | 总是 | 按文件顺序的条目；文件没有条目时为空 |
 | `entries[].name` | 字符串 | 总是 | 条目名称 |
 | `entries[].address` | 字符串 | 总是 | 中继的规范 `host:port` |
-| `entries[].register` | 布尔 | 总是 | 本 Broker 是否通告该中继 |
-| `entries[].trust_self_signed` | 布尔 | 总是 | Broker 是否接受该中继的自签名证书 |
-| `entries[].api_key_set` | 布尔 | 总是 | 条目是否有 API 密钥；一律为 `true`，密钥不会打印 |
-| `entries[].obsolete_fields` | 字符串数组 | 表格为其打印 `ignored:` 行的条目 | 那些行报告的键名 |
+| `entries[].register` | 布尔 | 有 `relays.yaml` 读权限的账户 | 本 Broker 是否通告该中继 |
+| `entries[].trust_self_signed` | 布尔 | 有 `relays.yaml` 读权限的账户 | Broker 是否接受该中继的自签名证书 |
+| `entries[].api_key_set` | 布尔 | 有 `relays.yaml` 读权限的账户 | 条目是否有 API 密钥；一律为 `true`，密钥不会打印 |
+| `entries[].state` | 字符串 | 总是 | 对应 relay 的状态，没有 Broker 运行或无对应项时为空 |
+| `entries[].user` | 字符串 | 已应答的对应 relay | 该中继用户的名称 |
+| `entries[].connections` | 整数 | 已应答的对应 relay | 该用户的中继连接数 |
+| `entries[].connection_limit` | 整数 | 已应答的对应 relay | 该用户的中继连接数上限 |
+| `entries[].detail` | 字符串 | 总是 | 对应 relay 的 detail，没有时为空 |
+| `entries[].obsolete_fields` | 字符串数组 | 有 `relays.yaml` 读权限的账户，且表格为该条目打印 `ignored:` 行 | 那些行报告的键名 |
 
-需要 `relays.yaml` 的读权限。不带 `--json` 时文本输出、标准错误与退出码完全相同。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
+不带 `--json` 时文本输出、标准错误与退出码完全相同。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
 ## peers chat
 
