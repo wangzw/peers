@@ -26,7 +26,7 @@ The concepts below are ordered by dependency; their definitions are in the [glos
 
 ```mermaid
 flowchart TB
-    program[agent program: Claude Code session, a person at peers chat, or a program built on the SDK] -->|represented by| adapter[adapter]
+    program["agent program: an agent session (Claude Code), a person at peers chat, or a program built on the SDK"] -->|represented by| adapter[adapter]
     adapter -->|holds a registration of| agent[agent]
     agent -->|belongs to| broker[Broker]
     agent -->|joins| topic[topic]
@@ -57,8 +57,8 @@ Only the identity key, the peer table, the name-owner table, the configuration, 
 | Reach agents of different kinds without the Broker knowing what program an agent is | An agent is a registration an adapter holds on the local interface; the Broker hands each message to that adapter over the same stream and maps the adapter's report of accepted, not accepted or uncertain onto success, not delivered or unknown ([ADR-agents-as-adapter-registrations](../adr/adr-agents-as-adapter-registrations.md), [ADR-inbox-write-is-success](../adr/adr-inbox-write-is-success.md)) | [adapter](modules/design-adapter.md), [broker](modules/design-broker.md) |
 | Let a program outside the module become an adapter without reimplementing the runtime | The local interface's contract, client and adapter runtime move under `pkg/peers`, the runtime becoming the SDK, with persistence left to the program through a store interface ([ADR-agent-sdk-under-pkg](../adr/adr-agent-sdk-under-pkg.md), [ADR-sdk-persistence-by-program](../adr/adr-sdk-persistence-by-program.md)) | [sdk](modules/design-sdk.md), [adapter](modules/design-adapter.md) |
 | Keep an agent's identity across restarts of its adapter, and make a Claude Code agent's disambiguator the identifier Claude Code displays | The agent ID is one hash over the caller's account and the stable identifier string, or over an inbox socket path the caller's account owns, the same input Claude Code hashes ([ADR-agent-identity-from-stable-identifier](../adr/adr-agent-identity-from-stable-identifier.md)) | [broker](modules/design-broker.md), [adapter](modules/design-adapter.md) |
-| Know a Claude Code session's name, status and end without the Broker reading any account's files | The session's own MCP adapter reads its record in the session registry, reports the normalized name and the status, and ends its registration when the session ends ([ADR-register-through-mcp-server-process](../adr/adr-register-through-mcp-server-process.md)) | [mcpserver](modules/design-mcpserver.md), [inbox](modules/design-inbox.md) |
-| Deliver into a Claude Code session that does not know this system exists, and let an idle session start processing on its own | The session's own MCP adapter, a child of the session, writes one signed frame into the session's inbox socket, presenting the child token when its environment has one ([ADR-inbox-write-by-mcp-adapter](../adr/adr-inbox-write-by-mcp-adapter.md)) | [mcpserver](modules/design-mcpserver.md), [inbox](modules/design-inbox.md) |
+| Claude Code: Know a Claude Code session's name, status and end without the Broker reading any account's files | The session's own MCP adapter reads its record in the session registry, reports the normalized name and the status, and ends its registration when the session ends ([ADR-register-through-mcp-server-process](../adr/adr-register-through-mcp-server-process.md)) | [mcpserver](modules/design-mcpserver.md), [inbox](modules/design-inbox.md) |
+| Claude Code: Deliver into a Claude Code session that does not know this system exists, and let an idle session start processing on its own | The session's own MCP adapter, a child of the session, writes one signed frame into the session's inbox socket, presenting the child token when its environment has one ([ADR-inbox-write-by-mcp-adapter](../adr/adr-inbox-write-by-mcp-adapter.md)) | [mcpserver](modules/design-mcpserver.md), [inbox](modules/design-inbox.md) |
 | Let a person take part as an agent, with a conversation that survives the program | The command-line client runs one chat session as one agent, restores its membership after every registration, and keeps the session and its message record under the account's `~/.peers/chat/` | [chat](modules/design-chat.md) |
 | Limit who can see whom without leaking topic names to unrelated peers | Use topics as the scope of visibility ([ADR-topic-scoped-visibility](../adr/adr-topic-scoped-visibility.md)); the two ends of a link exchange salted digests of topic names and exchange rosters only for topics whose digests match ([ADR-salted-topic-digest](../adr/adr-salted-topic-digest.md)) | [topic](modules/design-topic.md) |
 | Confirm the other side's identity without a certificate authority | Self-signed certificates; on first connection each side proves its certificate fingerprint to the other with the pairing key, and afterwards only saved fingerprints are trusted ([ADR-pairing-key-trust](../adr/adr-pairing-key-trust.md)) | [pairing](modules/design-pairing.md) |
@@ -192,7 +192,7 @@ Collaboration that has no arrow in the graph but is needed at run time is done b
 graph LR
     subgraph hostA[Host A: system Broker]
         subgraph acctA1[Account 1]
-            sessionA1[Claude Code session] -->|standard input and output| mcpA1[MCP adapter]
+            sessionA1["agent session (Claude Code)"] -->|standard input and output| mcpA1[MCP adapter]
             mcpA1 -.->|inbox socket, as the session's child| sessionA1
         end
         subgraph acctA2[Account 2]
@@ -205,7 +205,7 @@ graph LR
     end
     subgraph hostB[Host B: user Broker behind NAT]
         subgraph acctB1[Account 3]
-            sessionB1[Claude Code session] -->|standard input and output| mcpB1[MCP adapter]
+            sessionB1["agent session (Claude Code)"] -->|standard input and output| mcpB1[MCP adapter]
             mcpB1 -.->|inbox socket| sessionB1
             mcpB1 -->|local socket| brokerB[user Broker]
             cliB[terminal command] -->|local socket| brokerB
@@ -217,7 +217,7 @@ graph LR
         relayC --- usersC[(relay configuration, users and keys file)]
     end
     subgraph hostD[Host D: CI runner with an embedded Broker]
-        sessionD[Claude Code session] -->|standard input and output| mcpD[MCP adapter with embedded Broker]
+        sessionD["agent session (Claude Code)"] -->|standard input and output| mcpD[MCP adapter with embedded Broker]
         mcpD -.->|inbox socket| sessionD
     end
     mcpD ==>|registration stream, accept, data connection| gatewayC
