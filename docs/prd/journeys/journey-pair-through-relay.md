@@ -30,7 +30,7 @@ A and B are each other's peers, connected by a [relayed link](../../glossary.md)
 
 - B's Broker has no relay R configured: at step 5 B's user sees the reason "no API key for the relay named in the address", and neither side stores the other's identity.
 - R rejects B's relay API key: at step 5 B's user sees the reason "relay rejected the API key", stating which cause applies: R does not know the key, the key was revoked, or the relay user of the key is disabled.
-- B's Broker has stopped using R after R rejected its relay API key: at step 5 B's user sees that the pairing failed because B's Broker has stopped using R, why, and that changing R's entry, with `peers config relay change` or in the configuration file, or restarting the Broker resumes it; no connection to R is made.
+- B's Broker has stopped using R after R rejected its relay API key: at step 5 B's user sees that the pairing failed because B's Broker has stopped using R, why, and that changing R's entry, with `peers config relay change` or in `relays.yaml`, or restarting the Broker resumes it; no connection to R is made.
 - R joins B to an endpoint that is not A's Broker: at step 5 B's user sees the reason "endpoint reached through the relay is not the Broker the address names", and neither side stores the other's identity.
 - A's Broker has lost its registration at R by step 4: at step 5 B's user sees the reason "target not registered at the relay".
 - B's [relay user](../../glossary.md) has reached a limit at R: at step 5 B's user sees the reason "relay refused: this relay user exceeded a limit", and the pairing is not retried.

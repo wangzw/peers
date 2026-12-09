@@ -221,7 +221,7 @@ When the dialer's latest attempt to re-establish the link with a peer through a 
 
 For a relay with registration off through which the Broker has stopped dialing (`REQ-relay-034`), `list_brokers` in the `relays` item and `peers service status` in the Relays table MUST state in the relay's detail that dialing through that relay has stopped because the relay rejected the API key.
 
-- **Acceptance**: Relay R has registration off and rejects the Broker's relay API key, and the direct path from the Broker to a peer whose advertised address list has a relay address at R is blocked. After a dial through R is refused, the relay state of R in the `relays` item of `list_brokers` and in the Relays table of `peers service status` is registration off (`REQ-relay-034`), and the detail of R in both states that dialing through R has stopped and that R rejected the API key. Change R's entry in the configuration file to an API key R accepts, keeping registration off: the detail of R is empty.
+- **Acceptance**: Relay R has registration off and rejects the Broker's relay API key, and the direct path from the Broker to a peer whose advertised address list has a relay address at R is blocked. After a dial through R is refused, the relay state of R in the `relays` item of `list_brokers` and in the Relays table of `peers service status` is registration off (`REQ-relay-034`), and the detail of R in both states that dialing through R has stopped and that R rejected the API key. Change R's entry in relays.yaml to an API key R accepts, keeping registration off: the detail of R is empty.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_stopped_test.go` `TestRelayDialDetails`
 
@@ -291,9 +291,9 @@ For each connected peer, `peers broker list` MUST show whether the link is direc
 
 ### REQ-broker-discovery-034
 
-`peers service status` MUST show its Relays table in full to every account that can use the Broker, also to an account without read permission on the Broker's configuration file.
+`peers service status` MUST show its Relays table in full to every account that can use the Broker, also to an account without read permission on the Broker's configuration file or relays.yaml.
 
-- **Acceptance**: On a system Broker with relays R1 and R2 configured, an account without read permission on the Broker's configuration file runs `peers service status`: the Relays table lists R1 and R2 with the same relay state and detail as the output of `peers service status` run by an account with read permission. Neither output contains the relay API key of R1 or R2 (`REQ-broker-config-076`).
+- **Acceptance**: On a system Broker with relays R1 and R2 configured, an account without read permission on the Broker's configuration file or relays.yaml runs `peers service status`: the Relays table lists R1 and R2 with the same relay state and detail as the output of `peers service status` run by an account with read permission. Neither output contains the relay API key of R1 or R2 (`REQ-broker-config-076`).
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_status_test.go` `TestREQBrokerDiscovery034_SystemBrokerRelays`
 
