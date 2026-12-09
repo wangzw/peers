@@ -185,7 +185,6 @@ func TestReachabilitySends(t *testing.T) {
 			return false, "no dial attempt within the window after the send"
 		})
 
-		time.Sleep(3 * time.Second)
 		srWaitConnected(t, bNode, "hostA.peer", srRelinkBound)
 		later := srMark("prompt-redial-later-")
 		res, _ = srSendWithin(t, b1, "a1@hostA.peer", later)
@@ -295,6 +294,9 @@ func TestReachabilitySends(t *testing.T) {
 			mark := srMark("reconnecting-delivered-")
 			srCutAndWaitDown(t, c, aNode, bNode)
 			ch := srSendAsync(t, tc.from, tc.to, mark)
+			// REQ-agent-messaging-102 restores the path five seconds later, so
+			// the send is issued while the link is down and must survive that
+			// long before the restore.
 			time.Sleep(5 * time.Second)
 			c.Restore(t)
 			res := srAwait(t, ch, 20*time.Second, "the send across the restored link, "+tc.what)
