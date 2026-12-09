@@ -1,5 +1,5 @@
 name: Install or update problem
-description: The install script, `peers service install` or `peers update` failed or left a broken state
+description: The install script, `peers-broker install` or `peers update` failed or left a broken state
 labels: ["install"]
 body:
   - type: markdown
@@ -13,7 +13,8 @@ body:
       options:
         - One-command install (curl ... | sh)
         - Install from the release archive (sh ./install.sh)
-        - peers service install
+        - peers-broker install
+        - peers-relay install
         - peers update
         - peers uninstall
         - Other
