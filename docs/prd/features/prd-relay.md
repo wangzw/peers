@@ -854,8 +854,8 @@ A directory that `relay.data_dir` names MUST exist when the relay starts and MUS
 When the relay sets aside `usage.json` or `usage.json.bak` as `<name>.unreadable-<time>`, it MUST, after writing the `relay: usage file unreadable` line, keep only the three newest set-aside regular files of that name and remove the older ones. A directory or other non-regular entry with a matching name is neither counted nor removed.
 
 - **Acceptance**: With four older `usage.json.unreadable-*` files and four older `usage.json.bak.unreadable-*` files present and an unreadable `usage.json`, start the relay. The three newest `usage.json.unreadable-*` files and the three newest `usage.json.bak.unreadable-*` files remain, counted separately, and the Error line names the new set-aside; a non-regular entry with a matching name is left as it is.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/relayreg/usagesetaside_test.go` `TestREQRelay112_SetAsideUsageFilesPruned`
 
 ### REQ-relay-113
 
