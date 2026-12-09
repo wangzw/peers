@@ -526,9 +526,9 @@ func (r *run) reportUpToDate() {
 }
 
 func (r *run) restartCommand(kind string) string {
-	command := "peers service restart"
-	if !isBroker(kind) {
-		command += " --relay"
+	command := "peers-relay restart"
+	if isBroker(kind) {
+		command = "peers-broker restart"
 	}
 	if r.o.Level == service.LevelSystem {
 		return "sudo " + command
