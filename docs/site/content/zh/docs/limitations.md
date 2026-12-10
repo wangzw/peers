@@ -16,6 +16,7 @@ description: "peers 只发送纯文本消息，不为未运行的会话保留消
 - **在原生 Windows 上运行。** peers 运行在 macOS 与 Linux 上，支持 amd64 与 arm64。见[安全模型]({{< relref "security.md" >}})。
 - **与其他 A2A agent 对话。** Broker 之间的消息使用 A2A 的 Message 格式，但 peers 不处理 A2A 的任务、流式传输与回调，所以不能与外部 A2A agent 交换消息。
 - **覆盖每一个 Claude Code 会话。** 没有绑定 inbox socket 的会话、Claude Code 没有为其保留会话注册表记录的会话（包括从另一个会话的命令行启动的交互式会话），以及名字不可用的会话，都不能成为 Agent。见[Agent]({{< relref "concepts/agents.md" >}})与[安全模型]({{< relref "security.md" >}})。
+- **在已移除命令路径的提示里列出每个账户。** 系统级更新列出 NSS 配置枚举得到的账户，只看 `~/.config` 下的用户级单元位置，账户的家目录在自动挂载文件系统上时还会把它挂载起来；因此，来自不枚举账户的 NSS 源的账户、`XDG_CONFIG_HOME` 不是 `~/.config` 的账户，以及家目录无法访问的账户都不会被列出。较早发行版执行的更新（例如从 v0.10.0 更新）不会输出提示，之后请再运行一次 `sudo peers update`。见[更新 peers]({{< relref "guides/update.md" >}})。
 - **在每次 Claude Code 升级后照常工作。** peers 依赖 Claude Code 的两个接口，即 inbox socket 的消息格式与会话注册表，Claude Code 没有公开承诺保持它们兼容，所以升级可能改变登记或投递的方式。
 - **在用户退出 Codex 时结束 Codex Agent。** Codex 的 MCP 服务进程是 Codex 托管 app-server 守护进程的子进程，存活时间长于终端。Agent 一直留在列表里，直到 Codex 卸载这个空闲会话（Codex CLI 0.175.0 约一分钟），或者守护进程停止；`/new` 和切换 thread 会保留旧的进程和登记，直到守护进程卸载空闲的旧 thread。这段时间里投递的消息排在 thread 上，会话恢复时到达模型。要立刻结束 Agent，就停掉 Codex 的守护进程。见[在 Codex 里使用 `peers`]({{< relref "guides/codex.md" >}})。
 - **给 Codex Agent 一个状态。** Codex Agent 不上报状态，所以即使正在工作，也总被列为空闲。

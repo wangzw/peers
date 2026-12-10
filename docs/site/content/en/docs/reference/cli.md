@@ -399,7 +399,7 @@ The steps, in order:
 
 1. Refuses, before any download, a binary that is not a release build, a caller other than root whose binary is the one the system-level service definition starts, an installed definition of the level that starts another binary, a directory that does not accept a new file, a session that cannot restart a running user-level service on macOS, and a level whose update lock is held.
 2. Takes the level's update lock.
-3. Looks up the latest formal release. When it is not newer, the command prints `peers <current> is up to date` and exits with code 0; when a running service of the level reports an older version than the binary on disk, it adds `The <level>-level Broker service runs peers <old>; restart it with [sudo ]peers-broker restart.`
+3. Looks up the latest formal release. When it is not newer, the command prints `peers <current> is up to date` and exits with code 0; when a running service of the level reports an older version than the binary on disk, it adds `The <level>-level Broker service runs peers <old>; restart it with [sudo ]peers-broker restart.` Run as root, it then prints the notice lines about other accounts' user-level services that the paragraph after the steps describes.
 4. Asks the question, unless `--yes` is given.
 5. Saves a hard link to the binary beside it and the bytes and mode of every installed definition of the level.
 6. Downloads the archive and `checksums.txt`, verifies the archive, extracts the binary and runs its `--version`.
@@ -408,7 +408,15 @@ The steps, in order:
 9. On Linux, checks that the service manager loaded every rewritten definition.
 10. Restarts every service that was running at the start, without waiting between them.
 11. Waits up to 60 seconds from the return of the last restart until each restarted service reports the new version.
-12. Removes the backup link and prints the result.
+12. Removes the backup link and prints the result. Run as root, it then prints the notice lines about other accounts' user-level services that the paragraph after the steps describes.
+
+Run as root, after the success lines or after the up-to-date line, the command prints one line for each definition of another account's user-level Broker or relay service that starts the system installation's binary with a command path this release no longer accepts:
+
+```text
+The user-level <kind> service of account <account> starts <binary> with a command path the installed release no longer accepts; it fails at its next start until <account> runs <program> install.
+```
+
+`<kind>` is `Broker` or `relay`, `<binary>` is the path the definition names, with a tab, a line break, a line separator or a paragraph separator printed as a space and every other control or Unicode format character, and invalid UTF-8, escaped by code point, so the definition cannot write terminal control sequences into root's terminal, and `<program>` is `peers-broker` or `peers-relay`. There is no line when no definition qualifies. A definition or an account list the command cannot read adds a `peers update: …` note on standard error and changes neither the result nor the exit code. The check reads definitions only, changes no account's file or service, and stops after 10 seconds. An update performed by a release before this one, such as one from v0.10.0, prints no line, so run `sudo peers update` once more afterwards.
 
 If a step after the replacement fails, the command rolls back the binary, the definitions and the services it restarted, as described below.
 

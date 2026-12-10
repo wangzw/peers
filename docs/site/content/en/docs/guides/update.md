@@ -84,6 +84,14 @@ sudo peers update
 
 A caller other than root whose binary is the one the system-level service definition starts is refused with `the system-level installation is updated as root; run sudo peers update`, before the question and before anything is downloaded. A running system-level Broker service is restarted onto the new version, and a stopped one is left stopped. The update changes no user-level service, even one that starts the same binary.
 
+Run as root, the update also reads every other account's user-level Broker and relay service definitions, and changes none of them. It prints one line for each definition that starts the system installation's binary with a command path this release no longer accepts, after the success lines, or after the `up to date` line when the installation is already current:
+
+```text
+The user-level <kind> service of account <account> starts <binary> with a command path the installed release no longer accepts; it fails at its next start until <account> runs <program> install.
+```
+
+`<kind>` is `Broker` or `relay`, `<binary>` is the path the definition names, and `<program>` is `peers-broker` or `peers-relay`. There is no line when no definition qualifies. An account list or a definition the command cannot read does not fail the update: it adds a `peers update: …` note on standard error, and the result and the exit code stay as they would be without the check. The check writes nothing, changes no owner or mode, runs no service-manager command and stops after 10 seconds; accounts it does not reach are not checked.
+
 Downloads use the proxy environment variables of the process that runs `peers update`.
 
 ### Update the relay service
@@ -114,6 +122,8 @@ The relay service's line in the output is `Restarted the <level>-level relay ser
 v0.7.0 through v0.10.0 install one binary and service definitions that start it directly, with no `peers-broker` or `peers-relay` link. Updating such an installation needs no extra step: the update creates both links beside the binary and rewrites every service definition of the level to start its program through its link, so the Broker definition starts `<dir>/peers-broker run --allow-degraded` and the relay definition starts `<dir>/peers-relay run`. A service that was running is restarted onto the new release through its rewritten definition and keeps running; a stopped service stays stopped and runs the new release when it is next started. A relay whose configuration does not set `relay.address` has only its start command rewritten, so it holds without serving once restarted until `relay.address` is set, as [Update the relay service](#update-the-relay-service) describes. The update completes without a rollback and without action by the user.
 
 A user-level service whose definition starts the system installation's binary is not rewritten by a system-level update, which changes one level only: it keeps running the old version until it restarts, and then it fails, because the new binary no longer accepts the old command path. Reinstall it as that account with `peers-broker install` for the Broker service, or `peers-relay install` for the relay service, and it then runs the new version through the program-name link.
+
+An update performed by v0.10.0, or by any release before this one, prints no notice, because the procedure that runs is that release's. After it finishes, run `sudo peers update` once more: that run executes the installed release, finds the system installation up to date, and names each account whose user-level service it leaves on the removed command path, together with the `peers-broker install` or `peers-relay install` that account runs to reinstall it.
 
 Relay entries also move into `relays.yaml` in this release. A `relays` section left in the configuration file is ignored, and the Broker logs a warning that names `relays.yaml`; the update does not move the entries across. Move each one into `relays.yaml` by hand, or recreate it with `peers relay add`. Until an entry is in `relays.yaml`, the Broker uses no relay from the old section.
 
