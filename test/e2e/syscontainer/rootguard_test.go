@@ -90,6 +90,33 @@ func TestRootGuardTree(t *testing.T) {
 	}
 }
 
+// TestRootGuardTreeSkipsTmpDir checks that the external-test walk does not
+// collect a test planted under .tmp.
+func TestRootGuardTreeSkipsTmpDir(t *testing.T) {
+	root := t.TempDir()
+	plant := func(rel, name string) {
+		t.Helper()
+		file := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		src := "//rootreq:file REQ-broker-config-118\npackage e2e\n\nimport \"testing\"\n\nfunc " + name + "(t *testing.T) {}\n"
+		if err := os.WriteFile(file, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plant(".tmp/tmp.123/go-build456/plant_test.go", "TestPlantedUnderTmp")
+	plant("pkg/planted/plant_test.go", "TestPlantedOutsideTmp")
+
+	external := rootGuardExternalTests(t, root)
+	if _, ok := external["TestPlantedUnderTmp"]; ok {
+		t.Errorf("the external-test walk collected TestPlantedUnderTmp from .tmp")
+	}
+	if _, ok := external["TestPlantedOutsideTmp"]; !ok {
+		t.Errorf("the external-test walk did not collect TestPlantedOutsideTmp outside .tmp, so the fixture is not collectible")
+	}
+}
+
 // TestRootGuardRejects checks the guard's refusals with fixtures.
 func TestRootGuardRejects(t *testing.T) {
 	prd := map[string]bool{"REQ-broker-config-118": true}
@@ -1194,7 +1221,7 @@ func rootGuardExternalTests(t *testing.T, root string) map[string]map[string]boo
 // rootGuardSkipDir reports a directory the external-test walk leaves alone.
 func rootGuardSkipDir(rel string) bool {
 	switch rel {
-	case ".git", ".claude", ".workflow", ".site-build", "third_party", "vendor", "node_modules", "testdata":
+	case ".git", ".claude", ".workflow", ".site-build", ".tmp", "third_party", "vendor", "node_modules", "testdata":
 		return true
 	}
 	return false
