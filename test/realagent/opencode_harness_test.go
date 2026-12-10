@@ -81,19 +81,20 @@ func newOpencodeHarnessWith(t *testing.T, opts opencodeOptions) *opencodeHarness
 	}
 	// The project is its own small repository and the configuration sets
 	// snapshot:false, so opencode never snapshots an enclosing worktree.
-	if out, err := exec.Command("git", "-C", filepath.Join(root, "work"), "init", "-q").CombinedOutput(); err != nil {
-		t.Fatalf("initializing the project repository: %v\n%s", err, strings.TrimSpace(string(out)))
+	work := filepath.Join(root, "work")
+	gitEnv := scenarioGitEnv(filepath.Join(root, "home"))
+	if out, err := runScenarioGit(gitEnv, work, "init", "-q"); err != nil {
+		t.Fatalf("initializing the project repository: %v\n%s", err, out)
 	}
-	if out, err := exec.Command("git", "-C", filepath.Join(root, "work"),
+	if out, err := runScenarioGit(gitEnv, work,
 		"-c", "user.name=realagent", "-c", "user.email=realagent@localhost",
-		"commit", "-q", "--allow-empty", "-m", "scenario project").CombinedOutput(); err != nil {
-		t.Fatalf("committing the project repository: %v\n%s", err, strings.TrimSpace(string(out)))
+		"commit", "-q", "--allow-empty", "-m", "scenario project"); err != nil {
+		t.Fatalf("committing the project repository: %v\n%s", err, out)
 	}
 	// A remote origin gives the project a default topic, which a registered
 	// opencode session joins automatically.
-	if out, err := exec.Command("git", "-C", filepath.Join(root, "work"),
-		"remote", "add", "origin", "https://github.com/org/repo").CombinedOutput(); err != nil {
-		t.Fatalf("adding the project origin: %v\n%s", err, strings.TrimSpace(string(out)))
+	if out, err := runScenarioGit(gitEnv, work, "remote", "add", "origin", "https://github.com/org/repo"); err != nil {
+		t.Fatalf("adding the project origin: %v\n%s", err, out)
 	}
 
 	image := driver.BuildImage(t, "opencode.Dockerfile")
@@ -109,6 +110,31 @@ func newOpencodeHarnessWith(t *testing.T, opts opencodeOptions) *opencodeHarness
 	h.stubPort = startStubModel(t, c)
 	h.writeConfig()
 	return h
+}
+
+// scenarioGitEnv is the environment of the host git commands that set up the
+// scenario project. HOME points inside the scenario, every GIT_* variable is
+// dropped, XDG_CONFIG_HOME is unset and GIT_CONFIG_NOSYSTEM is set, so git
+// reads only the scenario's repository and no account or system configuration.
+// The account running the test cannot affect the setup with commit signing, a
+// configured hooks path or a repository it points elsewhere.
+func scenarioGitEnv(home string) []string {
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		if strings.HasPrefix(entry, "HOME=") || strings.HasPrefix(entry, "GIT_") || strings.HasPrefix(entry, "XDG_CONFIG_HOME=") {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return append(env, "HOME="+home, "GIT_CONFIG_NOSYSTEM=1")
+}
+
+// runScenarioGit runs one host git command against the scenario project.
+func runScenarioGit(env []string, work string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", work}, args...)...)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
 }
 
 // buildPeers cross-builds this module's peers binary into the mounted
@@ -443,29 +469,21 @@ func (h *opencodeHarness) sessions(t *testing.T) []opencodeSessionInfo {
 	return list.Data
 }
 
-// waitNewSession waits until the service reports a session whose id is not in
-// known, and returns it.
-func (h *opencodeHarness) waitNewSession(t *testing.T, known map[string]bool, timeout time.Duration) opencodeSessionInfo {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		for _, session := range h.sessions(t) {
-			if !known[session.ID] {
-				return session
-			}
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the opencode service reported no new session within %s", timeout)
-		}
-		time.Sleep(300 * time.Millisecond)
-	}
-}
-
 // waitSingleSession waits until the service reports exactly one session and
 // returns its id.
 func (h *opencodeHarness) waitSingleSession(t *testing.T, timeout time.Duration) string {
 	t.Helper()
-	return h.waitNewSession(t, nil, timeout).ID
+	deadline := time.Now().Add(timeout)
+	for {
+		sessions := h.sessions(t)
+		if len(sessions) == 1 {
+			return sessions[0].ID
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the opencode service reported %d sessions within %s, want exactly one", len(sessions), timeout)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
 }
 
 // startBrokerWithRelays writes the account home's relay entries and starts the

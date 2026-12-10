@@ -46,6 +46,8 @@ func TestOpencodeSmoke(t *testing.T) {
 	// tool result the next model request carries.
 	h.SetControl(controlJSON(execRule("CALL_PEER", `return await tools.peer.get_config({key: "broker.alias"})`)))
 	h.Send("one", "CALL_PEER now")
-	h.WaitToolMessageContains("broker.alias", 90*time.Second)
+	// Match the returned entry's JSON, not the key name in the program text,
+	// which a tool result may echo.
+	h.WaitToolMessageContains(`"key":"broker.alias"`, 90*time.Second)
 	h.WaitScreen("one", "STUB-REPLY-AFTER-TOOL", 90*time.Second)
 }

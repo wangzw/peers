@@ -5,6 +5,7 @@ package realagent
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -145,21 +146,20 @@ func chatNewestUserText(body map[string]any) string {
 	return ""
 }
 
-// chatToolResults returns the content of every tool-result message in a chat
-// request.
-func chatToolResults(body map[string]any) []string {
+// chatHasAssistant reports whether a chat request carries an assistant
+// message.
+func chatHasAssistant(body map[string]any) bool {
 	messages, _ := body["messages"].([]any)
-	var out []string
 	for _, raw := range messages {
 		message, ok := raw.(map[string]any)
-		if !ok || message["role"] != "tool" {
+		if !ok {
 			continue
 		}
-		if text := contentText(message["content"]); text != "" {
-			out = append(out, text)
+		if role, _ := message["role"].(string); role == "assistant" {
+			return true
 		}
 	}
-	return out
+	return false
 }
 
 // chatNewestRole returns the role of a chat request's last message.
@@ -202,6 +202,25 @@ func (h *opencodeHarness) waitChat(what string, timeout time.Duration, pred func
 		}
 		if time.Now().After(deadline) {
 			h.t.Fatalf("%s within %s; stub log tail:\n%s", what, timeout, h.stubTail())
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// waitChatAfter waits for a chat request logged after index that pred accepts,
+// and returns it.
+func (h *opencodeHarness) waitChatAfter(index int, what string, timeout time.Duration, pred func(map[string]any) bool) map[string]any {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		requests := h.chatRequests()
+		for i := index + 1; i < len(requests); i++ {
+			if pred(requests[i]) {
+				return requests[i]
+			}
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("%s (after index %d) did not arrive within %s; stub log tail:\n%s", what, index, timeout, h.stubTail())
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
@@ -253,21 +272,62 @@ func jsonObjectWith(text, marker string) json.RawMessage {
 	return nil
 }
 
-// decodeListAgents decodes a list_agents result from the tool-result messages
-// of a chat request.
-func decodeListAgents(t *testing.T, body map[string]any) mcpserver.ListAgentsOut {
-	t.Helper()
-	texts := chatToolResults(body)
-	for _, text := range texts {
-		if raw := jsonObjectWith(text, `"self_unique_address"`); raw != nil {
-			var out mcpserver.ListAgentsOut
-			if err := json.Unmarshal(raw, &out); err == nil && out.SelfUniqueAddress != "" {
-				return out
-			}
+// chatNewestToolText returns the content of a chat request's newest tool-result
+// message. opencode resends the whole conversation, so an earlier result must
+// not stand in for the latest one.
+func chatNewestToolText(body map[string]any) string {
+	messages, _ := body["messages"].([]any)
+	for i := len(messages) - 1; i >= 0; i-- {
+		message, ok := messages[i].(map[string]any)
+		if !ok || message["role"] != "tool" {
+			continue
+		}
+		if text := contentText(message["content"]); text != "" {
+			return text
 		}
 	}
-	t.Fatalf("no tool result carried a list_agents answer; tool results: %.2000q", texts)
+	return ""
+}
+
+// decodeListAgents decodes the list_agents answer in a chat request's newest
+// tool-result message. opencode resends every earlier message, so only the
+// newest result answers the session's current call.
+func decodeListAgents(t *testing.T, body map[string]any) mcpserver.ListAgentsOut {
+	t.Helper()
+	text := chatNewestToolText(body)
+	if raw := jsonObjectWith(text, `"self_unique_address"`); raw != nil {
+		var out mcpserver.ListAgentsOut
+		if err := json.Unmarshal(raw, &out); err == nil && out.SelfUniqueAddress != "" {
+			return out
+		}
+	}
+	t.Fatalf("the newest tool result carried no list_agents answer: %.2000q", text)
 	return mcpserver.ListAgentsOut{}
+}
+
+// TestOpencodeDecodeListAgentsNewestResult covers a conversation opencode
+// resends: a model request carries an earlier list_agents result and a later
+// one, and the later result answers the session's current call.
+func TestOpencodeDecodeListAgentsNewestResult(t *testing.T) {
+	body := map[string]any{"messages": []any{
+		map[string]any{"role": "user", "content": "LIST-ONE"},
+		map[string]any{"role": "tool", "content": `{"self_unique_address":"work@hostA#aaaaaaaaaaaa"}`},
+		map[string]any{"role": "tool", "content": `{"self_unique_address":"work@hostA#bbbbbbbbbbbb"}`},
+	}}
+	out := decodeListAgents(t, body)
+	if out.SelfUniqueAddress != "work@hostA#bbbbbbbbbbbb" {
+		t.Fatalf("decodeListAgents returned %q, want the newest result", out.SelfUniqueAddress)
+	}
+
+	// The register retry reads the newest tool result only, so the earlier
+	// attempt's "Unknown tool" does not keep the retry failing.
+	retried := map[string]any{"messages": []any{
+		map[string]any{"role": "tool", "content": "Unknown tool: peer"},
+		map[string]any{"role": "tool", "content": `{"self_unique_address":"work@hostA#bbbbbbbbbbbb"}`},
+	}}
+	if newest := chatNewestToolText(retried); strings.Contains(newest, "Unknown tool") {
+		t.Fatalf("the newest tool result reads %q, want the later answer", newest)
+	}
 }
 
 // register sends a marker prompt whose scripted Code Mode call lists the
@@ -282,10 +342,12 @@ func (h *opencodeHarness) register(session, marker string) mcpserver.ListAgentsO
 		body := h.sendUntilChat(session, marker, opencodeTimeout, func(body map[string]any) bool {
 			return requestContains(body, marker) && chatNewestRole(body) == "tool"
 		})
-		texts := chatToolResults(body)
-		if strings.Contains(strings.Join(texts, "\n"), "Unknown tool") {
+		// Only the newest tool result answers this call: the conversation
+		// opencode resends still carries the previous attempt's "Unknown tool".
+		newest := chatNewestToolText(body)
+		if strings.Contains(newest, "Unknown tool") {
 			if time.Now().After(deadline) {
-				h.t.Fatalf("the peers MCP server never answered the list_agents call; tool results: %.2000q", texts)
+				h.t.Fatalf("the peers MCP server never answered the list_agents call; newest tool result: %.2000q", newest)
 			}
 			time.Sleep(2 * time.Second)
 			continue
@@ -382,6 +444,26 @@ func brokerAlias(t *testing.T, s *sender) string {
 	return ""
 }
 
+// senderFieldPattern matches a sender field of the form name@alias#fingerprint,
+// the form REQ-agent-messaging-022 defines and a delivered message's from-name
+// carries.
+func senderFieldPattern(name, alias string) *regexp.Regexp {
+	return regexp.MustCompile(`^` + regexp.QuoteMeta(name) + `@` + regexp.QuoteMeta(alias) + `#[0-9a-f]{12}$`)
+}
+
+// TestOpencodeSenderFieldPattern covers the assertion the envelope and label
+// scenarios share: a value with only the name and alias does not satisfy the
+// required sender field, and one with the fingerprint does.
+func TestOpencodeSenderFieldPattern(t *testing.T) {
+	want := senderFieldPattern("api-worker", "hostA")
+	if want.MatchString("api-worker@hostA") {
+		t.Fatal("the pattern accepted a sender field without its fingerprint")
+	}
+	if !want.MatchString("api-worker@hostA#1a2b3c4d5e6f") {
+		t.Fatal("the pattern rejected a sender field with its fingerprint")
+	}
+}
+
 // startResumedTUI starts opencode on an existing session. The prompt line of a
 // new session is replaced by that session's history, so this waits for the
 // model in the footer instead.
@@ -469,17 +551,31 @@ func TestOpencodeTwoSessionsOneDirectory(t *testing.T) {
 	if text, isError, _ := s.send(second.SelfUniqueAddress, "MSG-TWO to "+second.SelfUniqueAddress); isError {
 		t.Fatalf("the send to the second session failed: %s", text)
 	}
-	oneBody := h.waitChat("the first session's delivery", opencodeTimeout, func(body map[string]any) bool {
+	h.waitChat("the first session's delivery", opencodeTimeout, func(body map[string]any) bool {
 		return requestContains(body, "MSG-ONE to "+first.SelfUniqueAddress)
 	})
-	if !requestContains(oneBody, "LIST-ONE") || requestContains(oneBody, "LIST-TWO") {
-		t.Fatalf("the first session's message reached the wrong conversation")
-	}
-	twoBody := h.waitChat("the second session's delivery", opencodeTimeout, func(body map[string]any) bool {
+	h.waitChat("the second session's delivery", opencodeTimeout, func(body map[string]any) bool {
 		return requestContains(body, "MSG-TWO to "+second.SelfUniqueAddress)
 	})
-	if !requestContains(twoBody, "LIST-TWO") || requestContains(twoBody, "LIST-ONE") {
-		t.Fatalf("the second session's message reached the wrong conversation")
+	// Every request that carries a message carries only its own conversation's
+	// registration marker, not just the first one.
+	seenOne, seenTwo := false, false
+	for i, body := range h.chatRequests() {
+		switch {
+		case requestContains(body, "MSG-ONE to "+first.SelfUniqueAddress):
+			seenOne = true
+			if !requestContains(body, "LIST-ONE") || requestContains(body, "LIST-TWO") {
+				t.Fatalf("request %d carries the first session's message without its own conversation", i)
+			}
+		case requestContains(body, "MSG-TWO to "+second.SelfUniqueAddress):
+			seenTwo = true
+			if !requestContains(body, "LIST-TWO") || requestContains(body, "LIST-ONE") {
+				t.Fatalf("request %d carries the second session's message without its own conversation", i)
+			}
+		}
+	}
+	if !seenOne || !seenTwo {
+		t.Fatalf("the chat log carries the first message %t and the second %t", seenOne, seenTwo)
 	}
 }
 
@@ -500,9 +596,9 @@ func TestOpencodeStandaloneNotRegistered(t *testing.T) {
 	body := h.sendUntilChat("sa", "STANDALONE-LIST", opencodeTimeout, func(body map[string]any) bool {
 		return chatNewestRole(body) == "tool"
 	})
-	joined := strings.Join(chatToolResults(body), "\n")
-	if !strings.Contains(joined, "--standalone") {
-		t.Fatalf("the standalone session's tool call answered %.500q, want an error naming --standalone", joined)
+	answer := chatNewestToolText(body)
+	if !strings.Contains(answer, "--standalone") {
+		t.Fatalf("the standalone session's tool call answered %.500q, want an error naming --standalone", answer)
 	}
 
 	s := h.startOpencodeSender("api-worker")
@@ -574,11 +670,26 @@ func TestOpencodeRunningTurnDelivery(t *testing.T) {
 	agent := waitAgentCount(t, s, opencodeDefaultTopic, opencodeAgentName, 1, 60*time.Second)[0]
 
 	t.Run("the held model request", func(t *testing.T) {
-		held := h.sendUntilChat("one", "HOLD-TURN please", opencodeTimeout, func(body map[string]any) bool {
+		hs := h.withT(t)
+		ss := *s
+		ss.t = t
+		const heldPrompt = "HOLD-TURN please"
+		held := hs.sendUntilChat("one", heldPrompt, opencodeTimeout, func(body map[string]any) bool {
 			return requestContains(body, "HOLD-TURN")
 		})
+		// The held request is the one whose newest user message is the typed
+		// prompt; a generated title's request carries a different prompt.
+		heldIndex := -1
+		for i, body := range hs.chatRequests() {
+			if chatNewestUserText(body) == heldPrompt {
+				heldIndex = i
+			}
+		}
+		if heldIndex < 0 {
+			t.Fatal("the held request is not in the chat log")
+		}
 		start := time.Now()
-		if text, isError, elapsed := s.send(agent.UniqueAddress, "HELD-MESSAGE"); isError {
+		if text, isError, elapsed := ss.send(agent.UniqueAddress, "HELD-MESSAGE"); isError {
 			t.Fatalf("the send during the held turn failed: %s", text)
 		} else if elapsed > 6*time.Second {
 			t.Fatalf("the send returned after %s, past the 8-second held request", elapsed)
@@ -587,9 +698,17 @@ func TestOpencodeRunningTurnDelivery(t *testing.T) {
 		if requestContains(held, "HELD-MESSAGE") {
 			t.Fatal("the held request already carried the message")
 		}
-		h.waitChat("the message in a later request", opencodeTimeout, func(body map[string]any) bool {
-			return requestContains(body, "HELD-MESSAGE")
+		// The session's next own request carries the held turn in its history;
+		// a title-generation request the service issues meanwhile does not. A
+		// title request holds a system prompt and the conversation's first
+		// message, so requiring an assistant message picks the session's own
+		// request whatever text a title request happens to carry.
+		next := hs.waitChatAfter(heldIndex, "the request after the held one", opencodeTimeout, func(body map[string]any) bool {
+			return requestContains(body, "HOLD-TURN") && chatHasAssistant(body)
 		})
+		if !requestContains(next, "HELD-MESSAGE") {
+			t.Fatalf("the request after the held one did not carry the message; body: %.600q", next)
+		}
 	})
 
 	t.Run("the 8-second tool call", func(t *testing.T) {
@@ -640,11 +759,22 @@ func TestOpencodeLabelWithoutBody(t *testing.T) {
 		return strings.Contains(chatNewestUserText(body), "BODY-MARKER")
 	})
 	fromName := envelopeFromName(t, chatNewestUserText(delivered))
+	alias := brokerAlias(t, s)
+	if want := senderFieldPattern("api-worker", alias); !want.MatchString(fromName) {
+		t.Fatalf("the from-name is %q, want api-worker@%s#<fingerprint>", fromName, alias)
+	}
 	h.WaitScreen("one", "◈ peers: message from "+fromName, opencodeTimeout)
+	var labelLine string
 	for _, line := range strings.Split(h.Screen("one"), "\n") {
+		if strings.Contains(line, "◈ peers: message from") {
+			labelLine = line
+		}
 		if strings.Contains(line, "BODY-MARKER") {
 			t.Fatalf("the terminal shows the message body: %q", line)
 		}
+	}
+	if !strings.Contains(labelLine, fromName) {
+		t.Fatalf("the label line %q does not carry the sender field %q", labelLine, fromName)
 	}
 }
 
@@ -678,6 +808,10 @@ func TestOpencodeEnvelopeAndReply(t *testing.T) {
 		t.Fatalf("the model received %.200q, want the envelope with from-name api-worker@", envelopeText)
 	}
 	fromName := envelopeFromName(t, envelopeText)
+	alias := brokerAlias(t, s)
+	if want := senderFieldPattern("api-worker", alias); !want.MatchString(fromName) {
+		t.Fatalf("the from-name is %q, want api-worker@%s#<fingerprint>", fromName, alias)
+	}
 	if !strings.Contains(envelopeText, `<\Cross-Session-Message>inside<\/CROSS-SESSION-MESSAGE>`) {
 		t.Fatalf("the body's envelope tags are not escaped: %.300q", envelopeText)
 	}
@@ -817,8 +951,8 @@ func TestOpencodeEmbeddedBroker(t *testing.T) {
 	connectedBody := h.sendUntilChat("one", "CONNECT-ONE", opencodeTimeout, func(body map[string]any) bool {
 		return chatNewestRole(body) == "tool"
 	})
-	if joined := strings.Join(chatToolResults(connectedBody), "\n"); !strings.Contains(joined, `"link_path":"relayed"`) {
-		t.Fatalf("the pairing's tool result %.600q does not report a relayed link", joined)
+	if answer := chatNewestToolText(connectedBody); !strings.Contains(answer, `"link_path":"relayed"`) {
+		t.Fatalf("the pairing's tool result %.600q does not report a relayed link", answer)
 	}
 
 	agent := waitAgentCount(t, s, testTopic, opencodeAgentName, 1, 60*time.Second)[0]
