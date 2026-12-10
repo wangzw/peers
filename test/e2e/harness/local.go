@@ -20,6 +20,7 @@ import (
 
 	"github.com/wangzw/peers/internal/procsig"
 	"github.com/wangzw/peers/internal/progname"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/internal/testkit/systemtmp"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -63,13 +64,11 @@ func NewLocalHost(t *testing.T, opts LocalOptions) *Node {
 		release = releaseOfBinary(bin)
 	}
 
-	// A short path keeps the Broker's Unix socket under the length limit; the name
+	// The root sits under the run's TMPDIR, and only a path whose Broker socket
+	// would exceed the length limit falls back to a short directory. The name
 	// carries the owner marker, so a cleanup can leave a live suite's root alone
 	// and remove one whose owner is gone.
-	root, err := os.MkdirTemp("/tmp", "ape2e-"+currentOwner().String()+"-")
-	if err != nil {
-		t.Fatalf("harness: creating runtime root: %v", err)
-	}
+	root := socktest.DirRel(t, "ape2e-"+currentOwner().String()+"-", filepath.Join(runtimeDirName(os.Geteuid()), "broker.sock"))
 	acct := systemtmp.Dir(t)
 	home := systemtmp.Dir(t)
 
@@ -97,8 +96,8 @@ func localEnvExtra(root, acct string) map[string]string {
 	extra := map[string]string{
 		"PEERS_TEST_RUNTIME_ROOT": root,
 		"PEERS_TEST_HOME":         acct,
-		// The trust directory is a fixed host path another local account can
-		// write, so a host-local node does not read it.
+		// A host-local node has no control-directory mount, so it has no trust
+		// directory and reads only the system bundle.
 		"SSL_CERT_DIR": "",
 	}
 	if coverDir := CoverageDir(); coverDir != "" {

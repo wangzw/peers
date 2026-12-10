@@ -1226,11 +1226,14 @@ func (a *Agent) checkPath(path string) {
 			return
 		}
 	}
-	a.tb.Fatalf("node: path %s is outside the account home and /tmp", path)
+	a.tb.Fatalf("node: path %s is outside the account home, /tmp and /ctl", path)
 }
 
 func (a *Agent) pathRoots() []string {
-	roots := []string{"/tmp"}
+	// /ctl is the control directory mounted into a container node; the trust
+	// directory sits at /ctl/trust so its files land in the run's control
+	// directory.
+	roots := []string{"/tmp", "/ctl"}
 	if a.env.Home != "" {
 		roots = append(roots, a.env.Home)
 	}
@@ -1495,14 +1498,14 @@ func (a *Agent) trustDir() string {
 }
 
 // agentTrustDir is the directory EnsureTrustDir prepares. A test redirects it
-// so it does not touch the fixed host path.
+// so it does not need the control directory mount.
 var agentTrustDir = TrustDir
 
 // EnsureTrustDir creates node.TrustDir with mode 0755 and refuses a directory
 // it may not use: it must be a real directory owned by the agent's uid that
-// group and others cannot write. WriteFile would otherwise create it 0700, so
-// a process of another uid could not read it, and MkdirAll would accept one
-// another account made and can add authorities to.
+// group and others cannot write. The directory is shared by every process the
+// node starts, and WriteFile would otherwise create it 0700; MkdirAll would
+// accept a directory this account did not create on an earlier run.
 func (a *Agent) EnsureTrustDir() error {
 	return Guard(func() { a.ensureTrustDir() })
 }

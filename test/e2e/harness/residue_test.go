@@ -1,6 +1,9 @@
 package harness
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 )
@@ -17,6 +20,72 @@ func TestOwnerMarkerIsANameMarker(t *testing.T) {
 	}
 	if ownerGone(marker) {
 		t.Fatalf("ownerGone(%q) = true; the owner is this live process", marker)
+	}
+}
+
+// TestRuntimeRootOfMatchesAnyParent checks that a process is recognized by the
+// owner marker in its runtime root's base name, whatever the parent is.
+func TestRuntimeRootOfMatchesAnyParent(t *testing.T) {
+	root := filepath.Join("/some/earlier/run", "ape2e-"+currentOwner().String()+"-abc")
+	got, ok := runtimeRootOf(map[string]string{"PEERS_TEST_RUNTIME_ROOT": root})
+	if !ok || got != root {
+		t.Fatalf("runtimeRootOf = %q, %v, want %q, true", got, ok, root)
+	}
+	if _, ok := runtimeRootOf(map[string]string{"PEERS_TEST_RUNTIME_ROOT": "/some/earlier/run/plain"}); ok {
+		t.Fatal("runtimeRootOf accepted a root without the owner marker")
+	}
+	if _, ok := runtimeRootOf(map[string]string{}); ok {
+		t.Fatal("runtimeRootOf accepted a process without a runtime root")
+	}
+}
+
+// TestRuntimeRootsUnderFindsRootsInEveryParent checks that discovery finds the
+// ape2e-* directories under every parent, once, and skips the rest.
+func TestRuntimeRootsUnderFindsRootsInEveryParent(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	roots := []string{
+		filepath.Join(first, "ape2e-1-1-pidns0-one"),
+		filepath.Join(second, "ape2e-2-2-pidns0-two"),
+	}
+	for _, dir := range roots {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatalf("creating %s: %v", dir, err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(first, "not-a-root"), 0o700); err != nil {
+		t.Fatalf("creating a directory the scan must skip: %v", err)
+	}
+
+	got, err := runtimeRootsUnder([]string{first, second, first})
+	if err != nil {
+		t.Fatalf("runtimeRootsUnder: %v", err)
+	}
+	slices.Sort(got)
+	slices.Sort(roots)
+	if !slices.Equal(got, roots) {
+		t.Fatalf("runtimeRootsUnder = %v, want %v", got, roots)
+	}
+}
+
+// TestRemoveRuntimeRootPathsUsesTheOwnerMarker checks that a directory whose
+// owner is gone is removed under any parent and a live owner's directory stays.
+func TestRemoveRuntimeRootPathsUsesTheOwnerMarker(t *testing.T) {
+	parent := t.TempDir()
+	dead := filepath.Join(parent, "ape2e-"+(owner{pid: 999999999, start: 1, ns: currentOwner().ns}).String()+"-dead")
+	live := filepath.Join(parent, "ape2e-"+currentOwner().String()+"-live")
+	for _, dir := range []string{dead, live} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatalf("creating %s: %v", dir, err)
+		}
+	}
+
+	removeRuntimeRootPaths([]string{dead, live}, func(format string, args ...any) { t.Logf(format, args...) })
+
+	if _, err := os.Stat(dead); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stat %s after cleanup: err = %v, want the directory removed", dead, err)
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Fatalf("stat %s after cleanup: %v, want the live owner's directory kept", live, err)
 	}
 }
 

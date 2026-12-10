@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/spf13/cobra"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"net"
 	"os"
 	"os/exec"
@@ -112,10 +113,6 @@ const waitDelay = 3 * time.Second
 // decides how long a wait that never completes takes to fail.
 const processTimeout = 30 * time.Second
 
-// maxRuntimeRootBytes leaves room for <euid>/broker.sock under the runtime root
-// inside the Unix socket path limit.
-const maxRuntimeRootBytes = 60
-
 // maxSocketPathBytes is the shorter sun_path of the supported platforms (macOS
 // 104 bytes including the NUL), so a path may use at most 103 bytes.
 const maxSocketPathBytes = 103
@@ -163,10 +160,7 @@ type sandbox struct {
 func newSandbox(t *testing.T) *sandbox {
 	t.Helper()
 
-	root, err := sandboxRoot()
-	if err != nil {
-		t.Fatalf("create runtime root: %v", err)
-	}
+	root := sandboxRoot(t)
 	// Chmod after MkdirTemp so a umask cannot narrow 0700.
 	if err := os.Chmod(root, 0o700); err != nil {
 		_ = os.RemoveAll(root)
@@ -178,27 +172,23 @@ func newSandbox(t *testing.T) *sandbox {
 	return sb
 }
 
-// sandboxRoot returns a runtime root short enough for the Unix socket paths
-// under it, falling back to /tmp when TMPDIR is too long.
-func sandboxRoot() (string, error) {
-	root, err := os.MkdirTemp("", "ap-")
-	if err != nil {
-		return "", err
-	}
-	if len(root) <= maxRuntimeRootBytes {
-		return root, nil
-	}
-	_ = os.RemoveAll(root)
+// sandboxRoot returns a runtime root whose broker socket fits the Unix socket
+// path limit, created under TMPDIR and falling back to a short directory only
+// when TMPDIR's path is too long. The product places the socket at
+// <root>/<account>/broker.sock.
+func sandboxRoot(t *testing.T) string {
+	t.Helper()
+	return socktest.DirRel(t, "ap-", filepath.Join(runtimeAccountName(), "broker.sock"))
+}
 
-	root, err = os.MkdirTemp("/tmp", "ap-")
-	if err != nil {
-		return "", err
+// runtimeAccountName returns the account component of the sandbox runtime
+// directory the way the product names it: "root" for uid 0, else the decimal
+// uid.
+func runtimeAccountName() string {
+	if euid := os.Geteuid(); euid == 0 {
+		return "root"
 	}
-	if len(root) > maxRuntimeRootBytes {
-		_ = os.RemoveAll(root)
-		return "", fmt.Errorf("temporary runtime root %q is longer than %d bytes", root, maxRuntimeRootBytes)
-	}
-	return root, nil
+	return strconv.Itoa(os.Geteuid())
 }
 
 // env is the child environment, built from nothing so the runner's session
@@ -219,10 +209,7 @@ func (s *sandbox) env() []string {
 }
 
 func (s *sandbox) runtimeDir() string {
-	if euid := os.Geteuid(); euid == 0 {
-		return filepath.Join(s.root, "root")
-	}
-	return filepath.Join(s.root, strconv.Itoa(os.Geteuid()))
+	return filepath.Join(s.root, runtimeAccountName())
 }
 
 func (s *sandbox) configPath() string {
@@ -330,8 +317,8 @@ func TestSandboxEnvFromEmpty(t *testing.T) {
 	if !filepath.IsAbs(root) {
 		t.Fatalf("runtime root %q is not absolute", root)
 	}
-	if len(root) > 60 {
-		t.Fatalf("runtime root %q is %d bytes, want at most 60", root, len(root))
+	if socket := filepath.Join(root, runtimeAccountName(), "broker.sock"); len(socket) > maxSocketPathBytes {
+		t.Fatalf("runtime root %q leaves a %d-byte broker socket path, over %d", root, len(socket), maxSocketPathBytes)
 	}
 	if root != sb.root {
 		t.Fatalf("runtime root %q is not the sandbox root %q", root, sb.root)
@@ -340,13 +327,67 @@ func TestSandboxEnvFromEmpty(t *testing.T) {
 		t.Fatalf("HOME %q and PEERS_TEST_HOME %q differ", got["HOME"], got["PEERS_TEST_HOME"])
 	}
 
-	wantRuntime := filepath.Join(sb.root, strconv.Itoa(os.Geteuid()))
-	if os.Geteuid() == 0 {
-		wantRuntime = filepath.Join(sb.root, "root")
-	}
+	wantRuntime := filepath.Join(sb.root, runtimeAccountName())
 	if dir := sb.runtimeDir(); dir != wantRuntime {
 		t.Fatalf("runtimeDir() = %q, want %q", dir, wantRuntime)
 	}
+}
+
+// TestSandboxRootKeepsTheBrokerSocketWithinTheLimit checks that the sandbox
+// root uses a TMPDIR whose runtime root is longer than 60 bytes while the
+// broker socket still fits, and falls back outside TMPDIR only when it does
+// not fit.
+func TestSandboxRootKeepsTheBrokerSocketWithinTheLimit(t *testing.T) {
+	base := socktest.Dir(t)
+	if len(base)+1 >= 90 {
+		t.Skipf("the short temporary base %q is too long for this test", base)
+	}
+	account := runtimeAccountName()
+
+	t.Run("root over the old bound that fits", func(t *testing.T) {
+		size := 57
+		if len(base)+1 >= size {
+			size = len(base) + 2
+		}
+		dir := childDirOfLength(t, base, size)
+		t.Setenv("TMPDIR", dir)
+		root := sandboxRoot(t)
+		if !strings.HasPrefix(root, dir+string(filepath.Separator)) {
+			t.Fatalf("sandboxRoot() = %q, want a root under the fitting TMPDIR %q", root, dir)
+		}
+		if len(root) <= 60 {
+			t.Fatalf("sandboxRoot() = %q is %d bytes, want a root over the old 60-byte bound", root, len(root))
+		}
+		if socket := filepath.Join(root, account, "broker.sock"); len(socket) > maxSocketPathBytes {
+			t.Fatalf("broker socket %q is %d bytes, over %d", socket, len(socket), maxSocketPathBytes)
+		}
+	})
+
+	t.Run("fallback when the socket would not fit", func(t *testing.T) {
+		dir := childDirOfLength(t, base, 90)
+		t.Setenv("TMPDIR", dir)
+		root := sandboxRoot(t)
+		if strings.HasPrefix(root, dir+string(filepath.Separator)) {
+			t.Fatalf("sandboxRoot() = %q, want a fallback outside the long TMPDIR %q", root, dir)
+		}
+		if socket := filepath.Join(root, account, "broker.sock"); len(socket) > maxSocketPathBytes {
+			t.Fatalf("broker socket %q is %d bytes, over %d", socket, len(socket), maxSocketPathBytes)
+		}
+	})
+}
+
+// childDirOfLength creates and returns a directory of exactly size bytes under
+// base.
+func childDirOfLength(t *testing.T, base string, size int) string {
+	t.Helper()
+	if len(base)+1 >= size {
+		t.Fatalf("the base %q leaves no room for a %d-byte directory", base, size)
+	}
+	dir := filepath.Join(base, strings.Repeat("x", size-len(base)-1))
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("creating the %d-byte directory: %v", size, err)
+	}
+	return dir
 }
 
 // TestSandboxEnvCarriesGitCeiling checks that the ceiling the gate exported
@@ -414,9 +455,6 @@ func TestSandboxShortRootUnderLongTMPDIR(t *testing.T) {
 
 	sb := newSandbox(t)
 
-	if len(sb.root) > maxRuntimeRootBytes {
-		t.Fatalf("runtime root %q is %d bytes, want at most %d", sb.root, len(sb.root), maxRuntimeRootBytes)
-	}
 	if strings.HasPrefix(sb.root, long) {
 		t.Fatalf("runtime root %q still sits under the long TMPDIR %q", sb.root, long)
 	}

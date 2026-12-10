@@ -13,19 +13,42 @@ import (
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
-// runtimeRootPrefix is the directory prefix NewLocalHost gives every runtime root; a process whose environment carries a root under it belongs to a test run.
-const runtimeRootPrefix = "/tmp/ape2e"
+// runtimeRootParents returns the parents NewLocalHost creates runtime roots
+// under: the run's temporary directory and the short /tmp fallback.
+func runtimeRootParents() []string {
+	tmp := os.TempDir()
+	if tmp == "/tmp" {
+		return []string{tmp}
+	}
+	return []string{tmp, "/tmp"}
+}
+
+// runtimeRootOf returns the runtime root a process's environment names when the
+// root's base carries the owner marker. The parent does not matter: a killed
+// run's Brokers keep roots under an earlier run's temporary directory.
+func runtimeRootOf(env map[string]string) (string, bool) {
+	root := env["PEERS_TEST_RUNTIME_ROOT"]
+	if root == "" {
+		return "", false
+	}
+	if _, ok := parseOwner(filepath.Base(root)); !ok {
+		return "", false
+	}
+	return root, true
+}
 
 // supervisorChildEnv marks the copy of the test binary that runs the tests; the parent waits for it and cleans up, because a go test timeout panics without unwinding.
 const supervisorChildEnv = "APE2E_TEST_SUPERVISOR_CHILD"
 
 // CleanResidue removes what runs whose owner is gone leave behind: processes
-// whose runtime root is under /tmp/ape2e, the compose containers, networks and
-// volumes named ape2e-*, the test images named peers-e2e, the subnet and port
-// reservations whose owner is gone, and the runtime roots themselves. Resources
-// of a live owner, and resources whose owner lies in another PID namespace, are
-// left alone. It tolerates an empty system and reports failures through logf
-// instead of stopping.
+// whose runtime root carries an ape2e owner marker under any parent, the
+// compose containers, networks and volumes named ape2e-*, the test images named
+// peers-e2e, the subnet and port reservations whose owner is gone, and the
+// runtime roots directly under the current run's temporary directory or /tmp.
+// A root under an earlier run's directory stays with that directory under the
+// gate's .tmp. Resources of a live owner, and resources whose owner lies in
+// another PID namespace, are left alone. It tolerates an empty system and
+// reports failures through logf instead of stopping.
 func CleanResidue(logf func(format string, args ...any)) {
 	killRuntimeProcesses(logf)
 	removeDockerResidue(logf)
@@ -78,8 +101,8 @@ func RunTestProcess(logf func(format string, args ...any), args []string) int {
 
 func killRuntimeProcesses(logf func(format string, args ...any)) {
 	procs, err := node.ListProcs(func(p node.Proc) bool {
-		root := p.Env["PEERS_TEST_RUNTIME_ROOT"]
-		return strings.HasPrefix(root, runtimeRootPrefix) && ownerGone(filepath.Base(root))
+		root, ok := runtimeRootOf(p.Env)
+		return ok && ownerGone(filepath.Base(root))
 	})
 	if err != nil {
 		if !errors.Is(err, errors.ErrUnsupported) {
@@ -211,11 +234,38 @@ func parseDockerResources(lines []string) []dockerResource {
 }
 
 func removeRuntimeRoots(logf func(format string, args ...any)) {
-	paths, err := filepath.Glob(runtimeRootPrefix + "*")
+	paths, err := runtimeRootsUnder(runtimeRootParents())
 	if err != nil {
 		logf("cleanup: listing runtime roots: %v", err)
 		return
 	}
+	removeRuntimeRootPaths(paths, logf)
+}
+
+// runtimeRootsUnder returns the directories under parents whose names carry the
+// runtime-root prefix, without duplicates.
+func runtimeRootsUnder(parents []string) ([]string, error) {
+	var paths []string
+	seen := map[string]bool{}
+	for _, parent := range parents {
+		matches, err := filepath.Glob(filepath.Join(parent, "ape2e*"))
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range matches {
+			if path == "" || seen[path] {
+				continue
+			}
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
+}
+
+// removeRuntimeRootPaths removes the directories among paths whose owner
+// marker names a process that is gone, wherever their parent is.
+func removeRuntimeRootPaths(paths []string, logf func(format string, args ...any)) {
 	for _, path := range paths {
 		if !ownerGone(filepath.Base(path)) {
 			continue

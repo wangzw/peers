@@ -16,8 +16,9 @@ import (
 // directory, which a child reads as SSL_CERT_DIR; a process already running
 // keeps the roots it started with, and installing the same certificate twice is
 // harmless. The directory is created 0755 and must belong to the node's account
-// and not be writable by group or others, so a process of another uid can read
-// it and no other account can add authorities to it.
+// and not be writable by group or others, so every process the node starts can
+// read the authorities and none can replace them; the control directory above
+// it is reachable only by that account.
 func (c *Cluster) TrustCA(t testing.TB, host string, caPEM []byte) {
 	t.Helper()
 	client, ok := c.clients[host]

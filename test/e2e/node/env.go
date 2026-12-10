@@ -29,8 +29,11 @@ const (
 
 // TrustDir is the directory a node trusts in addition to its system bundle. It
 // reaches every child process as SSL_CERT_DIR, so a test can install an
-// authority without writing the system certificate store.
-const TrustDir = "/tmp/e2e-trust"
+// authority without writing the system certificate store. It sits inside the
+// node's control directory mount, so on a container node it lives in that
+// run's control directory on the host, which the harness removes when the run
+// ends; a host-local node has no such mount and blanks SSL_CERT_DIR.
+const TrustDir = "/ctl/trust"
 
 // NetDirEnv names the directory whose files hold the network view a
 // peers_testenv Broker reads instead of the kernel's routes and addresses.

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 // maxFrameLineBytes matches the receiver's per-line limit; a longer line is
@@ -24,10 +26,6 @@ const maxFrameLineBytes = 1 << 20
 // maxFromNameRunes matches the receiver's rune limit for a from-name.
 const maxFromNameRunes = 64
 
-// maxSocketPathBytes keeps the generated socket path inside the Unix sun_path
-// limit on the supported platforms.
-const maxSocketPathBytes = 100
-
 var errLineTooLong = errors.New("fakesession: frame line exceeds the 1 MiB limit")
 
 // fromNameAttrRe matches the from-name attribute of an envelope opening tag;
@@ -35,10 +33,7 @@ var errLineTooLong = errors.New("fakesession: frame line exceeds the 1 MiB limit
 var fromNameAttrRe = regexp.MustCompile(`(?:^|\s)from-name="((?:\\.|[^"\\])*)"`)
 
 func (f *Fake) bindAuto() error {
-	dir, err := f.newSocketTempDir()
-	if err != nil {
-		return err
-	}
+	dir := socktest.DirRel(f.t, "fakesession-", filepath.Join("sock", fmt.Sprintf("%d.sock", f.pid)))
 	sockDir := filepath.Join(dir, "sock")
 	if err := os.Mkdir(sockDir, 0o700); err != nil {
 		_ = os.RemoveAll(dir)
@@ -82,31 +77,6 @@ func bindUnix(path string) (net.Listener, error) {
 		return nil, err
 	}
 	return listener, nil
-}
-
-func (f *Fake) newSocketTempDir() (string, error) {
-	dir, err := os.MkdirTemp("", "fakesession-")
-	if err != nil {
-		return "", err
-	}
-	if socketPathLen(dir, f.pid) <= maxSocketPathBytes {
-		return dir, nil
-	}
-	_ = os.RemoveAll(dir)
-
-	dir, err = os.MkdirTemp("/tmp", "fakesession-")
-	if err != nil {
-		return "", err
-	}
-	if socketPathLen(dir, f.pid) > maxSocketPathBytes {
-		_ = os.RemoveAll(dir)
-		return "", fmt.Errorf("temporary socket path under %s is too long", dir)
-	}
-	return dir, nil
-}
-
-func socketPathLen(dir string, pid int) int {
-	return len(filepath.Join(dir, "sock", fmt.Sprintf("%d.sock", pid)))
 }
 
 // RemoveSocket stops accepting connections and removes the bound socket file
