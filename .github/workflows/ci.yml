@@ -166,14 +166,21 @@ jobs:
         if: ${{ !cancelled() }}
         run: make e2e-shards-check
 
-  test:
-    name: test (linux)
+  # The Linux unit tests run as two jobs, one per part of the linux partition
+  # in scripts/test-split/test-split.txt, so no single package sets the job's
+  # length. Both jobs run the same make test target; the part selects the unit
+  # round's packages and, through the peers_testenv round's discovery, the hook
+  # packages the job runs. Each part publishes its coverage under its own
+  # artifact and the coverage job merges both, so the merged counters cover
+  # every package exactly as the single job's did.
+  test-part-1:
+    name: test (linux, part 1)
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: runners
     if: needs.runners.outputs.docs_only != 'true'
-    # A cold-cache run is estimated at 334 s, and one run stalled 282 s
-    # downloading an action. Together they come to 616 s, past the 600 s that a
-    # 10-minute limit allows, so the limit is 15 minutes.
+    # Each part is smaller than the unsplit job, whose cold-cache run was
+    # estimated at 334 s; the 15-minute limit stays sized for that run plus one
+    # stalled action download (282 s as measured).
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -182,7 +189,24 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.27.5"
-          cache: true
+          cache: false
+      # Each part keeps a Go cache key of its own, so the two jobs never race
+      # to save one cache entry. The second restore key matches the key
+      # realagent.yml's setup-go cache saves on main, so a pull request starts
+      # warm until the part has saved its own.
+      - name: Locate the Go caches
+        run: |
+          echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          echo "GOCACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-linux-test-part-1-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+          restore-keys: |
+            go-linux-test-part-1-
+            setup-go-Linux-
       # Linux sun_path holds 108 bytes including the trailing NUL, so a TMPDIR
       # deep enough to push a test's socket path past that limit exposes sites
       # that build it by hand. The Makefile runs the tests under
@@ -201,30 +225,82 @@ jobs:
             exit 1
           fi
           echo "gate TMPDIR is at least ${#shortest} bytes: $shortest"
-          make test JOBS=4 COVER_DIR="${{ runner.temp }}/cover" GATE_TMP_SUFFIX="$suffix"
-      # The coverage job merges these counters with the end-to-end ones. Both
-      # test rounds sit below one artifact, so the download names them
-      # coverage-test/unit and coverage-test/testenv.
+          make test JOBS=4 TEST_PKGS="$(go run ./scripts/test-split -platform linux -part 1)" COVER_DIR="${{ runner.temp }}/cover" GATE_TMP_SUFFIX="$suffix"
+      # The coverage job merges these counters with part 2's and the
+      # end-to-end ones. Both test rounds sit below one artifact, so the
+      # download names them coverage-test-part-1/unit and
+      # coverage-test-part-1/testenv.
       - name: Upload the test coverage
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: coverage-test
+          name: coverage-test-part-1
           path: |
             ${{ runner.temp }}/cover/unit
             ${{ runner.temp }}/cover/testenv
           if-no-files-found: error
           retention-days: 1
 
-  test-root:
-    name: test (linux, root)
+  test-part-2:
+    name: test (linux, part 2)
+    runs-on: ${{ needs.runners.outputs.linux }}
+    needs: runners
+    if: needs.runners.outputs.docs_only != 'true'
+    # Sized like part 1: each part is smaller than the unsplit job the limit
+    # was measured for.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Locate the Go caches
+        run: |
+          echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          echo "GOCACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-linux-test-part-2-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+          restore-keys: |
+            go-linux-test-part-2-
+            setup-go-Linux-
+      - name: Run the tests
+        shell: bash
+        run: |
+          suffix=deep-tmpdir-socket-paths-linux
+          shortest="$GITHUB_WORKSPACE/.tmp/tmp.xxxxxxxxxx/$suffix"
+          if [ "${#shortest}" -lt 80 ]; then
+            echo "::error::TMPDIR $shortest is ${#shortest} bytes, want at least 80" >&2
+            exit 1
+          fi
+          echo "gate TMPDIR is at least ${#shortest} bytes: $shortest"
+          make test JOBS=4 TEST_PKGS="$(go run ./scripts/test-split -platform linux -part 2)" COVER_DIR="${{ runner.temp }}/cover" GATE_TMP_SUFFIX="$suffix"
+      - name: Upload the test coverage
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: coverage-test-part-2
+          path: |
+            ${{ runner.temp }}/cover/unit
+            ${{ runner.temp }}/cover/testenv
+          if-no-files-found: error
+          retention-days: 1
+
+  # The root jobs run the same partition's two parts inside the test-as-root
+  # container, which collects no coverage.
+  test-root-part-1:
+    name: test (linux, root, part 1)
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: runners
     if: needs.runners.outputs.docs_only != 'true'
     # make test-as-root runs the unit and testenv suites in a fresh container,
-    # so its Go build cache is cold. The cold-cache run measured 281 s on the
-    # CI runner (run 47625888881); with one stalled action download (282 s as
-    # measured) the sum is 563 s, well inside the 1200 s a 20-minute limit and
-    # leaving room for the image pull and module download.
+    # so each part still pays the cold container build. The unsplit job's cold
+    # run measured 281 s on the CI runner (run 47625888881); with one stalled
+    # action download (282 s as measured) the limit stays 20 minutes.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -233,9 +309,51 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.27.5"
-          cache: true
+          cache: false
+      # The container mounts the module cache and builds with its own, so each
+      # root part caches only the module cache, under a key of its own; the
+      # second restore key matches the setup-go cache on main like the plain
+      # parts' does.
+      - name: Locate the Go caches
+        run: |
+          echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GOMODCACHE }}
+          key: go-linux-test-root-part-1-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+          restore-keys: |
+            go-linux-test-root-part-1-
+            setup-go-Linux-
       - name: Run the tests as root
-        run: make test-as-root JOBS=4
+        run: make test-as-root JOBS=4 TEST_PKGS="$(go run ./scripts/test-split -platform linux -part 1)"
+
+  test-root-part-2:
+    name: test (linux, root, part 2)
+    runs-on: ${{ needs.runners.outputs.linux }}
+    needs: runners
+    if: needs.runners.outputs.docs_only != 'true'
+    # Sized like root part 1.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Locate the Go caches
+        run: |
+          echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.GOMODCACHE }}
+          key: go-linux-test-root-part-2-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+          restore-keys: |
+            go-linux-test-root-part-2-
+            setup-go-Linux-
+      - name: Run the tests as root
+        run: make test-as-root JOBS=4 TEST_PKGS="$(go run ./scripts/test-split -platform linux -part 2)"
 
   docs-check:
     name: documentation
@@ -595,7 +713,7 @@ jobs:
   coverage:
     name: coverage meets the thresholds
     runs-on: ${{ needs.runners.outputs.linux }}
-    needs: [runners, test, e2e]
+    needs: [runners, test-part-1, test-part-2, e2e]
     if: needs.runners.outputs.docs_only != 'true'
     # The job merges what the producers published and applies the coverage
     # floors: the merge over the unit and testenv rounds took 2.1 s measured
@@ -611,20 +729,22 @@ jobs:
         with:
           go-version: "1.27.5"
           cache: true
-      # Download leaves one directory per artifact, named after it: coverage-test
-      # holds unit/ and testenv/ below it once extracted, and each e2e shard's
-      # host counters sit directly in coverage-e2e-<shard> while its container
-      # counters sit in a service directory one level below that. skip-decompress
-      # keeps the action's unzip path, which emits the DEP0005 Buffer()
-      # deprecation, out of the log; the report step extracts each archive
-      # itself. The report step names the rounds and every shard directory, and
+      # Download leaves one directory per artifact, named after it: each
+      # coverage-test-part-<n> holds unit/ and testenv/ below it once
+      # extracted, and each e2e shard's host counters sit directly in
+      # coverage-e2e-<shard> while its container counters sit in a service
+      # directory one level below that. skip-decompress keeps the action's
+      # unzip path, which emits the DEP0005 Buffer() deprecation, out of the
+      # log; the report step extracts each archive itself. The report step
+      # names every test part's rounds and every shard directory, and
       # coverreport recurses into each one, so a shard added to the e2e matrix
       # needs no change here.
       - name: Download the coverage data
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          # Extglob, not coverage-*: a re-run also leaves coverage-profile, which has no covmeta.
-          pattern: coverage-@(test|e2e-*)
+          # Extglob, not coverage-*: a re-run also leaves coverage-profile,
+          # which has no covmeta.
+          pattern: coverage-@(test*|e2e-*)
           path: ${{ runner.temp }}/cover
           skip-decompress: true
       # cover-check enforces the COVER_TOTAL and COVER_PACKAGE floors, so a
@@ -667,12 +787,22 @@ jobs:
           # make test exits 0 when a round finds no tests to run, and the upload
           # still succeeds because the other round carries files, so both rounds
           # are checked here or the report would silently lose one.
-          for round in unit testenv; do
-            if ! has_both "$cover/coverage-test/$round"; then
-              echo "::error::coverage-test/$round carries no covmeta and covcounters"
-              exit 1
-            fi
+          testparts=0
+          for part in "$cover"/coverage-test*/; do
+            part="${part%/}"
+            [ -d "$part" ] || continue
+            testparts=$((testparts + 1))
+            for round in unit testenv; do
+              if ! has_both "$part/$round"; then
+                echo "::error::$(basename "$part")/$round carries no covmeta and covcounters"
+                exit 1
+              fi
+            done
           done
+          if [ "$testparts" -eq 0 ]; then
+            echo "::error::no coverage-test-part-<n> directory under $cover"
+            exit 1
+          fi
           for artifact in "$cover"/coverage-*/; do
             artifact="${artifact%/}"
             if [ -z "$(counters "$artifact")" ]; then
@@ -680,13 +810,18 @@ jobs:
               exit 1
             fi
           done
-          # Name each round and each shard directory as a whole and let
-          # coverreport recurse into the service directories. Naming the
-          # service directories here instead would reject a shard whose
+          # Name each test part's rounds and each shard directory as a whole
+          # and let coverreport recurse into the service directories. Naming
+          # the service directories here instead would reject a shard whose
           # container was killed after writing covmeta but before writing
           # covcounters, while make cover-check, which names the whole e2e
           # tree, accepts the same layout.
-          inputs="coverage-test/unit coverage-test/testenv"
+          inputs=""
+          for part in "$cover"/coverage-test*/; do
+            part="${part%/}"
+            [ -d "$part" ] || continue
+            inputs="$inputs $(basename "$part")/unit $(basename "$part")/testenv"
+          done
           shards=0
           for shard in "$cover"/coverage-e2e-*/; do
             shard="${shard%/}"
