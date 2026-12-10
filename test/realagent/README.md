@@ -239,7 +239,10 @@ and reads the URL and password it reports, and the TUI takes the password in
 `OPENCODE_PASSWORD`. Both sessions are served by a private server,
 whose MCP server process is not a child of the recorded background service, so
 neither registers and each `list_agents` call names the three start modes that
-make a server private.
+make a server private. The `REQ-agent-messaging-142` scenario scripts
+opencode's own `subagent` tool; the child session's `list_agents` call acts as
+the main session's agent, and a message to that agent reaches the main session's
+model.
 
 ## Container rules
 
