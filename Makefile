@@ -12,9 +12,10 @@ TEST_JOBS ?= $(JOBS)
 E2E_JOBS ?= $(JOBS)
 
 # Packages the unit and peers_testenv rounds of test run. The default is every
-# package. Each of the two macOS unit-test jobs passes one part of
-# scripts/macos-test-split/macos-test-split.txt, which the check in make lint
-# keeps covering every package exactly once. The peers_testenv round discovers
+# package. Each unit-test job passes one part of the platform's table in
+# scripts/test-split/test-split.txt, which the check in make lint keeps
+# covering every package exactly once on each platform. One Linux partition
+# serves both the plain and the root jobs. The peers_testenv round discovers
 # its hook packages among these, so a hook package runs in the one job that
 # owns it.
 TEST_PKGS ?= ./...
@@ -91,10 +92,10 @@ COVER_GO_FLAGS_TESTENV = $(if $(COVER_DIR), -cover -covermode=atomic -coverpkg=$
 COVER_GO_ARGS = $(if $(COVER_DIR), -args -test.gocoverdir=$(COVER_DIR)/$(1))
 
 # coverreport's -i value: every COVER_INPUTS name, which may be a relative
-# subpath such as coverage-test/unit, prefixed with COVER_DIR/ and the results
-# joined by commas. Recursive, so a command-line override of COVER_INPUTS is
-# honoured; the cover-report and cover-check guards reject an empty COVER_DIR
-# before the value is used.
+# subpath such as coverage-test-part-1/unit, prefixed with COVER_DIR/ and the
+# results joined by commas. Recursive, so a command-line override of
+# COVER_INPUTS is honoured; the cover-report and cover-check guards reject an
+# empty COVER_DIR before the value is used.
 COVER_EMPTY :=
 COVER_SPACE := $(COVER_EMPTY) $(COVER_EMPTY)
 COVER_INPUT_DIRS = $(subst $(COVER_SPACE),$(COVER_COMMA),$(strip $(foreach name,$(COVER_INPUTS),$(COVER_DIR)/$(name))))
@@ -287,7 +288,7 @@ _lint:
 	go run ./scripts/check-deps -goos darwin
 	go run ./scripts/check-deps -tags e2e
 	go run ./scripts/check-workflows
-	go run ./scripts/macos-test-split -check
+	go run ./scripts/test-split -check
 	go run ./scripts/check-test-privilege
 	go run ./scripts/check-recursive-delete
 	go run ./scripts/check-tmp-writes
@@ -398,7 +399,7 @@ gate-%: FORCE
 # among the packages TEST_PKGS names, and a test function is included when it
 # is declared in a file whose //go:build line requires peers_testenv without
 # negating it. A new hook test is therefore executed without an edit here, and
-# the two macOS parts each run the hook packages they own.
+# each job runs the hook packages of its part.
 #
 # go vet runs concurrently with the race-enabled tests, writing to its own
 # temporary file so the two outputs do not interleave; vet's output is printed
@@ -490,7 +491,7 @@ _test-as-root:
 		-v $(TEST_AS_ROOT_GIT_COMMON):$(TEST_AS_ROOT_GIT_COMMON):ro \
 		-v $(TEST_AS_ROOT_MODCACHE):$(TEST_AS_ROOT_MODCACHE):ro \
 		$(TEST_AS_ROOT_IMAGE) \
-		make -C $(CURDIR) test JOBS=$(JOBS) COVER_DIR=
+		make -C $(CURDIR) test JOBS=$(JOBS) COVER_DIR= TEST_PKGS='$(TEST_PKGS)'
 
 # The real-agent suite runs real agent programs, Codex and opencode, in
 # containers the tests start, against the suite's stub model, so it proves only

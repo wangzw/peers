@@ -71,10 +71,10 @@ jobs:
         run: |
           go build ./...
           go test -run '^$' -tags peers_testenv ./...
-          part1="$(go run ./scripts/macos-test-split -part 1)"
+          part1="$(go run ./scripts/test-split -platform macos -part 1)"
           # shellcheck disable=SC2086 # the selector prints the package list to split.
           go test -run '^$' $part1
-          part2="$(go run ./scripts/macos-test-split -part 2)"
+          part2="$(go run ./scripts/test-split -platform macos -part 2)"
           # shellcheck disable=SC2086 # the selector prints the package list to split.
           go test -run '^$' $part2
           go -C third_party/fsnotify test -run '^$' ./

@@ -316,13 +316,13 @@ jobs:
           DOCS_CHECK_PUPPETEER_CONFIG: ${{ runner.temp }}/puppeteer.json
         run: make docs-check
 
-  # The unit tests run as two jobs, one per part of
-  # scripts/macos-test-split/macos-test-split.txt, so the serial
-  # scripts/installscript package no longer sets the job's length. Both jobs
-  # run the same make test target; the part selects the unit round's packages
-  # and, through the peers_testenv round's discovery, the hook packages the
-  # job runs. The darwin kqueue round runs in part 2 only, which leaves the
-  # two parts about the same length.
+  # The macOS unit tests run as two jobs, one per part of the macos partition
+  # in scripts/test-split/test-split.txt, so the serial scripts/installscript
+  # package no longer sets the job's length. Both jobs run the same make test
+  # target; the part selects the unit round's packages and, through the
+  # peers_testenv round's discovery, the hook packages the job runs. The
+  # darwin kqueue round runs in part 2 only, which leaves the two parts about
+  # the same length.
   macos-test-part-1:
     name: test (macOS, part 1)
     runs-on: ${{ needs.runners.outputs.macos }}
@@ -361,7 +361,7 @@ jobs:
       - name: Run the tests
         # Part 2 runs the darwin kqueue round; it is not a package of this
         # module, so the part table cannot select it.
-        run: make test JOBS=4 TEST_KQUEUE=0 TEST_PKGS="$(go run ./scripts/macos-test-split -part 1)"
+        run: make test JOBS=4 TEST_KQUEUE=0 TEST_PKGS="$(go run ./scripts/test-split -platform macos -part 1)"
 
   macos-test-part-2:
     name: test (macOS, part 2)
@@ -394,7 +394,7 @@ jobs:
       - name: Run the tests
         # TEST_KQUEUE defaults to 1, so this part also runs the darwin kqueue
         # round.
-        run: make test JOBS=4 TEST_PKGS="$(go run ./scripts/macos-test-split -part 2)"
+        run: make test JOBS=4 TEST_PKGS="$(go run ./scripts/test-split -platform macos -part 2)"
 
   macos-service:
     name: service end-to-end
