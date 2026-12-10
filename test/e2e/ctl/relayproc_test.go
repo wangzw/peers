@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -35,11 +36,7 @@ func relayScript(t *testing.T) string {
 func newRelayTestAgent(t *testing.T, binary string) (node.BaseEnv, *ctl.Client) {
 	t.Helper()
 
-	dir, err := os.MkdirTemp("/tmp", "apctl-relay-")
-	if err != nil {
-		t.Fatalf("creating the control directory: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := socktest.Dir(t)
 
 	env := node.BaseEnv{Home: t.TempDir(), Path: os.Getenv("PATH")}
 	tb := node.NewTB("ctl-relay-test", t.TempDir())

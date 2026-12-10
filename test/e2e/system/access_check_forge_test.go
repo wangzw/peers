@@ -100,7 +100,9 @@ func startAccessCheckForger(t *testing.T) *forger {
 	t.Helper()
 
 	otherUID := syscontainer.AccountUID(t, "other")
-	dir, err := os.MkdirTemp("/tmp", "ap-e2e-forge-")
+	// The directory sits directly under TMPDIR, not under t.TempDir's
+	// per-test directory, so the other account can traverse to it.
+	dir, err := os.MkdirTemp("", "ap-e2e-forge-")
 	if err != nil {
 		t.Fatalf("creating the forger directory: %v", err)
 	}

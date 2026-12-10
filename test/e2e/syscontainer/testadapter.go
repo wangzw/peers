@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/procsig"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -46,10 +47,7 @@ func StartTestAdapter(t *testing.T, account, brokerSocket string, system bool) *
 	}
 	exe := testAdapterBinary(t)
 
-	dir, err := os.MkdirTemp("/tmp", "ap-e2e-adapter-")
-	if err != nil {
-		t.Fatalf("syscontainer: creating the test adapter directory: %v", err)
-	}
+	dir := socktest.Dir(t)
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatalf("syscontainer: opening %s to the test adapter account: %v", dir, err)
 	}

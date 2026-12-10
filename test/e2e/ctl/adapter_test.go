@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"github.com/wangzw/peers/test/e2e/ctl"
@@ -23,11 +24,7 @@ func newAdapterControl(t *testing.T, set *node.TestAdapters) *ctl.Client {
 
 func serveControl(t *testing.T, handler http.Handler) *ctl.Client {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "apad-ctl-")
-	if err != nil {
-		t.Fatalf("creating the control directory: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := socktest.Dir(t)
 	socket := filepath.Join(dir, "ctl.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
@@ -245,11 +242,7 @@ func TestAdapterHandlerThroughNodeAgent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("locating the test binary: %v", err)
 	}
-	root, err := os.MkdirTemp("/tmp", "apad-agent-")
-	if err != nil {
-		t.Fatalf("creating the runtime root: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := socktest.DirRel(t, "apad-agent-", filepath.Join(strconv.Itoa(os.Geteuid()), "broker.sock"))
 	brokerSocket := filepath.Join(root, strconv.Itoa(os.Geteuid()), "broker.sock")
 	if err := os.MkdirAll(filepath.Dir(brokerSocket), 0o700); err != nil {
 		t.Fatalf("creating the Broker socket directory: %v", err)

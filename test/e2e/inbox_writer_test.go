@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -30,10 +31,7 @@ func TestREQAgentMessaging074_UserBrokerWritesFromSessionMCP(t *testing.T) {
 		t.Fatalf("the user Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}
 
-	dir, err := os.MkdirTemp("/tmp", "ap-agent074-inbox-")
-	if err != nil {
-		t.Fatalf("creating the inbox socket directory: %v", err)
-	}
+	dir := socktest.Dir(t)
 	socketPath := filepath.Join(dir, "inbox.sock")
 	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: socketPath, Net: "unix"})
 	if err != nil {
@@ -42,7 +40,6 @@ func TestREQAgentMessaging074_UserBrokerWritesFromSessionMCP(t *testing.T) {
 	t.Cleanup(func() {
 		_ = listener.Close()
 		_ = os.Remove(socketPath)
-		_ = os.RemoveAll(dir)
 	})
 
 	receiver := host.StartSession(t, harness.SessionSpec{

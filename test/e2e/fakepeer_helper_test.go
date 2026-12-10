@@ -10,12 +10,15 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/wangzw/peers/internal/directory/directorypb"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -111,11 +114,12 @@ func startFakePeerWithKey(t *testing.T, staticKey string) *fakePeer {
 	bin := harness.BuildPackage(t, "./test/e2e/fakepeer", runtime.GOOS, runtime.GOARCH, "e2e", "peers_testenv")
 	home := t.TempDir()
 	// The runtime root must stay short: the product code derives paths from it.
-	root, err := os.MkdirTemp("/tmp", "apfp")
-	if err != nil {
-		t.Fatalf("creating the fake peer's runtime root: %v", err)
+	uid := os.Geteuid()
+	account := strconv.Itoa(uid)
+	if uid == 0 {
+		account = "root"
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
+	root := socktest.DirRel(t, "apfp", filepath.Join(account, "broker.sock"))
 
 	cmd := exec.Command(bin)
 	cmd.Env = []string{

@@ -17,6 +17,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/internal/pathcmp"
 	"github.com/wangzw/peers/test/e2e/node"
@@ -121,11 +122,7 @@ func newTestAgentWithExtra(t *testing.T, extra map[string]string) (node.BaseEnv,
 	if err != nil {
 		t.Fatalf("locating the test binary: %v", err)
 	}
-	dir, err := os.MkdirTemp("/tmp", "apctl-")
-	if err != nil {
-		t.Fatalf("creating the control directory: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := socktest.Dir(t)
 
 	env := node.BaseEnv{Home: t.TempDir(), Path: os.Getenv("PATH"), Extra: extra}
 	tb := node.NewTB("ctl-test", t.TempDir())

@@ -743,7 +743,7 @@ func remoteInstallRun(t *testing.T, account string, env []string, stdinPath, nam
 
 func remoteInstallPeerTempDir(t *testing.T, uid uint32) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "remote-install-tmp-")
+	dir, err := os.MkdirTemp("", "remote-install-tmp-")
 	if err != nil {
 		t.Fatalf("creating a temporary directory: %v", err)
 	}

@@ -3,6 +3,7 @@
 package system
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -24,7 +25,6 @@ const (
 	manyGroupCount = 20
 	negativeGroup  = "apneg"
 	negativeGID    = 6199
-	manyGroupDir   = "/tmp/peers-manygroups"
 
 	manyGroupsWaitBound = 30 * time.Second
 
@@ -32,6 +32,9 @@ const (
 	accessCheckGIDEnv    = "PEERS_ACCESS_CHECK_GID"
 	accessCheckGroupsEnv = "PEERS_ACCESS_CHECK_GROUPS"
 )
+
+// manyGroupDir is the fixture directory setupManyGroups creates under TMPDIR.
+var manyGroupDir string
 
 type manyGroupFixture struct {
 	uid     int
@@ -130,6 +133,8 @@ func setupManyGroups(t *testing.T) *manyGroupFixture {
 	preflightManyGroupIDs(t)
 	cleanupManyGroups(t)
 	t.Cleanup(func() { cleanupManyGroups(t) })
+	removeStaleManyGroupDirs(t)
+	createManyGroupDir(t)
 
 	for i := 1; i <= manyGroupCount; i++ {
 		name := fmt.Sprintf("apg%02d", i)
@@ -178,9 +183,47 @@ func setupManyGroups(t *testing.T) *manyGroupFixture {
 
 func (f *manyGroupFixture) writeFiles(t *testing.T) {
 	t.Helper()
-	mustRun(t, "install", "-d", "-o", "root", "-g", "wheel", "-m", "0755", manyGroupDir)
 	writeFixtureFile(t, "allowed through the eighteenth group", f.allow, f.group18)
 	writeFixtureFile(t, "denied through a foreign group", f.deny, negativeGroup)
+}
+
+// removeStaleManyGroupDirs removes the random peers-manygroups-* directories a
+// killed run left under TMPDIR, by the names each one holds.
+func removeStaleManyGroupDirs(t *testing.T) {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(os.TempDir(), "peers-manygroups-*"))
+	if err != nil {
+		t.Fatalf("listing the many-groups fixture directories: %v", err)
+	}
+	for _, dir := range matches {
+		for _, name := range []string{"allow.txt", "deny.txt"} {
+			path := filepath.Join(dir, name)
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("removing the stale fixture file %s: %v", path, err)
+			}
+		}
+		if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("removing the stale fixture directory %s: %v", dir, err)
+		}
+	}
+}
+
+// createManyGroupDir creates manyGroupDir under TMPDIR owned by root:wheel and
+// mode 0755, so the simulated account can traverse it to reach the fixture. The
+// root suite runs under sudo, whose default environment reset drops TMPDIR, so
+// TMPDIR here is /tmp; the test depends on that because the parents under
+// /var/folders are not traversable by the simulated account.
+func createManyGroupDir(t *testing.T) {
+	t.Helper()
+	dir, err := os.MkdirTemp(os.TempDir(), "peers-manygroups-")
+	if err != nil {
+		t.Fatalf("creating the many-groups fixture directory: %v", err)
+	}
+	manyGroupDir = dir
+	if err := os.Remove(dir); err != nil {
+		t.Fatalf("removing the placeholder %s: %v", dir, err)
+	}
+	mustRun(t, "install", "-d", "-o", "root", "-g", "wheel", "-m", "0755", dir)
 }
 
 func writeFixtureFile(t *testing.T, content, dest, group string) {
@@ -202,10 +245,13 @@ func writeFixtureFile(t *testing.T, content, dest, group string) {
 
 func cleanupManyGroups(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{"allow.txt", "deny.txt"} {
-		_ = os.Remove(filepath.Join(manyGroupDir, name))
+	if manyGroupDir != "" {
+		for _, name := range []string{"allow.txt", "deny.txt"} {
+			_ = os.Remove(filepath.Join(manyGroupDir, name))
+		}
+		_ = os.Remove(manyGroupDir)
+		manyGroupDir = ""
 	}
-	_ = os.Remove(manyGroupDir)
 	ignoreRun("dscl", ".", "-delete", "/Users/"+manyGroupUser)
 	for i := 1; i <= manyGroupCount; i++ {
 		ignoreRun("dscl", ".", "-delete", fmt.Sprintf("/Groups/apg%02d", i))
