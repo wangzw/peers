@@ -1219,6 +1219,107 @@ func TestAutoJoin(t *testing.T) {
 	})
 }
 
+// TestAutoJoinSkipsADefaultTopicLeftFirst checks that a leave without a name
+// that runs before the automatic join reaches the adapter's topic-operation
+// lock keeps the default topic out: the leave settles it, so the join that
+// follows joins nothing, and a join by name afterwards still joins it.
+func TestAutoJoinSkipsADefaultTopicLeftFirst(t *testing.T) {
+	broker := &scriptedBroker{}
+	ts := setupTestSession(t, true, []string{"d1"},
+		adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
+
+	// Hold the first completion's callback at its first statement, so the
+	// leave below finishes before the automatic join takes the lock.
+	func() {
+		ts.s.completeMu.Lock()
+		defer ts.s.completeMu.Unlock()
+		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
+		ts.s.do(context.Background(), operation{Kind: opLeave})
+	}()
+
+	// The callback writes the no-topic notice when it joined nothing, so
+	// either outcome shows that it has returned.
+	waitForSession(t, "the automatic join to return", func() bool {
+		return broker.joinCount("d1") > 0 || len(ts.front.snapshotNoTopics()) > 0
+	})
+	if got := broker.joinCount("d1"); got != 0 {
+		t.Fatalf("the automatic join joined d1 %d times after the leave, want none", got)
+	}
+	result := ts.front.lastResult()
+	if !result.OK || result.Kind != opLeave {
+		t.Fatalf("leave result = %+v, want an OK leave", result)
+	}
+	if got := ts.running.Session().Topics; len(got) != 0 {
+		t.Fatalf("stored topics after the leave = %+v, want none", got)
+	}
+
+	// A join by name still joins the topic the automatic join skipped.
+	ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "d1"})
+	if got := broker.joinCount("d1"); got != 1 {
+		t.Fatalf("the explicit join joined d1 %d times, want once", got)
+	}
+	if got := ts.running.Session().Topics; len(got) != 1 || got[0].Name != "d1" {
+		t.Fatalf("stored topics after the explicit join = %+v, want d1", got)
+	}
+}
+
+// TestAutoJoinSkipsADefaultTopicSettledDuringTheLeave checks that the leave
+// settles a default topic before it reaches the adapter, not after: the
+// afterLeaveJoined hook opens the window between the adapter call and the
+// leave's return, releases the completion callback and waits for the automatic
+// join to run, and the automatic join still joins nothing because the leave
+// already settled the topic.
+func TestAutoJoinSkipsADefaultTopicSettledDuringTheLeave(t *testing.T) {
+	broker := &scriptedBroker{}
+	ts := setupTestSession(t, true, []string{"d1"},
+		adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
+
+	// The hook runs after the adapter call and before the leave returns. It
+	// releases the completion callback the test holds and waits for the
+	// automatic join to run, so the automatic join takes the topic-operation
+	// lock with the leave's adapter call already done.
+	autoJoinDone := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseComplete := func() { releaseOnce.Do(ts.s.completeMu.Unlock) }
+	ts.s.afterLeaveJoined = func() {
+		releaseComplete()
+		<-autoJoinDone
+	}
+
+	// Hold the completion callback at its first statement, so the automatic
+	// join cannot run until the hook releases it.
+	ts.s.completeMu.Lock()
+	t.Cleanup(releaseComplete)
+	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
+
+	// Call leave directly rather than through do, so no membership operation is
+	// open: that lets the callback write the no-topic notice when it joined
+	// nothing, which tells the test the automatic join has returned.
+	var leaveResult opResult
+	leaveDone := make(chan struct{})
+	go func() {
+		leaveResult, _ = ts.s.runOperation(context.Background(), operation{Kind: opLeave})
+		close(leaveDone)
+	}()
+
+	waitForSession(t, "the automatic join to return", func() bool {
+		return broker.joinCount("d1") > 0 || len(ts.front.snapshotNoTopics()) > 0
+	})
+	close(autoJoinDone)
+	select {
+	case <-leaveDone:
+	case <-time.After(sessionTestTimeout):
+		t.Fatal("the leave never returned")
+	}
+
+	if got := broker.joinCount("d1"); got != 0 {
+		t.Fatalf("the automatic join joined d1 %d times after the leave's adapter call, want none", got)
+	}
+	if !leaveResult.OK || leaveResult.Kind != opLeave {
+		t.Fatalf("leave result = %+v, want an OK leave", leaveResult)
+	}
+}
+
 func expectNoJoin(t *testing.T, broker *scriptedBroker, topic string, d time.Duration) {
 	t.Helper()
 	before := broker.joinCount(topic)

@@ -103,6 +103,7 @@ func (s *session) join(ctx context.Context, op operation) (opResult, *Record) {
 			return failedResult(op, code, renderError(leadingPhrase(opJoin), noDefaultTopic, code)), nil
 		}
 	}
+	s.settleDefaultJoin(names...)
 	cctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
 	var topics []string
@@ -125,6 +126,7 @@ func (s *session) leave(ctx context.Context, op operation) (opResult, *Record) {
 	defer cancel()
 	var topics []string
 	if op.Topic != "" {
+		s.settleDefaultJoin(op.Topic)
 		left, err := reg.Leave(cctx, op.Topic)
 		if err != nil {
 			return s.operationFailed(op, err), nil
@@ -136,9 +138,13 @@ func (s *session) leave(ctx context.Context, op operation) (opResult, *Record) {
 			code := codeInvalidArgument
 			return failedResult(op, code, renderError(leadingPhrase(opLeave), noDefaultTopic, code)), nil
 		}
+		s.settleDefaultJoin(names...)
 		left, err := reg.LeaveJoined(cctx, names)
 		if err != nil {
 			return s.operationFailed(op, err), nil
+		}
+		if s.afterLeaveJoined != nil {
+			s.afterLeaveJoined()
 		}
 		topics = left
 	}

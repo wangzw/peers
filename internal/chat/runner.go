@@ -155,6 +155,20 @@ type session struct {
 	completeMu    sync.Mutex
 	anyCompletion bool
 
+	// afterLeaveJoined, when set, runs in leave after a leave without a name
+	// returns from the adapter and before leave returns; tests use it to let
+	// the automatic join take the topic-operation lock after the adapter call
+	// but before the leave returns, so a settle placed after the adapter call
+	// is caught. It is nil in production.
+	afterLeaveJoined func()
+
+	// defaultJoinMu guards pendingDefaults, the default topics the automatic
+	// join of a first run still joins. An operation that joins or leaves one
+	// of them removes it, so a leave that runs before the automatic join takes
+	// the topic-operation lock keeps the topic out.
+	defaultJoinMu   sync.Mutex
+	pendingDefaults map[string]bool
+
 	// mem is the topic memory as the membership hook last delivered it,
 	// starting from the stored topics. noTopicShown reports that the no-topic
 	// notice was written for the current empty memory; noticePending reports a
@@ -192,17 +206,25 @@ var _ adapter.Handler = (*session)(nil)
 // default-topic lookup, unused on resumption.
 func newSession(r *Running, connector *localclient.Connector, f frontend, first bool, defaults adapter.DefaultTopicsResult) *session {
 	stored := r.Session()
+	var pending map[string]bool
+	if first {
+		pending = make(map[string]bool, len(defaults.Topics))
+		for _, name := range defaults.Topics {
+			pending[name] = true
+		}
+	}
 	return &session{
-		running:      r,
-		stored:       stored,
-		mem:          stored.Topics,
-		client:       adapter.NewClient(connector, slog.New(slog.DiscardHandler)),
-		frontend:     f,
-		first:        first,
-		defaults:     defaults,
-		registeredCh: make(chan struct{}),
-		refusedCh:    make(chan struct{}, 1),
-		doneCh:       make(chan struct{}),
+		running:         r,
+		stored:          stored,
+		mem:             stored.Topics,
+		client:          adapter.NewClient(connector, slog.New(slog.DiscardHandler)),
+		frontend:        f,
+		first:           first,
+		defaults:        defaults,
+		pendingDefaults: pending,
+		registeredCh:    make(chan struct{}),
+		refusedCh:       make(chan struct{}, 1),
+		doneCh:          make(chan struct{}),
 	}
 }
 
@@ -450,9 +472,11 @@ func (s *session) reopen() {
 	s.openRegistration(s.memoryTopics())
 }
 
-// onComplete joins the stored default topics on the first completion of a
-// first run when both auto-join switches allow it, then checks for the no-topic
-// notice.
+// onComplete joins the stored default topics the session has not settled on
+// the first completion of a first run when both auto-join switches allow it,
+// then checks for the no-topic notice. Each join is conditional on the topic
+// still being pending inside the adapter's topic-operation lock, so a join or
+// leave that ran earlier is not undone.
 func (s *session) onComplete(ctx context.Context, r *adapter.Registration, first bool, autoJoin bool) {
 	s.completeMu.Lock()
 	runFirst := first && !s.anyCompletion
@@ -460,16 +484,14 @@ func (s *session) onComplete(ctx context.Context, r *adapter.Registration, first
 	s.completeMu.Unlock()
 
 	if s.first && runFirst {
-		joined := make(map[string]bool)
-		for _, t := range s.memoryTopics() {
-			joined[t.Name] = true
-		}
 		for _, name := range s.defaults.Automatic(autoJoin) {
-			if joined[name] {
+			joined, err := r.JoinIf(ctx, name, false, "", func() bool { return s.defaultJoinWanted(name) })
+			if err != nil {
+				s.warn(renderError(leadingPhrase(opJoin), errorExplanation(err), errorCodeNameOf(err)))
 				continue
 			}
-			if _, err := r.Join(ctx, name, false, ""); err != nil {
-				s.warn(renderError(leadingPhrase(opJoin), errorExplanation(err), errorCodeNameOf(err)))
+			if joined {
+				s.settleDefaultJoin(name)
 			}
 		}
 	}
@@ -622,6 +644,37 @@ func (s *session) memoryTopics() []Topic {
 	s.memMu.Lock()
 	defer s.memMu.Unlock()
 	return append([]Topic(nil), s.mem...)
+}
+
+// defaultJoinWanted reports whether the automatic join should still join name:
+// no operation has settled it and the session is not in it. It runs inside the
+// adapter's topic-operation lock, after the lock is held, so a join or leave
+// that settled the topic has already removed it, and the memory mirror holds
+// every earlier membership change.
+func (s *session) defaultJoinWanted(name string) bool {
+	s.defaultJoinMu.Lock()
+	pending := s.pendingDefaults[name]
+	s.defaultJoinMu.Unlock()
+	if !pending {
+		return false
+	}
+	for _, t := range s.memoryTopics() {
+		if t.Name == name {
+			return false
+		}
+	}
+	return true
+}
+
+// settleDefaultJoin drops names from the default topics the automatic join of
+// a first run still joins. A join or leave calls it before it reaches the
+// adapter, so the automatic join cannot add the topic back.
+func (s *session) settleDefaultJoin(names ...string) {
+	s.defaultJoinMu.Lock()
+	for _, name := range names {
+		delete(s.pendingDefaults, name)
+	}
+	s.defaultJoinMu.Unlock()
 }
 
 func (s *session) beginMembershipOp() {
