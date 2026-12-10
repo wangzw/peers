@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -227,6 +228,13 @@ func (w *configWatcher) run() {
 			if !ok {
 				w.fail(errors.New("the configuration file watcher stopped"))
 				failed = true
+				continue
+			}
+			// The backend can report a file in the watched directory it cannot
+			// open, such as the Broker's file when the relay account may not read
+			// it. The watch is still in place for the file it serves.
+			if errors.Is(err, fs.ErrPermission) {
+				w.log.Warn("relay: configuration file watch reported a permission error; keeping the watch", "file", w.paths.ConfigFile, "error", err)
 				continue
 			}
 			w.fail(err)

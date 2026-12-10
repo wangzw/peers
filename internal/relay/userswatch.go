@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"sync"
@@ -199,6 +200,12 @@ func (w *usersWatcher) run() {
 			if !ok {
 				w.fail(errors.New("the users file watcher stopped"))
 				failed = true
+				continue
+			}
+			// The backend can report a file in the watched directory it cannot
+			// open. The watch is still in place for the file it serves.
+			if errors.Is(err, fs.ErrPermission) {
+				w.log.Warn("relay: users file watch reported a permission error; keeping the watch", "path", w.paths.UsersFile, "error", err)
 				continue
 			}
 			w.fail(err)
