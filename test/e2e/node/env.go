@@ -1,6 +1,15 @@
 package node
 
-import "sort"
+import (
+	"os"
+	"sort"
+)
+
+// GitCeilingEnv names the variable that stops git from discovering a repository
+// above a directory. The gate exports its run directory there, and the
+// processes under test get it so a workspace under the run directory is not
+// read as part of the checkout.
+const GitCeilingEnv = "GIT_CEILING_DIRECTORIES"
 
 // Every Broker the suite starts gets a refill interval far beyond a run, so a
 // filled burst sent back to back cannot see a refilled token. It also gets a
@@ -30,7 +39,10 @@ const NetDirEnv = "PEERS_TEST_NET_DIR"
 
 // BaseEnv is the complete environment of every child process. Nothing is
 // inherited from os.Environ, so a test run from inside a Claude Code session
-// cannot pass that session's variables to the processes under test.
+// cannot pass that session's variables to the processes under test. The one
+// exception is GIT_CEILING_DIRECTORIES: the gate exports its run directory
+// there, and a workspace under it must not be discovered as part of the
+// checkout.
 type BaseEnv struct {
 	// Home becomes HOME.
 	Home string
@@ -51,6 +63,9 @@ func (e BaseEnv) Build(more map[string]string) []string {
 		"SSL_CERT_DIR":                  TrustDir,
 		testInboundLimitIntervalEnv:     testInboundLimitInterval,
 		testDirectoryReplaceIntervalEnv: testDirectoryReplaceInterval,
+	}
+	if ceiling := os.Getenv(GitCeilingEnv); ceiling != "" {
+		values[GitCeilingEnv] = ceiling
 	}
 	for name, value := range e.Extra {
 		setEnv(values, name, value)

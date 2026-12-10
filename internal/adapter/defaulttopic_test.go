@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/internal/testkit/systemtmp"
 )
 
 func defaultTopicsLogger() *slog.Logger {
@@ -278,7 +280,7 @@ func TestGitOrigin(t *testing.T) {
 		t.Fatalf("gitOrigin = %q, want %q", got, "git@h:o/r.git")
 	}
 
-	notRepo := t.TempDir()
+	notRepo := systemtmp.Dir(t)
 	if _, err := gitOrigin(ctx, notRepo); err == nil {
 		t.Fatal("gitOrigin outside a repository must fail")
 	}

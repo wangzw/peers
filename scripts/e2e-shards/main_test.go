@@ -325,7 +325,9 @@ REST = 13
 // exports its command line into every recipe, and ?= yields to the environment.
 // SYSTEMD_REBUILD_LEDGER points at a fresh file under the test's temporary
 // directory unless extraEnv sets it, so no make -n run can empty the ledger of
-// a gate running on the host.
+// a gate running on the host. GATE_TMP_ROOT and TMPDIR are a fresh directory
+// and its subdirectory, so the gate can write its run directory when the
+// checkout is mounted read-only and the guard accepts TMPDIR below its root.
 func makeEnv(t *testing.T, extraEnv []string) []string {
 	t.Helper()
 	ledger := false
@@ -341,6 +343,21 @@ func makeEnv(t *testing.T, extraEnv []string) []string {
 	for _, kv := range extraEnv {
 		name, _, _ := strings.Cut(kv, "=")
 		overridden[name] = true
+	}
+	if !overridden["GATE_TMP_ROOT"] || !overridden["TMPDIR"] {
+		gateRoot := t.TempDir()
+		tmp := filepath.Join(gateRoot, "tmp")
+		if err := os.MkdirAll(tmp, 0o755); err != nil {
+			t.Fatalf("creating the gate's temporary directory: %v", err)
+		}
+		if !overridden["GATE_TMP_ROOT"] {
+			extraEnv = append(extraEnv, "GATE_TMP_ROOT="+gateRoot)
+			overridden["GATE_TMP_ROOT"] = true
+		}
+		if !overridden["TMPDIR"] {
+			extraEnv = append(extraEnv, "TMPDIR="+tmp)
+			overridden["TMPDIR"] = true
+		}
 	}
 	makeVars := makefileVariables(t, moduleRoot(t))
 	env := make([]string, 0, len(os.Environ())+len(extraEnv))
@@ -869,16 +886,30 @@ func TestEmbeddedFullTierList(t *testing.T) {
 // runMake runs make in dir and returns its combined output and exit code. A
 // non-zero exit is returned as a code, not a test failure, so a test can assert
 // the guard's exit 2. The make variables the root Makefile assigns are dropped
-// so the run sees its defaults and the values each test passes.
+// so the run sees its defaults and the values each test passes. GATE_TMP_ROOT
+// and TMPDIR are a fresh directory and its subdirectory, so the gate can write
+// its run directory when the checkout is mounted read-only and the guard
+// accepts TMPDIR below its root.
 func runMake(t *testing.T, dir string, extra map[string]string, args ...string) (string, int) {
 	t.Helper()
 	makeVars := makefileVariables(t, dir)
 	var env []string
 	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); k == "MAKEFLAGS" || k == "MFLAGS" || k == "MAKELEVEL" || makeVars[k] {
+		if k, _, _ := strings.Cut(kv, "="); k == "MAKEFLAGS" || k == "MFLAGS" || k == "MAKELEVEL" || k == "TMPDIR" || makeVars[k] {
 			continue
 		}
 		env = append(env, kv)
+	}
+	gateRoot := t.TempDir()
+	tmp := filepath.Join(gateRoot, "tmp")
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		t.Fatalf("creating the gate's temporary directory: %v", err)
+	}
+	if _, ok := extra["GATE_TMP_ROOT"]; !ok {
+		env = append(env, "GATE_TMP_ROOT="+gateRoot)
+	}
+	if _, ok := extra["TMPDIR"]; !ok {
+		env = append(env, "TMPDIR="+tmp)
 	}
 	for k, v := range extra {
 		env = append(env, k+"="+v)

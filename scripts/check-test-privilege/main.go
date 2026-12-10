@@ -96,9 +96,10 @@ const (
 const testAsRootTarget = "test-as-root"
 
 // skipPaths are root-relative directories that are not project source.
-// .workflow keeps scratch copies of the tree out of the scan.
+// .workflow keeps scratch copies of the tree out of the scan, and .tmp keeps
+// the gate's temporary directories out of it.
 var skipPaths = []string{
-	".git", ".claude", ".workflow", ".site-build", "third_party", "vendor",
+	".git", ".claude", ".workflow", ".tmp", ".site-build", "third_party", "vendor",
 	"node_modules", "docs", "scripts/check-test-privilege",
 }
 
@@ -4401,15 +4402,19 @@ func makefileScriptPaths(root string) map[string]bool {
 }
 
 // makefileTestScriptRefs returns the scripts/ paths named on the recipe lines of
-// a test or e2e target, skipping a comment line.
+// a test or e2e target and of the body target gate-NAME hands it to, skipping a
+// comment line.
 func makefileTestScriptRefs(text string) []string {
+	lines := splitLines([]byte(text))
+	bodies := gateBodies(lines)
 	var refs []string
 	scanning := false
 	continued := false
-	for _, line := range splitLines([]byte(text)) {
+	for _, line := range lines {
 		if m := targetLine.FindStringSubmatch(line); m != nil {
 			name := m[1]
-			scanning = strings.HasPrefix(name, "test") || strings.HasPrefix(name, "e2e")
+			public, isBody := bodies[name]
+			scanning = testOrE2e(name) || (isBody && testOrE2e(public))
 			continued = false
 			continue
 		}
@@ -4429,6 +4434,38 @@ func makefileTestScriptRefs(text string) []string {
 	return refs
 }
 
+// testOrE2e reports a target name the policy covers: a test or e2e target.
+func testOrE2e(name string) bool {
+	return strings.HasPrefix(name, "test") || strings.HasPrefix(name, "e2e")
+}
+
+// gateBodies maps each wrapper body target (_NAME) to the public target NAME
+// when the Makefile hands NAME's work to gate-NAME through a recursive make.
+func gateBodies(lines []string) map[string]string {
+	bodies := map[string]string{}
+	for i, line := range lines {
+		m := targetLine.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		name := m[1]
+		bodyContinued := false
+		for _, body := range lines[i+1:] {
+			if !strings.HasPrefix(body, "\t") && !bodyContinued {
+				if body == "" || strings.HasPrefix(body, "#") {
+					continue
+				}
+				break
+			}
+			if strings.Contains(body, "--no-print-directory gate-"+name) {
+				bodies["_"+name] = name
+			}
+			bodyContinued = strings.HasSuffix(strings.TrimRight(body, " \t"), "\\")
+		}
+	}
+	return bodies
+}
+
 func scanMakefile(rel string, data []byte) ([]finding, []marker, error) {
 	lines := splitLines(data)
 	vars := makefilePrivVars(data)
@@ -4442,16 +4479,27 @@ func scanMakefile(rel string, data []byte) ([]finding, []marker, error) {
 	targetName := ""
 	testAsRootLine := 0
 	testAsRootRootFlags := 0
+	// bodies maps a wrapper's body target (_NAME) to the public target NAME
+	// when the root Makefile hands NAME's work to gate-NAME. The recipe that
+	// runs is the body's, so the scan reads that recipe.
+	bodies := map[string]string{}
+	if rootMakefile {
+		bodies = gateBodies(lines)
+	}
 	flush := func() {
 		if len(parts) == 0 {
 			return
+		}
+		scanName := targetName
+		if public, ok := bodies[targetName]; ok {
+			scanName = public
 		}
 		expanded := make([]physicalLine, len(parts))
 		for i, part := range parts {
 			expanded[i] = physicalLine{line: part.line, text: expandMakeRecipe(part.text, vars)}
 		}
 		for _, f := range shellTextFindings(rel, tokenizeLines(expanded)) {
-			if rootMakefile && targetName == testAsRootTarget && f.Rule == "root-user-flag" && testAsRootRootFlags == 0 {
+			if rootMakefile && scanName == testAsRootTarget && f.Rule == "root-user-flag" && testAsRootRootFlags == 0 {
 				// The fixed exemption accepts exactly one root user flag;
 				// a second one in the same recipe stays a finding.
 				testAsRootRootFlags++
@@ -4468,7 +4516,8 @@ func scanMakefile(rel string, data []byte) ([]finding, []marker, error) {
 			if rootMakefile && targetName == testAsRootTarget {
 				testAsRootLine = i + 1
 			}
-			scanning = allTargets || strings.HasPrefix(targetName, "test") || strings.HasPrefix(targetName, "e2e")
+			_, isBody := bodies[targetName]
+			scanning = allTargets || testOrE2e(targetName) || (isBody && testOrE2e(bodies[targetName]))
 			continued = false
 			continue
 		}

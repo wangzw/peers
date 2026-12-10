@@ -8,9 +8,19 @@
 // paths its own os.MkdirTemp calls returned. The shell it starts deletes
 // nothing.
 //
+// -root puts the directories under a fixed base instead of the process
+// temporary directory, which keeps the gate's scratch under $(CURDIR)/.tmp.
+// -suffix appends one relative subpath under every created directory, so a
+// caller can make the exported path deeper without changing the directory the
+// program removes. The created base directory is what cleanup removes.
+//
+// The base and the created directories are mode 0755, so a test that copies a
+// binary below the exported TMPDIR and runs it as another account can traverse
+// the path. A test's own subdirectories keep the modes the test gives them.
+//
 // Usage:
 //
-//	tempdir-run -env NAME [-env NAME ...] -- COMMAND [ARG ...]
+//	tempdir-run [-root DIR] [-suffix SUBPATH] -env NAME [-env NAME ...] -- COMMAND [ARG ...]
 package main
 
 import (
@@ -21,6 +31,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -62,14 +73,24 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("tempdir-run", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: tempdir-run -env NAME [-env NAME ...] -- COMMAND [ARG ...]")
+		_, _ = fmt.Fprintln(stderr, "usage: tempdir-run [-root DIR] [-suffix SUBPATH] -env NAME [-env NAME ...] -- COMMAND [ARG ...]")
 	}
 	var names envNames
 	flags.Var(&names, "env", "name of an environment variable set to a fresh temporary directory (repeatable)")
+	root := flags.String("root", "", "base directory the temporary directories are created under (default: the process temporary directory)")
+	suffix := flags.String("suffix", "", "relative subpath appended under every created directory")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	if err := validateNames(names); err != nil {
+		printf(stderr, "tempdir-run: %v\n", err)
+		return 2
+	}
+	if err := validateRoot(*root); err != nil {
+		printf(stderr, "tempdir-run: %v\n", err)
+		return 2
+	}
+	if err := validateSuffix(*suffix); err != nil {
 		printf(stderr, "tempdir-run: %v\n", err)
 		return 2
 	}
@@ -86,11 +107,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT)
 	defer signal.Stop(sigs)
 
-	dirs, status := createDirs(names, stderr)
+	dirs, values, status := createDirs(names, *root, *suffix, stderr)
 	if status != 0 {
 		return status
 	}
-	env := childEnv(names, dirs)
+	env := childEnv(names, values)
 
 	cmd := exec.Command(command[0], command[1:]...)
 	cmd.Env = env
@@ -132,24 +153,68 @@ func validateNames(names []string) error {
 	return nil
 }
 
-// createDirs makes one directory per name. On failure it removes the
-// directories it already made and returns status 2.
-func createDirs(names []string, stderr io.Writer) ([]string, int) {
-	dirs := make([]string, 0, len(names))
+// validateRoot reports a -root value that cannot name a base directory.
+func validateRoot(root string) error {
+	if root != "" && !filepath.IsAbs(root) {
+		return fmt.Errorf("-root %q must be an absolute path", root)
+	}
+	return nil
+}
+
+// validateSuffix reports a -suffix value that could leave the directory the
+// program removes.
+func validateSuffix(suffix string) error {
+	if suffix == "" {
+		return nil
+	}
+	if !filepath.IsLocal(suffix) {
+		return fmt.Errorf("-suffix %q must be a relative subpath below the created directory", suffix)
+	}
+	return nil
+}
+
+// createDirs makes one directory per name under root, optionally with suffix
+// below it. On failure it removes the directories it already made and returns
+// status 2. It returns the created directories for removal and the values to
+// export, which add the suffix to each created directory.
+func createDirs(names []string, root, suffix string, stderr io.Writer) (dirs, values []string, status int) {
+	if root != "" {
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			printf(stderr, "tempdir-run: cannot create the base directory %s: %v\n", root, err)
+			return nil, nil, 2
+		}
+	}
+	dirs = make([]string, 0, len(names))
+	values = make([]string, 0, len(names))
 	for _, name := range names {
-		dir, err := os.MkdirTemp("", tempPattern)
+		dir, err := os.MkdirTemp(root, tempPattern)
 		if err != nil {
 			removeDirs(dirs, stderr)
 			printf(stderr, "tempdir-run: cannot create a temporary directory for %s: %v\n", name, err)
-			return nil, 2
+			return nil, nil, 2
 		}
 		dirs = append(dirs, dir)
+		if err := os.Chmod(dir, 0o755); err != nil {
+			removeDirs(dirs, stderr)
+			printf(stderr, "tempdir-run: cannot open the temporary directory %s to other accounts: %v\n", dir, err)
+			return nil, nil, 2
+		}
+		value := dir
+		if suffix != "" {
+			value = filepath.Join(dir, suffix)
+			if err := os.MkdirAll(value, 0o755); err != nil {
+				removeDirs(dirs, stderr)
+				printf(stderr, "tempdir-run: cannot create the -suffix directory %s: %v\n", value, err)
+				return nil, nil, 2
+			}
+		}
+		values = append(values, value)
 	}
-	return dirs, 0
+	return dirs, values, 0
 }
 
 // childEnv builds COMMAND's environment: the inherited one without the names
-// this program sets, then each NAME set to its directory.
+// this program sets, then each NAME set to its value.
 func childEnv(names, dirs []string) []string {
 	replaced := make(map[string]bool, len(names))
 	for _, name := range names {

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/procsig"
+	"github.com/wangzw/peers/internal/testkit/systemtmp"
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
@@ -68,8 +69,8 @@ func NewLocalHost(t *testing.T, opts LocalOptions) *Node {
 	if err != nil {
 		t.Fatalf("harness: creating runtime root: %v", err)
 	}
-	acct := t.TempDir()
-	home := t.TempDir()
+	acct := systemtmp.Dir(t)
+	home := systemtmp.Dir(t)
 
 	l := &localNode{
 		t:       t,
@@ -246,7 +247,7 @@ func (l *localNode) readFile(t testing.TB, path string) []byte {
 
 func (l *localNode) workspace(t testing.TB, kind, origin, projectYAML string) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := systemtmp.Dir(t)
 	env := l.env.Build(map[string]string{"GIT_CONFIG_NOSYSTEM": "1"})
 	var (
 		path string

@@ -133,6 +133,35 @@ E2E_SHARD ?=
 # A local run raises it, for example make check E2E_SHARD_JOBS=10.
 E2E_SHARD_JOBS ?=
 
+# Gate temporary directories. A target that builds or tests runs its work under
+# a fresh directory below GATE_TMP_ROOT, made by scripts/tempdir-run, which
+# removes it when the work ends, and exports it as TMPDIR; a caller's TMPDIR is
+# not used. An outer gate run keeps its directory, so a nested make reuses it
+# instead of nesting another. GATE_TMP_SUFFIX appends a relative subpath below
+# every run's directory; CI uses it to keep a deep TMPDIR that exercises the
+# socket paths a too-short temporary directory would hide.
+GATE_TMP_ROOT ?= $(CURDIR)/.tmp
+GATE_TMP_SUFFIX ?=
+
+# The temporary directory the gate's caller used, or /tmp when it had none. A
+# test that needs a directory outside any git repository makes it here, as the
+# run's TMPDIR lies inside the checkout (CLAUDE.md, "Checks"). It is exported
+# only when the gate starts, so a nested make keeps the value it inherited.
+GATE_SYSTEM_TMPDIR := $(if $(strip $(TMPDIR)),$(TMPDIR),/tmp)
+
+# A run directory lies inside the checkout's git work tree, so git would find
+# the checkout above it and a test that needs a fresh directory outside any
+# repository would see one. The ceiling makes the run directory a boundary of
+# its own. It is exported for every make invocation, not only a gate run: when
+# TMPDIR is unset the value is empty and sets no ceiling, and a TMPDIR the
+# caller set outside a gate lies outside the checkout, so git in $(CURDIR) is
+# never below it. Recipes that read the checkout run in $(CURDIR), above it, and
+# scripts/site-versions/gitenv drops the variable for the site builds.
+# GATE_TMP_RUNNING in the caller's environment makes a gate reuse the caller's
+# TMPDIR instead of making a run directory, so a stale value left by an
+# interrupted run is worth unsetting.
+export GIT_CEILING_DIRECTORIES = $(TMPDIR)
+
 # Hugo version for the website. The site workflow reads this line, so the
 # version is written once.
 HUGO_VERSION := 0.170.1
@@ -159,7 +188,7 @@ REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.Dir}}' ./... | whil
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check _gen _gen-check _lint _e2e-shards-check _release-notes-check _archive-check _third-party-check _vulncheck _proto-lint _test _test-as-root _test-realagent _e2e _e2e-sharded _cover-report _cover-check _e2e-darwin _e2e-darwin-system _docs-check _site-check _release-check _test-scope _e2e-scope _check-scope _check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -167,6 +196,10 @@ GOVULNCHECK_VERSION := v1.10.0
 # leave the tree unchanged when the protos and the command tree agree with the
 # committed output.
 gen:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-gen
+
+_gen:
 	buf generate
 	bash scripts/gen-man.sh
 
@@ -176,11 +209,19 @@ gen:
 # and diffs the result against the committed code, so uncommitted hand-written
 # Go files do not affect it. The script deletes nothing.
 gen-check:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-gen-check
+
+_gen-check:
 	go run ./scripts/tempdir-run -env GEN_CHECK_DIR -- bash scripts/gen-check.sh
 
 # Format, static analysis, shell script lint, module tidiness and the module
 # dependency-direction check.
 lint:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-lint
+
+_lint:
 	@awk 'BEGIN { inrun = 0; found = 0 } \
 		/^[^[:space:]#]/ { inrun = ($$0 ~ /^run:[[:space:]]*(#|$$)/) } \
 		inrun && $$1 ~ /^allow-parallel-runners:/ { \
@@ -202,7 +243,8 @@ lint:
 		-not -path './third_party/*' \
 		-not -path './.git/*' \
 		-not -path './.claude/*' \
-		-not -path './.workflow/*')"; \
+		-not -path './.workflow/*' \
+		-not -path './.tmp/*')"; \
 	if [ -n "$$files" ]; then \
 		unformatted="$$(gofmt -l $$files)"; \
 		if [ -n "$$unformatted" ]; then \
@@ -231,6 +273,10 @@ lint:
 # exactly once, so a new test cannot silently drop out of the gate. It needs no
 # container and no network.
 e2e-shards-check:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-e2e-shards-check
+
+_e2e-shards-check:
 	go run ./scripts/e2e-shards -check
 
 # Check that the release notes extracted from CHANGELOG.md become the body of
@@ -238,6 +284,10 @@ e2e-shards-check:
 # fake GitHub API; scripts/check-release-notes explains why a snapshot run
 # cannot catch this regression.
 release-notes-check:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-release-notes-check
+
+_release-notes-check:
 	go run ./scripts/check-release-notes -version $(RELEASE_NOTES_VERSION)
 
 # Build a snapshot and check that every archive holds exactly the release
@@ -245,6 +295,10 @@ release-notes-check:
 # third-party license inventory. The test hook string is covered by the
 # goreleaser build hook, which fails the run before an archive is written.
 archive-check:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-archive-check
+
+_archive-check:
 	go run ./scripts/check-archives
 
 # Compare every vendored library below third_party/ with the upstream module
@@ -252,6 +306,10 @@ archive-check:
 # lists. The modules come through the Go module proxy and checksum database,
 # so this target needs the network and is not part of make check.
 third-party-check:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-third-party-check
+
+_third-party-check:
 	go run ./scripts/check-third-party
 
 # Scan the module graph for known vulnerabilities for both platforms the
@@ -261,22 +319,55 @@ third-party-check:
 # binary through go run -exec, which sets GOOS for the go list govulncheck
 # runs; setting it on the build would try to execute a darwin binary here.
 vulncheck:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-vulncheck
+
+_vulncheck:
 	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 	go run -exec 'env GOOS=darwin' golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
 
 proto-lint:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-proto-lint
+
+_proto-lint:
 	buf lint
 
-# Refuse a gate whose effective temporary directory lies inside the repository:
-# a run that writes its build and test scratch under the checkout leaves files
-# the next one trips over, and such a run made #473's gate repeat four times.
-# scripts/check-tmpdir resolves TMPDIR the way os.TempDir does and compares it
-# with $(CURDIR). The caller's environment is passed through unchanged, so the
-# refusal names the directory that is in force. A TMPDIR that does not exist yet
-# fails in go run's own work-directory setup before the guard starts; the gate
-# still stops before any work, with go naming the directory.
+# Refuse a gate whose effective temporary directory lies inside the repository
+# but outside the gate temporary root the gate owns: a run that writes its build
+# and test scratch anywhere else under the checkout leaves files the next one
+# trips over, and such a run made #473's gate repeat four times.
+# scripts/check-tmpdir resolves TMPDIR the way os.TempDir does and accepts it at
+# or below GATE_TMP_ROOT, which is where the gate wrapper puts it. The caller's
+# environment is passed through unchanged, so the refusal names the directory
+# that is in force. The recipe creates GATE_TMP_ROOT first and builds the guard
+# with GOTMPDIR there, so compiling the guard writes no scratch outside the gate
+# root. A TMPDIR that does not exist yet still fails in the guard's own setup
+# before it checks; the gate then stops before any work, with go naming the
+# directory.
 tmpdir-check:
-	go run ./scripts/check-tmpdir '$(CURDIR)'
+	@mkdir -p '$(GATE_TMP_ROOT)'
+	GOTMPDIR='$(GATE_TMP_ROOT)' go run ./scripts/check-tmpdir '$(CURDIR)' '$(GATE_TMP_ROOT)'
+
+# gate-% runs the body of the target it names, _TARGET, under a fresh directory
+# below GATE_TMP_ROOT. scripts/tempdir-run creates the directory, exports it as
+# TMPDIR and removes it when the body ends, so a killed run leaves it under the
+# checkout where it is visible and goes with the worktree. A run already inside
+# a gate (GATE_TMP_RUNNING in the environment) keeps that directory, so nested
+# makes reuse it. GATE_TMP_ROOT is a dot directory, so Go's ./... patterns and
+# the tree scanners skip it. The recipe creates it before the wrapper runs, and
+# the wrapper's own go run builds with GOTMPDIR there, so no step of the gate
+# writes scratch outside the checkout.
+GATE_TMP_ENTER = $(if $(GATE_TMP_RUNNING),,env GATE_TMP_RUNNING=1 PEERS_TEST_SYSTEM_TMPDIR='$(GATE_SYSTEM_TMPDIR)' GOTMPDIR='$(GATE_TMP_ROOT)' go run ./scripts/tempdir-run -root '$(GATE_TMP_ROOT)' -suffix '$(GATE_TMP_SUFFIX)' -env TMPDIR -- )
+
+# FORCE keeps gate-% out of date without listing every gate-NAME in .PHONY,
+# which would stop the pattern rule from matching a listed name.
+FORCE:
+
+gate-%: FORCE
+	+@mkdir -p '$(GATE_TMP_ROOT)'
+	+@printf '%s\n' "gate: $* $(if $(GATE_TMP_RUNNING),reuses this run's temporary directory,starts a temporary directory below $(GATE_TMP_ROOT))"
+	+$(GATE_TMP_ENTER)$(MAKE) --no-print-directory _$*
 
 # The peers_testenv round discovers what to run instead of naming it. A
 # package is included when its .GoFiles or .TestGoFiles differ under the tag,
@@ -292,6 +383,9 @@ tmpdir-check:
 # tests write, and removes its scratch files by name.
 test:
 	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-test
+
+_test:
 	go build ./...
 	@$(call COVER_ROUND_PREP,unit)tmp="$$(mktemp -d)"; \
 	cleanup() { rm -f "$${tmp:?}/vet.log" "$${tmp:?}/testreport"; rmdir "$$tmp" || true; }; \
@@ -351,11 +445,16 @@ TEST_AS_ROOT_GIT_COMMON = $(abspath $(shell $(GIT) rev-parse --git-common-dir))
 TEST_AS_ROOT_MODCACHE = $(shell go env GOMODCACHE)
 
 test-as-root:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-test-as-root
+
+_test-as-root:
 	@if [ -n "$(COVER_DIR)" ]; then echo "test-as-root: collects no coverage; unset COVER_DIR (got '$(COVER_DIR)')" >&2; exit 2; fi
 	go mod download
 	docker run --rm --init --user root --cap-drop NET_RAW --network none \
 		-e GOPROXY=off -e GOTOOLCHAIN=local -e GOFLAGS=-mod=readonly \
 		-e GOMODCACHE=$(TEST_AS_ROOT_MODCACHE) \
+		-e GATE_TMP_ROOT=/tmp/peers-gate-tmp \
 		-e GIT_CONFIG_COUNT=2 \
 		-e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=$(CURDIR) \
 		-e GIT_CONFIG_KEY_1=safe.directory -e GIT_CONFIG_VALUE_1=$(TEST_AS_ROOT_GIT_COMMON) \
@@ -375,6 +474,9 @@ test-as-root:
 # tag; the stub model's own unit tests run in make test.
 test-realagent:
 	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-test-realagent
+
+_test-realagent:
 	go test -tags realagent -timeout 40m -count=1 -v ./test/realagent/
 
 # The e2e run cleans up after itself even when go test is killed or times out.
@@ -421,6 +523,9 @@ SYSTEMD_REBUILD_LEDGER ?= /tmp/ape2e-systemd-rebuilds.log
 # E2E_PKGS the caller set.
 e2e:
 	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-e2e
+
+_e2e:
 	@if [ -n '$(E2E_SHARD)' ] && [ -n '$(E2E_RUN)' ]; then echo "e2e: E2E_SHARD='$(E2E_SHARD)' and E2E_RUN='$(E2E_RUN)' cannot be combined" >&2; exit 2; fi; \
 	if [ -n '$(E2E_SHARD)' ] && [ '$(origin E2E_PKGS)' != file ]; then echo "e2e: E2E_SHARD='$(E2E_SHARD)' and E2E_PKGS='$(E2E_PKGS)' cannot be combined" >&2; exit 2; fi
 	@status=0; \
@@ -485,6 +590,10 @@ e2e:
 # the record, so a dry run neither empties a ledger a gate on the host is
 # writing nor leaves a file behind.
 e2e-sharded:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-e2e-sharded
+
+_e2e-sharded:
 	@if [ -n '$(E2E_RUN)' ]; then echo "e2e-sharded: E2E_RUN cannot be set (got '$(E2E_RUN)'); the shard table selects the tests" >&2; exit 2; fi
 	@if [ '$(origin E2E_PKGS)' != file ]; then echo "e2e-sharded: E2E_PKGS cannot be set (got '$(E2E_PKGS)'); the shard table selects the packages" >&2; exit 2; fi
 	@if [ -n '$(E2E_SHARD)' ]; then echo "e2e-sharded: E2E_SHARD cannot be set (got '$(E2E_SHARD)'); it runs every shard" >&2; exit 2; fi
@@ -522,11 +631,19 @@ e2e-sharded:
 # an empty COVER_DIR fails before coverreport runs. Both remove the previous
 # profile first, so a run that fails leaves no stale coverage.txt behind.
 cover-report:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-cover-report
+
+_cover-report:
 	@if [ -z '$(COVER_DIR)' ]; then echo "cover-report: COVER_DIR is empty; set it to the absolute directory the producers wrote, for example COVER_DIR=\$$PWD/.cover" >&2; exit 2; fi; \
 	rm -f '$(COVER_DIR)/coverage.txt'; \
 	go run ./scripts/coverreport -i '$(COVER_INPUT_DIRS)' -root '$(CURDIR)' -o '$(COVER_DIR)/coverage.txt' -format '$(COVER_FORMAT)'
 
 cover-check:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-cover-check
+
+_cover-check:
 	@if [ -z '$(COVER_DIR)' ]; then echo "cover-check: COVER_DIR is empty; set it to the absolute directory the producers wrote, for example COVER_DIR=\$$PWD/.cover" >&2; exit 2; fi; \
 	rm -f '$(COVER_DIR)/coverage.txt'; \
 	go run ./scripts/coverreport -i '$(COVER_INPUT_DIRS)' -root '$(CURDIR)' -o '$(COVER_DIR)/coverage.txt' -format '$(COVER_FORMAT)' -total '$(COVER_TOTAL)' -package '$(COVER_PACKAGE)'
@@ -535,6 +652,10 @@ cover-check:
 # they run on macOS only. They use no sudo; the system-level tests are the
 # e2e-darwin-system target.
 e2e-darwin:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-e2e-darwin
+
+_e2e-darwin:
 	@if [ "$$(go env GOOS)" != darwin ]; then \
 		echo "e2e-darwin: requires macOS (go env GOOS is $$(go env GOOS))" >&2; \
 		exit 1; \
@@ -548,6 +669,10 @@ e2e-darwin:
 # as an ordinary account it prints the command that starts it. The tests run
 # serially because they share the launchd label.
 e2e-darwin-system:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-e2e-darwin-system
+
+_e2e-darwin-system:
 	@if [ "$$(go env GOOS)" != darwin ]; then \
 		echo "e2e-darwin-system: requires macOS (go env GOOS is $$(go env GOOS))" >&2; \
 		exit 1; \
@@ -578,6 +703,10 @@ e2e-darwin-system:
 # how the two halves behave when their tooling or the comparison base is
 # missing.
 docs-check:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-docs-check
+
+_docs-check:
 	bash scripts/docs-check.sh
 
 # Preview the website locally.
@@ -610,6 +739,10 @@ site:
 # than every other version; SITE_RELEASES takes the version set from a GitHub
 # releases JSON file instead of the tags, keeping only the published releases.
 site-check:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-site-check
+
+_site-check:
 	@missing=""; \
 	for tool in hugo lychee go git; do \
 		command -v $$tool >/dev/null 2>&1 || missing="$$missing $$tool"; \
@@ -636,6 +769,10 @@ site-check:
 # The first failing step stops the target and is named. Needs Hugo at
 # HUGO_VERSION and lychee, so it is not part of make check.
 release-check:
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-release-check
+
+_release-check:
 	@if [ -z '$(VERSION)' ]; then echo "usage: make release-check VERSION=vX.Y.Z" >&2; exit 2; fi
 	@go run -p $(JOBS) ./scripts/release-check -version '$(VERSION)' || { status=$$?; echo "release-check: repository state check failed" >&2; exit $$status; }
 	@go run -p $(JOBS) ./scripts/release-notes -version '$(VERSION)' >/dev/null || { status=$$?; echo "release-check: release notes check failed" >&2; exit $$status; }
@@ -648,11 +785,12 @@ release-check:
 # then runs the reader's -check mode, which refuses an I1 error or a full line.
 # go run reports a failed check as 1, so || exit 2 keeps the refusal's status.
 define scope_guard
-@if [ -z '$(SCOPE)' ]; then echo "$(1): SCOPE is empty; pass an absolute path to a scope file" >&2; exit 2; fi; \
+@mkdir -p '$(GATE_TMP_ROOT)'; \
+	if [ -z '$(SCOPE)' ]; then echo "$(1): SCOPE is empty; pass an absolute path to a scope file" >&2; exit 2; fi; \
 	case '$(SCOPE)' in /*) ;; *) echo "$(1): SCOPE must name an absolute path (got '$(SCOPE)')" >&2; exit 2 ;; esac; \
 	if [ ! -f '$(SCOPE)' ]; then echo "$(1): SCOPE '$(SCOPE)' does not exist" >&2; exit 2; fi; \
 	if [ -n '$(COVER_DIR)' ]; then echo "$(1): collects no coverage; unset COVER_DIR (got '$(COVER_DIR)')" >&2; exit 2; fi; \
-	go run ./scripts/test-scope -check '$(SCOPE)' || exit 2
+	GOTMPDIR='$(GATE_TMP_ROOT)' go run ./scripts/test-scope -check '$(SCOPE)' || exit 2
 endef
 
 # The unit and testenv rounds of make test, restricted to a scope file. go vet
@@ -660,6 +798,9 @@ endef
 test-scope:
 	$(call scope_guard,test-scope)
 	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-test-scope
+
+_test-scope:
 	go build ./...
 	@tmp="$$(mktemp -d)"; \
 	cleanup() { rm -f "$${tmp:?}/vet.log"; rmdir "$$tmp" || true; }; \
@@ -681,6 +822,9 @@ test-scope:
 e2e-scope:
 	$(call scope_guard,e2e-scope)
 	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-e2e-scope
+
+_e2e-scope:
 	@status=0; \
 	has_e2e=1; grep -qE '^[[:space:]]*e2e[[:space:]]' '$(SCOPE)' || has_e2e=0; \
 	unset E2E_COVER_DIR; \
@@ -700,7 +844,10 @@ e2e-scope:
 # recursive make so the order holds under -j, and the sub-makes inherit SCOPE.
 check-scope:
 	$(call scope_guard,check-scope)
-	$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-check-scope
+
+_check-scope:
 	$(MAKE) --no-print-directory lint
 	$(MAKE) --no-print-directory e2e-shards-check
 	$(MAKE) --no-print-directory proto-lint
@@ -711,17 +858,21 @@ check-scope:
 
 # Run every gate in a fixed order. Each gate is a separate recursive make so
 # the order also holds when the caller passes -j. The temporary-directory guard
-# runs first, then the COVER_DIR guard: an empty CHECK_COVER_DIR means the
-# caller passed COVER_DIR=, and a relative one would otherwise fail in the test
-# round only after lint, proto-lint and gen-check; both are rejected here, and so
-# is an E2E_TIER other than full or gate, as is an E2E_SHARD_JOBS that is set but
-# not a positive integer. The test and e2e runs collect coverage into
-# CHECK_COVER_DIR, which cover-check then enforces with the locked defaults; that
-# collection makes them need setfacl from the acl package. The e2e step is
+# runs first, then gate-check makes the run's directory under GATE_TMP_ROOT and
+# runs the body. The COVER_DIR guard runs next: an empty CHECK_COVER_DIR means
+# the caller passed COVER_DIR=, and a relative one would otherwise fail in the
+# test round only after lint, proto-lint and gen-check; both are rejected here,
+# and so is an E2E_TIER other than full or gate, as is an E2E_SHARD_JOBS that is
+# set but not a positive integer. The test and e2e runs collect coverage into
+# CHECK_COVER_DIR, which cover-check then enforces with the locked defaults;
+# that collection makes them need setfacl from the acl package. The e2e step is
 # e2e-sharded only when E2E_SHARD_JOBS is set, so the printed command with it
-# unset is today's. Both guard lines carry '+' so make -n executes them too.
+# unset is today's. The guard lines carry '+' so make -n executes them too.
 check:
 	+$(MAKE) --no-print-directory tmpdir-check
+	+$(MAKE) --no-print-directory gate-check
+
+_check:
 	+@if [ -z '$(CHECK_COVER_DIR)' ]; then echo "check: COVER_DIR is empty; make check collects coverage and needs a directory, so pass an absolute COVER_DIR or leave COVER_DIR unset to use $(CURDIR)/.cover" >&2; exit 2; fi; \
 	case '$(CHECK_COVER_DIR)' in /*) ;; *) echo "check: COVER_DIR must name an absolute path (got '$(CHECK_COVER_DIR)')" >&2; exit 2 ;; esac; \
 	case '$(CHECK_E2E_TIER)' in full|gate) ;; *) echo "check: E2E_TIER must be full or gate, not '$(CHECK_E2E_TIER)'" >&2; exit 2 ;; esac; \

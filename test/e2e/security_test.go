@@ -19,6 +19,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/testkit/systemtmp"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -385,7 +386,7 @@ func TestEchoedTopicDigestsRevealNothing(t *testing.T) {
 		freshTopic  = "fresh-t"
 	)
 
-	worker := discAgent(t, a, workerName, t.TempDir())
+	worker := discAgent(t, a, workerName, systemtmp.Dir(t))
 	defer worker.End(t)
 	secWaitRegistered(t, worker, workerName)
 	secJoin(t, worker, secretTopic)

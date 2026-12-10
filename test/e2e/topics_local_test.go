@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/testkit/systemtmp"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -365,7 +366,7 @@ func topicsGitEnv(t *testing.T) []string {
 
 func topicsPlain(t *testing.T) string {
 	t.Helper()
-	ws, err := node.PlainWorkspace(filepath.Join(t.TempDir(), "plain"))
+	ws, err := node.PlainWorkspace(systemtmp.Dir(t))
 	if err != nil {
 		t.Fatalf("creating the plain workspace: %v", err)
 	}

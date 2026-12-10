@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/wangzw/peers/internal/testkit/systemtmp"
 )
 
 // fixture is a temporary repository prepared for one test.
@@ -457,7 +459,7 @@ func TestRun(t *testing.T) {
 			name: "reports a repository without HEAD",
 			setup: func(t *testing.T) *fixture {
 				isolateGit(t)
-				return &fixture{dir: t.TempDir()}
+				return &fixture{dir: systemtmp.Dir(t)}
 			},
 			version:    "v0.6.2",
 			wantExit:   1,
@@ -798,7 +800,13 @@ func releaseCheckPackages(t *testing.T, root string, known map[string]string) ma
 	t.Helper()
 	cmd := exec.Command("make", "-n", "release-check", "VERSION=v9.9.9")
 	cmd.Dir = root
-	cmd.Env = withoutMakeflags(os.Environ(), makefileVariables(t, root))
+	gateRoot := t.TempDir()
+	tmp := filepath.Join(gateRoot, "tmp")
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		t.Fatalf("creating the gate's temporary directory: %v", err)
+	}
+	cmd.Env = append(withoutMakeflags(os.Environ(), makefileVariables(t, root)),
+		"GATE_TMP_ROOT="+gateRoot, "TMPDIR="+tmp)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make -n release-check: %v\n%s", err, out)
@@ -877,7 +885,7 @@ func withoutMakeflags(env []string, makeVars map[string]bool) []string {
 	kept := make([]string, 0, len(env))
 	for _, entry := range env {
 		name, _, _ := strings.Cut(entry, "=")
-		if name == "MAKEFLAGS" || name == "MFLAGS" || name == "MAKELEVEL" || makeVars[name] {
+		if name == "MAKEFLAGS" || name == "MFLAGS" || name == "MAKELEVEL" || name == "TMPDIR" || makeVars[name] {
 			continue
 		}
 		kept = append(kept, entry)
