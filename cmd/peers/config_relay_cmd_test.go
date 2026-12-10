@@ -369,7 +369,7 @@ func TestConfigRelayAddRegistrationOffNotConfirmed(t *testing.T) {
 	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-", "--register=false"); code != exitFailure {
 		t.Fatalf("add returned %d, want %d", code, exitFailure)
 	}
-	requireRelayCmdLine(t, env.stdout.String(), "relay office has not yet confirmed its key; the Broker keeps trying, and peers service status shows the outcome")
+	requireRelayCmdLine(t, env.stdout.String(), "relay office has not yet confirmed its key; the Broker keeps trying, and peers-broker status shows the outcome")
 	if env.stderr.Len() != 0 {
 		t.Errorf("stderr = %q, want empty", env.stderr.String())
 	}
@@ -442,7 +442,7 @@ func TestConfigRelayAddRegistersThroughBound(t *testing.T) {
 	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-"); code != exitFailure {
 		t.Fatalf("add returned %d, want %d", code, exitFailure)
 	}
-	requireRelayCmdLine(t, env.stdout.String(), "The Broker adopted it; relay office is registering: relay unreachable; the Broker keeps trying, and peers service status shows the outcome.")
+	requireRelayCmdLine(t, env.stdout.String(), "The Broker adopted it; relay office is registering: relay unreachable; the Broker keeps trying, and peers-broker status shows the outcome.")
 	lines := relayCmdStderrLines(env.stderr.String())
 	if len(lines) != 1 {
 		t.Fatalf("stderr = %q, want exactly one line", env.stderr.String())
@@ -476,7 +476,7 @@ func TestConfigRelayOutcomeEndsEarly(t *testing.T) {
 	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-"); code != exitFailure {
 		t.Fatalf("add returned %d, want %d", code, exitFailure)
 	}
-	requireRelayCmdLine(t, env.stdout.String(), "The Broker adopted it; relay office is registering: relay certificate could not be verified; the Broker keeps trying, and peers service status shows the outcome.")
+	requireRelayCmdLine(t, env.stdout.String(), "The Broker adopted it; relay office is registering: relay certificate could not be verified; the Broker keeps trying, and peers-broker status shows the outcome.")
 	if env.stderr.Len() != 0 {
 		t.Errorf("stderr = %q, want empty", env.stderr.String())
 	}
@@ -503,7 +503,7 @@ func TestConfigRelayRegistrationOffEndsEarly(t *testing.T) {
 	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-", "--register=false"); code != exitFailure {
 		t.Fatalf("add returned %d, want %d", code, exitFailure)
 	}
-	requireRelayCmdLine(t, env.stdout.String(), "relay office has not yet confirmed its key; the Broker keeps trying, and peers service status shows the outcome")
+	requireRelayCmdLine(t, env.stdout.String(), "relay office has not yet confirmed its key; the Broker keeps trying, and peers-broker status shows the outcome")
 	if env.stderr.Len() != 0 {
 		t.Errorf("stderr = %q, want empty", env.stderr.String())
 	}
@@ -559,7 +559,7 @@ func TestConfigRelayOutcomeEndsAtTheDeadline(t *testing.T) {
 	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-"); code != exitFailure {
 		t.Fatalf("add returned %d, want %d", code, exitFailure)
 	}
-	requireRelayCmdLine(t, env.stdout.String(), "The Broker adopted it; relay office is registering: relay unreachable; the Broker keeps trying, and peers service status shows the outcome.")
+	requireRelayCmdLine(t, env.stdout.String(), "The Broker adopted it; relay office is registering: relay unreachable; the Broker keeps trying, and peers-broker status shows the outcome.")
 	if env.stderr.Len() != 0 {
 		t.Errorf("stderr = %q, want empty", env.stderr.String())
 	}
@@ -637,7 +637,7 @@ func TestConfigRelayInterruptedWhileWaiting(t *testing.T) {
 		if code := env.app.runClient(ctx, []string{"relay", "add", "office", "--address", "office.example.net:17447", "--key-file", "-"}); code != exitFailure {
 			t.Fatalf("add returned %d, want %d", code, exitFailure)
 		}
-		want := "peers relay add: interrupted while waiting for the Broker; the change stays in the file, and peers service status shows the outcome\n"
+		want := "peers relay add: interrupted while waiting for the Broker; the change stays in the file, and peers-broker status shows the outcome\n"
 		if env.stderr.String() != want {
 			t.Errorf("stderr = %q, want %q", env.stderr.String(), want)
 		}
@@ -657,7 +657,7 @@ func TestConfigRelayInterruptedWhileWaiting(t *testing.T) {
 		if code := env.app.runClient(ctx, []string{"relay", "remove", "home"}); code != exitFailure {
 			t.Fatalf("remove returned %d, want %d", code, exitFailure)
 		}
-		want := "peers relay remove: interrupted while waiting for the Broker; the change stays in the file, and peers service status shows the outcome\n"
+		want := "peers relay remove: interrupted while waiting for the Broker; the change stays in the file, and peers-broker status shows the outcome\n"
 		if env.stderr.String() != want {
 			t.Errorf("stderr = %q, want %q", env.stderr.String(), want)
 		}
@@ -751,7 +751,7 @@ func TestConfigRelayAddStillRegistering(t *testing.T) {
 	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-"); code != exitFailure {
 		t.Fatalf("add returned %d, want %d", code, exitFailure)
 	}
-	requireRelayCmdLine(t, env.stdout.String(), "relay office is still registering; the Broker keeps trying, and peers service status shows the outcome")
+	requireRelayCmdLine(t, env.stdout.String(), "relay office is still registering; the Broker keeps trying, and peers-broker status shows the outcome")
 	if env.stderr.Len() != 0 {
 		t.Errorf("stderr = %q, want empty", env.stderr.String())
 	}
@@ -1051,7 +1051,7 @@ func TestConfigRelayKeepOwnerErrorText(t *testing.T) {
 	if code := env.run("change", "home", "--register=false"); code != exitFailure {
 		t.Fatalf("change returned %d, want %d", code, exitFailure)
 	}
-	want := fmt.Sprintf("peers relay change: %s is owned by alice:staff with mode 0640, which peers config relay change cannot keep when it replaces the file; run the command as alice or as root\n", env.path)
+	want := fmt.Sprintf("peers relay change: %s is owned by alice:staff with mode 0640, which peers relay change cannot keep when it replaces the file; run the command as alice or as root\n", env.path)
 	if env.stderr.String() != want {
 		t.Errorf("stderr = %q, want %q", env.stderr.String(), want)
 	}
@@ -1214,7 +1214,7 @@ func TestConfigRelayChangeNeedsAnOption(t *testing.T) {
 	if code := env.run("change", "home"); code != exitUsage {
 		t.Fatalf("change returned %d, want %d", code, exitUsage)
 	}
-	want := "peers relay change: peers config relay change needs at least one of --address, --key-file, --register and --trust-self-signed\n"
+	want := "peers relay change: peers relay change needs at least one of --address, --key-file, --register and --trust-self-signed\n"
 	if !strings.HasPrefix(env.stderr.String(), want) {
 		t.Errorf("stderr = %q, want it to start with %q", env.stderr.String(), want)
 	}
@@ -1301,7 +1301,7 @@ func TestConfigRelayListNoBroker(t *testing.T) {
 			t.Errorf("%s live cells = %v, want four - cells", name, got)
 		}
 	}
-	requireRelayCmdLine(t, out, "ignored: relays.home.fingerprint is no longer used; remove it with peers config relay change home")
+	requireRelayCmdLine(t, out, "ignored: relays.home.fingerprint is no longer used; remove it with peers relay change home")
 	requireRelayCmdLine(t, out, "No Broker is running; the relay entries are shown with no state.")
 	if strings.Contains(out, relayCmdSecret) {
 		t.Error("the list shows the API key")
