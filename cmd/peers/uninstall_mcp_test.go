@@ -299,6 +299,57 @@ func TestRemoveCodexRegistrationLeavesAnotherCommand(t *testing.T) {
 	}
 }
 
+// TestRemoveCodexRegistrationResolvesASymlinkedPrefix checks that a Codex CLI
+// registration naming the client binary through a symbolic-linked install
+// prefix is removed; the binary list holds the resolved client path, as the path
+// with no service definition does.
+func TestRemoveCodexRegistrationResolvesASymlinkedPrefix(t *testing.T) {
+	dir, binary := writeInstalledBinary(t)
+	command := filepath.Join(symlinkedPrefix(t, dir), "peers")
+	withUninstallSeams(t, uninstallSeams{evalSymlinks: filepath.EvalSymlinks})
+	fake := &mcpFakeRun{output: map[string]string{
+		"codex mcp get peer --json": codexGetDocument(command, "mcp", "--agent-type", "codex"),
+		"codex mcp remove peer":     "Removed global MCP server 'peer'.\n",
+	}}
+	outcome, err := removeCodexRegistration(fake.run, "", []string{binary})
+	if err != nil {
+		t.Fatalf("removeCodexRegistration: %v", err)
+	}
+	if outcome != "removed the peer MCP registration from Codex CLI" {
+		t.Errorf("outcome = %q", outcome)
+	}
+	if !slices.Contains(fake.calls, "codex mcp remove peer") {
+		t.Errorf("calls = %q, want the registration removed", fake.calls)
+	}
+}
+
+// TestRemoveCodexRegistrationLeavesAnotherProgramBehindASymlinkedPrefix checks
+// that a Codex CLI registration naming another program through a
+// symbolic-linked install prefix is left unchanged.
+func TestRemoveCodexRegistrationLeavesAnotherProgramBehindASymlinkedPrefix(t *testing.T) {
+	dir, binary := writeInstalledBinary(t)
+	if err := os.WriteFile(filepath.Join(dir, "other"), []byte("other"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	command := filepath.Join(symlinkedPrefix(t, dir), "other")
+	withUninstallSeams(t, uninstallSeams{evalSymlinks: filepath.EvalSymlinks})
+	fake := &mcpFakeRun{output: map[string]string{
+		"codex mcp get peer --json": codexGetDocument(command, "mcp", "--agent-type", "codex"),
+	}}
+	outcome, err := removeCodexRegistration(fake.run, "", []string{binary})
+	if err != nil {
+		t.Fatalf("removeCodexRegistration: %v", err)
+	}
+	if !strings.Contains(outcome, "left unchanged") {
+		t.Errorf("outcome = %q, want left unchanged", outcome)
+	}
+	for _, call := range fake.calls {
+		if strings.Contains(call, "mcp remove") {
+			t.Errorf("removed a registration that points elsewhere: %q", call)
+		}
+	}
+}
+
 // TestRemoveCodexRegistrationLeavesOtherArguments checks that a registration
 // of the right binary without mcp --agent-type codex is left unchanged.
 func TestRemoveCodexRegistrationLeavesOtherArguments(t *testing.T) {
