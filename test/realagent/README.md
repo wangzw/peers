@@ -56,6 +56,7 @@ go test ./test/realagent/stubmodel/
 - `codex_test.go`, `codex_probe_test.go`, `codex_smoke_test.go`: the Codex
   scenarios, behind the `realagent` build tag.
 - `opencode_smoke_test.go`: the opencode smoke scenario, behind the same tag.
+- `opencode_test.go`: the opencode requirement scenarios, behind the same tag.
 
 ## The stub model (`stubmodel`)
 
@@ -199,8 +200,9 @@ and reaches no network at runtime.
 `HOME` and `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and
 `XDG_CACHE_HOME` under the mounted directory, so nothing reads or writes the
 running account's opencode state. The project the TUI opens is its own small git
-repository, and the configuration sets `snapshot: false`, so opencode never
-snapshots an enclosing worktree. The configuration, `opencode.json`, points
+repository with a remote origin (`github.com/org/repo`), which gives a registered
+session a default topic to join, and the configuration sets `snapshot: false`, so
+opencode never snapshots an enclosing worktree. The configuration, `opencode.json`, points
 opencode at the stub as a custom OpenAI-compatible provider (`@ai-sdk/openai-compatible`,
 base URL `http://127.0.0.1:<stub port>/v1`, model `stub/stub-model`) and registers
 `peers mcp --agent-type opencode` as the `peer` server under `mcp.servers`.
@@ -223,6 +225,17 @@ prompt appears in the stub's request log and the answer appears on the screen. A
 scripted `exec` rule (I22) makes the model call a `tools.peer.<tool>` program;
 the tool's result arrives in the next chat request's `role: "tool"` message,
 which proves the call reached `peers mcp`.
+
+The requirement scenarios in `opencode_test.go` use the same harness: they
+script Code Mode calls with the stub's `exec` rule, read the model's requests
+from the stub log, and read the session's terminal with `capture-pane`. Two
+program behaviours shape them. The Code Mode runtime has no `setTimeout`, so the
+eight-second tool call of `REQ-agent-messaging-130` uses opencode's own `shell`
+tool running `sleep 8`, which keeps the background service free while the tool
+runs. The `--standalone` scenario of `REQ-agent-messaging-127` skips while the
+module's MCP SDK is below v1.9.0: opencode 2.5.0's private-server client rejects
+the server's `tools/call` results for a missing `resultType`, which v1.9.0
+supplies.
 
 ## Container rules
 

@@ -1026,16 +1026,16 @@ The MCP adapter MUST accept `codex` as the value of `--agent-type` for a Codex C
 The agent identity of a session of the opencode agent type MUST be derived from the opencode session id its tool calls carry, so that the session continued after opencode's background service restarts registers as the same agent.
 
 - **Acceptance**: An opencode session calls `list_agents`, and its own unique address is noted. Restart opencode's background service with `opencode service restart`, continue the same session with `opencode --session <id>` and call `list_agents` again: the unique address is the same. A second opencode session started in the same directory lists a different unique address.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-124 the identity survives a service restart` covers the restart of the MCP server process under the fake service and the second session id; the background service's own restart and `opencode --session` are left to the real-program tests of #520.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-124 the identity survives a service restart` covers the restart of the MCP server process under the fake service and the second session id; `test/realagent/opencode_test.go` `TestOpencodeIdentityAcrossServiceRestart` restarts opencode's background service with `opencode service restart`, continues the session with `opencode --session <id>` and asserts the same unique address, and asserts that a second session in the same directory registers a different one.
 
 ### REQ-agent-messaging-125
 
 For every agent type that registers on its first tool call, the MCP server process MUST hold one agent for each distinct session identity its tool calls carry, MUST run each tool call that needs the agent identity under the agent of the session identity it carries, and MUST end every such agent with the MCP server process.
 
 - **Acceptance**: Start two opencode sessions in the same directory, both served by the account's background service, and let each call `list_agents`: the two results show different own unique addresses, and a third agent sharing their default topic lists both. A message sent to each unique address reaches only that session's model. Stop the background service that started the MCP server process: both agents disappear from the third agent's list.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-125 one registration per session id` covers the two registrations, each call under its own identity, the two synthetic requests reaching their sessions, and both agents ending with the process; that the message reaches the model is left to the real-program tests of #520.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-125 one registration per session id` covers the two registrations, each call under its own identity, the two synthetic requests reaching their sessions, and both agents ending with the process; `test/realagent/opencode_test.go` `TestOpencodeTwoSessionsOneDirectory` asserts that two sessions in one directory on the background service register different unique addresses, that a third agent sharing their default topic lists both, and that a message to each reaches only that session's model, and `TestOpencodeServiceStopRemovesAgents` asserts that stopping the background service removes both agents from the local and connected-peer lists.
 
 ### REQ-agent-messaging-126
 
@@ -1066,32 +1066,32 @@ When a tool call that needs the agent identity reaches the MCP adapter of the op
 A message the system delivers to an idle session of the opencode agent type MUST reach the session's model as a new turn, without user input.
 
 - **Acceptance**: With the session idle, another agent sends it a message: the model receives the message in a new turn, and the session's terminal shows the model's answer.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/realagent/opencode_test.go` `TestOpencodeIdleDelivery` asserts that with the session idle, another agent's message reaches the model in a new turn and the session's terminal shows the model's answer.
 
 ### REQ-agent-messaging-130
 
 A message the system delivers to a session of the opencode agent type while a turn is running MUST reach the session's model in the first model request the session makes after the send returns success.
 
 - **Acceptance**: Hold the session's running model request for 8 seconds and send the session a message during it: the send returns success before the held request ends; the held request does not contain the message, and the session's next model request does. Run a turn whose tool call lasts 8 seconds and send during the tool call: the model request that carries the tool's result contains the message.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/realagent/opencode_test.go` `TestOpencodeRunningTurnDelivery` holds the session's model request for 8 seconds and asserts the send returns success before it ends, the held request does not contain the message and the next request does, and runs a turn whose tool call lasts 8 seconds and asserts the request carrying the tool's result contains a message sent during the call.
 
 ### REQ-agent-messaging-131
 
 For each message the system delivers to a session of the opencode agent type, the session's terminal MUST show a label naming the message's sender field, and the label MUST NOT contain the message body.
 
 - **Acceptance**: The only agent named `api-worker` on A, whose Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`, sends `BODY-MARKER` to an opencode session's agent on B: the session's terminal shows a line containing `api-worker@hostA#1a2b3c4d5e6f` that does not contain `BODY-MARKER`, and the model's request contains `BODY-MARKER`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-131 the label names the sender without the body` covers the label as the fake service records it; the terminal line and the model's request are left to the real-program tests of #520.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-131 the label names the sender without the body` covers the label as the fake service records it; `test/realagent/opencode_test.go` `TestOpencodeLabelWithoutBody` asserts that the terminal shows a line naming the sender field and carrying no body text, and that the model's request holds the body.
 
 ### REQ-agent-messaging-132
 
 A message the system delivers to an agent of the opencode agent type MUST reach its model in the envelope a Claude Code session receives, with the sender field of `REQ-agent-messaging-022` in its `from-name` attribute and the envelope tags in the body escaped as `REQ-agent-messaging-023` requires.
 
 - **Acceptance**: The only agent named `api-worker` on A, whose Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`, sends a message to an opencode session's agent on B: the model receives `<cross-session-message from-name="api-worker@hostA#1a2b3c4d5e6f">`, the body and the closing tag. A body containing the envelope's start and end tags in mixed case reaches the model with those tags escaped. The opencode session's model replies with `send_message` to the `from-name` copied verbatim, and the reply reaches `api-worker`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-132 the envelope is the one a Claude Code session receives` covers the envelope as the fake service records it; the model receiving it and replying is left to the real-program tests of #520.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-132 the envelope is the one a Claude Code session receives` covers the envelope as the fake service records it; `test/realagent/opencode_test.go` `TestOpencodeEnvelopeAndReply` asserts that the model receives the envelope with the sender field in `from-name` and the body's envelope tags escaped, and that the model's `send_message` reply, addressed to the from-name copied verbatim, reaches the sender.
 
 ### REQ-agent-messaging-133
 
@@ -1115,7 +1115,7 @@ When the account has no opencode service record, the service's address refuses t
 
 - **Acceptance**: Configure the sender Broker's send time limit to 10 seconds. Send to an opencode session's agent once in each of these cases: the service record is removed; the service record names a port nothing listens on; the service answers 404; the service answers 409; the service answers 401. Each call returns an error starting with `Not sent` within 10 seconds, and the message never reaches the session's model. Make the service accept the first request, close the connection without answering, and answer the repeated request with 401: the call returns `Delivery unknown`, not `Not sent`.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-135 refusals are not delivered` covers every refusal and the uncertain-then-refused case at the fake service; that the message never reaches the model is left to the real-program tests of #520.
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-135 refusals are not delivered` covers every refusal and the uncertain-then-refused case at the fake service; that the message never reaches the model is left to the real-program tests of #608.
 
 ### REQ-agent-messaging-136
 
@@ -1130,8 +1130,8 @@ When the MCP adapter of the opencode agent type cannot determine whether opencod
 An opencode agent MUST stay in the local list and in the lists of connected peers after the session's terminal exits, until the MCP server process that serves its sessions or the background service ends. A message delivered in the meantime MUST start a turn in the background service, seen when the session is opened again. After the background service that started an MCP server process stops, the system MUST remove the agents of every session that process served from both lists without any action.
 
 - **Acceptance**: Two opencode sessions in one directory are agents that share a topic with an agent on the same Broker and an agent on a connected peer. Exit one session's terminal while the background service runs: the agent stays in both lists, a message sent to it starts a turn that the model answers, and reopening the session shows the message and the answer. Run `opencode service stop`: without further action, both agents disappear from both lists.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-137 the service stopping removes both agents from both lists` covers the two lists and their removal when the service ends; the terminal exit, the turn the model answers and the reopened session are left to the real-program tests of #520.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-137 the service stopping removes both agents from both lists` covers the two lists and their removal when the service ends; `test/realagent/opencode_test.go` `TestOpencodeServiceStopRemovesAgents` asserts that after one session's terminal exits the agent stays in the local and connected-peer lists and a message sent to it starts a turn the model answers, that reopening the session with `opencode --session <id>` shows the message and the answer, and that `opencode service stop` removes both agents from both lists.
 
 ### REQ-agent-messaging-138
 

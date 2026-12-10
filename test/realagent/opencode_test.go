@@ -1,0 +1,831 @@
+//go:build realagent
+
+package realagent
+
+import (
+	"encoding/json"
+	"fmt"
+	"runtime/debug"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/test/realagent/driver"
+)
+
+// dependencyVersion returns the version of a module this test binary was built
+// with.
+func dependencyVersion(path string) string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	for _, dep := range info.Deps {
+		if dep.Path == path {
+			return dep.Version
+		}
+	}
+	return ""
+}
+
+// sdkMarksEveryResult reports whether the MCP SDK marks every tools/call result
+// with its resultType. opencode 2.5.0's private-server client requires it;
+// go-sdk v1.8.0 omits it there, and v1.9.0 is the first release that adds it.
+func sdkMarksEveryResult() bool {
+	var major, minor int
+	if _, err := fmt.Sscanf(dependencyVersion("github.com/modelcontextprotocol/go-sdk"), "v%d.%d", &major, &minor); err != nil {
+		return false
+	}
+	return major > 1 || (major == 1 && minor >= 9)
+}
+
+// waitPeerMCP waits until the background service runs the project's peers MCP
+// server, so a Code Mode call finds its tools.
+func (h *opencodeHarness) waitPeerMCP(timeout time.Duration) {
+	driver.WaitFor(h.t, timeout, "the peers MCP server process", func() (bool, error) {
+		out, _ := h.c.Exec(nil, "ps", "-eo", "args")
+		return strings.Contains(out, "mcp --agent-type opencode"), nil
+	})
+	time.Sleep(time.Second)
+}
+
+// opencodeDefaultTopic is the default topic the harness project's origin
+// names; a registered session joins it automatically.
+const opencodeDefaultTopic = "github.com/org/repo"
+
+// opencodeAgentName is the name of an opencode session started in /ra/work:
+// the base name of its working directory.
+const opencodeAgentName = "work"
+
+// opencodeTimeout bounds one delivery's visible effect, which includes starting
+// a service process and a model turn.
+const opencodeTimeout = 120 * time.Second
+
+// controlWithDefault builds a control file with explicit default answers.
+func controlWithDefault(defaultText, afterTool string, rules ...string) string {
+	return `{"default_text":` + strconv.Quote(defaultText) +
+		`,"after_tool_text":` + strconv.Quote(afterTool) +
+		`,"rules":[` + strings.Join(rules, ",") + `]}`
+}
+
+// holdTextRule builds one rule that answers the marker prompt with text after
+// holdMS milliseconds.
+func holdTextRule(when string, holdMS int, text string) string {
+	rule := map[string]any{"when": when, "hold_ms": holdMS, "text": text}
+	data, err := json.Marshal(rule)
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
+}
+
+// listAgentsProgram returns a Code Mode program that lists the agents.
+func listAgentsProgram() string {
+	return `return await tools.peer.list_agents({})`
+}
+
+// joinTopicProgram returns a Code Mode program that joins a topic.
+func joinTopicProgram(topic string) string {
+	return fmt.Sprintf(`return await tools.peer.join_topic({name: %s})`, strconv.Quote(topic))
+}
+
+// connectBrokerProgram returns a Code Mode program that pairs with a Broker.
+func connectBrokerProgram(address, key string) string {
+	return fmt.Sprintf(`return await tools.peer.connect_broker({address: %s, key: %s})`,
+		strconv.Quote(address), strconv.Quote(key))
+}
+
+// sendMessageProgram returns a Code Mode program that sends a message.
+func sendMessageProgram(to, message string) string {
+	return fmt.Sprintf(`return await tools.peer.send_message({to: %s, message: %s})`,
+		strconv.Quote(to), strconv.Quote(message))
+}
+
+// chatRequests returns the bodies of the logged chat-completions requests.
+func (h *opencodeHarness) chatRequests() []map[string]any {
+	var out []map[string]any
+	for _, entry := range readJSONLines(h.t, h.stubLogPath) {
+		if entry["kind"] != "request" {
+			continue
+		}
+		if path, _ := entry["path"].(string); path != "/v1/chat/completions" {
+			continue
+		}
+		if body, ok := entry["body"].(map[string]any); ok {
+			out = append(out, body)
+		}
+	}
+	return out
+}
+
+// requestContains reports whether a chat request's body contains text.
+func requestContains(body map[string]any, text string) bool {
+	data, err := json.Marshal(body)
+	return err == nil && strings.Contains(string(data), text)
+}
+
+// chatNewestUserText returns the text of the newest user message in a chat
+// request.
+func chatNewestUserText(body map[string]any) string {
+	messages, _ := body["messages"].([]any)
+	for i := len(messages) - 1; i >= 0; i-- {
+		message, ok := messages[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		if role, _ := message["role"].(string); role != "user" {
+			continue
+		}
+		if text := contentText(message["content"]); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
+// chatToolResults returns the content of every tool-result message in a chat
+// request.
+func chatToolResults(body map[string]any) []string {
+	messages, _ := body["messages"].([]any)
+	var out []string
+	for _, raw := range messages {
+		message, ok := raw.(map[string]any)
+		if !ok || message["role"] != "tool" {
+			continue
+		}
+		if text := contentText(message["content"]); text != "" {
+			out = append(out, text)
+		}
+	}
+	return out
+}
+
+// chatNewestRole returns the role of a chat request's last message.
+func chatNewestRole(body map[string]any) string {
+	messages, _ := body["messages"].([]any)
+	if len(messages) == 0 {
+		return ""
+	}
+	last, _ := messages[len(messages)-1].(map[string]any)
+	role, _ := last["role"].(string)
+	return role
+}
+
+// chatHasToolResult reports whether a chat request carries the result of the
+// tool call callID.
+func chatHasToolResult(body map[string]any, callID string) bool {
+	messages, _ := body["messages"].([]any)
+	for _, raw := range messages {
+		message, ok := raw.(map[string]any)
+		if !ok || message["role"] != "tool" {
+			continue
+		}
+		if id, _ := message["tool_call_id"].(string); id == callID {
+			return true
+		}
+	}
+	return false
+}
+
+// waitChat waits for a chat request that pred accepts, and reports the stub log
+// tail when none arrives.
+func (h *opencodeHarness) waitChat(what string, timeout time.Duration, pred func(map[string]any) bool) map[string]any {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, body := range h.chatRequests() {
+			if pred(body) {
+				return body
+			}
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("%s within %s; stub log tail:\n%s", what, timeout, h.stubTail())
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// sendUntilChat types text into a session and waits for a model request logged
+// after the typing that pred accepts. A terminal occasionally drops a
+// submitted prompt, so it types the text again while the deadline allows.
+func (h *opencodeHarness) sendUntilChat(session, text string, timeout time.Duration, pred func(map[string]any) bool) map[string]any {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		before := len(h.chatRequests())
+		h.Send(session, text)
+		attemptDeadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(attemptDeadline) {
+			for _, body := range h.chatRequests()[before:] {
+				if pred(body) {
+					return body
+				}
+			}
+			time.Sleep(300 * time.Millisecond)
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("the prompt %q reached no model request within %s; screen:\n%s", text, timeout, h.Screen(session))
+		}
+	}
+}
+
+// jsonObjectWith finds the JSON object in text that contains marker. It tries
+// every opening brace, so a nested object does not shadow the outer one, and
+// unquotes a JSON string wrapper first.
+func jsonObjectWith(text, marker string) json.RawMessage {
+	if strings.Contains(text, marker) {
+		for i := 0; i < len(text); i++ {
+			if text[i] != '{' {
+				continue
+			}
+			var raw json.RawMessage
+			if err := json.NewDecoder(strings.NewReader(text[i:])).Decode(&raw); err == nil && strings.Contains(string(raw), marker) {
+				return raw
+			}
+		}
+	}
+	var inner string
+	if err := json.Unmarshal([]byte(text), &inner); err == nil && inner != text {
+		return jsonObjectWith(inner, marker)
+	}
+	return nil
+}
+
+// decodeListAgents decodes a list_agents result from the tool-result messages
+// of a chat request.
+func decodeListAgents(t *testing.T, body map[string]any) mcpserver.ListAgentsOut {
+	t.Helper()
+	texts := chatToolResults(body)
+	for _, text := range texts {
+		if raw := jsonObjectWith(text, `"self_unique_address"`); raw != nil {
+			var out mcpserver.ListAgentsOut
+			if err := json.Unmarshal(raw, &out); err == nil && out.SelfUniqueAddress != "" {
+				return out
+			}
+		}
+	}
+	t.Fatalf("no tool result carried a list_agents answer; tool results: %.2000q", texts)
+	return mcpserver.ListAgentsOut{}
+}
+
+// register sends a marker prompt whose scripted Code Mode call lists the
+// agents, and returns the session's own list_agents result. It retries while
+// the background service is still connecting the peers MCP server, which the
+// session reports as an unknown tool.
+func (h *opencodeHarness) register(session, marker string) mcpserver.ListAgentsOut {
+	h.t.Helper()
+	h.waitPeerMCP(60 * time.Second)
+	deadline := time.Now().Add(opencodeTimeout)
+	for {
+		body := h.sendUntilChat(session, marker, opencodeTimeout, func(body map[string]any) bool {
+			return requestContains(body, marker) && chatNewestRole(body) == "tool"
+		})
+		texts := chatToolResults(body)
+		if strings.Contains(strings.Join(texts, "\n"), "Unknown tool") {
+			if time.Now().After(deadline) {
+				h.t.Fatalf("the peers MCP server never answered the list_agents call; tool results: %.2000q", texts)
+			}
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		return decodeListAgents(h.t, body)
+	}
+}
+
+// listAgentsInTopic lists the agents a sender sees in a topic.
+func listAgentsInTopic(t *testing.T, s *sender, topic string) mcpserver.ListAgentsOut {
+	t.Helper()
+	res, err := s.call("list_agents", map[string]any{"topic": topic})
+	if err != nil {
+		t.Fatalf("list_agents: %v", err)
+	}
+	if res.IsError {
+		t.Fatalf("list_agents returned an error: %s", resultText(res))
+	}
+	var out mcpserver.ListAgentsOut
+	s.structured(res, &out)
+	return out
+}
+
+// agentsNamed returns the agents a list_agents result reports under name.
+func agentsNamed(out mcpserver.ListAgentsOut, name string) []mcpserver.AgentOut {
+	var found []mcpserver.AgentOut
+	for _, agent := range out.Agents {
+		if strings.HasPrefix(agent.Address, name+"@") || strings.HasPrefix(agent.Address, name+" [") {
+			found = append(found, agent)
+		}
+	}
+	return found
+}
+
+// waitAgentCount waits until a sender sees want agents named name in topic.
+func waitAgentCount(t *testing.T, s *sender, topic, name string, want int, timeout time.Duration) []mcpserver.AgentOut {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		out := listAgentsInTopic(t, s, topic)
+		if agents := agentsNamed(out, name); len(agents) == want {
+			return agents
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the sender did not see %d agents named %q in topic %q within %s; last list: %+v", want, name, topic, timeout, out.Agents)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// joinOnSender joins a topic from a sender.
+func joinOnSender(t *testing.T, s *sender, topic string) {
+	t.Helper()
+	s.callOK("join_topic", map[string]any{"name": topic})
+}
+
+// startOpencodeSender starts a Claude Code sender on the harness's Broker.
+func (h *opencodeHarness) startOpencodeSender(name string) *sender {
+	h.t.Helper()
+	return startSenderIn(h.t, h.c, "home", "sender", name, nil, nil)
+}
+
+// waitRelayPairingKey creates a pairing key on s until it carries a relay
+// address, which appears once s's Broker has registered at the relay.
+func waitRelayPairingKey(t *testing.T, s *sender) mcpserver.CreatePairingKeyOut {
+	t.Helper()
+	var pair mcpserver.CreatePairingKeyOut
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		res := s.callOK("create_pairing_key", nil)
+		s.structured(res, &pair)
+		if relayAddress(pair.Addresses) != "" {
+			return pair
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the sender's pairing key carried no relay address within 60s: %v", pair.Addresses)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+// brokerAlias returns the Broker's alias through a sender's get_config.
+func brokerAlias(t *testing.T, s *sender) string {
+	t.Helper()
+	res := s.callOK("get_config", map[string]any{"key": "broker.alias"})
+	var out mcpserver.GetConfigOut
+	s.structured(res, &out)
+	for _, entry := range out.Entries {
+		if entry.Key == "broker.alias" {
+			return entry.Value
+		}
+	}
+	t.Fatalf("get_config returned no broker.alias: %+v", out.Entries)
+	return ""
+}
+
+// startResumedTUI starts opencode on an existing session. The prompt line of a
+// new session is replaced by that session's history, so this waits for the
+// model in the footer instead.
+func (h *opencodeHarness) startResumedTUI(session, sessionID string) {
+	h.t.Helper()
+	if err := h.c.NewSession(session, h.c.Path("work"), h.env(), opencodeBin, "--session", sessionID); err != nil {
+		h.t.Fatalf("starting the resumed opencode session: %v", err)
+	}
+	h.WaitScreen(session, opencodeModelMarker, 120*time.Second)
+	time.Sleep(2 * time.Second)
+}
+
+// TestOpencodeIdentityAcrossServiceRestart covers REQ-agent-messaging-124: the
+// identity comes from the opencode session id, so the session continued after
+// `opencode service restart` registers as the same agent, and a second session
+// in the same directory registers a different one.
+func TestOpencodeIdentityAcrossServiceRestart(t *testing.T) {
+	h := newOpencodeHarness(t)
+	h.startBroker()
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		execRule("LIST-ONE", listAgentsProgram()),
+		execRule("LIST-RESUMED", listAgentsProgram()),
+		execRule("LIST-SECOND", listAgentsProgram()),
+	))
+	h.StartTUI("one")
+	h.WaitServiceRecord(60 * time.Second)
+	first := h.register("one", "LIST-ONE")
+	sessionID := h.waitSingleSession(t, 60*time.Second)
+
+	if out, err := h.Run("service", "restart"); err != nil {
+		t.Fatalf("opencode service restart: %v\n%s", err, out)
+	}
+
+	h.startResumedTUI("resumed", sessionID)
+	resumed := h.register("resumed", "LIST-RESUMED")
+	if resumed.SelfUniqueAddress != first.SelfUniqueAddress {
+		t.Fatalf("the continued session registered %q, want the first session's %q", resumed.SelfUniqueAddress, first.SelfUniqueAddress)
+	}
+
+	h.StartTUI("second")
+	second := h.register("second", "LIST-SECOND")
+	if second.SelfUniqueAddress == first.SelfUniqueAddress {
+		t.Fatalf("a second session in the same directory registered as %q, the first session's address", second.SelfUniqueAddress)
+	}
+}
+
+// TestOpencodeTwoSessionsOneDirectory covers REQ-agent-messaging-125: two
+// sessions in one directory on the background service hold different agents, a
+// third agent sharing their default topic lists both, and a message to each
+// reaches only that session's model.
+func TestOpencodeTwoSessionsOneDirectory(t *testing.T) {
+	h := newOpencodeHarness(t)
+	h.startBroker()
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		execRule("LIST-ONE", listAgentsProgram()),
+		execRule("LIST-TWO", listAgentsProgram()),
+	))
+	h.StartTUI("one")
+	h.WaitServiceRecord(60 * time.Second)
+	first := h.register("one", "LIST-ONE")
+	h.waitSingleSession(t, 60*time.Second)
+
+	h.StartTUI("two")
+	second := h.register("two", "LIST-TWO")
+	if second.SelfUniqueAddress == first.SelfUniqueAddress {
+		t.Fatalf("both sessions registered the identity %q", first.SelfUniqueAddress)
+	}
+
+	s := h.startOpencodeSender("api-worker")
+	s.waitRegistered(30 * time.Second)
+	joinOnSender(t, s, opencodeDefaultTopic)
+	agents := waitAgentCount(t, s, opencodeDefaultTopic, opencodeAgentName, 2, 60*time.Second)
+	for _, agent := range agents {
+		if agent.UniqueAddress != first.SelfUniqueAddress && agent.UniqueAddress != second.SelfUniqueAddress {
+			t.Fatalf("the sender lists an agent %q that neither session registered", agent.UniqueAddress)
+		}
+	}
+
+	// Each message names its target so the request that carries it says which
+	// session it was meant for; each session's request history carries its own
+	// registration marker.
+	if text, isError, _ := s.send(first.SelfUniqueAddress, "MSG-ONE to "+first.SelfUniqueAddress); isError {
+		t.Fatalf("the send to the first session failed: %s", text)
+	}
+	if text, isError, _ := s.send(second.SelfUniqueAddress, "MSG-TWO to "+second.SelfUniqueAddress); isError {
+		t.Fatalf("the send to the second session failed: %s", text)
+	}
+	oneBody := h.waitChat("the first session's delivery", opencodeTimeout, func(body map[string]any) bool {
+		return requestContains(body, "MSG-ONE to "+first.SelfUniqueAddress)
+	})
+	if !requestContains(oneBody, "LIST-ONE") || requestContains(oneBody, "LIST-TWO") {
+		t.Fatalf("the first session's message reached the wrong conversation")
+	}
+	twoBody := h.waitChat("the second session's delivery", opencodeTimeout, func(body map[string]any) bool {
+		return requestContains(body, "MSG-TWO to "+second.SelfUniqueAddress)
+	})
+	if !requestContains(twoBody, "LIST-TWO") || requestContains(twoBody, "LIST-ONE") {
+		t.Fatalf("the second session's message reached the wrong conversation")
+	}
+}
+
+// TestOpencodeStandaloneNotRegistered covers REQ-agent-messaging-127: a
+// --standalone session registers nothing, its tool call names --standalone, and
+// a send to the name it would register under is not found.
+func TestOpencodeStandaloneNotRegistered(t *testing.T) {
+	if !sdkMarksEveryResult() {
+		t.Skip("REQ-agent-messaging-127's --standalone clause waits for go-sdk v1.9.0: with v1.8.0 the peers MCP server omits resultType on tools/call results, which opencode 2.5.0's private-server client rejects, so the session sees a protocol error instead of the not_reachable text")
+	}
+	h := newOpencodeHarness(t)
+	h.startBroker()
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		execRule("STANDALONE-LIST", listAgentsProgram()),
+	))
+	h.StartTUI("sa", "--standalone")
+	h.waitPeerMCP(60 * time.Second)
+	body := h.sendUntilChat("sa", "STANDALONE-LIST", opencodeTimeout, func(body map[string]any) bool {
+		return chatNewestRole(body) == "tool"
+	})
+	joined := strings.Join(chatToolResults(body), "\n")
+	if !strings.Contains(joined, "--standalone") {
+		t.Fatalf("the standalone session's tool call answered %.500q, want an error naming --standalone", joined)
+	}
+
+	s := h.startOpencodeSender("api-worker")
+	s.waitRegistered(30 * time.Second)
+	joinOnSender(t, s, opencodeDefaultTopic)
+	if agents := agentsNamed(listAgentsInTopic(t, s, opencodeDefaultTopic), opencodeAgentName); len(agents) != 0 {
+		t.Fatalf("the sender lists %d agents of the standalone session", len(agents))
+	}
+	address := opencodeAgentName + "@" + brokerAlias(t, s)
+	res, err := s.call("send_message", map[string]any{"to": address, "message": "x"})
+	if err != nil {
+		t.Fatalf("send_message: %v", err)
+	}
+	if !res.IsError || !strings.Contains(resultText(res), "not_found") {
+		t.Fatalf("the send to %q returned %.300q, want a not_found error", address, resultText(res))
+	}
+}
+
+// TestOpencodeIdleDelivery covers REQ-agent-messaging-129: a message delivered
+// to an idle session reaches the model as a new turn and the answer shows on
+// the terminal.
+func TestOpencodeIdleDelivery(t *testing.T) {
+	h := newOpencodeHarness(t)
+	h.startBroker()
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		execRule("REGISTER-ONE", listAgentsProgram()),
+	))
+	h.StartTUI("one")
+	h.WaitServiceRecord(60 * time.Second)
+	h.register("one", "REGISTER-ONE")
+
+	h.SetControl(controlWithDefault("IDLE-ANSWER", "IDLE-AFTER-TOOL"))
+	s := h.startOpencodeSender("api-worker")
+	s.waitRegistered(30 * time.Second)
+	joinOnSender(t, s, opencodeDefaultTopic)
+	agent := waitAgentCount(t, s, opencodeDefaultTopic, opencodeAgentName, 1, 60*time.Second)[0]
+
+	if text, isError, _ := s.send(agent.UniqueAddress, "IDLE-MARKER hello"); isError {
+		t.Fatalf("the send to the idle session failed: %s", text)
+	}
+	delivered := h.waitChat("the delivered message", opencodeTimeout, func(body map[string]any) bool {
+		return strings.Contains(chatNewestUserText(body), "IDLE-MARKER")
+	})
+	if !strings.HasPrefix(chatNewestUserText(delivered), `<cross-session-message from-name="`) {
+		t.Fatalf("the delivered turn's user message is %.300q, want the envelope", chatNewestUserText(delivered))
+	}
+	h.WaitScreen("one", "IDLE-ANSWER", opencodeTimeout)
+}
+
+// TestOpencodeRunningTurnDelivery covers REQ-agent-messaging-130: a message
+// sent while a model request is held returns first and arrives in the next
+// request, and a message sent during an 8-second tool call arrives in the
+// request that carries the tool's result.
+func TestOpencodeRunningTurnDelivery(t *testing.T) {
+	h := newOpencodeHarness(t)
+	h.startBroker()
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		execRule("REGISTER-ONE", listAgentsProgram()),
+		holdTextRule("HOLD-TURN", 8000, "HELD-ANSWER"),
+		toolRule("TOOL-HOLD", "shell", "call_tool_hold", map[string]any{"command": "sleep 8"}),
+	))
+	h.StartTUI("one")
+	h.WaitServiceRecord(60 * time.Second)
+	h.register("one", "REGISTER-ONE")
+
+	s := h.startOpencodeSender("api-worker")
+	s.waitRegistered(30 * time.Second)
+	joinOnSender(t, s, opencodeDefaultTopic)
+	agent := waitAgentCount(t, s, opencodeDefaultTopic, opencodeAgentName, 1, 60*time.Second)[0]
+
+	t.Run("the held model request", func(t *testing.T) {
+		held := h.sendUntilChat("one", "HOLD-TURN please", opencodeTimeout, func(body map[string]any) bool {
+			return requestContains(body, "HOLD-TURN")
+		})
+		start := time.Now()
+		if text, isError, elapsed := s.send(agent.UniqueAddress, "HELD-MESSAGE"); isError {
+			t.Fatalf("the send during the held turn failed: %s", text)
+		} else if elapsed > 6*time.Second {
+			t.Fatalf("the send returned after %s, past the 8-second held request", elapsed)
+		}
+		t.Logf("the send during the held request returned after %s", time.Since(start))
+		if requestContains(held, "HELD-MESSAGE") {
+			t.Fatal("the held request already carried the message")
+		}
+		h.waitChat("the message in a later request", opencodeTimeout, func(body map[string]any) bool {
+			return requestContains(body, "HELD-MESSAGE")
+		})
+	})
+
+	t.Run("the 8-second tool call", func(t *testing.T) {
+		hs := h.withT(t)
+		ss := *s
+		ss.t = t
+		hs.sendUntilChat("one", "TOOL-HOLD please", opencodeTimeout, func(body map[string]any) bool {
+			return requestContains(body, "TOOL-HOLD")
+		})
+		time.Sleep(2 * time.Second)
+		if text, isError, elapsed := ss.send(agent.UniqueAddress, "TOOL-STEER"); isError {
+			t.Fatalf("the send during the tool call failed: %s", text)
+		} else if elapsed > 6*time.Second {
+			t.Fatalf("the send returned after %s, past the 8-second tool call", elapsed)
+		}
+		result := hs.waitChat("the request carrying the tool's result", opencodeTimeout, func(body map[string]any) bool {
+			return chatHasToolResult(body, "call_tool_hold")
+		})
+		if !requestContains(result, "TOOL-STEER") {
+			t.Fatalf("the request carrying the tool result did not hold the message; body: %.600q", result)
+		}
+	})
+}
+
+// TestOpencodeLabelWithoutBody covers REQ-agent-messaging-131: the terminal
+// shows a label naming the sender and not the body, and the model request holds
+// the body.
+func TestOpencodeLabelWithoutBody(t *testing.T) {
+	h := newOpencodeHarness(t)
+	h.startBroker()
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		execRule("REGISTER-ONE", listAgentsProgram()),
+	))
+	h.StartTUI("one")
+	h.WaitServiceRecord(60 * time.Second)
+	h.register("one", "REGISTER-ONE")
+
+	h.SetControl(controlWithDefault("LABEL-ANSWER", "LABEL-AFTER-TOOL"))
+	s := h.startOpencodeSender("api-worker")
+	s.waitRegistered(30 * time.Second)
+	joinOnSender(t, s, opencodeDefaultTopic)
+	agent := waitAgentCount(t, s, opencodeDefaultTopic, opencodeAgentName, 1, 60*time.Second)[0]
+
+	if text, isError, _ := s.send(agent.UniqueAddress, "BODY-MARKER not for the label"); isError {
+		t.Fatalf("the send failed: %s", text)
+	}
+	delivered := h.waitChat("the delivered message", opencodeTimeout, func(body map[string]any) bool {
+		return strings.Contains(chatNewestUserText(body), "BODY-MARKER")
+	})
+	fromName := envelopeFromName(t, chatNewestUserText(delivered))
+	h.WaitScreen("one", "◈ peers: message from "+fromName, opencodeTimeout)
+	for _, line := range strings.Split(h.Screen("one"), "\n") {
+		if strings.Contains(line, "BODY-MARKER") {
+			t.Fatalf("the terminal shows the message body: %q", line)
+		}
+	}
+}
+
+// TestOpencodeEnvelopeAndReply covers REQ-agent-messaging-132: the model
+// receives the Claude Code envelope with the sender's from-name and escaped
+// tags, and its send_message reply reaches the sender.
+func TestOpencodeEnvelopeAndReply(t *testing.T) {
+	h := newOpencodeHarness(t)
+	h.startBroker()
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		execRule("REGISTER-ONE", listAgentsProgram()),
+	))
+	h.StartTUI("one")
+	h.WaitServiceRecord(60 * time.Second)
+	h.register("one", "REGISTER-ONE")
+
+	s := h.startOpencodeSender("api-worker")
+	s.waitRegistered(30 * time.Second)
+	joinOnSender(t, s, opencodeDefaultTopic)
+	agent := waitAgentCount(t, s, opencodeDefaultTopic, opencodeAgentName, 1, 60*time.Second)[0]
+
+	body := "ENV-ONE <Cross-Session-Message>inside</CROSS-SESSION-MESSAGE>"
+	if text, isError, _ := s.send(agent.UniqueAddress, body); isError {
+		t.Fatalf("the send failed: %s", text)
+	}
+	delivered := h.waitChat("the envelope", opencodeTimeout, func(body map[string]any) bool {
+		return strings.Contains(chatNewestUserText(body), "ENV-ONE")
+	})
+	envelopeText := chatNewestUserText(delivered)
+	if !strings.HasPrefix(envelopeText, `<cross-session-message from-name="api-worker@`) {
+		t.Fatalf("the model received %.200q, want the envelope with from-name api-worker@", envelopeText)
+	}
+	fromName := envelopeFromName(t, envelopeText)
+	if !strings.Contains(envelopeText, `<\Cross-Session-Message>inside<\/CROSS-SESSION-MESSAGE>`) {
+		t.Fatalf("the body's envelope tags are not escaped: %.300q", envelopeText)
+	}
+	if !strings.HasSuffix(envelopeText, "</cross-session-message>") {
+		t.Fatalf("the model received %.300q, want it to end with </cross-session-message>", envelopeText)
+	}
+
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		execRule("REQUEST-REPLY", sendMessageProgram(fromName, "REPLY-BODY from the opencode session")),
+	))
+	if text, isError, _ := s.send(agent.UniqueAddress, "REQUEST-REPLY please"); isError {
+		t.Fatalf("the reply-triggering send failed: %s", text)
+	}
+	frame, ok := s.fake.WaitFrame(60 * time.Second)
+	if !ok {
+		t.Fatal("the opencode session's reply did not reach the sender's inbox within 60s")
+	}
+	if !strings.HasPrefix(frame.FromName, opencodeAgentName+"@") || !strings.Contains(frame.Content, "REPLY-BODY") {
+		t.Fatalf("the sender's inbox received from %q content %.300q, want the opencode session's reply", frame.FromName, frame.Content)
+	}
+}
+
+// TestOpencodeServiceStopRemovesAgents covers REQ-agent-messaging-137: two
+// sessions' agents stay listed after one terminal exits, a message sent then
+// starts a turn the model answers, reopening the session shows it, and
+// `opencode service stop` removes both agents from both lists.
+func TestOpencodeServiceStopRemovesAgents(t *testing.T) {
+	h := newOpencodeHarness(t)
+	key := startRelayIn(t, h.c)
+	h.startBrokerWithRelays(relaysFile(key, false))
+
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		execRule("REGISTER-ONE", listAgentsProgram()),
+		execRule("REGISTER-TWO", listAgentsProgram()),
+		execRule("JOIN-ONE", joinTopicProgram(testTopic)),
+		execRule("JOIN-TWO", joinTopicProgram(testTopic)),
+	))
+	h.StartTUI("one")
+	h.WaitServiceRecord(60 * time.Second)
+	first := h.register("one", "REGISTER-ONE")
+	firstID := h.waitSingleSession(t, 60*time.Second)
+	h.sendUntilChat("one", "JOIN-ONE", opencodeTimeout, func(body map[string]any) bool {
+		return chatNewestRole(body) == "tool"
+	})
+	h.StartTUI("two")
+	second := h.register("two", "REGISTER-TWO")
+	if second.SelfUniqueAddress == first.SelfUniqueAddress {
+		t.Fatalf("the two sessions registered the identity %q", first.SelfUniqueAddress)
+	}
+	h.sendUntilChat("two", "JOIN-TWO", opencodeTimeout, func(body map[string]any) bool {
+		return chatNewestRole(body) == "tool"
+	})
+
+	local := h.startOpencodeSender("api-worker")
+	local.waitRegistered(30 * time.Second)
+	joinOnSender(t, local, testTopic)
+	peer := startSenderIn(t, h.c, "peerhome", "senderpeer", "peer-worker",
+		[]string{"--embedded-broker", "--relay", "r=" + relayListen + ",register=true,trust_self_signed=true"},
+		map[string]string{"PEERS_RELAY_API_KEY_R": key})
+	peer.waitRegistered(30 * time.Second)
+	joinOnSender(t, peer, testTopic)
+
+	pair := waitRelayPairingKey(t, peer)
+	address := relayAddress(pair.Addresses)
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		execRule("CONNECT-ONE", connectBrokerProgram(address, pair.Key)),
+	))
+	h.sendUntilChat("one", "CONNECT-ONE", opencodeTimeout, func(body map[string]any) bool {
+		return chatNewestRole(body) == "tool"
+	})
+	waitAgentCount(t, local, testTopic, opencodeAgentName, 2, 60*time.Second)
+	waitAgentCount(t, peer, testTopic, opencodeAgentName, 2, 60*time.Second)
+
+	// Ending the first terminal leaves both agents listed while the background
+	// service's MCP process lives.
+	if err := h.c.EndSession("one"); err != nil {
+		t.Fatalf("ending the first terminal: %v", err)
+	}
+	time.Sleep(5 * time.Second)
+	waitAgentCount(t, local, testTopic, opencodeAgentName, 2, 30*time.Second)
+	waitAgentCount(t, peer, testTopic, opencodeAgentName, 2, 30*time.Second)
+
+	// A message sent to the exited session starts a turn in the background
+	// service, which the model answers.
+	h.SetControl(controlWithDefault("REOPENED-ANSWER", "REOPENED-AFTER-TOOL"))
+	if text, isError, _ := local.send(first.SelfUniqueAddress, "GONE-MESSAGE hello"); isError {
+		t.Fatalf("the send to the exited session failed: %s", text)
+	}
+	h.waitChat("the exited session's delivered message", opencodeTimeout, func(body map[string]any) bool {
+		return strings.Contains(chatNewestUserText(body), "GONE-MESSAGE")
+	})
+
+	h.startResumedTUI("reopened", firstID)
+	h.WaitScreen("reopened", "REOPENED-ANSWER", opencodeTimeout)
+	h.WaitScreen("reopened", "◈ peers: message from api-worker@", opencodeTimeout)
+
+	if out, err := h.Run("service", "stop"); err != nil {
+		t.Fatalf("opencode service stop: %v\n%s", err, out)
+	}
+	waitAgentCount(t, local, testTopic, opencodeAgentName, 0, opencodeTimeout)
+	waitAgentCount(t, peer, testTopic, opencodeAgentName, 0, opencodeTimeout)
+}
+
+// TestOpencodeEmbeddedBroker covers REQ-embedded-broker-025: an opencode
+// session whose peer server runs an embedded Broker pairs through the relay
+// with a Broker in another process, and an agent there sends to the session's
+// agent.
+func TestOpencodeEmbeddedBroker(t *testing.T) {
+	h := newOpencodeHarnessWith(t, opencodeOptions{
+		mcpArgs: []string{"--embedded-broker", "--relay", "r=" + relayListen + ",register=false,trust_self_signed=true"},
+		mcpEnv:  map[string]string{"PEERS_RELAY_API_KEY_R": "placeholder"},
+	})
+	key := startRelayIn(t, h.c)
+	h.opts.mcpEnv["PEERS_RELAY_API_KEY_R"] = key
+	h.writeConfig()
+	startStandaloneBrokerIn(t, h.c, "homeB", relaysFile(key, true))
+
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		execRule("REGISTER-ONE", listAgentsProgram()),
+		execRule("JOIN-ONE", joinTopicProgram(testTopic)),
+	))
+	h.StartTUI("one")
+	h.register("one", "REGISTER-ONE")
+	h.sendUntilChat("one", "JOIN-ONE", opencodeTimeout, func(body map[string]any) bool {
+		return chatNewestRole(body) == "tool"
+	})
+
+	s := startSenderIn(t, h.c, "homeB", "senderB", "api-worker", nil, nil)
+	s.waitRegistered(30 * time.Second)
+	joinOnSender(t, s, testTopic)
+	pair := waitRelayPairingKey(t, s)
+	address := relayAddress(pair.Addresses)
+
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		execRule("CONNECT-ONE", connectBrokerProgram(address, pair.Key)),
+	))
+	connectedBody := h.sendUntilChat("one", "CONNECT-ONE", opencodeTimeout, func(body map[string]any) bool {
+		return chatNewestRole(body) == "tool"
+	})
+	if joined := strings.Join(chatToolResults(connectedBody), "\n"); !strings.Contains(joined, `"link_path":"relayed"`) {
+		t.Fatalf("the pairing's tool result %.600q does not report a relayed link", joined)
+	}
+
+	agent := waitAgentCount(t, s, testTopic, opencodeAgentName, 1, 60*time.Second)[0]
+	if text, isError, _ := s.send(agent.UniqueAddress, "EMBEDDED-OPENCODE hello"); isError {
+		t.Fatalf("the peer's send failed: %s", text)
+	}
+	h.waitChat("the embedded Broker's delivery", opencodeTimeout, func(body map[string]any) bool {
+		return strings.Contains(chatNewestUserText(body), "EMBEDDED-OPENCODE")
+	})
+}
