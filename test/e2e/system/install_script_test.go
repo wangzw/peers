@@ -538,12 +538,24 @@ func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
 		}
 		assertInstallMCPAdd(t, 1, installPrefixBinary, installUID, installHome)
 
+		// Both programs report an existing registration they leave alone. Claude
+		// Code's notice appends no command; Codex CLI's adds its own name. A
+		// notice that appends a command names a different binary, which means
+		// this run tried to register one.
 		output := res.Stdout + res.Stderr
-		if want := "install.sh: the peer MCP server is already registered; leaving it unchanged."; !strings.Contains(output, want) {
-			t.Errorf("the second run's output does not contain %q:\n%s", want, output)
+		const (
+			claudeUnchanged = "install.sh: the peer MCP server is already registered; leaving it unchanged."
+			codexUnchanged  = "install.sh: the peer MCP server is already registered with Codex CLI; leaving it unchanged."
+		)
+		for _, want := range []string{claudeUnchanged, codexUnchanged} {
+			if !strings.Contains(output, want) {
+				t.Errorf("the second run's output does not contain %q:\n%s", want, output)
+			}
 		}
-		if unwanted := "already registered with"; strings.Contains(output, unwanted) {
-			t.Errorf("the second run's output contains %q, want the registration left as it was:\n%s", unwanted, output)
+		for _, line := range strings.Split(output, "\n") {
+			if strings.Contains(line, "already registered with ") && line != codexUnchanged {
+				t.Errorf("the second run's output has %q, want the registration left as it was:\n%s", line, output)
+			}
 		}
 	})
 }
