@@ -48,7 +48,7 @@ const finalLine = "a recursive deletion (rm -r, find -delete) may name only fixe
 
 // skipDirs are root-relative directories the rule leaves alone.
 var skipDirs = []string{
-	".git", ".claude", ".workflow", ".site-build", ".cover", "dist",
+	".git", ".claude", ".workflow", ".tmp", ".site-build", ".cover", "dist",
 	"docs", "third_party", "vendor", "node_modules",
 	"scripts/check-recursive-delete",
 }
