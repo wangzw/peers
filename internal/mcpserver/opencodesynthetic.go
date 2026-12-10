@@ -139,6 +139,9 @@ type syntheticWriter struct {
 	// still live. Tests replace it to observe the retry schedule without real
 	// time.
 	waitBackoff func(ctx context.Context, d time.Duration) bool
+	// attemptTimeout bounds one attempt; zero means opencodeAttemptTimeout and a
+	// negative value leaves the attempt to the delivery's time limit.
+	attemptTimeout time.Duration
 }
 
 // newSyntheticWriter builds the writer of one registered opencode session.
@@ -268,8 +271,16 @@ func (w *syntheticWriter) attempt(ctx context.Context, d adapter.Delivery, reque
 	}
 	endpoint := strings.TrimRight(svc.URL, "/") + "/api/session/" + url.PathEscape(w.sessionID) + "/synthetic"
 
-	attemptCtx, cancel := context.WithTimeout(ctx, opencodeAttemptTimeout)
-	defer cancel()
+	timeout := w.attemptTimeout
+	if timeout == 0 {
+		timeout = opencodeAttemptTimeout
+	}
+	attemptCtx := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		attemptCtx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
 	dialed := &dialAttempt{}
 	attemptCtx = context.WithValue(attemptCtx, dialAttemptKey{}, dialed)
 	req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, endpoint, bytes.NewReader(body))

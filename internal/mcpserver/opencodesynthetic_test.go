@@ -169,15 +169,24 @@ const (
 	testOpencodeMessageID = "0f8fad5b-d9cb-469f-a165-70867728950e"
 	testOpencodeSender    = "bob@hostB#9f8e7d6c5b4a"
 	testOpencodeRecordPID = 4242
+	// syntheticTestNoAttemptTimeout marks a writer whose attempts are bounded
+	// only by the delivery's time limit.
+	syntheticTestNoAttemptTimeout = -1 * time.Second
+	// syntheticTestDeliveryLimit is what a test delivery gets when the test does
+	// not guard the writer's time limits; only a stuck writer reaches it.
+	syntheticTestDeliveryLimit = 30 * time.Second
 )
 
-// newSyntheticTestWriter returns a writer backed by a record naming url.
+// newSyntheticTestWriter returns a writer backed by a record naming url. The
+// writer runs each attempt to the delivery's time limit, so a test that does
+// not guard the attempt bound does not fail when the host delays a dial.
 func newSyntheticTestWriter(t *testing.T, url string) (*syntheticWriter, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "service.json")
 	writeOpencodeRecord(t, path, opencodeTestRecord(url, testOpencodeRecordPID))
-	writer := newSyntheticWriter(opencodeTestSource(path, testOpencodeRecordPID), testOpencodeSessionID, newOpencodeHTTPClient(), sessionRecordDiscardLogger())
-	return writer.(*syntheticWriter), path
+	writer := newSyntheticWriter(opencodeTestSource(path, testOpencodeRecordPID), testOpencodeSessionID, newOpencodeHTTPClient(), sessionRecordDiscardLogger()).(*syntheticWriter)
+	writer.attemptTimeout = syntheticTestNoAttemptTimeout
+	return writer, path
 }
 
 // opencodeTestDelivery is one delivery to the test session.
@@ -241,7 +250,7 @@ func TestSyntheticWriterRequestShape(t *testing.T) {
 	defer server.Close()
 
 	writer, _ := newSyntheticTestWriter(t, server.URL)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 	defer cancel()
 	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.Accepted {
 		t.Fatalf("outcome = %v, want accepted", got)
@@ -319,7 +328,7 @@ func TestSyntheticWriterRetryKeepsID(t *testing.T) {
 
 	writer, _ := newSyntheticTestWriter(t, server.URL)
 	for i := 0; i < 2; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 		d := opencodeTestDelivery("hello")
 		d.ID = uint64(i + 1)
 		if got := writer.Write(ctx, d); got != adapter.Accepted {
@@ -432,7 +441,7 @@ func TestSyntheticWriterRetriesAfterServerError(t *testing.T) {
 	defer server.Close()
 
 	writer, _ := newSyntheticTestWriter(t, server.URL)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 	defer cancel()
 	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.Accepted {
 		t.Fatalf("outcome = %v, want accepted", got)
@@ -476,7 +485,7 @@ func TestSyntheticWriterDroppedConnectionRetried(t *testing.T) {
 	defer server.Close()
 
 	writer, _ := newSyntheticTestWriter(t, server.URL)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 	defer cancel()
 	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.Accepted {
 		t.Fatalf("outcome = %v, want accepted", got)
@@ -604,7 +613,7 @@ func TestSyntheticWriterRereadsRecordEachAttempt(t *testing.T) {
 	writer, path := newSyntheticTestWriter(t, server.URL)
 	done := make(chan adapter.Outcome, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 		defer cancel()
 		done <- writer.Write(ctx, opencodeTestDelivery("hello"))
 	}()
@@ -640,6 +649,45 @@ func TestSyntheticWriterAttemptTimeoutIsUncertain(t *testing.T) {
 	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.Uncertain {
 		t.Fatalf("outcome = %v, want uncertain", got)
 	}
+}
+
+// TestSyntheticWriterZeroAttemptTimeoutUsesProductionBound checks that a writer
+// built as a struct literal, without newSyntheticWriter, still bounds an
+// attempt by opencodeAttemptTimeout.
+func TestSyntheticWriterZeroAttemptTimeoutUsesProductionBound(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "service.json")
+	writeOpencodeRecord(t, path, opencodeTestRecord("http://127.0.0.1:9", testOpencodeRecordPID))
+	var remaining time.Duration
+	writer := &syntheticWriter{
+		src:         opencodeTestSource(path, testOpencodeRecordPID),
+		sessionID:   testOpencodeSessionID,
+		client:      &http.Client{Transport: deadlineRecordingTransport{remaining: &remaining}},
+		log:         sessionRecordDiscardLogger(),
+		sem:         make(chan struct{}, 1),
+		waitBackoff: waitContext,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), opencodeAttemptTimeout+10*time.Second)
+	defer cancel()
+	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.NotAccepted {
+		t.Fatalf("outcome = %v, want not accepted", got)
+	}
+	if remaining <= opencodeAttemptTimeout/2 || remaining > opencodeAttemptTimeout {
+		t.Fatalf("the attempt deadline is %v away, want about %v", remaining, opencodeAttemptTimeout)
+	}
+}
+
+// deadlineRecordingTransport records the request's time left and sends nothing.
+type deadlineRecordingTransport struct {
+	remaining *time.Duration
+}
+
+func (t deadlineRecordingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	deadline, ok := req.Context().Deadline()
+	if !ok {
+		return nil, errors.New("the attempt has no deadline")
+	}
+	*t.remaining = time.Until(deadline)
+	return nil, errors.New("the test transport sent nothing")
 }
 
 // TestSyntheticWriterClosedListenerIsNotAccepted checks a refused connection.
@@ -775,7 +823,7 @@ func TestSyntheticWriterSerializesDeliveries(t *testing.T) {
 	defer server.Close()
 
 	writer, _ := newSyntheticTestWriter(t, server.URL)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 	defer cancel()
 
 	var outcomes [2]adapter.Outcome
@@ -834,7 +882,7 @@ func TestSyntheticWriterWaitingDeliveryExpires(t *testing.T) {
 	writer, _ := newSyntheticTestWriter(t, server.URL)
 	firstDone := make(chan adapter.Outcome, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 		defer cancel()
 		firstDone <- writer.Write(ctx, opencodeTestDelivery("first"))
 	}()
@@ -881,9 +929,7 @@ func TestSyntheticWriterCarriesLargeText(t *testing.T) {
 	defer server.Close()
 
 	writer, _ := newSyntheticTestWriter(t, server.URL)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if got := writer.Write(ctx, opencodeTestDelivery(text)); got != adapter.Accepted {
+	if got := writer.Write(t.Context(), opencodeTestDelivery(text)); got != adapter.Accepted {
 		t.Fatalf("outcome = %v, want accepted", got)
 	}
 	mu.Lock()
