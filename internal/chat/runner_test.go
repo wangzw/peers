@@ -18,8 +18,8 @@ import (
 
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/localclient"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 const sessionTestTimeout = 5 * time.Second
@@ -242,8 +242,8 @@ type scriptedBroker struct {
 	joinFn   func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error)
 }
 
-func (b *scriptedBroker) handlers() fakelocal.Handlers {
-	return fakelocal.Handlers{
+func (b *scriptedBroker) handlers() peerstest.Handlers {
+	return peerstest.Handlers{
 		Send:       b.send,
 		JoinTopic:  b.joinTopic,
 		LeaveTopic: b.leaveTopic,
@@ -361,7 +361,7 @@ func removeString(values []string, drop string) []string {
 type testSession struct {
 	store   *Store
 	running *Running
-	server  *fakelocal.Server
+	server  *peerstest.Server
 	broker  *scriptedBroker
 	front   *fakeFrontend
 	s       *session
@@ -382,7 +382,7 @@ func setupTestSession(t *testing.T, first bool, defaults []string, dt adapter.De
 		}
 		running = resumed
 	}
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
 	front := &fakeFrontend{}
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
@@ -398,7 +398,7 @@ func setupTestSession(t *testing.T, first bool, defaults []string, dt adapter.De
 	return &testSession{store: store, running: running, server: server, broker: broker, front: front, s: s}
 }
 
-func nextAgentConn(t *testing.T, server *fakelocal.Server) *fakelocal.AgentConn {
+func nextAgentConn(t *testing.T, server *peerstest.Server) *peerstest.AgentConn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), sessionTestTimeout)
 	defer cancel()
@@ -421,7 +421,7 @@ func waitForSession(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-func completeSessionRegistration(t *testing.T, ts *testSession, agentID, address string, autoJoin bool) *fakelocal.AgentConn {
+func completeSessionRegistration(t *testing.T, ts *testSession, agentID, address string, autoJoin bool) *peerstest.AgentConn {
 	t.Helper()
 	conn := nextAgentConn(t, ts.server)
 	if err := conn.Complete(agentID, address, autoJoin); err != nil {
@@ -434,7 +434,7 @@ func completeSessionRegistration(t *testing.T, ts *testSession, agentID, address
 	return conn
 }
 
-func expectNoAgent(t *testing.T, server *fakelocal.Server, d time.Duration) {
+func expectNoAgent(t *testing.T, server *peerstest.Server, d time.Duration) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
@@ -487,7 +487,7 @@ func TestResumeStatesSameIdentifier(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 	front := &fakeFrontend{}
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
@@ -537,7 +537,7 @@ func TestStartShowsStartedThenReplayThenState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 	front := &fakeFrontend{}
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
@@ -813,7 +813,7 @@ func TestWarnFailureEndsRunWhenMembershipCannotBeStored(t *testing.T) {
 func TestWarnFailureEndsRunWhenDefaultTopicJoinFails(t *testing.T) {
 	broker := &scriptedBroker{}
 	broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
-		return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+		return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
 		})
 	}
@@ -844,11 +844,11 @@ func TestLineModeDefaultTopicJoinFailureWarns(t *testing.T) {
 	running := mustCreate(t, store, "alice", []string{"d1"})
 	broker := &scriptedBroker{}
 	broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
-		return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+		return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
 		})
 	}
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
 	out := &safeBuffer{}
 	front := newLineMode(strings.NewReader(""), out)
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
@@ -893,7 +893,7 @@ func droppedTopicBroker(t *testing.T, drop, message string) *scriptedBroker {
 	broker := &scriptedBroker{}
 	broker.joinFn = func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 		if req.GetName() == drop {
-			return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 				Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: message,
 			})
 		}
@@ -933,7 +933,7 @@ func TestDroppedTopicWarningUsesSecondRefusal(t *testing.T) {
 		if req.GetIsPublic() {
 			message = "the topic is no longer public"
 		}
-		return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+		return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: message,
 		})
 	}
@@ -956,7 +956,7 @@ func TestOnDroppedAfterRunEndedWritesNothing(t *testing.T) {
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
 	registerSession(t, ts)
 	ts.s.fail(errors.New("the run ended"))
-	ts.s.onDropped("t1", fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+	ts.s.onDropped("t1", peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 		Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
 	}))
 	if got := ts.front.snapshotWarnings(); len(got) != 0 {
@@ -974,7 +974,7 @@ func TestOnDroppedWarningFailureEndsRun(t *testing.T) {
 	ts.front.warnErr = warningFailure
 	ts.front.mu.Unlock()
 
-	ts.s.onDropped("t1", fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+	ts.s.onDropped("t1", peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 		Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
 	}))
 
@@ -989,10 +989,10 @@ func TestDroppedTopicNoWarningWhenTopicKept(t *testing.T) {
 		err      error
 		minJoins int
 	}{
-		{"quota", fakelocal.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
+		{"quota", peerstest.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, Message: "too many topics",
 		}), 2},
-		{"not_registered", fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+		{"not_registered", peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED, Message: "registration gone",
 		}), 1},
 	}
@@ -1025,7 +1025,7 @@ func TestDroppedTopicNoWarningWhenTopicKept(t *testing.T) {
 func TestLineModeDroppedTopicWarning(t *testing.T) {
 	_, resumed := resumeWithTopics(t, []Topic{{Name: "t1"}})
 	broker := droppedTopicBroker(t, "t1", "unknown topic")
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
 	out := &safeBuffer{}
 	front := newLineMode(strings.NewReader(""), out)
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
@@ -1332,7 +1332,7 @@ func expectNoJoin(t *testing.T, broker *scriptedBroker, topic string, d time.Dur
 // startSessionOnRunning opens a session over an existing Running value.
 func startSessionOnRunning(t *testing.T, running *Running, first bool, dt adapter.DefaultTopicsResult, broker *scriptedBroker) *testSession {
 	t.Helper()
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
 	front := &fakeFrontend{}
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
@@ -1477,9 +1477,9 @@ func TestTopicConversion(t *testing.T) {
 
 // startFrontSession starts a session over running with an arbitrary front end
 // and returns it with the fake Broker's server.
-func startFrontSession(t *testing.T, running *Running, first bool, dt adapter.DefaultTopicsResult, broker *scriptedBroker, front frontend) (*session, *fakelocal.Server) {
+func startFrontSession(t *testing.T, running *Running, first bool, dt adapter.DefaultTopicsResult, broker *scriptedBroker, front frontend) (*session, *peerstest.Server) {
 	t.Helper()
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
 	})

@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -40,7 +40,7 @@ func messagingTestHandlers(client localpb.LocalClient, agentID string) *handlers
 	return &handlers{st: st, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 }
 
-func messagingCallsOf(srv *fakelocal.Server, method string) []any {
+func messagingCallsOf(srv *peerstest.Server, method string) []any {
 	var out []any
 	for _, c := range srv.Calls() {
 		if c.Method == method {
@@ -53,8 +53,8 @@ func messagingCallsOf(srv *fakelocal.Server, method string) []any {
 // TestListAgentsForwardsFilters checks that the filters and the caller's
 // identity reach the Broker.
 func TestListAgentsForwardsFilters(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: "me@host"}, nil
 		},
@@ -90,8 +90,8 @@ func TestListAgentsForwardsFilters(t *testing.T) {
 // TestListAgentsOutput checks the status words, the omitted unknown status, the
 // empty topic list and self_address.
 func TestListAgentsOutput(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{
 				SelfAddress:       "me@host",
@@ -177,8 +177,8 @@ func TestListAgentsOutputAccount(t *testing.T) {
 		t.Fatalf("building the roster entry: %v", err)
 	}
 
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{
 				SelfAddress: "me@host",
@@ -213,8 +213,8 @@ func TestListAgentsOutputAccount(t *testing.T) {
 // TestListAgentsNotRegistered checks that an unregistered session gets an
 // explanation and no request reaches the Broker.
 func TestListAgentsNotRegistered(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{})
 	st := &statusStore{}
 	st.Update(func(s *Status) {
 		s.Phase = PhaseConnected
@@ -241,8 +241,8 @@ func TestListAgentsNotRegistered(t *testing.T) {
 // TestSendMessageForwards checks that To, Message and the caller's identity
 // reach the Broker unchanged.
 func TestSendMessageForwards(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
 			return &localpb.SendResponse{}, nil
 		},
@@ -292,7 +292,7 @@ func TestSendMessageErrors(t *testing.T) {
 		{
 			name: "delivery unknown",
 			send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
-				return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+				return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN,
 					Message: "no answer",
 				})
@@ -302,7 +302,7 @@ func TestSendMessageErrors(t *testing.T) {
 		{
 			name: "not visible",
 			send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
-				return nil, fakelocal.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
+				return nil, peerstest.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE,
 					Message: "no such agent",
 				})
@@ -317,8 +317,8 @@ func TestSendMessageErrors(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			var srv *fakelocal.Server
+			path := peerstest.SocketPath(t)
+			var srv *peerstest.Server
 			send := tc.send
 			if tc.stop {
 				send = func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
@@ -326,7 +326,7 @@ func TestSendMessageErrors(t *testing.T) {
 					return nil, nil
 				}
 			}
-			srv = fakelocal.Start(t, path, fakelocal.Handlers{Send: send})
+			srv = peerstest.Start(t, path, peerstest.Handlers{Send: send})
 			h := messagingTestHandlers(messagingTestClient(t, path), "agent-7")
 			_, err := h.SendMessage(context.Background(), SendMessageIn{To: "other@host", Message: "hi"})
 			if err == nil {
@@ -342,8 +342,8 @@ func TestSendMessageErrors(t *testing.T) {
 // TestSendMessageConcurrentAgentID checks that concurrent calls from one session
 // carry the same agent identity.
 func TestSendMessageConcurrentAgentID(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
 			return &localpb.SendResponse{}, nil
 		},
@@ -393,8 +393,8 @@ func TestMessagingToolCallTimeouts(t *testing.T) {
 
 	t.Run("list_agents", func(t *testing.T) {
 		t.Parallel()
-		path := fakelocal.SocketPath(t)
-		fakelocal.Start(t, path, fakelocal.Handlers{
+		path := peerstest.SocketPath(t)
+		peerstest.Start(t, path, peerstest.Handlers{
 			ListAgents: func(ctx context.Context, _ *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 				return nil, blocked(ctx)
 			},
@@ -411,8 +411,8 @@ func TestMessagingToolCallTimeouts(t *testing.T) {
 
 	t.Run("send_message", func(t *testing.T) {
 		t.Parallel()
-		path := fakelocal.SocketPath(t)
-		fakelocal.Start(t, path, fakelocal.Handlers{
+		path := peerstest.SocketPath(t)
+		peerstest.Start(t, path, peerstest.Handlers{
 			Send: func(ctx context.Context, _ *localpb.SendRequest) (*localpb.SendResponse, error) {
 				return nil, blocked(ctx)
 			},
@@ -434,8 +434,8 @@ func TestListAgentsDefaultTimeout(t *testing.T) {
 	t.Parallel()
 
 	deadlineCh := make(chan time.Time, 1)
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		ListAgents: func(ctx context.Context, _ *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			deadline, _ := ctx.Deadline()
 			deadlineCh <- deadline
@@ -482,16 +482,16 @@ func TestAgentStatusNameNames(t *testing.T) {
 // TestListAgentsActsForCallRegistration checks that list_agents sends the agent
 // ID of the calling registration, not the process's other one.
 func TestListAgentsActsForCallRegistration(t *testing.T) {
-	pathA := fakelocal.SocketPath(t)
-	srvA := fakelocal.Start(t, pathA, fakelocal.Handlers{
+	pathA := peerstest.SocketPath(t)
+	srvA := peerstest.Start(t, pathA, peerstest.Handlers{
 		ListAgents: func(_ context.Context, req *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: req.GetAgentId() + "@host"}, nil
 		},
 	})
 	clientA := messagingTestClient(t, pathA)
 
-	pathB := fakelocal.SocketPath(t)
-	srvB := fakelocal.Start(t, pathB, fakelocal.Handlers{
+	pathB := peerstest.SocketPath(t)
+	srvB := peerstest.Start(t, pathB, peerstest.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: "fallback@host"}, nil
 		},

@@ -12,8 +12,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
@@ -25,7 +25,7 @@ const registrationStallSetupBound = harness.EventTimeout
 func TestRegistrationListAgentsAbandonsAStalledCall(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
-	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{
+	srv := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{
 		// The fake ignores the call's context on purpose, so the product's
 		// handler bound, not the Broker, ends the call.
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
@@ -78,7 +78,7 @@ func TestWaitRegisteredToleratesASlowUpdateCheck(t *testing.T) {
 		updateCheckDelay = 2900 * time.Millisecond
 		handlerDelay     = time.Second
 	)
-	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{
+	srv := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			time.Sleep(handlerDelay)
 			return &localpb.ListAgentsResponse{}, nil
@@ -103,7 +103,7 @@ func TestWaitRegisteredToleratesASlowUpdateCheck(t *testing.T) {
 // call is retried instead of failing the wait.
 func TestWaitRegisteredRetriesAStalledCall(t *testing.T) {
 	var calls atomic.Int32
-	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{
+	srv := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{
 		ListAgents: func(ctx context.Context, _ *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			if calls.Add(1) == 1 {
 				<-ctx.Done()
@@ -126,7 +126,7 @@ func TestWaitRegisteredRetriesAStalledCall(t *testing.T) {
 // record.
 func TestRegistrationRejectedRetriesAStalledCall(t *testing.T) {
 	const detail = `the session name contains "@"`
-	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{
+	srv := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{}, nil
 		},
@@ -152,7 +152,7 @@ func TestRegistrationRejectedRetriesAStalledCall(t *testing.T) {
 // When register is true it waits for the first RegisterAgent frame and
 // completes the registration, returning the stream; a session whose name is
 // unusable opens no stream, and the second result is nil.
-func registrationStalledSession(t *testing.T, srv *fakelocal.Server, name, agentID, address string, register bool) (*harness.Session, *fakelocal.AgentConn) {
+func registrationStalledSession(t *testing.T, srv *peerstest.Server, name, agentID, address string, register bool) (*harness.Session, *peerstest.AgentConn) {
 	t.Helper()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "stalled-" + name})
 	s := host.StartSession(t, harness.SessionSpec{

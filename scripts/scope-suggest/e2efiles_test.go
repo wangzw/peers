@@ -26,6 +26,7 @@ import (
 	"testing"
 
 	"example.com/m/internal/testkit/relaytest"
+	"example.com/m/pkg/peers/peerstest"
 	"example.com/m/test/e2e/harness"
 )
 
@@ -33,6 +34,7 @@ func TestA(t *testing.T) {
 	helperOne()
 	_ = harness.TopoRelay()
 	_ = relaytest.Run
+	_ = peerstest.SocketPath
 }
 `,
 		"test/e2e/system/b_test.go": `//go:build e2e
@@ -127,6 +129,22 @@ func TestE2EFileTestMainWholePackage(t *testing.T) {
 func TestTestkitChangeSelectsImporters(t *testing.T) {
 	tree := writeTree(t, e2eFilesTree())
 	in := e2eFilesInputs(t, tree, []string{"internal/testkit/relaytest/run.go"})
+	s := newSuggestion("a", "b")
+	addE2EFiles(in, s)
+	got := s.Format()
+	if !strings.Contains(got, "TestA") {
+		t.Fatalf("importer's test not selected:\n%s", got)
+	}
+	if strings.Contains(got, "TestB") {
+		t.Fatalf("non-importer's test selected:\n%s", got)
+	}
+}
+
+// TestPeerstestChangeSelectsImporters checks that a changed peerstest file
+// selects the scenario tests that import it.
+func TestPeerstestChangeSelectsImporters(t *testing.T) {
+	tree := writeTree(t, e2eFilesTree())
+	in := e2eFilesInputs(t, tree, []string{"pkg/peers/peerstest/agent.go"})
 	s := newSuggestion("a", "b")
 	addE2EFiles(in, s)
 	got := s.Format()

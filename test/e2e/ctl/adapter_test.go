@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"github.com/wangzw/peers/test/e2e/ctl"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -42,8 +42,8 @@ func serveControl(t *testing.T, handler http.Handler) *ctl.Client {
 	return client
 }
 
-func adapterTestHandlers() fakelocal.Handlers {
-	return fakelocal.Handlers{
+func adapterTestHandlers() peerstest.Handlers {
+	return peerstest.Handlers{
 		Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
 			return &localpb.SendResponse{}, nil
 		},
@@ -59,7 +59,7 @@ func adapterTestHandlers() fakelocal.Handlers {
 	}
 }
 
-func nextAdapterStream(t *testing.T, server *fakelocal.Server) *fakelocal.AgentConn {
+func nextAdapterStream(t *testing.T, server *peerstest.Server) *peerstest.AgentConn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -70,7 +70,7 @@ func nextAdapterStream(t *testing.T, server *fakelocal.Server) *fakelocal.AgentC
 	return conn
 }
 
-func recvAdapterFrame(t *testing.T, conn *fakelocal.AgentConn) *localpb.AgentUp {
+func recvAdapterFrame(t *testing.T, conn *peerstest.AgentConn) *localpb.AgentUp {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -84,8 +84,8 @@ func recvAdapterFrame(t *testing.T, conn *fakelocal.AgentConn) *localpb.AgentUp 
 // TestAdapterHandlerRoundTrip checks that every test adapter endpoint carries
 // its request to the adapter and its answer back.
 func TestAdapterHandlerRoundTrip(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	server := fakelocal.Start(t, path, adapterTestHandlers())
+	path := peerstest.SocketPath(t)
+	server := peerstest.Start(t, path, adapterTestHandlers())
 	set := node.NewTestAdapters(node.TestAdapterSpec{BrokerSocket: path}, nil)
 	t.Cleanup(set.Close)
 	client := newAdapterControl(t, set)
@@ -254,7 +254,7 @@ func TestAdapterHandlerThroughNodeAgent(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(brokerSocket), 0o700); err != nil {
 		t.Fatalf("creating the Broker socket directory: %v", err)
 	}
-	server := fakelocal.Start(t, brokerSocket, fakelocal.Handlers{})
+	server := peerstest.Start(t, brokerSocket, peerstest.Handlers{})
 
 	env := node.BaseEnv{Home: t.TempDir(), Path: os.Getenv("PATH"), Extra: map[string]string{"PEERS_TEST_RUNTIME_ROOT": root}}
 	tb := node.NewTB("ctl-adapter", t.TempDir())

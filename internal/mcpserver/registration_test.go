@@ -18,9 +18,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/localclient"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -30,7 +30,7 @@ import (
 // cannot force.
 const eventTimeout = 30 * time.Second
 
-func waitConnDone(t *testing.T, conn *fakelocal.AgentConn, what string) {
+func waitConnDone(t *testing.T, conn *peerstest.AgentConn, what string) {
 	t.Helper()
 	select {
 	case <-conn.Done():
@@ -145,8 +145,8 @@ func noticeTestSpec(sources chan<- *manualIdentitySource, writers chan<- *notice
 // next registration: the notice is cleared after Close returns, once the
 // delivery has raised it.
 func TestCloseRegistrationClearsANoticeRaisedDuringClose(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
 	})
@@ -217,7 +217,7 @@ func TestCloseRegistrationClearsANoticeRaisedDuringClose(t *testing.T) {
 }
 
 // connRecvUntil returns the first frame from conn that matches want.
-func connRecvUntil(t *testing.T, conn *fakelocal.AgentConn, what string, want func(*localpb.AgentUp) bool) *localpb.AgentUp {
+func connRecvUntil(t *testing.T, conn *peerstest.AgentConn, what string, want func(*localpb.AgentUp) bool) *localpb.AgentUp {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
@@ -235,7 +235,7 @@ func connRecvUntil(t *testing.T, conn *fakelocal.AgentConn, what string, want fu
 // recvUntilFrames returns every frame conn sent up to and including the first
 // one that matches want, so a caller checking all frames does not lose the ones
 // it did not expect.
-func recvUntilFrames(t *testing.T, conn *fakelocal.AgentConn, what string, want func(*localpb.AgentUp) bool) []*localpb.AgentUp {
+func recvUntilFrames(t *testing.T, conn *peerstest.AgentConn, what string, want func(*localpb.AgentUp) bool) []*localpb.AgentUp {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)
 	defer cancel()
@@ -253,7 +253,7 @@ func recvUntilFrames(t *testing.T, conn *fakelocal.AgentConn, what string, want 
 }
 
 // bufferedFrames returns every frame conn received that no Recv has taken yet.
-func bufferedFrames(conn *fakelocal.AgentConn) []*localpb.AgentUp {
+func bufferedFrames(conn *peerstest.AgentConn) []*localpb.AgentUp {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var frames []*localpb.AgentUp
@@ -268,7 +268,7 @@ func bufferedFrames(conn *fakelocal.AgentConn) []*localpb.AgentUp {
 
 func registrationOf(up *localpb.AgentUp) *localpb.Registration { return up.GetRegistration() }
 
-func waitJoinWithAgent(t *testing.T, srv *fakelocal.Server, name, agentID string) *localpb.JoinTopicRequest {
+func waitJoinWithAgent(t *testing.T, srv *peerstest.Server, name, agentID string) *localpb.JoinTopicRequest {
 	t.Helper()
 	deadline := time.Now().Add(eventTimeout)
 	for {
@@ -284,7 +284,7 @@ func waitJoinWithAgent(t *testing.T, srv *fakelocal.Server, name, agentID string
 	}
 }
 
-func joinNamesAfter(srv *fakelocal.Server, skip int) []string {
+func joinNamesAfter(srv *peerstest.Server, skip int) []string {
 	reqs := topicsJoinRequests(srv)
 	if skip > len(reqs) {
 		skip = len(reqs)
@@ -311,7 +311,7 @@ func TestRegistrationStatement(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.status, func(t *testing.T) {
-			sock := fakelocal.SocketPath(t)
+			sock := peerstest.SocketPath(t)
 			f := fakesession.New(t, fakesession.Options{Name: tt.name, Status: tt.status})
 			env := map[string]string{
 				"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
@@ -320,7 +320,7 @@ func TestRegistrationStatement(t *testing.T) {
 			opts := runTestOptions(t, env)
 			opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 
-			srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+			srv := peerstest.Start(t, sock, peerstest.Handlers{})
 			startRunClient(t, opts)
 			conn := runNextAgent(t, srv)
 
@@ -345,7 +345,7 @@ func TestRegistrationStatement(t *testing.T) {
 // report, delivery written into the fake session, name report on rename, and
 // the stream closed when the record is deleted.
 func TestRegistrationWorkedExample(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 	env := map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
@@ -354,7 +354,7 @@ func TestRegistrationWorkedExample(t *testing.T) {
 	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
 		},
@@ -423,7 +423,7 @@ func TestRegistrationTokenAndAuthLine(t *testing.T) {
 	const token = "tok-5f1c2a7e-delivery"
 
 	t.Run("with the token", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 		env := map[string]string{
 			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
@@ -435,7 +435,7 @@ func TestRegistrationTokenAndAuthLine(t *testing.T) {
 		logs := &recordHandler{}
 		opts.Logger = slog.New(logs)
 
-		srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+		srv := peerstest.Start(t, sock, peerstest.Handlers{})
 		startRunClient(t, opts)
 		conn := runNextAgent(t, srv)
 		if err := conn.Complete("agent-1", "api-worker@hostA", false); err != nil {
@@ -472,7 +472,7 @@ func TestRegistrationTokenAndAuthLine(t *testing.T) {
 	})
 
 	t.Run("without the token", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 		env := map[string]string{
 			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
@@ -481,7 +481,7 @@ func TestRegistrationTokenAndAuthLine(t *testing.T) {
 		opts := runTestOptions(t, env)
 		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 
-		srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+		srv := peerstest.Start(t, sock, peerstest.Handlers{})
 		startRunClient(t, opts)
 		conn := runNextAgent(t, srv)
 		if err := conn.Complete("agent-1", "api-worker@hostA", false); err != nil {
@@ -505,7 +505,7 @@ func TestRegistrationTokenAndAuthLine(t *testing.T) {
 
 // assertNoToken checks that every frame the adapter sent, every unary request
 // the fake Broker recorded and every log record are free of token.
-func assertNoToken(t *testing.T, token string, frames []*localpb.AgentUp, srv *fakelocal.Server, logs *recordHandler) {
+func assertNoToken(t *testing.T, token string, frames []*localpb.AgentUp, srv *peerstest.Server, logs *recordHandler) {
 	t.Helper()
 	for _, up := range frames {
 		if up == nil {
@@ -539,7 +539,7 @@ func assertNoToken(t *testing.T, token string, frames []*localpb.AgentUp, srv *f
 // command does not see the child token.
 func TestRegistrationTokenNotInherited(t *testing.T) {
 	const token = "tok-9b2d4f-inherit"
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 	dir := t.TempDir()
 	envOut := filepath.Join(t.TempDir(), "git-env.txt")
@@ -561,7 +561,7 @@ func TestRegistrationTokenNotInherited(t *testing.T) {
 	opts.getwd = func() (string, error) { return dir, nil }
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
 	startRunClient(t, opts)
 	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
@@ -590,7 +590,7 @@ func TestRegistrationTokenNotInherited(t *testing.T) {
 // TestRegistrationDeliveryToRemovedSocket reports NOT_ACCEPTED when the
 // session's socket is gone.
 func TestRegistrationDeliveryToRemovedSocket(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 	env := map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
@@ -599,7 +599,7 @@ func TestRegistrationDeliveryToRemovedSocket(t *testing.T) {
 	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
 	startRunClient(t, opts)
 	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "api-worker@hostA", false); err != nil {
@@ -625,7 +625,7 @@ func TestRegistrationDeliveryToRemovedSocket(t *testing.T) {
 // the registration, the tool error names the rule, and a later usable name
 // registers again with the same statement and rejoins the remembered topics.
 func TestRegistrationUnusableNameAndRenameBack(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	dir := t.TempDir()
 	writeProjectFile(t, dir, "topics: [team]\n")
 	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
@@ -638,7 +638,7 @@ func TestRegistrationUnusableNameAndRenameBack(t *testing.T) {
 	opts.getwd = func() (string, error) { return dir, nil }
 	opts.defaultTopics = nil
 
-	handlers := fakelocal.Handlers{
+	handlers := peerstest.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
 		},
@@ -649,7 +649,7 @@ func TestRegistrationUnusableNameAndRenameBack(t *testing.T) {
 			return &localpb.LeaveTopicResponse{}, nil
 		},
 	}
-	srv := fakelocal.Start(t, sock, handlers)
+	srv := peerstest.Start(t, sock, handlers)
 	h := startRunClient(t, opts)
 
 	conn := runNextAgent(t, srv)
@@ -708,7 +708,7 @@ func TestRegistrationUnusableNameAndRenameBack(t *testing.T) {
 // TestRegistrationRecordNamesAnotherSocket ends the registration when the
 // record names a different socket.
 func TestRegistrationRecordNamesAnotherSocket(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 	env := map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
@@ -717,7 +717,7 @@ func TestRegistrationRecordNamesAnotherSocket(t *testing.T) {
 	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
 		},
@@ -745,7 +745,7 @@ func TestRegistrationRecordNamesAnotherSocket(t *testing.T) {
 // joined at the next completion.
 func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
 	t.Run("quota refusal is retried in the same completion", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		dir := t.TempDir()
 		writeProjectFile(t, dir, "topics: [team]\n")
 		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
@@ -759,10 +759,10 @@ func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
 		opts.defaultTopics = nil
 
 		var attempts atomic.Int32
-		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
 			JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 				if attempts.Add(1) <= 2 {
-					return nil, fakelocal.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
+					return nil, peerstest.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
 						Code:    localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
 						Message: "topic rate limit",
 					})
@@ -786,7 +786,7 @@ func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
 	})
 
 	t.Run("a join cut off without a refusal is joined at the next completion", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		dir := t.TempDir()
 		writeProjectFile(t, dir, "topics: [team]\n")
 		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
@@ -800,7 +800,7 @@ func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
 		opts.defaultTopics = nil
 
 		var attempts atomic.Int32
-		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
 			JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 				if attempts.Add(1) == 1 {
 					return nil, status.Error(codes.Unavailable, "the stream was lost")
@@ -824,7 +824,7 @@ func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
 	})
 
 	t.Run("a topic left is not rejoined after a restart", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		dir := t.TempDir()
 		writeProjectFile(t, dir, "topics: [team]\n")
 		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
@@ -837,7 +837,7 @@ func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
 		opts.getwd = func() (string, error) { return dir, nil }
 		opts.defaultTopics = nil
 
-		handlers := fakelocal.Handlers{
+		handlers := peerstest.Handlers{
 			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 				return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
 			},
@@ -848,7 +848,7 @@ func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
 				return &localpb.LeaveTopicResponse{}, nil
 			},
 		}
-		srv := fakelocal.Start(t, sock, handlers)
+		srv := peerstest.Start(t, sock, handlers)
 		h := startRunClient(t, opts)
 		conn := runNextAgent(t, srv)
 		if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
@@ -864,7 +864,7 @@ func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
 		waitCall(t, srv, "LeaveTopic")
 
 		srv.Stop()
-		srv = fakelocal.Start(t, sock, handlers)
+		srv = peerstest.Start(t, sock, handlers)
 		conn2 := runNextAgent(t, srv)
 		skip := len(topicsJoinRequests(srv))
 		if err := conn2.Complete("agent-1", "api-worker@hostA", true); err != nil {
@@ -882,7 +882,7 @@ func TestRegistrationDefaultTopicQuotaAndPending(t *testing.T) {
 // TestRegistrationTwoProcessesStateTheSameStatement checks that two MCP server
 // processes of one session state the same registration.
 func TestRegistrationTwoProcessesStateTheSameStatement(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 	env := map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
@@ -891,7 +891,7 @@ func TestRegistrationTwoProcessesStateTheSameStatement(t *testing.T) {
 	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
 	startRunClient(t, opts)
 	startRunClient(t, opts)
 
@@ -906,7 +906,7 @@ func TestRegistrationTwoProcessesStateTheSameStatement(t *testing.T) {
 // Broker with a registered session and with no inbox socket.
 func TestRegistrationUpdateHintQueriesBroker(t *testing.T) {
 	t.Run("registered", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 		env := map[string]string{
 			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
@@ -915,11 +915,11 @@ func TestRegistrationUpdateHintQueriesBroker(t *testing.T) {
 		opts := runTestOptions(t, env)
 		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 
-		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
 			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 				return &localpb.ListAgentsResponse{SelfAddress: "api-worker@hostA"}, nil
 			},
-			UpdateStatus: fakelocal.UpdateStatusAnswer("0.1.0"),
+			UpdateStatus: peerstest.UpdateStatusAnswer("0.1.0"),
 		})
 		h := startRunClient(t, opts)
 		conn := runNextAgent(t, srv)
@@ -931,12 +931,12 @@ func TestRegistrationUpdateHintQueriesBroker(t *testing.T) {
 	})
 
 	t.Run("no inbox socket", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		opts := runTestOptions(t, nil)
 		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
 
-		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
-			UpdateStatus: fakelocal.UpdateStatusAnswer("0.1.0"),
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
+			UpdateStatus: peerstest.UpdateStatusAnswer("0.1.0"),
 		})
 		h := startRunClient(t, opts)
 		res := callTool(t, h.cs, "list_agents", nil)
@@ -947,7 +947,7 @@ func TestRegistrationUpdateHintQueriesBroker(t *testing.T) {
 	})
 }
 
-func waitCall(t *testing.T, srv *fakelocal.Server, method string) {
+func waitCall(t *testing.T, srv *peerstest.Server, method string) {
 	t.Helper()
 	deadline := time.Now().Add(eventTimeout)
 	for time.Now().Before(deadline) {
@@ -965,10 +965,10 @@ func waitCall(t *testing.T, srv *fakelocal.Server, method string) {
 // needs no agent identity reaches the Broker in the adapter states.
 func TestRegistrationGetConfigReachesTheBrokerInEveryState(t *testing.T) {
 	t.Run("no inbox socket", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		opts := runTestOptions(t, nil)
 		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
-		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
 			GetConfig: emptyGetConfig,
 		})
 		h := startRunClient(t, opts)
@@ -980,14 +980,14 @@ func TestRegistrationGetConfigReachesTheBrokerInEveryState(t *testing.T) {
 	})
 
 	t.Run("no record", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		env := map[string]string{
 			"CLAUDE_CODE_MESSAGING_SOCKET": filepath.Join(t.TempDir(), "s.sock"),
 			"CLAUDE_CONFIG_DIR":            t.TempDir(),
 		}
 		opts := runTestOptions(t, env)
 		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
-		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
 			GetConfig: emptyGetConfig,
 		})
 		h := startRunClient(t, opts)
@@ -999,14 +999,14 @@ func TestRegistrationGetConfigReachesTheBrokerInEveryState(t *testing.T) {
 	})
 
 	t.Run("waiting", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 		opts := runTestOptions(t, map[string]string{
 			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
 			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
 		})
 		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
-		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
 			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 				return &localpb.ListAgentsResponse{}, nil
 			},
@@ -1026,14 +1026,14 @@ func TestRegistrationGetConfigReachesTheBrokerInEveryState(t *testing.T) {
 	})
 
 	t.Run("refused", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 		opts := runTestOptions(t, map[string]string{
 			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
 			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
 		})
 		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
-		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
 			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 				return &localpb.ListAgentsResponse{}, nil
 			},
@@ -1054,14 +1054,14 @@ func TestRegistrationGetConfigReachesTheBrokerInEveryState(t *testing.T) {
 	})
 
 	t.Run("connecting after an unimplemented registration", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 		opts := runTestOptions(t, map[string]string{
 			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
 			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
 		})
 		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
-		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
 			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 				return &localpb.ListAgentsResponse{}, nil
 			},
@@ -1079,14 +1079,14 @@ func TestRegistrationGetConfigReachesTheBrokerInEveryState(t *testing.T) {
 	})
 
 	t.Run("connecting after a quota refusal", func(t *testing.T) {
-		sock := fakelocal.SocketPath(t)
+		sock := peerstest.SocketPath(t)
 		f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 		opts := runTestOptions(t, map[string]string{
 			"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
 			"CLAUDE_CONFIG_DIR":            f.ConfigDir(),
 		})
 		opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
-		srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		srv := peerstest.Start(t, sock, peerstest.Handlers{
 			ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 				return &localpb.ListAgentsResponse{}, nil
 			},
@@ -1174,8 +1174,8 @@ func TestRegistrationStateReplayOrder(t *testing.T) {
 // before the handle is attached still joins the automatic default topics once
 // the handle is attached, instead of losing them until a reconnect.
 func TestRegistrationOnCompleteBeforeHandle(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 		},
@@ -1223,8 +1223,8 @@ func TestRegistrationOnCompleteBeforeHandle(t *testing.T) {
 // The completion must join the topic whichever order the two run in; only it
 // can join while the attach goroutine is parked.
 func TestRegistrationPendingJoinSurvivesAttachAttempt(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 		},
@@ -1291,14 +1291,14 @@ func TestRegistrationPendingJoinSurvivesAttachAttempt(t *testing.T) {
 // goroutine must not join the topic again, which would re-add a topic the user
 // left and record it in memory.
 func TestRegistrationPendingJoinIsNotRepeatedAfterLeave(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	var attempts atomic.Int32
 	joined := make(chan struct{})
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			switch attempts.Add(1) {
 			case 1:
-				return nil, fakelocal.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
+				return nil, peerstest.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
 					Message: "topic rate limit",
 				})
@@ -1414,9 +1414,9 @@ func TestRegistrationPendingJoinIsNotRepeatedAfterLeave(t *testing.T) {
 // sends nothing after a completion joined and forgot the topic and the user
 // left it.
 func TestRegistrationPendingJoinAfterLeaveInWindow(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	joined := make(chan struct{}, 8)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			joined <- struct{}{}
 			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
@@ -1535,8 +1535,8 @@ func TestRegistrationPendingJoinAfterLeaveInWindow(t *testing.T) {
 // does not re-add a topic the user left after another join succeeded but
 // before that join removed the topic from the pending list.
 func TestRegistrationPendingJoinAfterLeftBeforeForget(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 		},
@@ -1675,15 +1675,15 @@ func TestRegistrationPendingJoinAfterLeftBeforeForget(t *testing.T) {
 // refuses still removes its topic from the pending defaults, so a pending join
 // sends nothing afterwards.
 func TestRegistrationFailedLeaveDropsPending(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	var joins atomic.Int32
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			joins.Add(1)
 			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 		},
 		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_INTERNAL,
 				Message: "leave refused",
 			})
@@ -1754,8 +1754,8 @@ func TestRegistrationFailedLeaveDropsPending(t *testing.T) {
 // lookup completing after the user left a topic does not record it as a default
 // or join it again.
 func TestRegistrationDefaultLookupDoesNotRejoinUserLeftTopic(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 		},
@@ -1861,8 +1861,8 @@ func TestRegistrationDefaultLookupDoesNotRejoinUserLeftTopic(t *testing.T) {
 // join of a pending topic sends nothing once the user joined that topic, and
 // keeps the user's public declaration and description.
 func TestRegistrationPendingDefaultJoinKeepsUserDeclaration(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 		},
@@ -1973,8 +1973,8 @@ func TestRegistrationPendingDefaultJoinKeepsUserDeclaration(t *testing.T) {
 // completion settling a default after the user left that topic does not join
 // it.
 func TestRegistrationLateDefaultDoesNotRejoinUserLeftTopic(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 		},
@@ -2064,10 +2064,10 @@ func TestRegistrationLateDefaultDoesNotRejoinUserLeftTopic(t *testing.T) {
 // on-demand connection does not cancel a Broker request already in flight; it
 // closes once that request finishes.
 func TestOnDemandConnectionSurvivesInFlightRequest(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	entered := make(chan struct{})
 	answer := make(chan struct{})
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	peerstest.Start(t, sock, peerstest.Handlers{
 		GetConfig: func(ctx context.Context, _ *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			close(entered)
 			select {
@@ -2112,8 +2112,8 @@ func TestOnDemandConnectionSurvivesInFlightRequest(t *testing.T) {
 // on-demand connection and never called does not hold the connection open: a
 // release after the borrow closes it.
 func TestOnDemandBorrowWithoutCallCloses(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	fakelocal.Start(t, sock, fakelocal.Handlers{})
+	sock := peerstest.SocketPath(t)
+	peerstest.Start(t, sock, peerstest.Handlers{})
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
 	})
@@ -2135,12 +2135,12 @@ func TestOnDemandBorrowWithoutCallCloses(t *testing.T) {
 // TestOnDemandConnectHonorsALaterCallersDeadline checks that a Connect waiting
 // for Hello does not make a later caller wait past its own deadline.
 func TestOnDemandConnectHonorsALaterCallersDeadline(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var once sync.Once
 	unblock := func() { once.Do(func() { close(release) }) }
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	peerstest.Start(t, sock, peerstest.Handlers{
 		Hello: func(ctx context.Context, _ *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			close(entered)
 			select {
@@ -2192,7 +2192,7 @@ func TestOnDemandConnectHonorsALaterCallersDeadline(t *testing.T) {
 }
 
 func TestRegistrationTransportEndClosesStream(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 	env := map[string]string{
 		"CLAUDE_CODE_MESSAGING_SOCKET": f.SocketPath(),
@@ -2200,7 +2200,7 @@ func TestRegistrationTransportEndClosesStream(t *testing.T) {
 	}
 	opts := runTestOptions(t, env)
 	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
 	h := startRunClient(t, opts)
 
 	conn := runNextAgent(t, srv)
@@ -2221,11 +2221,11 @@ func versionOptions(t *testing.T, userSocket string) Options {
 	return opts
 }
 
-func versionMismatchRejecter(hellos *atomic.Int64) fakelocal.Handlers {
-	return fakelocal.Handlers{
+func versionMismatchRejecter(hellos *atomic.Int64) peerstest.Handlers {
+	return peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			hellos.Add(1)
-			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH,
 				Message: versionRejectText,
 			})
@@ -2248,7 +2248,7 @@ func versionWaitMismatch(t *testing.T, cs *mcp.ClientSession) string {
 	return ""
 }
 
-func versionAssertNoRegister(t *testing.T, srv *fakelocal.Server, what string) {
+func versionAssertNoRegister(t *testing.T, srv *peerstest.Server, what string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
@@ -2260,10 +2260,10 @@ func versionAssertNoRegister(t *testing.T, srv *fakelocal.Server, what string) {
 
 // TestMismatchDoesNotRegister checks that a version mismatch does not register.
 func TestMismatchDoesNotRegister(t *testing.T) {
-	userSock := fakelocal.SocketPath(t)
+	userSock := peerstest.SocketPath(t)
 
 	var userHellos atomic.Int64
-	userSrv := fakelocal.Start(t, userSock, versionMismatchRejecter(&userHellos))
+	userSrv := peerstest.Start(t, userSock, versionMismatchRejecter(&userHellos))
 
 	opts := versionOptions(t, userSock)
 	h := startRunClient(t, opts)
@@ -2292,8 +2292,8 @@ func TestMismatchDoesNotRegister(t *testing.T) {
 // TestMismatchBrokerOlder checks that the mismatch text names the Broker's
 // protocol version.
 func TestMismatchBrokerOlder(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
 
 	opts := versionOptions(t, sock)
 	opts.LocalProtocolVersion = 2
@@ -2315,9 +2315,9 @@ func TestMismatchBrokerOlder(t *testing.T) {
 // TestMismatchNoHelloPolling checks that the adapter sends no further Hello and
 // does not reconnect while the mismatched connection is up.
 func TestMismatchNoHelloPolling(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	var hellos atomic.Int64
-	fakelocal.Start(t, sock, versionMismatchRejecter(&hellos))
+	peerstest.Start(t, sock, versionMismatchRejecter(&hellos))
 
 	opts := versionOptions(t, sock)
 	h := startRunClient(t, opts)
@@ -2331,13 +2331,13 @@ func TestMismatchNoHelloPolling(t *testing.T) {
 
 func startMismatchBroker(t *testing.T, path string) {
 	t.Helper()
-	fakelocal.Start(t, path, versionMismatchRejecter(new(atomic.Int64)))
+	peerstest.Start(t, path, versionMismatchRejecter(new(atomic.Int64)))
 }
 
 // TestMismatchRejectionNamesNoBrokerVersion checks that a rejection without a
 // Broker version names no version 0.
 func TestMismatchRejectionNamesNoBrokerVersion(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	startMismatchBroker(t, sock)
 
 	opts := versionOptions(t, sock)
@@ -2364,9 +2364,9 @@ func TestMismatchRejectionNamesNoBrokerVersion(t *testing.T) {
 // opening while a mismatched connection is held returns the version-mismatch
 // error at once instead of waiting for the mismatch to end.
 func TestMismatchOnDemandDoesNotBlock(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	var hellos atomic.Int64
-	srv := fakelocal.Start(t, sock, versionMismatchRejecter(&hellos))
+	srv := peerstest.Start(t, sock, versionMismatchRejecter(&hellos))
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
 	})
@@ -2487,16 +2487,16 @@ func TestToolCallBoundsOnDemandConnect(t *testing.T) {
 // TestMismatchRecoversAfterBrokerRestart checks that the session registers once
 // the Broker runs a compatible version.
 func TestMismatchRecoversAfterBrokerRestart(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	var version atomic.Uint32
 	version.Store(2)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			v := version.Load()
 			if v == localpb.ProtocolVersion {
 				return &localpb.HelloResponse{ProtocolVersion: v}, nil
 			}
-			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH,
 				Message: versionRejectText,
 			})
@@ -2557,8 +2557,8 @@ func TestRegistrationUnusableAfterEndKeepsPhase(t *testing.T) {
 // TestRegistrationAwaitRegistration checks that the wait ends as soon as the
 // registration attempt has an outcome, long before its own limit.
 func TestRegistrationAwaitRegistration(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
 	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec("test sent no session id with this tool call"))
 
 	ctrl, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"})
@@ -2586,8 +2586,8 @@ func TestRegistrationAwaitRegistration(t *testing.T) {
 // TestRegistrationAwaitRegistrationCancelled checks that a cancelled call
 // context ends the wait at once, long before its own limit.
 func TestRegistrationAwaitRegistrationCancelled(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
 	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec("test sent no session id with this tool call"))
 
 	ctrl, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"})

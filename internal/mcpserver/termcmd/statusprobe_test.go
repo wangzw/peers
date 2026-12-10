@@ -11,9 +11,9 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 type fakeLocal struct {
@@ -165,8 +165,8 @@ func TestStatusProbeNoAnswer(t *testing.T) {
 // TestProbeStatusReportsVersion checks that the status probe returns the
 // version the Broker runs without the v prefix.
 func TestProbeStatusReportsVersion(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return &localpb.StatusResponse{CurrentVersion: "v0.7.1"}, nil
 		},
@@ -190,8 +190,8 @@ func TestProbeStatusReportsVersion(t *testing.T) {
 // TestProbeStatusCarriesDegraded checks that the status probe carries the
 // Broker's degraded state beside its version.
 func TestProbeStatusCarriesDegraded(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return &localpb.StatusResponse{
 				CurrentVersion: "v0.7.1",
@@ -227,7 +227,7 @@ func TestProbeStatusCarriesDegraded(t *testing.T) {
 // TestProbeStatusRefusedPeer checks that the status probe fails when nothing
 // answers on the socket.
 func TestProbeStatusRefusedPeer(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 
 	report, err := ProbeStatus(path)
 	if err == nil {
@@ -241,8 +241,8 @@ func TestProbeStatusRefusedPeer(t *testing.T) {
 // TestProbeStatusReportsARefusedHello checks that a Broker that refuses the
 // Hello exchange is an error.
 func TestProbeStatusReportsARefusedHello(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return nil, errors.New("peer refused")
 		},
@@ -260,8 +260,8 @@ func TestProbeStatusReportsARefusedHello(t *testing.T) {
 // TestProbeStatusReportsAStatusFailure checks that a Broker that answers Hello
 // but fails Status is an error, not a successful reading.
 func TestProbeStatusReportsAStatusFailure(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return nil, errors.New("status unavailable")
 		},
@@ -280,12 +280,12 @@ func TestProbeStatusReportsAStatusFailure(t *testing.T) {
 // reads the version from Status and sends no Hello, so a Broker that would
 // refuse the Hello still answers it.
 func TestProbeStatusNoHelloReadsStatusWithoutHello(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	var hellos atomic.Int64
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			hellos.Add(1)
-			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH,
 				Message: "local protocol version 1 is not supported by this Broker (version 2); restart the Broker",
 			})
@@ -313,8 +313,8 @@ func TestProbeStatusNoHelloReadsStatusWithoutHello(t *testing.T) {
 // TestProbeStatusNoHelloReportsAStatusFailure checks that a failed Status read
 // is an error, not a successful reading.
 func TestProbeStatusNoHelloReportsAStatusFailure(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return nil, errors.New("status unavailable")
 		},

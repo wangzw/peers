@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -53,10 +53,10 @@ func (a *directAccess) Leave(ctx context.Context, name string) ([]string, error)
 	return resp.GetTopics(), nil
 }
 
-func newTopicsHandlers(t *testing.T, h fakelocal.Handlers, agentID string) (*handlers, *fakelocal.Server) {
+func newTopicsHandlers(t *testing.T, h peerstest.Handlers, agentID string) (*handlers, *peerstest.Server) {
 	t.Helper()
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, h)
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, h)
 
 	cc, err := grpc.NewClient("unix://"+path, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -75,7 +75,7 @@ func newTopicsHandlers(t *testing.T, h fakelocal.Handlers, agentID string) (*han
 	return &handlers{st: st, access: &directAccess{client: client, agentID: agentID}}, srv
 }
 
-func lastTopicCall(t *testing.T, srv *fakelocal.Server) fakelocal.Call {
+func lastTopicCall(t *testing.T, srv *peerstest.Server) peerstest.Call {
 	t.Helper()
 	calls := srv.Calls()
 	if len(calls) != 1 {
@@ -84,7 +84,7 @@ func lastTopicCall(t *testing.T, srv *fakelocal.Server) fakelocal.Call {
 	return calls[0]
 }
 
-func topicsJoinRequests(srv *fakelocal.Server) []*localpb.JoinTopicRequest {
+func topicsJoinRequests(srv *peerstest.Server) []*localpb.JoinTopicRequest {
 	var out []*localpb.JoinTopicRequest
 	for _, call := range srv.Calls() {
 		if call.Method == "JoinTopic" {
@@ -97,7 +97,7 @@ func topicsJoinRequests(srv *fakelocal.Server) []*localpb.JoinTopicRequest {
 // TestJoinTopic checks that join_topic forwards the request.
 func TestJoinTopic(t *testing.T) {
 	t.Run("forwards the request", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{
 			JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 				return &localpb.JoinTopicResponse{Topics: []string{"t", "u"}}, nil
 			},
@@ -134,9 +134,9 @@ func TestJoinTopic(t *testing.T) {
 	})
 
 	t.Run("a failed public join reports the Broker's message", func(t *testing.T) {
-		h, _ := newTopicsHandlers(t, fakelocal.Handlers{
+		h, _ := newTopicsHandlers(t, peerstest.Handlers{
 			JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
-				return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+				return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 					Message: "this Broker is not public; make it public first",
 				})
@@ -156,7 +156,7 @@ func TestJoinTopic(t *testing.T) {
 	})
 
 	t.Run("not registered", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{}, "")
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{}, "")
 
 		_, err := h.JoinTopic(context.Background(), JoinTopicIn{Name: "t"})
 		if err == nil {
@@ -174,7 +174,7 @@ func TestJoinTopic(t *testing.T) {
 // TestLeaveTopic checks that leave_topic forwards the request.
 func TestLeaveTopic(t *testing.T) {
 	t.Run("forwards the request", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{
 			LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
 				return &localpb.LeaveTopicResponse{Topics: []string{"u"}}, nil
 			},
@@ -205,9 +205,9 @@ func TestLeaveTopic(t *testing.T) {
 	})
 
 	t.Run("a failed leave reports the Broker's message", func(t *testing.T) {
-		h, _ := newTopicsHandlers(t, fakelocal.Handlers{
+		h, _ := newTopicsHandlers(t, peerstest.Handlers{
 			LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
-				return nil, fakelocal.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
+				return nil, peerstest.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
 					Message: "no such topic",
 				})
@@ -224,7 +224,7 @@ func TestLeaveTopic(t *testing.T) {
 	})
 
 	t.Run("not registered", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{}, "")
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{}, "")
 
 		_, err := h.LeaveTopic(context.Background(), LeaveTopicIn{Name: "t"})
 		if err == nil {
@@ -247,7 +247,7 @@ func defaultTopicSession(names ...string) func(context.Context) []string {
 // topics with the declaration.
 func TestJoinDefaultTopics(t *testing.T) {
 	t.Run("joins every default topic with the declaration", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{
 			JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 				return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 			},
@@ -285,10 +285,10 @@ func TestJoinDefaultTopics(t *testing.T) {
 	})
 
 	t.Run("stops at the first failure and reports what was joined", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{
 			JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 				if req.GetName() == "b" {
-					return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+					return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 						Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 						Message: "bad topic",
 					})
@@ -317,7 +317,7 @@ func TestJoinDefaultTopics(t *testing.T) {
 	})
 
 	t.Run("no default topic", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{}, "agent-1")
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{}, "agent-1")
 		h.sessionTopics = defaultTopicSession()
 
 		_, err := h.JoinTopic(context.Background(), JoinTopicIn{})
@@ -336,7 +336,7 @@ func TestJoinDefaultTopics(t *testing.T) {
 	})
 
 	t.Run("preflight runs before the default-topic check", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{}, "")
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{}, "")
 		h.sessionTopics = defaultTopicSession()
 
 		_, err := h.JoinTopic(context.Background(), JoinTopicIn{})
@@ -352,7 +352,7 @@ func TestJoinDefaultTopics(t *testing.T) {
 	})
 
 	t.Run("a whitespace-only name is passed to the Broker", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{
 			JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 				return &localpb.JoinTopicResponse{Topics: []string{"x"}}, nil
 			},
@@ -377,7 +377,7 @@ func TestJoinDefaultTopics(t *testing.T) {
 // defaults and skips the rest.
 func TestLeaveDefaultTopics(t *testing.T) {
 	t.Run("leaves the joined defaults", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{
 			ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 				return &localpb.ListTopicsResponse{JoinedTopics: []string{"a", "x"}}, nil
 			},
@@ -409,7 +409,7 @@ func TestLeaveDefaultTopics(t *testing.T) {
 	})
 
 	t.Run("a default topic the session has not joined is skipped", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{
 			ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 				return &localpb.ListTopicsResponse{JoinedTopics: []string{"x"}}, nil
 			},
@@ -429,13 +429,13 @@ func TestLeaveDefaultTopics(t *testing.T) {
 	})
 
 	t.Run("a failed leave stops and reports what was left", func(t *testing.T) {
-		h, _ := newTopicsHandlers(t, fakelocal.Handlers{
+		h, _ := newTopicsHandlers(t, peerstest.Handlers{
 			ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 				return &localpb.ListTopicsResponse{JoinedTopics: []string{"a", "b"}}, nil
 			},
 			LeaveTopic: func(_ context.Context, req *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
 				if req.GetName() == "b" {
-					return nil, fakelocal.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
+					return nil, peerstest.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
 						Code:    localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
 						Message: "no such topic",
 					})
@@ -461,7 +461,7 @@ func TestLeaveDefaultTopics(t *testing.T) {
 	})
 
 	t.Run("no default topic", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{}, "agent-1")
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{}, "agent-1")
 		h.sessionTopics = defaultTopicSession()
 
 		_, err := h.LeaveTopic(context.Background(), LeaveTopicIn{})
@@ -481,7 +481,7 @@ func TestLeaveDefaultTopics(t *testing.T) {
 // reports why it cannot.
 func TestListTopics(t *testing.T) {
 	t.Run("forwards both groups", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{
 			ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 				return &localpb.ListTopicsResponse{
 					JoinedTopics: []string{"a", "b"},
@@ -519,7 +519,7 @@ func TestListTopics(t *testing.T) {
 	})
 
 	t.Run("nil groups become empty arrays", func(t *testing.T) {
-		h, _ := newTopicsHandlers(t, fakelocal.Handlers{
+		h, _ := newTopicsHandlers(t, peerstest.Handlers{
 			ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 				return &localpb.ListTopicsResponse{}, nil
 			},
@@ -538,7 +538,7 @@ func TestListTopics(t *testing.T) {
 	})
 
 	t.Run("not registered", func(t *testing.T) {
-		h, srv := newTopicsHandlers(t, fakelocal.Handlers{}, "")
+		h, srv := newTopicsHandlers(t, peerstest.Handlers{}, "")
 
 		_, err := h.ListTopics(context.Background(), NoArgs{})
 		if err == nil {
@@ -553,10 +553,10 @@ func TestListTopics(t *testing.T) {
 	})
 
 	t.Run("a Broker that does not answer does not hold the call open", func(t *testing.T) {
-		h, _ := newTopicsHandlers(t, fakelocal.Handlers{
+		h, _ := newTopicsHandlers(t, peerstest.Handlers{
 			ListTopics: func(ctx context.Context, _ *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 				<-ctx.Done()
-				return nil, fakelocal.ErrorStatus(codes.DeadlineExceeded, &localpb.ErrorDetail{
+				return nil, peerstest.ErrorStatus(codes.DeadlineExceeded, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_INTERNAL,
 					Message: "the Broker did not answer",
 				})
@@ -591,7 +591,7 @@ func TestListTopics(t *testing.T) {
 // TestLeaveDefaultTopicsReportsListError reports a failed ListTopics during a
 // nameless leave with the leave_topic opening phrase.
 func TestLeaveDefaultTopicsReportsListError(t *testing.T) {
-	h, _ := newTopicsHandlers(t, fakelocal.Handlers{
+	h, _ := newTopicsHandlers(t, peerstest.Handlers{
 		ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 			return nil, status.Error(codes.Unavailable, "list unavailable")
 		},
@@ -613,8 +613,8 @@ func TestJoinTopicActsForCallRegistration(t *testing.T) {
 	join := func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 		return &localpb.JoinTopicResponse{}, nil
 	}
-	caller, srvCaller := newTopicsHandlers(t, fakelocal.Handlers{JoinTopic: join}, "agent-1")
-	fallback, srvFallback := newTopicsHandlers(t, fakelocal.Handlers{JoinTopic: join}, "agent-2")
+	caller, srvCaller := newTopicsHandlers(t, peerstest.Handlers{JoinTopic: join}, "agent-1")
+	fallback, srvFallback := newTopicsHandlers(t, peerstest.Handlers{JoinTopic: join}, "agent-2")
 
 	ctx := withCallAccess(context.Background(), caller.access)
 	if _, err := fallback.JoinTopic(ctx, JoinTopicIn{Name: "team"}); err != nil {

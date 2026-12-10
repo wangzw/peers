@@ -26,8 +26,8 @@
 //     topology names.
 //   - Changed end-to-end files. A changed e2e test file gives its tests, a
 //     helper file the tests of its package that reach it, a TestMain file the
-//     whole package, a changed testkit package the tests of the scenarios that
-//     import it, and a changed compose topology file the tests that use its
+//     whole package, a changed test-support package the tests of the scenarios
+//     that import it, and a changed compose topology file the tests that use its
 //     topologies.
 //   - Requirement chain. A changed package under internal/, cmd/ or pkg/ maps
 //     to its module's design document; the requirement ids that document cites

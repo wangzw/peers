@@ -285,7 +285,7 @@ A store error never changes an outcome: `SaveTopics` and `AppendRecord` failures
 
 ### Testing Support
 
-`pkg/peers/peerstest` is the public fake Local server a program uses to test its adapter without a Broker: it answers `Hello`, `RegisterAgent` and the other calls the SDK makes, lets a test script the registration outcome and the deliveries, and includes a short socket-directory helper so a test binds the local socket under a path short enough for a Unix socket. `peerstest` is a test-only package: any package's test files may import it, and no non-test file may, as for the internal testkit. The test adapter built on it numbers deliveries itself, because `Message` carries no per-stream delivery number, and sends invalid-name declarations on a raw `RegisterAgent` stream so that the Broker's own refusal stays tested (`REQ-agent-messaging-069`).
+`pkg/peers/peerstest` is the public fake Local server a program uses to test its adapter without a Broker: it answers `Hello`, `RegisterAgent` and the other calls the SDK makes, lets a test script the registration outcome and the deliveries, and includes a short socket-directory helper so a test binds the local socket under a path short enough for a Unix socket. `peerstest` is a test-only package: any package's test files may import it, and no non-test file may, as for the internal testkit; the internal testkit is itself imported only by test files, so its own files may import `peerstest`. The test adapter built on it numbers deliveries itself, because `Message` carries no per-stream delivery number, and sends invalid-name declarations on a raw `RegisterAgent` stream so that the Broker's own refusal stays tested (`REQ-agent-messaging-069`).
 
 ### Handlers and Stores
 
@@ -303,4 +303,4 @@ A program supplies its own `Handler` and, when it wants persistence, its own `St
 | Typed operations and errors: `Send`, `ListAgents`, `ListTopics`, `*Error`, sentinels | Not implemented | — |
 | Sending to a Topic | Not implemented | — |
 | Store and records | Not implemented | — |
-| `peerstest` | Not implemented | — |
+| `peerstest` | Implemented | `pkg/peers/peerstest` |

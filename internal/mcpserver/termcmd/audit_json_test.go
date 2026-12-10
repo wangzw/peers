@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -53,9 +53,9 @@ func goldenAuditEvents(t *testing.T) []*localpb.AuditEvent {
 // count, the secret old value and that a control character and U+2028 in the
 // detail round-trip through a decoder and stay escaped in the raw bytes.
 func TestRunAuditJSONGolden(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	events := goldenAuditEvents(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Audit: func(_ *localpb.AuditRequest, stream localpb.Local_AuditServer) error {
 			for _, ev := range events {
 				if err := stream.Send(ev); err != nil {
@@ -149,8 +149,8 @@ func TestRunAuditJSONGolden(t *testing.T) {
 // TestRunAuditJSONEmptyStream checks that the end of an empty stream writes an
 // empty events array.
 func TestRunAuditJSONEmptyStream(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Audit: func(*localpb.AuditRequest, localpb.Local_AuditServer) error { return nil },
 	})
 
@@ -166,10 +166,10 @@ func TestRunAuditJSONEmptyStream(t *testing.T) {
 // TestRunAuditJSONPermissionDenied checks that a denial before the first event
 // writes nothing.
 func TestRunAuditJSONPermissionDenied(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Audit: func(*localpb.AuditRequest, localpb.Local_AuditServer) error {
-			return fakelocal.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+			return peerstest.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
 				Message: "read permission on the audit log is required",
 			})
@@ -189,9 +189,9 @@ func TestRunAuditJSONPermissionDenied(t *testing.T) {
 // TestRunAuditJSONErrorAfterEvents checks that a stream error after events
 // leaves a truncated document and returns the error.
 func TestRunAuditJSONErrorAfterEvents(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	events := sampleAuditEvents()[:2]
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Audit: func(_ *localpb.AuditRequest, stream localpb.Local_AuditServer) error {
 			for _, ev := range events {
 				if err := stream.Send(ev); err != nil {
@@ -219,10 +219,10 @@ func TestRunAuditJSONErrorAfterEvents(t *testing.T) {
 // TestRunAuditJSONLimit checks that --limit still gives the newest n events,
 // oldest first, in the JSON document.
 func TestRunAuditJSONLimit(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	events := sampleAuditEvents()
 	const limit = 2
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Audit: func(req *localpb.AuditRequest, stream localpb.Local_AuditServer) error {
 			evs := events
 			if n := int(req.GetLimit()); n > 0 && n < len(evs) {
@@ -258,11 +258,11 @@ func TestRunAuditJSONLimit(t *testing.T) {
 // TestRunAuditJSONStreamsAsEventsArrive checks that an event reaches the writer
 // before the stream ends, so the writer holds no event list.
 func TestRunAuditJSONStreamsAsEventsArrive(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	events := sampleAuditEvents()[:2]
 	firstWritten := make(chan struct{})
 	release := make(chan struct{})
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Audit: func(_ *localpb.AuditRequest, stream localpb.Local_AuditServer) error {
 			if err := stream.Send(events[0]); err != nil {
 				return err

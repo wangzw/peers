@@ -132,16 +132,22 @@ func addChangedCompose(in *inputs, s *Suggestion, p string) {
 }
 
 // addChangedTestkit adds the tests of the scenarios that import a changed
-// testkit package other than the two the forced-full table covers.
+// test-support package other than the ones the forced-full table covers.
 func addChangedTestkit(in *inputs, s *Suggestion) {
 	seen := map[string]bool{}
 	for _, p := range in.changes.paths {
 		dir := path.Dir(p)
-		if !strings.HasPrefix(dir, "internal/testkit/") || seen[dir] {
+		switch {
+		case strings.HasPrefix(dir, "internal/testkit/"):
+			switch strings.TrimPrefix(dir, "internal/testkit/") {
+			case "socktest", "ptytest":
+				continue
+			}
+		case dir == "pkg/peers/peerstest":
+		default:
 			continue
 		}
-		switch strings.TrimPrefix(dir, "internal/testkit/") {
-		case "socktest", "ptytest":
+		if seen[dir] {
 			continue
 		}
 		seen[dir] = true
@@ -151,7 +157,7 @@ func addChangedTestkit(in *inputs, s *Suggestion) {
 				continue
 			}
 			for _, name := range f.Tests {
-				s.addTest(E2ERound, f.Package, name, "scenario file imports changed testkit package "+dir)
+				s.addTest(E2ERound, f.Package, name, "scenario file imports changed test-support package "+dir)
 			}
 		}
 	}

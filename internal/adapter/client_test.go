@@ -10,8 +10,8 @@ import (
 	"google.golang.org/grpc/connectivity"
 
 	"github.com/wangzw/peers/internal/localclient"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 const testTimeout = 5 * time.Second
@@ -97,7 +97,7 @@ func waitUntil(t *testing.T, what string, cond func() bool) {
 	t.Fatalf("timed out waiting for %s", what)
 }
 
-func nextAgent(t *testing.T, s *fakelocal.Server) *fakelocal.AgentConn {
+func nextAgent(t *testing.T, s *peerstest.Server) *peerstest.AgentConn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
@@ -108,7 +108,7 @@ func nextAgent(t *testing.T, s *fakelocal.Server) *fakelocal.AgentConn {
 	return conn
 }
 
-func recvUp(t *testing.T, c *fakelocal.AgentConn) *localpb.AgentUp {
+func recvUp(t *testing.T, c *peerstest.AgentConn) *localpb.AgentUp {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 	defer cancel()
@@ -119,7 +119,7 @@ func recvUp(t *testing.T, c *fakelocal.AgentConn) *localpb.AgentUp {
 	return up
 }
 
-func expectNoAgent(t *testing.T, s *fakelocal.Server) {
+func expectNoAgent(t *testing.T, s *peerstest.Server) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
@@ -153,8 +153,8 @@ func TestClientNilLogUsesDefault(t *testing.T) {
 // the first State is Connecting without a reason, and no agent ID or local
 // client is reported before a stream opens.
 func TestOpenReportsConnectingWithoutBlocking(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 
 	// Hold the Connector gate so the run goroutine stops before opening a
@@ -198,8 +198,8 @@ func TestOpenReportsConnectingWithoutBlocking(t *testing.T) {
 // the status when the statement has none.
 func TestFirstFrameStatesStatement(t *testing.T) {
 	t.Run("without status", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		c := newFakeClient(t, path, fastWait)
 		r := c.Open(Statement{Name: "bot", StableID: "room-7", InboxSocketPath: "/tmp/inbox.sock"}, &testHandler{}, Options{})
 		t.Cleanup(r.Close)
@@ -218,8 +218,8 @@ func TestFirstFrameStatesStatement(t *testing.T) {
 	})
 
 	t.Run("with status", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		c := newFakeClient(t, path, fastWait)
 		r := c.Open(Statement{Name: "bot", StableID: "room-7", Status: statusPtr(localpb.AgentStatus_AGENT_STATUS_BUSY)}, &testHandler{}, Options{})
 		t.Cleanup(r.Close)
@@ -234,8 +234,8 @@ func TestFirstFrameStatesStatement(t *testing.T) {
 // TestConnectionSplit checks that 64 handles share one connection and the 65th
 // opens a second one.
 func TestConnectionSplit(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 
 	var registrations []*Registration
@@ -272,8 +272,8 @@ func TestConnectionSplit(t *testing.T) {
 // releases its stream's connection and shuts the connection down when it
 // carries no other stream.
 func TestCloseReleasesTheConnection(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -307,8 +307,8 @@ func TestCloseReleasesTheConnection(t *testing.T) {
 // TestOpenCloseCyclesKeepOneConnection checks that 65 open-and-close cycles
 // never leave more than one connection open at a time.
 func TestOpenCloseCyclesKeepOneConnection(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 
 	for i := range 65 {

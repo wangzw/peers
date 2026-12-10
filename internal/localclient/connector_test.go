@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
@@ -55,8 +55,8 @@ func wantUnavailable(t *testing.T, err error, phase Phase, detail, remedy string
 // TestConnectorConnect checks that a compatible Hello yields a connection that
 // names its target and broker version.
 func TestConnectorConnect(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{})
 	c := connectorAt(path, KindUser)
 	c.find = func(context.Context) (Target, error) {
 		t.Fatal("Connect selected a Broker although a target was given")
@@ -86,8 +86,8 @@ func TestConnectorConnect(t *testing.T) {
 // at helloTimeout whatever the caller's context.
 func TestConnectorHelloKeepsItsBound(t *testing.T) {
 	left := make(chan time.Duration, 1)
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(ctx context.Context, _ *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			d, ok := ctx.Deadline()
 			if !ok {
@@ -117,8 +117,8 @@ func TestConnectorHelloKeepsItsBound(t *testing.T) {
 // sent in Hello and named in a version mismatch.
 func TestConnectorProtocolVersion(t *testing.T) {
 	t.Run("sent in Hello", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		srv := fakelocal.Start(t, path, fakelocal.Handlers{
+		path := peerstest.SocketPath(t)
+		srv := peerstest.Start(t, path, peerstest.Handlers{
 			Hello: func(_ context.Context, req *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 				return &localpb.HelloResponse{ProtocolVersion: req.GetProtocolVersion()}, nil
 			},
@@ -140,8 +140,8 @@ func TestConnectorProtocolVersion(t *testing.T) {
 	})
 
 	t.Run("zero means the package version", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		srv := fakelocal.Start(t, path, fakelocal.Handlers{
+		path := peerstest.SocketPath(t)
+		srv := peerstest.Start(t, path, peerstest.Handlers{
 			Hello: func(_ context.Context, req *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 				return &localpb.HelloResponse{ProtocolVersion: req.GetProtocolVersion()}, nil
 			},
@@ -163,8 +163,8 @@ func TestConnectorProtocolVersion(t *testing.T) {
 	})
 
 	t.Run("named in the mismatch detail", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		fakelocal.Start(t, path, fakelocal.Handlers{
+		path := peerstest.SocketPath(t)
+		peerstest.Start(t, path, peerstest.Handlers{
 			Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 				return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 			},
@@ -231,8 +231,8 @@ func TestConnectorSelectionFailures(t *testing.T) {
 // TestConnectorSelectionRetries checks that a failed selection is tried again on
 // the next Connect and that a target stays fixed once selected.
 func TestConnectorSelectionRetries(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{})
 	var calls atomic.Int32
 	c := NewConnector()
 	c.find = func(context.Context) (Target, error) {
@@ -268,8 +268,8 @@ func TestConnectorKeepsSelectedTarget(t *testing.T) {
 		{"system", KindSystem},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+			path := peerstest.SocketPath(t)
+			srv := peerstest.Start(t, path, peerstest.Handlers{})
 			var calls atomic.Int32
 			c := NewConnector()
 			c.find = func(context.Context) (Target, error) {
@@ -283,7 +283,7 @@ func TestConnectorKeepsSelectedTarget(t *testing.T) {
 			}
 			closeConn(t, first)
 			srv.Stop()
-			fakelocal.Start(t, path, fakelocal.Handlers{})
+			peerstest.Start(t, path, peerstest.Handlers{})
 
 			second, err := c.Connect(context.Background())
 			if err != nil {
@@ -303,15 +303,15 @@ func TestConnectorKeepsSelectedTarget(t *testing.T) {
 // TestConnectorMismatchDoesNotSwitch checks that a version mismatch at the user
 // target never moves the Connector to an answering system Broker.
 func TestConnectorMismatchDoesNotSwitch(t *testing.T) {
-	userPath := fakelocal.SocketPath(t)
-	systemPath := fakelocal.SocketPath(t)
-	userSrv := fakelocal.Start(t, userPath, fakelocal.Handlers{
+	userPath := peerstest.SocketPath(t)
+	systemPath := peerstest.SocketPath(t)
+	userSrv := peerstest.Start(t, userPath, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 		},
 	})
 	var systemHellos atomic.Int32
-	fakelocal.Start(t, systemPath, fakelocal.Handlers{
+	peerstest.Start(t, systemPath, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			systemHellos.Add(1)
 			return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion}, nil
@@ -341,7 +341,7 @@ func TestConnectorMismatchDoesNotSwitch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), connectorWaitLimit)
 	defer cancel()
 	_ = c.WaitMismatchEnd(ctx)
-	fakelocal.Start(t, userPath, fakelocal.Handlers{})
+	peerstest.Start(t, userPath, peerstest.Handlers{})
 
 	conn, err := c.Connect(context.Background())
 	if err != nil {
@@ -364,8 +364,8 @@ func TestConnectorMismatchDoesNotSwitch(t *testing.T) {
 // instead of reporting the mismatch until WaitMismatchEnd runs, which a
 // Connector without a Connect loop never calls.
 func TestConnectorDropsHeldMismatchAfterBrokerRestart(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 		},
@@ -383,7 +383,7 @@ func TestConnectorDropsHeldMismatchAfterBrokerRestart(t *testing.T) {
 	}
 
 	srv.Stop()
-	fakelocal.Start(t, path, fakelocal.Handlers{})
+	peerstest.Start(t, path, peerstest.Handlers{})
 
 	deadline := time.Now().Add(connectorWaitLimit)
 	for held.GetState() == connectivity.Ready {
@@ -406,8 +406,8 @@ func TestConnectorDropsHeldMismatchAfterBrokerRestart(t *testing.T) {
 // while a mismatched connection is held returns the version-mismatch error at
 // once instead of waiting for the connection to leave READY.
 func TestConnectorConnectReturnsHeldMismatchAtOnce(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 		},
@@ -452,8 +452,8 @@ func TestConnectorConnectReturnsHeldMismatchAtOnce(t *testing.T) {
 // a Connect made while WaitMismatchEnd is waiting for the connection to leave
 // READY returns the held mismatch at once instead of waiting behind that wait.
 func TestConnectorConnectReturnsHeldMismatchWhileWaitMismatchEndWaits(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 		},
@@ -526,8 +526,8 @@ func TestConnectorConnectReturnsHeldMismatchWhileWaitMismatchEndWaits(t *testing
 // while another Connect is blocked in Hello returns ctx.Err() within 100ms
 // instead of waiting for the gate.
 func TestConnectorConnectEndsWithContextWhileGateHeld(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{})
 	c := connectorAt(path, KindUser)
 
 	entered := make(chan struct{})
@@ -609,8 +609,8 @@ func TestConnectorWaitMismatchEnd(t *testing.T) {
 	})
 
 	t.Run("context ends", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		srv := fakelocal.Start(t, path, fakelocal.Handlers{
+		path := peerstest.SocketPath(t)
+		srv := peerstest.Start(t, path, peerstest.Handlers{
 			Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 				return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 			},
@@ -650,7 +650,7 @@ func TestConnectorWaitMismatchEnd(t *testing.T) {
 // TestConnectorCanceledContext checks that an ended context is returned as its
 // error rather than as an *Unavailable.
 func TestConnectorCanceledContext(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	c := connectorAt(path, KindUser)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -755,8 +755,8 @@ func TestConnectorHelloFailureClassifiesByProbe(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			fakelocal.Start(t, path, fakelocal.Handlers{})
+			path := peerstest.SocketPath(t)
+			peerstest.Start(t, path, peerstest.Handlers{})
 			c := connectorAt(path, tc.kind)
 			c.hello = func(context.Context, localpb.LocalClient, uint32) (HelloResult, error) {
 				return HelloResult{}, errors.New(helloErr)
@@ -793,9 +793,9 @@ func TestConnectorHelloFailureOnAnsweringSocket(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
+			path := peerstest.SocketPath(t)
 			helloErr := status.Error(codes.Unavailable, "the Broker is busy")
-			fakelocal.Start(t, path, fakelocal.Handlers{
+			peerstest.Start(t, path, peerstest.Handlers{
 				Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 					return nil, helloErr
 				},
@@ -817,8 +817,8 @@ func TestConnectorHelloFailureOnAnsweringSocket(t *testing.T) {
 // CONNECTING, and a state that is not READY could no longer mean the Broker
 // closed the transport.
 func TestConnectorSendsHelloOnceConnected(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{})
 	c := connectorAt(path, KindUser)
 	dial := c.dial
 	var cc *grpc.ClientConn
@@ -844,7 +844,7 @@ func TestConnectorSendsHelloOnceConnected(t *testing.T) {
 // TestConnectorHandshakeRejection checks that a Broker closing the handshake is
 // rejected with the local refusal text.
 func TestConnectorHandshakeRejection(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	connectorClosingSocket(t, path)
 	c := connectorAt(path, KindSystem)
 
@@ -859,7 +859,7 @@ func TestConnectorHandshakeRejection(t *testing.T) {
 // ErrorDetail and falls back to the local refusal text without one.
 func TestConnectorHandshakeRejectionDetail(t *testing.T) {
 	const message = "another connection is being set up"
-	err := fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+	err := peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 		Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
 		Message: message,
 	})
@@ -904,8 +904,8 @@ func TestConnectorVersionMismatchRemedies(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			fakelocal.Start(t, path, fakelocal.Handlers{
+			path := peerstest.SocketPath(t)
+			peerstest.Start(t, path, peerstest.Handlers{
 				Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 					return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 				},
@@ -926,10 +926,10 @@ func TestConnectorVersionMismatchRemedies(t *testing.T) {
 // TestConnectorMismatchNamesNoBrokerVersion checks that a refusal without a
 // version does not name version 0.
 func TestConnectorMismatchNamesNoBrokerVersion(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH,
 				Message: "protocol version mismatch",
 			})
@@ -951,8 +951,8 @@ func TestConnectorMismatchNamesNoBrokerVersion(t *testing.T) {
 // the connection as lost.
 func TestConnectorLost(t *testing.T) {
 	t.Run("user socket gone", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		srv := peerstest.Start(t, path, peerstest.Handlers{})
 		c := connectorAt(path, KindUser)
 		conn, err := c.Connect(context.Background())
 		if err != nil {
@@ -964,8 +964,8 @@ func TestConnectorLost(t *testing.T) {
 	})
 
 	t.Run("system socket gone", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		srv := peerstest.Start(t, path, peerstest.Handlers{})
 		c := connectorAt(path, KindSystem)
 		conn, err := c.Connect(context.Background())
 		if err != nil {
@@ -977,8 +977,8 @@ func TestConnectorLost(t *testing.T) {
 	})
 
 	t.Run("probing an answering socket reports the lost text", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		peerstest.Start(t, path, peerstest.Handlers{})
 		c := connectorAt(path, KindUser)
 		conn, err := c.Connect(context.Background())
 		if err != nil {
@@ -998,8 +998,8 @@ func TestConnectorLost(t *testing.T) {
 	})
 
 	t.Run("system socket that answers reports the system lost text", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		peerstest.Start(t, path, peerstest.Handlers{})
 		c := connectorAt(path, KindSystem)
 		conn, err := c.Connect(context.Background())
 		if err != nil {
@@ -1015,8 +1015,8 @@ func TestConnectorLost(t *testing.T) {
 
 	t.Run("wrong peer", func(t *testing.T) {
 		const uid = 4242
-		path := fakelocal.SocketPath(t)
-		fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		peerstest.Start(t, path, peerstest.Handlers{})
 		c := connectorAt(path, KindUser)
 		conn, err := c.Connect(context.Background())
 		if err != nil {
@@ -1031,8 +1031,8 @@ func TestConnectorLost(t *testing.T) {
 	})
 
 	t.Run("test target is not probed", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		peerstest.Start(t, path, peerstest.Handlers{})
 		c := connectorAt(path, kindTest)
 		conn, err := c.Connect(context.Background())
 		if err != nil {
@@ -1067,8 +1067,8 @@ func TestUnavailableError(t *testing.T) {
 // TestConnectorMismatchErrorText checks that Error() joins the mismatch detail
 // and remedy the way a tool error shows them.
 func TestConnectorMismatchErrorText(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 		},
@@ -1093,8 +1093,8 @@ func TestConnectorMismatchErrorText(t *testing.T) {
 // mismatched connection is held returns the stored mismatch error and does not
 // poll the Broker.
 func TestConnectorConnectKeepsTheHeldMismatch(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 		},
@@ -1128,7 +1128,7 @@ func TestConnectorConnectKeepsTheHeldMismatch(t *testing.T) {
 	}
 }
 
-func connectorCountCalls(srv *fakelocal.Server, method string) int {
+func connectorCountCalls(srv *peerstest.Server, method string) int {
 	n := 0
 	for _, c := range srv.Calls() {
 		if c.Method == method {
@@ -1282,8 +1282,8 @@ func TestCallerVersionMismatchText(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			fakelocal.Start(t, path, fakelocal.Handlers{
+			path := peerstest.SocketPath(t)
+			peerstest.Start(t, path, peerstest.Handlers{
 				Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 					return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 				},
@@ -1307,10 +1307,10 @@ func TestCallerVersionMismatchText(t *testing.T) {
 // TestCallerVersionMismatchWithoutBrokerVersion checks the detail when the
 // Broker's refusal names no version.
 func TestCallerVersionMismatchWithoutBrokerVersion(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH,
 				Message: "protocol version mismatch",
 			})
@@ -1355,8 +1355,8 @@ func failOnSelection(t *testing.T, c *Connector) {
 // TestConnectorEmbeddedUsesOnlyTheDialer checks that an injected dialer fixes
 // the target to the embedded Broker and that Connect never selects or probes.
 func TestConnectorEmbeddedUsesOnlyTheDialer(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{})
 	var dials atomic.Int32
 	c := NewConnectorWith(ConnectorOptions{EmbeddedDial: func(ctx context.Context) (net.Conn, error) {
 		dials.Add(1)
@@ -1398,8 +1398,8 @@ func TestConnectorEmbeddedUsesOnlyTheDialer(t *testing.T) {
 // Hello bound yields the still-starting text, and a later Connect succeeds once
 // the dialer returns a connection.
 func TestConnectorEmbeddedStillStarting(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{})
 	var calls atomic.Int32
 	c := NewConnectorWith(ConnectorOptions{EmbeddedDial: func(ctx context.Context) (net.Conn, error) {
 		if calls.Add(1) == 1 {
@@ -1447,8 +1447,8 @@ func TestConnectorEmbeddedDialFailure(t *testing.T) {
 // TestConnectorEmbeddedVersionMismatch checks that a version mismatch on the
 // embedded target is a failed startup with both versions in the cause.
 func TestConnectorEmbeddedVersionMismatch(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 		},
@@ -1498,8 +1498,8 @@ func TestConnectorEmbeddedLost(t *testing.T) {
 	})
 
 	t.Run("accepted connection", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		peerstest.Start(t, path, peerstest.Handlers{})
 		c := NewConnectorWith(ConnectorOptions{EmbeddedDial: embeddedDialerFor(t, path)})
 		c.probe = noProbe
 		conn, err := c.Connect(context.Background())
@@ -1511,8 +1511,8 @@ func TestConnectorEmbeddedLost(t *testing.T) {
 	})
 
 	t.Run("accepted connection then failed redial", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		peerstest.Start(t, path, peerstest.Handlers{})
 		var redial atomic.Bool
 		c := NewConnectorWith(ConnectorOptions{EmbeddedDial: func(ctx context.Context) (net.Conn, error) {
 			if redial.Load() {
@@ -1540,8 +1540,8 @@ func TestConnectorEmbeddedLost(t *testing.T) {
 // reason after the dialer returned a connection is reported as the embedded
 // Broker stopping, with no remedy and no gRPC status text.
 func TestConnectorEmbeddedHelloFailsAfterDial(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return nil, status.Error(codes.Unavailable, "the handshake is going away")
 		},

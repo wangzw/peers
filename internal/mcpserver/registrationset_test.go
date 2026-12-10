@@ -15,8 +15,8 @@ import (
 
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/localclient"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 const testSetNoIdentityText = "test sent no session id with this tool call"
@@ -34,7 +34,7 @@ func callIdentityControllerSpec(noIdentityText string) agentTypeSpec {
 
 // newTestRegistrationSet returns a set that reaches the fake Local service at
 // srv.
-func newTestRegistrationSet(t *testing.T, srv *fakelocal.Server, spec agentTypeSpec) *registrationSet {
+func newTestRegistrationSet(t *testing.T, srv *peerstest.Server, spec agentTypeSpec) *registrationSet {
 	t.Helper()
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: srv.Path(), Kind: localclient.KindUser},
@@ -54,7 +54,7 @@ func newTestRegistrationSet(t *testing.T, srv *fakelocal.Server, spec agentTypeS
 // TestRegistrationSetSecondIdentityKeepsFirst checks that each identity opens
 // its own registration and that a repeated identity opens none.
 func TestRegistrationSetSecondIdentityKeepsFirst(t *testing.T) {
-	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{})
+	srv := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{})
 	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec(testSetNoIdentityText))
 
 	c1, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"})
@@ -107,7 +107,7 @@ func TestRegistrationSetSecondIdentityKeepsFirst(t *testing.T) {
 // race to open the same identity's registration end with one registration at
 // the Broker and both act for it.
 func TestRegistrationSetConcurrentFirstCallsOpenOnce(t *testing.T) {
-	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{})
+	srv := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{})
 	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec(testSetNoIdentityText))
 
 	entered := make(chan struct{})
@@ -179,7 +179,7 @@ func TestRegistrationSetConcurrentFirstCallsOpenOnce(t *testing.T) {
 // TestRegistrationSetOnlyIsAmbiguousWithTwo checks that a call without an
 // identity has a registration to act for only while exactly one exists.
 func TestRegistrationSetOnlyIsAmbiguousWithTwo(t *testing.T) {
-	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{})
+	srv := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{})
 	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec(testSetNoIdentityText))
 
 	if _, ok := set.only(); ok {
@@ -203,7 +203,7 @@ func TestRegistrationSetOnlyIsAmbiguousWithTwo(t *testing.T) {
 // TestRegistrationSetNoIdentityAccess checks that a call without an identity
 // opens nothing and reports the agent type's explanation.
 func TestRegistrationSetNoIdentityAccess(t *testing.T) {
-	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{})
+	srv := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{})
 	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec(testSetNoIdentityText))
 
 	access := set.noIdentityAccess()
@@ -221,7 +221,7 @@ func TestRegistrationSetNoIdentityAccess(t *testing.T) {
 // TestRegistrationSetStopClosesEveryRegistration checks that every
 // registration ends with the process.
 func TestRegistrationSetStopClosesEveryRegistration(t *testing.T) {
-	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{})
+	srv := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{})
 	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec(testSetNoIdentityText))
 
 	if _, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"}); err != nil {
@@ -306,16 +306,16 @@ func testSetSpec(registry *writerRegistry, act func(typeEnv, identity) (identity
 
 // startSetRun starts the MCP server for spec over the in-memory transport,
 // with a fake Local service at srv.
-func startSetRun(t *testing.T, spec agentTypeSpec, handlers fakelocal.Handlers) (*runHandle, *fakelocal.Server) {
+func startSetRun(t *testing.T, spec agentTypeSpec, handlers peerstest.Handlers) (*runHandle, *peerstest.Server) {
 	t.Helper()
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, handlers)
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, handlers)
 	return startRunClient(t, callIdentityOptions(t, sock, spec)), srv
 }
 
 // registerTestSession opens the registration of session with a tool call that
 // does not need the agent identity, then completes it with agentID.
-func registerTestSession(t *testing.T, h *runHandle, srv *fakelocal.Server, session, agentID string) *fakelocal.AgentConn {
+func registerTestSession(t *testing.T, h *runHandle, srv *peerstest.Server, session, agentID string) *peerstest.AgentConn {
 	t.Helper()
 	res := callToolWithMeta(t, h.cs, "get_config", nil, mcp.Meta{testSessionMetaKey: session})
 	if res.IsError {
@@ -347,7 +347,7 @@ func waitCallMetaOK(t *testing.T, h *runHandle, tool string, args map[string]any
 	}
 }
 
-func listAgentsRequests(srv *fakelocal.Server) []*localpb.ListAgentsRequest {
+func listAgentsRequests(srv *peerstest.Server) []*localpb.ListAgentsRequest {
 	var out []*localpb.ListAgentsRequest
 	for _, call := range srv.Calls() {
 		if call.Method == "ListAgents" {
@@ -357,7 +357,7 @@ func listAgentsRequests(srv *fakelocal.Server) []*localpb.ListAgentsRequest {
 	return out
 }
 
-func leaveTopicRequests(srv *fakelocal.Server) []*localpb.LeaveTopicRequest {
+func leaveTopicRequests(srv *peerstest.Server) []*localpb.LeaveTopicRequest {
 	var out []*localpb.LeaveTopicRequest
 	for _, call := range srv.Calls() {
 		if call.Method == "LeaveTopic" {
@@ -371,7 +371,7 @@ func leaveTopicRequests(srv *fakelocal.Server) []*localpb.LeaveTopicRequest {
 // sends the agent ID of its own session's registration.
 func TestRegistrationSetCallsRunUnderTheirSessionAgent(t *testing.T) {
 	registry := newWriterRegistry()
-	h, srv := startSetRun(t, testSetSpec(registry, nil), fakelocal.Handlers{
+	h, srv := startSetRun(t, testSetSpec(registry, nil), peerstest.Handlers{
 		GetConfig: emptyGetConfig,
 		ListAgents: func(_ context.Context, req *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: req.GetAgentId() + "@hostA"}, nil
@@ -400,8 +400,8 @@ func TestRegistrationSetCallsRunUnderTheirSessionAgent(t *testing.T) {
 // without a name acts on the calling session's registration only.
 func TestRegistrationSetNamedTopicsUseCallerRegistration(t *testing.T) {
 	registry := newWriterRegistry()
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		GetConfig: emptyGetConfig,
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
@@ -454,7 +454,7 @@ func TestRegistrationSetNamedTopicsUseCallerRegistration(t *testing.T) {
 // writer of its own registration only.
 func TestRegistrationSetDeliveryUsesItsWriter(t *testing.T) {
 	registry := newWriterRegistry()
-	h, srv := startSetRun(t, testSetSpec(registry, nil), fakelocal.Handlers{GetConfig: emptyGetConfig})
+	h, srv := startSetRun(t, testSetSpec(registry, nil), peerstest.Handlers{GetConfig: emptyGetConfig})
 	conn1 := registerTestSession(t, h, srv, "s1", "agent-1")
 	registerTestSession(t, h, srv, "s2", "agent-2")
 
@@ -490,7 +490,7 @@ func waitWriterText(t *testing.T, w *recordingWriter, want string) {
 // type's explanation.
 func TestRegistrationSetNoIdentityChangesNeither(t *testing.T) {
 	registry := newWriterRegistry()
-	h, srv := startSetRun(t, testSetSpec(registry, nil), fakelocal.Handlers{
+	h, srv := startSetRun(t, testSetSpec(registry, nil), peerstest.Handlers{
 		GetConfig: emptyGetConfig,
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: "test-agent@hostA"}, nil
@@ -523,7 +523,7 @@ func TestRegistrationSetNoIdentityChangesNeither(t *testing.T) {
 // the MCP transport does.
 func TestRegistrationSetEndsWithTransport(t *testing.T) {
 	registry := newWriterRegistry()
-	h, srv := startSetRun(t, testSetSpec(registry, nil), fakelocal.Handlers{GetConfig: emptyGetConfig})
+	h, srv := startSetRun(t, testSetSpec(registry, nil), peerstest.Handlers{GetConfig: emptyGetConfig})
 	conn1 := registerTestSession(t, h, srv, "s1", "agent-1")
 	conn2 := registerTestSession(t, h, srv, "s2", "agent-2")
 
@@ -536,7 +536,7 @@ func TestRegistrationSetEndsWithTransport(t *testing.T) {
 // of one registration reaches that session's calls only.
 func TestRegistrationSetQuotaRefusalIsScoped(t *testing.T) {
 	registry := newWriterRegistry()
-	h, srv := startSetRun(t, testSetSpec(registry, nil), fakelocal.Handlers{
+	h, srv := startSetRun(t, testSetSpec(registry, nil), peerstest.Handlers{
 		GetConfig: emptyGetConfig,
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: "test-agent@hostA"}, nil
@@ -591,7 +591,7 @@ func TestRegistrationSetCheckRunsOnLaterCalls(t *testing.T) {
 		}
 		return id, nil
 	}
-	h, srv := startSetRun(t, testSetSpec(registry, check), fakelocal.Handlers{
+	h, srv := startSetRun(t, testSetSpec(registry, check), peerstest.Handlers{
 		GetConfig: emptyGetConfig,
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: "test-agent@hostA"}, nil
@@ -648,7 +648,7 @@ func TestRegistrationSetCheckRetriedOnNextCall(t *testing.T) {
 		}
 		return id, nil
 	}
-	h, srv := startSetRun(t, testSetSpec(registry, check), fakelocal.Handlers{
+	h, srv := startSetRun(t, testSetSpec(registry, check), peerstest.Handlers{
 		GetConfig: emptyGetConfig,
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: "test-agent@hostA"}, nil
@@ -696,7 +696,7 @@ func TestRegistrationSetCheckFailureIsScoped(t *testing.T) {
 		}
 		return id, nil
 	}
-	h, srv := startSetRun(t, testSetSpec(registry, check), fakelocal.Handlers{
+	h, srv := startSetRun(t, testSetSpec(registry, check), peerstest.Handlers{
 		GetConfig: emptyGetConfig,
 	})
 

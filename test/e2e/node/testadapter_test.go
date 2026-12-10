@@ -13,9 +13,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 const testAdapterWait = 5 * time.Second
@@ -39,7 +39,7 @@ func startTestAdapter(t *testing.T, path string) *TestAdapter {
 	return a
 }
 
-func nextAdapterStream(t *testing.T, s *fakelocal.Server) *fakelocal.AgentConn {
+func nextAdapterStream(t *testing.T, s *peerstest.Server) *peerstest.AgentConn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testAdapterWait)
 	defer cancel()
@@ -50,7 +50,7 @@ func nextAdapterStream(t *testing.T, s *fakelocal.Server) *fakelocal.AgentConn {
 	return conn
 }
 
-func openRegisteredAdapter(t *testing.T, a *TestAdapter, s *fakelocal.Server, spec AdapterAgentSpec, agentID, address string) (string, *fakelocal.AgentConn) {
+func openRegisteredAdapter(t *testing.T, a *TestAdapter, s *peerstest.Server, spec AdapterAgentSpec, agentID, address string) (string, *peerstest.AgentConn) {
 	t.Helper()
 	handle, err := a.Open(spec)
 	if err != nil {
@@ -67,7 +67,7 @@ func openRegisteredAdapter(t *testing.T, a *TestAdapter, s *fakelocal.Server, sp
 	return handle, conn
 }
 
-func recvAdapterUp(t *testing.T, c *fakelocal.AgentConn) *localpb.AgentUp {
+func recvAdapterUp(t *testing.T, c *peerstest.AgentConn) *localpb.AgentUp {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), testAdapterWait)
 	defer cancel()
@@ -78,7 +78,7 @@ func recvAdapterUp(t *testing.T, c *fakelocal.AgentConn) *localpb.AgentUp {
 	return up
 }
 
-func recvDeliveryReport(t *testing.T, c *fakelocal.AgentConn) *localpb.DeliveryReport {
+func recvDeliveryReport(t *testing.T, c *peerstest.AgentConn) *localpb.DeliveryReport {
 	t.Helper()
 	rep := recvAdapterUp(t, c).GetDeliveryReport()
 	if rep == nil {
@@ -132,16 +132,16 @@ func waitClosed(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-func findCall(calls []fakelocal.Call, method string) (fakelocal.Call, bool) {
+func findCall(calls []peerstest.Call, method string) (peerstest.Call, bool) {
 	for i := len(calls) - 1; i >= 0; i-- {
 		if calls[i].Method == method {
 			return calls[i], true
 		}
 	}
-	return fakelocal.Call{}, false
+	return peerstest.Call{}, false
 }
 
-func hasCall(calls []fakelocal.Call, method string) bool {
+func hasCall(calls []peerstest.Call, method string) bool {
 	_, ok := findCall(calls, method)
 	return ok
 }
@@ -177,8 +177,8 @@ func TestTestAdapterOpenSendsStatement(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			s := fakelocal.Start(t, path, fakelocal.Handlers{})
+			path := peerstest.SocketPath(t)
+			s := peerstest.Start(t, path, peerstest.Handlers{})
 			a := startTestAdapter(t, path)
 			if _, err := a.Open(AdapterAgentSpec{Name: "bot", StableID: "room-7", Status: tc.status}); err != nil {
 				t.Fatalf("Open: %v", err)
@@ -208,8 +208,8 @@ func TestTestAdapterOpenSendsStatement(t *testing.T) {
 // reports for registration, refusals, a degraded Broker and a lost stream.
 func TestTestAdapterStateFollowsRegistration(t *testing.T) {
 	t.Run("registered", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		a := startTestAdapter(t, path)
 		handle, _ := openRegisteredAdapter(t, a, s, AdapterAgentSpec{Name: "bot", StableID: "room-7"}, "agent-1", "bot@hostB")
 		state, err := a.State(handle)
@@ -225,8 +225,8 @@ func TestTestAdapterStateFollowsRegistration(t *testing.T) {
 	})
 
 	t.Run("invalid_argument refuses", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		a := startTestAdapter(t, path)
 		handle, err := a.Open(AdapterAgentSpec{Name: "bot", StableID: "room-7"})
 		if err != nil {
@@ -247,8 +247,8 @@ func TestTestAdapterStateFollowsRegistration(t *testing.T) {
 	})
 
 	t.Run("quota_exceeded stays connecting", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		a := startTestAdapter(t, path)
 		handle, err := a.Open(AdapterAgentSpec{Name: "bot", StableID: "room-7"})
 		if err != nil {
@@ -269,8 +269,8 @@ func TestTestAdapterStateFollowsRegistration(t *testing.T) {
 	})
 
 	t.Run("not_registered waits", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		a := startTestAdapter(t, path)
 		handle, err := a.Open(AdapterAgentSpec{Name: "bot", StableID: "room-7"})
 		if err != nil {
@@ -290,8 +290,8 @@ func TestTestAdapterStateFollowsRegistration(t *testing.T) {
 	})
 
 	t.Run("end reconnects", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		a := startTestAdapter(t, path)
 		handle, err := a.Open(AdapterAgentSpec{Name: "bot", StableID: "room-7"})
 		if err != nil {
@@ -311,8 +311,8 @@ func TestTestAdapterStateFollowsRegistration(t *testing.T) {
 // TestTestAdapterWaitStateTimeout checks that WaitState returns false with the
 // latest state at its timeout.
 func TestTestAdapterWaitStateTimeout(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	a := startTestAdapter(t, path)
 	handle, err := a.Open(AdapterAgentSpec{Name: "bot", StableID: "room-7"})
 	if err != nil {
@@ -334,8 +334,8 @@ func TestTestAdapterWaitStateTimeout(t *testing.T) {
 // TestTestAdapterDeliveryRecordedBeforeAnswered checks that a held delivery is
 // recorded before the handler answers it.
 func TestTestAdapterDeliveryRecordedBeforeAnswered(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	a := startTestAdapter(t, path)
 	handle, conn := openRegisteredAdapter(t, a, s, AdapterAgentSpec{
 		Name: "bot", StableID: "room-7", Mode: DeliveryMode{Outcome: "accepted", Hold: true},
@@ -384,8 +384,8 @@ func TestTestAdapterDeliveryOutcomes(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			s := fakelocal.Start(t, path, fakelocal.Handlers{})
+			path := peerstest.SocketPath(t)
+			s := peerstest.Start(t, path, peerstest.Handlers{})
 			a := startTestAdapter(t, path)
 			handle, conn := openRegisteredAdapter(t, a, s, AdapterAgentSpec{
 				Name: "bot", StableID: "room-7", Mode: DeliveryMode{Outcome: tc.mode},
@@ -416,8 +416,8 @@ func wantOutcomeName(outcome localpb.DeliveryOutcome) string {
 // TestTestAdapterDeliveryDelay checks that DelayMS holds the report back by at
 // least the delay.
 func TestTestAdapterDeliveryDelay(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	a := startTestAdapter(t, path)
 	_, conn := openRegisteredAdapter(t, a, s, AdapterAgentSpec{
 		Name: "bot", StableID: "room-7", Mode: DeliveryMode{Outcome: "accepted", DelayMS: 100},
@@ -439,8 +439,8 @@ func TestTestAdapterDeliveryDelay(t *testing.T) {
 // waits is reported not accepted without reaching the handler.
 func TestTestAdapterDeliveryHoldAndRelease(t *testing.T) {
 	t.Run("the next delivery waits for the release", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		a := startTestAdapter(t, path)
 		handle, conn := openRegisteredAdapter(t, a, s, AdapterAgentSpec{
 			Name: "bot", StableID: "room-7", Mode: DeliveryMode{Outcome: "accepted", Hold: true},
@@ -494,8 +494,8 @@ func TestTestAdapterDeliveryHoldAndRelease(t *testing.T) {
 	})
 
 	t.Run("a delivery that waited past its time limit is not accepted", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		a := startTestAdapter(t, path)
 		handle, conn := openRegisteredAdapter(t, a, s, AdapterAgentSpec{
 			Name: "bot", StableID: "room-7", Mode: DeliveryMode{Outcome: "accepted", Hold: true},
@@ -541,8 +541,8 @@ func TestTestAdapterDeliveryHoldAndRelease(t *testing.T) {
 // TestTestAdapterDeliveryTimeLimit checks that a hold past the delivery's time
 // limit gives the outcome time_limit.
 func TestTestAdapterDeliveryTimeLimit(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	a := startTestAdapter(t, path)
 	handle, conn := openRegisteredAdapter(t, a, s, AdapterAgentSpec{
 		Name: "bot", StableID: "room-7", Mode: DeliveryMode{Outcome: "accepted", Hold: true},
@@ -560,8 +560,8 @@ func TestTestAdapterDeliveryTimeLimit(t *testing.T) {
 // TestTestAdapterDeliveriesTimeout checks that Deliveries reports OK false when
 // the requested count does not arrive in time.
 func TestTestAdapterDeliveriesTimeout(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	a := startTestAdapter(t, path)
 	handle, _ := openRegisteredAdapter(t, a, s, AdapterAgentSpec{Name: "bot", StableID: "room-7"}, "agent-1", "bot@hostB")
 
@@ -580,8 +580,8 @@ func TestTestAdapterDeliveriesTimeout(t *testing.T) {
 // TestTestAdapterHandlesReceiveOwnDeliveries checks that two handles of one
 // adapter receive only their own deliveries.
 func TestTestAdapterHandlesReceiveOwnDeliveries(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	a := startTestAdapter(t, path)
 
 	first, firstConn := openRegisteredAdapter(t, a, s, AdapterAgentSpec{Name: "one", StableID: "s1"}, "agent-1", "one@hostB")
@@ -609,8 +609,8 @@ func TestTestAdapterHandlesReceiveOwnDeliveries(t *testing.T) {
 // TestTestAdapterReportNameAndStatus checks that the reports reach the stream
 // and that a non-compliant name is refused without sending anything.
 func TestTestAdapterReportNameAndStatus(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	a := startTestAdapter(t, path)
 	handle, conn := openRegisteredAdapter(t, a, s, AdapterAgentSpec{Name: "bot", StableID: "room-7"}, "agent-1", "bot@hostB")
 
@@ -646,8 +646,8 @@ func TestTestAdapterReportNameAndStatus(t *testing.T) {
 // TestTestAdapterCallsUseAgentID checks that Join, Leave, ListTopics and Send
 // reach the Broker with the handle's agent ID and return its answer.
 func TestTestAdapterCallsUseAgentID(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{Topics: []string{"t1", "t2"}}, nil
 		},
@@ -716,8 +716,8 @@ func TestTestAdapterCallsUseAgentID(t *testing.T) {
 // TestTestAdapterCallsWithoutRegistration checks that the calls return
 // not_registered before registration and reach no Broker call.
 func TestTestAdapterCallsWithoutRegistration(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	a := startTestAdapter(t, path)
 	handle, err := a.Open(AdapterAgentSpec{Name: "bot", StableID: "room-7"})
 	if err != nil {
@@ -754,10 +754,10 @@ func TestTestAdapterCallsWithoutRegistration(t *testing.T) {
 // returned as the result's code and message, and an error without one as the
 // method's error.
 func TestTestAdapterCallErrorDetail(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{
 		Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE,
 				Message: "the inbox is not writable",
 			})
@@ -774,7 +774,7 @@ func TestTestAdapterCallErrorDetail(t *testing.T) {
 		t.Errorf("result = %+v, want inbox_unwritable and the Broker's message", result)
 	}
 
-	s2 := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{
+	s2 := peerstest.Start(t, peerstest.SocketPath(t), peerstest.Handlers{
 		Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
 			return nil, status.Error(codes.Internal, "boom")
 		},
@@ -789,8 +789,8 @@ func TestTestAdapterCallErrorDetail(t *testing.T) {
 // TestTestAdapterCloseEndsStream checks that Close ends the handle's stream and
 // that later calls fail.
 func TestTestAdapterCloseEndsStream(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	a := startTestAdapter(t, path)
 	handle, conn := openRegisteredAdapter(t, a, s, AdapterAgentSpec{Name: "bot", StableID: "room-7"}, "agent-1", "bot@hostB")
 
@@ -812,8 +812,8 @@ func TestTestAdapterCloseEndsStream(t *testing.T) {
 // TestTestAdapterStopEndsEveryStream checks that Stop ends every stream of the
 // adapter and that later calls fail.
 func TestTestAdapterStopEndsEveryStream(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	set := NewTestAdapters(TestAdapterSpec{BrokerSocket: path}, discardTestLog())
 	t.Cleanup(set.Close)
 	id := set.Start(TestAdapterSpec{})
@@ -840,10 +840,10 @@ func TestTestAdapterStopEndsEveryStream(t *testing.T) {
 // TestTestAdapterSetKeepsAdaptersApart checks that each adapter registers with
 // its own Broker and that closing the set stops them all.
 func TestTestAdapterSetKeepsAdaptersApart(t *testing.T) {
-	path1 := fakelocal.SocketPath(t)
-	path2 := fakelocal.SocketPath(t)
-	server1 := fakelocal.Start(t, path1, fakelocal.Handlers{})
-	server2 := fakelocal.Start(t, path2, fakelocal.Handlers{})
+	path1 := peerstest.SocketPath(t)
+	path2 := peerstest.SocketPath(t)
+	server1 := peerstest.Start(t, path1, peerstest.Handlers{})
+	server2 := peerstest.Start(t, path2, peerstest.Handlers{})
 
 	set := NewTestAdapters(TestAdapterSpec{}, discardTestLog())
 	t.Cleanup(set.Close)
@@ -877,8 +877,8 @@ func TestTestAdapterSetKeepsAdaptersApart(t *testing.T) {
 // TestTestAdapterConcurrentCalls checks that the handle's methods are safe for
 // concurrent use.
 func TestTestAdapterConcurrentCalls(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{
 		Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
 			return &localpb.SendResponse{}, nil
 		},
@@ -927,8 +927,8 @@ func TestTestAdapterConcurrentCalls(t *testing.T) {
 // TestTestAdapterConcurrentOpenAndClose checks that an Open racing a Stop is
 // safe: no handle may be seen by the stop before its registration is set.
 func TestTestAdapterConcurrentOpenAndClose(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{})
 	set := NewTestAdapters(TestAdapterSpec{BrokerSocket: path}, discardTestLog())
 	t.Cleanup(set.Close)
 	id := set.Start(TestAdapterSpec{})
@@ -960,9 +960,9 @@ func TestTestAdapterConcurrentOpenAndClose(t *testing.T) {
 // TestTestAdapterSendIsBounded checks that a Broker call that never answers
 // returns at the call bound instead of hanging the caller.
 func TestTestAdapterSendIsBounded(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	release := make(chan struct{})
-	s := fakelocal.Start(t, path, fakelocal.Handlers{
+	s := peerstest.Start(t, path, peerstest.Handlers{
 		Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
 			<-release
 			return &localpb.SendResponse{}, nil

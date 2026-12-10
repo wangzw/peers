@@ -1,4 +1,4 @@
-package fakelocal
+package peerstest
 
 import (
 	"context"

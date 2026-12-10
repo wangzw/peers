@@ -14,7 +14,7 @@ import (
 
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/localclient"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 func decodeOutputLines(t *testing.T, out string) []map[string]any {
@@ -146,7 +146,7 @@ func TestLineModeUnregisteredStateCarriesAReason(t *testing.T) {
 	store := openTestStore(t)
 	running := mustCreate(t, store, "alice", nil)
 	t.Cleanup(func() { _ = running.Close() })
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 	out := &safeBuffer{}
 	front := newLineMode(strings.NewReader(""), out)
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{

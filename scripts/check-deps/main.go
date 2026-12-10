@@ -13,6 +13,11 @@
 // directory other than cmd, internal, pkg, scripts, test and third_party:
 // reusable packages go under pkg/.
 //
+// pkg/peers/peerstest is test support: any package's test files may import it,
+// no non-test file may, and its own imports are checked against the graph.
+// internal/testkit is itself imported only by test files, so its own files may
+// import peerstest.
+//
 // A package under internal/<module>/<pb> counts as part of <module>, because
 // the generated protobuf packages live in such subdirectories. deliverpb under
 // internal/broker is a node of its own, because it depends on localpb. The
@@ -36,6 +41,13 @@ const modulePath = "github.com/wangzw/peers"
 // package. It is not part of the dependency graph and may only be imported
 // from test files.
 const testkitNode = "testkit"
+
+// peerstestNode is the graph node of pkg/peers/peerstest, the public fake
+// Local server. Like the testkit it is test support that any package's test
+// files may import and no non-test file may, but its own imports are checked
+// against the graph. The testkit is itself imported only by test files, so its
+// own files may import peerstest.
+const peerstestNode = "peerstest"
 
 // allowed maps each package in the module graph to the project packages it may
 // import. A package absent from this map may import no project package at all.
@@ -62,6 +74,7 @@ var allowed = map[string][]string{
 	"progname":    nil,
 	"localpb":     nil,
 	"envelope":    nil,
+	"peerstest":   {"localpb"},
 	"relayaddr":   nil,
 	"relayproto":  {"relayaddr"},
 	"relayws":     nil,
@@ -83,6 +96,7 @@ var pkgNodes = []struct {
 	{"relay/relayws", "relayws"},
 	{"peers/localpb", "localpb"},
 	{"peers/envelope", "envelope"},
+	{"peers/peerstest", "peerstest"},
 }
 
 // packageInfo holds the imports of one package as reported by go list.
@@ -290,15 +304,22 @@ func checkEdge(from, to string, isTest bool) error {
 	if from == to {
 		return nil
 	}
+	if from == testkitNode {
+		// Test support code is not part of the module dependency graph. It also
+		// wraps peerstest for its importers, so it may import that test support.
+		return nil
+	}
 	if to == testkitNode {
 		if isTest {
 			return nil
 		}
 		return fmt.Errorf("internal/testkit may only be imported from test files")
 	}
-	if from == testkitNode {
-		// Test support code is not part of the module dependency graph.
-		return nil
+	if to == peerstestNode {
+		if isTest {
+			return nil
+		}
+		return fmt.Errorf("pkg/peers/peerstest may only be imported from test files")
 	}
 	if isAllowed(from, to) {
 		return nil

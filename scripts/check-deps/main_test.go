@@ -37,6 +37,7 @@ func TestNodeOf(t *testing.T) {
 		{"relayws is a subpackage", project("pkg/relay/relayws"), "relayws", true},
 		{"a deeper directory belongs to its subpackage", project("pkg/relay/relayproto/sub"), "relayproto", true},
 		{"envelope is its own node at its pkg path", project("pkg/peers/envelope"), "envelope", true},
+		{"peerstest is its own node at its pkg path", project("pkg/peers/peerstest"), "peerstest", true},
 		{"a pkg package matching no node is outside the graph", project("pkg/other"), "", false},
 		{"a top-level package is outside the graph", modulePath + "/relayaddr", "", false},
 		{"another top-level package is outside the graph", modulePath + "/config", "", false},
@@ -386,6 +387,30 @@ func TestCheckEdge(t *testing.T) {
 			to:      project("internal/inbox"),
 			wantErr: true,
 		},
+		{
+			name: "a test import of peerstest is allowed",
+			from: project("internal/broker"), to: project("pkg/peers/peerstest"), isTest: true,
+		},
+		{
+			name: "the testkit may import peerstest",
+			from: project("internal/testkit"), to: project("pkg/peers/peerstest"),
+		},
+		{
+			name:    "a normal import of peerstest is forbidden",
+			from:    project("internal/broker"),
+			to:      project("pkg/peers/peerstest"),
+			wantErr: true,
+		},
+		{
+			name: "peerstest may import localpb",
+			from: project("pkg/peers/peerstest"), to: project("pkg/peers/localpb"),
+		},
+		{
+			name:    "peerstest may not import broker",
+			from:    project("pkg/peers/peerstest"),
+			to:      project("internal/broker"),
+			wantErr: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -497,6 +522,48 @@ func TestCheckPackage(t *testing.T) {
 		}
 		if violations := checkPackage(pkg); len(violations) != 1 {
 			t.Fatalf("checkPackage() = %v, want one violation", violations)
+		}
+	})
+
+	t.Run("a package's test file may import peerstest", func(t *testing.T) {
+		pkg := packageInfo{
+			ImportPath:  project("internal/broker"),
+			TestImports: []string{project("pkg/peers/peerstest")},
+		}
+		if violations := checkPackage(pkg); len(violations) != 0 {
+			t.Fatalf("checkPackage() reported violations: %v", violations)
+		}
+	})
+
+	t.Run("a non-test import of peerstest is reported", func(t *testing.T) {
+		pkg := packageInfo{
+			ImportPath: project("internal/broker"),
+			Imports:    []string{project("pkg/peers/peerstest")},
+		}
+		violations := checkPackage(pkg)
+		if len(violations) != 1 {
+			t.Fatalf("checkPackage() = %v, want one violation", violations)
+		}
+		if !strings.Contains(violations[0], "peerstest") {
+			t.Fatalf("violation %q does not mention peerstest", violations[0])
+		}
+	})
+
+	t.Run("peerstest may import localpb but nothing under internal", func(t *testing.T) {
+		pkg := packageInfo{
+			ImportPath: project("pkg/peers/peerstest"),
+			Imports:    []string{project("pkg/peers/localpb")},
+		}
+		if violations := checkPackage(pkg); len(violations) != 0 {
+			t.Fatalf("checkPackage() reported violations: %v", violations)
+		}
+		pkg.Imports = []string{project("internal/config")}
+		violations := checkPackage(pkg)
+		if len(violations) != 1 {
+			t.Fatalf("checkPackage() = %v, want one violation", violations)
+		}
+		if !strings.Contains(violations[0], "package under pkg/") {
+			t.Fatalf("violation %q does not carry the pkg-package rule", violations[0])
 		}
 	})
 }

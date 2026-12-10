@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 // AuditRequests records the limit of every Audit call the fake receives; its
@@ -38,8 +39,8 @@ func (r *AuditRequests) Limits() []uint32 {
 
 // RecordingHandlers returns handlers for the status, audit and config-set RPCs
 // that call record with the method name before answering.
-func RecordingHandlers(record func(method string)) Handlers {
-	return Handlers{
+func RecordingHandlers(record func(method string)) peerstest.Handlers {
+	return peerstest.Handlers{
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			record("Status")
 			return SampleStatus(), nil
@@ -181,8 +182,8 @@ func SampleAuditText(limit uint32) string {
 // sends every event; a nonzero limit sends only the latest n. The limits are
 // recorded in audit when it is not nil. When auditErr is not nil, Audit records
 // the limit and returns the error without sending an event.
-func SampleHandlers(audit *AuditRequests, auditErr error) Handlers {
-	return Handlers{
+func SampleHandlers(audit *AuditRequests, auditErr error) peerstest.Handlers {
+	return peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return &localpb.HelloResponse{
 				ProtocolVersion: localpb.ProtocolVersion,
@@ -217,7 +218,7 @@ func SampleHandlers(audit *AuditRequests, auditErr error) Handlers {
 // PermissionDenied builds the error a Broker returns when the caller lacks the
 // permission for the call, carrying the system error code the terminal shows.
 func PermissionDenied(msg string) error {
-	return ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+	return peerstest.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
 		Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
 		Message: msg,
 	})

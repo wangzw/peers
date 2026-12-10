@@ -21,6 +21,7 @@ import (
 	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 type cliResult struct {
@@ -59,7 +60,7 @@ func runCLI(t *testing.T, sb *sandbox, timeout time.Duration, args ...string) cl
 	return cliResult{stdout: stdout.String(), stderr: stderr.String(), code: cmd.ProcessState.ExitCode()}
 }
 
-func countCalls(calls []fakelocal.Call, method string) int {
+func countCalls(calls []peerstest.Call, method string) int {
 	n := 0
 	for _, c := range calls {
 		if c.Method == method {
@@ -76,7 +77,7 @@ func TestStatusThroughExplicitSocket(t *testing.T) {
 
 	sb := newSandbox(t)
 	sock := filepath.Join(sb.root, "x.sock")
-	fakelocal.Start(t, sock, fakelocal.SampleHandlers(nil, nil))
+	peerstest.Start(t, sock, fakelocal.SampleHandlers(nil, nil))
 	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+sock)
 
 	res := runProgram(t, sb, progname.Broker, processTimeout, "status")
@@ -104,7 +105,7 @@ func TestStatusExplicitSocketUnavailable(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("create runtime directory: %v", err)
 	}
-	fake := fakelocal.Start(t, filepath.Join(dir, "broker.sock"), fakelocal.SampleHandlers(nil, nil))
+	fake := peerstest.Start(t, filepath.Join(dir, "broker.sock"), fakelocal.SampleHandlers(nil, nil))
 
 	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+missing)
 
@@ -133,7 +134,7 @@ func TestStatusPrefersUserBroker(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("create runtime directory: %v", err)
 	}
-	fake := fakelocal.Start(t, filepath.Join(dir, "broker.sock"), fakelocal.SampleHandlers(nil, nil))
+	fake := peerstest.Start(t, filepath.Join(dir, "broker.sock"), fakelocal.SampleHandlers(nil, nil))
 
 	res := runProgram(t, sb, progname.Broker, processTimeout, "status")
 	if res.code != exitOK {
@@ -181,7 +182,7 @@ func TestAuditThroughExplicitSocket(t *testing.T) {
 	sb := newSandbox(t)
 	sock := filepath.Join(sb.root, "x.sock")
 	reqs := &fakelocal.AuditRequests{}
-	fakelocal.Start(t, sock, fakelocal.SampleHandlers(reqs, nil))
+	peerstest.Start(t, sock, fakelocal.SampleHandlers(reqs, nil))
 	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+sock)
 
 	res := runProgram(t, sb, progname.Broker, processTimeout, "audit", "--limit", "2")
@@ -204,7 +205,7 @@ func TestAuditPermissionDenied(t *testing.T) {
 	sb := newSandbox(t)
 	sock := filepath.Join(sb.root, "x.sock")
 	reqs := &fakelocal.AuditRequests{}
-	fakelocal.Start(t, sock, fakelocal.SampleHandlers(reqs, fakelocal.PermissionDenied("not allowed")))
+	peerstest.Start(t, sock, fakelocal.SampleHandlers(reqs, fakelocal.PermissionDenied("not allowed")))
 	sb.extraEnv = append(sb.extraEnv, "PEERS_TEST_SOCKET="+sock)
 
 	res := runProgram(t, sb, progname.Broker, processTimeout, "audit")
