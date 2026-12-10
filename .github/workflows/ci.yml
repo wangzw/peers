@@ -45,6 +45,8 @@ jobs:
     outputs:
       linux: ${{ steps.choose.outputs.linux }}
       macos: ${{ steps.choose.outputs.macos }}
+      macos_test_timeout: ${{ steps.choose.outputs.macos_test_timeout }}
+      macos_service_timeout: ${{ steps.choose.outputs.macos_service_timeout }}
     steps:
       - name: Choose the runners
         id: choose
@@ -285,7 +287,7 @@ jobs:
     needs: runners
     # The slowest of the last 30 main runs took 345 s. Empty module and build
     # caches add about 155 s; 1.5 times the total stays within 15 minutes.
-    timeout-minutes: 15
+    timeout-minutes: ${{ fromJSON(needs.runners.outputs.macos_test_timeout) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -303,7 +305,7 @@ jobs:
     needs: runners
     # The slowest of the last 30 main runs took 148 s; empty module and build
     # caches leave it far below 40 minutes.
-    timeout-minutes: 40
+    timeout-minutes: ${{ fromJSON(needs.runners.outputs.macos_service_timeout) }}
     steps:
       # The version 1 relay update test builds release 0.8.0 from its tag, so
       # the checkout needs the tags and the commits they point at.
