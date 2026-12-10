@@ -42,11 +42,18 @@ jobs:
   runners:
     name: choose the runners
     runs-on: ubuntu-24.04
+    # The skip decision below reads this workflow's runs through the API, so
+    # this job alone needs actions: read; contents: read is for the checkout
+    # that supplies the decision command.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       linux: ${{ steps.choose.outputs.linux }}
       macos: ${{ steps.choose.outputs.macos }}
       macos_test_timeout: ${{ steps.choose.outputs.macos_test_timeout }}
       macos_service_timeout: ${{ steps.choose.outputs.macos_service_timeout }}
+      skip: ${{ steps.skip.outputs.skip }}
     steps:
       - name: Choose the runners
         id: choose
@@ -85,11 +92,55 @@ jobs:
           fi
           printf 'linux=%s\nmacos=%s\nmacos_test_timeout=%s\nmacos_service_timeout=%s\n' \
             "$linux_runner" "$macos_runner" "$macos_test_timeout" "$macos_service_timeout" >> "$GITHUB_OUTPUT"
+      # A push to main of a commit whose pull request run passed tested the
+      # same tree, so the other jobs are skipped rather than run again. This is
+      # the only step that reads a run's history, and it sets the skip output
+      # the other jobs consult. A pull request or a workflow_dispatch run never
+      # skips, and a lookup that fails runs the jobs rather than skipping them.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'push'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        if: github.event_name == 'push'
+        with:
+          go-version: "1.27"
+          cache: true
+      - name: Decide whether the pull request run already passed
+        id: skip
+        if: github.event_name == 'push'
+        env:
+          event_name: ${{ github.event_name }}
+          head_sha: ${{ github.sha }}
+          runs_url: ${{ github.api_url }}/repos/${{ github.repository }}/actions/workflows/ci.yml/runs
+          token: ${{ github.token }}
+        run: |
+          set -u
+          # The list endpoint filters on status, not conclusion, so completed
+          # runs of every conclusion are fetched and the decision command reads
+          # the conclusion from the body.
+          url="$runs_url?event=pull_request&head_sha=$head_sha&status=completed&per_page=100"
+          response="$(mktemp "$RUNNER_TEMP/ci-skip.XXXXXX")"
+          skip=false
+          if curl --silent --show-error --fail --retry 3 --retry-all-errors \
+              --header "Accept: application/vnd.github+json" \
+              --header "Authorization: Bearer $token" \
+              --output "$response" "$url"; then
+            if decision="$(go run ./scripts/ci-skip -event "$event_name" -sha "$head_sha" < "$response")"; then
+              skip="${decision#skip=}"
+            else
+              echo "::warning::the pull request run lookup could not decide; running the jobs"
+            fi
+          else
+            echo "::warning::the workflow runs lookup failed; running the jobs"
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
 
   lint:
     name: lint and generate
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: runners
+    if: needs.runners.outputs.skip != 'true'
     # The slowest of the last 30 main runs took 170 s. The shard coverage check
     # below took 19 s in probe run 45025902666, whose job took 153 s against
     # 115 s in baseline run 45021559562. With the module cache restored, empty
@@ -140,6 +191,7 @@ jobs:
     name: test (linux)
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: runners
+    if: needs.runners.outputs.skip != 'true'
     # A cold-cache run is estimated at 334 s, and one run stalled 282 s
     # downloading an action. Together they come to 616 s, past the 600 s that a
     # 10-minute limit allows, so the limit is 15 minutes.
@@ -184,6 +236,7 @@ jobs:
     name: test (linux, root)
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: runners
+    if: needs.runners.outputs.skip != 'true'
     # make test-as-root runs the unit and testenv suites in a fresh container,
     # so its Go build cache is cold. The cold-cache run measured 281 s on the
     # CI runner (run 47625888881); with one stalled action download (282 s as
@@ -205,6 +258,7 @@ jobs:
     name: documentation
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: runners
+    if: needs.runners.outputs.skip != 'true'
     # The renderer is pinned in scripts/docs-tools/package.json and installed
     # from the lock file beside it. To update it, change the version there, run
     # `npm install --prefix scripts/docs-tools`, and commit both files.
@@ -285,6 +339,7 @@ jobs:
     name: test (macOS)
     runs-on: ${{ needs.runners.outputs.macos }}
     needs: runners
+    if: needs.runners.outputs.skip != 'true'
     # The slowest of the last 30 main runs took 345 s. Empty module and build
     # caches add about 155 s; 1.5 times the total stays within 15 minutes.
     timeout-minutes: ${{ fromJSON(needs.runners.outputs.macos_test_timeout) }}
@@ -303,6 +358,7 @@ jobs:
     name: service end-to-end
     runs-on: ${{ needs.runners.outputs.macos }}
     needs: runners
+    if: needs.runners.outputs.skip != 'true'
     # The slowest of the last 30 main runs took 148 s; empty module and build
     # caches leave it far below 40 minutes.
     timeout-minutes: ${{ fromJSON(needs.runners.outputs.macos_service_timeout) }}
@@ -379,6 +435,7 @@ jobs:
     name: end-to-end tests (${{ matrix.shard }})
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: runners
+    if: needs.runners.outputs.skip != 'true'
     # E2E_TIMEOUT in the Makefile bounds the test binary; setup and cleanup
     # need room beyond it. The slowest of the last 30 main runs took 648 s, and
     # empty module and build caches leave it far below 45 minutes.
@@ -482,6 +539,7 @@ jobs:
     name: coverage meets the thresholds
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: [runners, test, e2e]
+    if: needs.runners.outputs.skip != 'true'
     # The job merges what the producers published and applies the coverage
     # floors: the merge over the unit and testenv rounds took 2.1 s measured
     # locally, and the e2e counters join the same one-pass merge. A cold module
@@ -606,6 +664,7 @@ jobs:
     name: third-party licenses are current
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: runners
+    if: needs.runners.outputs.skip != 'true'
     # The slowest run spent 282 s downloading an action and was cancelled at
     # the old 300 s limit. Empty module and build caches add about 90 s, and a
     # fixed three-minute margin over the resulting 404 s rounds up to 10
@@ -633,6 +692,7 @@ jobs:
     name: goreleaser config
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: runners
+    if: needs.runners.outputs.skip != 'true'
     # The slowest of the last 30 main runs took 131 s. Empty module and build
     # caches add about 155 s, twice the 77 s measured on four cores, to the two
     # four-platform goreleaser runs; 1.5 times the total rounds up to 10
@@ -662,6 +722,7 @@ jobs:
     name: third-party sources match their upstreams
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: runners
+    if: needs.runners.outputs.skip != 'true'
     # The slowest of the last 30 main runs took 23 s. The check downloads the
     # upstream modules, and a cold-cache run stays far below 10 minutes.
     timeout-minutes: 10
@@ -680,6 +741,7 @@ jobs:
     name: vulnerability scan
     runs-on: ${{ needs.runners.outputs.linux }}
     needs: runners
+    if: needs.runners.outputs.skip != 'true'
     # The slowest run took 175 s, 143 s of it setting up the job. Empty module
     # and build caches and the govulncheck install add about 90 s; 1.5 times
     # the total rounds up to 10 minutes.

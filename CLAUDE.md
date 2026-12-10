@@ -56,6 +56,8 @@ An urgent change, such as the fix of a broken main, goes through a pull request 
 
 Locally, a unit runs the gates that cover what it changes before it is sent for review, as `## Checks` says; `make check` stays the full local gate.
 
+CI does not repeat on main a run that already passed on the pull request of the same commit; a full CI run on main is started by hand (`workflow_dispatch`) when one is needed. The workflows that run only on main, such as the real-agent suite and the website deployment, still run on every push to main.
+
 ## Releases
 
 A release is an annotated tag `vX.Y.Z` on a commit of main, checked by `make release-check VERSION=vX.Y.Z`, which is not part of `make check`. Load the `release` skill before preparing a release change, running `make release-check` or creating a release tag; it holds the steps and what the check verifies.
