@@ -43,6 +43,8 @@ The `E2E test` line of every requirement under `docs/prd/features` is checked ag
 
 `make site-check` builds and checks every version of the website under `docs/site/`. It is not part of `make check`; run it when a change touches the website or a script it runs. `docs/site/CLAUDE.md` describes what it checks and what it needs.
 
+The tests under `test/realagent/`, which run real agent programs against a stub model, have their own target: `make test-realagent` runs those tests; it is not part of `make check` and collects no coverage; `.github/workflows/realagent.yml` runs it on every push to main and by hand.
+
 `make third-party-check` compares every vendored library under `third_party/` with the upstream module version `third_party/UPSTREAM` records, and `make vulncheck` scans the module graph for known vulnerabilities on both supported platforms. Both reach the network, so neither is part of `make check`; run them when a change touches the vendored source or the module graph.
 
 ## Merge Train
@@ -85,7 +87,7 @@ Supplements the `commit-convention` skill.
 - `cmd`: `cmd/peers`, the entry point and the command wiring that belongs to no module
 - `e2e`: `test/e2e/`, the end-to-end tests and their container topologies
 - `realsession`: `test/realsession/`, the probes that run real Claude Code sessions, and their workflow `.github/workflows/real-session.yml`
-- `realagent`: `test/realagent/`, the tests that run real agent programs against a stub model, and their workflow
+- `realagent`: `test/realagent/`, the tests that run real agent programs against a stub model, and their workflow `.github/workflows/realagent.yml`
 - `site`: `docs/site/`, the project website, and its workflow `.github/workflows/site.yml`
 - `deps`: vendored source under `third_party/` and dependency versions
 - `architecture`: `docs/design/architecture.md`
