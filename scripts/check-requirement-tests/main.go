@@ -46,38 +46,16 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/wangzw/peers/scripts/internal/reqcite"
 )
 
 const (
 	prdDir     = "docs/prd/features"
 	testPrefix = "- **E2E test**"
-	inLocation = " in "
 )
 
-var (
-	locationText = regexp.MustCompile(`^[A-Za-z0-9_./-]+$`)
-	fileSuffix   = regexp.MustCompile(`\.(go|sh|yml)$`)
-	testNamePat  = regexp.MustCompile(`^Test[A-Za-z0-9_]+(/.*)?$`)
-	reqHeading   = regexp.MustCompile(`^### (REQ-[A-Za-z0-9-]+)$`)
-)
-
-// spanKind classifies a backtick code span.
-type spanKind int
-
-const (
-	spanOther spanKind = iota
-	spanFile           // a file path ending .go, .sh or .yml
-	spanDir            // a directory that directly holds a _test.go file
-	spanTest           // a test function name, with an optional subtest suffix
-)
-
-// span is one backtick code span of a line. open and shut are the byte offsets
-// of its backticks in the line.
-type span struct {
-	text       string
-	open, shut int
-	kind       spanKind
-}
+var reqHeading = regexp.MustCompile(`^### (REQ-[A-Za-z0-9-]+)$`)
 
 // checker holds the repository root and caches the declarations it parses.
 type checker struct {
@@ -187,20 +165,20 @@ func (c *checker) line(rel string, lineNo int, req, line string) []string {
 		add("E2E test line has no preceding ### REQ- heading")
 	}
 
-	spans := parseSpans(line, c.root)
+	spans := reqcite.ParseSpans(line, c.root)
 
 	// Check that every cited file exists, and remember the missing ones so a
 	// name looked for in a missing file is not reported twice.
 	missing := map[string]bool{}
 	unresolved := map[int]bool{}
 	for i := range spans {
-		if spans[i].kind != spanFile && spans[i].kind != spanDir {
+		if spans[i].Kind != reqcite.File && spans[i].Kind != reqcite.Dir {
 			continue
 		}
-		p, isDir, ok := resolveAt(spans, i)
+		p, isDir, ok := reqcite.ResolveAt(spans, i)
 		if !ok {
 			unresolved[i] = true
-			add("cited file %s has no earlier location to resolve against", spans[i].text)
+			add("cited file %s has no earlier location to resolve against", spans[i].Text)
 			continue
 		}
 		if isDir {
@@ -212,46 +190,13 @@ func (c *checker) line(rel string, lineNo int, req, line string) []string {
 		}
 	}
 
-	// Pair every test name with its location.
-	locFor := make([]int, len(spans))
-	for i := range locFor {
-		locFor[i] = -2 // unresolved
-	}
-	for i := 0; i < len(spans); i++ {
-		if spans[i].kind != spanTest {
-			continue
-		}
-		end := i
-		for end+1 < len(spans) && spans[end+1].kind == spanTest && isJoiner(line[spans[end].shut+1:spans[end+1].open]) {
-			end++
-		}
-		if end+1 < len(spans) && (spans[end+1].kind == spanFile || spans[end+1].kind == spanDir) && line[spans[end].shut+1:spans[end+1].open] == inLocation {
-			for k := i; k <= end; k++ {
-				locFor[k] = end + 1
-			}
-			i = end
-		}
-	}
-	for i := range spans {
-		if spans[i].kind != spanTest || locFor[i] != -2 {
-			continue
-		}
-		for j := i - 1; j >= 0; j-- {
-			if spans[j].kind == spanFile || spans[j].kind == spanDir {
-				locFor[i] = j
-				break
-			}
-		}
-		if locFor[i] == -2 {
-			locFor[i] = -1 // repository-wide
-		}
-	}
+	locFor := reqcite.PairLocations(spans, line)
 
 	for i := range spans {
-		if spans[i].kind != spanTest {
+		if spans[i].Kind != reqcite.Test {
 			continue
 		}
-		name := spans[i].text
+		name := spans[i].Text
 		if k := strings.IndexByte(name, '/'); k >= 0 {
 			name = name[:k]
 		}
@@ -270,9 +215,9 @@ func (c *checker) line(rel string, lineNo int, req, line string) []string {
 			if unresolved[locFor[i]] {
 				continue
 			}
-			p, isDir, ok := resolveAt(spans, locFor[i])
+			p, isDir, ok := reqcite.ResolveAt(spans, locFor[i])
 			if !ok {
-				add("%s: cited file %s has no earlier location to resolve against", name, spans[locFor[i]].text)
+				add("%s: cited file %s has no earlier location to resolve against", name, spans[locFor[i]].Text)
 				continue
 			}
 			if isDir {
@@ -302,102 +247,6 @@ func (c *checker) line(rel string, lineNo int, req, line string) []string {
 		}
 	}
 	return findings
-}
-
-// parseSpans returns the backtick code spans of a line, classified.
-func parseSpans(line, root string) []span {
-	var spans []span
-	for i := 0; i < len(line); {
-		if line[i] != '`' {
-			i++
-			continue
-		}
-		j := strings.IndexByte(line[i+1:], '`')
-		if j < 0 {
-			break
-		}
-		j += i + 1
-		text := line[i+1 : j]
-		spans = append(spans, span{text: text, open: i, shut: j, kind: classify(text, root)})
-		i = j + 1
-	}
-	return spans
-}
-
-// classify returns the kind of a code span.
-func classify(text, root string) spanKind {
-	if locationText.MatchString(text) {
-		if fileSuffix.MatchString(text) {
-			return spanFile
-		}
-		if testNamePat.MatchString(text) {
-			return spanTest
-		}
-		if isTestDir(root, text) {
-			return spanDir
-		}
-		return spanOther
-	}
-	if testNamePat.MatchString(text) {
-		return spanTest
-	}
-	return spanOther
-}
-
-// isTestDir reports whether rel names a directory in the repository that
-// directly holds a _test.go file.
-func isTestDir(root, rel string) bool {
-	abs := filepath.Join(root, filepath.FromSlash(rel))
-	info, err := os.Stat(abs)
-	if err != nil || !info.IsDir() {
-		return false
-	}
-	entries, err := os.ReadDir(abs)
-	if err != nil {
-		return false
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() && strings.HasSuffix(entry.Name(), "_test.go") {
-			return true
-		}
-	}
-	return false
-}
-
-// isJoiner reports whether s is one of the strings that join the names of a
-// run directly followed by an in-location.
-func isJoiner(s string) bool {
-	return s == ", " || s == " and " || s == ", and "
-}
-
-// resolveAt returns the path a location span names and whether it is a
-// directory. A file name without "/" is read in the directory of the nearest
-// earlier location; with none it cannot be resolved.
-func resolveAt(spans []span, i int) (string, bool, bool) {
-	s := spans[i]
-	switch s.kind {
-	case spanDir:
-		return s.text, true, true
-	case spanFile:
-		if strings.Contains(s.text, "/") {
-			return s.text, false, true
-		}
-		for j := i - 1; j >= 0; j-- {
-			if spans[j].kind != spanFile && spans[j].kind != spanDir {
-				continue
-			}
-			p, isDir, ok := resolveAt(spans, j)
-			if !ok {
-				return "", false, false
-			}
-			if isDir {
-				return path.Join(p, s.text), false, true
-			}
-			return path.Join(path.Dir(p), s.text), false, true
-		}
-		return "", false, false
-	}
-	return "", false, false
 }
 
 // fileDeclares reports whether the file rel declares a top-level function
