@@ -49,10 +49,11 @@ type localNode struct {
 	reservedPorts []int
 }
 
-// NewLocalHost starts a node that runs on the test host. Its runtime root and
-// account home are fresh temporary directories, so it shares neither the
-// account lock nor ~/.peers with the developer or with another node. All
-// processes and directories are removed when the test ends.
+// NewLocalHost starts a node that runs on the test host. Its runtime root,
+// account home and system root are fresh temporary directories, so it shares
+// neither the account lock nor ~/.peers with the developer or with another
+// node, and reads none of the host's system installation. All processes and
+// directories are removed when the test ends.
 func NewLocalHost(t *testing.T, opts LocalOptions) *Node {
 	t.Helper()
 
@@ -71,6 +72,10 @@ func NewLocalHost(t *testing.T, opts LocalOptions) *Node {
 	root := socktest.DirRel(t, "ape2e-"+currentOwner().String()+"-", filepath.Join(runtimeDirName(os.Geteuid()), "broker.sock"))
 	acct := systemtmp.Dir(t)
 	home := systemtmp.Dir(t)
+	// The system level reads its configuration, relay entries, data directory
+	// and audit log under this root, so a system installation on the test host
+	// never leaks into the node.
+	systemRoot := systemtmp.Dir(t)
 
 	l := &localNode{
 		t:       t,
@@ -83,7 +88,7 @@ func NewLocalHost(t *testing.T, opts LocalOptions) *Node {
 		env: BaseEnv{
 			Home:  home,
 			Path:  os.Getenv("PATH"),
-			Extra: localEnvExtra(root, acct),
+			Extra: localEnvExtra(root, acct, systemRoot),
 		},
 		freeAddrs: map[string]bool{},
 	}
@@ -92,10 +97,11 @@ func NewLocalHost(t *testing.T, opts LocalOptions) *Node {
 	return &Node{impl: l}
 }
 
-func localEnvExtra(root, acct string) map[string]string {
+func localEnvExtra(root, acct, systemRoot string) map[string]string {
 	extra := map[string]string{
 		"PEERS_TEST_RUNTIME_ROOT": root,
 		"PEERS_TEST_HOME":         acct,
+		"PEERS_TEST_SYSTEM_ROOT":  systemRoot,
 		// A host-local node has no control-directory mount, so it has no trust
 		// directory and reads only the system bundle.
 		"SSL_CERT_DIR": "",

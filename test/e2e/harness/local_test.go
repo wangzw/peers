@@ -32,7 +32,7 @@ func envMap(env []string) map[string]string {
 	return values
 }
 
-// TestLocalHostEnvIsolates checks that two local hosts get distinct runtime roots, account homes and HOME values.
+// TestLocalHostEnvIsolates checks that two local hosts get distinct runtime roots, account homes, system roots and HOME values.
 func TestLocalHostEnvIsolates(t *testing.T) {
 	first := NewLocalHost(t, LocalOptions{Name: "first"})
 	second := NewLocalHost(t, LocalOptions{Name: "second"})
@@ -52,21 +52,31 @@ func TestLocalHostEnvIsolates(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s node has no PEERS_TEST_HOME in %v", name, env)
 		}
+		systemRoot, ok := env["PEERS_TEST_SYSTEM_ROOT"]
+		if !ok {
+			t.Fatalf("%s node has no PEERS_TEST_SYSTEM_ROOT in %v", name, env)
+		}
 		if !filepath.IsAbs(root) {
 			t.Errorf("%s node runtime root %q is not absolute", name, root)
 		}
 		if !filepath.IsAbs(acct) {
 			t.Errorf("%s node account home %q is not absolute", name, acct)
 		}
+		if !filepath.IsAbs(systemRoot) {
+			t.Errorf("%s node system root %q is not absolute", name, systemRoot)
+		}
 		if root == acct {
 			t.Errorf("%s node uses %q as both runtime root and account home", name, root)
+		}
+		if systemRoot == root || systemRoot == acct {
+			t.Errorf("%s node system root %q shares the runtime root %q or account home %q", name, systemRoot, root, acct)
 		}
 		if !filepath.IsAbs(env["HOME"]) {
 			t.Errorf("%s node HOME %q is not absolute", name, env["HOME"])
 		}
 	}
 
-	for _, name := range []string{"PEERS_TEST_RUNTIME_ROOT", "PEERS_TEST_HOME", "HOME"} {
+	for _, name := range []string{"PEERS_TEST_RUNTIME_ROOT", "PEERS_TEST_HOME", "PEERS_TEST_SYSTEM_ROOT", "HOME"} {
 		if firstEnv[name] == secondEnv[name] {
 			t.Errorf("two nodes share %s=%q", name, firstEnv[name])
 		}
@@ -164,20 +174,20 @@ func TestLocalHostCleanupKillsDetached(t *testing.T) {
 // always present, and that the fixed trust directory never reaches them.
 func TestLocalEnvCarriesCoverageDir(t *testing.T) {
 	t.Setenv(CoverageDirEnv, "")
-	off := localEnvExtra("/runtime", "/account")
+	off := localEnvExtra("/runtime", "/account", "/system")
 	if _, ok := off["GOCOVERDIR"]; ok {
 		t.Fatalf("GOCOVERDIR without coverage: %v", off)
 	}
-	if off["PEERS_TEST_RUNTIME_ROOT"] != "/runtime" || off["PEERS_TEST_HOME"] != "/account" {
+	if off["PEERS_TEST_RUNTIME_ROOT"] != "/runtime" || off["PEERS_TEST_HOME"] != "/account" || off["PEERS_TEST_SYSTEM_ROOT"] != "/system" {
 		t.Fatalf("node variables = %v", off)
 	}
 
 	t.Setenv(CoverageDirEnv, "/tmp/cover")
-	on := localEnvExtra("/runtime", "/account")
+	on := localEnvExtra("/runtime", "/account", "/system")
 	if got := on["GOCOVERDIR"]; got != "/tmp/cover" {
 		t.Fatalf("GOCOVERDIR under coverage = %q, want /tmp/cover", got)
 	}
-	if on["PEERS_TEST_RUNTIME_ROOT"] != "/runtime" || on["PEERS_TEST_HOME"] != "/account" {
+	if on["PEERS_TEST_RUNTIME_ROOT"] != "/runtime" || on["PEERS_TEST_HOME"] != "/account" || on["PEERS_TEST_SYSTEM_ROOT"] != "/system" {
 		t.Fatalf("node variables under coverage = %v", on)
 	}
 
