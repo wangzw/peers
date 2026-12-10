@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
@@ -60,6 +62,11 @@ type RunOptions struct {
 	// DefinitionsLoaded checks that the service manager loaded the rewritten
 	// definitions; nil off Linux.
 	DefinitionsLoaded func() error
+	// RemovedPathServices reports other accounts' user-level service definitions
+	// whose command path the installed release no longer accepts, together with
+	// what the check could not do. cmd/peers sets it only at the system level;
+	// nil means no check.
+	RemovedPathServices func(ctx context.Context) (definitions []service.RemovedPathDefinition, problems []service.RemovedPathProblem)
 }
 
 // ServiceOps is the update procedure's handle on one service kind at the
@@ -98,6 +105,13 @@ const (
 	postUpdateBound = 30 * time.Second
 	// postUpdateBoundText spells postUpdateBound in the failure line.
 	postUpdateBoundText = "30 seconds"
+	// removedPathBound is how long the removed-path check may take.
+	removedPathBound = 10 * time.Second
+	// removedPathBoundText spells removedPathBound in the note line.
+	removedPathBoundText = "10 seconds"
+	// removedPathGraceBound is how long the procedure waits past
+	// removedPathBound for the check to return the findings it already has.
+	removedPathGraceBound = time.Second
 	// versionBound bounds the version query of a failed rollback.
 	versionBound = 5 * time.Second
 	// updatePollInterval is how often the procedure asks a restarted service
@@ -121,7 +135,12 @@ const (
 // These are variables so a test can shorten or observe them.
 var (
 	postUpdateTimeout = postUpdateBound
-	updateWaitTick    = updatePollInterval
+	// removedPathTimeout bounds the removed-path check; a test shortens it.
+	removedPathTimeout = removedPathBound
+	// removedPathGrace bounds the wait past removedPathTimeout for the check's
+	// return; a test shortens it.
+	removedPathGrace = removedPathGraceBound
+	updateWaitTick   = updatePollInterval
 	// postUpdateCommand builds the post-update step's command; a test replaces
 	// it to record the program name and path it is given.
 	postUpdateCommand = progname.Command
@@ -258,6 +277,7 @@ func (r *run) run(ctx context.Context) (Outcome, error) {
 
 	if !Newer(r.current, release.Version) {
 		r.reportUpToDate()
+		r.reportRemovedPathServices()
 		return Outcome{}, nil
 	}
 
@@ -319,6 +339,7 @@ func (r *run) run(ctx context.Context) (Outcome, error) {
 	r.removeLeftovers()
 	succeeded = true
 	r.reportSuccess()
+	r.reportRemovedPathServices()
 	return Outcome{Degraded: r.degraded}, nil
 }
 
@@ -523,6 +544,104 @@ func (r *run) reportUpToDate() {
 				r.level, st.ops.Kind, strings.TrimPrefix(report.Version, "v"), r.restartCommand(st.ops.Kind))
 		}
 	}
+}
+
+// reportRemovedPathServices runs the removed-path check under its bound and
+// prints its findings on standard output and its problems on standard error.
+// At the bound the check returns what it found so far; the run waits a short
+// grace for that return, prints the findings it got and then the bound note,
+// and prints only the note when nothing returns within the grace. It never
+// fails the update or changes its outcome.
+func (r *run) reportRemovedPathServices() {
+	if r.o.RemovedPathServices == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), removedPathTimeout)
+	defer cancel()
+
+	type checked struct {
+		definitions []service.RemovedPathDefinition
+		problems    []service.RemovedPathProblem
+	}
+	done := make(chan checked, 1)
+	go func() {
+		definitions, problems := r.o.RemovedPathServices(ctx)
+		done <- checked{definitions: definitions, problems: problems}
+	}()
+
+	select {
+	case result := <-done:
+		r.reportRemovedPathResult(result.definitions, result.problems)
+		// The check may have returned at or after the bound; its findings
+		// print either way, with the note.
+		if ctx.Err() != nil {
+			r.reportRemovedPathBound()
+		}
+	case <-ctx.Done():
+		select {
+		case result := <-done:
+			r.reportRemovedPathResult(result.definitions, result.problems)
+		case <-time.After(removedPathGrace):
+		}
+		r.reportRemovedPathBound()
+	}
+}
+
+func (r *run) reportRemovedPathResult(definitions []service.RemovedPathDefinition, problems []service.RemovedPathProblem) {
+	for _, problem := range problems {
+		r.reportRemovedPathProblem(problem)
+	}
+	for _, definition := range definitions {
+		r.reportRemovedPathDefinition(definition)
+	}
+}
+
+func (r *run) reportRemovedPathBound() {
+	_, _ = fmt.Fprintf(r.stderr, "peers update: the check of other accounts' user-level services did not finish within %s\n", removedPathBoundText)
+}
+
+func (r *run) reportRemovedPathProblem(problem service.RemovedPathProblem) {
+	if problem.Path == "" {
+		_, _ = fmt.Fprintf(r.stderr, "peers update: cannot list the accounts to check their user-level services: %s\n", problem.Reason)
+		return
+	}
+	_, _ = fmt.Fprintf(r.stderr, "peers update: cannot check %s of account %s: %s\n", problem.Path, problem.Account, problem.Reason)
+}
+
+func (r *run) reportRemovedPathDefinition(definition service.RemovedPathDefinition) {
+	_, _ = fmt.Fprintf(r.stdout, "The user-level %s service of account %s starts %s with a command path the installed release no longer accepts; it fails at its next start until %s runs %s install.\n",
+		definition.Kind, definition.Account, sanitizeTerminalText(definition.Binary), definition.Account, definition.Program)
+}
+
+// sanitizeTerminalText escapes s so it occupies one terminal line.
+func sanitizeTerminalText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+			i++
+			continue
+		}
+		switch {
+		case r == '\t' || r == '\n' || r == '\r' || r == 0x2028 || r == 0x2029:
+			b.WriteByte(' ')
+		case unicode.IsControl(r) || unicode.Is(unicode.Cf, r):
+			switch {
+			case r < 0x100:
+				fmt.Fprintf(&b, `\x%02x`, r)
+			case r <= 0xFFFF:
+				fmt.Fprintf(&b, `\u%04x`, r)
+			default:
+				fmt.Fprintf(&b, `\U%08x`, r)
+			}
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
 }
 
 func (r *run) restartCommand(kind string) string {

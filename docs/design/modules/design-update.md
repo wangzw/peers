@@ -322,4 +322,4 @@ One update of a level runs at a time: the lock is an exclusive `flock` on the le
 | Removing the leftover rollback links and stale update files after a successful update | Implemented | `internal/update/run.go` `Run` (`noteLeftovers`, `removeLeftovers`, `reportLeftoversLeftInPlace`), `internal/update/postupdate.go` `leftoverFiles`, `isRollbackLink`, `removeIfPresent` |
 | Post-update step with the program names: the links created and argv[0] fixed to `peers` | Partially implemented | `internal/update/run.go` `postUpdateStep` (argv[0] only; the links are #467) |
 | Start-command-only rewrite of the relay definition when `relay.address` is unset | Not implemented | — |
-| Naming other accounts' user-level services left on a removed command path (REQ-update-047) | Not implemented | — |
+| Naming other accounts' user-level services left on a removed command path (REQ-update-047) | Implemented | `internal/update/run.go` `reportRemovedPathServices` |

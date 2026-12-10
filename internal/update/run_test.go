@@ -234,6 +234,9 @@ type runHarness struct {
 	systemBinariesErr error
 	saveErr           error
 
+	removedPath      func(ctx context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem)
+	removedPathCalls int
+
 	lockPath string
 	wait     time.Duration
 	level    service.Level
@@ -330,6 +333,19 @@ func (h *runHarness) options() RunOptions {
 			h.loadedCalls++
 			return h.loadedErr
 		},
+		RemovedPathServices: h.removedPathServices(),
+	}
+}
+
+// removedPathServices wraps the harness's fake check to count its calls. A nil
+// fake leaves the option nil, so Run checks nothing.
+func (h *runHarness) removedPathServices() func(context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+	if h.removedPath == nil {
+		return nil
+	}
+	return func(ctx context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+		h.removedPathCalls++
+		return h.removedPath(ctx)
 	}
 }
 
@@ -2398,5 +2414,294 @@ func TestRunSucceedsWhenTheRestartedBrokerSpeaksAnotherProtocolVersion(t *testin
 	}
 	if elapsed >= h.wait/2 {
 		t.Errorf("Run took %v, want well under the %v wait bound", elapsed, h.wait)
+	}
+}
+
+// removedPathLine is the notice Run prints for one finding.
+func removedPathLine(account string, kind service.Kind, binary, program string) string {
+	return fmt.Sprintf("The user-level %s service of account %s starts %s with a command path the installed release no longer accepts; it fails at its next start until %s runs %s install.\n",
+		kind, account, binary, account, program)
+}
+
+// TestRunPrintsRemovedPathServicesAfterSuccess checks that the findings follow
+// every success line, the session line and the outside-Broker line included, in
+// the order the check returned them.
+func TestRunPrintsRemovedPathServicesAfterSuccess(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.level = service.LevelSystem
+	h.svc.after = []fakeRestart{{pid: 200, version: runNewVersion, running: true}}
+	h.svc.probeFn = func(context.Context) (Report, error) {
+		if h.svc.restarted == 0 {
+			return Report{PID: 999, Version: "0.0.8"}, nil
+		}
+		return Report{PID: h.svc.pid, Version: h.svc.version}, nil
+	}
+	h.removedPath = func(context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+		return []service.RemovedPathDefinition{
+			{Account: "alice", Kind: service.KindBroker, Binary: "/opt/peers", Program: "peers-broker"},
+			{Account: "bob", Kind: service.KindRelay, Binary: "/opt/peers", Program: "peers-relay"},
+		}, nil
+	}
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if h.removedPathCalls != 1 {
+		t.Errorf("the removed-path check ran %d times, want 1", h.removedPathCalls)
+	}
+	session := "Sessions that are already open keep the old MCP server until they are reopened; this Broker's connections recover automatically.\n"
+	outside := "A Broker started outside the service manager (pid 999) still runs peers 0.0.8; restart it to run 0.2.0.\n"
+	alice := removedPathLine("alice", service.KindBroker, "/opt/peers", "peers-broker")
+	bob := removedPathLine("bob", service.KindRelay, "/opt/peers", "peers-relay")
+	if got, want := h.stdout.String(), session+outside+alice+bob; !strings.HasSuffix(got, want) {
+		t.Errorf("stdout = %q, want it to end with %q", got, want)
+	}
+}
+
+// TestRunEscapesRemovedPathBinary checks that a definition's first word is
+// printed as one line, with a line break, a carriage return and an escape
+// character escaped, so another account cannot forge output lines on root's
+// terminal.
+func TestRunEscapesRemovedPathBinary(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.svc.after = []fakeRestart{{pid: 200, version: runNewVersion, running: true}}
+	h.removedPath = func(context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+		return []service.RemovedPathDefinition{
+			{Account: "ivan", Kind: service.KindBroker, Binary: "/opt/pe\rs\nx\x1b[31m", Program: "peers-broker"},
+		}, nil
+	}
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	out := h.stdout.String()
+	if strings.ContainsRune(out, '\r') || strings.ContainsRune(out, '\x1b') {
+		t.Errorf("stdout = %q, want no raw carriage return or escape character", out)
+	}
+	var notices []string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "The user-level Broker service of account ivan") {
+			notices = append(notices, line)
+		}
+	}
+	want := removedPathLine("ivan", service.KindBroker, "/opt/pe s x\\x1b[31m", "peers-broker")
+	if len(notices) != 1 || notices[0]+"\n" != want {
+		t.Errorf("stdout = %q, want one line %q", out, strings.TrimSuffix(want, "\n"))
+	}
+}
+
+// TestRunPrintsRemovedPathServicesUpToDate checks that an up-to-date run adds
+// the findings after the up-to-date line and its restart hints.
+func TestRunPrintsRemovedPathServicesUpToDate(t *testing.T) {
+	h := newRunHarness(t, runOldVersion, "")
+	h.svc.version = "0.0.8"
+	h.removedPath = func(context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+		return []service.RemovedPathDefinition{
+			{Account: "carol", Kind: service.KindBroker, Binary: "/opt/peers", Program: "peers-broker"},
+		}, nil
+	}
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	hint := "The user-level Broker service runs peers 0.0.8; restart it with peers-broker restart.\n"
+	line := removedPathLine("carol", service.KindBroker, "/opt/peers", "peers-broker")
+	if got, want := h.stdout.String(), hint+line; !strings.HasSuffix(got, want) {
+		t.Errorf("stdout = %q, want it to end with %q", got, want)
+	}
+}
+
+// TestRunCallsRemovedPathCheckOnlyWhenItSucceeds checks that Run calls the
+// check only after a success, never after a cancel, a refusal, a failed lookup,
+// a staging failure or a rollback, and never with a nil check.
+func TestRunCallsRemovedPathCheckOnlyWhenItSucceeds(t *testing.T) {
+	afterRestart := func(h *runHarness) {
+		h.svc.after = []fakeRestart{{pid: 200, version: runNewVersion, running: true}}
+	}
+	tests := []struct {
+		name        string
+		step        string
+		lookupFails bool
+		nilCheck    bool
+		wantCalls   int
+		setup       func(h *runHarness)
+	}{
+		{name: "success", wantCalls: 1, setup: afterRestart},
+		{name: "cancel", setup: func(h *runHarness) { h.confirmAnswer = false }},
+		{name: "refusal", setup: func(h *runHarness) { h.version = "dev" }},
+		{name: "failed lookup", lookupFails: true},
+		{name: "staging failure", setup: func(h *runHarness) {
+			h.server = newRunServer(h.t, runNewVersion, releaseArchive(h.t, runNewVersion),
+				checksumsFor([]byte("another archive"), testArchiveName(runNewVersion)))
+		}},
+		{name: "rollback", step: "exit 1"},
+		{name: "nil check", nilCheck: true, setup: afterRestart},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRunHarness(t, runNewVersion, tc.step)
+			if !tc.nilCheck {
+				h.removedPath = func(context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+					return nil, nil
+				}
+			}
+			if tc.setup != nil {
+				tc.setup(h)
+			}
+			if tc.lookupFails {
+				o := h.options()
+				o.API = failingLookupURL(t)
+				_, _ = Run(context.Background(), o)
+			} else {
+				_, _ = h.run()
+			}
+			if h.removedPathCalls != tc.wantCalls {
+				t.Errorf("the removed-path check ran %d times, want %d", h.removedPathCalls, tc.wantCalls)
+			}
+			if tc.nilCheck {
+				if got := h.stderr.String(); got != "" {
+					t.Errorf("stderr = %q, want empty", got)
+				}
+				if got := h.stdout.String(); strings.Contains(got, "a command path the installed release no longer accepts") {
+					t.Errorf("stdout = %q, want no notice", got)
+				}
+			}
+		})
+	}
+}
+
+// failingLookupURL returns an API base URL whose latest-release lookup fails.
+func failingLookupURL(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
+
+// TestRunPrintsRemovedPathProblemsOnStderr checks that the problems go to
+// standard error and leave standard output carrying only the success lines.
+func TestRunPrintsRemovedPathProblemsOnStderr(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.svc.after = []fakeRestart{{pid: 200, version: runNewVersion, running: true}}
+	h.removedPath = func(context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+		return nil, []service.RemovedPathProblem{
+			{Reason: "getent failed"},
+			{Account: "dave", Path: "/home/dave/.config/systemd/user/peers.service", Reason: "permission denied"},
+		}
+	}
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	wantStderr := "peers update: cannot list the accounts to check their user-level services: getent failed\n" +
+		"peers update: cannot check /home/dave/.config/systemd/user/peers.service of account dave: permission denied\n"
+	if got := h.stderr.String(); got != wantStderr {
+		t.Errorf("stderr = %q, want %q", got, wantStderr)
+	}
+	if got := h.stdout.String(); strings.Contains(got, "peers update:") {
+		t.Errorf("stdout = %q, want no notes there", got)
+	}
+}
+
+// TestRunStopsWaitingForRemovedPathCheckAtItsBound checks that a check that
+// outlives the bound and its grace is abandoned and its note printed, leaving
+// the run's outcome and error unchanged.
+func TestRunStopsWaitingForRemovedPathCheckAtItsBound(t *testing.T) {
+	oldTimeout := removedPathTimeout
+	oldGrace := removedPathGrace
+	removedPathTimeout = 25 * time.Millisecond
+	removedPathGrace = 50 * time.Millisecond
+	t.Cleanup(func() {
+		removedPathTimeout = oldTimeout
+		removedPathGrace = oldGrace
+	})
+
+	h := newRunHarness(t, runNewVersion, "")
+	h.svc.after = []fakeRestart{{pid: 200, version: runNewVersion, running: true}}
+	unblock := make(chan struct{})
+	h.removedPath = func(context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+		<-unblock
+		return []service.RemovedPathDefinition{{Account: "erin"}}, nil
+	}
+
+	start := time.Now()
+	_, err := h.run()
+	elapsed := time.Since(start)
+	close(unblock)
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if elapsed > 2*time.Second {
+		t.Errorf("Run took %v, want it to stop at the bound", elapsed)
+	}
+	wantNote := "peers update: the check of other accounts' user-level services did not finish within 10 seconds\n"
+	if got := h.stderr.String(); got != wantNote {
+		t.Errorf("stderr = %q, want %q", got, wantNote)
+	}
+	if got := h.stdout.String(); strings.Contains(got, "account erin") {
+		t.Errorf("stdout = %q, want no finding from the abandoned check", got)
+	}
+}
+
+// TestRunPrintsRemovedPathServicesFoundAtTheBound checks that the findings and
+// problems the check returns after the deadline still print, followed by the
+// bound note.
+func TestRunPrintsRemovedPathServicesFoundAtTheBound(t *testing.T) {
+	oldTimeout := removedPathTimeout
+	oldGrace := removedPathGrace
+	removedPathTimeout = 25 * time.Millisecond
+	removedPathGrace = 2 * time.Second
+	t.Cleanup(func() {
+		removedPathTimeout = oldTimeout
+		removedPathGrace = oldGrace
+	})
+
+	h := newRunHarness(t, runNewVersion, "")
+	h.svc.after = []fakeRestart{{pid: 200, version: runNewVersion, running: true}}
+	h.removedPath = func(ctx context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+		<-ctx.Done()
+		return []service.RemovedPathDefinition{
+			{Account: "gina", Kind: service.KindBroker, Binary: "/opt/peers", Program: "peers-broker"},
+		}, []service.RemovedPathProblem{
+			{Account: "henry", Path: "/home/henry/.config/systemd/user/peers.service", Reason: "permission denied"},
+		}
+	}
+
+	if _, err := h.run(); err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if got := h.stdout.String(); !strings.Contains(got, removedPathLine("gina", service.KindBroker, "/opt/peers", "peers-broker")) {
+		t.Errorf("stdout = %q, want the finding the check returned at the bound", got)
+	}
+	wantStderr := "peers update: cannot check /home/henry/.config/systemd/user/peers.service of account henry: permission denied\n" +
+		"peers update: the check of other accounts' user-level services did not finish within 10 seconds\n"
+	if got := h.stderr.String(); got != wantStderr {
+		t.Errorf("stderr = %q, want %q", got, wantStderr)
+	}
+}
+
+// TestRunDegradedOutcomeWithRemovedPathServices checks that the notice leaves a
+// degraded outcome degraded.
+func TestRunDegradedOutcomeWithRemovedPathServices(t *testing.T) {
+	h := newRunHarness(t, runNewVersion, "")
+	h.svc.degraded = true
+	h.svc.after = []fakeRestart{{pid: 200, version: runNewVersion, running: true}}
+	h.removedPath = func(context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+		return []service.RemovedPathDefinition{
+			{Account: "frank", Kind: service.KindBroker, Binary: "/opt/peers", Program: "peers-broker"},
+		}, nil
+	}
+
+	outcome, err := h.run()
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	if !outcome.Degraded {
+		t.Error("Outcome.Degraded = false, want true")
+	}
+	if got := h.stdout.String(); !strings.Contains(got, removedPathLine("frank", service.KindBroker, "/opt/peers", "peers-broker")) {
+		t.Errorf("stdout = %q, want the notice", got)
 	}
 }
