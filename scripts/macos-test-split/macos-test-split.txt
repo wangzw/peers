@@ -1,0 +1,130 @@
+# The package partition of the two macOS unit-test jobs. ci.yml runs
+# `make test TEST_PKGS="$(go run ./scripts/macos-test-split -part N)"` for
+# each part. The unit round of one job runs exactly the packages of its part,
+# and the peers_testenv round discovers its hook packages among those, so a
+# package's unit tests and its peers_testenv tests each run in exactly one
+# job. The darwin kqueue round is not a package of this module: part 2 runs it
+# and part 1 passes TEST_KQUEUE=0. Every package `go list ./...` reports
+# belongs to exactly one part; `go run ./scripts/macos-test-split -check`,
+# which make lint runs, fails when a package is in neither part, in both, or
+# no longer exists, and when a package with peers_testenv files or tests is
+# not owned by exactly one part.
+#
+# The parts are balanced by measured duration. Each line's trailing comment is
+# the package's median wall time over the nine `test (macOS)` runs of
+# 2026-12-10 measured for #643 (runs 48558922291, 48565746063, 48572395554,
+# 48576806176, 48584791145, 48589137206, 48589456283, 48595644686 and
+# 48597061562). A line without a time is a package with no test files, which
+# costs nothing.
+#
+# Part 1 sums to about 608 s of package time and part 2 to 607 s. Both rounds
+# run with TEST_JOBS=4, so each part is expected to take about 176 s and 152 s
+# of unit execution; part 1 is bounded by scripts/installscript, the longest
+# single package at 176.5 s. Part 1 owns 4 of the 15 packages with
+# peers_testenv tests (about 9 s of them) and part 2 the other 11 (about 22 s),
+# plus the kqueue round (about 9 s), so the two jobs' test rounds stay close.
+# A package that has grown or a new package changes these numbers, so move
+# packages between parts when a part becomes the slower one.
+
+part 1 github.com/wangzw/peers/scripts/installscript  # 176.5s
+part 1 github.com/wangzw/peers/scripts/scope-suggest  # 64.0s
+part 1 github.com/wangzw/peers/internal/mcpserver  # 51.1s
+part 1 github.com/wangzw/peers/scripts/coverreport  # 47.9s
+part 1 github.com/wangzw/peers/test/e2e/ctl  # 38.6s
+part 1 github.com/wangzw/peers/scripts/e2e-shards  # 31.5s
+part 1 github.com/wangzw/peers/scripts/test-scope  # 24.5s
+part 1 github.com/wangzw/peers/internal/link  # 19.9s
+part 1 github.com/wangzw/peers/scripts/release-check  # 19.0s
+part 1 github.com/wangzw/peers/test/e2e/cmd/e2e-node  # 15.9s
+part 1 github.com/wangzw/peers/internal/testkit/relaytest  # 15.5s
+part 1 github.com/wangzw/peers/internal/broker/helper  # 13.9s
+part 1 github.com/wangzw/peers/internal/inbox  # 13.3s
+part 1 github.com/wangzw/peers/scripts/remoteinstall  # 9.0s
+part 1 github.com/wangzw/peers/pkg/peers  # 8.9s
+part 1 github.com/wangzw/peers/internal/pairing  # 7.6s
+part 1 github.com/wangzw/peers/scripts/check-requirement-tests  # 7.4s
+part 1 github.com/wangzw/peers/scripts/check-test-privilege  # 5.9s
+part 1 github.com/wangzw/peers/pkg/peers/localclient  # 4.3s
+part 1 github.com/wangzw/peers/scripts/site-release-number  # 2.6s
+part 1 github.com/wangzw/peers/scripts/check-recursive-delete  # 2.5s
+part 1 github.com/wangzw/peers/internal/netdial  # 2.2s
+part 1 github.com/wangzw/peers/pkg/relay/relayws  # 2.1s
+part 1 github.com/wangzw/peers/internal/relay/relayusers  # 1.9s
+part 1 github.com/wangzw/peers/scripts/site-meta  # 1.9s
+part 1 github.com/wangzw/peers/test/e2e/darwinservice/dsutil  # 1.6s
+part 1 github.com/wangzw/peers/internal/adapter  # 1.3s
+part 1 github.com/wangzw/peers/scripts/checkdials  # 1.3s
+part 1 github.com/wangzw/peers/scripts/check-test-layout  # 1.2s
+part 1 github.com/wangzw/peers/pkg/relay/relayproto  # 1.2s
+part 1 github.com/wangzw/peers/scripts/check-third-party  # 1.1s
+part 1 github.com/wangzw/peers/internal/broker/helperpb  # 1.1s
+part 1 github.com/wangzw/peers/test/e2e/darwinservice/sysfixture  # 1.1s
+part 1 github.com/wangzw/peers/internal/procsig  # 1.1s
+part 1 github.com/wangzw/peers/test/e2e/internal/pathcmp  # 1.1s
+part 1 github.com/wangzw/peers/scripts/site-versions/gitenv  # 1.1s
+part 1 github.com/wangzw/peers/pkg/peers/localpb  # 1.1s
+part 1 github.com/wangzw/peers/scripts/check-workflows  # 1.1s
+part 1 github.com/wangzw/peers/scripts/macos-test-split  # not measured before this package existed
+part 1 github.com/wangzw/peers/internal/mcpserver/pairingprompt  # 1.1s
+part 1 github.com/wangzw/peers/internal/testkit/relaylinktest  # 1.1s
+part 1 github.com/wangzw/peers/scripts/relay-load  # 1.1s
+part 1 github.com/wangzw/peers/internal/testkit/systemtmp  # 1.1s
+part 2 github.com/wangzw/peers/test/e2e/harness  # 96.6s
+part 2 github.com/wangzw/peers/test/e2e/node  # 95.7s
+part 2 github.com/wangzw/peers/internal/relay  # 54.3s
+part 2 github.com/wangzw/peers/scripts/check-tmpdir  # 50.4s
+part 2 github.com/wangzw/peers/internal/broker  # 45.9s
+part 2 github.com/wangzw/peers/test/realsession/rsprobe  # 36.4s
+part 2 github.com/wangzw/peers/internal/chat  # 28.9s
+part 2 github.com/wangzw/peers/internal/relayclient  # 27.4s
+part 2 github.com/wangzw/peers/internal/update  # 19.0s
+part 2 github.com/wangzw/peers/cmd/peers  # 17.8s
+part 2 github.com/wangzw/peers/scripts/site-versions  # 16.5s
+part 2 github.com/wangzw/peers/internal/service  # 14.4s
+part 2 github.com/wangzw/peers/scripts/site-versions/resolve  # 13.9s
+part 2 github.com/wangzw/peers/test/e2e/syscontainer  # 13.6s
+part 2 github.com/wangzw/peers/pkg/relay  # 12.2s
+part 2 github.com/wangzw/peers/internal/directory  # 8.8s
+part 2 github.com/wangzw/peers/internal/runlog  # 7.6s
+part 2 github.com/wangzw/peers/internal/config  # 6.1s
+part 2 github.com/wangzw/peers/scripts/tempdir-run  # 4.5s
+part 2 github.com/wangzw/peers/pkg/peers/envelope  # 4.4s
+part 2 github.com/wangzw/peers/internal/topic  # 4.0s
+part 2 github.com/wangzw/peers/scripts/testreport  # 2.4s
+part 2 github.com/wangzw/peers/internal/progname  # 2.2s
+part 2 github.com/wangzw/peers/internal/testkit/fakesession  # 2.0s
+part 2 github.com/wangzw/peers/scripts/ci-docs-only  # 1.9s
+part 2 github.com/wangzw/peers/internal/mcpserver/termcmd  # 1.7s
+part 2 github.com/wangzw/peers/test/realagent/stubmodel  # 1.5s
+part 2 github.com/wangzw/peers/pkg/peers/peerstest  # 1.3s
+part 2 github.com/wangzw/peers/scripts/site-parity  # 1.3s
+part 2 github.com/wangzw/peers/internal/testkit/socktest  # 1.2s
+part 2 github.com/wangzw/peers/scripts/render-tmpdir  # 1.2s
+part 2 github.com/wangzw/peers/scripts/check-deps  # 1.1s
+part 2 github.com/wangzw/peers/scripts/check-archives  # 1.1s
+part 2 github.com/wangzw/peers/internal/pairing/pairingpb  # 1.1s
+part 2 github.com/wangzw/peers/pkg/relay/relayaddr  # 1.1s
+part 2 github.com/wangzw/peers/scripts/internal/reqcite  # 1.1s
+part 2 github.com/wangzw/peers/internal/testkit/linktest  # 1.1s
+part 2 github.com/wangzw/peers/scripts/check-tmp-writes  # 1.1s
+part 2 github.com/wangzw/peers/scripts/release-notes  # 1.1s
+part 2 github.com/wangzw/peers/internal/testkit/refpage  # 1.1s
+part 2 github.com/wangzw/peers/scripts/checksignals  # 1.1s
+part 2 github.com/wangzw/peers/internal/testkit/fakelocal  # 1.1s
+part 2 github.com/wangzw/peers/internal/accountdb  # no test files
+part 2 github.com/wangzw/peers/internal/broker/deliverpb  # no test files
+part 2 github.com/wangzw/peers/internal/broker/lookupgate  # no test files
+part 2 github.com/wangzw/peers/internal/directory/directorypb  # no test files
+part 2 github.com/wangzw/peers/internal/link/linkpb  # no test files
+part 2 github.com/wangzw/peers/internal/testkit/ptytest  # no test files
+part 2 github.com/wangzw/peers/internal/testkit/relaydatatest  # no test files
+part 2 github.com/wangzw/peers/internal/topic/topicpb  # no test files
+part 2 github.com/wangzw/peers/scripts/check-release-notes  # no test files
+part 2 github.com/wangzw/peers/test/e2e  # no test files
+part 2 github.com/wangzw/peers/test/e2e/darwinservice/sysfixture/build  # no test files
+part 2 github.com/wangzw/peers/test/e2e/darwinservice/sysrole  # no test files
+part 2 github.com/wangzw/peers/test/e2e/fakecodex  # no test files
+part 2 github.com/wangzw/peers/test/realagent  # no test files
+part 2 github.com/wangzw/peers/test/realagent/driver  # no test files
+part 2 github.com/wangzw/peers/test/realagent/opencodeproxy  # no test files
+part 2 github.com/wangzw/peers/test/realagent/recorder  # no test files

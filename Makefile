@@ -11,6 +11,20 @@ JOBS ?= 4
 TEST_JOBS ?= $(JOBS)
 E2E_JOBS ?= $(JOBS)
 
+# Packages the unit and peers_testenv rounds of test run. The default is every
+# package. Each of the two macOS unit-test jobs passes one part of
+# scripts/macos-test-split/macos-test-split.txt, which the check in make lint
+# keeps covering every package exactly once. The peers_testenv round discovers
+# its hook packages among these, so a hook package runs in the one job that
+# owns it.
+TEST_PKGS ?= ./...
+
+# Whether the darwin kqueue round of test runs. The third_party/fsnotify tests
+# are not packages of this module, so the part table cannot select them: one
+# macOS part runs the round and the other passes TEST_KQUEUE=0. Linux prints
+# the GOOS skip line when it is 1.
+TEST_KQUEUE ?= 1
+
 # A scope file names the tests one segment's gate runs (scripts/test-scope).
 # make check-scope SCOPE=<absolute file> runs the static gates and only the
 # unit, testenv and e2e tests the scope selects, collecting no coverage; make
@@ -273,6 +287,7 @@ _lint:
 	go run ./scripts/check-deps -goos darwin
 	go run ./scripts/check-deps -tags e2e
 	go run ./scripts/check-workflows
+	go run ./scripts/macos-test-split -check
 	go run ./scripts/check-test-privilege
 	go run ./scripts/check-recursive-delete
 	go run ./scripts/check-tmp-writes
@@ -379,10 +394,11 @@ gate-%: FORCE
 	+$(GATE_TMP_ENTER)$(MAKE) --no-print-directory _$*
 
 # The peers_testenv round discovers what to run instead of naming it. A
-# package is included when its .GoFiles or .TestGoFiles differ under the tag,
-# and a test function is included when it is declared in a file whose
-# //go:build line requires peers_testenv without negating it. A new hook
-# test is therefore executed without an edit here.
+# package is included when its .GoFiles or .TestGoFiles differ under the tag
+# among the packages TEST_PKGS names, and a test function is included when it
+# is declared in a file whose //go:build line requires peers_testenv without
+# negating it. A new hook test is therefore executed without an edit here, and
+# the two macOS parts each run the hook packages they own.
 #
 # go vet runs concurrently with the race-enabled tests, writing to its own
 # temporary file so the two outputs do not interleave; vet's output is printed
@@ -395,6 +411,7 @@ test:
 	+$(MAKE) --no-print-directory gate-test
 
 _test:
+	@if [ -z '$(TEST_PKGS)' ]; then echo "test: TEST_PKGS is empty" >&2; exit 2; fi
 	go build ./...
 	@$(call COVER_ROUND_PREP,unit)tmp="$$(mktemp -d)"; \
 	cleanup() { rm -f "$${tmp:?}/vet.log" "$${tmp:?}/testreport"; rmdir "$$tmp" || true; }; \
@@ -404,7 +421,7 @@ _test:
 	status=0; \
 	if ! go build -o "$$tmp/testreport" ./scripts/testreport; then status=1; fi; \
 	if [ $$status -eq 0 ]; then \
-		bash -o pipefail -c 'go test -race -count=1 -json -p $(TEST_JOBS) -parallel $(TEST_JOBS)$(COVER_GO_FLAGS) ./...$(call COVER_GO_ARGS,unit) | '"$$tmp"'/testreport -label test -' || status=$$?; \
+		bash -o pipefail -c 'go test -race -count=1 -json -p $(TEST_JOBS) -parallel $(TEST_JOBS)$(COVER_GO_FLAGS) $(TEST_PKGS)$(call COVER_GO_ARGS,unit) | '"$$tmp"'/testreport -label test -' || status=$$?; \
 	fi; \
 	wait "$$vetpid"; vetstatus=$$?; \
 	cat "$$tmp/vet.log"; \
@@ -412,8 +429,8 @@ _test:
 	exit $$status
 	@$(call COVER_ROUND_PREP,testenv)scratch="$$(mktemp -d)"; \
 	cleanup() { status=$$1; rm -f "$${scratch:?}/plain" "$${scratch:?}/tagged" "$${scratch:?}/files" "$${scratch:?}/testenv.json"; rmdir "$$scratch" || true; exit $$status; }; \
-	go list -e -f '{{.ImportPath}}|{{join .GoFiles " "}}|{{join .TestGoFiles " "}}' ./... > "$$scratch/plain" || cleanup $$?; \
-	go list -e -tags peers_testenv -f '{{.ImportPath}}|{{join .GoFiles " "}}|{{join .TestGoFiles " "}}' ./... > "$$scratch/tagged" || cleanup $$?; \
+	go list -e -f '{{.ImportPath}}|{{join .GoFiles " "}}|{{join .TestGoFiles " "}}' $(TEST_PKGS) > "$$scratch/plain" || cleanup $$?; \
+	go list -e -tags peers_testenv -f '{{.ImportPath}}|{{join .GoFiles " "}}|{{join .TestGoFiles " "}}' $(TEST_PKGS) > "$$scratch/tagged" || cleanup $$?; \
 	pkgs="$$(diff "$$scratch/plain" "$$scratch/tagged" | sed -n 's/^[<>] \([^|]*\)|.*/\1/p' | sort -u)"; \
 	$(GIT) ls-files '*.go' > "$$scratch/files" || cleanup $$?; \
 	tests=""; \
@@ -436,7 +453,9 @@ _test:
 	status=$$?; \
 	go run ./scripts/testreport -label test-env "$$scratch/testenv.json" || cleanup $$?; \
 	cleanup $$status
-	@if [ "$$(go env GOOS)" = darwin ]; then \
+	@if [ '$(TEST_KQUEUE)' != 1 ]; then \
+		echo "skipping the kqueue backend tests: TEST_KQUEUE is '$(TEST_KQUEUE)'"; \
+	elif [ "$$(go env GOOS)" = darwin ]; then \
 		go -C $(CURDIR)/third_party/fsnotify test -race -count=1 -p $(TEST_JOBS) -parallel $(TEST_JOBS) -run '^Test(KqueueCloseDoesNotCloseAReusedDescriptor|AddWatchKeepsAnExistingDescriptorWhenReregisterFails|WriteAfterCreateIsReported|KqueueInternalReregisterKeepsUserFlags|KqueueInternalReregisterAfterUserAddKeepsFlags|KqueueUserAddSerializedAgainstInternalRegister|KqueueRemoveDuringCommitDoesNotRecordStaleDescriptor|KqueueUserAddFailsWhenRetriesAreExhausted|KqueueRetryAfterCloseReturnsErrClosed)$$' ./; \
 	else \
 		echo "skipping the kqueue backend tests: GOOS is not darwin"; \
