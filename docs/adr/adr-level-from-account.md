@@ -7,6 +7,8 @@ A host can run a [peers service](../glossary.md) of each kind at two levels: the
 - Commands that talk to a running Broker, such as `peers broker`, `peers key create`, `peers-broker config` and `peers-broker status`, must reach the Broker that serves the account, because that Broker's agents, peers and configuration are what the account sees in its sessions.
 - Commands that manage services, the `install`, `remove`, `start`, `stop`, `restart` and `run` commands of `peers-broker` and `peers-relay`, `peers update` and `peers uninstall`, act on files and service-manager entries that only root may change at the system level and only the account at its user level.
 
+Some commands read or write a Broker's file while no Broker runs: `peers relay` reads and edits `relays.yaml`, and there is no running Broker whose level decides it.
+
 Service definitions are written by peers itself and start the process the service manager runs, as root or as the account. A start command that carries a level can disagree with the identity it runs under, and such a definition fails at every start.
 
 ## Options Considered
@@ -23,6 +25,12 @@ Each account names in a file of its own which Broker its commands talk to.
 
 **Not adopted**: no requirement asks an account to choose against the default, and the file would be one more place a command's target is decided. It is compatible with the adopted option and can be added on top of it.
 
+### Relay entry commands follow the identity rule while no Broker runs
+
+With no Broker running, relay entry commands take the level from the identity that runs them, an account that is not root using its own user-level file.
+
+**Rejected**: an account served by a system Broker would list or edit a user file that no Broker reads.
+
 ### Take both answers from the account that runs the command
 
 A command that talks to a running Broker acts on the Broker that serves the account: the account's user Broker when one is running, otherwise the system Broker; run as root, the system Broker. A command that manages services acts on the caller's user level, or on the system level when run as root, which includes `sudo`. No command and no service definition has a level parameter; the program name, `peers-broker` or `peers-relay`, selects the kind of service, not the level.
@@ -31,11 +39,11 @@ A command that talks to a running Broker acts on the Broker that serves the acco
 
 ## Decision
 
-Adopt taking the level and the target Broker from the effective identity of the process that runs the command. A user Broker counts only while it runs: one that is installed and stopped does not make the account's commands go to the user level. The rule holds for every command, the hidden ones included: `peers-broker run` runs the system Broker as root and the account's user Broker otherwise; `peers-relay run` runs the system-level relay as the relay account, refuses to run as root while the relay's configuration sets `relay.address`, and runs the account's user-level relay as any other account, and the post-update step rewrites the definitions of the level of the account that runs it. Every command that changes state states in its output the level of the service it acted on.
+Adopt taking the level and the target Broker from the effective identity of the process that runs the command. A user Broker counts only while it runs: one that is installed and stopped does not make the account's commands go to the user level, except the relay entry commands below. The rule holds for every other command, the hidden ones included: `peers-broker run` runs the system Broker as root and the account's user Broker otherwise; `peers-relay run` runs the system-level relay as the relay account, refuses to run as root while the relay's configuration sets `relay.address`, and runs the account's user-level relay as any other account, and the post-update step rewrites the definitions of the level of the account that runs it. The relay entry commands are the exception while no Broker runs: they read or edit a relays.yaml without a Broker to select, so they take the level of the Broker service installed for the account: run as root, the system level; otherwise the user level when a user-level Broker service is installed for the account, else the system level when a system-level one is, else the user level. Every command that changes state states in its output the level of the service it acted on.
 
 ## Consequences
 
-Each account has one answer to "which Broker", shared by its terminal commands and by its sessions that do not select an embedded Broker; an embedded Broker has no level and no command reaches it, so it does not change that answer, and each service-management command has one answer to "which level", the one `sudo` already expresses. Definitions carry no level, so a definition cannot contradict the identity it runs under.
+Each account has one answer to "which Broker", shared by its terminal commands and by its sessions that do not select an embedded Broker; an embedded Broker has no level and no command reaches it, so it does not change that answer, and each service-management command has one answer to "which level", the one `sudo` already expresses. Definitions carry no level, so a definition cannot contradict the identity it runs under. With no Broker running, peers relay acts on the file of the Broker that will serve the account once started, so an account with an installed and stopped user Broker edits its own file.
 
 **Costs accepted:**
 
