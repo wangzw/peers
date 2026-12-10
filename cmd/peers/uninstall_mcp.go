@@ -200,7 +200,9 @@ func removeCodexRegistration(run func(name string, args ...string) ([]byte, erro
 	if reg.command == "" {
 		return reg.outcome, nil
 	}
-	if !slices.Contains(binaries, reg.command) {
+	if !slices.ContainsFunc(binaries, func(binary string) bool {
+		return mcpCommandNames(reg.command, binary)
+	}) {
 		return fmt.Sprintf("the peer MCP registration in Codex CLI runs %s; left unchanged", reg.command), nil
 	}
 	if !slices.Equal(reg.args, []string{"mcp", "--agent-type", "codex"}) {
