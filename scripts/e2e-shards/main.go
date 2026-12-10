@@ -1,19 +1,22 @@
 // Command e2e-shards reads the shard table and prints one shard's packages or
 // -run regex, checks that the table covers every package and test exactly
-// once, or runs every shard with a command. It also reads the full-tier list
-// whose names the gate tier skips. The table is described in e2e-shards.txt and
-// the list in e2e-full-tier.txt.
+// once, predicts each shard's time from the measured duration record, or runs
+// every shard with a command. It also reads the full-tier list whose names the
+// gate tier skips. The table is described in e2e-shards.txt, the list in
+// e2e-full-tier.txt and the record in e2e-durations.txt.
 package main
 
 import (
 	_ "embed"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"os/signal"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -24,6 +27,9 @@ var tableText string
 //go:embed e2e-full-tier.txt
 var fullTierText string
 
+//go:embed e2e-durations.txt
+var durationsText string
+
 // The flag names of the run-every-shard mode.
 const (
 	flagExec     = "exec"
@@ -31,10 +37,34 @@ const (
 	flagCoverDir = "cover-dir"
 )
 
+// The balance model. The record is measured at the parallelism CI runs with:
+// make e2e passes E2E_JOBS to both -p and -parallel, and CI sets E2E_JOBS to
+// the runner's core count, 4.
+const (
+	balanceParallel = 4.0
+	balanceRatio    = 1.25
+	balanceBudget   = 15 * 60.0
+)
+
 type shard struct {
 	name     string
 	packages []string
 	tests    []string
+}
+
+// testKey names one top-level test in one package.
+type testKey struct {
+	pkg  string
+	test string
+}
+
+// durationRecord is the measured cost of the end-to-end tests: every test's
+// duration, every shard's fixed cost, and the tests that call no t.Parallel,
+// which run serially within their package.
+type durationRecord struct {
+	tests  map[testKey]float64
+	fixed  map[string]float64
+	serial map[testKey]bool
 }
 
 // fullTierEntry is one line of the full-tier list: a package spelled as in the
@@ -48,6 +78,7 @@ func main() {
 	name := flag.String("shard", "", "shard name")
 	print := flag.String("print", "", "print the shard's packages or -run regex, or the gate -skip regex")
 	check := flag.Bool("check", false, "check that the table covers every package and test exactly once, and that the full-tier list is valid")
+	balanceShards := flag.Bool("balance", false, "report each shard's time predicted from the duration record, and fail when the slowest exceeds balanceRatio times the mean or a shard exceeds balanceBudget")
 	execEvery := flag.Bool(flagExec, false, "run every shard with the command after --")
 	jobs := flag.Int(flagJobs, 0, "number of shards to run at once with -exec")
 	coverDir := flag.String(flagCoverDir, "", "parent of each shard's COVER_DIR with -exec")
@@ -69,6 +100,10 @@ func main() {
 			fail(err)
 		}
 		_, _ = fmt.Println(fullTierRegex(entries))
+	case *balanceShards:
+		if err := runBalance(shards); err != nil {
+			fail(err)
+		}
 	case *execEvery:
 		if err := validateExec(*jobs, *coverDir, flag.Args()); err != nil {
 			failUsage(err)
@@ -213,6 +248,318 @@ func parseFullTier(text string) ([]fullTierEntry, error) {
 		entries = append(entries, e)
 	}
 	return entries, nil
+}
+
+// parseDurations parses the measured duration record. Each non-comment line is
+// "<package> <test> <seconds>", "fixed <shard> <seconds>" for a shard's fixed
+// cost, or "serial <package> <test>" for a test that calls no t.Parallel and so
+// runs serially within its package.
+func parseDurations(text string) (durationRecord, error) {
+	rec := durationRecord{
+		tests:  map[testKey]float64{},
+		fixed:  map[string]float64{},
+		serial: map[testKey]bool{},
+	}
+	for i, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			return durationRecord{}, fmt.Errorf("line %d: want \"<package> <test> <seconds>\", \"fixed <shard> <seconds>\" or \"serial <package> <test>\", got %q", i+1, line)
+		}
+		switch fields[0] {
+		case "fixed":
+			shard := fields[1]
+			if _, ok := rec.fixed[shard]; ok {
+				return durationRecord{}, fmt.Errorf("line %d: shard %s has a fixed cost twice", i+1, shard)
+			}
+			secs, err := parseSeconds(fields[2])
+			if err != nil {
+				return durationRecord{}, fmt.Errorf("line %d: fixed %s: %w", i+1, shard, err)
+			}
+			rec.fixed[shard] = secs
+		case "serial":
+			k := testKey{pkg: fields[1], test: fields[2]}
+			if rec.serial[k] {
+				return durationRecord{}, fmt.Errorf("line %d: %s %s is listed as serial twice", i+1, k.pkg, k.test)
+			}
+			rec.serial[k] = true
+		default:
+			k := testKey{pkg: fields[0], test: fields[1]}
+			if _, ok := rec.tests[k]; ok {
+				return durationRecord{}, fmt.Errorf("line %d: %s %s has a duration twice", i+1, k.pkg, k.test)
+			}
+			secs, err := parseSeconds(fields[2])
+			if err != nil {
+				return durationRecord{}, fmt.Errorf("line %d: %s %s: %w", i+1, k.pkg, k.test, err)
+			}
+			rec.tests[k] = secs
+		}
+	}
+	var unmeasured []string
+	for k := range rec.serial {
+		if _, ok := rec.tests[k]; !ok {
+			unmeasured = append(unmeasured, fmt.Sprintf("%s %s is listed as serial but has no duration", k.pkg, k.test))
+		}
+	}
+	if len(unmeasured) > 0 {
+		sort.Strings(unmeasured)
+		return durationRecord{}, fmt.Errorf("%s", strings.Join(unmeasured, "\n"))
+	}
+	return rec, nil
+}
+
+// parseSeconds parses a non-negative finite number of seconds.
+func parseSeconds(s string) (float64, error) {
+	secs, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%q is not a number of seconds", s)
+	}
+	if math.IsNaN(secs) || math.IsInf(secs, 0) {
+		return 0, fmt.Errorf("%q is not a finite number of seconds", s)
+	}
+	if secs < 0 {
+		return 0, fmt.Errorf("%q is a negative duration", s)
+	}
+	return secs, nil
+}
+
+// shardTests returns, for each package a shard runs, the tests it selects
+// there. A package the shard lists alone runs all its tests; a package noted
+// as split by packageOwners runs only the tests the shard's line names, and a
+// named test that belongs to none of the shard's packages is an error.
+func shardTests(s shard, owners map[string][]string, testsOf func(string) ([]string, error)) (map[string][]string, error) {
+	named := map[string]bool{}
+	for _, t := range s.tests {
+		named[t] = true
+	}
+	found := map[string]bool{}
+	selected := map[string][]string{}
+	for _, p := range s.packages {
+		ts, err := testsOf(p)
+		if err != nil {
+			return nil, err
+		}
+		if len(owners[p]) == 1 {
+			selected[p] = ts
+			for _, t := range ts {
+				if named[t] {
+					found[t] = true
+				}
+			}
+			continue
+		}
+		var split []string
+		for _, t := range ts {
+			if named[t] {
+				split = append(split, t)
+				found[t] = true
+			}
+		}
+		selected[p] = split
+	}
+	for _, t := range s.tests {
+		if !found[t] {
+			return nil, fmt.Errorf("shard %s declares %s, which is not a test of a package it includes", s.name, t)
+		}
+	}
+	return selected, nil
+}
+
+// shardTime is one shard's predicted time. gate leaves out the full-tier tests
+// make check skips; full includes them, because CI runs every test.
+type shardTime struct {
+	name string
+	gate float64
+	full float64
+}
+
+// balance predicts each shard's time from the record: its fixed cost, plus
+// every serial test's duration in full, plus every parallel test's duration
+// divided by the effective parallelism, the smaller of the runner's -parallel
+// and the number of parallel tests the shard runs, because a shard with one or
+// two parallel tests gets no more concurrency than it has tests. A test a shard
+// selects with no measured duration is an error, so the record cannot silently
+// lag the table.
+func balance(shards []shard, rec durationRecord, testsOf func(string) ([]string, error), fullTier map[testKey]bool, parallel float64) ([]shardTime, error) {
+	if parallel <= 0 {
+		return nil, fmt.Errorf("parallelism must be positive, got %g", parallel)
+	}
+	owners := packageOwners(shards)
+	times := make([]shardTime, 0, len(shards))
+	var errs []string
+	for _, s := range shards {
+		selected, err := shardTests(s, owners, testsOf)
+		if err != nil {
+			return nil, err
+		}
+		fixed, ok := rec.fixed[s.name]
+		if !ok {
+			errs = append(errs, fmt.Sprintf("shard %s has no fixed cost in the duration record", s.name))
+		}
+		var serialAll, parallelAll, serialGate, parallelGate float64
+		parallelTests, gateParallelTests := 0, 0
+		pkgs := make([]string, 0, len(selected))
+		for p := range selected {
+			pkgs = append(pkgs, p)
+		}
+		sort.Strings(pkgs)
+		for _, p := range pkgs {
+			for _, t := range selected[p] {
+				k := testKey{pkg: p, test: t}
+				d, ok := rec.tests[k]
+				if !ok {
+					errs = append(errs, fmt.Sprintf("%s %s has no measured duration", p, t))
+					continue
+				}
+				if rec.serial[k] {
+					serialAll += d
+					if !fullTier[k] {
+						serialGate += d
+					}
+					continue
+				}
+				parallelAll += d
+				parallelTests++
+				if !fullTier[k] {
+					parallelGate += d
+					gateParallelTests++
+				}
+			}
+		}
+		times = append(times, shardTime{
+			name: s.name,
+			gate: fixed + serialGate + parallelGate/effectiveParallelism(gateParallelTests, parallel),
+			full: fixed + serialAll + parallelAll/effectiveParallelism(parallelTests, parallel),
+		})
+	}
+	if len(errs) > 0 {
+		sort.Strings(errs)
+		return nil, fmt.Errorf("%s", strings.Join(errs, "\n"))
+	}
+	return times, nil
+}
+
+// effectiveParallelism is the concurrency a shard's parallel tests share: the
+// runner's -parallel at most, and no more than the number of parallel tests it
+// runs, since a shard with fewer tests than slots gets no more concurrency than
+// it has tests.
+func effectiveParallelism(tests int, limit float64) float64 {
+	if tests <= 0 {
+		return 1
+	}
+	if float64(tests) < limit {
+		return float64(tests)
+	}
+	return limit
+}
+
+// summarize returns the slowest shard, its time and the mean over gate or full.
+func summarize(times []shardTime, gate bool) (name string, slowest, mean float64) {
+	if len(times) == 0 {
+		return "", 0, 0
+	}
+	total := 0.0
+	for _, t := range times {
+		v := t.full
+		if gate {
+			v = t.gate
+		}
+		total += v
+		if v > slowest {
+			name, slowest = t.name, v
+		}
+	}
+	return name, slowest, total / float64(len(times))
+}
+
+// fullTierKeys resolves the full-tier list to the package and test keys the
+// balance counts separately.
+func fullTierKeys(entries []fullTierEntry, testsByPkg map[string][]string, importsOf func(...string) ([]string, error)) (map[testKey]bool, error) {
+	out := map[testKey]bool{}
+	for _, e := range entries {
+		ps, err := importsOf(e.pkg)
+		if err != nil {
+			return nil, err
+		}
+		found := false
+		for _, p := range ps {
+			for _, t := range testsByPkg[p] {
+				if t == e.test {
+					out[testKey{pkg: p, test: t}] = true
+					found = true
+				}
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("%s %s: %s is not a top-level test of %s", e.pkg, e.test, e.test, e.pkg)
+		}
+	}
+	return out, nil
+}
+
+// runBalance reports every shard's predicted time and fails when the slowest
+// shard's full-tier time is over balanceRatio times the mean, or a shard is
+// over balanceBudget with the full tier. The ratio is on the full tier because
+// the CI shards run every test; the gate tier is printed for make check.
+func runBalance(shards []shard) error {
+	rec, err := parseDurations(durationsText)
+	if err != nil {
+		return err
+	}
+	l := realLister{}
+	expanded, err := expandShards(shards, l.packages)
+	if err != nil {
+		return err
+	}
+	testsByPkg := map[string][]string{}
+	for _, s := range expanded {
+		for _, p := range s.packages {
+			if _, ok := testsByPkg[p]; ok {
+				continue
+			}
+			ts, err := l.tests(p)
+			if err != nil {
+				return err
+			}
+			sort.Strings(ts)
+			testsByPkg[p] = ts
+		}
+	}
+	entries, err := parseFullTier(fullTierText)
+	if err != nil {
+		return err
+	}
+	fullTier, err := fullTierKeys(entries, testsByPkg, l.packages)
+	if err != nil {
+		return err
+	}
+	times, err := balance(expanded, rec, func(pkg string) ([]string, error) {
+		return testsByPkg[pkg], nil
+	}, fullTier, balanceParallel)
+	if err != nil {
+		return err
+	}
+	var over []string
+	for _, t := range times {
+		_, _ = fmt.Printf("e2e-shards: %-12s gate %6.1fs full %6.1fs\n", t.name, t.gate, t.full)
+		if t.full > balanceBudget {
+			over = append(over, fmt.Sprintf("shard %s takes %.1fs with the full tier, over the %.0fs budget", t.name, t.full, balanceBudget))
+		}
+	}
+	slowest, max, mean := summarize(times, false)
+	gateSlowest, gateMax, gateMean := summarize(times, true)
+	_, _ = fmt.Printf("e2e-shards: full slowest %s %.1fs, mean %.1fs, ratio %.2f (limit %.2f); gate slowest %s %.1fs, mean %.1fs\n",
+		slowest, max, mean, max/mean, balanceRatio, gateSlowest, gateMax, gateMean)
+	if max > balanceRatio*mean {
+		return fmt.Errorf("slowest shard %s takes %.1fs, over %.2f times the mean %.1fs", slowest, max, balanceRatio, mean)
+	}
+	if len(over) > 0 {
+		return fmt.Errorf("%s", strings.Join(over, "\n"))
+	}
+	return nil
 }
 
 func findShard(shards []shard, name string) (shard, error) {

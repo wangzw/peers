@@ -1028,3 +1028,238 @@ func TestMakeRejectsUnknownTier(t *testing.T) {
 		}
 	}
 }
+
+// e2eModulePath is the import path prefix of the packages the shard table
+// names, used to resolve a table spelling such as ./test/e2e without the go
+// tool.
+const e2eModulePath = "github.com/wangzw/peers"
+
+func mustParseDurations(t *testing.T, text string) durationRecord {
+	t.Helper()
+	rec, err := parseDurations(text)
+	if err != nil {
+		t.Fatalf("parseDurations: %v", err)
+	}
+	return rec
+}
+
+func TestParseDurations(t *testing.T) {
+	rec := mustParseDurations(t, `
+# a comment
+
+p TestA 1.5
+p TestB 2.50
+fixed a 3.25
+serial p TestB
+`)
+	if got := rec.tests[testKey{pkg: "p", test: "TestA"}]; got != 1.5 {
+		t.Errorf("TestA = %v, want 1.5", got)
+	}
+	if got := rec.tests[testKey{pkg: "p", test: "TestB"}]; got != 2.5 {
+		t.Errorf("TestB = %v, want 2.5", got)
+	}
+	if got := rec.fixed["a"]; got != 3.25 {
+		t.Errorf("fixed a = %v, want 3.25", got)
+	}
+	if !rec.serial[testKey{pkg: "p", test: "TestB"}] {
+		t.Error("TestB is not marked serial")
+	}
+}
+
+func TestParseDurationsRejectsBadLines(t *testing.T) {
+	for name, text := range map[string]string{
+		"two fields":          "p TestA",
+		"four fields":         "p TestA 1.0 extra",
+		"not a number":        "p TestA soon",
+		"negative duration":   "p TestA -1",
+		"NaN duration":        "p TestA NaN",
+		"infinite duration":   "p TestA Inf",
+		"duplicate test":      "p TestA 1\np TestA 2",
+		"duplicate fixed":     "fixed a 1\nfixed a 2",
+		"negative fixed":      "fixed a -2",
+		"serial listed twice": "p TestA 1\nserial p TestA\nserial p TestA",
+		"serial without test": "serial p TestA",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := parseDurations(text); err == nil {
+				t.Fatalf("parseDurations accepted %q", text)
+			}
+		})
+	}
+}
+
+// recordedTests returns testsOf backed by the record itself, so a test over
+// the embedded table needs no go tool.
+func recordedTests(rec durationRecord) func(string) ([]string, error) {
+	return func(pkg string) ([]string, error) {
+		var ts []string
+		for k := range rec.tests {
+			if k.pkg == pkg {
+				ts = append(ts, k.test)
+			}
+		}
+		sort.Strings(ts)
+		return ts, nil
+	}
+}
+
+// resolveSpellings replaces a table package spelling with the import path the
+// go tool reports for it. Every spelling in the table names one directory.
+func resolveSpellings(patterns ...string) ([]string, error) {
+	ps := make([]string, len(patterns))
+	for i, p := range patterns {
+		ps[i] = e2eModulePath + strings.TrimPrefix(p, ".")
+	}
+	return ps, nil
+}
+
+// recordedFullTier resolves the embedded full-tier list against the record's
+// packages.
+func recordedFullTier(t *testing.T, rec durationRecord) map[testKey]bool {
+	t.Helper()
+	entries, err := parseFullTier(fullTierText)
+	if err != nil {
+		t.Fatalf("parseFullTier: %v", err)
+	}
+	testsByPkg := map[string][]string{}
+	for k := range rec.tests {
+		testsByPkg[k.pkg] = append(testsByPkg[k.pkg], k.test)
+	}
+	keys, err := fullTierKeys(entries, testsByPkg, resolveSpellings)
+	if err != nil {
+		t.Fatalf("fullTierKeys: %v", err)
+	}
+	return keys
+}
+
+// resolveTableShards parses a table and replaces its package spellings with
+// import paths.
+func resolveTableShards(t *testing.T, text string) []shard {
+	t.Helper()
+	shards, err := parseTable(text)
+	if err != nil {
+		t.Fatalf("parseTable: %v", err)
+	}
+	out := make([]shard, len(shards))
+	for i, s := range shards {
+		ps, err := resolveSpellings(s.packages...)
+		if err != nil {
+			t.Fatalf("resolve %s: %v", s.name, err)
+		}
+		out[i] = shard{name: s.name, packages: ps, tests: s.tests}
+	}
+	return out
+}
+
+func TestBalanceSmallTable(t *testing.T) {
+	rec := mustParseDurations(t, `
+p TestA 4
+p TestB 8
+p TestSerial 10
+q TestC 6
+fixed a 1
+fixed b 2
+serial p TestSerial
+`)
+	shards := []shard{
+		{name: "a", packages: []string{"p"}, tests: []string{"TestA", "TestSerial"}},
+		{name: "b", packages: []string{"p", "q"}, tests: []string{"TestB"}},
+	}
+	times, err := balance(shards, rec, recordedTests(rec), nil, 4)
+	if err != nil {
+		t.Fatalf("balance: %v", err)
+	}
+	// a has one parallel test, so its effective parallelism is 1: fixed 1 +
+	// TestA 4 + TestSerial 10 in full.
+	// b has two parallel tests, so its effective parallelism is 2: fixed 2 +
+	// TestB 8/2 + TestC 6/2 (a whole package).
+	want := map[string]shardTime{
+		"a": {name: "a", gate: 15, full: 15},
+		"b": {name: "b", gate: 9, full: 9},
+	}
+	if len(times) != len(want) {
+		t.Fatalf("shard times = %+v, want %d entries", times, len(want))
+	}
+	for _, got := range times {
+		if got != want[got.name] {
+			t.Errorf("%s = %+v, want %+v", got.name, got, want[got.name])
+		}
+	}
+	name, slowest, mean := summarize(times, true)
+	if name != "a" || slowest != 15 || mean != 12 {
+		t.Errorf("summarize = %q %v %v, want a 15 12", name, slowest, mean)
+	}
+	if got, want := slowest/mean, 1.25; got != want {
+		t.Errorf("ratio = %v, want %v", got, want)
+	}
+
+	// A full-tier serial test leaves the gate column but stays in the full one.
+	// Its removal leaves one parallel test in a, so the effective parallelism
+	// is still 1.
+	fullTier := map[testKey]bool{{pkg: "p", test: "TestSerial"}: true}
+	times, err = balance(shards, rec, recordedTests(rec), fullTier, 4)
+	if err != nil {
+		t.Fatalf("balance with a full-tier test: %v", err)
+	}
+	if got := times[0]; got.gate != 5 || got.full != 15 {
+		t.Errorf("shard a with TestSerial full-tier = %+v, want gate 5 and full 15", got)
+	}
+}
+
+func TestBalanceRejectsMissingDuration(t *testing.T) {
+	rec := mustParseDurations(t, "p TestA 1\nfixed a 1\n")
+	shards := []shard{{name: "a", packages: []string{"p"}}}
+	_, err := balance(shards, rec, func(string) ([]string, error) {
+		return []string{"TestA", "TestNew"}, nil
+	}, nil, 4)
+	if err == nil || !strings.Contains(err.Error(), "TestNew has no measured duration") {
+		t.Fatalf("balance error = %v, want a missing duration for TestNew", err)
+	}
+}
+
+// TestBalanceOriginMainTableFails is the rebalance's failing evidence: the
+// table at origin/main, scored against the measured record, leaves the slowest
+// shard over 1.25 times the mean. The record is refreshed and this fixture
+// updated whenever the table's tests change.
+func TestBalanceOriginMainTableFails(t *testing.T) {
+	data, err := os.ReadFile("testdata/e2e-shards-before-490.txt")
+	if err != nil {
+		t.Fatalf("reading the origin/main table: %v", err)
+	}
+	rec := mustParseDurations(t, durationsText)
+	times, err := balance(resolveTableShards(t, string(data)), rec, recordedTests(rec), recordedFullTier(t, rec), balanceParallel)
+	if err != nil {
+		t.Fatalf("balance: %v", err)
+	}
+	name, slowest, mean := summarize(times, false)
+	t.Logf("the origin/main table's slowest shard %s is %.1fs against a mean of %.1fs (ratio %.2f)", name, slowest, mean, slowest/mean)
+	if slowest <= balanceRatio*mean {
+		t.Errorf("the origin/main table's slowest shard %s is %.1fs against a mean of %.1fs (ratio %.2f); the balance test would not catch the imbalance it exists to catch",
+			name, slowest, mean, slowest/mean)
+	}
+}
+
+// TestBalanceTablePasses checks the reassigned table against the record: the
+// slowest shard's full-tier time stays within balanceRatio times the mean, and
+// every shard stays inside the CI budget. The ratio is on the full tier because
+// the CI shards run every test; make check runs the gate tier and the record
+// reports it too.
+func TestBalanceTablePasses(t *testing.T) {
+	rec := mustParseDurations(t, durationsText)
+	times, err := balance(resolveTableShards(t, tableText), rec, recordedTests(rec), recordedFullTier(t, rec), balanceParallel)
+	if err != nil {
+		t.Fatalf("balance: %v", err)
+	}
+	name, slowest, mean := summarize(times, false)
+	t.Logf("the table's slowest full-tier shard %s is %.1fs against a mean of %.1fs (ratio %.2f)", name, slowest, mean, slowest/mean)
+	if slowest > balanceRatio*mean {
+		var b strings.Builder
+		for _, s := range times {
+			fmt.Fprintf(&b, "\n  %s gate %.1fs full %.1fs", s.name, s.gate, s.full)
+		}
+		t.Errorf("slowest shard %s takes %.1fs, over %.2f times the mean %.1fs:%s", name, slowest, balanceRatio, mean, b.String())
+	}
+	if slowest > balanceBudget {
+		t.Errorf("shard %s takes %.1fs with the full tier, over the %.0fs budget", name, slowest, balanceBudget)
+	}
+}
