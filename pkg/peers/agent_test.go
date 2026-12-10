@@ -833,6 +833,174 @@ func TestJoinLeaveUpdateMemory(t *testing.T) {
 	}
 }
 
+// TestJoinLeaveMapBrokerErrors checks that a Broker refusal carrying an
+// ErrorDetail comes back from Join, JoinIf and Leave as *Error.
+func TestJoinLeaveMapBrokerErrors(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	refusal := peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+		Code:                         localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE,
+		Message:                      "not visible",
+		OriginatingBrokerFingerprint: []byte{0xab, 0xcd},
+	})
+	s := peerstest.Start(t, path, peerstest.Handlers{
+		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return nil, refusal
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return nil, refusal
+		},
+	})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
+	t.Cleanup(r.Close)
+	if err := nextAgent(t, s).Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+
+	calls := []struct {
+		name string
+		call func() error
+	}{
+		{"Join", func() error {
+			_, err := r.Join(context.Background(), Topic{Name: "t1"})
+			return err
+		}},
+		{"JoinIf", func() error {
+			_, err := r.JoinIf(context.Background(), Topic{Name: "t1"}, func() bool { return true })
+			return err
+		}},
+		{"Leave", func() error {
+			_, err := r.Leave(context.Background(), "t1")
+			return err
+		}},
+	}
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			var e *Error
+			if !errors.As(err, &e) {
+				t.Fatalf("%s error = %v, want *Error", tc.name, err)
+			}
+			if e.Code != CodeNotVisible || e.Message != "not visible" || e.Broker != "abcd" {
+				t.Fatalf("%s error = %+v, want not_visible from Broker abcd", tc.name, e)
+			}
+			if !errors.Is(err, ErrNotVisible) {
+				t.Fatalf("%s error does not match ErrNotVisible", tc.name)
+			}
+			if st, ok := status.FromError(err); !ok || st.Code() != codes.FailedPrecondition {
+				t.Fatalf("%s gRPC status = %v, want FailedPrecondition", tc.name, err)
+			}
+		})
+	}
+}
+
+// TestTopicCallsRefuseEmptyName checks that Join, JoinIf and Leave refuse an
+// empty topic name locally, before anything reaches the Broker (REQ-sdk-008).
+func TestTopicCallsRefuseEmptyName(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{
+		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{}, nil
+		},
+	})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
+	t.Cleanup(r.Close)
+	if err := nextAgent(t, s).Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+
+	const wantText = "this agent has no default topic; pass a topic name"
+	calls := []struct {
+		name string
+		call func() error
+	}{
+		{"Join", func() error {
+			_, err := r.Join(context.Background(), Topic{})
+			return err
+		}},
+		{"JoinIf", func() error {
+			_, err := r.JoinIf(context.Background(), Topic{}, func() bool { return true })
+			return err
+		}},
+		{"Leave", func() error {
+			_, err := r.Leave(context.Background(), "")
+			return err
+		}},
+	}
+	for _, tc := range calls {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.call()
+			var e *Error
+			if !errors.As(err, &e) {
+				t.Fatalf("%s error = %v, want *Error", tc.name, err)
+			}
+			if e.Code != CodeInvalidArgument || e.Message != wantText {
+				t.Fatalf("%s error = %+v, want invalid_argument %q", tc.name, e, wantText)
+			}
+			if !errors.Is(err, ErrInvalidArgument) {
+				t.Fatalf("%s error does not match ErrInvalidArgument", tc.name)
+			}
+		})
+	}
+	for _, call := range s.Calls() {
+		if call.Method == "JoinTopic" || call.Method == "LeaveTopic" {
+			t.Fatalf("an empty topic name reached the Broker: %s", call.Method)
+		}
+	}
+}
+
+// TestLeaveJoinedMapsErrors checks that LeaveJoined refuses before the
+// registration completes and maps a Broker refusal to *Error.
+func TestLeaveJoinedMapsErrors(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	refusal := peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+		Code:    localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
+		Message: "too many topics",
+	})
+	s := peerstest.Start(t, path, peerstest.Handlers{
+		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
+		},
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return nil, refusal
+		},
+	})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7", Topics: []Topic{{Name: "t1"}}}, h)
+	t.Cleanup(r.Close)
+	conn := nextAgent(t, s)
+
+	_, err := r.LeaveJoined(context.Background(), []string{"t1"})
+	if !errors.Is(err, ErrNotRegistered) {
+		t.Fatalf("LeaveJoined before registration = %v, want ErrNotRegistered", err)
+	}
+	var e *Error
+	if !errors.As(err, &e) || e.Code != CodeNotRegistered {
+		t.Fatalf("LeaveJoined before registration = %v, want *Error of not_registered", err)
+	}
+
+	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+	_, err = r.LeaveJoined(context.Background(), []string{"t1"})
+	if !errors.Is(err, ErrQuotaExceeded) {
+		t.Fatalf("LeaveJoined against a refusing Broker = %v, want ErrQuotaExceeded", err)
+	}
+	if !errors.As(err, &e) || e.Code != CodeQuotaExceeded || e.Message != "too many topics" {
+		t.Fatalf("LeaveJoined error = %v, want *Error of quota_exceeded", err)
+	}
+}
+
 // TestDeliveriesReportedOnArrivedStream checks that a delivery is dispatched
 // and reported on the stream it arrived on.
 func TestDeliveriesReportedOnArrivedStream(t *testing.T) {

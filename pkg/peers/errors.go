@@ -259,5 +259,29 @@ func relayReasonValue(name string) localpb.RelayFailureReason {
 	return localpb.RelayFailureReason_RELAY_FAILURE_REASON_UNSPECIFIED
 }
 
+// mapBrokerError converts an error carrying an ErrorDetail into an *Error and
+// returns every other error unchanged.
+func mapBrokerError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if e, _ := errorFromStream(err); e != nil {
+		return e
+	}
+	return err
+}
+
+// notRegisteredSDKError is the local refusal every typed operation returns
+// while the agent is not registered.
+func notRegisteredSDKError() error {
+	return newLocalError(CodeNotRegistered, notRegisteredMessage)
+}
+
+// noTopicNameError is the local refusal a topic call with an empty name
+// returns, before anything reaches the Broker.
+func noTopicNameError() error {
+	return newLocalError(CodeInvalidArgument, "this agent has no default topic; pass a topic name")
+}
+
 // errClientClosed reports a registration attempted through a closed Client.
 var errClientClosed = errors.New("the client is closed")

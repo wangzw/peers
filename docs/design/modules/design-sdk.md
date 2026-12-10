@@ -75,6 +75,7 @@ func (a *Agent) SendTopic(ctx context.Context, topic, text string) ([]SendResult
 func (a *Agent) Join(ctx context.Context, t Topic) (joined []string, err error)
 func (a *Agent) JoinIf(ctx context.Context, t Topic, cond func() bool) (bool, error)
 func (a *Agent) Leave(ctx context.Context, topic string) (joined []string, err error)
+func (a *Agent) LeaveJoined(ctx context.Context, names []string) (joined []string, err error)
 func (a *Agent) ListAgents(ctx context.Context, f AgentFilter) (AgentList, error)
 func (a *Agent) ListTopics(ctx context.Context) (TopicList, error)
 func (a *Agent) Rename(name string) error // *envelope.NameError before sending
@@ -114,9 +115,9 @@ type Record struct {
 }
 ```
 
-`SendTopic` calls `ListAgents` with the topic as its filter and then `Send` to each recipient's unique address, one after another; it returns an error only when the listing fails.
+`SendTopic` calls `ListAgents` with the topic as its filter and then `Send` to each recipient's unique address, one after another; it returns an error only when the topic name is empty, which it refuses locally with `invalid_argument` before any call, or when the listing fails, and in either case it sends nothing. A non-empty topic name is not checked locally: a topic the sender has not joined gives an empty result and no error.
 
-Every call takes a context and the SDK adds no timeout of its own; the package documentation recommends at least 30 seconds for `Send`, because the Broker's `send.request_timeout` is 20 seconds by default. `Client.Register` returns an error only for a local check: a name `envelope.CheckName` refuses, a `StableID` outside 1 to 512 bytes of UTF-8 without control or format characters, or a `LoadTopics` failure. `Rename` with a name the envelope rule refuses returns the `*envelope.NameError` without sending anything. `ClientOptions.Connector`, when set, is used as is and `Program` and `Dial` are ignored; when it is nil, the SDK builds a connector from `Program` and `Dial`.
+Every call takes a context and the SDK adds no timeout of its own; the package documentation recommends at least 30 seconds for `Send`, because the Broker's `send.request_timeout` is 20 seconds by default. A call whose context has already ended before its request is written returns the context's error, and `Send` sends nothing then; delivery unknown covers only a send that ended after the request was written. `Client.Register` returns an error only for a local check: a name `envelope.CheckName` refuses, a `StableID` outside 1 to 512 bytes of UTF-8 without control or format characters, or a `LoadTopics` failure. `Rename` with a name the envelope rule refuses returns the `*envelope.NameError` without sending anything. `ClientOptions.Connector`, when set, is used as is and `Program` and `Dial` are ignored; when it is nil, the SDK builds a connector from `Program` and `Dial`.
 
 The store rules:
 
@@ -152,6 +153,7 @@ classDiagram
         +Join(ctx, topic) []string
         +JoinIf(ctx, topic, cond) bool
         +Leave(ctx, topic) []string
+        +LeaveJoined(ctx, names) []string
         +ListAgents(ctx, filter) AgentList
         +ListTopics(ctx) TopicList
         +Rename(name) error
@@ -271,7 +273,7 @@ A Broker error becomes a `*Error` with its code, its message, the fingerprint of
 | `relay_failed` | `ErrRelayFailed` |
 | `internal` | `ErrInternal` |
 
-A send that ends without the Broker's answer, whether because the connection was lost or the call's context ended after the request was written, returns `ErrDeliveryUnknown`, because the message may already have been delivered. `Send`, `SendTopic`, `Join`, `JoinIf`, `Leave`, `ListAgents` and `ListTopics` return `ErrNotRegistered` without calling the Broker while the agent is not `Registered`; nothing is queued.
+A send that ends without the Broker's answer, whether because the connection was lost or the call's context ended after the request was written, returns `ErrDeliveryUnknown`, because the message may already have been delivered; a context that has already ended before the request is written returns the context's error and sends nothing. `Send`, `SendTopic`, `Join`, `JoinIf`, `Leave`, `LeaveJoined`, `ListAgents` and `ListTopics` return `ErrNotRegistered` without calling the Broker while the agent is not `Registered`; nothing is queued.
 
 A local interface version mismatch leaves the agent `Connecting` with `State.Err` matching `ErrVersionMismatch`, and `WaitRegistered` returns it; the SDK does not exit the program. A Broker that answers `RegisterAgent` as unimplemented is reported the same way, as an earlier release.
 
@@ -305,7 +307,7 @@ A program supplies its own `Handler` and, when it wants persistence, its own `St
 | Public API: `Client`, `Agent`, `Handler`, `State`, `Status`, `Topic` | Implemented | `pkg/peers/client.go`, `agent.go`, `state.go`, `status.go`, `topics.go` |
 | Errors: `Code`, `Error`, the sentinels | Implemented | `pkg/peers/errors.go` |
 | Local checks before registration | Implemented | `pkg/peers/client.go` `Register`, `checkStableID` |
-| Empty topic name refused locally in `Join`, `JoinIf` and `Leave` (`REQ-sdk-008`) | Not implemented | — |
+| Empty topic name refused locally in `Join`, `JoinIf` and `Leave` (`REQ-sdk-008`) | Implemented | `pkg/peers/agent.go` `Join`, `JoinIf`, `Leave`; `pkg/peers/errors.go` `noTopicNameError` |
 | Typed operations and results: `Send`, `SendTopic`, `ListAgents`, `ListTopics` | Not implemented | — |
 | Sending to a Topic | Not implemented | — |
 | Store and records | Not implemented | — |

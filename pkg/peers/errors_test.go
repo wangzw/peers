@@ -7,6 +7,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
@@ -64,6 +65,9 @@ func TestEveryCodeMatchesOnlyItsSentinel(t *testing.T) {
 			if tc.code == localpb.ErrorCode_ERROR_CODE_RELAY_FAILED && e.RelayReason != "unreachable" {
 				t.Fatalf("relay reason = %q, want unreachable", e.RelayReason)
 			}
+			if tc.code != localpb.ErrorCode_ERROR_CODE_RELAY_FAILED && e.RelayReason != "" {
+				t.Fatalf("relay reason = %q, want empty for %v", e.RelayReason, tc.code)
+			}
 			for _, other := range all {
 				if other.code == tc.code {
 					continue
@@ -89,6 +93,18 @@ func TestUnspecifiedAndUnknownCodeMatchNoSentinel(t *testing.T) {
 				t.Fatalf("code %v matches %v", code, tc.sentinel)
 			}
 		}
+	}
+}
+
+// TestUnknownCodeKeepsItsNumber checks that a code the SDK does not know keeps
+// the number the Broker sent.
+func TestUnknownCodeKeepsItsNumber(t *testing.T) {
+	e := newErrorFromDetail(&localpb.ErrorDetail{Code: localpb.ErrorCode(99), Message: "m"}, nil)
+	if e.Code != Code(99) {
+		t.Fatalf("converted code = %d, want 99", int(e.Code))
+	}
+	if got := e.Code.String(); got != "99" {
+		t.Fatalf("the unknown code renders as %q, want %q", got, "99")
 	}
 }
 
@@ -127,6 +143,13 @@ func TestErrorGRPCStatus(t *testing.T) {
 	e := newErrorFromDetail(detail, st)
 	if got := e.GRPCStatus(); got != st {
 		t.Fatalf("GRPCStatus = %v, want the converted status", got)
+	}
+	fromError, ok := status.FromError(e)
+	if !ok {
+		t.Fatal("status.FromError on a mapped error reported no status")
+	}
+	if !proto.Equal(fromError.Proto(), st.Proto()) {
+		t.Fatalf("status.FromError = %v, want %v", fromError.Proto(), st.Proto())
 	}
 
 	built := &Error{Code: CodeQuotaExceeded, Message: "too many"}
