@@ -34,9 +34,10 @@ func Image(tb testing.TB) string {
 	// instead of caching an empty tag for the process.
 	peersBinary := BuildBinary(tb, "linux", runtime.GOARCH, "peers_testenv")
 	e2eNode := BuildPackage(tb, "./test/e2e/cmd/e2e-node", "linux", runtime.GOARCH)
+	fakeOpencode := BuildPackage(tb, "./test/e2e/fakeopencode", "linux", runtime.GOARCH, "e2e")
 
 	imageOnce.Do(func() {
-		imageTag, imageErr = buildImage(peersBinary, e2eNode)
+		imageTag, imageErr = buildImage(peersBinary, e2eNode, fakeOpencode)
 	})
 	if imageErr != nil {
 		tb.Fatalf("harness: %v", imageErr)
@@ -44,7 +45,7 @@ func Image(tb testing.TB) string {
 	return imageTag
 }
 
-func buildImage(peersBinary, e2eNode string) (string, error) {
+func buildImage(peersBinary, e2eNode, fakeOpencode string) (string, error) {
 	if err := checkDocker(); err != nil {
 		return "", fmt.Errorf("docker is required for container scenarios: %w", err)
 	}
@@ -72,6 +73,7 @@ func buildImage(peersBinary, e2eNode string) (string, error) {
 	for _, file := range []struct{ source, name string }{
 		{peersBinary, "peers"},
 		{e2eNode, "e2e-node"},
+		{fakeOpencode, "fakeopencode"},
 	} {
 		data, err := os.ReadFile(file.source)
 		if err != nil {
@@ -277,7 +279,8 @@ func ReleaseImage(tb testing.TB, tag string) string {
 	}
 	peersBinary := releaseBinaryLocked(tb, tag, "linux")
 	e2eNode := BuildPackage(tb, "./test/e2e/cmd/e2e-node", "linux", runtime.GOARCH)
-	image, err := buildImage(peersBinary, e2eNode)
+	fakeOpencode := BuildPackage(tb, "./test/e2e/fakeopencode", "linux", runtime.GOARCH, "e2e")
+	image, err := buildImage(peersBinary, e2eNode, fakeOpencode)
 	if err != nil {
 		releaseImageErrTag[tag] = err
 		tb.Fatalf("harness: %v", err)

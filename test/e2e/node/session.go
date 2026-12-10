@@ -24,6 +24,10 @@ import (
 // Claude Code gives a server.
 const mcpHandshakeBound = 30 * time.Second
 
+// opencodeSessionMetaKey is the _meta member an opencode tool call carries; it
+// repeats the product's constant, which the harness may not import.
+const opencodeSessionMetaKey = "ai.opencode/sessionID"
+
 const (
 	mcpInterruptWait = 100 * time.Millisecond
 	mcpTerminateWait = 400 * time.Millisecond
@@ -44,8 +48,18 @@ type MCPCommand struct {
 	Args []string
 }
 
+// OpencodeSpec turns a session into an opencode one: its MCP server process
+// runs under fakeopencode serve, and every tool call names one of the session
+// ids in _meta.
+type OpencodeSpec struct {
+	// SessionIDs are the opencode session ids the session works as. The first
+	// is the default for a call that names none.
+	SessionIDs []string `json:"session_ids,omitempty"`
+}
+
 // SessionSpec describes one simulated Claude Code session: a fakesession
 // record and socket plus, when StartMCP is set, a real MCP server process.
+// With Opencode set it is an opencode session instead.
 type SessionSpec struct {
 	// Name and Status are written to the session record.
 	Name, Status string
@@ -99,6 +113,11 @@ type SessionSpec struct {
 	// puts Codex.ThreadID into each tools/call's _meta, and Codex.Env adds to the
 	// MCP server process's environment. Nil is a Claude Code session.
 	Codex *CodexSpec
+
+	// Opencode, when set, makes this an opencode session: the MCP server
+	// process runs under fakeopencode serve, which is its parent and owns the
+	// service record, and each tool call carries its session id in _meta.
+	Opencode *OpencodeSpec
 }
 
 // CodexSpec configures a simulated Codex CLI session. The harness sets Env to
@@ -264,13 +283,27 @@ func (s *Session) Tools(ctx context.Context) ([]ToolInfo, error) {
 	return tools, nil
 }
 
-// Call invokes a tool on the current MCP server process.
+// Call invokes a tool on the current MCP server process, under the session's
+// first opencode session id when it is an opencode session.
 func (s *Session) Call(ctx context.Context, tool string, args map[string]any) (ToolResult, error) {
+	if s.spec.Opencode != nil && len(s.spec.Opencode.SessionIDs) > 0 {
+		return s.CallAs(ctx, s.spec.Opencode.SessionIDs[0], tool, args)
+	}
+	return s.CallAs(ctx, "", tool, args)
+}
+
+// CallAs invokes a tool on the current MCP server process under one opencode
+// session id. An empty id sends no session member.
+func (s *Session) CallAs(ctx context.Context, sessionID, tool string, args map[string]any) (ToolResult, error) {
 	proc, err := s.currentProc()
 	if err != nil {
 		return ToolResult{}, err
 	}
-	return proc.Call(ctx, tool, args)
+	var meta map[string]any
+	if sessionID != "" {
+		meta = map[string]any{opencodeSessionMetaKey: sessionID}
+	}
+	return proc.CallMeta(ctx, tool, args, meta)
 }
 
 // StopMCP sends sig to the current MCP server process, escalating to SIGTERM
@@ -433,7 +466,15 @@ func (s *Session) startMCP(ctx context.Context) (*MCPProc, error) {
 		}
 	}
 
-	cmd := exec.Command(s.mcp.Path, s.MCPArgs()...)
+	path, args := s.mcp.Path, s.MCPArgs()
+	if s.spec.Opencode != nil {
+		// The MCP server runs under the fake background service from PATH, which
+		// is its parent and owns the service record and passes the transport
+		// through.
+		args = append([]string{"serve", "--", path}, args...)
+		path = "fakeopencode"
+	}
+	cmd := exec.Command(path, args...)
 	cmd.Dir = s.workdir
 	cmd.Env = s.env.Build(more)
 	cmd.Stderr = logFile
@@ -516,12 +557,20 @@ func newMCPProc(cmd *exec.Cmd, client *mcp.ClientSession, logFile *os.File) *MCP
 
 // Call invokes a tool on this MCP server process.
 func (p *MCPProc) Call(ctx context.Context, tool string, args map[string]any) (ToolResult, error) {
+	return p.CallMeta(ctx, tool, args, nil)
+}
+
+// CallMeta invokes a tool on this MCP server process, carrying meta as the
+// request's _meta when it is not nil.
+func (p *MCPProc) CallMeta(ctx context.Context, tool string, args map[string]any, meta map[string]any) (ToolResult, error) {
 	if p.client == nil {
 		return ToolResult{}, errors.New("node: MCP server process is not running")
 	}
 	start := time.Now()
 	params := &mcp.CallToolParams{Name: tool, Arguments: args}
-	if p.meta != nil {
+	if meta != nil {
+		params.Meta = mcp.Meta(meta)
+	} else if p.meta != nil {
 		params.Meta = p.meta
 	}
 	result, err := p.client.CallTool(ctx, params)

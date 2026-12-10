@@ -224,6 +224,16 @@ func (l *localNode) readConfigMaybe() ([]byte, bool) {
 	return data, true
 }
 
+func (l *localNode) writeFile(t testing.TB, path string, data []byte, mode uint32) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("harness: node %s: creating the directory of %s: %v", l.name, path, err)
+	}
+	if err := os.WriteFile(path, data, os.FileMode(mode)); err != nil {
+		t.Fatalf("harness: node %s: writing %s: %v", l.name, path, err)
+	}
+}
+
 func (l *localNode) readFile(t testing.TB, path string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -317,10 +327,14 @@ func (l *localNode) sessionMCPArgs(spec SessionSpec) []string {
 	if spec.Codex != nil {
 		return node.CodexMCPArgs()
 	}
-	if spec.Path != "" {
-		return node.MCPArgs("")
+	agentType := "claude-code"
+	if spec.Opencode != nil {
+		agentType = "opencode"
 	}
-	return node.MCPArgs(l.release)
+	if spec.Path != "" {
+		return node.MCPArgsFor("", agentType)
+	}
+	return node.MCPArgsFor(l.release, agentType)
 }
 
 func (l *localNode) startSession(tb testing.TB, spec SessionSpec) *Session {
@@ -507,7 +521,7 @@ type localSession struct {
 // only a call whose stall already fails the test is armed (a single
 // Session.Call and a ConsistentlyPoll sample), never one that a later poll can
 // absorb.
-func (s *localSession) callErrWithin(bound time.Duration, tool string, args map[string]any, armStall bool) (Result, error) {
+func (s *localSession) callErrWithin(bound time.Duration, opencodeSession, tool string, args map[string]any, armStall bool) (Result, error) {
 	ctx := context.Background()
 	if bound > 0 {
 		var cancel context.CancelFunc
@@ -515,7 +529,13 @@ func (s *localSession) callErrWithin(bound time.Duration, tool string, args map[
 		defer cancel()
 	}
 	stopWatch := s.armStallWatch(bound, armStall)
-	result, err := s.session.Call(ctx, tool, args)
+	var result node.ToolResult
+	var err error
+	if opencodeSession == "" {
+		result, err = s.session.Call(ctx, tool, args)
+	} else {
+		result, err = s.session.CallAs(ctx, opencodeSession, tool, args)
+	}
 	stalled := stopWatch()
 	if err != nil {
 		if stalled {

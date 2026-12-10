@@ -80,6 +80,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 			Env:             req.Env,
 			ExtraMCPArgs:    req.ExtraMCPArgs,
 			StartMCP:        req.StartMCP,
+			Opencode:        req.Opencode,
 		})
 		if err != nil {
 			return nil, err
@@ -91,7 +92,7 @@ func (h *handler) handle(path string, body []byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		result, err := h.agent.Call(req.ID, req.Tool, req.Args, time.Duration(req.TimeoutMS)*time.Millisecond, req.Extra)
+		result, err := h.agent.Call(req.ID, req.Tool, req.Args, time.Duration(req.TimeoutMS)*time.Millisecond, req.Extra, req.OpencodeSession)
 		if err != nil {
 			return nil, err
 		}

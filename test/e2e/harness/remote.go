@@ -123,6 +123,7 @@ func (r *remoteNode) startSession(tb testing.TB, spec SessionSpec) *Session {
 		Env:             spec.Env,
 		ExtraMCPArgs:    spec.ExtraMCPArgs,
 		StartMCP:        spec.StartMCP,
+		Opencode:        spec.Opencode,
 	})
 	if err != nil {
 		tb.Fatalf("harness: node %s: starting session %s: %v", r.name, spec.Name, err)
@@ -150,6 +151,7 @@ func (r *remoteNode) tryStartSession(spec SessionSpec) (*Session, error) {
 		Env:             spec.Env,
 		ExtraMCPArgs:    spec.ExtraMCPArgs,
 		StartMCP:        spec.StartMCP,
+		Opencode:        spec.Opencode,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("harness: node %s: starting session %s: %w", r.name, spec.Name, err)
@@ -371,7 +373,7 @@ type remoteSession struct {
 	proxy  *remoteFake
 }
 
-func (s *remoteSession) callErrWithin(bound time.Duration, tool string, args map[string]any, _ bool) (Result, error) {
+func (s *remoteSession) callErrWithin(bound time.Duration, opencodeSession, tool string, args map[string]any, _ bool) (Result, error) {
 	ctx := context.Background()
 	var timeoutMS int64
 	if bound > 0 {
@@ -381,10 +383,11 @@ func (s *remoteSession) callErrWithin(bound time.Duration, tool string, args map
 		timeoutMS = bound.Milliseconds()
 	}
 	res, err := s.client.Call(ctx, ctl.SessionCallRequest{
-		ID:        s.id,
-		Tool:      tool,
-		Args:      args,
-		TimeoutMS: timeoutMS,
+		ID:              s.id,
+		Tool:            tool,
+		Args:            args,
+		TimeoutMS:       timeoutMS,
+		OpencodeSession: opencodeSession,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("harness: session %s: calling %s: %w", s.name, tool, err)

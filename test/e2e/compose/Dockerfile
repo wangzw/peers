@@ -31,7 +31,8 @@ RUN if ! getent group "${GID}" >/dev/null; then groupadd --gid "${GID}" peer; fi
 
 COPY peers /usr/local/bin/peers
 COPY e2e-node /usr/local/bin/e2e-node
-RUN chmod 0755 /usr/local/bin/peers /usr/local/bin/e2e-node
+COPY fakeopencode /usr/local/bin/fakeopencode
+RUN chmod 0755 /usr/local/bin/peers /usr/local/bin/e2e-node /usr/local/bin/fakeopencode
 
 WORKDIR /home/peer
 USER peer

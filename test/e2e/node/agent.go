@@ -80,6 +80,8 @@ type AgentSessionSpec struct {
 	ExtraMCPArgs []string
 	// StartMCP starts a real MCP server process with the session.
 	StartMCP bool
+	// Opencode, when set, makes this an opencode session.
+	Opencode *OpencodeSpec
 }
 
 // AgentSessionInfo is what the node agent reports after starting a session.
@@ -360,11 +362,11 @@ func (a *Agent) SetRelease(release string) {
 
 // mcpArgs returns the arguments that start the mcp subcommand on this agent's
 // release.
-func (a *Agent) mcpArgs() []string {
+func (a *Agent) mcpArgs(agentType string) []string {
 	a.mu.Lock()
 	release := a.release
 	a.mu.Unlock()
-	return MCPArgs(release)
+	return MCPArgsFor(release, agentType)
 }
 
 // Done is closed when Shutdown is called.
@@ -497,12 +499,16 @@ func (a *Agent) startSession(spec AgentSessionSpec) AgentSessionInfo {
 	if err != nil {
 		a.tb.Fatalf("%v", err)
 	}
-	args := a.mcpArgs()
+	agentType := "claude-code"
+	if spec.Opencode != nil {
+		agentType = "opencode"
+	}
+	args := a.mcpArgs(agentType)
 	binary := a.binary
 	if spec.Path != "" {
 		// The override runs the working tree's binary, which accepts --agent-type.
 		binary = spec.Path
-		args = MCPArgs("")
+		args = MCPArgsFor("", agentType)
 	}
 	session, err := StartSession(context.Background(), a.tb, a.env, MCPCommand{Path: binary, Args: args}, SessionSpec{
 		Name:            spec.Name,
@@ -518,6 +524,7 @@ func (a *Agent) startSession(spec AgentSessionSpec) AgentSessionInfo {
 		Env:             spec.Env,
 		ExtraMCPArgs:    spec.ExtraMCPArgs,
 		StartMCP:        spec.StartMCP,
+		Opencode:        spec.Opencode,
 	})
 	if err != nil {
 		a.tb.Fatalf("%v", err)
@@ -541,17 +548,19 @@ func (a *Agent) startSession(spec AgentSessionSpec) AgentSessionInfo {
 }
 
 // Call invokes a tool on a session's main MCP server process, or on one of the
-// extra processes when extra is greater than zero.
-func (a *Agent) Call(sessionID, tool string, args map[string]any, timeout time.Duration, extra int) (AgentCallResult, error) {
+// extra processes when extra is greater than zero. opencodeSession names the
+// opencode session id a main-process call carries; empty takes the session's
+// default.
+func (a *Agent) Call(sessionID, tool string, args map[string]any, timeout time.Duration, extra int, opencodeSession string) (AgentCallResult, error) {
 	var result AgentCallResult
-	err := Guard(func() { result = a.call(sessionID, tool, args, timeout, extra) })
+	err := Guard(func() { result = a.call(sessionID, tool, args, timeout, extra, opencodeSession) })
 	if err != nil {
 		return AgentCallResult{}, err
 	}
 	return result, nil
 }
 
-func (a *Agent) call(sessionID, tool string, args map[string]any, timeout time.Duration, extra int) AgentCallResult {
+func (a *Agent) call(sessionID, tool string, args map[string]any, timeout time.Duration, extra int, opencodeSession string) AgentCallResult {
 	s := a.session(sessionID)
 	if timeout <= 0 {
 		timeout = agentCallTimeout
@@ -564,7 +573,11 @@ func (a *Agent) call(sessionID, tool string, args map[string]any, timeout time.D
 		err    error
 	)
 	if extra == 0 {
-		result, err = s.session.Call(ctx, tool, args)
+		if opencodeSession == "" {
+			result, err = s.session.Call(ctx, tool, args)
+		} else {
+			result, err = s.session.CallAs(ctx, opencodeSession, tool, args)
+		}
 	} else {
 		proc := s.extra(extra)
 		result, err = proc.Call(ctx, tool, args)

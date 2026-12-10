@@ -18,13 +18,20 @@ const (
 // the working tree's image leaves it unset.
 const ReleaseEnv = "PEERS_E2E_RELEASE"
 
-// MCPArgs returns the arguments that start the mcp subcommand on release. An
-// empty release means the working tree under test, which accepts --agent-type.
+// MCPArgs returns the arguments that start the mcp subcommand on release for a
+// Claude Code session. An empty release means the working tree under test, which
+// accepts --agent-type.
 func MCPArgs(release string) []string {
+	return MCPArgsFor(release, "claude-code")
+}
+
+// MCPArgsFor returns the arguments that start the mcp subcommand on release for
+// an agent type. A release before --agent-type starts the subcommand without it.
+func MCPArgsFor(release, agentType string) []string {
 	if beforeAgentType(release) {
 		return []string{"mcp"}
 	}
-	return []string{"mcp", "--agent-type", "claude-code"}
+	return []string{"mcp", "--agent-type", agentType}
 }
 
 // CodexMCPArgs returns the arguments that start the mcp subcommand for a Codex

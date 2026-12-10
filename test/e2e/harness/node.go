@@ -143,6 +143,9 @@ type LocalOptions struct {
 // backend accepts the same type.
 type SessionSpec = node.SessionSpec
 
+// OpencodeSpec describes how a session works as an opencode session.
+type OpencodeSpec = node.OpencodeSpec
+
 // BaseEnv is the complete environment of every child process a node starts.
 type BaseEnv = node.BaseEnv
 
@@ -390,6 +393,7 @@ type backend interface {
 	writeRelays(t testing.TB, yaml string)
 	readRelays(t testing.TB) []byte
 	readFile(t testing.TB, path string) []byte
+	writeFile(t testing.TB, path string, data []byte, mode uint32)
 	workspace(t testing.TB, kind, origin, projectYAML string) string
 }
 
@@ -552,6 +556,12 @@ func (n *Node) ReadFile(t testing.TB, path string) []byte {
 	return n.impl.readFile(t, path)
 }
 
+// WriteFile writes data at path as the node's account with mode.
+func (n *Node) WriteFile(t testing.TB, path string, data []byte, mode uint32) {
+	t.Helper()
+	n.impl.writeFile(t, path, data, mode)
+}
+
 // Workspace creates a workspace on the node and returns its path. kind is
 // "plain", "git" or "project"; origin is the git remote that git and project
 // workspaces use; projectYAML is the project configuration file content a
@@ -565,7 +575,7 @@ func (n *Node) Workspace(t testing.TB, kind, origin, projectYAML string) string 
 // failed call, so a reported error carries that prefix once. armStall arms the
 // stall watchdog, which only a call whose stall already fails the test sets.
 type sessionBackend interface {
-	callErrWithin(bound time.Duration, tool string, args map[string]any, armStall bool) (Result, error)
+	callErrWithin(bound time.Duration, opencodeSession, tool string, args map[string]any, armStall bool) (Result, error)
 	mcpLogTail(lines int) (string, bool)
 	mcpStack(t testing.TB) string
 	logBrokerStack(t testing.TB) string
@@ -597,7 +607,21 @@ type Session struct {
 // the MCP server's standard error tail and both diagnostic stacks.
 func (s *Session) Call(t testing.TB, tool string, args map[string]any) Result {
 	t.Helper()
-	result, err := s.impl.callErrWithin(sessionCallBound, tool, args, true)
+	result, err := s.impl.callErrWithin(sessionCallBound, "", tool, args, true)
+	if err != nil {
+		s.logMCPTailOnce(t)
+		s.LogStacks(t)
+		t.Fatalf("%v", err)
+		return Result{}
+	}
+	return result
+}
+
+// CallAs invokes a tool under one opencode session id, for a session whose MCP
+// server process serves several. An empty id sends no session member.
+func (s *Session) CallAs(t testing.TB, opencodeSession, tool string, args map[string]any) Result {
+	t.Helper()
+	result, err := s.impl.callErrWithin(sessionCallBound, opencodeSession, tool, args, true)
 	if err != nil {
 		s.logMCPTailOnce(t)
 		s.LogStacks(t)
@@ -611,7 +635,7 @@ func (s *Session) Call(t testing.TB, tool string, args map[string]any) Result {
 // failing the test. A tool that reports an error inside its result still
 // returns a nil error, as Call does. Use it from another goroutine.
 func (s *Session) CallErr(tool string, args map[string]any) (Result, error) {
-	return s.impl.callErrWithin(sessionCallBound, tool, args, false)
+	return s.impl.callErrWithin(sessionCallBound, "", tool, args, false)
 }
 
 // CallErrWithin is CallErr bounded by bound instead of sessionCallBound. A
@@ -619,7 +643,7 @@ func (s *Session) CallErr(tool string, args map[string]any) (Result, error) {
 // inside a wait uses PollCall instead, which marks a call that reaches its bound
 // as a stall.
 func (s *Session) CallErrWithin(bound time.Duration, tool string, args map[string]any) (Result, error) {
-	return s.impl.callErrWithin(bound, tool, args, false)
+	return s.impl.callErrWithin(bound, "", tool, args, false)
 }
 
 // PollCall invokes a tool from inside a wait, bounded by the tool's own
@@ -646,7 +670,7 @@ func (s *Session) PollCallWithin(t testing.TB, deadline time.Time, pollBound tim
 		return Result{}, fmt.Errorf("harness: session %s: calling %s: no time left in the wait", s.name, tool)
 	}
 	start := time.Now()
-	result, err := s.impl.callErrWithin(pollBound, tool, args, inStallWatchSample(t))
+	result, err := s.impl.callErrWithin(pollBound, "", tool, args, inStallWatchSample(t))
 	if err == nil {
 		return result, nil
 	}

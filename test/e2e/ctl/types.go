@@ -54,6 +54,8 @@ type SessionStartRequest struct {
 	ExtraMCPArgs []string `json:"extra_mcp_args,omitempty"`
 	// StartMCP starts an MCP server process with the session.
 	StartMCP bool `json:"start_mcp,omitempty"`
+	// Opencode, when set, makes the session an opencode one.
+	Opencode *node.OpencodeSpec `json:"opencode,omitempty"`
 }
 
 // SessionInfo describes a started session.
@@ -90,6 +92,9 @@ type SessionCallRequest struct {
 	TimeoutMS int64 `json:"timeout_ms,omitempty"`
 	// Extra selects an additional MCP server process; zero is the session's main one.
 	Extra int `json:"extra,omitempty"`
+	// OpencodeSession names the opencode session id the call carries; empty
+	// takes the session's default.
+	OpencodeSession string `json:"opencode_session,omitempty"`
 }
 
 // SessionCallResult is one tool call.
