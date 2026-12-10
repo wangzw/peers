@@ -788,11 +788,6 @@ func TestOpencodeNotRegisteredTexts(t *testing.T) {
 			got:  textOpencodeNotReachable,
 			want: "this opencode session is served by a private server (started with --standalone, by opencode serve without --service, or through --server), which other agents cannot reach; start opencode without these options to receive messages",
 		},
-		{
-			name: "subagent",
-			got:  textOpencodeSubagent,
-			want: "this opencode session is a subagent; peers tools work only in the main session, so this session is not registered",
-		},
 	}
 	for _, tt := range tests {
 		if tt.got != tt.want {

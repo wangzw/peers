@@ -374,9 +374,9 @@ func newOpencodeTestLookup(t *testing.T, recordURL string, parent int) *opencode
 	return lookup
 }
 
-// TestOpencodeSessionLookup checks the three answers of the session lookup, its
-// Basic authentication, its per-id cache of definite answers and that no
-// request URL or error carries the password.
+// TestOpencodeSessionLookup checks the answers of the session lookup, its Basic
+// authentication, its per-id cache of definite answers and that no request URL
+// or error carries the password.
 func TestOpencodeSessionLookup(t *testing.T) {
 	const parent = 4242
 
@@ -406,21 +406,17 @@ func TestOpencodeSessionLookup(t *testing.T) {
 
 	lookup := newOpencodeTestLookup(t, srv.URL, parent)
 
-	if err := lookup.sessionCheck("ses_main")(); err != nil {
-		t.Fatalf("sessionCheck of the main session = %v, want the session to register", err)
+	if parentID, err := lookup.parent("ses_main"); err != nil || parentID != "" {
+		t.Fatalf("parent of the main session = (%q, %v), want (\"\", nil)", parentID, err)
 	}
 
-	err := lookup.lookup("ses_child")
-	if !errors.Is(err, errOpencodeSubagent) {
-		t.Fatalf("lookup of the subagent = %v, want errOpencodeSubagent", err)
-	}
-	if got := opencodeLookupText(err); got != textOpencodeSubagent {
-		t.Errorf("subagent text = %q, want %q", got, textOpencodeSubagent)
+	if parentID, err := lookup.parent("ses_child"); err != nil || parentID != "ses_main" {
+		t.Fatalf("parent of the child = (%q, %v), want (ses_main, nil)", parentID, err)
 	}
 
-	err = lookup.lookup("ses_missing")
-	if err == nil || errors.Is(err, errOpencodeSubagent) {
-		t.Fatalf("lookup of a missing session = %v, want a not-reachable error", err)
+	_, err := lookup.parent("ses_missing")
+	if err == nil {
+		t.Fatal("parent of a missing session = nil, want a not-reachable error")
 	}
 	if got := opencodeLookupText(err); got != textOpencodeNotReachable {
 		t.Errorf("missing-session text = %q, want the not-reachable text", got)
@@ -441,13 +437,13 @@ func TestOpencodeSessionLookup(t *testing.T) {
 		t.Errorf("Basic auth = (%q, %q, %v), want (%q, %q, true)", user, password, ok, opencodeAuthUsername, opencodeTestPassword)
 	}
 
-	// A second lookup of a session with a definite answer sends no request:
-	// nil and errOpencodeSubagent are kept for the life of the lookup.
+	// A second lookup of a session with a definite answer sends no request: a
+	// reported parentID, "" included, is kept for the life of the lookup.
 	mu.Lock()
 	mainBefore, childBefore := hits["ses_main"], hits["ses_child"]
 	mu.Unlock()
-	_ = lookup.lookup("ses_main")
-	_ = lookup.lookup("ses_child")
+	_, _ = lookup.parent("ses_main")
+	_, _ = lookup.parent("ses_child")
 	mu.Lock()
 	mainAfter, childAfter := hits["ses_main"], hits["ses_child"]
 	mu.Unlock()
@@ -460,7 +456,7 @@ func TestOpencodeSessionLookup(t *testing.T) {
 	mu.Lock()
 	missingBefore := hits["ses_missing"]
 	mu.Unlock()
-	_ = lookup.lookup("ses_missing")
+	_, _ = lookup.parent("ses_missing")
 	mu.Lock()
 	missingAfter := hits["ses_missing"]
 	mu.Unlock()
@@ -491,16 +487,16 @@ func TestOpencodeSessionLookupRetriesFailure(t *testing.T) {
 
 	lookup := newOpencodeTestLookup(t, srv.URL, parent)
 
-	err := lookup.sessionCheck("ses_main")()
+	_, err := lookup.parent("ses_main")
 	if !errors.Is(err, errOpencodeSessionLookup) {
-		t.Fatalf("first lookup = %v, want errOpencodeSessionLookup", err)
+		t.Fatalf("first parent = %v, want errOpencodeSessionLookup", err)
 	}
 	if got := opencodeLookupText(err); got != textOpencodeNotReachable {
 		t.Errorf("first lookup text = %q, want the not-reachable text", got)
 	}
 
-	if err := lookup.sessionCheck("ses_main")(); err != nil {
-		t.Fatalf("second lookup = %v, want the session to register", err)
+	if parentID, err := lookup.parent("ses_main"); err != nil || parentID != "" {
+		t.Fatalf("second parent = (%q, %v), want (\"\", nil)", parentID, err)
 	}
 
 	mu.Lock()
@@ -542,7 +538,7 @@ func TestOpencodeSessionLookupConcurrentIDs(t *testing.T) {
 		wg.Add(1)
 		go func(i int, id string) {
 			defer wg.Done()
-			errs[i] = lookup.sessionCheck(id)()
+			_, errs[i] = lookup.parent(id)
 		}(i, id)
 	}
 
@@ -586,7 +582,7 @@ func TestOpencodeSessionLookupSingleFlight(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			errs[i] = lookup.sessionCheck("ses_main")()
+			_, errs[i] = lookup.parent("ses_main")
 		}(i)
 	}
 	wg.Wait()
@@ -625,7 +621,7 @@ func TestOpencodeSessionLookupProbePanicReleasesWaiters(t *testing.T) {
 				t.Fatal("lookup returned without panicking, want the test's panic to reach it")
 			}
 		}()
-		_ = lookup.lookup("ses_main")
+		_, _ = lookup.parent("ses_main")
 	}()
 
 	if captured == nil {
@@ -658,9 +654,9 @@ func TestOpencodeSessionLookupFailure(t *testing.T) {
 		env := typeEnv{getenv: func(string) string { return stateDir }}
 		lookup := newOpencodeSessionLookup(env)
 		lookup.source.parentPID = func() int { return parent }
-		err := lookup.lookup("ses_main")
+		_, err := lookup.parent("ses_main")
 		if !errors.Is(err, errNoServiceRecord) {
-			t.Fatalf("lookup = %v, want errNoServiceRecord", err)
+			t.Fatalf("parent = %v, want errNoServiceRecord", err)
 		}
 		if got := opencodeLookupText(err); got != textOpencodeNotReachable {
 			t.Errorf("text = %q, want the not-reachable text", got)
@@ -672,9 +668,9 @@ func TestOpencodeSessionLookupFailure(t *testing.T) {
 		recordURL := srv.URL
 		srv.Close()
 		lookup := newOpencodeTestLookup(t, recordURL, parent)
-		err := lookup.lookup("ses_main")
+		_, err := lookup.parent("ses_main")
 		if !errors.Is(err, errOpencodeSessionLookup) {
-			t.Fatalf("lookup = %v, want errOpencodeSessionLookup", err)
+			t.Fatalf("parent = %v, want errOpencodeSessionLookup", err)
 		}
 		if got := opencodeLookupText(err); got != textOpencodeNotReachable {
 			t.Errorf("text = %q, want the not-reachable text", got)
@@ -690,8 +686,8 @@ func TestOpencodeSessionLookupFailure(t *testing.T) {
 		}))
 		defer srv.Close()
 		lookup := newOpencodeTestLookup(t, srv.URL, parent)
-		if err := lookup.lookup("ses_main"); !errors.Is(err, errOpencodeSessionLookup) {
-			t.Fatalf("lookup = %v, want errOpencodeSessionLookup", err)
+		if _, err := lookup.parent("ses_main"); !errors.Is(err, errOpencodeSessionLookup) {
+			t.Fatalf("parent = %v, want errOpencodeSessionLookup", err)
 		}
 	})
 
@@ -702,8 +698,8 @@ func TestOpencodeSessionLookupFailure(t *testing.T) {
 		defer srv.Close()
 		lookup := newOpencodeTestLookup(t, srv.URL, parent+1)
 		lookup.source.parentPID = func() int { return parent }
-		if err := lookup.lookup("ses_main"); !errors.Is(err, errServiceNotParent) {
-			t.Fatalf("lookup = %v, want errServiceNotParent", err)
+		if _, err := lookup.parent("ses_main"); !errors.Is(err, errServiceNotParent) {
+			t.Fatalf("parent = %v, want errServiceNotParent", err)
 		}
 	})
 
@@ -724,7 +720,7 @@ func TestOpencodeSessionLookupFailure(t *testing.T) {
 		lookup.timeout = 50 * time.Millisecond
 
 		result := make(chan error, 1)
-		go func() { result <- lookup.lookup("ses_main") }()
+		go func() { _, err := lookup.parent("ses_main"); result <- err }()
 		select {
 		case err := <-result:
 			if !errors.Is(err, errOpencodeSessionLookup) {
@@ -747,8 +743,8 @@ func TestOpencodeSessionLookupFailure(t *testing.T) {
 		}))
 		defer srv.Close()
 		lookup := newOpencodeTestLookup(t, srv.URL, parent)
-		if err := lookup.lookup("ses_main"); !errors.Is(err, errOpencodeSessionLookup) {
-			t.Fatalf("lookup = %v, want errOpencodeSessionLookup", err)
+		if _, err := lookup.parent("ses_main"); !errors.Is(err, errOpencodeSessionLookup) {
+			t.Fatalf("parent = %v, want errOpencodeSessionLookup", err)
 		}
 	})
 
@@ -767,8 +763,8 @@ func TestOpencodeSessionLookupFailure(t *testing.T) {
 		}))
 		defer srv.Close()
 		lookup := newOpencodeTestLookup(t, srv.URL, parent)
-		if err := lookup.lookup("ses_main"); !errors.Is(err, errOpencodeSessionLookup) {
-			t.Fatalf("lookup = %v, want errOpencodeSessionLookup", err)
+		if _, err := lookup.parent("ses_main"); !errors.Is(err, errOpencodeSessionLookup) {
+			t.Fatalf("parent = %v, want errOpencodeSessionLookup", err)
 		}
 		mu.Lock()
 		got := requests
@@ -787,8 +783,6 @@ func TestOpencodeLookupText(t *testing.T) {
 		want string
 	}{
 		{"registers", nil, ""},
-		{"subagent", errOpencodeSubagent, textOpencodeSubagent},
-		{"wrapped subagent", fmt.Errorf("lookup: %w", errOpencodeSubagent), textOpencodeSubagent},
 		{"not reachable", errOpencodeSessionLookup, textOpencodeNotReachable},
 	}
 	for _, tc := range cases {

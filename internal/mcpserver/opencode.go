@@ -33,7 +33,7 @@ var opencodeSpec = agentTypeSpec{
 	sessionScope:       sessionPerIdentity,
 	instructions:       instructionsForOpencode,
 	identityFromCall:   opencodeIdentityFromCall,
-	checkReachability:  opencodeCheckReachability,
+	actingIdentity:     opencodeActingIdentity,
 	newWriter:          opencodeNewWriter,
 	noCallIdentityText: textOpencodeNoCallIdentity,
 }
@@ -63,16 +63,16 @@ func opencodeLookupFor(env typeEnv) *opencodeSessionLookup {
 	return lookup
 }
 
-// opencodeCheckReachability is the seam's reachability check for an opencode
-// session. The session lookup loads the service record and asks the background
-// service once per session id; its failure becomes the not_registered text the
-// tool call shows, which names the reason.
-func opencodeCheckReachability(env typeEnv, id identity) error {
-	err := opencodeLookupFor(env).sessionCheck(opencodeSessionID(id.stableID))()
-	if err == nil {
-		return nil
+// opencodeActingIdentity is the seam's acting-identity hook for an opencode
+// session. The session lookup loads the service record and walks the call
+// session's parentID chain to its root; a subagent's call acts as its root
+// session, and any failure becomes the not_registered text the tool call shows.
+func opencodeActingIdentity(env typeEnv, id identity) (identity, error) {
+	acted, err := opencodeLookupFor(env).actingIdentity(env, id)
+	if err != nil {
+		return identity{}, errors.New(opencodeLookupText(err))
 	}
-	return errors.New(opencodeLookupText(err))
+	return acted, nil
 }
 
 // opencodeNewWriter returns the synthetic writer for one opencode session.
@@ -349,9 +349,6 @@ const (
 )
 
 var (
-	// errOpencodeSubagent reports a session the background service records with
-	// a parentID: a subagent, whose calls register nothing.
-	errOpencodeSubagent = errors.New("the opencode session is a subagent")
 	// errOpencodeSessionLookup reports that the record cannot be loaded or the
 	// service does not answer, so the session is treated as not reachable.
 	errOpencodeSessionLookup = errors.New("the opencode service did not answer the session lookup")
@@ -416,13 +413,6 @@ func newOpencodeLookupClient() *http.Client {
 	}
 }
 
-// sessionCheck returns the check I14's resolve takes for sessionID: it runs the
-// lookup and reports errOpencodeSubagent for a subagent or the lookup error for
-// a session that cannot be reached.
-func (l *opencodeSessionLookup) sessionCheck(sessionID string) func() error {
-	return func() error { return l.lookup(sessionID) }
-}
-
 // parent returns the parentID the service reports for sessionID, "" for none.
 // A definite answer is kept for the life of the lookup; a failure is not kept,
 // so the next call on that session id asks again. The probe runs outside the
@@ -469,20 +459,6 @@ func (l *opencodeSessionLookup) parent(sessionID string) (string, error) {
 	completed = true
 	l.mu.Unlock()
 	return parentID, err
-}
-
-// lookup returns nil for a session the service reports without a parentID,
-// errOpencodeSubagent for a session it reports with one, and another error
-// when the record cannot be loaded or the service does not answer.
-func (l *opencodeSessionLookup) lookup(sessionID string) error {
-	parentID, err := l.parent(sessionID)
-	if err != nil {
-		return err
-	}
-	if parentID != "" {
-		return errOpencodeSubagent
-	}
-	return nil
 }
 
 // probe loads the service record and asks it about one session.
@@ -575,17 +551,12 @@ func (l *opencodeSessionLookup) actingIdentity(env typeEnv, id identity) (identi
 }
 
 // opencodeLookupText returns the not_registered text for a failed session
-// lookup: the subagent text for a subagent, and the not-reachable text for any
-// other failure.
+// lookup: the not-reachable text for any failure, and "" when there is none.
 func opencodeLookupText(err error) string {
-	switch {
-	case err == nil:
+	if err == nil {
 		return ""
-	case errors.Is(err, errOpencodeSubagent):
-		return textOpencodeSubagent
-	default:
-		return textOpencodeNotReachable
 	}
+	return textOpencodeNotReachable
 }
 
 // opencodeSessionID returns the session id of an opencode stable identifier
