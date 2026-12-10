@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,13 +118,18 @@ func sandboxRoot() (string, error) {
 }
 
 // env is the child environment, built from nothing so the runner's session
-// variables cannot leak into the process under test.
+// variables cannot leak into the process under test. The one exception is
+// GIT_CEILING_DIRECTORIES: the gate exports its run directory there, and a
+// workspace under it must not be discovered as part of the checkout.
 func (s *sandbox) env() []string {
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + s.home,
 		"PEERS_TEST_RUNTIME_ROOT=" + s.root,
 		"PEERS_TEST_HOME=" + s.home,
+	}
+	if ceiling := os.Getenv("GIT_CEILING_DIRECTORIES"); ceiling != "" {
+		env = append(env, "GIT_CEILING_DIRECTORIES="+ceiling)
 	}
 	return append(env, s.extraEnv...)
 }
@@ -204,6 +210,7 @@ func (b *lockedBuffer) String() string {
 func TestSandboxEnvFromEmpty(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_MESSAGING_SOCKET", "/x")
 	t.Setenv("PEERS_TEST_SOCKET", "/y")
+	t.Setenv("GIT_CEILING_DIRECTORIES", "")
 
 	sb := newSandbox(t)
 	env := sb.env()
@@ -255,6 +262,24 @@ func TestSandboxEnvFromEmpty(t *testing.T) {
 	}
 	if dir := sb.runtimeDir(); dir != wantRuntime {
 		t.Fatalf("runtimeDir() = %q, want %q", dir, wantRuntime)
+	}
+}
+
+// TestSandboxEnvCarriesGitCeiling checks that the ceiling the gate exported
+// reaches the child, and that an unset or empty value is not forwarded.
+func TestSandboxEnvCarriesGitCeiling(t *testing.T) {
+	const ceiling = "/src/.tmp/tmp.123"
+	t.Setenv("GIT_CEILING_DIRECTORIES", ceiling)
+	sb := newSandbox(t)
+	if env := sb.env(); !slices.Contains(env, "GIT_CEILING_DIRECTORIES="+ceiling) {
+		t.Fatalf("env = %q, want it to hold %s=%s", env, "GIT_CEILING_DIRECTORIES", ceiling)
+	}
+
+	t.Setenv("GIT_CEILING_DIRECTORIES", "")
+	for _, kv := range sb.env() {
+		if strings.HasPrefix(kv, "GIT_CEILING_DIRECTORIES=") {
+			t.Fatalf("env carries %q, want no GIT_CEILING_DIRECTORIES when the gate exported none", kv)
+		}
 	}
 }
 

@@ -34,6 +34,10 @@ func TestRunRefusesTemporaryDirectoryInsideRepository(t *testing.T) {
 	if err := os.MkdirAll(deep, 0o755); err != nil {
 		t.Fatalf("MkdirAll(%s): %v", deep, err)
 	}
+	gateSibling := filepath.Join(root, ".tmp-sibling")
+	if err := os.Mkdir(gateSibling, 0o755); err != nil {
+		t.Fatalf("Mkdir(%s): %v", gateSibling, err)
+	}
 	outside := t.TempDir()
 	linkToRoot := filepath.Join(outside, "into-repository")
 	if err := os.Symlink(root, linkToRoot); err != nil {
@@ -41,24 +45,28 @@ func TestRunRefusesTemporaryDirectoryInsideRepository(t *testing.T) {
 	}
 
 	tests := []struct {
-		name   string
-		tmpdir string
-		want   string
+		name     string
+		gateRoot string
+		tmpdir   string
+		want     string
 	}{
-		{"equal to the root", root, resolvedRoot},
-		{"below the root", deep, resolved(t, deep)},
-		{"symlink outside pointing in", linkToRoot, resolvedRoot},
-		{"not yet created below the root", filepath.Join(root, "not-yet", "deeper"), filepath.Join(resolvedRoot, "not-yet", "deeper")},
+		{"equal to the root", "", root, resolvedRoot},
+		{"below the root", "", deep, resolved(t, deep)},
+		{"below the root but outside the gate root", "", filepath.Join(root, "a", ".tmp"), filepath.Join(resolvedRoot, "a", ".tmp")},
+		{"sibling of the gate root", "", gateSibling, resolved(t, gateSibling)},
+		{"symlink outside pointing in", "", linkToRoot, resolvedRoot},
+		{"not yet created below the root", "", filepath.Join(root, "not-yet", "deeper"), filepath.Join(resolvedRoot, "not-yet", "deeper")},
+		{"outside an explicitly named gate root", filepath.Join(outside, "gate-tmp"), deep, resolved(t, deep)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			code, err := run(root, tt.tmpdir, &out)
+			code, err := run(root, tt.gateRoot, tt.tmpdir, &out)
 			if err != nil {
-				t.Fatalf("run(%q, %q): %v", root, tt.tmpdir, err)
+				t.Fatalf("run(%q, %q, %q): %v", root, tt.gateRoot, tt.tmpdir, err)
 			}
 			if code != 1 {
-				t.Fatalf("run(%q, %q) = %d, want 1; output %q", root, tt.tmpdir, code, out.String())
+				t.Fatalf("run(%q, %q, %q) = %d, want 1; output %q", root, tt.gateRoot, tt.tmpdir, code, out.String())
 			}
 			if !strings.Contains(out.String(), tt.want) {
 				t.Errorf("message does not name the resolved directory %q: %q", tt.want, out.String())
@@ -68,6 +76,9 @@ func TestRunRefusesTemporaryDirectoryInsideRepository(t *testing.T) {
 			}
 			if !strings.Contains(out.String(), "outside the repository") {
 				t.Errorf("message does not say to use a directory outside the repository: %q", out.String())
+			}
+			if !strings.Contains(out.String(), "gate temporary root") {
+				t.Errorf("message does not name the gate temporary root: %q", out.String())
 			}
 		})
 	}
@@ -86,25 +97,43 @@ func TestRunAcceptsTemporaryDirectoryOutsideRepository(t *testing.T) {
 	if err := os.Mkdir(sibling, 0o755); err != nil {
 		t.Fatalf("Mkdir(%s): %v", sibling, err)
 	}
+	gateDir := filepath.Join(root, ".tmp")
+	if err := os.MkdirAll(gateDir, 0o700); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", gateDir, err)
+	}
+	gateRun, err := os.MkdirTemp(gateDir, "tmp.*")
+	if err != nil {
+		t.Fatalf("MkdirTemp in the gate temporary root: %v", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(gateRun); err != nil {
+			t.Errorf("RemoveAll(%s): %v", gateRun, err)
+		}
+	}()
 
 	tests := []struct {
-		name   string
-		tmpdir string
+		name     string
+		gateRoot string
+		tmpdir   string
 	}{
-		{"outside the repository", outside},
-		{"symlink inside pointing out", linkOut},
-		{"sibling whose name extends the root's", sibling},
-		{"unset resolves to /tmp", ""},
+		{"outside the repository", "", outside},
+		{"symlink inside pointing out", "", linkOut},
+		{"sibling whose name extends the root's", "", sibling},
+		{"unset resolves to /tmp", "", ""},
+		{"the default gate root", "", filepath.Join(root, ".tmp")},
+		{"a run directory under the default gate root", "", gateRun},
+		{"not yet created under the default gate root", "", filepath.Join(root, ".tmp", "tmp.not-yet")},
+		{"an explicitly named gate root", outside, filepath.Join(outside, "tmp.123")},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
-			code, err := run(root, tt.tmpdir, &out)
+			code, err := run(root, tt.gateRoot, tt.tmpdir, &out)
 			if err != nil {
-				t.Fatalf("run(%q, %q): %v", root, tt.tmpdir, err)
+				t.Fatalf("run(%q, %q, %q): %v", root, tt.gateRoot, tt.tmpdir, err)
 			}
 			if code != 0 {
-				t.Fatalf("run(%q, %q) = %d, want 0; output %q", root, tt.tmpdir, code, out.String())
+				t.Fatalf("run(%q, %q, %q) = %d, want 0; output %q", root, tt.gateRoot, tt.tmpdir, code, out.String())
 			}
 		})
 	}
@@ -114,12 +143,19 @@ func TestRunAcceptsTemporaryDirectoryOutsideRepository(t *testing.T) {
 // root argument and a root that cannot be resolved.
 func TestRunRejectsUsageAndResolutionErrors(t *testing.T) {
 	var out bytes.Buffer
-	if _, err := run("", t.TempDir(), &out); err == nil {
+	if _, err := run("", "", t.TempDir(), &out); err == nil {
 		t.Error("run with no root argument returned no error, want one")
 	}
 	missing := filepath.Join(t.TempDir(), "missing")
-	if _, err := run(missing, t.TempDir(), &out); err == nil {
+	if _, err := run(missing, "", t.TempDir(), &out); err == nil {
 		t.Errorf("run with the unresolvable root %q returned no error, want one", missing)
+	}
+	loop := filepath.Join(t.TempDir(), "loop")
+	if err := os.Symlink(loop, loop); err != nil {
+		t.Fatalf("Symlink(%s): %v", loop, err)
+	}
+	if _, err := run(t.TempDir(), loop, t.TempDir(), &out); err == nil {
+		t.Errorf("run with the unresolvable gate root %q returned no error, want one", loop)
 	}
 }
 
@@ -161,7 +197,8 @@ func withoutCallerMakeVars(env []string) []string {
 	for _, entry := range env {
 		name, _, _ := strings.Cut(entry, "=")
 		switch name {
-		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL",
+		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL", "GATE_TMP_RUNNING",
+			"GATE_TMP_ROOT", "GATE_TMP_SUFFIX",
 			"COVER_DIR", "COVER_TOTAL", "COVER_PACKAGE", "COVER_INPUTS", "COVER_FORMAT",
 			"E2E_TIER", "E2E_PKGS", "E2E_RUN", "JOBS":
 			continue
@@ -199,8 +236,10 @@ func syntheticRepository(t *testing.T, guardModule string) string {
 
 GUARD_MODULE := %s
 
+GATE_TMP_ROOT ?= $(CURDIR)/.tmp
+
 tmpdir-check:
-	go -C '$(GUARD_MODULE)' run ./scripts/check-tmpdir '$(CURDIR)'
+	go -C '$(GUARD_MODULE)' run ./scripts/check-tmpdir '$(CURDIR)' '$(GATE_TMP_ROOT)'
 
 test:
 	+$(MAKE) --no-print-directory tmpdir-check
@@ -269,8 +308,9 @@ func TestMakeTmpdirCheckAcceptsOutsideTmpdir(t *testing.T) {
 	makePath := makeBinary(t)
 	root := moduleRoot(t)
 	outside := t.TempDir()
+	gateRoot := t.TempDir()
 
-	out, err := makeRun(t.Context(), t, makePath, root, outside, "-n", "tmpdir-check").CombinedOutput()
+	out, err := makeRun(t.Context(), t, makePath, root, outside, "-n", "tmpdir-check", "GATE_TMP_ROOT="+gateRoot).CombinedOutput()
 	if err != nil {
 		t.Fatalf("make -n tmpdir-check: %v\n%s", err, out)
 	}
@@ -281,26 +321,84 @@ func TestMakeTmpdirCheckAcceptsOutsideTmpdir(t *testing.T) {
 		t.Errorf("make -n tmpdir-check did not name the repository root %q:\n%s", root, out)
 	}
 
-	out, err = makeRun(t.Context(), t, makePath, root, outside, "tmpdir-check").CombinedOutput()
+	out, err = makeRun(t.Context(), t, makePath, root, outside, "tmpdir-check", "GATE_TMP_ROOT="+gateRoot).CombinedOutput()
 	if err != nil {
 		t.Fatalf("make tmpdir-check with a TMPDIR outside the repository: %v\n%s", err, out)
 	}
 }
 
-// checkPlanTargets is the order make -n check plans the gates in: the guard
-// first in check and in each gate it guards.
-var checkPlanTargets = []string{
-	"tmpdir-check", "lint", "e2e-shards-check", "proto-lint", "gen-check",
-	"test", "tmpdir-check", "e2e", "tmpdir-check", "cover-check", "docs-check",
+// TestMakeTmpdirCheckAcceptsGateTmpDir checks that the guard accepts a TMPDIR
+// at or below the gate temporary root, which is where the wrapper puts it. It
+// runs in the synthetic repository, because make test-as-root mounts the real
+// checkout read-only.
+func TestMakeTmpdirCheckAcceptsGateTmpDir(t *testing.T) {
+	makePath := makeBinary(t)
+	root := syntheticRepository(t, moduleRoot(t))
+	gate := filepath.Join(root, ".tmp")
+	if err := os.MkdirAll(gate, 0o700); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", gate, err)
+	}
+	dir, err := os.MkdirTemp(gate, "tmp.*")
+	if err != nil {
+		t.Fatalf("MkdirTemp(%s): %v", gate, err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			t.Errorf("RemoveAll(%s): %v", dir, err)
+		}
+	})
+
+	out, err := makeRun(t.Context(), t, makePath, root, dir, "tmpdir-check").CombinedOutput()
+	if err != nil {
+		t.Fatalf("make tmpdir-check with a TMPDIR under the gate root: %v\n%s", err, out)
+	}
 }
 
-// planTargets returns the targets a make -n check plan starts, in order.
+// TestMakeCheckPlanExportsGateTmpRoot checks that make -n check plans the gate
+// wrapper rooted at GATE_TMP_ROOT and exporting TMPDIR from there. GATE_TMP_ROOT
+// is a temporary directory, so the wrapper's executed '+' lines in the dry run
+// write no scratch into the checkout.
+func TestMakeCheckPlanExportsGateTmpRoot(t *testing.T) {
+	makePath := makeBinary(t)
+	root := moduleRoot(t)
+	gateRoot := t.TempDir()
+	out, err := makeRun(t.Context(), t, makePath, root, t.TempDir(), "-n", "check", "GATE_TMP_ROOT="+gateRoot).CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n check: %v\n%s", err, out)
+	}
+	if want := "-root '" + gateRoot + "'"; !strings.Contains(string(out), want) {
+		t.Errorf("make -n check does not plan the gate root %s:\n%s", want, out)
+	}
+	if !strings.Contains(string(out), "-env TMPDIR") {
+		t.Errorf("make -n check does not plan exporting TMPDIR from the gate root:\n%s", out)
+	}
+	if !strings.Contains(string(out), "go run ./scripts/tempdir-run") {
+		t.Errorf("make -n check does not plan scripts/tempdir-run:\n%s", out)
+	}
+}
+
+// checkPlanTargets is the order make -n check plans the gates in: the guard
+// first in check and in each gate it guards. The gate wrapper and body are
+// filtered out, so each gate shows as its public name followed by its guard.
+var checkPlanTargets = []string{
+	"tmpdir-check", "lint", "tmpdir-check", "e2e-shards-check", "tmpdir-check",
+	"proto-lint", "tmpdir-check", "gen-check", "tmpdir-check", "test", "tmpdir-check",
+	"e2e", "tmpdir-check", "cover-check", "tmpdir-check", "docs-check", "tmpdir-check",
+}
+
+// planTargets returns the targets a make -n check plan starts, in order. The
+// gate wrapper (gate-NAME) and its body (_NAME) are implementation details of
+// the plan, so they are left out; the guard and the public gate names stay.
 func planTargets(out []byte) []string {
 	var targets []string
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) >= 3 && filepath.Base(fields[0]) == "make" && fields[1] == "--no-print-directory" {
-			targets = append(targets, fields[2])
+			target := fields[2]
+			if strings.HasPrefix(target, "gate-") || strings.HasPrefix(target, "_") {
+				continue
+			}
+			targets = append(targets, target)
 		}
 	}
 	return targets
@@ -312,7 +410,7 @@ func planTargets(out []byte) []string {
 func TestMakeCheckPlanListsTmpdirCheckFirst(t *testing.T) {
 	makePath := makeBinary(t)
 	root := moduleRoot(t)
-	out, err := makeRun(t.Context(), t, makePath, root, t.TempDir(), "-n", "check").CombinedOutput()
+	out, err := makeRun(t.Context(), t, makePath, root, t.TempDir(), "-n", "check", "GATE_TMP_ROOT="+t.TempDir()).CombinedOutput()
 	if err != nil {
 		t.Fatalf("make -n check: %v\n%s", err, out)
 	}
@@ -333,7 +431,7 @@ func TestMakeCheckPlanIgnoresCallerCoverDir(t *testing.T) {
 	t.Setenv("COVER_DIR", "")
 	makePath := makeBinary(t)
 	root := moduleRoot(t)
-	out, err := makeRun(t.Context(), t, makePath, root, t.TempDir(), "-n", "check").CombinedOutput()
+	out, err := makeRun(t.Context(), t, makePath, root, t.TempDir(), "-n", "check", "GATE_TMP_ROOT="+t.TempDir()).CombinedOutput()
 	if err != nil {
 		t.Fatalf("make -n check with COVER_DIR empty in the environment: %v\n%s", err, out)
 	}
@@ -343,7 +441,8 @@ func TestMakeCheckPlanIgnoresCallerCoverDir(t *testing.T) {
 }
 
 // TestMakefileGatesRunTmpdirCheckFirst checks that the real Makefile carries the
-// wiring the synthetic repository mirrors.
+// wiring the synthetic repository mirrors, and that every wrapped target hands
+// its body to gate-NAME.
 func TestMakefileGatesRunTmpdirCheckFirst(t *testing.T) {
 	root := moduleRoot(t)
 	data, err := os.ReadFile(filepath.Join(root, "Makefile"))
@@ -363,15 +462,79 @@ func TestMakefileGatesRunTmpdirCheckFirst(t *testing.T) {
 		t.Errorf(".PHONY does not list tmpdir-check: %q", phony)
 	}
 
-	if got, want := firstRecipeLine(t, makefile, "tmpdir-check"), "go run ./scripts/check-tmpdir '$(CURDIR)'"; got != want {
+	if got, want := firstRecipeLines(t, makefile, "tmpdir-check", 2), []string{"@mkdir -p '$(GATE_TMP_ROOT)'", "GOTMPDIR='$(GATE_TMP_ROOT)' go run ./scripts/check-tmpdir '$(CURDIR)' '$(GATE_TMP_ROOT)'"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("tmpdir-check runs %q, want %q", got, want)
 	}
+	if !strings.Contains(makefile, "export GIT_CEILING_DIRECTORIES = $(TMPDIR)") {
+		t.Error("the Makefile does not export GIT_CEILING_DIRECTORIES as the run directory")
+	}
 	const guard = "+$(MAKE) --no-print-directory tmpdir-check"
-	for _, target := range []string{"test", "e2e", "check"} {
-		if got := firstRecipeLine(t, makefile, target); got != guard {
-			t.Errorf("%s starts with %q, want %q", target, got, guard)
+	wrapped := []string{
+		"gen", "gen-check", "lint", "e2e-shards-check", "release-notes-check",
+		"archive-check", "third-party-check", "vulncheck", "proto-lint", "test",
+		"test-as-root", "test-realagent", "e2e", "e2e-sharded", "cover-report",
+		"cover-check", "e2e-darwin", "e2e-darwin-system", "docs-check",
+		"site-check", "release-check", "test-scope", "e2e-scope", "check-scope",
+		"check",
+	}
+	scoped := map[string]bool{"test-scope": true, "e2e-scope": true, "check-scope": true}
+	for _, target := range wrapped {
+		lines := firstRecipeLines(t, makefile, target, 3)
+		want := []string{guard, "+$(MAKE) --no-print-directory gate-" + target}
+		if scoped[target] {
+			want = []string{"$(call scope_guard," + target + ")"}
+			want = append(want, guard, "+$(MAKE) --no-print-directory gate-"+target)
+		}
+		if !reflect.DeepEqual(lines, want) {
+			t.Errorf("%s starts with %q, want %q", target, lines, want)
+		}
+		if got := firstRecipeLine(t, makefile, "_"+target); got == "" {
+			t.Errorf("_%s has no recipe line", target)
+		}
+		for _, name := range []string{"_" + target} {
+			if !slices.Contains(strings.Fields(phony), name) {
+				t.Errorf(".PHONY does not list %s: %q", name, phony)
+			}
+		}
+		if slices.Contains(strings.Fields(phony), "gate-"+target) {
+			t.Errorf(".PHONY lists gate-%s, which stops the gate-%% pattern rule from matching: %q", target, phony)
 		}
 	}
+	if !strings.Contains(makefile, "\nFORCE:\n") || !strings.Contains(makefile, "gate-%: FORCE") {
+		t.Error("the gate-% pattern rule does not depend on FORCE")
+	}
+}
+
+// firstRecipeLines returns up to n recipe lines of target in the Makefile text,
+// skipping blank and comment lines before the first one. A recipe line starts
+// with a tab.
+func firstRecipeLines(t *testing.T, makefile, target string, n int) []string {
+	t.Helper()
+	lines := strings.Split(makefile, "\n")
+	start := -1
+	for i, line := range lines {
+		if line == target+":" {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("the Makefile has no %s target", target)
+	}
+	var got []string
+	for _, line := range lines[start+1:] {
+		if strings.HasPrefix(line, "\t") {
+			got = append(got, strings.TrimPrefix(line, "\t"))
+			if len(got) == n {
+				return got
+			}
+			continue
+		}
+		if line != "" && !strings.HasPrefix(line, "#") {
+			break
+		}
+	}
+	return got
 }
 
 // firstRecipeLine returns the first recipe line of target in the Makefile text,
@@ -399,4 +562,142 @@ func firstRecipeLine(t *testing.T, makefile, target string) string {
 	}
 	t.Fatalf("%s has no recipe line", target)
 	return ""
+}
+
+// lookPath returns a tool's path, or skips the test when it is not on PATH.
+func lookPath(t *testing.T, name string) string {
+	t.Helper()
+	p, err := exec.LookPath(name)
+	if err != nil {
+		t.Skipf("skipping: %s is not on PATH", name)
+	}
+	return p
+}
+
+// lintGofmtFind returns the find command the root Makefile's lint gofmt step
+// runs, without the surrounding $(...) and shell assignment.
+func lintGofmtFind(t *testing.T, makefile string) string {
+	t.Helper()
+	const start = "find . -type f -name '*.go'"
+	i := strings.Index(makefile, start)
+	if i < 0 {
+		t.Fatalf("the Makefile has no gofmt find command")
+	}
+	rest := makefile[i:]
+	end := strings.Index(rest, `)";`)
+	if end < 0 {
+		t.Fatalf("the gofmt find command has no closing )\";")
+	}
+	return rest[:end]
+}
+
+// TestLintGofmtSkipsGateTmpDir plants an unformatted Go file under .tmp and one
+// outside it, then runs the root Makefile's gofmt find. The outside file is
+// listed and the planted one is not, though gofmt itself would flag it.
+func TestLintGofmtSkipsGateTmpDir(t *testing.T) {
+	gofmt := lookPath(t, "gofmt")
+	data, err := os.ReadFile(filepath.Join(moduleRoot(t), "Makefile"))
+	if err != nil {
+		t.Fatalf("reading the Makefile: %v", err)
+	}
+	expr := lintGofmtFind(t, string(data))
+
+	dir := t.TempDir()
+	const unformatted = "package x\n\nfunc  f() {}\n"
+	planted := filepath.Join(dir, ".tmp", "tmp.123", "bad.go")
+	if err := os.MkdirAll(filepath.Dir(planted), 0o755); err != nil {
+		t.Fatalf("MkdirAll(%s): %v", filepath.Dir(planted), err)
+	}
+	outside := filepath.Join(dir, "bad.go")
+	for _, p := range []string{planted, outside} {
+		if err := os.WriteFile(p, []byte(unformatted), 0o644); err != nil {
+			t.Fatalf("writing %s: %v", p, err)
+		}
+	}
+
+	listed, err := exec.Command(gofmt, "-l", planted).Output()
+	if err != nil {
+		t.Fatalf("gofmt -l %s: %v", planted, err)
+	}
+	if strings.TrimSpace(string(listed)) == "" {
+		t.Fatalf("gofmt does not flag the planted file, so the test proves nothing")
+	}
+
+	cmd := exec.Command("sh", "-c", expr)
+	cmd.Dir = dir
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("running the Makefile's gofmt find: %v", err)
+	}
+	var foundOutside, foundPlanted bool
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if !strings.HasSuffix(line, "bad.go") {
+			continue
+		}
+		if strings.Contains(line, "/.tmp/") {
+			foundPlanted = true
+		} else {
+			foundOutside = true
+		}
+	}
+	if !foundOutside {
+		t.Errorf("the gofmt find did not list the file outside .tmp:\n%s", out)
+	}
+	if foundPlanted {
+		t.Errorf("the gofmt find listed the file under .tmp:\n%s", out)
+	}
+}
+
+// TestBufLintSkipsGateTmpDir plants a proto that breaks buf's lint rules under
+// .tmp and a valid one outside it, then runs buf lint with the root buf.yaml.
+// The planted file is excluded, so lint passes; the same tree without the
+// exclusion fails on it.
+func TestBufLintSkipsGateTmpDir(t *testing.T) {
+	buf := lookPath(t, "buf")
+	root := moduleRoot(t)
+	config, err := os.ReadFile(filepath.Join(root, "buf.yaml"))
+	if err != nil {
+		t.Fatalf("reading buf.yaml: %v", err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "buf.yaml"), config, 0o644); err != nil {
+		t.Fatalf("writing buf.yaml: %v", err)
+	}
+	protos := map[string]string{
+		"app/v1/thing.proto":            "syntax = \"proto3\";\npackage app.v1;\n\nmessage Thing {\n  string name = 1;\n}\n",
+		".tmp/tmp.123/app/v1/bad.proto": "syntax = \"proto3\";\npackage broken;\n\nmessage bad_message {\n  string X = 1;\n}\n",
+	}
+	for rel, body := range protos {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("MkdirAll(%s): %v", filepath.Dir(p), err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatalf("writing %s: %v", p, err)
+		}
+	}
+
+	out, err := exec.Command(buf, "lint", dir, "--config", filepath.Join(dir, "buf.yaml")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("buf lint with the root buf.yaml: %v\n%s", err, out)
+	}
+
+	var withoutTmp strings.Builder
+	for _, line := range strings.Split(string(config), "\n") {
+		if strings.TrimSpace(line) == "- .tmp" {
+			continue
+		}
+		withoutTmp.WriteString(line)
+		withoutTmp.WriteString("\n")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "buf-no-tmp.yaml"), []byte(withoutTmp.String()), 0o644); err != nil {
+		t.Fatalf("writing buf-no-tmp.yaml: %v", err)
+	}
+	out, err = exec.Command(buf, "lint", dir, "--config", filepath.Join(dir, "buf-no-tmp.yaml")).CombinedOutput()
+	if err == nil {
+		t.Fatalf("buf lint without the .tmp exclusion passed; the planted file would be invisible to the test:\n%s", out)
+	}
+	if !strings.Contains(string(out), ".tmp") {
+		t.Errorf("buf's failure does not name the planted file:\n%s", out)
+	}
 }
