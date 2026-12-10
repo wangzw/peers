@@ -539,6 +539,133 @@ func TestRunShowsReceiverNoticeOnceInAToolResult(t *testing.T) {
 	}
 }
 
+// noticePerCallSpec returns the spec of an agent type outside the table that
+// registers on the first tool call with an identity from the call's meta, one
+// registration per identity. Every writer it builds goes to writers.
+func noticePerCallSpec(writers chan<- *noticeTestWriter) agentTypeSpec {
+	return agentTypeSpec{
+		name:         "notice-per-call-test",
+		timing:       registerOnFirstToolCall,
+		sessionScope: sessionPerIdentity,
+		instructions: func(bool) string { return "notice test instructions" },
+		identityFromCall: func(meta map[string]any, _ typeEnv) (identity, bool) {
+			v, _ := meta[testSessionMetaKey].(string)
+			if v == "" {
+				return identity{}, false
+			}
+			return identity{name: "notice-agent", stableID: "test:" + v}, true
+		},
+		newWriter: func(typeEnv, identity, *slog.Logger) deliveryWriter {
+			writer := &noticeTestWriter{}
+			writers <- writer
+			return writer
+		},
+		noCallIdentityText: "test sent no session id with this tool call",
+	}
+}
+
+// openNoticeSession makes one list_agents call for the given test session and
+// completes the registration the call opens, so the call returns.
+func openNoticeSession(t *testing.T, cs *mcp.ClientSession, srv *fakelocal.Server, session string) *mcp.CallToolResult {
+	t.Helper()
+	done := make(chan callResult, 1)
+	go callInBackground(cs, "list_agents", nil, mcp.Meta{testSessionMetaKey: session}, done)
+	conn := runNextAgent(t, srv)
+	if err := conn.Complete("agent-"+session, "notice-agent@hostA", false); err != nil {
+		t.Fatalf("Complete %s: %v", session, err)
+	}
+	r := <-done
+	if r.err != nil {
+		t.Fatalf("list_agents for %s: %v", session, r.err)
+	}
+	return r.res
+}
+
+// TestRunKeepsReceiverNoticePerRegistration drives two call-registered
+// sessions through one MCP server process: a notice raised on the first
+// registration is shown once in that registration's results, never in another
+// session's result, and a call that carried no identity shows no notice unless
+// exactly one registration exists for it to stand for.
+func TestRunKeepsReceiverNoticePerRegistration(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "notice-agent@hostA"}, nil
+		},
+		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+			return &localpb.GetConfigResponse{}, nil
+		},
+	})
+	opts := runTestOptions(t, nil)
+	opts.target = &localclient.Target{Path: sock, Kind: localclient.KindUser}
+	opts.updateStatus = func(context.Context) (updateStatus, error) { return updateStatus{}, nil }
+	writers := make(chan *noticeTestWriter, 4)
+	spec := noticePerCallSpec(writers)
+	opts.spec = &spec
+	h := startRunClient(t, opts)
+
+	const remedy = "the remedy: run opencode service restart"
+
+	// A call without an identity and without a registration shows no notice and
+	// succeeds through the on-demand connection.
+	res := callTool(t, h.cs, "get_config", nil)
+	if res.IsError {
+		t.Fatalf("get_config without an identity failed: %s", textContent(t, res))
+	}
+	if got := countText(contentTexts(res), remedy); got != 0 {
+		t.Fatalf("a call before any registration carries the notice %d times: %q", got, contentTexts(res))
+	}
+
+	// The first session registers on its first call; its result carries no notice
+	// because no delivery has been refused yet.
+	resA := openNoticeSession(t, h.cs, srv, "a")
+	if got := countText(contentTexts(resA), remedy); got != 0 {
+		t.Fatalf("the first session's first result carries the notice: %q", contentTexts(resA))
+	}
+	writerA := <-writers
+
+	// With exactly one registration, a call without an identity stands for it and
+	// shows its notice once, which consumes the notice.
+	writerA.set(remedy)
+	res = callTool(t, h.cs, "get_config", nil)
+	if res.IsError {
+		t.Fatalf("get_config with one registration failed: %s", textContent(t, res))
+	}
+	if got := countText(contentTexts(res), remedy); got != 1 {
+		t.Fatalf("the identity-less call for the only registration shows the notice %d times, want once: %q", got, contentTexts(res))
+	}
+
+	// Raise the notice again, then let a second session register. Its own result
+	// must not carry the first session's notice.
+	writerA.set(remedy)
+	resB := openNoticeSession(t, h.cs, srv, "b")
+	if got := countText(contentTexts(resB), remedy); got != 0 {
+		t.Fatalf("the second session's result carries the first session's notice: %q", contentTexts(resB))
+	}
+	<-writers
+
+	// With two registrations a call without an identity stands for neither, so it
+	// shows no notice and still succeeds.
+	res = callTool(t, h.cs, "get_config", nil)
+	if res.IsError {
+		t.Fatalf("get_config with two registrations failed: %s", textContent(t, res))
+	}
+	if got := countText(contentTexts(res), remedy); got != 0 {
+		t.Fatalf("a call without an identity claimed a registration's notice: %q", contentTexts(res))
+	}
+
+	// The first session's next result carries its notice exactly once, and a
+	// later result repeats nothing.
+	resA = callToolWithMeta(t, h.cs, "list_agents", nil, mcp.Meta{testSessionMetaKey: "a"})
+	if got := countText(contentTexts(resA), remedy); got != 1 {
+		t.Fatalf("the first session's next result carries the notice %d times, want once: %q", got, contentTexts(resA))
+	}
+	resA = callToolWithMeta(t, h.cs, "list_agents", nil, mcp.Meta{testSessionMetaKey: "a"})
+	if got := countText(contentTexts(resA), remedy); got != 0 {
+		t.Fatalf("the first session's later result repeats the notice: %q", contentTexts(resA))
+	}
+}
+
 // TestRunJoinsDefaultTopicFromProjectConfig checks that the project
 // configuration's topic is joined non-publicly at registration.
 func TestRunJoinsDefaultTopicFromProjectConfig(t *testing.T) {
