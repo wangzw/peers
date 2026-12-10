@@ -2,5 +2,6 @@ REQ-broker-config-118 the test process runs peers-broker run as root to start th
 REQ-broker-config-096 the system-level service install, control and uninstall run as root
 REQ-broker-config-135 creates and removes the relay account and group by installing and purging the system-level relay service as root
 REQ-update-038 the system-level update runs as root
+REQ-update-047 the system-level update runs as root
 REQ-update-028 the system-level update runs as root and updates both the Broker and the relay services
 REQ-relay-116 the system-level config set runs as root to write /etc/peers/relay.yaml
