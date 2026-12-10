@@ -440,6 +440,21 @@ func (l *localNode) startChat(tb testing.TB, spec ChatSpec) *Chat {
 	return &Chat{name: "peers chat", impl: &localChat{proc: proc}, pid: proc.PID()}
 }
 
+// startProgram runs an arbitrary long-lived program on the host-local node.
+func (l *localNode) startProgram(tb testing.TB, spec ProgramSpec) *Chat {
+	tb.Helper()
+	proc, err := node.StartChat(l.env, node.ChatCommand{Path: spec.Path}, node.ChatSpec{
+		Args:    spec.Args,
+		Workdir: spec.Workdir,
+		Env:     spec.Env,
+	})
+	if err != nil {
+		tb.Fatalf("harness: node %s: starting %s: %v", l.name, spec.Path, err)
+		return nil
+	}
+	return &Chat{name: filepath.Base(spec.Path), impl: &localChat{proc: proc}, pid: proc.PID()}
+}
+
 func (l *localNode) terminalRun(tb testing.TB, spec TerminalRunSpec) TerminalRunResult {
 	tb.Helper()
 	proc, err := node.StartChat(l.env, node.ChatCommand{Path: l.bin, Args: spec.Args}, node.ChatSpec{

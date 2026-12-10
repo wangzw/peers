@@ -202,6 +202,14 @@ func (r *remoteNode) startChat(tb testing.TB, spec ChatSpec) *Chat {
 	return &Chat{name: "peers chat", impl: &remoteChat{id: res.ID, client: r.client}, pid: res.PID}
 }
 
+// startProgram is not available on a container node: its control protocol
+// starts only the products, not an arbitrary program.
+func (r *remoteNode) startProgram(tb testing.TB, spec ProgramSpec) *Chat {
+	tb.Helper()
+	tb.Fatalf("harness: node %s: StartProgram is supported on host-local nodes only", r.name)
+	return nil
+}
+
 func (r *remoteNode) terminalRun(tb testing.TB, spec TerminalRunSpec) TerminalRunResult {
 	tb.Helper()
 	bound := spec.Timeout
