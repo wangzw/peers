@@ -70,7 +70,20 @@ type harness struct {
 
 func newHarness(t *testing.T, opts harnessOptions) *harness {
 	t.Helper()
-	root := t.TempDir()
+	// The inbox Unix sockets live under the mounted root, and sun_path is 108
+	// bytes. A short root keeps them inside it even when TMPDIR is long;
+	// t.TempDir names its root after the test and can exceed that. The root is
+	// removed after the container, because driver.Start registers its cleanup
+	// later and cleanups run last-in-first-out.
+	root, err := os.MkdirTemp("", "realagent")
+	if err != nil {
+		t.Fatalf("creating the scenario directory: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Errorf("removing the scenario directory %s: %v", root, err)
+		}
+	})
 	for _, dir := range []string{"work", "home", "codexhome", "stub", "recorder", "tmux"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatalf("creating %s: %v", dir, err)

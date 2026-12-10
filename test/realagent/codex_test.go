@@ -469,31 +469,59 @@ func TestCodexNotDelivered(t *testing.T) {
 }
 
 // TestCodexLifecycleAfterQuit covers the clauses of REQ-agent-messaging-121
-// this unit's real-program scenarios assert: the agent stays listed after
-// /quit while its MCP process lives and leaves the list without any action when
-// the daemon unloads the idle thread, and a message sent in the meantime
-// reaches the model when the session is resumed.
+// this unit's real-program scenarios assert: the agent stays in the local list
+// and in a connected peer's list after /quit while its MCP process lives, both
+// lists lose it without any action when the daemon unloads the idle thread, and
+// a message sent in the meantime reaches the model when the session is resumed.
 func TestCodexLifecycleAfterQuit(t *testing.T) {
-	t.Run("stays listed until the daemon unloads the idle thread", func(t *testing.T) {
-		h := newHarness(t, harnessOptions{broker: true, codexMCP: true, approvalNever: true})
-		h.startBroker()
+	t.Run("stays in both lists until the daemon unloads the idle thread", func(t *testing.T) {
+		h := newHarness(t, harnessOptions{codexMCP: true, approvalNever: true})
+		key := h.startRelay()
+		// The Codex session's Broker is the standalone Broker in home; it holds the
+		// relay entry it dials the peer with.
+		h.startStandaloneBroker("home", relaysFile(key, false))
 		h.SetControl(scenarioControl())
 		h.StartTUI("one")
 		h.prepareCodexSession("one")
 
-		s := h.startSender("api-worker")
-		s.waitRegistered(30 * time.Second)
-		s.callOK("join_topic", map[string]any{"name": testTopic})
-		waitVisible(t, s)
+		// The local sender shares the Codex session's Broker. The peer sender runs
+		// its own embedded Broker registered at the relay, and the session pairs
+		// with it below, so the peer's list is the connected peer's list.
+		local := h.startSender("api-worker")
+		local.waitRegistered(30 * time.Second)
+		local.callOK("join_topic", map[string]any{"name": testTopic})
+		peer := h.startPeerSender("peerhome", "senderpeer", "peer-worker", key)
+		peer.waitRegistered(30 * time.Second)
+		peer.callOK("join_topic", map[string]any{"name": testTopic})
 
+		pair := h.waitPairingKey(peer)
+		address := relayAddress(pair.Addresses)
+		h.SetControl(scenarioControl(
+			toolRule("CONNECT_CODEX", "connect_broker", "call_connect", map[string]any{"address": address, "key": pair.Key}),
+		))
+		output, _ := h.tuiToolCall("one", "CONNECT_CODEX", "call_connect", deliveryTimeout)
+		var connected mcpserver.ConnectBrokerOut
+		if err := json.Unmarshal(toolOutputJSON(t, output), &connected); err != nil {
+			t.Fatalf("decoding the connect_broker output %q: %v", output, err)
+		}
+		if connected.LinkOutcome != "established" || connected.LinkPath != "relayed" {
+			t.Fatalf("the pairing's link is %q over %q, want established over relayed; output %q", connected.LinkOutcome, connected.LinkPath, output)
+		}
+
+		waitVisible(t, local)
+		waitVisible(t, peer)
 		if pids := h.peersMCPProcesses(); len(pids) == 0 {
 			t.Fatalf("no peers MCP process ran before the quit; processes:\n%s", h.processList())
 		}
 		h.QuitTUI("one")
+		quitAt := time.Now()
 		time.Sleep(30 * time.Second)
 
-		if _, ok := findAgent(senderList(t, s), codexAgentName); !ok {
-			t.Fatal("the agent left the list 30s after /quit, while its MCP process should still run")
+		if _, ok := findAgent(senderList(t, local), codexAgentName); !ok {
+			t.Fatal("the agent left the local list 30s after /quit, while its MCP process should still run")
+		}
+		if _, ok := findAgent(senderList(t, peer), codexAgentName); !ok {
+			t.Fatal("the agent left the connected peer's list 30s after /quit, while its MCP process should still run")
 		}
 		if pids := h.peersMCPProcesses(); len(pids) == 0 {
 			t.Fatalf("the MCP server process ended 30s after /quit, while the daemon should keep the thread loaded; processes:\n%s", h.processList())
@@ -503,14 +531,16 @@ func TestCodexLifecycleAfterQuit(t *testing.T) {
 		}
 
 		// The daemon unloads the idle thread about a minute after the quit; the
-		// agent leaves the list with no action while the daemon keeps running.
-		deadline := time.Now().Add(3 * time.Minute)
+		// agent leaves both lists with no action while the daemon keeps running.
+		deadline := quitAt.Add(3 * time.Minute)
 		for {
-			if _, ok := findAgent(senderList(t, s), codexAgentName); !ok {
+			_, inLocal := findAgent(senderList(t, local), codexAgentName)
+			_, inPeer := findAgent(senderList(t, peer), codexAgentName)
+			if !inLocal && !inPeer {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("the agent was still listed 3 minutes after /quit; processes:\n%s", h.processList())
+				t.Fatalf("the agent was still listed 3 minutes after /quit (local %t, peer %t); processes:\n%s", inLocal, inPeer, h.processList())
 			}
 			time.Sleep(2 * time.Second)
 		}
@@ -580,8 +610,7 @@ func TestCodexEmbeddedBroker(t *testing.T) {
 	h.opts.codexMCPEnv["PEERS_RELAY_API_KEY_R"] = key
 	h.writeConfig()
 
-	relays := "relays:\n  r:\n    address: \"" + relayListen + "\"\n    api_key: \"" + key + "\"\n    register: true\n    trust_self_signed: true\n"
-	h.startStandaloneBroker("homeB", relays)
+	h.startStandaloneBroker("homeB", relaysFile(key, true))
 
 	h.SetControl(scenarioControl())
 	h.StartTUI("one")
@@ -593,19 +622,7 @@ func TestCodexEmbeddedBroker(t *testing.T) {
 
 	// The peer's pairing key must carry a relay address, which is present once
 	// its Broker has registered at the relay.
-	var pair mcpserver.CreatePairingKeyOut
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		res := s.callOK("create_pairing_key", nil)
-		s.structured(res, &pair)
-		if relayAddress(pair.Addresses) != "" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the peer's pairing key carried no relay address within 60s: %v", pair.Addresses)
-		}
-		time.Sleep(time.Second)
-	}
+	pair := h.waitPairingKey(s)
 	address := relayAddress(pair.Addresses)
 
 	// The Codex session pairs with the peer through the relay.
@@ -629,6 +646,25 @@ func TestCodexEmbeddedBroker(t *testing.T) {
 		t.Fatalf("the peer's send failed: %s", text)
 	}
 	h.waitThreadRequestContains(threadID, "EMBEDDED-BROKER", deliveryTimeout)
+}
+
+// waitPairingKey creates a pairing key on s until the key's addresses carry a
+// relay address, which appears once s's Broker has registered at the relay.
+func (h *harness) waitPairingKey(s *sender) mcpserver.CreatePairingKeyOut {
+	h.t.Helper()
+	var pair mcpserver.CreatePairingKeyOut
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		res := s.callOK("create_pairing_key", nil)
+		s.structured(res, &pair)
+		if relayAddress(pair.Addresses) != "" {
+			return pair
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("the sender's pairing key carried no relay address within 60s: %v", pair.Addresses)
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 // relayAddress returns the first address carrying a relay:// address, or "". A

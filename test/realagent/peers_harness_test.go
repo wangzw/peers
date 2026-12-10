@@ -350,8 +350,27 @@ func (h *harness) startSender(name string) *sender {
 // startSenderOn starts a Claude Code agent named name on the Broker that the
 // given home runs, with its session files under configRel.
 func (h *harness) startSenderOn(homeRel, configRel, name string) *sender {
+	return h.startSenderProcess(homeRel, configRel, name, nil, nil)
+}
+
+// startPeerSender starts a Claude Code agent whose MCP server runs an embedded
+// Broker registered at the scenario's relay. That Broker is thus a peer of the
+// Codex session's Broker, reachable through the relay.
+func (h *harness) startPeerSender(homeRel, configRel, name, relayKey string) *sender {
+	return h.startSenderProcess(homeRel, configRel, name,
+		[]string{"--embedded-broker", "--relay", "r=" + relayListen + ",register=true,trust_self_signed=true"},
+		map[string]string{"PEERS_RELAY_API_KEY_R": relayKey},
+	)
+}
+
+// startSenderProcess starts a Claude Code agent's MCP server with extra
+// arguments after the agent type and extra environment variables.
+func (h *harness) startSenderProcess(homeRel, configRel, name string, extraArgs []string, extraEnv map[string]string) *sender {
 	h.t.Helper()
 	h.buildPeers()
+	if err := os.MkdirAll(h.c.HostPath(homeRel), 0o755); err != nil {
+		h.t.Fatalf("creating the sender home: %v", err)
+	}
 	dir := h.c.HostPath(configRel)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		h.t.Fatalf("creating the sender directory: %v", err)
@@ -367,13 +386,19 @@ func (h *harness) startSenderOn(homeRel, configRel, name string) *sender {
 	if err != nil {
 		h.t.Fatalf("creating the sender log: %v", err)
 	}
-	cmd := exec.Command("docker", "exec", "-i",
-		"-u", strconv.Itoa(os.Getuid())+":"+strconv.Itoa(os.Getgid()),
-		"-e", "HOME="+h.c.Path(homeRel),
-		"-e", "CLAUDE_CONFIG_DIR="+h.c.Path(configRel),
-		"-e", "CLAUDE_CODE_MESSAGING_SOCKET="+h.c.Path(configRel+"/inbox.sock"),
-		"-w", h.c.Path("work"),
-		h.c.Name, h.c.Path("bin/peers"), "mcp", "--agent-type", "claude-code")
+	dockerArgs := []string{"exec", "-i",
+		"-u", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
+		"-e", "HOME=" + h.c.Path(homeRel),
+		"-e", "CLAUDE_CONFIG_DIR=" + h.c.Path(configRel),
+		"-e", "CLAUDE_CODE_MESSAGING_SOCKET=" + h.c.Path(configRel+"/inbox.sock"),
+	}
+	for key, value := range extraEnv {
+		dockerArgs = append(dockerArgs, "-e", key+"="+value)
+	}
+	dockerArgs = append(dockerArgs, "-w", h.c.Path("work"), h.c.Name,
+		h.c.Path("bin/peers"), "mcp", "--agent-type", "claude-code")
+	dockerArgs = append(dockerArgs, extraArgs...)
+	cmd := exec.Command("docker", dockerArgs...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		h.t.Fatalf("the sender's stdin: %v", err)
@@ -526,6 +551,12 @@ func (h *harness) startRelay() string {
 	}
 	h.t.Fatalf("the relay user command printed no API key:\n%s", out)
 	return ""
+}
+
+// relaysFile renders a relays.yaml with one self-signed entry named r at the
+// scenario's relay, registering there or only dialing through it.
+func relaysFile(key string, register bool) string {
+	return "relays:\n  r:\n    address: \"" + relayListen + "\"\n    api_key: \"" + key + "\"\n    register: " + strconv.FormatBool(register) + "\n    trust_self_signed: true\n"
 }
 
 // startStandaloneBroker runs a Broker in its own home with the given
