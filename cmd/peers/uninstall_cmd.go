@@ -403,7 +403,7 @@ func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, 
 	if len(binaries) == 0 {
 		_, _ = fmt.Fprintln(a.stdout, "skipped the peer MCP registration: the installation's binary is unknown")
 	} else if system && account == "" {
-		_, _ = fmt.Fprintln(a.stdout, "skipped the peer MCP registration; run claude mcp remove -s user peer and codex mcp remove peer in each account that registered it")
+		_, _ = fmt.Fprintln(a.stdout, "skipped the peer MCP registration; run claude mcp remove -s user peer, codex mcp remove peer, and remove the peer entry from opencode's mcp.servers in each account that registered it")
 	} else {
 		outcome, err := uninstallMCPFn(account, binaries)
 		if err != nil {
@@ -466,7 +466,7 @@ func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, 
 	}
 
 	if system {
-		_, _ = fmt.Fprintln(a.stdout, "each account that registered the peer MCP server must remove it with: claude mcp remove -s user peer and codex mcp remove peer")
+		_, _ = fmt.Fprintln(a.stdout, "each account that registered the peer MCP server must remove it with: claude mcp remove -s user peer, codex mcp remove peer, and remove the peer entry from opencode's mcp.servers")
 	}
 	return nil
 }

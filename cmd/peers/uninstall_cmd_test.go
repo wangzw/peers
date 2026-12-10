@@ -3446,7 +3446,7 @@ func TestUninstallSystemSkipsTheRegistrationOfUnknownAccounts(t *testing.T) {
 	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
-	if want := "skipped the peer MCP registration; run claude mcp remove -s user peer and codex mcp remove peer in each account"; !strings.Contains(stdout.String(), want) {
+	if want := "skipped the peer MCP registration; run claude mcp remove -s user peer, codex mcp remove peer, and remove the peer entry from opencode's mcp.servers in each account"; !strings.Contains(stdout.String(), want) {
 		t.Errorf("stdout = %q, want it to contain %q", stdout.String(), want)
 	}
 }
