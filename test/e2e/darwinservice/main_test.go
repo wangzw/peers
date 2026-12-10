@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
+	"github.com/wangzw/peers/test/e2e/harness"
 )
 
 const (
@@ -67,6 +68,9 @@ func TestMain(m *testing.M) {
 	installedBinary = filepath.Join(dir, "peers-test")
 	code := m.Run()
 	_ = os.RemoveAll(dir)
+	if err := harness.RemoveBuildDirectory(); err != nil {
+		fmt.Fprintf(os.Stderr, "darwinservice: removing the build directory: %v\n", err)
+	}
 	os.Exit(code)
 }
 

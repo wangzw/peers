@@ -26,6 +26,7 @@ var (
 	buildCache = map[string]*buildEntry{}
 
 	buildDirOnce sync.Once
+	buildDirMu   sync.Mutex
 	buildDir     string
 	buildDirErr  error
 
@@ -273,9 +274,30 @@ func sanitize(s string) string {
 
 func buildDirectory() (string, error) {
 	buildDirOnce.Do(func() {
-		buildDir, buildDirErr = os.MkdirTemp("", "ap-e2e-build-")
+		dir, err := os.MkdirTemp("", "ap-e2e-build-")
+		buildDirMu.Lock()
+		buildDir, buildDirErr = dir, err
+		buildDirMu.Unlock()
 	})
+	buildDirMu.Lock()
+	defer buildDirMu.Unlock()
 	return buildDir, buildDirErr
+}
+
+// RemoveBuildDirectory removes the directory this process built its binaries
+// into and returns the removal error. A process that built nothing removes
+// nothing. Each test process calls it when it ends, so the binaries and their
+// build directory do not outlive the run; a later build in the same process
+// cannot use the removed directory.
+func RemoveBuildDirectory() error {
+	buildDirMu.Lock()
+	dir := buildDir
+	buildDir = ""
+	buildDirMu.Unlock()
+	if dir == "" {
+		return nil
+	}
+	return os.RemoveAll(dir)
 }
 
 func moduleRoot() (string, error) {

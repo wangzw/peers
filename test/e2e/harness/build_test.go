@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +9,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+)
+
+const (
+	buildDirChildEnv     = "APE2E_TEST_BUILD_DIRECTORY_CHILD"
+	buildDirChildFileEnv = "APE2E_TEST_BUILD_DIRECTORY_FILE"
 )
 
 // TestImageTagCarriesAccountAndOwner checks that the image tag carries the account ids, the owner marker and the content digest.
@@ -274,6 +280,41 @@ func TestValidateCoverageDir(t *testing.T) {
 	}
 	if len(entries) != 0 {
 		t.Fatalf("validateCoverageDir left %d entries in %s", len(entries), dir)
+	}
+}
+
+// TestBuildDirectoryRemovedAtProcessEnd checks that a test process removes the
+// build directory it created when it ends. The child builds once, records the
+// directory and exits; the parent then finds the directory gone.
+func TestBuildDirectoryRemovedAtProcessEnd(t *testing.T) {
+	if os.Getenv(buildDirChildEnv) == "1" {
+		bin := BuildPackage(t, "./test/e2e/harness/testdata/hello", runtime.GOOS, runtime.GOARCH)
+		if err := os.WriteFile(os.Getenv(buildDirChildFileEnv), []byte(filepath.Dir(bin)), 0o644); err != nil {
+			t.Fatalf("recording the build directory: %v", err)
+		}
+		return
+	}
+
+	recording := filepath.Join(t.TempDir(), "build-dir")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("locating the test binary: %v", err)
+	}
+	cmd := exec.Command(exe, "-test.run=^TestBuildDirectoryRemovedAtProcessEnd$")
+	cmd.Env = append(os.Environ(), buildDirChildEnv+"=1", buildDirChildFileEnv+"="+recording)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("child: %v\n%s", err, out)
+	}
+	data, err := os.ReadFile(recording)
+	if err != nil {
+		t.Fatalf("reading the recorded build directory: %v", err)
+	}
+	dir := strings.TrimSpace(string(data))
+	if dir == "" {
+		t.Fatalf("the child recorded no build directory")
+	}
+	if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("build directory %s still exists after the test process ended: %v", dir, err)
 	}
 }
 

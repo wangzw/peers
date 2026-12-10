@@ -110,7 +110,9 @@ func Main(m *testing.M) int {
 			fmt.Fprintf(os.Stderr, "syscontainer: %v\n", err)
 			return 1
 		}
-		return m.Run()
+		code := m.Run()
+		removeBuildDirectory()
+		return code
 	}
 
 	path, cleanup, err := buildTestBinary()
@@ -120,7 +122,17 @@ func Main(m *testing.M) int {
 	}
 	defer cleanup()
 	testBinary = path
-	return m.Run()
+	code := m.Run()
+	removeBuildDirectory()
+	return code
+}
+
+// removeBuildDirectory removes the directory the harness built binaries into
+// during this process, reporting a failure on stderr.
+func removeBuildDirectory() {
+	if err := harness.RemoveBuildDirectory(); err != nil {
+		fmt.Fprintf(os.Stderr, "syscontainer: removing the build directory: %v\n", err)
+	}
 }
 
 // buildTestBinary compiles the calling package's tests for linux; CGO_ENABLED=0

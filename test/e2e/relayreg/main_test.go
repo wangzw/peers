@@ -16,7 +16,11 @@ import (
 func TestMain(m *testing.M) {
 	flag.Parse()
 	if harness.IsSupervisorChild() {
-		os.Exit(m.Run())
+		code := m.Run()
+		if err := harness.RemoveBuildDirectory(); err != nil {
+			log.Printf("cleanup: removing the build directory: %v", err)
+		}
+		os.Exit(code)
 	}
 
 	harness.CleanResidue(log.Printf)

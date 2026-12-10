@@ -3,6 +3,7 @@ package harness
 import (
 	"context"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -20,12 +21,17 @@ import (
 )
 
 // TestMain turns the test binary into the stand-in MCP server the remote stack
-// test starts, and otherwise runs the tests.
+// test starts, and otherwise runs the tests and removes the build directory
+// they built into.
 func TestMain(m *testing.M) {
 	if os.Getenv("E2E_HARNESS_STUB") == "mcp" {
 		os.Exit(runHarnessMCPStub())
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	if err := RemoveBuildDirectory(); err != nil {
+		log.Printf("cleanup: removing the build directory: %v", err)
+	}
+	os.Exit(code)
 }
 
 type harnessStubEcho struct {
