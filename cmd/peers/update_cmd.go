@@ -44,7 +44,8 @@ var (
 	updateNotifySignals          = func(c chan<- os.Signal, sigs ...os.Signal) {
 		signal.Notify(c, sigs...)
 	}
-	updateStopSignals = signal.Stop
+	updateStopSignals                = signal.Stop
+	updateFindRemovedPathDefinitions = service.FindRemovedPathDefinitions
 )
 
 // errBrokerNotAnswering marks a probe that no Broker of the level answered, or
@@ -85,6 +86,13 @@ func (a *app) updateCmd(ctx context.Context, yes bool) error {
 	}
 	relayOpts.Run = runInOwnProcessGroup
 
+	var removedPathServices func(context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem)
+	if level == service.LevelSystem {
+		removedPathServices = func(ctx context.Context) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+			return updateFindRemovedPathDefinitions(ctx, opts, target)
+		}
+	}
+
 	signals := make(chan os.Signal, 1)
 	updateNotifySignals(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer updateStopSignals(signals)
@@ -112,7 +120,8 @@ func (a *app) updateCmd(ctx context.Context, yes bool) error {
 			}
 			return saved, nil
 		},
-		DefinitionsLoaded: definitionsLoaded(opts),
+		DefinitionsLoaded:   definitionsLoaded(opts),
+		RemovedPathServices: removedPathServices,
 	})
 	if err != nil {
 		return err

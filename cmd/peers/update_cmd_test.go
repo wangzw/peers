@@ -46,6 +46,7 @@ func newUpdateTestEnvAt(t *testing.T, dir string) *updateTestEnv {
 		t.Fatal(err)
 	}
 	env := &updateTestEnv{target: target, systemRoot: t.TempDir()}
+	previousFindRemovedPathDefinitions := updateFindRemovedPathDefinitions
 
 	previous := struct {
 		executable      func() (string, error)
@@ -115,6 +116,7 @@ func newUpdateTestEnvAt(t *testing.T, dir string) *updateTestEnv {
 		updateServiceRestartPossible = previous.restartPossible
 		updateNotifySignals = previous.notify
 		updateStopSignals = previous.stop
+		updateFindRemovedPathDefinitions = previousFindRemovedPathDefinitions
 	})
 	return env
 }
@@ -198,6 +200,12 @@ func TestUpdateBuildsTheRunOptions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newUpdateTestEnv(t)
+			var checkedOptions service.Options
+			var checkedTarget string
+			updateFindRemovedPathDefinitions = func(_ context.Context, opts service.Options, target string) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+				checkedOptions, checkedTarget = opts, target
+				return nil, nil
+			}
 			a, stdout, stderr, stub := newDispatchApp("v0.1.1")
 			stub.euid = func() int { return tc.euid }
 			a.deps = stub.deps()
@@ -251,7 +259,73 @@ func TestUpdateBuildsTheRunOptions(t *testing.T) {
 			if runtime.GOOS != "linux" && got.DefinitionsLoaded != nil {
 				t.Error("DefinitionsLoaded is not nil off Linux")
 			}
+			if tc.level != service.LevelSystem {
+				if got.RemovedPathServices != nil {
+					t.Error("RemovedPathServices is not nil at the user level")
+				}
+				return
+			}
+			if got.RemovedPathServices == nil {
+				t.Fatal("RemovedPathServices is nil at the system level")
+			}
+			if _, problems := got.RemovedPathServices(context.Background()); problems != nil {
+				t.Fatalf("RemovedPathServices: %v", problems)
+			}
+			if checkedTarget != env.target {
+				t.Errorf("the check received target %q, want %q", checkedTarget, env.target)
+			}
+			if checkedOptions.Level != service.LevelSystem {
+				t.Errorf("the check received the %v-level options, want the system level", checkedOptions.Level)
+			}
 		})
+	}
+}
+
+// TestUpdateSystemPrintsARemovedPathService checks that a system-level update
+// that finds the installation up to date runs the wired check and prints its
+// finding on standard output.
+func TestUpdateSystemPrintsARemovedPathService(t *testing.T) {
+	env := newUpdateTestEnv(t)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/wangzw/peers/releases/latest" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"tag_name":"v0.1.1","html_url":"https://example/releases/v0.1.1"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	a, stdout, stderr, stub := newDispatchApp("v0.1.1")
+	stub.euid = func() int { return 0 }
+	stub.updateRun = func(ctx context.Context, o update.RunOptions) (update.Outcome, error) {
+		// The host may run a system-level service that starts another binary;
+		// the check of removed command paths does not need the service
+		// inventory.
+		o.Services = nil
+		return update.Run(ctx, o)
+	}
+	stub.updateAPIBase = func() string { return srv.URL }
+	a.deps = stub.deps()
+	updateNewClient = func() *http.Client { return srv.Client() }
+	updateFindRemovedPathDefinitions = func(context.Context, service.Options, string) ([]service.RemovedPathDefinition, []service.RemovedPathProblem) {
+		return []service.RemovedPathDefinition{{
+			Account: "alice",
+			Kind:    service.KindBroker,
+			Path:    "/home/alice/.config/systemd/user/peers.service",
+			Binary:  env.target,
+			Program: "peers-broker",
+		}}, nil
+	}
+
+	if got := a.runClient(context.Background(), []string{"update", "--yes"}); got != exitOK {
+		t.Fatalf("run(update --yes) = %d, want %d (stdout %q, stderr %q)", got, exitOK, stdout.String(), stderr.String())
+	}
+	want := "The user-level Broker service of account alice starts " + env.target +
+		" with a command path the installed release no longer accepts; it fails at its next start until alice runs peers-broker install.\n"
+	got := stdout.String()
+	if !strings.HasPrefix(got, "peers 0.1.1 is up to date\n") || !strings.HasSuffix(got, want) {
+		t.Errorf("stdout = %q, want the up-to-date line followed by %q", got, want)
 	}
 }
 
