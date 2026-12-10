@@ -399,7 +399,7 @@ peers update [flags]
 
 1. 在任何下载之前拒绝以下情形：二进制不是正式发布版本；执行者不是 root，而二进制正是系统级服务定义启动的文件；该级别已安装的某个定义启动的是另一个二进制；目标目录不接受执行者新建文件；macOS 上当前会话无法重启正在运行的用户级服务；该级别的更新锁被占用。
 2. 取得该级别的更新锁。
-3. 查询最新的正式发布版本。不比当前版本新时，输出 `peers <current> is up to date`，以退出码 0 结束；该级别有正在运行的服务报告的版本比磁盘上的二进制旧时，再输出 `The <level>-level Broker service runs peers <old>; restart it with [sudo ]peers-broker restart.`
+3. 查询最新的正式发布版本。不比当前版本新时，输出 `peers <current> is up to date`，以退出码 0 结束；该级别有正在运行的服务报告的版本比磁盘上的二进制旧时，再输出 `The <level>-level Broker service runs peers <old>; restart it with [sudo ]peers-broker restart.` 以 root 运行时，命令随后还会输出步骤说明之后那段介绍的、关于其他账户用户级服务的提示行。
 4. 询问确认，除非给了 `--yes`。
 5. 在二进制旁保存一个硬链接，并在内存中保存该级别每个已安装定义的字节与权限模式。
 6. 下载发布包与 `checksums.txt`，校验发布包，取出二进制并运行它的 `--version`。
@@ -408,7 +408,15 @@ peers update [flags]
 9. Linux 上检查服务管理器已加载每个重写后的定义。
 10. 重启开始时正在运行的每个服务，彼此之间不等待。
 11. 从最后一次重启返回起最多等 60 秒，直到每个重启过的服务报出新版本。
-12. 删除备份链接，输出结果。
+12. 删除备份链接，输出结果。以 root 运行时，命令随后还会输出步骤说明之后那段介绍的、关于其他账户用户级服务的提示行。
+
+以 root 运行时，在成功那几行之后或已是最新那一行之后，命令会为其他账户的每个用户级 Broker 服务或中继服务定义输出一行，只要该定义以本发行版不再接受的命令路径启动系统级安装的二进制：
+
+```text
+The user-level <kind> service of account <account> starts <binary> with a command path the installed release no longer accepts; it fails at its next start until <account> runs <program> install.
+```
+
+`<kind>` 是 `Broker` 或 `relay`，`<binary>` 是定义里写的路径，其中的制表符、换行、行分隔符与段落分隔符显示为空格，其余控制字符、Unicode 格式字符与非法 UTF-8 按码点转义，定义因此写不出打到 root 终端的控制序列，`<program>` 是 `peers-broker` 或 `peers-relay`。没有符合条件的定义时不出任何行。某个定义或账户列表读不了时，命令在标准错误上加一行 `peers update: …` 说明，结果与退出码都不变。这项检查只读定义，不改任何账户的文件或服务，最多运行 10 秒。由本版本之前的发行版执行的更新，例如从 v0.10.0 更新，不会输出这样的行，之后请再运行一次 `sudo peers update`。
 
 替换之后的任何一步失败时，命令回滚二进制、定义以及它重启过的服务，见下文。
 
