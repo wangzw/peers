@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net"
 	"strings"
@@ -60,6 +61,26 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 			want := "relay " + relayProxyName + ": reached through proxy " + proxy.Addr()
 			return strings.Contains(out, want), out
 		})
+
+		// The --json document gives the relay's proxy member as the proxy's
+		// host:port (REQ-relay-130).
+		res := hostA.Exec(t, []string{"/usr/local/bin/peers", "service", "status", "--json"}, nil)
+		doc := jsonStatusDoc(t, res, 0)
+		var items []map[string]json.RawMessage
+		if err := json.Unmarshal(doc["relays"], &items); err != nil {
+			t.Fatalf("decoding relays: %v", err)
+		}
+		item := relayProxyItem(items, relayProxyName)
+		if item == nil {
+			t.Fatalf("the document lists no relay %s", relayProxyName)
+		}
+		var gotProxy string
+		if err := json.Unmarshal(item["proxy"], &gotProxy); err != nil {
+			t.Fatalf("decoding the relay's proxy: %v", err)
+		}
+		if gotProxy != proxy.Addr() {
+			t.Errorf("the relay's proxy = %q, want %q", gotProxy, proxy.Addr())
+		}
 
 		c.BlockPair(t, "hostA", "hostB")
 		alice := rjAgent(t, hostA, "alice")
@@ -149,6 +170,33 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 			n := relayProxyConnectCount(t, proxy, relay2.Address())
 			return n == 0, fmt.Sprintf("%d CONNECTs to the excluded relay", n)
 		})
+
+		// The --json document gives the proxied relay its proxy and omits the
+		// member for the directly reached relay (REQ-relay-130).
+		res := hostA.Exec(t, []string{"/usr/local/bin/peers", "service", "status", "--json"}, nil)
+		doc := jsonStatusDoc(t, res, 0)
+		var items []map[string]json.RawMessage
+		if err := json.Unmarshal(doc["relays"], &items); err != nil {
+			t.Fatalf("decoding relays: %v", err)
+		}
+		proxied := relayProxyItem(items, "r1")
+		if proxied == nil {
+			t.Fatalf("the document lists no relay r1")
+		}
+		var gotProxy string
+		if err := json.Unmarshal(proxied["proxy"], &gotProxy); err != nil {
+			t.Fatalf("decoding r1's proxy: %v", err)
+		}
+		if gotProxy != proxy.Addr() {
+			t.Errorf("r1's proxy = %q, want %q", gotProxy, proxy.Addr())
+		}
+		direct := relayProxyItem(items, "r2")
+		if direct == nil {
+			t.Fatalf("the document lists no relay r2")
+		}
+		if raw, ok := direct["proxy"]; ok {
+			t.Errorf("the directly reached r2 carries proxy = %s, want it left out", raw)
+		}
 	})
 
 	t.Run("407 authentication required", func(t *testing.T) {
@@ -187,6 +235,28 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 		})
 		if out, _ := relayProxyStatusOutput(t, hostA); strings.Contains(out, wrong) || strings.Contains(out, password) {
 			t.Fatal("peers service status contains the proxy password")
+		}
+		// The --json document gives the relay's proxy member as the proxy's
+		// host:port, never the credentials.
+		jsonRes := hostA.Exec(t, []string{"/usr/local/bin/peers", "service", "status", "--json"}, nil)
+		jsonDoc := jsonStatusDoc(t, jsonRes, 0)
+		var jsonItems []map[string]json.RawMessage
+		if err := json.Unmarshal(jsonDoc["relays"], &jsonItems); err != nil {
+			t.Fatalf("decoding relays: %v", err)
+		}
+		item := relayProxyItem(jsonItems, relayProxyName)
+		if item == nil {
+			t.Fatalf("the document lists no relay %s", relayProxyName)
+		}
+		var gotProxy string
+		if err := json.Unmarshal(item["proxy"], &gotProxy); err != nil {
+			t.Fatalf("decoding the relay's proxy: %v", err)
+		}
+		if gotProxy != proxy.Addr() {
+			t.Errorf("the relay's proxy = %q, want %q", gotProxy, proxy.Addr())
+		}
+		if strings.Contains(jsonRes.Stdout, wrong) || strings.Contains(jsonRes.Stdout, password) {
+			t.Fatal("peers service status --json contains the proxy password")
 		}
 
 		// list_brokers carries the same failure in its relays item, with the
@@ -402,6 +472,18 @@ func relayProxyConnectCount(t *testing.T, proxy *harness.TestConnectProxy, targe
 		}
 	}
 	return n
+}
+
+// relayProxyItem returns the relays item of the document named name, or nil
+// when the document lists no such relay.
+func relayProxyItem(items []map[string]json.RawMessage, name string) map[string]json.RawMessage {
+	for _, item := range items {
+		var got string
+		if json.Unmarshal(item["name"], &got) == nil && got == name {
+			return item
+		}
+	}
+	return nil
 }
 
 // relayProxyStatusOutput runs peers service status on host and returns its

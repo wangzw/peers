@@ -997,8 +997,8 @@ For a relay reached through a proxy, `peers service status` MUST write one line 
 With `--json`, each item of `relays` in the `peers service status` document MUST give `proxy`, the `host:port` of the proxy through which that relay is reached, when the environment selects one. The member is additive within format 1.
 
 - **Acceptance**: `peers service status --json` parses as one object with `format` 1; each relay reached through a proxy gives `proxy` as that proxy's host and port, and a relay reached directly omits it.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: The "registration, relayed link and messages" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` checks that the document parses as one object with `format` 1 and that its relay carries `proxy` with the proxy's host:port, and its "NO_PROXY bypass" case checks that the proxied relay carries it and the directly reached relay omits it
 
 ### REQ-relay-131
 
