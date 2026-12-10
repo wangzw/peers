@@ -236,6 +236,20 @@ func newRunTestAt(t *testing.T, dir string, mutate ...func(*runTest)) *runTest {
 	return rt
 }
 
+// socketOwner returns the uid of the file at path.
+func socketOwner(t *testing.T, path string) uint32 {
+	t.Helper()
+	fi, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("Lstat %s: %v", path, err)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("Lstat %s: no owner information", path)
+	}
+	return st.Uid
+}
+
 func (rt *runTest) start() {
 	rt.t.Helper()
 	rt.started = true
@@ -496,12 +510,12 @@ func TestRunRebindsSocketRemovedAfterListen(t *testing.T) {
 	if !removed.Load() {
 		t.Fatal("the test seam never removed the socket")
 	}
-	mode, gid := socketPerms(t, sock)
+	mode, _ := socketPerms(t, sock)
 	if mode != 0o600 {
 		t.Fatalf("socket mode = %04o, want 0600", mode)
 	}
-	if gid != uint32(os.Getegid()) {
-		t.Fatalf("socket group = %d, want the binding process's %d", gid, os.Getegid())
+	if uid := socketOwner(t, sock); uid != uint32(os.Geteuid()) {
+		t.Fatalf("socket owner = %d, want the binding process's %d", uid, os.Geteuid())
 	}
 	if !logsHaveEvent(t, rt.logs.String(), EvLocalSocketBindRetry) {
 		t.Errorf("the log has no %s event", EvLocalSocketBindRetry)
@@ -2045,12 +2059,12 @@ func TestRunDiagnosticsRebindsSocketRemovedAfterListen(t *testing.T) {
 	if !removed.Load() {
 		t.Fatal("the test seam never removed the socket")
 	}
-	mode, gid := socketPerms(t, sock)
+	mode, _ := socketPerms(t, sock)
 	if mode != 0o600 {
 		t.Fatalf("socket mode = %04o, want 0600", mode)
 	}
-	if gid != uint32(os.Getegid()) {
-		t.Fatalf("socket group = %d, want the binding process's %d", gid, os.Getegid())
+	if uid := socketOwner(t, sock); uid != uint32(os.Geteuid()) {
+		t.Fatalf("socket owner = %d, want the binding process's %d", uid, os.Geteuid())
 	}
 	if resp.GetDegraded().GetLevel() != localpb.DegradedLevel_DEGRADED_LEVEL_DIAGNOSTICS_ONLY {
 		t.Fatalf("level = %v, want diagnostics_only", resp.GetDegraded().GetLevel())
