@@ -159,9 +159,10 @@ peers <version> installed (no service)
   start:      [sudo ]<path> service run
   MCP:        <state>
   Codex:      <state>
+  opencode:   <state>
 ```
 
-最后一句是 `No service starts the Broker; run the start command in a terminal and leave it running.`。`config:` 行给出配置文件的路径，并注明这次安装是写入了文件还是沿用了已有文件：`(generated)` 或 `(kept)`。`MCP:` 行报告 Claude Code 的注册，`Codex:` 行报告 Codex CLI 的注册，带服务和不带服务的汇总都会打印这两行。
+最后一句是 `No service starts the Broker; run the start command in a terminal and leave it running.`。`config:` 行给出配置文件的路径，并注明这次安装是写入了文件还是沿用了已有文件：`(generated)` 或 `(kept)`。`MCP:` 行报告 Claude Code 的注册，`Codex:` 行报告 Codex CLI 的注册，`opencode:` 行报告 opencode 的注册，带服务和不带服务的汇总都会打印这三行。
 
 安装失败时，输出写明原因：地址已被占用时给出地址、配置文件与 `broker.listen`；服务管理器报错时给出执行的命令与它的输出；权限不足时给出路径和缺少的权限；Broker 在启动阶段退出时给出运行日志里的原因。只有服务在运行、Broker 进入降级运行时，安装才保留服务，输出一句指向 `peers service status` 的话，并以退出码 3 结束；安装失败时写入或启用的服务，不会在开机或登录时自动启动。细节见 [peers service install]({{< relref "/docs/reference/cli" >}}#peers-service-install) 与 [FAQ 的端口一问]({{< relref "/docs/faq" >}}#端口被占用时会怎样)。
 

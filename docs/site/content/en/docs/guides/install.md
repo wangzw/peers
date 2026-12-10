@@ -159,9 +159,10 @@ peers <version> installed (no service)
   start:      [sudo ]<path> service run
   MCP:        <state>
   Codex:      <state>
+  opencode:   <state>
 ```
 
-and closes with `No service starts the Broker; run the start command in a terminal and leave it running.` The `config:` line gives the path of the configuration file and `(generated)` or `(kept)` for whether this install wrote it. `MCP:` reports the Claude Code registration and `Codex:` the Codex CLI one, in both this summary and one that names a service.
+and closes with `No service starts the Broker; run the start command in a terminal and leave it running.` The `config:` line gives the path of the configuration file and `(generated)` or `(kept)` for whether this install wrote it. `MCP:` reports the Claude Code registration, `Codex:` the Codex CLI one and `opencode:` the opencode one, in both this summary and one that names a service.
 
 A failed installation names the cause: an address that is already in use is reported with the address, the configuration file and `broker.listen`; a service manager error gives the command and its output; missing permissions give the path and the missing permission; and a Broker that exits during startup gives the reason from its run log. Only when the service is running and the Broker has entered a degraded run does the install keep the service, print one sentence pointing at `peers service status` and exit with code 3; a service that a failed install wrote or enabled does not start at boot or login. [peers service install]({{< relref "/docs/reference/cli" >}}#peers-service-install) and [the port question in the FAQ]({{< relref "/docs/faq" >}}#what-happens-if-the-port-is-already-in-use) give the details.
 
