@@ -522,7 +522,7 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
   | `offline` | 布尔值 | Broker 应答且不处于仅诊断降级时 | 是否拒绝来自其他主机的消息。 |
   | `degraded` | `{level, reason, fix}` | 只在降级运行时 | `level` 为 `local_only` 或 `diagnostics_only`。 |
   | `agents` | `{address, account, status, topics, previous_name}` 数组 | Broker 应答且不处于仅诊断降级时 | Agent 列表，按地址排序；`topics` 已排序，没有时写 `[]`；Broker 不报告 `status` 时略去该成员，`previous_name` 只在 Agent 有时出现。 |
-  | `relays` | `{name, address, state, detail, user, connections, connection_limit, bytes_sent, notice}` 数组 | Broker 应答且不处于仅诊断降级时 | 已配置的中继，按配置顺序；`address` 保留端口。`user`、`connections`、`connection_limit` 与 `bytes_sent` 在中继答复之后才出现。 |
+  | `relays` | `{name, address, state, detail, proxy, user, connections, connection_limit, bytes_sent, notice}` 数组 | Broker 应答且不处于仅诊断降级时 | 已配置的中继，按配置顺序；`address` 保留端口。`proxy` 是到达该中继所经 HTTP 代理的 `host:port`，只在环境选定代理时出现。`user`、`connections`、`connection_limit` 与 `bytes_sent` 在中继答复之后才出现。 |
   | `obsolete_keys` | 字符串数组 | 始终 | 被忽略的键，Broker 没有忽略任何键时写 `[]`。 |
   | `available_version` | 字符串 | 只在已知有更新的发布版本时 | 最新版本。 |
 

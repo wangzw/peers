@@ -297,6 +297,41 @@ func TestWriteStatusDocumentRoundTripsControlCharacters(t *testing.T) {
 	}
 }
 
+// TestWriteStatusDocumentRelayProxy checks the document's proxy member: the
+// host:port of a relay reached through a proxy, and no member for a relay
+// reached directly.
+func TestWriteStatusDocumentRelayProxy(t *testing.T) {
+	resp := &localpb.StatusResponse{
+		Relays: []*localpb.RelayInfo{
+			{Name: "proxied", Address: "relay.example.com:443", Proxy: "proxy.example.net:3128"},
+			{Name: "direct", Address: "relay2.example.com:17444"},
+		},
+	}
+	var got bytes.Buffer
+	if err := writeStatusDocument(&got, localpb.ServiceLevel_SERVICE_LEVEL_USER, resp); err != nil {
+		t.Fatalf("writeStatusDocument: %v", err)
+	}
+	var doc struct {
+		Relays []map[string]json.RawMessage `json:"relays"`
+	}
+	if err := json.Unmarshal(got.Bytes(), &doc); err != nil {
+		t.Fatalf("decode document %q: %v", got.String(), err)
+	}
+	if len(doc.Relays) != 2 {
+		t.Fatalf("document lists %d relays, want 2", len(doc.Relays))
+	}
+	var proxy string
+	if err := json.Unmarshal(doc.Relays[0]["proxy"], &proxy); err != nil {
+		t.Fatalf("decoding the proxied relay's proxy: %v", err)
+	}
+	if want := "proxy.example.net:3128"; proxy != want {
+		t.Errorf("the proxied relay's proxy = %q, want %q", proxy, want)
+	}
+	if raw, ok := doc.Relays[1]["proxy"]; ok {
+		t.Errorf("the directly reached relay carries proxy = %s, want it left out", raw)
+	}
+}
+
 // TestWriteStatusDocumentUnknownEnums checks the JSON form of the enum values:
 // an agent status the Broker did not report is left out, a previous name
 // appears only when the agent has one, a relay state outside the enum and a

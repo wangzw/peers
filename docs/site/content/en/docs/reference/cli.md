@@ -522,7 +522,7 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
   | `offline` | boolean | while the Broker answers and is not diagnostics only | Whether it refuses messages from other hosts. |
   | `degraded` | `{level, reason, fix}` | only during a degraded run | `level` is `local_only` or `diagnostics_only`. |
   | `agents` | array of `{address, account, status, topics, previous_name}` | while the Broker answers and is not diagnostics only | The agents, sorted by address; `topics` is sorted and `[]` when there are none, `status` is left out when the Broker does not report one, and `previous_name` appears only when the agent has one. |
-  | `relays` | array of `{name, address, state, detail, user, connections, connection_limit, bytes_sent, notice}` | while the Broker answers and is not diagnostics only | The configured relays in configuration order; `address` keeps its port. `user`, `connections`, `connection_limit` and `bytes_sent` appear once the relay has answered. |
+  | `relays` | array of `{name, address, state, detail, proxy, user, connections, connection_limit, bytes_sent, notice}` | while the Broker answers and is not diagnostics only | The configured relays in configuration order; `address` keeps its port. `proxy` is the `host:port` of the HTTP proxy the relay is reached through, present only when the environment selects one. `user`, `connections`, `connection_limit` and `bytes_sent` appear once the relay has answered. |
   | `obsolete_keys` | array of strings | always | The ignored keys, `[]` when the Broker ignores none. |
   | `available_version` | string | only when a newer release is known | The newest release. |
 

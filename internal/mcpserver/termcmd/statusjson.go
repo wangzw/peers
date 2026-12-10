@@ -76,14 +76,16 @@ type statusAgent struct {
 	PreviousName string   `json:"previous_name,omitempty"`
 }
 
-// statusRelay is one configured relay. The relay-user members are pointers so
-// they are left out until the relay has answered, and are present with a zero
-// value once it has.
+// statusRelay is one configured relay. Proxy is the host:port of the HTTP
+// proxy the relay is reached through, left out when the connection is direct.
+// The relay-user members are pointers so they are left out until the relay has
+// answered, and are present with a zero value once it has.
 type statusRelay struct {
 	Name            string  `json:"name"`
 	Address         string  `json:"address"`
 	State           string  `json:"state"`
 	Detail          string  `json:"detail"`
+	Proxy           string  `json:"proxy,omitempty"`
 	User            *string `json:"user,omitempty"`
 	Connections     *int64  `json:"connections,omitempty"`
 	ConnectionLimit *int64  `json:"connection_limit,omitempty"`
@@ -193,6 +195,7 @@ func statusRelays(relays []*localpb.RelayInfo) []statusRelay {
 			Address: canonicalRelayAddress(r.GetAddress()),
 			State:   relayStateJSON(r.GetState()),
 			Detail:  r.GetDetail(),
+			Proxy:   r.GetProxy(),
 			Notice:  r.GetNotice(),
 		}
 		if user := r.GetRelayUser(); user != nil {
