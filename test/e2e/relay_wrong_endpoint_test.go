@@ -187,29 +187,16 @@ func rweWaitRegistered(t *testing.T, faulty *harness.FaultyRelay, id string) {
 	})
 }
 
-// rweOneConn waits until exactly one relayed data connection from node to
-// remote is open and returns it. A dialer that is not registered still keeps
-// its pooled request connection to the relay for requestIdleTimeout after its
-// last request, so counting every established TCP connection to the relay
-// races that idle timeout; the dial proxy records each connection's purpose,
-// and relay-data names the relayed connection on its own.
+// rweOneConn returns the one open relay-data connection from node to remote.
+// A dialer that is not registered still keeps its pooled request connection to
+// the relay for requestIdleTimeout after its last request, so counting every
+// established TCP connection to the relay races that idle timeout; the dial
+// proxy records each connection's purpose, and relay-data names the relayed
+// connection on its own.
 func rweOneConn(t *testing.T, c *harness.Cluster, node, remote string) harness.TCPConn {
 	t.Helper()
-	var conn harness.TCPConn
-	harness.Eventually(t, harness.EventTimeout, "exactly one relayed data connection from "+node, func() (bool, string) {
-		var data []harness.DialConn
-		for _, dc := range c.DialProxy(t, node).Conns(remote, false) {
-			if dc.Purpose == string(netdial.PurposeRelayData) && dc.State == "open" {
-				data = append(data, dc)
-			}
-		}
-		if len(data) != 1 {
-			return false, fmt.Sprintf("%d relayed data connections", len(data))
-		}
-		conn = harness.TCPConn{Local: data[0].Local, Remote: data[0].Remote}
-		return true, ""
-	})
-	return conn
+	dc := c.OneOpenConn(t, node, remote, string(netdial.PurposeRelayData))
+	return harness.TCPConn{Local: dc.Local, Remote: dc.Remote}
 }
 
 // rweWaitTolerance covers the time one attempt adds to the backoff wait: the

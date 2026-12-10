@@ -103,7 +103,7 @@ func TestReachabilityRelayed(t *testing.T) {
 		defer rsSetSendTimeout(t, opA, oldA)
 		defer rsSetSendTimeout(t, opB, oldB)
 
-		conn := rstOneConn(t, c, "hostB", relay.Address())
+		conn := rstDataConn(t, c, "hostB", relay.Address())
 		hold := bProxy.AddRule(harness.DialRule{Targets: []string{relay.Address()}, Action: "hold"})
 		defer bProxy.RemoveRule(hold)
 		c.ResetConn(t, "hostB", conn)

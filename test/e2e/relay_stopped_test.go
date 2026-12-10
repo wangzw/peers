@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/netdial"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -587,6 +588,15 @@ func rstOneConn(t *testing.T, c *harness.Cluster, nodeName, remote string) harne
 		return true, ""
 	})
 	return conn
+}
+
+// rstDataConn returns the one open relay-data connection from node to remote.
+// It reads the connection's purpose at the dial proxy, so an idle control
+// connection to the same relay address does not count beside the data one.
+func rstDataConn(t *testing.T, c *harness.Cluster, node, remote string) harness.TCPConn {
+	t.Helper()
+	dc := c.OneOpenConn(t, node, remote, string(netdial.PurposeRelayData))
+	return harness.TCPConn{Local: dc.Local, Remote: dc.Remote}
 }
 
 func rstRelayCommand(t *testing.T, relay *harness.RelayNode, args ...string) {
