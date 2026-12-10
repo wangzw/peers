@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
 const maxStreamsPerConn = 64

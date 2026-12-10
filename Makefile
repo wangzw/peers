@@ -32,15 +32,15 @@ SCOPE ?=
 CHECK_COVER_DIR := $(if $(filter undefined,$(origin COVER_DIR)),$(CURDIR)/.cover,$(COVER_DIR))
 COVER_DIR ?=
 
-# The reusable packages are the packages under pkg/. The unit round names pkg/...
-# in -coverpkg beside internal/... and cmd/...; the testenv round names only
-# internal/... and cmd/..., so the peers_testenv code of a package under pkg/,
-# such as the relay engine's test hooks and its registration and finish tests,
-# is not instrumented in that round and the branches only those tests reach are
-# not counted.
+# The reusable packages are the packages under pkg/. COVER_PKGS is the
+# -coverpkg of the unit round and COVER_TESTENV_PKGS that of the testenv round;
+# both name internal/..., cmd/... and pkg/..., so each package's code is
+# instrumented in the round where it compiles, and a file built only under
+# peers_testenv, such as the local client's selection and runtime root, is
+# instrumented in the testenv round alone.
 COVER_COMMA := ,
 COVER_PKGS = $(if $(COVER_DIR),github.com/wangzw/peers/internal/...$(COVER_COMMA)github.com/wangzw/peers/cmd/...$(COVER_COMMA)github.com/wangzw/peers/pkg/...)
-COVER_TESTENV_PKGS = $(if $(COVER_DIR),github.com/wangzw/peers/internal/...$(COVER_COMMA)github.com/wangzw/peers/cmd/...)
+COVER_TESTENV_PKGS = $(if $(COVER_DIR),github.com/wangzw/peers/internal/...$(COVER_COMMA)github.com/wangzw/peers/cmd/...$(COVER_COMMA)github.com/wangzw/peers/pkg/...)
 
 # Settings for cover-report and cover-check. COVER_INPUTS names the producer
 # directories under COVER_DIR to merge; COVER_TOTAL and COVER_PACKAGE are the

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
@@ -44,14 +43,14 @@ func TestSelectTestSocketTakesPrecedence(t *testing.T) {
 // TestSelectTestSocketMissingDoesNotFallThrough reports a dead PEERS_TEST_SOCKET
 // instead of selecting another Broker.
 func TestSelectTestSocketMissingDoesNotFallThrough(t *testing.T) {
-	missing := socktest.Path(t, "absent.sock")
+	missing := peerstest.SocketFile(t, "absent.sock")
 	userPath := peerstest.SocketPath(t)
 	peerstest.Start(t, userPath, peerstest.Handlers{})
 	t.Setenv("PEERS_TEST_SOCKET", missing)
 
 	s := &selector{
 		userSocket:   userPath,
-		systemSocket: socktest.Path(t, "system.sock"),
+		systemSocket: peerstest.SocketFile(t, "system.sock"),
 		probe:        inspectSocket,
 	}
 
@@ -77,8 +76,8 @@ func TestSelectRejectsForeignTestSocket(t *testing.T) {
 	t.Cleanup(func() { peerUID = old })
 
 	s := &selector{
-		userSocket:   socktest.Path(t, "user.sock"),
-		systemSocket: socktest.Path(t, "system.sock"),
+		userSocket:   peerstest.SocketFile(t, "user.sock"),
+		systemSocket: peerstest.SocketFile(t, "system.sock"),
 		probe:        inspectSocket,
 	}
 

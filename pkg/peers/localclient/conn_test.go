@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"google.golang.org/grpc"
@@ -48,7 +47,7 @@ func TestProbeSocket(t *testing.T) {
 	})
 
 	t.Run("missing path", func(t *testing.T) {
-		if got := probeSocket(context.Background(), socktest.Path(t, "absent.sock")); got != probeMissing {
+		if got := probeSocket(context.Background(), peerstest.SocketFile(t, "absent.sock")); got != probeMissing {
 			t.Fatalf("probeSocket = %v, want probeMissing", got)
 		}
 	})
@@ -83,7 +82,7 @@ func TestProbeSocket(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root can traverse a directory regardless of its mode")
 		}
-		dir := socktest.Dir(t)
+		dir := peerstest.SocketDir(t)
 		if err := os.Chmod(dir, 0o000); err != nil {
 			t.Fatalf("chmod: %v", err)
 		}

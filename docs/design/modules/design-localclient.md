@@ -222,12 +222,11 @@ When a socket is missing or refuses the connection, the text never states that a
 
 | Capability | Status | Code |
 |---|---|---|
-| Package `internal/localclient` | Implemented | `internal/localclient` |
-| Package `pkg/peers/localclient` | Not implemented | — |
-| Selecting the Broker by account | Implemented | `internal/localclient/select.go` `Find` |
-| Checking the answering account | Implemented | `internal/localclient/select.go` `Dial`; `internal/localclient/conn.go` `inspectSocket`; `internal/localclient/peercred.go` `systemPeerUID` |
-| Version check | Implemented | `internal/localclient/conn.go` `Hello`; `internal/localclient/connector.go` `Connect`, `WaitMismatchEnd` |
-| Level reported by `Hello` | Implemented | `internal/localclient/conn.go` `Hello` |
-| Reconnecting to the selected Broker only | Implemented | `internal/localclient/connector.go` `Connector` |
-| Embedded target through an injected dialer | Implemented | `internal/localclient/connector.go` `NewConnectorWith`, `Connect`, `Lost`; `internal/localclient/select.go` `KindEmbedded`, `Dial`; `internal/localclient/texts.go` |
-| Classified failure states and texts | Implemented | `internal/localclient/connector.go` `Connect`, `Lost`; `internal/localclient/texts.go` |
+| Package `pkg/peers/localclient` | Implemented | `pkg/peers/localclient` |
+| Selecting the Broker by account | Implemented | `pkg/peers/localclient/select.go` `Find` |
+| Checking the answering account | Implemented | `pkg/peers/localclient/select.go` `Dial`; `pkg/peers/localclient/conn.go` `inspectSocket`; `pkg/peers/localclient/peercred.go` `systemPeerUID` |
+| Version check | Implemented | `pkg/peers/localclient/conn.go` `Hello`; `pkg/peers/localclient/connector.go` `Connect`, `WaitMismatchEnd` |
+| Level reported by `Hello` | Implemented | `pkg/peers/localclient/conn.go` `Hello` |
+| Reconnecting to the selected Broker only | Implemented | `pkg/peers/localclient/connector.go` `Connector` |
+| Embedded target through an injected dialer | Implemented | `pkg/peers/localclient/connector.go` `NewConnectorWith`, `Connect`, `Lost`; `pkg/peers/localclient/select.go` `KindEmbedded`, `Dial`; `pkg/peers/localclient/texts.go` |
+| Classified failure states and texts | Implemented | `pkg/peers/localclient/connector.go` `Connect`, `Lost`; `pkg/peers/localclient/texts.go` |

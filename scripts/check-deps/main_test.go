@@ -38,6 +38,7 @@ func TestNodeOf(t *testing.T) {
 		{"a deeper directory belongs to its subpackage", project("pkg/relay/relayproto/sub"), "relayproto", true},
 		{"envelope is its own node at its pkg path", project("pkg/peers/envelope"), "envelope", true},
 		{"peerstest is its own node at its pkg path", project("pkg/peers/peerstest"), "peerstest", true},
+		{"localclient is its own node at its pkg path", project("pkg/peers/localclient"), "localclient", true},
 		{"a pkg package matching no node is outside the graph", project("pkg/other"), "", false},
 		{"a top-level package is outside the graph", modulePath + "/relayaddr", "", false},
 		{"another top-level package is outside the graph", modulePath + "/config", "", false},
@@ -552,6 +553,24 @@ func TestCheckPackage(t *testing.T) {
 	t.Run("peerstest may import localpb but nothing under internal", func(t *testing.T) {
 		pkg := packageInfo{
 			ImportPath: project("pkg/peers/peerstest"),
+			Imports:    []string{project("pkg/peers/localpb")},
+		}
+		if violations := checkPackage(pkg); len(violations) != 0 {
+			t.Fatalf("checkPackage() reported violations: %v", violations)
+		}
+		pkg.Imports = []string{project("internal/config")}
+		violations := checkPackage(pkg)
+		if len(violations) != 1 {
+			t.Fatalf("checkPackage() = %v, want one violation", violations)
+		}
+		if !strings.Contains(violations[0], "package under pkg/") {
+			t.Fatalf("violation %q does not carry the pkg-package rule", violations[0])
+		}
+	})
+
+	t.Run("localclient may import localpb but not config", func(t *testing.T) {
+		pkg := packageInfo{
+			ImportPath: project("pkg/peers/localclient"),
 			Imports:    []string{project("pkg/peers/localpb")},
 		}
 		if violations := checkPackage(pkg); len(violations) != 0 {

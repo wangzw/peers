@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"golang.org/x/sys/unix"
 )
@@ -104,7 +103,7 @@ func TestSelectSystemOnly(t *testing.T) {
 
 	s := &selector{
 		getenv:       func(string) string { return "" },
-		userSocket:   socktest.Path(t, "broker.sock"),
+		userSocket:   peerstest.SocketFile(t, "broker.sock"),
 		systemSocket: systemPath,
 		probe:        inspectSocket,
 	}
@@ -121,8 +120,8 @@ func TestSelectSystemOnly(t *testing.T) {
 // TestFindSystemDeniedReturnsNoBroker checks that a system socket this account
 // may not use is not retried and selection finds no Broker.
 func TestFindSystemDeniedReturnsNoBroker(t *testing.T) {
-	userPath := socktest.Path(t, "user.sock")
-	systemPath := socktest.Path(t, "system.sock")
+	userPath := peerstest.SocketFile(t, "user.sock")
+	systemPath := peerstest.SocketFile(t, "system.sock")
 	after, waits := recordingAfter()
 
 	s := &selector{
@@ -151,8 +150,8 @@ func TestFindSystemDeniedReturnsNoBroker(t *testing.T) {
 // returns an error that both matches ErrNoBroker and names the denial, so a
 // caller can tell it apart from a stopped Broker.
 func TestFindSystemDeniedReportsNoPermission(t *testing.T) {
-	userPath := socktest.Path(t, "user.sock")
-	systemPath := socktest.Path(t, "system.sock")
+	userPath := peerstest.SocketFile(t, "user.sock")
+	systemPath := peerstest.SocketFile(t, "system.sock")
 
 	s := &selector{
 		getenv:       func(string) string { return "" },
@@ -198,7 +197,7 @@ func TestSelectRejectsForeignUserSocket(t *testing.T) {
 	s := &selector{
 		getenv:       func(string) string { return "" },
 		userSocket:   userPath,
-		systemSocket: socktest.Path(t, "system.sock"),
+		systemSocket: peerstest.SocketFile(t, "system.sock"),
 		probe:        inspectSocket,
 	}
 
@@ -231,7 +230,7 @@ func TestSelectRejectsRootServedUserSocket(t *testing.T) {
 	s := &selector{
 		getenv:       func(string) string { return "" },
 		userSocket:   userPath,
-		systemSocket: socktest.Path(t, "system.sock"),
+		systemSocket: peerstest.SocketFile(t, "system.sock"),
 		probe:        inspectSocket,
 	}
 
@@ -248,7 +247,7 @@ func TestSelectRejectsRootServedUserSocket(t *testing.T) {
 // by a non-root account reports the peer mismatch rather than no Broker.
 func TestFindNonRootSystemSocketReportsMismatch(t *testing.T) {
 	userPath := peerstest.SocketPath(t)
-	systemPath := socktest.Path(t, "system.sock")
+	systemPath := peerstest.SocketFile(t, "system.sock")
 
 	s := &selector{
 		getenv:       func(string) string { return "" },
@@ -280,8 +279,8 @@ func TestFindNonRootSystemSocketReportsMismatch(t *testing.T) {
 func TestFindNoBroker(t *testing.T) {
 	s := &selector{
 		getenv:       func(string) string { return "" },
-		userSocket:   socktest.Path(t, "user.sock"),
-		systemSocket: socktest.Path(t, "system.sock"),
+		userSocket:   peerstest.SocketFile(t, "user.sock"),
+		systemSocket: peerstest.SocketFile(t, "system.sock"),
 		probe:        inspectSocket,
 	}
 
@@ -299,7 +298,7 @@ func TestFindNoBroker(t *testing.T) {
 // TestSelectRootSharedSocketPath checks that when the user and system sockets
 // are one path only one probe runs and the target is the user socket.
 func TestSelectRootSharedSocketPath(t *testing.T) {
-	same := socktest.Path(t, "broker.sock")
+	same := peerstest.SocketFile(t, "broker.sock")
 	probes := 0
 
 	s := &selector{
@@ -327,8 +326,8 @@ func TestSelectRootSharedSocketPath(t *testing.T) {
 // TestFindSystemRefusedRetriesThenNoBroker checks that a refused system socket
 // is retried for the full deadline and then reported as no Broker.
 func TestFindSystemRefusedRetriesThenNoBroker(t *testing.T) {
-	userPath := socktest.Path(t, "user.sock")
-	systemPath := socktest.Path(t, "system.sock")
+	userPath := peerstest.SocketFile(t, "user.sock")
+	systemPath := peerstest.SocketFile(t, "system.sock")
 	after, waits := recordingAfter()
 
 	s := &selector{
@@ -369,8 +368,8 @@ func TestFindSystemRefusedRetriesThenNoBroker(t *testing.T) {
 // TestSelectSystemRefusedThenUp checks that a system socket refusing connections
 // is selected once it starts answering.
 func TestSelectSystemRefusedThenUp(t *testing.T) {
-	userPath := socktest.Path(t, "user.sock")
-	systemPath := socktest.Path(t, "system.sock")
+	userPath := peerstest.SocketFile(t, "user.sock")
+	systemPath := peerstest.SocketFile(t, "system.sock")
 	systemProbes := 0
 	after, waits := recordingAfter()
 
@@ -404,8 +403,8 @@ func TestSelectSystemRefusedThenUp(t *testing.T) {
 // TestFindSystemRefusedThenWrongPeerReportsMismatch checks that a peer mismatch
 // during the system retry ends it at once with the peer mismatch error.
 func TestFindSystemRefusedThenWrongPeerReportsMismatch(t *testing.T) {
-	userPath := socktest.Path(t, "user.sock")
-	systemPath := socktest.Path(t, "system.sock")
+	userPath := peerstest.SocketFile(t, "user.sock")
+	systemPath := peerstest.SocketFile(t, "system.sock")
 	const foreign = uint32(4242)
 	after, waits := recordingAfter()
 
@@ -448,12 +447,12 @@ func TestFindSystemRefusedThenWrongPeerReportsMismatch(t *testing.T) {
 // with the backoff schedule plus the remaining wait, and then reported as no
 // Broker.
 func TestFindSystemRefusedRetries(t *testing.T) {
-	systemPath := socktest.Path(t, "system.sock")
+	systemPath := peerstest.SocketFile(t, "system.sock")
 	after, waits := recordingAfter()
 
 	s := &selector{
 		getenv:       func(string) string { return "" },
-		userSocket:   socktest.Path(t, "user.sock"),
+		userSocket:   peerstest.SocketFile(t, "user.sock"),
 		systemSocket: systemPath,
 		probe: func(_ context.Context, path string) probeInfo {
 			if path == systemPath {

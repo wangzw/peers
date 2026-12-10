@@ -62,7 +62,7 @@ var allowed = map[string][]string{
 	"link":        {"pairing", "config", "relayclient", "relayaddr", "netdial"},
 	"pairing":     {"config", "relayaddr"},
 	"config":      {"accountdb", "relayaddr", "relayproto"},
-	"localclient": {"localpb", "config"},
+	"localclient": {"localpb"},
 	"service":     {"config", "accountdb", "procsig", "progname"},
 	"update":      {"service", "config", "procsig", "progname"},
 	"runlog":      nil,
@@ -97,6 +97,7 @@ var pkgNodes = []struct {
 	{"peers/localpb", "localpb"},
 	{"peers/envelope", "envelope"},
 	{"peers/peerstest", "peerstest"},
+	{"peers/localclient", "localclient"},
 }
 
 // packageInfo holds the imports of one package as reported by go list.

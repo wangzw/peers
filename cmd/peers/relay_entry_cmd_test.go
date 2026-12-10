@@ -21,10 +21,10 @@ import (
 	"golang.org/x/term"
 
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/testkit/ptytest"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
 const relayCmdSecret = "prk_0123456789abcdefghjkmnpqrstvwxyz0123456789abcdefghjk"

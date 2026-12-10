@@ -14,8 +14,8 @@ import (
 	"golang.org/x/term"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/pkg/peers/envelope"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
 // callerName is the name a Connector's texts give this program.

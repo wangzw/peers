@@ -12,13 +12,13 @@ import (
 	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/chat"
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/update"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
 // protocolOverrides returns the local and link protocol versions for the
