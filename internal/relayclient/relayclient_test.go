@@ -74,7 +74,7 @@ func TestErrorText(t *testing.T) {
 		{
 			name: "no key",
 			err:  &Error{Reason: NoKey, Relay: relayAddr},
-			want: "no API key for the relay named in the address: " + relayAddr + " has no entry in relays.yaml; add one with peers config relay add",
+			want: "no API key for the relay named in the address: " + relayAddr + " has no entry in relays.yaml; add one with peers relay add",
 		},
 		{
 			name: "no key but another spelling",
@@ -139,17 +139,17 @@ func TestErrorText(t *testing.T) {
 		{
 			name: "stopped after a key refusal",
 			err:  &Error{Reason: Unreachable, Stopped: StoppedKeyRejected, Name: entryName, Relay: relayAddr, KeyRefusal: KeyUnknown},
-			want: "relay rejected the API key: " + relayText + ": the relay does not know this key; this relay is not used until its entry changes, with peers config relay change home or in relays.yaml, or the Broker restarts",
+			want: "relay rejected the API key: " + relayText + ": the relay does not know this key; this relay is not used until its entry changes, with peers relay change home or in relays.yaml, or the Broker restarts",
 		},
 		{
 			name: "stopped after a revocation",
 			err:  &Error{Reason: KeyRejected, Stopped: StoppedKeyRejected, Name: entryName, Relay: relayAddr, KeyRefusal: KeyRevoked},
-			want: "relay rejected the API key: " + relayText + ": the key was revoked; this relay is not used until its entry changes, with peers config relay change home or in relays.yaml, or the Broker restarts",
+			want: "relay rejected the API key: " + relayText + ": the key was revoked; this relay is not used until its entry changes, with peers relay change home or in relays.yaml, or the Broker restarts",
 		},
 		{
 			name: "stopped after a supersession",
 			err:  &Error{Reason: ReasonNone, Stopped: StoppedSuperseded, Name: entryName, Relay: relayAddr},
-			want: relayText + " is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change home or in relays.yaml, or the Broker restarts",
+			want: relayText + " is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers relay change home or in relays.yaml, or the Broker restarts",
 		},
 		{
 			name: "reason none without a stop",
@@ -241,7 +241,7 @@ func TestErrorTextStartupOption(t *testing.T) {
 }
 
 // TestStartupOptionTextsNameNoConfigToolOrKey checks that no startup-option
-// text names peers config relay, a relays.<name> key or a configuration file,
+// text names peers relay, a relays.<name> key or a configuration file,
 // and that a client whose entry carries an API key puts no key value in its
 // failures.
 func TestStartupOptionTextsNameNoConfigToolOrKey(t *testing.T) {
@@ -252,7 +252,7 @@ func TestStartupOptionTextsNameNoConfigToolOrKey(t *testing.T) {
 		{Reason: NoKey, Name: "work", Relay: "relay.example.net:17444", noKeyEntry: "203.0.113.9:17444", source: EntryFromStartupOption},
 	}
 	for _, e := range errs {
-		for _, forbidden := range []string{"peers config relay", "relays.", "configuration file"} {
+		for _, forbidden := range []string{"peers relay", "relays.", "configuration file"} {
 			if strings.Contains(e.Error(), forbidden) {
 				t.Errorf("text %q contains %q", e.Error(), forbidden)
 			}
@@ -287,7 +287,7 @@ func TestErrorBuiltOutsideClientKeepsConfigFileTexts(t *testing.T) {
 	if got := e.source; got != EntryFromConfigFile {
 		t.Errorf("source = %v, want EntryFromConfigFile for an error built outside the client", got)
 	}
-	const want = "no API key for the relay named in the address: relay.example.net:17444 has no entry in relays.yaml; add one with peers config relay add"
+	const want = "no API key for the relay named in the address: relay.example.net:17444 has no entry in relays.yaml; add one with peers relay add"
 	if got := e.Error(); got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}

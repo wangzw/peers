@@ -255,7 +255,7 @@ func addressMismatchDetail(name, entryAddress, canonical string, source EntrySou
 	if source == EntryFromStartupOption {
 		return text + "the address in its --relay option and restart the session" + replacementEnd
 	}
-	return text + "the entry with peers config relay change " + name + " --address " + canonicalDisplay
+	return text + "the entry with peers relay change " + name + " --address " + canonicalDisplay
 }
 
 // dialFailureDetail returns a registration-off record's latest dial failure.

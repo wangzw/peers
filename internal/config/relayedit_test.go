@@ -246,7 +246,7 @@ func TestRelayEntriesAddExisting(t *testing.T) {
 	if !errors.Is(err, ErrRelayEntryExists) {
 		t.Fatalf("Add(existing) error = %v, want ErrRelayEntryExists", err)
 	}
-	want := `relay entry "home" already exists in ` + path + `; change it with peers config relay change home`
+	want := `relay entry "home" already exists in ` + path + `; change it with peers relay change home`
 	if err.Error() != want {
 		t.Errorf("Add(existing) text = %q, want %q", err.Error(), want)
 	}
@@ -260,7 +260,7 @@ func TestRelayEntriesAddExisting(t *testing.T) {
 func TestRelayEntriesChangeRemoveMissing(t *testing.T) {
 	path := writeEditorRelays(t, editorBody, 0o600)
 	before := readConfigBytes(t, path)
-	want := `relay entry "missing" does not exist in ` + path + `; add it with peers config relay add missing`
+	want := `relay entry "missing" does not exist in ` + path + `; add it with peers relay add missing`
 
 	for _, tc := range []struct {
 		name string
@@ -423,7 +423,7 @@ func TestRelayEditorRefusesSymlink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	want := link + " is a symbolic link; peers config relay changes only a regular file"
+	want := link + " is a symbolic link; peers relay changes only a regular file"
 
 	if _, err := ReadRelayEntries(editorFiles(link)); err == nil || err.Error() != want {
 		t.Errorf("ReadRelayEntries(symlink) error = %v, want %q", err, want)

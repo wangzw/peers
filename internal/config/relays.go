@@ -124,7 +124,7 @@ type unknownRelayError struct {
 }
 
 func (e *unknownRelayError) Error() string {
-	return fmt.Sprintf("relay entry %q does not exist in %s; add it with peers config relay add %s", e.name, e.path, e.name)
+	return fmt.Sprintf("relay entry %q does not exist in %s; add it with peers relay add %s", e.name, e.path, e.name)
 }
 
 func (e *unknownRelayError) Unwrap() error { return ErrUnknownRelay }
@@ -149,9 +149,9 @@ func (e *relayEntryReadOnlyError) Error() string {
 		return embeddedRelayReadOnlyText
 	}
 	if e.add {
-		return fmt.Sprintf("relay entries cannot be added through set_config or peers config set; add one with peers config relay add %s at a terminal, or in the relay entries file %s", e.name, e.path)
+		return fmt.Sprintf("relay entries cannot be added through set_config or peers-broker config set; add one with peers relay add %s at a terminal, or in the relay entries file %s", e.name, e.path)
 	}
-	return fmt.Sprintf("relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change %s or remove it with peers config relay remove %s at a terminal, or edit the relay entries file %s", e.name, e.name, e.path)
+	return fmt.Sprintf("relay entries cannot be changed through set_config or peers-broker config set; change this entry with peers relay change %s or remove it with peers relay remove %s at a terminal, or edit the relay entries file %s", e.name, e.name, e.path)
 }
 
 func (e *relayEntryReadOnlyError) Unwrap() error { return ErrRelayEntryReadOnly }

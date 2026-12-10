@@ -319,7 +319,7 @@ func TestAddressMismatchDetailShowsTheStartupOption(t *testing.T) {
 		want   string
 	}{
 		{"startup option", EntryFromStartupOption, "check that relay.example.test is the relay you intend, and only then change the address in its --relay option and restart the session" + replacementEnd},
-		{"config file", EntryFromConfigFile, "check that relay.example.test is the relay you intend, and only then change the entry with peers config relay change home --address relay.example.test"},
+		{"config file", EntryFromConfigFile, "check that relay.example.test is the relay you intend, and only then change the entry with peers relay change home --address relay.example.test"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
