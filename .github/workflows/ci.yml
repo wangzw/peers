@@ -334,6 +334,31 @@ jobs:
       - name: Run the tests
         run: make test JOBS=4
 
+  # PROBE for issue #611: stress TestDataConnCloseUnblocksWrite on an arm64
+  # macOS runner to reproduce the intermittent "Close blocked behind the Write"
+  # failure. Temporary: this job exists only on the probe branch and is deleted
+  # with it.
+  probe-611-arm64-stress:
+    name: PROBE 611 arm64 stress (temporary)
+    runs-on: macos-latest
+    needs: runners
+    if: needs.runners.outputs.docs_only != 'true'
+    # Two stress rounds below 5 s each in the worst case; a generous limit.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.27"
+          cache: true
+      - name: PROBE race stress (200 rounds)
+        run: go test -race -count=200 -run '^TestDataConnCloseUnblocksWrite$' ./internal/relayclient/
+      - name: PROBE plain stress (300 rounds)
+        if: always()
+        run: go test -count=300 -run '^TestDataConnCloseUnblocksWrite$' ./internal/relayclient/
+
   macos-service:
     name: service end-to-end
     runs-on: ${{ needs.runners.outputs.macos }}
