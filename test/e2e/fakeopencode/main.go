@@ -532,6 +532,7 @@ func (f *fake) session(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	delay(answer.DelayMS)
 	data := map[string]any{"id": session}
 	if parent != "" {
 		data["parentID"] = parent
