@@ -244,37 +244,55 @@ func (a *Agent) SetStatus(s Status) error {
 }
 
 // Join joins one topic at the Broker and remembers it once the Broker accepts
-// the join.
+// the join. An empty name is refused locally; a Broker refusal carrying an
+// ErrorDetail is returned as *Error. While the agent is not registered it
+// returns an error matching ErrNotRegistered.
 func (a *Agent) Join(ctx context.Context, t Topic) ([]string, error) {
+	if t.Name == "" {
+		return nil, noTopicNameError()
+	}
 	agentID, local, ok := a.registered()
 	if !ok {
-		return nil, notRegisteredError()
+		return nil, notRegisteredSDKError()
 	}
-	return a.memory.join(ctx, local, agentID, t.Name, t.Public, t.Description)
+	topics, err := a.memory.join(ctx, local, agentID, t.Name, t.Public, t.Description)
+	return topics, mapBrokerError(err)
 }
 
 // JoinIf joins one topic like Join, but first consults cond inside the
 // topic-operation critical section that also orders Join, Leave and the
 // restoring round. When cond returns false the join is skipped: no Broker call
 // is made, the memory is unchanged, and it returns false with a nil error. cond
-// must not call back into the SDK and must not block.
+// must not call back into the SDK and must not block. An empty name is refused
+// locally, a Broker refusal carrying an ErrorDetail is returned as *Error, and
+// while the agent is not registered it returns an error matching
+// ErrNotRegistered.
 func (a *Agent) JoinIf(ctx context.Context, t Topic, cond func() bool) (bool, error) {
+	if t.Name == "" {
+		return false, noTopicNameError()
+	}
 	agentID, local, ok := a.registered()
 	if !ok {
-		return false, notRegisteredError()
+		return false, notRegisteredSDKError()
 	}
 	_, joined, err := a.memory.joinIf(ctx, local, agentID, t.Name, t.Public, t.Description, cond)
-	return joined, err
+	return joined, mapBrokerError(err)
 }
 
 // Leave leaves one topic at the Broker and forgets it once the Broker accepts
-// the leave.
+// the leave. An empty name is refused locally; a Broker refusal carrying an
+// ErrorDetail is returned as *Error. While the agent is not registered it
+// returns an error matching ErrNotRegistered.
 func (a *Agent) Leave(ctx context.Context, topic string) ([]string, error) {
+	if topic == "" {
+		return nil, noTopicNameError()
+	}
 	agentID, local, ok := a.registered()
 	if !ok {
-		return nil, notRegisteredError()
+		return nil, notRegisteredSDKError()
 	}
-	return a.memory.leave(ctx, local, agentID, topic)
+	topics, err := a.memory.leave(ctx, local, agentID, topic)
+	return topics, mapBrokerError(err)
 }
 
 // LeaveJoined leaves each of names this agent is currently in, in one
@@ -282,14 +300,16 @@ func (a *Agent) Leave(ctx context.Context, topic string) ([]string, error) {
 // name is judged absent. It returns the Broker's topic list after the leaves;
 // when there is nothing to leave it makes no Broker call and returns the
 // agent's in-memory topic names, sorted. A name the memory does not hold is
-// skipped. It returns not_registered when the registration has not completed;
-// a Broker refusal is returned unchanged, with the leaves made before it kept.
+// skipped. While the agent is not registered it returns an error matching
+// ErrNotRegistered; a Broker refusal carrying an ErrorDetail is returned as
+// *Error, with the leaves made before it kept.
 func (a *Agent) LeaveJoined(ctx context.Context, names []string) ([]string, error) {
 	agentID, local, ok := a.registered()
 	if !ok {
-		return nil, notRegisteredError()
+		return nil, notRegisteredSDKError()
 	}
-	return a.memory.leaveJoined(ctx, local, agentID, names)
+	topics, err := a.memory.leaveJoined(ctx, local, agentID, names)
+	return topics, mapBrokerError(err)
 }
 
 // Close ends the agent: it stops new handler calls, reports the deliveries
@@ -889,18 +909,6 @@ func streamErrorDetail(err error) *localpb.ErrorDetail {
 		}
 	}
 	return nil
-}
-
-func notRegisteredError() error {
-	st := status.New(codes.FailedPrecondition, notRegisteredMessage)
-	detailed, err := st.WithDetails(&localpb.ErrorDetail{
-		Code:    localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED,
-		Message: notRegisteredMessage,
-	})
-	if err != nil {
-		return st.Err()
-	}
-	return detailed.Err()
 }
 
 func cloneStatus(s *localpb.AgentStatus) *localpb.AgentStatus {
