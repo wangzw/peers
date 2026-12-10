@@ -464,14 +464,14 @@ _test-as-root:
 		$(TEST_AS_ROOT_IMAGE) \
 		make -C $(CURDIR) test JOBS=$(JOBS) COVER_DIR=
 
-# The real-agent suite runs a real agent program in containers the tests start,
-# against the suite's stub model, so it proves only what the program itself
-# shows. It builds the Codex image, so it needs a Docker daemon and a network
-# for the first build; its tests run no real model and need no credential. It is
-# not part of make check, make test or make e2e: `make test`, `make e2e` and
-# `make check` never start an agent program, and CI runs this target on pushes
-# to main and on manual dispatch. The scenario tests carry the realagent build
-# tag; the stub model's own unit tests run in make test.
+# The real-agent suite runs real agent programs, Codex and opencode, in
+# containers the tests start, against the suite's stub model, so it proves only
+# what the programs themselves show. It builds one image per program, so it
+# needs a Docker daemon and a network for the first build; its tests run no real
+# model and need no credential. It is not part of make check, make test or
+# make e2e: those never start an agent program, and CI runs this target on
+# pushes to main and on manual dispatch. The scenario tests carry the realagent
+# build tag; the stub model's own unit tests run in make test.
 test-realagent:
 	+$(MAKE) --no-print-directory tmpdir-check
 	+$(MAKE) --no-print-directory gate-test-realagent
