@@ -122,15 +122,39 @@ func Start(t testing.TB, path string, h Handlers) *Server {
 		agentStreams: make(map[*AgentConn]struct{}),
 		notify:       make(chan struct{}, 1),
 	}
-	s.start()
+	if err := s.listen(); err != nil {
+		t.Fatalf("peerstest: listening on %s: %v", path, err)
+	}
 	t.Cleanup(s.Stop)
 	return s
 }
 
+// Listen listens on path and serves until Stop, without a testing.TB, so an
+// example can use the fake. The caller stops it and removes the directory the
+// socket sits in.
+func Listen(path string, h Handlers) (*Server, error) {
+	s := &Server{
+		path:         path,
+		handlers:     h,
+		agentStreams: make(map[*AgentConn]struct{}),
+		notify:       make(chan struct{}, 1),
+	}
+	if err := s.listen(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
 func (s *Server) start() {
+	if err := s.listen(); err != nil {
+		s.t.Fatalf("peerstest: listening on %s: %v", s.path, err)
+	}
+}
+
+func (s *Server) listen() error {
 	lis, err := net.Listen("unix", s.path)
 	if err != nil {
-		s.t.Fatalf("peerstest: listening on %s: %v", s.path, err)
+		return err
 	}
 	if s.connIDs == nil {
 		s.connIDs = &connIDStats{}
@@ -146,6 +170,7 @@ func (s *Server) start() {
 	s.mu.Unlock()
 
 	go func() { _ = gs.Serve(lis) }()
+	return nil
 }
 
 // Path returns the socket path the server listens on.
