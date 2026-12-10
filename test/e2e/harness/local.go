@@ -265,6 +265,10 @@ func (l *localNode) exec(t testing.TB, argv []string, env map[string]string) Exe
 	return l.execWithin(t, argv, env, 0)
 }
 
+// binaryPath returns the binary the node runs: the working tree's build, or the
+// release binary the caller chose.
+func (l *localNode) binaryPath() string { return l.bin }
+
 func (l *localNode) execWithin(t testing.TB, argv []string, env map[string]string, timeout time.Duration) ExecResult {
 	t.Helper()
 	if len(argv) == 0 {

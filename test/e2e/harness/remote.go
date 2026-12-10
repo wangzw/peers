@@ -19,6 +19,10 @@ import (
 
 const brokerStopBound = EventTimeout
 
+// containerPeersBinary is where the node image installs the peers binary; the
+// node agent's --bin names it and every command on the node runs that path.
+const containerPeersBinary = "/usr/local/bin/peers"
+
 type oracleRemote interface {
 	hello(t testing.TB) *localpb.HelloResponse
 	listBrokers(t testing.TB) (*localpb.ListBrokersResponse, *localpb.ErrorDetail)
@@ -230,6 +234,10 @@ func (r *remoteNode) exec(tb testing.TB, argv []string, env map[string]string) E
 	tb.Helper()
 	return r.execWithin(tb, argv, env, 0)
 }
+
+// binaryPath returns the image's peers binary, which the node agent and its
+// command tree run.
+func (r *remoteNode) binaryPath() string { return containerPeersBinary }
 
 func (r *remoteNode) execWithin(tb testing.TB, argv []string, env map[string]string, timeout time.Duration) ExecResult {
 	tb.Helper()

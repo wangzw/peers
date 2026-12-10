@@ -3,9 +3,11 @@ package harness
 import (
 	"go/parser"
 	"go/token"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +36,35 @@ func parseRelayNodeConfig(t *testing.T, data string) relayNodeConfigDoc {
 		t.Fatalf("parsing relay.yaml %q: %v", data, err)
 	}
 	return doc
+}
+
+// TestRelayNodeCommandRunsTheNodesBinary checks that RelayNode.Command runs the
+// node's peers binary rather than a peers found on the host PATH: a fake peers
+// placed first on PATH prints a marker, and the command must not print it.
+func TestRelayNodeCommandRunsTheNodesBinary(t *testing.T) {
+	const marker = "fake-peers-from-the-host-path"
+
+	fakeDir := t.TempDir()
+	fake := filepath.Join(fakeDir, "peers")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\necho "+marker+"\n"), 0o755); err != nil {
+		t.Fatalf("writing the fake peers binary: %v", err)
+	}
+	t.Setenv("PATH", fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	host := NewLocalHost(t, LocalOptions{Name: "relay-command"})
+	c := &Cluster{t: t, nodes: map[string]*Node{"local": host}}
+	r := &RelayNode{cluster: c, t: t, node: "local"}
+
+	res := r.Command(t, "--help")
+	if res.ExitCode != 0 {
+		t.Fatalf("peers relay --help: exit code %d: %s%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if strings.Contains(res.Stdout, marker) || strings.Contains(res.Stderr, marker) {
+		t.Fatalf("RelayNode.Command ran the peers on the host PATH instead of the node's binary: %s%s", res.Stdout, res.Stderr)
+	}
+	if !strings.Contains(res.Stdout, "Manage the relay users") {
+		t.Fatalf("RelayNode.Command did not run the node's peers binary: %q", res.Stdout)
+	}
 }
 
 // TestRelayNodeConfigGateway checks the relay.yaml of gateway mode: the relay

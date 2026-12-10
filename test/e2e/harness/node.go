@@ -380,6 +380,7 @@ type backend interface {
 	startTestAdapter(t testing.TB) *TestAdapter
 	exec(t testing.TB, argv []string, env map[string]string) ExecResult
 	execWithin(t testing.TB, argv []string, env map[string]string, timeout time.Duration) ExecResult
+	binaryPath() string
 	terminalRun(t testing.TB, spec TerminalRunSpec) TerminalRunResult
 	oracle() *OracleClient
 	freeAddr(t testing.TB) string
@@ -399,6 +400,9 @@ func binaryPath(nodeBinary, override string) string {
 	}
 	return nodeBinary
 }
+
+// binaryPath returns the path of the peers binary on the node.
+func (n *Node) binaryPath() string { return n.impl.binaryPath() }
 
 // Node is one host in a scenario. Every method reports infrastructure errors
 // with t.Fatalf.

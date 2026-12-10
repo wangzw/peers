@@ -424,10 +424,12 @@ func relayKeyAdopted(res RelayProbeResult) (bool, string) {
 	}
 }
 
-// Command runs peers relay <args> on the node as its account.
+// Command runs the node's peers binary with relay <args> on the node as its
+// account.
 func (r *RelayNode) Command(t testing.TB, args ...string) ExecResult {
 	t.Helper()
-	return r.cluster.Node(r.node).Exec(t, append([]string{"peers", "relay"}, args...), nil)
+	n := r.cluster.Node(r.node)
+	return n.Exec(t, append([]string{n.binaryPath(), "relay"}, args...), nil)
 }
 
 // WriteConfig rewrites the relay configuration file: the base keys of the
