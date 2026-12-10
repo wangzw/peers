@@ -55,7 +55,8 @@ func TestREQBrokerConfig139_SystemRelayRunLogRotation(t *testing.T) {
 	// The first installation creates the relay account and the log directory
 	// without starting the relay, so a stale log can be removed now.
 	removeRelayRunLogFiles(t, relayRunLogPath)
-	setRelayConfigV2(t, "127.0.0.1:17444")
+	relayAddr := dsutil.FreeLoopbackAddr(t)
+	setRelayConfigV2(t, relayAddr)
 	addRelayDaemonEnvironment(t, "PEERS_TEST_LOG_SIZE_KIB", "1")
 	if res := runRelayService(t, "service", "install", "--relay"); res.ExitCode != 0 {
 		t.Fatalf("service install --relay with relay.address: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
@@ -73,11 +74,11 @@ func TestREQBrokerConfig139_SystemRelayRunLogRotation(t *testing.T) {
 
 	for i := 0; i < relayConfigErrorWrites; i++ {
 		marker := relayConfigMarker(i)
-		writeRejectedRelayConfig(t, marker)
+		writeRejectedRelayConfig(t, relayAddr, marker)
 		waitForAnyRunLogEvent(t, marker)
 	}
 	final := fmt.Sprintf("runlog-final-%d-%d", os.Getpid(), time.Now().UnixNano())
-	writeRejectedRelayConfig(t, final)
+	writeRejectedRelayConfig(t, relayAddr, final)
 	waitForAnyRunLogEvent(t, final)
 
 	assertRotatedRelayRunLog(t, final)
@@ -121,9 +122,9 @@ func relayConfigMarker(i int) string {
 // writeRejectedRelayConfig writes a configuration whose only fault is an
 // unknown key named marker, keeping the file's owner, group and mode, which the
 // relay's watch requires.
-func writeRejectedRelayConfig(t *testing.T, marker string) {
+func writeRejectedRelayConfig(t *testing.T, relayAddr, marker string) {
 	t.Helper()
-	content := fmt.Sprintf("relay:\n  address: %q\n  tls: self_signed\n  %s: 1\n", "127.0.0.1:17444", marker)
+	content := fmt.Sprintf("relay:\n  address: %q\n  tls: self_signed\n  listen: %q\n  %s: 1\n", relayAddr, relayAddr, marker)
 	tmp := filepath.Join(t.TempDir(), "relay.yaml")
 	if err := os.WriteFile(tmp, []byte(content), 0o600); err != nil {
 		t.Fatalf("writing %s: %v", tmp, err)

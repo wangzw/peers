@@ -16,7 +16,6 @@ import (
 )
 
 const (
-	controlUserPort = "17448"
 	// controlObservationWindow is three times launchd's 10-second
 	// ThrottleInterval, so it covers three restart attempts.
 	controlObservationWindow = 30 * time.Second
@@ -29,7 +28,7 @@ func TestUserServiceControl(t *testing.T) {
 	t.Cleanup(func() { resetUserService(t) })
 
 	domain := dsutil.UserDomain(t)
-	dsutil.WriteUserConfig(t, "127.0.0.1:"+controlUserPort)
+	dsutil.WriteUserConfig(t, dsutil.FreeLoopbackAddr(t))
 	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
 		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
@@ -87,7 +86,7 @@ func TestUserServiceRestartWithoutPlist(t *testing.T) {
 	t.Cleanup(func() { resetUserService(t) })
 
 	domain := dsutil.UserDomain(t)
-	dsutil.WriteUserConfig(t, "127.0.0.1:"+controlUserPort)
+	dsutil.WriteUserConfig(t, dsutil.FreeLoopbackAddr(t))
 	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
 		t.Fatalf("service install: exit %d\nstdout: %s\nstderr: %s", res.ExitCode, res.Stdout, res.Stderr)
 	}
@@ -122,7 +121,8 @@ func TestUserServiceControlDegraded(t *testing.T) {
 	t.Cleanup(func() { resetUserService(t) })
 
 	domain := dsutil.UserDomain(t)
-	dsutil.WriteUserConfig(t, "127.0.0.1:"+controlUserPort)
+	listen := dsutil.FreeLoopbackAddr(t)
+	dsutil.WriteUserConfig(t, listen)
 	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
 
 	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
@@ -139,9 +139,9 @@ func TestUserServiceControlDegraded(t *testing.T) {
 		return !dsutil.ProcessAlive(pid), fmt.Sprintf("pid %d is still running", pid)
 	})
 
-	listener, err := net.Listen("tcp", "127.0.0.1:"+controlUserPort)
+	listener, err := net.Listen("tcp", listen)
 	if err != nil {
-		t.Fatalf("holding the user Broker's port: %v", err)
+		t.Fatalf("holding the user Broker's port %s: %v", listen, err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
 

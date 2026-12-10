@@ -33,10 +33,6 @@ const (
 	// release source.
 	relayV1DarwinNewVersion = "0.9.0"
 
-	// relayV1DarwinListen is the address the version 2 configuration names; the
-	// version 1 relay listens on the template's default port.
-	relayV1DarwinListen = "127.0.0.1:17444"
-
 	// relayV1DarwinBound bounds a wait for the relay to serve, hold and serve
 	// again; it covers launchd's restart and the relay's startup.
 	relayV1DarwinBound = 60 * time.Second
@@ -66,8 +62,10 @@ func TestRelayUpdateOverProtocolV1LaunchAgent(t *testing.T) {
 	old := copyRelayV1DarwinBinary(t)
 	domain := dsutil.UserDomain(t)
 	socket := fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())
+	brokerAddr := dsutil.FreeLoopbackAddr(t)
+	relayAddr := dsutil.FreeLoopbackAddr(t)
 
-	dsutil.WriteUserConfig(t, "127.0.0.1:"+controlUserPort)
+	dsutil.WriteUserConfig(t, brokerAddr)
 	if res := dsutil.Run(t, old, "service", "install"); res.ExitCode != 0 {
 		t.Fatalf("0.8.0 service install: exit %d\nstdout:%s\nstderr:%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
@@ -82,7 +80,7 @@ func TestRelayUpdateOverProtocolV1LaunchAgent(t *testing.T) {
 		t.Fatalf("0.8.0 service install --relay: exit %d\nstdout:%s\nstderr:%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
 	certFile, keyFile, fingerprint := relayV1WriteCertificate(t)
-	addRelayCertificateToTemplate(t, certFile, keyFile)
+	addRelayCertificateToTemplate(t, certFile, keyFile, relayAddr)
 	if res := dsutil.Run(t, old, "service", "install", "--relay"); res.ExitCode != 0 {
 		t.Fatalf("0.8.0 service install --relay with a certificate: exit %d\nstdout:%s\nstderr:%s", res.ExitCode, res.Stdout, res.Stderr)
 	}
@@ -143,14 +141,14 @@ func TestRelayUpdateOverProtocolV1LaunchAgent(t *testing.T) {
 
 	// The operator's steps: set the version 2 configuration and install the
 	// relay again.
-	writeRelayV2DarwinConfig(t)
+	writeRelayV2DarwinConfig(t, relayAddr)
 	if res := dsutil.Run(t, old, "service", "install", "--relay"); res.ExitCode != 0 {
 		t.Fatalf("service install --relay with the version 2 configuration: exit %d\nstdout:%s\nstderr:%s",
 			res.ExitCode, res.Stdout, res.Stderr)
 	}
-	record = waitRelayV1DarwinRecord(t, relayV1DarwinNewVersion, relayV1DarwinListen, true)
-	if record.Address != relayV1DarwinListen {
-		t.Errorf("the serving relay's status record names address %q, want %q", record.Address, relayV1DarwinListen)
+	record = waitRelayV1DarwinRecord(t, relayV1DarwinNewVersion, relayAddr, true)
+	if record.Address != relayAddr {
+		t.Errorf("the serving relay's status record names address %q, want %q", record.Address, relayAddr)
 	}
 	if !relayV1DarwinContains2(record.ProtocolVersions) {
 		t.Errorf("the status record names protocol versions %v, want one containing 2", record.ProtocolVersions)
@@ -212,10 +210,10 @@ func relayV1WriteCertificate(t *testing.T) (certFile, keyFile, fingerprint strin
 	return certFile, keyFile, leaf.Fingerprint
 }
 
-// addRelayCertificateToTemplate adds the certificate and key paths to the
-// configuration 0.8.0 generated from its template, keeping the file's owner and
-// mode.
-func addRelayCertificateToTemplate(t *testing.T, certFile, keyFile string) {
+// addRelayCertificateToTemplate adds the certificate and key paths and the
+// listener to the configuration 0.8.0 generated from its template, keeping the
+// file's owner and mode.
+func addRelayCertificateToTemplate(t *testing.T, certFile, keyFile, listen string) {
 	t.Helper()
 
 	data, err := os.ReadFile(relayConfigPath())
@@ -226,8 +224,13 @@ func addRelayCertificateToTemplate(t *testing.T, certFile, keyFile string) {
 	if strings.Count(string(data), anchor) != 1 {
 		t.Fatalf("%s has %d matches of %q, want exactly 1", relayConfigPath(), strings.Count(string(data), anchor), anchor)
 	}
+	const defaultListen = `  listen: ":17444"`
+	if strings.Count(string(data), defaultListen) != 1 {
+		t.Fatalf("%s has %d matches of %q, want exactly 1", relayConfigPath(), strings.Count(string(data), defaultListen), defaultListen)
+	}
+	updated := strings.Replace(string(data), defaultListen, fmt.Sprintf("  listen: %q", listen), 1)
 	insert := fmt.Sprintf("relay:\n  tls_cert_file: %q\n  tls_key_file: %q\n", certFile, keyFile)
-	updated := strings.Replace(string(data), anchor, insert, 1)
+	updated = strings.Replace(updated, anchor, insert, 1)
 	info, err := os.Stat(relayConfigPath())
 	if err != nil {
 		t.Fatalf("stat %s: %v", relayConfigPath(), err)
@@ -330,7 +333,7 @@ func relayV1DarwinLoopbackAddress(listen string) string {
 
 // writeRelayV2DarwinConfig writes the version 2 configuration: relay.address and
 // relay.listen name the test's address, the certificate keys are gone.
-func writeRelayV2DarwinConfig(t *testing.T) {
+func writeRelayV2DarwinConfig(t *testing.T, listen string) {
 	t.Helper()
 
 	content := fmt.Sprintf(`relay:
@@ -340,7 +343,7 @@ func writeRelayV2DarwinConfig(t *testing.T) {
 update:
   check: false
   check_interval: 1h
-`, relayV1DarwinListen, relayV1DarwinListen)
+`, listen, listen)
 	if err := os.WriteFile(relayConfigPath(), []byte(content), 0o600); err != nil {
 		t.Fatalf("writing %s: %v", relayConfigPath(), err)
 	}
