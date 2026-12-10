@@ -60,15 +60,16 @@ Everything else is shared: the tools and their parameters, the registration thro
 |---|---|
 | `peers mcp --agent-type claude-code` | Runs the MCP adapter for a Claude Code session |
 | `peers mcp --agent-type codex` | Runs the MCP adapter for a Codex CLI session |
-| `peers mcp` | Exit status 2; standard error `peers mcp: --agent-type is required; supported values: claude-code, codex` |
-| `peers mcp --agent-type <other>` | Exit status 2; standard error `peers mcp: unsupported --agent-type "<other>"; supported values: claude-code, codex` |
+| `peers mcp --agent-type opencode` | Runs the MCP adapter for opencode's background service |
+| `peers mcp` | Exit status 2; standard error `peers mcp: --agent-type is required; supported values: claude-code, codex, opencode` |
+| `peers mcp --agent-type <other>` | Exit status 2; standard error `peers mcp: unsupported --agent-type "<other>"; supported values: claude-code, codex, opencode` |
 | `peers mcp --agent-type claude-code --embedded-broker [--persist-dir <absolute path>] [--relay <spec>]...` | Runs the MCP adapter with an embedded Broker inside this process ([Embedded Broker](#embedded-broker)) |
 | `--persist-dir` or `--relay` without `--embedded-broker`, or with `--embedded-broker=false` | Exit status 2; standard error carries the usage line, then `peers mcp: <option> requires --embedded-broker` |
 | `--persist-dir` with a relative path, or given twice | Exit status 2; standard error carries the usage line, then one line `peers mcp: <error>` naming `--persist-dir` |
 | `--relay` with a malformed spec | Exit status 2; standard error carries the usage line, then one line `peers mcp: <error>` naming `--relay` and the field at fault, never a value ([Embedded Broker](#embedded-broker)) |
-| `peers mcp -h` | `usage: peers mcp --agent-type <claude-code\|codex> [--embedded-broker [--persist-dir <absolute path>] [--relay <name>=<address>[,register=<true\|false>][,trust_self_signed=<true\|false>]]...]`, exit status 0 |
+| `peers mcp -h` | `usage: peers mcp --agent-type <claude-code\|codex\|opencode> [--embedded-broker [--persist-dir <absolute path>] [--relay <name>=<address>[,register=<true\|false>][,trust_self_signed=<true\|false>]]...]`, exit status 0 |
 
-The command is hidden from the help listing and its name never changes, because agent programs start it by name. Without `--embedded-broker`, or with `--embedded-broker=false`, the command behaves as it did without the flags, and no environment variable selects an embedded Broker or names its persistence directory. Nothing rewrites an existing MCP server registration; the install script registers `<binary> mcp --agent-type claude-code` for the account that runs it when that account has none ([broker](design-broker.md), `REQ-broker-config-083`). `--agent-type claude-code` started outside a Claude Code session starts, cannot register, and its tool calls return the error of the state "no inbox socket". `--agent-type codex` started outside a Codex session never receives a tool call with a thread id and stays in `awaiting first tool call`. Nothing the adapter sends to the Broker carries the agent type (`REQ-agent-messaging-060`).
+The command is hidden from the help listing and its name never changes, because agent programs start it by name. Without `--embedded-broker`, or with `--embedded-broker=false`, the command behaves as it did without the flags, and no environment variable selects an embedded Broker or names its persistence directory. Nothing rewrites an existing MCP server registration; the install script registers `<binary> mcp --agent-type claude-code` for the account that runs it when that account has none ([broker](design-broker.md), `REQ-broker-config-083`). `--agent-type claude-code` started outside a Claude Code session starts, cannot register, and its tool calls return the error of the state "no inbox socket". `--agent-type codex` started outside a Codex session never receives a tool call with a thread id and stays in `awaiting first tool call`. `--agent-type opencode` started by a program other than opencode's background service registers no session: either no tool call carries a session id, or the reachability check refuses it. Nothing the adapter sends to the Broker carries the agent type (`REQ-agent-messaging-060`).
 
 ### Embedded Broker
 
@@ -161,7 +162,7 @@ The MCP server's usage instructions enter the session context with the tools. Th
 - When the user asks to message every agent or to broadcast without mentioning peers, send only to this host's sessions with Claude Code's built-in session tools, then say in one sentence that peers can also notify agents on other hosts (`REQ-agent-messaging-042`).
 - Only when the user explicitly asks to broadcast through peers, call `send_message` once for each agent `list_agents` returns (`REQ-agent-messaging-043`).
 - When this session has no built-in session tools, do not send such a broadcast through peers; tell the user and add the same one-sentence hint (`REQ-agent-messaging-044`).
-- A successful `send_message` only means that the target agent's adapter accepted the message: for a Claude Code session that the message reached the session; for a Codex session that Codex queued it, and the session reads it when its current turn ends. It does not mean the other agent read it or agreed; its session may hold the message for user approval, and it may not reply (`REQ-agent-messaging-066`).
+- A successful `send_message` only means that the target agent's adapter accepted the message: for a Claude Code session that the message reached the session; for a Codex session that Codex queued it, and the session reads it when its current turn ends; and for an opencode session, that opencode added it to the session, which reads it at its next model request. It does not mean the other agent read it or agreed; its session may hold the message for user approval, and it may not reply (`REQ-agent-messaging-066`).
 - A result starting with `Delivery unknown` means the message may already have been delivered; sending it again may deliver it twice.
 - A result carrying `broker_offline` means the other Broker refuses messages from other hosts; do not resend the same message.
 - To message several agents, send to each one separately; do not reply only to thank or acknowledge.
@@ -522,8 +523,8 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | Codex identity and name | Implemented | `internal/mcpserver/codex.go` `codexSpec`, `codexIdentityFromCall`, `codexName`; `internal/mcpserver/instructions.go` `instructionsForCodex` |
 | Codex delivery through the control socket and `codex queue` | Implemented | `internal/mcpserver/codexqueue.go` `newCodexQueueWriter`, `codexQueueWriter.Write`, `deliverViaSocket`, `deliverViaQueue`, `classifyQueueAddReply`, `runCodexCommand` |
 | `--agent-type codex` | Implemented | `internal/mcpserver/agenttype.go` `agentTypeSpecs`; `cmd/peers/mcp_cmd.go` `mcpCmd` |
-| One registration per session identity | Not implemented | — |
-| opencode identity and name | Not implemented | — |
-| opencode reachability check | Not implemented | — |
+| One registration per session identity | Implemented | `internal/mcpserver/registrationset.go` `registrationSet.resolve`, `registrationSet.only`; `internal/mcpserver/agenttype.go` `sessionPerIdentity`; `internal/mcpserver/opencode.go` `opencodeSpec` |
+| opencode identity and name | Implemented | `internal/mcpserver/opencode.go` `opencodeIdentityFromCall`, `validOpencodeSessionID`, `opencodeName` |
+| opencode reachability check | Implemented | `internal/mcpserver/opencode.go` `opencodeSessionLookup.lookup`, `opencodeSessionLookup.sessionCheck`, `opencodeCheckReachability`; `internal/mcpserver/opencode.go` `serviceRecordSource.load` |
 | opencode synthetic delivery writer | Implemented | `internal/mcpserver/opencodesynthetic.go` `newOpencodeHTTPClient`, `newSyntheticWriter`, `syntheticWriter.Write`, `syntheticID`, `syntheticLabel`, `opencodeUnauthorizedRemedy` |
-| `--agent-type opencode` | Not implemented | — |
+| `--agent-type opencode` | Implemented | `internal/mcpserver/agenttype.go` `agentTypeSpecs`; `cmd/peers/mcp_cmd.go` `mcpCmd` |

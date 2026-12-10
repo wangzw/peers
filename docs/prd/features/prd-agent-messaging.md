@@ -569,7 +569,7 @@ A send call MUST return success only after the target agent's adapter has report
 
 `peers mcp` started without `--agent-type` MUST fail with an error that names the parameter and the supported values.
 
-- **Acceptance**: Run `peers mcp` without `--agent-type`: it exits with a nonzero status, and its error names `--agent-type`, `claude-code` and `codex`. Start a Claude Code session whose MCP server registration runs `peers mcp` without the parameter, in a workspace whose default topic another agent is in: that agent's list does not contain the session.
+- **Acceptance**: Run `peers mcp` without `--agent-type`: it exits with a nonzero status, and its error names `--agent-type` and every supported value, `claude-code`, `codex` and `opencode`. Start a Claude Code session whose MCP server registration runs `peers mcp` without the parameter, in a workspace whose default topic another agent is in: that agent's list does not contain the session.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-067 missing agent type`
 
@@ -577,7 +577,7 @@ A send call MUST return success only after the target agent's adapter has report
 
 `peers mcp` started with an `--agent-type` value it does not support MUST refuse to start with an error that states the value received and the supported values.
 
-- **Acceptance**: Run `peers mcp --agent-type gemini`: it exits with a nonzero status, and its error states `gemini`, `claude-code` and `codex`.
+- **Acceptance**: Run `peers mcp --agent-type gemini`: it exits with a nonzero status, and its error states `gemini` and every supported value, `claude-code`, `codex` and `opencode`.
 - **Status**: Implemented
 - **E2E test**: `cmd/peers/mcp_cmd_test.go` `TestMCPUnsupportedAgentType`
 
@@ -1009,9 +1009,9 @@ A Codex agent MUST stay in the local list and in the lists of connected peers af
 
 The MCP instructions given to a session of an agent type whose agent program has no built-in cross-session send tool MUST NOT mention Claude Code's built-in session tools.
 
-- **Acceptance**: The instructions declared for `--agent-type codex` contain no mention of Claude Code's built-in session tools, and contain the broadcast statement of `REQ-agent-messaging-044`.
+- **Acceptance**: The instructions declared for `--agent-type codex` and for `--agent-type opencode` contain no mention of Claude Code's built-in session tools, and contain the broadcast statement of `REQ-agent-messaging-044`.
 - **Status**: Implemented
-- **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go` and by `TestInstructionsForCodex` in `internal/mcpserver/instructions_test.go`
+- **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`, and by `TestInstructionsForCodex` and `TestInstructionsForOpencode` in `internal/mcpserver/instructions_test.go`
 
 ### REQ-agent-messaging-123
 
@@ -1027,7 +1027,7 @@ The agent identity of a session of the opencode agent type MUST be derived from 
 
 - **Acceptance**: An opencode session calls `list_agents`, and its own unique address is noted. Restart opencode's background service with `opencode service restart`, continue the same session with `opencode --session <id>` and call `list_agents` again: the unique address is the same. A second opencode session started in the same directory lists a different unique address.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-124 the identity survives a service restart` covers the restart of the MCP server process under the fake service and the second session id; the background service's own restart and `opencode --session` are left to the real-program tests of #520.
 
 ### REQ-agent-messaging-125
 
@@ -1035,15 +1035,15 @@ For every agent type that registers on its first tool call, the MCP server proce
 
 - **Acceptance**: Start two opencode sessions in the same directory, both served by the account's background service, and let each call `list_agents`: the two results show different own unique addresses, and a third agent sharing their default topic lists both. A message sent to each unique address reaches only that session's model. Stop the background service that started the MCP server process: both agents disappear from the third agent's list.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-125 one registration per session id` covers the two registrations, each call under its own identity, the two synthetic requests reaching their sessions, and both agents ending with the process; that the message reaches the model is left to the real-program tests of #520.
 
 ### REQ-agent-messaging-126
 
 The name of an agent of the opencode agent type MUST be the base name of its MCP server process's working directory normalized by the rules of `REQ-agent-messaging-003`, or `opencode` when that result is unusable as `REQ-agent-messaging-030` defines.
 
 - **Acceptance**: An opencode session started in a directory named `API Service` registers as `api-service`; one started in a directory named `a@b` registers as `opencode`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-126 name from the working directory`
 
 ### REQ-agent-messaging-127
 
@@ -1051,15 +1051,15 @@ An opencode session that is not served by the account's background service, or t
 
 - **Acceptance**: With the account's background service running, start `opencode --standalone` with the tools enabled, in a workspace whose default topic another agent is in, and let the session call `list_agents`: the call returns an error naming `--standalone`; the other agent's list does not contain the session, and a send to the name it would register under fails with `not_found`. Repeat with `opencode serve` without `--service` and with `--server` to a server other than the account's background service: the error names the same three options. In a main session, start a subagent whose turn calls one of this system's tools: the call returns an error stating that peers' tools work only in the main opencode session, and the subagent is not listed as an agent.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-127 unreachable and subagent sessions register nothing` covers a service record that names another process and a session the service reports with a parentID; the start modes themselves are left to the real-program tests of #520.
 
 ### REQ-agent-messaging-128
 
 When a tool call that needs the agent identity reaches the MCP adapter of the opencode agent type without an opencode session id, the call MUST return an error stating that the session cannot register and that opencode 2.5.0 or later is needed.
 
 - **Acceptance**: Call `list_agents` on `peers mcp --agent-type opencode` with no `_meta` member `ai.opencode/sessionID`: the call returns an error naming opencode 2.5.0.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-128 a call without a session id names opencode 2.5.0`
 
 ### REQ-agent-messaging-129
 
@@ -1083,7 +1083,7 @@ For each message the system delivers to a session of the opencode agent type, th
 
 - **Acceptance**: The only agent named `api-worker` on A, whose Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`, sends `BODY-MARKER` to an opencode session's agent on B: the session's terminal shows a line containing `api-worker@hostA#1a2b3c4d5e6f` that does not contain `BODY-MARKER`, and the model's request contains `BODY-MARKER`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-131 the label names the sender without the body` covers the label as the fake service records it; the terminal line and the model's request are left to the real-program tests of #520.
 
 ### REQ-agent-messaging-132
 
@@ -1091,23 +1091,23 @@ A message the system delivers to an agent of the opencode agent type MUST reach 
 
 - **Acceptance**: The only agent named `api-worker` on A, whose Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`, sends a message to an opencode session's agent on B: the model receives `<cross-session-message from-name="api-worker@hostA#1a2b3c4d5e6f">`, the body and the closing tag. A body containing the envelope's start and end tags in mixed case reaches the model with those tags escaped. The opencode session's model replies with `send_message` to the `from-name` copied verbatim, and the reply reaches `api-worker`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-132 the envelope is the one a Claude Code session receives` covers the envelope as the fake service records it; the model receiving it and replying is left to the real-program tests of #520.
 
 ### REQ-agent-messaging-133
 
 A send call to an agent of the opencode agent type MUST return success only after opencode's background service has answered that it added the message to the session. Success does not mean that the model has read the message.
 
-- **Acceptance**: Make the background service answer the synthetic request 3 seconds after it arrives: the send call does not return before that answer and then returns success.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Acceptance**: Make the background service answer the first synthetic request only after the per-attempt time limit has passed and answer the repeated request at once: the send call does not return before an answer has arrived, and returns success once the repeated request, carrying the same message id, is answered.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-133 the send waits for the service's answer`
 
 ### REQ-agent-messaging-134
 
 When the MCP adapter of the opencode agent type does not learn whether opencode added a message, it MUST hand the message to the same session again with the same identifier while the delivery's time limit allows, and a message handed more than once MUST reach the session's model once.
 
 - **Acceptance**: Make the background service add the message and then close the connection without answering, and answer the repeated request: the send call returns success, both requests carry the same identifier, and the session holds the message once.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-134 a repeated request with the same id is accepted once` covers the service adding the message and closing without an answer, the repeated request with the same identifier, the send returning success, and the fake service having added the item once.
 
 ### REQ-agent-messaging-135
 
@@ -1115,15 +1115,15 @@ When the account has no opencode service record, the service's address refuses t
 
 - **Acceptance**: Configure the sender Broker's send time limit to 10 seconds. Send to an opencode session's agent once in each of these cases: the service record is removed; the service record names a port nothing listens on; the service answers 404; the service answers 409; the service answers 401. Each call returns an error starting with `Not sent` within 10 seconds, and the message never reaches the session's model. Make the service accept the first request, close the connection without answering, and answer the repeated request with 401: the call returns `Delivery unknown`, not `Not sent`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-135 refusals are not delivered` covers every refusal and the uncertain-then-refused case at the fake service; that the message never reaches the model is left to the real-program tests of #520.
 
 ### REQ-agent-messaging-136
 
 When the MCP adapter of the opencode agent type cannot determine whether opencode's background service added the message, the send call MUST return a result different from not delivered and state that the message may already have been delivered.
 
 - **Acceptance**: Make the background service accept the connection and never answer, then make it answer every request with status 500: both send calls return a result starting with `Delivery unknown`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-136 uncertainty is reported as delivery unknown`
 
 ### REQ-agent-messaging-137
 
@@ -1131,39 +1131,39 @@ An opencode agent MUST stay in the local list and in the lists of connected peer
 
 - **Acceptance**: Two opencode sessions in one directory are agents that share a topic with an agent on the same Broker and an agent on a connected peer. Exit one session's terminal while the background service runs: the agent stays in both lists, a message sent to it starts a turn that the model answers, and reopening the session shows the message and the answer. Run `opencode service stop`: without further action, both agents disappear from both lists.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-137 the service stopping removes both agents from both lists` covers the two lists and their removal when the service ends; the terminal exit, the turn the model answers and the reopened session are left to the real-program tests of #520.
 
 ### REQ-agent-messaging-138
 
 The MCP instructions given to a session of the opencode agent type MUST state that this system's tools are called through opencode's Code Mode, as `tools.<server name>.<tool name>` inside `execute`.
 
 - **Acceptance**: The instructions declared for `--agent-type opencode` contain the Code Mode statement with `tools.peer.send_message` as its example, contain no mention of Claude Code's built-in session tools, and contain the broadcast statement of `REQ-agent-messaging-044`.
-- **Status**: Not implemented
-- **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go`
+- **Status**: Implemented
+- **E2E test**: Not applicable: the model performs this behavior per the instructions, and it cannot be verified deterministically; the content of the instructions is asserted by `TestInstructions` in `internal/mcpserver/tools_test.go` and by `TestInstructionsForOpencode` in `internal/mcpserver/instructions_test.go`
 
 ### REQ-agent-messaging-139
 
 The MCP adapter MUST accept `opencode` as the value of `--agent-type` for an opencode session.
 
 - **Acceptance**: An opencode session whose MCP server registration runs `peers mcp --agent-type opencode` calls one of this system's tools and is then listed by another agent in a shared topic, receives that agent's message and the agent receives the session's reply.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-139 accepts the value and exchanges messages`
 
 ### REQ-agent-messaging-140
 
 When opencode's background service refuses the credentials of a delivery with status 401, the MCP adapter of the opencode agent type MUST show the remedy `opencode's background service refused the credentials in <path>; run opencode service restart` once in that session's next tool result, and again after a later 401.
 
 - **Acceptance**: Send to an opencode session's agent while the background service answers 401: the sender gets `Not sent`, and that session's next tool result carries the remedy naming the service record path and `opencode service restart`. Run another tool call in that session without a further 401: its result carries no remedy. Answer 401 again on a later send: the session's next tool result carries the remedy once more.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-140 a refusal's remedy appears once in the next tool result` covers the 401 refusal, the sender's `Not sent`, the remedy naming the service record path and `opencode service restart` in the session's next tool result, no remedy in another session's result, its absence from a later result of the same session, and its return after a later 401.
 
 ### REQ-agent-messaging-141
 
 The MCP adapter of the opencode agent type MUST send the background service's password only to a `http://` address whose host is a loopback IP address, and MUST NOT log it.
 
 - **Acceptance**: Set the service record's `url` to `http://192.0.2.1:<port>` and send: the call returns `Not sent` and no connection to that address is attempted. Set it to `http://localhost:<port>` and send: the call also returns `Not sent` and no connection is attempted. Set it to `http://127.0.0.1:<port>` and send: the request reaches the service with the password as Basic authentication for `opencode`. In every case no log line contains the password.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-141 the password goes only to a loopback IP literal` covers the non-loopback IP literal and the host name each refused with `Not sent` and no request logged, the loopback record reaching the service as Basic authentication for `opencode`, and no logged request carrying the password; that no connection to a non-loopback host is attempted is asserted by `TestOpencodeHTTPClientRefusesNonLoopbackDial` and `TestSyntheticWriterRecordFailures` in `internal/mcpserver/opencodesynthetic_test.go`, and that the writer logs no password by `TestSyntheticWriterLogsNoTextOrPassword` in `internal/mcpserver/opencodesynthetic_test.go`.
 
 ## Data Requirements
 

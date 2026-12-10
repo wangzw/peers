@@ -223,7 +223,7 @@ The MCP adapter MUST run an embedded Broker for the sessions of the opencode age
 
 - **Acceptance**: An opencode session whose MCP server registration runs `peers mcp --agent-type opencode --embedded-broker --relay <spec>` pairs through the relay with a Broker on another host, and an agent there sends to the session's agent: the message reaches the session's model.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-embedded-broker-025 an embedded Broker serves the opencode session` covers the pairing through the relay and the message the fake service records; that the message reaches the model is left to the real-program tests of #520.
 
 ## Data Requirements
 
