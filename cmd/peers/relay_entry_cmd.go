@@ -393,10 +393,8 @@ func (a *app) runConfigRelayList(ctx context.Context, asJSON bool) error {
 		// The account may use the Broker but may not read relays.yaml: the live
 		// columns still come from the running Broker.
 		if !target.running {
-			if target.noBrokerErr != nil {
-				return target.noBrokerErr
-			}
-			return err
+			// relayTarget sets noBrokerErr whenever no Broker runs.
+			return target.noBrokerErr
 		}
 		return a.writeRelayLiveList(target, asJSON)
 	}
