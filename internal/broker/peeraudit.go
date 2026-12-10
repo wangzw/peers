@@ -5,10 +5,10 @@ import (
 	"errors"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 func (b *Broker) auditActor(ctx context.Context, agentID string) (config.Actor, error) {

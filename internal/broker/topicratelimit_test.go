@@ -7,7 +7,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // TestTopicRateLimiter checks the token bucket's burst, refill and per-account

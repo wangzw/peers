@@ -4,8 +4,8 @@ import (
 	"context"
 	"strings"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // resolvePeerRef reads a peer Broker reference: an alias, or 8 or more hex

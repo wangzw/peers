@@ -10,9 +10,9 @@ import (
 
 	"google.golang.org/protobuf/types/known/durationpb"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 func newKeyPairing(key string, expires time.Time, shown []string, err error) *fakePairing {

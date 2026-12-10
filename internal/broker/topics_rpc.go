@@ -6,8 +6,8 @@ import (
 	"errors"
 	"sort"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/topic"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 const invalidTopicNameMessage = "topic name must be 1 to 256 bytes of UTF-8 without control characters"

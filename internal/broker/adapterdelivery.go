@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // Event names for the delivery reports an adapter sends back.

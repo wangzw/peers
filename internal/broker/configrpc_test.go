@@ -3,8 +3,8 @@ package broker
 import (
 	"context"
 	"fmt"
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 	"google.golang.org/protobuf/encoding/prototext"
 	"google.golang.org/protobuf/proto"
 	"os"

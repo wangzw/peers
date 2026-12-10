@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package internal.broker.localpb;
 
-option go_package = "github.com/wangzw/peers/internal/broker/localpb;localpb";
+option go_package = "github.com/wangzw/peers/pkg/peers/localpb;localpb";
 
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";

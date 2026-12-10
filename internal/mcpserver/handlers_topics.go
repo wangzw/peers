@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // topicRPCTimeout bounds every Broker call a topic tool call makes, including

@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // registrationSet holds the registrations of one MCP server process. A type

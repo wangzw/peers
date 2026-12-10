@@ -16,9 +16,9 @@ import (
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/runlog"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // Run's startup failures, wrapped with the concrete cause so the command can

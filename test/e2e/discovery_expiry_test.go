@@ -15,9 +15,9 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/directory/directorypb"
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/test/e2e/fakepeer/fakerec"
 	"github.com/wangzw/peers/test/e2e/harness"
 )

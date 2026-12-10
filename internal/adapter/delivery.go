@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // Delivery is one message a Broker hands to an adapter over its registration

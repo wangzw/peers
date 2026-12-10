@@ -5,7 +5,7 @@ import (
 	"log/slog"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // AgentTypeClaudeCode is the --agent-type value for a Claude Code session.

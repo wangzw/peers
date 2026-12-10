@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // TestReceivePerPeerSessionQuota checks that one peer cannot write more than the per-target burst to one Agent, and a resend of the refused id gets the same result.

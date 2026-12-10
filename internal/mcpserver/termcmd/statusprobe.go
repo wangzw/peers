@@ -5,8 +5,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 const statusProbeTimeout = 2 * time.Second

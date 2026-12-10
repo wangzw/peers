@@ -3,7 +3,7 @@ package broker
 import (
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // prevNameRetention is how long a renamed agent keeps advertising its previous

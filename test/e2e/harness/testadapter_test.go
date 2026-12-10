@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // startTestAdapterNode starts a local host with a fake Broker on its Broker

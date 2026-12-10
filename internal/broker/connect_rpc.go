@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // Runtime log event names for the peer management calls.

@@ -1,6 +1,6 @@
 package broker
 
-import "github.com/wangzw/peers/internal/broker/localpb"
+import "github.com/wangzw/peers/pkg/peers/localpb"
 
 const agentLimitKey = "broker.max_agents_per_account"
 

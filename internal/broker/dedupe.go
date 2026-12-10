@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/deliverpb"
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 const maxDedupeEntries = 65536

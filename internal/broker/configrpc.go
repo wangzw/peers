@@ -5,8 +5,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // GetConfig returns configuration values. An empty key returns every key in

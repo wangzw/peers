@@ -13,9 +13,9 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/runlog"
 	"github.com/wangzw/peers/internal/update"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // Broker serves the local interface and holds the agent table.

@@ -17,16 +17,22 @@ lint:
     # The design fixes the proto package names without a .v1 suffix so that
     # the proto package matches the directory under the repository root.
     PACKAGE_VERSION_SUFFIX:
-      - internal/broker/localpb/local.proto
+      - pkg/peers/localpb/local.proto
       - internal/broker/deliverpb/deliver.proto
       - internal/link/linkpb/link.proto
       - internal/pairing/pairingpb/pairing.proto
       - internal/topic/topicpb/topic.proto
       - internal/directory/directorypb/directory.proto
       - internal/broker/helperpb/helper.proto
+    # The local interface keeps the proto package internal.broker.localpb
+    # though its file sits at pkg/peers/localpb, because every gRPC method path
+    # (/internal.broker.localpb.Local/Hello) carries it and changing it would
+    # break the wire.
+    PACKAGE_DIRECTORY_MATCH:
+      - pkg/peers/localpb/local.proto
     # The design keeps the service names Local and Link.
     SERVICE_SUFFIX:
-      - internal/broker/localpb/local.proto
+      - pkg/peers/localpb/local.proto
       - internal/link/linkpb/link.proto
     # service Link streams one Frame type both ways: Connect(stream Frame)
     # returns (stream Frame). A bidirectional frame stream reuses its single
@@ -38,7 +44,7 @@ lint:
       # they arrive. The contract names the streamed message AuditEvent rather
       # than wrapping each one in an AuditResponse. The registration stream
       # likewise names its response AgentDown rather than an AgentDownResponse.
-      - internal/broker/localpb/local.proto
+      - pkg/peers/localpb/local.proto
       - internal/link/linkpb/link.proto
     RPC_REQUEST_RESPONSE_UNIQUE:
       - internal/link/linkpb/link.proto

@@ -3,8 +3,8 @@ package broker
 import (
 	"context"
 	"fmt"
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/runlog"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials/insecure"

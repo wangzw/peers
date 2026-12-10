@@ -8,8 +8,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // TestAgentIDForMatchesClaudeCodeAlgorithm checks that the agent ID is the

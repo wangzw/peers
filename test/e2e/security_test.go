@@ -17,10 +17,10 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/testkit/systemtmp"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 

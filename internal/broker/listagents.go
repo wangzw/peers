@@ -6,8 +6,8 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 type listAgentEntry struct {

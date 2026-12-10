@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/deliverpb"
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/pairing"
@@ -20,6 +19,7 @@ import (
 	"github.com/wangzw/peers/internal/testkit/linktest"
 	"github.com/wangzw/peers/internal/topic"
 	"github.com/wangzw/peers/internal/topic/topicpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 type wireConfig struct {
