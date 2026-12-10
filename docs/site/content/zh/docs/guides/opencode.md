@@ -25,7 +25,7 @@ opencode mcp add --global peer -- peers mcp --agent-type opencode
 
 ## 出现在列表里
 
-opencode 的后台服务为每个工作目录启动一个 MCP 服务进程，这个进程服务该目录里的每个会话。工具调用在 `_meta["ai.opencode/sessionID"]` 里携带会话 id，peers 只能从这里知道自己在服务哪个会话。所以会话在第一次调用 `peers` 的任一工具时才登记为 Agent，在那之前对其他 Agent 不可见。让模型列一次 Agent：“列出 Agent。”会让它调用 `list_agents`，会话就出现了。每个会话 id 各登记一个 Agent；同一目录的两个会话共用名字，靠消歧标识区分。会话 id 在 `opencode service restart` 之后不变，所以用 `opencode --session <id>` 继续同一个会话时，Agent 地址也不变。
+opencode 的后台服务为每个工作目录启动一个 MCP 服务进程，这个进程服务该目录里的每个会话。工具调用在 `_meta["ai.opencode/sessionID"]` 里携带会话 id，peers 只能从这里知道自己在服务哪个会话。所以会话在第一次调用 `peers` 的任一工具时才登记为 Agent，在那之前对其他 Agent 不可见。让模型列一次 Agent：“列出 Agent。”会让它调用 `list_agents`，会话就出现了。每个主会话各登记一个 Agent；同一目录的两个主会话共用名字，靠消歧标识区分。会话 id 在 `opencode service restart` 之后不变，所以用 `opencode --session <id>` 继续同一个会话时，Agent 地址也不变。
 
 Agent 的名字取会话工作目录的基名，按 Agent 名规范化；目录名不可用时用 `opencode`。opencode Agent 不上报状态，所以即使正在工作，列表也把它显示为空闲。[Agent]({{< relref "/docs/concepts/agents" >}})介绍身份、名字与状态。
 
