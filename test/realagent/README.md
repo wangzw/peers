@@ -44,13 +44,18 @@ go test ./test/realagent/stubmodel/
   to see the process tree, the environment, every JSON-RPC message and each tool
   call's session metadata. It reaches no model.
 - `codex.Dockerfile`: the Codex CLI image, `@openai/codex@0.175.0` pinned.
+- `opencode.Dockerfile`: the opencode image, v2.5.0 from its GitHub release, the
+  arm64 and x64 archives pinned by SHA-256.
 - `driver/`: the container and tmux driver shared by every program image.
 - `codex_harness_test.go`: the harness that starts a container, the stub and a
   Codex home, and reads the two JSON-lines logs.
+- `opencode_harness_test.go`: the harness that starts a container, the stub and
+  isolated opencode `XDG_*` directories, and drives the TUI and its subcommands.
 - `peers_harness_test.go`: the Broker, relay and Claude Code sender helpers the
-  scenarios use to drive a second agent against a Codex session.
-- `codex_test.go`, `codex_probe_test.go`, `codex_smoke_test.go`: the scenarios,
-  behind the `realagent` build tag.
+  scenarios use to drive a second agent against a codex or opencode session.
+- `codex_test.go`, `codex_probe_test.go`, `codex_smoke_test.go`: the Codex
+  scenarios, behind the `realagent` build tag.
+- `opencode_smoke_test.go`: the opencode smoke scenario, behind the same tag.
 
 ## The stub model (`stubmodel`)
 
@@ -101,8 +106,9 @@ the stub exit.
   can hold a running turn and release a later one.
 - `rules` are tried in order. A rule matches when its `when` is a substring of
   the newest user message, or when `when` is empty. A rule sets at most one of
-  `text` and `tool`; the loader rejects a rule that sets both. A rule with
-  `tool` answers with a tool call.
+  `text`, `tool` and `exec`; the loader rejects a rule that sets more than one. A
+  rule with `tool` answers with a tool call, one with `exec` with a Code Mode
+  call (I22, below).
 - `hold_ms` on a rule overrides the top-level value.
 - A tool rule's `match_name` is a substring of a tool name the request offers,
   not a full name, so the control file does not depend on how the agent program
@@ -112,6 +118,12 @@ the stub exit.
   rule naming `send_message` picks it rather than the agent program's own
   `send_message_to_thread`. When no offered tool matches, the stub answers with
   text naming the missing tool.
+- A rule's `exec` is a JavaScript program (I22). The rule answers with a call to
+  opencode's Code Mode tool, named `execute`, whose one argument is
+  `{"code": "<program>"}`. opencode exposes an MCP server's tools only inside
+  `execute`, as `tools.<server>.<tool>`, so a scenario scripts a
+  `tools.peer.<tool>` call this way. The stub sends the tool name `execute` from
+  the rule, not from the request's tool list, as the probe's `CALL_EXEC` did.
 
 ### Request log line (I12)
 
@@ -173,11 +185,52 @@ Every scenario that starts an agent program compiles only with the `realagent`
 build tag; the stub model's own unit tests start no program and run in
 `make test`.
 
+## The opencode image and configuration
+
+`opencode.Dockerfile` installs opencode v2.5.0 from its GitHub release, never
+from the npm package (`opencode-ai` stops at 1.x). The image pins the SHA-256 of
+both linux archives, `opencode-linux-arm64.tar.gz` and
+`opencode-linux-x64.tar.gz`, downloads the one for the build's architecture, and
+verifies it before unpacking the single `opencode` executable into
+`/usr/local/bin`. It adds `tmux`, `git` and `curl`, runs as the invoking account,
+and reaches no network at runtime.
+
+`opencode_harness_test.go` gives each scenario its own container and its own
+`HOME` and `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME` and
+`XDG_CACHE_HOME` under the mounted directory, so nothing reads or writes the
+running account's opencode state. The project the TUI opens is its own small git
+repository, and the configuration sets `snapshot: false`, so opencode never
+snapshots an enclosing worktree. The configuration, `opencode.json`, points
+opencode at the stub as a custom OpenAI-compatible provider (`@ai-sdk/openai-compatible`,
+base URL `http://127.0.0.1:<stub port>/v1`, model `stub/stub-model`) and registers
+`peers mcp --agent-type opencode` as the `peer` server under `mcp.servers`.
+opencode starts that server from its per-account background service, whose record
+is `$XDG_STATE_HOME/opencode/service.json`.
+
+Permission settings: opencode 2.5.0's default `build` agent allows shell
+commands and MCP tool calls without a prompt, so a stub-driven turn runs
+`tools.peer.<tool>` with no permission block; the configuration needs none. To
+make a delivery turn ask before acting, set `permission.bash`, or
+`permission.peer_<tool>` (or `permission.*`), to `ask`; setting `execute` or the
+server name alone does not stop the inner MCP call (probe #514 item 5 and A11).
+
+The harness drives the same program the scenarios do. `StartTUI` runs `opencode`
+in a tmux session and waits for its `Ask anything` prompt; `Send` types a prompt;
+`Screen` and `WaitScreen` read the terminal. `Run` runs an opencode subcommand
+with the scenario's environment, such as `service restart` or `service stop`.
+Because opencode talks to the stub over `POST /v1/chat/completions`, a typed
+prompt appears in the stub's request log and the answer appears on the screen. A
+scripted `exec` rule (I22) makes the model call a `tools.peer.<tool>` program;
+the tool's result arrives in the next chat request's `role: "tool"` message,
+which proves the call reached `peers mcp`.
+
 ## Container rules
 
-- Each scenario gets its own container, Codex home, workspace, tmux server,
-  stub control file and request log. Nothing reads or writes the running
-  account's `~/.codex`.
+- Each scenario gets its own container, program home (a Codex home or opencode
+  `XDG_*` directories), workspace, tmux server, stub control file and request
+  log. Nothing reads or writes the running account's `~/.codex` or opencode
+  directories.
 - The stub listens on `127.0.0.1` inside the container; the container runs with
   no network and drops `NET_RAW`.
-- Codex runs as an ordinary account inside the container; nothing uses sudo.
+- The agent program runs as an ordinary account inside the container; nothing
+  uses sudo.
