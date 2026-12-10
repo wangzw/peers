@@ -285,7 +285,7 @@ Each command edits the users and keys file of one level and talks to no process:
 
 A key given a file is written before the users file is replaced: the key is generated in memory, written with a newline to a new file created with `O_CREAT|O_EXCL|O_NOFOLLOW` and mode 0600, synced, and only then is the users file replaced. A failed replacement that leaves the users file unchanged removes the key file. When the rename succeeded and only the directory sync failed, the users file holds the key's hash, so the key is kept: the file stays, or without `--key-file` the key is printed as usual, the id is reported, and the command then fails with `<path> was changed, but its directory <directory> could not be synced: <cause>` and exits 1. An existing path fails with `cannot write the relay API key to <path>: the file exists; no key was issued`; any other failure to create or write it fails with `cannot write the relay API key to <path>: <cause>; no key was issued`.
 
-`key issue` and `user add --issue-key` then print a hint that tells how a Broker connects to this relay with the key: a `peers config relay add` command built from the `relay.address` in canonical form, with its port, and `relay.tls` that `ReadConnectSettings` reads from the configuration file of the same level, or one line saying the address is not set or the file cannot be read. The file is read after the key or the `Wrote …` line is printed and before the adoption wait, so it can neither lose nor delay the key, and it never fails the command. The website's command line reference gives every form.
+`key issue` and `user add --issue-key` then print a hint that tells how a Broker connects to this relay with the key: a `peers relay add` command built from the `relay.address` in canonical form, with its port, and `relay.tls` that `ReadConnectSettings` reads from the configuration file of the same level, or one line saying the address is not set or the file cannot be read. The file is read after the key or the `Wrote …` line is printed and before the adoption wait, so it can neither lose nor delay the key, and it never fails the command. The website's command line reference gives every form.
 
 | Command | Effect |
 |---|---|
@@ -312,7 +312,7 @@ Created relay user alice in the system-level relay's users file /etc/peers/relay
 Issued relay API key 7k2m9x4q to relay user alice in the system-level relay's users file /etc/peers/relay-users.yaml.
 prk_…
 This key is not shown again. To connect a Broker that speaks relay protocol version 2, run on its host:
-  peers config relay add hub --address hub.example.com:17444 --key-file - --trust-self-signed
+  peers relay add hub --address hub.example.com:17444 --key-file - --trust-self-signed
 and paste the key when it asks.
 The relay's certificate is self-signed; --trust-self-signed accepts it.
 The running system-level relay (pid 1234) has adopted the key; it is in effect now.

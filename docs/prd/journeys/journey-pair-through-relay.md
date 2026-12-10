@@ -30,12 +30,12 @@ A and B are each other's peers, connected by a [relayed link](../../glossary.md)
 
 - B's Broker has no relay R configured: at step 5 B's user sees the reason "no API key for the relay named in the address", and neither side stores the other's identity.
 - R rejects B's relay API key: at step 5 B's user sees the reason "relay rejected the API key", stating which cause applies: R does not know the key, the key was revoked, or the relay user of the key is disabled.
-- B's Broker has stopped using R after R rejected its relay API key: at step 5 B's user sees that the pairing failed because B's Broker has stopped using R, why, and that changing R's entry, with `peers config relay change` or in `relays.yaml`, or restarting the Broker resumes it; no connection to R is made.
+- B's Broker has stopped using R after R rejected its relay API key: at step 5 B's user sees that the pairing failed because B's Broker has stopped using R, why, and that changing R's entry, with `peers relay change` or in `relays.yaml`, or restarting the Broker resumes it; no connection to R is made.
 - R joins B to an endpoint that is not A's Broker: at step 5 B's user sees the reason "endpoint reached through the relay is not the Broker the address names", and neither side stores the other's identity.
 - A's Broker has lost its registration at R by step 4: at step 5 B's user sees the reason "target not registered at the relay".
 - B's [relay user](../../glossary.md) has reached a limit at R: at step 5 B's user sees the reason "relay refused: this relay user exceeded a limit", and the pairing is not retried.
 - R carries as many relayed connections as it allows: at step 5 B's user sees the reason "relay is full", and the pairing is not retried.
-- R presents a self-signed certificate and B's entry for R does not trust it: at step 5 B's user sees the reason "relay certificate could not be verified", naming `peers config relay change <name> --trust-self-signed` as the remedy, and R receives no request carrying the key.
+- R presents a self-signed certificate and B's entry for R does not trust it: at step 5 B's user sees the reason "relay certificate could not be verified", naming `peers relay change <name> --trust-self-signed` as the remedy, and R receives no request carrying the key.
 - A direct path between the two hosts becomes available after pairing: within the direct probe interval, without user action, both users list Brokers again and see the link as direct.
 - After pairing, B's connection to R goes down and comes back while the direct path is still blocked: without user action, both users list Brokers again and see the link connected and relayed through R.
 - A's Broker also listens on an address B can reach: B's user may use that address at step 4 instead, and at step 6 both users see the link as direct.
