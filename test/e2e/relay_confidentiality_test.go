@@ -710,16 +710,7 @@ func rdcRelayDataConn(t *testing.T, c *harness.Cluster, host, addr string) harne
 // rdcOneRelayConn returns the one established connection from host to addr.
 func rdcOneRelayConn(t *testing.T, c *harness.Cluster, host, addr string) harness.TCPConn {
 	t.Helper()
-	var conn harness.TCPConn
-	harness.Eventually(t, harness.EventTimeout, "exactly one connection from "+host+" to the relay", func() (bool, string) {
-		conns := c.Conns(t, host, addr)
-		if len(conns) != 1 {
-			return false, fmt.Sprintf("%d established connections", len(conns))
-		}
-		conn = conns[0]
-		return true, ""
-	})
-	return conn
+	return rstDataConn(t, c, host, addr)
 }
 
 func rdcDialLegs(t *testing.T, faulty *harness.FaultyRelay) int {

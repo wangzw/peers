@@ -109,7 +109,7 @@ func TestRelayRelinkLimits(t *testing.T) {
 		Limit: string(relayproto.LimitRelayedConnections),
 	})
 	since := time.Now()
-	c.ResetConn(t, "hostB", rstOneConn(t, c, "hostB", faulty.Addr()))
+	c.ResetConn(t, "hostB", rstDataConn(t, c, "hostB", faulty.Addr()))
 	detail := rrWaitDetail(t, opB, hostB, "hostA.peer", "refused: this relay user exceeded a limit")
 	rrWaitNotConnected(t, opB, hostB, "hostA.peer")
 	ownLimit := fmt.Sprintf("relayed connections (%d)", me.Limits.RelayedConnections)
@@ -128,7 +128,7 @@ func TestRelayRelinkLimits(t *testing.T) {
 		Code:  string(relayproto.CodeTargetUnavailable),
 		Cause: relayproto.CauseTargetBusy,
 	})
-	c.ResetConn(t, "hostB", rstOneConn(t, c, "hostB", faulty.Addr()))
+	c.ResetConn(t, "hostB", rstDataConn(t, c, "hostB", faulty.Addr()))
 	detail = rrWaitDetail(t, opB, hostB, "hostA.peer", "cannot join the connection at this time")
 	rrWaitNotConnected(t, opB, hostB, "hostA.peer")
 	for _, forbidden := range append([]string{"alice", "bob", "relayed_connections", "user_limits"}, rplCannotJoinLimitNames...) {
@@ -148,7 +148,7 @@ func TestRelayRelinkLimits(t *testing.T) {
 		Limit: string(relayproto.LimitMaxRelayedConnections),
 	})
 	since = time.Now()
-	c.ResetConn(t, "hostB", rstOneConn(t, c, "hostB", faulty.Addr()))
+	c.ResetConn(t, "hostB", rstDataConn(t, c, "hostB", faulty.Addr()))
 	rrWaitDetail(t, opB, hostB, "hostA.peer", "relay "+faulty.Addr()+" is full")
 	rrWaitNotConnected(t, opB, hostB, "hostA.peer")
 	rrAssertBackoff(t, faulty, idA, since)
@@ -165,7 +165,7 @@ func TestRelayRelinkLimits(t *testing.T) {
 		RetryAfter: retryAfter,
 	})
 	since = time.Now()
-	c.ResetConn(t, "hostB", rstOneConn(t, c, "hostB", faulty.Addr()))
+	c.ResetConn(t, "hostB", rstDataConn(t, c, "hostB", faulty.Addr()))
 	rrAssertRetryAfter(t, faulty, idA, since, retryAfter)
 	rrRefuseDials(t, faulty, harness.FaultyRefusal{})
 	rweWaitConnected(t, hostA, "hostB.peer")

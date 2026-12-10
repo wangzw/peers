@@ -535,3 +535,49 @@ func TestDialProxyMatchByPurpose(t *testing.T) {
 	}
 	waitData()
 }
+
+// TestOneOpenConnCountsOnlyItsPurpose checks that OneOpenConn returns the one
+// open connection of the purpose it names, while an idle control connection to
+// the same target stays open beside it. Counting every open connection to the
+// target would see two.
+func TestOneOpenConnCountsOnlyItsPurpose(t *testing.T) {
+	f := newDialProxyFixture(t)
+
+	waitData := startPurposeChildDialer(t, f.socket, f.target, "relay-data", "hold")
+	waitRequest := startPurposeChildDialer(t, f.socket, f.target, "relay-request", "hold")
+	eventuallyConns(t, f.proxy, false, "the data and control connections open", func(conns []DialConn) bool {
+		var dataOpen, requestOpen bool
+		for _, conn := range conns {
+			if conn.State != "open" {
+				continue
+			}
+			switch conn.Purpose {
+			case "relay-data":
+				dataOpen = true
+			case "relay-request":
+				requestOpen = true
+			}
+		}
+		return dataOpen && requestOpen
+	})
+
+	if n := len(f.proxy.Conns(f.target, false)); n != 2 {
+		t.Fatalf("%d open connections to the target, want the data and control connections", n)
+	}
+	conn := f.cluster.OneOpenConn(t, "hostA", f.target, "relay-data")
+	if conn.Purpose != "relay-data" || conn.State != "open" {
+		t.Fatalf("OneOpenConn returned purpose %q state %q, want one open relay-data connection", conn.Purpose, conn.State)
+	}
+	if conn.Local == "" || conn.Remote == "" {
+		t.Fatalf("OneOpenConn returned a connection with no endpoints: %+v", conn)
+	}
+
+	if n := f.proxy.Reset(DialMatch{Target: f.target, Purpose: "relay-data"}); n != 1 {
+		t.Fatalf("Reset(purpose relay-data) = %d, want 1", n)
+	}
+	waitData()
+	if n := f.proxy.Reset(DialMatch{Target: f.target, Purpose: "relay-request"}); n != 1 {
+		t.Fatalf("Reset(purpose relay-request) = %d, want 1", n)
+	}
+	waitRequest()
+}

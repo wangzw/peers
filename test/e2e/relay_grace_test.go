@@ -67,7 +67,7 @@ func TestRelayGraceLastAddressFirst(t *testing.T) {
 
 	// Cut B's path to the relay: new attempts to it are held and the
 	// established connection is reset. The restore removes the hold 10 s later.
-	conn := rstOneConn(t, c, "hostB", relay.Address())
+	conn := rstDataConn(t, c, "hostB", relay.Address())
 	cutAt := time.Now()
 	rHold := bProxy.AddRule(harness.DialRule{Targets: []string{relay.Address()}, Action: "hold"})
 	c.ResetConn(t, "hostB", conn)

@@ -2,6 +2,7 @@ package harness
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -165,6 +166,29 @@ func (d *DialProxy) Attempts() []DialConn {
 // AttemptsIncludingAgent is Attempts, also listing the node agent's own dials.
 func (d *DialProxy) AttemptsIncludingAgent() []DialConn {
 	return d.conns("", true, true)
+}
+
+// OneOpenConn returns the one open connection that node's dial proxy recorded
+// to target with purpose, waiting up to EventTimeout for exactly one. An empty
+// target matches every target. It reads the proxy's records, so a control
+// connection to the same address does not count.
+func (c *Cluster) OneOpenConn(t testing.TB, node, target, purpose string) DialConn {
+	t.Helper()
+	var conn DialConn
+	Eventually(t, EventTimeout, fmt.Sprintf("exactly one open %s connection from %s to %s", purpose, node, target), func() (bool, string) {
+		var open []DialConn
+		for _, dc := range c.DialProxy(t, node).Conns(target, false) {
+			if dc.State == "open" && dc.Purpose == purpose {
+				open = append(open, dc)
+			}
+		}
+		if len(open) != 1 {
+			return false, fmt.Sprintf("%d open %s connections", len(open), purpose)
+		}
+		conn = open[0]
+		return true, ""
+	})
+	return conn
 }
 
 func (d *DialProxy) conns(target string, includeClosed, includeAgent bool) []DialConn {

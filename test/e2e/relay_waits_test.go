@@ -160,7 +160,7 @@ func rwcRelinkWaitCap(t *testing.T) {
 		RetryAfter: 24 * time.Hour,
 	})
 	since := time.Now()
-	c.ResetConn(t, "hostB", rstOneConn(t, c, "hostB", faulty.Addr()))
+	c.ResetConn(t, "hostB", rstDataConn(t, c, "hostB", faulty.Addr()))
 	rrWaitNotConnected(t, opB, hostB, "hostA.peer")
 
 	// The first refused dial after the cut is the refusal time.
