@@ -73,13 +73,7 @@ func CopyReleaseArtifact(t testing.TB, name, path string, mode os.FileMode) {
 	if err != nil {
 		t.Fatalf("syscontainer: reading staged artifact %s: %v", name, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatalf("syscontainer: creating the directory of %s: %v", path, err)
-	}
-	if err := os.WriteFile(path, data, mode); err != nil {
+	if err := installFile(path, data, mode); err != nil {
 		t.Fatalf("syscontainer: writing %s: %v", path, err)
-	}
-	if err := os.Chmod(path, mode); err != nil {
-		t.Fatalf("syscontainer: setting the mode of %s: %v", path, err)
 	}
 }
