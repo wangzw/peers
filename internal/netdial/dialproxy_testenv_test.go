@@ -17,6 +17,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 const (
@@ -466,17 +468,11 @@ func closedAddress(t *testing.T) string {
 	return address
 }
 
-// shortTempDir returns a temporary directory rooted at /tmp, because t.TempDir
-// sits under /var/folders on macOS and overflows the roughly 104-byte unix
-// socket path limit.
+// shortTempDir returns a temporary directory whose Unix socket path fits the
+// sun_path limit on every supported platform.
 func shortTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "netdial-test-")
-	if err != nil {
-		t.Fatalf("creating short temporary directory: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	return socktest.Dir(t)
 }
 
 // readLine reads one newline-terminated line without reading past it.

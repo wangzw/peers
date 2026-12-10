@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/runlog"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 // maxUnixSocketPath is the longest Unix socket path macOS can bind, whose
@@ -29,11 +30,7 @@ func socketPathIn(t *testing.T, base, filename string) string {
 	if len(path) <= maxUnixSocketPath {
 		return path
 	}
-	dir, err := os.MkdirTemp("/tmp", "ap-sock-")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := socktest.DirRel(t, "ap-sock-", filename)
 	path = filepath.Join(dir, filename)
 	if len(path) > maxUnixSocketPath {
 		t.Fatalf("socket path %q is %d bytes, over the %d-byte limit", path, len(path), maxUnixSocketPath)
@@ -45,6 +42,10 @@ func socketPathIn(t *testing.T, base, filename string) string {
 // for a Unix socket path falls back under /tmp.
 func TestShortSocketDirFallsBackForLongBase(t *testing.T) {
 	base := filepath.Join(t.TempDir(), strings.Repeat("x", maxUnixSocketPath))
+	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatalf("creating the long base: %v", err)
+	}
+	t.Setenv("TMPDIR", base)
 	path := socketPathIn(t, base, "broker.sock")
 	if !strings.HasPrefix(path, "/tmp/") {
 		t.Fatalf("socket path = %q, want a /tmp fallback", path)

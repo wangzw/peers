@@ -5,13 +5,13 @@ import (
 	"context"
 	"io"
 	"net"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	ccsock "github.com/PeterSR/claude-code-socket-transport"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 // TestREQAgentMessaging026_FrameSizeMatchesWire checks that FrameSize equals the byte count the transport library writes for each message.
@@ -209,17 +209,11 @@ const aWaitTimeout = 30 * time.Second
 // transport library.
 const bDeliverTimeout = 10 * time.Second
 
-// bShortTempDir returns a temporary directory rooted at /tmp, because
-// t.TempDir() sits under /var/folders on macOS and overflows the roughly
-// 104-byte Unix socket path limit.
+// bShortTempDir returns a temporary directory whose Unix socket path fits the
+// sun_path limit on every supported platform.
 func bShortTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "envelope-test-")
-	if err != nil {
-		t.Fatalf("creating short temporary directory: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	return peerstest.SocketDir(t)
 }
 
 // bWireReceiver is a fake inbox socket that records the exact bytes a client

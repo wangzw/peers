@@ -749,16 +749,26 @@ func TestCodexQueueControlSocketLongHomeResolvesLink(t *testing.T) {
 // plus app-server-control/app-server-control.sock) exceed the budget, so only a
 // short listening socket with the control path as a symbolic link binds.
 func TestCodexQueueFakeSocketFitsLongTMPDIR(t *testing.T) {
-	// A unique base under /tmp is padded to a fixed length, so the name is not
-	// shared with another run or account, yet the home is long enough that its
-	// raw control path exceeds the Unix socket budget and short enough that the
-	// home still fits socktest's directory budget.
-	root, err := os.MkdirTemp("/tmp", "peers-long-tmp-")
+	// A unique base is padded to a fixed length, so the name is not shared with
+	// another run or account, yet the home is long enough that its raw control
+	// path exceeds the Unix socket budget and short enough that the home still
+	// fits socktest's directory budget.
+	root, err := os.MkdirTemp("", "peers-long-tmp-")
 	if err != nil {
 		t.Fatalf("creating a base for a long TMPDIR: %v", err)
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	const wantLen = 57
+	if len(root)+1 >= wantLen {
+		if err := os.RemoveAll(root); err != nil {
+			t.Fatalf("removing the too-long base: %v", err)
+		}
+		//tmp:allow the short socket-directory fallback when TMPDIR is already too long
+		root, err = os.MkdirTemp("/tmp", "peers-long-tmp-")
+		if err != nil {
+			t.Fatalf("creating a base for a long TMPDIR: %v", err)
+		}
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(root) })
 	pad := wantLen - len(root) - 1
 	if pad < 1 {
 		t.Fatalf("the base directory %q is %d bytes, too long to pad to %d", root, len(root), wantLen)

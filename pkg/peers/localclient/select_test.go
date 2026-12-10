@@ -488,16 +488,11 @@ func TestProbePathUsesInspectSocketByDefault(t *testing.T) {
 	}
 }
 
-// shortTempDir returns a temporary directory under /tmp, because a Unix socket
-// path is limited to 104 bytes on macOS and t.TempDir() is too long there.
+// shortTempDir returns a temporary directory whose Unix socket path fits the
+// sun_path limit on every supported platform.
 func shortTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "peers-")
-	if err != nil {
-		t.Fatalf("MkdirTemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	return peerstest.SocketDir(t)
 }
 
 func listenUnix(t *testing.T, path string) {

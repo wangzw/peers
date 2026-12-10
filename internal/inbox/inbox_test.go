@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 // TestInboxAPI_Shapes pins the exported signatures the broker depends on.
@@ -25,15 +27,11 @@ func TestInboxAPI_Shapes(t *testing.T) {
 	}
 }
 
-// bShortTempDir returns a temporary directory rooted at /tmp, because t.TempDir() sits under /var/folders on macOS and overflows the roughly 104-byte Unix socket path limit.
+// bShortTempDir returns a temporary directory whose Unix socket path fits the
+// sun_path limit on every supported platform.
 func bShortTempDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "inbox-test-")
-	if err != nil {
-		t.Fatalf("creating short temporary directory: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	return socktest.Dir(t)
 }
 
 func aWriteRecord(t *testing.T, configDir string, pid int, fields map[string]any) string {

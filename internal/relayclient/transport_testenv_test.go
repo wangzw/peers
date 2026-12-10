@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
 	"github.com/wangzw/peers/pkg/relay/relayws"
 )
@@ -162,11 +163,7 @@ func startPurposeServer(t *testing.T) *relayTestServer {
 // every DIAL line, relaying bytes to the upstream the line names.
 func startPurposeProxy(t *testing.T, purposes chan<- string) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "relayclient-purpose-")
-	if err != nil {
-		t.Fatalf("creating the proxy directory: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	dir := socktest.Dir(t)
 	socket := filepath.Join(dir, "proxy.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
