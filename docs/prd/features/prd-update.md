@@ -284,8 +284,8 @@ Updating a level installed by a release before the program names MUST complete w
 An update through `peers update` MUST NOT change Codex CLI's MCP server registration of peers for any account.
 
 - **Acceptance**: An account holds a Codex CLI registration of peers, `codex mcp get peer --json` is saved, and `peers update` runs on a user and a system installation: afterward the same command prints the same document.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/update_codex_test.go` `TestREQUpdate045_UserLevelLeavesCodexRegistration`, `TestREQUpdate045_SystemLevelLeavesCodexRegistration`
 
 ### REQ-update-046
 

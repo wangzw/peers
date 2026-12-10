@@ -39,7 +39,7 @@ Run the command in a terminal:
 peers update
 ```
 
-It acts on the level of the account that runs it: root updates the system level, and any other account its own user level. Run `sudo peers update` to update the system installation.
+It acts on the level of the account that runs it: root updates the system level, and any other account its own user level. Run `sudo peers update` to update the system installation. The update changes neither Claude Code's nor Codex CLI's MCP server registration of peers for any account.
 
 The command performs the update in its own process. It first refuses, before downloading anything, a binary that is not a release build, a caller other than root whose binary is the one the system-level service definition starts, an installed definition that starts another binary, a directory that does not accept a new file, a session that cannot restart a running user-level service on macOS, and a level whose update lock is held. It then looks up the latest formal release and asks before changing anything; answering `y` or `yes` goes ahead, and any other answer cancels the update and leaves everything as it was. When the installed version is already the latest, the command prints `peers {{< release >}} is up to date` and exits without changing anything.
 

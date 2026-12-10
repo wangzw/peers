@@ -1288,16 +1288,16 @@ An embedded Broker MUST take its proxy variables from the environment of the MCP
 When the `codex` command is found for the account the install script registers the MCP server for, the install script MUST register the MCP server in Codex CLI with `--agent-type codex` (`REQ-agent-messaging-123`) for that account when that account has no Codex MCP server registration of peers, on a first run and on a rerun.
 
 - **Acceptance**: With a `codex` command on the account's `PATH`, complete a user installation and a system installation with the install script: in each case `codex mcp get peer` for the account that ran the installation (for a system installation, the account that ran sudo) shows the installed binary's path followed by `mcp --agent-type codex`. Remove that registration with `codex mcp remove peer` and run the install script again: it appears again in the same form. Run the script once more: the registration appears once and is unchanged. Without a `codex` command, the install script completes and prints that Codex CLI was not found. With `--no-mcp`, neither Claude Code's nor Codex CLI's registration is made.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/install_script_test.go` `TestREQBrokerConfig160_UserInstallRegistersCodex`, `TestREQBrokerConfig160_SystemInstallRegistersCodex`
 
 ### REQ-broker-config-161
 
 `peers uninstall` MUST remove the uninstalling account's Codex CLI MCP server registration of peers when it runs the binary being removed with `mcp --agent-type codex`.
 
 - **Acceptance**: After an installation that registered peers in Codex CLI, `peers uninstall`: `codex mcp get peer` reports no server named `peer`. A `peer` registration in Codex CLI that runs another program is left unchanged.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/uninstall_test.go` `TestUninstallREQBrokerConfig161UserLevel`, `TestUninstallREQBrokerConfig161SystemLevel`, `cmd/peers/uninstall_mcp_test.go` `TestRemoveCodexRegistrationRemovesMatchingCommand`, `TestRemoveCodexRegistrationLeavesAnotherCommand`, `TestRemoveCodexRegistrationWithoutRegistration`, `cmd/peers/uninstall_cmd_test.go` `TestUninstallPrintsTheCodexRegistrationOutcome`, `TestUninstallStopsWhenTheCodexRegistrationFails`
 
 ### REQ-broker-config-162
 

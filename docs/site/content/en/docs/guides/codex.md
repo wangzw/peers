@@ -9,7 +9,7 @@ Codex CLI is OpenAI's terminal coding agent. A Codex session uses `peers` throug
 
 ## Register the MCP server
 
-To register the MCP server in Codex CLI, run:
+The install script registers the MCP server in Codex CLI when it finds the `codex` command for the account that ran the install, and prints the command to register later when it does not; `--no-mcp` skips the registration. To register the server by hand, when `codex` was not found or the install ran with `--no-mcp`, run:
 
 ```sh
 codex mcp add peer -- peers mcp --agent-type codex

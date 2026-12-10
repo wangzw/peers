@@ -16,7 +16,7 @@ curl -fsSL https://github.com/wangzw/peers/releases/latest/download/install.sh |
 
 The command installs the binary, installs and starts the Broker as a service, registers the MCP server for your account, and asks whether to install for every account on the host or for your account only.
 
-Restart any Claude Code session that is already running so it loads the peer MCP server. The command registers the MCP server in Claude Code only; a Codex session uses it after you register it by hand with `codex mcp add`, as [Getting Started](https://peers.zhanwei.wang/docs/getting-started/) describes, and [Use peers from opencode](https://peers.zhanwei.wang/docs/guides/opencode/) covers registering the server in opencode.
+Restart any Claude Code or Codex session that is already running so it loads the peer MCP server. The command registers the MCP server in Claude Code and, when the `codex` command is on `PATH`, in Codex CLI; `--no-mcp` skips both. [Getting Started](https://peers.zhanwei.wang/docs/getting-started/) describes how to register a Codex session by hand when `codex` was not found, and [Use peers from opencode](https://peers.zhanwei.wang/docs/guides/opencode/) covers registering the server in opencode.
 
 [Install peers](https://peers.zhanwei.wang/docs/guides/install/) covers the other ways to install and the install script's options.
 

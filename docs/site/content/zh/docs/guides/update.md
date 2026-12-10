@@ -39,7 +39,7 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 peers update
 ```
 
-命令作用于执行它的账户所属的级别：root 更新系统级，其他账户更新自己的用户级。更新系统级安装时运行 `sudo peers update`。
+命令作用于执行它的账户所属的级别：root 更新系统级，其他账户更新自己的用户级。更新系统级安装时运行 `sudo peers update`。更新不会改动任何账户在 Claude Code 或 Codex CLI 里的 peers MCP 注册。
 
 整个更新由命令在自己的进程里完成。它先在任何下载之前拒绝以下情形：二进制不是正式发布版本；执行者不是 root，而二进制正是系统级服务定义启动的文件；已安装的某个定义启动的是另一个二进制；目标目录不接受新建文件；macOS 上当前会话无法重启正在运行的用户级服务；该级别的更新锁被占用。然后它查询最新的正式发布版本，在改动任何东西之前询问；回答 `y` 或 `yes` 才会继续，其他回答会取消更新，什么都不改。已经是最新版本时，命令输出 `peers {{< release >}} is up to date`，直接退出，不做任何改动。
 

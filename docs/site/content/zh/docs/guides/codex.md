@@ -9,7 +9,7 @@ Codex CLI 是 OpenAI 的终端编码 agent。Codex 会话经与 Claude Code 会�
 
 ## 注册 MCP 服务
 
-在 Codex CLI 里注册 MCP 服务时运行：
+安装脚本为运行安装的账号找到 `codex` 命令时，会把 MCP 服务注册到 Codex CLI；找不到时打印稍后注册的命令；`--no-mcp` 跳过注册。在上述任一情况下要手动注册，运行：
 
 ```sh
 codex mcp add peer -- peers mcp --agent-type codex

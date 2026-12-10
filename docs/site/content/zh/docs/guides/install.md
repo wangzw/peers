@@ -83,7 +83,7 @@ sh ./install.sh
 
 脚本会像在线命令一样询问级别；见[选择安装级别](#选择安装级别)。
 
-用户级安装把二进制装到 `~/.local/bin`，安装并启动用户级 Broker 服务，并为你的账户注册 MCP 服务。系统级安装把二进制装到 `/usr/local/bin`，安装并启动系统级 Broker 服务，并为执行安装的账户注册 MCP 服务；它还会创建 `peers` 组，并询问是否把这个账户加入组内。管理组的含义、这个询问及其效果见[管理组]({{< relref "management-permissions.md" >}}#管理组)。
+用户级安装把二进制装到 `~/.local/bin`，安装并启动用户级 Broker 服务，并用 Claude Code 以及（`PATH` 上有 `codex` 命令时）Codex CLI 为你的账户注册 MCP 服务。系统级安装把二进制装到 `/usr/local/bin`，安装并启动系统级 Broker 服务，并用同样的两个程序为执行安装的账户注册 MCP 服务；它还会创建 `peers` 组，并询问是否把这个账户加入组内。管理组的含义、这个询问及其效果见[管理组]({{< relref "management-permissions.md" >}}#管理组)。
 
 在 Linux 上，脚本只在 systemd 运行时安装服务。在容器里、没有 systemd 的 WSL 里，或者精简发行版上，它会安装二进制、生成配置文件、注册 MCP 服务、打印没有注册 Broker 服务的原因，并以 0 退出。用汇总里的 `start:` 命令启动 Broker 并保持运行：开机或登录时没有任何东西启动它，脚本也不会在后台启动任何东西。
 
@@ -95,16 +95,16 @@ sh ./install.sh
 | `--user` | 不经级别询问装为本账户的用户级。不能与 `--system` 同时给出。 |
 | `--prefix <dir>` | 把二进制装到 `<dir>`，代替默认目录：用户级安装为 `~/.local/bin`，系统级安装为 `/usr/local/bin`。不给该选项时，若同一级别已安装服务，二进制装到该服务所运行二进制所在的目录。 |
 | `--no-service` | 不安装 Broker 服务，仍会生成配置文件，需要[自己启动 Broker](#启动-broker)。 |
-| `--no-mcp` | 不注册 MCP 服务。 |
+| `--no-mcp` | 不向 Claude Code 和 Codex CLI 注册 MCP 服务。 |
 | `--admin-group <name>` | 改用组 `<name>` 管理系统级 Broker，代替默认的 `peers` 组；组名只能以小写字母或下划线开头，其后只能是小写字母、数字、下划线或连字符。只在与 `--system` 同用时有效。 |
 | `--join-admin-group` | 不询问，直接把执行安装的账户加入管理组。只在与 `--system` 同用时有效。 |
 | `--no-admin-group` | 不询问是否把执行安装的账户加入管理组。只在与 `--system` 同用时有效。 |
 
 `--join-admin-group` 与 `--no-admin-group` 同时给出是用法错误。
 
-脚本可以重复执行：不给 `--prefix` 时，它替换已安装服务所运行二进制所在的目录中的二进制，用新二进制重启服务，不会重复注册 MCP 服务。已安装服务的定义读不出来，或者它指定的目录已经不存在时，脚本打印一条警告，写明定义文件，并安装到默认目录。如果已经注册为别的命令，脚本保留原有注册；要改过来，先运行 `claude mcp remove -s user peer`，再执行一次脚本。较早版本做出的注册不带 `--agent-type`，而 `peers mcp` 现在要求这个参数；这种注册脚本也保留，所以要先用 `claude mcp remove -s user peer` 删掉它，再执行一次脚本（或执行注册命令），然后用 `/mcp` 重新连接服务。脚本不访问网络，安装用的所有文件都来自解压出的发布包。
+脚本可以重复执行：不给 `--prefix` 时，它替换已安装服务所运行二进制所在的目录中的二进制，用新二进制重启服务，不会重复注册 MCP 服务。已安装服务的定义读不出来，或者它指定的目录已经不存在时，脚本打印一条警告，写明定义文件，并安装到默认目录。如果已经注册为别的命令，脚本保留原有注册；要改过来，先运行 `claude mcp remove -s user peer`，再执行一次脚本。已经存在的 Codex CLI 注册同样保留；要改过来，先运行 `codex mcp remove peer`，再执行一次脚本。较早版本做出的注册不带 `--agent-type`，而 `peers mcp` 现在要求这个参数；这种注册脚本也保留，所以要先用 `claude mcp remove -s user peer` 删掉它，再执行一次脚本（或执行注册命令），然后用 `/mcp` 重新连接服务。脚本不访问网络，安装用的所有文件都来自解压出的发布包。
 
-传了 `--no-mcp` 时，脚本跳过注册，需要自己执行手动一节里的注册命令。找不到 `claude`，或者不经 `sudo` 直接以 root 运行且没有可注册的账户时，脚本会打印要执行的 `claude mcp add --scope user peer -- <binary> mcp --agent-type claude-code` 命令。
+传了 `--no-mcp` 时，脚本两个程序都不注册，需要自己执行手动一节里的注册命令。找不到 `claude` 时，它打印要执行的 `claude mcp add --scope user peer -- <binary> mcp --agent-type claude-code` 命令；找不到 `codex` 时，打印 `codex mcp add peer -- <binary> mcp --agent-type codex` 命令。不经 `sudo` 直接以 root 运行且没有可注册的账户时，它打印这两条命令。
 
 对应级别的配置文件不存在时，由 `service install` 生成它，列出全部配置项：用户级服务是 `~/.peers/config.yaml`，系统级服务是 `/etc/peers/config.yaml`。不注册服务的安装，无论是传了 `--no-service` 还是主机没有服务管理器，都由 `peers internal write-config` 自己生成配置文件：用户级为 `~/.peers/config.yaml`，权限 `0600`，所在目录 `~/.peers` 以 `0700` 创建；系统级为 `/etc/peers/config.yaml`，归 root 所有，权限 `0600`，所在目录 `/etc/peers` 以 `0755` 创建，不创建管理组。事后执行 `sudo peers service install` 不会改动这个文件，所以它的组和权限仍是 `0600`，管理组无法管理 Broker；要给某个组授权，按[以配置文件权限管理 Broker]({{< relref "management-permissions.md" >}}#管理组)操作。[配置键]({{< relref "/docs/reference/configuration" >}})介绍这个文件。
 
@@ -158,9 +158,10 @@ peers <version> installed (no service)
   config:     <path> (generated|kept)
   start:      [sudo ]<path> service run
   MCP:        <state>
+  Codex:      <state>
 ```
 
-最后一句是 `No service starts the Broker; run the start command in a terminal and leave it running.`。`config:` 行给出配置文件的路径，并注明这次安装是写入了文件还是沿用了已有文件：`(generated)` 或 `(kept)`。
+最后一句是 `No service starts the Broker; run the start command in a terminal and leave it running.`。`config:` 行给出配置文件的路径，并注明这次安装是写入了文件还是沿用了已有文件：`(generated)` 或 `(kept)`。`MCP:` 行报告 Claude Code 的注册，`Codex:` 行报告 Codex CLI 的注册，带服务和不带服务的汇总都会打印这两行。
 
 安装失败时，输出写明原因：地址已被占用时给出地址、配置文件与 `broker.listen`；服务管理器报错时给出执行的命令与它的输出；权限不足时给出路径和缺少的权限；Broker 在启动阶段退出时给出运行日志里的原因。只有服务在运行、Broker 进入降级运行时，安装才保留服务，输出一句指向 `peers service status` 的话，并以退出码 3 结束；安装失败时写入或启用的服务，不会在开机或登录时自动启动。细节见 [peers service install]({{< relref "/docs/reference/cli" >}}#peers-service-install) 与 [FAQ 的端口一问]({{< relref "/docs/faq" >}}#端口被占用时会怎样)。
 
@@ -194,21 +195,30 @@ peers --version
 
 ### 注册 MCP 服务
 
-为账户注册一次 MCP 服务：
+用你使用的程序为账户注册一次 MCP 服务。Claude Code 用：
 
 ```sh
 claude mcp add --scope user peer -- peers mcp --agent-type claude-code
 ```
 
-服务名必须是 `peer`。Claude Code 把工具显示为 `mcp__peer__<tool>`，权限规则也按这个名字写。如果 `peers` 不在 `PATH` 上，就换成它的绝对路径。
+Codex CLI 用：
 
-检查注册结果：
+```sh
+codex mcp add peer -- peers mcp --agent-type codex
+```
+
+Codex 会话若使用默认以外的 Codex home，注册时要带上 `CODEX_HOME`：`codex mcp add peer --env CODEX_HOME=<dir> -- peers mcp --agent-type codex`，因为会话不会把这个变量传给由它启动的 MCP 服务进程。
+
+两个程序里的服务名都必须是 `peer`。Claude Code 把工具显示为 `mcp__peer__<tool>`，权限规则也按这个名字写。如果 `peers` 不在 `PATH` 上，就换成它的绝对路径。
+
+分别检查注册结果：
 
 ```sh
 claude mcp get peer
+codex mcp get peer
 ```
 
-输出里有 `Scope: User config`。此后启动的会话在 `/mcp` 里能看到 `peer`。
+Claude Code 的输出里有 `Scope: User config`，Codex CLI 的输出里有命令和它的参数。此后启动的会话都能找到名为 `peer` 的服务。
 
 ### 启动 Broker
 
