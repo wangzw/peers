@@ -10,8 +10,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/peer"
 
-	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 

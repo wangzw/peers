@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/testkit/systemtmp"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )

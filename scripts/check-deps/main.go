@@ -82,6 +82,7 @@ var pkgNodes = []struct {
 	{"relay/relayproto", "relayproto"},
 	{"relay/relayws", "relayws"},
 	{"peers/localpb", "localpb"},
+	{"peers/envelope", "envelope"},
 }
 
 // packageInfo holds the imports of one package as reported by go list.

@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 // TestOpencodeHTTPClientDoesNotFollowRedirect checks that a 3xx answer is

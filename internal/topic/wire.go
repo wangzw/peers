@@ -7,8 +7,8 @@ import (
 	"slices"
 	"unicode"
 
-	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/topic/topicpb"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 func statusToWire(s string) topicpb.AgentStatus {

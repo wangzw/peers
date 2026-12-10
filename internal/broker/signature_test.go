@@ -6,7 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 // TestSignatureUniqueCleanName checks that a unique Agent with a clean name

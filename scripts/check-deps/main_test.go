@@ -36,6 +36,7 @@ func TestNodeOf(t *testing.T) {
 		{"relayproto is a subpackage", project("pkg/relay/relayproto"), "relayproto", true},
 		{"relayws is a subpackage", project("pkg/relay/relayws"), "relayws", true},
 		{"a deeper directory belongs to its subpackage", project("pkg/relay/relayproto/sub"), "relayproto", true},
+		{"envelope is its own node at its pkg path", project("pkg/peers/envelope"), "envelope", true},
 		{"a pkg package matching no node is outside the graph", project("pkg/other"), "", false},
 		{"a top-level package is outside the graph", modulePath + "/relayaddr", "", false},
 		{"another top-level package is outside the graph", modulePath + "/config", "", false},
@@ -373,6 +374,16 @@ func TestCheckEdge(t *testing.T) {
 			name:    "relayaddr may not import the engine",
 			from:    project("pkg/relay/relayaddr"),
 			to:      project("pkg/relay"),
+			wantErr: true,
+		},
+		{
+			name: "inbox may import envelope",
+			from: project("internal/inbox"), to: project("pkg/peers/envelope"),
+		},
+		{
+			name:    "envelope is a leaf and may not import inbox",
+			from:    project("pkg/peers/envelope"),
+			to:      project("internal/inbox"),
 			wantErr: true,
 		},
 	}

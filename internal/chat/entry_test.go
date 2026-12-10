@@ -19,11 +19,11 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/ptytest"
 	"github.com/wangzw/peers/internal/testkit/systemtmp"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 func entryChatDir(t *testing.T) string {

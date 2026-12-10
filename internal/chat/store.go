@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 // Store is an account's chat session store: the sessions under one chat

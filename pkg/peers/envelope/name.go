@@ -1,5 +1,3 @@
-// Package envelope holds the name, signature and frame rules that every agent
-// and message share.
 package envelope
 
 import (

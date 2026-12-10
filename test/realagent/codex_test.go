@@ -13,8 +13,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 // testTopic is the topic every receiver and sender of these scenarios joins, so

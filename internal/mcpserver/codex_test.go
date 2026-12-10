@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 const testCodexThreadID = "01a25b4f-00d0-7233-a5e2-79aed70adc77"

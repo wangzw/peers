@@ -24,9 +24,9 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/procsig"
 	"github.com/wangzw/peers/internal/testkit/socktest"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 const (

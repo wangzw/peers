@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 func openTestStore(t *testing.T) *Store {
