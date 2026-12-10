@@ -418,8 +418,8 @@ func TestOpencodeSessionLookup(t *testing.T) {
 	if err == nil {
 		t.Fatal("parent of a missing session = nil, want a not-reachable error")
 	}
-	if got := opencodeLookupText(err); got != textOpencodeNotReachable {
-		t.Errorf("missing-session text = %q, want the not-reachable text", got)
+	if got := opencodeLookupText(err); got != textOpencodeLookupFailed {
+		t.Errorf("missing-session text = %q, want the failed-lookup text", got)
 	}
 	if strings.Contains(err.Error(), opencodeTestPassword) {
 		t.Errorf("error %q carries the password", err)
@@ -491,8 +491,8 @@ func TestOpencodeSessionLookupRetriesFailure(t *testing.T) {
 	if !errors.Is(err, errOpencodeSessionLookup) {
 		t.Fatalf("first parent = %v, want errOpencodeSessionLookup", err)
 	}
-	if got := opencodeLookupText(err); got != textOpencodeNotReachable {
-		t.Errorf("first lookup text = %q, want the not-reachable text", got)
+	if got := opencodeLookupText(err); got != textOpencodeLookupFailed {
+		t.Errorf("first lookup text = %q, want the failed-lookup text", got)
 	}
 
 	if parentID, err := lookup.parent("ses_main"); err != nil || parentID != "" {
@@ -644,8 +644,8 @@ func TestOpencodeSessionLookupProbePanicReleasesWaiters(t *testing.T) {
 }
 
 // TestOpencodeSessionLookupFailure checks that a record that cannot be loaded
-// or a service that does not answer is treated as not reachable, and that no
-// error carries the password.
+// or a service that does not answer is refused with the failed-lookup text, and
+// that no error carries the password.
 func TestOpencodeSessionLookupFailure(t *testing.T) {
 	const parent = 4242
 
@@ -658,8 +658,8 @@ func TestOpencodeSessionLookupFailure(t *testing.T) {
 		if !errors.Is(err, errNoServiceRecord) {
 			t.Fatalf("parent = %v, want errNoServiceRecord", err)
 		}
-		if got := opencodeLookupText(err); got != textOpencodeNotReachable {
-			t.Errorf("text = %q, want the not-reachable text", got)
+		if got := opencodeLookupText(err); got != textOpencodeLookupFailed {
+			t.Errorf("text = %q, want the failed-lookup text", got)
 		}
 	})
 
@@ -672,8 +672,8 @@ func TestOpencodeSessionLookupFailure(t *testing.T) {
 		if !errors.Is(err, errOpencodeSessionLookup) {
 			t.Fatalf("parent = %v, want errOpencodeSessionLookup", err)
 		}
-		if got := opencodeLookupText(err); got != textOpencodeNotReachable {
-			t.Errorf("text = %q, want the not-reachable text", got)
+		if got := opencodeLookupText(err); got != textOpencodeLookupFailed {
+			t.Errorf("text = %q, want the failed-lookup text", got)
 		}
 		if strings.Contains(err.Error(), opencodeTestPassword) {
 			t.Errorf("error %q carries the password", err)
@@ -698,8 +698,12 @@ func TestOpencodeSessionLookupFailure(t *testing.T) {
 		defer srv.Close()
 		lookup := newOpencodeTestLookup(t, srv.URL, parent+1)
 		lookup.source.parentPID = func() int { return parent }
-		if _, err := lookup.parent("ses_main"); !errors.Is(err, errServiceNotParent) {
+		_, err := lookup.parent("ses_main")
+		if !errors.Is(err, errServiceNotParent) {
 			t.Fatalf("parent = %v, want errServiceNotParent", err)
+		}
+		if got := opencodeLookupText(err); got != textOpencodePrivateServer {
+			t.Errorf("text = %q, want the private-server text", got)
 		}
 	})
 
@@ -726,8 +730,8 @@ func TestOpencodeSessionLookupFailure(t *testing.T) {
 			if !errors.Is(err, errOpencodeSessionLookup) {
 				t.Fatalf("lookup = %v, want errOpencodeSessionLookup", err)
 			}
-			if got := opencodeLookupText(err); got != textOpencodeNotReachable {
-				t.Errorf("text = %q, want the not-reachable text", got)
+			if got := opencodeLookupText(err); got != textOpencodeLookupFailed {
+				t.Errorf("text = %q, want the failed-lookup text", got)
 			}
 		case <-time.After(time.Second):
 			t.Fatal("the lookup stayed blocked for a second, want the 50 ms timeout to bound it")
@@ -783,7 +787,7 @@ func TestOpencodeLookupText(t *testing.T) {
 		want string
 	}{
 		{"registers", nil, ""},
-		{"not reachable", errOpencodeSessionLookup, textOpencodeNotReachable},
+		{"lookup failed", errOpencodeSessionLookup, textOpencodeLookupFailed},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -791,6 +795,40 @@ func TestOpencodeLookupText(t *testing.T) {
 				t.Fatalf("opencodeLookupText(%v) = %q, want %q", tc.err, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestOpencodeLookupTextUnreportedRoot checks that every root lookup failure
+// the background service did not answer with the session's root renders the
+// text that says so, not the private-server text.
+func TestOpencodeLookupTextUnreportedRoot(t *testing.T) {
+	const want = textOpencodeLookupFailed
+	cases := []struct {
+		name string
+		err  error
+	}{
+		{"request failed", fmt.Errorf("%w: the service answered 500", errOpencodeSessionLookup)},
+		{"record missing", fmt.Errorf("%w: no file", errNoServiceRecord)},
+		{"record not loopback", fmt.Errorf("%w: 10.1.2.3", errServiceNotLoopback)},
+		{"chain refused", fmt.Errorf("%w: longer than %d steps", errOpencodeSessionChain, opencodeMaxAncestors)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := opencodeLookupText(tc.err); got != want {
+				t.Fatalf("opencodeLookupText(%v) = %q, want %q", tc.err, got, want)
+			}
+		})
+	}
+}
+
+// TestOpencodeLookupTextPrivateServer checks that a record naming another
+// process as the service, which is how a private server shows, keeps the
+// private-server text.
+func TestOpencodeLookupTextPrivateServer(t *testing.T) {
+	const want = textOpencodePrivateServer
+	err := fmt.Errorf("%w: the record names pid 1, this process's parent is %d", errServiceNotParent, 4242)
+	if got := opencodeLookupText(err); got != want {
+		t.Fatalf("opencodeLookupText(%v) = %q, want %q", err, got, want)
 	}
 }
 
@@ -1129,7 +1167,7 @@ func TestOpencodeRootRefusesInvalidParent(t *testing.T) {
 
 // TestOpencodeActingIdentity checks that a subagent's identity acts as its
 // root's, keeping the name, and that a failed lookup refuses the call with the
-// not-reachable text.
+// failed-lookup text.
 func TestOpencodeActingIdentity(t *testing.T) {
 	t.Run("root session", func(t *testing.T) {
 		srv, _ := opencodeRootService(t, map[string]string{
@@ -1167,8 +1205,8 @@ func TestOpencodeActingIdentity(t *testing.T) {
 		if !errors.Is(err, errOpencodeSessionLookup) {
 			t.Fatalf("actingIdentity = (%+v, %v), want errOpencodeSessionLookup", acted, err)
 		}
-		if got := opencodeLookupText(err); got != textOpencodeNotReachable {
-			t.Errorf("text = %q, want the not-reachable text", got)
+		if got := opencodeLookupText(err); got != textOpencodeLookupFailed {
+			t.Errorf("text = %q, want the failed-lookup text", got)
 		}
 		if strings.Contains(err.Error(), opencodeTestPassword) {
 			t.Errorf("error %q carries the password", err)

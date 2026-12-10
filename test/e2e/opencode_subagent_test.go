@@ -186,8 +186,8 @@ func TestOpencodeSubagentParent(t *testing.T) {
 		}})
 
 		r := e.session.Call(t, "list_agents", nil)
-		if !r.IsError || !strings.Contains(r.Text, "--standalone") {
-			t.Fatalf("list_agents = %q, want the not-reachable error", r.Text)
+		if !r.IsError || !strings.Contains(r.Text, "did not report the session's root") || strings.Contains(r.Text, "--standalone") {
+			t.Fatalf("list_agents = %q, want the failed-lookup error, not the private-server one", r.Text)
 		}
 		name := "work"
 		if got := ocWaitNamed(t, e.second, name, 0); len(got) != 0 {

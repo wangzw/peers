@@ -56,7 +56,8 @@ const (
 
 	// The opencode agent type's not_registered texts.
 	textOpencodeNoCallIdentity = "opencode sent no session id with this tool call, so this session cannot register; peers needs opencode 2.5.0 or later"
-	textOpencodeNotReachable   = "this opencode session is served by a private server (started with --standalone, by opencode serve without --service, or through --server), which other agents cannot reach; start opencode without these options to receive messages"
+	textOpencodePrivateServer  = "this opencode session is served by a private server (started with --standalone, by opencode serve without --service, or through --server), which other agents cannot reach; start opencode without these options to receive messages"
+	textOpencodeLookupFailed   = "the background service did not report the session's root, so this session did not register; call a tool again to retry"
 )
 
 func openingPhrase(tool string, kind callKind) string {

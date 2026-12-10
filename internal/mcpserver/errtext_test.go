@@ -770,8 +770,9 @@ func TestRPCErrorOpeningPhraseFollowsCode(t *testing.T) {
 	}
 }
 
-// TestOpencodeNotRegisteredTexts checks the opencode agent type's three texts
-// verbatim, and that the reachability text names the start option to drop.
+// TestOpencodeNotRegisteredTexts checks the opencode agent type's texts
+// verbatim, that the private-server text names the start option to drop, and
+// that the failed-lookup text does not.
 func TestOpencodeNotRegisteredTexts(t *testing.T) {
 	tests := []struct {
 		name string
@@ -784,9 +785,14 @@ func TestOpencodeNotRegisteredTexts(t *testing.T) {
 			want: "opencode sent no session id with this tool call, so this session cannot register; peers needs opencode 2.5.0 or later",
 		},
 		{
-			name: "session not reachable",
-			got:  textOpencodeNotReachable,
+			name: "private server",
+			got:  textOpencodePrivateServer,
 			want: "this opencode session is served by a private server (started with --standalone, by opencode serve without --service, or through --server), which other agents cannot reach; start opencode without these options to receive messages",
+		},
+		{
+			name: "lookup failed",
+			got:  textOpencodeLookupFailed,
+			want: "the background service did not report the session's root, so this session did not register; call a tool again to retry",
 		},
 	}
 	for _, tt := range tests {
@@ -794,8 +800,11 @@ func TestOpencodeNotRegisteredTexts(t *testing.T) {
 			t.Errorf("%s text = %q, want %q", tt.name, tt.got, tt.want)
 		}
 	}
-	if !strings.Contains(textOpencodeNotReachable, "--standalone") {
-		t.Error("the session not reachable text does not name --standalone")
+	if !strings.Contains(textOpencodePrivateServer, "--standalone") {
+		t.Error("the private-server text does not name --standalone")
+	}
+	if strings.Contains(textOpencodeLookupFailed, "--standalone") {
+		t.Error("the failed-lookup text names --standalone, which only a private server needs")
 	}
 }
 

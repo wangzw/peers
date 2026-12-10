@@ -551,12 +551,17 @@ func (l *opencodeSessionLookup) actingIdentity(env typeEnv, id identity) (identi
 }
 
 // opencodeLookupText returns the not_registered text for a failed session
-// lookup: the not-reachable text for any failure, and "" when there is none.
+// lookup: the private-server text when the record does not name this process's
+// parent, and the unreported-root text for every other failure, including a
+// failed request and a refused chain. It returns "" when there is no failure.
 func opencodeLookupText(err error) string {
 	if err == nil {
 		return ""
 	}
-	return textOpencodeNotReachable
+	if errors.Is(err, errServiceNotParent) {
+		return textOpencodePrivateServer
+	}
+	return textOpencodeLookupFailed
 }
 
 // opencodeSessionID returns the session id of an opencode stable identifier
