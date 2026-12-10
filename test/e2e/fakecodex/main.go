@@ -2,13 +2,15 @@
 // tests. It records every invocation and, for `queue`, replays a scripted
 // outcome so a test can drive acceptance, a missing thread, an uncertain
 // failure and a delivery that runs past its time limit without Codex installed.
+// The install and uninstall tests do not use it: they exercise `codex mcp
+// get|add|remove` against a shell fake in the test image, so this program
+// implements no `mcp` subcommand.
 //
 // Environment:
 //
 //	PEERS_FAKE_CODEX_LOG     file that receives one JSON line per invocation
 //	PEERS_FAKE_CODEX_SCRIPT  JSON file holding the outcomes for `queue`
-//	PEERS_FAKE_CODEX_STATE   directory holding the queue counter and the
-//	                         `mcp get|add|remove` registration file
+//	PEERS_FAKE_CODEX_STATE   directory holding the queue counter
 //
 // The log line is {"argv": [...], "codex_home": "...", "workdir": "..."}. The
 // script is {"queue": [{"exit": 0, "stdout": "...", "stderr": "...",
@@ -37,8 +39,6 @@ func main() {
 	switch argv[1] {
 	case "queue":
 		runQueue(argv[2:])
-	case "mcp":
-		runMCP(argv[2:])
 	default:
 		fmt.Fprintf(os.Stderr, "fakecodex: unknown subcommand %q\n", argv[1])
 		os.Exit(2)
@@ -162,130 +162,4 @@ func nextIndex() int {
 	_, _ = fmt.Fprintf(file, "%d", index+1)
 	_ = file.Sync()
 	return index
-}
-
-// registration is the fake's record of one `mcp add` registration.
-type registration struct {
-	Name    string   `json:"name"`
-	Command []string `json:"command"`
-}
-
-// runMCP implements the parts of `codex mcp` the install and uninstall tests
-// use: get, add and remove, persisted in one JSON file under the state
-// directory.
-func runMCP(args []string) {
-	if len(args) == 0 {
-		fmt.Fprintln(os.Stderr, "fakecodex: mcp needs a subcommand")
-		os.Exit(2)
-	}
-	stateDir := os.Getenv("PEERS_FAKE_CODEX_STATE")
-	if stateDir == "" {
-		fmt.Fprintln(os.Stderr, "fakecodex: PEERS_FAKE_CODEX_STATE is not set")
-		os.Exit(2)
-	}
-	registrations, err := loadRegistrations(stateDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fakecodex: reading registrations: %v\n", err)
-		os.Exit(1)
-	}
-	switch args[0] {
-	case "get":
-		runMCPGet(registrations, args[1:])
-	case "add":
-		runMCPAdd(stateDir, registrations, args[1:])
-	case "remove":
-		runMCPRemove(stateDir, registrations, args[1:])
-	default:
-		fmt.Fprintf(os.Stderr, "fakecodex: unknown mcp subcommand %q\n", args[0])
-		os.Exit(2)
-	}
-}
-
-func runMCPGet(registrations map[string][]string, args []string) {
-	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "fakecodex: mcp get needs a name")
-		os.Exit(2)
-	}
-	name := args[0]
-	asJSON := false
-	for _, arg := range args[1:] {
-		if arg == "--json" {
-			asJSON = true
-		}
-	}
-	command, ok := registrations[name]
-	if !ok {
-		fmt.Fprintf(os.Stderr, "fakecodex: no MCP server named %q\n", name)
-		os.Exit(1)
-	}
-	if asJSON {
-		data, _ := json.Marshal(registration{Name: name, Command: command})
-		_, _ = fmt.Fprintln(os.Stdout, string(data))
-		return
-	}
-	_, _ = fmt.Fprintf(os.Stdout, "%s: %s\n", name, strings.Join(command, " "))
-}
-
-func runMCPAdd(stateDir string, registrations map[string][]string, args []string) {
-	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "fakecodex: mcp add needs a name")
-		os.Exit(2)
-	}
-	name := args[0]
-	command := args[1:]
-	if len(command) > 0 && command[0] == "--" {
-		command = command[1:]
-	}
-	registrations[name] = command
-	if err := saveRegistrations(stateDir, registrations); err != nil {
-		fmt.Fprintf(os.Stderr, "fakecodex: writing registrations: %v\n", err)
-		os.Exit(1)
-	}
-}
-
-func runMCPRemove(stateDir string, registrations map[string][]string, args []string) {
-	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "fakecodex: mcp remove needs a name")
-		os.Exit(2)
-	}
-	delete(registrations, args[0])
-	if err := saveRegistrations(stateDir, registrations); err != nil {
-		fmt.Fprintf(os.Stderr, "fakecodex: writing registrations: %v\n", err)
-		os.Exit(1)
-	}
-}
-
-func registrationsPath(stateDir string) string {
-	return filepath.Join(stateDir, "registrations.json")
-}
-
-func loadRegistrations(stateDir string) (map[string][]string, error) {
-	data, err := os.ReadFile(registrationsPath(stateDir))
-	if os.IsNotExist(err) {
-		return map[string][]string{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var stored []registration
-	if err := json.Unmarshal(data, &stored); err != nil {
-		return nil, err
-	}
-	out := make(map[string][]string, len(stored))
-	for _, reg := range stored {
-		out[reg.Name] = reg.Command
-	}
-	return out, nil
-}
-
-func saveRegistrations(stateDir string, registrations map[string][]string) error {
-	stored := make([]registration, 0, len(registrations))
-	for name, command := range registrations {
-		stored = append(stored, registration{Name: name, Command: command})
-	}
-	data, err := json.Marshal(stored)
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(registrationsPath(stateDir), data, 0o644)
 }

@@ -20,7 +20,7 @@ type FakeCodex struct {
 	LogPath string
 	// ScriptPath holds the scripted outcomes for queue.
 	ScriptPath string
-	// StateDir holds the queue counter and the mcp registration file.
+	// StateDir holds the queue counter.
 	StateDir string
 }
 
