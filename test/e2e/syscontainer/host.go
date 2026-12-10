@@ -145,39 +145,22 @@ func UserSocketPath(t *testing.T, account string) string {
 	return filepath.Join(fmt.Sprintf("/tmp/peers-%d", uid), "broker.sock")
 }
 
-// socketIdentity names one file at a socket path: its device, inode and
-// modification time, and whether the path exists. A Broker that was killed
-// leaves its socket file behind, so a restarted Broker is ready only once the
-// path no longer names the pre-start file. The inode alone does not tell them
-// apart, because the filesystem may reuse the unlinked file's inode number; the
-// modification time, set when the new socket is bound, does.
-type socketIdentity struct {
-	dev     uint64
-	ino     uint64
-	modNano int64
-	ok      bool
-}
-
-// sameFile reports whether now and before name the same file.
-func (now socketIdentity) sameFile(before socketIdentity) bool {
-	return before.ok && now.ok && now.dev == before.dev && now.ino == before.ino && now.modNano == before.modNano
-}
-
-func statSocket(path string) socketIdentity {
-	info, err := os.Stat(path)
-	if err != nil {
-		return socketIdentity{}
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok {
-		return socketIdentity{}
-	}
-	return socketIdentity{dev: uint64(stat.Dev), ino: stat.Ino, modNano: info.ModTime().UnixNano(), ok: true}
+// socketProbe is what startAndWait can observe about a socket path. answerPID
+// names the process that answers on a connection to it, and is the only fact
+// readiness goes by: a killed Broker leaves its socket file behind, and on a
+// filesystem with whole-second times the restarted Broker's socket can reuse
+// its device, inode and time, so the file does not say which Broker answers.
+type socketProbe struct {
+	answerPID func(conn net.Conn) int
 }
 
 func startAndWait(t *testing.T, cmd *exec.Cmd, socket, what string) *Proc {
 	t.Helper()
-	before := statSocket(socket)
+	return startAndWaitWith(t, cmd, socket, what, socketProbe{answerPID: socketAnswerPID})
+}
+
+func startAndWaitWith(t *testing.T, cmd *exec.Cmd, socket, what string, probe socketProbe) *Proc {
+	t.Helper()
 	stdout := new(bytes.Buffer)
 	stderr := new(bytes.Buffer)
 	cmd.Stdout = stdout
@@ -206,16 +189,16 @@ func startAndWait(t *testing.T, cmd *exec.Cmd, socket, what string) *Proc {
 				what, socket, p.waitErr, strings.TrimSpace(stderr.String()))
 		default:
 		}
-		now := statSocket(socket)
-		if now.sameFile(before) {
-			return false
-		}
 		conn, err := net.Dial("unix", socket)
 		if err != nil {
 			return false
 		}
+		answered := probe.answerPID(conn)
 		_ = conn.Close()
-		return true
+		// A platform that cannot report the answering pid falls back to the
+		// connection itself. The socket file is never consulted: a restarted
+		// Broker can replace it with one of the same device, inode and time.
+		return answered == 0 || answered == p.PID
 	})
 
 	return p

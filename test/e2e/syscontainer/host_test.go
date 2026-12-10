@@ -3,6 +3,7 @@
 package syscontainer
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -81,29 +82,42 @@ func TestStartAndWaitStaleSocketHelper(t *testing.T) {
 	startAndWait(t, exec.Command("sh", "-c", "echo 'the forced Broker stderr' >&2; exit 8"), socket, "the forced Broker")
 }
 
-// TestSocketIdentitySameFile checks that two identities name the same file only
-// when the device, inode and modification time all match.
-func TestSocketIdentitySameFile(t *testing.T) {
-	file := socketIdentity{dev: 1, ino: 42, modNano: 1000, ok: true}
-	tests := []struct {
-		name   string
-		now    socketIdentity
-		before socketIdentity
-		want   bool
-	}{
-		{"the same file", file, file, true},
-		{"a new modification time", socketIdentity{dev: 1, ino: 42, modNano: 1001, ok: true}, file, false},
-		{"a different inode", socketIdentity{dev: 1, ino: 43, modNano: 1000, ok: true}, file, false},
-		{"a different device", socketIdentity{dev: 2, ino: 42, modNano: 1000, ok: true}, file, false},
-		{"no file now", socketIdentity{}, file, false},
-		{"no file before", file, socketIdentity{}, false},
+// TestStartAndWaitAcceptsAnAnsweringProcessDespiteAReusedFile pins the rule that
+// startAndWait decides readiness by the process that answers, not by the socket
+// file: a killed Broker's file lies at the path and the started process answers
+// on it.
+func TestStartAndWaitAcceptsAnAnsweringProcessDespiteAReusedFile(t *testing.T) {
+	socket := socktest.Path(t, "broker.sock")
+	if err := os.WriteFile(socket, []byte("stale"), 0o600); err != nil {
+		t.Fatalf("placing the stale socket file: %v", err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := tt.now.sameFile(tt.before); got != tt.want {
-				t.Errorf("sameFile(%+v, %+v) = %v, want %v", tt.now, tt.before, got, tt.want)
-			}
-		})
+	cmd := exec.Command(os.Args[0], "-test.run=^TestStartAndWaitAnsweringHelper$", "-test.v")
+	cmd.Env = append(os.Environ(), startAndWaitHelperSocket+"="+socket)
+	startAndWaitWith(t, cmd, socket, "the test Broker", socketProbe{answerPID: socketAnswerPID})
+}
+
+// TestStartAndWaitAnsweringHelper is the child process
+// TestStartAndWaitAcceptsAnAnsweringProcessDespiteAReusedFile starts. It
+// replaces the stale file with a listening socket and answers every connection.
+func TestStartAndWaitAnsweringHelper(t *testing.T) {
+	socket := os.Getenv(startAndWaitHelperSocket)
+	if socket == "" {
+		t.Skip("helper process only")
+	}
+	if err := os.Remove(socket); err != nil {
+		t.Fatalf("removing the stale socket file: %v", err)
+	}
+	ln, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatalf("binding %s: %v", socket, err)
+	}
+	defer func() { _ = ln.Close() }()
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
 	}
 }
 
