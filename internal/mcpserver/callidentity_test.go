@@ -9,9 +9,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/wangzw/peers/internal/localclient"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 // testSessionMetaKey is the _meta key the test-only agent type reads. No real
@@ -56,8 +56,8 @@ func testActingSpec(noIdentityText string, act func(typeEnv, identity) (identity
 // the acting-identity hook maps to another one opens that other registration
 // and none for the call's own identity.
 func TestCallIdentityActingIdentityMapsToOther(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			return &localpb.GetConfigResponse{}, nil
 		},
@@ -89,8 +89,8 @@ func TestCallIdentityActingIdentityMapsToOther(t *testing.T) {
 // carrying the identity the first call's hook mapped to runs under the same
 // registration, so fakelocal sees one agent for the two calls.
 func TestCallIdentityActingIdentityReusesRegistration(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: "test-agent@hostA"}, nil
 		},
@@ -161,8 +161,8 @@ func callInBackground(cs *mcp.ClientSession, name string, args map[string]any, m
 // TestCallIdentityFirstCallRegisters checks that the first call that carries an
 // identity registers the agent, and that the statement names that identity.
 func TestCallIdentityFirstCallRegisters(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
 			return &localpb.SendResponse{}, nil
 		},
@@ -198,8 +198,8 @@ func TestCallIdentityFirstCallRegisters(t *testing.T) {
 // TestCallIdentityListBeforeAnyCallHasNoEntry checks that a process that
 // received no tool call has registered nothing.
 func TestCallIdentityListBeforeAnyCallHasNoEntry(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
 	h := startRunClient(t, callIdentityOptions(t, sock, testPerCallSpec("test sent no session id with this tool call")))
 
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
@@ -215,8 +215,8 @@ func TestCallIdentityListBeforeAnyCallHasNoEntry(t *testing.T) {
 // TestCallIdentityGetConfigFirstCallRegisters checks that a tool that does not
 // need the agent identity still opens the registration on its first call.
 func TestCallIdentityGetConfigFirstCallRegisters(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			return &localpb.GetConfigResponse{}, nil
 		},
@@ -237,8 +237,8 @@ func TestCallIdentityGetConfigFirstCallRegisters(t *testing.T) {
 // does not need the agent identity returns before its registration completes,
 // well under firstCallRegisterWait.
 func TestCallIdentityGetConfigDoesNotWaitForRegistration(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			return &localpb.GetConfigResponse{}, nil
 		},
@@ -270,8 +270,8 @@ func TestCallIdentityGetConfigDoesNotWaitForRegistration(t *testing.T) {
 // agent identity waits for its first call's registration instead of reporting
 // the starting state.
 func TestCallIdentityListAgentsFirstCallWaits(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 			return &localpb.ListAgentsResponse{SelfAddress: "test-agent@hostA"}, nil
 		},
@@ -329,8 +329,8 @@ func TestCallIdentityNoBrokerReturnsAtMostTheWait(t *testing.T) {
 // and opens nothing.
 func TestCallIdentityNoIdentityBeforeRegistration(t *testing.T) {
 	const detail = "test sent no session id with this tool call"
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
 	h := startRunClient(t, callIdentityOptions(t, sock, testPerCallSpec(detail)))
 
 	res := callToolWithMeta(t, h.cs, "list_agents", nil, nil)
@@ -350,8 +350,8 @@ func TestCallIdentityNoIdentityBeforeRegistration(t *testing.T) {
 // TestCallIdentityMissingIdentityKeepsRegistration checks that one call without
 // an identity does not drop a registered agent.
 func TestCallIdentityMissingIdentityKeepsRegistration(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			return &localpb.GetConfigResponse{}, nil
 		},

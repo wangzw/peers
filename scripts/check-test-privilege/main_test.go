@@ -825,6 +825,7 @@ func TestInScope(t *testing.T) {
 		"internal/foo/bar_testenv.go",
 		"test/e2e/x.go",
 		"internal/testkit/x.go",
+		"pkg/peers/peerstest/x.go",
 		"test/e2e/x.sh",
 		"test/e2e/compose/x.yaml",
 		"test/e2e/case/Dockerfile",
@@ -847,6 +848,20 @@ func TestInScope(t *testing.T) {
 		if inScope(rel) {
 			t.Errorf("inScope(%q) = true, want false", rel)
 		}
+	}
+}
+
+// TestPeerstestScanned checks that a sudo call in pkg/peers/peerstest, the
+// public fake Local server, is reported like one in the internal testkit.
+func TestPeerstestScanned(t *testing.T) {
+	f := newFixture(t)
+	f.write("pkg/peers/peerstest/x.go", goFixture("\t_ = exec.Command(\"sudo\", \"true\")"))
+	out, n := f.report()
+	if n != 1 {
+		t.Fatalf("report returned %d findings, want 1:\n%s", n, out)
+	}
+	if !hasRule(out, "sudo") {
+		t.Fatalf("a sudo call under pkg/peers/peerstest was not reported:\n%s", out)
 	}
 }
 

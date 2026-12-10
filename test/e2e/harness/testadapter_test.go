@@ -10,24 +10,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 // startTestAdapterNode starts a local host with a fake Broker on its Broker
 // socket and returns the node and the fake.
-func startTestAdapterNode(t *testing.T, handlers fakelocal.Handlers) (*Node, *localNode, *fakelocal.Server) {
+func startTestAdapterNode(t *testing.T, handlers peerstest.Handlers) (*Node, *localNode, *peerstest.Server) {
 	t.Helper()
 	host := NewLocalHost(t, LocalOptions{Name: "adapter"})
 	l := host.impl.(*localNode)
 	if err := os.MkdirAll(filepath.Dir(l.brokerSocket()), 0o700); err != nil {
 		t.Fatalf("creating the Broker socket directory: %v", err)
 	}
-	server := fakelocal.Start(t, l.brokerSocket(), handlers)
+	server := peerstest.Start(t, l.brokerSocket(), handlers)
 	return host, l, server
 }
 
-func nextTestAdapterStream(t *testing.T, server *fakelocal.Server) *fakelocal.AgentConn {
+func nextTestAdapterStream(t *testing.T, server *peerstest.Server) *peerstest.AgentConn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), EventTimeout)
 	defer cancel()
@@ -38,8 +38,8 @@ func nextTestAdapterStream(t *testing.T, server *fakelocal.Server) *fakelocal.Ag
 	return conn
 }
 
-func sampleAdapterHandlers() fakelocal.Handlers {
-	return fakelocal.Handlers{
+func sampleAdapterHandlers() peerstest.Handlers {
+	return peerstest.Handlers{
 		Send: func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
 			return &localpb.SendResponse{}, nil
 		},
@@ -119,7 +119,7 @@ func TestTestAdapterLocalRoundTrip(t *testing.T) {
 // TestTestAdapterWaitStateFailsAtBound checks that WaitState fails the test at
 // its bound and names the latest state.
 func TestTestAdapterWaitStateFailsAtBound(t *testing.T) {
-	host, _, server := startTestAdapterNode(t, fakelocal.Handlers{})
+	host, _, server := startTestAdapterNode(t, peerstest.Handlers{})
 
 	adapter := host.StartTestAdapter(t)
 	agent := adapter.Open(t, AdapterAgentSpec{Name: "waiting", StableID: "stable-2"})
@@ -139,7 +139,7 @@ func TestTestAdapterWaitStateFailsAtBound(t *testing.T) {
 // TestTestAdapterNodeCleanupStopsAdapter checks that the node's cleanup ends
 // the adapter's registrations.
 func TestTestAdapterNodeCleanupStopsAdapter(t *testing.T) {
-	host, node, server := startTestAdapterNode(t, fakelocal.Handlers{})
+	host, node, server := startTestAdapterNode(t, peerstest.Handlers{})
 
 	adapter := host.StartTestAdapter(t)
 	adapter.Open(t, AdapterAgentSpec{Name: "cleanup", StableID: "stable-3"})
@@ -160,9 +160,9 @@ func TestTestAdapterNodeCleanupStopsAdapter(t *testing.T) {
 // ties the adapter to the testing.TB it was given, so a subtest's end closes
 // the registration stream.
 func TestTestAdapterSubtestCleanupEndsRegistration(t *testing.T) {
-	host, _, server := startTestAdapterNode(t, fakelocal.Handlers{})
+	host, _, server := startTestAdapterNode(t, peerstest.Handlers{})
 
-	var conn *fakelocal.AgentConn
+	var conn *peerstest.AgentConn
 	if ok := t.Run("inner", func(t *testing.T) {
 		adapter := host.StartTestAdapter(t)
 		adapter.Open(t, AdapterAgentSpec{Name: "sub", StableID: "stable-sub"})
@@ -183,7 +183,7 @@ func TestTestAdapterSubtestCleanupEndsRegistration(t *testing.T) {
 	}
 }
 
-func findCall(calls []fakelocal.Call, method string) *fakelocal.Call {
+func findCall(calls []peerstest.Call, method string) *peerstest.Call {
 	for i := range calls {
 		if calls[i].Method == method {
 			return &calls[i]

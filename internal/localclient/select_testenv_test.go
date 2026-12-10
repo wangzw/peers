@@ -11,19 +11,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/socktest"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 // TestSelectTestSocketTakesPrecedence selects the socket PEERS_TEST_SOCKET names
 // ahead of account selection.
 func TestSelectTestSocketTakesPrecedence(t *testing.T) {
-	envPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, envPath, fakelocal.Handlers{})
-	userPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, userPath, fakelocal.Handlers{})
-	systemPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, systemPath, fakelocal.Handlers{})
+	envPath := peerstest.SocketPath(t)
+	peerstest.Start(t, envPath, peerstest.Handlers{})
+	userPath := peerstest.SocketPath(t)
+	peerstest.Start(t, userPath, peerstest.Handlers{})
+	systemPath := peerstest.SocketPath(t)
+	peerstest.Start(t, systemPath, peerstest.Handlers{})
 	t.Setenv("PEERS_TEST_SOCKET", envPath)
 
 	s := &selector{
@@ -45,8 +45,8 @@ func TestSelectTestSocketTakesPrecedence(t *testing.T) {
 // instead of selecting another Broker.
 func TestSelectTestSocketMissingDoesNotFallThrough(t *testing.T) {
 	missing := socktest.Path(t, "absent.sock")
-	userPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, userPath, fakelocal.Handlers{})
+	userPath := peerstest.SocketPath(t)
+	peerstest.Start(t, userPath, peerstest.Handlers{})
 	t.Setenv("PEERS_TEST_SOCKET", missing)
 
 	s := &selector{
@@ -67,8 +67,8 @@ func TestSelectTestSocketMissingDoesNotFallThrough(t *testing.T) {
 // TestSelectRejectsForeignTestSocket checks that a PEERS_TEST_SOCKET served by
 // another account is rejected.
 func TestSelectRejectsForeignTestSocket(t *testing.T) {
-	envPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, envPath, fakelocal.Handlers{})
+	envPath := peerstest.SocketPath(t)
+	peerstest.Start(t, envPath, peerstest.Handlers{})
 	t.Setenv("PEERS_TEST_SOCKET", envPath)
 
 	foreign := uint32(os.Geteuid()) + 1
@@ -97,8 +97,8 @@ func TestSelectRejectsForeignTestSocket(t *testing.T) {
 // TestConnectorDialRefusesForeignPeer refuses, before Hello, a socket taken
 // over by another account after selection.
 func TestConnectorDialRefusesForeignPeer(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{})
 	t.Setenv("PEERS_TEST_SOCKET", path)
 
 	target, err := Find(context.Background())
@@ -147,8 +147,8 @@ func TestFindNamedSocket(t *testing.T) {
 		t.Fatalf("findNamedSocket = (%+v, %v, %v), want no target and no error", got, found, err)
 	}
 
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{})
 	t.Setenv("PEERS_TEST_SOCKET", path)
 	got, found, err = s.findNamedSocket(context.Background())
 	if err != nil || !found || got.Path != path || got.Kind != kindTest {

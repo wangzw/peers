@@ -19,8 +19,8 @@ import (
 
 	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/config"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 // mcpUsageLine is the usage line the command prints for peers mcp. The tests
@@ -238,7 +238,7 @@ func TestMCPSignalClosesRegistration(t *testing.T) {
 
 			sb := newSandbox(t)
 			sock := filepath.Join(sb.root, "x.sock")
-			fake := fakelocal.Start(t, sock, fakelocal.Handlers{})
+			fake := peerstest.Start(t, sock, peerstest.Handlers{})
 			// The registration opens on the first usable session record, so
 			// write the record whose socket the environment names.
 			session := fakesession.New(t, fakesession.Options{

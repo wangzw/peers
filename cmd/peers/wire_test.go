@@ -10,6 +10,7 @@ import (
 	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"io"
 	"path/filepath"
 	"strings"
@@ -269,8 +270,8 @@ func TestRealDepsBrokerOptions(t *testing.T) {
 // TestRealDepsCallTheirTermcmdFunction checks that each configuration and
 // pairing dep reaches its own termcmd function.
 func TestRealDepsCallTheirTermcmdFunction(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.AdminHandlers())
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.AdminHandlers())
 
 	original := findBroker
 	findBroker = fakelocal.Selector(path)
@@ -343,7 +344,7 @@ func TestRealDepsCallTheirTermcmdFunction(t *testing.T) {
 	}
 }
 
-func wireMethodCalls(srv *fakelocal.Server, method string) int {
+func wireMethodCalls(srv *peerstest.Server, method string) int {
 	n := 0
 	for _, call := range srv.Calls() {
 		if call.Method == method {
@@ -387,8 +388,8 @@ func startAccountSelection(t *testing.T) (*rpcHits, *app, *bytes.Buffer) {
 	t.Helper()
 
 	hits := &rpcHits{methods: make(map[string]int)}
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.RecordingHandlers(hits.add))
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, fakelocal.RecordingHandlers(hits.add))
 
 	original := findBroker
 	t.Cleanup(func() { findBroker = original })
@@ -448,9 +449,9 @@ func TestOfflineUsesTheAccountSelector(t *testing.T) {
 // TestRealDepsPeerNames checks that the completion dep returns the paired
 // Broker's alias through PeerNames.
 func TestRealDepsPeerNames(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
-		ListBrokers: fakelocal.ListBrokersAnswer(fakelocal.ListedBroker{Alias: "hostB", IsPeer: true}),
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
+		ListBrokers: peerstest.ListBrokersAnswer(peerstest.ListedBroker{Alias: "hostB", IsPeer: true}),
 	})
 	previous := findBroker
 	findBroker = fakelocal.Selector(path)

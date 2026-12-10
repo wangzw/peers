@@ -517,10 +517,11 @@ func printf(out io.Writer, format string, args ...any) {
 
 // inScope reports whether rel is a file the policy covers: a Go test file
 // anywhere, a Go file compiled only under peers_testenv, any Go file under
-// test/ or internal/testkit/, and the test-side shell, compose, Dockerfile,
-// Makefile and CI files. A .mk file is scanned like a Makefile, a .bash file
-// and a Containerfile under test/ like a shell and a Dockerfile, and a
-// testdata/ directory, a .py file and a .txtar file are left alone.
+// test/, internal/testkit/ or pkg/peers/peerstest/, and the test-side shell,
+// compose, Dockerfile, Makefile and CI files. A .mk file is scanned like a
+// Makefile, a .bash file and a Containerfile under test/ like a shell and a
+// Dockerfile, and a testdata/ directory, a .py file and a .txtar file are left
+// alone.
 func inScope(rel string) bool {
 	if hasPathSegment(rel, "testdata") {
 		return false
@@ -543,7 +544,7 @@ func inScope(rel string) bool {
 			base == "Makefile"
 	case strings.HasSuffix(rel, "_test.go") || strings.HasSuffix(rel, "_testenv.go"):
 		return true
-	case strings.HasPrefix(rel, "internal/testkit/") && strings.HasSuffix(base, ".go"):
+	case (strings.HasPrefix(rel, "internal/testkit/") || strings.HasPrefix(rel, "pkg/peers/peerstest/")) && strings.HasSuffix(base, ".go"):
 		return true
 	}
 	return false
@@ -560,20 +561,22 @@ func hasPathSegment(rel, seg string) bool {
 }
 
 // isGoOutsideTestAndTestkit reports whether rel is a Go file whose build
-// constraint decides whether it is scanned: outside test/ and internal/testkit/,
-// where a Go file is scanned only when it needs peers_testenv.
+// constraint decides whether it is scanned: outside test/, internal/testkit/
+// and pkg/peers/peerstest/, where a Go file is scanned only when it needs
+// peers_testenv.
 func isGoOutsideTestAndTestkit(rel string) bool {
 	if !strings.HasSuffix(rel, ".go") {
 		return false
 	}
-	return !strings.HasPrefix(rel, "test/") && !strings.HasPrefix(rel, "internal/testkit/")
+	return !strings.HasPrefix(rel, "test/") && !strings.HasPrefix(rel, "internal/testkit/") && !strings.HasPrefix(rel, "pkg/peers/peerstest/")
 }
 
-// testenvOnlyGoFile reports a Go file outside test/ and internal/testkit/ whose
-// //go:build expression is false when peers_testenv is false for every
-// assignment of true and false to the other tags it names, the files compiled
-// only under the test hook. The !peers_testenv release files stay out, and so
-// does a file limited by another tag, such as //go:build !linux.
+// testenvOnlyGoFile reports a Go file outside test/, internal/testkit/ and
+// pkg/peers/peerstest/ whose //go:build expression is false when peers_testenv
+// is false for every assignment of true and false to the other tags it names,
+// the files compiled only under the test hook. The !peers_testenv release files
+// stay out, and so does a file limited by another tag, such as //go:build
+// !linux.
 func testenvOnlyGoFile(rel string, data []byte) bool {
 	if !isGoOutsideTestAndTestkit(rel) || hasPathSegment(rel, "testdata") {
 		return false

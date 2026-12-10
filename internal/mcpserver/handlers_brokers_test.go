@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/mcpserver/pairingprompt"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -21,10 +21,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-func newBrokerHandlersForTest(t *testing.T, agentID string, h fakelocal.Handlers) (*handlers, *fakelocal.Server) {
+func newBrokerHandlersForTest(t *testing.T, agentID string, h peerstest.Handlers) (*handlers, *peerstest.Server) {
 	t.Helper()
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, h)
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, h)
 
 	cc, err := grpc.NewClient("unix://"+path, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -49,7 +49,7 @@ func statusUnavailable() error {
 // TestListBrokers checks the fields the model reads for each Broker: status,
 // is_peer, the local role and link state.
 func TestListBrokers(t *testing.T) {
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}, Brokers: []*localpb.BrokerInfo{
 				{
@@ -137,7 +137,7 @@ func TestListBrokers(t *testing.T) {
 // ephemeral key: true for a peer that declared itself ephemeral, false for a
 // non-ephemeral peer, a non-peer and an answer without the field.
 func TestListBrokersEphemeral(t *testing.T) {
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}, Brokers: []*localpb.BrokerInfo{
 				{Alias: "ephemeral", IsPeer: true, Ephemeral: true},
@@ -182,7 +182,7 @@ func TestListBrokersEphemeral(t *testing.T) {
 // TestListBrokersLinkPath checks that link_path and relay_address appear only
 // for an established peer link, relay_address only for a relayed one.
 func TestListBrokersLinkPath(t *testing.T) {
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}, Brokers: []*localpb.BrokerInfo{
 				{
@@ -263,7 +263,7 @@ func TestListBrokersLinkPath(t *testing.T) {
 func TestListBrokersReachability(t *testing.T) {
 	// A fraction and a non-UTC zone must be rendered UTC without the fraction.
 	since := time.Date(2026, 12, 5, 10, 30, 15, 987000000, time.FixedZone("UTC+8", 8*60*60))
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}, Brokers: []*localpb.BrokerInfo{
 				{
@@ -357,7 +357,7 @@ func TestListBrokersReachability(t *testing.T) {
 // TestListBrokersRelays checks that relays are returned in reply order with
 // their state names and details, and every entry carries all four fields.
 func TestListBrokersRelays(t *testing.T) {
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{
 				Local: &localpb.LocalBrokerState{},
@@ -409,7 +409,7 @@ func TestListBrokersRelays(t *testing.T) {
 // TestListBrokersNoRelays checks that a reply without relays marshals relays as
 // an empty array, not null.
 func TestListBrokersNoRelays(t *testing.T) {
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}}, nil
 		},
@@ -479,7 +479,7 @@ func TestListBrokersLocalState(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+			h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 				ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 					return &localpb.ListBrokersResponse{Local: tc.local}, nil
 				},
@@ -519,7 +519,7 @@ func TestListBrokersLocalState(t *testing.T) {
 // TestListBrokersBeforeRegistration checks that list_brokers reaches the
 // Broker before the session has completed registration.
 func TestListBrokersBeforeRegistration(t *testing.T) {
-	h, srv := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, srv := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}}, nil
 		},
@@ -539,7 +539,7 @@ func TestListBrokersBeforeRegistration(t *testing.T) {
 // and local alias and reports the alias, fingerprint and shown host it got back.
 func TestConnectBrokerSuccess(t *testing.T) {
 	var got *localpb.ConnectRequest
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		Connect: func(_ context.Context, req *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 			got = req
 			return &localpb.ConnectResponse{
@@ -654,7 +654,7 @@ func TestConnectBrokerReportsLink(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+			h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 				Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 					return tc.resp, nil
 				},
@@ -695,7 +695,7 @@ func TestConnectBrokerErrors(t *testing.T) {
 	}{
 		{
 			name: "permission denied",
-			rpcErr: fakelocal.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+			rpcErr: peerstest.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
 				Message: "no write permission",
 			}),
@@ -709,7 +709,7 @@ func TestConnectBrokerErrors(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+			h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 				Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 					return nil, tc.rpcErr
 				},
@@ -736,7 +736,7 @@ func TestConnectBrokerDeadline(t *testing.T) {
 		set  bool
 	}
 	seen := make(chan observation, 1)
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		Connect: func(ctx context.Context, _ *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 			deadline, set := ctx.Deadline()
 			seen <- observation{left: time.Until(deadline), set: set}
@@ -768,7 +768,7 @@ func TestConnectBrokerManagementAgentID(t *testing.T) {
 	var gotConnect *localpb.ConnectRequest
 	var gotDisconnect *localpb.DisconnectRequest
 	var gotKey *localpb.CreatePairingKeyRequest
-	h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "agent-1", peerstest.Handlers{
 		Connect: func(_ context.Context, req *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 			gotConnect = req
 			return &localpb.ConnectResponse{}, nil
@@ -808,7 +808,7 @@ func TestConnectBrokerManagementAgentID(t *testing.T) {
 // reports the unpaired result and keeps the not-found code.
 func TestDisconnectBroker(t *testing.T) {
 	var got *localpb.DisconnectRequest
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		Disconnect: func(_ context.Context, req *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
 			got = req
 			return &localpb.DisconnectResponse{}, nil
@@ -826,9 +826,9 @@ func TestDisconnectBroker(t *testing.T) {
 		t.Errorf("request broker = %q, want peer1", got.GetBroker())
 	}
 
-	h, _ = newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ = newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
 				Message: "no such peer",
 			})
@@ -847,7 +847,7 @@ func TestDisconnectBroker(t *testing.T) {
 // connect prompt of a create_pairing_key result.
 func TestCreatePairingKey(t *testing.T) {
 	expires := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 			return &localpb.CreatePairingKeyResponse{
 				Key:            "key-123",
@@ -895,7 +895,7 @@ func TestCreatePairingKey(t *testing.T) {
 // TestCreatePairingKeyNoAddress checks the note and empty connect prompt when
 // the Broker has no address to show.
 func TestCreatePairingKeyNoAddress(t *testing.T) {
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 			return &localpb.CreatePairingKeyResponse{Key: "key-123"}, nil
 		},
@@ -917,9 +917,9 @@ func TestCreatePairingKeyNoAddress(t *testing.T) {
 // TestCreatePairingKeyNotListening checks the error and hint when the Broker
 // does not listen.
 func TestCreatePairingKeyNotListening(t *testing.T) {
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 				Message: "this Broker does not listen",
 			})
@@ -955,7 +955,7 @@ func TestCreatePairingKeyExpiresIn(t *testing.T) {
 
 	t.Run("omitted and empty leave the field unset", func(t *testing.T) {
 		var got *localpb.CreatePairingKeyRequest
-		h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+		h, _ := newBrokerHandlersForTest(t, "agent-1", peerstest.Handlers{
 			CreatePairingKey: func(_ context.Context, req *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 				got = req
 				return reply(durationpb.New(localpb.DefaultPairingKeyLifetime)), nil
@@ -976,7 +976,7 @@ func TestCreatePairingKeyExpiresIn(t *testing.T) {
 	})
 
 	t.Run("a default validity is not an older Broker", func(t *testing.T) {
-		h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+		h, _ := newBrokerHandlersForTest(t, "agent-1", peerstest.Handlers{
 			CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 				return reply(nil), nil
 			},
@@ -994,7 +994,7 @@ func TestCreatePairingKeyExpiresIn(t *testing.T) {
 
 	t.Run("2h reaches the Broker", func(t *testing.T) {
 		var got *localpb.CreatePairingKeyRequest
-		h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+		h, _ := newBrokerHandlersForTest(t, "agent-1", peerstest.Handlers{
 			CreatePairingKey: func(_ context.Context, req *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 				got = req
 				return reply(durationpb.New(2 * time.Hour)), nil
@@ -1014,7 +1014,7 @@ func TestCreatePairingKeyExpiresIn(t *testing.T) {
 
 	for _, value := range []string{"-1m", "0s", "24h1s", "abc"} {
 		t.Run("refused "+value, func(t *testing.T) {
-			h, srv := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{})
+			h, srv := newBrokerHandlersForTest(t, "agent-1", peerstest.Handlers{})
 			_, err := h.CreatePairingKey(context.Background(), CreatePairingKeyIn{ExpiresIn: value})
 			if err == nil {
 				t.Fatal("CreatePairingKey accepted a malformed expires_in")
@@ -1033,7 +1033,7 @@ func TestCreatePairingKeyExpiresIn(t *testing.T) {
 	}
 
 	t.Run("an older Broker is named in the note", func(t *testing.T) {
-		h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+		h, _ := newBrokerHandlersForTest(t, "agent-1", peerstest.Handlers{
 			CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 				return reply(nil), nil
 			},
@@ -1064,7 +1064,7 @@ func TestBrokerToolCallTimeouts(t *testing.T) {
 
 	t.Run("list_brokers", func(t *testing.T) {
 		t.Parallel()
-		h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+		h, _ := newBrokerHandlersForTest(t, "agent-1", peerstest.Handlers{
 			ListBrokers: func(ctx context.Context, _ *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 				return nil, blocked(ctx)
 			},
@@ -1080,7 +1080,7 @@ func TestBrokerToolCallTimeouts(t *testing.T) {
 
 	t.Run("disconnect_broker", func(t *testing.T) {
 		t.Parallel()
-		h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+		h, _ := newBrokerHandlersForTest(t, "agent-1", peerstest.Handlers{
 			Disconnect: func(ctx context.Context, _ *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
 				return nil, blocked(ctx)
 			},
@@ -1096,7 +1096,7 @@ func TestBrokerToolCallTimeouts(t *testing.T) {
 
 	t.Run("create_pairing_key", func(t *testing.T) {
 		t.Parallel()
-		h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+		h, _ := newBrokerHandlersForTest(t, "agent-1", peerstest.Handlers{
 			CreatePairingKey: func(ctx context.Context, _ *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 				return nil, blocked(ctx)
 			},
@@ -1112,7 +1112,7 @@ func TestBrokerToolCallTimeouts(t *testing.T) {
 
 	t.Run("connect_broker", func(t *testing.T) {
 		t.Parallel()
-		h, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+		h, _ := newBrokerHandlersForTest(t, "agent-1", peerstest.Handlers{
 			Connect: func(ctx context.Context, _ *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 				return nil, blocked(ctx)
 			},
@@ -1141,9 +1141,9 @@ func TestCreatePairingKeyEmbeddedRelaySentence(t *testing.T) {
 		{"not embedded", false},
 	} {
 		t.Run(tc.name+" refusal", func(t *testing.T) {
-			h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+			h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 				CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
-					return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+					return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 						Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 						Message: description,
 					})
@@ -1187,9 +1187,9 @@ func TestCreatePairingKeyEmbeddedRelaySentence(t *testing.T) {
 	}
 
 	for _, embedded := range []bool{false, true} {
-		h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+		h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 			CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
-				return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+				return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED,
 					Message: "the Broker is degraded",
 				})
@@ -1203,7 +1203,7 @@ func TestCreatePairingKeyEmbeddedRelaySentence(t *testing.T) {
 	}
 
 	for _, embedded := range []bool{false, true} {
-		h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+		h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 			CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 				return &localpb.CreatePairingKeyResponse{Key: "k", ShownAddresses: []string{"host:443"}}, nil
 			},
@@ -1253,7 +1253,7 @@ func TestResultBuildersMatchToolResults(t *testing.T) {
 		ShownAddresses: []string{"hostA:17443"},
 	}
 
-	h, _ := newBrokerHandlersForTest(t, "", fakelocal.Handlers{
+	h, _ := newBrokerHandlersForTest(t, "", peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}, Brokers: []*localpb.BrokerInfo{brokerInfo}}, nil
 		},
@@ -1310,7 +1310,7 @@ func TestResultBuildersMatchToolResults(t *testing.T) {
 // TestListBrokersActsForCallRegistration checks that list_brokers reads through
 // the registration the calling tool carries, not the process's other one.
 func TestListBrokersActsForCallRegistration(t *testing.T) {
-	caller, _ := newBrokerHandlersForTest(t, "agent-1", fakelocal.Handlers{
+	caller, _ := newBrokerHandlersForTest(t, "agent-1", peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{
 				Local:   &localpb.LocalBrokerState{},
@@ -1318,7 +1318,7 @@ func TestListBrokersActsForCallRegistration(t *testing.T) {
 			}, nil
 		},
 	})
-	fallback, _ := newBrokerHandlersForTest(t, "agent-2", fakelocal.Handlers{
+	fallback, _ := newBrokerHandlersForTest(t, "agent-2", peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{
 				Local:   &localpb.LocalBrokerState{},

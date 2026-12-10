@@ -11,11 +11,11 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
-func registerSession(t *testing.T, ts *testSession) *fakelocal.AgentConn {
+func registerSession(t *testing.T, ts *testSession) *peerstest.AgentConn {
 	t.Helper()
 	return completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 }
@@ -46,7 +46,7 @@ func TestSendRecordsSent(t *testing.T) {
 func TestSendNotSent(t *testing.T) {
 	broker := &scriptedBroker{}
 	broker.sendFn = func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
-		return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+		return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_NOT_FOUND, Message: "Not sent: no such agent",
 		})
 	}
@@ -68,7 +68,7 @@ func TestSendNotSent(t *testing.T) {
 func TestSendUnknown(t *testing.T) {
 	broker := &scriptedBroker{}
 	broker.sendFn = func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
-		return nil, fakelocal.ErrorStatus(codes.Unknown, &localpb.ErrorDetail{
+		return nil, peerstest.ErrorStatus(codes.Unknown, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN, Message: "lost after sending",
 		})
 	}
@@ -430,7 +430,7 @@ func TestListTopics(t *testing.T) {
 func TestListAgentsError(t *testing.T) {
 	broker := &scriptedBroker{}
 	broker.agentsFn = func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
-		return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+		return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE, Message: "not visible",
 		})
 	}
@@ -451,7 +451,7 @@ func TestListAgentsError(t *testing.T) {
 func TestJoinError(t *testing.T) {
 	broker := &scriptedBroker{}
 	broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
-		return nil, fakelocal.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
+		return nil, peerstest.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, Message: "too many topics",
 		})
 	}

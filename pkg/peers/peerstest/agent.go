@@ -1,4 +1,4 @@
-package fakelocal
+package peerstest
 
 import (
 	"context"
@@ -33,7 +33,7 @@ func (s *Server) NextAgent(ctx context.Context) (*AgentConn, error) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-closed:
-			return nil, status.Error(codes.Unavailable, "fakelocal: server stopped")
+			return nil, status.Error(codes.Unavailable, "peerstest: server stopped")
 		case <-notify:
 		}
 	}
@@ -77,9 +77,9 @@ func (c *AgentConn) Send(ev *localpb.AgentDown) error {
 	defer c.sendMu.Unlock()
 	select {
 	case <-c.done:
-		return status.Error(codes.Unavailable, "fakelocal: register agent stream ended")
+		return status.Error(codes.Unavailable, "peerstest: register agent stream ended")
 	case <-c.end:
-		return status.Error(codes.Unavailable, "fakelocal: register agent stream ended")
+		return status.Error(codes.Unavailable, "peerstest: register agent stream ended")
 	default:
 	}
 	return c.stream.Send(ev)
@@ -144,7 +144,7 @@ func (c *AgentConn) Recv(ctx context.Context) (*localpb.AgentUp, error) {
 		case r := <-c.recvCh:
 			return r.up, r.err
 		default:
-			return nil, status.Error(codes.Unavailable, "fakelocal: register agent stream ended")
+			return nil, status.Error(codes.Unavailable, "peerstest: register agent stream ended")
 		}
 	}
 }
@@ -156,7 +156,7 @@ func (c *AgentConn) Refuse(code codes.Code, detail *localpb.ErrorDetail) {
 		if detail != nil {
 			c.endErr = ErrorStatus(code, detail)
 		} else {
-			c.endErr = status.Error(code, "fakelocal: register agent stream refused")
+			c.endErr = status.Error(code, "peerstest: register agent stream refused")
 		}
 		close(c.end)
 	})
@@ -166,7 +166,7 @@ func (c *AgentConn) Refuse(code codes.Code, detail *localpb.ErrorDetail) {
 // more than once.
 func (c *AgentConn) End() {
 	c.endOne.Do(func() {
-		c.endErr = status.Error(codes.Unavailable, "fakelocal: server ended the register agent stream")
+		c.endErr = status.Error(codes.Unavailable, "peerstest: server ended the register agent stream")
 		close(c.end)
 	})
 }
@@ -211,7 +211,7 @@ func (svc *service) RegisterAgent(stream localpb.Local_RegisterAgentServer) erro
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
-		return status.Error(codes.Unavailable, "fakelocal: server stopped")
+		return status.Error(codes.Unavailable, "peerstest: server stopped")
 	}
 	s.regWG.Add(1)
 	c := &AgentConn{
@@ -249,7 +249,7 @@ func (svc *service) RegisterAgent(stream localpb.Local_RegisterAgentServer) erro
 	case <-c.end:
 		return c.endErr
 	case <-stream.Context().Done():
-		return status.Error(codes.Unavailable, "fakelocal: client ended the register agent stream")
+		return status.Error(codes.Unavailable, "peerstest: client ended the register agent stream")
 	case r := <-first:
 		if r.err != nil {
 			return nil
@@ -261,7 +261,7 @@ func (svc *service) RegisterAgent(stream localpb.Local_RegisterAgentServer) erro
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
-		return status.Error(codes.Unavailable, "fakelocal: server stopped")
+		return status.Error(codes.Unavailable, "peerstest: server stopped")
 	}
 	s.agentReady = append(s.agentReady, c)
 	s.mu.Unlock()
@@ -305,10 +305,10 @@ func (svc *service) RegisterAgent(stream localpb.Local_RegisterAgentServer) erro
 		// Wait for the reader to hand on every frame it already read before the
 		// stream ended, so Recv can still return them.
 		<-readerExited
-		return status.Error(codes.Unavailable, "fakelocal: client ended the register agent stream")
+		return status.Error(codes.Unavailable, "peerstest: client ended the register agent stream")
 	case err := <-readerDone:
 		if err != nil && !errors.Is(err, io.EOF) {
-			return status.Error(codes.Unavailable, "fakelocal: register agent stream ended")
+			return status.Error(codes.Unavailable, "peerstest: register agent stream ended")
 		}
 	}
 
@@ -319,6 +319,6 @@ func (svc *service) RegisterAgent(stream localpb.Local_RegisterAgentServer) erro
 	case <-stream.Context().Done():
 		c.signalClientEnded()
 		<-readerExited
-		return status.Error(codes.Unavailable, "fakelocal: client ended the register agent stream")
+		return status.Error(codes.Unavailable, "peerstest: client ended the register agent stream")
 	}
 }

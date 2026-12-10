@@ -18,13 +18,13 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/localclient"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 func detailStatus(code codes.Code, detailCode localpb.ErrorCode, message string) error {
-	return fakelocal.ErrorStatus(code, &localpb.ErrorDetail{Code: detailCode, Message: message})
+	return peerstest.ErrorStatus(code, &localpb.ErrorDetail{Code: detailCode, Message: message})
 }
 
 func quotaRefusal() error {
@@ -55,7 +55,7 @@ func wantDetailCode(t *testing.T, err error, want localpb.ErrorCode) {
 // Connecting with the Connector's Unavailable, and that the wait before the
 // first retry is the initial backoff.
 func TestStateConnectingWithoutBroker(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	rec := &waitRecorder{}
 	c := newFakeClient(t, path, rec.record)
 	h := &testHandler{}
@@ -80,8 +80,8 @@ func TestStateConnectingWithoutBroker(t *testing.T) {
 // TestStateVersionMismatchFromHello checks that a Broker speaking another
 // protocol version is reported as Connecting with PhaseVersionMismatch.
 func TestStateVersionMismatchFromHello(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion + 1}, nil
 		},
@@ -103,8 +103,8 @@ func TestStateVersionMismatchFromHello(t *testing.T) {
 // with no ErrorDetail is reported as Connecting with the fixed
 // version_mismatch refusal.
 func TestStateUnimplementedRefusal(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -123,8 +123,8 @@ func TestStateUnimplementedRefusal(t *testing.T) {
 // TestStateWaitingThenRegistered checks the broker_degraded path: Waiting with
 // the Broker's problem, then Registered with the completion's fields.
 func TestStateWaitingThenRegistered(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -166,8 +166,8 @@ func TestStateQuotaAndInternalRetried(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			s := fakelocal.Start(t, path, fakelocal.Handlers{})
+			path := peerstest.SocketPath(t)
+			s := peerstest.Start(t, path, peerstest.Handlers{})
 			c := newFakeClient(t, path, fastWait)
 			h := &testHandler{}
 			r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -198,8 +198,8 @@ func TestStateRefusedUntilAnotherName(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			s := fakelocal.Start(t, path, fakelocal.Handlers{})
+			path := peerstest.SocketPath(t)
+			s := peerstest.Start(t, path, peerstest.Handlers{})
 			c := newFakeClient(t, path, fastWait)
 			h := &testHandler{}
 			r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -231,8 +231,8 @@ func TestStateRefusedUntilAnotherName(t *testing.T) {
 // TestBackoffSequence checks the waits between attempts: 250 ms, 500 ms, 1 s,
 // 2 s, 4 s and then 5 s.
 func TestBackoffSequence(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	rec := &waitRecorder{}
 	c := newFakeClient(t, path, rec.record)
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{})
@@ -268,8 +268,8 @@ func TestBackoffSequence(t *testing.T) {
 // TestBackoffResetsOnCompletion checks that a registration_complete resets the
 // backoff, so the wait after the next loss is the initial one again.
 func TestBackoffResetsOnCompletion(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	rec := &waitRecorder{}
 	c := newFakeClient(t, path, rec.record)
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{})
@@ -319,10 +319,10 @@ type completeCall struct {
 // same statement, the remembered topics are rejoined and OnComplete runs a
 // second time with first false.
 func TestWorkedExampleBrokerRestart(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	var joinMu sync.Mutex
 	var joins []*localpb.JoinTopicRequest
-	s := fakelocal.Start(t, path, fakelocal.Handlers{
+	s := peerstest.Start(t, path, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			joinMu.Lock()
 			joins = append(joins, req)
@@ -392,8 +392,8 @@ func TestWorkedExampleBrokerRestart(t *testing.T) {
 // TestOnCompleteSerialized checks that two completions never overlap an
 // OnComplete call, and that a new completion ends the previous call's context.
 func TestOnCompleteSerialized(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 
 	var active int32
@@ -539,7 +539,7 @@ func TestRestoreKeepsTheMemoryOfTheCompletion(t *testing.T) {
 // ReportStatus in Connecting, Waiting and Registered.
 func TestReportNameAndStatusInEachPhase(t *testing.T) {
 	t.Run("connecting states the name in the next attempt", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
+		path := peerstest.SocketPath(t)
 		c := newFakeClient(t, path, fastWait)
 		h := &testHandler{}
 		r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -552,7 +552,7 @@ func TestReportNameAndStatusInEachPhase(t *testing.T) {
 		if err := r.ReportStatus(localpb.AgentStatus_AGENT_STATUS_BUSY); err != nil {
 			t.Fatalf("ReportStatus: %v", err)
 		}
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		reg := nextAgent(t, s).First.GetRegistration()
 		if reg.GetName() != "bot2" {
 			t.Errorf("name = %q, want bot2", reg.GetName())
@@ -563,8 +563,8 @@ func TestReportNameAndStatusInEachPhase(t *testing.T) {
 	})
 
 	t.Run("waiting sends after completion when the value differs", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		c := newFakeClient(t, path, fastWait)
 		h := &testHandler{}
 		r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -602,8 +602,8 @@ func TestReportNameAndStatusInEachPhase(t *testing.T) {
 	})
 
 	t.Run("registered sends at once and refuses a non-compliant name", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		c := newFakeClient(t, path, fastWait)
 		h := &testHandler{}
 		r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -634,8 +634,8 @@ func TestReportNameAndStatusInEachPhase(t *testing.T) {
 	})
 
 	t.Run("refused never leaves and sends nothing", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		s := fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
 		c := newFakeClient(t, path, fastWait)
 		h := &testHandler{}
 		r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -662,8 +662,8 @@ func TestReportNameAndStatusInEachPhase(t *testing.T) {
 // TestJoinLeaveOutsideRegistered checks that Join and Leave fail with
 // not_registered without reaching the Broker while not registered.
 func TestJoinLeaveOutsideRegistered(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{}, nil
 		},
@@ -703,8 +703,8 @@ func TestJoinLeaveOutsideRegistered(t *testing.T) {
 // TestJoinIfOutsideRegistered checks that a conditional join fails with
 // not_registered without evaluating its condition or reaching the Broker.
 func TestJoinIfOutsideRegistered(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{}, nil
 		},
@@ -736,9 +736,9 @@ func TestJoinIfOutsideRegistered(t *testing.T) {
 // TestJoinLeaveUpdateMemory checks that Join and Leave reach the Broker with
 // the agent ID and change the memory and OnMembership only on success.
 func TestJoinLeaveUpdateMemory(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	joinErr := error(nil)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{
+	s := peerstest.Start(t, path, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			if joinErr != nil {
 				return nil, joinErr
@@ -815,8 +815,8 @@ func TestJoinLeaveUpdateMemory(t *testing.T) {
 // TestDeliveriesReportedOnArrivedStream checks that a delivery is dispatched
 // and reported on the stream it arrived on.
 func TestDeliveriesReportedOnArrivedStream(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -846,8 +846,8 @@ func TestDeliveriesReportedOnArrivedStream(t *testing.T) {
 // TestAgentChangedUpdatesAddress checks that agent_changed replaces the
 // handle's address and is reported.
 func TestAgentChangedUpdatesAddress(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -872,8 +872,8 @@ func TestAgentChangedUpdatesAddress(t *testing.T) {
 // TestStreamLostWithoutDetailClassifiedByLost checks that a stream that ends
 // without an ErrorDetail is classified through Connector.Lost.
 func TestStreamLostWithoutDetailClassifiedByLost(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -892,8 +892,8 @@ func TestStreamLostWithoutDetailClassifiedByLost(t *testing.T) {
 // ended without an ErrorDetail takes no new stream while another stream keeps
 // it open, and that a new handle opens a second connection.
 func TestConnectionDeadAfterLost(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 
 	ha := &testHandler{}
@@ -902,7 +902,7 @@ func TestConnectionDeadAfterLost(t *testing.T) {
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
 
-	var connA, connB *fakelocal.AgentConn
+	var connA, connB *peerstest.AgentConn
 	for range 2 {
 		conn := nextAgent(t, s)
 		if conn.First.GetRegistration().GetName() == "alpha" {
@@ -931,8 +931,8 @@ func TestConnectionDeadAfterLost(t *testing.T) {
 // report, reports later deliveries not accepted, ends the stream and makes no
 // further State call.
 func TestCloseDuringDelivery(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	started := make(chan struct{})
 	h := &testHandler{}
@@ -1029,8 +1029,8 @@ func TestCloseDuringDelivery(t *testing.T) {
 // TestCloseIdempotentAndClearsState checks that Close is idempotent, returns
 // after the handle's goroutines end, and clears the agent ID and local client.
 func TestCloseIdempotentAndClearsState(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -1064,7 +1064,7 @@ func TestCloseIdempotentAndClearsState(t *testing.T) {
 // TestCloseBeforeStreamOpens checks that Close returns promptly while the
 // handle is still connecting.
 func TestCloseBeforeStreamOpens(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	// A target that never answers keeps the handle connecting.
 	c := newFakeClient(t, path, func(ctx context.Context, _ time.Duration) error {
 		<-ctx.Done()
@@ -1086,7 +1086,7 @@ func TestCloseBeforeStreamOpens(t *testing.T) {
 // TestReportNameTrimsNothing checks that a non-compliant name is returned as
 // *envelope.NameError and the handle keeps its name.
 func TestReportNameRejectsNonCompliant(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -1102,8 +1102,8 @@ func TestReportNameRejectsNonCompliant(t *testing.T) {
 // before the refusal arrives replaces the refused name, so the handle starts a
 // new attempt with it instead of waiting in Refused.
 func TestRefusedRetriesNameChangedWhileConnecting(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -1132,8 +1132,8 @@ func TestRefusedRetriesNameChangedWhileConnecting(t *testing.T) {
 // decision but before the refused state is stored must still start a new attempt
 // with the new name, rather than leave the handle waiting in Refused forever.
 func TestRefusedSeesNameReportedAtStateStore(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -1165,8 +1165,8 @@ func TestRefusedSeesNameReportedAtStateStore(t *testing.T) {
 // TestLeavingRefusedReportsConnecting checks that after ReportName gives another
 // name the handle reports Connecting with no reason before the next attempt.
 func TestLeavingRefusedReportsConnecting(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -1212,8 +1212,8 @@ func (h *blockingStateHandler) Deliver(_ context.Context, d Delivery) Outcome {
 // TestCloseDoesNotDispatchQueuedDeliveries checks that a delivery queued while
 // the main loop is blocked is not handed to the handler once Close begins.
 func TestCloseDoesNotDispatchQueuedDeliveries(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &blockingStateHandler{
 		entered: make(chan struct{}, 1),
@@ -1325,8 +1325,8 @@ func TestShutdownStreamMarksClosingBeforeDraining(t *testing.T) {
 // TestCloseWaitsForDeliveriesOnLostStreams checks that Close returns only after
 // the delivery goroutines of a stream lost earlier have ended.
 func TestCloseWaitsForDeliveriesOnLostStreams(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 
 	base := runtime.NumGoroutine()
@@ -1375,8 +1375,8 @@ func TestCloseWaitsForDeliveriesOnLostStreams(t *testing.T) {
 // Connecting and opens the next stream without waiting for the deliveries it
 // already dispatched, and that Close waits for them to report.
 func TestLostStreamReconnectsWhileDeliveriesRun(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 
 	started := make(chan struct{})
@@ -1461,8 +1461,8 @@ func TestLostStreamReconnectsWhileDeliveriesRun(t *testing.T) {
 // dispatcher once the stream has ended and its deliveries have reported,
 // instead of keeping one per stream it has ever served.
 func TestEndedStreamDispatchersAreRetired(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
 	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
@@ -1523,8 +1523,8 @@ func TestCloseMarksDispatchersBeforeCancel(t *testing.T) {
 // handle blocked behind another handle's version-mismatch wait still closes
 // within a bounded time.
 func TestCloseReturnsWhileAnotherHandleWaitsForVersionMismatch(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion + 1}, nil
 		},
@@ -1570,8 +1570,8 @@ func TestCloseReturnsWhileAnotherHandleWaitsForVersionMismatch(t *testing.T) {
 // Options.OnDropped with the Broker's error before OnMembership reports the
 // removal.
 func TestRegistrationOnDroppedBeforeOnMembership(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return nil, detailStatus(codes.InvalidArgument, localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown topic")
 		},

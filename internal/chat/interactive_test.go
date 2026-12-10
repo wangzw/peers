@@ -19,8 +19,8 @@ import (
 
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/localclient"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"golang.org/x/term"
 	"golang.org/x/text/width"
 	"google.golang.org/grpc/codes"
@@ -1449,11 +1449,11 @@ func TestInteractiveDroppedTopicWarning(t *testing.T) {
 			_, resumed := resumeWithTopics(t, []Topic{{Name: "t1"}})
 			broker := &scriptedBroker{}
 			broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
-				return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+				return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 					Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: tc.message,
 				})
 			}
-			server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+			server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
 			out := &safeBuffer{}
 			front := newInteractive(strings.NewReader(""), out)
 			front.ed.render = false

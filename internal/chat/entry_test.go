@@ -20,10 +20,10 @@ import (
 
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/localclient"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/ptytest"
 	"github.com/wangzw/peers/internal/testkit/systemtmp"
 	"github.com/wangzw/peers/pkg/peers/envelope"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 func entryChatDir(t *testing.T) string {
@@ -31,7 +31,7 @@ func entryChatDir(t *testing.T) string {
 	return filepath.Join(t.TempDir(), "chat")
 }
 
-func entryConnector(server *fakelocal.Server) *localclient.Connector {
+func entryConnector(server *peerstest.Server) *localclient.Connector {
 	return localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
 	})
@@ -70,7 +70,7 @@ func listedNames(t *testing.T, dir string) []Listed {
 // runs it in line mode when standard input is a pipe.
 func TestNewCreatesAndRunsLineModeOnAPipe(t *testing.T) {
 	dir := entryChatDir(t)
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 
 	var stdout bytes.Buffer
 	err := New(t.Context(), "alice", Options{
@@ -113,7 +113,7 @@ func TestNewLineModeOnATerminalWithJSON(t *testing.T) {
 		t.Skip("pseudo-terminals are only available on Linux")
 	}
 	dir := entryChatDir(t)
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 	master, slave, err := ptytest.Open()
 	if err != nil {
 		t.Fatalf("ptytest.Open: %v", err)
@@ -192,7 +192,7 @@ func TestNewInteractiveOnATerminal(t *testing.T) {
 		t.Skip("pseudo-terminals are only available on Linux")
 	}
 	dir := entryChatDir(t)
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 	master, slave, err := ptytest.Open()
 	if err != nil {
 		t.Fatalf("ptytest.Open: %v", err)
@@ -365,7 +365,7 @@ func TestNewRejectsInvalidTopicNames(t *testing.T) {
 // description, and that the default topics are unchanged.
 func TestNewDedupesAndStoresTopics(t *testing.T) {
 	dir := entryChatDir(t)
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 
 	if err := New(t.Context(), "alice", Options{
 		Dir:       dir,
@@ -401,7 +401,7 @@ func TestNewDedupesAndStoresTopics(t *testing.T) {
 // bytes is accepted and stored.
 func TestNewAcceptsA256ByteTopicName(t *testing.T) {
 	dir := entryChatDir(t)
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 	name := strings.Repeat("a", 256)
 
 	if err := New(t.Context(), "alice", Options{
@@ -437,7 +437,7 @@ func TestNewJoinsTopicNamesWhateverAutoJoin(t *testing.T) {
 
 	dir := entryChatDir(t)
 	broker := &scriptedBroker{}
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
 	stdin, stdinW := io.Pipe()
 	t.Cleanup(func() {
 		_ = stdinW.Close()
@@ -490,7 +490,7 @@ func TestNewJoinsADefaultTopicNamedAtCreationOnce(t *testing.T) {
 
 	dir := entryChatDir(t)
 	broker := &scriptedBroker{}
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), broker.handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
 	stdin, stdinW := io.Pipe()
 	t.Cleanup(func() {
 		_ = stdinW.Close()
@@ -600,7 +600,7 @@ func TestDefaultConnectorNamesTheProgram(t *testing.T) {
 // Connector when the options name none.
 func TestNewUsesTheDefaultConnectorWhenNoneIsSet(t *testing.T) {
 	dir := entryChatDir(t)
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 
 	previous := defaultConnector
 	calls := 0
@@ -643,7 +643,7 @@ func TestResumeByNameAndIdentifier(t *testing.T) {
 	}
 	closeRunning(t, created)
 
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 	for _, arg := range []string{"alice", id} {
 		t.Run(arg, func(t *testing.T) {
 			var stdout bytes.Buffer
@@ -693,7 +693,7 @@ func TestResumeByNameAndIdentifier(t *testing.T) {
 // opens no registration.
 func TestResumeUnknownArgument(t *testing.T) {
 	dir := entryChatDir(t)
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 
 	err := Resume(t.Context(), "ghost", Options{
 		Dir:       dir,
@@ -740,7 +740,7 @@ func TestResumeRunningElsewhere(t *testing.T) {
 // the run lock.
 func TestNewEndsOnEndOfInput(t *testing.T) {
 	dir := entryChatDir(t)
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 
 	if err := New(t.Context(), "alice", Options{
 		Dir:       dir,
@@ -767,7 +767,7 @@ func TestNewEndsOnEndOfInput(t *testing.T) {
 // closing the registration and releasing the run lock.
 func TestNewEndsOnContextEnd(t *testing.T) {
 	dir := entryChatDir(t)
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 	stdin, stdinW := io.Pipe()
 	t.Cleanup(func() {
 		_ = stdinW.Close()
@@ -834,7 +834,7 @@ func (w *failSecondWrite) Write(p []byte) (int, error) {
 // standard output after the first line-mode record is marked reported.
 func TestOutputFailureAfterFirstRecordIsReported(t *testing.T) {
 	dir := entryChatDir(t)
-	server := fakelocal.Start(t, fakelocal.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 	stdin, stdinW := io.Pipe()
 	t.Cleanup(func() {
 		_ = stdinW.Close()

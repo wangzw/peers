@@ -11,18 +11,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-func dialFakeConn(t *testing.T, h fakelocal.Handlers) (*fakelocal.Server, *connPair) {
+func dialFakeConn(t *testing.T, h peerstest.Handlers) (*peerstest.Server, *connPair) {
 	t.Helper()
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, h)
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, h)
 	cc, c, err := Dial(Target{Path: path, Kind: KindUser})
 	if err != nil {
 		t.Fatalf("Dial: %v", err)
@@ -40,8 +40,8 @@ type connPair struct {
 // matching probe result.
 func TestProbeSocket(t *testing.T) {
 	t.Run("answers when a server listens", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
-		fakelocal.Start(t, path, fakelocal.Handlers{})
+		path := peerstest.SocketPath(t)
+		peerstest.Start(t, path, peerstest.Handlers{})
 		if got := probeSocket(context.Background(), path); got != probeOK {
 			t.Fatalf("probeSocket = %v, want probeOK", got)
 		}
@@ -54,7 +54,7 @@ func TestProbeSocket(t *testing.T) {
 	})
 
 	t.Run("regular file at the path", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
+		path := peerstest.SocketPath(t)
 		if err := os.WriteFile(path, []byte("not a socket"), 0o644); err != nil {
 			t.Fatalf("write placeholder: %v", err)
 		}
@@ -64,7 +64,7 @@ func TestProbeSocket(t *testing.T) {
 	})
 
 	t.Run("stale socket file", func(t *testing.T) {
-		path := fakelocal.SocketPath(t)
+		path := peerstest.SocketPath(t)
 		lis, err := net.Listen("unix", path)
 		if err != nil {
 			t.Fatalf("listen: %v", err)
@@ -99,8 +99,8 @@ func TestProbeSocket(t *testing.T) {
 // TestInspectSocketReportsForeignPeer checks that a raw probe reports the
 // account of the peer that answered.
 func TestInspectSocketReportsForeignPeer(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{})
 
 	foreign := uint32(os.Geteuid()) + 1
 	old := peerUID
@@ -119,8 +119,8 @@ func TestInspectSocketReportsForeignPeer(t *testing.T) {
 // TestDialLocalRefusesForeignPeer checks that the dialer refuses a socket taken
 // over by another account after selection.
 func TestDialLocalRefusesForeignPeer(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{})
 
 	old := peerUID
 	peerUID = func(net.Conn) (uint32, error) { return uint32(os.Geteuid()) + 1, nil }
@@ -144,7 +144,7 @@ func TestDialLocalRefusesForeignPeer(t *testing.T) {
 // TestDialLocal checks that a dialed connection completes a compatible Hello
 // with the fake Broker.
 func TestDialLocal(t *testing.T) {
-	srv, conn := dialFakeConn(t, fakelocal.Handlers{})
+	srv, conn := dialFakeConn(t, peerstest.Handlers{})
 	if got := srv.Path(); got == "" {
 		t.Fatal("fake server has no path")
 	}
@@ -161,7 +161,7 @@ func TestDialLocal(t *testing.T) {
 // versions.
 func TestHello(t *testing.T) {
 	t.Run("compatible version", func(t *testing.T) {
-		_, conn := dialFakeConn(t, fakelocal.Handlers{})
+		_, conn := dialFakeConn(t, peerstest.Handlers{})
 		res, err := Hello(context.Background(), conn.c)
 		if err != nil {
 			t.Fatalf("Hello: %v", err)
@@ -204,7 +204,7 @@ func TestHello(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				_, conn := dialFakeConn(t, fakelocal.Handlers{Hello: tc.hello})
+				_, conn := dialFakeConn(t, peerstest.Handlers{Hello: tc.hello})
 				res, err := Hello(context.Background(), conn.c)
 				if err != nil {
 					t.Fatalf("Hello: %v", err)
@@ -223,7 +223,7 @@ func TestHello(t *testing.T) {
 	})
 
 	t.Run("different version in the response", func(t *testing.T) {
-		_, conn := dialFakeConn(t, fakelocal.Handlers{
+		_, conn := dialFakeConn(t, peerstest.Handlers{
 			Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 				return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 			},
@@ -244,7 +244,7 @@ func TestHello(t *testing.T) {
 	})
 
 	t.Run("sends the injected version", func(t *testing.T) {
-		srv, conn := dialFakeConn(t, fakelocal.Handlers{
+		srv, conn := dialFakeConn(t, peerstest.Handlers{
 			Hello: func(_ context.Context, req *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 				return &localpb.HelloResponse{ProtocolVersion: req.GetProtocolVersion()}, nil
 			},
@@ -270,9 +270,9 @@ func TestHello(t *testing.T) {
 	})
 
 	t.Run("version mismatch as an error detail", func(t *testing.T) {
-		_, conn := dialFakeConn(t, fakelocal.Handlers{
+		_, conn := dialFakeConn(t, peerstest.Handlers{
 			Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
-				return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+				return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH,
 					Message: "protocol version mismatch",
 				})
@@ -297,7 +297,7 @@ func TestHello(t *testing.T) {
 	})
 
 	t.Run("other error is a connection failure", func(t *testing.T) {
-		_, conn := dialFakeConn(t, fakelocal.Handlers{
+		_, conn := dialFakeConn(t, peerstest.Handlers{
 			Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 				return nil, errors.New("unavailable")
 			},
@@ -309,7 +309,7 @@ func TestHello(t *testing.T) {
 
 	t.Run("respects the caller context", func(t *testing.T) {
 		started := make(chan struct{})
-		_, conn := dialFakeConn(t, fakelocal.Handlers{
+		_, conn := dialFakeConn(t, peerstest.Handlers{
 			Hello: func(ctx context.Context, _ *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 				close(started)
 				<-ctx.Done()
@@ -347,7 +347,7 @@ func TestHello(t *testing.T) {
 // deadline to the Broker rather than capping it at the Connector's bound.
 func TestHelloKeepsTheCallerDeadline(t *testing.T) {
 	left := make(chan time.Duration, 1)
-	_, conn := dialFakeConn(t, fakelocal.Handlers{
+	_, conn := dialFakeConn(t, peerstest.Handlers{
 		Hello: func(ctx context.Context, _ *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			d, ok := ctx.Deadline()
 			if !ok {
@@ -377,7 +377,7 @@ func TestHelloKeepsTheCallerDeadline(t *testing.T) {
 // READY or the context ends.
 func TestWaitNotReady(t *testing.T) {
 	t.Run("waits while the connection is ready", func(t *testing.T) {
-		_, conn := dialFakeConn(t, fakelocal.Handlers{})
+		_, conn := dialFakeConn(t, peerstest.Handlers{})
 		if _, err := Hello(context.Background(), conn.c); err != nil {
 			t.Fatalf("Hello: %v", err)
 		}
@@ -397,7 +397,7 @@ func TestWaitNotReady(t *testing.T) {
 	})
 
 	t.Run("returns when the Broker goes away", func(t *testing.T) {
-		srv, conn := dialFakeConn(t, fakelocal.Handlers{})
+		srv, conn := dialFakeConn(t, peerstest.Handlers{})
 		if _, err := Hello(context.Background(), conn.c); err != nil {
 			t.Fatalf("Hello: %v", err)
 		}

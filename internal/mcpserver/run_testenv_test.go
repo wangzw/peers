@@ -12,9 +12,9 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/internal/testkit/socktest"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 func init() {
@@ -58,8 +58,8 @@ func startRunProcess(t *testing.T, env []string) (*mcp.ClientSession, *exec.Cmd)
 // TestRunProcessServesMCP checks that the process registers at startup from the
 // environment and its session record alone, and declares every tool.
 func TestRunProcessServesMCP(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{})
 	f := fakesession.New(t, fakesession.Options{Name: "API Worker", Status: "idle"})
 	env := runProcessEnv(t,
 		"PEERS_TEST_SOCKET="+sock,

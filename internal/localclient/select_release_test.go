@@ -6,18 +6,18 @@ import (
 	"context"
 	"testing"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 // TestReleaseBuildIgnoresSocketEnvironment checks that a release build reads no
 // socket environment variable and selects the account's user Broker.
 func TestReleaseBuildIgnoresSocketEnvironment(t *testing.T) {
-	envPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, envPath, fakelocal.Handlers{})
-	userPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, userPath, fakelocal.Handlers{})
-	systemPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, systemPath, fakelocal.Handlers{})
+	envPath := peerstest.SocketPath(t)
+	peerstest.Start(t, envPath, peerstest.Handlers{})
+	userPath := peerstest.SocketPath(t)
+	peerstest.Start(t, userPath, peerstest.Handlers{})
+	systemPath := peerstest.SocketPath(t)
+	peerstest.Start(t, systemPath, peerstest.Handlers{})
 
 	t.Setenv("AGENT_PEER_SOCKET", envPath)
 	t.Setenv("PEERS_TEST_SOCKET", envPath)

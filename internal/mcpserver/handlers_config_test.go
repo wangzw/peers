@@ -13,14 +13,14 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
-func newConfigTestHandler(t *testing.T, hs fakelocal.Handlers) (*handlers, *fakelocal.Server) {
+func newConfigTestHandler(t *testing.T, hs peerstest.Handlers) (*handlers, *peerstest.Server) {
 	t.Helper()
-	path := fakelocal.SocketPath(t)
-	s := fakelocal.Start(t, path, hs)
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, hs)
 	cc, err := grpc.NewClient("unix://"+path, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatalf("dialing the fake Local service: %v", err)
@@ -99,7 +99,7 @@ func TestGetConfig(t *testing.T) {
 
 	t.Run("without key and with a secret", func(t *testing.T) {
 		t.Parallel()
-		h, s := newConfigTestHandler(t, fakelocal.Handlers{
+		h, s := newConfigTestHandler(t, peerstest.Handlers{
 			GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 				return &localpb.GetConfigResponse{Entries: []*localpb.ConfigEntry{
 					{Key: "broker.alias", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_StringValue{StringValue: "alpha"}}},
@@ -144,9 +144,9 @@ func TestGetConfig(t *testing.T) {
 
 	t.Run("permission denied", func(t *testing.T) {
 		t.Parallel()
-		h, _ := newConfigTestHandler(t, fakelocal.Handlers{
+		h, _ := newConfigTestHandler(t, peerstest.Handlers{
 			GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
-				return nil, fakelocal.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+				return nil, peerstest.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
 					Message: "read denied",
 				})
@@ -192,7 +192,7 @@ func TestSetBrokerOnline(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			h, s := newConfigTestHandler(t, fakelocal.Handlers{
+			h, s := newConfigTestHandler(t, peerstest.Handlers{
 				SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
 					return &localpb.SetConfigResponse{
 						OldValue: boolean(tc.oldOffline),
@@ -227,9 +227,9 @@ func TestSetBrokerOnline(t *testing.T) {
 
 	t.Run("permission denied", func(t *testing.T) {
 		t.Parallel()
-		h, _ := newConfigTestHandler(t, fakelocal.Handlers{
+		h, _ := newConfigTestHandler(t, peerstest.Handlers{
 			SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
-				return nil, fakelocal.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+				return nil, peerstest.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
 					Message: "write denied",
 				})
@@ -258,7 +258,7 @@ func TestSetConfig(t *testing.T) {
 
 	t.Run("forwards the raw value", func(t *testing.T) {
 		t.Parallel()
-		h, s := newConfigTestHandler(t, fakelocal.Handlers{
+		h, s := newConfigTestHandler(t, peerstest.Handlers{
 			SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
 				return &localpb.SetConfigResponse{
 					OldValue: &localpb.ConfigValue{Value: &localpb.ConfigValue_StringValue{StringValue: "10s"}},
@@ -312,9 +312,9 @@ func TestSetConfig(t *testing.T) {
 	for _, tc := range rejections {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			h, _ := newConfigTestHandler(t, fakelocal.Handlers{
+			h, _ := newConfigTestHandler(t, peerstest.Handlers{
 				SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
-					return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+					return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 						Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 						Message: tc.message,
 					})
@@ -341,9 +341,9 @@ func TestSetConfig(t *testing.T) {
 
 	t.Run("permission denied", func(t *testing.T) {
 		t.Parallel()
-		h, _ := newConfigTestHandler(t, fakelocal.Handlers{
+		h, _ := newConfigTestHandler(t, peerstest.Handlers{
 			SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
-				return nil, fakelocal.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+				return nil, peerstest.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
 					Message: "write denied",
 				})
@@ -375,7 +375,7 @@ func TestConfigToolCallTimeouts(t *testing.T) {
 
 	t.Run("get_config", func(t *testing.T) {
 		t.Parallel()
-		h, _ := newConfigTestHandler(t, fakelocal.Handlers{
+		h, _ := newConfigTestHandler(t, peerstest.Handlers{
 			GetConfig: func(ctx context.Context, _ *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 				return nil, blocked(ctx)
 			},
@@ -391,7 +391,7 @@ func TestConfigToolCallTimeouts(t *testing.T) {
 
 	t.Run("set_config", func(t *testing.T) {
 		t.Parallel()
-		h, _ := newConfigTestHandler(t, fakelocal.Handlers{
+		h, _ := newConfigTestHandler(t, peerstest.Handlers{
 			SetConfig: func(ctx context.Context, _ *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
 				return nil, blocked(ctx)
 			},
@@ -407,7 +407,7 @@ func TestConfigToolCallTimeouts(t *testing.T) {
 
 	t.Run("set_broker_online", func(t *testing.T) {
 		t.Parallel()
-		h, _ := newConfigTestHandler(t, fakelocal.Handlers{
+		h, _ := newConfigTestHandler(t, peerstest.Handlers{
 			SetConfig: func(ctx context.Context, _ *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
 				return nil, blocked(ctx)
 			},
@@ -425,12 +425,12 @@ func TestConfigToolCallTimeouts(t *testing.T) {
 // TestGetConfigActsForCallRegistration checks that a tool call reads through the
 // registration it carries, not the process's other one.
 func TestGetConfigActsForCallRegistration(t *testing.T) {
-	caller, _ := newConfigTestHandler(t, fakelocal.Handlers{
+	caller, _ := newConfigTestHandler(t, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			return &localpb.GetConfigResponse{Entries: []*localpb.ConfigEntry{{Key: "caller"}}}, nil
 		},
 	})
-	fallback, _ := newConfigTestHandler(t, fakelocal.Handlers{
+	fallback, _ := newConfigTestHandler(t, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			return &localpb.GetConfigResponse{Entries: []*localpb.ConfigEntry{{Key: "fallback"}}}, nil
 		},

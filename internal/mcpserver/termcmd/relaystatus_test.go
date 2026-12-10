@@ -9,8 +9,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/wangzw/peers/internal/localclient"
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 func failingSelector(err error) Selector {
@@ -21,8 +21,8 @@ func failingSelector(err error) Selector {
 // entries the command sees, and that Answered follows the relay user the relay
 // reported, empty name included.
 func TestReadRelayStatusMapsAndCleans(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: helloWithLevel(localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM),
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return &localpb.StatusResponse{
@@ -64,8 +64,8 @@ func TestReadRelayStatusMapsAndCleans(t *testing.T) {
 // neither.
 func TestReadRelayStatusWaitingUntilAndStopped(t *testing.T) {
 	next := time.Date(2026, 12, 6, 12, 0, 30, 0, time.UTC)
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return &localpb.StatusResponse{
 				Relays: []*localpb.RelayInfo{
@@ -116,8 +116,8 @@ func TestReadRelayStatusSelectorErrors(t *testing.T) {
 
 // TestReadRelayStatusStatusError checks a failed Status call.
 func TestReadRelayStatusStatusError(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return nil, errors.New("status failed")
 		},

@@ -32,6 +32,7 @@ func TestFullTableRules(t *testing.T) {
 		"test/e2e/compose/account/**":                    "test/e2e/compose/account/Dockerfile",
 		"test/e2e/compose/system/**":                     "test/e2e/compose/system/Dockerfile",
 		"internal/testkit/socktest/**":                   "internal/testkit/socktest/x.go",
+		"pkg/peers/peerstest/socket.go":                  "pkg/peers/peerstest/socket.go",
 		"internal/testkit/ptytest/**":                    "internal/testkit/ptytest/x.go",
 		"scripts/testreport/**":                          "scripts/testreport/main.go",
 		"scripts/tempdir-run/**":                         "scripts/tempdir-run/main.go",

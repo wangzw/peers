@@ -12,8 +12,8 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"github.com/wangzw/peers/test/e2e/node"
 )
 
@@ -504,8 +504,8 @@ func TestWaitConnectedWaitsOutStarting(t *testing.T) {
 // the real MCP server and checks that WaitConnected waits until Hello completes.
 func TestWaitConnectedAgainstStartingMCPServer(t *testing.T) {
 	release := make(chan struct{})
-	socket := fakelocal.SocketPath(t)
-	fakelocal.Start(t, socket, fakelocal.Handlers{
+	socket := peerstest.SocketPath(t)
+	peerstest.Start(t, socket, peerstest.Handlers{
 		Hello: func(ctx context.Context, req *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			select {
 			case <-release:

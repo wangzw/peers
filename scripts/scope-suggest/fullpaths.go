@@ -49,6 +49,7 @@ var fullRules = []fullRule{
 	{"test/e2e/compose/account/**", "a shared container image", within("test/e2e/compose/account/")},
 	{"test/e2e/compose/system/**", "a shared container image", within("test/e2e/compose/system/")},
 	{"internal/testkit/socktest/**", "shared test support built into the harness", within("internal/testkit/socktest/")},
+	{"pkg/peers/peerstest/socket.go", "shared test support built into the harness", exact("pkg/peers/peerstest/socket.go")},
 	{"internal/testkit/ptytest/**", "shared test support built into the harness", within("internal/testkit/ptytest/")},
 	{"scripts/testreport/**", "a script a gate runs", within("scripts/testreport/")},
 	{"scripts/tempdir-run/**", "a script a gate runs", within("scripts/tempdir-run/")},

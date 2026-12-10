@@ -18,6 +18,7 @@ import (
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -46,7 +47,7 @@ func helloWithLevel(level localpb.ServiceLevel) func(context.Context, *localpb.H
 
 // withLevel adds a Hello handler answering level, except for an unspecified
 // level, which is left to the fake Broker's default answer.
-func withLevel(level localpb.ServiceLevel, h fakelocal.Handlers) fakelocal.Handlers {
+func withLevel(level localpb.ServiceLevel, h peerstest.Handlers) peerstest.Handlers {
 	if level != localpb.ServiceLevel_SERVICE_LEVEL_UNSPECIFIED {
 		h.Hello = helloWithLevel(level)
 	}
@@ -61,9 +62,9 @@ func boolValue(v bool) *localpb.ConfigValue {
 // unary timeout rather than a Connector's shorter bound, so the Broker sees more
 // than 3 seconds left.
 func TestDialHelloKeepsTheUnaryTimeout(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	remaining := make(chan time.Duration, 1)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(ctx context.Context, _ *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			deadline, ok := ctx.Deadline()
 			if !ok {
@@ -86,7 +87,7 @@ func TestDialHelloKeepsTheUnaryTimeout(t *testing.T) {
 	}
 }
 
-func methodCalls(srv *fakelocal.Server, method string) int {
+func methodCalls(srv *peerstest.Server, method string) int {
 	n := 0
 	for _, c := range srv.Calls() {
 		if c.Method == method {
@@ -112,7 +113,7 @@ func within(t *testing.T, d time.Duration, fn func() error) error {
 // TestRunStatusUsesSelectedSocket checks that RunStatus connects through the
 // selected socket, performs the version handshake and writes the status.
 func TestRunStatusUsesSelectedSocket(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	resp := &localpb.StatusResponse{
 		Agents: []*localpb.AgentStatusEntry{{
 			Address: "alice@host-a",
@@ -121,7 +122,7 @@ func TestRunStatusUsesSelectedSocket(t *testing.T) {
 			Topics:  []string{"team-a"},
 		}},
 	}
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return resp, nil
 		},
@@ -150,10 +151,10 @@ func TestRunStatusUsesSelectedSocket(t *testing.T) {
 // TestRunStatusDiagnosticsOnly checks that a diagnostics-only Broker's status
 // lines are written and ErrDiagnosticsOnly is returned.
 func TestRunStatusDiagnosticsOnly(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	const reason = "config parse failed"
 	const fix = "fix the config"
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return &localpb.StatusResponse{
 				CurrentVersion: "0.2.0",
@@ -248,9 +249,9 @@ func TestRunStatusUnreachable(t *testing.T) {
 // TestRunStatusHelloUnavailableNeutralizesMessage checks that text from a failed
 // Hello handshake is escaped before it reaches the terminal.
 func TestRunStatusHelloUnavailableNeutralizesMessage(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	const raw = "starting up\x1b[31m"
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return nil, status.Error(codes.Unavailable, raw)
 		},
@@ -275,8 +276,8 @@ func TestRunStatusHelloUnavailableNeutralizesMessage(t *testing.T) {
 // TestRunStatusVersionMismatch checks that a Broker speaking another protocol
 // version yields a VersionMismatchError and no Status call.
 func TestRunStatusVersionMismatch(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
 			return &localpb.HelloResponse{ProtocolVersion: 2}, nil
 		},
@@ -299,10 +300,10 @@ func TestRunStatusVersionMismatch(t *testing.T) {
 // TestRunStatusHelloVersionMismatchError checks that a version_mismatch error
 // from Hello names the mismatch and advises restarting with this binary.
 func TestRunStatusHelloVersionMismatchError(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH,
 				Message: "local protocol version 1 is not supported by this Broker (version 2); restart the Broker",
 			})
@@ -326,10 +327,10 @@ func TestRunStatusHelloVersionMismatchError(t *testing.T) {
 // TestRunStatusPermissionDenied checks that a permission failure is described
 // with its error code.
 func TestRunStatusPermissionDenied(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
 				Message: "read permission on the audit log is required",
 			})
@@ -395,9 +396,9 @@ func TestRunAuditStreamsWithLimit(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
+			path := peerstest.SocketPath(t)
 			rec := &auditRecorder{}
-			fakelocal.Start(t, path, fakelocal.Handlers{
+			peerstest.Start(t, path, peerstest.Handlers{
 				Audit: func(req *localpb.AuditRequest, stream localpb.Local_AuditServer) error {
 					rec.record(req.GetLimit())
 					evs := events
@@ -440,10 +441,10 @@ func TestRunAuditStreamsWithLimit(t *testing.T) {
 // TestRunAuditPermissionDenied checks that an Audit stream permission failure is
 // described and nothing is written.
 func TestRunAuditPermissionDenied(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Audit: func(*localpb.AuditRequest, localpb.Local_AuditServer) error {
-			return fakelocal.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+			return peerstest.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
 				Message: "read permission on the audit log is required",
 			})
@@ -466,9 +467,9 @@ func TestRunAuditPermissionDenied(t *testing.T) {
 // TestRunAuditErrorAfterEvents checks that events written before a stream error
 // stay in the output.
 func TestRunAuditErrorAfterEvents(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	events := sampleAuditEvents()[:2]
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Audit: func(_ *localpb.AuditRequest, stream localpb.Local_AuditServer) error {
 			for _, ev := range events {
 				if err := stream.Send(ev); err != nil {
@@ -496,7 +497,7 @@ func TestRunAuditErrorAfterEvents(t *testing.T) {
 	}
 }
 
-func requestOf[T any](t *testing.T, srv *fakelocal.Server, method string) T {
+func requestOf[T any](t *testing.T, srv *peerstest.Server, method string) T {
 	t.Helper()
 	for _, c := range srv.Calls() {
 		if c.Method != method {
@@ -514,13 +515,13 @@ func requestOf[T any](t *testing.T, srv *fakelocal.Server, method string) T {
 // TestRunConfigGetAll checks that an empty key fetches every entry and a secret
 // entry shows only that it is set.
 func TestRunConfigGetAll(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	resp := &localpb.GetConfigResponse{Entries: []*localpb.ConfigEntry{
 		{Key: "topics.auto_join", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: true}}},
 		{Key: "pairing.static_key", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_SecretIsSet{SecretIsSet: true}}},
 		{Key: "broker.alias", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_StringValue{StringValue: "hostA"}}},
 	}}
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			return resp, nil
 		},
@@ -549,11 +550,11 @@ func TestRunConfigGetAll(t *testing.T) {
 // TestRunConfigGetOneKey checks that a key fetches that entry and passes the key
 // to the Broker.
 func TestRunConfigGetOneKey(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	resp := &localpb.GetConfigResponse{Entries: []*localpb.ConfigEntry{
 		{Key: "broker.alias", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_StringValue{StringValue: "hostA"}}},
 	}}
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			return resp, nil
 		},
@@ -573,8 +574,8 @@ func TestRunConfigGetOneKey(t *testing.T) {
 
 // TestRunConfigGetEmpty checks that an empty reply writes nothing.
 func TestRunConfigGetEmpty(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			return &localpb.GetConfigResponse{}, nil
 		},
@@ -592,12 +593,12 @@ func TestRunConfigGetEmpty(t *testing.T) {
 // TestRunConfigGetJSON checks that the JSON path writes one document of the
 // entries sorted by key.
 func TestRunConfigGetJSON(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	resp := &localpb.GetConfigResponse{Entries: []*localpb.ConfigEntry{
 		{Key: "pairing.static_key", Value: secretValue(true)},
 		{Key: "broker.alias", Value: stringValue("hostA")},
 	}}
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			return resp, nil
 		},
@@ -619,11 +620,11 @@ func TestRunConfigGetJSON(t *testing.T) {
 // TestRunConfigGetJSONOneKey checks that a key asked with --json gives the
 // document with that one entry and passes the key to the Broker.
 func TestRunConfigGetJSONOneKey(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	resp := &localpb.GetConfigResponse{Entries: []*localpb.ConfigEntry{
 		{Key: "broker.alias", Value: stringValue("hostA")},
 	}}
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			return resp, nil
 		},
@@ -645,8 +646,8 @@ func TestRunConfigGetJSONOneKey(t *testing.T) {
 // TestRunConfigGetJSONEmptyReply checks that an empty reply is an empty entries
 // array.
 func TestRunConfigGetJSONEmptyReply(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 			return &localpb.GetConfigResponse{}, nil
 		},
@@ -664,10 +665,10 @@ func TestRunConfigGetJSONEmptyReply(t *testing.T) {
 // TestRunConfigGetJSONErrorWritesNothing checks that a Broker error on the JSON
 // path writes no document.
 func TestRunConfigGetJSONErrorWritesNothing(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
 				Message: "unknown configuration key",
 			})
@@ -698,8 +699,8 @@ func TestRunConfigSet(t *testing.T) {
 	}
 	for _, tc := range levels {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			h := withLevel(tc.level, fakelocal.Handlers{
+			path := peerstest.SocketPath(t)
+			h := withLevel(tc.level, peerstest.Handlers{
 				SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
 					return &localpb.SetConfigResponse{
 						OldValue: boolValue(false),
@@ -707,7 +708,7 @@ func TestRunConfigSet(t *testing.T) {
 					}, nil
 				},
 			})
-			srv := fakelocal.Start(t, path, h)
+			srv := peerstest.Start(t, path, h)
 
 			var got bytes.Buffer
 			if err := RunConfigSet(t.Context(), fixedSelector(path), "topics.auto_join", "true", &got); err != nil {
@@ -728,8 +729,8 @@ func TestRunConfigSet(t *testing.T) {
 // the described text, including the configuration file path, and writes nothing.
 func TestRunConfigSetPermissionDeniedIncludesPath(t *testing.T) {
 	const configFile = "/etc/peers/config.yaml"
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
 			return nil, fakelocal.PermissionDenied("changing the configuration requires write permission on " + configFile)
 		},
@@ -781,8 +782,8 @@ func TestRunSetOnline(t *testing.T) {
 	for _, lv := range levels {
 		for _, st := range states {
 			t.Run(lv.name+"/"+st.name, func(t *testing.T) {
-				path := fakelocal.SocketPath(t)
-				h := withLevel(lv.level, fakelocal.Handlers{
+				path := peerstest.SocketPath(t)
+				h := withLevel(lv.level, peerstest.Handlers{
 					SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
 						resp := &localpb.SetConfigResponse{NewValue: boolValue(st.newValue)}
 						if !st.oldAbsent {
@@ -791,7 +792,7 @@ func TestRunSetOnline(t *testing.T) {
 						return resp, nil
 					},
 				})
-				srv := fakelocal.Start(t, path, h)
+				srv := peerstest.Start(t, path, h)
 
 				var got bytes.Buffer
 				if err := RunSetOnline(t.Context(), fixedSelector(path), st.online, &got); err != nil {
@@ -824,8 +825,8 @@ func TestRunSetOnline(t *testing.T) {
 // TestRunSetOnlinePermissionDenied checks that a denied write is returned as a
 // permission error and nothing is printed.
 func TestRunSetOnlinePermissionDenied(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
 			return nil, fakelocal.PermissionDenied("changing the configuration requires write permission on /etc/peers/config.yaml")
 		},
@@ -863,13 +864,13 @@ func TestRunPairingKeyCreate(t *testing.T) {
 	}
 	for _, tc := range levels {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			h := withLevel(tc.level, fakelocal.Handlers{
+			path := peerstest.SocketPath(t)
+			h := withLevel(tc.level, peerstest.Handlers{
 				CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 					return resp, nil
 				},
 			})
-			srv := fakelocal.Start(t, path, h)
+			srv := peerstest.Start(t, path, h)
 
 			var got bytes.Buffer
 			if err := RunPairingKeyCreate(t.Context(), fixedSelector(path), 0, &got, false); err != nil {
@@ -895,10 +896,10 @@ func TestRunPairingKeyCreate(t *testing.T) {
 // TestRunPairingKeyCreateNotListening checks that a Broker that cannot listen
 // gets the terminal pairing command in the error and nothing is written.
 func TestRunPairingKeyCreateNotListening(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 				Message: "this Broker is not listening (broker.listen is empty), so the other Broker cannot dial it",
 			})
@@ -962,9 +963,9 @@ func TestRunPairingKeyCreateLifetime(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
+			path := peerstest.SocketPath(t)
 			var got *localpb.CreatePairingKeyRequest
-			fakelocal.Start(t, path, fakelocal.Handlers{
+			peerstest.Start(t, path, peerstest.Handlers{
 				CreatePairingKey: func(_ context.Context, req *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 					got = req
 					return &localpb.CreatePairingKeyResponse{
@@ -1017,13 +1018,13 @@ func TestRunPairingKeyCreateJSON(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
+			path := peerstest.SocketPath(t)
 			resp := &localpb.CreatePairingKeyResponse{
 				Key:            "one-time-key",
 				ExpiresAt:      timestamppb.New(expires),
 				ShownAddresses: tc.addresses,
 			}
-			fakelocal.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_USER, fakelocal.Handlers{
+			peerstest.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_USER, peerstest.Handlers{
 				CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 					return resp, nil
 				},
@@ -1089,8 +1090,8 @@ func TestRunPairingKeyCreateJSONEarlierRelease(t *testing.T) {
 	wantText := "the Broker runs an earlier release and ignored --expires-in, so the key expires at " +
 		expires.UTC().Format(time.RFC3339) +
 		"; restart the Broker with this peers version to choose how long a key stays valid"
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 			return &localpb.CreatePairingKeyResponse{
 				Key:            "one-time-key",
@@ -1113,10 +1114,10 @@ func TestRunPairingKeyCreateJSONEarlierRelease(t *testing.T) {
 // TestRunPairingKeyCreateJSONNotListening checks that a Broker that rejects the
 // request leaves standard output empty.
 func TestRunPairingKeyCreateJSONNotListening(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
 				Message: "this Broker is not listening (broker.listen is empty), so the other Broker cannot dial it",
 			})
@@ -1136,7 +1137,7 @@ func TestRunPairingKeyCreateJSONNotListening(t *testing.T) {
 // TestRunPeerList checks that RunPeerList writes the listed Brokers through the
 // selected socket.
 func TestRunPeerList(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	resp := &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}, Brokers: []*localpb.BrokerInfo{
 		{
 			Alias:       "hostB",
@@ -1159,7 +1160,7 @@ func TestRunPeerList(t *testing.T) {
 			LinkState:   localpb.LinkState_LINK_STATE_BACKOFF,
 		},
 	}}
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return resp, nil
 		},
@@ -1183,8 +1184,8 @@ func TestRunPeerList(t *testing.T) {
 
 // TestRunPeerListEmpty checks that an empty Broker list writes "Brokers: none".
 func TestRunPeerListEmpty(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}}, nil
 		},
@@ -1202,9 +1203,9 @@ func TestRunPeerListEmpty(t *testing.T) {
 // TestRunPeerListIgnoresLocalState checks that broker list prints neither a
 // degraded nor an offline line whatever local state the Broker reports.
 func TestRunPeerListIgnoresLocalState(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	brokers := []*localpb.BrokerInfo{{Alias: "peer1", IsPeer: true}}
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{
+	srv := peerstest.Start(t, path, peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{
 				Local: &localpb.LocalBrokerState{
@@ -1268,7 +1269,7 @@ func decodePeerListJSON(t *testing.T, out string) peerListJSONDoc {
 // direct peer, a relayed peer keeping its relay port, an ephemeral peer
 // reconnecting and a non-peer.
 func TestRunPeerListJSON(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	since := time.Date(2026, 11, 18, 10, 15, 0, 0, time.UTC)
 	brokers := []*localpb.BrokerInfo{
 		{
@@ -1308,7 +1309,7 @@ func TestRunPeerListJSON(t *testing.T) {
 			Status:      localpb.BrokerStatus_BROKER_STATUS_CONNECTABLE,
 		},
 	}
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}, Brokers: brokers}, nil
 		},
@@ -1344,8 +1345,8 @@ func TestRunPeerListJSON(t *testing.T) {
 
 // TestRunPeerListJSONEmpty checks that no known Broker gives "brokers": [].
 func TestRunPeerListJSONEmpty(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{Local: &localpb.LocalBrokerState{}}, nil
 		},
@@ -1363,8 +1364,8 @@ func TestRunPeerListJSONEmpty(t *testing.T) {
 // TestRunPeerListJSONIgnoresLocalState checks that the document carries no
 // member about this Broker, whatever its offline or degraded state.
 func TestRunPeerListJSONIgnoresLocalState(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{
 				Local: &localpb.LocalBrokerState{
@@ -1398,9 +1399,9 @@ func TestRunPeerListJSONIgnoresLocalState(t *testing.T) {
 // TestRunPeerListJSONEscapesStatusDetail checks that a status detail with a
 // newline and U+202E is carried exactly and written escaped on one line.
 func TestRunPeerListJSONEscapesStatusDetail(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	detail := "line one\nline two" + string(rune(0x202E)) + " tail"
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{
 				Local:   &localpb.LocalBrokerState{},
@@ -1438,7 +1439,7 @@ func TestRunPeerListJSONEscapesStatusDetail(t *testing.T) {
 // TestRunPeerListJSONDiagnosticsOnly checks that a diagnostics-only Broker
 // writes nothing to standard output and keeps the text error.
 func TestRunPeerListJSONDiagnosticsOnly(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	fail, err := status.New(codes.FailedPrecondition, "config parse failed").WithDetails(&localpb.ErrorDetail{
 		Code:    localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED,
 		Message: "config parse failed",
@@ -1446,7 +1447,7 @@ func TestRunPeerListJSONDiagnosticsOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("building the error detail: %v", err)
 	}
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return nil, fail.Err()
 		},
@@ -1466,8 +1467,8 @@ func TestRunPeerListJSONDiagnosticsOnly(t *testing.T) {
 // TestPeerNamesCollectsAliasesAndFingerprints checks that PeerNames returns the
 // alias and fingerprint of each paired Broker and nothing for a non-peer.
 func TestPeerNamesCollectsAliasesAndFingerprints(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{Brokers: []*localpb.BrokerInfo{
 				{Alias: "web", Fingerprint: []byte{0xab, 0xcd}, IsPeer: true},
@@ -1490,8 +1491,8 @@ func TestPeerNamesCollectsAliasesAndFingerprints(t *testing.T) {
 // TestPeerNamesOmitsSharedAlias checks that an alias two peers report is left
 // out while both fingerprints remain.
 func TestPeerNamesOmitsSharedAlias(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return &localpb.ListBrokersResponse{Brokers: []*localpb.BrokerInfo{
 				{Alias: "dup", Fingerprint: []byte{0xaa, 0x01}, IsPeer: true},
@@ -1514,7 +1515,7 @@ func TestPeerNamesOmitsSharedAlias(t *testing.T) {
 // TestRunPeerListBrokerDegraded checks that RunPeerList points a diagnostics-only
 // refusal at peers-broker status and writes nothing.
 func TestRunPeerListBrokerDegraded(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	fail, err := status.New(codes.FailedPrecondition, "config parse failed").WithDetails(&localpb.ErrorDetail{
 		Code:    localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED,
 		Message: "config parse failed",
@@ -1522,7 +1523,7 @@ func TestRunPeerListBrokerDegraded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("building the error detail: %v", err)
 	}
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 			return nil, fail.Err()
 		},
@@ -1555,8 +1556,8 @@ func TestRunPeerConnect(t *testing.T) {
 	fingerprint := bytes.Repeat([]byte{0xcd}, 32)
 	for _, tc := range levels {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			h := withLevel(tc.level, fakelocal.Handlers{
+			path := peerstest.SocketPath(t)
+			h := withLevel(tc.level, peerstest.Handlers{
 				Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 					return &localpb.ConnectResponse{
 						Alias:       "hostB",
@@ -1564,7 +1565,7 @@ func TestRunPeerConnect(t *testing.T) {
 					}, nil
 				},
 			})
-			srv := fakelocal.Start(t, path, h)
+			srv := peerstest.Start(t, path, h)
 
 			var got bytes.Buffer
 			err := RunPeerConnect(t.Context(), fixedSelector(path), "hostb.example:17443", "one-time-key", &got, false)
@@ -1634,7 +1635,7 @@ func TestRunPeerConnectLinkOutcome(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
+			path := peerstest.SocketPath(t)
 			resp := &localpb.ConnectResponse{
 				Alias:        "hostB",
 				Fingerprint:  fingerprint,
@@ -1643,7 +1644,7 @@ func TestRunPeerConnectLinkOutcome(t *testing.T) {
 				RelayAddress: tc.relay,
 				StatusDetail: tc.detail,
 			}
-			fakelocal.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_USER, fakelocal.Handlers{
+			peerstest.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_USER, peerstest.Handlers{
 				Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 					return resp, nil
 				},
@@ -1669,12 +1670,12 @@ func TestRunPeerConnectLinkOutcome(t *testing.T) {
 // TestRunPeerConnectRelayFailed checks that a pairing through a relay that
 // failed at the relay reports the relay_failed code and the relay's own text.
 func TestRunPeerConnectRelayFailed(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	// The wording relayclient.Error gives for a relay that rejected the API key.
 	const message = "relay rejected the API key: relay relay1 (relay.example:17444)"
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.Unavailable, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.Unavailable, &localpb.ErrorDetail{
 				Code:        localpb.ErrorCode_ERROR_CODE_RELAY_FAILED,
 				Message:     message,
 				RelayReason: localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED,
@@ -1745,7 +1746,7 @@ func TestRunPeerConnectJSON(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
+			path := peerstest.SocketPath(t)
 			resp := &localpb.ConnectResponse{
 				Alias:        "hostB",
 				Fingerprint:  fingerprint,
@@ -1755,7 +1756,7 @@ func TestRunPeerConnectJSON(t *testing.T) {
 				RelayAddress: tc.relay,
 				StatusDetail: tc.detail,
 			}
-			fakelocal.Start(t, path, withLevel(level, fakelocal.Handlers{
+			peerstest.Start(t, path, withLevel(level, peerstest.Handlers{
 				Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 					return resp, nil
 				},
@@ -1830,8 +1831,8 @@ func TestRunPeerConnectJSON(t *testing.T) {
 // TestRunPeerConnectJSONNoLevel checks that a Broker that reports no level gives
 // a document without a level member.
 func TestRunPeerConnectJSONNoLevel(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 			return &localpb.ConnectResponse{Alias: "hostB"}, nil
 		},
@@ -1853,11 +1854,11 @@ func TestRunPeerConnectJSONNoLevel(t *testing.T) {
 // TestRunPeerConnectJSONRelayFailed checks that a pairing failure writes nothing
 // to standard output with the unchanged error.
 func TestRunPeerConnectJSONRelayFailed(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	const message = "relay rejected the API key: relay relay1 (relay.example:17444)"
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.Unavailable, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.Unavailable, &localpb.ErrorDetail{
 				Code:        localpb.ErrorCode_ERROR_CODE_RELAY_FAILED,
 				Message:     message,
 				RelayReason: localpb.RelayFailureReason_RELAY_FAILURE_REASON_KEY_REJECTED,
@@ -1889,13 +1890,13 @@ func TestRunPeerDisconnect(t *testing.T) {
 	}
 	for _, tc := range levels {
 		t.Run(tc.name, func(t *testing.T) {
-			path := fakelocal.SocketPath(t)
-			h := withLevel(tc.level, fakelocal.Handlers{
+			path := peerstest.SocketPath(t)
+			h := withLevel(tc.level, peerstest.Handlers{
 				Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
 					return &localpb.DisconnectResponse{}, nil
 				},
 			})
-			srv := fakelocal.Start(t, path, h)
+			srv := peerstest.Start(t, path, h)
 
 			var got bytes.Buffer
 			if err := RunPeerDisconnect(t.Context(), fixedSelector(path), "hostB", &got); err != nil {
@@ -1914,10 +1915,10 @@ func TestRunPeerDisconnect(t *testing.T) {
 // TestRunPeerDisconnectError checks that an unknown peer is described with its
 // error code and the broker list command.
 func TestRunPeerDisconnectError(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
 				Message: "no peer Broker has the alias or fingerprint \"hostZ\"",
 			})
@@ -1943,11 +1944,11 @@ func TestRunPeerDisconnectError(t *testing.T) {
 // TestRunPeerDisconnectAmbiguous checks that an ambiguous reference surfaces
 // every candidate label.
 func TestRunPeerDisconnectAmbiguous(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	const message = `"dup" names several Brokers: dup (` + "aaaa000000000000000000000000000000000000000000000000000000000001" + `), dup (` + "bbbb000000000000000000000000000000000000000000000000000000000002" + `)`
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
-			return nil, fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+			return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 				Code:    localpb.ErrorCode_ERROR_CODE_AMBIGUOUS,
 				Message: message,
 			})
@@ -1988,10 +1989,10 @@ func TestRunPeerListSelectorError(t *testing.T) {
 // TestRunAuditCancel checks that RunAudit returns after its context is cancelled
 // while the stream is still open.
 func TestRunAuditCancel(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	sent := make(chan struct{})
 	events := sampleAuditEvents()[:1]
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Audit: func(_ *localpb.AuditRequest, stream localpb.Local_AuditServer) error {
 			if err := stream.Send(events[0]); err != nil {
 				return err
@@ -2036,7 +2037,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 		{
 			name: "permission_denied",
 			brokerErr: func() error {
-				return fakelocal.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
+				return peerstest.ErrorStatus(codes.PermissionDenied, &localpb.ErrorDetail{
 					Code:    localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
 					Message: "the test account may not perform this operation",
 				})
@@ -2052,13 +2053,13 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 
 	commands := []struct {
 		name     string
-		handlers func(err error) fakelocal.Handlers
+		handlers func(err error) peerstest.Handlers
 		run      func(ctx context.Context, sel Selector, w io.Writer) error
 	}{
 		{
 			name: "config get",
-			handlers: func(err error) fakelocal.Handlers {
-				return fakelocal.Handlers{GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+			handlers: func(err error) peerstest.Handlers {
+				return peerstest.Handlers{GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
 					return nil, err
 				}}
 			},
@@ -2068,8 +2069,8 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 		},
 		{
 			name: "config set",
-			handlers: func(err error) fakelocal.Handlers {
-				return fakelocal.Handlers{SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
+			handlers: func(err error) peerstest.Handlers {
+				return peerstest.Handlers{SetConfig: func(context.Context, *localpb.SetConfigRequest) (*localpb.SetConfigResponse, error) {
 					return nil, err
 				}}
 			},
@@ -2079,8 +2080,8 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 		},
 		{
 			name: "key create",
-			handlers: func(err error) fakelocal.Handlers {
-				return fakelocal.Handlers{CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
+			handlers: func(err error) peerstest.Handlers {
+				return peerstest.Handlers{CreatePairingKey: func(context.Context, *localpb.CreatePairingKeyRequest) (*localpb.CreatePairingKeyResponse, error) {
 					return nil, err
 				}}
 			},
@@ -2090,8 +2091,8 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 		},
 		{
 			name: "broker list",
-			handlers: func(err error) fakelocal.Handlers {
-				return fakelocal.Handlers{ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
+			handlers: func(err error) peerstest.Handlers {
+				return peerstest.Handlers{ListBrokers: func(context.Context, *localpb.ListBrokersRequest) (*localpb.ListBrokersResponse, error) {
 					return nil, err
 				}}
 			},
@@ -2101,8 +2102,8 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 		},
 		{
 			name: "broker connect",
-			handlers: func(err error) fakelocal.Handlers {
-				return fakelocal.Handlers{Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
+			handlers: func(err error) peerstest.Handlers {
+				return peerstest.Handlers{Connect: func(context.Context, *localpb.ConnectRequest) (*localpb.ConnectResponse, error) {
 					return nil, err
 				}}
 			},
@@ -2112,8 +2113,8 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 		},
 		{
 			name: "peer disconnect",
-			handlers: func(err error) fakelocal.Handlers {
-				return fakelocal.Handlers{Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
+			handlers: func(err error) peerstest.Handlers {
+				return peerstest.Handlers{Disconnect: func(context.Context, *localpb.DisconnectRequest) (*localpb.DisconnectResponse, error) {
 					return nil, err
 				}}
 			},
@@ -2126,8 +2127,8 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 	for _, cmd := range commands {
 		for _, kind := range kinds {
 			t.Run(cmd.name+"/"+kind.name, func(t *testing.T) {
-				path := fakelocal.SocketPath(t)
-				fakelocal.Start(t, path, cmd.handlers(kind.brokerErr()))
+				path := peerstest.SocketPath(t)
+				peerstest.Start(t, path, cmd.handlers(kind.brokerErr()))
 
 				var out bytes.Buffer
 				err := cmd.run(t.Context(), fixedSelector(path), &out)
@@ -2176,7 +2177,7 @@ func stubSelector(t *testing.T, client localpb.LocalClient) Selector {
 	t.Helper()
 	return func(context.Context) (string, Dialer, error) {
 		return "stub.sock", func() (*grpc.ClientConn, localpb.LocalClient, error) {
-			cc, err := grpc.NewClient("unix://"+fakelocal.SocketPath(t),
+			cc, err := grpc.NewClient("unix://"+peerstest.SocketPath(t),
 				grpc.WithTransportCredentials(insecure.NewCredentials()))
 			if err != nil {
 				return nil, nil, err
@@ -2254,9 +2255,9 @@ func TestRunAuditReturnsStreamStartError(t *testing.T) {
 
 // TestRunAuditReturnsWriteError returns the writer's error for an audit event.
 func TestRunAuditReturnsWriteError(t *testing.T) {
-	path := fakelocal.SocketPath(t)
+	path := peerstest.SocketPath(t)
 	event := sampleAuditEvents()[0]
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	peerstest.Start(t, path, peerstest.Handlers{
 		Audit: func(_ *localpb.AuditRequest, stream localpb.Local_AuditServer) error {
 			return stream.Send(event)
 		},
@@ -2270,8 +2271,8 @@ func TestRunAuditReturnsWriteError(t *testing.T) {
 // TestRunPeerConnectReturnsWriteError returns the writer's error for the result
 // line.
 func TestRunPeerConnectReturnsWriteError(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.AdminHandlers())
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.AdminHandlers())
 	err := RunPeerConnect(t.Context(), fixedSelector(path), "peer", "key", &failWriter{allow: 0}, false)
 	if !errors.Is(err, errWriter) {
 		t.Fatalf("RunPeerConnect error = %v, want %v", err, errWriter)
@@ -2311,8 +2312,8 @@ func TestRunStatusReturnsDialerOpenError(t *testing.T) {
 // TestRunStatusJSONDiagnosticsOnly checks that the JSON run writes the document
 // and still reports a diagnostics-only Broker.
 func TestRunStatusJSONDiagnosticsOnly(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return &localpb.StatusResponse{
 				CurrentVersion: "0.10.0",
@@ -2341,8 +2342,8 @@ func TestRunStatusJSONDiagnosticsOnly(t *testing.T) {
 // TestRunStatusJSONWithoutDiagnosticsOnly checks the exit-0 JSON path: the
 // document ends in one newline and RunStatus returns nil.
 func TestRunStatusJSONWithoutDiagnosticsOnly(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	fakelocal.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, fakelocal.Handlers{
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, withLevel(localpb.ServiceLevel_SERVICE_LEVEL_SYSTEM, peerstest.Handlers{
 		Status: func(context.Context, *localpb.StatusRequest) (*localpb.StatusResponse, error) {
 			return &localpb.StatusResponse{CurrentVersion: "0.10.0", Alias: "host-a"}, nil
 		},

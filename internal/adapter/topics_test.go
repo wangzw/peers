@@ -15,6 +15,7 @@ import (
 
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/pkg/peers/localpb"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 func topicsTestClient(t *testing.T, sock string) localpb.LocalClient {
@@ -31,7 +32,7 @@ func topicsTestClient(t *testing.T, sock string) localpb.LocalClient {
 	return client
 }
 
-func topicsJoinRequests(srv *fakelocal.Server) []*localpb.JoinTopicRequest {
+func topicsJoinRequests(srv *peerstest.Server) []*localpb.JoinTopicRequest {
 	var out []*localpb.JoinTopicRequest
 	for _, call := range srv.Calls() {
 		if call.Method == "JoinTopic" {
@@ -41,7 +42,7 @@ func topicsJoinRequests(srv *fakelocal.Server) []*localpb.JoinTopicRequest {
 	return out
 }
 
-func topicsLeaveRequests(srv *fakelocal.Server) []*localpb.LeaveTopicRequest {
+func topicsLeaveRequests(srv *peerstest.Server) []*localpb.LeaveTopicRequest {
 	var out []*localpb.LeaveTopicRequest
 	for _, call := range srv.Calls() {
 		if call.Method == "LeaveTopic" {
@@ -52,14 +53,14 @@ func topicsLeaveRequests(srv *fakelocal.Server) []*localpb.LeaveTopicRequest {
 }
 
 func topicsQuotaError() error {
-	return fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+	return peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 		Code:    localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
 		Message: "too many topics",
 	})
 }
 
 func topicsDetailError(code localpb.ErrorCode, message string) error {
-	return fakelocal.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+	return peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 		Code:    code,
 		Message: message,
 	})
@@ -123,8 +124,8 @@ func TestTopicMemoryInitialAndList(t *testing.T) {
 // declaration to the Broker, pass its topic list back, and change the memory
 // and notify membership only on success.
 func TestTopicJoinAndLeave(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{Topics: []string{"a", "t1"}}, nil
 		},
@@ -187,8 +188,8 @@ func TestTopicJoinAndLeave(t *testing.T) {
 // condition before reaching the Broker: false skips the call and leaves the
 // memory untouched, true joins as join does.
 func TestTopicJoinIfCondition(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 		},
@@ -240,9 +241,9 @@ func TestTopicJoinIfCondition(t *testing.T) {
 // topic-operation lock is held, so a leave started with the condition running
 // waits for it rather than reaching the Broker first.
 func TestTopicJoinIfConditionUnderOpsLock(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	leaveReached := make(chan struct{})
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 		},
@@ -310,9 +311,9 @@ func TestTopicJoinIfConditionUnderOpsLock(t *testing.T) {
 // TestTopicJoinLeaveFailureNotRemembered checks that a refused join or leave
 // leaves the memory and the membership callback untouched.
 func TestTopicJoinLeaveFailureNotRemembered(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	failure := topicsDetailError(localpb.ErrorCode_ERROR_CODE_INTERNAL, "boom")
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return nil, failure
 		},
@@ -349,8 +350,8 @@ func TestTopicJoinLeaveFailureNotRemembered(t *testing.T) {
 // TestTopicRestoreRejoins checks that restore rejoins every remembered topic
 // with its declaration and description, one Broker call at a time.
 func TestTopicRestoreRejoins(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return &localpb.JoinTopicResponse{Topics: []string{"joined"}}, nil
 		},
@@ -383,9 +384,9 @@ func TestTopicRestoreRejoins(t *testing.T) {
 // TestTopicRestoreSequential checks that restore never has two Broker calls in
 // flight at once.
 func TestTopicRestoreSequential(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	var active, maxActive int32
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			n := atomic.AddInt32(&active, 1)
 			defer atomic.AddInt32(&active, -1)
@@ -412,8 +413,8 @@ func TestTopicRestoreSequential(t *testing.T) {
 // TestTopicRestoreDropsPublicDeclaration checks that a refused public
 // declaration is retried without it and remembered without it.
 func TestTopicRestoreDropsPublicDeclaration(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			if req.GetIsPublic() {
 				return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "the topic is not public")
@@ -484,9 +485,9 @@ func TestTopicRestorePublicFallbackOutcomes(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sock := fakelocal.SocketPath(t)
+			sock := peerstest.SocketPath(t)
 			var fallbackCalls int32
-			fakelocal.Start(t, sock, fakelocal.Handlers{
+			peerstest.Start(t, sock, peerstest.Handlers{
 				JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 					if req.GetIsPublic() {
 						return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "the topic is not public")
@@ -518,9 +519,9 @@ func TestTopicRestorePublicFallbackOutcomes(t *testing.T) {
 // defers its topic to a later round while the other topics join, and that the
 // waits between rounds stay within the restore bounds.
 func TestTopicRestoreQuotaDefersAndOthersProceed(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	var slowCalls int32
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			if req.GetName() == "slow" && atomic.AddInt32(&slowCalls, 1) < 3 {
 				return nil, topicsQuotaError()
@@ -564,8 +565,8 @@ func TestTopicRestoreQuotaDefersAndOthersProceed(t *testing.T) {
 // TestTopicRestoreDefiniteRefusalForgetsAndWarns checks that a definite refusal
 // removes the topic and logs one warning.
 func TestTopicRestoreDefiniteRefusalForgetsAndWarns(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown topic")
 		},
@@ -603,8 +604,8 @@ func TestTopicRestoreKeepsTopicOnUncertainEnd(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sock := fakelocal.SocketPath(t)
-			srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+			sock := peerstest.SocketPath(t)
+			srv := peerstest.Start(t, sock, peerstest.Handlers{
 				JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 					return nil, tt.err
 				},
@@ -628,9 +629,9 @@ func TestTopicRestoreKeepsTopicOnUncertainEnd(t *testing.T) {
 // TestTopicRestoreWarnsOnceAfterThreeQuotaRefusals checks that the restore logs
 // one warning after three consecutive quota refusals of a topic.
 func TestTopicRestoreWarnsOnceAfterThreeQuotaRefusals(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	var calls int32
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			atomic.AddInt32(&calls, 1)
 			return nil, topicsQuotaError()
@@ -666,10 +667,10 @@ func TestTopicRestoreWarnsOnceAfterThreeQuotaRefusals(t *testing.T) {
 // TestTopicRestoreContextCancel checks that ctx cancellation ends a restore
 // that is waiting on the Broker and keeps the topic.
 func TestTopicRestoreContextCancel(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	entered := make(chan struct{})
 	var once sync.Once
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(ctx context.Context, _ *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			once.Do(func() { close(entered) })
 			<-ctx.Done()
@@ -702,11 +703,11 @@ func TestTopicRestoreContextCancel(t *testing.T) {
 // TestTopicRestoreLeaveDuringRound checks that a leave during a restoring round
 // is not undone by the round.
 func TestTopicRestoreLeaveDuringRound(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	bEntered := make(chan struct{})
 	releaseB := make(chan struct{})
 	var once sync.Once
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			if req.GetName() == "b" {
 				once.Do(func() { close(bEntered) })
@@ -750,8 +751,8 @@ func TestTopicRestoreLeaveDuringRound(t *testing.T) {
 // a definite refusal is reported to OnDropped with the Broker's error, before
 // OnMembership reports the removal.
 func TestTopicRestoreOnDroppedReport(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			if req.GetName() == "t1" {
 				return nil, topicsDetailError(localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, "unknown topic")
@@ -794,8 +795,8 @@ func TestTopicRestoreOnDroppedReport(t *testing.T) {
 // with its declaration and then without it is reported with the second
 // refusal's error.
 func TestTopicRestoreOnDroppedSecondRefusal(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			message := "unknown topic"
 			if req.GetIsPublic() {
@@ -896,8 +897,8 @@ func TestTopicRestoreOnDroppedOnlyForDefiniteRefusals(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			sock := fakelocal.SocketPath(t)
-			fakelocal.Start(t, sock, fakelocal.Handlers{JoinTopic: tt.join})
+			sock := peerstest.SocketPath(t)
+			peerstest.Start(t, sock, peerstest.Handlers{JoinTopic: tt.join})
 			client := topicsTestClient(t, sock)
 
 			called := false
@@ -921,8 +922,8 @@ func TestTopicRestoreOnDroppedOnlyForDefiniteRefusals(t *testing.T) {
 // item by item: 250 ms, 500 ms, 1 s and so on up to the 30 s cap, each jittered
 // within [d/2, 3d/2) before being clamped to the restore bounds.
 func TestTopicRestoreBackoffSequence(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	peerstest.Start(t, sock, peerstest.Handlers{
 		JoinTopic: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return nil, topicsQuotaError()
 		},
@@ -989,8 +990,8 @@ func TestTopicRestoreBackoffSequence(t *testing.T) {
 // calls the Broker only for names the memory holds, returns its topic list,
 // and with nothing to leave returns the sorted memory names without a call.
 func TestTopicLeaveJoinedSkipsUnheldAndSortsWhenEmpty(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+	sock := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, sock, peerstest.Handlers{
 		LeaveTopic: func(_ context.Context, req *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
 			return &localpb.LeaveTopicResponse{Topics: []string{"b"}}, nil
 		},
@@ -1042,9 +1043,9 @@ func TestTopicLeaveJoinedSkipsUnheldAndSortsWhenEmpty(t *testing.T) {
 // returns the Broker's error unchanged and leaves the memory and the
 // membership callback untouched.
 func TestTopicLeaveJoinedRefusedKeepsMemory(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	failure := topicsDetailError(localpb.ErrorCode_ERROR_CODE_INTERNAL, "boom")
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	peerstest.Start(t, sock, peerstest.Handlers{
 		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
 			return nil, failure
 		},
@@ -1069,9 +1070,9 @@ func TestTopicLeaveJoinedRefusedKeepsMemory(t *testing.T) {
 // TestTopicLeaveJoinedFailureKeepsEarlierLeaves checks that a later refused
 // leave stops the call and keeps the leaves it made before it.
 func TestTopicLeaveJoinedFailureKeepsEarlierLeaves(t *testing.T) {
-	sock := fakelocal.SocketPath(t)
+	sock := peerstest.SocketPath(t)
 	failure := topicsDetailError(localpb.ErrorCode_ERROR_CODE_INTERNAL, "boom")
-	fakelocal.Start(t, sock, fakelocal.Handlers{
+	peerstest.Start(t, sock, peerstest.Handlers{
 		LeaveTopic: func(_ context.Context, req *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
 			if req.GetName() == "a" {
 				return &localpb.LeaveTopicResponse{Topics: []string{"b"}}, nil

@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/socktest"
+	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"golang.org/x/sys/unix"
 )
 
@@ -45,12 +45,12 @@ func wantWaits(t *testing.T, got []time.Duration, want ...time.Duration) {
 // TestSelectIgnoresSocketEnvironment checks that AGENT_PEER_SOCKET does not
 // influence selection and the account's user Broker wins.
 func TestSelectIgnoresSocketEnvironment(t *testing.T) {
-	envPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, envPath, fakelocal.Handlers{})
-	userPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, userPath, fakelocal.Handlers{})
-	systemPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, systemPath, fakelocal.Handlers{})
+	envPath := peerstest.SocketPath(t)
+	peerstest.Start(t, envPath, peerstest.Handlers{})
+	userPath := peerstest.SocketPath(t)
+	peerstest.Start(t, userPath, peerstest.Handlers{})
+	systemPath := peerstest.SocketPath(t)
+	peerstest.Start(t, systemPath, peerstest.Handlers{})
 	t.Setenv("AGENT_PEER_SOCKET", envPath)
 
 	s := &selector{
@@ -71,10 +71,10 @@ func TestSelectIgnoresSocketEnvironment(t *testing.T) {
 // TestSelectUserBeforeSystem checks that the user Broker wins over the system
 // one.
 func TestSelectUserBeforeSystem(t *testing.T) {
-	userPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, userPath, fakelocal.Handlers{})
-	systemPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, systemPath, fakelocal.Handlers{})
+	userPath := peerstest.SocketPath(t)
+	peerstest.Start(t, userPath, peerstest.Handlers{})
+	systemPath := peerstest.SocketPath(t)
+	peerstest.Start(t, systemPath, peerstest.Handlers{})
 
 	s := &selector{
 		getenv:       func(string) string { return "" },
@@ -95,8 +95,8 @@ func TestSelectUserBeforeSystem(t *testing.T) {
 // TestSelectSystemOnly checks that the system Broker is selected when no user
 // Broker answers.
 func TestSelectSystemOnly(t *testing.T) {
-	systemPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, systemPath, fakelocal.Handlers{})
+	systemPath := peerstest.SocketPath(t)
+	peerstest.Start(t, systemPath, peerstest.Handlers{})
 
 	old := peerUID
 	peerUID = func(net.Conn) (uint32, error) { return 0, nil }
@@ -187,8 +187,8 @@ func TestFindSystemDeniedReportsNoPermission(t *testing.T) {
 // TestSelectRejectsForeignUserSocket checks that a user socket served by another
 // account is not selected.
 func TestSelectRejectsForeignUserSocket(t *testing.T) {
-	userPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, userPath, fakelocal.Handlers{})
+	userPath := peerstest.SocketPath(t)
+	peerstest.Start(t, userPath, peerstest.Handlers{})
 
 	foreign := uint32(os.Geteuid()) + 1
 	old := peerUID
@@ -221,8 +221,8 @@ func TestSelectRejectsRootServedUserSocket(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root's own user socket is served by root")
 	}
-	userPath := fakelocal.SocketPath(t)
-	fakelocal.Start(t, userPath, fakelocal.Handlers{})
+	userPath := peerstest.SocketPath(t)
+	peerstest.Start(t, userPath, peerstest.Handlers{})
 
 	old := peerUID
 	peerUID = func(net.Conn) (uint32, error) { return 0, nil }
@@ -247,7 +247,7 @@ func TestSelectRejectsRootServedUserSocket(t *testing.T) {
 // TestFindNonRootSystemSocketReportsMismatch checks that a system socket served
 // by a non-root account reports the peer mismatch rather than no Broker.
 func TestFindNonRootSystemSocketReportsMismatch(t *testing.T) {
-	userPath := fakelocal.SocketPath(t)
+	userPath := peerstest.SocketPath(t)
 	systemPath := socktest.Path(t, "system.sock")
 
 	s := &selector{
@@ -590,8 +590,8 @@ func TestFindPrefersTheSocketWithTheLiveBroker(t *testing.T) {
 // TestDialRefusesForeignPeer checks that Dial refuses a Broker socket taken
 // over by another account before Hello is sent.
 func TestDialRefusesForeignPeer(t *testing.T) {
-	path := fakelocal.SocketPath(t)
-	srv := fakelocal.Start(t, path, fakelocal.Handlers{})
+	path := peerstest.SocketPath(t)
+	srv := peerstest.Start(t, path, peerstest.Handlers{})
 
 	old := peerUID
 	peerUID = func(net.Conn) (uint32, error) { return uint32(os.Geteuid()) + 1, nil }
