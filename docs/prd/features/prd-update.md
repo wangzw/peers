@@ -295,6 +295,14 @@ An update through `peers update` MUST NOT change opencode's MCP server registrat
 - **Status**: Implemented
 - **E2E test**: `TestREQUpdate046_OpencodeRegistrationUnchanged`
 
+### REQ-update-047
+
+A `peers update` run as root MUST, after it updates the system-level installation and also when it finds that installation up to date, name each account whose user-level Broker service or relay service definition starts the system-level installation's binary file with a command path that binary no longer accepts, together with the command that account runs to reinstall that service. It MUST NOT change any file or service of another account, and an account list or a definition it cannot read MUST NOT change its result.
+
+- **Acceptance**: On a host with a system-level installation, account U has a user-level Broker service definition that starts the system installation's binary with `service run --allow-degraded`, account W has a user-level relay service definition that starts it with `service run --relay`, and account V has a user-level Broker service definition that starts the `peers-broker` link beside it. Root runs `peers update --yes` to a newer release: the command succeeds, its output names U with `peers-broker install` and W with `peers-relay install` and names no other account, the definition files of U, V and W keep their bytes and modes, and no process of U, V or W is started or stopped. Root runs `peers update --yes` again and the installation is up to date: the output names U and W the same way. After U runs `peers-broker install`, root's next `peers update` names only W. With a FIFO in place of W's definition, the output names that file in one line and the command exits 0 without waiting on it; with no qualifying definition, the output has no such line. After root updates a system-level installation of v0.10.0 on which U's user-level Broker service, installed by v0.10.0 to start the system binary, runs, root's next `peers update` reports the installation up to date and names U with `peers-broker install`, and U's service keeps its process id. Verify on Linux, and on macOS with the accounts' launchd agents.
+- **Status**: Not implemented
+- **E2E test**: `test/e2e/darwinservice/system/update_removed_path_test.go` `TestREQUpdate047_UpdateNamesRemovedPathUserServices` (macOS). The Linux scenarios, the up-to-date run and the update from v0.10.0 have no end-to-end test yet, which keeps the status at Not implemented.
+
 ## Assumptions and Dependencies
 
 - Release artifacts are hosted on GitHub Releases, and each official release carries an installation package for this platform and architecture and a `checksums.txt`.
