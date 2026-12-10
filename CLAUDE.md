@@ -60,6 +60,8 @@ Locally, a unit runs the gates that cover what it changes before it is sent for 
 
 The CI workflow runs on pull requests and when started by hand; it does not run on pushes to main, and a full run on main is started by hand (`workflow_dispatch`) when one is needed. The real-agent suite and the website deployment still run on every push to main.
 
+A pull request whose changed paths are all under `docs/`, none of them a document a test reads (a reference page, a requirement file, `docs/design/architecture.md`), runs only the documentation checks; any other change runs the whole CI workflow.
+
 ## Releases
 
 A release is an annotated tag `vX.Y.Z` on a commit of main, checked by `make release-check VERSION=vX.Y.Z`, which is not part of `make check`. Load the `release` skill before preparing a release change, running `make release-check` or creating a release tag; it holds the steps and what the check verifies.
