@@ -1114,8 +1114,8 @@ When the MCP adapter of the opencode agent type does not learn whether opencode 
 When the account has no opencode service record, the service's address refuses the connection, or opencode's background service refuses the message because the session is unknown to it, the message's identifier belongs to another session or the credentials are refused, the send call MUST return a not delivered error within the send time limit when no earlier attempt of that delivery was uncertain, and the message MUST NOT reach the session at any later time. After an earlier uncertain attempt, the same refusal MUST return the uncertain result of `REQ-agent-messaging-027` instead of a not delivered error.
 
 - **Acceptance**: Configure the sender Broker's send time limit to 10 seconds. Send to an opencode session's agent once in each of these cases: the service record is removed; the service record names a port nothing listens on; the service answers 404; the service answers 409; the service answers 401. Each call returns an error starting with `Not sent` within 10 seconds, and the message never reaches the session's model. Make the service accept the first request, close the connection without answering, and answer the repeated request with 401: the call returns `Delivery unknown`, not `Not sent`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-135 refusals are not delivered` covers every refusal and the uncertain-then-refused case at the fake service; that the message never reaches the model is left to the real-program tests of #608.
+- **Status**: Implemented
+- **E2E test**: `test/realagent/opencode_test.go` `TestOpencodeRefusalsNeverReachTheModel` covers every refusal and the uncertain-then-refused case against a running opencode service and the stub model, and asserts that no model request carries the refused message; `test/e2e/opencode_test.go` `TestOpencodeAgentType/REQ-agent-messaging-135 refusals are not delivered` covers the same refusals at the fake service.
 
 ### REQ-agent-messaging-136
 

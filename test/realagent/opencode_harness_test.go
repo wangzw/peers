@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -560,6 +561,231 @@ func (h *opencodeHarness) startBrokerWithRelays(relaysYAML string) {
 		h.t.Fatalf("writing the account config.yaml: %v", err)
 	}
 	h.startBroker()
+}
+
+// redirectServiceRecord makes the MCP server read the service record through
+// the state-mcp link. The link starts at the service's own state directory, and
+// a scenario retargets it to present another record without touching the
+// service's.
+func (h *opencodeHarness) redirectServiceRecord() {
+	h.t.Helper()
+	if err := os.Symlink("state", h.c.HostPath("state-mcp")); err != nil {
+		h.t.Fatalf("creating the service-record link: %v", err)
+	}
+	h.opts.mcpEnv = map[string]string{"XDG_STATE_HOME": h.c.Path("state-mcp")}
+	h.writeConfig()
+}
+
+// retargetServiceRecord points the service-record link at target, a path
+// relative to the mounted root.
+func (h *opencodeHarness) retargetServiceRecord(target string) {
+	h.t.Helper()
+	link := h.c.HostPath("state-mcp")
+	if err := os.Remove(link); err != nil {
+		h.t.Fatalf("removing the service-record link: %v", err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		h.t.Fatalf("retargeting the service-record link to %s: %v", target, err)
+	}
+}
+
+// writeServiceRecord writes a service record at <dir>/opencode/service.json.
+func (h *opencodeHarness) writeServiceRecord(dir, url, password string, pid int) {
+	h.t.Helper()
+	path := h.c.HostPath(filepath.Join(dir, "opencode"))
+	if err := os.MkdirAll(path, 0o755); err != nil {
+		h.t.Fatalf("creating %s: %v", dir, err)
+	}
+	body := fmt.Sprintf(`{"url":%s,"password":%s,"pid":%d}`, strconv.Quote(url), strconv.Quote(password), pid)
+	if err := os.WriteFile(filepath.Join(path, "service.json"), []byte(body), 0o644); err != nil {
+		h.t.Fatalf("writing the service record in %s: %v", dir, err)
+	}
+}
+
+// setSendTimeLimit writes the account's Broker configuration with a send time
+// limit, before the Broker starts.
+func (h *opencodeHarness) setSendTimeLimit(limit time.Duration) {
+	h.t.Helper()
+	dir := h.c.HostPath("home/.peers")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		h.t.Fatalf("creating the account peers directory: %v", err)
+	}
+	body := "send:\n  request_timeout: " + limit.String() + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(body), 0o600); err != nil {
+		h.t.Fatalf("writing the Broker configuration: %v", err)
+	}
+}
+
+// serviceSyntheticStatus posts one synthetic request to the service and returns
+// the response status. A 200 adds the message to the session, so a caller uses
+// it only where a refusal is expected.
+func (h *opencodeHarness) serviceSyntheticStatus(t *testing.T, url, password, sessionID string) int {
+	t.Helper()
+	id := "msg_probe_" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	body := fmt.Sprintf(`{"id":%s,"text":"status probe","description":"status probe","delivery":"steer","resume":true}`, strconv.Quote(id))
+	out, err := h.c.Exec(nil, "curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "10",
+		"-u", "opencode:"+password, "-X", "POST", "-H", "Content-Type: application/json",
+		"-d", body, strings.TrimRight(url, "/")+"/api/session/"+sessionID+"/synthetic")
+	if err != nil {
+		t.Fatalf("POST a synthetic request to %s: %v\n%s", url, err, out)
+	}
+	status, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		t.Fatalf("the synthetic request to %s answered %q, not a status code: %v", url, out, err)
+	}
+	return status
+}
+
+// createServiceSession creates a session on the service and returns its id.
+func (h *opencodeHarness) createServiceSession(t *testing.T, url, password string) string {
+	t.Helper()
+	out, err := h.c.Exec(nil, "curl", "-sS", "--max-time", "10", "-u", "opencode:"+password,
+		"-X", "POST", "-H", "Content-Type: application/json", "-d", "{}", strings.TrimRight(url, "/")+"/api/session")
+	if err != nil {
+		t.Fatalf("creating a session on the service: %v\n%s", err, out)
+	}
+	var answer struct {
+		Data struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &answer); err != nil || answer.Data.ID == "" {
+		t.Fatalf("the session answer %.300q did not name an id: %v", out, err)
+	}
+	return answer.Data.ID
+}
+
+// deleteServiceSession deletes a session on the service.
+func (h *opencodeHarness) deleteServiceSession(t *testing.T, url, password, sessionID string) {
+	t.Helper()
+	out, err := h.c.Exec(nil, "curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "10",
+		"-u", "opencode:"+password, "-X", "DELETE", strings.TrimRight(url, "/")+"/api/session/"+sessionID)
+	if err != nil {
+		t.Fatalf("deleting session %s: %v\n%s", sessionID, err, out)
+	}
+	switch strings.TrimSpace(out) {
+	case "200", "204":
+	default:
+		t.Fatalf("deleting session %s answered %q, want 200 or 204", sessionID, out)
+	}
+}
+
+// startIsolatedServer starts `opencode serve` with its own data, state and
+// cache directories, so it knows none of the background service's sessions.
+func (h *opencodeHarness) startIsolatedServer(t *testing.T, name string) (url, password string) {
+	t.Helper()
+	for _, dir := range []string{"data", "state", "cache"} {
+		if err := os.MkdirAll(h.c.HostPath(name+"/"+dir), 0o755); err != nil {
+			t.Fatalf("creating %s/%s: %v", name, dir, err)
+		}
+	}
+	env := h.env(
+		"XDG_DATA_HOME="+h.c.Path(name+"/data"),
+		"XDG_STATE_HOME="+h.c.Path(name+"/state"),
+		"XDG_CACHE_HOME="+h.c.Path(name+"/cache"),
+	)
+	if err := h.c.StartDaemon(env, name+"/serve.log", opencodeBin, "serve", "--port", "0"); err != nil {
+		t.Fatalf("starting the isolated opencode service: %v", err)
+	}
+	driver.WaitFor(t, 60*time.Second, "the isolated opencode service's URL and password", func() (bool, error) {
+		data, err := os.ReadFile(h.c.HostPath(name + "/serve.log"))
+		if err != nil {
+			return false, nil
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if rest, ok := strings.CutPrefix(line, "server listening on "); ok {
+				url = rest
+			}
+			if rest, ok := strings.CutPrefix(line, "server password "); ok {
+				password = rest
+			}
+		}
+		return url != "" && password != "", nil
+	})
+	return url, password
+}
+
+// tcpAttemptFails returns the container's count of failed TCP connection
+// attempts.
+func (h *opencodeHarness) tcpAttemptFails(t *testing.T) int {
+	t.Helper()
+	out, err := h.c.Exec(nil, "cat", "/proc/net/snmp")
+	if err != nil {
+		t.Fatalf("reading /proc/net/snmp: %v\n%s", err, out)
+	}
+	lines := strings.Split(out, "\n")
+	for i := 0; i+1 < len(lines); i++ {
+		if !strings.HasPrefix(lines[i], "Tcp:") || !strings.Contains(lines[i], "AttemptFails") {
+			continue
+		}
+		fields := strings.Fields(lines[i+1])
+		if len(fields) < 8 {
+			break
+		}
+		n, err := strconv.Atoi(fields[7])
+		if err != nil {
+			t.Fatalf("AttemptFails %q is not a number: %v", fields[7], err)
+		}
+		return n
+	}
+	t.Fatalf("no Tcp AttemptFails line in /proc/net/snmp:\n%s", out)
+	return 0
+}
+
+// buildRefusalProxy builds the refusal proxy into the scenario.
+func (h *opencodeHarness) buildRefusalProxy() {
+	h.t.Helper()
+	driver.BuildProgram(h.t, "./test/realagent/opencodeproxy", h.c.HostPath("bin/opencodeproxy"))
+}
+
+// startRefusalProxy starts the refusal proxy in the container and returns its
+// loopback port.
+func (h *opencodeHarness) startRefusalProxy(t *testing.T, name string, args ...string) int {
+	t.Helper()
+	dir := "proxy-" + name
+	if err := os.MkdirAll(h.c.HostPath(dir), 0o755); err != nil {
+		t.Fatalf("creating %s: %v", dir, err)
+	}
+	full := append([]string{"-listen", "127.0.0.1:0", "-port-file", h.c.Path(dir + "/port")}, args...)
+	if err := h.c.StartDaemon(nil, dir+"/stdout.log", h.c.Path("bin/opencodeproxy"), full...); err != nil {
+		t.Fatalf("starting the %s proxy: %v", name, err)
+	}
+	portFile := h.c.HostPath(dir + "/port")
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if data, err := os.ReadFile(portFile); err == nil {
+			if port, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil {
+				return port
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the %s proxy wrote no port within 30s; log:\n%s", name, readScenarioFile(t, h.c.HostPath(dir+"/stdout.log")))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// stubCarries reports whether any logged chat request carries text.
+func (h *opencodeHarness) stubCarries(text string) bool {
+	h.t.Helper()
+	for _, body := range h.chatRequests() {
+		if requestContains(body, text) {
+			return true
+		}
+	}
+	return false
+}
+
+// readScenarioFile reads a file in the scenario and fails the test when it
+// cannot.
+func readScenarioFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+	return string(data)
 }
 
 // readJSONLines reads a JSON-lines log, skipping a last line without its

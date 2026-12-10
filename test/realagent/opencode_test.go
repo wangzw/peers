@@ -5,6 +5,8 @@ package realagent
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1025,5 +1027,202 @@ func TestOpencodeEmbeddedBroker(t *testing.T) {
 	}
 	h.waitChat("the embedded Broker's delivery", opencodeTimeout, func(body map[string]any) bool {
 		return strings.Contains(chatNewestUserText(body), "EMBEDDED-OPENCODE")
+	})
+}
+
+const (
+	refusalRegisterOne = "REFUSAL-REGISTER-ONE"
+	refusalSendLimit   = 10 * time.Second
+	// refusalSettle outlasts a retry fifteen seconds after the refusal.
+	refusalSettle = 20 * time.Second
+)
+
+// TestOpencodeRefusalsNeverReachTheModel checks REQ-agent-messaging-135 against
+// a running opencode service: each refusal returns Not sent within the send
+// time limit, and no model request ever carries the refused message.
+func TestOpencodeRefusalsNeverReachTheModel(t *testing.T) {
+	h := newOpencodeHarness(t)
+	h.redirectServiceRecord()
+	h.setSendTimeLimit(refusalSendLimit)
+	h.buildRefusalProxy()
+	registrationControl := func(extra ...string) string {
+		rules := []string{execRule(refusalRegisterOne, listAgentsProgram())}
+		return controlWithDefault(stubDefaultText, stubDefaultText, append(rules, extra...)...)
+	}
+	h.SetControl(registrationControl())
+	h.startBroker()
+	h.StartTUI("one")
+	h.WaitServiceRecord(60 * time.Second)
+	h.register("one", refusalRegisterOne)
+	sessionID := h.waitSingleSession(t, 60*time.Second)
+
+	rec, err := h.readServiceRecord()
+	if err != nil {
+		t.Fatalf("reading the service record: %v", err)
+	}
+
+	s := h.startOpencodeSender("api-worker")
+	s.waitRegistered(30 * time.Second)
+	joinOnSender(t, s, opencodeDefaultTopic)
+	agent := waitAgentCount(t, s, opencodeDefaultTopic, opencodeAgentName, 1, 60*time.Second)[0]
+
+	token := func(label string) string {
+		return label + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	}
+
+	// sendRefused sends marker to to and checks that the refusal arrives as Not
+	// sent within the send time limit.
+	sendRefused := func(t *testing.T, to, marker string) {
+		t.Helper()
+		start := time.Now()
+		res, err := s.call("send_message", map[string]any{"to": to, "message": marker})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("send_message: %v", err)
+		}
+		if text := resultText(res); !res.IsError || !strings.HasPrefix(text, "Not sent") {
+			t.Fatalf("the refused send returned %q after %s, want an error starting with Not sent", text, elapsed)
+		}
+		if elapsed >= refusalSendLimit {
+			t.Fatalf("the refused send returned after %s, want within the %s send time limit", elapsed, refusalSendLimit)
+		}
+	}
+
+	// proveAbsent waits refusalSettle after the refusal, has the model answer an
+	// ordinary prompt, and checks that no model request carries marker.
+	proveAbsent := func(t *testing.T, hs *opencodeHarness, primary, marker string) {
+		t.Helper()
+		time.Sleep(refusalSettle)
+		ordinary := token("ORDINARY")
+		answer := token("ANSWER")
+		hs.SetControl(registrationControl(holdTextRule(ordinary, 0, answer)))
+		hs.sendUntilChat(primary, ordinary, opencodeTimeout, func(body map[string]any) bool {
+			return strings.Contains(chatNewestUserText(body), ordinary)
+		})
+		hs.WaitScreen(primary, answer, opencodeTimeout)
+		if hs.stubCarries(marker) {
+			t.Fatalf("the refused message %q reached the stub model", marker)
+		}
+	}
+
+	t.Run("no service record", func(t *testing.T) {
+		hs := h.withT(t)
+		t.Cleanup(func() { h.retargetServiceRecord("state") })
+		if err := os.MkdirAll(hs.c.HostPath("no-record"), 0o755); err != nil {
+			t.Fatalf("creating the empty state directory: %v", err)
+		}
+		hs.retargetServiceRecord("no-record")
+		if _, err := os.Stat(hs.c.HostPath("no-record/opencode/service.json")); !os.IsNotExist(err) {
+			t.Fatalf("the empty state directory holds a service record: %v", err)
+		}
+		m := token("REFUSED-NORECORD")
+		sendRefused(t, agent.UniqueAddress, m)
+		// The service is reachable again, so a delivery the product queued and
+		// retried after the refusal would arrive.
+		hs.retargetServiceRecord("state")
+		proveAbsent(t, hs, "one", m)
+	})
+
+	t.Run("a port nothing listens on", func(t *testing.T) {
+		hs := h.withT(t)
+		t.Cleanup(func() { h.retargetServiceRecord("state") })
+		const port = 59987
+		url := fmt.Sprintf("http://127.0.0.1:%d", port)
+		if out, err := hs.c.Exec(nil, "curl", "-sS", "--max-time", "1", url+"/"); err == nil {
+			t.Fatalf("port %d answered %q; the case needs a port nothing listens on", port, out)
+		}
+		hs.writeServiceRecord("no-listener", url, "any", rec.PID)
+		hs.retargetServiceRecord("no-listener")
+		before := hs.tcpAttemptFails(t)
+		m := token("REFUSED-NOLISTEN")
+		sendRefused(t, agent.UniqueAddress, m)
+		if after := hs.tcpAttemptFails(t); after <= before {
+			t.Fatalf("the kernel counted no failed connection attempts (%d -> %d); the product did not try the port", before, after)
+		}
+		hs.retargetServiceRecord("state")
+		proveAbsent(t, hs, "one", m)
+	})
+
+	t.Run("409 a message id held by another session", func(t *testing.T) {
+		hs := h.withT(t)
+		t.Cleanup(func() { h.retargetServiceRecord("state") })
+		other := hs.createServiceSession(t, rec.URL, rec.Password)
+		proxy := hs.startRefusalProxy(t, "409", "-mode", "real409",
+			"-real", rec.URL, "-real-password", rec.Password, "-other-session", other)
+		hs.writeServiceRecord("held", fmt.Sprintf("http://127.0.0.1:%d", proxy), "any", rec.PID)
+		hs.retargetServiceRecord("held")
+		m := token("REFUSED-CONFLICT")
+		sendRefused(t, agent.UniqueAddress, m)
+		if log := readScenarioFile(t, hs.c.HostPath("proxy-409/stdout.log")); !strings.Contains(log, "409 (forwarded)") {
+			t.Fatalf("the proxy did not get 409 from the real service; log:\n%s", log)
+		}
+		hs.deleteServiceSession(t, rec.URL, rec.Password, other)
+		hs.retargetServiceRecord("state")
+		proveAbsent(t, hs, "one", m)
+	})
+
+	t.Run("401 refused credentials", func(t *testing.T) {
+		hs := h.withT(t)
+		t.Cleanup(func() { h.retargetServiceRecord("state") })
+		if status := hs.serviceSyntheticStatus(t, rec.URL, "wrong-password", sessionID); status != http.StatusUnauthorized {
+			t.Fatalf("the service answered %d to a wrong password, want %d", status, http.StatusUnauthorized)
+		}
+		proxy := hs.startRefusalProxy(t, "401", "-mode", "forward", "-real", rec.URL)
+		hs.writeServiceRecord("wrong-password", fmt.Sprintf("http://127.0.0.1:%d", proxy), "wrong-password", rec.PID)
+		hs.retargetServiceRecord("wrong-password")
+		m := token("REFUSED-UNAUTHORIZED")
+		sendRefused(t, agent.UniqueAddress, m)
+		if log := readScenarioFile(t, hs.c.HostPath("proxy-401/stdout.log")); !strings.Contains(log, "-> 401 (forwarded)") {
+			t.Fatalf("the real service did not answer the product's request with 401; log:\n%s", log)
+		}
+		hs.retargetServiceRecord("state")
+		proveAbsent(t, hs, "one", m)
+	})
+
+	t.Run("a refusal after an uncertain attempt is unknown", func(t *testing.T) {
+		hs := h.withT(t)
+		t.Cleanup(func() { h.retargetServiceRecord("state") })
+		proxy := hs.startRefusalProxy(t, "uncertain", "-mode", "close401")
+		hs.writeServiceRecord("uncertain", fmt.Sprintf("http://127.0.0.1:%d", proxy), "any", rec.PID)
+		hs.retargetServiceRecord("uncertain")
+		m := token("REFUSED-UNCERTAIN")
+		start := time.Now()
+		res, err := s.call("send_message", map[string]any{"to": agent.UniqueAddress, "message": m})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("send_message: %v", err)
+		}
+		if text := resultText(res); !res.IsError || !strings.HasPrefix(text, "Delivery unknown") {
+			t.Fatalf("the send returned %q after %s, want Delivery unknown", text, elapsed)
+		}
+		if log := readScenarioFile(t, hs.c.HostPath("proxy-uncertain/stdout.log")); !strings.Contains(log, "close without answer") || !strings.Contains(log, "-> 401") {
+			t.Fatalf("the proxy did not close the first request and refuse the retry; log:\n%s", log)
+		}
+		hs.retargetServiceRecord("state")
+		proveAbsent(t, hs, "one", m)
+	})
+
+	t.Run("404 a session the service does not know", func(t *testing.T) {
+		hs := h.withT(t)
+		t.Cleanup(func() { h.retargetServiceRecord("state") })
+		// A private service with its own data directories does not know the
+		// background service's session and answers a real 404. The record keeps
+		// the background service's pid, which the MCP server checks.
+		refuse := func(t *testing.T, name string) {
+			t.Helper()
+			url, password := hs.startIsolatedServer(t, name)
+			if status := hs.serviceSyntheticStatus(t, url, password, sessionID); status != http.StatusNotFound {
+				t.Fatalf("the private service answered %d for the background service's session, want %d", status, http.StatusNotFound)
+			}
+			hs.writeServiceRecord(name+"-record", url, password, rec.PID)
+			hs.retargetServiceRecord(name + "-record")
+			m := token("REFUSED-NOTFOUND")
+			sendRefused(t, agent.UniqueAddress, m)
+			hs.retargetServiceRecord("state")
+			proveAbsent(t, hs, "one", m)
+		}
+		refuse(t, "private-1")
+		// A freshly started private service still does not know the session.
+		refuse(t, "private-2")
 	})
 }

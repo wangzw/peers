@@ -43,6 +43,9 @@ go test ./test/realagent/stubmodel/
 - `recorder/`: a recording stdio MCP server the probe registers in a Codex home
   to see the process tree, the environment, every JSON-RPC message and each tool
   call's session metadata. It reaches no model.
+- `opencodeproxy/`: a loopback proxy the opencode refusal scenarios point a
+  service record at. It forwards a request to the real service or answers a
+  refusal itself, and logs what it saw.
 - `codex.Dockerfile`: the Codex CLI image, `@openai/codex@0.175.0` pinned.
 - `opencode.Dockerfile`: the opencode image, v2.5.0 from its GitHub release, the
   arm64 and x64 archives pinned by SHA-256.
