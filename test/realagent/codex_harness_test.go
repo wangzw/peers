@@ -21,6 +21,10 @@ import (
 // main cannot be imported for.
 const stubDefaultText = "STUB-REPLY-OK"
 
+// artifactDirEnv names the directory a failing scenario copies its diagnostics
+// into, so a CI run can upload them. Unset means no copy.
+const artifactDirEnv = "REALAGENT_ARTIFACTS"
+
 // harnessOptions configures one scenario's container.
 type harnessOptions struct {
 	// recorder registers the recording MCP server in the Codex home.
@@ -123,7 +127,53 @@ func newHarness(t *testing.T, opts harnessOptions) *harness {
 		h.recorderLog = filepath.Join(root, "recorder", "recorder.jsonl")
 	}
 	h.writeConfig()
+	// Registered last, so this cleanup runs first, while the container and the
+	// scenario directory still exist.
+	if dir := os.Getenv(artifactDirEnv); dir != "" {
+		t.Cleanup(func() {
+			if t.Failed() {
+				h.writeArtifacts(dir)
+			}
+		})
+	}
 	return h
+}
+
+// writeArtifacts copies a failing scenario's stub request log, stub output and
+// each tmux screen into dir, so a CI run can upload them.
+func (h *harness) writeArtifacts(dir string) {
+	out := filepath.Join(dir, strings.NewReplacer("/", "_", " ", "_").Replace(h.t.Name()))
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		h.t.Logf("writing artifacts: %v", err)
+		return
+	}
+	files := map[string]string{
+		"requests.jsonl":  h.stubLogPath,
+		"stub-stdout.log": h.c.HostPath("stub/stdout.log"),
+	}
+	for name, path := range files {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(out, name), data, 0o644); err != nil {
+			h.t.Logf("writing artifact %s: %v", name, err)
+		}
+	}
+	sessions, err := h.c.Sessions()
+	if err != nil {
+		h.t.Logf("listing tmux sessions for artifacts: %v", err)
+		return
+	}
+	for _, session := range sessions {
+		screen, err := h.c.Capture(session)
+		if err != nil {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(out, session+".screen"), []byte(screen), 0o644); err != nil {
+			h.t.Logf("writing the screen of %s: %v", session, err)
+		}
+	}
 }
 
 // writeConfig writes the Codex home: the stub as the only model provider, and

@@ -159,7 +159,7 @@ REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.Dir}}' ./... | whil
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root test-realagent e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -364,6 +364,18 @@ test-as-root:
 		-v $(TEST_AS_ROOT_MODCACHE):$(TEST_AS_ROOT_MODCACHE):ro \
 		$(TEST_AS_ROOT_IMAGE) \
 		make -C $(CURDIR) test JOBS=$(JOBS) COVER_DIR=
+
+# The real-agent suite runs a real agent program in containers the tests start,
+# against the suite's stub model, so it proves only what the program itself
+# shows. It builds the Codex image, so it needs a Docker daemon and a network
+# for the first build; its tests run no real model and need no credential. It is
+# not part of make check, make test or make e2e: `make test`, `make e2e` and
+# `make check` never start an agent program, and CI runs this target on pushes
+# to main and on manual dispatch. The scenario tests carry the realagent build
+# tag; the stub model's own unit tests run in make test.
+test-realagent:
+	+$(MAKE) --no-print-directory tmpdir-check
+	go test -tags realagent -timeout 40m -count=1 -v ./test/realagent/
 
 # The e2e run cleans up after itself even when go test is killed or times out.
 # The cleanup is TestMain's: a no-test run removes the projects, networks,

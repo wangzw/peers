@@ -59,6 +59,21 @@ func (c *Container) SendKey(session, key string) error {
 	return nil
 }
 
+// Sessions returns the names of the tmux sessions in the container.
+func (c *Container) Sessions() ([]string, error) {
+	out, err := c.tmux("list-sessions", "-F", "#S")
+	if err != nil {
+		return nil, fmt.Errorf("tmux list-sessions: %w: %s", err, strings.TrimSpace(out))
+	}
+	var names []string
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			names = append(names, line)
+		}
+	}
+	return names, nil
+}
+
 // HasSession reports whether a session exists. A stopped tmux server has no
 // session either.
 func (c *Container) HasSession(session string) (bool, error) {
