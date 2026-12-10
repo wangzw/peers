@@ -9,8 +9,11 @@ import (
 	"time"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/internal/testkit/scriptedbroker"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
@@ -22,16 +25,16 @@ func registerSession(t *testing.T, ts *testSession) *peerstest.AgentConn {
 
 // TestSendRecordsSent checks a successful send.
 func TestSendRecordsSent(t *testing.T) {
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 
-	ts.s.do(context.Background(), operation{ID: "1", Kind: opSend, To: "w@hostB", Text: "hello"})
+	ts.s.Do(context.Background(), Op{ID: "1", Kind: OpSend, To: "w@hostB", Text: "hello"})
 	result := ts.front.lastResult()
 	if !result.OK || result.To != "w@hostB" || result.ID != "1" {
 		t.Fatalf("result = %+v", result)
 	}
-	sends := broker.sendRequests()
+	sends := broker.SendRequests()
 	if len(sends) != 1 {
 		t.Fatalf("sent %d requests, want 1", len(sends))
 	}
@@ -44,8 +47,8 @@ func TestSendRecordsSent(t *testing.T) {
 // TestSendNotSent checks a send the Broker refuses with an explanation that
 // already starts with the leading phrase.
 func TestSendNotSent(t *testing.T) {
-	broker := &scriptedBroker{}
-	broker.sendFn = func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
+	broker := &scriptedbroker.Broker{}
+	broker.SendFn = func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
 		return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_NOT_FOUND, Message: "Not sent: no such agent",
 		})
@@ -53,7 +56,7 @@ func TestSendNotSent(t *testing.T) {
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 
-	ts.s.do(context.Background(), operation{Kind: opSend, To: "w@hostB", Text: "hello"})
+	ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
 	result := ts.front.lastResult()
 	if result.OK || result.Code != "not_found" {
 		t.Fatalf("result = %+v", result)
@@ -66,8 +69,8 @@ func TestSendNotSent(t *testing.T) {
 
 // TestSendUnknown checks a send the Broker reports as delivery_unknown.
 func TestSendUnknown(t *testing.T) {
-	broker := &scriptedBroker{}
-	broker.sendFn = func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
+	broker := &scriptedbroker.Broker{}
+	broker.SendFn = func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
 		return nil, peerstest.ErrorStatus(codes.Unknown, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN, Message: "lost after sending",
 		})
@@ -75,7 +78,7 @@ func TestSendUnknown(t *testing.T) {
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 
-	ts.s.do(context.Background(), operation{Kind: opSend, To: "w@hostB", Text: "hello"})
+	ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
 	result := ts.front.lastResult()
 	if result.OK || result.Code != "delivery_unknown" {
 		t.Fatalf("result = %+v", result)
@@ -90,15 +93,15 @@ func TestSendUnknown(t *testing.T) {
 // are both unknown.
 func TestSendTimeoutAndCancellation(t *testing.T) {
 	withSessionTimeout(t, &sendTimeout, 20*time.Millisecond)
-	broker := &scriptedBroker{}
-	broker.sendFn = func(ctx context.Context, _ *localpb.SendRequest) (*localpb.SendResponse, error) {
+	broker := &scriptedbroker.Broker{}
+	broker.SendFn = func(ctx context.Context, _ *localpb.SendRequest) (*localpb.SendResponse, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 
-	ts.s.do(context.Background(), operation{Kind: opSend, To: "w@hostB", Text: "hello"})
+	ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
 	result := ts.front.lastResult()
 	if result.OK || result.Code != "delivery_unknown" || !strings.HasPrefix(result.Message, "Delivery unknown") {
 		t.Fatalf("timed-out send result = %+v", result)
@@ -107,22 +110,78 @@ func TestSendTimeoutAndCancellation(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	ts.s.do(ctx, operation{Kind: opSend, To: "w@hostB", Text: "again"})
+	ts.s.Do(ctx, Op{Kind: OpSend, To: "w@hostB", Text: "again"})
 	result = ts.front.lastResult()
-	if result.OK || result.Code != "delivery_unknown" {
+	if result.OK || result.Code != "" || !strings.HasPrefix(result.Message, "Not sent: ") {
 		t.Fatalf("cancelled send result = %+v", result)
+	}
+	assertLastRecordText(t, ts, ResultNotSent, result.Message)
+}
+
+// TestSendBrokerErrorCodes checks the code and message a send shows for every
+// error code the fake Broker can return.
+func TestSendBrokerErrorCodes(t *testing.T) {
+	errorCodes := []localpb.ErrorCode{
+		localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT,
+		localpb.ErrorCode_ERROR_CODE_TOO_LARGE,
+		localpb.ErrorCode_ERROR_CODE_NOT_FOUND,
+		localpb.ErrorCode_ERROR_CODE_AMBIGUOUS,
+		localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE,
+		localpb.ErrorCode_ERROR_CODE_PEER_UNREACHABLE,
+		localpb.ErrorCode_ERROR_CODE_INBOX_UNWRITABLE,
+		localpb.ErrorCode_ERROR_CODE_DELIVERY_UNKNOWN,
+		localpb.ErrorCode_ERROR_CODE_PAIRING_REJECTED,
+		localpb.ErrorCode_ERROR_CODE_PERMISSION_DENIED,
+		localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED,
+		localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH,
+		localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED,
+		localpb.ErrorCode_ERROR_CODE_INTERNAL,
+		localpb.ErrorCode_ERROR_CODE_BROKER_OFFLINE,
+		localpb.ErrorCode_ERROR_CODE_BROKER_DEGRADED,
+		localpb.ErrorCode_ERROR_CODE_RELAY_FAILED,
+	}
+	for _, dc := range errorCodes {
+		t.Run(dc.String(), func(t *testing.T) {
+			broker := &scriptedbroker.Broker{}
+			broker.SendFn = func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
+				return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
+					Code: dc, Message: "refused",
+				})
+			}
+			ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
+			registerSession(t, ts)
+
+			ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
+			result := ts.front.lastResult()
+			wantCode := peers.Code(dc).String()
+			if result.OK || result.Code != wantCode {
+				t.Fatalf("result = %+v, want code %q", result, wantCode)
+			}
+			leading := "Not sent"
+			if wantCode == "delivery_unknown" {
+				leading = "Delivery unknown"
+			}
+			if want := leading + ": refused (code: " + wantCode + ")"; result.Message != want {
+				t.Fatalf("message = %q, want %q", result.Message, want)
+			}
+			wantResult := ResultNotSent
+			if wantCode == "delivery_unknown" {
+				wantResult = ResultUnknown
+			}
+			assertLastRecordText(t, ts, wantResult, result.Message)
+		})
 	}
 }
 
 // TestSendNotRegisteredWithoutBrokerCall checks that a send before registration
 // fails without a Broker call and is recorded not sent.
 func TestSendNotRegisteredWithoutBrokerCall(t *testing.T) {
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	nextAgentConn(t, ts.server)
 	waitForSession(t, "the connecting state", func() bool { return len(ts.front.snapshotStates()) >= 1 })
 
-	ts.s.do(context.Background(), operation{Kind: opSend, To: "w@hostB", Text: "hello"})
+	ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
 	result := ts.front.lastResult()
 	if result.OK || result.Code != "not_registered" {
 		t.Fatalf("result = %+v", result)
@@ -131,7 +190,7 @@ func TestSendNotRegisteredWithoutBrokerCall(t *testing.T) {
 	if result.Message != want {
 		t.Fatalf("message = %q, want %q", result.Message, want)
 	}
-	if len(broker.sendRequests()) != 0 {
+	if len(broker.SendRequests()) != 0 {
 		t.Fatal("the unregistered send called the Broker")
 	}
 	assertLastRecordText(t, ts, ResultNotSent, result.Message)
@@ -140,7 +199,7 @@ func TestSendNotRegisteredWithoutBrokerCall(t *testing.T) {
 // TestOperationsWhileBrokerDegraded checks broker_degraded for operations while
 // the Broker runs with diagnostics only.
 func TestOperationsWhileBrokerDegraded(t *testing.T) {
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	conn := nextAgentConn(t, ts.server)
 	if err := conn.NotRegistered(localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED, "diagnostics only"); err != nil {
@@ -155,7 +214,7 @@ func TestOperationsWhileBrokerDegraded(t *testing.T) {
 		return false
 	})
 
-	ts.s.do(context.Background(), operation{Kind: opSend, To: "w@hostB", Text: "hello"})
+	ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
 	result := ts.front.lastResult()
 	if result.OK || result.Code != "broker_degraded" {
 		t.Fatalf("send result = %+v", result)
@@ -164,7 +223,7 @@ func TestOperationsWhileBrokerDegraded(t *testing.T) {
 		t.Fatalf("message = %q, want %q", result.Message, want)
 	}
 
-	ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t1"})
+	ts.s.Do(context.Background(), Op{Kind: OpJoin, Topic: "t1"})
 	result = ts.front.lastResult()
 	if result.OK || result.Code != "broker_degraded" {
 		t.Fatalf("join result = %+v", result)
@@ -172,7 +231,7 @@ func TestOperationsWhileBrokerDegraded(t *testing.T) {
 	if want := "Join failed: diagnostics only (code: broker_degraded)"; result.Message != want {
 		t.Fatalf("message = %q, want %q", result.Message, want)
 	}
-	if len(broker.sendRequests()) != 0 || len(broker.joinNames()) != 0 {
+	if len(broker.SendRequests()) != 0 || len(broker.JoinNames()) != 0 {
 		t.Fatal("a degraded operation called the Broker")
 	}
 }
@@ -180,12 +239,12 @@ func TestOperationsWhileBrokerDegraded(t *testing.T) {
 // TestJoinWithoutName checks that a join without a topic expands over the
 // stored default topics whatever the working directory.
 func TestJoinWithoutName(t *testing.T) {
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	ts := setupTestSession(t, true, []string{"d1", "d2"}, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 	t.Chdir(t.TempDir())
 
-	ts.s.do(context.Background(), operation{Kind: opJoin})
+	ts.s.Do(context.Background(), Op{Kind: OpJoin})
 	result := ts.front.lastResult()
 	if !result.OK {
 		t.Fatalf("result = %+v", result)
@@ -193,7 +252,7 @@ func TestJoinWithoutName(t *testing.T) {
 	if len(result.Topics) != 2 || result.Topics[0] != "d1" || result.Topics[1] != "d2" {
 		t.Fatalf("topics = %v, want [d1 d2]", result.Topics)
 	}
-	if got := broker.joinNames(); len(got) != 2 || got[0] != "d1" || got[1] != "d2" {
+	if got := broker.JoinNames(); len(got) != 2 || got[0] != "d1" || got[1] != "d2" {
 		t.Fatalf("joins = %v", got)
 	}
 }
@@ -203,21 +262,21 @@ func TestJoinWithoutName(t *testing.T) {
 func TestDefaultTopicsKeptWithoutAFirstCompletion(t *testing.T) {
 	store := openTestStore(t)
 	running := mustCreate(t, store, "alice", []string{"d1"})
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	first := startSessionOnRunning(t, running, true, adapter.DefaultTopicsResult{}, broker)
 	nextAgentConn(t, first.server)
-	first.s.stop()
+	first.s.Stop()
 
 	resumed, err := store.Resume("alice")
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	broker = &scriptedBroker{}
+	broker = &scriptedbroker.Broker{}
 	second := startSessionOnRunning(t, resumed, false, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, second)
 
-	second.s.do(context.Background(), operation{Kind: opJoin})
-	if got := broker.joinNames(); len(got) != 1 || got[0] != "d1" {
+	second.s.Do(context.Background(), Op{Kind: OpJoin})
+	if got := broker.JoinNames(); len(got) != 1 || got[0] != "d1" {
 		t.Fatalf("joins = %v, want [d1]", got)
 	}
 }
@@ -225,16 +284,16 @@ func TestDefaultTopicsKeptWithoutAFirstCompletion(t *testing.T) {
 // TestJoinWithTopicCarriesDeclaration checks that a named join forwards the
 // public flag and description.
 func TestJoinWithTopicCarriesDeclaration(t *testing.T) {
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	var got *localpb.JoinTopicRequest
-	broker.joinFn = func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+	broker.JoinFn = func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 		got = req
 		return &localpb.JoinTopicResponse{Topics: []string{req.GetName()}}, nil
 	}
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 
-	ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t1", Public: true, Description: "first"})
+	ts.s.Do(context.Background(), Op{Kind: OpJoin, Topic: "t1", Public: true, Description: "first"})
 	if got == nil {
 		t.Fatal("the join did not reach the Broker")
 	}
@@ -246,7 +305,7 @@ func TestJoinWithTopicCarriesDeclaration(t *testing.T) {
 // TestLeaveWithoutNameSkipsUnjoined checks that a leave without a topic leaves
 // only the default topics the session is in.
 func TestLeaveWithoutNameSkipsUnjoined(t *testing.T) {
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	store := openTestStore(t)
 	running := mustCreate(t, store, "alice", []string{"d1", "d2"})
 	if err := running.SaveTopics([]Topic{{Name: "d1"}}); err != nil {
@@ -255,8 +314,8 @@ func TestLeaveWithoutNameSkipsUnjoined(t *testing.T) {
 	ts := startSessionOnRunning(t, running, true, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 
-	ts.s.do(context.Background(), operation{Kind: opLeave})
-	if got := broker.leaveNames(); len(got) != 1 || got[0] != "d1" {
+	ts.s.Do(context.Background(), Op{Kind: OpLeave})
+	if got := broker.LeaveNames(); len(got) != 1 || got[0] != "d1" {
 		t.Fatalf("leaves = %v, want [d1]", got)
 	}
 	result := ts.front.lastResult()
@@ -269,7 +328,7 @@ func TestLeaveWithoutNameSkipsUnjoined(t *testing.T) {
 // covers a default topic the adapter already joined even when the session file
 // has not recorded the join yet, as while a join's save is still in flight.
 func TestLeaveWithoutNameSeesAJoinNotYetSaved(t *testing.T) {
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	store := openTestStore(t)
 	running := mustCreate(t, store, "alice", []string{"d1"})
 	if err := running.SaveTopics([]Topic{{Name: "d1"}}); err != nil {
@@ -283,8 +342,8 @@ func TestLeaveWithoutNameSeesAJoinNotYetSaved(t *testing.T) {
 		t.Fatalf("SaveTopics: %v", err)
 	}
 
-	ts.s.do(context.Background(), operation{Kind: opLeave})
-	if got := broker.leaveNames(); len(got) != 1 || got[0] != "d1" {
+	ts.s.Do(context.Background(), Op{Kind: OpLeave})
+	if got := broker.LeaveNames(); len(got) != 1 || got[0] != "d1" {
 		t.Fatalf("leaves = %v, want [d1]", got)
 	}
 	result := ts.front.lastResult()
@@ -298,13 +357,13 @@ func TestLeaveWithoutNameSeesAJoinNotYetSaved(t *testing.T) {
 // topic once the join settles, so the join cannot restore a membership the
 // user left.
 func TestLeaveWithoutNameWaitsForAnInFlightJoin(t *testing.T) {
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	joinEntered := make(chan struct{})
 	release := make(chan struct{})
 	var releaseOnce sync.Once
 	releaseJoin := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(releaseJoin)
-	broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+	broker.JoinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 		close(joinEntered)
 		<-release
 		return &localpb.JoinTopicResponse{Topics: []string{"d1"}}, nil
@@ -321,7 +380,7 @@ func TestLeaveWithoutNameWaitsForAnInFlightJoin(t *testing.T) {
 
 	leaveDone := make(chan struct{})
 	go func() {
-		ts.s.do(context.Background(), operation{Kind: opLeave})
+		ts.s.Do(context.Background(), Op{Kind: OpLeave})
 		close(leaveDone)
 	}()
 	select {
@@ -336,7 +395,7 @@ func TestLeaveWithoutNameWaitsForAnInFlightJoin(t *testing.T) {
 		t.Fatal("the leave never returned after the join settled")
 	}
 
-	if got := broker.leaveNames(); !reflect.DeepEqual(got, []string{"d1"}) {
+	if got := broker.LeaveNames(); !reflect.DeepEqual(got, []string{"d1"}) {
 		t.Fatalf("leaves = %v, want [d1]", got)
 	}
 	if topics := ts.running.Session().Topics; len(topics) != 0 {
@@ -346,11 +405,11 @@ func TestLeaveWithoutNameWaitsForAnInFlightJoin(t *testing.T) {
 
 // TestJoinAndLeaveWithoutDefaultTopic checks the no-default-topic failure.
 func TestJoinAndLeaveWithoutDefaultTopic(t *testing.T) {
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 
-	ts.s.do(context.Background(), operation{Kind: opJoin})
+	ts.s.Do(context.Background(), Op{Kind: OpJoin})
 	result := ts.front.lastResult()
 	if result.OK || result.Code != "invalid_argument" {
 		t.Fatalf("join result = %+v", result)
@@ -359,7 +418,7 @@ func TestJoinAndLeaveWithoutDefaultTopic(t *testing.T) {
 		t.Fatalf("message = %q, want %q", result.Message, want)
 	}
 
-	ts.s.do(context.Background(), operation{Kind: opLeave})
+	ts.s.Do(context.Background(), Op{Kind: OpLeave})
 	result = ts.front.lastResult()
 	if result.OK || result.Code != "invalid_argument" {
 		t.Fatalf("leave result = %+v", result)
@@ -367,15 +426,15 @@ func TestJoinAndLeaveWithoutDefaultTopic(t *testing.T) {
 	if want := "Leave failed: this agent has no default topic; pass a topic name (code: invalid_argument)"; result.Message != want {
 		t.Fatalf("message = %q, want %q", result.Message, want)
 	}
-	if len(broker.joinNames()) != 0 || len(broker.leaveNames()) != 0 {
+	if len(broker.JoinNames()) != 0 || len(broker.LeaveNames()) != 0 {
 		t.Fatal("an operation without a default topic called the Broker")
 	}
 }
 
 // TestListAgents checks the fields of a listing.
 func TestListAgents(t *testing.T) {
-	broker := &scriptedBroker{}
-	broker.agentsFn = func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+	broker := &scriptedbroker.Broker{}
+	broker.AgentsFn = func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 		return &localpb.ListAgentsResponse{
 			SelfAddress:       "alice@hostA",
 			SelfUniqueAddress: "alice [a1b2c3d4e5f6]@hostA",
@@ -392,12 +451,12 @@ func TestListAgents(t *testing.T) {
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 
-	ts.s.do(context.Background(), operation{Kind: opListAgents, FilterTopic: "t1", FilterBroker: "hostB", FilterName: "w1"})
+	ts.s.Do(context.Background(), Op{Kind: OpListAgents, FilterTopic: "t1", FilterBroker: "hostB", FilterName: "w1"})
 	result := ts.front.lastResult()
 	if !result.OK || result.Self != "alice@hostA" || result.SelfUnique != "alice [a1b2c3d4e5f6]@hostA" {
 		t.Fatalf("result = %+v", result)
 	}
-	want := agentInfo{Address: "w1@hostB", UniqueAddress: "w1 [0f1e2d3c4b5a]@hostB", SharedTopics: []string{"t1"}, Status: "busy", Account: "u", PreviousName: "old"}
+	want := AgentInfo{Address: "w1@hostB", UniqueAddress: "w1 [0f1e2d3c4b5a]@hostB", SharedTopics: []string{"t1"}, Status: "busy", Account: "u", PreviousName: "old"}
 	if len(result.Agents) != 1 || !reflect.DeepEqual(result.Agents[0], want) {
 		t.Fatalf("agents = %+v, want %+v", result.Agents, want)
 	}
@@ -405,8 +464,8 @@ func TestListAgents(t *testing.T) {
 
 // TestListTopics checks the joined and public topics of a listing.
 func TestListTopics(t *testing.T) {
-	broker := &scriptedBroker{}
-	broker.topicsFn = func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
+	broker := &scriptedbroker.Broker{}
+	broker.TopicsFn = func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
 		return &localpb.ListTopicsResponse{
 			JoinedTopics: []string{"t1"},
 			PublicTopics: []*localpb.PublicTopic{{Name: "t2", Description: "second"}},
@@ -415,12 +474,12 @@ func TestListTopics(t *testing.T) {
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 
-	ts.s.do(context.Background(), operation{Kind: opListTopics})
+	ts.s.Do(context.Background(), Op{Kind: OpListTopics})
 	result := ts.front.lastResult()
 	if !result.OK || len(result.Joined) != 1 || result.Joined[0] != "t1" {
 		t.Fatalf("result = %+v", result)
 	}
-	if len(result.Public) != 1 || result.Public[0] != (publicTopic{Name: "t2", Description: "second"}) {
+	if len(result.Public) != 1 || result.Public[0] != (PublicTopic{Name: "t2", Description: "second"}) {
 		t.Fatalf("public = %+v", result.Public)
 	}
 }
@@ -428,8 +487,8 @@ func TestListTopics(t *testing.T) {
 // TestListAgentsError checks the leading phrase and the code of a refused
 // listing.
 func TestListAgentsError(t *testing.T) {
-	broker := &scriptedBroker{}
-	broker.agentsFn = func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+	broker := &scriptedbroker.Broker{}
+	broker.AgentsFn = func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
 		return nil, peerstest.ErrorStatus(codes.FailedPrecondition, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_NOT_VISIBLE, Message: "not visible",
 		})
@@ -437,7 +496,7 @@ func TestListAgentsError(t *testing.T) {
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 
-	ts.s.do(context.Background(), operation{Kind: opListAgents})
+	ts.s.Do(context.Background(), Op{Kind: OpListAgents})
 	result := ts.front.lastResult()
 	if result.OK || result.Code != "not_visible" {
 		t.Fatalf("result = %+v", result)
@@ -449,8 +508,8 @@ func TestListAgentsError(t *testing.T) {
 
 // TestJoinError checks a refused join's text.
 func TestJoinError(t *testing.T) {
-	broker := &scriptedBroker{}
-	broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+	broker := &scriptedbroker.Broker{}
+	broker.JoinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 		return nil, peerstest.ErrorStatus(codes.ResourceExhausted, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, Message: "too many topics",
 		})
@@ -458,7 +517,7 @@ func TestJoinError(t *testing.T) {
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 
-	ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t1"})
+	ts.s.Do(context.Background(), Op{Kind: OpJoin, Topic: "t1"})
 	result := ts.front.lastResult()
 	if result.OK || result.Code != "quota_exceeded" {
 		t.Fatalf("result = %+v", result)
@@ -471,15 +530,15 @@ func TestJoinError(t *testing.T) {
 // TestOperationTimeout checks that a non-send operation is bounded.
 func TestOperationTimeout(t *testing.T) {
 	withSessionTimeout(t, &operationTimeout, 20*time.Millisecond)
-	broker := &scriptedBroker{}
-	broker.joinFn = func(ctx context.Context, _ *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+	broker := &scriptedbroker.Broker{}
+	broker.JoinFn = func(ctx context.Context, _ *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
 	registerSession(t, ts)
 
-	ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t1"})
+	ts.s.Do(context.Background(), Op{Kind: OpJoin, Topic: "t1"})
 	result := ts.front.lastResult()
 	if result.OK || result.Code != "deadline_exceeded" {
 		t.Fatalf("result = %+v", result)
@@ -491,10 +550,10 @@ func TestOperationTimeout(t *testing.T) {
 
 // TestReject checks the failed result of a malformed input line.
 func TestReject(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
-	ts.s.reject("7", "send", codeInvalidArgument, "the line is not an operation")
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+	ts.s.Reject("7", "send", codeInvalidArgument, "the line is not an operation")
 	result := ts.front.lastResult()
-	if result.ID != "7" || result.OK || result.Kind != opSend || result.Code != codeInvalidArgument {
+	if result.ID != "7" || result.OK || result.Kind != OpSend || result.Code != codeInvalidArgument {
 		t.Fatalf("result = %+v", result)
 	}
 	if result.Message != "the line is not an operation" {
@@ -510,6 +569,96 @@ func TestRenderError(t *testing.T) {
 	}
 	if got, want := renderError("Join failed", "nope", ""), "Join failed: nope"; got != want {
 		t.Fatalf("renderError = %q, want %q", got, want)
+	}
+}
+
+// TestJoinWhileConnectingKeepsDefaultTopicPending checks that a join before
+// registration fails as not registered and leaves the default topic for the
+// first completion's auto-join.
+func TestJoinWhileConnectingKeepsDefaultTopicPending(t *testing.T) {
+	broker := &scriptedbroker.Broker{}
+	ts := setupTestSession(t, true, []string{"d1"},
+		adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
+	ts.s.Do(context.Background(), Op{Kind: OpJoin})
+	if result := ts.front.lastResult(); result.Code != "not_registered" {
+		t.Fatalf("join before registration = %+v, want not_registered", result)
+	}
+	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
+	waitForSession(t, "the default topic to be joined", func() bool {
+		return broker.JoinCount("d1") == 1
+	})
+}
+
+// TestJoinWithoutDefaultTopicWhileConnectingUsesNotRegistered checks that a
+// join without a default topic before registration keeps the not-registered
+// text.
+func TestJoinWithoutDefaultTopicWhileConnectingUsesNotRegistered(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+	ts.s.Do(context.Background(), Op{Kind: OpJoin})
+	result := ts.front.lastResult()
+	want := "Join failed: the agent is not registered with the Broker: connecting to the Broker (code: not_registered)"
+	if result.Code != "not_registered" || result.Message != want {
+		t.Fatalf("join before registration = %+v, want %q", result, want)
+	}
+}
+
+// TestSendRawGRPCStatus checks that a send refused with a gRPC status that
+// carries no ErrorDetail renders the status code name and message.
+func TestSendRawGRPCStatus(t *testing.T) {
+	broker := &scriptedbroker.Broker{}
+	broker.SendFn = func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
+		return nil, status.Error(codes.ResourceExhausted, "message too long")
+	}
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
+	registerSession(t, ts)
+
+	ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
+	result := ts.front.lastResult()
+	if result.OK || result.Code != "resource_exhausted" {
+		t.Fatalf("result = %+v", result)
+	}
+	want := "Not sent: message too long (code: resource_exhausted)"
+	if result.Message != want {
+		t.Fatalf("message = %q, want %q", result.Message, want)
+	}
+	assertLastRecordText(t, ts, ResultNotSent, want)
+}
+
+// TestSendUnspecifiedDetailFallsBackToStatus checks that a detail naming no
+// code and carrying no message falls back to the gRPC status.
+func TestSendUnspecifiedDetailFallsBackToStatus(t *testing.T) {
+	broker := &scriptedbroker.Broker{}
+	broker.SendFn = func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
+		st, err := status.New(codes.InvalidArgument, "boom").WithDetails(&localpb.ErrorDetail{
+			Code: localpb.ErrorCode_ERROR_CODE_UNSPECIFIED,
+		})
+		if err != nil {
+			t.Fatalf("WithDetails: %v", err)
+		}
+		return nil, st.Err()
+	}
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
+	registerSession(t, ts)
+
+	ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
+	result := ts.front.lastResult()
+	want := "Not sent: boom (code: invalid_argument)"
+	if result.Code != "invalid_argument" || result.Message != want {
+		t.Fatalf("result = %+v, want %q", result, want)
+	}
+	assertLastRecordText(t, ts, ResultNotSent, want)
+}
+
+// TestOperationFailedKeepsSpecificError checks that losing the registration does
+// not replace a more specific error.
+func TestOperationFailedKeepsSpecificError(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+	if ts.s.registeredNow() {
+		t.Fatal("the session registered before the check")
+	}
+	result := ts.s.operationFailed(Op{Kind: OpJoin}, &peers.Error{Code: peers.CodeQuotaExceeded, Message: "too many topics"})
+	if result.Code != "quota_exceeded" || result.Message != "Join failed: too many topics (code: quota_exceeded)" {
+		t.Fatalf("result = %+v", result)
 	}
 }
 

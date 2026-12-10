@@ -1,4 +1,4 @@
-package chat
+package terminal
 
 import (
 	"bytes"
@@ -17,14 +17,16 @@ import (
 
 	"golang.org/x/term"
 	"golang.org/x/text/width"
+
+	"github.com/wangzw/peers/internal/chat"
 )
 
 // interactiveRunner is the part of a running session the interactive front
-// end uses. The runner supplies the behaviour; the front end calls do for an
-// operation and output for a line it writes on its own.
+// end uses. The engine supplies the behaviour; the front end calls Do for an
+// operation and Output for a line it writes on its own.
 type interactiveRunner interface {
-	do(ctx context.Context, op operation)
-	output(fn func() error) error
+	Do(ctx context.Context, op chat.Op)
+	Output(fn func() error) error
 }
 
 // terminalMakeRaw puts the input in raw mode and terminalRestore restores it.
@@ -109,13 +111,27 @@ type interactive struct {
 	recipient string
 	seenState bool
 	lastState string
-	lastShow  runState
+	lastShow  chat.RunState
 	haveLast  bool
 
 	rawState *term.State
 }
 
-var _ frontend = (*interactive)(nil)
+var _ chat.Events = (*interactive)(nil)
+
+// Front is the interactive interface over a chat engine: the events it receives
+// and the Serve and Close it offers the command entry.
+type Front interface {
+	chat.Events
+	Serve(ctx context.Context, e *chat.Engine) error
+	Close() error
+}
+
+// New returns the interactive interface reading input from in and writing its
+// output and the line editor to out.
+func New(in io.Reader, out io.Writer) Front {
+	return newInteractive(in, out)
+}
 
 // newInteractive returns the interactive front end reading input from in and
 // writing its output and the line editor to out.
@@ -163,10 +179,10 @@ func messageLine(from, text string, at time.Time, layout string) []string {
 
 // recordLines returns the lines showing one stored record as the resumption
 // display writes it.
-func recordLines(rec Record) []string {
+func recordLines(rec chat.Record) []string {
 	texts := escapeMessageText(rec.Text)
 	var prefix, suffix string
-	if rec.Dir == DirIn {
+	if rec.Dir == chat.DirIn {
 		prefix = fmt.Sprintf("[%s] %s: ", rec.At.Local().Format(replayTimeLayout), escapeText(rec.Peer))
 	} else {
 		prefix = fmt.Sprintf("[%s] to %s: ", rec.At.Local().Format(replayTimeLayout), escapeText(rec.Peer))
@@ -183,15 +199,15 @@ func recordLines(rec Record) []string {
 	return lines
 }
 
-// started records the session's identity for the resumption display.
-func (i *interactive) started(name, id string, created bool) error {
+// Started records the session's identity for the resumption display.
+func (i *interactive) Started(name, id string, created bool) error {
 	i.name, i.id, i.created = name, id, created
 	return nil
 }
 
-// replay writes the stored records in order, then the resumption line for a
+// Replay writes the stored records in order, then the resumption line for a
 // resumed session. A torn record file gets one warning line before them.
-func (i *interactive) replay(recs []Record, torn bool) error {
+func (i *interactive) Replay(recs []chat.Record, torn bool) error {
 	var lines []string
 	if torn {
 		lines = append(lines, warningLine(fmt.Sprintf(
@@ -207,9 +223,9 @@ func (i *interactive) replay(recs []Record, torn bool) error {
 	return i.writeLines(lines)
 }
 
-// state writes a change of the registration state, skipping the first state
+// State writes a change of the registration state, skipping the first state
 // of a run and any text already shown.
-func (i *interactive) state(s runState) error {
+func (i *interactive) State(s chat.RunState) error {
 	if !i.seenState {
 		i.seenState = true
 		return nil
@@ -240,29 +256,29 @@ func (i *interactive) state(s runState) error {
 // retryAfterRefusal reports whether s is the generic connecting state of the
 // reopen that follows a refusal. The refusal line already shown says more, so
 // the retry is not repeated before the reopen reaches another state.
-func (i *interactive) retryAfterRefusal(s runState) bool {
-	return !s.Registered && s.Reason == connectingFallback &&
+func (i *interactive) retryAfterRefusal(s chat.RunState) bool {
+	return !s.Registered && s.Reason == chat.ConnectingFallback &&
 		i.haveLast && i.lastShow.Refused
 }
 
-// message shows an arriving message and reports whether any byte reached
+// Message shows an arriving message and reports whether any byte reached
 // standard output.
-func (i *interactive) message(from, text string, at time.Time) (bool, error) {
+func (i *interactive) Message(from, text string, at time.Time) (bool, error) {
 	n, err := i.ed.writeLines(messageLine(from, text, at, messageTimeLayout))
 	return n > 0, err
 }
 
-// result shows the result of an operation.
-func (i *interactive) result(r opResult) error {
+// Result shows the result of an operation.
+func (i *interactive) Result(r chat.Result) error {
 	if !r.OK {
 		return i.writeLine(escapeText(r.Message))
 	}
 	switch r.Kind {
-	case opSend:
+	case chat.OpSend:
 		return i.writeLine("Sent to " + escapeText(r.To))
-	case opJoin, opLeave:
+	case chat.OpJoin, chat.OpLeave:
 		return i.writeLine("Topics: " + escapeTopics(r.Topics))
-	case opListAgents:
+	case chat.OpListAgents:
 		lines := make([]string, 0, len(r.Agents)+1)
 		lines = append(lines, "You: "+escapeText(r.Self))
 		for _, agent := range r.Agents {
@@ -273,7 +289,7 @@ func (i *interactive) result(r opResult) error {
 			lines = append(lines, line)
 		}
 		return i.writeLines(lines)
-	case opListTopics:
+	case chat.OpListTopics:
 		lines := []string{"Joined: " + escapeTopics(r.Joined)}
 		for _, topic := range r.Public {
 			line := "Public: " + escapeText(topic.Name)
@@ -292,14 +308,14 @@ func warningLine(text string) string {
 	return "Warning: " + escapeText(text)
 }
 
-// warning shows a warning line.
-func (i *interactive) warning(text string) error {
+// Warning shows a warning line.
+func (i *interactive) Warning(text string) error {
 	return i.writeLine(warningLine(text))
 }
 
-// noTopic states that the session is in no topic and how to join one, naming
+// NoTopic states that the session is in no topic and how to join one, naming
 // the default topic when there is one.
-func (i *interactive) noTopic(defaults []string) error {
+func (i *interactive) NoTopic(defaults []string) error {
 	line := "In no topic: no other agent can see this session; join one with /join <topic>"
 	if len(defaults) > 0 {
 		line = "In no topic: no other agent can see this session; join one with /join <topic>, or the default topic with /join"
@@ -307,14 +323,14 @@ func (i *interactive) noTopic(defaults []string) error {
 	return i.writeLine(line)
 }
 
-// serve puts the terminal in raw mode and reads input until quit, end of
+// Serve puts the terminal in raw mode and reads input until quit, end of
 // input, ctx's end or a read or output failure, performing each operation
 // through s.
-func (i *interactive) serve(ctx context.Context, s *session) error {
-	return i.run(ctx, s)
+func (i *interactive) Serve(ctx context.Context, e *chat.Engine) error {
+	return i.run(ctx, e)
 }
 
-// run is serve over the runner side the front end uses, so tests drive it with
+// run is Serve over the engine side the front end uses, so tests drive it with
 // a stand-in for the running session.
 func (i *interactive) run(ctx context.Context, s interactiveRunner) error {
 	i.applySize()
@@ -460,14 +476,14 @@ func (i *interactive) handle(ctx context.Context, s interactiveRunner, line stri
 		if address == "" || text == "" {
 			return false, i.local(s, "Usage: /msg <address> <text>")
 		}
-		s.do(ctx, operation{Kind: opSend, To: address, Text: text})
+		s.Do(ctx, chat.Op{Kind: chat.OpSend, To: address, Text: text})
 		return false, nil
 	case "/join":
 		topic, public, description, ok := parseJoin(rest)
 		if !ok {
 			return false, i.local(s, "Usage: /join [<topic>] [--public [<description>]]")
 		}
-		s.do(ctx, operation{Kind: opJoin, Topic: topic, Public: public, Description: description})
+		s.Do(ctx, chat.Op{Kind: chat.OpJoin, Topic: topic, Public: public, Description: description})
 		return false, nil
 	case "/leave":
 		fields := strings.Fields(rest)
@@ -478,20 +494,20 @@ func (i *interactive) handle(ctx context.Context, s interactiveRunner, line stri
 		if len(fields) == 1 {
 			topic = fields[0]
 		}
-		s.do(ctx, operation{Kind: opLeave, Topic: topic})
+		s.Do(ctx, chat.Op{Kind: chat.OpLeave, Topic: topic})
 		return false, nil
 	case "/agents":
 		op, ok := parseAgents(rest)
 		if !ok {
 			return false, i.local(s, "Usage: /agents [--topic <t>] [--broker <b>] [--name <n>]")
 		}
-		s.do(ctx, op)
+		s.Do(ctx, op)
 		return false, nil
 	case "/topics":
 		if rest != "" {
 			return false, i.local(s, "Usage: /topics")
 		}
-		s.do(ctx, operation{Kind: opListTopics})
+		s.Do(ctx, chat.Op{Kind: chat.OpListTopics})
 		return false, nil
 	case "/help":
 		return false, i.local(s, helpText)
@@ -508,14 +524,14 @@ func (i *interactive) sendToRecipient(ctx context.Context, s interactiveRunner, 
 	if i.recipient == "" {
 		return i.local(s, "No recipient set; use /to <address>")
 	}
-	s.do(ctx, operation{Kind: opSend, To: i.recipient, Text: text})
+	s.Do(ctx, chat.Op{Kind: chat.OpSend, To: i.recipient, Text: text})
 	return nil
 }
 
-// local writes a line the interface produces on its own, under the runner's
+// local writes a line the interface produces on its own, under the engine's
 // output lock.
 func (i *interactive) local(s interactiveRunner, text string) error {
-	return s.output(func() error { return i.writeLine(text) })
+	return s.Output(func() error { return i.writeLine(text) })
 }
 
 // parseJoin parses the arguments of /join: an optional topic, then an optional
@@ -541,12 +557,12 @@ func parseJoin(rest string) (topic string, public bool, description string, ok b
 
 // parseAgents parses the filters of /agents. ok is false when an argument is
 // unknown or a flag has no value.
-func parseAgents(rest string) (operation, bool) {
-	op := operation{Kind: opListAgents}
+func parseAgents(rest string) (chat.Op, bool) {
+	op := chat.Op{Kind: chat.OpListAgents}
 	args := strings.Fields(rest)
 	for n := 0; n < len(args); n++ {
 		if n+1 >= len(args) {
-			return operation{}, false
+			return chat.Op{}, false
 		}
 		value := args[n+1]
 		switch args[n] {
@@ -557,7 +573,7 @@ func parseAgents(rest string) (operation, bool) {
 		case "--name":
 			op.FilterName = value
 		default:
-			return operation{}, false
+			return chat.Op{}, false
 		}
 		n++
 	}
@@ -600,8 +616,8 @@ func (i *interactive) enterRaw() error {
 	return nil
 }
 
-// close restores the input's terminal mode.
-func (i *interactive) close() error {
+// Close restores the input's terminal mode.
+func (i *interactive) Close() error {
 	if i.rawState == nil {
 		return nil
 	}

@@ -1,4 +1,4 @@
-package chat
+package linemode
 
 import (
 	"bytes"
@@ -9,13 +9,36 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/pkg/peers/localclient"
-	"github.com/wangzw/peers/pkg/peers/peerstest"
+	"github.com/wangzw/peers/internal/chat"
 )
+
+// safeBuffer is a buffer the line-mode writer and the test goroutine can use
+// together.
+type safeBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *safeBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *safeBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+// failingWriter fails every write.
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("output failed") }
 
 func decodeOutputLines(t *testing.T, out string) []map[string]any {
 	t.Helper()
@@ -74,7 +97,7 @@ func TestLineModeStarted(t *testing.T) {
 	}
 	for _, w := range writes {
 		out.Reset()
-		if err := l.started(w.name, w.id, w.created); err != nil {
+		if err := l.Started(w.name, w.id, w.created); err != nil {
 			t.Fatalf("started: %v", err)
 		}
 		want := `{"type":"session","format":1,"name":"` + w.name + `","id":"` + w.id + `","created":` +
@@ -91,15 +114,15 @@ func TestLineModeStarted(t *testing.T) {
 func TestLineModeReplay(t *testing.T) {
 	var out bytes.Buffer
 	l := newLineMode(strings.NewReader(""), &out)
-	if err := l.started("alice", "7f0a", false); err != nil {
+	if err := l.Started("alice", "7f0a", false); err != nil {
 		t.Fatalf("started: %v", err)
 	}
 	out.Reset()
-	recs := []Record{
-		{At: time.Date(2026, 12, 3, 12, 0, 0, 123_456_789, time.FixedZone("UTC+2", 2*60*60)), Dir: DirIn, Peer: "worker@hostB", Text: "line one\nline two\x00"},
-		{At: time.Date(2026, 12, 3, 12, 0, 1, 0, time.UTC), Dir: DirOut, Peer: "worker@hostB", Text: "hello", Result: ResultSent},
+	recs := []chat.Record{
+		{At: time.Date(2026, 12, 3, 12, 0, 0, 123_456_789, time.FixedZone("UTC+2", 2*60*60)), Dir: chat.DirIn, Peer: "worker@hostB", Text: "line one\nline two\x00"},
+		{At: time.Date(2026, 12, 3, 12, 0, 1, 0, time.UTC), Dir: chat.DirOut, Peer: "worker@hostB", Text: "hello", Result: chat.ResultSent},
 	}
-	if err := l.replay(recs, true); err != nil {
+	if err := l.Replay(recs, true); err != nil {
 		t.Fatalf("replay: %v", err)
 	}
 	objects := decodeOutputLines(t, out.String())
@@ -124,15 +147,15 @@ func TestLineModeReplay(t *testing.T) {
 func TestLineModeState(t *testing.T) {
 	cases := []struct {
 		name string
-		s    runState
+		s    chat.RunState
 		want string
 	}{
-		{name: "registered", s: runState{Registered: true, Address: "alice@hostA"}, want: `{"type":"state","registered":true,"address":"alice@hostA"}`},
-		{name: "unregistered", s: runState{Registered: false, Reason: "connecting to the Broker"}, want: `{"type":"state","registered":false,"reason":"connecting to the Broker"}`},
+		{name: "registered", s: chat.RunState{Registered: true, Address: "alice@hostA"}, want: `{"type":"state","registered":true,"address":"alice@hostA"}`},
+		{name: "unregistered", s: chat.RunState{Registered: false, Reason: "connecting to the Broker"}, want: `{"type":"state","registered":false,"reason":"connecting to the Broker"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := lineOutput(t, func(l *lineMode) error { return l.state(tc.s) })
+			got := lineOutput(t, func(l *lineMode) error { return l.State(tc.s) })
 			if want := wantJSONObject(t, tc.want); !reflect.DeepEqual(got, want) {
 				t.Fatalf("state = %v, want %v", got, want)
 			}
@@ -140,30 +163,14 @@ func TestLineModeState(t *testing.T) {
 	}
 }
 
-// TestLineModeUnregisteredStateCarriesAReason checks the first state line of a
-// line-mode run whose registration never completes.
+// TestLineModeUnregisteredStateCarriesAReason checks that an unregistered state
+// line carries a reason.
 func TestLineModeUnregisteredStateCarriesAReason(t *testing.T) {
-	store := openTestStore(t)
-	running := mustCreate(t, store, "alice", nil)
-	t.Cleanup(func() { _ = running.Close() })
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
 	out := &safeBuffer{}
-	front := newLineMode(strings.NewReader(""), out)
-	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
-		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
-	})
-	s := newSession(running, connector, front, true, adapter.DefaultTopicsResult{})
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	if err := s.start(ctx); err != nil {
-		t.Fatalf("start: %v", err)
+	l := newLineMode(strings.NewReader(""), out)
+	if err := l.State(chat.RunState{Reason: "connecting to the Broker"}); err != nil {
+		t.Fatalf("state: %v", err)
 	}
-	t.Cleanup(s.stop)
-	nextAgentConn(t, server)
-
-	waitForSession(t, "the first state line", func() bool {
-		return strings.Contains(out.String(), `"type":"state"`)
-	})
 	first := ""
 	for _, line := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") {
 		var record map[string]any
@@ -183,7 +190,6 @@ func TestLineModeUnregisteredStateCarriesAReason(t *testing.T) {
 	if first != want {
 		t.Fatalf("first state line = %q, want %q", first, want)
 	}
-	t.Logf("first state line = %q", first)
 }
 
 // TestLineModeMessage checks the message record, its UTC RFC 3339 time and that
@@ -192,7 +198,7 @@ func TestLineModeMessage(t *testing.T) {
 	var out bytes.Buffer
 	l := newLineMode(strings.NewReader(""), &out)
 	at := time.Date(2026, 12, 3, 12, 0, 0, 500_000_000, time.FixedZone("UTC+2", 2*60*60))
-	wrote, err := l.message("worker@hostB", "line one\nline two\x00", at)
+	wrote, err := l.Message("worker@hostB", "line one\nline two\x00", at)
 	if err != nil {
 		t.Fatalf("message: %v", err)
 	}
@@ -214,32 +220,32 @@ func TestLineModeMessage(t *testing.T) {
 func TestLineModeResult(t *testing.T) {
 	cases := []struct {
 		name string
-		r    opResult
+		r    chat.Result
 		want string
 	}{
 		{
 			name: "send",
-			r:    opResult{ID: "1", Kind: opSend, OK: true, To: "worker@hostB"},
+			r:    chat.Result{ID: "1", Kind: chat.OpSend, OK: true, To: "worker@hostB"},
 			want: `{"type":"result","id":"1","op":"send","ok":true,"data":{"to":"worker@hostB"}}`,
 		},
 		{
 			name: "send without id",
-			r:    opResult{Kind: opSend, OK: true, To: "worker@hostB"},
+			r:    chat.Result{Kind: chat.OpSend, OK: true, To: "worker@hostB"},
 			want: `{"type":"result","op":"send","ok":true,"data":{"to":"worker@hostB"}}`,
 		},
 		{
 			name: "join",
-			r:    opResult{ID: "2", Kind: opJoin, OK: true, Topics: []string{"a", "b"}},
+			r:    chat.Result{ID: "2", Kind: chat.OpJoin, OK: true, Topics: []string{"a", "b"}},
 			want: `{"type":"result","id":"2","op":"join","ok":true,"data":{"topics":["a","b"]}}`,
 		},
 		{
 			name: "leave with no topics",
-			r:    opResult{ID: "3", Kind: opLeave, OK: true},
+			r:    chat.Result{ID: "3", Kind: chat.OpLeave, OK: true},
 			want: `{"type":"result","id":"3","op":"leave","ok":true,"data":{"topics":[]}}`,
 		},
 		{
 			name: "list agents",
-			r: opResult{ID: "4", Kind: opListAgents, OK: true, Self: "me@hostA", SelfUnique: "me [abcdef]@6e604beef00d", Agents: []agentInfo{
+			r: chat.Result{ID: "4", Kind: chat.OpListAgents, OK: true, Self: "me@hostA", SelfUnique: "me [abcdef]@6e604beef00d", Agents: []chat.AgentInfo{
 				{Address: "worker@hostB", UniqueAddress: "worker [123abc]@6e604beef00d", SharedTopics: []string{"t1"}, Status: "idle", Account: "u", PreviousName: "old"},
 				{Address: "other@hostB"},
 			}},
@@ -247,7 +253,7 @@ func TestLineModeResult(t *testing.T) {
 		},
 		{
 			name: "list topics",
-			r: opResult{ID: "5", Kind: opListTopics, OK: true, Joined: []string{"t1"}, Public: []publicTopic{
+			r: chat.Result{ID: "5", Kind: chat.OpListTopics, OK: true, Joined: []string{"t1"}, Public: []chat.PublicTopic{
 				{Name: "p1"},
 				{Name: "p2", Description: "second"},
 			}},
@@ -255,13 +261,13 @@ func TestLineModeResult(t *testing.T) {
 		},
 		{
 			name: "failure",
-			r:    opResult{ID: "6", Kind: opSend, Code: "not_registered", Message: "Not sent: the agent is not registered"},
+			r:    chat.Result{ID: "6", Kind: chat.OpSend, Code: "not_registered", Message: "Not sent: the agent is not registered"},
 			want: `{"type":"result","id":"6","op":"send","ok":false,"error":{"code":"not_registered","message":"Not sent: the agent is not registered"}}`,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := lineOutput(t, func(l *lineMode) error { return l.result(tc.r) })
+			got := lineOutput(t, func(l *lineMode) error { return l.Result(tc.r) })
 			if want := wantJSONObject(t, tc.want); !reflect.DeepEqual(got, want) {
 				t.Fatalf("result = %v, want %v", got, want)
 			}
@@ -274,7 +280,7 @@ func TestLineModeResult(t *testing.T) {
 func TestLineModeWarningRecord(t *testing.T) {
 	var out bytes.Buffer
 	l := newLineMode(strings.NewReader(""), &out)
-	if err := l.warning(`cannot append to the message record of chat session "alice": boom`); err != nil {
+	if err := l.Warning(`cannot append to the message record of chat session "alice": boom`); err != nil {
 		t.Fatalf("warning: %v", err)
 	}
 	want := `{"type":"warning","message":"cannot append to the message record of chat session \"alice\": boom"}` + "\n"
@@ -289,7 +295,7 @@ func TestLineModeWarningStaysOneLine(t *testing.T) {
 	var out bytes.Buffer
 	l := newLineMode(strings.NewReader(""), &out)
 	text := "line one\nline two\x00"
-	if err := l.warning(text); err != nil {
+	if err := l.Warning(text); err != nil {
 		t.Fatalf("warning: %v", err)
 	}
 	objects := decodeOutputLines(t, out.String())
@@ -306,7 +312,7 @@ func TestLineModeWarningStaysOneLine(t *testing.T) {
 // warning record with the exact text before the record lines, and that a whole
 // record writes none.
 func TestLineModeReplayTornWarning(t *testing.T) {
-	recs := []Record{{At: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Dir: DirIn, Peer: "a@b", Text: "hi"}}
+	recs := []chat.Record{{At: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Dir: chat.DirIn, Peer: "a@b", Text: "hi"}}
 	const wantRecord = `{"type":"record","at":"2026-12-03T12:00:00.000Z","dir":"in","peer":"a@b","text":"hi"}`
 	cases := []struct {
 		name        string
@@ -320,11 +326,11 @@ func TestLineModeReplayTornWarning(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
 			l := newLineMode(strings.NewReader(""), &out)
-			if err := l.started("alice", "7f0a", false); err != nil {
+			if err := l.Started("alice", "7f0a", false); err != nil {
 				t.Fatalf("started: %v", err)
 			}
 			out.Reset()
-			if err := l.replay(recs, tc.torn); err != nil {
+			if err := l.Replay(recs, tc.torn); err != nil {
 				t.Fatalf("replay: %v", err)
 			}
 			lines := strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n")
@@ -370,7 +376,7 @@ func TestLineModeNoTopic(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var out bytes.Buffer
 			l := newLineMode(strings.NewReader(""), &out)
-			if err := l.noTopic(tc.defaults); err != nil {
+			if err := l.NoTopic(tc.defaults); err != nil {
 				t.Fatalf("noTopic: %v", err)
 			}
 			if got := out.String(); got != tc.want+"\n" {
@@ -384,7 +390,7 @@ func TestLineModeNoTopic(t *testing.T) {
 func TestLineModeCloseDoesNothing(t *testing.T) {
 	var out bytes.Buffer
 	l := newLineMode(strings.NewReader(""), &out)
-	if err := l.close(); err != nil {
+	if err := l.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	if out.Len() != 0 {
@@ -397,15 +403,15 @@ type lineRejectRecord struct {
 }
 
 type fakeLineModeRunner struct {
-	ops     []operation
+	ops     []chat.Op
 	rejects []lineRejectRecord
 }
 
-func (f *fakeLineModeRunner) do(_ context.Context, op operation) {
+func (f *fakeLineModeRunner) Do(_ context.Context, op chat.Op) {
 	f.ops = append(f.ops, op)
 }
 
-func (f *fakeLineModeRunner) reject(id, op, code, message string) {
+func (f *fakeLineModeRunner) Reject(id, op, code, message string) {
 	f.rejects = append(f.rejects, lineRejectRecord{id: id, op: op, code: code, message: message})
 }
 
@@ -427,14 +433,14 @@ func TestLineModeServeParsesOperations(t *testing.T) {
 	if err := l.readLoop(context.Background(), f); err != nil {
 		t.Fatalf("readLoop: %v", err)
 	}
-	want := []operation{
-		{ID: "1", Kind: opSend, To: "worker@hostB", Text: "hello"},
-		{ID: "2", Kind: opJoin, Topic: "topic-a", Public: true, Description: "desc"},
-		{ID: "3", Kind: opJoin},
-		{ID: "4", Kind: opLeave, Topic: "topic-a"},
-		{ID: "5", Kind: opLeave},
-		{ID: "6", Kind: opListAgents, FilterTopic: "t", FilterBroker: "hostB", FilterName: "worker"},
-		{ID: "7", Kind: opListTopics},
+	want := []chat.Op{
+		{ID: "1", Kind: chat.OpSend, To: "worker@hostB", Text: "hello"},
+		{ID: "2", Kind: chat.OpJoin, Topic: "topic-a", Public: true, Description: "desc"},
+		{ID: "3", Kind: chat.OpJoin},
+		{ID: "4", Kind: chat.OpLeave, Topic: "topic-a"},
+		{ID: "5", Kind: chat.OpLeave},
+		{ID: "6", Kind: chat.OpListAgents, FilterTopic: "t", FilterBroker: "hostB", FilterName: "worker"},
+		{ID: "7", Kind: chat.OpListTopics},
 	}
 	if !reflect.DeepEqual(f.ops, want) {
 		t.Fatalf("operations = %#v, want %#v", f.ops, want)
@@ -505,7 +511,7 @@ func TestLineModeServeRejectsMalformedInput(t *testing.T) {
 	if !reflect.DeepEqual(f.rejects, wantRejects) {
 		t.Fatalf("rejections = %#v, want %#v", f.rejects, wantRejects)
 	}
-	if len(f.ops) != 1 || f.ops[0].ID != "ok" || f.ops[0].Kind != opSend {
+	if len(f.ops) != 1 || f.ops[0].ID != "ok" || f.ops[0].Kind != chat.OpSend {
 		t.Fatalf("operations after rejections = %#v, want the send with id ok", f.ops)
 	}
 }
@@ -534,39 +540,39 @@ func TestLineModeReturnsOutputFailures(t *testing.T) {
 	l := newLineMode(strings.NewReader(""), failingWriter{})
 	at := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	failures := map[string]func() error{
-		"started": func() error { return l.started("alice", "id", true) },
-		"replay":  func() error { return l.replay([]Record{{At: at, Dir: DirIn, Peer: "a@b", Text: "x"}}, false) },
-		"state":   func() error { return l.state(runState{Registered: true, Address: "a@b"}) },
-		"result":  func() error { return l.result(opResult{Kind: opSend, OK: true, To: "a@b"}) },
-		"noTopic": func() error { return l.noTopic(nil) },
-		"warning": func() error { return l.warning("boom") },
+		"started": func() error { return l.Started("alice", "id", true) },
+		"replay":  func() error { return l.Replay([]chat.Record{{At: at, Dir: chat.DirIn, Peer: "a@b", Text: "x"}}, false) },
+		"state":   func() error { return l.State(chat.RunState{Registered: true, Address: "a@b"}) },
+		"result":  func() error { return l.Result(chat.Result{Kind: chat.OpSend, OK: true, To: "a@b"}) },
+		"noTopic": func() error { return l.NoTopic(nil) },
+		"warning": func() error { return l.Warning("boom") },
 	}
 	for name, call := range failures {
 		if err := call(); err == nil {
 			t.Fatalf("%s returned no error for a failing writer", name)
 		}
 	}
-	if wrote, err := l.message("a@b", "x", at); wrote || err == nil {
+	if wrote, err := l.Message("a@b", "x", at); wrote || err == nil {
 		t.Fatalf("message wrote=%v err=%v, want wrote=false and an error", wrote, err)
 	}
-	if wrote, err := newLineMode(strings.NewReader(""), partialWriter{}).message("a@b", "x", at); !wrote || err == nil {
+	if wrote, err := newLineMode(strings.NewReader(""), partialWriter{}).Message("a@b", "x", at); !wrote || err == nil {
 		t.Fatalf("message with a partial write wrote=%v err=%v, want wrote=true and an error", wrote, err)
 	}
 }
 
-// TestLineModeSessionAndReplayPrecedeState checks the output order the runner
+// TestLineModeSessionAndReplayPrecedeState checks the output order the engine
 // relies on: the session line first, the replayed records next, the state last.
 func TestLineModeSessionAndReplayPrecedeState(t *testing.T) {
 	var out bytes.Buffer
 	l := newLineMode(strings.NewReader(""), &out)
-	if err := l.started("alice", "id", false); err != nil {
+	if err := l.Started("alice", "id", false); err != nil {
 		t.Fatalf("started: %v", err)
 	}
-	recs := []Record{{At: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Dir: DirIn, Peer: "a@b", Text: "hi"}}
-	if err := l.replay(recs, false); err != nil {
+	recs := []chat.Record{{At: time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC), Dir: chat.DirIn, Peer: "a@b", Text: "hi"}}
+	if err := l.Replay(recs, false); err != nil {
 		t.Fatalf("replay: %v", err)
 	}
-	if err := l.state(runState{Registered: true, Address: "alice@hostA"}); err != nil {
+	if err := l.State(chat.RunState{Registered: true, Address: "alice@hostA"}); err != nil {
 		t.Fatalf("state: %v", err)
 	}
 	objects := decodeOutputLines(t, out.String())

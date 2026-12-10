@@ -1,4 +1,4 @@
-package chat
+package cli
 
 import (
 	"context"
@@ -8,12 +8,14 @@ import (
 	"log/slog"
 	"os"
 	"sync"
-	"unicode"
-	"unicode/utf8"
 
 	"golang.org/x/term"
 
 	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/internal/chat"
+	"github.com/wangzw/peers/internal/chat/linemode"
+	"github.com/wangzw/peers/internal/chat/terminal"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 )
@@ -63,7 +65,7 @@ func New(ctx context.Context, name string, o Options) error {
 	if err != nil {
 		return err
 	}
-	store, err := Open(o.Dir)
+	store, err := chat.Open(o.Dir)
 	if err != nil {
 		return err
 	}
@@ -84,7 +86,7 @@ func topicNames(sessionName string, values []string) ([]string, error) {
 	seen := make(map[string]bool, len(values))
 	names := make([]string, 0, len(values))
 	for _, value := range values {
-		if !validTopicName(value) {
+		if !envelope.ValidTopicName(value) {
 			return nil, fmt.Errorf("cannot create chat session %q: topic name %q must be 1 to 256 bytes of UTF-8 without control characters; nothing was created", sessionName, value)
 		}
 		if seen[value] {
@@ -96,30 +98,10 @@ func topicNames(sessionName string, values []string) ([]string, error) {
 	return names, nil
 }
 
-// maxTopicNameLen is the largest accepted topic name in bytes. It duplicates
-// topic.ValidateName, which this package cannot import; the two rules must be
-// kept in sync by hand.
-const maxTopicNameLen = 256
-
-func validTopicName(name string) bool {
-	if len(name) == 0 || len(name) > maxTopicNameLen {
-		return false
-	}
-	if !utf8.ValidString(name) {
-		return false
-	}
-	for _, r := range name {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
-}
-
 // Resume runs the chat session named or identified by nameOrID until the
 // program ends, showing its stored records first.
 func Resume(ctx context.Context, nameOrID string, o Options) error {
-	store, err := Open(o.Dir)
+	store, err := chat.Open(o.Dir)
 	if err != nil {
 		return err
 	}
@@ -132,34 +114,54 @@ func Resume(ctx context.Context, nameOrID string, o Options) error {
 
 // run starts the session with the front end the options select, serves input
 // until the run ends, then ends the session and restores the terminal.
-func run(ctx context.Context, running *Running, o Options, first bool, defaults adapter.DefaultTopicsResult) error {
+func run(ctx context.Context, running *chat.Running, o Options, first bool, defaults adapter.DefaultTopicsResult) error {
 	connector := o.Connector
 	if connector == nil {
 		connector = defaultConnector()
 	}
 	tracked := &trackedWriter{w: o.Stdout}
 	line := o.JSON || !isTerminal(o.Stdin)
-	var front frontend
+	var front sessionInterface
 	if line {
-		front = newLineMode(o.Stdin, tracked)
+		front = linemode.New(o.Stdin, tracked)
 	} else {
-		front = newInteractive(o.Stdin, tracked)
+		front = terminal.New(o.Stdin, tracked)
 	}
-	s := newSession(running, connector, front, first, defaults)
+	s := chat.NewEngine(running, peers.NewClient(peers.ClientOptions{
+		Connector: connector,
+		Logger:    discardLogger(),
+	}), front, first, defaults)
 
-	runErr := s.start(ctx)
+	runErr := s.Start(ctx)
 	if runErr == nil {
-		runErr = s.serve()
+		serveCtx, cancelServe := context.WithCancel(ctx)
+		go func() {
+			select {
+			case <-s.Done():
+				cancelServe()
+			case <-serveCtx.Done():
+			}
+		}()
+		runErr = front.Serve(serveCtx, s)
+		cancelServe()
 	}
 	if runErr == nil {
-		runErr = s.err()
+		runErr = s.Err()
 	}
-	s.stop()
-	closeErr := front.close()
+	s.Stop()
+	closeErr := front.Close()
 	if runErr != nil {
 		return outputFailure(runErr, line, tracked)
 	}
 	return closeErr
+}
+
+// sessionInterface is one way of operating a session: the events it receives and
+// the serve and close it offers the entry point.
+type sessionInterface interface {
+	chat.Events
+	Serve(ctx context.Context, e *chat.Engine) error
+	Close() error
 }
 
 // outputFailure classifies an error of the run. A failed write to standard

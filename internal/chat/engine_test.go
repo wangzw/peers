@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/internal/testkit/scriptedbroker"
 	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
@@ -35,9 +37,9 @@ type shownMessage struct {
 	at         time.Time
 }
 
-// fakeFrontend records what the runner shows and reports the output failures a
+// fakeEvents records what the engine shows and reports the output failures a
 // test configures.
-type fakeFrontend struct {
+type fakeEvents struct {
 	mu     sync.Mutex
 	events []string
 
@@ -45,14 +47,14 @@ type fakeFrontend struct {
 	startedID      string
 	startedCreated bool
 	replays        []replayCall
-	states         []runState
+	states         []RunState
 	messages       []shownMessage
-	results        []opResult
+	results        []Result
 	warnings       []string
 	noTopics       [][]string
 
 	messageFn  func(from, text string, at time.Time) (bool, error)
-	resultFn   func(r opResult)
+	resultFn   func(r Result)
 	resultErr  error
 	stateErr   error
 	noTopicErr error
@@ -62,7 +64,7 @@ type fakeFrontend struct {
 	peak   atomic.Int32
 }
 
-func (f *fakeFrontend) enter() {
+func (f *fakeEvents) enter() {
 	n := f.active.Add(1)
 	for {
 		peak := f.peak.Load()
@@ -72,16 +74,16 @@ func (f *fakeFrontend) enter() {
 	}
 }
 
-func (f *fakeFrontend) leave() { f.active.Add(-1) }
+func (f *fakeEvents) leave() { f.active.Add(-1) }
 
 // recordLocked appends an event; the caller holds f.mu. A recorder records its
 // event in the same critical section that updates its own state, so a snapshot
 // taken under f.mu sees both or neither.
-func (f *fakeFrontend) recordLocked(name string) {
+func (f *fakeEvents) recordLocked(name string) {
 	f.events = append(f.events, name)
 }
 
-func (f *fakeFrontend) started(name, id string, created bool) error {
+func (f *fakeEvents) Started(name, id string, created bool) error {
 	f.enter()
 	defer f.leave()
 	f.mu.Lock()
@@ -91,7 +93,7 @@ func (f *fakeFrontend) started(name, id string, created bool) error {
 	return nil
 }
 
-func (f *fakeFrontend) replay(recs []Record, torn bool) error {
+func (f *fakeEvents) Replay(recs []Record, torn bool) error {
 	f.enter()
 	defer f.leave()
 	f.mu.Lock()
@@ -101,7 +103,7 @@ func (f *fakeFrontend) replay(recs []Record, torn bool) error {
 	return nil
 }
 
-func (f *fakeFrontend) state(s runState) error {
+func (f *fakeEvents) State(s RunState) error {
 	f.enter()
 	defer f.leave()
 	f.mu.Lock()
@@ -112,7 +114,7 @@ func (f *fakeFrontend) state(s runState) error {
 	return err
 }
 
-func (f *fakeFrontend) message(from, text string, at time.Time) (bool, error) {
+func (f *fakeEvents) Message(from, text string, at time.Time) (bool, error) {
 	f.enter()
 	defer f.leave()
 	f.mu.Lock()
@@ -128,7 +130,7 @@ func (f *fakeFrontend) message(from, text string, at time.Time) (bool, error) {
 	return true, nil
 }
 
-func (f *fakeFrontend) result(r opResult) error {
+func (f *fakeEvents) Result(r Result) error {
 	f.enter()
 	defer f.leave()
 	f.mu.Lock()
@@ -143,7 +145,7 @@ func (f *fakeFrontend) result(r opResult) error {
 	return err
 }
 
-func (f *fakeFrontend) warning(text string) error {
+func (f *fakeEvents) Warning(text string) error {
 	f.enter()
 	defer f.leave()
 	f.mu.Lock()
@@ -154,7 +156,7 @@ func (f *fakeFrontend) warning(text string) error {
 	return err
 }
 
-func (f *fakeFrontend) noTopic(defaults []string) error {
+func (f *fakeEvents) NoTopic(defaults []string) error {
 	f.enter()
 	defer f.leave()
 	f.mu.Lock()
@@ -165,60 +167,53 @@ func (f *fakeFrontend) noTopic(defaults []string) error {
 	return err
 }
 
-func (f *fakeFrontend) serve(ctx context.Context, s *session) error {
-	<-ctx.Done()
-	return s.err()
-}
-
-func (f *fakeFrontend) close() error { return nil }
-
-func (f *fakeFrontend) snapshotStates() []runState {
+func (f *fakeEvents) snapshotStates() []RunState {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]runState(nil), f.states...)
+	return append([]RunState(nil), f.states...)
 }
 
-func (f *fakeFrontend) lastState() runState {
+func (f *fakeEvents) lastState() RunState {
 	states := f.snapshotStates()
 	if len(states) == 0 {
-		return runState{}
+		return RunState{}
 	}
 	return states[len(states)-1]
 }
 
-func (f *fakeFrontend) snapshotResults() []opResult {
+func (f *fakeEvents) snapshotResults() []Result {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return append([]opResult(nil), f.results...)
+	return append([]Result(nil), f.results...)
 }
 
-func (f *fakeFrontend) lastResult() opResult {
+func (f *fakeEvents) lastResult() Result {
 	results := f.snapshotResults()
 	if len(results) == 0 {
-		return opResult{}
+		return Result{}
 	}
 	return results[len(results)-1]
 }
 
-func (f *fakeFrontend) snapshotEvents() []string {
+func (f *fakeEvents) snapshotEvents() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.events...)
 }
 
-func (f *fakeFrontend) snapshotMessages() []shownMessage {
+func (f *fakeEvents) snapshotMessages() []shownMessage {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]shownMessage(nil), f.messages...)
 }
 
-func (f *fakeFrontend) snapshotWarnings() []string {
+func (f *fakeEvents) snapshotWarnings() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]string(nil), f.warnings...)
 }
 
-func (f *fakeFrontend) snapshotNoTopics() [][]string {
+func (f *fakeEvents) snapshotNoTopics() [][]string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make([][]string, len(f.noTopics))
@@ -228,147 +223,16 @@ func (f *fakeFrontend) snapshotNoTopics() [][]string {
 	return out
 }
 
-// scriptedBroker answers the Broker RPCs a session performs and records the
-// topic calls and sends.
-type scriptedBroker struct {
-	mu     sync.Mutex
-	joins  []string
-	leaves []string
-	sends  []*localpb.SendRequest
-	joined []string
-
-	sendFn   func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error)
-	agentsFn func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error)
-	topicsFn func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error)
-	joinFn   func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error)
-}
-
-func (b *scriptedBroker) handlers() peerstest.Handlers {
-	return peerstest.Handlers{
-		Send:       b.send,
-		JoinTopic:  b.joinTopic,
-		LeaveTopic: b.leaveTopic,
-		ListAgents: b.listAgents,
-		ListTopics: b.listTopics,
-	}
-}
-
-func (b *scriptedBroker) send(ctx context.Context, req *localpb.SendRequest) (*localpb.SendResponse, error) {
-	b.mu.Lock()
-	b.sends = append(b.sends, req)
-	fn := b.sendFn
-	b.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, req)
-	}
-	return &localpb.SendResponse{}, nil
-}
-
-func (b *scriptedBroker) joinTopic(ctx context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
-	b.mu.Lock()
-	b.joins = append(b.joins, req.GetName())
-	fn := b.joinFn
-	if fn == nil && !containsString(b.joined, req.GetName()) {
-		b.joined = append(b.joined, req.GetName())
-	}
-	b.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, req)
-	}
-	b.mu.Lock()
-	topics := append([]string(nil), b.joined...)
-	b.mu.Unlock()
-	return &localpb.JoinTopicResponse{Topics: topics}, nil
-}
-
-func (b *scriptedBroker) leaveTopic(_ context.Context, req *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
-	b.mu.Lock()
-	b.leaves = append(b.leaves, req.GetName())
-	b.joined = removeString(b.joined, req.GetName())
-	topics := append([]string(nil), b.joined...)
-	b.mu.Unlock()
-	return &localpb.LeaveTopicResponse{Topics: topics}, nil
-}
-
-func (b *scriptedBroker) listAgents(ctx context.Context, req *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
-	b.mu.Lock()
-	fn := b.agentsFn
-	b.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, req)
-	}
-	return &localpb.ListAgentsResponse{}, nil
-}
-
-func (b *scriptedBroker) listTopics(ctx context.Context, req *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
-	b.mu.Lock()
-	fn := b.topicsFn
-	b.mu.Unlock()
-	if fn != nil {
-		return fn(ctx, req)
-	}
-	return &localpb.ListTopicsResponse{}, nil
-}
-
-func (b *scriptedBroker) joinNames() []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return append([]string(nil), b.joins...)
-}
-
-func (b *scriptedBroker) leaveNames() []string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return append([]string(nil), b.leaves...)
-}
-
-func (b *scriptedBroker) sendRequests() []*localpb.SendRequest {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return append([]*localpb.SendRequest(nil), b.sends...)
-}
-
-func (b *scriptedBroker) joinCount(name string) int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	n := 0
-	for _, got := range b.joins {
-		if got == name {
-			n++
-		}
-	}
-	return n
-}
-
-func containsString(values []string, want string) bool {
-	for _, v := range values {
-		if v == want {
-			return true
-		}
-	}
-	return false
-}
-
-func removeString(values []string, drop string) []string {
-	out := values[:0]
-	for _, v := range values {
-		if v != drop {
-			out = append(out, v)
-		}
-	}
-	return out
-}
-
 type testSession struct {
 	store   *Store
 	running *Running
 	server  *peerstest.Server
-	broker  *scriptedBroker
-	front   *fakeFrontend
-	s       *session
+	broker  *scriptedbroker.Broker
+	front   *fakeEvents
+	s       *Engine
 }
 
-func setupTestSession(t *testing.T, first bool, defaults []string, dt adapter.DefaultTopicsResult, broker *scriptedBroker) *testSession {
+func setupTestSession(t *testing.T, first bool, defaults []string, dt adapter.DefaultTopicsResult, broker *scriptedbroker.Broker) *testSession {
 	t.Helper()
 	store := openTestStore(t)
 	var running *Running
@@ -383,19 +247,19 @@ func setupTestSession(t *testing.T, first bool, defaults []string, dt adapter.De
 		}
 		running = resumed
 	}
-	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
-	front := &fakeFrontend{}
+	server := peerstest.Start(t, peerstest.SocketPath(t), broker.Handlers())
+	front := &fakeEvents{}
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
 	})
-	s := newSession(running, connector, front, first, dt)
+	s := NewEngine(running, peers.NewClient(peers.ClientOptions{Connector: connector}), front, first, dt)
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := s.start(ctx); err != nil {
+	if err := s.Start(ctx); err != nil {
 		cancel()
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(cancel)
-	t.Cleanup(s.stop)
+	t.Cleanup(s.Stop)
 	return &testSession{store: store, running: running, server: server, broker: broker, front: front, s: s}
 }
 
@@ -454,7 +318,7 @@ func withSessionTimeout(t *testing.T, target *time.Duration, d time.Duration) {
 // TestStartRegistrationStatement checks that the registration states the
 // session's name and identifier with no inbox socket and no status.
 func TestStartRegistrationStatement(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	conn := nextAgentConn(t, ts.server)
 	reg := conn.First.GetRegistration()
 	if reg == nil {
@@ -488,18 +352,18 @@ func TestResumeStatesSameIdentifier(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
-	front := &fakeFrontend{}
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
+	front := &fakeEvents{}
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
 	})
-	s := newSession(resumed, connector, front, false, adapter.DefaultTopicsResult{})
+	s := NewEngine(resumed, peers.NewClient(peers.ClientOptions{Connector: connector}), front, false, adapter.DefaultTopicsResult{})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	if err := s.start(ctx); err != nil {
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	t.Cleanup(s.stop)
+	t.Cleanup(s.Stop)
 
 	conn := nextAgentConn(t, server)
 	if got := conn.First.GetRegistration().GetStableId(); got != id {
@@ -538,18 +402,18 @@ func TestStartShowsStartedThenReplayThenState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
-	front := &fakeFrontend{}
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
+	front := &fakeEvents{}
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
 	})
-	s := newSession(resumed, connector, front, false, adapter.DefaultTopicsResult{})
+	s := NewEngine(resumed, peers.NewClient(peers.ClientOptions{Connector: connector}), front, false, adapter.DefaultTopicsResult{})
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	if err := s.start(ctx); err != nil {
+	if err := s.Start(ctx); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	t.Cleanup(s.stop)
+	t.Cleanup(s.Stop)
 	nextAgentConn(t, server)
 	waitForSession(t, "the first state", func() bool { return len(front.snapshotEvents()) >= 3 })
 
@@ -583,24 +447,24 @@ func TestRunStateFor(t *testing.T) {
 	tests := []struct {
 		name string
 		in   peers.State
-		want runState
+		want RunState
 	}{
 		{"connecting without a reason", peers.State{Phase: peers.Connecting},
-			runState{Reason: "connecting to the Broker"}},
+			RunState{Reason: "connecting to the Broker"}},
 		{"connecting unavailable", peers.State{Phase: peers.Connecting, Err: unavail},
-			runState{Reason: unavail.Error()}},
+			RunState{Reason: unavail.Error()}},
 		{"connecting refused", peers.State{Phase: peers.Connecting, Err: &peers.Error{Message: "older Broker"}},
-			runState{Reason: "older Broker"}},
+			RunState{Reason: "older Broker"}},
 		{"waiting with detail", peers.State{Phase: peers.Waiting, Err: &peers.Error{Code: peers.CodeNotRegistered, Message: "diagnostics only"}},
-			runState{Reason: "diagnostics only"}},
+			RunState{Reason: "diagnostics only"}},
 		{"waiting without detail", peers.State{Phase: peers.Waiting, Err: &peers.Error{Code: peers.CodeNotRegistered}},
-			runState{Reason: "the Broker runs with diagnostics only"}},
+			RunState{Reason: "the Broker runs with diagnostics only"}},
 		{"waiting without a problem", peers.State{Phase: peers.Waiting},
-			runState{Reason: "the Broker runs with diagnostics only"}},
+			RunState{Reason: "the Broker runs with diagnostics only"}},
 		{"refused", peers.State{Phase: peers.Refused, Err: &peers.Error{Message: "bad name"}},
-			runState{Reason: "bad name", Refused: true}},
+			RunState{Reason: "bad name", Refused: true}},
 		{"registered", peers.State{Phase: peers.Registered, Address: "alice@hostA"},
-			runState{Registered: true, Address: "alice@hostA"}},
+			RunState{Registered: true, Address: "alice@hostA"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -616,8 +480,8 @@ func TestStateDoesNotRepeat(t *testing.T) {
 	store := openTestStore(t)
 	running := mustCreate(t, store, "alice", nil)
 	t.Cleanup(func() { _ = running.Close() })
-	front := &fakeFrontend{}
-	s := newSession(running, nil, front, true, adapter.DefaultTopicsResult{})
+	front := &fakeEvents{}
+	s := NewEngine(running, nil, front, true, adapter.DefaultTopicsResult{})
 
 	s.onState(peers.State{Phase: peers.Connecting})
 	s.onState(peers.State{Phase: peers.Connecting})
@@ -625,19 +489,40 @@ func TestStateDoesNotRepeat(t *testing.T) {
 	s.onState(peers.State{Phase: peers.Registered, Address: "alice@hostA"})
 
 	states := front.snapshotStates()
-	want := []runState{{Reason: "connecting to the Broker"}, {Registered: true, Address: "alice@hostA"}}
+	want := []RunState{{Reason: "connecting to the Broker"}, {Registered: true, Address: "alice@hostA"}}
 	if !reflect.DeepEqual(states, want) {
 		t.Fatalf("states = %+v, want %+v", states, want)
 	}
 }
 
+// deliverAccepted drives one delivery through the engine and appends its record
+// through the store, as the runtime does after an accepted message.
+func deliverAccepted(t *testing.T, ts *testSession, m peers.Message) peers.Outcome {
+	t.Helper()
+	outcome := ts.s.Deliver(context.Background(), m)
+	if outcome == peers.Accepted {
+		_ = ts.s.store.AppendRecord(context.Background(), peers.Record{
+			Dir: peers.Incoming, At: time.Now().UTC(), ID: m.ID, Peer: m.From, Text: m.Text,
+		})
+	}
+	return outcome
+}
+
+// saveAndReportMembership saves topics through the store and reports them to the
+// engine, as the runtime does after a membership change.
+func saveAndReportMembership(t *testing.T, s *Engine, topics []peers.Topic) {
+	t.Helper()
+	_ = s.store.SaveTopics(context.Background(), topics)
+	s.onMembership(topics)
+}
+
 // TestDeliverShowsRecordsAndAccepts checks that a delivery is shown, recorded
 // and reported accepted.
 func TestDeliverShowsRecordsAndAccepts(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	registerSession(t, ts)
 
-	outcome := ts.s.Deliver(context.Background(), peers.Message{From: "w@hostB", Text: "hi"})
+	outcome := deliverAccepted(t, ts, peers.Message{From: "w@hostB", Text: "hi"})
 	if outcome != peers.Accepted {
 		t.Fatalf("outcome = %v, want Accepted", outcome)
 	}
@@ -671,7 +556,7 @@ func TestDeliverWriteFailure(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+			ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 			registerSession(t, ts)
 			ts.front.mu.Lock()
 			ts.front.messageFn = func(string, string, time.Time) (bool, error) {
@@ -683,7 +568,7 @@ func TestDeliverWriteFailure(t *testing.T) {
 				t.Fatalf("outcome = %v, want %v", got, tc.want)
 			}
 			select {
-			case <-ts.s.done():
+			case <-ts.s.Done():
 			default:
 				t.Fatal("the failed write did not end the run")
 			}
@@ -694,14 +579,14 @@ func TestDeliverWriteFailure(t *testing.T) {
 // TestDeliverAppendFailureStillAccepts checks that a failed record append shows
 // a warning and still reports accepted.
 func TestDeliverAppendFailureStillAccepts(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	registerSession(t, ts)
 	sessionDir := filepath.Join(ts.store.dir, ts.running.Session().ID)
 	if err := os.Mkdir(filepath.Join(sessionDir, "messages.jsonl"), 0o700); err != nil {
 		t.Fatalf("blocking the message record: %v", err)
 	}
 
-	if got := ts.s.Deliver(context.Background(), peers.Message{From: "w@h", Text: "hi"}); got != peers.Accepted {
+	if got := deliverAccepted(t, ts, peers.Message{From: "w@h", Text: "hi"}); got != peers.Accepted {
 		t.Fatalf("outcome = %v, want Accepted", got)
 	}
 	warnings := ts.front.snapshotWarnings()
@@ -714,7 +599,7 @@ func TestDeliverAppendFailureStillAccepts(t *testing.T) {
 // append and warning write both fail is still accepted and ends the run with
 // the warning's error.
 func TestDeliverAppendWarningFailureEndsRun(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	registerSession(t, ts)
 	sessionDir := filepath.Join(ts.store.dir, ts.running.Session().ID)
 	if err := os.Mkdir(filepath.Join(sessionDir, "messages.jsonl"), 0o700); err != nil {
@@ -725,22 +610,22 @@ func TestDeliverAppendWarningFailureEndsRun(t *testing.T) {
 	ts.front.warnErr = warningFailure
 	ts.front.mu.Unlock()
 
-	if got := ts.s.Deliver(context.Background(), peers.Message{From: "w@h", Text: "hi"}); got != peers.Accepted {
+	if got := deliverAccepted(t, ts, peers.Message{From: "w@h", Text: "hi"}); got != peers.Accepted {
 		t.Fatalf("outcome = %v, want Accepted", got)
 	}
 	select {
-	case <-ts.s.done():
+	case <-ts.s.Done():
 	default:
 		t.Fatal("the failed warning write did not end the run")
 	}
-	if err := ts.s.err(); !errors.Is(err, warningFailure) {
+	if err := ts.s.Err(); !errors.Is(err, warningFailure) {
 		t.Fatalf("run error = %v, want %v", err, warningFailure)
 	}
 }
 
 // TestSendAppendWarningFailureEndsRun checks the same for a send's record.
 func TestSendAppendWarningFailureEndsRun(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	registerSession(t, ts)
 	sessionDir := filepath.Join(ts.store.dir, ts.running.Session().ID)
 	if err := os.Mkdir(filepath.Join(sessionDir, "messages.jsonl"), 0o700); err != nil {
@@ -751,13 +636,13 @@ func TestSendAppendWarningFailureEndsRun(t *testing.T) {
 	ts.front.warnErr = warningFailure
 	ts.front.mu.Unlock()
 
-	ts.s.do(context.Background(), operation{Kind: opSend, To: "w@hostB", Text: "hi"})
+	ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hi"})
 	select {
-	case <-ts.s.done():
+	case <-ts.s.Done():
 	default:
 		t.Fatal("the failed warning write did not end the run")
 	}
-	if err := ts.s.err(); !errors.Is(err, warningFailure) {
+	if err := ts.s.Err(); !errors.Is(err, warningFailure) {
 		t.Fatalf("run error = %v, want %v", err, warningFailure)
 	}
 }
@@ -767,16 +652,16 @@ func TestSendAppendWarningFailureEndsRun(t *testing.T) {
 func expectWarningFailureEndedRun(t *testing.T, ts *testSession, want error) {
 	t.Helper()
 	select {
-	case <-ts.s.done():
+	case <-ts.s.Done():
 	default:
 		t.Fatal("the failed warning write did not end the run")
 	}
-	if err := ts.s.err(); !errors.Is(err, want) {
+	if err := ts.s.Err(); !errors.Is(err, want) {
 		t.Fatalf("run error = %v, want %v", err, want)
 	}
 	stopped := make(chan struct{})
 	go func() {
-		ts.s.stop()
+		ts.s.Stop()
 		close(stopped)
 	}()
 	select {
@@ -789,7 +674,7 @@ func expectWarningFailureEndedRun(t *testing.T, ts *testSession, want error) {
 // TestWarnFailureEndsRunWhenMembershipCannotBeStored checks the warning a failed
 // session-file rewrite writes.
 func TestWarnFailureEndsRunWhenMembershipCannotBeStored(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	registerSession(t, ts)
 	sessionDir := filepath.Join(ts.store.dir, ts.running.Session().ID)
 	path := filepath.Join(sessionDir, "session.json")
@@ -804,7 +689,7 @@ func TestWarnFailureEndsRunWhenMembershipCannotBeStored(t *testing.T) {
 	ts.front.warnErr = warningFailure
 	ts.front.mu.Unlock()
 
-	ts.s.onMembership([]peers.Topic{{Name: "t1"}})
+	saveAndReportMembership(t, ts.s, []peers.Topic{{Name: "t1"}})
 
 	expectWarningFailureEndedRun(t, ts, warningFailure)
 }
@@ -812,8 +697,8 @@ func TestWarnFailureEndsRunWhenMembershipCannotBeStored(t *testing.T) {
 // TestWarnFailureEndsRunWhenDefaultTopicJoinFails checks the warning a refused
 // default-topic join writes on the first registration of a first run.
 func TestWarnFailureEndsRunWhenDefaultTopicJoinFails(t *testing.T) {
-	broker := &scriptedBroker{}
-	broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+	broker := &scriptedbroker.Broker{}
+	broker.JoinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 		return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
 		})
@@ -828,47 +713,13 @@ func TestWarnFailureEndsRunWhenDefaultTopicJoinFails(t *testing.T) {
 	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
 	waitForSession(t, "the run to end", func() bool {
 		select {
-		case <-ts.s.done():
+		case <-ts.s.Done():
 			return true
 		default:
 			return false
 		}
 	})
 	expectWarningFailureEndedRun(t, ts, warningFailure)
-}
-
-// TestLineModeDefaultTopicJoinFailureWarns checks that a default-topic join the
-// Broker refuses on the first registration writes a warning record with the
-// failed join's text.
-func TestLineModeDefaultTopicJoinFailureWarns(t *testing.T) {
-	store := openTestStore(t)
-	running := mustCreate(t, store, "alice", []string{"d1"})
-	broker := &scriptedBroker{}
-	broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
-		return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
-			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
-		})
-	}
-	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
-	out := &safeBuffer{}
-	front := newLineMode(strings.NewReader(""), out)
-	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
-		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
-	})
-	s := newSession(running, connector, front, true,
-		adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true})
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	if err := s.start(ctx); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(s.stop)
-	conn := nextAgentConn(t, server)
-	if err := conn.Complete("agent-1", "alice@hostA", true); err != nil {
-		t.Fatalf("Complete: %v", err)
-	}
-	want := `{"type":"warning","message":"Join failed: unknown topic (code: invalid_argument)"}`
-	waitForSession(t, "the warning record", func() bool { return strings.Contains(out.String(), want) })
 }
 
 // resumeWithTopics creates a session storing topics, closes it and resumes it.
@@ -889,10 +740,10 @@ func resumeWithTopics(t *testing.T, topics []Topic) (*Store, *Running) {
 
 // droppedTopicBroker answers a join by refusing the named topic definitely and
 // accepting every other topic.
-func droppedTopicBroker(t *testing.T, drop, message string) *scriptedBroker {
+func droppedTopicBroker(t *testing.T, drop, message string) *scriptedbroker.Broker {
 	t.Helper()
-	broker := &scriptedBroker{}
-	broker.joinFn = func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+	broker := &scriptedbroker.Broker{}
+	broker.JoinFn = func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 		if req.GetName() == drop {
 			return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
 				Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: message,
@@ -928,8 +779,8 @@ func TestDroppedTopicWarningShowsBrokerText(t *testing.T) {
 // refusal's text.
 func TestDroppedTopicWarningUsesSecondRefusal(t *testing.T) {
 	store, resumed := resumeWithTopics(t, []Topic{{Name: "t1", Public: true, Description: "d"}})
-	broker := &scriptedBroker{}
-	broker.joinFn = func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+	broker := &scriptedbroker.Broker{}
+	broker.JoinFn = func(_ context.Context, req *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 		message := "unknown topic"
 		if req.GetIsPublic() {
 			message = "the topic is no longer public"
@@ -944,7 +795,7 @@ func TestDroppedTopicWarningUsesSecondRefusal(t *testing.T) {
 
 	want := `chat session "alice" left topic "t1" because the Broker refused to rejoin it: unknown topic (code: invalid_argument)`
 	waitForSession(t, "the retry and the removal", func() bool {
-		return broker.joinCount("t1") == 2 && len(resumed.Session().Topics) == 0
+		return broker.JoinCount("t1") == 2 && len(resumed.Session().Topics) == 0
 	})
 	if got := ts.front.snapshotWarnings(); len(got) != 1 || got[0] != want {
 		t.Fatalf("warnings = %q, want exactly %q", got, want)
@@ -954,7 +805,7 @@ func TestDroppedTopicWarningUsesSecondRefusal(t *testing.T) {
 // TestOnDroppedAfterRunEndedWritesNothing checks that the dropped-topic hook
 // writes no warning once the run has ended.
 func TestOnDroppedAfterRunEndedWritesNothing(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	registerSession(t, ts)
 	ts.s.fail(errors.New("the run ended"))
 	ts.s.onDropped("t1", peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
@@ -968,7 +819,7 @@ func TestOnDroppedAfterRunEndedWritesNothing(t *testing.T) {
 // TestOnDroppedWarningFailureEndsRun checks that a dropped-topic warning whose
 // write fails ends the run with the warning's error.
 func TestOnDroppedWarningFailureEndsRun(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	registerSession(t, ts)
 	warningFailure := errors.New("standard output failed")
 	ts.front.mu.Lock()
@@ -1000,8 +851,8 @@ func TestDroppedTopicNoWarningWhenTopicKept(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			store, resumed := resumeWithTopics(t, []Topic{{Name: "t1"}})
-			broker := &scriptedBroker{}
-			broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+			broker := &scriptedbroker.Broker{}
+			broker.JoinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 				return nil, tc.err
 			}
 			ts := startSessionOnRunning(t, resumed, false, adapter.DefaultTopicsResult{}, broker)
@@ -1009,7 +860,7 @@ func TestDroppedTopicNoWarningWhenTopicKept(t *testing.T) {
 			completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 
 			waitForSession(t, "the restoration to reach the Broker", func() bool {
-				return broker.joinCount("t1") >= tc.minJoins
+				return broker.JoinCount("t1") >= tc.minJoins
 			})
 			if got := ts.front.snapshotWarnings(); len(got) != 0 {
 				t.Fatalf("warnings = %q, want none", got)
@@ -1021,36 +872,10 @@ func TestDroppedTopicNoWarningWhenTopicKept(t *testing.T) {
 	}
 }
 
-// TestLineModeDroppedTopicWarning checks that a dropped topic becomes one
-// warning record with the Broker's text.
-func TestLineModeDroppedTopicWarning(t *testing.T) {
-	_, resumed := resumeWithTopics(t, []Topic{{Name: "t1"}})
-	broker := droppedTopicBroker(t, "t1", "unknown topic")
-	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
-	out := &safeBuffer{}
-	front := newLineMode(strings.NewReader(""), out)
-	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
-		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
-	})
-	s := newSession(resumed, connector, front, false, adapter.DefaultTopicsResult{})
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	if err := s.start(ctx); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	t.Cleanup(s.stop)
-	conn := nextAgentConn(t, server)
-	if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
-		t.Fatalf("Complete: %v", err)
-	}
-	want := `{"type":"warning","message":"chat session \"alice\" left topic \"t1\" because the Broker refused to rejoin it: unknown topic (code: invalid_argument)"}`
-	waitForSession(t, "the warning record", func() bool { return strings.Contains(out.String(), want) })
-}
-
 // TestDeliveryTimeLimitReportsUncertain checks that a blocked message write
 // makes the runtime report the delivery uncertain.
 func TestDeliveryTimeLimitReportsUncertain(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	conn := completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 
 	block := make(chan struct{})
@@ -1097,15 +922,15 @@ func TestMembershipIsRestoredAndStored(t *testing.T) {
 	if err := running.SaveTopics([]Topic{{Name: "t1", Public: true, Description: "one"}}); err != nil {
 		t.Fatalf("SaveTopics: %v", err)
 	}
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	ts := startSessionOnRunning(t, running, true, adapter.DefaultTopicsResult{}, broker)
 	ts.store = store
 	ts.running = running
 	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 
-	waitForSession(t, "the stored topic to be restored", func() bool { return broker.joinCount("t1") == 1 })
+	waitForSession(t, "the stored topic to be restored", func() bool { return broker.JoinCount("t1") == 1 })
 
-	ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t2"})
+	ts.s.Do(context.Background(), Op{Kind: OpJoin, Topic: "t2"})
 	waitForSession(t, "the stored membership", func() bool {
 		for _, topic := range running.Session().Topics {
 			if topic.Name == "t2" {
@@ -1118,7 +943,7 @@ func TestMembershipIsRestoredAndStored(t *testing.T) {
 		t.Fatalf("join result = %+v", got)
 	}
 
-	ts.s.do(context.Background(), operation{Kind: opLeave, Topic: "t2"})
+	ts.s.Do(context.Background(), Op{Kind: OpLeave, Topic: "t2"})
 	waitForSession(t, "the stored membership after the leave", func() bool {
 		for _, topic := range running.Session().Topics {
 			if topic.Name == "t2" {
@@ -1135,7 +960,7 @@ func TestMembershipIsRestoredAndStored(t *testing.T) {
 // TestMembershipSaveFailureWarns checks the warning text when the session file
 // cannot be rewritten.
 func TestMembershipSaveFailureWarns(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	registerSession(t, ts)
 	sessionDir := filepath.Join(ts.store.dir, ts.running.Session().ID)
 	path := filepath.Join(sessionDir, "session.json")
@@ -1146,7 +971,7 @@ func TestMembershipSaveFailureWarns(t *testing.T) {
 		t.Fatalf("blocking the session file: %v", err)
 	}
 
-	ts.s.onMembership([]peers.Topic{{Name: "t1"}})
+	saveAndReportMembership(t, ts.s, []peers.Topic{{Name: "t1"}})
 	warnings := ts.front.snapshotWarnings()
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "cannot store the topics of chat session") {
 		t.Fatalf("warnings = %v", warnings)
@@ -1157,17 +982,17 @@ func TestMembershipSaveFailureWarns(t *testing.T) {
 // topics.
 func TestAutoJoin(t *testing.T) {
 	t.Run("first run with both switches", func(t *testing.T) {
-		broker := &scriptedBroker{}
+		broker := &scriptedbroker.Broker{}
 		ts := setupTestSession(t, true, []string{"d1", "d2"},
 			adapter.DefaultTopicsResult{Topics: []string{"d1", "d2"}, Settled: true}, broker)
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
 		waitForSession(t, "the default topics to be joined", func() bool {
-			return broker.joinCount("d1") == 1 && broker.joinCount("d2") == 1
+			return broker.JoinCount("d1") == 1 && broker.JoinCount("d2") == 1
 		})
 	})
 
 	t.Run("broker auto-join off", func(t *testing.T) {
-		broker := &scriptedBroker{}
+		broker := &scriptedbroker.Broker{}
 		ts := setupTestSession(t, true, []string{"d1"},
 			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
@@ -1175,7 +1000,7 @@ func TestAutoJoin(t *testing.T) {
 	})
 
 	t.Run("project configuration off", func(t *testing.T) {
-		broker := &scriptedBroker{}
+		broker := &scriptedbroker.Broker{}
 		ts := setupTestSession(t, true, []string{"d1"},
 			adapter.DefaultTopicsResult{Topics: []string{"d1"}, AutoJoinOff: true, Settled: true}, broker)
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
@@ -1183,7 +1008,7 @@ func TestAutoJoin(t *testing.T) {
 	})
 
 	t.Run("already joined topic", func(t *testing.T) {
-		broker := &scriptedBroker{}
+		broker := &scriptedbroker.Broker{}
 		store := openTestStore(t)
 		running := mustCreate(t, store, "alice", []string{"d1"})
 		if err := running.SaveTopics([]Topic{{Name: "d1"}}); err != nil {
@@ -1192,12 +1017,12 @@ func TestAutoJoin(t *testing.T) {
 		ts := startSessionOnRunning(t, running, true,
 			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
-		waitForSession(t, "the stored topic to be restored", func() bool { return broker.joinCount("d1") == 1 })
+		waitForSession(t, "the stored topic to be restored", func() bool { return broker.JoinCount("d1") == 1 })
 		expectNoJoin(t, broker, "d1", 100*time.Millisecond)
 	})
 
 	t.Run("resumed session", func(t *testing.T) {
-		broker := &scriptedBroker{}
+		broker := &scriptedbroker.Broker{}
 		ts := setupTestSession(t, false, []string{"d1"},
 			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
@@ -1205,14 +1030,14 @@ func TestAutoJoin(t *testing.T) {
 	})
 
 	t.Run("later completion", func(t *testing.T) {
-		broker := &scriptedBroker{}
+		broker := &scriptedbroker.Broker{}
 		ts := setupTestSession(t, true, []string{"d1"},
 			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
-		waitForSession(t, "the default topic to be joined", func() bool { return broker.joinCount("d1") == 1 })
+		waitForSession(t, "the default topic to be joined", func() bool { return broker.JoinCount("d1") == 1 })
 
-		reg, _, _, ok := ts.s.agent()
-		if !ok {
+		reg := ts.s.registration()
+		if reg == nil {
 			t.Fatal("the session holds no registration")
 		}
 		ts.s.onComplete(context.Background(), reg, true, true)
@@ -1225,7 +1050,7 @@ func TestAutoJoin(t *testing.T) {
 // lock keeps the default topic out: the leave settles it, so the join that
 // follows joins nothing, and a join by name afterwards still joins it.
 func TestAutoJoinSkipsADefaultTopicLeftFirst(t *testing.T) {
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	ts := setupTestSession(t, true, []string{"d1"},
 		adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
 
@@ -1235,19 +1060,19 @@ func TestAutoJoinSkipsADefaultTopicLeftFirst(t *testing.T) {
 		ts.s.completeMu.Lock()
 		defer ts.s.completeMu.Unlock()
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
-		ts.s.do(context.Background(), operation{Kind: opLeave})
+		ts.s.Do(context.Background(), Op{Kind: OpLeave})
 	}()
 
 	// The callback writes the no-topic notice when it joined nothing, so
 	// either outcome shows that it has returned.
 	waitForSession(t, "the automatic join to return", func() bool {
-		return broker.joinCount("d1") > 0 || len(ts.front.snapshotNoTopics()) > 0
+		return broker.JoinCount("d1") > 0 || len(ts.front.snapshotNoTopics()) > 0
 	})
-	if got := broker.joinCount("d1"); got != 0 {
+	if got := broker.JoinCount("d1"); got != 0 {
 		t.Fatalf("the automatic join joined d1 %d times after the leave, want none", got)
 	}
 	result := ts.front.lastResult()
-	if !result.OK || result.Kind != opLeave {
+	if !result.OK || result.Kind != OpLeave {
 		t.Fatalf("leave result = %+v, want an OK leave", result)
 	}
 	if got := ts.running.Session().Topics; len(got) != 0 {
@@ -1255,8 +1080,8 @@ func TestAutoJoinSkipsADefaultTopicLeftFirst(t *testing.T) {
 	}
 
 	// A join by name still joins the topic the automatic join skipped.
-	ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "d1"})
-	if got := broker.joinCount("d1"); got != 1 {
+	ts.s.Do(context.Background(), Op{Kind: OpJoin, Topic: "d1"})
+	if got := broker.JoinCount("d1"); got != 1 {
 		t.Fatalf("the explicit join joined d1 %d times, want once", got)
 	}
 	if got := ts.running.Session().Topics; len(got) != 1 || got[0].Name != "d1" {
@@ -1271,7 +1096,7 @@ func TestAutoJoinSkipsADefaultTopicLeftFirst(t *testing.T) {
 // join to run, and the automatic join still joins nothing because the leave
 // already settled the topic.
 func TestAutoJoinSkipsADefaultTopicSettledDuringTheLeave(t *testing.T) {
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	ts := setupTestSession(t, true, []string{"d1"},
 		adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
 
@@ -1296,15 +1121,15 @@ func TestAutoJoinSkipsADefaultTopicSettledDuringTheLeave(t *testing.T) {
 	// Call leave directly rather than through do, so no membership operation is
 	// open: that lets the callback write the no-topic notice when it joined
 	// nothing, which tells the test the automatic join has returned.
-	var leaveResult opResult
+	var leaveResult Result
 	leaveDone := make(chan struct{})
 	go func() {
-		leaveResult, _ = ts.s.runOperation(context.Background(), operation{Kind: opLeave})
+		leaveResult, _ = ts.s.runOperation(context.Background(), Op{Kind: OpLeave})
 		close(leaveDone)
 	}()
 
 	waitForSession(t, "the automatic join to return", func() bool {
-		return broker.joinCount("d1") > 0 || len(ts.front.snapshotNoTopics()) > 0
+		return broker.JoinCount("d1") > 0 || len(ts.front.snapshotNoTopics()) > 0
 	})
 	close(autoJoinDone)
 	select {
@@ -1313,39 +1138,39 @@ func TestAutoJoinSkipsADefaultTopicSettledDuringTheLeave(t *testing.T) {
 		t.Fatal("the leave never returned")
 	}
 
-	if got := broker.joinCount("d1"); got != 0 {
+	if got := broker.JoinCount("d1"); got != 0 {
 		t.Fatalf("the automatic join joined d1 %d times after the leave's adapter call, want none", got)
 	}
-	if !leaveResult.OK || leaveResult.Kind != opLeave {
+	if !leaveResult.OK || leaveResult.Kind != OpLeave {
 		t.Fatalf("leave result = %+v, want an OK leave", leaveResult)
 	}
 }
 
-func expectNoJoin(t *testing.T, broker *scriptedBroker, topic string, d time.Duration) {
+func expectNoJoin(t *testing.T, broker *scriptedbroker.Broker, topic string, d time.Duration) {
 	t.Helper()
-	before := broker.joinCount(topic)
+	before := broker.JoinCount(topic)
 	time.Sleep(d)
-	if got := broker.joinCount(topic); got != before {
+	if got := broker.JoinCount(topic); got != before {
 		t.Fatalf("topic %q was joined %d more times, want none", topic, got-before)
 	}
 }
 
 // startSessionOnRunning opens a session over an existing Running value.
-func startSessionOnRunning(t *testing.T, running *Running, first bool, dt adapter.DefaultTopicsResult, broker *scriptedBroker) *testSession {
+func startSessionOnRunning(t *testing.T, running *Running, first bool, dt adapter.DefaultTopicsResult, broker *scriptedbroker.Broker) *testSession {
 	t.Helper()
-	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
-	front := &fakeFrontend{}
+	server := peerstest.Start(t, peerstest.SocketPath(t), broker.Handlers())
+	front := &fakeEvents{}
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
 	})
-	s := newSession(running, connector, front, first, dt)
+	s := NewEngine(running, peers.NewClient(peers.ClientOptions{Connector: connector}), front, first, dt)
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := s.start(ctx); err != nil {
+	if err := s.Start(ctx); err != nil {
 		cancel()
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(cancel)
-	t.Cleanup(s.stop)
+	t.Cleanup(s.Stop)
 	return &testSession{server: server, broker: broker, front: front, s: s}
 }
 
@@ -1364,7 +1189,7 @@ func TestRefusedRegistrationReopens(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+			ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 			conn := nextAgentConn(t, ts.server)
 			conn.Refuse(tc.code, &localpb.ErrorDetail{Code: tc.dc, Message: "refused"})
 			waitForSession(t, "the refused state", func() bool { return len(ts.front.snapshotStates()) >= 2 })
@@ -1383,7 +1208,7 @@ func TestRefusedRegistrationReopens(t *testing.T) {
 	}
 
 	t.Run("quota is left to the runtime", func(t *testing.T) {
-		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 		conn := nextAgentConn(t, ts.server)
 		conn.Refuse(codes.ResourceExhausted, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, Message: "too many agents",
@@ -1400,7 +1225,7 @@ func TestRefusedRegistrationReopens(t *testing.T) {
 	})
 
 	t.Run("internal is left to the runtime", func(t *testing.T) {
-		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 		conn := nextAgentConn(t, ts.server)
 		conn.Refuse(codes.Internal, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_INTERNAL, Message: "broken",
@@ -1433,16 +1258,16 @@ func TestLocalRefusalIsShownAsRefused(t *testing.T) {
 			connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 				Target: &localclient.Target{Path: filepath.Join(t.TempDir(), "unused.sock"), Kind: localclient.KindUser},
 			})
-			front := &fakeFrontend{}
-			s := &session{
+			front := &fakeEvents{}
+			s := &Engine{
 				stored:       tc.stored,
 				client:       peers.NewClient(peers.ClientOptions{Connector: connector}),
-				frontend:     front,
+				events:       front,
 				refusedCh:    make(chan struct{}, 1),
 				doneCh:       make(chan struct{}),
 				registeredCh: make(chan struct{}),
 			}
-			if reg := s.openRegistration(nil); reg != nil {
+			if reg := s.openRegistration(); reg != nil {
 				t.Fatalf("openRegistration = %v, want nil for a locally refused statement", reg)
 			}
 			states := front.snapshotStates()
@@ -1463,10 +1288,10 @@ func TestLocalRefusalIsShownAsRefused(t *testing.T) {
 
 // TestStopClosesRegistrationAndReleasesLock checks the end of a run.
 func TestStopClosesRegistrationAndReleasesLock(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	conn := completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 
-	ts.s.stop()
+	ts.s.Stop()
 	select {
 	case <-conn.Done():
 	case <-time.After(sessionTestTimeout):
@@ -1482,7 +1307,7 @@ func TestStopClosesRegistrationAndReleasesLock(t *testing.T) {
 // TestOutputCallsDoNotOverlap checks that concurrent deliveries and operations
 // never enter the front end at the same time.
 func TestOutputCallsDoNotOverlap(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	registerSession(t, ts)
 
 	var wg sync.WaitGroup
@@ -1494,7 +1319,7 @@ func TestOutputCallsDoNotOverlap(t *testing.T) {
 		}()
 		go func() {
 			defer wg.Done()
-			ts.s.do(context.Background(), operation{Kind: opListTopics})
+			ts.s.Do(context.Background(), Op{Kind: OpListTopics})
 		}()
 	}
 	wg.Wait()
@@ -1522,167 +1347,28 @@ func TestTopicConversion(t *testing.T) {
 
 // startFrontSession starts a session over running with an arbitrary front end
 // and returns it with the fake Broker's server.
-func startFrontSession(t *testing.T, running *Running, first bool, dt adapter.DefaultTopicsResult, broker *scriptedBroker, front frontend) (*session, *peerstest.Server) {
+func startFrontSession(t *testing.T, running *Running, first bool, dt adapter.DefaultTopicsResult, broker *scriptedbroker.Broker, front Events) (*Engine, *peerstest.Server) {
 	t.Helper()
-	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), broker.Handlers())
 	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
 		Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
 	})
-	s := newSession(running, connector, front, first, dt)
+	s := NewEngine(running, peers.NewClient(peers.ClientOptions{Connector: connector}), front, first, dt)
 	ctx, cancel := context.WithCancel(context.Background())
-	if err := s.start(ctx); err != nil {
+	if err := s.Start(ctx); err != nil {
 		cancel()
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(cancel)
-	t.Cleanup(s.stop)
+	t.Cleanup(s.Stop)
 	return s, server
 }
 
-// noticeLines returns the line-mode output lines whose type is no_topic.
-func noticeLines(out *safeBuffer) []string {
-	var lines []string
-	for _, line := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") {
-		if strings.Contains(line, `"type":"no_topic"`) {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
-// TestNoTopicNoticeLineModeRecord checks the byte-exact line-mode record of a
-// session in no topic and that the registered state precedes it.
-func TestNoTopicNoticeLineModeRecord(t *testing.T) {
-	tests := []struct {
-		name     string
-		defaults []string
-		dt       adapter.DefaultTopicsResult
-		want     string
-	}{
-		{
-			name: "no default topic",
-			dt:   adapter.DefaultTopicsResult{},
-			want: `{"type":"no_topic","default_topics":[],"message":"In no topic: no other agent can see this session; join one with the join operation and a topic name"}`,
-		},
-		{
-			name:     "default topics with auto-join off",
-			defaults: []string{"d1", "d2"},
-			dt:       adapter.DefaultTopicsResult{Topics: []string{"d1", "d2"}, AutoJoinOff: true, Settled: true},
-			want:     `{"type":"no_topic","default_topics":["d1","d2"],"message":"In no topic: no other agent can see this session; join one with the join operation and a topic name, or the default topic with a join without a name"}`,
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			store := openTestStore(t)
-			running := mustCreate(t, store, "alice", tc.defaults)
-			out := &safeBuffer{}
-			front := newLineMode(strings.NewReader(""), out)
-			s, server := startFrontSession(t, running, true, tc.dt, &scriptedBroker{}, front)
-			conn := nextAgentConn(t, server)
-			if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
-				t.Fatalf("Complete: %v", err)
-			}
-			waitForSession(t, "the no-topic record", func() bool { return len(noticeLines(out)) > 0 })
-			// The completion that wrote the record must have returned before the
-			// count is taken: this call runs the same check and serializes on the
-			// output lock behind it.
-			s.onComplete(context.Background(), nil, false, false)
-			got := noticeLines(out)
-			if len(got) != 1 {
-				t.Fatalf("got %d no_topic records, want 1: %q", len(got), got)
-			}
-			if got[0] != tc.want {
-				t.Fatalf("no_topic record = %q, want %q", got[0], tc.want)
-			}
-			registered := -1
-			notice := -1
-			for i, line := range strings.Split(strings.TrimSuffix(out.String(), "\n"), "\n") {
-				if strings.Contains(line, `"type":"state"`) && strings.Contains(line, `"registered":true`) {
-					registered = i
-				}
-				if line == tc.want {
-					notice = i
-				}
-			}
-			if registered < 0 || notice < registered {
-				t.Fatalf("the no_topic record at line %d does not follow the registered state at line %d", notice, registered)
-			}
-		})
-	}
-}
-
-// TestNoTopicNoticeInteractiveLine checks the interactive line of a session in
-// no topic, in both its endings.
-func TestNoTopicNoticeInteractiveLine(t *testing.T) {
-	tests := []struct {
-		name     string
-		defaults []string
-		dt       adapter.DefaultTopicsResult
-		want     string
-	}{
-		{
-			name: "no default topic",
-			dt:   adapter.DefaultTopicsResult{},
-			want: "In no topic: no other agent can see this session; join one with /join <topic>",
-		},
-		{
-			name:     "default topics with auto-join off",
-			defaults: []string{"d1"},
-			dt:       adapter.DefaultTopicsResult{Topics: []string{"d1"}, AutoJoinOff: true, Settled: true},
-			want:     "In no topic: no other agent can see this session; join one with /join <topic>, or the default topic with /join",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			store := openTestStore(t)
-			running := mustCreate(t, store, "alice", tc.defaults)
-			out := &safeBuffer{}
-			front := newInteractive(strings.NewReader(""), out)
-			front.ed.render = false
-			s, server := startFrontSession(t, running, true, tc.dt, &scriptedBroker{}, front)
-			conn := nextAgentConn(t, server)
-			if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
-				t.Fatalf("Complete: %v", err)
-			}
-			waitForSession(t, "the no-topic line", func() bool {
-				return strings.Contains(out.String(), "In no topic:")
-			})
-			// The completion that wrote the line must have returned before the
-			// count is taken: this call runs the same check and serializes on the
-			// output lock behind it.
-			s.onComplete(context.Background(), nil, false, false)
-			var noticed []string
-			for _, line := range outputLines(out) {
-				if strings.HasPrefix(line, "In no topic:") {
-					noticed = append(noticed, line)
-				}
-			}
-			if len(noticed) != 1 || noticed[0] != tc.want {
-				t.Fatalf("no-topic lines = %q, want one %q", noticed, tc.want)
-			}
-			lines := outputLines(out)
-			registered := -1
-			notice := -1
-			for i, line := range lines {
-				if line == "Registered as alice@hostA" {
-					registered = i
-				}
-				if line == tc.want {
-					notice = i
-				}
-			}
-			if registered < 0 || notice < registered {
-				t.Fatalf("the line at %d does not follow the registration line at %d: %q", notice, registered, lines)
-			}
-		})
-	}
-}
-
-// TestNoTopicNotice checks the moments at which the runner states that the
+// TestNoTopicNotice checks the moments at which the engine states that the
 // session is in no topic.
 func TestNoTopicNotice(t *testing.T) {
 	t.Run("new session in no topic", func(t *testing.T) {
-		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 		waitForSession(t, "the no-topic notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
 		if got := ts.front.snapshotNoTopics()[0]; len(got) != 0 {
@@ -1703,7 +1389,7 @@ func TestNoTopicNotice(t *testing.T) {
 
 	t.Run("default topics with auto-join off", func(t *testing.T) {
 		ts := setupTestSession(t, true, []string{"d1"},
-			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, &scriptedBroker{})
+			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, &scriptedbroker.Broker{})
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 		waitForSession(t, "the no-topic notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
 		if got := ts.front.snapshotNoTopics()[0]; !reflect.DeepEqual(got, []string{"d1"}) {
@@ -1712,7 +1398,7 @@ func TestNoTopicNotice(t *testing.T) {
 	})
 
 	t.Run("auto-join succeeds", func(t *testing.T) {
-		broker := &scriptedBroker{}
+		broker := &scriptedbroker.Broker{}
 		ts := setupTestSession(t, true, []string{"d1"},
 			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
@@ -1730,7 +1416,7 @@ func TestNoTopicNotice(t *testing.T) {
 	})
 
 	t.Run("default topic join fails", func(t *testing.T) {
-		broker := &scriptedBroker{joinFn: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+		broker := &scriptedbroker.Broker{JoinFn: func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
 			return nil, status.Error(codes.PermissionDenied, "the Broker refused the topic")
 		}}
 		ts := setupTestSession(t, true, []string{"d1"},
@@ -1755,7 +1441,7 @@ func TestNoTopicNotice(t *testing.T) {
 	})
 
 	t.Run("resumed with no stored topic", func(t *testing.T) {
-		ts := setupTestSession(t, false, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+		ts := setupTestSession(t, false, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 		waitForSession(t, "the no-topic notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
 	})
@@ -1771,11 +1457,11 @@ func TestNoTopicNotice(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Resume: %v", err)
 		}
-		broker := &scriptedBroker{}
+		broker := &scriptedbroker.Broker{}
 		ts := startSessionOnRunning(t, resumed, false, adapter.DefaultTopicsResult{}, broker)
 		ts.store, ts.running = store, resumed
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
-		waitForSession(t, "the stored topic to be restored", func() bool { return broker.joinCount("t1") == 1 })
+		waitForSession(t, "the stored topic to be restored", func() bool { return broker.JoinCount("t1") == 1 })
 		// Run the check again synchronously: it serializes on the output lock
 		// behind the completion's own check, so the assertion below cannot run
 		// before a notice that check would write.
@@ -1786,13 +1472,13 @@ func TestNoTopicNotice(t *testing.T) {
 	})
 
 	t.Run("leave of the last topic", func(t *testing.T) {
-		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 		waitForSession(t, "the no-topic notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
-		ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t1"})
+		ts.s.Do(context.Background(), Op{Kind: OpJoin, Topic: "t1"})
 		waitForSession(t, "the join", func() bool { return len(ts.front.snapshotResults()) == 1 })
 		before := len(ts.front.snapshotEvents())
-		ts.s.do(context.Background(), operation{Kind: opLeave, Topic: "t1"})
+		ts.s.Do(context.Background(), Op{Kind: OpLeave, Topic: "t1"})
 		waitForSession(t, "the notice after the leave", func() bool {
 			return len(ts.front.snapshotNoTopics()) == 2
 		})
@@ -1803,13 +1489,13 @@ func TestNoTopicNotice(t *testing.T) {
 	})
 
 	t.Run("leave while another topic remains", func(t *testing.T) {
-		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 		waitForSession(t, "the first notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
-		ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t1"})
-		ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t2"})
+		ts.s.Do(context.Background(), Op{Kind: OpJoin, Topic: "t1"})
+		ts.s.Do(context.Background(), Op{Kind: OpJoin, Topic: "t2"})
 		waitForSession(t, "both joins", func() bool { return len(ts.front.snapshotResults()) == 2 })
-		ts.s.do(context.Background(), operation{Kind: opLeave, Topic: "t1"})
+		ts.s.Do(context.Background(), Op{Kind: OpLeave, Topic: "t1"})
 		waitForSession(t, "the leave", func() bool { return len(ts.front.snapshotResults()) == 3 })
 		if got := ts.front.snapshotNoTopics(); len(got) != 1 {
 			t.Fatalf("notices = %v, want only the first-registration notice", got)
@@ -1817,12 +1503,12 @@ func TestNoTopicNotice(t *testing.T) {
 	})
 
 	t.Run("a second completion does not repeat", func(t *testing.T) {
-		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 		completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 		waitForSession(t, "the notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
 
-		reg, _, _, ok := ts.s.agent()
-		if !ok {
+		reg := ts.s.registration()
+		if reg == nil {
 			t.Fatal("the session holds no registration")
 		}
 		// The second completion is run synchronously, so the assertion follows
@@ -1835,7 +1521,7 @@ func TestNoTopicNotice(t *testing.T) {
 
 	t.Run("a refused registration reopens without a repeat", func(t *testing.T) {
 		withSessionTimeout(t, &reopenDelay, 20*time.Millisecond)
-		broker := &scriptedBroker{}
+		broker := &scriptedbroker.Broker{}
 		ts := setupTestSession(t, true, []string{"d1"},
 			adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
 		conn := completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
@@ -1852,14 +1538,13 @@ func TestNoTopicNotice(t *testing.T) {
 			t.Fatalf("Complete after the reopen: %v", err)
 		}
 		waitForSession(t, "the reopened registration", func() bool {
-			reg, _, _, ok := ts.s.agent()
-			return ok && reg != nil
+			return ts.s.registeredNow()
 		})
 		deadline := time.Now().Add(time.Second)
-		for time.Now().Before(deadline) && broker.joinCount("d1") == 0 {
+		for time.Now().Before(deadline) && broker.JoinCount("d1") == 0 {
 			time.Sleep(2 * time.Millisecond)
 		}
-		if got := broker.joinCount("d1"); got != 0 {
+		if got := broker.JoinCount("d1"); got != 0 {
 			t.Fatalf("topic d1 was joined %d times after the reopen, want none", got)
 		}
 		if got := ts.front.snapshotNoTopics(); len(got) != 1 {
@@ -1870,8 +1555,8 @@ func TestNoTopicNotice(t *testing.T) {
 	t.Run("a first completion whose callback was dropped", func(t *testing.T) {
 		store := openTestStore(t)
 		running := mustCreate(t, store, "alice", nil)
-		front := &fakeFrontend{}
-		s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
+		front := &fakeEvents{}
+		s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{}, front)
 		s.onState(peers.State{Phase: peers.Registered, Address: "alice@hostA"})
 		// The first completion's OnComplete callback never ran, so the next
 		// completion, which the adapter reports with first=false, is the first
@@ -1887,8 +1572,8 @@ func TestNoTopicNotice(t *testing.T) {
 			if err := running.SaveTopics([]Topic{{Name: "t1"}}); err != nil {
 				t.Fatalf("SaveTopics: %v", err)
 			}
-			front := &fakeFrontend{}
-			s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
+			front := &fakeEvents{}
+			s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{}, front)
 			s.onState(peers.State{Phase: peers.Registered, Address: "alice@hostA"})
 			if order == "hook before the check" {
 				s.onMembership(nil)
@@ -1911,8 +1596,8 @@ func TestNoTopicNotice(t *testing.T) {
 		if err := running.SaveTopics([]Topic{{Name: "t1"}}); err != nil {
 			t.Fatalf("SaveTopics: %v", err)
 		}
-		front := &fakeFrontend{}
-		s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
+		front := &fakeEvents{}
+		s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{}, front)
 		s.onState(peers.State{Phase: peers.Registered, Address: "alice@hostA"})
 		path := filepath.Join(store.dir, running.Session().ID, "session.json")
 		if err := os.Remove(path); err != nil {
@@ -1921,7 +1606,7 @@ func TestNoTopicNotice(t *testing.T) {
 		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatalf("blocking the session file: %v", err)
 		}
-		s.onMembership(nil)
+		saveAndReportMembership(t, s, nil)
 		waitForSession(t, "the warning and the notice", func() bool {
 			return len(front.snapshotWarnings()) == 1 && len(front.snapshotNoTopics()) == 1
 		})
@@ -1935,14 +1620,14 @@ func TestNoTopicNotice(t *testing.T) {
 // through do counts as an operation in flight until its result is written, so a
 // notice the change defers follows the result.
 func TestNoTopicNoticeWaitsForMembershipOperation(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
 	waitForSession(t, "the first notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
 
 	var inFlight []int
 	ts.front.mu.Lock()
-	ts.front.resultFn = func(r opResult) {
-		if r.Kind != opJoin && r.Kind != opLeave {
+	ts.front.resultFn = func(r Result) {
+		if r.Kind != OpJoin && r.Kind != OpLeave {
 			return
 		}
 		ts.s.memMu.Lock()
@@ -1951,10 +1636,10 @@ func TestNoTopicNoticeWaitsForMembershipOperation(t *testing.T) {
 	}
 	ts.front.mu.Unlock()
 
-	ts.s.do(context.Background(), operation{Kind: opJoin, Topic: "t1"})
+	ts.s.Do(context.Background(), Op{Kind: OpJoin, Topic: "t1"})
 	waitForSession(t, "the join", func() bool { return len(ts.front.snapshotResults()) == 1 })
 	before := len(ts.front.snapshotEvents())
-	ts.s.do(context.Background(), operation{Kind: opLeave, Topic: "t1"})
+	ts.s.Do(context.Background(), Op{Kind: OpLeave, Topic: "t1"})
 	waitForSession(t, "the notice after the leave", func() bool {
 		return len(ts.front.snapshotNoTopics()) == 2
 	})
@@ -1976,8 +1661,8 @@ func TestNoTopicNoticeWaitsForRegisteredLine(t *testing.T) {
 	if err := running.SaveTopics([]Topic{{Name: "t1"}}); err != nil {
 		t.Fatalf("SaveTopics: %v", err)
 	}
-	front := &fakeFrontend{}
-	s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
+	front := &fakeEvents{}
+	s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{}, front)
 
 	done := make(chan struct{})
 	go func() {
@@ -2020,7 +1705,7 @@ func TestNoTopicNoticeWaitsForRegisteredLine(t *testing.T) {
 // registeredStateEvent returns the index in events of the state event that
 // carried the Registered state, pairing the state events with the states the
 // front end recorded in the same order.
-func registeredStateEvent(events []string, states []runState) int {
+func registeredStateEvent(events []string, states []RunState) int {
 	registered := -1
 	for i, st := range states {
 		if st.Registered {
@@ -2048,7 +1733,7 @@ func registeredStateEvent(events []string, states []runState) int {
 // ends the run with the output error.
 func TestNoTopicNoticeWriteFailureEndsTheRun(t *testing.T) {
 	failure := errors.New("standard output failed")
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	ts.front.mu.Lock()
 	ts.front.noTopicErr = failure
 	ts.front.mu.Unlock()
@@ -2057,11 +1742,11 @@ func TestNoTopicNoticeWriteFailureEndsTheRun(t *testing.T) {
 		t.Fatalf("Complete: %v", err)
 	}
 	select {
-	case <-ts.s.done():
+	case <-ts.s.Done():
 	case <-time.After(sessionTestTimeout):
 		t.Fatal("the failed notice write did not end the run")
 	}
-	if err := ts.s.err(); !errors.Is(err, failure) {
+	if err := ts.s.Err(); !errors.Is(err, failure) {
 		t.Fatalf("run error = %v, want %v", err, failure)
 	}
 }
@@ -2071,8 +1756,8 @@ func TestNoTopicNoticeWriteFailureEndsTheRun(t *testing.T) {
 func TestNoTopicNoticeNotWrittenAfterTheRunEnds(t *testing.T) {
 	store := openTestStore(t)
 	running := mustCreate(t, store, "alice", nil)
-	front := &fakeFrontend{}
-	s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
+	front := &fakeEvents{}
+	s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{}, front)
 	s.fail(errors.New("the run ended"))
 	s.onComplete(context.Background(), nil, true, false)
 	if got := front.snapshotNoTopics(); len(got) != 0 {
@@ -2089,8 +1774,8 @@ func TestNoTopicHookWriteFailureEndsTheRun(t *testing.T) {
 	if err := running.SaveTopics([]Topic{{Name: "t1"}}); err != nil {
 		t.Fatalf("SaveTopics: %v", err)
 	}
-	front := &fakeFrontend{}
-	s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
+	front := &fakeEvents{}
+	s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{}, front)
 	s.onState(peers.State{Phase: peers.Registered, Address: "alice@hostA"})
 	front.mu.Lock()
 	front.noTopicErr = failure
@@ -2098,11 +1783,11 @@ func TestNoTopicHookWriteFailureEndsTheRun(t *testing.T) {
 
 	s.onMembership(nil)
 	select {
-	case <-s.done():
+	case <-s.Done():
 	case <-time.After(sessionTestTimeout):
 		t.Fatal("the failed notice write did not end the run")
 	}
-	if err := s.err(); !errors.Is(err, failure) {
+	if err := s.Err(); !errors.Is(err, failure) {
 		t.Fatalf("run error = %v, want %v", err, failure)
 	}
 }
@@ -2116,22 +1801,22 @@ func TestNoTopicFlushFailureEndsTheRun(t *testing.T) {
 	if err := running.SaveTopics([]Topic{{Name: "t1"}}); err != nil {
 		t.Fatalf("SaveTopics: %v", err)
 	}
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	ts := startSessionOnRunning(t, running, true, adapter.DefaultTopicsResult{}, broker)
 	ts.store, ts.running = store, running
 	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
-	waitForSession(t, "the stored topic to be restored", func() bool { return broker.joinCount("t1") == 1 })
+	waitForSession(t, "the stored topic to be restored", func() bool { return broker.JoinCount("t1") == 1 })
 	ts.front.mu.Lock()
 	ts.front.noTopicErr = failure
 	ts.front.mu.Unlock()
 
-	ts.s.do(context.Background(), operation{Kind: opLeave, Topic: "t1"})
+	ts.s.Do(context.Background(), Op{Kind: OpLeave, Topic: "t1"})
 	select {
-	case <-ts.s.done():
+	case <-ts.s.Done():
 	case <-time.After(sessionTestTimeout):
 		t.Fatal("the failed notice write did not end the run")
 	}
-	if err := ts.s.err(); !errors.Is(err, failure) {
+	if err := ts.s.Err(); !errors.Is(err, failure) {
 		t.Fatalf("run error = %v, want %v", err, failure)
 	}
 }
@@ -2145,11 +1830,11 @@ func TestReopenStartsFromTheMemory(t *testing.T) {
 	if err := running.SaveTopics([]Topic{{Name: "t1"}}); err != nil {
 		t.Fatalf("SaveTopics: %v", err)
 	}
-	broker := &scriptedBroker{}
+	broker := &scriptedbroker.Broker{}
 	ts := startSessionOnRunning(t, running, true, adapter.DefaultTopicsResult{}, broker)
 	ts.store, ts.running = store, running
 	conn := completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
-	waitForSession(t, "the stored topic to be restored", func() bool { return broker.joinCount("t1") == 1 })
+	waitForSession(t, "the stored topic to be restored", func() bool { return broker.JoinCount("t1") == 1 })
 
 	path := filepath.Join(store.dir, running.Session().ID, "session.json")
 	if err := os.Remove(path); err != nil {
@@ -2158,7 +1843,7 @@ func TestReopenStartsFromTheMemory(t *testing.T) {
 	if err := os.Mkdir(path, 0o700); err != nil {
 		t.Fatalf("blocking the session file: %v", err)
 	}
-	ts.s.do(context.Background(), operation{Kind: opLeave, Topic: "t1"})
+	ts.s.Do(context.Background(), Op{Kind: OpLeave, Topic: "t1"})
 	waitForSession(t, "the leave result and the notice", func() bool {
 		return len(ts.front.snapshotResults()) == 1 && len(ts.front.snapshotNoTopics()) == 1
 	})
@@ -2174,10 +1859,10 @@ func TestReopenStartsFromTheMemory(t *testing.T) {
 		t.Fatalf("Complete after the reopen: %v", err)
 	}
 	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) && broker.joinCount("t1") == 1 {
+	for time.Now().Before(deadline) && broker.JoinCount("t1") == 1 {
 		time.Sleep(2 * time.Millisecond)
 	}
-	if got := broker.joinCount("t1"); got != 1 {
+	if got := broker.JoinCount("t1"); got != 1 {
 		t.Fatalf("topic t1 was joined %d times, want once", got)
 	}
 	if got := ts.front.snapshotNoTopics(); len(got) != 1 {
@@ -2185,26 +1870,393 @@ func TestReopenStartsFromTheMemory(t *testing.T) {
 	}
 }
 
-// TestServeReturnsOnOutputFailure checks that a failed result ends serve with
+// TestServeReturnsOnOutputFailure checks that a failed result ends the run with
 // the output error.
 func TestServeReturnsOnOutputFailure(t *testing.T) {
-	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
 	registerSession(t, ts)
 	failure := errors.New("standard output failed")
 	ts.front.mu.Lock()
 	ts.front.resultErr = failure
 	ts.front.mu.Unlock()
 
-	done := make(chan error, 1)
-	go func() { done <- ts.s.serve() }()
-	ts.s.do(context.Background(), operation{Kind: opListTopics})
+	ts.s.Do(context.Background(), Op{Kind: OpListTopics})
 
 	select {
-	case err := <-done:
-		if !errors.Is(err, failure) {
-			t.Fatalf("serve returned %v, want %v", err, failure)
-		}
+	case <-ts.s.Done():
 	case <-time.After(sessionTestTimeout):
-		t.Fatal("serve did not return after the output failure")
+		t.Fatal("the run did not end after the output failure")
+	}
+	if err := ts.s.Err(); !errors.Is(err, failure) {
+		t.Fatalf("run error = %v, want %v", err, failure)
+	}
+}
+
+// TestRecordInAtComesFromTheMessageTime checks that an incoming record keeps the
+// time the engine showed the message, to the millisecond.
+func TestRecordInAtComesFromTheMessageTime(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+	conn := registerSession(t, ts)
+	shown := make(chan time.Time, 1)
+	ts.front.mu.Lock()
+	ts.front.messageFn = func(_ string, _ string, at time.Time) (bool, error) {
+		shown <- at
+		time.Sleep(2 * time.Millisecond)
+		return true, nil
+	}
+	ts.front.mu.Unlock()
+
+	if err := conn.Deliver(&localpb.Delivery{
+		DeliveryId:  1,
+		MessageId:   "11111111-1111-4111-8111-111111111111",
+		Sender:      "w@hostB",
+		Text:        "hi",
+		TimeLimitMs: 5000,
+	}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	waitForSession(t, "the incoming record", func() bool {
+		return len(storedRecordLines(t, ts.store, ts.running)) == 1
+	})
+	messageAt := <-shown
+	recordAt, err := time.Parse(recordTimeLayout, recordAtOf(t, storedRecordLines(t, ts.store, ts.running)[0]))
+	if err != nil {
+		t.Fatalf("parsing the incoming record time: %v", err)
+	}
+	if !recordAt.Equal(messageAt) {
+		t.Fatalf("incoming record time %v does not equal the message time %v", recordAt, messageAt)
+	}
+}
+
+// TestLateDeliveryStillRecordsIncoming checks that a message shown after its
+// delivery time limit still gets an incoming record.
+func TestLateDeliveryStillRecordsIncoming(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+	conn := registerSession(t, ts)
+	release := make(chan struct{})
+	ts.front.mu.Lock()
+	ts.front.messageFn = func(string, string, time.Time) (bool, error) {
+		<-release
+		return true, nil
+	}
+	ts.front.mu.Unlock()
+
+	if err := conn.Deliver(&localpb.Delivery{
+		DeliveryId:  1,
+		MessageId:   "11111111-1111-4111-8111-111111111111",
+		Sender:      "w@hostB",
+		Text:        "hi",
+		TimeLimitMs: 10,
+	}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sessionTestTimeout)
+	defer cancel()
+	for {
+		up, err := conn.Recv(ctx)
+		if err != nil {
+			t.Fatalf("Recv: %v", err)
+		}
+		report := up.GetDeliveryReport()
+		if report == nil {
+			continue
+		}
+		if report.GetOutcome() != localpb.DeliveryOutcome_DELIVERY_OUTCOME_UNCERTAIN {
+			t.Fatalf("outcome = %v, want uncertain", report.GetOutcome())
+		}
+		break
+	}
+	close(release)
+	waitForSession(t, "the incoming record", func() bool {
+		return len(storedRecordLines(t, ts.store, ts.running)) == 1
+	})
+	rec := recordAtOf(t, storedRecordLines(t, ts.store, ts.running)[0])
+	if rec == "" {
+		t.Fatal("the incoming record carries no time")
+	}
+}
+
+// TestDefaultTopicJoinFailureWarns checks that a default-topic join the Broker
+// refuses on the first registration gives one warning with the failed join's
+// text.
+func TestDefaultTopicJoinFailureWarns(t *testing.T) {
+	broker := &scriptedbroker.Broker{}
+	broker.JoinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+		return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown topic",
+		})
+	}
+	ts := setupTestSession(t, true, []string{"d1"},
+		adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
+	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
+	waitForSession(t, "the warning", func() bool { return len(ts.front.snapshotWarnings()) == 1 })
+	if got := ts.front.snapshotWarnings()[0]; got != "Join failed: unknown topic (code: invalid_argument)" {
+		t.Fatalf("warning = %q", got)
+	}
+}
+
+// TestDroppedTopicWarningKeepsControlCharacters checks that a control character
+// in the Broker's text reaches the warning unchanged.
+func TestDroppedTopicWarningKeepsControlCharacters(t *testing.T) {
+	_, running := resumeWithTopics(t, []Topic{{Name: "t1"}})
+	broker := &scriptedbroker.Broker{}
+	broker.JoinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+		return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "unknown\x1btopic",
+		})
+	}
+	ts := startSessionOnRunning(t, running, false, adapter.DefaultTopicsResult{}, broker)
+	conn := nextAgentConn(t, ts.server)
+	if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	waitForSession(t, "the warning", func() bool { return len(ts.front.snapshotWarnings()) >= 1 })
+	if got := ts.front.snapshotWarnings()[0]; !strings.Contains(got, "unknown\x1btopic") {
+		t.Fatalf("warning = %q, want the control character unchanged", got)
+	}
+}
+
+// TestEngineEventsSequence drives the engine through registration, a send, a
+// delivery, a join, a leave to no topic and a stop with only the events
+// interface and the fake Broker, and checks the order of the events.
+func TestEngineEventsSequence(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+	conn := completeSessionRegistration(t, ts, "agent-1", "alice@hostA", false)
+	waitForSession(t, "the first no-topic notice", func() bool { return len(ts.front.snapshotNoTopics()) == 1 })
+
+	ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
+	waitForSession(t, "the send result", func() bool { return len(ts.front.snapshotResults()) >= 1 })
+
+	if err := conn.Deliver(&localpb.Delivery{
+		DeliveryId:  2,
+		MessageId:   "22222222-2222-4222-8222-222222222222",
+		Sender:      "w@hostB",
+		Text:        "hi",
+		TimeLimitMs: 5000,
+	}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	waitForSession(t, "the message", func() bool { return len(ts.front.snapshotMessages()) >= 1 })
+
+	ts.s.Do(context.Background(), Op{Kind: OpJoin, Topic: "t1"})
+	waitForSession(t, "the join result", func() bool { return len(ts.front.snapshotResults()) >= 2 })
+	ts.s.Do(context.Background(), Op{Kind: OpLeave, Topic: "t1"})
+	waitForSession(t, "the leave result and the no-topic notice", func() bool {
+		return len(ts.front.snapshotResults()) >= 3 && len(ts.front.snapshotNoTopics()) >= 2
+	})
+
+	ts.s.Stop()
+	select {
+	case <-ts.s.Done():
+	case <-time.After(sessionTestTimeout):
+		t.Fatal("Stop did not end the engine")
+	}
+
+	assertEvents(t, ts.front.snapshotEvents(),
+		[]string{"started", "state", "state", "no_topic", "result", "message", "result", "result", "no_topic"})
+}
+
+// assertEvents checks the exact sequence of events.
+func assertEvents(t *testing.T, got, want []string) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("events = %v, want %v", got, want)
+	}
+}
+
+// recordTimePlaceholder stands in for a message record line's time field.
+const recordTimePlaceholder = "<time>"
+
+// storedRecordLines returns the raw lines of the session's message record.
+func storedRecordLines(t *testing.T, store *Store, running *Running) []string {
+	t.Helper()
+	path := filepath.Join(store.dir, running.Session().ID, "messages.jsonl")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("reading the message record: %v", err)
+	}
+	text := strings.TrimSuffix(string(data), "\n")
+	if text == "" {
+		return nil
+	}
+	return strings.Split(text, "\n")
+}
+
+// recordAtOf returns the at field of one message record line.
+func recordAtOf(t *testing.T, line string) string {
+	t.Helper()
+	var wire struct {
+		At string `json:"at"`
+	}
+	if err := json.Unmarshal([]byte(line), &wire); err != nil {
+		t.Fatalf("decoding the record line %q: %v", line, err)
+	}
+	return wire.At
+}
+
+// assertRecordLines compares message record lines with want, whose time field is
+// recordTimePlaceholder; every other byte must match.
+func assertRecordLines(t *testing.T, got, want []string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("got %d record lines, want %d: %q", len(got), len(want), got)
+	}
+	for i := range want {
+		at := recordAtOf(t, got[i])
+		if _, err := time.Parse(recordTimeLayout, at); err != nil {
+			t.Fatalf("record line %d has at %q: %v", i, at, err)
+		}
+		line := strings.Replace(got[i], `"at":"`+at+`"`, `"at":"`+recordTimePlaceholder+`"`, 1)
+		if line != want[i] {
+			t.Fatalf("record line %d = %q, want %q", i, line, want[i])
+		}
+	}
+}
+
+// TestRecordLines pins the message record line of every send and delivery
+// outcome.
+func TestRecordLines(t *testing.T) {
+	t.Run("out sent", func(t *testing.T) {
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+		registerSession(t, ts)
+		ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
+		assertRecordLines(t, storedRecordLines(t, ts.store, ts.running), []string{
+			`{"at":"<time>","dir":"out","peer":"w@hostB","text":"hello","result":"sent"}`,
+		})
+	})
+
+	t.Run("out not sent by the Broker", func(t *testing.T) {
+		broker := &scriptedbroker.Broker{}
+		broker.SendFn = func(context.Context, *localpb.SendRequest) (*localpb.SendResponse, error) {
+			return nil, peerstest.ErrorStatus(codes.NotFound, &localpb.ErrorDetail{
+				Code: localpb.ErrorCode_ERROR_CODE_NOT_FOUND, Message: "no such agent",
+			})
+		}
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
+		registerSession(t, ts)
+		ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
+		assertRecordLines(t, storedRecordLines(t, ts.store, ts.running), []string{
+			`{"at":"<time>","dir":"out","peer":"w@hostB","text":"hello","result":"not_sent","error":"Not sent: no such agent (code: not_found)"}`,
+		})
+	})
+
+	t.Run("out not registered", func(t *testing.T) {
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+		nextAgentConn(t, ts.server)
+		waitForSession(t, "the connecting state", func() bool { return len(ts.front.snapshotStates()) >= 1 })
+		ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
+		assertRecordLines(t, storedRecordLines(t, ts.store, ts.running), []string{
+			`{"at":"<time>","dir":"out","peer":"w@hostB","text":"hello","result":"not_sent","error":"Not sent: the agent is not registered with the Broker: connecting to the Broker (code: not_registered)"}`,
+		})
+	})
+
+	t.Run("out unknown", func(t *testing.T) {
+		withSessionTimeout(t, &sendTimeout, 20*time.Millisecond)
+		broker := &scriptedbroker.Broker{}
+		broker.SendFn = func(ctx context.Context, _ *localpb.SendRequest) (*localpb.SendResponse, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, broker)
+		registerSession(t, ts)
+		ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
+		assertRecordLines(t, storedRecordLines(t, ts.store, ts.running), []string{
+			`{"at":"<time>","dir":"out","peer":"w@hostB","text":"hello","result":"unknown","error":"Delivery unknown: context deadline exceeded (code: delivery_unknown)"}`,
+		})
+	})
+
+	t.Run("in delivered", func(t *testing.T) {
+		ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+		conn := registerSession(t, ts)
+		if err := conn.Deliver(&localpb.Delivery{
+			DeliveryId:  1,
+			MessageId:   "11111111-1111-4111-8111-111111111111",
+			Sender:      "worker@hostB#9f8e7d6c5b4a",
+			Text:        "hi",
+			TimeLimitMs: 5000,
+		}); err != nil {
+			t.Fatalf("Deliver: %v", err)
+		}
+		waitForSession(t, "the incoming record", func() bool {
+			return len(storedRecordLines(t, ts.store, ts.running)) == 1
+		})
+		assertRecordLines(t, storedRecordLines(t, ts.store, ts.running), []string{
+			`{"at":"<time>","dir":"in","peer":"worker@hostB#9f8e7d6c5b4a","text":"hi"}`,
+		})
+	})
+}
+
+// TestRecordSendAppendWarningOrder pins the order of a send's result line and
+// the warning of a failed record append.
+func TestRecordSendAppendWarningOrder(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+	registerSession(t, ts)
+	sessionDir := filepath.Join(ts.store.dir, ts.running.Session().ID)
+	if err := os.Mkdir(filepath.Join(sessionDir, "messages.jsonl"), 0o700); err != nil {
+		t.Fatalf("blocking the message record: %v", err)
+	}
+
+	ts.s.Do(context.Background(), Op{Kind: OpSend, To: "w@hostB", Text: "hello"})
+	events := ts.front.snapshotEvents()
+	if len(events) < 2 || events[len(events)-2] != "result" || events[len(events)-1] != "warning" {
+		t.Fatalf("events = %v, want the warning right after the result", events)
+	}
+	warnings := ts.front.snapshotWarnings()
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "cannot append to the message record of chat session") {
+		t.Fatalf("warnings = %v", warnings)
+	}
+}
+
+// TestRecordDeliveryAppendWarningOrder pins the order of a delivered message
+// line, the warning of a failed record append, and the ACCEPTED report.
+func TestRecordDeliveryAppendWarningOrder(t *testing.T) {
+	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedbroker.Broker{})
+	conn := registerSession(t, ts)
+	sessionDir := filepath.Join(ts.store.dir, ts.running.Session().ID)
+	if err := os.Mkdir(filepath.Join(sessionDir, "messages.jsonl"), 0o700); err != nil {
+		t.Fatalf("blocking the message record: %v", err)
+	}
+
+	if err := conn.Deliver(&localpb.Delivery{
+		DeliveryId:  1,
+		MessageId:   "11111111-1111-4111-8111-111111111111",
+		Sender:      "w@hostB",
+		Text:        "hi",
+		TimeLimitMs: 5000,
+	}); err != nil {
+		t.Fatalf("Deliver: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), sessionTestTimeout)
+	defer cancel()
+	for {
+		up, err := conn.Recv(ctx)
+		if err != nil {
+			t.Fatalf("Recv: %v", err)
+		}
+		report := up.GetDeliveryReport()
+		if report == nil {
+			continue
+		}
+		if report.GetOutcome() != localpb.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED {
+			t.Fatalf("outcome = %v, want accepted", report.GetOutcome())
+		}
+		break
+	}
+
+	events := ts.front.snapshotEvents()
+	for i, name := range events {
+		if name != "message" {
+			continue
+		}
+		if i+1 >= len(events) || events[i+1] != "warning" {
+			t.Fatalf("events = %v, want the warning right after the message", events)
+		}
+	}
+	warnings := ts.front.snapshotWarnings()
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "cannot append to the message record of chat session") {
+		t.Fatalf("warnings = %v", warnings)
 	}
 }

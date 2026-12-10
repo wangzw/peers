@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/envelope"
-	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
 // The time limits of one run. Tests shorten them.
@@ -21,34 +19,41 @@ var (
 	reopenDelay      = 5 * time.Second
 )
 
-type opKind int
+// OpKind is the kind of an operation an interface asks the engine to run.
+type OpKind int
 
 const (
-	opSend opKind = iota + 1
-	opJoin
-	opLeave
-	opListAgents
-	opListTopics
+	// OpSend sends text to one recipient.
+	OpSend OpKind = iota + 1
+	// OpJoin joins one topic or the stored default topics.
+	OpJoin
+	// OpLeave leaves one topic or the stored default topics.
+	OpLeave
+	// OpListAgents lists the visible agents.
+	OpListAgents
+	// OpListTopics lists the joined and public topics.
+	OpListTopics
 )
 
-func (k opKind) String() string {
+// String returns the operation kind's wire name.
+func (k OpKind) String() string {
 	switch k {
-	case opSend:
+	case OpSend:
 		return "send"
-	case opJoin:
+	case OpJoin:
 		return "join"
-	case opLeave:
+	case OpLeave:
 		return "leave"
-	case opListAgents:
+	case OpListAgents:
 		return "list_agents"
-	case opListTopics:
+	case OpListTopics:
 		return "list_topics"
 	}
 	return ""
 }
 
-func opKindOf(name string) opKind {
-	for _, kind := range []opKind{opSend, opJoin, opLeave, opListAgents, opListTopics} {
+func opKindOf(name string) OpKind {
+	for _, kind := range []OpKind{OpSend, OpJoin, OpLeave, OpListAgents, OpListTopics} {
 		if kind.String() == name {
 			return kind
 		}
@@ -56,92 +61,114 @@ func opKindOf(name string) opKind {
 	return 0
 }
 
-type operation struct {
-	ID          string
-	Kind        opKind
-	To, Text    string
+// Op is one operation an interface asks the engine to run.
+type Op struct {
+	// ID is the interface's identifier for the operation, echoed in its result.
+	ID string
+	// Kind is the operation to run.
+	Kind OpKind
+	// To and Text are the recipient and body of a send.
+	To, Text string
+	// Topic, Public and Description describe a join or leave.
 	Topic       string
 	Public      bool
 	Description string
 
+	// FilterTopic, FilterBroker and FilterName narrow an agent listing.
 	FilterTopic  string
 	FilterBroker string
 	FilterName   string
 }
 
-type agentInfo struct {
+// AgentInfo is one agent a listing returned.
+type AgentInfo struct {
+	// Address is the agent's display address and UniqueAddress its unique one.
 	Address       string
 	UniqueAddress string
-	SharedTopics  []string
-	Status        string
-	Account       string
-	PreviousName  string
+	// SharedTopics are the topics the agent shares with the caller.
+	SharedTopics []string
+	// Status is the agent's reported status, or empty when it declared none.
+	Status string
+	// Account is the account the agent belongs to.
+	Account string
+	// PreviousName is the agent's previous name, when it had one.
+	PreviousName string
 }
 
-type publicTopic struct {
+// PublicTopic is one public topic a listing returned.
+type PublicTopic struct {
+	// Name and Description are the topic's public name and description.
 	Name        string
 	Description string
 }
 
-type opResult struct {
-	ID     string
-	Kind   opKind
-	OK     bool
-	To     string
+// Result is one operation's result.
+type Result struct {
+	// ID and Kind identify the operation the result belongs to.
+	ID   string
+	Kind OpKind
+	// OK reports success; Code and Message explain a failure.
+	OK   bool
+	Code string
+	// To is a send's recipient.
+	To string
+	// Topics are the joined topics after a join or leave.
 	Topics []string
-	Self   string
-	// SelfUnique is the caller's unique address, which always routes.
+	// Self is the caller's display address and SelfUnique its unique address,
+	// which always routes.
+	Self       string
 	SelfUnique string
-	Agents     []agentInfo
-	Joined     []string
-	Public     []publicTopic
-	Code       string
-	Message    string
+	// Agents, Joined and Public carry the listings' entries.
+	Agents []AgentInfo
+	Joined []string
+	Public []PublicTopic
+	// Message is the text the interface shows for the result.
+	Message string
 }
 
-type runState struct {
+// RunState is the registration state an interface shows.
+type RunState struct {
+	// Registered reports a completed registration, with Address as the agent's
+	// display address.
 	Registered bool
 	Address    string
-	Reason     string
+	// Reason explains a state that is not registered.
+	Reason string
 	// Refused is true for the state the Broker refused the registration in,
 	// rather than for a state that is only connecting or waiting.
 	Refused bool
 }
 
-// frontend is the interface between the runner and one way of operating a
-// session. The runner calls every method except serve and close under one
-// output lock, so the calls never overlap.
-type frontend interface {
-	// started is called first, with the session's name and identifier and
+// Events is the interface between the engine and one way of operating a
+// session. The engine calls every method under one output lock, so the calls
+// never overlap.
+type Events interface {
+	// Started is called first, with the session's name and identifier and
 	// whether this run created the session.
-	started(name, id string, created bool) error
-	// replay is called on resumption, after started and before the first state.
-	replay(recs []Record, torn bool) error
-	// state is called at start and at every change of registration state.
-	state(s runState) error
-	// message shows one arriving message. wrote reports whether any byte
+	Started(name, id string, created bool) error
+	// Replay is called on resumption, after Started and before the first State.
+	Replay(recs []Record, torn bool) error
+	// State is called at start and at every change of registration state.
+	State(s RunState) error
+	// Message shows one arriving message. wrote reports whether any byte
 	// reached standard output.
-	message(from, text string, at time.Time) (wrote bool, err error)
-	// result emits one operation's result.
-	result(r opResult) error
-	// warning emits a warning line that is not a result.
-	warning(text string) error
-	// noTopic states that the session is in no topic and how to join one,
-	// with the stored default topics.
-	noTopic(defaults []string) error
-	// serve reads input and calls do until the run ends. The front end returns
-	// nil at quit or end of input, and the run's error on an output failure.
-	serve(ctx context.Context, s *session) error
-	// close restores the terminal, if the front end changed it.
-	close() error
+	Message(from, text string, at time.Time) (wrote bool, err error)
+	// Result emits one operation's result.
+	Result(r Result) error
+	// Warning emits a warning line that is not a result.
+	Warning(text string) error
+	// NoTopic states that the session is in no topic and how to join one, with
+	// the stored default topics.
+	NoTopic(defaults []string) error
 }
 
-// session runs one chat session as one agent for one process.
-type session struct {
+// Engine runs one chat session as one agent for one process.
+type Engine struct {
 	running  *Running
+	store    *sessionStore
 	stored   Session
 	client   *peers.Client
-	frontend frontend
+	events   Events
 	first    bool
 	defaults adapter.DefaultTopicsResult
 
@@ -153,7 +180,7 @@ type session struct {
 	state    peers.State
 
 	haveState bool
-	lastState runState
+	lastState RunState
 
 	completeMu    sync.Mutex
 	anyCompletion bool
@@ -202,12 +229,12 @@ type session struct {
 	runErr error
 }
 
-var _ peers.Handler = (*session)(nil)
+var _ peers.Handler = (*Engine)(nil)
 
-// newSession returns a session that will run running through connector. first
-// reports that this run created the session; defaults is the creation-time
-// default-topic lookup, unused on resumption.
-func newSession(r *Running, connector *localclient.Connector, f frontend, first bool, defaults adapter.DefaultTopicsResult) *session {
+// NewEngine returns an engine that will run running with client. first reports
+// that this run created the session; defaults is the creation-time default-topic
+// lookup, unused on resumption.
+func NewEngine(r *Running, client *peers.Client, events Events, first bool, defaults adapter.DefaultTopicsResult) *Engine {
 	stored := r.Session()
 	var pending map[string]bool
 	if first {
@@ -216,12 +243,12 @@ func newSession(r *Running, connector *localclient.Connector, f frontend, first 
 			pending[name] = true
 		}
 	}
-	return &session{
+	s := &Engine{
 		running:         r,
 		stored:          stored,
 		mem:             stored.Topics,
-		client:          peers.NewClient(peers.ClientOptions{Connector: connector, Logger: slog.New(slog.DiscardHandler)}),
-		frontend:        f,
+		client:          client,
+		events:          events,
 		first:           first,
 		defaults:        defaults,
 		pendingDefaults: pending,
@@ -229,14 +256,16 @@ func newSession(r *Running, connector *localclient.Connector, f frontend, first 
 		refusedCh:       make(chan struct{}, 1),
 		doneCh:          make(chan struct{}),
 	}
+	s.store = newSessionStore(r, s)
+	return s
 }
 
-// start shows the session and, on resumption, its record, then opens the
+// Start shows the session, and on resumption its record, then opens the
 // registration.
-func (s *session) start(ctx context.Context) error {
+func (s *Engine) Start(ctx context.Context) error {
 	s.ctx, s.cancel = context.WithCancel(ctx)
-	if err := s.output(func() error {
-		return s.frontend.started(s.stored.Name, s.stored.ID, s.first)
+	if err := s.Output(func() error {
+		return s.events.Started(s.stored.Name, s.stored.ID, s.first)
 	}); err != nil {
 		return err
 	}
@@ -245,23 +274,18 @@ func (s *session) start(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := s.output(func() error { return s.frontend.replay(records, torn) }); err != nil {
+		if err := s.Output(func() error { return s.events.Replay(records, torn) }); err != nil {
 			return err
 		}
 	}
 	go s.reopenLoop()
-	s.openRegistration(s.stored.Topics)
+	s.openRegistration()
 	return nil
 }
 
-// serve reads input until the front end ends the run.
-func (s *session) serve() error {
-	return s.frontend.serve(s.ctx, s)
-}
-
-// stop ends the run: it cancels the operation in progress, closes the
+// Stop ends the run: it cancels the operation in progress, closes the
 // registration and releases the run lock. It is safe to call more than once.
-func (s *session) stop() {
+func (s *Engine) Stop() {
 	s.endOnce.Do(func() {
 		if s.cancel != nil {
 			s.cancel()
@@ -279,36 +303,36 @@ func (s *session) stop() {
 	_ = s.running.Close()
 }
 
-// done is closed when the run must end.
-func (s *session) done() <-chan struct{} { return s.doneCh }
+// Done is closed when the run must end.
+func (s *Engine) Done() <-chan struct{} { return s.doneCh }
 
-// err returns the error that ended the run, or nil.
-func (s *session) err() error {
+// Err returns the error that ended the run, or nil.
+func (s *Engine) Err() error {
 	s.errMu.Lock()
 	defer s.errMu.Unlock()
 	return s.runErr
 }
 
-// do runs op, emits its result and appends a send's record under the output
+// Do runs op, emits its result and appends a send's record under the output
 // lock. A join or leave holds a membership operation open until its result is
 // written, so a no-topic notice the change defers follows the result.
-func (s *session) do(ctx context.Context, op operation) {
+func (s *Engine) Do(ctx context.Context, op Op) {
 	select {
 	case <-s.doneCh:
 		return
 	default:
 	}
-	membership := op.Kind == opJoin || op.Kind == opLeave
+	membership := op.Kind == OpJoin || op.Kind == OpLeave
 	if membership {
 		s.beginMembershipOp()
 	}
 	result, record := s.runOperation(ctx, op)
 	s.outputMu.Lock()
-	err := s.frontend.result(result)
+	err := s.events.Result(result)
 	var warnErr error
 	if record != nil {
 		if appendErr := s.running.Append(*record); appendErr != nil {
-			warnErr = s.frontend.warning(appendErr.Error())
+			warnErr = s.events.Warning(appendErr.Error())
 		}
 	}
 	if membership {
@@ -327,26 +351,26 @@ func (s *session) do(ctx context.Context, op operation) {
 	}
 }
 
-// reject emits a failed result for an input line that is not an operation.
-func (s *session) reject(id, op, code, message string) {
-	result := opResult{ID: id, Kind: opKindOf(op), Code: code, Message: message}
+// Reject emits a failed result for an input line that is not an operation.
+func (s *Engine) Reject(id, op, code, message string) {
+	result := Result{ID: id, Kind: opKindOf(op), Code: code, Message: message}
 	s.outputMu.Lock()
-	err := s.frontend.result(result)
+	err := s.events.Result(result)
 	s.outputMu.Unlock()
 	if err != nil {
 		s.fail(err)
 	}
 }
 
-// output runs fn under the output lock, for lines a front end writes on its
+// Output runs fn under the output lock, for lines a front end writes on its
 // own.
-func (s *session) output(fn func() error) error {
+func (s *Engine) Output(fn func() error) error {
 	s.outputMu.Lock()
 	defer s.outputMu.Unlock()
 	return fn()
 }
 
-func (s *session) fail(err error) {
+func (s *Engine) fail(err error) {
 	s.endOnce.Do(func() {
 		s.errMu.Lock()
 		s.runErr = err
@@ -360,7 +384,7 @@ func (s *session) fail(err error) {
 
 // onState reports one registration state change. A Closed state is ignored, so
 // the run's output gains no line when the session ends.
-func (s *session) onState(st peers.State) {
+func (s *Engine) onState(st peers.State) {
 	if st.Phase == peers.Closed {
 		return
 	}
@@ -377,7 +401,7 @@ func (s *session) onState(st peers.State) {
 	}
 	var err error
 	if !repeated {
-		err = s.frontend.state(rs)
+		err = s.events.State(rs)
 	}
 	s.outputMu.Unlock()
 	if err != nil {
@@ -396,11 +420,12 @@ func (s *session) onState(st peers.State) {
 	}
 }
 
-// Deliver shows one arriving message, records it and reports its outcome.
-func (s *session) Deliver(_ context.Context, m peers.Message) peers.Outcome {
+// Deliver shows one arriving message, appends its incoming record under the
+// output lock and reports its outcome.
+func (s *Engine) Deliver(_ context.Context, m peers.Message) peers.Outcome {
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	s.outputMu.Lock()
-	wrote, err := s.frontend.message(m.From, m.Text, at)
+	wrote, err := s.events.Message(m.From, m.Text, at)
 	if err != nil {
 		s.outputMu.Unlock()
 		s.fail(err)
@@ -410,7 +435,7 @@ func (s *session) Deliver(_ context.Context, m peers.Message) peers.Outcome {
 		return peers.NotAccepted
 	}
 	if appendErr := s.running.Append(Record{At: at, Dir: DirIn, Peer: m.From, Text: m.Text}); appendErr != nil {
-		if warnErr := s.frontend.warning(appendErr.Error()); warnErr != nil {
+		if warnErr := s.events.Warning(appendErr.Error()); warnErr != nil {
 			s.outputMu.Unlock()
 			s.fail(warnErr)
 			return peers.Accepted
@@ -421,11 +446,11 @@ func (s *session) Deliver(_ context.Context, m peers.Message) peers.Outcome {
 }
 
 // openRegistration opens a registration handle and makes it the current one.
-func (s *session) openRegistration(topics []Topic) *peers.Agent {
+func (s *Engine) openRegistration() *peers.Agent {
 	reg, err := s.client.Register(peers.AgentOptions{
 		Name:         s.stored.Name,
 		StableID:     s.stored.ID,
-		Topics:       adapterTopics(topics),
+		Store:        s.store,
 		OnState:      s.onState,
 		OnRegistered: s.onComplete,
 		OnMembership: s.onMembership,
@@ -457,7 +482,7 @@ func (s *session) openRegistration(topics []Topic) *peers.Agent {
 
 // reopenLoop closes a refused registration and opens a new one after the
 // reopen delay.
-func (s *session) reopenLoop() {
+func (s *Engine) reopenLoop() {
 	for {
 		select {
 		case <-s.ctx.Done():
@@ -475,7 +500,7 @@ func (s *session) reopenLoop() {
 	}
 }
 
-func (s *session) reopen() {
+func (s *Engine) reopen() {
 	s.regMu.Lock()
 	old := s.reg
 	s.reg = nil
@@ -488,7 +513,7 @@ func (s *session) reopen() {
 		return
 	default:
 	}
-	s.openRegistration(s.memoryTopics())
+	s.openRegistration()
 }
 
 // onComplete joins the stored default topics the session has not settled on
@@ -496,7 +521,7 @@ func (s *session) reopen() {
 // then checks for the no-topic notice. Each join is conditional on the topic
 // still being pending inside the adapter's topic-operation lock, so a join or
 // leave that ran earlier is not undone.
-func (s *session) onComplete(ctx context.Context, r *peers.Agent, first bool, autoJoin bool) {
+func (s *Engine) onComplete(ctx context.Context, r *peers.Agent, first bool, autoJoin bool) {
 	s.completeMu.Lock()
 	runFirst := first && !s.anyCompletion
 	s.anyCompletion = true
@@ -506,7 +531,7 @@ func (s *session) onComplete(ctx context.Context, r *peers.Agent, first bool, au
 		for _, name := range s.defaults.Automatic(autoJoin) {
 			joined, err := r.JoinIf(ctx, peers.Topic{Name: name}, func() bool { return s.defaultJoinWanted(name) })
 			if err != nil {
-				s.warn(renderError(leadingPhrase(opJoin), errorExplanation(err), errorCodeNameOf(err)))
+				s.warn(renderError(leadingPhrase(OpJoin), errorExplanation(err), errorCodeNameOf(err)))
 				continue
 			}
 			if joined {
@@ -517,16 +542,13 @@ func (s *session) onComplete(ctx context.Context, r *peers.Agent, first bool, au
 	s.checkFirstRegistrationNoTopic()
 }
 
-// onMembership stores every topic-memory change in the session file and
-// follows the memory for the no-topic notice.
-func (s *session) onMembership(topics []peers.Topic) {
+// onMembership follows the topic-memory change for the no-topic notice. The
+// runtime has already saved the membership through the store.
+func (s *Engine) onMembership(topics []peers.Topic) {
 	select {
 	case <-s.doneCh:
 		return
 	default:
-	}
-	if err := s.running.SaveTopics(chatTopics(topics)); err != nil {
-		s.warn(err.Error())
 	}
 	s.membershipChanged(chatTopics(topics))
 }
@@ -535,7 +557,7 @@ func (s *session) onMembership(topics []peers.Topic) {
 // when the change left it empty after it held a topic. A change made during a
 // join or leave is deferred: that operation writes the notice after its
 // result, so it never precedes the result.
-func (s *session) membershipChanged(topics []Topic) {
+func (s *Engine) membershipChanged(topics []Topic) {
 	s.memMu.Lock()
 	wasEmpty := len(s.mem) == 0
 	s.mem = topics
@@ -563,7 +585,7 @@ func (s *session) membershipChanged(topics []Topic) {
 // It is not gated on the adapter's first argument, so a first completion whose
 // callback never ran does not lose the notice, and a later completion finds the
 // flag set.
-func (s *session) checkFirstRegistrationNoTopic() {
+func (s *Engine) checkFirstRegistrationNoTopic() {
 	if !s.waitRegistered() {
 		return
 	}
@@ -584,7 +606,7 @@ func (s *session) checkFirstRegistrationNoTopic() {
 	s.memMu.Unlock()
 	var err error
 	if write {
-		err = s.frontend.noTopic(s.stored.DefaultTopics)
+		err = s.events.NoTopic(s.stored.DefaultTopics)
 	}
 	s.outputMu.Unlock()
 	if err != nil {
@@ -595,7 +617,7 @@ func (s *session) checkFirstRegistrationNoTopic() {
 // flushNoTopicLocked writes a notice a membership change deferred to the
 // operation whose result was just written. The caller holds the output lock and
 // has ended the membership operation.
-func (s *session) flushNoTopicLocked() error {
+func (s *Engine) flushNoTopicLocked() error {
 	s.memMu.Lock()
 	write := s.noticePending && len(s.mem) == 0 && !s.noTopicShown
 	s.noticePending = false
@@ -606,12 +628,12 @@ func (s *session) flushNoTopicLocked() error {
 	if !write {
 		return nil
 	}
-	return s.frontend.noTopic(s.stored.DefaultTopics)
+	return s.events.NoTopic(s.stored.DefaultTopics)
 }
 
 // writeNoTopic writes the no-topic notice for a membership change under the
 // output lock, after the run's registered state has been shown.
-func (s *session) writeNoTopic() {
+func (s *Engine) writeNoTopic() {
 	if !s.waitRegistered() {
 		return
 	}
@@ -628,7 +650,7 @@ func (s *session) writeNoTopic() {
 	s.memMu.Unlock()
 	var err error
 	if write {
-		err = s.frontend.noTopic(s.stored.DefaultTopics)
+		err = s.events.NoTopic(s.stored.DefaultTopics)
 	}
 	s.outputMu.Unlock()
 	if err != nil {
@@ -638,7 +660,7 @@ func (s *session) writeNoTopic() {
 
 // waitRegistered waits until the run's registered state has been shown or the
 // run has ended, and reports whether the run is still active.
-func (s *session) waitRegistered() bool {
+func (s *Engine) waitRegistered() bool {
 	select {
 	case <-s.registeredCh:
 		return !s.ended()
@@ -648,7 +670,7 @@ func (s *session) waitRegistered() bool {
 }
 
 // ended reports whether the run has ended.
-func (s *session) ended() bool {
+func (s *Engine) ended() bool {
 	select {
 	case <-s.doneCh:
 		return true
@@ -659,7 +681,7 @@ func (s *session) ended() bool {
 
 // memoryTopics returns the topic memory as the membership hook last delivered
 // it.
-func (s *session) memoryTopics() []Topic {
+func (s *Engine) memoryTopics() []Topic {
 	s.memMu.Lock()
 	defer s.memMu.Unlock()
 	return append([]Topic(nil), s.mem...)
@@ -670,7 +692,7 @@ func (s *session) memoryTopics() []Topic {
 // adapter's topic-operation lock, after the lock is held, so a join or leave
 // that settled the topic has already removed it, and the memory mirror holds
 // every earlier membership change.
-func (s *session) defaultJoinWanted(name string) bool {
+func (s *Engine) defaultJoinWanted(name string) bool {
 	s.defaultJoinMu.Lock()
 	pending := s.pendingDefaults[name]
 	s.defaultJoinMu.Unlock()
@@ -688,7 +710,7 @@ func (s *session) defaultJoinWanted(name string) bool {
 // settleDefaultJoin drops names from the default topics the automatic join of
 // a first run still joins. A join or leave calls it before it reaches the
 // adapter, so the automatic join cannot add the topic back.
-func (s *session) settleDefaultJoin(names ...string) {
+func (s *Engine) settleDefaultJoin(names ...string) {
 	s.defaultJoinMu.Lock()
 	for _, name := range names {
 		delete(s.pendingDefaults, name)
@@ -696,13 +718,13 @@ func (s *session) settleDefaultJoin(names ...string) {
 	s.defaultJoinMu.Unlock()
 }
 
-func (s *session) beginMembershipOp() {
+func (s *Engine) beginMembershipOp() {
 	s.memMu.Lock()
 	s.membershipOps++
 	s.memMu.Unlock()
 }
 
-func (s *session) endMembershipOp() {
+func (s *Engine) endMembershipOp() {
 	s.memMu.Lock()
 	s.membershipOps--
 	s.memMu.Unlock()
@@ -712,7 +734,7 @@ func (s *session) endMembershipOp() {
 // rejoin it, with the Broker's text, unless the run has ended. The hook fires
 // before the membership change, so the warning precedes the session file
 // rewrite.
-func (s *session) onDropped(name string, err error) {
+func (s *Engine) onDropped(name string, err error) {
 	select {
 	case <-s.doneCh:
 		return
@@ -726,42 +748,42 @@ func (s *session) onDropped(name string, err error) {
 	s.warn(text)
 }
 
-func (s *session) warn(text string) {
+func (s *Engine) warn(text string) {
 	s.outputMu.Lock()
-	err := s.frontend.warning(text)
+	err := s.events.Warning(text)
 	s.outputMu.Unlock()
 	if err != nil {
 		s.fail(err)
 	}
 }
 
-func runStateFor(st peers.State) runState {
+func runStateFor(st peers.State) RunState {
 	switch st.Phase {
 	case peers.Registered:
-		return runState{Registered: true, Address: st.Address}
+		return RunState{Registered: true, Address: st.Address}
 	case peers.Waiting:
-		return runState{Reason: waitingReason(st)}
+		return RunState{Reason: waitingReason(st)}
 	case peers.Connecting:
-		return runState{Reason: connectingReason(st)}
+		return RunState{Reason: connectingReason(st)}
 	case peers.Refused:
-		return runState{Reason: refusalReason(st), Refused: true}
+		return RunState{Reason: refusalReason(st), Refused: true}
 	}
-	return runState{}
+	return RunState{}
 }
 
-// connectingFallback is the reason shown while the program is connecting and
+// ConnectingFallback is the reason shown while the program is connecting and
 // has no more specific text.
-const connectingFallback = "connecting to the Broker"
+const ConnectingFallback = "connecting to the Broker"
 
 func connectingReason(st peers.State) string {
-	var u *localclient.Unavailable
-	if errors.As(st.Err, &u) {
-		return u.Error()
-	}
 	if reason := refusalReason(st); reason != "" {
 		return reason
 	}
-	return connectingFallback
+	var pe *peers.Error
+	if st.Err != nil && !errors.As(st.Err, &pe) {
+		return st.Err.Error()
+	}
+	return ConnectingFallback
 }
 
 func refusalReason(st peers.State) string {

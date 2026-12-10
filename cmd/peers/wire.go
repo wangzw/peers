@@ -11,6 +11,7 @@ import (
 
 	"github.com/wangzw/peers/internal/broker"
 	"github.com/wangzw/peers/internal/chat"
+	"github.com/wangzw/peers/internal/chat/cli"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
@@ -150,7 +151,7 @@ func realDeps(version string) deps {
 			if err != nil {
 				return err
 			}
-			return chatCommandError(chat.New(ctx, name, chat.Options{
+			return chatCommandError(cli.New(ctx, name, cli.Options{
 				Dir:     dir,
 				WorkDir: o.WorkDir,
 				Topics:  o.Topics,
@@ -165,7 +166,7 @@ func realDeps(version string) deps {
 			if err != nil {
 				return err
 			}
-			return chatCommandError(chat.Resume(ctx, nameOrID, chat.Options{
+			return chatCommandError(cli.Resume(ctx, nameOrID, cli.Options{
 				Dir:    dir,
 				JSON:   o.JSON,
 				Stdin:  o.Stdin,
@@ -225,7 +226,7 @@ func realDeps(version string) deps {
 // chatCommandError turns an error chat already wrote where it belongs into a
 // silent failure, so the command line prints nothing for it.
 func chatCommandError(err error) error {
-	if err != nil && errors.Is(err, chat.ErrReported) {
+	if err != nil && errors.Is(err, cli.ErrReported) {
 		return &exitError{code: exitFailure}
 	}
 	return err

@@ -68,7 +68,7 @@ var allowed = map[string][]string{
 	"update":      {"service", "config", "procsig", "progname"},
 	"runlog":      nil,
 	"inbox":       {"envelope"},
-	"chat":        {"envelope", "adapter", "sdk", "localclient", "localpb", "config"},
+	"chat":        {"envelope", "adapter", "sdk", "localclient", "localpb"},
 	"accountdb":   nil,
 	"procsig":     nil,
 	"netdial":     nil,

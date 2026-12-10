@@ -1,4 +1,4 @@
-package chat
+package cli
 
 import (
 	"bytes"
@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/internal/chat"
 	"github.com/wangzw/peers/internal/testkit/ptytest"
+	"github.com/wangzw/peers/internal/testkit/scriptedbroker"
 	"github.com/wangzw/peers/internal/testkit/systemtmp"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localclient"
@@ -53,9 +55,9 @@ func decodeOutput(t *testing.T, b []byte) []map[string]any {
 	return records
 }
 
-func listedNames(t *testing.T, dir string) []Listed {
+func listedNames(t *testing.T, dir string) []chat.Listed {
 	t.Helper()
-	store, err := Open(dir)
+	store, err := chat.Open(dir)
 	if err != nil {
 		t.Fatalf("Open(%s): %v", dir, err)
 	}
@@ -70,7 +72,7 @@ func listedNames(t *testing.T, dir string) []Listed {
 // runs it in line mode when standard input is a pipe.
 func TestNewCreatesAndRunsLineModeOnAPipe(t *testing.T) {
 	dir := entryChatDir(t)
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
 
 	var stdout bytes.Buffer
 	err := New(t.Context(), "alice", Options{
@@ -113,7 +115,7 @@ func TestNewLineModeOnATerminalWithJSON(t *testing.T) {
 		t.Skip("pseudo-terminals are only available on Linux")
 	}
 	dir := entryChatDir(t)
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
 	master, slave, err := ptytest.Open()
 	if err != nil {
 		t.Fatalf("ptytest.Open: %v", err)
@@ -192,7 +194,7 @@ func TestNewInteractiveOnATerminal(t *testing.T) {
 		t.Skip("pseudo-terminals are only available on Linux")
 	}
 	dir := entryChatDir(t)
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
 	master, slave, err := ptytest.Open()
 	if err != nil {
 		t.Fatalf("ptytest.Open: %v", err)
@@ -248,7 +250,7 @@ func TestNewInteractiveOnATerminal(t *testing.T) {
 		t.Fatalf("the interactive interface did not enable bracketed paste; output %q", out.String())
 	}
 
-	store, err := Open(dir)
+	store, err := chat.Open(dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -263,7 +265,7 @@ func TestNewInteractiveOnATerminal(t *testing.T) {
 // creates nothing.
 func TestNewTakenNameFails(t *testing.T) {
 	dir := entryChatDir(t)
-	store, err := Open(dir)
+	store, err := chat.Open(dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -365,7 +367,7 @@ func TestNewRejectsInvalidTopicNames(t *testing.T) {
 // description, and that the default topics are unchanged.
 func TestNewDedupesAndStoresTopics(t *testing.T) {
 	dir := entryChatDir(t)
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
 
 	if err := New(t.Context(), "alice", Options{
 		Dir:       dir,
@@ -379,7 +381,7 @@ func TestNewDedupesAndStoresTopics(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	store, err := Open(dir)
+	store, err := chat.Open(dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -391,7 +393,7 @@ func TestNewDedupesAndStoresTopics(t *testing.T) {
 	if sess.DefaultTopics == nil || len(sess.DefaultTopics) != 0 {
 		t.Fatalf("DefaultTopics = %#v, want an empty list", sess.DefaultTopics)
 	}
-	want := []Topic{{Name: "t1"}, {Name: "t2"}}
+	want := []chat.Topic{{Name: "t1"}, {Name: "t2"}}
 	if !reflect.DeepEqual(sess.Topics, want) {
 		t.Fatalf("Topics = %#v, want %#v", sess.Topics, want)
 	}
@@ -401,7 +403,7 @@ func TestNewDedupesAndStoresTopics(t *testing.T) {
 // bytes is accepted and stored.
 func TestNewAcceptsA256ByteTopicName(t *testing.T) {
 	dir := entryChatDir(t)
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
 	name := strings.Repeat("a", 256)
 
 	if err := New(t.Context(), "alice", Options{
@@ -416,7 +418,7 @@ func TestNewAcceptsA256ByteTopicName(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	store, err := Open(dir)
+	store, err := chat.Open(dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -436,8 +438,8 @@ func TestNewJoinsTopicNamesWhateverAutoJoin(t *testing.T) {
 	}
 
 	dir := entryChatDir(t)
-	broker := &scriptedBroker{}
-	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
+	broker := &scriptedbroker.Broker{}
+	server := peerstest.Start(t, peerstest.SocketPath(t), broker.Handlers())
 	stdin, stdinW := io.Pipe()
 	t.Cleanup(func() {
 		_ = stdinW.Close()
@@ -462,9 +464,9 @@ func TestNewJoinsTopicNamesWhateverAutoJoin(t *testing.T) {
 		t.Fatalf("Complete: %v", err)
 	}
 	waitForSession(t, "the topics named at creation are joined", func() bool {
-		return broker.joinCount("t1") == 1 && broker.joinCount("t2") == 1
+		return broker.JoinCount("t1") == 1 && broker.JoinCount("t2") == 1
 	})
-	if got := broker.joinNames(); len(got) != 2 {
+	if got := broker.JoinNames(); len(got) != 2 {
 		t.Fatalf("joins = %v, want t1 and t2 only", got)
 	}
 
@@ -489,8 +491,8 @@ func TestNewJoinsADefaultTopicNamedAtCreationOnce(t *testing.T) {
 	}
 
 	dir := entryChatDir(t)
-	broker := &scriptedBroker{}
-	server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
+	broker := &scriptedbroker.Broker{}
+	server := peerstest.Start(t, peerstest.SocketPath(t), broker.Handlers())
 	stdin, stdinW := io.Pipe()
 	t.Cleanup(func() {
 		_ = stdinW.Close()
@@ -515,10 +517,10 @@ func TestNewJoinsADefaultTopicNamedAtCreationOnce(t *testing.T) {
 		t.Fatalf("Complete: %v", err)
 	}
 	waitForSession(t, "the topic named at creation is joined", func() bool {
-		return broker.joinCount("t1") == 1
+		return broker.JoinCount("t1") == 1
 	})
 	time.Sleep(50 * time.Millisecond)
-	if got := broker.joinCount("t1"); got != 1 {
+	if got := broker.JoinCount("t1"); got != 1 {
 		t.Fatalf("t1 was joined %d times, want 1", got)
 	}
 
@@ -600,7 +602,7 @@ func TestDefaultConnectorNamesTheProgram(t *testing.T) {
 // Connector when the options name none.
 func TestNewUsesTheDefaultConnectorWhenNoneIsSet(t *testing.T) {
 	dir := entryChatDir(t)
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
 
 	previous := defaultConnector
 	calls := 0
@@ -628,22 +630,22 @@ func TestNewUsesTheDefaultConnectorWhenNoneIsSet(t *testing.T) {
 // and states the same identifier, with the stored records first.
 func TestResumeByNameAndIdentifier(t *testing.T) {
 	dir := entryChatDir(t)
-	store, err := Open(dir)
+	store, err := chat.Open(dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
 	created := mustCreate(t, store, "alice", []string{"d1"})
 	id := created.Session().ID
 	at := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
-	if err := created.Append(Record{At: at, Dir: DirIn, Peer: "bob@hostB", Text: "hi"}); err != nil {
+	if err := created.Append(chat.Record{At: at, Dir: chat.DirIn, Peer: "bob@hostB", Text: "hi"}); err != nil {
 		t.Fatalf("Append: %v", err)
 	}
-	if err := created.Append(Record{At: at, Dir: DirOut, Peer: "bob@hostB", Text: "yo", Result: ResultSent}); err != nil {
+	if err := created.Append(chat.Record{At: at, Dir: chat.DirOut, Peer: "bob@hostB", Text: "yo", Result: chat.ResultSent}); err != nil {
 		t.Fatalf("Append: %v", err)
 	}
 	closeRunning(t, created)
 
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
 	for _, arg := range []string{"alice", id} {
 		t.Run(arg, func(t *testing.T) {
 			var stdout bytes.Buffer
@@ -674,10 +676,10 @@ func TestResumeByNameAndIdentifier(t *testing.T) {
 					}
 				case "record":
 					texts = append(texts, record["text"].(string))
-					if record["dir"] == DirIn && record["peer"] != "bob@hostB" {
+					if record["dir"] == chat.DirIn && record["peer"] != "bob@hostB" {
 						t.Fatalf("received record = %v, want peer bob@hostB", record)
 					}
-					if record["dir"] == DirOut && record["result"] != ResultSent {
+					if record["dir"] == chat.DirOut && record["result"] != chat.ResultSent {
 						t.Fatalf("sent record = %v, want result sent", record)
 					}
 				}
@@ -693,7 +695,7 @@ func TestResumeByNameAndIdentifier(t *testing.T) {
 // opens no registration.
 func TestResumeUnknownArgument(t *testing.T) {
 	dir := entryChatDir(t)
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
 
 	err := Resume(t.Context(), "ghost", Options{
 		Dir:       dir,
@@ -716,7 +718,7 @@ func TestResumeUnknownArgument(t *testing.T) {
 // TestResumeRunningElsewhere checks that resume of a held session fails.
 func TestResumeRunningElsewhere(t *testing.T) {
 	dir := entryChatDir(t)
-	store, err := Open(dir)
+	store, err := chat.Open(dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -740,7 +742,7 @@ func TestResumeRunningElsewhere(t *testing.T) {
 // the run lock.
 func TestNewEndsOnEndOfInput(t *testing.T) {
 	dir := entryChatDir(t)
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
 
 	if err := New(t.Context(), "alice", Options{
 		Dir:       dir,
@@ -752,7 +754,7 @@ func TestNewEndsOnEndOfInput(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	store, err := Open(dir)
+	store, err := chat.Open(dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -767,7 +769,7 @@ func TestNewEndsOnEndOfInput(t *testing.T) {
 // closing the registration and releasing the run lock.
 func TestNewEndsOnContextEnd(t *testing.T) {
 	dir := entryChatDir(t)
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
 	stdin, stdinW := io.Pipe()
 	t.Cleanup(func() {
 		_ = stdinW.Close()
@@ -803,7 +805,7 @@ func TestNewEndsOnContextEnd(t *testing.T) {
 		t.Fatal("the registration stayed open after the run ended")
 	}
 
-	store, err := Open(dir)
+	store, err := chat.Open(dir)
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -834,7 +836,7 @@ func (w *failSecondWrite) Write(p []byte) (int, error) {
 // standard output after the first line-mode record is marked reported.
 func TestOutputFailureAfterFirstRecordIsReported(t *testing.T) {
 	dir := entryChatDir(t)
-	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedBroker{}).handlers())
+	server := peerstest.Start(t, peerstest.SocketPath(t), (&scriptedbroker.Broker{}).Handlers())
 	stdin, stdinW := io.Pipe()
 	t.Cleanup(func() {
 		_ = stdinW.Close()
@@ -859,5 +861,48 @@ func TestOutputFailureAfterFirstRecordIsReported(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("New did not end after the standard output failed")
+	}
+}
+
+// nextAgentConn returns the next registration stream the fake Broker receives.
+func nextAgentConn(t *testing.T, server *peerstest.Server) *peerstest.AgentConn {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := server.NextAgent(ctx)
+	if err != nil {
+		t.Fatalf("NextAgent: %v", err)
+	}
+	return conn
+}
+
+// waitForSession waits until cond holds or the test times out.
+func waitForSession(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if cond() {
+			return
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// mustCreate creates one chat session and returns its running value.
+func mustCreate(t *testing.T, s *chat.Store, name string, defaultTopics []string) *chat.Running {
+	t.Helper()
+	r, err := s.Create(name, defaultTopics, nil)
+	if err != nil {
+		t.Fatalf("Create(%q): %v", name, err)
+	}
+	return r
+}
+
+// closeRunning closes a running session and fails the test on an error.
+func closeRunning(t *testing.T, r *chat.Running) {
+	t.Helper()
+	if err := r.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
 	}
 }

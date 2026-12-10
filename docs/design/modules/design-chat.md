@@ -156,7 +156,7 @@ Output records, each an object with `type`:
 
 ## Dependencies
 
-`chat` depends on the [SDK](design-sdk.md) for the registration lifecycle, delivery dispatch with one report per delivery, the restored topic memory, the membership and dropped-topic hooks and the typed send, join, leave and list operations; on [adapter](design-adapter.md) for the default topics of a directory; on [envelope](design-envelope.md) for the name compliance check and the topic-name rule; on [localclient](design-localclient.md) for the client's types where it needs them; and on [config](design-config.md) for the account's home directory and the chat directory path. It references neither `broker` nor `mcpserver` nor `inbox`, which keeps the module dependency graph's direction: `cmd/peers` wires the command tree and handles signals, and nothing in the system depends on `chat`. Outside the project it uses Go's `golang.org/x/term` package, already a dependency of `cmd/peers`, for raw mode, restoring the terminal and recognising a terminal, `golang.org/x/text/width` for a rune's width on the terminal, and the operating system's `flock` for the locks.
+`chat` depends on the [SDK](design-sdk.md) for the registration lifecycle, delivery dispatch with one report per delivery, the restored topic memory, the membership and dropped-topic hooks and the typed send, join, leave and list operations; on [adapter](design-adapter.md) for the default topics of a directory; on [envelope](design-envelope.md) for the name compliance check and the topic-name rule; and on [localclient](design-localclient.md) for the client's types where it needs them. It references neither `broker` nor `mcpserver` nor `inbox`, which keeps the module dependency graph's direction: `cmd/peers` wires the command tree, resolves the chat directory and handles signals, and nothing in the system depends on `chat`. Outside the project it uses Go's `golang.org/x/term` package, already a dependency of `cmd/peers`, for raw mode, restoring the terminal and recognising a terminal, `golang.org/x/text/width` for a rune's width on the terminal, and the operating system's `flock` for the locks.
 
 ## UML Diagrams
 
@@ -221,7 +221,7 @@ sequenceDiagram
     B-->>R: delivery
     R->>C: delivery handler
     C->>P: show message
-    C->>S: append record line
+    C->>C: append the incoming record
     C-->>R: accepted
     R-->>B: delivery_report ACCEPTED
 ```
@@ -293,7 +293,7 @@ A reader skips a line that does not parse as a record (the torn end of a line wr
 
 ### The Store
 
-The session files are `chat`'s implementation of the [SDK](design-sdk.md)'s `Store`. `LoadTopics` returns `topics` from `session.json` as the starting membership. `SaveTopics` rewrites `topics` in `session.json` with the whole membership. `AppendRecord` appends one line to `messages.jsonl`: an incoming record carries `at`, `dir` `in`, the sender field as `peer`, the text and no result; an outgoing record carries `at`, `dir` `out`, the target address as `peer`, the text, the result `sent`, `not_sent` or `unknown` and, when the result is not `sent`, the error text. A failure to save or append is shown as the warning line the record's caller states, inside the store, and then logged; it changes no membership, send result or delivery report. The naming, the locks and the resumption stay `chat`'s.
+The session files are `chat`'s implementation of the [SDK](design-sdk.md)'s `Store` for the topic memory. `LoadTopics` returns `topics` from `session.json` as the starting membership, and `SaveTopics` rewrites `topics` in `session.json` with the whole membership. `AppendRecord` stores nothing: the engine writes `messages.jsonl` itself under its output lock, so the order of the file is the order of the screen. An incoming record carries `at`, `dir` `in`, the sender field as `peer`, the text and no result; an outgoing record carries `at`, `dir` `out`, the target address as `peer`, the text, the result `sent`, `not_sent` or `unknown` and, when the result is not `sent`, the error text. A failed save is shown as the warning line the record's caller states, inside the store, and then logged; a failed record append is shown by the engine. Neither changes a membership, a send result or a delivery report. The naming, the locks and the resumption stay `chat`'s.
 
 ### State at a Glance
 
@@ -366,14 +366,14 @@ The program follows the topic memory as the membership hook last reported it, st
 The [SDK](design-sdk.md) calls the handler's `Deliver` with the sender address, the text and a time limit. The handler, serialized with every other output:
 
 1. Writes the message to standard output (an interactive line, or a `message` record).
-2. Appends an `in` record line.
+2. Appends an `in` record line with the time the message was shown.
 3. Returns `ACCEPTED`.
 
-The outcome follows what was shown, because acceptance is what the sender's success means (`REQ-agent-messaging-066`): a write to standard output that fails before any byte is written returns `NOT_ACCEPTED`, and one that fails after part of the line was written returns `UNCERTAIN`; either failure also ends the program, since nothing can be shown any longer. A failed record append after a successful write still returns `ACCEPTED` and shows a warning line, because the person has seen the message. When standard output blocks (a line-mode reader that stops reading), the handler does not return within the time limit and the SDK reports `UNCERTAIN`, so the sender gets `Delivery unknown`.
+The message line and its record are written under one output lock, so the file order is the screen order, and a message the handler shows after the delivery's time limit still gets its record. The outcome follows what was shown, because acceptance is what the sender's success means (`REQ-agent-messaging-066`): a write to standard output that fails before any byte is written returns `NOT_ACCEPTED`, and one that fails after part of the line was written returns `UNCERTAIN`; either failure also ends the program, since nothing can be shown any longer. A failed record append after a successful write still returns `ACCEPTED` and shows a warning line, because the person has seen the message. When standard output blocks (a line-mode reader that stops reading), the handler does not return within the time limit and the SDK reports `UNCERTAIN`, so the sender gets `Delivery unknown`.
 
 ### Sending
 
-A send calls the agent's `Send` with the session agent, waits at most 30 seconds, and then appends an `out` record line with the result: `sent` on success, `not_sent` for an error beginning with `Not sent`, and `unknown` for `Delivery unknown`, a timeout, a lost connection after the request was sent, or a send cancelled by the end of the program. Other operations wait at most 10 seconds. While the session holds no registration, a send fails with `not_registered` without calling the Broker, and is recorded as `not_sent`.
+A send calls the agent's `Send` with the session agent, waits at most 30 seconds, and then appends an `out` record line with the result: `sent` on success, `not_sent` for a send the Broker refused or one that was never made, and `unknown` for `Delivery unknown`, which covers a timeout or a lost connection after the request was written. A context that had already ended before the request was written sends nothing and is recorded `not_sent`. Other operations wait at most 10 seconds. While the session holds no registration, a send fails with `not_registered` without calling the Broker, and is recorded as `not_sent`.
 
 ### Renaming and Deleting
 
@@ -417,23 +417,23 @@ Resending a `send` after `Delivery unknown` may deliver twice, as for any agent.
 - One process per session: `run.lock` is locked with `flock` (not waiting) by the running program exclusively for its whole run, and shared by `rename`, `delete` and the `list` probe while they act. The lock belongs to the open file and is released when the process exits, however it exits, so a killed program never leaves a session marked running.
 - One account's commands are serialized only where names are involved: `index.lock` is locked (exclusive, waiting) while `new` checks the name and creates the directory, while `resume`, `rename` and `delete` resolve the argument, and while `rename` and `delete` act. It is never held while a session runs, so many sessions of one account run at once, each its own agent; together they count against the account's agent limit, `broker.max_agents_per_account`.
 - Lock order is `index.lock` before `run.lock`, everywhere, and `resume` takes `run.lock` before releasing `index.lock`. A `delete` therefore either finds the session running and fails, or completes before a concurrent `resume` resolves the argument, which then finds no session.
-- Within the running program, the session's files have one writer: output and record appends go through one serialized writer held by the engine, so an arriving message never interleaves with a result or another message, and `session.json` rewrites are serialized. Deliveries are dispatched one at a time by the SDK and wait on that writer; input operations run one at a time.
+- Within the running program, the session's files have one writer: output and record appends go through one serialized writer held by the engine, so an arriving message never interleaves with a result or another message, the order of `messages.jsonl` matches the order of the screen, and `session.json` rewrites are serialized. Deliveries are dispatched one at a time by the SDK and wait on that writer; input operations run one at a time. A delivered message is shown and its record appended (with a warning line when the append fails) under that lock; the delivery is then reported `ACCEPTED` after the handler returns.
 - The design relies on `flock` semantics on the filesystem holding the home directory; on a network filesystem that does not provide them, two programs could run one session at once.
 
 ## Implementation Status
 
 | Capability | Status | Code |
 |---|---|---|
-| `peers chat` command tree and help group | Implemented | `cmd/peers/chat_cmd.go` (`newChatCommand`), `cmd/peers/wire.go` (`realDeps`), `internal/chat/entry.go` (`New`, `Resume`) |
+| `peers chat` command tree and help group | Implemented | `cmd/peers/chat_cmd.go` (`newChatCommand`), `cmd/peers/wire.go` (`realDeps`), `internal/chat/cli/entry.go` (`New`, `Resume`) |
 | Session store: layout, permissions check, session file and atomic rewrite | Implemented | `internal/chat/dir.go` (`checkDir`, `prepareChatDir`), `internal/chat/session.go` (`writeSessionFile`, `readSessionFile`) |
 | `index.lock` and `run.lock` | Implemented | `internal/chat/lock.go` (`lockIndex`, `tryLockRun`, `trySharedRun`) |
-| Creating, resolving, renaming, deleting and listing sessions | Implemented | `internal/chat/store.go` (`Store`), `internal/chat/manage.go` (`List`, `Rename`, `Delete`), `internal/chat/entry.go` (`New`, `Resume`) |
-| Running a session as one agent through the adapter runtime | Implemented | `internal/chat/runner.go` (`session.start`, `session.State`, `session.Deliver`, `session.onComplete`, `session.onMembership`, `session.onDropped`, `session.reopen`) and `internal/chat/operations.go` (`session.runOperation`) |
-| Default topic at creation, membership storage and restoration | Implemented | `internal/chat/entry.go` (`New`), `internal/chat/store.go` (`Store.Create`), `cmd/peers/chat_cmd.go` (`newChatNewCommand`), `internal/chat/runner.go` (`session.onComplete`, `session.onMembership`), `internal/chat/running.go` (`Running.SaveTopics`) |
-| No-topic notice | Implemented | `internal/chat/runner.go` (`session.membershipChanged`, `session.checkFirstRegistrationNoTopic`, `session.flushNoTopicLocked`, `session.writeNoTopic`), `internal/chat/interactive.go` (`interactive.noTopic`), `internal/chat/linemode.go` (`lineMode.noTopic`) |
-| Message record | Implemented | `internal/chat/record.go` (`appendRecord`, `readRecords`), `internal/chat/running.go` (`Running.Append`, `Running.Records`) and `internal/chat/runner.go` (`(*session).Deliver`) |
-| Interactive interface | Implemented | `internal/chat/interactive.go` (`interactive`, `editor`), `internal/chat/escape.go` (`escapeText`) |
-| Line mode | Implemented | `internal/chat/linemode.go` (`newLineMode`, `lineMode.started`, `lineMode.replay`, `lineMode.state`, `lineMode.message`, `lineMode.result`, `lineMode.warning`, `lineMode.serve`) |
-| Registration through the SDK | Not implemented | — |
-| Session files as the Store | Not implemented | — |
+| Creating, resolving, renaming, deleting and listing sessions | Implemented | `internal/chat/store.go` (`Store`), `internal/chat/manage.go` (`List`, `Rename`, `Delete`), `internal/chat/cli/entry.go` (`New`, `Resume`) |
+| Running a session as one agent through the SDK | Implemented | `internal/chat/engine.go` (`Engine.Start`, `Engine.Deliver`, `Engine.onComplete`, `Engine.onMembership`, `Engine.onDropped`, `Engine.reopen`) and `internal/chat/operations.go` (`Engine.runOperation`) |
+| Default topic at creation, membership storage and restoration | Implemented | `internal/chat/cli/entry.go` (`New`), `internal/chat/store.go` (`Store.Create`), `cmd/peers/chat_cmd.go` (`newChatNewCommand`), `internal/chat/engine.go` (`Engine.onComplete`, `Engine.onMembership`), `internal/chat/sessionstore.go` (`sessionStore.SaveTopics`), `internal/chat/running.go` (`Running.SaveTopics`) |
+| No-topic notice | Implemented | `internal/chat/engine.go` (`Engine.membershipChanged`, `Engine.checkFirstRegistrationNoTopic`, `Engine.flushNoTopicLocked`, `Engine.writeNoTopic`), `internal/chat/terminal/interactive.go` (`interactive.NoTopic`), `internal/chat/linemode/linemode.go` (`lineMode.NoTopic`) |
+| Message record | Implemented | `internal/chat/record.go` (`appendRecord`, `readRecords`), `internal/chat/running.go` (`Running.Append`, `Running.Records`), `internal/chat/engine.go` (`Engine.Deliver`, `Engine.Do`) |
+| Interactive interface | Implemented | `internal/chat/terminal/interactive.go` (`interactive`, `editor`), `internal/chat/terminal/escape.go` (`escapeText`) |
+| Line mode | Implemented | `internal/chat/linemode/linemode.go` (`New`, `lineMode.Started`, `lineMode.Replay`, `lineMode.State`, `lineMode.Message`, `lineMode.Result`, `lineMode.Warning`, `lineMode.Serve`) |
+| Registration through the SDK | Implemented | `internal/chat/engine.go` (`Engine.openRegistration`), `internal/chat/sessionstore.go` (`sessionStore.LoadTopics`, `sessionStore.SaveTopics`) |
+| Session files as the Store for the topic memory | Implemented | `internal/chat/sessionstore.go` (`sessionStore`), `internal/chat/running.go` (`Running.SaveTopics`) |
 | `peers chat list --json` | Implemented | `internal/chat/manage.go` (`ListSessions`), `cmd/peers/chat_cmd.go` (`runChatList`, `writeChatListJSON`), `cmd/peers/wire.go` (`realDeps`) |

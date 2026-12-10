@@ -237,7 +237,7 @@ When leaving a topic without a name, an agent MUST leave its session's default t
 
 - **Acceptance**: An agent started in a repository whose `origin` is `https://github.com/org/repo` leaves without a name; listing the topics it is in does not contain `github.com/org/repo`; after restarting the Broker, once the MCP server process registers again it still does not; open a new session in the same workspace, and the new agent's topics contain `github.com/org/repo`.
 - **Status**: Implemented
-- **E2E test**: `test/e2e/topics_local_test.go` `TestLocalTopics/REQ-topics-027 leave default without name`; the leave that runs before the first run's automatic join is covered by the unit test `TestAutoJoinSkipsADefaultTopicLeftFirst` in `internal/chat/runner_test.go`
+- **E2E test**: `test/e2e/topics_local_test.go` `TestLocalTopics/REQ-topics-027 leave default without name`; the leave that runs before the first run's automatic join is covered by the unit test `TestAutoJoinSkipsADefaultTopicLeftFirst` in `internal/chat/engine_test.go`
 
 ### REQ-topics-028
 

@@ -11,7 +11,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/pkg/peers"
-	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 const (
@@ -25,82 +24,59 @@ const (
 
 // runOperation performs op and returns its result, with the record a send
 // appends.
-func (s *session) runOperation(ctx context.Context, op operation) (opResult, *Record) {
+func (s *Engine) runOperation(ctx context.Context, op Op) (Result, *Record) {
 	switch op.Kind {
-	case opSend:
+	case OpSend:
 		return s.send(ctx, op)
-	case opJoin:
+	case OpJoin:
 		return s.join(ctx, op)
-	case opLeave:
+	case OpLeave:
 		return s.leave(ctx, op)
-	case opListAgents:
+	case OpListAgents:
 		return s.listAgents(ctx, op)
-	case opListTopics:
+	case OpListTopics:
 		return s.listTopics(ctx, op)
 	}
-	return opResult{ID: op.ID, Kind: op.Kind}, nil
+	return Result{ID: op.ID, Kind: op.Kind}, nil
 }
 
-// agent returns the current registration, its agent ID and local client, and
-// whether the session holds a registration.
-func (s *session) agent() (*peers.Agent, string, localpb.LocalClient, bool) {
+// registration returns the current registration handle, or nil.
+func (s *Engine) registration() *peers.Agent {
 	s.regMu.Lock()
 	reg := s.reg
 	s.regMu.Unlock()
-	if reg == nil {
-		return nil, "", nil, false
-	}
-	st := reg.State()
-	if st.Phase != peers.Registered {
-		return reg, "", nil, false
-	}
-	local := reg.Local()
-	if local == nil {
-		return reg, "", nil, false
-	}
-	return reg, st.AgentID, local, true
+	return reg
 }
 
-func (s *session) send(ctx context.Context, op operation) (opResult, *Record) {
+func (s *Engine) send(ctx context.Context, op Op) (Result, *Record) {
 	at := time.Now().UTC().Truncate(time.Millisecond)
-	_, id, local, ok := s.agent()
-	if !ok {
-		result := s.unregistered(op)
+	reg := s.registration()
+	if reg == nil {
+		result := s.notRegisteredResult(op)
 		return result, sendRecord(op, result, at)
 	}
 	cctx, cancel := context.WithTimeout(ctx, sendTimeout)
 	defer cancel()
-	_, err := local.Send(cctx, &localpb.SendRequest{
-		AgentId:   id,
-		ToAddress: op.To,
-		Message:   op.Text,
-	})
-	if err == nil {
-		return opResult{ID: op.ID, Kind: opSend, OK: true, To: op.To},
-			&Record{At: at, Dir: DirOut, Peer: op.To, Text: op.Text, Result: ResultSent}
+	if err := reg.Send(cctx, op.To, op.Text); err != nil {
+		code, message := s.sendFailure(err)
+		result := Result{ID: op.ID, Kind: OpSend, To: op.To, Code: code, Message: message}
+		return result, sendRecord(op, result, at)
 	}
-	failure := classifySendError(err)
-	result := opResult{
-		ID:      op.ID,
-		Kind:    opSend,
-		To:      op.To,
-		Code:    failure.code,
-		Message: renderError(leadingFor(opSend, failure.code), failure.explanation, failure.code),
-	}
+	result := Result{ID: op.ID, Kind: OpSend, OK: true, To: op.To}
 	return result, sendRecord(op, result, at)
 }
 
-func (s *session) join(ctx context.Context, op operation) (opResult, *Record) {
-	reg, _, _, ok := s.agent()
-	if !ok {
-		return s.unregistered(op), nil
+func (s *Engine) join(ctx context.Context, op Op) (Result, *Record) {
+	reg := s.registration()
+	if reg == nil || !s.registeredNow() {
+		return s.notRegisteredResult(op), nil
 	}
 	names := []string{op.Topic}
 	if op.Topic == "" {
 		names = s.stored.DefaultTopics
 		if len(names) == 0 {
 			code := codeInvalidArgument
-			return failedResult(op, code, renderError(leadingPhrase(opJoin), noDefaultTopic, code)), nil
+			return failedResult(op, code, renderError(leadingPhrase(OpJoin), noDefaultTopic, code)), nil
 		}
 	}
 	s.settleDefaultJoin(names...)
@@ -114,13 +90,13 @@ func (s *session) join(ctx context.Context, op operation) (opResult, *Record) {
 		}
 		topics = joined
 	}
-	return opResult{ID: op.ID, Kind: opJoin, OK: true, Topics: topics}, nil
+	return Result{ID: op.ID, Kind: OpJoin, OK: true, Topics: topics}, nil
 }
 
-func (s *session) leave(ctx context.Context, op operation) (opResult, *Record) {
-	reg, _, _, ok := s.agent()
-	if !ok {
-		return s.unregistered(op), nil
+func (s *Engine) leave(ctx context.Context, op Op) (Result, *Record) {
+	reg := s.registration()
+	if reg == nil || !s.registeredNow() {
+		return s.notRegisteredResult(op), nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
@@ -136,7 +112,7 @@ func (s *session) leave(ctx context.Context, op operation) (opResult, *Record) {
 		names := s.stored.DefaultTopics
 		if len(names) == 0 {
 			code := codeInvalidArgument
-			return failedResult(op, code, renderError(leadingPhrase(opLeave), noDefaultTopic, code)), nil
+			return failedResult(op, code, renderError(leadingPhrase(OpLeave), noDefaultTopic, code)), nil
 		}
 		s.settleDefaultJoin(names...)
 		left, err := reg.LeaveJoined(cctx, names)
@@ -148,96 +124,88 @@ func (s *session) leave(ctx context.Context, op operation) (opResult, *Record) {
 		}
 		topics = left
 	}
-	return opResult{ID: op.ID, Kind: opLeave, OK: true, Topics: topics}, nil
+	return Result{ID: op.ID, Kind: OpLeave, OK: true, Topics: topics}, nil
 }
 
-func (s *session) listAgents(ctx context.Context, op operation) (opResult, *Record) {
-	_, id, local, ok := s.agent()
-	if !ok {
-		return s.unregistered(op), nil
+func (s *Engine) listAgents(ctx context.Context, op Op) (Result, *Record) {
+	reg := s.registration()
+	if reg == nil {
+		return s.notRegisteredResult(op), nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	resp, err := local.ListAgents(cctx, &localpb.ListAgentsRequest{
-		AgentId: id,
-		Topic:   op.FilterTopic,
-		Broker:  op.FilterBroker,
-		Name:    op.FilterName,
+	list, err := reg.ListAgents(cctx, peers.AgentFilter{
+		Topic:  op.FilterTopic,
+		Broker: op.FilterBroker,
+		Name:   op.FilterName,
 	})
 	if err != nil {
 		return s.operationFailed(op, err), nil
 	}
-	out := opResult{ID: op.ID, Kind: opListAgents, OK: true, Self: resp.GetSelfAddress(), SelfUnique: resp.GetSelfUniqueAddress()}
-	for _, a := range resp.GetAgents() {
-		topics := a.GetSharedTopics()
+	out := Result{ID: op.ID, Kind: OpListAgents, OK: true, Self: list.Self, SelfUnique: list.SelfUnique}
+	for _, a := range list.Agents {
+		topics := a.SharedTopics
 		if topics == nil {
 			topics = []string{}
 		}
-		out.Agents = append(out.Agents, agentInfo{
-			Address:       a.GetAddress(),
-			UniqueAddress: a.GetUniqueAddress(),
+		out.Agents = append(out.Agents, AgentInfo{
+			Address:       a.Address,
+			UniqueAddress: a.UniqueAddress,
 			SharedTopics:  topics,
-			Status:        agentStatusName(a.GetStatus()),
-			Account:       a.GetAccount(),
-			PreviousName:  a.GetPreviousName(),
+			Status:        statusName(a.Status),
+			Account:       a.Account,
+			PreviousName:  a.PreviousName,
 		})
 	}
 	return out, nil
 }
 
-func (s *session) listTopics(ctx context.Context, op operation) (opResult, *Record) {
-	_, id, local, ok := s.agent()
-	if !ok {
-		return s.unregistered(op), nil
+func (s *Engine) listTopics(ctx context.Context, op Op) (Result, *Record) {
+	reg := s.registration()
+	if reg == nil {
+		return s.notRegisteredResult(op), nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	resp, err := local.ListTopics(cctx, &localpb.ListTopicsRequest{AgentId: id})
+	list, err := reg.ListTopics(cctx)
 	if err != nil {
 		return s.operationFailed(op, err), nil
 	}
-	out := opResult{
+	out := Result{
 		ID:     op.ID,
-		Kind:   opListTopics,
+		Kind:   OpListTopics,
 		OK:     true,
-		Joined: resp.GetJoinedTopics(),
+		Joined: list.Joined,
 	}
-	for _, t := range resp.GetPublicTopics() {
-		out.Public = append(out.Public, publicTopic{Name: t.GetName(), Description: t.GetDescription()})
+	for _, t := range list.Public {
+		out.Public = append(out.Public, PublicTopic{Name: t.Name, Description: t.Description})
 	}
 	return out, nil
 }
 
-// unregistered returns the failure of an operation that needs a registration
-// while the session holds none.
-func (s *session) unregistered(op operation) opResult {
-	s.stateMu.Lock()
-	st := s.state
-	s.stateMu.Unlock()
-
-	leading := leadingPhrase(op.Kind)
-	if st.Phase == peers.Waiting {
-		code := codeBrokerDegraded
-		return failedResult(op, code, renderError(leading, waitingReason(st), code))
-	}
-	reason := connectingReason(st)
-	if reason == "" {
-		reason = "connecting to the Broker"
-	}
-	code := codeNotRegistered
-	return failedResult(op, code, renderError(leading, "the agent is not registered with the Broker: "+reason, code))
+// notRegisteredResult returns the failure of an operation that needs a
+// registration while the session holds none.
+func (s *Engine) notRegisteredResult(op Op) Result {
+	code, explanation := s.notRegisteredParts()
+	return failedResult(op, code, renderError(leadingPhrase(op.Kind), explanation, code))
 }
 
-func (s *session) operationFailed(op operation, err error) opResult {
+// operationFailed classifies an operation's error. A local not-registered
+// refusal keeps the not-registered reason text; any other error keeps its own
+// code name and explanation, even when the registration has just been lost.
+func (s *Engine) operationFailed(op Op, err error) Result {
+	if errors.Is(err, peers.ErrNotRegistered) && !s.registeredNow() {
+		return s.notRegisteredResult(op)
+	}
 	code := errorCodeNameOf(err)
 	return failedResult(op, code, renderError(leadingFor(op.Kind, code), errorExplanation(err), code))
 }
 
-func failedResult(op operation, code, message string) opResult {
-	return opResult{ID: op.ID, Kind: op.Kind, Code: code, Message: message}
+func failedResult(op Op, code, message string) Result {
+	return Result{ID: op.ID, Kind: op.Kind, Code: code, Message: message}
 }
 
-func sendRecord(op operation, result opResult, at time.Time) *Record {
+func sendRecord(op Op, result Result, at time.Time) *Record {
 	rec := &Record{At: at, Dir: DirOut, Peer: op.To, Text: op.Text}
 	switch {
 	case result.OK:
@@ -253,45 +221,81 @@ func sendRecord(op operation, result opResult, at time.Time) *Record {
 	return rec
 }
 
-type sendFailure struct {
-	code        string
-	explanation string
+// sendFailure returns the code and the text a send's result line shows for err.
+func (s *Engine) sendFailure(err error) (string, string) {
+	code, explanation := s.sendFailureParts(err)
+	return code, renderError(leadingFor(OpSend, code), explanation, code)
 }
 
-func classifySendError(err error) sendFailure {
-	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-		return sendFailure{code: codeDeliveryUnknown, explanation: err.Error()}
+// sendFailureParts classifies a send error into its code and explanation. A
+// local not-registered refusal keeps the not-registered reason text, a send
+// that ended without the Broker's answer is delivery unknown, and every other
+// error keeps its code name and explanation.
+func (s *Engine) sendFailureParts(err error) (code, explanation string) {
+	if errors.Is(err, peers.ErrNotRegistered) && !s.registeredNow() {
+		return s.notRegisteredParts()
 	}
-	if detail := errorDetail(err); detail != nil {
-		return sendFailure{code: errorCodeName(detail.GetCode()), explanation: detail.GetMessage()}
+	if errors.Is(err, peers.ErrDeliveryUnknown) {
+		return codeDeliveryUnknown, deliveryUnknownText(err)
 	}
-	if st, ok := status.FromError(err); ok && st != nil {
-		switch st.Code() {
-		case codes.DeadlineExceeded, codes.Canceled, codes.Unavailable, codes.Unknown:
-			return sendFailure{code: codeDeliveryUnknown, explanation: st.Message()}
-		}
-		return sendFailure{code: grpcCodeName(st.Code()), explanation: st.Message()}
-	}
-	return sendFailure{explanation: err.Error()}
+	return errorCodeNameOf(err), errorExplanation(err)
 }
 
-func leadingPhrase(kind opKind) string {
+// notRegisteredParts returns the code and the explanation of an operation that
+// needs a registration while the session holds none.
+func (s *Engine) notRegisteredParts() (code, explanation string) {
+	s.stateMu.Lock()
+	st := s.state
+	s.stateMu.Unlock()
+	if st.Phase == peers.Waiting {
+		return codeBrokerDegraded, waitingReason(st)
+	}
+	reason := connectingReason(st)
+	if reason == "" {
+		reason = "connecting to the Broker"
+	}
+	return codeNotRegistered, "the agent is not registered with the Broker: " + reason
+}
+
+// registeredNow reports whether the session holds a registration.
+func (s *Engine) registeredNow() bool {
+	s.regMu.Lock()
+	reg := s.reg
+	s.regMu.Unlock()
+	return reg != nil && reg.State().Phase == peers.Registered
+}
+
+// deliveryUnknownText returns the explanation of a send that ended without the
+// Broker's answer: the cause's message when it carries a gRPC status, and the
+// cause's own text otherwise.
+func deliveryUnknownText(err error) string {
+	cause := errors.Unwrap(err)
+	if cause == nil {
+		cause = err
+	}
+	if st, ok := status.FromError(cause); ok && st != nil {
+		return st.Message()
+	}
+	return cause.Error()
+}
+
+func leadingPhrase(kind OpKind) string {
 	switch kind {
-	case opSend:
+	case OpSend:
 		return "Not sent"
-	case opJoin:
+	case OpJoin:
 		return "Join failed"
-	case opLeave:
+	case OpLeave:
 		return "Leave failed"
-	case opListAgents:
+	case OpListAgents:
 		return "List agents failed"
-	case opListTopics:
+	case OpListTopics:
 		return "List topics failed"
 	}
 	return "Operation failed"
 }
 
-func leadingFor(kind opKind, code string) string {
+func leadingFor(kind OpKind, code string) string {
 	if code == codeDeliveryUnknown {
 		return "Delivery unknown"
 	}
@@ -310,23 +314,6 @@ func renderError(leading, explanation, code string) string {
 	return explanation
 }
 
-func errorDetail(err error) *localpb.ErrorDetail {
-	st, ok := status.FromError(err)
-	if !ok || st == nil {
-		return nil
-	}
-	for _, d := range st.Details() {
-		if detail, ok := d.(*localpb.ErrorDetail); ok {
-			return detail
-		}
-	}
-	return nil
-}
-
-func errorCodeName(code localpb.ErrorCode) string {
-	return strings.ToLower(strings.TrimPrefix(code.String(), "ERROR_CODE_"))
-}
-
 func grpcCodeName(code codes.Code) string {
 	name := code.String()
 	var b strings.Builder
@@ -339,9 +326,13 @@ func grpcCodeName(code codes.Code) string {
 	return b.String()
 }
 
+// errorCodeNameOf returns the name of err's code: a Broker error's code name,
+// falling back to the gRPC status's name when the detail names no code, or the
+// empty string.
 func errorCodeNameOf(err error) string {
-	if detail := errorDetail(err); detail != nil && detail.GetCode() != localpb.ErrorCode_ERROR_CODE_UNSPECIFIED {
-		return errorCodeName(detail.GetCode())
+	var pe *peers.Error
+	if errors.As(err, &pe) && pe.Code != peers.CodeUnspecified {
+		return pe.Code.String()
 	}
 	if st, ok := status.FromError(err); ok && st != nil {
 		return grpcCodeName(st.Code())
@@ -349,9 +340,12 @@ func errorCodeNameOf(err error) string {
 	return ""
 }
 
+// errorExplanation returns the text explaining err: the Broker's message,
+// falling back to the gRPC status's message when it carries none.
 func errorExplanation(err error) string {
-	if detail := errorDetail(err); detail != nil && detail.GetMessage() != "" {
-		return detail.GetMessage()
+	var pe *peers.Error
+	if errors.As(err, &pe) && pe.Message != "" {
+		return pe.Message
 	}
 	if st, ok := status.FromError(err); ok && st != nil {
 		return st.Message()
@@ -359,15 +353,15 @@ func errorExplanation(err error) string {
 	return err.Error()
 }
 
-func agentStatusName(v localpb.AgentStatus) string {
-	switch v {
-	case localpb.AgentStatus_AGENT_STATUS_IDLE:
+func statusName(s peers.Status) string {
+	switch s {
+	case peers.StatusIdle:
 		return "idle"
-	case localpb.AgentStatus_AGENT_STATUS_BUSY:
+	case peers.StatusBusy:
 		return "busy"
-	case localpb.AgentStatus_AGENT_STATUS_WAITING:
+	case peers.StatusWaiting:
 		return "waiting"
-	case localpb.AgentStatus_AGENT_STATUS_SHELL:
+	case peers.StatusShell:
 		return "shell"
 	default:
 		return ""

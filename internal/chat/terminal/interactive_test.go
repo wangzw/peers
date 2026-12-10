@@ -1,4 +1,4 @@
-package chat
+package terminal
 
 import (
 	"bytes"
@@ -17,13 +17,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/pkg/peers/localclient"
-	"github.com/wangzw/peers/pkg/peers/localpb"
-	"github.com/wangzw/peers/pkg/peers/peerstest"
 	"golang.org/x/term"
 	"golang.org/x/text/width"
-	"google.golang.org/grpc/codes"
+
+	"github.com/wangzw/peers/internal/chat"
 )
 
 // safeBuffer is a bytes.Buffer that the line editor's escaped read goroutine
@@ -65,20 +62,20 @@ func installRawSeam(t *testing.T) {
 }
 
 // fakeInteractiveRunner records the operations the interactive front end asks
-// the runner to perform.
+// the engine to perform.
 type fakeInteractiveRunner struct {
-	ops []operation
+	ops []chat.Op
 }
 
-func (f *fakeInteractiveRunner) do(_ context.Context, op operation) {
+func (f *fakeInteractiveRunner) Do(_ context.Context, op chat.Op) {
 	f.ops = append(f.ops, op)
 }
 
-func (f *fakeInteractiveRunner) output(fn func() error) error { return fn() }
+func (f *fakeInteractiveRunner) Output(fn func() error) error { return fn() }
 
 // runInteractive runs the interactive interface over a pipe with input and
-// returns the operations it asked the runner to perform and what it wrote.
-func runInteractive(t *testing.T, input string) (ops []operation, out *safeBuffer, err error) {
+// returns the operations it asked the engine to perform and what it wrote.
+func runInteractive(t *testing.T, input string) (ops []chat.Op, out *safeBuffer, err error) {
 	t.Helper()
 	installRawSeam(t)
 	reader, writer, err := os.Pipe()
@@ -102,7 +99,7 @@ func runInteractive(t *testing.T, input string) (ops []operation, out *safeBuffe
 		t.Fatal("serve did not return within 5s")
 	}
 	_ = reader.Close()
-	if closeErr := i.close(); err == nil {
+	if closeErr := i.Close(); err == nil {
 		err = closeErr
 	}
 	ops = s.ops
@@ -113,75 +110,75 @@ func TestInteractiveInputs(t *testing.T) {
 	cases := []struct {
 		name  string
 		input string
-		want  []operation
+		want  []chat.Op
 	}{
 		{
 			name:  "text sends to the current recipient",
 			input: "/to worker@hostB\rhello there\r\x04",
-			want:  []operation{{Kind: opSend, To: "worker@hostB", Text: "hello there"}},
+			want:  []chat.Op{{Kind: chat.OpSend, To: "worker@hostB", Text: "hello there"}},
 		},
 		{
 			name:  "double slash sends one slash",
 			input: "/to worker@hostB\r//not a command\r\x04",
-			want:  []operation{{Kind: opSend, To: "worker@hostB", Text: "/not a command"}},
+			want:  []chat.Op{{Kind: chat.OpSend, To: "worker@hostB", Text: "/not a command"}},
 		},
 		{
 			name:  "msg keeps the current recipient",
 			input: "/to worker@hostB\r/msg other@hostB one time\rplain\r\x04",
-			want: []operation{
-				{Kind: opSend, To: "other@hostB", Text: "one time"},
-				{Kind: opSend, To: "worker@hostB", Text: "plain"},
+			want: []chat.Op{
+				{Kind: chat.OpSend, To: "other@hostB", Text: "one time"},
+				{Kind: chat.OpSend, To: "worker@hostB", Text: "plain"},
 			},
 		},
 		{
 			name:  "join a topic",
 			input: "/join t1\r\x04",
-			want:  []operation{{Kind: opJoin, Topic: "t1"}},
+			want:  []chat.Op{{Kind: chat.OpJoin, Topic: "t1"}},
 		},
 		{
 			name:  "join the default topics",
 			input: "/join\r\x04",
-			want:  []operation{{Kind: opJoin}},
+			want:  []chat.Op{{Kind: chat.OpJoin}},
 		},
 		{
 			name:  "join a public topic with a description",
 			input: "/join t2 --public a shared topic\r\x04",
-			want:  []operation{{Kind: opJoin, Topic: "t2", Public: true, Description: "a shared topic"}},
+			want:  []chat.Op{{Kind: chat.OpJoin, Topic: "t2", Public: true, Description: "a shared topic"}},
 		},
 		{
 			name:  "join a public topic without a description",
 			input: "/join t2 --public\r\x04",
-			want:  []operation{{Kind: opJoin, Topic: "t2", Public: true}},
+			want:  []chat.Op{{Kind: chat.OpJoin, Topic: "t2", Public: true}},
 		},
 		{
 			name:  "join the default topics publicly",
 			input: "/join --public\r\x04",
-			want:  []operation{{Kind: opJoin, Public: true}},
+			want:  []chat.Op{{Kind: chat.OpJoin, Public: true}},
 		},
 		{
 			name:  "leave a topic",
 			input: "/leave t1\r\x04",
-			want:  []operation{{Kind: opLeave, Topic: "t1"}},
+			want:  []chat.Op{{Kind: chat.OpLeave, Topic: "t1"}},
 		},
 		{
 			name:  "leave the default topics",
 			input: "/leave\r\x04",
-			want:  []operation{{Kind: opLeave}},
+			want:  []chat.Op{{Kind: chat.OpLeave}},
 		},
 		{
 			name:  "agents lists without filters",
 			input: "/agents\r\x04",
-			want:  []operation{{Kind: opListAgents}},
+			want:  []chat.Op{{Kind: chat.OpListAgents}},
 		},
 		{
 			name:  "agents lists with filters",
 			input: "/agents --topic t --broker b --name n\r\x04",
-			want:  []operation{{Kind: opListAgents, FilterTopic: "t", FilterBroker: "b", FilterName: "n"}},
+			want:  []chat.Op{{Kind: chat.OpListAgents, FilterTopic: "t", FilterBroker: "b", FilterName: "n"}},
 		},
 		{
 			name:  "topics lists the topics",
 			input: "/topics\r\x04",
-			want:  []operation{{Kind: opListTopics}},
+			want:  []chat.Op{{Kind: chat.OpListTopics}},
 		},
 		{
 			name:  "an empty line performs nothing",
@@ -250,7 +247,7 @@ func TestInteractivePasteIsOneMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve returned %v", err)
 	}
-	want := []operation{{Kind: opSend, To: "bob", Text: "one\ntwo edited"}}
+	want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "one\ntwo edited"}}
 	if !reflect.DeepEqual(ops, want) {
 		t.Fatalf("operations = %#v, want %#v", ops, want)
 	}
@@ -263,7 +260,7 @@ func TestInteractiveTypedThenPastedIsOneMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve returned %v", err)
 	}
-	want := []operation{{Kind: opSend, To: "bob", Text: "hi one\ntwo"}}
+	want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "hi one\ntwo"}}
 	if !reflect.DeepEqual(ops, want) {
 		t.Fatalf("operations = %#v, want %#v", ops, want)
 	}
@@ -277,7 +274,7 @@ func TestInteractivePasteKeepsTabAndLineBreak(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve returned %v", err)
 	}
-	want := []operation{{Kind: opSend, To: "bob", Text: "a\tb\nc"}}
+	want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "a\tb\nc"}}
 	if !reflect.DeepEqual(ops, want) {
 		t.Fatalf("operations = %#v, want %#v", ops, want)
 	}
@@ -291,7 +288,7 @@ func TestInteractivePasteKeepsLongText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve returned %v", err)
 	}
-	want := []operation{{Kind: opSend, To: "bob", Text: text}}
+	want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: text}}
 	if !reflect.DeepEqual(ops, want) {
 		t.Fatalf("operations = %#v, want one send of %d characters", ops, len(text))
 	}
@@ -304,9 +301,9 @@ func TestInteractivePasteKeepsControlC(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve returned %v", err)
 	}
-	want := []operation{
-		{Kind: opSend, To: "bob", Text: "a\x03b"},
-		{Kind: opSend, To: "bob", Text: "next"},
+	want := []chat.Op{
+		{Kind: chat.OpSend, To: "bob", Text: "a\x03b"},
+		{Kind: chat.OpSend, To: "bob", Text: "next"},
 	}
 	if !reflect.DeepEqual(ops, want) {
 		t.Fatalf("operations = %#v, want %#v", ops, want)
@@ -330,7 +327,7 @@ func TestInteractiveKeepsPrivateUseCharacter(t *testing.T) {
 			if err != nil {
 				t.Fatalf("serve returned %v", err)
 			}
-			want := []operation{{Kind: opSend, To: "bob", Text: "xy"}}
+			want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "xy"}}
 			if !reflect.DeepEqual(ops, want) {
 				t.Fatalf("operations = %#v, want %#v", ops, want)
 			}
@@ -347,9 +344,9 @@ func TestInteractivePastesKeepTheirText(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve returned %v", err)
 	}
-	want := []operation{
-		{Kind: opSend, To: "bob", Text: "a\n"},
-		{Kind: opSend, To: "bob", Text: "\nb"},
+	want := []chat.Op{
+		{Kind: chat.OpSend, To: "bob", Text: "a\n"},
+		{Kind: chat.OpSend, To: "bob", Text: "\nb"},
 	}
 	if !reflect.DeepEqual(ops, want) {
 		t.Fatalf("operations = %#v, want %#v", ops, want)
@@ -365,10 +362,10 @@ func TestInteractiveAltEnterKeepsThePasteWhole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve returned %v", err)
 	}
-	want := []operation{
-		{Kind: opSend, To: "bob", Text: "hi"},
-		{Kind: opSend, To: "bob", Text: "a\nb"},
-		{Kind: opSend, To: "bob", Text: "c"},
+	want := []chat.Op{
+		{Kind: chat.OpSend, To: "bob", Text: "hi"},
+		{Kind: chat.OpSend, To: "bob", Text: "a\nb"},
+		{Kind: chat.OpSend, To: "bob", Text: "c"},
 	}
 	if !reflect.DeepEqual(ops, want) {
 		t.Fatalf("operations = %#v, want %#v", ops, want)
@@ -383,7 +380,7 @@ func TestInteractiveEscapeThenPasteKeepsThePaste(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve returned %v", err)
 	}
-	want := []operation{{Kind: opSend, To: "bob", Text: "a\tb\x03c"}}
+	want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "a\tb\x03c"}}
 	if !reflect.DeepEqual(ops, want) {
 		t.Fatalf("operations = %#v, want %#v", ops, want)
 	}
@@ -397,7 +394,7 @@ func TestInteractiveBareEscapeInPasteEndsThePaste(t *testing.T) {
 	if err != nil {
 		t.Fatalf("serve returned %v, want nil", err)
 	}
-	want := []operation{{Kind: opSend, To: "bob", Text: "a�"}}
+	want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "a�"}}
 	if !reflect.DeepEqual(ops, want) {
 		t.Fatalf("operations = %#v, want %#v", ops, want)
 	}
@@ -435,7 +432,7 @@ func TestInteractiveEscapePrefixBeforePaste(t *testing.T) {
 			if err != nil {
 				t.Fatalf("serve returned %v", err)
 			}
-			want := []operation{{Kind: opSend, To: "bob", Text: "hia\nb"}}
+			want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "hia\nb"}}
 			if !reflect.DeepEqual(ops, want) {
 				t.Fatalf("operations = %#v, want %#v", ops, want)
 			}
@@ -448,7 +445,7 @@ func TestInteractiveEscapePrefixBeforePaste(t *testing.T) {
 		if err != nil {
 			t.Fatalf("serve returned %v", err)
 		}
-		want := []operation{{Kind: opSend, To: "bob", Text: "a\x03b"}}
+		want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "a\x03b"}}
 		if !reflect.DeepEqual(ops, want) {
 			t.Fatalf("operations = %#v, want %#v", ops, want)
 		}
@@ -473,7 +470,7 @@ func (c *splitReader) Read(b []byte) (int, error) {
 
 // runChunkedInteractive runs the interactive interface over a reader that
 // returns one chunk per read.
-func runChunkedInteractive(t *testing.T, chunks []string) (ops []operation, out *safeBuffer, err error) {
+func runChunkedInteractive(t *testing.T, chunks []string) (ops []chat.Op, out *safeBuffer, err error) {
 	t.Helper()
 	installRawSeam(t)
 	out = &safeBuffer{}
@@ -486,7 +483,7 @@ func runChunkedInteractive(t *testing.T, chunks []string) (ops []operation, out 
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve did not return within 5s")
 	}
-	if closeErr := i.close(); err == nil {
+	if closeErr := i.Close(); err == nil {
 		err = closeErr
 	}
 	return s.ops, out, err
@@ -507,9 +504,9 @@ func TestInteractivePasteMarkerSplitAtBoundary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("serve returned %v", err)
 		}
-		want := []operation{
-			{Kind: opSend, To: "bob", Text: "�" + strings.Repeat("1", 62)},
-			{Kind: opSend, To: "bob", Text: "next"},
+		want := []chat.Op{
+			{Kind: chat.OpSend, To: "bob", Text: "�" + strings.Repeat("1", 62)},
+			{Kind: chat.OpSend, To: "bob", Text: "next"},
 		}
 		if !reflect.DeepEqual(ops, want) {
 			t.Fatalf("operations = %#v, want %#v", ops, want)
@@ -525,8 +522,8 @@ func TestInteractivePasteMarkerSplitAtBoundary(t *testing.T) {
 		if err != nil {
 			t.Fatalf("serve returned %v", err)
 		}
-		want := []operation{
-			{Kind: opSend, To: "bob", Text: "�" + strings.Repeat("1", 62)},
+		want := []chat.Op{
+			{Kind: chat.OpSend, To: "bob", Text: "�" + strings.Repeat("1", 62)},
 		}
 		if !reflect.DeepEqual(ops, want) {
 			t.Fatalf("operations = %#v, want %#v", ops, want)
@@ -598,7 +595,7 @@ func TestInteractiveStopsOnContextEnd(t *testing.T) {
 	i := newInteractive(reader, &safeBuffer{})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- i.serve(ctx, &session{}) }()
+	go func() { done <- i.Serve(ctx, &chat.Engine{}) }()
 	cancel()
 	select {
 	case err := <-done:
@@ -610,7 +607,7 @@ func TestInteractiveStopsOnContextEnd(t *testing.T) {
 	}
 	_ = writer.Close()
 	_ = reader.Close()
-	if err := i.close(); err != nil {
+	if err := i.Close(); err != nil {
 		t.Fatalf("close returned %v", err)
 	}
 }
@@ -618,14 +615,14 @@ func TestInteractiveStopsOnContextEnd(t *testing.T) {
 func TestInteractiveServeOnAReader(t *testing.T) {
 	installRawSeam(t)
 	i := newInteractive(strings.NewReader(""), &safeBuffer{})
-	if err := i.serve(context.Background(), &session{}); err != nil {
+	if err := i.Serve(context.Background(), &chat.Engine{}); err != nil {
 		t.Fatalf("serve returned %v, want nil", err)
 	}
 }
 
 func TestInteractiveCloseWithoutRawMode(t *testing.T) {
 	i, _ := newDirectInteractive()
-	if err := i.close(); err != nil {
+	if err := i.Close(); err != nil {
 		t.Fatalf("close returned %v, want nil", err)
 	}
 }
@@ -664,7 +661,7 @@ func TestInteractiveReturnsReadError(t *testing.T) {
 	}
 	i := newInteractive(reader, &safeBuffer{})
 	done := make(chan error, 1)
-	go func() { done <- i.serve(context.Background(), &session{}) }()
+	go func() { done <- i.Serve(context.Background(), &chat.Engine{}) }()
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
@@ -698,7 +695,7 @@ func TestInteractiveReturnsOutputError(t *testing.T) {
 	}
 	i := newInteractive(reader, failingWriter{})
 	done := make(chan error, 1)
-	go func() { done <- i.serve(context.Background(), &session{}) }()
+	go func() { done <- i.Serve(context.Background(), &chat.Engine{}) }()
 	if _, err := writer.WriteString("/help\r"); err != nil {
 		t.Fatalf("write input: %v", err)
 	}
@@ -718,7 +715,7 @@ func TestInteractiveRawModeFailure(t *testing.T) {
 	installRawSeam(t)
 	terminalMakeRaw = func(io.Reader) (*term.State, error) { return nil, errors.New("no terminal") }
 	i := newInteractive(strings.NewReader(""), &safeBuffer{})
-	if err := i.serve(context.Background(), &session{}); err == nil {
+	if err := i.Serve(context.Background(), &chat.Engine{}); err == nil {
 		t.Fatal("serve returned nil, want the raw-mode error")
 	}
 }
@@ -747,7 +744,7 @@ func TestInteractiveRawMode(t *testing.T) {
 	_ = writer.Close()
 	i := newInteractive(reader, &safeBuffer{})
 	done := make(chan error, 1)
-	go func() { done <- i.serve(context.Background(), &session{}) }()
+	go func() { done <- i.Serve(context.Background(), &chat.Engine{}) }()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -761,7 +758,7 @@ func TestInteractiveRawMode(t *testing.T) {
 	if !made {
 		t.Fatal("serve did not put the terminal in raw mode")
 	}
-	if err := i.close(); err != nil {
+	if err := i.Close(); err != nil {
 		t.Fatalf("close returned %v", err)
 	}
 	if !restored || restoredIn != madeIn {
@@ -781,7 +778,7 @@ func TestInteractiveOutputLines(t *testing.T) {
 
 	t.Run("arriving message", func(t *testing.T) {
 		i, out := newDirectInteractive()
-		if _, err := i.message("alice@hostA", "hi\nthere", at); err != nil {
+		if _, err := i.Message("alice@hostA", "hi\nthere", at); err != nil {
 			t.Fatalf("message: %v", err)
 		}
 		want := []string{"[14:05:06] alice@hostA: hi", "  there"}
@@ -792,7 +789,7 @@ func TestInteractiveOutputLines(t *testing.T) {
 
 	t.Run("send result", func(t *testing.T) {
 		i, out := newDirectInteractive()
-		if err := i.result(opResult{Kind: opSend, OK: true, To: "bob@hostB"}); err != nil {
+		if err := i.Result(chat.Result{Kind: chat.OpSend, OK: true, To: "bob@hostB"}); err != nil {
 			t.Fatalf("result: %v", err)
 		}
 		if got, want := outputLines(out), []string{"Sent to bob@hostB"}; !reflect.DeepEqual(got, want) {
@@ -802,7 +799,7 @@ func TestInteractiveOutputLines(t *testing.T) {
 
 	t.Run("join result", func(t *testing.T) {
 		i, out := newDirectInteractive()
-		if err := i.result(opResult{Kind: opJoin, OK: true, Topics: []string{"a", "b"}}); err != nil {
+		if err := i.Result(chat.Result{Kind: chat.OpJoin, OK: true, Topics: []string{"a", "b"}}); err != nil {
 			t.Fatalf("result: %v", err)
 		}
 		if got, want := outputLines(out), []string{"Topics: a, b"}; !reflect.DeepEqual(got, want) {
@@ -812,7 +809,7 @@ func TestInteractiveOutputLines(t *testing.T) {
 
 	t.Run("leave result with no topics left", func(t *testing.T) {
 		i, out := newDirectInteractive()
-		if err := i.result(opResult{Kind: opLeave, OK: true}); err != nil {
+		if err := i.Result(chat.Result{Kind: chat.OpLeave, OK: true}); err != nil {
 			t.Fatalf("result: %v", err)
 		}
 		if got, want := outputLines(out), []string{"Topics: "}; !reflect.DeepEqual(got, want) {
@@ -822,11 +819,11 @@ func TestInteractiveOutputLines(t *testing.T) {
 
 	t.Run("agents result", func(t *testing.T) {
 		i, out := newDirectInteractive()
-		err := i.result(opResult{
-			Kind: opListAgents,
+		err := i.Result(chat.Result{
+			Kind: chat.OpListAgents,
 			OK:   true,
 			Self: "me@hostA",
-			Agents: []agentInfo{
+			Agents: []chat.AgentInfo{
 				{Address: "a@hostB", Status: "idle", SharedTopics: []string{"t1", "t2"}},
 				{Address: "b@hostB", Status: "busy"},
 			},
@@ -842,11 +839,11 @@ func TestInteractiveOutputLines(t *testing.T) {
 
 	t.Run("topics result", func(t *testing.T) {
 		i, out := newDirectInteractive()
-		err := i.result(opResult{
-			Kind:   opListTopics,
+		err := i.Result(chat.Result{
+			Kind:   chat.OpListTopics,
 			OK:     true,
 			Joined: []string{"t1", "t2"},
-			Public: []publicTopic{{Name: "p", Description: "a public topic"}, {Name: "q"}},
+			Public: []chat.PublicTopic{{Name: "p", Description: "a public topic"}, {Name: "q"}},
 		})
 		if err != nil {
 			t.Fatalf("result: %v", err)
@@ -859,19 +856,19 @@ func TestInteractiveOutputLines(t *testing.T) {
 
 	t.Run("registration state", func(t *testing.T) {
 		i, out := newDirectInteractive()
-		if err := i.state(runState{Reason: "connecting to the Broker"}); err != nil {
+		if err := i.State(chat.RunState{Reason: "connecting to the Broker"}); err != nil {
 			t.Fatalf("state: %v", err)
 		}
 		if got := out.String(); got != "" {
 			t.Fatalf("the first connecting state wrote %q, want nothing", got)
 		}
-		if err := i.state(runState{Reason: "connecting to the Broker"}); err != nil {
+		if err := i.State(chat.RunState{Reason: "connecting to the Broker"}); err != nil {
 			t.Fatalf("state: %v", err)
 		}
-		if err := i.state(runState{Reason: "connecting to the Broker"}); err != nil {
+		if err := i.State(chat.RunState{Reason: "connecting to the Broker"}); err != nil {
 			t.Fatalf("state: %v", err)
 		}
-		if err := i.state(runState{Registered: true, Address: "alice@hostA"}); err != nil {
+		if err := i.State(chat.RunState{Registered: true, Address: "alice@hostA"}); err != nil {
 			t.Fatalf("state: %v", err)
 		}
 		want := []string{"Not registered: connecting to the Broker; retrying", "Registered as alice@hostA"}
@@ -882,14 +879,14 @@ func TestInteractiveOutputLines(t *testing.T) {
 
 	t.Run("refusal retry does not report the generic connecting state", func(t *testing.T) {
 		i, out := newDirectInteractive()
-		for _, state := range []runState{
+		for _, state := range []chat.RunState{
 			{Reason: "connecting to the Broker"},
 			{Reason: "bad name", Refused: true},
 			{Reason: "connecting to the Broker"},
 			{Reason: "bad name", Refused: true},
 			{Registered: true, Address: "alice@hostA"},
 		} {
-			if err := i.state(state); err != nil {
+			if err := i.State(state); err != nil {
 				t.Fatalf("state(%+v): %v", state, err)
 			}
 		}
@@ -901,7 +898,7 @@ func TestInteractiveOutputLines(t *testing.T) {
 
 	t.Run("unknown kind writes nothing", func(t *testing.T) {
 		i, out := newDirectInteractive()
-		if err := i.result(opResult{OK: true, Kind: opKind(99)}); err != nil {
+		if err := i.Result(chat.Result{OK: true, Kind: chat.OpKind(99)}); err != nil {
 			t.Fatalf("result: %v", err)
 		}
 		if got := out.String(); got != "" {
@@ -911,7 +908,7 @@ func TestInteractiveOutputLines(t *testing.T) {
 
 	t.Run("warning", func(t *testing.T) {
 		i, out := newDirectInteractive()
-		if err := i.warning(`cannot append to the message record of chat session "alice": boom`); err != nil {
+		if err := i.Warning(`cannot append to the message record of chat session "alice": boom`); err != nil {
 			t.Fatalf("warning: %v", err)
 		}
 		want := []string{`Warning: cannot append to the message record of chat session "alice": boom`}
@@ -922,7 +919,7 @@ func TestInteractiveOutputLines(t *testing.T) {
 
 	t.Run("no topic", func(t *testing.T) {
 		i, out := newDirectInteractive()
-		if err := i.noTopic(nil); err != nil {
+		if err := i.NoTopic(nil); err != nil {
 			t.Fatalf("noTopic: %v", err)
 		}
 		want := []string{"In no topic: no other agent can see this session; join one with /join <topic>"}
@@ -933,7 +930,7 @@ func TestInteractiveOutputLines(t *testing.T) {
 
 	t.Run("no topic with default topics", func(t *testing.T) {
 		i, out := newDirectInteractive()
-		if err := i.noTopic([]string{"d1"}); err != nil {
+		if err := i.NoTopic([]string{"d1"}); err != nil {
 			t.Fatalf("noTopic: %v", err)
 		}
 		want := []string{"In no topic: no other agent can see this session; join one with /join <topic>, or the default topic with /join"}
@@ -955,7 +952,7 @@ func TestInteractiveErrorForms(t *testing.T) {
 	for _, message := range messages {
 		t.Run(message[:strings.Index(message, ":")], func(t *testing.T) {
 			i, out := newDirectInteractive()
-			if err := i.result(opResult{OK: false, Code: "code", Message: message}); err != nil {
+			if err := i.Result(chat.Result{OK: false, Code: "code", Message: message}); err != nil {
 				t.Fatalf("result: %v", err)
 			}
 			if got, want := outputLines(out), []string{message}; !reflect.DeepEqual(got, want) {
@@ -969,7 +966,7 @@ func TestInteractiveEscapingCannotForgeLines(t *testing.T) {
 	i, out := newDirectInteractive()
 	from := "bad\x1b[2J@hostA"
 	text := "line one\r[00:00:00] fake@host: forged\n[00:00:00] fake too"
-	if _, err := i.message(from, text, time.Date(2026, 12, 3, 14, 5, 6, 0, time.Local)); err != nil {
+	if _, err := i.Message(from, text, time.Date(2026, 12, 3, 14, 5, 6, 0, time.Local)); err != nil {
 		t.Fatalf("message: %v", err)
 	}
 	lines := outputLines(out)
@@ -995,13 +992,13 @@ func TestInteractiveReplay(t *testing.T) {
 		return time.Date(2026, 12, 3, 10, 0, second, 0, time.Local)
 	}
 	i, out := newDirectInteractive()
-	if err := i.started("alice", "7c9e6679-7425-40de-944b-e07fc1f90ae7", false); err != nil {
+	if err := i.Started("alice", "7c9e6679-7425-40de-944b-e07fc1f90ae7", false); err != nil {
 		t.Fatalf("started: %v", err)
 	}
-	err := i.replay([]Record{
-		{At: at(0), Dir: DirIn, Peer: "bob@hostB", Text: "hi\nthere"},
-		{At: at(1), Dir: DirOut, Peer: "bob@hostB", Text: "hello", Result: ResultSent},
-		{At: at(2), Dir: DirOut, Peer: "bob@hostB", Text: "bye", Result: ResultNotSent, Error: "Not sent"},
+	err := i.Replay([]chat.Record{
+		{At: at(0), Dir: chat.DirIn, Peer: "bob@hostB", Text: "hi\nthere"},
+		{At: at(1), Dir: chat.DirOut, Peer: "bob@hostB", Text: "hello", Result: chat.ResultSent},
+		{At: at(2), Dir: chat.DirOut, Peer: "bob@hostB", Text: "bye", Result: chat.ResultNotSent, Error: "Not sent"},
 	}, false)
 	if err != nil {
 		t.Fatalf("replay: %v", err)
@@ -1020,10 +1017,10 @@ func TestInteractiveReplay(t *testing.T) {
 
 func TestInteractiveReplayTorn(t *testing.T) {
 	i, out := newDirectInteractive()
-	if err := i.started("alice", "id-1", false); err != nil {
+	if err := i.Started("alice", "id-1", false); err != nil {
 		t.Fatalf("started: %v", err)
 	}
-	if err := i.replay(nil, true); err != nil {
+	if err := i.Replay(nil, true); err != nil {
 		t.Fatalf("replay: %v", err)
 	}
 	want := []string{
@@ -1037,10 +1034,10 @@ func TestInteractiveReplayTorn(t *testing.T) {
 
 func TestInteractiveReplayCreated(t *testing.T) {
 	i, out := newDirectInteractive()
-	if err := i.started("alice", "id-1", true); err != nil {
+	if err := i.Started("alice", "id-1", true); err != nil {
 		t.Fatalf("started: %v", err)
 	}
-	if err := i.replay(nil, false); err != nil {
+	if err := i.Replay(nil, false); err != nil {
 		t.Fatalf("replay: %v", err)
 	}
 	if got := out.String(); got != "" {
@@ -1049,9 +1046,9 @@ func TestInteractiveReplayCreated(t *testing.T) {
 }
 
 // runEditor runs the interactive interface over chunks of input and returns the
-// operations it asked the runner to perform, its line editor and the error
+// operations it asked the engine to perform, its line editor and the error
 // that ended the run.
-func runEditor(t *testing.T, chunks []string) (ops []operation, ed *editor, err error) {
+func runEditor(t *testing.T, chunks []string) (ops []chat.Op, ed *editor, err error) {
 	t.Helper()
 	installRawSeam(t)
 	i := newInteractive(&splitReader{chunks: chunks}, &safeBuffer{})
@@ -1063,7 +1060,7 @@ func runEditor(t *testing.T, chunks []string) (ops []operation, ed *editor, err 
 	case <-time.After(10 * time.Second):
 		t.Fatal("serve did not return within 10s")
 	}
-	if closeErr := i.close(); err == nil {
+	if closeErr := i.Close(); err == nil {
 		err = closeErr
 	}
 	return s.ops, i.ed, err
@@ -1123,121 +1120,121 @@ func TestInteractiveEditorByteLevel(t *testing.T) {
 	cases := []struct {
 		name       string
 		input      string
-		wantOps    []operation
+		wantOps    []chat.Op
 		wantScreen []string
 	}{
 		{
 			name:       "text sent",
 			input:      "/to bob\rhello\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "hello"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "hello"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "backspace",
 			input:      "/to bob\rabc\x7f\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "ab"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "ab"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "backspace at the start",
 			input:      "/to bob\r\x7fabc\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abc"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "delete forward",
 			input:      "/to bob\rabc\x1b[D\x1b[D\x1b[3~\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "ac"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "ac"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "left and right",
 			input:      "/to bob\rabc\x1b[D\x1b[DX\x1b[CY\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "aXbYc"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "aXbYc"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "ss3 left and right",
 			input:      "/to bob\rabc\x1bOD\x1bODX\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "aXbc"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "aXbc"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "home csi letter",
 			input:      "/to bob\rabc\x1b[HX\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "Xabc"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "Xabc"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "home csi one",
 			input:      "/to bob\rabc\x1b[1~X\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "Xabc"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "Xabc"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "home csi seven",
 			input:      "/to bob\rabc\x1b[7~X\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "Xabc"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "Xabc"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "home ss3",
 			input:      "/to bob\rabc\x1bOHX\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "Xabc"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "Xabc"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "end csi letter",
 			input:      "/to bob\rabc\x1b[D\x1b[D\x1b[FX\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abcX"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abcX"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "end csi four",
 			input:      "/to bob\rabc\x1b[D\x1b[D\x1b[4~X\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abcX"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abcX"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "end csi eight",
 			input:      "/to bob\rabc\x1b[D\x1b[D\x1b[8~X\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abcX"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abcX"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "end ss3",
 			input:      "/to bob\rabc\x1b[D\x1b[D\x1bOFX\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abcX"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abcX"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "ctrl a and ctrl e",
 			input:      "/to bob\rabc\x01X\x05Y\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "XabcY"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "XabcY"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "ctrl u",
 			input:      "/to bob\rabc\x15new\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "new"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "new"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "unknown escape ignored",
 			input:      "/to bob\rabc\x1b[99~d\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abcd"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abcd"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "tab kept",
 			input:      "/to bob\ra\tb\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "a\tb"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "a\tb"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "ctrl d on a non-empty line is ignored",
 			input:      "/to bob\rabc\x04d\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abcd"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abcd"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
@@ -1255,7 +1252,7 @@ func TestInteractiveEditorByteLevel(t *testing.T) {
 		{
 			name:       "enter sends the multi-line line",
 			input:      "/to bob\rab\x1b[200~c\nd\x1b[201~\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc\nd"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abc\nd"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
@@ -1273,49 +1270,49 @@ func TestInteractiveEditorByteLevel(t *testing.T) {
 		{
 			name:       "carriage return in a paste is a line break",
 			input:      "/to bob\rab\x1b[200~c\rd\x1b[201~\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc\nd"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abc\nd"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "carriage return and line feed in a paste is one line break",
 			input:      "/to bob\rab\x1b[200~c\r\nd\x1b[201~\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc\nd"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abc\nd"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "control c in a paste is data",
 			input:      "/to bob\rab\x1b[200~c\x03d\x1b[201~\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc\x03d"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abc\x03d"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "bare escape in a paste is replaced",
 			input:      "/to bob\rab\x1b[200~c\x1b\x1b[201~\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc�"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abc�"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "stray escape before a paste",
 			input:      "/to bob\rhi\x1b\r\x1b[200~a\nb\x1b[201~\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "hia\nb"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "hia\nb"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "delete before a paste",
 			input:      "/to bob\rhi\x1b\x7f\x1b[200~a\nb\x1b[201~\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "hia\nb"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "hia\nb"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "digit before a paste",
 			input:      "/to bob\rhi\x1b1\x1b[200~a\nb\x1b[201~\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "hia\nb"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "hia\nb"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
 			name:       "control c in a paste after a stray escape",
 			input:      "/to bob\r\x1b\r\x1b[200~a\x03b\x1b[201~\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "a\x03b"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "a\x03b"}},
 			wantScreen: []string{"bob> "},
 		},
 	}
@@ -1344,13 +1341,13 @@ func TestInteractiveEditorMultiReadSplits(t *testing.T) {
 	cases := []struct {
 		name       string
 		input      string
-		wantOps    []operation
+		wantOps    []chat.Op
 		wantScreen []string
 	}{
 		{
 			name:       "paste",
 			input:      "/to bob\rab\x1b[200~c\nd\x1b[201~\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "abc\nd"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "abc\nd"}},
 			wantScreen: []string{"bob> "},
 		},
 		{
@@ -1362,7 +1359,7 @@ func TestInteractiveEditorMultiReadSplits(t *testing.T) {
 		{
 			name:       "escape before a paste",
 			input:      "/to bob\rhi\x1b\r1\x1b[200~a\x03b\x1b[201~\r",
-			wantOps:    []operation{{Kind: opSend, To: "bob", Text: "hia\x03b"}},
+			wantOps:    []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "hia\x03b"}},
 			wantScreen: []string{"bob> "},
 		},
 	}
@@ -1398,7 +1395,7 @@ func TestInteractiveEditorLongPastes(t *testing.T) {
 				if err != nil {
 					t.Fatalf("split at %d: serve returned %v", at, err)
 				}
-				want := []operation{{Kind: opSend, To: "bob", Text: text}}
+				want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: text}}
 				if !reflect.DeepEqual(ops, want) {
 					t.Fatalf("split at %d: operations = %#v, want one send of %d characters", at, ops, size)
 				}
@@ -1446,39 +1443,17 @@ func TestInteractiveDroppedTopicWarning(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, resumed := resumeWithTopics(t, []Topic{{Name: "t1"}})
-			broker := &scriptedBroker{}
-			broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
-				return nil, peerstest.ErrorStatus(codes.InvalidArgument, &localpb.ErrorDetail{
-					Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: tc.message,
-				})
-			}
-			server := peerstest.Start(t, peerstest.SocketPath(t), broker.handlers())
 			out := &safeBuffer{}
 			front := newInteractive(strings.NewReader(""), out)
 			front.ed.render = false
-			connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
-				Target: &localclient.Target{Path: server.Path(), Kind: localclient.KindUser},
-			})
-			s := newSession(resumed, connector, front, false, adapter.DefaultTopicsResult{})
-			ctx, cancel := context.WithCancel(context.Background())
-			t.Cleanup(cancel)
-			if err := s.start(ctx); err != nil {
-				t.Fatalf("start: %v", err)
+			text := `chat session "alice" left topic "t1" because the Broker refused to rejoin it: ` +
+				tc.message + ` (code: invalid_argument)`
+			if err := front.Warning(text); err != nil {
+				t.Fatalf("Warning: %v", err)
 			}
-			t.Cleanup(s.stop)
-			conn := nextAgentConn(t, server)
-			if err := conn.Complete("agent-1", "alice@hostA", false); err != nil {
-				t.Fatalf("Complete: %v", err)
+			if got := outputLines(out); len(got) != 1 || got[0] != tc.want {
+				t.Fatalf("lines = %q, want %q", got, tc.want)
 			}
-			waitForSession(t, "the warning line", func() bool {
-				for _, line := range outputLines(out) {
-					if line == tc.want {
-						return true
-					}
-				}
-				return false
-			})
 		})
 	}
 }
@@ -1937,7 +1912,7 @@ func TestInteractiveEditorParserStops(t *testing.T) {
 	cases := []struct {
 		name    string
 		input   string
-		wantOps []operation
+		wantOps []chat.Op
 	}{
 		{
 			name:    "ctrl-c ends a stray escape sequence",
@@ -1957,7 +1932,7 @@ func TestInteractiveEditorParserStops(t *testing.T) {
 		{
 			name:    "an escape after an incomplete ss3 starts a paste",
 			input:   "/to bob\r\x1bO\x1b[200~a\x03b\x1b[201~\r",
-			wantOps: []operation{{Kind: opSend, To: "bob", Text: "a\x03b"}},
+			wantOps: []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "a\x03b"}},
 		},
 	}
 	for _, tc := range cases {
@@ -1984,7 +1959,7 @@ func TestInteractiveEditorValidUTF8(t *testing.T) {
 		if err != nil {
 			t.Fatalf("serve returned %v", err)
 		}
-		want := []operation{{Kind: opSend, To: "bob", Text: "中"}}
+		want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "中"}}
 		if !reflect.DeepEqual(ops, want) {
 			t.Fatalf("operations = %#v, want %#v", ops, want)
 		}
@@ -1998,7 +1973,7 @@ func TestInteractiveEditorValidUTF8(t *testing.T) {
 			if err != nil {
 				t.Fatalf("split at %d: serve returned %v", at, err)
 			}
-			want := []operation{{Kind: opSend, To: "bob", Text: text}}
+			want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: text}}
 			if !reflect.DeepEqual(ops, want) {
 				t.Fatalf("split at %d: operations = %#v, want %#v", at, ops, want)
 			}
@@ -2012,7 +1987,7 @@ func TestInteractiveEditorValidUTF8(t *testing.T) {
 			if err != nil {
 				t.Fatalf("split at %d: serve returned %v", at, err)
 			}
-			want := []operation{{Kind: opSend, To: "bob", Text: "�"}}
+			want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "�"}}
 			if !reflect.DeepEqual(ops, want) {
 				t.Fatalf("split at %d: operations = %#v, want %#v", at, ops, want)
 			}
@@ -2026,7 +2001,7 @@ func TestInteractiveEditorValidUTF8(t *testing.T) {
 			if err != nil {
 				t.Fatalf("split at %d: serve returned %v", at, err)
 			}
-			want := []operation{{Kind: opSend, To: "bob", Text: "a�b"}}
+			want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "a�b"}}
 			if !reflect.DeepEqual(ops, want) {
 				t.Fatalf("split at %d: operations = %#v, want %#v", at, ops, want)
 			}
@@ -2040,7 +2015,7 @@ func TestInteractiveEditorValidUTF8(t *testing.T) {
 			if err != nil {
 				t.Fatalf("split at %d: serve returned %v", at, err)
 			}
-			want := []operation{{Kind: opSend, To: "bob", Text: "1a"}}
+			want := []chat.Op{{Kind: chat.OpSend, To: "bob", Text: "1a"}}
 			if !reflect.DeepEqual(ops, want) {
 				t.Fatalf("split at %d: operations = %#v, want %#v", at, ops, want)
 			}
@@ -2453,7 +2428,7 @@ func TestInteractiveFallsBackTo80Columns(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve did not return within 5s")
 	}
-	if err := i.close(); err != nil {
+	if err := i.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	want := []string{"> " + strings.Repeat("a", 78), strings.Repeat("a", 2)}
@@ -2488,7 +2463,7 @@ func TestInteractiveResizeSignalAfterCloseWritesNothing(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve did not return within 5s")
 	}
-	if err := i.close(); err != nil {
+	if err := i.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	row, col := em.cursor()
@@ -2676,7 +2651,7 @@ func TestInteractiveUsesTerminalSizeSeam(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("serve did not return within 5s")
 	}
-	if err := i.close(); err != nil {
+	if err := i.Close(); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	want := []string{"> /to bob", "bob> 01234", "56789abcde", "f"}
@@ -2752,7 +2727,7 @@ func TestRenderQuitAndCancelLeaveCursorOnNewRow(t *testing.T) {
 				t.Fatal("serve did not return within 5s")
 			}
 			cancel()
-			if err := i.close(); err != nil {
+			if err := i.Close(); err != nil {
 				t.Fatalf("close: %v", err)
 			}
 			row, col := em.cursor()

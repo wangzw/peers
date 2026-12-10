@@ -124,7 +124,6 @@ graph TD
     chat --> localclient
     chat --> envelope
     chat --> localpb
-    chat --> config
     sdk --> localclient
     sdk --> localpb
     sdk --> envelope

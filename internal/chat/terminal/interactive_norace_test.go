@@ -1,6 +1,6 @@
-//go:build race
+//go:build !race
 
-package chat
+package terminal
 
 // raceEnabled reports whether the race detector instruments this test binary.
-const raceEnabled = true
+const raceEnabled = false

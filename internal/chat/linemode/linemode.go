@@ -1,4 +1,4 @@
-package chat
+package linemode
 
 import (
 	"bufio"
@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"time"
+
+	"github.com/wangzw/peers/internal/chat"
 )
 
 const maxLineBytes = 8 << 20
@@ -22,20 +24,34 @@ type lineMode struct {
 	name string
 }
 
+// New returns the line-mode front end reading from in and writing to out.
+func New(in io.Reader, out io.Writer) Front {
+	return newLineMode(in, out)
+}
+
 // newLineMode returns a line-mode front end reading from in and writing to out.
 func newLineMode(in io.Reader, out io.Writer) *lineMode {
 	return &lineMode{in: bufio.NewReaderSize(in, lineReadBufferBytes), out: out}
 }
 
-var _ frontend = (*lineMode)(nil)
+var _ chat.Events = (*lineMode)(nil)
+
+// Front is the line-mode interface over a chat engine: the events it receives
+// and the Serve and Close it offers the command entry.
+type Front interface {
+	chat.Events
+	Serve(ctx context.Context, e *chat.Engine) error
+	Close() error
+}
 
 // lineModeRunner is the part of a running session the input loop uses.
 type lineModeRunner interface {
-	do(ctx context.Context, op operation)
-	reject(id, op, code, message string)
+	Do(ctx context.Context, op chat.Op)
+	Reject(id, op, code, message string)
 }
 
-func (l *lineMode) started(name, id string, created bool) error {
+// Started writes the session record.
+func (l *lineMode) Started(name, id string, created bool) error {
 	l.name = name
 	return l.write(lineSessionRecord{
 		Type:    "session",
@@ -46,9 +62,10 @@ func (l *lineMode) started(name, id string, created bool) error {
 	})
 }
 
-func (l *lineMode) replay(recs []Record, torn bool) error {
+// Replay writes the stored records in order, before the first state.
+func (l *lineMode) Replay(recs []chat.Record, torn bool) error {
 	if torn {
-		if err := l.warning(fmt.Sprintf(
+		if err := l.Warning(fmt.Sprintf(
 			"the message record of chat session %q has an unreadable line that was skipped", l.name)); err != nil {
 			return err
 		}
@@ -61,7 +78,8 @@ func (l *lineMode) replay(recs []Record, torn bool) error {
 	return nil
 }
 
-func (l *lineMode) state(s runState) error {
+// State writes one registration state record.
+func (l *lineMode) State(s chat.RunState) error {
 	rec := lineStateRecord{Type: "state", Registered: s.Registered}
 	if s.Registered {
 		rec.Address = s.Address
@@ -71,7 +89,8 @@ func (l *lineMode) state(s runState) error {
 	return l.write(rec)
 }
 
-func (l *lineMode) message(from, text string, at time.Time) (bool, error) {
+// Message writes one message record and reports whether any byte was written.
+func (l *lineMode) Message(from, text string, at time.Time) (bool, error) {
 	return l.writeReporting(lineMessageRecord{
 		Type: "message",
 		From: from,
@@ -80,7 +99,8 @@ func (l *lineMode) message(from, text string, at time.Time) (bool, error) {
 	})
 }
 
-func (l *lineMode) result(r opResult) error {
+// Result writes one operation's result record.
+func (l *lineMode) Result(r chat.Result) error {
 	out := lineResultRecord{
 		Type: "result",
 		ID:   r.ID,
@@ -99,13 +119,14 @@ func (l *lineMode) result(r opResult) error {
 	return l.write(out)
 }
 
-func (l *lineMode) warning(text string) error {
+// Warning writes one warning record.
+func (l *lineMode) Warning(text string) error {
 	return l.write(lineWarningRecord{Type: "warning", Message: text})
 }
 
-// noTopic writes the record stating that the session is in no topic and how
+// NoTopic writes the record stating that the session is in no topic and how
 // to join one, with the stored default topics.
-func (l *lineMode) noTopic(defaults []string) error {
+func (l *lineMode) NoTopic(defaults []string) error {
 	message := "In no topic: no other agent can see this session; join one with the join operation and a topic name"
 	if len(defaults) > 0 {
 		message = "In no topic: no other agent can see this session; join one with the join operation and a topic name, or the default topic with a join without a name"
@@ -117,11 +138,13 @@ func (l *lineMode) noTopic(defaults []string) error {
 	})
 }
 
-func (l *lineMode) serve(ctx context.Context, s *session) error {
-	return l.readLoop(ctx, s)
+// Serve reads input and drives the engine until the run ends.
+func (l *lineMode) Serve(ctx context.Context, e *chat.Engine) error {
+	return l.readLoop(ctx, e)
 }
 
-func (l *lineMode) close() error {
+// Close does nothing: line mode changes no terminal mode.
+func (l *lineMode) Close() error {
 	return nil
 }
 
@@ -172,7 +195,7 @@ func (l *lineMode) handleLine(ctx context.Context, s lineModeRunner, res lineRea
 	}
 	atEOF := errors.Is(res.err, io.EOF)
 	if res.tooLong {
-		s.reject("", "", "invalid_argument", "input line is longer than 8 MiB")
+		s.Reject("", "", "invalid_argument", "input line is longer than 8 MiB")
 		return atEOF, nil
 	}
 	if atEOF && len(res.line) == 0 {
@@ -180,18 +203,18 @@ func (l *lineMode) handleLine(ctx context.Context, s lineModeRunner, res lineRea
 	}
 	cmd := parseLineModeInput(res.line)
 	if cmd.problem != "" {
-		s.reject(cmd.op.ID, cmd.rawOp, "invalid_argument", cmd.problem)
+		s.Reject(cmd.op.ID, cmd.rawOp, "invalid_argument", cmd.problem)
 		return atEOF, nil
 	}
 	if cmd.quit {
 		return true, nil
 	}
-	s.do(ctx, cmd.op)
+	s.Do(ctx, cmd.op)
 	return atEOF, nil
 }
 
 type lineCommand struct {
-	op      operation
+	op      chat.Op
 	rawOp   string
 	problem string
 	quit    bool
@@ -217,14 +240,14 @@ func parseLineModeInput(line []byte) lineCommand {
 	cmd.rawOp = opName
 	switch opName {
 	case "send":
-		cmd.op.Kind = opSend
+		cmd.op.Kind = chat.OpSend
 		if err := decodeLineStrings(raw, &cmd.op.To, "to"); err != nil {
 			cmd.problem = err.Error()
 		} else if err := decodeLineStrings(raw, &cmd.op.Text, "text"); err != nil {
 			cmd.problem = err.Error()
 		}
 	case "join":
-		cmd.op.Kind = opJoin
+		cmd.op.Kind = chat.OpJoin
 		if err := decodeLineStrings(raw, &cmd.op.Topic, "name"); err != nil {
 			cmd.problem = err.Error()
 		} else if err := decodeLineBools(raw, &cmd.op.Public, "public"); err != nil {
@@ -233,12 +256,12 @@ func parseLineModeInput(line []byte) lineCommand {
 			cmd.problem = err.Error()
 		}
 	case "leave":
-		cmd.op.Kind = opLeave
+		cmd.op.Kind = chat.OpLeave
 		if err := decodeLineStrings(raw, &cmd.op.Topic, "name"); err != nil {
 			cmd.problem = err.Error()
 		}
 	case "list_agents":
-		cmd.op.Kind = opListAgents
+		cmd.op.Kind = chat.OpListAgents
 		if err := decodeLineStrings(raw, &cmd.op.FilterTopic, "topic"); err != nil {
 			cmd.problem = err.Error()
 		} else if err := decodeLineStrings(raw, &cmd.op.FilterBroker, "broker"); err != nil {
@@ -247,7 +270,7 @@ func parseLineModeInput(line []byte) lineCommand {
 			cmd.problem = err.Error()
 		}
 	case "list_topics":
-		cmd.op.Kind = opListTopics
+		cmd.op.Kind = chat.OpListTopics
 	case "quit":
 		cmd.quit = true
 	default:
@@ -357,7 +380,7 @@ func (l *lineMode) writeReporting(v any) (bool, error) {
 	return n > 0, err
 }
 
-func (l *lineMode) writeRecord(rec Record) error {
+func (l *lineMode) writeRecord(rec chat.Record) error {
 	b, err := rec.MarshalJSON()
 	if err != nil {
 		return err
@@ -371,31 +394,31 @@ func (l *lineMode) writeRecord(rec Record) error {
 	return l.writeRaw(line)
 }
 
-func lineOpKindName(k opKind) string {
+func lineOpKindName(k chat.OpKind) string {
 	switch k {
-	case opSend:
+	case chat.OpSend:
 		return "send"
-	case opJoin:
+	case chat.OpJoin:
 		return "join"
-	case opLeave:
+	case chat.OpLeave:
 		return "leave"
-	case opListAgents:
+	case chat.OpListAgents:
 		return "list_agents"
-	case opListTopics:
+	case chat.OpListTopics:
 		return "list_topics"
 	default:
 		return ""
 	}
 }
 
-func lineResultData(r opResult) (json.RawMessage, error) {
+func lineResultData(r chat.Result) (json.RawMessage, error) {
 	var v any
 	switch r.Kind {
-	case opSend:
+	case chat.OpSend:
 		v = lineSendData{To: r.To}
-	case opJoin, opLeave:
+	case chat.OpJoin, chat.OpLeave:
 		v = lineTopicsData{Topics: nonNilStrings(r.Topics)}
-	case opListAgents:
+	case chat.OpListAgents:
 		agents := make([]lineAgentData, len(r.Agents))
 		for i, a := range r.Agents {
 			agents[i] = lineAgentData{
@@ -408,7 +431,7 @@ func lineResultData(r opResult) (json.RawMessage, error) {
 			}
 		}
 		v = lineAgentsData{Self: r.Self, SelfUniqueAddress: r.SelfUnique, Agents: agents}
-	case opListTopics:
+	case chat.OpListTopics:
 		public := make([]linePublicTopicData, len(r.Public))
 		for i, p := range r.Public {
 			public[i] = linePublicTopicData(p)

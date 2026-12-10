@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/wangzw/peers/internal/broker"
-	"github.com/wangzw/peers/internal/chat"
+	"github.com/wangzw/peers/internal/chat/cli"
 	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/relay"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
@@ -158,7 +158,7 @@ func TestRealDepsRunMCPPassesAgentType(t *testing.T) {
 func TestChatCommandError(t *testing.T) {
 	t.Parallel()
 
-	reported := fmt.Errorf("%w: standard output failed", chat.ErrReported)
+	reported := fmt.Errorf("%w: standard output failed", cli.ErrReported)
 	err := chatCommandError(reported)
 	var exit *exitError
 	if !errors.As(err, &exit) {
