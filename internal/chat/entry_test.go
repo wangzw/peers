@@ -23,6 +23,7 @@ import (
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
 	"github.com/wangzw/peers/internal/testkit/ptytest"
+	"github.com/wangzw/peers/internal/testkit/systemtmp"
 )
 
 func entryChatDir(t *testing.T) string {
@@ -368,7 +369,7 @@ func TestNewDedupesAndStoresTopics(t *testing.T) {
 
 	if err := New(t.Context(), "alice", Options{
 		Dir:       dir,
-		WorkDir:   t.TempDir(),
+		WorkDir:   systemtmp.Dir(t),
 		Topics:    []string{"t1", "t2", "t1"},
 		Stdin:     strings.NewReader(""),
 		Stdout:    io.Discard,

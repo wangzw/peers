@@ -20,6 +20,9 @@ profile.cov
 *.pprof
 /.cover/
 
+# Gate temporary directories, one run per directory, removed by tempdir-run
+/.tmp/
+
 # Go workspace files
 go.work
 go.work.sum

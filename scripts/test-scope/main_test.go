@@ -61,18 +61,29 @@ func makefileVariables(t *testing.T, dir string) map[string]bool {
 }
 
 // makeEnv drops the make variables a nested make would inherit and points the
-// systemd ledger at a fresh file, as the e2e-shards tests do.
+// systemd ledger at a fresh file, as the e2e-shards tests do. GATE_TMP_ROOT and
+// TMPDIR are a fresh directory and its subdirectory, so the gate can write its
+// run directory when the checkout is mounted read-only and the guard accepts
+// TMPDIR below its root.
 func makeEnv(t *testing.T) []string {
 	t.Helper()
+	gateRoot := t.TempDir()
+	tmp := filepath.Join(gateRoot, "tmp")
+	if err := os.MkdirAll(tmp, 0o755); err != nil {
+		t.Fatalf("creating the gate's temporary directory: %v", err)
+	}
 	makeVars := makefileVariables(t, moduleRoot(t))
 	var env []string
 	for _, kv := range os.Environ() {
-		if name, _, _ := strings.Cut(kv, "="); name == "MAKEFLAGS" || name == "MFLAGS" || name == "MAKELEVEL" || makeVars[name] {
+		if name, _, _ := strings.Cut(kv, "="); name == "MAKEFLAGS" || name == "MFLAGS" || name == "MAKELEVEL" || name == "TMPDIR" || makeVars[name] {
 			continue
 		}
 		env = append(env, kv)
 	}
-	return append(env, "SYSTEMD_REBUILD_LEDGER="+filepath.Join(t.TempDir(), "systemd-rebuilds.log"))
+	return append(env,
+		"GATE_TMP_ROOT="+gateRoot,
+		"TMPDIR="+tmp,
+		"SYSTEMD_REBUILD_LEDGER="+filepath.Join(t.TempDir(), "systemd-rebuilds.log"))
 }
 
 func makeDryRun(t *testing.T, args ...string) string {

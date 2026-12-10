@@ -114,8 +114,9 @@ func tempEntries(t *testing.T, dir string) []string {
 }
 
 // TestDirectoriesExistWhileTheChildRuns checks that each directory exists and
-// is 0700 while COMMAND runs, that an inherited value is replaced, and that
-// the directory is gone afterwards.
+// is 0755 while COMMAND runs, that an inherited value is replaced, and that
+// the directory is gone afterwards. The mode lets a test run a process as
+// another account from a file below the directory.
 func TestDirectoriesExistWhileTheChildRuns(t *testing.T) {
 	tmp := t.TempDir()
 	marker := filepath.Join(t.TempDir(), "dir")
@@ -147,8 +148,8 @@ func TestDirectoriesExistWhileTheChildRuns(t *testing.T) {
 	if !info.IsDir() {
 		t.Errorf("%s is not a directory", dir)
 	}
-	if perm := info.Mode().Perm(); perm != 0o700 {
-		t.Errorf("the directory has mode %o, want 0700", perm)
+	if perm := info.Mode().Perm(); perm != 0o755 {
+		t.Errorf("the directory has mode %o, want 0755", perm)
 	}
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("tempdir-run exited %v\nstderr: %s", err, stderr.String())
@@ -414,6 +415,68 @@ func TestOnlyTheChildWritesToStdout(t *testing.T) {
 			}
 			if stdout != "child" {
 				t.Errorf("stdout = %q, want only the child's output", stdout)
+			}
+		})
+	}
+}
+
+// TestRootCreatesTheDirectoryUnderIt checks that -root puts the exported
+// directory under the named base and that cleanup empties the base again.
+func TestRootCreatesTheDirectoryUnderIt(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "gate-tmp")
+	stdout, stderr, code := runTool(t, map[string]string{"TMPDIR": t.TempDir()},
+		"-root", base, "-env", "D", "--", "sh", "-c", `test -d "$D" && printf %s "$D"`)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr: %s", code, stderr)
+	}
+	dir := strings.TrimSpace(stdout)
+	if !strings.HasPrefix(dir, base+string(os.PathSeparator)) {
+		t.Fatalf("D = %q, want a directory under -root %q", dir, base)
+	}
+	if entries := tempEntries(t, base); len(entries) != 0 {
+		t.Errorf("-root still holds %q", entries)
+	}
+}
+
+// TestSuffixIsCreatedBelowTheDirectory checks that -suffix names an existing
+// subpath of the exported directory and that cleanup removes the base.
+func TestSuffixIsCreatedBelowTheDirectory(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "gate-tmp")
+	stdout, stderr, code := runTool(t, map[string]string{"TMPDIR": t.TempDir()},
+		"-root", base, "-suffix", "deep/sub", "-env", "D",
+		"--", "sh", "-c", `test -d "$D" && printf %s "$D"`)
+	if code != 0 {
+		t.Fatalf("exit = %d, want 0\nstderr: %s", code, stderr)
+	}
+	dir := strings.TrimSpace(stdout)
+	if !strings.HasSuffix(dir, filepath.FromSlash("deep/sub")) {
+		t.Fatalf("D = %q, want it to end with deep/sub", dir)
+	}
+	if entries := tempEntries(t, base); len(entries) != 0 {
+		t.Errorf("-root still holds %q", entries)
+	}
+}
+
+// TestRootAndSuffixUsageErrors checks a relative -root and a suffix that could
+// leave the created directory: status 2 and no directory made.
+func TestRootAndSuffixUsageErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"relative root", []string{"-root", "relative/root", "-env", "D", "--", "sh", "-c", "true"}},
+		{"absolute suffix", []string{"-suffix", "/escape", "-env", "D", "--", "sh", "-c", "true"}},
+		{"suffix leaves the directory", []string{"-suffix", "../escape", "-env", "D", "--", "sh", "-c", "true"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			_, stderr, code := runTool(t, map[string]string{"TMPDIR": tmp}, tc.args...)
+			if code != 2 {
+				t.Fatalf("exit = %d, want 2\nstderr: %s", code, stderr)
+			}
+			if entries := tempEntries(t, tmp); len(entries) != 0 {
+				t.Errorf("a usage error created %q", entries)
 			}
 		})
 	}

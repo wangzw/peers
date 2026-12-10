@@ -56,3 +56,32 @@ func TestBaseEnvSetsInboundLimitInterval(t *testing.T) {
 	}
 	t.Fatalf("environment does not hold %q", want)
 }
+
+// TestBaseEnvCarriesGitCeiling checks that the ceiling the gate exported
+// reaches the processes under test, and that no empty value is set when the
+// gate did not export one.
+func TestBaseEnvCarriesGitCeiling(t *testing.T) {
+	const ceiling = "/src/.tmp/tmp.123"
+	t.Setenv(GitCeilingEnv, ceiling)
+
+	env := BaseEnv{Home: "/home/peer", Path: "/usr/bin"}.Build(nil)
+	want := GitCeilingEnv + "=" + ceiling
+	found := false
+	for _, entry := range env {
+		if entry == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("environment = %v, want it to hold %q", env, want)
+	}
+
+	if env := (BaseEnv{Home: "/home/peer", Path: "/usr/bin"}).Build(map[string]string{GitCeilingEnv: ""}); hasEnv(env, GitCeilingEnv) {
+		t.Errorf("environment with an empty more value = %v, want no %s", env, GitCeilingEnv)
+	}
+
+	t.Setenv(GitCeilingEnv, "")
+	if env := (BaseEnv{Home: "/home/peer", Path: "/usr/bin"}).Build(nil); hasEnv(env, GitCeilingEnv) {
+		t.Errorf("environment = %v, want no %s when the gate exported none", env, GitCeilingEnv)
+	}
+}

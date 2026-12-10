@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -538,6 +540,30 @@ func TestTestAsRootFixedExemption(t *testing.T) {
 		out, _ := f.report()
 		if !hasRule(out, "root-user-flag") {
 			t.Fatalf("a second root flag in the test-as-root recipe was exempted; the fixed exemption covers one flag:\n%s", out)
+		}
+	})
+
+	t.Run("gate-wrapper", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("Makefile", "test-as-root:\n\t+$(MAKE) --no-print-directory tmpdir-check\n\t+$(MAKE) --no-print-directory gate-test-as-root\n\n_test-as-root:\n\tdocker run --rm --user root golang:1 true\n")
+		out, n := f.report()
+		if hasRule(out, "root-user-flag") {
+			t.Fatalf("a root flag in the wrapped test-as-root body was a finding:\n%s", out)
+		}
+		if !strings.Contains(out, "test-as-root-exemption: applied") {
+			t.Fatalf("the fixed exemption was not reported as applied:\n%s", out)
+		}
+		if n != 0 {
+			t.Fatalf("report returned %d findings, want 0:\n%s", n, out)
+		}
+	})
+
+	t.Run("wrapped-e2e-body-is-scanned", func(t *testing.T) {
+		f := newFixture(t)
+		f.write("Makefile", "e2e:\n\t+$(MAKE) --no-print-directory gate-e2e\n\n_e2e:\n\tsudo -n true\n")
+		out, _ := f.report()
+		if !hasRule(out, "sudo") {
+			t.Fatalf("a sudo call in a wrapped e2e body was not reported:\n%s", out)
 		}
 	})
 
@@ -1154,17 +1180,28 @@ func TestMixedMarkerIDs(t *testing.T) {
 
 // TestSkipPath checks root-relative skips: only the top-level docs is skipped.
 func TestSkipPath(t *testing.T) {
-	skipped := []string{"docs", "docs/x", "third_party/x", "scripts/check-test-privilege", "scripts/check-test-privilege/x", ".workflow/scratch"}
+	skipped := []string{"docs", "docs/x", "third_party/x", "scripts/check-test-privilege", "scripts/check-test-privilege/x", ".workflow/scratch", ".tmp", ".tmp/tmp.123/TestSomething/001"}
 	for _, rel := range skipped {
 		if !skipPath(rel) {
 			t.Errorf("skipPath(%q) = false, want true", rel)
 		}
 	}
-	kept := []string{"test/docs/x", "internal/docs/x", "scripts/check-test-privilege-other"}
+	kept := []string{"test/docs/x", "internal/docs/x", "scripts/check-test-privilege-other", "internal/.tmp/x"}
 	for _, rel := range kept {
 		if skipPath(rel) {
 			t.Errorf("skipPath(%q) = true, want false", rel)
 		}
+	}
+}
+
+// TestTmpDirectoryIsSkipped checks the planted-file side of the skip: a test
+// the scan would otherwise report under .tmp produces no finding.
+func TestTmpDirectoryIsSkipped(t *testing.T) {
+	f := newFixture(t)
+	f.write(".tmp/tmp.123/TestSomething/001/root_test.go", goFixture("\t_ = exec.Command(\"sudo\", \"true\")"))
+	out, _ := f.report()
+	if hasRule(out, "sudo") {
+		t.Fatalf("a command under .tmp was reported:\n%s", out)
 	}
 }
 
@@ -4350,4 +4387,58 @@ func TestScanScope(t *testing.T) {
 			t.Fatalf("a testenv file under testdata was scanned:\n%s", out)
 		}
 	})
+}
+
+// repositoryRoot walks up from the test's working directory, which go test sets
+// to the package directory, to the directory holding go.mod.
+func repositoryRoot(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("get current directory: %v", err)
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			t.Fatalf("no go.mod above %s", dir)
+		}
+		dir = parent
+	}
+}
+
+// TestMakefileTestScriptRefs checks that the root Makefile's test and e2e
+// targets still name the scripts/ paths they named before their recipes moved
+// to the gate-NAME bodies. The set is the one 700b9e028's Makefile named.
+func TestMakefileTestScriptRefs(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repositoryRoot(t), "Makefile"))
+	if err != nil {
+		t.Fatalf("reading the Makefile: %v", err)
+	}
+	got := makefileTestScriptRefs(string(data))
+	slices.Sort(got)
+	got = slices.Compact(got)
+	want := []string{
+		"./scripts/e2e-shards",
+		"./scripts/tempdir-run",
+		"./scripts/test-scope",
+		"./scripts/testreport",
+		"scripts/e2e-shards/e2e-full-tier.txt",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the root Makefile's test and e2e targets name %q, want %q", got, want)
+	}
+}
+
+// TestNonTestBodyIsNotScanned checks that only the body of a public test or e2e
+// target is scanned, not every _NAME body.
+func TestNonTestBodyIsNotScanned(t *testing.T) {
+	f := newFixture(t)
+	f.write("Makefile", "lint:\n\t+$(MAKE) --no-print-directory gate-lint\n\n_lint:\n\tsudo -n true\n")
+	out, _ := f.report()
+	if hasRule(out, "sudo") {
+		t.Fatalf("a non-test body was scanned:\n%s", out)
+	}
 }

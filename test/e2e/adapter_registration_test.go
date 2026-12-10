@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"syscall"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/testkit/systemtmp"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/node"
 )
@@ -578,7 +578,7 @@ func arWaitTopics(t *testing.T, handle *harness.AdapterAgent, want ...string) {
 // joins no default topic.
 func arPlain(t *testing.T) string {
 	t.Helper()
-	dir, err := node.PlainWorkspace(filepath.Join(t.TempDir(), "plain"))
+	dir, err := node.PlainWorkspace(systemtmp.Dir(t))
 	if err != nil {
 		t.Fatalf("creating the plain workspace: %v", err)
 	}
