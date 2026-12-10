@@ -1,10 +1,11 @@
 name: macOS Go cache
 
-# A pull request's CI run restores the caches of its base branch, so the two
-# macOS unit-test jobs of ci.yml are warm only when a job on main saved the
-# keys they use. This workflow compiles the packages and the tests of both
-# parts on every push to main and saves those caches. It runs no test, it is
-# not part of the merge train's gate, and it is not a required check.
+# A pull request's CI run restores the caches of its base branch, so the macOS
+# jobs of ci.yml are warm only when a job on main saved the keys they use. This
+# workflow compiles the packages and the tests of both unit-test parts and the
+# binaries and tests of the service end-to-end job on every push to main, and
+# saves those caches. It runs no test, it is not part of the merge train's gate,
+# and it is not a required check.
 
 on:
   push:
@@ -77,3 +78,52 @@ jobs:
           # shellcheck disable=SC2086 # the selector prints the package list to split.
           go test -run '^$' $part2
           go -C third_party/fsnotify test -run '^$' ./
+
+  # The service end-to-end job of ci.yml keeps its own key, and this job is its
+  # only writer. It runs after the test warm-up so the two jobs never restore
+  # into the same Go cache directories on one self-hosted runner at the same
+  # time, and each key has exactly one job saving it in a run.
+  warm-service:
+    name: warm the service end-to-end Go cache
+    needs: warm
+    runs-on: ${{ vars.CI_MACOS_RUNNER || 'macos-latest' }}
+    # The job compiles the service suites and builds the binaries they install.
+    # It runs no test, so a cold run stays far below the limit, which leaves
+    # room for a slow action download.
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.27"
+          cache: false
+      - name: Locate the Go caches
+        run: |
+          echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          echo "GOCACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
+      # The key and paths are the ones the service end-to-end job uses in
+      # ci.yml. A pull request's run restores its base branch's cache, so a new
+      # pull request branch starts warm only when a job on main saved this key.
+      - name: Restore and save the Go cache of the service job
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-macos-service-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+          restore-keys: |
+            go-macos-service-
+      # -run '^$' compiles each package's test binary and runs no test. The
+      # user-level suite's TestMain also builds ./cmd/peers, and the fixture
+      # builder builds the other binaries the suites install, so these are the
+      # builds the service end-to-end job runs.
+      - name: Build the service binaries and compile the service tests
+        run: |
+          go test -run '^$' -tags e2e_darwin ./test/e2e/darwinservice
+          go test -run '^$' -tags e2e_darwin ./test/e2e/darwinservice/system
+          dir="$(mktemp -d "$RUNNER_TEMP/e2e-darwin-warm.XXXXXX")"
+          go run ./test/e2e/darwinservice/sysfixture/build -out "$dir"
