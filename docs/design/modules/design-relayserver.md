@@ -1,6 +1,6 @@
 # relayserver
 
-`relayserver` is the relay's engine, the importable package `relay` at `github.com/wangzw/peers/pkg/relay`, which holds everything about relay protocol version 2, the limits and forwarding, and reads no file: a program supplies relay users, limits, usage storage and log output through interfaces, and `peers service run --relay` (`internal/relay`) is one such program. Its subpackages `pkg/relay/relayaddr`, `pkg/relay/relayproto` and `pkg/relay/relayws` are the modules [relayaddr](design-relayaddr.md), [relayproto](design-relayproto.md) and [relayws](design-relayws.md), and none of them imports the engine. Its exported interface is unstable until the owner declares otherwise: an incompatible change is allowed in a minor release and listed in `CHANGELOG.md`.
+`relayserver` is the relay's engine, the importable package `relay` at `github.com/wangzw/peers/pkg/relay`, which holds everything about relay protocol version 2, the limits and forwarding, and reads no file: a program supplies relay users, limits, usage storage and log output through interfaces, and `peers-relay run` (`internal/relay`) is one such program. Its subpackages `pkg/relay/relayaddr`, `pkg/relay/relayproto` and `pkg/relay/relayws` are the modules [relayaddr](design-relayaddr.md), [relayproto](design-relayproto.md) and [relayws](design-relayws.md), and none of them imports the engine. Its exported interface is unstable until the owner declares otherwise: an incompatible change is allowed in a minor release and listed in `CHANGELOG.md`.
 
 ## Responsibilities
 

@@ -203,8 +203,8 @@ When `Find` selects nothing, `Connect` returns `PhaseNoBroker` with a text that 
 | The socket answers with the right account but `Hello` fails otherwise | `PhaseUnavailable` | The Broker is running but not answering, followed by the original error; the connection is retried, and for a system Broker the administrator is asked to check it when it persists |
 | This account may not connect to the selected socket, or the probe fails another way | `PhaseUnavailable` | `cannot reach the system Broker at <path>: <error>` for a system Broker, the same form with `the Broker` for a user Broker; it does not claim the Broker is running |
 | The versions differ | `PhaseVersionMismatch` | Both protocol versions, with the remedy of "Version Check" |
-| The embedded dialer has not returned when the 3-second `Hello` bound ends, because the embedded Broker is still starting | `PhaseUnavailable` | `the embedded Broker is still starting; retry shortly`, with no remedy that names starting or installing a Broker or `peers service` |
-| The embedded dialer returns an error | `PhaseEmbeddedFailed` | `the embedded Broker did not start: <cause>`, with no remedy that names starting or installing a Broker or `peers service` |
+| The embedded dialer has not returned when the 3-second `Hello` bound ends, because the embedded Broker is still starting | `PhaseUnavailable` | `the embedded Broker is still starting; retry shortly`, with no remedy that names starting or installing a Broker or `peers-broker` |
+| The embedded dialer returns an error | `PhaseEmbeddedFailed` | `the embedded Broker did not start: <cause>`, with no remedy that names starting or installing a Broker or `peers-broker` |
 | A version mismatch on the embedded target | `PhaseEmbeddedFailed` | The versions in the cause after `the embedded Broker did not start: `, with no remedy sentence |
 | A connection the embedded target's `Hello` accepted is lost, or `Hello` fails after the dialer returned one | `PhaseUnavailable` | `the embedded Broker is stopping`, with no remedy sentence |
 

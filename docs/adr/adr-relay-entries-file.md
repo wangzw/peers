@@ -26,7 +26,7 @@ Relay entries live only in relays.yaml beside the configuration file, and a `rel
 
 ## Decision
 
-The relay entries of a system or user Broker live only in `relays.yaml` beside its configuration file (`~/.peers/relays.yaml`, `/etc/peers/relays.yaml`), with a top-level `relays` mapping in the format the configuration file's section had. An embedded Broker keeps them at `P/relays.yaml`. The file has the configuration file's owner, group and mode; who may change the entries follows write permission on it and who may read them read permission. The configuration file's template has no `relays` section. A `relays` section left in the configuration file is ignored: the Broker starts, neither uses nor validates its entries, leaves it in the file, and warns in the run log and in `peers service status`, naming relays.yaml. Nothing moves the section; the user moves the entries by hand.
+The relay entries of a system or user Broker live only in `relays.yaml` beside its configuration file (`~/.peers/relays.yaml`, `/etc/peers/relays.yaml`), with a top-level `relays` mapping in the format the configuration file's section had. An embedded Broker keeps them at `P/relays.yaml`. The file has the configuration file's owner, group and mode; who may change the entries follows write permission on it and who may read them read permission. The configuration file's template has no `relays` section. A `relays` section left in the configuration file is ignored: the Broker starts, neither uses nor validates its entries, leaves it in the file, and warns in the run log and in `peers-broker status`, naming relays.yaml. Nothing moves the section; the user moves the entries by hand.
 
 ## Consequences
 

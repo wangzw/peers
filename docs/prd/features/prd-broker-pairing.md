@@ -389,7 +389,7 @@ A Broker MUST write each refusal of a peer's advertised address list (`REQ-broke
 
 Setting, changing or deleting the pre-provisioned static key through a terminal command MUST fail with an error stating that it can only be set in the configuration file, and MUST change neither the file nor the key the Broker accepts.
 
-- **Acceptance**: An account with write permission on the configuration file sets, changes and deletes the pre-provisioned static key through `peers config set`: each attempt exits nonzero with an error stating that this option can only be set in the configuration file; the configuration file content is unchanged, and pairing with the key set before the attempts still succeeds.
+- **Acceptance**: An account with write permission on the configuration file sets, changes and deletes the pre-provisioned static key through `peers-broker config set`: each attempt exits nonzero with an error stating that this option can only be set in the configuration file; the configuration file content is unchanged, and pairing with the key set before the attempts still succeeds.
 - **Status**: Implemented
 - **E2E test**: Not implemented
 
