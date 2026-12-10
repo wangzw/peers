@@ -12,7 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
 // Options configures Run. Zero values select the production behaviour; the

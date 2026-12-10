@@ -16,11 +16,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 

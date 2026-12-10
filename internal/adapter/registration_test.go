@@ -17,8 +17,8 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/pkg/peers/envelope"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 )

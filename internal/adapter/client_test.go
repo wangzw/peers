@@ -9,7 +9,7 @@ import (
 
 	"google.golang.org/grpc/connectivity"
 
-	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 )

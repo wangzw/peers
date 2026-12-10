@@ -19,10 +19,10 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/testkit/ptytest"
 	"github.com/wangzw/peers/internal/testkit/systemtmp"
 	"github.com/wangzw/peers/pkg/peers/envelope"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 

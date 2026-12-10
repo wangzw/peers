@@ -9,9 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
 	"github.com/wangzw/peers/internal/service"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
 // parseAuditLimit parses in base 10 because pflag's Uint64 would read a leading

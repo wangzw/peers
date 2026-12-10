@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
 // The time limits of one run. Tests shorten them.

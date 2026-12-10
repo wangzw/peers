@@ -3,7 +3,7 @@ package adapter
 import (
 	"google.golang.org/protobuf/proto"
 
-	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
