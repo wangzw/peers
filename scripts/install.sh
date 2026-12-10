@@ -207,6 +207,136 @@ compare_versions() {
 	printf '%s\n' "$_order"
 }
 
+# opencode_scan reads a JSON document on standard input and prints one line:
+# "missing" when it holds no mcp.servers.peer server, "invalid" when it is not
+# plain JSON (comments included), and otherwise "present" followed, field by
+# field separated by a tab, by the type and command elements of that server.
+# The awk program is a small JSON scanner that keeps the path of the value it
+# reads, so no other tool is needed to inspect the configuration.
+opencode_scan() {
+	awk '
+	BEGIN {
+		SUBSEP = "\034"
+		peerpath = "mcp" SUBSEP "servers" SUBSEP "peer"
+		d = 0
+		path[0] = ""
+		done = 0
+		bad = 0
+		peer = 0
+		ptype = ""
+		ncmd = 0
+	}
+	{ buf = buf $0 "\n" }
+	END {
+		n = length(buf)
+		i = 1
+		while (i <= n && !bad) {
+			c = substr(buf, i, 1)
+			if (c == " " || c == "\t" || c == "\n" || c == "\r") { i++; continue }
+			kind = ""
+			tok = ""
+			if (c == "{" || c == "}" || c == "[" || c == "]" || c == ":" || c == ",") {
+				tok = c; kind = "p"; i++
+			} else if (c == "\"") {
+				j = i + 1
+				while (j <= n) {
+					ch = substr(buf, j, 1)
+					if (ch == "\\") { tok = tok substr(buf, j + 1, 1); j += 2; continue }
+					if (ch == "\"") break
+					tok = tok ch; j++
+				}
+				if (j > n) { bad = 1; break }
+				kind = "s"; i = j + 1
+			} else if (c == "-" || c ~ /[0-9]/) {
+				rest = substr(buf, i)
+				if (!match(rest, /^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?/)) { bad = 1; break }
+				tok = substr(rest, 1, RLENGTH); kind = "n"; i += RLENGTH
+			} else if (substr(buf, i, 4) == "true") { tok = "true"; kind = "v"; i += 4 }
+			else if (substr(buf, i, 5) == "false") { tok = "false"; kind = "v"; i += 5 }
+			else if (substr(buf, i, 4) == "null") { tok = "null"; kind = "v"; i += 4 }
+			else { bad = 1; break }
+
+			if (d == 0) {
+				if (done || (kind != "v" && kind != "n" && tok != "{" && tok != "[")) { bad = 1; break }
+				consume(tok, kind)
+			} else if (type[d] == "o") {
+				if (st[d] == "key") {
+					if (tok == "}") { if (need[d]) bad = 1; else pop() }
+					else if (kind == "s") { key[d] = tok; st[d] = "colon"; need[d] = 0 }
+					else bad = 1
+				} else if (st[d] == "colon") {
+					if (tok == ":") st[d] = "value"; else bad = 1
+				} else if (st[d] == "value") {
+					if (kind == "p" && tok != "{" && tok != "[") bad = 1
+					else consume(tok, kind)
+				} else {
+					if (tok == ",") { st[d] = "key"; need[d] = 1 }
+					else if (tok == "}") { if (need[d]) bad = 1; else pop() }
+					else bad = 1
+				}
+			} else {
+				if (st[d] == "value") {
+					if (tok == "]") { if (need[d]) bad = 1; else pop() }
+					else if (kind == "p" && tok != "{" && tok != "[") bad = 1
+					else consume(tok, kind)
+				} else {
+					if (tok == ",") { st[d] = "value"; idx[d]++; need[d] = 1 }
+					else if (tok == "]") pop()
+					else bad = 1
+				}
+			}
+		}
+		if (bad || d != 0 || !done) { print "invalid"; exit }
+		if (!peer) { print "missing"; exit }
+		line = "present\t" ptype
+		for (k = 0; k < ncmd; k++) line = line "\t" cmd[k]
+		print line
+	}
+	function consume(t, k,   p) {
+		p = valuepath()
+		if (d > 0) need[d] = 0
+		if (t == "{") push("o", p)
+		else if (t == "[") push("a", p)
+		else {
+			scalar(t, p)
+			if (d == 0) done = 1
+			else st[d] = "sep"
+		}
+	}
+	function valuepath(   p) {
+		if (d == 0) return ""
+		p = (type[d] == "o" ? key[d] : "[" idx[d] "]")
+		if (path[d] == "") return p
+		return path[d] SUBSEP p
+	}
+	function push(t, p) {
+		d++
+		type[d] = t
+		path[d] = p
+		key[d] = ""
+		idx[d] = 0
+		need[d] = 0
+		st[d] = (t == "o" ? "key" : "value")
+		if (t == "o" && p == peerpath) peer = 1
+	}
+	function pop() {
+		d--
+		if (d == 0) done = 1
+		else st[d] = "sep"
+	}
+	function scalar(t, p,   cp, rest) {
+		if (p == peerpath SUBSEP "type") ptype = t
+		cp = peerpath SUBSEP "command"
+		if (index(p, cp SUBSEP "[") == 1) {
+			rest = substr(p, length(cp) + 2)
+			if (substr(rest, length(rest), 1) != "]") return
+			cmd[ncmd] = t
+			ncmd++
+		}
+	}
+	'
+}
+
 usage() {
 	cat <<'EOF'
 usage: sh ./install.sh [--system | --user] [--prefix <dir>] [--no-service]
@@ -1462,6 +1592,112 @@ if [ "$install_mcp" -eq 1 ]; then
 	fi
 fi
 
+# 6b. Register the MCP server with opencode. Its global configuration is read
+# without starting the background service: a peer server already in it is left
+# unchanged, and a configuration the script cannot read, or that carries
+# comments, gets the command printed instead.
+_opencode_state="skipped (--no-mcp)"
+if [ "$install_mcp" -eq 1 ]; then
+	_opencode_manual="opencode mcp add --global peer -- $prefix/peers mcp --agent-type opencode"
+	_opencode_user=
+	if [ "$system" -eq 1 ]; then
+		_opencode_user=${SUDO_USER:-}
+		if [ -z "$_opencode_user" ] || [ "$_opencode_user" = "root" ]; then
+			_opencode_state="skipped (no account to register for)"
+			printf 'install.sh: register the opencode MCP server for your account manually:\n'
+			printf '  %s\n' "$_opencode_manual"
+		fi
+	else
+		if ! _opencode_user=$(id -un); then
+			fail "cannot determine the current user"
+		fi
+	fi
+
+	if [ -n "$_opencode_user" ]; then
+		_opencode_shell=${_target_shell:-/bin/sh}
+		if [ "$system" -eq 1 ]; then
+			_opencode_path=$(sudo -u "$_opencode_user" -H "$_opencode_shell" -lc 'command -v opencode' 2>/dev/null) || _opencode_path=
+		else
+			_opencode_path=$(command -v opencode 2>/dev/null) || _opencode_path=
+		fi
+
+		if [ -z "$_opencode_path" ]; then
+			_opencode_state="skipped (opencode not found)"
+			printf 'install.sh: opencode was not found; register the MCP server manually:\n'
+			printf '  %s\n' "$_opencode_manual"
+		else
+			# shellcheck disable=SC2016 # The snippet expands in the target account's shell, not here.
+			_opencode_locate='_dir=${XDG_CONFIG_HOME:-$HOME/.config}/opencode
+if [ -f "$_dir/opencode.jsonc" ]; then printf "%s\n" "$_dir/opencode.jsonc"
+elif [ -f "$_dir/opencode.json" ]; then printf "%s\n" "$_dir/opencode.json"
+fi'
+			if [ "$system" -eq 1 ]; then
+				_opencode_file=$(sudo -u "$_opencode_user" -H "$_opencode_shell" -lc "$_opencode_locate") || _opencode_file=
+			else
+				_opencode_file=$(sh -c "$_opencode_locate") || _opencode_file=
+			fi
+
+			_opencode_add=0
+			if [ -z "$_opencode_file" ]; then
+				_opencode_add=1
+			else
+				if [ "$system" -eq 1 ]; then
+					_opencode_content=$(sudo -u "$_opencode_user" -H "$_opencode_shell" -lc 'cat -- "$1"' sh "$_opencode_file" 2>/dev/null) && _opencode_read=0 || _opencode_read=1
+				else
+					_opencode_content=$(cat -- "$_opencode_file" 2>/dev/null) && _opencode_read=0 || _opencode_read=1
+				fi
+				if [ "$_opencode_read" -ne 0 ]; then
+					_opencode_state="left unchanged (configuration could not be read)"
+					printf 'install.sh: the opencode configuration %s could not be read; register the MCP server manually:\n' "$_opencode_file"
+					printf '  %s\n' "$_opencode_manual"
+				else
+					_opencode_scan=$(printf '%s' "$_opencode_content" | opencode_scan)
+					case $_opencode_scan in
+					missing)
+						_opencode_add=1
+						;;
+					present*)
+						_opencode_type=$(printf '%s\n' "$_opencode_scan" | cut -f2)
+						_opencode_command=$(printf '%s\n' "$_opencode_scan" | cut -f3- | tr '\t' ' ')
+						if [ "$_opencode_type" = local ] && [ "$_opencode_command" = "$prefix/peers mcp --agent-type opencode" ]; then
+							_opencode_state="already registered"
+							printf 'install.sh: the peer MCP server is already registered with opencode; leaving it unchanged.\n'
+						else
+							_opencode_state="already registered with a different command; left unchanged"
+							printf 'install.sh: the peer MCP server is already registered with opencode as %s; leaving it unchanged.\n' "$_opencode_command"
+						fi
+						;;
+					*)
+						_opencode_state="left unchanged (comments or invalid JSON)"
+						printf 'install.sh: the opencode configuration %s has comments or is not valid JSON; register the MCP server manually:\n' "$_opencode_file"
+						printf '  %s\n' "$_opencode_manual"
+						;;
+					esac
+				fi
+			fi
+
+			if [ "$_opencode_add" -eq 1 ]; then
+				if [ "$system" -eq 1 ]; then
+					if ! sudo -u "$_opencode_user" -H "$_opencode_path" mcp add --global peer -- "$prefix/peers" mcp --agent-type opencode; then
+						fail "cannot register the opencode MCP server for $_opencode_user"
+					fi
+				else
+					if ! "$_opencode_path" mcp add --global peer -- "$prefix/peers" mcp --agent-type opencode; then
+						fail "cannot register the opencode MCP server"
+					fi
+				fi
+				_opencode_state="registered"
+			fi
+
+			case $_opencode_state in
+			registered|already\ registered*)
+				printf 'New opencode sessions get peers without restarting the background service.\n'
+				;;
+			esac
+		fi
+	fi
+fi
+
 # 7. A user prefix is often outside PATH. Say so instead of leaving the
 # caller with "peers: command not found" in the next terminal. A PATH entry
 # spelled through a symbolic link still names the prefix's directory.
@@ -1502,6 +1738,7 @@ if [ "$install_service" -eq 0 ]; then
 fi
 printf '  %-12s%s\n' 'MCP:' "$_mcp_state"
 printf '  %-12s%s\n' 'Codex:' "$_codex_mcp_state"
+printf '  %-12s%s\n' 'opencode:' "$_opencode_state"
 if [ -n "$_admin_group_user" ]; then
 	printf "\n%s was added to the %s group; log in again or run \`newgrp %s\` to manage the Broker without sudo.\n" \
 		"$_admin_group_user" "$admin_group" "$admin_group"

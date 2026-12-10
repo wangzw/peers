@@ -3,12 +3,15 @@
 package e2e
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -236,6 +239,366 @@ func TestREQBrokerConfig083_SystemInstallRegistersAgentType(t *testing.T) {
 		assertSystemInstall(t)
 		assertInstallNewSessionRegisters(t, installAccount, installUserEnv())
 	})
+}
+
+// The opencode registration the install script makes for the install account.
+const (
+	opencodeUserConfigDir = installHome + "/.config/opencode"
+	opencodeUserConfig    = opencodeUserConfigDir + "/opencode.json"
+	opencodeUserConfigc   = opencodeUserConfigDir + "/opencode.jsonc"
+
+	opencodeNewSessionLine = "New opencode sessions get peers without restarting the background service."
+)
+
+// TestREQBrokerConfig162_UserInstallRegistersOpencode checks that a user
+// installation registers the peer server in the account's global opencode
+// configuration, leaves an existing entry unchanged, notes a different command,
+// writes a removed entry again and prints the command for a file with a
+// comment.
+func TestREQBrokerConfig162_UserInstallRegistersOpencode(t *testing.T) {
+	if !syscontainer.InContainer() {
+		stageInstallArchive(t)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("2100:2100"))
+		return
+	}
+
+	installFakeClaude(t)
+	archive := prepareInstallArchive(t)
+	startInstallUserManager(t)
+
+	t.Run("REQ-broker-config-162 user install registers the peer server", func(t *testing.T) {
+		resetOpencodeUserConfig(t)
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh")
+		if res.ExitCode != 0 {
+			t.Fatalf("sh ./install.sh as %s: exit %d\nstdout: %s\nstderr: %s",
+				installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		assertOpencodePeer(t, opencodeUserConfig, installUserPrefix)
+		if !strings.Contains(res.Stdout, opencodeNewSessionLine) {
+			t.Errorf("output does not state that new opencode sessions get peers:\n%s", res.Stdout)
+		}
+	})
+
+	t.Run("REQ-broker-config-162 a rerun leaves the one entry unchanged", func(t *testing.T) {
+		before := readOpencodeConfig(t, opencodeUserConfig)
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh")
+		if res.ExitCode != 0 {
+			t.Fatalf("second sh ./install.sh: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		if after := readOpencodeConfig(t, opencodeUserConfig); !bytes.Equal(after, before) {
+			t.Errorf("the configuration changed on a rerun:\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+		assertOpencodePeer(t, opencodeUserConfig, installUserPrefix)
+		if !strings.Contains(res.Stdout, "already registered with opencode") {
+			t.Errorf("output does not say the server was already registered:\n%s", res.Stdout)
+		}
+	})
+
+	t.Run("REQ-broker-config-162 a different command is left unchanged and noted", func(t *testing.T) {
+		resetOpencodeUserConfig(t)
+		content := `{"mcp": {"servers": {"peer": {"type": "local", "command": ["/opt/elsewhere/peers", "mcp", "--agent-type", "opencode"]}}}}`
+		writeOpencodeUserConfig(t, opencodeUserConfig, content)
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh")
+		if res.ExitCode != 0 {
+			t.Fatalf("sh ./install.sh with another command: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		if after := readOpencodeConfig(t, opencodeUserConfig); string(after) != content {
+			t.Errorf("the configuration changed:\n%s", after)
+		}
+		for _, want := range []string{"different command", "/opt/elsewhere/peers"} {
+			if !strings.Contains(res.Stdout, want) {
+				t.Errorf("output does not contain %q:\n%s", want, res.Stdout)
+			}
+		}
+	})
+
+	t.Run("REQ-broker-config-162 a removed entry is written again", func(t *testing.T) {
+		resetOpencodeUserConfig(t)
+		writeOpencodeUserConfig(t, opencodeUserConfig, `{"theme": "dark", "mcp": {"servers": {}}}`)
+		if res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh"); res.ExitCode != 0 {
+			t.Fatalf("sh ./install.sh without the entry: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		assertOpencodePeer(t, opencodeUserConfig, installUserPrefix)
+		if got := readOpencodeConfig(t, opencodeUserConfig); !strings.Contains(string(got), `"theme": "dark"`) {
+			t.Errorf("the other member was lost:\n%s", got)
+		}
+	})
+
+	t.Run("REQ-broker-config-162 a file with a comment prints the command", func(t *testing.T) {
+		resetOpencodeUserConfig(t)
+		content := "{\n  // keep this note\n  \"theme\": \"dark\"\n}\n"
+		writeOpencodeUserConfig(t, opencodeUserConfig, content)
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh")
+		if res.ExitCode != 0 {
+			t.Fatalf("sh ./install.sh with a comment: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		if after := readOpencodeConfig(t, opencodeUserConfig); string(after) != content {
+			t.Errorf("the configuration changed:\n%s", after)
+		}
+		want := "opencode mcp add --global peer -- " + installUserPrefix + " mcp --agent-type opencode"
+		if !strings.Contains(res.Stdout, want) {
+			t.Errorf("output does not print the command %q:\n%s", want, res.Stdout)
+		}
+	})
+
+	t.Run("REQ-broker-config-162 invalid JSON without comments prints the command", func(t *testing.T) {
+		resetOpencodeUserConfig(t)
+		content := `{"theme": "dark", "mcp": {"servers": {"peer": }}}`
+		writeOpencodeUserConfig(t, opencodeUserConfig, content)
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh")
+		if res.ExitCode != 0 {
+			t.Fatalf("sh ./install.sh with invalid JSON: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		if after := readOpencodeConfig(t, opencodeUserConfig); string(after) != content {
+			t.Errorf("the configuration changed:\n%s", after)
+		}
+		want := "opencode mcp add --global peer -- " + installUserPrefix + " mcp --agent-type opencode"
+		for _, text := range []string{"not valid JSON", want} {
+			if !strings.Contains(res.Stdout, text) {
+				t.Errorf("output does not contain %q:\n%s", text, res.Stdout)
+			}
+		}
+	})
+
+	t.Run("REQ-broker-config-162 a failing opencode mcp add fails the install", func(t *testing.T) {
+		resetOpencodeUserConfig(t)
+		t.Cleanup(func() { resetOpencodeUserConfig(t) })
+		// A configuration the account can read but not rewrite makes the
+		// fake opencode's mcp add fail, as a real one fails on a read-only
+		// file.
+		writeOpencodeUserConfig(t, opencodeUserConfig, `{"theme": "dark"}`)
+		if err := os.Chmod(opencodeUserConfig, 0o444); err != nil {
+			t.Fatal(err)
+		}
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh")
+		if res.ExitCode == 0 {
+			t.Fatalf("sh ./install.sh with a failing opencode mcp add exited 0\nstdout: %s\nstderr: %s",
+				strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		if !strings.Contains(res.Stdout+res.Stderr, "cannot register the opencode MCP server") {
+			t.Errorf("output does not report the failed registration:\nstdout: %s\nstderr: %s", res.Stdout, res.Stderr)
+		}
+	})
+}
+
+// TestREQBrokerConfig162_SystemInstallRegistersOpencode checks the same for a
+// system installation, which registers for the account that ran sudo.
+func TestREQBrokerConfig162_SystemInstallRegistersOpencode(t *testing.T) {
+	if !syscontainer.InContainer() {
+		stageInstallArchive(t)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
+		return
+	}
+
+	installFakeClaude(t)
+	archive := prepareInstallArchive(t)
+	removePreinstalledSystemBinary(t)
+
+	t.Run("REQ-broker-config-162 system install registers the peer server", func(t *testing.T) {
+		resetOpencodeUserConfig(t)
+		res := runSystemInstallScriptOutput(t, archive)
+		assertOpencodePeer(t, opencodeUserConfig, installSystemPrefix)
+		if !strings.Contains(res, opencodeNewSessionLine) {
+			t.Errorf("output does not state that new opencode sessions get peers:\n%s", res)
+		}
+	})
+
+	t.Run("REQ-broker-config-162 a rerun leaves the one entry unchanged", func(t *testing.T) {
+		before := readOpencodeConfig(t, opencodeUserConfig)
+		runSystemInstallScriptOutput(t, archive)
+		if after := readOpencodeConfig(t, opencodeUserConfig); !bytes.Equal(after, before) {
+			t.Errorf("the configuration changed on a rerun:\nbefore:\n%s\nafter:\n%s", before, after)
+		}
+	})
+
+	t.Run("REQ-broker-config-162 a different command is left unchanged and noted", func(t *testing.T) {
+		resetOpencodeUserConfig(t)
+		content := `{"mcp": {"servers": {"peer": {"type": "local", "command": ["/opt/elsewhere/peers", "mcp", "--agent-type", "opencode"]}}}}`
+		writeOpencodeUserConfig(t, opencodeUserConfig, content)
+		res := runSystemInstallScriptOutput(t, archive)
+		if after := readOpencodeConfig(t, opencodeUserConfig); string(after) != content {
+			t.Errorf("the configuration changed:\n%s", after)
+		}
+		for _, want := range []string{"different command", "/opt/elsewhere/peers"} {
+			if !strings.Contains(res, want) {
+				t.Errorf("output does not contain %q:\n%s", want, res)
+			}
+		}
+	})
+
+	t.Run("REQ-broker-config-162 a file with a comment prints the command", func(t *testing.T) {
+		resetOpencodeUserConfig(t)
+		content := "{\n  // keep this note\n  \"theme\": \"dark\"\n}\n"
+		writeOpencodeUserConfig(t, opencodeUserConfig, content)
+		res := runSystemInstallScriptOutput(t, archive)
+		if after := readOpencodeConfig(t, opencodeUserConfig); string(after) != content {
+			t.Errorf("the configuration changed:\n%s", after)
+		}
+		want := "opencode mcp add --global peer -- " + installSystemPrefix + " mcp --agent-type opencode"
+		if !strings.Contains(res, want) {
+			t.Errorf("output does not print the command %q:\n%s", want, res)
+		}
+	})
+}
+
+// TestREQBrokerConfig162_NoMCPMakesNoRegistration checks that --no-mcp skips
+// every agent program's registration.
+func TestREQBrokerConfig162_NoMCPMakesNoRegistration(t *testing.T) {
+	if !syscontainer.InContainer() {
+		stageInstallArchive(t)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("2100:2100"))
+		return
+	}
+
+	installFakeClaude(t)
+	archive := prepareInstallArchive(t)
+	startInstallUserManager(t)
+	resetOpencodeUserConfig(t)
+
+	res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh", "--no-mcp")
+	if res.ExitCode != 0 {
+		t.Fatalf("sh ./install.sh --no-mcp: exit %d\nstdout: %s\nstderr: %s",
+			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+	assertInstallMCPAdd(t, 0, installUserPrefix, installUID, installHome)
+	for _, path := range []string{opencodeUserConfig, opencodeUserConfigc} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("--no-mcp wrote %s: %v", path, err)
+		}
+	}
+	if !strings.Contains(res.Stdout, "skipped (--no-mcp)") {
+		t.Errorf("output does not report the skip:\n%s", res.Stdout)
+	}
+}
+
+// TestREQBrokerConfig162_WithoutOpencode checks that an installation without an
+// opencode command completes and prints that opencode was not found.
+func TestREQBrokerConfig162_WithoutOpencode(t *testing.T) {
+	if !syscontainer.InContainer() {
+		stageInstallArchive(t)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("2100:2100"))
+		return
+	}
+
+	installFakeClaude(t)
+	archive := prepareInstallArchive(t)
+	startInstallUserManager(t)
+	resetOpencodeUserConfig(t)
+
+	// The fake opencode lives only under /usr/local/bin; a PATH without it
+	// hides the command while the rest of the image stays available.
+	env := []string{
+		"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+		"XDG_RUNTIME_DIR=/run/user/" + strconv.FormatUint(uint64(installUID), 10),
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/" + strconv.FormatUint(uint64(installUID), 10) + "/bus",
+	}
+	res := runInstallScriptAs(t, installAccount, env, archive, "sh", "./install.sh")
+	if res.ExitCode != 0 {
+		t.Fatalf("sh ./install.sh without opencode: exit %d\nstdout: %s\nstderr: %s",
+			res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+	want := "opencode mcp add --global peer -- " + installUserPrefix + " mcp --agent-type opencode"
+	for _, text := range []string{"opencode was not found", want} {
+		if !strings.Contains(res.Stdout, text) {
+			t.Errorf("output does not contain %q:\n%s", text, res.Stdout)
+		}
+	}
+	for _, path := range []string{opencodeUserConfig, opencodeUserConfigc} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("an installation without opencode wrote %s: %v", path, err)
+		}
+	}
+}
+
+// resetOpencodeUserConfig removes the install account's opencode configuration,
+// so a subtest starts without a registration.
+func resetOpencodeUserConfig(t *testing.T) {
+	t.Helper()
+	for _, path := range []string{opencodeUserConfig, opencodeUserConfigc} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("removing %s: %v", path, err)
+		}
+	}
+}
+
+// writeOpencodeUserConfig plants the install account's opencode configuration,
+// owned by that account so the fake opencode can rewrite it.
+func writeOpencodeUserConfig(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("creating %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("chmod %s: %v", path, err)
+	}
+	if os.Geteuid() == 0 {
+		if err := os.Chown(filepath.Dir(path), int(installUID), int(installUID)); err != nil {
+			t.Fatalf("chown %s: %v", filepath.Dir(path), err)
+		}
+		if err := os.Chown(path, int(installUID), int(installUID)); err != nil {
+			t.Fatalf("chown %s: %v", path, err)
+		}
+	}
+}
+
+func readOpencodeConfig(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+	return data
+}
+
+// assertOpencodePeer checks that the configuration holds exactly one peer
+// server, local and running binary with mcp --agent-type opencode.
+func assertOpencodePeer(t *testing.T, path, binary string) {
+	t.Helper()
+	var doc struct {
+		MCP struct {
+			Servers map[string]struct {
+				Type    string   `json:"type"`
+				Command []string `json:"command"`
+			} `json:"servers"`
+		} `json:"mcp"`
+	}
+	if err := json.Unmarshal(readOpencodeConfig(t, path), &doc); err != nil {
+		t.Fatalf("parsing %s: %v", path, err)
+	}
+	peer, ok := doc.MCP.Servers["peer"]
+	if !ok {
+		t.Fatalf("%s has no peer server:\n%s", path, readOpencodeConfig(t, path))
+	}
+	if peer.Type != "local" {
+		t.Errorf("peer type = %q, want local", peer.Type)
+	}
+	want := []string{binary, "mcp", "--agent-type", "opencode"}
+	if !slices.Equal(peer.Command, want) {
+		t.Errorf("peer command = %q, want %q", peer.Command, want)
+	}
+	if len(doc.MCP.Servers) != 1 {
+		t.Errorf("%s holds %d servers, want 1: %v", path, len(doc.MCP.Servers), doc.MCP.Servers)
+	}
+}
+
+// runSystemInstallScriptOutput runs a system installation and returns its
+// combined output, failing unless it exits 0.
+func runSystemInstallScriptOutput(t *testing.T, archive string) string {
+	t.Helper()
+	res := runInstallScriptAs(t, "root", syscontainer.SudoEnv(t, installAccount), archive, "sh", "./install.sh", "--system")
+	if res.ExitCode != 0 {
+		t.Fatalf("sudo sh ./install.sh --system as %s: exit %d\nstdout: %s\nstderr: %s",
+			installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+	return res.Stdout + res.Stderr
 }
 
 // TestREQBrokerConfig041_SystemInstallIntoAccountOwnedDirectory checks that a

@@ -138,6 +138,13 @@ COPY codex /usr/local/bin/codex
 RUN chmod 0755 /usr/local/bin/codex \
  && install -d -o root -g root -m 0777 /var/lib/peers-codex-state
 
+# The fake opencode is the shared fakeopencode program answering to the name
+# opencode: it keeps the account's global configuration file for mcp add and
+# mcp list, which the install script and peers uninstall read and edit. It is
+# linked only under /usr/local/bin so a test can hide it with a PATH that omits
+# that directory.
+RUN ln -sf /usr/local/bin/fakeopencode /usr/local/bin/opencode
+
 # The coverage drop-in keeps GOCOVERDIR across sudo. sudo ignores a file not
 # owned by uid 0, and visudo checks the content at build time.
 RUN printf 'Defaults env_keep += "GOCOVERDIR"\n' > /etc/sudoers.d/e2e-cover \

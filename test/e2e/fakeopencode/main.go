@@ -1,7 +1,8 @@
 //go:build e2e
 
 // Command fakeopencode stands in for opencode's background service in the
-// end-to-end tests.
+// end-to-end tests. Invoked as opencode, it also answers --version and keeps
+// the account's global configuration file for `mcp add` and `mcp list`.
 //
 // `fakeopencode serve -- <command...>` writes the account's service record
 // ($XDG_STATE_HOME/opencode/service.json, mode 600, a loopback URL, its own pid
@@ -90,7 +91,10 @@ type item struct {
 }
 
 func main() {
-	if len(os.Args) < 4 || os.Args[1] != "serve" || os.Args[2] != "--" {
+	if len(os.Args) < 2 || os.Args[1] != "serve" {
+		os.Exit(runOpencode(os.Args[1:]))
+	}
+	if len(os.Args) < 4 || os.Args[2] != "--" {
 		fmt.Fprintln(os.Stderr, "usage: fakeopencode serve -- <command...>")
 		os.Exit(2)
 	}
