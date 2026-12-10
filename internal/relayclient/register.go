@@ -180,8 +180,8 @@ func hasEventStreamType(ct string) bool {
 // becomeLive records a valid registered event.
 func (r *record) becomeLive(reg relayproto.Registered) {
 	heartbeat := time.Duration(reg.HeartbeatIntervalMS) * time.Millisecond
-	if heartbeat < 5*time.Second {
-		heartbeat = 5 * time.Second
+	if floor := relayHeartbeatFloor(); heartbeat < floor {
+		heartbeat = floor
 	}
 	if heartbeat > 60*time.Second {
 		heartbeat = 60 * time.Second

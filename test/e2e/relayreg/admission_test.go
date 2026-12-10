@@ -486,6 +486,12 @@ func TestREQRelay087_ControlConnectionsBounded(t *testing.T) {
 			Brokers: 4,
 			Relays:  1,
 			Users:   map[string][]string{"relay1": {"u", "v"}},
+			RelaySpec: map[string]harness.RelayNodeSpec{
+				"relay1": {Env: relayTimeFactorEnv()},
+			},
+			BrokerEnv: map[string]string{
+				"PEERS_TEST_RELAY_CLIENT_HEARTBEAT_FLOOR": (5 * time.Second / relayWaitDivisor).String(),
+			},
 			RelayConfig: map[string]string{"relay1": `relay:
   heartbeat_interval: 5s
   registration_timeout: 30s
@@ -517,47 +523,81 @@ user_limits:
 			t.Fatalf("V's relayed link failed: %s", failure)
 		}
 
-		// For five minutes the Broker's keepalives spread over the gateway's
-		// pool. None is refused for the control-connection limit.
-		deadline := time.Now().Add(5 * time.Minute)
-		for time.Now().Before(deadline) {
-			time.Sleep(5 * time.Second)
-			waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
-		}
-		records, _ := rn.ConnLog(t)
-		for _, record := range records {
-			if record.Kind == "refused" && record.Code == "user_limit" && record.Limit == "control_connections" {
-				t.Errorf("a request was refused for the control-connection limit: %+v", record)
-			}
-		}
-		if lines := rn.Gateway().RequestLines(t); len(lines) < 40 {
-			t.Errorf("the gateway forwarded %d requests, want the keepalives spread over many pooled connections", len(lines))
-		}
 		// Count only the upstream connections that carried U's keepalives. U's
 		// Broker runs on hostA, while V's Brokers on hostC and hostD and their
 		// stream and data upgrades use upstream connections of their own; an
 		// unfiltered count would reach five without a single pooled connection
 		// of U's.
 		uHost := rc.c.Addr("hostA", "net")
-		upstreams := map[string]struct{}{}
-		keepalives := 0
-		for _, request := range rn.Gateway().RequestUpstreams(t) {
-			fields := strings.Fields(request.Line)
-			if len(fields) < 2 || !strings.HasSuffix(fields[1], "/keepalive") {
-				continue
+		uKeepalives := func() (int, map[string]struct{}) {
+			upstreams := map[string]struct{}{}
+			keepalives := 0
+			for _, request := range rn.Gateway().RequestUpstreams(t) {
+				fields := strings.Fields(request.Line)
+				if len(fields) < 2 || !strings.HasSuffix(fields[1], "/keepalive") {
+					continue
+				}
+				clientHost, _, err := net.SplitHostPort(request.Client)
+				if err != nil || clientHost != uHost {
+					continue
+				}
+				keepalives++
+				upstreams[request.Upstream] = struct{}{}
 			}
-			clientHost, _, err := net.SplitHostPort(request.Client)
-			if err != nil || clientHost != uHost {
-				continue
-			}
-			keepalives++
-			upstreams[request.Upstream] = struct{}{}
+			return keepalives, upstreams
 		}
+		// controlRefusal reports the first refusal of a request for the
+		// control-connection limit in the relay's connection log.
+		controlRefusal := func() (bool, string) {
+			records, _ := rn.ConnLog(t)
+			for _, record := range records {
+				if record.Kind == "refused" && record.Code == "user_limit" && record.Limit == "control_connections" {
+					return true, fmt.Sprintf("%+v", record)
+				}
+			}
+			return false, ""
+		}
+
+		// The relay divides its heartbeat by relayWaitDivisor and the Broker's
+		// floor on it to match, so keepalives arrive at the cadence of the five
+		// real minutes the requirement names. Observe until the gateway has
+		// forwarded the forty requests and U's keepalives have spread over more
+		// than the four upstream connections its limit allows, or until the upper
+		// bound, so a slow runner fails with the counts it reached instead of
+		// betting on a fixed window. A control-connection refusal fails at once.
+		const (
+			wantedRequests  = 40
+			wantedUpstreams = 5 // one more than the four the limit allows
+			observeBound    = 90 * time.Second
+		)
+		deadline := time.Now().Add(observeBound)
+		for {
+			time.Sleep(time.Second)
+			waitRelayState(t, rc.broker(t, "hostA"), "home", "registered", "")
+			if refused, detail := controlRefusal(); refused {
+				t.Fatalf("a request was refused for the control-connection limit during the observation: %s", detail)
+			}
+			_, upstreams := uKeepalives()
+			if len(rn.Gateway().RequestLines(t)) >= wantedRequests && len(upstreams) >= wantedUpstreams {
+				break
+			}
+			if time.Now().After(deadline) {
+				break
+			}
+		}
+
+		if refused, detail := controlRefusal(); refused {
+			t.Errorf("a request was refused for the control-connection limit: %s", detail)
+		}
+		if lines := rn.Gateway().RequestLines(t); len(lines) < wantedRequests {
+			t.Errorf("the gateway forwarded %d requests within %s, want at least %d: the keepalives never spread over many pooled connections", len(lines), observeBound, wantedRequests)
+		}
+		keepalives, upstreams := uKeepalives()
 		if keepalives == 0 {
 			t.Errorf("the gateway recorded no keepalive from U's Broker on %s", uHost)
 		}
-		if len(upstreams) <= 4 {
-			t.Errorf("U's keepalives arrived over %d upstream connections, want more than the four its control-connection limit allows", len(upstreams))
+		if len(upstreams) < wantedUpstreams {
+			t.Errorf("U's keepalives arrived over %d upstream connections within %s, want more than the four its control-connection limit allows", len(upstreams), observeBound)
 		}
 	})
 }

@@ -34,6 +34,9 @@ type relayClusterSpec struct {
 	// BrokerConfig holds extra configuration YAML for the Broker on the node
 	// whose name is the key.
 	BrokerConfig map[string]string
+	// BrokerEnv adds to or overrides the environment of every Broker the cluster
+	// starts, for example a peers_testenv test hook.
+	BrokerEnv map[string]string
 	// Entries holds the relay entries of the Broker on the node whose name is
 	// the key.
 	Entries map[string][]harness.RelayEntry
@@ -134,7 +137,7 @@ func startRelayCluster(t *testing.T, spec relayClusterSpec) *relayCluster {
 		}
 		config := harness.ConfigYAML(spec.BrokerConfig[name])
 		relays := harness.RelayEntriesYAML(entries...)
-		start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: relays})
+		start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config, RelaysYAML: relays, Env: spec.BrokerEnv})
 		if !start.Running {
 			t.Fatalf("the Broker on %s did not start: exit code %d: %s", name, start.ExitCode, strings.TrimSpace(start.StderrLast))
 		}

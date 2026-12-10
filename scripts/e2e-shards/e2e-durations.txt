@@ -940,7 +940,7 @@ github.com/wangzw/peers/test/e2e/relayreg TestREQRelay083_DialerTag 56.97
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay084_TimingIsolation 10.43
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay085_PendingDialsChargedToDialer 23.67
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay086_DialerShareOfTargetLimit 31.80
-github.com/wangzw/peers/test/e2e/relayreg TestREQRelay087_ControlConnectionsBounded 279.46
+github.com/wangzw/peers/test/e2e/relayreg TestREQRelay087_ControlConnectionsBounded 34.11
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay088_DeadlinesShortenUnderPressure 18.54
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay089_TrustedGatewaySource 13.69
 github.com/wangzw/peers/test/e2e/relayreg TestREQRelay090_RelayFull 8.67
