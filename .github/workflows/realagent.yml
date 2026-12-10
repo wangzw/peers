@@ -1,9 +1,10 @@
 name: Real-agent suite
 
-# The suite runs a real agent program in containers against the suite's stub
-# model. It is not part of make check: it needs Docker, builds an image, and
-# takes several minutes. CI runner capacity is limited, so it runs on pushes to
-# main and on manual dispatch, never on every branch push or pull request.
+# The suite runs real agent programs, Codex and opencode, in containers against
+# the suite's stub model. It is not part of make check: it needs Docker, builds
+# an image per program, and takes several minutes. CI runner capacity is
+# limited, so it runs on pushes to main and on manual dispatch, never on every
+# branch push or pull request.
 
 on:
   push:
