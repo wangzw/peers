@@ -23,7 +23,7 @@ The procedure acts on exactly one level, the level of the account that runs it: 
 
 - It does not write service definitions or call the service manager; [service](design-service.md) does both, including the post-update step's rewrite.
 - No Broker, relay or session performs any part of an update. The local interface has no update call, and no tool starts an update; a tool result carries only the hint (`REQ-update-029`).
-- It does not read or write any account's MCP server registration in Claude Code or Codex CLI (`REQ-update-026`, `REQ-update-045`).
+- It does not read or write any account's MCP server registration in Claude Code, Codex CLI or opencode (`REQ-update-026`, `REQ-update-045`, `REQ-update-046`).
 - It writes no audit record: neither the command nor a service records an update.
 - It does not update both levels in one run, a system package manager's installation, or a release that is not official.
 - It does not restart or find an [embedded Broker](../../glossary.md), which has no service definition and no local socket. It keeps running the binary it started with, and the next session that selects an embedded Broker starts the new binary ([ADR-broker-deployment-modes](../../adr/adr-broker-deployment-modes.md), `REQ-embedded-broker-020`, `REQ-update-003`).

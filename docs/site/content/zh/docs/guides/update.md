@@ -39,7 +39,7 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 peers update
 ```
 
-命令作用于执行它的账户所属的级别：root 更新系统级，其他账户更新自己的用户级。更新系统级安装时运行 `sudo peers update`。更新不会改动任何账户在 Claude Code 或 Codex CLI 里的 peers MCP 注册。
+命令作用于执行它的账户所属的级别：root 更新系统级，其他账户更新自己的用户级。更新系统级安装时运行 `sudo peers update`。更新不会改动任何账户在 Claude Code、Codex CLI 或 opencode 里的 peers MCP 注册。
 
 整个更新由命令在自己的进程里完成。它先在任何下载之前拒绝以下情形：二进制不是正式发布版本；执行者不是 root，而二进制正是系统级服务定义启动的文件；已安装的某个定义启动的是另一个二进制；目标目录不接受新建文件；macOS 上当前会话无法重启正在运行的用户级服务；该级别的更新锁被占用。然后它查询最新的正式发布版本，在改动任何东西之前询问；回答 `y` 或 `yes` 才会继续，其他回答会取消更新，什么都不改。已经是最新版本时，命令输出 `peers {{< release >}} is up to date`，直接退出，不做任何改动。
 
@@ -59,6 +59,8 @@ Sessions that are already open keep the old MCP server until they are reopened; 
 ```
 
 加 `--yes` 可以跳过询问。标准输入不是终端时，例如在脚本或计划任务里，命令要求带 `--yes`，否则失败，并给出 `standard input is not a terminal; pass --yes to proceed without asking`。命令输出的版本都不带前导 `v`。
+
+更新不读写任何账户的 MCP 注册：Claude Code 里的 `peer` 服务、Codex CLI 里的 `peer` 服务和 opencode 全局配置里的 `peer` 服务，都保持安装脚本写入时的样子。
 
 每个已安装的服务占一行，说明是重启到了新版本，还是保持停止。该级别没有安装任何服务时，提问之后只有二进制那一行。Broker 服务被重启时才有会话提示行。你手动在服务管理器之外启动的 Broker 不算服务：命令不会重启它，会再加一行 `A Broker started outside the service manager (pid <pid>) still runs peers <current>; restart it to run <latest>.`
 

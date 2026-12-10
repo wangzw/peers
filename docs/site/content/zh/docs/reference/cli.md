@@ -1106,7 +1106,7 @@ peers uninstall [flags]
 - 没有终端时，无论是否给出 `--purge`，命令都需要 `--yes` 才能继续；否则在删除任何内容之前失败，以退出码 1 结束。
 - 系统级卸载不删除任何账户主目录下的路径，因此不改动任何账户的数据目录，也不改动任何聊天会话。每个账户的聊天会话都保留，root 的也不例外，只能由 `peers chat delete` 删除。
 - 系统级安装中，回答 `y` 或给出 `--purge` 时，只有管理组是安装时创建的才会删除它；其余情况，或该组仍在使用时，管理组保留，命令打印手动删除的方法。`--purge` 还会删除 `/var/lib/peers/admin-group`，即这个组的记录，所以保留下来的组只要有成员，之后不带 `--admin-group` 做系统级安装就可能被拒。
-- 其他账户的 MCP 注册会保留，各自由相应账户用 `claude mcp remove -s user peer` 删除。系统级安装删除执行 `sudo` 的账户的注册；以 root 直接运行时只打印命令。
+- 其他账户的 MCP 注册会保留，各自由相应账户用 `claude mcp remove -s user peer` 删除 Claude Code 的注册，用 `codex mcp remove peer` 删除 Codex CLI 的注册，并从自己的 opencode 配置里删掉 `peer`。系统级安装删除执行 `sudo` 的账户的注册；以 root 直接运行时只打印这些步骤。
 
 删除系统级二进制之前，命令会列出用户级 Broker 正在运行的其他账户，然后照常删除。它只检查 `/tmp/peers-*` 下的 Broker，使用后备运行时目录的账户不在列表里。
 

@@ -83,7 +83,7 @@ sh ./install.sh
 
 The script asks for the level as the online command does; [Choose the install level](#choose-the-install-level) covers the question.
 
-The user installation puts the binary into `~/.local/bin`, installs and starts the user service and registers the MCP server with Claude Code and, when the `codex` command is on `PATH`, Codex CLI for your account. The system installation puts the binary into `/usr/local/bin`, installs and starts the system service and registers the MCP server with the same programs for the account that ran the install; it also creates the `peers` group and asks whether to add that account to it. [The admin group]({{< relref "management-permissions.md" >}}#the-admin-group) covers the group, the question and its effect.
+The user installation puts the binary into `~/.local/bin`, installs and starts the user service and registers the MCP server with Claude Code and, when the `codex` and `opencode` commands are on `PATH`, Codex CLI and opencode for your account. The system installation puts the binary into `/usr/local/bin`, installs and starts the system service and registers the MCP server with the same programs for the account that ran the install; it also creates the `peers` group and asks whether to add that account to it. [The admin group]({{< relref "management-permissions.md" >}}#the-admin-group) covers the group, the question and its effect.
 
 On Linux, the script installs the service only when systemd runs. In a container, in WSL without systemd or on a minimal distribution, it installs the binary, generates the configuration file, registers the MCP server, prints the reason that no Broker service was registered and exits 0. Start the Broker with the summary's `start:` command and leave it running: nothing starts it at boot or login, and the script starts nothing in the background.
 
@@ -95,16 +95,16 @@ The script accepts these options:
 | `--user` | Install for your account without the level question. Cannot be combined with `--system`. |
 | `--prefix <dir>` | Install the binary into `<dir>` instead of the default, `~/.local/bin` for the user installation or `/usr/local/bin` for the system installation. Without it, when a service of the same level is already installed, the binary goes into the directory of the binary that service runs. |
 | `--no-service` | Do not install the Broker service; the configuration file is still generated. [Start the Broker](#start-the-broker) yourself. |
-| `--no-mcp` | Do not register the MCP server with Claude Code or Codex CLI. |
+| `--no-mcp` | Do not register the MCP server with any agent program, Claude Code, Codex CLI or opencode. |
 | `--admin-group <name>` | Manage the system Broker through the group `<name>` instead of the default `peers` group; the name may start only with a lowercase letter or an underscore and may contain only lowercase letters, digits, underscores and hyphens. Valid only with `--system`. |
 | `--join-admin-group` | Add the account that ran the install to the admin group without asking. Valid only with `--system`. |
 | `--no-admin-group` | Do not ask whether to add the account that ran the install to the admin group. Valid only with `--system`. |
 
 Giving both `--join-admin-group` and `--no-admin-group` is a usage error.
 
-The script is safe to run again: without `--prefix`, it replaces the binary in the directory the installed service runs it from, restarts the service with it and does not register the MCP server twice. If the installed service's definition cannot be read or names a directory that no longer exists, the script prints a warning that names the definition file and installs into the default directory. If the server is already registered with a different command, the script keeps the existing registration; to change it, run `claude mcp remove -s user peer` and run the script again. An existing Codex CLI registration is kept the same way; to change it, run `codex mcp remove peer` and run the script again. A registration made by an earlier release lacks `--agent-type`, which `peers mcp` now requires; the script keeps such a registration too, so remove it with `claude mcp remove -s user peer`, run the script (or the registration command) again and reconnect the server with `/mcp`. It never accesses the network; everything it installs comes from the extracted archive.
+The script is safe to run again: without `--prefix`, it replaces the binary in the directory the installed service runs it from, restarts the service with it and does not register the MCP server twice. If the installed service's definition cannot be read or names a directory that no longer exists, the script prints a warning that names the definition file and installs into the default directory. If the server is already registered with a different command, the script keeps the existing registration; to change it, run `claude mcp remove -s user peer` and run the script again. An existing Codex CLI registration is kept the same way; to change it, run `codex mcp remove peer` and run the script again. For opencode, the script reads the account's global opencode configuration and leaves an existing `peer` server unchanged, saying so when its command differs; a configuration that carries comments, is not valid JSON or cannot be read is left alone and the script prints the command to run instead. A registration made by an earlier release lacks `--agent-type`, which `peers mcp` now requires; the script keeps such a registration too, so remove it with `claude mcp remove -s user peer`, run the script (or the registration command) again and reconnect the server with `/mcp`. It never accesses the network; everything it installs comes from the extracted archive.
 
-With `--no-mcp`, the script registers with neither program, and you run the registration command in the manual section yourself. When it cannot find `claude`, it prints the `claude mcp add --scope user peer -- <binary> mcp --agent-type claude-code` command to run, and when it cannot find `codex`, the `codex mcp add peer -- <binary> mcp --agent-type codex` command. When it runs as root without `sudo` and has no account to register for, it prints both commands.
+With `--no-mcp`, the script registers with none of the programs, and you run the registration commands in the manual section yourself. When it cannot find `claude`, it prints the `claude mcp add --scope user peer -- <binary> mcp --agent-type claude-code` command to run, when it cannot find `codex`, the `codex mcp add peer -- <binary> mcp --agent-type codex` command, and when it cannot find `opencode`, the `opencode mcp add --global peer -- <binary> mcp --agent-type opencode` command. When it runs as root without `sudo` and has no account to register for, it prints all three commands.
 
 If the configuration file for the level does not exist, `service install` creates it with every configuration key listed: `~/.peers/config.yaml` for the user service, and `/etc/peers/config.yaml` for the system service. An installation that registers no service, through `--no-service` or because the host has no service manager, generates it itself through `peers internal write-config`: at the user level `~/.peers/config.yaml` with mode `0600` in `~/.peers` created with mode `0700`, and at the system level `/etc/peers/config.yaml` owned by root with mode `0600` in `/etc/peers` created with mode `0755`, with no admin group. A later `sudo peers service install` leaves this file unchanged, so its group and mode stay `0600` and no admin group can manage the Broker; to grant one access, follow [Manage a Broker by file permission]({{< relref "management-permissions.md" >}}#the-admin-group). [Configuration keys]({{< relref "/docs/reference/configuration" >}}) describes the file.
 
@@ -219,6 +219,14 @@ codex mcp get peer
 ```
 
 The Claude Code output shows `Scope: User config`, and the Codex CLI output shows the command and its arguments. A session started afterwards finds the server as `peer`.
+
+For opencode, register the same server in the account's global configuration:
+
+```sh
+opencode mcp add --global peer -- peers mcp --agent-type opencode
+```
+
+opencode's background service picks up a new server for its next session without a restart or `opencode reload`, so new opencode sessions get peers on their first tool call.
 
 ### Start the Broker
 

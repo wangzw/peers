@@ -37,7 +37,7 @@ A system-level uninstallation removes no path under any account's home directory
 
 ## Remove the MCP registration of other accounts
 
-The command removes the MCP registration of the account that ran `sudo`, or of the account that runs it when it is not run through `sudo`, from both Claude Code and Codex CLI; a registration that runs another program is left unchanged. Every other account that registered the MCP server removes its own with `claude mcp remove -s user peer` and `codex mcp remove peer`; when the command runs as root directly, it prints those commands instead.
+The command removes the MCP registration of the account that ran `sudo`, or of the account that runs it when it is not run through `sudo`, from Claude Code, Codex CLI and opencode; a registration that runs another program is left unchanged. In opencode's global configuration it removes the `peer` server only when that runs the binary being removed with `mcp --agent-type opencode`, and it keeps every other member in its order and the file's mode. A configuration with comments, or a `peer` server that runs another program, is left unchanged and the command prints the step to do by hand. Every other account that registered the MCP server removes its own with `claude mcp remove -s user peer` and `codex mcp remove peer`, and removes `peer` from its opencode configuration; when the command runs as root directly, it prints those commands instead.
 
 ## Remove only the service
 

@@ -37,7 +37,7 @@ root 以外的账户只给 `--purge` 而不给 `--yes` 时，命令在读取或�
 
 ## 删除其他账户的 MCP 注册
 
-命令删除执行 `sudo` 的账户（未经 `sudo` 时即执行命令的账户）在 Claude Code 和 Codex CLI 里的 MCP 注册；运行另一个程序的注册保持不动。其他注册过 MCP 服务的账户，各自用 `claude mcp remove -s user peer` 和 `codex mcp remove peer` 删除；以 root 直接运行时只打印这两条命令。
+命令删除执行 `sudo` 的账户（未经 `sudo` 时即执行命令的账户）在 Claude Code、Codex CLI 和 opencode 里的 MCP 注册；运行另一个程序的注册保持不动。在 opencode 的全局配置里，只有当 `peer` 服务运行的是正在卸载的二进制并带 `mcp --agent-type opencode` 时才删除它，其他成员及其顺序、文件权限都保留。配置带注释，或者 `peer` 服务运行的是别的程序时，文件不动，命令打印要手工执行的步骤。其他注册过 MCP 服务的账户，各自用 `claude mcp remove -s user peer` 和 `codex mcp remove peer` 删除，并从自己的 opencode 配置里删掉 `peer`；以 root 直接运行时只打印这些命令。
 
 ## 只卸载服务
 

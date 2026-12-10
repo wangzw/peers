@@ -39,7 +39,7 @@ Run the command in a terminal:
 peers update
 ```
 
-It acts on the level of the account that runs it: root updates the system level, and any other account its own user level. Run `sudo peers update` to update the system installation. The update changes neither Claude Code's nor Codex CLI's MCP server registration of peers for any account.
+It acts on the level of the account that runs it: root updates the system level, and any other account its own user level. Run `sudo peers update` to update the system installation. The update changes no account's MCP server registration of peers in Claude Code, Codex CLI or opencode.
 
 The command performs the update in its own process. It first refuses, before downloading anything, a binary that is not a release build, a caller other than root whose binary is the one the system-level service definition starts, an installed definition that starts another binary, a directory that does not accept a new file, a session that cannot restart a running user-level service on macOS, and a level whose update lock is held. It then looks up the latest formal release and asks before changing anything; answering `y` or `yes` goes ahead, and any other answer cancels the update and leaves everything as it was. When the installed version is already the latest, the command prints `peers {{< release >}} is up to date` and exits without changing anything.
 
@@ -59,6 +59,8 @@ Sessions that are already open keep the old MCP server until they are reopened; 
 ```
 
 Add `--yes` to skip the question. When standard input is not a terminal, as in a script or a scheduled job, the command requires `--yes` and otherwise fails with `standard input is not a terminal; pass --yes to proceed without asking`. The command prints versions without the leading `v`.
+
+An update does not read or write any account's MCP registration: the `peer` server in Claude Code, in Codex CLI and in opencode's global configuration stays exactly as the install script wrote it.
 
 A line per installed service says whether it was restarted onto the new version or left stopped. With no service installed at the level, the binary line is the only one after the question. The session line appears when the Broker service was restarted. A Broker that you started by hand, outside the service manager, is not a service: the command does not restart it, and adds `A Broker started outside the service manager (pid <pid>) still runs peers <current>; restart it to run <latest>.`
 
