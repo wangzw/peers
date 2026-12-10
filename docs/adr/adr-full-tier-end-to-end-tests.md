@@ -4,9 +4,9 @@
 
 `make check` runs the end-to-end packages locally: `test/e2e` on the critical path, and `test/e2e/relayreg` and `test/e2e/system` in parallel with it. CI runs them per shard with `make e2e` and never runs `make check`. The gate's critical path is set by tests that are slow and low-yield: a unit or in-gate test covers the same ground, or no requirement cites the test. Removing those tests from the gate shortens its critical path while CI keeps running them.
 
-CI runs `make e2e` per shard for the newest push to main and to every pull request, a run of an older push being cancelled when a newer one starts, so a test removed from `make check` still runs on every tree that main reaches last. `make check` runs the gate tier by default and runs every test when `E2E_TIER` is `full`, as does a plain `make e2e`. A full-tier test keeps its shard assignment, so CI's shard runs and `ci.yml` are unchanged.
+CI runs `make e2e` per shard for every pull request, so a test removed from `make check` still runs on the pull request before its segment lands. `make check` runs the gate tier by default and runs every test when `E2E_TIER` is `full`, as does a plain `make e2e`. A full-tier test keeps its shard assignment, so CI's shard runs and `ci.yml` are unchanged.
 
-The full tier is a separate list beside the shard table. A check of the list against the packages and the shard table rejects a malformed or duplicate line, a package outside `./test/e2e/...`, a test name that is not a top-level test of its package, a name another package under `./test/e2e/...` also declares, and a shard whose selected tests are all full-tier. Only the architect moves a test into or out of the full tier, on that criterion, and nobody moves a full-tier test back into the gate or skips it to make main green without the architect. When a full-tier test fails on main, the main-CI watch files a Bug issue and dispatches a top-priority fix.
+The full tier is a separate list beside the shard table. A check of the list against the packages and the shard table rejects a malformed or duplicate line, a package outside `./test/e2e/...`, a test name that is not a top-level test of its package, a name another package under `./test/e2e/...` also declares, and a shard whose selected tests are all full-tier. Only the architect moves a test into or out of the full tier, on that criterion, and nobody moves a full-tier test back into the gate or skips it to make main green without the architect.
 
 ## Options Considered
 
@@ -36,9 +36,9 @@ Keep every test, leave each assigned to its shard, and list the slow, low-yield 
 
 ## Decision
 
-Adopt a full tier of end-to-end tests beside the shard table: `make check` skips the tests in the full tier, and CI on main runs them.
+Adopt a full tier of end-to-end tests beside the shard table: `make check` skips the tests in the full tier, and CI runs them on every pull request.
 
-A full-tier failure on main is a broken main.
+A full-tier failure in a pull request stops that segment, and one in a manual full run on main is a broken main.
 
 ## Consequences
 
@@ -49,8 +49,8 @@ The gate's critical path drops by the full-tier share. CI still runs every test,
 - The requirements whose in-gate end-to-end evidence is entirely in the full tier (REQ-broker-config-046, -047, -048, -070, REQ-relay-050, -081 and REQ-update-003) are proved on CI only. Each keeps a unit or in-gate test where one exists, but that test proves less than the end-to-end test it replaces.
 - A defect that only a full-tier test catches passes a developer's local `make check`, which skips the full tier, but the segment's pull request CI runs the full tier before the segment lands, so the defect stops the segment there rather than reaching main.
 - A new end-to-end test is weighed twice, for its shard and for the full tier; until the architect moves it to the full tier, it runs in the gate.
-- The gate stops being the complete end-to-end suite: a change that breaks only a full-tier test passes the gate and is caught on main instead.
+- The gate stops being the complete end-to-end suite: a change that breaks only a full-tier test passes the gate and is caught in the segment's pull request instead.
 
 ## Invalidation Conditions
 
-If CI stops running `make e2e` per shard on pushes to main, a full-tier failure no longer surfaces after landing. If a full-tier test on main catches a defect the gate should have stopped, keeping that test out of the gate no longer holds.
+If CI stops running the full tier on pull requests, a full-tier failure no longer surfaces before landing. If a full-tier test on a pull request catches a defect the gate should have stopped, keeping that test out of the gate no longer holds.
