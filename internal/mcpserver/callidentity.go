@@ -52,11 +52,14 @@ func (c *callIdentity) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 			}
 			return next(withCallAccess(ctx, access), method, req)
 		}
-		var check func() error
-		if c.spec.checkReachability != nil {
-			check = func() error { return c.spec.checkReachability(c.env, id) }
+		if c.spec.actingIdentity != nil {
+			acted, err := c.spec.actingIdentity(c.env, id)
+			if err != nil {
+				return toolResultError(name, err), nil
+			}
+			id = acted
 		}
-		ctrl, err := c.set.resolve(id, check, toolNeedsAgent[name])
+		ctrl, err := c.set.resolve(id, nil, toolNeedsAgent[name])
 		if err != nil {
 			return toolResultError(name, err), nil
 		}

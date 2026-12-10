@@ -45,6 +45,93 @@ func callIdentityOptions(t *testing.T, path string, spec agentTypeSpec) Options 
 	return opts
 }
 
+// testActingSpec returns testPerCallSpec with act as its acting-identity hook.
+func testActingSpec(noIdentityText string, act func(typeEnv, identity) (identity, error)) agentTypeSpec {
+	spec := testPerCallSpec(noIdentityText)
+	spec.actingIdentity = act
+	return spec
+}
+
+// TestCallIdentityActingIdentityMapsToOther checks that a call whose identity
+// the acting-identity hook maps to another one opens that other registration
+// and none for the call's own identity.
+func TestCallIdentityActingIdentityMapsToOther(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		GetConfig: func(context.Context, *localpb.GetConfigRequest) (*localpb.GetConfigResponse, error) {
+			return &localpb.GetConfigResponse{}, nil
+		},
+	})
+	act := func(_ typeEnv, id identity) (identity, error) {
+		if id.stableID == "test:child" {
+			id.stableID = "test:parent"
+		}
+		return id, nil
+	}
+	h := startRunClient(t, callIdentityOptions(t, sock, testActingSpec("test sent no session id with this tool call", act)))
+
+	res := callToolWithMeta(t, h.cs, "get_config", nil, mcp.Meta{testSessionMetaKey: "child"})
+	if res.IsError {
+		t.Fatalf("get_config failed: %s", textContent(t, res))
+	}
+	conn := runNextAgent(t, srv)
+	if got := registrationOf(conn.First).GetStableId(); got != "test:parent" {
+		t.Fatalf("stable id = %q, want the mapped identity test:parent", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if other, err := srv.NextAgent(ctx); err == nil {
+		t.Fatalf("a registration opened for the call's own identity: %q", registrationOf(other.First).GetStableId())
+	}
+}
+
+// TestCallIdentityActingIdentityReusesRegistration checks that a later call
+// carrying the identity the first call's hook mapped to runs under the same
+// registration, so fakelocal sees one agent for the two calls.
+func TestCallIdentityActingIdentityReusesRegistration(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		ListAgents: func(context.Context, *localpb.ListAgentsRequest) (*localpb.ListAgentsResponse, error) {
+			return &localpb.ListAgentsResponse{SelfAddress: "test-agent@hostA"}, nil
+		},
+	})
+	act := func(_ typeEnv, id identity) (identity, error) {
+		if id.stableID == "test:child" {
+			id.stableID = "test:parent"
+		}
+		return id, nil
+	}
+	h := startRunClient(t, callIdentityOptions(t, sock, testActingSpec("test sent no session id with this tool call", act)))
+
+	done := make(chan callResult, 1)
+	go callInBackground(h.cs, "list_agents", nil, mcp.Meta{testSessionMetaKey: "child"}, done)
+	conn := runNextAgent(t, srv)
+	if got := registrationOf(conn.First).GetStableId(); got != "test:parent" {
+		t.Fatalf("stable id = %q, want the mapped identity test:parent", got)
+	}
+	if err := conn.Complete("agent-1", "test-agent@hostA", false); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if r := <-done; r.err != nil || r.res.IsError {
+		t.Fatalf("list_agents for the child session: %v %s", r.err, textContent(t, r.res))
+	}
+
+	res := callToolWithMeta(t, h.cs, "list_agents", nil, mcp.Meta{testSessionMetaKey: "parent"})
+	if res.IsError {
+		t.Fatalf("list_agents for the mapped identity: %s", textContent(t, res))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if other, err := srv.NextAgent(ctx); err == nil {
+		t.Fatalf("a second registration opened: %q", registrationOf(other.First).GetStableId())
+	}
+	select {
+	case <-conn.Done():
+		t.Fatal("the registration ended between the two calls")
+	default:
+	}
+}
+
 func callToolWithMeta(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any, meta mcp.Meta) *mcp.CallToolResult {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), eventTimeout)

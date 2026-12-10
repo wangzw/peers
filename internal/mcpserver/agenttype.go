@@ -97,13 +97,12 @@ type agentTypeSpec struct {
 	// identityFromCall: registerOnFirstToolCall only. ok is false when meta
 	// carries no usable identity.
 	identityFromCall func(meta map[string]any, env typeEnv) (id identity, ok bool)
-	// checkReachability: registerOnFirstToolCall only. It reports whether the
-	// session id names can be reached by other agents. resolve runs it before
-	// opening the identity's registration and opens none when it fails; a call
-	// that needs the agent runs it again on every later call, and a later
-	// failure answers only that call and leaves an open registration as it is.
-	// nil means the agent type needs no check.
-	checkReachability func(env typeEnv, id identity) error
+	// actingIdentity: registerOnFirstToolCall only. It returns the identity a
+	// call carrying id acts as and opens the registration for, or an error that
+	// refuses the call and opens nothing. The middleware runs it on every call
+	// that carries an identity, so a later failure answers only that call and
+	// leaves an open registration as it is. nil: the call acts as id, unchecked.
+	actingIdentity func(env typeEnv, id identity) (identity, error)
 	// newWriter returns the writer for one registered identity.
 	newWriter func(env typeEnv, id identity, log *slog.Logger) deliveryWriter
 	// noCallIdentityText explains a tool call that carries no usable identity,

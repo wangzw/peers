@@ -309,8 +309,9 @@ func (r *writerRegistry) writer(stableID string) *recordingWriter {
 
 // testSetSpec is the agent type the registration set tests run: it learns its
 // identity from _meta[testSessionMetaKey], serves one registration per identity
-// and records the writer of each registration.
-func testSetSpec(registry *writerRegistry, check func(typeEnv, identity) error) agentTypeSpec {
+// and records the writer of each registration. act, when set, is the spec's
+// per-call acting identity hook.
+func testSetSpec(registry *writerRegistry, act func(typeEnv, identity) (identity, error)) agentTypeSpec {
 	return agentTypeSpec{
 		name:         "test-per-call",
 		timing:       registerOnFirstToolCall,
@@ -323,7 +324,7 @@ func testSetSpec(registry *writerRegistry, check func(typeEnv, identity) error) 
 			}
 			return identity{name: "test-agent", stableID: "test:" + v}, true
 		},
-		checkReachability:  check,
+		actingIdentity:     act,
 		newWriter:          registry.newWriter,
 		noCallIdentityText: testSetNoIdentityText,
 	}
@@ -600,21 +601,21 @@ func TestRegistrationSetQuotaRefusalIsScoped(t *testing.T) {
 	}
 }
 
-// TestRegistrationSetCheckRunsOnLaterCalls checks that a call that needs the
-// agent runs the reachability check again after its registration opened: a
-// failing check answers that call and leaves the registration open, while a
-// call that needs no agent runs no check.
+// TestRegistrationSetCheckRunsOnLaterCalls checks that the acting-identity hook
+// runs on every call that carries an identity: a failing hook answers that call
+// and leaves the open registration as it is, and the calls that follow a passing
+// hook run under the same registration.
 func TestRegistrationSetCheckRunsOnLaterCalls(t *testing.T) {
 	registry := newWriterRegistry()
 	var failing atomic.Bool
 	var checks atomic.Int32
 	unreachable := errors.New("this session is not reachable")
-	check := func(typeEnv, identity) error {
+	check := func(_ typeEnv, id identity) (identity, error) {
 		checks.Add(1)
 		if failing.Load() {
-			return unreachable
+			return identity{}, unreachable
 		}
-		return nil
+		return id, nil
 	}
 	h, srv := startSetRun(t, testSetSpec(registry, check), fakelocal.Handlers{
 		GetConfig: emptyGetConfig,
@@ -631,46 +632,47 @@ func TestRegistrationSetCheckRunsOnLaterCalls(t *testing.T) {
 	res := callToolWithMeta(t, h.cs, "list_agents", nil, mcp.Meta{testSessionMetaKey: "s1"})
 	want := "list_agents failed: " + unreachable.Error() + " (code: not_registered)"
 	if !res.IsError || textContent(t, res) != want {
-		t.Fatalf("list_agents with a failing check = %q, want %q", textContent(t, res), want)
+		t.Fatalf("list_agents with a failing hook = %q, want %q", textContent(t, res), want)
 	}
 	select {
 	case <-conn.Done():
-		t.Fatal("a failing check ended the open registration")
+		t.Fatal("a failing hook ended the open registration")
 	default:
 	}
 
 	before := checks.Load()
-	if res := callToolWithMeta(t, h.cs, "get_config", nil, mcp.Meta{testSessionMetaKey: "s1"}); res.IsError {
-		t.Fatalf("get_config with a failing check: %s", textContent(t, res))
+	res = callToolWithMeta(t, h.cs, "get_config", nil, mcp.Meta{testSessionMetaKey: "s1"})
+	if !res.IsError || textContent(t, res) != "get_config failed: "+unreachable.Error()+" (code: not_registered)" {
+		t.Fatalf("get_config with a failing hook = %q, want the hook's error", textContent(t, res))
 	}
-	if got := checks.Load(); got != before {
-		t.Fatalf("get_config ran the check %d times, want none", got-before)
+	if got := checks.Load(); got != before+1 {
+		t.Fatalf("get_config ran the hook %d times, want once", got-before)
 	}
 
 	failing.Store(false)
 	if res := waitCallMetaOK(t, h, "list_agents", nil, "s1"); res.IsError {
-		t.Fatalf("list_agents did not recover after the check passed again: %s", textContent(t, res))
+		t.Fatalf("list_agents did not recover after the hook passed again: %s", textContent(t, res))
 	}
 	select {
 	case <-conn.Done():
-		t.Fatal("the registration ended although its check passed again")
+		t.Fatal("the registration ended although its hook passed again")
 	default:
 	}
 }
 
 // TestRegistrationSetCheckRetriedOnNextCall checks that a first call whose
-// reachability check fails opens nothing, and the next call that passes the
-// check registers the agent.
+// acting-identity hook fails opens nothing, and the next call that passes the
+// hook registers the agent.
 func TestRegistrationSetCheckRetriedOnNextCall(t *testing.T) {
 	registry := newWriterRegistry()
 	var failing atomic.Bool
 	failing.Store(true)
 	unreachable := errors.New("this session is not reachable")
-	check := func(typeEnv, identity) error {
+	check := func(_ typeEnv, id identity) (identity, error) {
 		if failing.Load() {
-			return unreachable
+			return identity{}, unreachable
 		}
-		return nil
+		return id, nil
 	}
 	h, srv := startSetRun(t, testSetSpec(registry, check), fakelocal.Handlers{
 		GetConfig: emptyGetConfig,
@@ -709,16 +711,16 @@ func TestRegistrationSetCheckRetriedOnNextCall(t *testing.T) {
 	}
 }
 
-// TestRegistrationSetCheckFailureIsScoped checks that a failing reachability
-// check opens no registration and its error reaches that call only.
+// TestRegistrationSetCheckFailureIsScoped checks that a failing acting-identity
+// hook opens no registration and its error reaches that call only.
 func TestRegistrationSetCheckFailureIsScoped(t *testing.T) {
 	registry := newWriterRegistry()
 	unreachable := errors.New("this session is not reachable")
-	check := func(_ typeEnv, id identity) error {
+	check := func(_ typeEnv, id identity) (identity, error) {
 		if id.stableID == "test:bad" {
-			return unreachable
+			return identity{}, unreachable
 		}
-		return nil
+		return id, nil
 	}
 	h, srv := startSetRun(t, testSetSpec(registry, check), fakelocal.Handlers{
 		GetConfig: emptyGetConfig,
