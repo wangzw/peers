@@ -336,7 +336,7 @@ func TestRelaySentinels(t *testing.T) {
 	if errors.Is(err, ErrUnknownKey) {
 		t.Error("the unknown-relay error matches ErrUnknownKey")
 	}
-	want := `relay entry "home" does not exist in /etc/peers/config.yaml; add it with peers config relay add home`
+	want := `relay entry "home" does not exist in /etc/peers/config.yaml; add it with peers relay add home`
 	if err.Error() != want {
 		t.Errorf("unknown-relay text = %q, want %q", err.Error(), want)
 	}
@@ -386,9 +386,9 @@ func TestParseValueRelayKeys(t *testing.T) {
 // existing entry and the add text for a name with no entry.
 func relayRefusalText(path, name string, add bool) string {
 	if add {
-		return "relay entries cannot be added through set_config or peers config set; add one with peers config relay add " + name + " at a terminal, or in the relay entries file " + path
+		return "relay entries cannot be added through set_config or peers-broker config set; add one with peers relay add " + name + " at a terminal, or in the relay entries file " + path
 	}
-	return "relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change " + name + " or remove it with peers config relay remove " + name + " at a terminal, or edit the relay entries file " + path
+	return "relay entries cannot be changed through set_config or peers-broker config set; change this entry with peers relay change " + name + " or remove it with peers relay remove " + name + " at a terminal, or edit the relay entries file " + path
 }
 
 // requireRelaySetRefused runs one Set of a relay key and checks the refusal,
@@ -790,7 +790,7 @@ func TestRelayGetErrorsAndValidationPanics(t *testing.T) {
 	if errors.Is(err, ErrUnknownKey) {
 		t.Fatal("the unknown-relay error matches ErrUnknownKey")
 	}
-	want := `relay entry "missing" does not exist in ` + c.paths.RelaysFile + `; add it with peers config relay add missing`
+	want := `relay entry "missing" does not exist in ` + c.paths.RelaysFile + `; add it with peers relay add missing`
 	if err.Error() != want {
 		t.Errorf("unknown-relay text = %q, want %q", err.Error(), want)
 	}
@@ -1554,7 +1554,7 @@ func TestRelaySetTrustSelfSignedRefused(t *testing.T) {
 		if !errors.Is(err, ErrRelayEntryReadOnly) {
 			t.Fatalf("Set(trust_self_signed) error = %v, want ErrRelayEntryReadOnly", err)
 		}
-		want := "relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change home or remove it with peers config relay remove home at a terminal, or edit the relay entries file " + c.paths.RelaysFile
+		want := "relay entries cannot be changed through set_config or peers-broker config set; change this entry with peers relay change home or remove it with peers relay remove home at a terminal, or edit the relay entries file " + c.paths.RelaysFile
 		if err.Error() != want {
 			t.Errorf("Set refusal = %q, want %q", err.Error(), want)
 		}
@@ -1578,7 +1578,7 @@ func TestRelaySetTrustSelfSignedRefused(t *testing.T) {
 		if !errors.Is(err, ErrRelayEntryReadOnly) {
 			t.Fatalf("Set(trust_self_signed) error = %v, want ErrRelayEntryReadOnly", err)
 		}
-		want := "relay entries cannot be added through set_config or peers config set; add one with peers config relay add missing at a terminal, or in the relay entries file " + c.paths.RelaysFile
+		want := "relay entries cannot be added through set_config or peers-broker config set; add one with peers relay add missing at a terminal, or in the relay entries file " + c.paths.RelaysFile
 		if err.Error() != want {
 			t.Errorf("Set refusal = %q, want %q", err.Error(), want)
 		}

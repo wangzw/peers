@@ -249,8 +249,8 @@ func (e *Error) LimitName() string { return limitText(e.Limit) }
 // empty label gives the detail text without that part.
 func (e *Error) text(label string) string {
 	const (
-		keyStopTail   = "; this relay is not used until its entry changes, with peers config relay change "
-		resumeTail    = "; it is used again when its entry changes, with peers config relay change "
+		keyStopTail   = "; this relay is not used until its entry changes, with peers relay change "
+		resumeTail    = "; it is used again when its entry changes, with peers relay change "
 		relaysFileEnd = " or in relays.yaml, or the Broker restarts"
 	)
 	startup := e.source == EntryFromStartupOption
@@ -296,7 +296,7 @@ func (e *Error) text(label string) string {
 		if e.noKeyEntry != "" {
 			return text + "; the relay of entry " + e.Name + " (" + relayaddr.Display(e.noKeyEntry) + ") states that its address is " + relayaddr.Display(e.Relay) + ", and the addresses must match"
 		}
-		return text + "; add one with peers config relay add"
+		return text + "; add one with peers relay add"
 	case TargetNotRegistered:
 		text := join("target not registered at the relay", label, "")
 		if e.Canonical != "" {
@@ -374,8 +374,8 @@ const replacementEnd = "; a --relay option replaces every relay entry stored in 
 type EntrySource uint8
 
 const (
-	// EntryFromConfigFile: entries come from relays.yaml and the peers config
-	// relay commands; the default.
+	// EntryFromConfigFile: entries come from relays.yaml and the peers relay
+	// commands; the default.
 	EntryFromConfigFile EntrySource = iota
 	// EntryFromStartupOption: entries of an embedded Broker, from the --relay
 	// options of its MCP server configuration or, without them, from its

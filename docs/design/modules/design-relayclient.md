@@ -543,7 +543,7 @@ Every connection to a relay, control plane or data plane, runs a TLS client hand
 
 | Cause | Sentence |
 |---|---|
-| Self-signed leaf, control off | `the relay presents a self-signed certificate; if this relay is yours, trust it with peers config relay change <name> --trust-self-signed, or set relays.<name>.trust_self_signed: true in relays.yaml` |
+| Self-signed leaf, control off | `the relay presents a self-signed certificate; if this relay is yours, trust it with peers relay change <name> --trust-self-signed, or set relays.<name>.trust_self_signed: true in relays.yaml` |
 | Name mismatch | `the certificate does not name this host` |
 | Unknown authority | `the certificate is signed by an untrusted authority` |
 | Expired or not yet valid | `the certificate has expired or is not yet valid` |
@@ -583,7 +583,7 @@ Every `<host:port>`, `<canonical>` and `<entry address>` in these texts is writt
 | `key_unknown` | `relay rejected the API key: relay <name> (<host:port>): the relay does not know this key` |
 | `key_revoked` | `relay rejected the API key: relay <name> (<host:port>): the key was revoked` |
 | `user_disabled` | `relay rejected the API key: relay <name> (<host:port>): the relay user of this key is disabled` |
-| No entry | `no API key for the relay named in the address: <host:port> has no entry in relays.yaml; add one with peers config relay add` |
+| No entry | `no API key for the relay named in the address: <host:port> has no entry in relays.yaml; add one with peers relay add` |
 | No entry, another spelling | `no API key for the relay named in the address: <host:port> has no entry in relays.yaml; the relay of entry <name> (<entry address>) states that its address is <host:port>, and the addresses must match` |
 | Target not registered | `target not registered at the relay: relay <name> (<host:port>)`, adding `; the relay states that its address is <canonical>, and relay addresses must use the spelling of the relay's own address` when the learned address differs |
 | `user_limit` | `relay refused: this relay user exceeded a limit: relay <name> (<host:port>): <limit> (<value>)`, the value left out when unknown, adding `; retry after <duration>` when stated |
@@ -592,10 +592,10 @@ Every `<host:port>`, `<canonical>` and `<entry address>` in these texts is writt
 | `relay_full` | `relay is full: relay <name> (<host:port>) carries as many connections as it allows` |
 | `target_unavailable` | `relay cannot join the connection at this time: relay <name> (<host:port>): the target <is at a limit of its relay user / did not answer / declined>` |
 | `token_expired`, `token_used`, `pair_timeout` | `relay cannot join the connection at this time: relay <name> (<host:port>): <the data connection started too late / the data connection was already taken / the other side did not connect>` |
-| stopped after a key refusal | `relay rejected the API key: relay <name> (<host:port>): <the refusal's sentence>; this relay is not used until its entry changes, with peers config relay change <name> or in relays.yaml, or the Broker restarts` |
-| stopped after a supersession | `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers config relay change <name> or in relays.yaml, or the Broker restarts` |
+| stopped after a key refusal | `relay rejected the API key: relay <name> (<host:port>): <the refusal's sentence>; this relay is not used until its entry changes, with peers relay change <name> or in relays.yaml, or the Broker restarts` |
+| stopped after a supersession | `relay <name> (<host:port>) is not used: its registration was superseded by another registration under the same identity; it is used again when its entry changes, with peers relay change <name> or in relays.yaml, or the Broker restarts` |
 
-`Options.EntrySource` says where the entries come from, which decides the remedy a text names: `EntryFromConfigFile`, the zero value, for the system Broker and a user Broker, whose texts are those above, and `EntryFromStartupOption` for an [embedded Broker](../../glossary.md), whose entries come from the `--relay` options of its session's MCP server configuration or, with a persistence directory and no `--relay` option, from `P/relays.yaml`, and change only when the session restarts ([broker](design-broker.md)). An embedded Broker's entries carry `EntryFromStartupOption` wherever they were read from, because no tool or command changes a stored entry and a `--relay` option replaces them all. With `EntryFromStartupOption` the texts below replace the ones of the same case and name no `peers config relay` command and no configuration file, and each text that names a `--relay` option ends by stating that a `--relay` option replaces every relay entry stored in the session's persistence directory; every other text is the same:
+`Options.EntrySource` says where the entries come from, which decides the remedy a text names: `EntryFromConfigFile`, the zero value, for the system Broker and a user Broker, whose texts are those above, and `EntryFromStartupOption` for an [embedded Broker](../../glossary.md), whose entries come from the `--relay` options of its session's MCP server configuration or, with a persistence directory and no `--relay` option, from `P/relays.yaml`, and change only when the session restarts ([broker](design-broker.md)). An embedded Broker's entries carry `EntryFromStartupOption` wherever they were read from, because no tool or command changes a stored entry and a `--relay` option replaces them all. With `EntryFromStartupOption` the texts below replace the ones of the same case and name no `peers relay` command and no configuration file, and each text that names a `--relay` option ends by stating that a `--relay` option replaces every relay entry stored in the session's persistence directory; every other text is the same:
 
 | Case | Text with `EntryFromStartupOption` |
 |---|---|
@@ -614,7 +614,7 @@ The detail shown with a relay state:
 |---|---|
 | `registered` | empty |
 | `registering` | the latest failure without the entry and relay part, then the waiting text; empty before the first failure |
-| `registration failed` | the stop's text without the entry part, or for a registration stop: `the relay states that its address is <canonical>; relay entry <name> names it <address>, and the two must match; check that <canonical> is the relay you intend, and only then change the entry with peers config relay change <name> --address <canonical>` |
+| `registration failed` | the stop's text without the entry part, or for a registration stop: `the relay states that its address is <canonical>; relay entry <name> names it <address>, and the two must match; check that <canonical> is the relay you intend, and only then change the entry with peers relay change <name> --address <canonical>` |
 | `registration off` | `the latest dial through this relay failed: <message>` until a dial succeeds or the entry changes; `dials through this relay wait until <time> as the relay asked` while a dial wait runs; once stopped, `dialing through this relay has stopped: <the stop's text>` |
 
 The notice shown for a relay reads `a dial to this Broker was refused at <time> because this relay user is at its <limit> limit`, the limit being `relayed connections` or `traffic quota`, and is kept for one hour after the latest `dial_refused` the record read; a fresh record, after a restart of the Broker or a change of the entry, has none (`REQ-broker-config-137`). The relay's `message` is shown only at Debug. A relay that lies, refusing everything or claiming supersession, can make the Broker stop using it; that denies service through that relay only and changes nothing about trust between Brokers.
