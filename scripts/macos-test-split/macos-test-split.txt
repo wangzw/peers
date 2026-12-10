@@ -76,6 +76,10 @@ part 2 github.com/wangzw/peers/scripts/check-tmpdir  # 50.4s
 part 2 github.com/wangzw/peers/internal/broker  # 45.9s
 part 2 github.com/wangzw/peers/test/realsession/rsprobe  # 36.4s
 part 2 github.com/wangzw/peers/internal/chat  # 28.9s
+part 2 github.com/wangzw/peers/internal/chat/cli  # new in #479; not measured
+part 2 github.com/wangzw/peers/internal/chat/linemode  # new in #479; not measured
+part 2 github.com/wangzw/peers/internal/chat/terminal  # new in #479; not measured
+part 2 github.com/wangzw/peers/internal/testkit/scriptedbroker  # new in #479; not measured
 part 2 github.com/wangzw/peers/internal/relayclient  # 27.4s
 part 2 github.com/wangzw/peers/internal/update  # 19.0s
 part 2 github.com/wangzw/peers/cmd/peers  # 17.8s
