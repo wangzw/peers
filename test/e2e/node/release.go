@@ -27,6 +27,13 @@ func MCPArgs(release string) []string {
 	return []string{"mcp", "--agent-type", "claude-code"}
 }
 
+// CodexMCPArgs returns the arguments that start the mcp subcommand for a Codex
+// CLI session. Codex support postdates the --agent-type flag, so the working
+// tree always accepts it.
+func CodexMCPArgs() []string {
+	return []string{"mcp", "--agent-type", "codex"}
+}
+
 // beforeAgentType reports whether release predates the --agent-type flag. A
 // release the parse does not recognize is assumed to accept the flag, so only
 // a known earlier release drops it.

@@ -314,6 +314,9 @@ func (l *localNode) execWithin(t testing.TB, argv []string, env map[string]strin
 // path runs the working tree's binary, whose mcp subcommand accepts
 // --agent-type; otherwise the node's release decides.
 func (l *localNode) sessionMCPArgs(spec SessionSpec) []string {
+	if spec.Codex != nil {
+		return node.CodexMCPArgs()
+	}
 	if spec.Path != "" {
 		return node.MCPArgs("")
 	}

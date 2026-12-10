@@ -94,6 +94,22 @@ type SessionSpec struct {
 	// StartMCP starts the MCP server process together with the simulated
 	// session.
 	StartMCP bool
+
+	// Codex marks the session as a simulated Codex CLI session: the MCP driver
+	// puts Codex.ThreadID into each tools/call's _meta, and Codex.Env adds to the
+	// MCP server process's environment. Nil is a Claude Code session.
+	Codex *CodexSpec
+}
+
+// CodexSpec configures a simulated Codex CLI session. The harness sets Env to
+// put the fake codex program on PATH and to name its log, script and state
+// files; ThreadID is the thread id the driver puts into every tools/call.
+type CodexSpec struct {
+	// ThreadID is put into _meta.threadId of each tool call.
+	ThreadID string
+	// Env adds environment variables to the MCP server process, on top of the
+	// session's Env.
+	Env map[string]string
 }
 
 // ToolInfo describes one tool as tools/list reports it.
@@ -411,6 +427,11 @@ func (s *Session) startMCP(ctx context.Context) (*MCPProc, error) {
 	for name, value := range s.spec.Env {
 		more[name] = value
 	}
+	if s.spec.Codex != nil {
+		for name, value := range s.spec.Codex.Env {
+			more[name] = value
+		}
+	}
 
 	cmd := exec.Command(s.mcp.Path, s.MCPArgs()...)
 	cmd.Dir = s.workdir
@@ -453,7 +474,11 @@ func (s *Session) startMCP(ctx context.Context) (*MCPProc, error) {
 		_ = logFile.Close()
 		return nil, fmt.Errorf("node: connecting to MCP server %s: %w", s.mcp.Path, err)
 	}
-	return newMCPProc(cmd, clientSession, logFile), nil
+	proc := newMCPProc(cmd, clientSession, logFile)
+	if s.spec.Codex != nil {
+		proc.meta = mcp.Meta{"threadId": s.spec.Codex.ThreadID}
+	}
+	return proc, nil
 }
 
 // MCPProc is one running MCP server process.
@@ -462,6 +487,8 @@ type MCPProc struct {
 	client *mcp.ClientSession
 	log    *os.File
 	pid    int
+	// meta is attached to every tools/call this process makes; nil sends none.
+	meta mcp.Meta
 
 	done    chan struct{}
 	waitErr error
@@ -493,7 +520,11 @@ func (p *MCPProc) Call(ctx context.Context, tool string, args map[string]any) (T
 		return ToolResult{}, errors.New("node: MCP server process is not running")
 	}
 	start := time.Now()
-	result, err := p.client.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+	params := &mcp.CallToolParams{Name: tool, Arguments: args}
+	if p.meta != nil {
+		params.Meta = p.meta
+	}
+	result, err := p.client.CallTool(ctx, params)
 	elapsed := time.Since(start)
 	if err != nil {
 		return ToolResult{Elapsed: elapsed}, fmt.Errorf("node: calling tool %q: %w", tool, err)
