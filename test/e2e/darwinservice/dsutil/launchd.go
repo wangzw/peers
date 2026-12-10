@@ -16,11 +16,6 @@ import (
 
 var pidPattern = regexp.MustCompile(`(?m)^\s*pid = (\d+)$`)
 
-// Query reports launchctl print's output for a domain and label and whether
-// the query succeeded. A caller whose domain needs privileges supplies its own
-// query.
-type Query func(domain, label string) (string, bool)
-
 // LaunchctlPrint queries the caller's own launchd domain without privileges.
 func LaunchctlPrint(domain, label string) (string, bool) {
 	out, err := exec.Command("launchctl", "print", domain+"/"+label).CombinedOutput()

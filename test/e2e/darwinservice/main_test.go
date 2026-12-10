@@ -138,3 +138,7 @@ func waitForGone(t *testing.T, domain string, bound time.Duration) {
 func bootout(domain string) {
 	_ = exec.Command("launchctl", "bootout", domain+"/"+serviceLabel).Run()
 }
+
+func runLaunchctl(name string, args ...string) error {
+	return exec.Command(name, args...).Run()
+}

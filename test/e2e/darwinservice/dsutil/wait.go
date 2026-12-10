@@ -1,4 +1,4 @@
-//go:build e2e_darwin
+//go:build e2e_darwin || !e2e
 
 package dsutil
 
