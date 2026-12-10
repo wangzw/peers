@@ -5,6 +5,8 @@ package e2e
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -64,7 +66,22 @@ func TestREQBrokerConfig144_AvailableVersionJSON(t *testing.T) {
 		"relay.address": relayInstallDefaultAddress,
 		"relay.tls":     "off",
 	})
-	mustRunProgram(t, account, env, updateStagedOldBinary(), relayProgram, "install")
+	// The service install writes the program-name links beside the binary, so
+	// the staged release is copied to the account's writable directory; the
+	// artifact directory is mounted read-only.
+	old := filepath.Join(accountHome(t, account), "bin", "peers")
+	if err := os.MkdirAll(filepath.Dir(old), 0o755); err != nil {
+		t.Fatalf("creating %s: %v", filepath.Dir(old), err)
+	}
+	uid, gid := accountIDs(t, account)
+	if err := os.Chown(filepath.Dir(old), uid, gid); err != nil {
+		t.Fatalf("chown %s: %v", filepath.Dir(old), err)
+	}
+	syscontainer.CopyReleaseArtifact(t, updateOldArtifact, old, 0o755)
+	if err := os.Chown(old, uid, gid); err != nil {
+		t.Fatalf("chown %s: %v", old, err)
+	}
+	mustRunProgram(t, account, env, old, relayProgram, "install")
 	waitRelayRunning(t, account, updateOldVersion)
 	setRelayUnitEnv(t, account, relayUpdateEnv(fake, "3600")...)
 	mustRun(t, account, env, "systemctl", "--user", "restart", relayUnitName)

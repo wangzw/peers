@@ -43,7 +43,7 @@ const (
 // TestProxyVariablesKeptAcrossReinstallAndUpdate covers REQ-broker-config-157
 // and REQ-broker-config-158 on Linux at the system level: HTTPS_PROXY and
 // NO_PROXY in a drop-in of the Broker and the relay services survive
-// `peers service install` run again and `peers update`, systemctl still shows
+// `peers-broker install` run again and `peers update`, systemctl still shows
 // them, and the Broker still registers at its relay through the proxy that the
 // variables name. The relay is reachable only through that proxy: it listens on
 // loopback and its advertising address is the container's own address, so a
@@ -88,7 +88,7 @@ func TestProxyVariablesKeptAcrossReinstallAndUpdate(t *testing.T) {
 		brokerDropIn := proxyVarsReadDropIn(t, brokerUnit)
 		relayDropIn := proxyVarsReadDropIn(t, relayUnit)
 
-		mustRun(t, "root", nil, selfUpdateBinary, "service", "install")
+		mustRunProgram(t, "root", nil, selfUpdateBinary, brokerProgram, "install")
 		if after, _ := relayUpdateBrokerPID(t, "root"); after == beforeBroker {
 			t.Errorf("the Broker kept main process id %d across the reinstall, want it restarted", beforeBroker)
 		}
@@ -100,7 +100,7 @@ func TestProxyVariablesKeptAcrossReinstallAndUpdate(t *testing.T) {
 		// The relay service, installed again over itself.
 		beforeConnects = proxyVarsConnectCount(proxy, target)
 		beforeRelay, _ := relayMainPID(t, "root")
-		mustRun(t, "root", nil, selfUpdateBinary, "service", "install", "--relay")
+		mustRunProgram(t, "root", nil, selfUpdateBinary, relayProgram, "install")
 		waitRelayRunning(t, "root", relayUpdateOldVersion)
 		if after, _ := relayMainPID(t, "root"); after == beforeRelay {
 			t.Errorf("the relay kept main process id %d across the reinstall, want it restarted", beforeRelay)
@@ -205,7 +205,7 @@ func proxyVarsInstall(t *testing.T, target string) {
 	syscontainer.CopyReleaseArtifact(t, relayUpdateOldArtifact, selfUpdateBinary, 0o755)
 	mustRun(t, "root", nil, "chown", "0:0", selfUpdateBinary)
 	mustRun(t, "root", nil, "chmod", "0755", selfUpdateBinary)
-	mustRun(t, "root", nil, selfUpdateBinary, "service", "install", "--relay")
+	mustRunProgram(t, "root", nil, selfUpdateBinary, relayProgram, "install")
 	waitRelayRunning(t, "root", relayUpdateOldVersion)
 
 	key := issueRelayKey(t, "root", proxyVarsRelayUser)
@@ -219,7 +219,7 @@ func proxyVarsInstall(t *testing.T, target string) {
 		APIKey:          key,
 		TrustSelfSigned: true,
 	})
-	mustRun(t, "root", nil, selfUpdateBinary, "service", "install")
+	mustRunProgram(t, "root", nil, selfUpdateBinary, brokerProgram, "install")
 	selfUpdateWaitBrokerVersion(t, selfUpdateSystemSocket, relayUpdateOldVersion)
 }
 
@@ -285,9 +285,9 @@ func proxyVarsWaitRegistered(t *testing.T, proxy *node.ConnectProxy, target, pro
 		if n := proxyVarsConnectCount(proxy, target); n <= before {
 			return false, fmt.Sprintf("%d CONNECTs to the relay, want more than %d", n, before)
 		}
-		res := runWithEnv(t, "root", nil, syscontainer.PeersBinary(), "service", "status")
+		res := runProgramAs(t, "root", nil, syscontainer.PeersBinary(), brokerProgram, "status")
 		if res.ExitCode != 0 {
-			return false, fmt.Sprintf("peers service status exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
+			return false, fmt.Sprintf("peers-broker status exited %d: %s", res.ExitCode, strings.TrimSpace(res.Stderr))
 		}
 		if want := "relay " + proxyVarsRelayName + ": reached through proxy " + proxyAddr; !strings.Contains(res.Stdout, want) {
 			return false, "the status does not state " + want + ":\n" + res.Stdout
