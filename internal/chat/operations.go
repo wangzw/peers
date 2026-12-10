@@ -121,20 +121,22 @@ func (s *session) leave(ctx context.Context, op operation) (opResult, *Record) {
 	if !ok {
 		return s.unregistered(op), nil
 	}
-	names := []string{op.Topic}
-	if op.Topic == "" {
-		names = s.stored.DefaultTopics
+	cctx, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	var topics []string
+	if op.Topic != "" {
+		left, err := reg.Leave(cctx, op.Topic)
+		if err != nil {
+			return s.operationFailed(op, err), nil
+		}
+		topics = left
+	} else {
+		names := s.stored.DefaultTopics
 		if len(names) == 0 {
 			code := codeInvalidArgument
 			return failedResult(op, code, renderError(leadingPhrase(opLeave), noDefaultTopic, code)), nil
 		}
-		names = s.joinedDefaults(names)
-	}
-	cctx, cancel := context.WithTimeout(ctx, operationTimeout)
-	defer cancel()
-	topics := membershipNames(s.running.Session().Topics)
-	for _, name := range names {
-		left, err := reg.Leave(cctx, name)
+		left, err := reg.LeaveJoined(cctx, names)
 		if err != nil {
 			return s.operationFailed(op, err), nil
 		}
@@ -223,29 +225,6 @@ func (s *session) unregistered(op operation) opResult {
 func (s *session) operationFailed(op operation, err error) opResult {
 	code := errorCodeNameOf(err)
 	return failedResult(op, code, renderError(leadingFor(op.Kind, code), errorExplanation(err), code))
-}
-
-// joinedDefaults keeps the default topics the session is in.
-func (s *session) joinedDefaults(defaults []string) []string {
-	current := make(map[string]bool)
-	for _, t := range s.running.Session().Topics {
-		current[t.Name] = true
-	}
-	out := make([]string, 0, len(defaults))
-	for _, name := range defaults {
-		if current[name] {
-			out = append(out, name)
-		}
-	}
-	return out
-}
-
-func membershipNames(topics []Topic) []string {
-	out := make([]string, len(topics))
-	for i, t := range topics {
-		out[i] = t.Name
-	}
-	return out
 }
 
 func failedResult(op operation, code, message string) opResult {

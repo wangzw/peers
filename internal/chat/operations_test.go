@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -261,6 +262,85 @@ func TestLeaveWithoutNameSkipsUnjoined(t *testing.T) {
 	result := ts.front.lastResult()
 	if !result.OK || len(result.Topics) != 0 {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+// TestLeaveWithoutNameSeesAJoinNotYetSaved checks that a leave without a name
+// covers a default topic the adapter already joined even when the session file
+// has not recorded the join yet, as while a join's save is still in flight.
+func TestLeaveWithoutNameSeesAJoinNotYetSaved(t *testing.T) {
+	broker := &scriptedBroker{}
+	store := openTestStore(t)
+	running := mustCreate(t, store, "alice", []string{"d1"})
+	if err := running.SaveTopics([]Topic{{Name: "d1"}}); err != nil {
+		t.Fatalf("SaveTopics: %v", err)
+	}
+	ts := startSessionOnRunning(t, running, true, adapter.DefaultTopicsResult{}, broker)
+	registerSession(t, ts)
+	// The adapter is in d1, but the file does not yet record it, as during an
+	// in-flight join whose save has not run.
+	if err := running.SaveTopics([]Topic{}); err != nil {
+		t.Fatalf("SaveTopics: %v", err)
+	}
+
+	ts.s.do(context.Background(), operation{Kind: opLeave})
+	if got := broker.leaveNames(); len(got) != 1 || got[0] != "d1" {
+		t.Fatalf("leaves = %v, want [d1]", got)
+	}
+	result := ts.front.lastResult()
+	if !result.OK || len(result.Topics) != 0 {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
+// TestLeaveWithoutNameWaitsForAnInFlightJoin checks that a leave without a
+// name started while a default topic's join is still in flight leaves that
+// topic once the join settles, so the join cannot restore a membership the
+// user left.
+func TestLeaveWithoutNameWaitsForAnInFlightJoin(t *testing.T) {
+	broker := &scriptedBroker{}
+	joinEntered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseJoin := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseJoin)
+	broker.joinFn = func(context.Context, *localpb.JoinTopicRequest) (*localpb.JoinTopicResponse, error) {
+		close(joinEntered)
+		<-release
+		return &localpb.JoinTopicResponse{Topics: []string{"d1"}}, nil
+	}
+	ts := setupTestSession(t, true, []string{"d1"},
+		adapter.DefaultTopicsResult{Topics: []string{"d1"}, Settled: true}, broker)
+	completeSessionRegistration(t, ts, "agent-1", "alice@hostA", true)
+
+	select {
+	case <-joinEntered:
+	case <-time.After(sessionTestTimeout):
+		t.Fatal("the automatic join never reached the Broker")
+	}
+
+	leaveDone := make(chan struct{})
+	go func() {
+		ts.s.do(context.Background(), operation{Kind: opLeave})
+		close(leaveDone)
+	}()
+	select {
+	case <-leaveDone:
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	releaseJoin()
+	select {
+	case <-leaveDone:
+	case <-time.After(sessionTestTimeout):
+		t.Fatal("the leave never returned after the join settled")
+	}
+
+	if got := broker.leaveNames(); !reflect.DeepEqual(got, []string{"d1"}) {
+		t.Fatalf("leaves = %v, want [d1]", got)
+	}
+	if topics := ts.running.Session().Topics; len(topics) != 0 {
+		t.Fatalf("stored topics after the join and leave = %+v, want none", topics)
 	}
 }
 

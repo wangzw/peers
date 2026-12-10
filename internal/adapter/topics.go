@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"math/rand/v2"
+	"sort"
 	"sync"
 	"time"
 
@@ -197,6 +198,42 @@ func (m *topicMemory) leave(ctx context.Context, c localpb.LocalClient, agentID,
 	}
 	m.forget(name)
 	return resp.GetTopics(), nil
+}
+
+// leaveJoined leaves each of names the memory holds, one Broker call at a time
+// under the topic-operation lock, and returns the Broker's topic list after the
+// last leave. A name the memory does not hold is skipped with no Broker call.
+// When nothing is left it makes no Broker call and returns the memory's topic
+// names, sorted. A Broker refusal is returned unchanged, with the leaves made
+// before it kept. Taking the lock makes a join still settling visible, so a
+// leave that follows a join immediately still covers the topic the join added.
+func (m *topicMemory) leaveJoined(ctx context.Context, c localpb.LocalClient, agentID string, names []string) ([]string, error) {
+	if err := m.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer m.unlock()
+	var topics []string
+	left := false
+	for _, name := range names {
+		if _, ok := m.get(name); !ok {
+			continue
+		}
+		resp, err := c.LeaveTopic(ctx, &localpb.LeaveTopicRequest{
+			AgentId: agentID,
+			Name:    name,
+		})
+		if err != nil {
+			return nil, err
+		}
+		m.forget(name)
+		topics = resp.GetTopics()
+		left = true
+	}
+	if !left {
+		topics = topicNames(m.list())
+		sort.Strings(topics)
+	}
+	return topics, nil
 }
 
 // restore rejoins the topics given, one Broker call at a time, and returns

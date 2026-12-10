@@ -57,7 +57,7 @@ type Options struct {
 	// OnDropped receives the name of a topic restoration removed on a definite
 	// refusal, with the Broker's error, before OnMembership reports the removal.
 	// Like OnMembership it runs under the topic-operation lock, so it must not
-	// call Join, JoinIf or Leave on the same handle.
+	// call Join, JoinIf, Leave or LeaveJoined on the same handle.
 	OnDropped func(name string, err error)
 }
 
@@ -237,6 +237,21 @@ func (r *Registration) Leave(ctx context.Context, name string) ([]string, error)
 		return nil, notRegisteredError()
 	}
 	return r.memory.leave(ctx, local, agentID, name)
+}
+
+// LeaveJoined leaves each of names this registration is currently in, in one
+// topic-operation critical section, so a join still settling is seen before a
+// name is judged absent. It returns the Broker's topic list after the leaves;
+// when there is nothing to leave it makes no Broker call and returns the
+// registration's in-memory topic names, sorted. A name the memory does not hold
+// is skipped. It returns not_registered when the registration has not completed;
+// a Broker refusal is returned unchanged, with the leaves made before it kept.
+func (r *Registration) LeaveJoined(ctx context.Context, names []string) ([]string, error) {
+	agentID, local, ok := r.registered()
+	if !ok {
+		return nil, notRegisteredError()
+	}
+	return r.memory.leaveJoined(ctx, local, agentID, names)
 }
 
 // Close ends the registration: it stops new handler calls, reports the

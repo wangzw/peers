@@ -984,3 +984,116 @@ func TestTopicRestoreBackoffSequence(t *testing.T) {
 		}
 	}
 }
+
+// TestTopicLeaveJoinedSkipsUnheldAndSortsWhenEmpty checks that leaveJoined
+// calls the Broker only for names the memory holds, returns its topic list,
+// and with nothing to leave returns the sorted memory names without a call.
+func TestTopicLeaveJoinedSkipsUnheldAndSortsWhenEmpty(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	srv := fakelocal.Start(t, sock, fakelocal.Handlers{
+		LeaveTopic: func(_ context.Context, req *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return &localpb.LeaveTopicResponse{Topics: []string{"b"}}, nil
+		},
+	})
+	client := topicsTestClient(t, sock)
+
+	var snapshots [][]Topic
+	m := newTopicMemory([]Topic{{Name: "b"}, {Name: "a"}}, func(topics []Topic) {
+		snapshots = append(snapshots, topics)
+	}, nil, nil)
+
+	topics, err := m.leaveJoined(context.Background(), client, "agent-1", []string{"x", "y"})
+	if err != nil {
+		t.Fatalf("leaveJoined with nothing to leave: %v", err)
+	}
+	if want := []string{"a", "b"}; !reflect.DeepEqual(topics, want) {
+		t.Fatalf("topics with nothing to leave = %v, want the sorted memory names %v", topics, want)
+	}
+	if got := len(topicsLeaveRequests(srv)); got != 0 {
+		t.Fatalf("LeaveTopic calls with nothing to leave = %d, want 0", got)
+	}
+	if len(snapshots) != 0 {
+		t.Fatalf("membership with nothing to leave = %+v, want none", snapshots)
+	}
+	if got := m.list(); !reflect.DeepEqual(got, []Topic{{Name: "b"}, {Name: "a"}}) {
+		t.Fatalf("memory with nothing to leave = %+v, want both topics", got)
+	}
+
+	topics, err = m.leaveJoined(context.Background(), client, "agent-1", []string{"x", "a"})
+	if err != nil {
+		t.Fatalf("leaveJoined: %v", err)
+	}
+	if want := []string{"b"}; !reflect.DeepEqual(topics, want) {
+		t.Fatalf("topics after the leave = %v, want the Broker's list %v", topics, want)
+	}
+	if got := m.list(); !reflect.DeepEqual(got, []Topic{{Name: "b"}}) {
+		t.Fatalf("memory after the leave = %+v, want b only", got)
+	}
+	if len(snapshots) != 1 || !reflect.DeepEqual(snapshots[0], []Topic{{Name: "b"}}) {
+		t.Fatalf("membership after the leave = %+v, want one snapshot with b", snapshots)
+	}
+	leaves := topicsLeaveRequests(srv)
+	if len(leaves) != 1 || leaves[0].GetAgentId() != "agent-1" || leaves[0].GetName() != "a" {
+		t.Fatalf("LeaveTopic calls = %+v, want one for agent-1 a", leaves)
+	}
+}
+
+// TestTopicLeaveJoinedRefusedKeepsMemory checks that a refused first leave
+// returns the Broker's error unchanged and leaves the memory and the
+// membership callback untouched.
+func TestTopicLeaveJoinedRefusedKeepsMemory(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	failure := topicsDetailError(localpb.ErrorCode_ERROR_CODE_INTERNAL, "boom")
+	fakelocal.Start(t, sock, fakelocal.Handlers{
+		LeaveTopic: func(context.Context, *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			return nil, failure
+		},
+	})
+	client := topicsTestClient(t, sock)
+
+	notified := false
+	m := newTopicMemory([]Topic{{Name: "a"}}, func([]Topic) { notified = true }, nil, nil)
+
+	_, err := m.leaveJoined(context.Background(), client, "agent-1", []string{"a"})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("leaveJoined error = %v, want the Broker's refusal", err)
+	}
+	if got := m.list(); !reflect.DeepEqual(got, []Topic{{Name: "a"}}) {
+		t.Fatalf("memory after a refused leave = %+v, want a kept", got)
+	}
+	if notified {
+		t.Fatal("membership was notified after a refused leave")
+	}
+}
+
+// TestTopicLeaveJoinedFailureKeepsEarlierLeaves checks that a later refused
+// leave stops the call and keeps the leaves it made before it.
+func TestTopicLeaveJoinedFailureKeepsEarlierLeaves(t *testing.T) {
+	sock := fakelocal.SocketPath(t)
+	failure := topicsDetailError(localpb.ErrorCode_ERROR_CODE_INTERNAL, "boom")
+	fakelocal.Start(t, sock, fakelocal.Handlers{
+		LeaveTopic: func(_ context.Context, req *localpb.LeaveTopicRequest) (*localpb.LeaveTopicResponse, error) {
+			if req.GetName() == "a" {
+				return &localpb.LeaveTopicResponse{Topics: []string{"b"}}, nil
+			}
+			return nil, failure
+		},
+	})
+	client := topicsTestClient(t, sock)
+
+	var snapshots [][]Topic
+	m := newTopicMemory([]Topic{{Name: "a"}, {Name: "b"}}, func(topics []Topic) {
+		snapshots = append(snapshots, topics)
+	}, nil, nil)
+
+	_, err := m.leaveJoined(context.Background(), client, "agent-1", []string{"a", "b"})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("leaveJoined error = %v, want the Broker's refusal", err)
+	}
+	if got := m.list(); !reflect.DeepEqual(got, []Topic{{Name: "b"}}) {
+		t.Fatalf("memory after the refused second leave = %+v, want only b", got)
+	}
+	if len(snapshots) != 1 || !reflect.DeepEqual(snapshots[0], []Topic{{Name: "b"}}) {
+		t.Fatalf("membership after the refused second leave = %+v, want one snapshot with b", snapshots)
+	}
+}
