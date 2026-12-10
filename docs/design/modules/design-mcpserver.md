@@ -519,7 +519,7 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | Agent-type seam | Not implemented | — |
 | Registration on the first tool call | Implemented | `internal/mcpserver/callidentity.go` `callIdentity.middleware`, `firstCallRegisterWait`; `internal/mcpserver/registrationset.go` `registrationSet.resolve`; `internal/mcpserver/run.go` `Run` (the middleware registration); `internal/mcpserver/state.go` `preflight` |
 | Codex identity and name | Implemented | `internal/mcpserver/codex.go` `codexSpec`, `codexIdentityFromCall`, `codexName`; `internal/mcpserver/instructions.go` `instructionsForCodex` |
-| Codex delivery through the control socket and `codex queue` | Not implemented | — |
+| Codex delivery through the control socket and `codex queue` | Implemented | `internal/mcpserver/codexqueue.go` `newCodexQueueWriter`, `codexQueueWriter.Write`, `deliverViaSocket`, `deliverViaQueue`, `classifyQueueAddReply`, `runCodexCommand` |
 | `--agent-type codex` | Not implemented | — |
 | One registration per session identity | Not implemented | — |
 | opencode identity and name | Not implemented | — |
