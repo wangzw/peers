@@ -22,6 +22,9 @@ import (
 // 1002), which relayproto does not name because the relay never sends it.
 const closeProtocolError = 1002
 
+// closeFrameWait is the bound Close keeps on the relay's close frame.
+const closeFrameWait = time.Second
+
 // dialDataConn opens one data connection to the relay entry: a connection
 // dialed through netdial with the relay-data purpose, directly or through the
 // route's proxy, TLS checked as relayTLSConfig does, and one WebSocket upgrade
@@ -176,28 +179,43 @@ func (c *dataConn) Write(p []byte) (int, error) {
 }
 
 // Close sends a close frame with 1000, waits at most one second for the relay's
-// close frame or the end of the connection, and closes TCP. It sets the TCP
-// deadlines first, so a concurrent Write blocked on a relay that stopped
-// reading fails and releases the write lock.
+// close frame or the end of the connection, and closes TCP. The frame and the
+// drain run apart from the caller; closing TCP releases a blocked Write.
 func (c *dataConn) Close() error {
 	c.closeOnce.Do(func() {
-		deadline := time.Now().Add(time.Second)
-		_ = c.tcp.SetWriteDeadline(deadline)
-		_ = c.tcp.SetReadDeadline(deadline)
-		_ = c.ws.WriteClose(uint16(relayproto.CloseNormal), "")
-		// The deadline ends a pending Read and the drain below within one
-		// second, whether or not the relay answers.
-		c.readMu.Lock()
-		for {
-			frame, err := c.ws.NextFrame(c.readBuf)
-			if err != nil || frame.Kind == relayws.FrameClose {
-				break
+		_ = c.tcp.SetReadDeadline(time.Now().Add(closeFrameWait))
+		c.closeErr = c.closeAfterFrame(func() {
+			_ = c.ws.WriteClose(uint16(relayproto.CloseNormal), "")
+			c.readMu.Lock()
+			for {
+				frame, err := c.ws.NextFrame(c.readBuf)
+				if err != nil || frame.Kind == relayws.FrameClose {
+					break
+				}
 			}
-		}
-		c.readMu.Unlock()
-		c.closeErr = c.tcp.Close()
+			c.readMu.Unlock()
+		})
 	})
 	return c.closeErr
+}
+
+// closeAfterFrame runs send on its own goroutine, waits at most closeFrameWait
+// for it, and closes TCP either way. Closing TCP, not a deadline, is what
+// releases a Write blocked in tls.Conn.Write behind relayws' write lock.
+func (c *dataConn) closeAfterFrame(send func()) error {
+	_ = c.tcp.SetWriteDeadline(time.Now().Add(closeFrameWait))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		send()
+	}()
+	timer := time.NewTimer(closeFrameWait)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+	return c.tcp.Close()
 }
 
 // LocalAddr returns the TCP local address.
@@ -227,10 +245,10 @@ func (c *dataConn) readFailure(err error) error {
 	return err
 }
 
-// shutdown sends a close frame and closes the TCP connection.
+// shutdown sends a close frame and closes the TCP connection within the bound
+// Close keeps, so a blocked Write cannot hold it.
 func (c *dataConn) shutdown(code uint16, reason string) {
-	_ = c.ws.WriteClose(code, reason)
-	_ = c.tcp.Close()
+	_ = c.closeAfterFrame(func() { _ = c.ws.WriteClose(code, reason) })
 }
 
 // relayClosed answers a close frame the relay sent, closes the TCP connection
@@ -249,7 +267,6 @@ func (c *dataConn) relayClosed(frame relayws.Frame) error {
 	if answer == 0 {
 		answer = uint16(relayproto.CloseNormal)
 	}
-	_ = c.ws.WriteClose(answer, "")
-	_ = c.tcp.Close()
+	_ = c.closeAfterFrame(func() { _ = c.ws.WriteClose(answer, "") })
 	return &CloseError{Code: int(code), Reason: reason}
 }

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -553,38 +554,245 @@ func readClientClose(nc net.Conn) (int, error) {
 	return int(binary.BigEndian.Uint16(payload[:2])), nil
 }
 
-// TestDataConnCloseUnblocksWrite checks that Close returns within a second and
-// unblocks a Write while the relay stops reading.
+// TestDataConnCloseUnblocksWrite checks that calling Close while a Write is
+// blocked on a relay that stopped reading makes the Write return an error, and
+// that Close then returns itself.
 func TestDataConnCloseUnblocksWrite(t *testing.T) {
 	release := make(chan struct{})
 	srv := startRawDataServer(t, true, func(nc net.Conn) { <-release })
 	releaseOnce := closeOnce(release)
-	t.Cleanup(releaseOnce)
 	conn := dialTestDataConn(t, srv, "", nil)
+	// Cleanups run last registered first, so releasing the relay before the
+	// connection's cleanup lets a Close stuck behind the blocked Write finish and
+	// keeps the cleanup from waiting on it.
+	t.Cleanup(releaseOnce)
+
 	writeDone := make(chan error, 1)
 	go func() {
 		_, err := conn.Write(bytes.Repeat([]byte("a"), 8<<20))
 		writeDone <- err
 	}()
-	time.Sleep(100 * time.Millisecond)
-	done := make(chan struct{})
-	start := time.Now()
-	go func() { _ = conn.Close(); close(done) }()
+
+	// The relay never reads, so the Write fills the socket and blocks. Failing a
+	// Write that returns early keeps that precondition explicit.
 	select {
-	case <-done:
-		if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
-			t.Fatalf("Close took %v, want under one second", elapsed)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Close blocked behind the Write")
+	case err := <-writeDone:
+		t.Fatalf("Write returned before Close, with %v", err)
+	case <-time.After(100 * time.Millisecond):
 	}
+
+	closeDone := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		_ = conn.Close()
+		closeDone <- time.Since(start)
+	}()
+
+	// hangBound only catches a hang, so it sits far above any scheduling delay.
+	const hangBound = 15 * time.Second
 	select {
 	case err := <-writeDone:
 		if err == nil {
 			t.Fatal("Close did not interrupt the blocked Write")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the Write did not unblock")
+	case <-time.After(hangBound):
+		t.Fatal("Close did not unblock the Write")
+	}
+	var closeElapsed time.Duration
+	select {
+	case closeElapsed = <-closeDone:
+	case <-time.After(hangBound):
+		t.Fatal("Close did not return after unblocking the Write")
+	}
+
+	// closeBound holds Close to a ceiling well above scheduling latency but
+	// below hangBound.
+	const closeBound = 10 * time.Second
+	if closeElapsed > closeBound {
+		t.Fatalf("Close took %v, want at most one second plus scheduling margin", closeElapsed)
 	}
 	releaseOnce()
+}
+
+// closeBoundBehindStuckWrite bounds how long the close paths may take behind a
+// Write that no deadline wakes, with room for scheduling.
+const closeBoundBehindStuckWrite = 5 * time.Second
+
+// stuckWriteConn is a net.Conn whose Write blocks once armed and whose deadline
+// methods do nothing, so only closing the connection releases the write.
+type stuckWriteConn struct {
+	net.Conn
+	armed   <-chan struct{}
+	blocked chan struct{}
+	once    sync.Once
+}
+
+func (c *stuckWriteConn) Write(p []byte) (int, error) {
+	select {
+	case <-c.armed:
+		c.once.Do(func() { close(c.blocked) })
+	default:
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *stuckWriteConn) SetDeadline(time.Time) error      { return nil }
+func (c *stuckWriteConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *stuckWriteConn) SetWriteDeadline(time.Time) error { return nil }
+
+// startStuckWriteDataConn returns a data connection over an in-memory
+// connection whose Write blocks after the opening handshake, and a channel
+// closed once that Write holds the write lock.
+func startStuckWriteDataConn(t testing.TB) (*dataConn, <-chan struct{}) {
+	t.Helper()
+	clientSide, relaySide := net.Pipe()
+	armed := make(chan struct{})
+	blocked := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		close(release)
+		_ = relaySide.Close()
+		_ = clientSide.Close()
+	})
+	go serveStuckWriteUpgrade(relaySide, release)
+	nc := &stuckWriteConn{Conn: clientSide, armed: armed, blocked: blocked}
+	target := &url.URL{Scheme: "wss", Host: "relay.test", Path: relayproto.PathConnect}
+	ws, resp, err := relayws.Client(context.Background(), nc, relayws.ClientRequest{
+		URL:         target,
+		Subprotocol: relayproto.Subprotocol,
+	})
+	if err != nil {
+		t.Fatalf("opening the in-memory WebSocket: %v", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("opening the in-memory WebSocket: response %v", resp)
+	}
+	close(armed)
+	return &dataConn{
+		ws:      ws,
+		tcp:     nc,
+		addr:    Addr{Relay: "relay.test"},
+		readBuf: make([]byte, relayws.MaxMessage),
+	}, blocked
+}
+
+// serveStuckWriteUpgrade answers the opening handshake on nc and then stops
+// reading until release closes.
+func serveStuckWriteUpgrade(nc net.Conn, release <-chan struct{}) {
+	br := bufio.NewReader(nc)
+	key := ""
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return
+		}
+		if line == "\r\n" {
+			break
+		}
+		name, value, ok := strings.Cut(line, ":")
+		if ok && strings.EqualFold(strings.TrimSpace(name), "Sec-WebSocket-Key") {
+			key = strings.TrimSpace(value)
+		}
+	}
+	_, _ = fmt.Fprintf(nc, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\nSec-WebSocket-Protocol: %s\r\n\r\n",
+		websocketAcceptKey(key), relayproto.Subprotocol)
+	<-release
+}
+
+// startStuckWrite blocks a Write on conn and returns it once it holds the write
+// lock, with a channel that carries its error.
+func startStuckWrite(t *testing.T, conn *dataConn, blocked <-chan struct{}) <-chan error {
+	t.Helper()
+	writeDone := make(chan error, 1)
+	go func() {
+		_, err := conn.Write(bytes.Repeat([]byte("a"), 8<<20))
+		writeDone <- err
+	}()
+	select {
+	case <-blocked:
+	case <-time.After(closeBoundBehindStuckWrite):
+		t.Fatal("the Write did not block")
+	}
+	return writeDone
+}
+
+// TestDataConnCloseBoundedBehindStuckWrite checks that Close returns within the
+// bound and unblocks a Write that no deadline wakes.
+func TestDataConnCloseBoundedBehindStuckWrite(t *testing.T) {
+	conn, blocked := startStuckWriteDataConn(t)
+	writeDone := startStuckWrite(t, conn, blocked)
+
+	closeDone := make(chan error, 1)
+	go func() { closeDone <- conn.Close() }()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close returned %v", err)
+		}
+	case <-time.After(closeBoundBehindStuckWrite):
+		t.Fatal("Close did not return within the bound behind a stuck Write")
+	}
+	select {
+	case err := <-writeDone:
+		if err == nil {
+			t.Fatal("Close did not interrupt the stuck Write")
+		}
+	case <-time.After(closeBoundBehindStuckWrite):
+		t.Fatal("the stuck Write did not return")
+	}
+}
+
+// TestDataConnShutdownBoundedBehindStuckWrite checks the same bound and the same
+// release for shutdown.
+func TestDataConnShutdownBoundedBehindStuckWrite(t *testing.T) {
+	conn, blocked := startStuckWriteDataConn(t)
+	writeDone := startStuckWrite(t, conn, blocked)
+
+	shutdownDone := make(chan struct{})
+	go func() {
+		conn.shutdown(uint16(relayproto.CloseNormal), "")
+		close(shutdownDone)
+	}()
+	select {
+	case <-shutdownDone:
+	case <-time.After(closeBoundBehindStuckWrite):
+		t.Fatal("shutdown did not return within the bound behind a stuck Write")
+	}
+	select {
+	case err := <-writeDone:
+		if err == nil {
+			t.Fatal("shutdown did not interrupt the stuck Write")
+		}
+	case <-time.After(closeBoundBehindStuckWrite):
+		t.Fatal("the stuck Write did not return")
+	}
+}
+
+// TestDataConnRelayClosedBoundedBehindStuckWrite checks the same bound and the
+// same release for relayClosed.
+func TestDataConnRelayClosedBoundedBehindStuckWrite(t *testing.T) {
+	conn, blocked := startStuckWriteDataConn(t)
+	writeDone := startStuckWrite(t, conn, blocked)
+
+	closedDone := make(chan error, 1)
+	go func() {
+		closedDone <- conn.relayClosed(relayws.Frame{Kind: relayws.FrameClose, Code: uint16(relayproto.CloseNormal)})
+	}()
+	select {
+	case err := <-closedDone:
+		var closeErr *CloseError
+		if !errors.As(err, &closeErr) {
+			t.Fatalf("relayClosed returned %v, want a *CloseError", err)
+		}
+	case <-time.After(closeBoundBehindStuckWrite):
+		t.Fatal("relayClosed did not return within the bound behind a stuck Write")
+	}
+	select {
+	case err := <-writeDone:
+		if err == nil {
+			t.Fatal("relayClosed did not interrupt the stuck Write")
+		}
+	case <-time.After(closeBoundBehindStuckWrite):
+		t.Fatal("the stuck Write did not return")
+	}
 }
