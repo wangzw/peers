@@ -14,14 +14,14 @@ import (
 )
 
 // setAdoptionSeams installs a short poll interval and the given liveness check
-// for a test, restoring both afterwards.
+// for a test, restoring the interval, the check and the poll afterwards.
 func setAdoptionSeams(t *testing.T, alive func(int) bool) {
 	t.Helper()
-	oldPoll, oldAlive := adoptionPollInterval, adoptionAlive
+	oldPoll, oldAlive, oldRead := adoptionPollInterval, adoptionAlive, adoptionPoll
 	adoptionPollInterval = 5 * time.Millisecond
 	adoptionAlive = alive
 	t.Cleanup(func() {
-		adoptionPollInterval, adoptionAlive = oldPoll, oldAlive
+		adoptionPollInterval, adoptionAlive, adoptionPoll = oldPoll, oldAlive, oldRead
 	})
 }
 
@@ -281,13 +281,23 @@ func TestWaitAdoptedUsersErrorAtBound(t *testing.T) {
 	dir := t.TempDir()
 	statusPath := filepath.Join(dir, "relay-status.json")
 	writeAdoptionStatus(t, statusPath, 100, relayusers.Digest([]byte("other")))
-	go func() {
-		time.Sleep(60 * time.Millisecond)
-		_ = writeStatusFile(statusPath, Status{
-			PID: 100, Level: "user", UsersDigest: relayusers.Digest([]byte("other")),
-			UsersError: "/p/users.yaml: line 2: bad",
-		})
-	}()
+	// Land the later record between the first poll and the read at the bound. A
+	// writer goroutine racing the bound can lose that race under load, when the
+	// bound fires before the write.
+	polls := 0
+	read := adoptionPoll
+	adoptionPoll = func(req AdoptionRequest) (AdoptionResult, string, bool, error) {
+		polls++
+		if polls == 2 {
+			if err := writeStatusFile(statusPath, Status{
+				PID: 100, Level: "user", UsersDigest: relayusers.Digest([]byte("other")),
+				UsersError: "/p/users.yaml: line 2: bad",
+			}); err != nil {
+				t.Fatalf("write the later record: %v", err)
+			}
+		}
+		return read(req)
+	}
 	_, err := WaitAdopted(context.Background(), AdoptionRequest{
 		StatusFile: statusPath,
 		Digest:     relayusers.Digest([]byte("never adopted")),

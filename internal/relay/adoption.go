@@ -15,11 +15,13 @@ import (
 // that it adopted a users and keys file.
 const AdoptionBound = 10 * time.Second
 
-// adoptionPollInterval and adoptionAlive are seams tests replace to drive the
-// poll cadence and the liveness check; production code never replaces them.
+// adoptionPollInterval, adoptionAlive and adoptionPoll are seams tests replace
+// to drive the poll cadence, the liveness check and the reads; production code
+// never replaces them.
 var (
 	adoptionPollInterval = 100 * time.Millisecond
 	adoptionAlive        = procsig.Alive
+	adoptionPoll         = pollAdoption
 )
 
 // Adoption is what WaitAdopted learned about a users and keys file.
@@ -155,10 +157,10 @@ func WaitAdopted(ctx context.Context, req AdoptionRequest) (AdoptionResult, erro
 	}
 }
 
-// adoptionPoll reads the status record and the users file once. It reports the
+// pollAdoption reads the status record and the users file once. It reports the
 // record's users_error and whether a record was read, so a later record without
 // users_error clears an earlier one.
-func adoptionPoll(req AdoptionRequest) (AdoptionResult, string, bool, error) {
+func pollAdoption(req AdoptionRequest) (AdoptionResult, string, bool, error) {
 	st, err := ReadStatus(req.StatusFile)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
