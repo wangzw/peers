@@ -37,7 +37,19 @@ else
   status=1
 fi
 
-if ! bash "$root/scripts/render-diagrams.sh"; then
+# The browser's socket needs 45 bytes below TMPDIR; scripts/render-tmpdir
+# prints a short system directory when the 103-byte limit leaves no room, and
+# PUPPETEER_TMP_DIR keeps the browser profile in this gate's TMPDIR.
+render_root=""
+if ! render_root="$(go -C "$root" run ./scripts/render-tmpdir)"; then
+  status=1
+elif [ -n "$render_root" ]; then
+  if ! PUPPETEER_TMP_DIR="${TMPDIR:-/tmp}" \
+    go -C "$root" run ./scripts/tempdir-run -root "$render_root" -env TMPDIR -- \
+    bash "$root/scripts/render-diagrams.sh"; then
+    status=1
+  fi
+elif ! bash "$root/scripts/render-diagrams.sh"; then
   status=1
 fi
 
