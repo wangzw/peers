@@ -67,7 +67,7 @@ The rules are enforced by checks in `make lint`, in which a call of a sudo-famil
 
 ## Consequences
 
-An end-to-end scenario that needs a fault, recorded bytes or a given address view takes it from a test tool, a product injection point or a mock. Whoever starts a run decides its privilege: a run by an ordinary account skips the root suites and says how to start them, and a run started as root executes them. A systemd image that a test boots masks the units that write kernel-wide or host state, and `TestSystemdImageHostStateUnitsMasked` and `TestSystemdImageHostStateUnitsInactive` in `test/e2e/system` check the image and its boot.
+An end-to-end scenario that needs a fault, recorded bytes or a given address view takes it from a test tool, a product injection point or a mock. Whoever starts a run decides its privilege: a run by an ordinary account skips the root suites and says how to start them, and a run started as root executes them. A systemd image that a test boots masks the units that write kernel-wide or host state on the host's kernel, and a boot keeps them masked and inactive.
 
 **Costs accepted:**
 

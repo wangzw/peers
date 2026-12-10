@@ -50,17 +50,11 @@ The tests under `test/realagent/`, which run real agent programs against a stub 
 
 ## Merge Train
 
-The merge train runs its checks on the host that runs the train, not in CI: CI's runners cannot carry a run for every segment. Train branches stay local and are not pushed.
+The merge train runs each segment's gate as CI on a pull request. A segment is a train branch stacked on the previous segment's tip and pushed to origin with a draft pull request to main; the CI run of that pull request on the segment's tip, every job of the CI workflow included, the macOS jobs among them, is the segment's gate. The segment lands by fast-forwarding main to that tip once its run has passed, and its train branch is deleted. Train branches carry no commit of their own beyond the units they stack.
 
-A train run is `make check`. The train raises the job counts on its own command line to what the host fits (`JOBS`, `TEST_JOBS`, `E2E_JOBS`, `E2E_SHARD_JOBS`); their defaults stay at what CI's runners hold.
+An urgent change, such as the fix of a broken main, goes through a pull request as well: it boards at the front of the train and lands once its pull request's CI run has passed on its tip.
 
-A segment whose work branches change only files under `docs/`, the website included, and no code, test, script, `Makefile`, workflow or configuration, runs instead, in this order:
-
-1. `make docs-check`
-2. `make site-check`, when the segment changes a file under `docs/site/`
-3. the checks that read the changed files: for a page under `docs/site/content/{en,zh}/docs/reference/`, the reference-page tests of the package that compares it (`## Checks` names them); for a file under `docs/prd/features/`, `go run ./scripts/check-requirement-tests`, `go run ./scripts/check-test-privilege` and the end-to-end tests that read that requirement; for `docs/design/architecture.md`, `go run ./scripts/check-deps`
-
-CI's macOS jobs are a check the train cannot run. A unit that changes code built for macOS starts them on its draft pull request when it is sent for review; an approved unit boards while they run, and its segment lands only after they pass on the tree that boarded.
+Locally, a unit runs the gates that cover what it changes before it is sent for review, as `## Checks` says; `make check` stays the full local gate.
 
 ## Releases
 

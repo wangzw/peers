@@ -146,6 +146,7 @@ This directory records the architecture decisions in force in peers whose reason
 | Decision |
 |---|
 | [A recursive deletion names only fixed literal absolute paths](adr-recursive-deletion-names-fixed-paths.md) |
+| [Run the merge train's gate as CI on a pull request per segment](adr-merge-train-gate-on-pull-request-ci.md) |
 
 ## Superseded
 
