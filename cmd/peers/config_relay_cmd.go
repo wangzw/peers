@@ -59,7 +59,7 @@ func (a *app) newConfigRelayAddCommand() *cobra.Command {
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if !cmd.Flags().Changed("address") || !cmd.Flags().Changed("key-file") {
-				return usageErrorf("peers config relay add needs --address and --key-file")
+				return usageErrorf("peers relay add needs --address and --key-file")
 			}
 			address, _ := cmd.Flags().GetString("address")
 			keyFile, _ := cmd.Flags().GetString("key-file")
@@ -213,7 +213,7 @@ func (a *app) runConfigRelayChange(ctx context.Context, name, address string, ad
 			return err
 		}
 		if len(entries.ObsoleteFields(name)) == 0 {
-			return usageErrorf("peers config relay change needs at least one of --address, --key-file, --register and --trust-self-signed")
+			return usageErrorf("peers relay change needs at least one of --address, --key-file, --register and --trust-self-signed")
 		}
 	}
 	var key string
@@ -283,10 +283,10 @@ func (a *app) runConfigRelayRemove(ctx context.Context, name string) error {
 }
 
 // relayListFormatVersion is the value of the format member of the document
-// `peers config relay list --json` writes.
+// `peers relay list --json` writes.
 const relayListFormatVersion = 1
 
-// relayListDocument is the document `peers config relay list --json` writes.
+// relayListDocument is the document `peers relay list --json` writes.
 type relayListDocument struct {
 	Format  int                  `json:"format"`
 	Level   string               `json:"level"`
@@ -414,7 +414,7 @@ func (a *app) runConfigRelayList(ctx context.Context, asJSON bool) error {
 		}
 		for _, entry := range list {
 			for _, key := range entries.ObsoleteFields(entry.Name) {
-				if _, err := fmt.Fprintf(a.stdout, "ignored: %s is no longer used; remove it with peers config relay change %s\n", key, entry.Name); err != nil {
+				if _, err := fmt.Fprintf(a.stdout, "ignored: %s is no longer used; remove it with peers relay change %s\n", key, entry.Name); err != nil {
 					return err
 				}
 			}
@@ -464,7 +464,7 @@ func (a *app) editRelay(files config.RelayFiles, verb string, edit func(*config.
 	}
 	var keep *config.KeepOwnerError
 	if errors.As(err, &keep) {
-		return "", fmt.Errorf("%s is owned by %s:%s with mode %04o, which peers config relay %s cannot keep when it replaces the file; run the command as %s or as root",
+		return "", fmt.Errorf("%s is owned by %s:%s with mode %04o, which peers relay %s cannot keep when it replaces the file; run the command as %s or as root",
 			keep.Path, keep.Owner, keep.Group, keep.Mode.Perm(), verb, keep.Owner)
 	}
 	return digest, err
@@ -508,7 +508,7 @@ func (a *app) finishRelayChange(ctx context.Context, target relayTarget, digest,
 
 // errRelayWaitInterrupted is the interruption error; the command path app.run
 // prefixes names the command and the change stays in the file.
-var errRelayWaitInterrupted = errors.New("interrupted while waiting for the Broker; the change stays in the file, and peers service status shows the outcome")
+var errRelayWaitInterrupted = errors.New("interrupted while waiting for the Broker; the change stays in the file, and peers-broker status shows the outcome")
 
 func (a *app) waitRelayAdoption(ctx context.Context, digest string) error {
 	now, sleep := a.relayClock()
@@ -584,9 +584,9 @@ func (a *app) waitRelayOutcome(ctx context.Context, name, address string) error 
 func (a *app) printRelayOutcomeTimeout(name, detail string) error {
 	var line string
 	if detail != "" {
-		line = fmt.Sprintf("The Broker adopted it; relay %s is registering: %s; the Broker keeps trying, and peers service status shows the outcome.\n", name, detail)
+		line = fmt.Sprintf("The Broker adopted it; relay %s is registering: %s; the Broker keeps trying, and peers-broker status shows the outcome.\n", name, detail)
 	} else {
-		line = fmt.Sprintf("relay %s is still registering; the Broker keeps trying, and peers service status shows the outcome\n", name)
+		line = fmt.Sprintf("relay %s is still registering; the Broker keeps trying, and peers-broker status shows the outcome\n", name)
 	}
 	if _, err := fmt.Fprint(a.stdout, line); err != nil {
 		return err
@@ -654,7 +654,7 @@ func (a *app) waitRelayRegistrationOff(ctx context.Context, name, address string
 // printRelayRegistrationOffTimeout prints the pending line of an entry with
 // registration off and returns the failure.
 func (a *app) printRelayRegistrationOffTimeout(name string) error {
-	if _, err := fmt.Fprintf(a.stdout, "relay %s has not yet confirmed its key; the Broker keeps trying, and peers service status shows the outcome\n", name); err != nil {
+	if _, err := fmt.Fprintf(a.stdout, "relay %s has not yet confirmed its key; the Broker keeps trying, and peers-broker status shows the outcome\n", name); err != nil {
 		return err
 	}
 	return &exitError{code: exitFailure}
