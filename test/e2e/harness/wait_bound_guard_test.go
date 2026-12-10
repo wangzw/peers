@@ -593,6 +593,13 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendFaults", "srWaitConnected", 6, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendInboundQuota", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("send_remote_test.go", "TestRemoteSendInboundQuota", "srWaitConnected", 2, "the callback polls no statically resolvable tool"),
+	// The SDK probe's waits read the probe's output lines rather than polling a
+	// tool, so the walk resolves no tool for them.
+	boundGuardSkipAt("sdk_test.go", "sdkOp", "sdkAwait", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("sdk_test.go", "sdkWaitPhase", "sdkAwait", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("sdk_test.go", "sdkWaitMessage", "sdkAwait", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("sdk_test.go", "TestSDKSameHost", "sdkAwait", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("sdk_test.go", "TestSDKSameHost", "sdkAwaitFrom", 1, "the callback polls no statically resolvable tool"),
 	// The status division test's waits poll list_brokers through discList,
 	// which the walk cannot resolve. sdWaitPeer's callers pass
 	// harness.EventTimeout (30s) and discWaitBroker's caller passes

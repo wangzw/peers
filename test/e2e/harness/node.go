@@ -192,6 +192,18 @@ type ExecResult struct {
 	Stdout, Stderr string
 }
 
+// ProgramSpec describes one long-lived program started by Node.StartProgram.
+type ProgramSpec struct {
+	// Path is the program to run.
+	Path string
+	// Args are its arguments.
+	Args []string
+	// Env adds to or overrides the node's base environment.
+	Env map[string]string
+	// Workdir is the working directory; empty uses the node account's home.
+	Workdir string
+}
+
 // OracleClient reads Broker state over the local socket, without an Agent
 // identity. Product errors (a gRPC status carrying an ErrorDetail) are
 // returned in the second value; infrastructure errors fail the test.
@@ -384,6 +396,7 @@ type backend interface {
 	startSession(t testing.TB, spec SessionSpec) *Session
 	tryStartSession(spec SessionSpec) (*Session, error)
 	startChat(t testing.TB, spec ChatSpec) *Chat
+	startProgram(t testing.TB, spec ProgramSpec) *Chat
 	startTestAdapter(t testing.TB) *TestAdapter
 	exec(t testing.TB, argv []string, env map[string]string) ExecResult
 	execProgram(t testing.TB, argv []string, program string, env map[string]string) ExecResult
@@ -448,6 +461,16 @@ func (n *Node) BrokerLog(t testing.TB) []byte {
 func (n *Node) StartSession(t testing.TB, spec SessionSpec) *Session {
 	t.Helper()
 	return n.impl.startSession(t, spec)
+}
+
+// StartProgram starts a long-lived program on a host-local node and returns the
+// line-driven handle StartChat provides. A container node does not support it.
+// The process is ended at test cleanup when the test does not wait for it.
+func (n *Node) StartProgram(t testing.TB, spec ProgramSpec) *Chat {
+	t.Helper()
+	c := n.impl.startProgram(t, spec)
+	t.Cleanup(c.cleanup)
+	return c
 }
 
 // TryStartSession starts one simulated Claude Code session and returns the

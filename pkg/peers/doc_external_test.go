@@ -17,7 +17,8 @@ import (
 // exampleBroker starts the fake Broker an example runs against and returns it
 // with a function that stops it and removes its socket directory.
 func exampleBroker(h peerstest.Handlers) (*peerstest.Server, func(), error) {
-	for _, base := range []string{"", "/tmp"} { //tmp:allow the short fallback when TMPDIR's socket path is too long
+	for _, base := range []string{"", "/tmp"} {
+		//tmp:allow the short fallback when TMPDIR's socket path is too long
 		dir, err := os.MkdirTemp(base, "peers-example-")
 		if err != nil {
 			continue

@@ -709,6 +709,7 @@ func TestExportedTypeShapes(t *testing.T) {
 
 	var _ = BrokerSpec{Args: nil, ConfigYAML: "", Env: nil, Bound: 0}
 	var _ = ExecResult{ExitCode: 0, Stdout: "", Stderr: ""}
+	var _ = ProgramSpec{Path: "", Args: nil, Env: nil, Workdir: ""}
 	var _ = BrokerStart{Running: false, PID: 0, ExitCode: 0, StderrLast: "", Addrs: nil}
 	var _ = (func(string) string)(BrokerStart{}.Address)
 
@@ -720,6 +721,7 @@ func TestExportedTypeShapes(t *testing.T) {
 
 	var _ = (func(testing.TB, BrokerSpec) BrokerStart)((*Node)(nil).StartBroker)
 	var _ = (func(testing.TB, SessionSpec) *Session)((*Node)(nil).StartSession)
+	var _ = (func(testing.TB, ProgramSpec) *Chat)((*Node)(nil).StartProgram)
 	var _ = (func(testing.TB, []string, map[string]string) ExecResult)((*Node)(nil).Exec)
 	var _ = (func() *OracleClient)((*Node)(nil).Oracle)
 	var _ = (func(testing.TB) string)((*Node)(nil).FreeAddr)
