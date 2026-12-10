@@ -68,12 +68,13 @@ jobs:
                 ;;
             esac
           done
-          # The default macos-latest label is GitHub-hosted: test (macOS) took
-          # 345 s and service end-to-end 148 s there, and the limits stay at 15
-          # and 40 minutes as sized from those measurements. Every other label
-          # is the self-hosted VM, where test (macOS) took 22 min and service
-          # end-to-end 15 to 26 min (runs 48478873337 and 48482744116), so the
-          # limits are 40 and 70 minutes.
+          # The default macos-latest label is GitHub-hosted: the unsplit
+          # test (macOS) job took 345 s and service end-to-end 148 s there, and
+          # the limits stay at 15 and 40 minutes as sized from those
+          # measurements, so each of the two test parts is bounded by the same
+          # limit. Every other label is the self-hosted VM, where test (macOS)
+          # took 22 min and service end-to-end 15 to 26 min (runs 48478873337
+          # and 48482744116), so the limits are 40 and 70 minutes.
           if [ "$macos_runner" = macos-latest ]; then
             macos_test_timeout=15
             macos_service_timeout=40
@@ -315,13 +316,21 @@ jobs:
           DOCS_CHECK_PUPPETEER_CONFIG: ${{ runner.temp }}/puppeteer.json
         run: make docs-check
 
-  macos:
-    name: test (macOS)
+  # The unit tests run as two jobs, one per part of
+  # scripts/macos-test-split/macos-test-split.txt, so the serial
+  # scripts/installscript package no longer sets the job's length. Both jobs
+  # run the same make test target; the part selects the unit round's packages
+  # and, through the peers_testenv round's discovery, the hook packages the
+  # job runs. The darwin kqueue round runs in part 2 only, which leaves the
+  # two parts about the same length.
+  macos-test-part-1:
+    name: test (macOS, part 1)
     runs-on: ${{ needs.runners.outputs.macos }}
     needs: runners
     if: needs.runners.outputs.docs_only != 'true'
-    # The slowest of the last 30 main runs took 345 s. Empty module and build
-    # caches add about 155 s; 1.5 times the total stays within 15 minutes.
+    # The limits stay sized from the unsplit job (345 s on the last 30 main
+    # runs; empty module and build caches add about 155 s), so each part is
+    # bounded by the same 15 or 40 minutes.
     timeout-minutes: ${{ fromJSON(needs.runners.outputs.macos_test_timeout) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -330,9 +339,62 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.27"
-          cache: true
+          cache: false
+      # actions/setup-go's one key was shared with service end-to-end, and one
+      # of the two jobs then failed to save it ("Unable to reserve cache").
+      # Each macOS job restores and saves a key of its own instead. The macOS
+      # Go cache workflow saves the same two test keys from main, so pull
+      # request runs restore them, and the restore key is a prefix of the key,
+      # so a change to go.sum still restores the previous cache.
+      - name: Locate the Go caches
+        run: |
+          echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          echo "GOCACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-macos-test-part-1-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+          restore-keys: |
+            go-macos-test-part-1-
       - name: Run the tests
-        run: make test JOBS=4
+        # Part 2 runs the darwin kqueue round; it is not a package of this
+        # module, so the part table cannot select it.
+        run: make test JOBS=4 TEST_KQUEUE=0 TEST_PKGS="$(go run ./scripts/macos-test-split -part 1)"
+
+  macos-test-part-2:
+    name: test (macOS, part 2)
+    runs-on: ${{ needs.runners.outputs.macos }}
+    needs: runners
+    if: needs.runners.outputs.docs_only != 'true'
+    # Sized like part 1: the limits come from the unsplit job, which bounded
+    # every package this part runs.
+    timeout-minutes: ${{ fromJSON(needs.runners.outputs.macos_test_timeout) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.27"
+          cache: false
+      - name: Locate the Go caches
+        run: |
+          echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          echo "GOCACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-macos-test-part-2-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+          restore-keys: |
+            go-macos-test-part-2-
+      - name: Run the tests
+        # TEST_KQUEUE defaults to 1, so this part also runs the darwin kqueue
+        # round.
+        run: make test JOBS=4 TEST_PKGS="$(go run ./scripts/macos-test-split -part 2)"
 
   macos-service:
     name: service end-to-end
@@ -352,7 +414,22 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.27"
-          cache: true
+          cache: false
+      # This job keeps its own Go cache key, like the two test parts: a single
+      # setup-go key let the jobs race to save it and fail with "Unable to
+      # reserve cache".
+      - name: Locate the Go caches
+        run: |
+          echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          echo "GOCACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-macos-service-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+          restore-keys: |
+            go-macos-service-
       - name: Run the user-level macOS service tests without sudo
         run: |
           bin="$RUNNER_TEMP/e2e-nosudo-bin"
