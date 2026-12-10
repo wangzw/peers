@@ -292,8 +292,8 @@ An update through `peers update` MUST NOT change Codex CLI's MCP server registra
 An update through `peers update` MUST NOT change opencode's MCP server registration of peers for any account.
 
 - **Acceptance**: An account's global opencode configuration holds the `peer` server, the file is saved, and `peers update` runs on a user and a system installation: afterward the file is byte for byte the same.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `TestREQUpdate046_OpencodeRegistrationUnchanged`
 
 ## Assumptions and Dependencies
 

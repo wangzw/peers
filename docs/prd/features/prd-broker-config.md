@@ -1304,16 +1304,16 @@ When the `codex` command is found for the account the install script registers t
 When the `opencode` command is found for the account the install script registers the MCP server for, the install script MUST read that account's global opencode configuration file and, when the file holds no MCP server named `peer`, register the MCP server in it with `opencode mcp add --global` under the name `peer` with `--agent-type opencode` (`REQ-agent-messaging-139`); it MUST leave an existing `peer` entry unchanged, noting when its command differs from the one it would register, and MUST run nothing and print that command when the file has comments, cannot be read or is not valid JSON. The install script's output MUST state that new opencode sessions get peers without restarting the background service.
 
 - **Acceptance**: With an `opencode` command on the account's `PATH` and no global opencode configuration, complete a user installation and a system installation with the install script: in each case the global opencode configuration of the account that ran the installation (for a system installation, the account that ran sudo) holds `mcp.servers.peer` of type `local` whose command is the installed binary's path followed by `mcp`, `--agent-type` and `opencode`, and the install output states that new opencode sessions get peers without restarting the background service. Run the script again with the entry in place: the file is unchanged. Change the entry's command and run the script again: the entry is left unchanged and the output notes the difference. Add a comment to the file and run the script again: nothing is run and the output prints the `opencode mcp add --global` command. Without an `opencode` command, the install script completes and prints that opencode was not found. With `--no-mcp`, no agent program's registration is made.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/install_script_test.go` `TestREQBrokerConfig162_UserInstallRegistersOpencode`, `TestREQBrokerConfig162_SystemInstallRegistersOpencode`, `TestREQBrokerConfig162_NoMCPMakesNoRegistration`, `TestREQBrokerConfig162_WithoutOpencode`
 
 ### REQ-broker-config-163
 
 `peers uninstall` MUST remove the MCP server named `peer` from the uninstalling account's global opencode configuration when that server runs the binary being removed with `mcp --agent-type opencode`, keeping the other members, their order and the file's mode, and MUST print manual steps instead when the file has comments.
 
 - **Acceptance**: After an installation that registered peers in opencode, `peers uninstall`: the global opencode configuration holds no MCP server named `peer`, every other member is present in its original order, and the file has its previous mode. A `peer` server in that configuration that runs another program is left unchanged. After an installation into a configuration with comments that holds the `peer` entry, `peers uninstall`: the file is unchanged and the command prints manual steps to remove the `peer` entry.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/uninstall_test.go` `TestUninstallREQBrokerConfig163Opencode`
 
 ## Data Requirements
 

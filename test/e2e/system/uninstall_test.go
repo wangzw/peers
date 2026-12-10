@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -261,6 +262,213 @@ func uninstallGroupExists(t *testing.T) bool {
 	t.Helper()
 	res := runWithEnv(t, "root", nil, "getent", "group", systemAdminGroup)
 	return res.ExitCode == 0
+}
+
+// TestUninstallREQBrokerConfig163Opencode checks that peers uninstall removes
+// the account's own peer server from the global opencode configuration, keeps
+// the other members, their order and the mode, leaves another program's server
+// and a file with comments unchanged, and removes the server of SUDO_USER at
+// the system level.
+func TestUninstallREQBrokerConfig163Opencode(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
+		return
+	}
+
+	t.Run("REQ-broker-config-163: a user uninstall removes the account's peer server", func(t *testing.T) {
+		peerUID := syscontainer.AccountUID(t, "peer")
+		_, peerGID := uninstallAccountIDs(t, "peer")
+		env := uninstallUserEnv(peerUID)
+		startUninstallUserManager(t, peerUID)
+		installUninstallFakeClaude(t, uninstallPeerBinary)
+		installUninstallBinary(t, releaseBinary, uninstallPeerBinary, peerUID, peerGID)
+		installUninstallUserService(t, env, uninstallPeerBinary)
+
+		resetOpencodeUninstallConfig(t)
+		content := `{
+  "theme": "dark",
+  "mcp": {
+    "servers": {
+      "alpha": {"type": "local", "command": ["/usr/bin/alpha"]},
+      "peer": {"type": "local", "command": ["` + uninstallPeerBinary + `", "mcp", "--agent-type", "opencode"]},
+      "zeta": {"type": "local", "command": ["/usr/bin/zeta"]}
+    }
+  },
+  "autoupdate": false
+}
+`
+		writeOpencodeUninstallConfig(t, uninstallOpencodeConfig, content, 0o640, peerUID, peerGID)
+
+		res := runWithAnswer(t, "peer", env, "\n", uninstallPeerBinary, "uninstall")
+		if res.ExitCode != 0 {
+			t.Fatalf("uninstall as peer: exit %d\n%s", res.ExitCode, res.Stdout)
+		}
+		out := readOpencodeUninstallConfig(t, uninstallOpencodeConfig)
+		if strings.Contains(out, `"peer"`) {
+			t.Errorf("the peer server remains:\n%s", out)
+		}
+		alpha, zeta := strings.Index(out, `"alpha"`), strings.Index(out, `"zeta"`)
+		if alpha < 0 || zeta < 0 || alpha > zeta {
+			t.Errorf("another server is missing or reordered:\n%s", out)
+		}
+		for _, want := range []string{`"theme": "dark"`, `"/usr/bin/alpha"`, `"/usr/bin/zeta"`, `"autoupdate": false`} {
+			if !strings.Contains(out, want) {
+				t.Errorf("configuration lost %s:\n%s", want, out)
+			}
+		}
+		info, err := os.Stat(uninstallOpencodeConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o640 {
+			t.Errorf("mode = %#o, want 0640", info.Mode().Perm())
+		}
+		if !strings.Contains(res.Stdout, "removed the peer MCP registration from opencode") {
+			t.Errorf("output does not report the removal:\n%s", res.Stdout)
+		}
+	})
+
+	t.Run("REQ-broker-config-163: another program's peer server is left unchanged", func(t *testing.T) {
+		peerUID := syscontainer.AccountUID(t, "peer")
+		_, peerGID := uninstallAccountIDs(t, "peer")
+		env := uninstallUserEnv(peerUID)
+		startUninstallUserManager(t, peerUID)
+		installUninstallFakeClaude(t, uninstallPeerBinary)
+		installUninstallBinary(t, releaseBinary, uninstallPeerBinary, peerUID, peerGID)
+		installUninstallUserService(t, env, uninstallPeerBinary)
+
+		resetOpencodeUninstallConfig(t)
+		content := `{"mcp": {"servers": {"peer": {"type": "local", "command": ["/opt/other/peers", "mcp", "--agent-type", "opencode"]}}}}`
+		writeOpencodeUninstallConfig(t, uninstallOpencodeConfig, content, 0o644, peerUID, peerGID)
+
+		res := runWithAnswer(t, "peer", env, "\n", uninstallPeerBinary, "uninstall")
+		if res.ExitCode != 0 {
+			t.Fatalf("uninstall as peer: exit %d\n%s", res.ExitCode, res.Stdout)
+		}
+		if out := readOpencodeUninstallConfig(t, uninstallOpencodeConfig); out != content {
+			t.Errorf("the configuration changed:\n%s", out)
+		}
+		for _, want := range []string{"/opt/other/peers", "left unchanged"} {
+			if !strings.Contains(res.Stdout, want) {
+				t.Errorf("output does not contain %q:\n%s", want, res.Stdout)
+			}
+		}
+	})
+
+	t.Run("REQ-broker-config-163: a configuration with comments prints manual steps", func(t *testing.T) {
+		peerUID := syscontainer.AccountUID(t, "peer")
+		_, peerGID := uninstallAccountIDs(t, "peer")
+		env := uninstallUserEnv(peerUID)
+		startUninstallUserManager(t, peerUID)
+		installUninstallFakeClaude(t, uninstallPeerBinary)
+		installUninstallBinary(t, releaseBinary, uninstallPeerBinary, peerUID, peerGID)
+		installUninstallUserService(t, env, uninstallPeerBinary)
+
+		resetOpencodeUninstallConfig(t)
+		content := `{
+  // a comment opencode accepts
+  "mcp": {"servers": {"peer": {"type": "local", "command": ["` + uninstallPeerBinary + `", "mcp", "--agent-type", "opencode"]}}}
+}
+`
+		writeOpencodeUninstallConfig(t, uninstallOpencodeConfigc, content, 0o644, peerUID, peerGID)
+
+		res := runWithAnswer(t, "peer", env, "\n", uninstallPeerBinary, "uninstall")
+		if res.ExitCode != 0 {
+			t.Fatalf("uninstall as peer: exit %d\n%s", res.ExitCode, res.Stdout)
+		}
+		if out := readOpencodeUninstallConfig(t, uninstallOpencodeConfigc); out != content {
+			t.Errorf("the configuration changed:\n%s", out)
+		}
+		for _, want := range []string{"comments", "manually"} {
+			if !strings.Contains(res.Stdout, want) {
+				t.Errorf("output does not contain %q:\n%s", want, res.Stdout)
+			}
+		}
+	})
+
+	t.Run("REQ-broker-config-163: a system uninstall removes SUDO_USER's peer server", func(t *testing.T) {
+		peerUID := syscontainer.AccountUID(t, "peer")
+		_, peerGID := uninstallAccountIDs(t, "peer")
+		installUninstallFakeClaude(t, "")
+		installUninstallBinary(t, releaseBinary, uninstallSystemCopy, 0, 0)
+		installUninstallSystemService(t, uninstallSystemCopy)
+
+		resetOpencodeUninstallConfig(t)
+		content := `{"theme": "dark", "mcp": {"servers": {"peer": {"type": "local", "command": ["` + uninstallSystemCopy + `", "mcp", "--agent-type", "opencode"]}}}}`
+		writeOpencodeUninstallConfig(t, uninstallOpencodeConfig, content, 0o640, peerUID, peerGID)
+
+		res := runInstallScriptAs(t, "root", syscontainer.SudoEnv(t, "peer"), "/", uninstallSystemCopy, "uninstall", "--purge", "--yes")
+		if res.ExitCode != 0 {
+			t.Fatalf("uninstall as root for peer: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+		}
+		out := readOpencodeUninstallConfig(t, uninstallOpencodeConfig)
+		if strings.Contains(out, `"peer"`) {
+			t.Errorf("the peer server remains:\n%s", out)
+		}
+		for _, want := range []string{`"theme": "dark"`, "removed the peer MCP registration from opencode for peer"} {
+			if !strings.Contains(out+res.Stdout, want) {
+				t.Errorf("result does not contain %q:\n%s", want, out+res.Stdout)
+			}
+		}
+		info, err := os.Stat(uninstallOpencodeConfig)
+		if err != nil {
+			t.Fatalf("stat %s: %v", uninstallOpencodeConfig, err)
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok {
+			t.Fatalf("%s has no syscall stat", uninstallOpencodeConfig)
+		}
+		if st.Uid != peerUID || st.Gid != peerGID {
+			t.Errorf("owner = %d:%d, want %d:%d", st.Uid, st.Gid, peerUID, peerGID)
+		}
+	})
+}
+
+const (
+	uninstallOpencodeConfigDir = uninstallPeerHome + "/.config/opencode"
+	uninstallOpencodeConfig    = uninstallOpencodeConfigDir + "/opencode.json"
+	uninstallOpencodeConfigc   = uninstallOpencodeConfigDir + "/opencode.jsonc"
+)
+
+// resetOpencodeUninstallConfig removes peer's opencode configuration, so a
+// subtest starts without one.
+func resetOpencodeUninstallConfig(t *testing.T) {
+	t.Helper()
+	for _, path := range []string{uninstallOpencodeConfig, uninstallOpencodeConfigc} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("removing %s: %v", path, err)
+		}
+	}
+}
+
+// writeOpencodeUninstallConfig writes peer's opencode configuration with the
+// given mode and owner, so the uninstall reads and rewrites it as peer.
+func writeOpencodeUninstallConfig(t *testing.T, path, content string, mode os.FileMode, uid, gid uint32) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("creating %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatalf("chmod %s: %v", path, err)
+	}
+	if err := os.Chown(filepath.Dir(path), int(uid), int(gid)); err != nil {
+		t.Fatalf("chown %s: %v", filepath.Dir(path), err)
+	}
+	if err := os.Chown(path, int(uid), int(gid)); err != nil {
+		t.Fatalf("chown %s: %v", path, err)
+	}
+}
+
+func readOpencodeUninstallConfig(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading %s: %v", path, err)
+	}
+	return string(data)
 }
 
 // TestUninstallREQBrokerConfig051UserLevel checks that a user uninstall keeps the

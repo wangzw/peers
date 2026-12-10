@@ -521,3 +521,45 @@ func TestREQUpdate006_UpdateRequiresWritePermission(t *testing.T) {
 		t.Fatalf("the binary reports %q after the refused update, want %q", got, beforeVersion)
 	}
 }
+
+// TestREQUpdate046_OpencodeRegistrationUnchanged checks that an update leaves
+// the account's opencode registration byte for byte unchanged at the user and
+// the system level.
+func TestREQUpdate046_OpencodeRegistrationUnchanged(t *testing.T) {
+	if !syscontainer.InContainer() {
+		postUpdateStageHostAssets(t)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-update-038"))
+		return
+	}
+	updateRequireFeature(t)
+	fake := updateTerminalNextRelease(t)
+	peerUID := syscontainer.AccountUID(t, "peer")
+	_, peerGID := uninstallAccountIDs(t, "peer")
+
+	target, userEnv := selfUpdateSetupUserServiceFrom(t, "peer", postUpdateOldArtifact)
+	resetOpencodeUninstallConfig(t)
+	content := `{"theme": "dark", "mcp": {"servers": {"peer": {"type": "local", "command": ["` + target + `", "mcp", "--agent-type", "opencode"]}}}}`
+	writeOpencodeUninstallConfig(t, uninstallOpencodeConfig, content, 0o640, peerUID, peerGID)
+
+	env := append(append([]string(nil), userEnv...), "PEERS_TEST_UPDATE_API="+fake.URL())
+	res := runWithEnv(t, "peer", env, target, "update", "--yes")
+	if res.ExitCode != 0 {
+		t.Fatalf("peers update --yes as peer: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if out := readOpencodeUninstallConfig(t, uninstallOpencodeConfig); out != content {
+		t.Errorf("the user update changed the opencode registration:\nbefore:\n%s\nafter:\n%s", content, out)
+	}
+
+	selfUpdateInstallSystemServiceFrom(t, fake, postUpdateOldArtifact, postUpdateOldVersion)
+	resetOpencodeUninstallConfig(t)
+	content = `{"theme": "dark", "mcp": {"servers": {"peer": {"type": "local", "command": ["` + selfUpdateBinary + `", "mcp", "--agent-type", "opencode"]}}}}`
+	writeOpencodeUninstallConfig(t, uninstallOpencodeConfig, content, 0o640, peerUID, peerGID)
+
+	res = syscontainer.RunAs(t, "root", selfUpdateAPIEnv(fake), "update", "--yes")
+	if res.ExitCode != 0 {
+		t.Fatalf("peers update --yes as root: exit %d\nstdout:\n%s\nstderr:\n%s", res.ExitCode, res.Stdout, res.Stderr)
+	}
+	if out := readOpencodeUninstallConfig(t, uninstallOpencodeConfig); out != content {
+		t.Errorf("the system update changed the opencode registration:\nbefore:\n%s\nafter:\n%s", content, out)
+	}
+}
