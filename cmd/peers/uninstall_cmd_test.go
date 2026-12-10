@@ -25,6 +25,7 @@ type uninstallSeams struct {
 	otherAccounts   func(service.Options) ([]string, error)
 	removeMCP       func(string, []string) (string, error)
 	mcpLookup       func(string) mcpRegistration
+	removeCodex     func(string, []string) (string, error)
 	executable      func() (string, error)
 	evalSymlinks    func(string) (string, error)
 	getenv          func(string) string
@@ -54,6 +55,7 @@ func withUninstallSeams(t uninstallTestReporter, s uninstallSeams) {
 		otherAccounts:   uninstallOtherAccountsFn,
 		removeMCP:       uninstallMCPFn,
 		mcpLookup:       uninstallMCPLookupFn,
+		removeCodex:     uninstallCodexFn,
 		executable:      uninstallExecutableFn,
 		evalSymlinks:    uninstallEvalSymlinksFn,
 		getenv:          uninstallGetenvFn,
@@ -72,6 +74,7 @@ func withUninstallSeams(t uninstallTestReporter, s uninstallSeams) {
 		uninstallOtherAccountsFn = previous.otherAccounts
 		uninstallMCPFn = previous.removeMCP
 		uninstallMCPLookupFn = previous.mcpLookup
+		uninstallCodexFn = previous.removeCodex
 		uninstallExecutableFn = previous.executable
 		uninstallEvalSymlinksFn = previous.evalSymlinks
 		uninstallGetenvFn = previous.getenv
@@ -133,6 +136,14 @@ func withUninstallSeams(t uninstallTestReporter, s uninstallSeams) {
 			_ = seamError("mcpLookup")
 			return mcpRegistration{outcome: "uninstall test seam mcpLookup is unset"}
 		}
+	}
+	if s.removeCodex != nil {
+		uninstallCodexFn = s.removeCodex
+	} else {
+		// The Codex CLI removal is a second registration of the same binary. A
+		// test that does not observe it gets a no-op, which runs no external
+		// program and changes no state.
+		uninstallCodexFn = func(string, []string) (string, error) { return "", nil }
 	}
 	if s.executable != nil {
 		uninstallExecutableFn = s.executable
@@ -1183,6 +1194,94 @@ func TestUninstallStopsAfterAFailedStep(t *testing.T) {
 		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
 	}
 	if !strings.Contains(stderr.String(), "cannot stop and remove the service") {
+		t.Errorf("stderr = %q, want the failed step named", stderr)
+	}
+	if len(rec.steps) != 0 {
+		t.Errorf("later steps ran after the failure: %q", rec.steps)
+	}
+}
+
+// userUninstallSeams returns the seams a successful user-level uninstall needs,
+// with the MCP and Codex removals left to the caller.
+func userUninstallSeams(t *testing.T, root string) uninstallSeams {
+	t.Helper()
+
+	return uninstallSeams{
+		options: func(level service.Level) (service.Options, error) {
+			return uninstallOptions(root, level, 1000), nil
+		},
+		installed: func(opts service.Options) (bool, error) { return opts.Level == service.LevelUser, nil },
+		serviceBinary: func(service.Options) (string, bool, error) {
+			return "/home/alice/bin/peers", true, nil
+		},
+		uninstallSvc: func(service.Options) (service.Result, error) {
+			return service.Result{UnitPath: "/home/alice/.config/systemd/user/peers.service", Removed: true}, nil
+		},
+		mcpLookup:     func(string) mcpRegistration { return mcpRegistration{} },
+		removeRuntime: func(service.Options) ([]string, error) { return nil, nil },
+		purgeData:     func(service.Options) ([]string, error) { return nil, nil },
+		otherAccounts: func(service.Options) ([]string, error) { return nil, nil },
+		fileOwner:     func(string) (uint32, error) { return 1000, nil },
+		removeFile:    func(string) error { return nil },
+		executable:    func() (string, error) { return "/home/alice/bin/peers", nil },
+		evalSymlinks:  func(path string) (string, error) { return path, nil },
+		systemInstalled: func(service.Options) bool {
+			return false
+		},
+	}
+}
+
+// TestUninstallPrintsTheCodexRegistrationOutcome checks that the removal of the
+// Codex CLI registration is reported after the Claude Code one.
+func TestUninstallPrintsTheCodexRegistrationOutcome(t *testing.T) {
+	seams := userUninstallSeams(t, t.TempDir())
+	seams.removeMCP = func(string, []string) (string, error) {
+		return "removed the peer MCP registration", nil
+	}
+	seams.removeCodex = func(string, []string) (string, error) {
+		return "removed the peer MCP registration from Codex CLI", nil
+	}
+	withUninstallSeams(t, seams)
+
+	a, stdout, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
+		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %s)", got, exitOK, stderr)
+	}
+	claudeLine := "removed the peer MCP registration\n"
+	codexLine := "removed the peer MCP registration from Codex CLI\n"
+	claudeAt := strings.Index(stdout.String(), claudeLine)
+	codexAt := strings.Index(stdout.String(), codexLine)
+	if claudeAt < 0 {
+		t.Errorf("stdout does not contain %q:\n%s", claudeLine, stdout)
+	}
+	if codexAt < 0 {
+		t.Errorf("stdout does not contain %q:\n%s", codexLine, stdout)
+	}
+	if claudeAt >= 0 && codexAt >= 0 && codexAt < claudeAt {
+		t.Errorf("the Codex outcome is reported before the Claude Code one:\n%s", stdout)
+	}
+}
+
+// TestUninstallStopsWhenTheCodexRegistrationFails checks that a failed Codex CLI
+// removal names its step and stops the later ones.
+func TestUninstallStopsWhenTheCodexRegistrationFails(t *testing.T) {
+	rec := &uninstallRecorder{}
+	seams := userUninstallSeams(t, t.TempDir())
+	seams.removeMCP = func(string, []string) (string, error) { return "removed", nil }
+	seams.removeCodex = func(string, []string) (string, error) { return "", errors.New("denied") }
+	seams.removeRuntime = func(service.Options) ([]string, error) {
+		rec.steps = append(rec.steps, "runtime")
+		return nil, nil
+	}
+	withUninstallSeams(t, seams)
+
+	a, _, stderr, _ := newDispatchApp("dev")
+	a.deps.euid = func() int { return 1000 }
+	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitFailure {
+		t.Fatalf("run(uninstall --yes) = %d, want %d", got, exitFailure)
+	}
+	if !strings.Contains(stderr.String(), "cannot remove the Codex MCP registration") {
 		t.Errorf("stderr = %q, want the failed step named", stderr)
 	}
 	if len(rec.steps) != 0 {
@@ -3347,7 +3446,7 @@ func TestUninstallSystemSkipsTheRegistrationOfUnknownAccounts(t *testing.T) {
 	if got := a.run(context.Background(), []string{"uninstall", "--yes"}); got != exitOK {
 		t.Fatalf("run(uninstall --yes) = %d, want %d (stderr %q)", got, exitOK, stderr)
 	}
-	if want := "skipped the peer MCP registration; run claude mcp remove -s user peer in each account"; !strings.Contains(stdout.String(), want) {
+	if want := "skipped the peer MCP registration; run claude mcp remove -s user peer and codex mcp remove peer in each account"; !strings.Contains(stdout.String(), want) {
 		t.Errorf("stdout = %q, want it to contain %q", stdout.String(), want)
 	}
 }

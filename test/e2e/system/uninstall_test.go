@@ -665,3 +665,118 @@ func TestUninstallREQBrokerConfig054OtherAccountBroker(t *testing.T) {
 		other.Stop(t)
 	})
 }
+
+// TestUninstallREQBrokerConfig161UserLevel checks that a user uninstall removes
+// the account's Codex CLI registration of the binary it removes, and leaves a
+// registration that runs another program unchanged.
+func TestUninstallREQBrokerConfig161UserLevel(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd)
+		return
+	}
+
+	t.Run("REQ-broker-config-161: a user uninstall removes the Codex registration", func(t *testing.T) {
+		peerUID := syscontainer.AccountUID(t, "peer")
+		_, peerGID := uninstallAccountIDs(t, "peer")
+		env := uninstallUserEnv(peerUID)
+		startUninstallUserManager(t, peerUID)
+		resetImageClaudeState(t)
+		resetImageCodexState(t)
+		installUninstallBinary(t, releaseBinary, uninstallPeerBinary, peerUID, peerGID)
+		installUninstallUserService(t, env, uninstallPeerBinary)
+		writeImageCodexRegistration(t, uninstallPeerBinary, "mcp", "--agent-type", "codex")
+
+		res := runWithAnswer(t, "peer", env, "\n", uninstallPeerBinary, "uninstall")
+		if res.ExitCode != 0 {
+			t.Fatalf("uninstall as peer: exit %d\n%s", res.ExitCode, res.Stdout)
+		}
+		if command, _, ok := readImageCodexRegistration(t); ok {
+			t.Errorf("the Codex CLI registration running %s was not removed", command)
+		}
+
+		got := runWithEnv(t, "peer", env, imageCodexBinary, "mcp", "get", "peer")
+		if got.ExitCode != 1 || !strings.Contains(got.Stderr, "No MCP server named 'peer' found") {
+			t.Errorf("codex mcp get peer after uninstall: exit %d\nstdout: %s\nstderr: %s",
+				got.ExitCode, strings.TrimSpace(got.Stdout), strings.TrimSpace(got.Stderr))
+		}
+	})
+
+	t.Run("REQ-broker-config-161: a Codex registration running another program is left unchanged", func(t *testing.T) {
+		peerUID := syscontainer.AccountUID(t, "peer")
+		_, peerGID := uninstallAccountIDs(t, "peer")
+		env := uninstallUserEnv(peerUID)
+		startUninstallUserManager(t, peerUID)
+		resetImageClaudeState(t)
+		resetImageCodexState(t)
+		installUninstallBinary(t, releaseBinary, uninstallPeerBinary, peerUID, peerGID)
+		installUninstallUserService(t, env, uninstallPeerBinary)
+		const foreign = "/opt/other/peers"
+		writeImageCodexRegistration(t, foreign, "mcp", "--agent-type", "codex")
+
+		res := runWithAnswer(t, "peer", env, "\n", uninstallPeerBinary, "uninstall")
+		if res.ExitCode != 0 {
+			t.Fatalf("uninstall as peer: exit %d\n%s", res.ExitCode, res.Stdout)
+		}
+		command, args, ok := readImageCodexRegistration(t)
+		if !ok {
+			t.Fatalf("the foreign Codex CLI registration was removed")
+		}
+		if command != foreign {
+			t.Errorf("the Codex registration command = %q, want %q", command, foreign)
+		}
+		if want := "mcp --agent-type codex"; args != want {
+			t.Errorf("the Codex registration args = %q, want %q", args, want)
+		}
+	})
+}
+
+// TestUninstallREQBrokerConfig161SystemLevel checks that a system uninstall run
+// through sudo removes the Codex CLI registration of the account that ran it.
+func TestUninstallREQBrokerConfig161SystemLevel(t *testing.T) {
+	if !syscontainer.InContainer() {
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
+		return
+	}
+
+	t.Run("REQ-broker-config-161: a system uninstall removes the account's Codex registration", func(t *testing.T) {
+		peerUID := syscontainer.AccountUID(t, "peer")
+		installUninstallBinary(t, releaseBinary, uninstallSystemCopy, 0, 0)
+		installUninstallFakeClaude(t, "")
+		resetImageCodexState(t)
+		installUninstallSystemService(t, uninstallSystemCopy)
+		writeImageCodexRegistration(t, uninstallSystemCopy, "mcp", "--agent-type", "codex")
+
+		// The administrator ran the command through sudo, so the account is the
+		// one that ran sudo and the registration is that account's.
+		res := runWithEnv(t, "root", syscontainer.SudoEnv(t, "peer"), uninstallSystemCopy, "uninstall", "--yes")
+		if res.ExitCode != 0 {
+			t.Fatalf("uninstall --yes as root: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, res.Stdout, res.Stderr)
+		}
+		if command, _, ok := readImageCodexRegistration(t); ok {
+			t.Errorf("the Codex CLI registration running %s was not removed", command)
+		}
+		// The removal must run as the account that ran sudo, not as root: a
+		// shared state directory would otherwise lose the registration all the
+		// same and hide the wrong account.
+		removals := 0
+		for _, call := range installCodexCalls(t) {
+			if call.Args == "mcp remove peer" {
+				removals++
+				if call.UID != peerUID {
+					t.Errorf("codex mcp remove peer ran as uid %d, want the peer account's %d", call.UID, peerUID)
+				}
+			}
+		}
+		if removals != 1 {
+			t.Errorf("fake codex saw %d mcp remove peer calls, want 1; invocations:\n%s", removals, installCodexLog(t))
+		}
+		got := runWithEnv(t, "peer", uninstallUserEnv(peerUID), imageCodexBinary, "mcp", "get", "peer")
+		if got.ExitCode != 1 || !strings.Contains(got.Stderr, "No MCP server named 'peer' found") {
+			t.Errorf("codex mcp get peer after the system uninstall: exit %d\nstdout: %s\nstderr: %s",
+				got.ExitCode, strings.TrimSpace(got.Stdout), strings.TrimSpace(got.Stderr))
+		}
+		requireMissing(t, uninstallSystemUnit)
+		requireMissing(t, uninstallSystemCopy)
+	})
+}

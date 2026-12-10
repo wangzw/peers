@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os/exec"
 	"slices"
@@ -213,5 +214,178 @@ func TestRemoveMCPRegistrationMatchesEitherBinary(t *testing.T) {
 	}
 	if !slices.Contains(fake.calls, "claude mcp remove -s user peer") {
 		t.Errorf("calls = %q, want the registration removed", fake.calls)
+	}
+}
+
+// codexGetDocument is a `codex mcp get peer --json` document for command and
+// args.
+func codexGetDocument(command string, args ...string) string {
+	encoded, _ := json.Marshal(map[string]any{
+		"name": "peer",
+		"transport": map[string]any{
+			"type":    "stdio",
+			"command": command,
+			"args":    args,
+		},
+	})
+	return string(encoded)
+}
+
+// TestRemoveCodexRegistrationRemovesMatchingCommand checks that a Codex CLI
+// registration running the same binary with mcp --agent-type codex is removed.
+func TestRemoveCodexRegistrationRemovesMatchingCommand(t *testing.T) {
+	fake := &mcpFakeRun{output: map[string]string{
+		"codex mcp get peer --json": codexGetDocument("/usr/local/bin/peers", "mcp", "--agent-type", "codex"),
+		"codex mcp remove peer":     "Removed global MCP server 'peer'.\n",
+	}}
+	outcome, err := removeCodexRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
+	if err != nil {
+		t.Fatalf("removeCodexRegistration: %v", err)
+	}
+	if outcome != "removed the peer MCP registration from Codex CLI" {
+		t.Errorf("outcome = %q", outcome)
+	}
+	if !slices.Contains(fake.calls, "codex mcp remove peer") {
+		t.Errorf("calls = %q, want the registration removed", fake.calls)
+	}
+}
+
+// TestRemoveCodexRegistrationLeavesAnotherCommand checks that a registration
+// running another program is left unchanged.
+func TestRemoveCodexRegistrationLeavesAnotherCommand(t *testing.T) {
+	fake := &mcpFakeRun{output: map[string]string{
+		"codex mcp get peer --json": codexGetDocument("/opt/other/peers", "mcp", "--agent-type", "codex"),
+	}}
+	outcome, err := removeCodexRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
+	if err != nil {
+		t.Fatalf("removeCodexRegistration: %v", err)
+	}
+	if !strings.Contains(outcome, "/opt/other/peers") || !strings.Contains(outcome, "left unchanged") {
+		t.Errorf("outcome = %q, want the other command named and left unchanged", outcome)
+	}
+	for _, call := range fake.calls {
+		if strings.Contains(call, "mcp remove") {
+			t.Errorf("removed a registration that points elsewhere: %q", call)
+		}
+	}
+}
+
+// TestRemoveCodexRegistrationLeavesOtherArguments checks that a registration
+// of the right binary without mcp --agent-type codex is left unchanged.
+func TestRemoveCodexRegistrationLeavesOtherArguments(t *testing.T) {
+	fake := &mcpFakeRun{output: map[string]string{
+		"codex mcp get peer --json": codexGetDocument("/usr/local/bin/peers", "mcp"),
+	}}
+	outcome, err := removeCodexRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
+	if err != nil {
+		t.Fatalf("removeCodexRegistration: %v", err)
+	}
+	if !strings.Contains(outcome, "does not run mcp --agent-type codex") || !strings.Contains(outcome, "left unchanged") {
+		t.Errorf("outcome = %q", outcome)
+	}
+	for _, call := range fake.calls {
+		if strings.Contains(call, "mcp remove") {
+			t.Errorf("removed a registration that runs another command: %q", call)
+		}
+	}
+}
+
+// TestRemoveCodexRegistrationWithoutCodex checks that a missing codex is
+// reported with the manual command.
+func TestRemoveCodexRegistrationWithoutCodex(t *testing.T) {
+	fake := &mcpFakeRun{errs: map[string]error{
+		"codex mcp get peer --json": exec.ErrNotFound,
+	}}
+	outcome, err := removeCodexRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
+	if err != nil {
+		t.Fatalf("removeCodexRegistration: %v", err)
+	}
+	if !strings.Contains(outcome, "codex was not found") || !strings.Contains(outcome, "codex mcp remove peer") {
+		t.Errorf("outcome = %q, want the manual command", outcome)
+	}
+}
+
+// TestRemoveCodexRegistrationWithoutRegistration checks that codex's exit
+// status 1 for a missing server is reported as no registration, not as an
+// error, and removes nothing.
+func TestRemoveCodexRegistrationWithoutRegistration(t *testing.T) {
+	fake := &mcpFakeRun{errs: map[string]error{
+		"codex mcp get peer --json": exitStatusOne(t),
+	}}
+	outcome, err := removeCodexRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
+	if err != nil {
+		t.Fatalf("removeCodexRegistration: %v", err)
+	}
+	if outcome != "no peer MCP registration in Codex CLI" {
+		t.Errorf("outcome = %q, want it to report no registration", outcome)
+	}
+	for _, call := range fake.calls {
+		if strings.Contains(call, "mcp remove") {
+			t.Errorf("removed a registration that does not exist: %q", call)
+		}
+	}
+}
+
+// exitStatusOne returns the error of a command that exits with status 1, as
+// codex's mcp get does for a missing server.
+func exitStatusOne(t *testing.T) error {
+	t.Helper()
+
+	err := exec.Command("sh", "-c", "exit 1").Run()
+	if err == nil {
+		t.Fatal("sh -c 'exit 1' succeeded")
+	}
+	if !hasExitStatus(err, 1) {
+		t.Fatalf("sh -c 'exit 1' returned %v, want an exit status 1", err)
+	}
+	return err
+}
+
+// TestRemoveCodexRegistrationReportsUnparsableOutput checks that output that is
+// not the JSON document is reported and left unchanged.
+func TestRemoveCodexRegistrationReportsUnparsableOutput(t *testing.T) {
+	fake := &mcpFakeRun{output: map[string]string{
+		"codex mcp get peer --json": "not a json document\n",
+	}}
+	outcome, err := removeCodexRegistration(fake.run, "", []string{"/usr/local/bin/peers"})
+	if err != nil {
+		t.Fatalf("removeCodexRegistration: %v", err)
+	}
+	if !strings.Contains(outcome, "could not be read") || !strings.Contains(outcome, "left unchanged") {
+		t.Errorf("outcome = %q", outcome)
+	}
+	for _, call := range fake.calls {
+		if strings.Contains(call, "mcp remove") {
+			t.Errorf("removed a registration it could not read: %q", call)
+		}
+	}
+}
+
+// TestRemoveCodexRegistrationForAnotherAccount checks that another account's
+// registration is reached through sudo.
+func TestRemoveCodexRegistrationForAnotherAccount(t *testing.T) {
+	for _, goos := range []string{"linux", "darwin"} {
+		t.Run(goos, func(t *testing.T) {
+			useHostGOOS(t, goos)
+			const (
+				get    = "sudo -u bob -H /usr/local/bin/codex mcp get peer --json"
+				remove = "sudo -u bob -H /usr/local/bin/codex mcp remove peer"
+			)
+			output := fakeLoginShell(goos, "bob", "/bin/bash")
+			output["sudo -u bob -H /bin/bash -lc command -v codex"] = "/usr/local/bin/codex\n"
+			output[get] = codexGetDocument("/usr/local/bin/peers", "mcp", "--agent-type", "codex")
+			output[remove] = "Removed global MCP server 'peer'.\n"
+			fake := &mcpFakeRun{output: output}
+			outcome, err := removeCodexRegistration(fake.run, "bob", []string{"/usr/local/bin/peers"})
+			if err != nil {
+				t.Fatalf("removeCodexRegistration: %v", err)
+			}
+			if outcome != "removed the peer MCP registration from Codex CLI for bob" {
+				t.Errorf("outcome = %q", outcome)
+			}
+			if !slices.Contains(fake.calls, remove) {
+				t.Errorf("calls = %q, want %q", fake.calls, remove)
+			}
+		})
 	}
 }

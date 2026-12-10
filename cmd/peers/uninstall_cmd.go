@@ -42,6 +42,7 @@ var (
 	uninstallOtherAccountsFn      = service.OtherAccountBrokers
 	uninstallMCPFn                = defaultRemoveMCPRegistration
 	uninstallMCPLookupFn          = defaultLookupPeerMCP
+	uninstallCodexFn              = defaultRemoveCodexRegistration
 	uninstallExecutableFn         = os.Executable
 	uninstallEvalSymlinksFn       = filepath.EvalSymlinks
 	uninstallGetenvFn             = os.Getenv
@@ -136,6 +137,10 @@ func defaultLookupPeerMCP(account string) mcpRegistration {
 
 func defaultRemoveMCPRegistration(account string, binaries []string) (string, error) {
 	return removeMCPRegistration(runMCPCommand, account, binaries)
+}
+
+func defaultRemoveCodexRegistration(account string, binaries []string) (string, error) {
+	return removeCodexRegistration(runMCPCommand, account, binaries)
 }
 
 func runMCPCommand(name string, args ...string) ([]byte, error) {
@@ -398,13 +403,22 @@ func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, 
 	if len(binaries) == 0 {
 		_, _ = fmt.Fprintln(a.stdout, "skipped the peer MCP registration: the installation's binary is unknown")
 	} else if system && account == "" {
-		_, _ = fmt.Fprintln(a.stdout, "skipped the peer MCP registration; run claude mcp remove -s user peer in each account that registered it")
+		_, _ = fmt.Fprintln(a.stdout, "skipped the peer MCP registration; run claude mcp remove -s user peer and codex mcp remove peer in each account that registered it")
 	} else {
 		outcome, err := uninstallMCPFn(account, binaries)
 		if err != nil {
 			return uninstallError("cannot remove the MCP registration", err)
 		}
 		_, _ = fmt.Fprintln(a.stdout, outcome)
+
+		// Codex CLI holds a separate registration of the same binary.
+		codexOutcome, err := uninstallCodexFn(account, binaries)
+		if err != nil {
+			return uninstallError("cannot remove the Codex MCP registration", err)
+		}
+		if codexOutcome != "" {
+			_, _ = fmt.Fprintln(a.stdout, codexOutcome)
+		}
 	}
 
 	if err := a.removeInstallationFiles(opts, system); err != nil {
@@ -452,7 +466,7 @@ func (a *app) uninstallLevel(ctx context.Context, opts service.Options, system, 
 	}
 
 	if system {
-		_, _ = fmt.Fprintln(a.stdout, "each account that registered the peer MCP server must remove it with: claude mcp remove -s user peer")
+		_, _ = fmt.Fprintln(a.stdout, "each account that registered the peer MCP server must remove it with: claude mcp remove -s user peer and codex mcp remove peer")
 	}
 	return nil
 }
