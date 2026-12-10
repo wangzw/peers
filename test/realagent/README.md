@@ -6,19 +6,25 @@ its model, that the terminal shows the message, and how the program's session
 lifetime and defaults behave. No test in it uses a real model, an account, a
 token or an API key, changes network configuration or captures packets.
 
-The Codex-running tests compile only with the `realagent` build tag, so
-`make test`, `make e2e` and `make check` never start an agent program. They run
-for several minutes, so give them their own timeout and verbose output:
+The tests that start an agent program compile only with the `realagent` build
+tag, so `make test`, `make e2e` and `make check` never start one. Their own
+target is `make test-realagent`, which `.github/workflows/realagent.yml` runs on
+every push to main and by hand. They run for several minutes, so give them their
+own timeout and verbose output:
 
 ```
-go test -tags realagent -timeout 20m -v ./test/realagent/
+go test -tags realagent -timeout 40m -v ./test/realagent/
 ```
+
+On a failure the suite copies the stub's request log and each tmux screen into
+the directory `REALAGENT_ARTIFACTS` names, when it is set, so a CI run can
+upload them for diagnosis.
 
 The probe scenario `TestProbeLifetimeAndDefaults` writes its structured findings
 as JSON to the file `REALAGENT_PROBE_REPORT` names:
 
 ```
-REALAGENT_PROBE_REPORT=/path/to/report.json go test -tags realagent -timeout 20m -v -run TestProbeLifetimeAndDefaults ./test/realagent/
+REALAGENT_PROBE_REPORT=/path/to/report.json go test -tags realagent -timeout 40m -v -run TestProbeLifetimeAndDefaults ./test/realagent/
 ```
 
 It also prints every finding as a `PROBE <key> = <json>` log line, so
@@ -41,8 +47,10 @@ go test ./test/realagent/stubmodel/
 - `driver/`: the container and tmux driver shared by every program image.
 - `codex_harness_test.go`: the harness that starts a container, the stub and a
   Codex home, and reads the two JSON-lines logs.
-- `codex_probe_test.go`, `codex_smoke_test.go`: the scenarios, behind the
-  `realagent` build tag.
+- `peers_harness_test.go`: the Broker, relay and Claude Code sender helpers the
+  scenarios use to drive a second agent against a Codex session.
+- `codex_test.go`, `codex_probe_test.go`, `codex_smoke_test.go`: the scenarios,
+  behind the `realagent` build tag.
 
 ## The stub model (`stubmodel`)
 
@@ -129,6 +137,41 @@ Two other kinds are not requests. `listening` is written once at startup with
 
 A test proves "the model received the text" by finding the text in the `body`
 of a `request` line.
+
+## Adding a program image and its scenarios
+
+The stub model and the driver are shared by every agent program; only an image
+and its scenarios are per program. To add one, such as opencode:
+
+1. Add `<program>.Dockerfile` beside `codex.Dockerfile`. It installs the program
+   at a pinned version and needs nothing else: the driver mounts one host
+   directory at `/ra`, runs tmux inside the container, and starts the program's
+   terminal itself. The container runs as the invoking account with no network
+   and `NET_RAW` dropped, so the image installs everything at build time.
+2. Start the program with `driver.Container.NewSession`, giving the session a
+   command and an environment; `codex.Dockerfile` installs the `codex` command
+   at `/usr/local/bin/codex`, and a scenario runs it through
+   `harness.StartTUI` (or `StartTUIWith` for a different home or a subcommand).
+   Type with `Send`, read the terminal with `Screen` and `WaitScreen`, and press
+   keys with `SendKey`.
+3. Reuse `newHarness` for the stub, the container and the program's
+   configuration. `driver.BuildProgram` cross-builds a Go program of this
+   module, such as the stub or `cmd/peers`, into the mounted directory; the
+   container reaches it under `/ra`.
+4. Write the program's configuration in the mounted directory. The Codex home
+   in `codex_harness_test.go` is one example: a `[model_providers.stub]` entry
+   names the stub's port and `wire_api = "responses"`.
+5. Read the stub's log through `harness.StubLogContains`,
+   `StubRequestBodyContains` and the request entries `requests` returns. A
+   program that names its session in each request, as Codex does in the body's
+   `client_metadata`, lets a scenario with two sessions tell their requests
+   apart. A scenario proves "the model received the text" by finding it in a
+   request's `body`; the stub re-reads its control file per request, so a test
+   changes the script mid-scenario.
+
+Every scenario that starts an agent program compiles only with the `realagent`
+build tag; the stub model's own unit tests start no program and run in
+`make test`.
 
 ## Container rules
 
