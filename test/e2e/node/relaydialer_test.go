@@ -505,7 +505,7 @@ func TestRelayDialerNoRedial(t *testing.T) {
 }
 
 // TestRelayDialerStagger drives a hold loop with several connections and checks
-// that the stagger keeps the later ones from opening before their turn.
+// that the stagger keeps the later ones from dialing before their turn.
 func TestRelayDialerStagger(t *testing.T) {
 	const stagger = 400 * time.Millisecond
 	relay := relaytest.New(t, relaytest.Options{})
@@ -513,7 +513,6 @@ func TestRelayDialerStagger(t *testing.T) {
 	id, accepted := startRelayTestTarget(t, relay)
 	agent := newRelayDialerAgent(t, trustDir)
 
-	startedAt := time.Now()
 	if err := agent.StartRelayDialer(RelayDialerSpec{Relay: relay.Addr(), APIKey: relayTestAPIKey(), ID: id, Mode: RelayDialerHold, Hold: 3, Stagger: stagger}); err != nil {
 		t.Fatalf("StartRelayDialer: %v", err)
 	}
@@ -521,11 +520,18 @@ func TestRelayDialerStagger(t *testing.T) {
 	// The target can accept the first dial before the dialer's Dial returns and
 	// holdLoop counts the connection, so wait for the count before the window.
 	dialerWaitOpen(t, agent, 1)
-	// The later loops start their dials at their index times the stagger, counted
-	// from the dialer's start, so at most one connection may be counted before
-	// the first stagger has passed. The window runs on that clock, not from the
-	// first count, so a slow first dial cannot start it late.
-	for end := startedAt.Add(stagger); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	started, err := agent.RelayDialerStatus()
+	if err != nil {
+		t.Fatalf("RelayDialerStatus: %v", err)
+	}
+	if started.Origin.IsZero() {
+		t.Fatal("the dialer recorded no origin")
+	}
+	// The later loops wait until the origin plus their index times the stagger,
+	// so at most one connection may be counted before the first stagger passed.
+	// The window runs on the origin, not from the first count, so a slow first
+	// dial cannot start it late.
+	for end := started.Origin.Add(stagger); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		status, err := agent.RelayDialerStatus()
 		if err != nil {
 			t.Fatalf("RelayDialerStatus: %v", err)
@@ -537,12 +543,23 @@ func TestRelayDialerStagger(t *testing.T) {
 	second := acceptWithin(t, accepted)
 	third := acceptWithin(t, accepted)
 	status := dialerWaitRecords(t, agent, 3)
-	// The first dial carries the handshake the later ones reuse, so its recorded
-	// open time lags its loop start by more than theirs. The stagger is checked
-	// on the gap between the later two connections, which start under the same
-	// conditions.
-	if gap := status.Conns[2].OpenedAt.Sub(status.Conns[1].OpenedAt); gap < stagger-100*time.Millisecond {
-		t.Fatalf("connection 2 opened %s after connection 1, want the stagger %s", gap, stagger)
+	// Each loop waits until the origin plus its index times the stagger, so its
+	// first dial starts no earlier than that. A completion-time gap would shrink
+	// when one dial's join is slow; this lower bound on start times does not.
+	firstDial := map[int]time.Time{}
+	for _, conn := range status.Conns {
+		if _, ok := firstDial[conn.Index]; !ok {
+			firstDial[conn.Index] = conn.DialStartedAt
+		}
+	}
+	for index := 0; index < 3; index++ {
+		at, ok := firstDial[index]
+		if !ok {
+			t.Fatalf("no connection recorded for loop %d, records %+v", index, status.Conns)
+		}
+		if want := status.Origin.Add(time.Duration(index) * stagger); at.Before(want) {
+			t.Fatalf("loop %d started its dial %s after the origin, want no earlier than %s", index, at.Sub(status.Origin), time.Duration(index)*stagger)
+		}
 	}
 	_ = first.Close()
 	_ = second.Close()
@@ -556,9 +573,9 @@ func TestRelayDialerStagger(t *testing.T) {
 // bounded while the open ones are all kept.
 func TestRelayDialerRecordsBounded(t *testing.T) {
 	d := &relayDialer{conns: map[net.Conn]struct{}{}}
-	openID := d.noteOpen()
+	openID := d.noteOpen(0, time.Now())
 	for i := 0; i < 4*relayDialerClosedRecordLimit; i++ {
-		d.noteOpen()
+		d.noteOpen(0, time.Now())
 		d.noteClose(d.records[len(d.records)-1].ID, io.EOF)
 	}
 	// The last call was noteClose, so only the close-side prune bounds the closed
