@@ -1072,6 +1072,176 @@ func TestConfigRelayAddNoBrokerAsRoot(t *testing.T) {
 	}
 }
 
+// TestRelayEntryLevelWithoutBroker checks the file each relay entry command
+// acts on when no Broker runs: the user file with a user-level Broker service
+// or with none, and the system file as root or with only a system-level one.
+func TestRelayEntryLevelWithoutBroker(t *testing.T) {
+	const userBody = "relays:\n  fromuser:\n    address: user.example.net:17444\n    api_key: " + relayCmdSecret + "\n"
+	const systemBody = "relays:\n  fromsystem:\n    address: system.example.net:17444\n    api_key: " + relayCmdSecret + "\n"
+	writeBoth := func(t *testing.T, env *relayCmdEnv) {
+		t.Helper()
+		if err := os.WriteFile(env.path, []byte(userBody), 0o600); err != nil {
+			t.Fatalf("write the user relays file: %v", err)
+		}
+		if err := os.WriteFile(env.systemPath, []byte(systemBody), 0o600); err != nil {
+			t.Fatalf("write the system relays file: %v", err)
+		}
+	}
+	requireEntry := func(t *testing.T, env *relayCmdEnv, name, absent string) {
+		t.Helper()
+		if code := env.run("list"); code != exitOK {
+			t.Fatalf("list returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+		}
+		out := env.stdout.String()
+		if !strings.Contains(out, name) {
+			t.Errorf("the list does not read the %s entry:\n%s", name, out)
+		}
+		if strings.Contains(out, absent) {
+			t.Errorf("the list reads the entry %q of the other file:\n%s", absent, out)
+		}
+		requireRelayCmdLine(t, out, "No Broker is running; the relay entries are shown with no state.")
+	}
+
+	t.Run("a user installation uses the user file", func(t *testing.T) {
+		env := newRelayCmdEnv(t, "", nil)
+		writeBoth(t, env)
+		env.installed[service.LevelUser] = true
+		env.installed[service.LevelSystem] = true
+		requireEntry(t, env, "fromuser", "fromsystem")
+		if env.mode != config.ModeUser {
+			t.Errorf("mode = %v, want user", env.mode)
+		}
+		if want := []service.Level{service.LevelUser}; !reflect.DeepEqual(env.installCalls, want) {
+			t.Errorf("service checks = %v, want %v", env.installCalls, want)
+		}
+	})
+
+	t.Run("a system installation without a user one uses the system file", func(t *testing.T) {
+		env := newRelayCmdEnv(t, "", nil)
+		writeBoth(t, env)
+		env.installed[service.LevelSystem] = true
+		requireEntry(t, env, "fromsystem", "fromuser")
+		if env.mode != config.ModeSystem {
+			t.Errorf("mode = %v, want system", env.mode)
+		}
+		if want := []service.Level{service.LevelUser, service.LevelSystem}; !reflect.DeepEqual(env.installCalls, want) {
+			t.Errorf("service checks = %v, want %v", env.installCalls, want)
+		}
+	})
+
+	t.Run("nothing installed uses the user file", func(t *testing.T) {
+		env := newRelayCmdEnv(t, "", nil)
+		writeBoth(t, env)
+		requireEntry(t, env, "fromuser", "fromsystem")
+		if env.mode != config.ModeUser {
+			t.Errorf("mode = %v, want user", env.mode)
+		}
+		if want := []service.Level{service.LevelUser, service.LevelSystem}; !reflect.DeepEqual(env.installCalls, want) {
+			t.Errorf("service checks = %v, want %v", env.installCalls, want)
+		}
+	})
+
+	t.Run("root uses the system file", func(t *testing.T) {
+		env := newRelayCmdEnv(t, "", nil)
+		writeBoth(t, env)
+		env.euid = 0
+		requireEntry(t, env, "fromsystem", "fromuser")
+		if env.mode != config.ModeSystem {
+			t.Errorf("mode = %v, want system", env.mode)
+		}
+		if len(env.installCalls) != 0 {
+			t.Errorf("service checks = %v, want none for root", env.installCalls)
+		}
+	})
+
+	t.Run("an unreadable system file fails with the no-Broker error", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("a permission denial is only observable from an unprivileged account")
+		}
+		env := newRelayCmdEnv(t, "", nil)
+		writeBoth(t, env)
+		env.installed[service.LevelSystem] = true
+		if err := os.Chmod(env.systemPath, 0o000); err != nil {
+			t.Fatalf("remove read permission from the system relays file: %v", err)
+		}
+		if code := env.run("list"); code != exitFailure {
+			t.Fatalf("list returned %d, want %d (stderr %q)", code, exitFailure, env.stderr.String())
+		}
+		if env.stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", env.stdout.String())
+		}
+		if !strings.Contains(env.stderr.String(), "no Broker is available for this account") {
+			t.Errorf("stderr = %q, want the no-Broker text", env.stderr.String())
+		}
+	})
+
+	t.Run("add writes the system file", func(t *testing.T) {
+		env := newRelayCmdEnv(t, "", nil)
+		writeBoth(t, env)
+		env.installed[service.LevelSystem] = true
+		env.setStdin(strings.NewReader(relayCmdSecret + "\n"))
+		if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-"); code != exitOK {
+			t.Fatalf("add returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
+		}
+		requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Added relay entry office (office.example.net:17447) to the system-level Broker's relay entries file %s.", env.systemPath))
+		if !strings.Contains(readRelayCmdFile(t, env.systemPath), "office:") {
+			t.Errorf("the system file does not hold the entry:\n%s", readRelayCmdFile(t, env.systemPath))
+		}
+		if strings.Contains(readRelayCmdFile(t, env.path), "office:") {
+			t.Errorf("the user file holds the entry:\n%s", readRelayCmdFile(t, env.path))
+		}
+	})
+
+	t.Run("add is refused when the system file cannot be written", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("a permission denial is only observable from an unprivileged account")
+		}
+		env := newRelayCmdEnv(t, "", nil)
+		writeBoth(t, env)
+		env.installed[service.LevelSystem] = true
+		before := readRelayCmdFile(t, env.systemPath)
+		if err := os.Chmod(env.systemPath, 0o400); err != nil {
+			t.Fatalf("remove write permission from the system relays file: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(env.systemPath, 0o600) })
+		env.setStdin(strings.NewReader(relayCmdSecret + "\n"))
+		if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-"); code != exitFailure {
+			t.Fatalf("add returned %d, want %d (stderr %q)", code, exitFailure, env.stderr.String())
+		}
+		if env.mode != config.ModeSystem {
+			t.Errorf("mode = %v, want system", env.mode)
+		}
+		if !strings.Contains(env.stderr.String(), env.systemPath) {
+			t.Errorf("stderr = %q, want it to name %s", env.stderr.String(), env.systemPath)
+		}
+		if got := readRelayCmdFile(t, env.systemPath); got != before {
+			t.Error("the system file changed")
+		}
+		if strings.Contains(readRelayCmdFile(t, env.path), "office:") {
+			t.Errorf("the user file holds the entry:\n%s", readRelayCmdFile(t, env.path))
+		}
+	})
+
+	t.Run("a failed service check stops before reading the file", func(t *testing.T) {
+		env := newRelayCmdEnv(t, "", nil)
+		writeBoth(t, env)
+		env.installErr = errors.New("cannot read the service definitions")
+		env.app.deps.relayRead = func(config.RelayFiles) (*config.RelayEntries, error) {
+			t.Error("the command read the relays file despite the failed service check")
+			return nil, errors.New("unexpected read")
+		}
+		if code := env.run("list"); code != exitFailure {
+			t.Fatalf("list returned %d, want %d (stderr %q)", code, exitFailure, env.stderr.String())
+		}
+		if env.stdout.Len() != 0 {
+			t.Errorf("stdout = %q, want empty", env.stdout.String())
+		}
+		if !strings.Contains(env.stderr.String(), "cannot read the service definitions") {
+			t.Errorf("stderr = %q, want the service check error", env.stderr.String())
+		}
+	})
+}
+
 // TestConfigRelayKeepOwnerErrorText checks the terminal text of a file the
 // command cannot keep the owner of.
 func TestConfigRelayKeepOwnerErrorText(t *testing.T) {
@@ -1489,6 +1659,9 @@ func TestConfigRelayListWithBroker(t *testing.T) {
 	}
 	if env.mode != config.ModeSystem {
 		t.Errorf("mode = %v, want system", env.mode)
+	}
+	if len(env.installCalls) != 0 {
+		t.Errorf("service checks = %v, want none with a running Broker", env.installCalls)
 	}
 	// backup has no relay with its name and address; the relay the Broker
 	// reports under the same name has another address, so all four live cells
