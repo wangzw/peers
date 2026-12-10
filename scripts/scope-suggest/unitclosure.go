@@ -94,15 +94,6 @@ func readChangeFile(in *inputs, rel string) ([]byte, error) {
 	return baseFile(in.repo, in.changes.base, rel)
 }
 
-// fileConstraint returns the build constraint of the file at tree, or nil.
-func fileConstraint(tree, rel string) constraint.Expr {
-	src, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(rel)))
-	if err != nil {
-		return nil
-	}
-	return parseConstraint(src)
-}
-
 // parseConstraint returns the build constraint in the header of a Go file.
 func parseConstraint(src []byte) constraint.Expr {
 	for _, raw := range strings.Split(string(src), "\n") {
