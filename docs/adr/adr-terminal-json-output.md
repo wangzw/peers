@@ -4,7 +4,7 @@
 
 A terminal command's output is written for a person: cells are cleaned, an empty value becomes `-`, and a value with a space, quote or equals sign is quoted. A script that runs the same command needs the values as data, and parsing the text output is fragile.
 
-The commands that need this are `peers broker list`, `peers broker connect`, `peers key create`, `peers config list`, `peers config get`, `peers config relay list`, `peers service status` with and without the parameter that selects the relay service, `peers service audit`, `peers-relay user list`, `peers-relay key list` and `peers chat list` (`REQ-broker-config-142`). Two of them, `broker connect` and `key create`, change state, but their result is what a script needs: the pairing outcome and the one-time pairing key.
+The commands that need this are `peers broker list`, `peers broker connect`, `peers key create`, `peers-broker config list`, `peers-broker config get`, `peers relay list`, `peers-broker status`, `peers-relay status`, `peers-broker audit`, `peers-relay user list`, `peers-relay key list` and `peers chat list` (`REQ-broker-config-142`). Two of them, `broker connect` and `key create`, change state, but their result is what a script needs: the pairing outcome and the one-time pairing key.
 
 A command's result is written to standard output and its errors to standard error, and exit codes already tell the outcomes apart. Configuration secrets and relay API keys are never printed; a relay API key is shown once, when it is issued. The existing `peers chat --json` flag selects line mode, a running session's line protocol, and is a different thing.
 

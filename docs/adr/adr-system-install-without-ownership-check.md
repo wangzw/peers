@@ -36,7 +36,7 @@ The refusal stays; the messages stop suggesting the directory that failed.
 
 ### Keep the check of the binary file and drop only the directory checks
 
-`peers service install` run as root still refuses a binary that is not owned by root, is writable by group or others, or is not executable by others.
+`peers-broker install` and `peers-relay install` run as root still refuse a binary that is not owned by root, is writable by group or others, or is not executable by others.
 
 **Rejected**: a binary owned by an ordinary account fails the same way the directory did, and the refusal adds nothing the administrator's use of `sudo` does not already grant.
 
@@ -60,7 +60,7 @@ The installation writes the binary owned by root with mode `0755` and inspects n
 
 ## Decision
 
-Adopt a system installation that checks no owner or write permission of what it installs or where, in the install script and in `peers service install` run as root alike, for the Broker service and the relay service. The install script installs the binary owned by root, group 0, mode `0755`, and creates a missing binary directory and its missing parents as root with mode `0755`; `peers service install` run as root accepts a binary owned by another account or writable by group or others, and the system-level service runs it as root. It keeps resolving symbolic links in the binary's path, so the service definition names the real file, and keeps refusing a binary inside the temporary directory. The install script writes completions and man pages whatever the owner and the group or other write permission of their directories and of the directories above them; it skips a kind of file when a directory level on its path is a symbolic link, and does not follow a symbolic link at a file's place.
+Adopt a system installation that checks no owner or write permission of what it installs or where, in the install script and in `peers-broker install` and `peers-relay install` run as root alike, for the Broker service and the relay service. The install script installs the binary owned by root, group 0, mode `0755`, and creates a missing binary directory and its missing parents as root with mode `0755`; `peers-broker install` and `peers-relay install` run as root accept a binary owned by another account or writable by group or others, and the system-level service runs it as root. It keeps resolving symbolic links in the binary's path, so the service definition names the real file, and keeps refusing a binary inside the temporary directory. The install script writes completions and man pages whatever the owner and the group or other write permission of their directories and of the directories above them; it skips a kind of file when a directory level on its path is a symbolic link, and does not follow a symbolic link at a file's place.
 
 ## Consequences
 
@@ -69,7 +69,7 @@ The system installation succeeds in any directory root can write, including the 
 **Costs accepted:**
 
 - An account that can write the binary's directory or a directory above it can replace the binary, and the next start of the system Broker runs that code as root, and the next start of the system-level relay runs it as the relay account; so can a file it swaps in while `peers update` runs as root, since the update stages and runs the new binary in that directory. On a typical Mac those accounts are administrators who can already use `sudo`, but replacing the binary needs no password, so code running as such an account reaches root without one.
-- A binary owned by another account or writable by group or others is accepted by `peers service install` run as root and run by the system Broker as root and by the system-level relay as the relay account; the account that owns or can write it can change what runs as root or as the relay account.
+- A binary owned by another account or writable by group or others is accepted by `peers-broker install` or `peers-relay install` run as root and run by the system Broker as root and by the system-level relay as the relay account; the account that owns or can write it can change what runs as root or as the relay account.
 - A binary that other accounts cannot execute, or a directory on its path that they cannot search, is accepted as well; those accounts then cannot run the command line or the MCP adapter from that path. The install script does not produce this itself, since it installs the binary and creates missing directories with mode `0755`; it arises from an existing `--prefix` directory or a binary placed by hand.
 - An account that can write a completion or man-page directory, or a directory above it, can replace those files at any time, and a shell running as root that completes `peers` runs a replaced completion as root; the same account can change the man pages every account reads. By racing the installer, such an account can also make root's write of them land elsewhere. This is the same set of accounts the binary's cost above names.
 - When a completion or man-page directory is missing under a share directory another account owns, root creates the missing levels, owned by root with mode `0755`, and uninstalling leaves them in place.

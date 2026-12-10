@@ -32,7 +32,7 @@ This document covers the [relay](../../glossary.md): its [relay users](../../glo
 
 | Actor | Authority |
 |---|---|
-| Relay administrator | An operating-system account that can log in to the relay host: root for the system-level relay, the owning account for a user-level relay (`REQ-relay-064`). With write permission on the relay's users and keys file, creates, lists, disables, enables and removes relay users and issues, lists and revokes relay API keys through `peers-relay`, and may edit that file directly for a change that issues no key. With write permission on the relay's configuration file, changes the relay's configuration by editing that file or with `peers-relay config set` (`REQ-relay-116`). Installs and controls the relay service through `peers service`, at the level that follows from the account running the command (`REQ-broker-config-088`), and updates a system-level installation as root through `peers update` (`REQ-update-028`). |
+| Relay administrator | An operating-system account that can log in to the relay host: root for the system-level relay, the owning account for a user-level relay (`REQ-relay-064`). With write permission on the relay's users and keys file, creates, lists, disables, enables and removes relay users and issues, lists and revokes relay API keys through `peers-relay`, and may edit that file directly for a change that issues no key. With write permission on the relay's configuration file, changes the relay's configuration by editing that file or with `peers-relay config set` (`REQ-relay-116`). Installs and controls the relay service through `peers-relay`, at the level that follows from the account running the command (`REQ-broker-config-088`), and updates a system-level installation as root through `peers update` (`REQ-update-028`). |
 | relay user | Holds relay API keys issued by the relay administrator and configures a key into a Broker. |
 | Broker | Authenticates to a relay with a relay API key, keeps a relay registration at each relay it is set to register at, and dials [peers](../../glossary.md) through a relay. |
 | relay | Joins two authenticated Brokers and copies the bytes between them. It is not trusted: it cannot read or alter content or impersonate a Broker, and it sees connection metadata. |
@@ -228,7 +228,7 @@ A relay MUST log one line per relayed connection giving the relay user of each s
 
 The relay MUST be provided by the `peers` binary, with no binary of its own.
 
-- **Acceptance**: A release of `peers` contains no other binary for the relay. On a host with that release installed, a relay service installed with `peers service install` and the parameter that selects the relay service (`REQ-broker-config-080`) accepts relay registrations from Brokers.
+- **Acceptance**: A release of `peers` contains no other binary for the relay. On a host with that release installed, a relay service installed with `peers-relay install` (`REQ-broker-config-080`) accepts relay registrations from Brokers.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel` (Linux); the archive contents are checked by `scripts/check-archives`
 
@@ -346,9 +346,9 @@ A relay API key's value MUST NOT appear in the relay's log or in any output of `
 
 ### REQ-relay-045
 
-`peers-relay` MUST NOT offer a command that starts, stops or supervises the relay; the relay service is installed and controlled through `peers service` (`REQ-broker-config-080`, `REQ-broker-config-081`).
+`peers relay` MUST NOT offer a command that starts, stops or supervises the relay; the relay service is installed and controlled through `peers-relay` (`REQ-broker-config-080`, `REQ-broker-config-081`).
 
-- **Acceptance**: `peers-relay --help` and the help of each of its subcommands list the relay's administration commands and no command that starts, stops or supervises the relay.
+- **Acceptance**: `peers relay --help` and the help of each of its subcommands list the relay administration commands and no command that starts, stops or supervises the relay.
 - **Status**: Implemented
 - **E2E test**: `cmd/peers/relay_cmd_test.go` `TestRelayCommandTreeAndHelp`
 
@@ -444,7 +444,7 @@ The result of a pairing that fails under `REQ-relay-057` MUST name the relay, st
 
 A relay whose configuration does not set `relay.address` MUST keep running while its configuration file can be read, parses and is owned by the account `REQ-relay-103` requires, open no listener and serve nothing, and MUST state in its log and in its status that `relay.address` is not set, every other item of its configuration that it would refuse once `relay.address` is set, the group or mode of its configuration file that it would refuse once `relay.address` is set, and the command that makes it serve. A relay whose `relay.address` is not a valid relay address, whose listen address cannot be bound, or whose configuration file, users and keys file or data directory fails the owner and mode check (`REQ-relay-103`) MUST NOT start, and MUST state why; while `relay.address` is not set, the check covers the owner of the configuration file only.
 
-- **Acceptance**: Run `peers service run` with the parameter that selects the relay service while `relay.address` is not set: the process keeps running, no process listens on the relay's port, and the relay's log and `peers service status` with the parameter that selects the relay service name `relay.address` and the `peers service install` command with the parameter that selects the relay service. Set `relay.max_connections` below `relay.max_unauthenticated` as well, with `relay.address` still not set, and run it again: the process keeps running, no process listens on the relay's port, and the log and the status also name both items. At user level, give the configuration file mode 0644, with `relay.address` still not set, and run it again: the process keeps running, no process listens on the relay's port, and the log and the status name the file, its mode and the mode required. Then, with `relay.address` set, run it in each of these cases: `relay.address` with port 0; the listen port in use by another process; the users and keys file writable by its group (mode 0664); at user level, the configuration file at mode 0644. Each of these runs exits nonzero, no process listens on the relay's port afterwards, and the error names the configuration item or file at fault and the reason.
+- **Acceptance**: Run `peers-relay run` while `relay.address` is not set: the process keeps running, no process listens on the relay's port, and the relay's log and `peers-relay status` name `relay.address` and the `peers-relay install` command. Set `relay.max_connections` below `relay.max_unauthenticated` as well, with `relay.address` still not set, and run it again: the process keeps running, no process listens on the relay's port, and the log and the status also name both items. At user level, give the configuration file mode 0644, with `relay.address` still not set, and run it again: the process keeps running, no process listens on the relay's port, and the log and the status name the file, its mode and the mode required. Then, with `relay.address` set, run it in each of these cases: `relay.address` with port 0; the listen port in use by another process; the users and keys file writable by its group (mode 0664); at user level, the configuration file at mode 0644. Each of these runs exits nonzero, no process listens on the relay's port afterwards, and the error names the configuration item or file at fault and the reason.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/start_test.go` `TestREQRelay060_StartFailures`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay060_HoldingInServiceStatus`
 
@@ -452,7 +452,7 @@ A relay whose configuration does not set `relay.address` MUST keep running while
 
 A system-level relay's configuration file and users and keys file MUST be owned by root, with the relay account's group as their group, writable by root only and readable by that group and by no other account (mode 0640), and its data directory MUST be owned by the relay account and accessible by it only (mode 0700).
 
-- **Acceptance**: After `sudo peers service install` with the parameter that selects the relay service, both files are owned by root with the relay account's group and mode 0640, and the data directory is owned by the relay account with mode 0700. After `sudo peers-relay user add` and `sudo peers-relay key issue`, the users and keys file keeps that owner, group and mode. A process running as the relay account reads both files and can write neither. On a host where the Broker's admin group exists, a member of that group who is not root can neither read nor write either file.
+- **Acceptance**: After `sudo peers-relay install`, both files are owned by root with the relay account's group and mode 0640, and the data directory is owned by the relay account with mode 0700. After `sudo peers-relay user add` and `sudo peers-relay key issue`, the users and keys file keeps that owner, group and mode. A process running as the relay account reads both files and can write neither. On a host where the Broker's admin group exists, a member of that group who is not root can neither read nor write either file.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel/REQ-relay-062`; `test/e2e/system/relay_file_permissions_test.go` `TestRelayUsersFileReplacedSystemLevel`
 
@@ -460,7 +460,7 @@ A system-level relay's configuration file and users and keys file MUST be owned 
 
 A user-level relay's configuration file and users and keys file MUST be owned by the account whose relay service it is.
 
-- **Acceptance**: After an ordinary account A runs `peers service install` with the parameter that selects the relay service, both files are owned by A.
+- **Acceptance**: After an ordinary account A runs `peers-relay install`, both files are owned by A.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallWithoutCertificate`
 
@@ -516,7 +516,7 @@ A Broker MUST refuse a relay's self-signed certificate unless the relay entry's 
 
 A relay MUST use, for each relayed connection, a fixed amount of forwarding memory, one buffer per direction allocated once when forwarding starts, independent of the bytes the connection carries. The relay's documentation and its status MUST state the memory one relayed connection takes.
 
-- **Acceptance**: Transfer 1 GiB through one relayed connection: the relay allocates two forwarding buffers for it over the whole transfer. The page Run a relay and `peers service status` with the parameter that selects the relay service state the same memory per relayed connection for the relay's mode.
+- **Acceptance**: Transfer 1 GiB through one relayed connection: the relay allocates two forwarding buffers for it over the whole transfer. The page Run a relay and `peers-relay status` state the same memory per relayed connection for the relay's mode.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay095_PerConnectionMemory`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay095_MemoryInServiceStatus`; `pkg/relay` `TestForwardPassesMessages` for the two forwarding buffers
 
@@ -530,7 +530,7 @@ At start and whenever its connection caps change, a relay MUST compare the memor
 
 ### REQ-relay-097
 
-A relay MUST show, for each relay user, the bytes it has sent through the relay since the relay user was created and its current relayed connections, in `peers service status` with the parameter that selects the relay service and in `peers-relay user list`, and MUST write one usage line per relay user with traffic to its log every `relay.usage_log_interval`.
+A relay MUST show, for each relay user, the bytes it has sent through the relay since the relay user was created and its current relayed connections, in `peers-relay status` and in `peers-relay user list`, and MUST write one usage line per relay user with traffic to its log every `relay.usage_log_interval`.
 
 - **Acceptance**: A Broker of relay user U sends N payload bytes over a relayed link: both outputs show for U at least N bytes sent and one relayed connection, and for relay user V without traffic zero and zero. Within one `relay.usage_log_interval` the log has a line for U giving the bytes sent in the interval, the cumulative bytes and the current relayed connections, and no line for V. With no relay running, `peers-relay user list` shows the cumulative bytes and no current connections.
 - **Status**: Implemented
@@ -540,7 +540,7 @@ A relay MUST show, for each relay user, the bytes it has sent through the relay 
 
 A relay MUST keep each relay user's cumulative bytes sent across restarts, losing at most the counts of the last minute when it does not stop normally.
 
-- **Acceptance**: After U's Broker sends N bytes, stop the relay with `peers service stop` and start it: `peers-relay user list` shows at least N for U. Send M more bytes, wait two minutes without traffic, and kill the relay process with SIGKILL: after a start, U shows at least N + M.
+- **Acceptance**: After U's Broker sends N bytes, stop the relay with `peers-relay stop` and start it: `peers-relay user list` shows at least N for U. Send M more bytes, wait two minutes without traffic, and kill the relay process with SIGKILL: after a start, U shows at least N + M.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay098_UsageSurvivesRestart`
 
@@ -564,7 +564,7 @@ A relay MUST tell a Broker whose relay API key it refuses which of three causes 
 
 Besides watching its users and keys file, a relay MUST compare that file's digest with the content it adopted at least once a minute and adopt a changed file. While watching the file fails, the relay MUST read the file often enough that a change is adopted within the bound of `REQ-relay-039`, and MUST show in its status that watching the file failed and why.
 
-- **Acceptance**: Through the `peers_testenv` injection point, make the relay's file watch deliver no notification without reporting a failure, then disable a relay user by editing the file: within 70 seconds that user's keys are refused. Make the watch fail: `peers service status` with the parameter that selects the relay service states that watching the users and keys file failed and the reason, and a relay user disabled by editing the file has its keys refused within 10 seconds.
+- **Acceptance**: Through the `peers_testenv` injection point, make the relay's file watch deliver no notification without reporting a failure, then disable a relay user by editing the file: within 70 seconds that user's keys are refused. Make the watch fail: `peers-relay status` states that watching the users and keys file failed and the reason, and a relay user disabled by editing the file has its keys refused within 10 seconds.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay101_DigestCheckFindsSilentChange`, `TestREQRelay101_WatchFailureFallsBack`; `test/e2e/system/relay_service_control_test.go` `TestRelayServiceStatusUsersWatchFailed`
 
@@ -676,7 +676,7 @@ A relay whose configuration sets `relay.tls` to `self_signed` MUST listen with H
 
 A relay whose configuration sets `relay.tls` to `off` MUST listen with plain HTTP, by default on the loopback interface, and, when its listen address is not a loopback address, MUST warn at every start, in its log and in its status, that the hop from the gateway must be the loopback interface or an encrypted network, naming `relay.listen`.
 
-- **Acceptance**: Start a relay with `relay.tls` set to `off` and `relay.listen` not set: it listens on `127.0.0.1:17444`, with no warning. Set `relay.listen` to `:17444` and restart: the log and `peers service status` with the parameter that selects the relay service carry the warning, naming `relay.listen`.
+- **Acceptance**: Start a relay with `relay.tls` set to `off` and `relay.listen` not set: it listens on `127.0.0.1:17444`, with no warning. Set `relay.listen` to `:17444` and restart: the log and `peers-relay status` carry the warning, naming `relay.listen`.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/controlplane_test.go` `TestREQRelay079_PlainHTTPBehindGateway`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay079_WarningInServiceStatus`
 
@@ -698,9 +698,9 @@ Where a person writes a relay's address, in `relays.<name>.address` of a Broker'
 
 ### REQ-relay-111
 
-Text written for people that names a relay by its host and port MUST write a relay on port 443 without the port and a relay on any other port with it: the lines and the table of `peers config relay add`, `change`, `remove` and `list`, the Relays table of `peers service status`, the `PATH` column of `peers broker list`, the link line of `peers broker connect`, the address line of `peers service status` with the parameter that selects the relay service, and every hint, detail, warning and error that names a relay's host and port. A relay address `relay://<host:port>/<rendezvous id>` MUST keep its port wherever it is shown, and so MUST a command line printed to be run on another host and a configuration value that `get_config` or `peers config get` gives.
+Text written for people that names a relay by its host and port MUST write a relay on port 443 without the port and a relay on any other port with it: the lines and the table of `peers config relay add`, `change`, `remove` and `list`, the Relays table of `peers-broker status`, the `PATH` column of `peers broker list`, the link line of `peers broker connect`, the address line of `peers-relay status`, and every hint, detail, warning and error that names a relay's host and port. A relay address `relay://<host:port>/<rendezvous id>` MUST keep its port wherever it is shown, and so MUST a command line printed to be run on another host and a configuration value that `get_config` or `peers-broker config get` gives.
 
-- **Acceptance**: In the setup of `REQ-relay-110`, `peers config relay add` prints `Added relay entry r (127.0.0.1) to the user-level Broker's relay entries file <path>.`; `peers config relay list` and the Relays table of `peers service status` show `127.0.0.1` under `ADDRESS`; `peers service status` with the parameter that selects the relay service shows `address:` `127.0.0.1`; the header of `peers service status` shows `relay://127.0.0.1:443/<rendezvous id>`; `peers config get relays.r.address` gives `127.0.0.1:443`.
+- **Acceptance**: In the setup of `REQ-relay-110`, `peers config relay add` prints `Added relay entry r (127.0.0.1) to the user-level Broker's relay entries file <path>.`; `peers config relay list` and the Relays table of `peers-broker status` show `127.0.0.1` under `ADDRESS`; `peers-relay status` shows `address:` `127.0.0.1`; the header of `peers-broker status` shows `relay://127.0.0.1:443/<rendezvous id>`; `peers-broker config get relays.r.address` gives `127.0.0.1:443`.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayDefaultPortSystemLevel`
 
@@ -772,7 +772,7 @@ While more than half of the relay's unauthenticated slots are in use, the relay 
 
 A relay MUST take the source of a connection from the header `relay.client_address_header` only when the connection comes from an address in `relay.trusted_gateways`, and from the connection's peer address otherwise.
 
-- **Acceptance**: A test gateway listed in `relay.trusted_gateways` forwards several clients, setting `X-Forwarded-For`: client A above `relay.max_unauthenticated_per_source` has its next connection closed while client B, through the same gateway, connects. Remove the gateway from the list: all its clients count as one source, and `peers service status` with the parameter that selects the relay service shows that forwarding headers arrived from a peer that is not trusted.
+- **Acceptance**: A test gateway listed in `relay.trusted_gateways` forwards several clients, setting `X-Forwarded-For`: client A above `relay.max_unauthenticated_per_source` has its next connection closed while client B, through the same gateway, connects. Remove the gateway from the list: all its clients count as one source, and `peers-relay status` shows that forwarding headers arrived from a peer that is not trusted.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/connlimits_test.go` `TestREQRelay089_TrustedGatewaySource`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay089_UntrustedForwardingInServiceStatus`
 
@@ -828,7 +828,7 @@ A relay MUST check, at start and before adopting a changed file, its configurati
 
 A relay whose configuration file sets `relay.tls_cert_file` or `relay.tls_key_file` MUST start, treat those keys as no longer used and ignore them, and warn at every start and every adoption of the file, in its log and in its status, naming each such key. Any other key the relay does not know MUST still make the file invalid.
 
-- **Acceptance**: Add `relay.tls_cert_file` and `relay.tls_key_file` to a valid relay configuration file and start the relay: it starts, and its log and `peers service status` with the parameter that selects the relay service carry a warning for each key that names it and states that it is no longer used and ignored. Add an unknown key `relay.example`: the relay does not start, naming that key.
+- **Acceptance**: Add `relay.tls_cert_file` and `relay.tls_key_file` to a valid relay configuration file and start the relay: it starts, and its log and `peers-relay status` carry a warning for each key that names it and states that it is no longer used and ignored. Add an unknown key `relay.example`: the relay does not start, naming that key.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/start_test.go` `TestREQRelay104_RemovedKeysTolerated`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay104_RemovedKeysInServiceStatus`
 
@@ -978,35 +978,35 @@ A proxy value whose URL cannot be parsed, or whose scheme is other than `http` o
 
 ### REQ-relay-128
 
-A failed proxy step of a relay connection MUST be reported as the relay being unreachable, with a detail that states which step failed: the proxy could not be reached, the proxy refused the `CONNECT` with its status code, the proxy requires authentication, answering 407, TLS to an `https` proxy failed verification, or the proxy URL's scheme is unsupported. The detail MUST appear wherever that relay's failure appears: in the relay state detail of `peers service status`, in the `relays` item of `list_brokers`, and in the reason of a failed pairing (`REQ-relay-016`).
+A failed proxy step of a relay connection MUST be reported as the relay being unreachable, with a detail that states which step failed: the proxy could not be reached, the proxy refused the `CONNECT` with its status code, the proxy requires authentication, answering 407, TLS to an `https` proxy failed verification, or the proxy URL's scheme is unsupported. The detail MUST appear wherever that relay's failure appears: in the relay state detail of `peers-broker status`, in the `relays` item of `list_brokers`, and in the reason of a failed pairing (`REQ-relay-016`).
 
-- **Acceptance**: Build one case for each detail: an unreachable proxy, a `CONNECT` refused with a status code, a 407 answer, a proxy TLS verification failure and an unsupported scheme. Each appears in the relay state detail of `peers service status`, in the `relays` item of `list_brokers` and in the reason a pairing through the relay fails.
+- **Acceptance**: Build one case for each detail: an unreachable proxy, a `CONNECT` refused with a status code, a 407 answer, a proxy TLS verification failure and an unsupported scheme. Each appears in the relay state detail of `peers-broker status`, in the `relays` item of `list_brokers` and in the reason a pairing through the relay fails.
 - **Status**: Implemented
-- **E2E test**: The "407 authentication required" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` checks the detail in `peers service status` and in the `relays` item of `list_brokers`, and its "pairing failure carries the proxy reason" case checks that the reason of a pairing through the relay carries the proxy sentence; each fixed sentence is covered by `TestProxyTunnelFailures`, `TestTLSToTheProxy`, `TestProxyUnusableValue`, `TestProxyErrorTexts` and `TestUnusableProxyVariableFailsEveryDial` in `internal/relayclient/proxy_test.go`
+- **E2E test**: The "407 authentication required" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` checks the detail in `peers-broker status` and in the `relays` item of `list_brokers`, and its "pairing failure carries the proxy reason" case checks that the reason of a pairing through the relay carries the proxy sentence; each fixed sentence is covered by `TestProxyTunnelFailures`, `TestTLSToTheProxy`, `TestProxyUnusableValue`, `TestProxyErrorTexts` and `TestUnusableProxyVariableFailsEveryDial` in `internal/relayclient/proxy_test.go`
 
 ### REQ-relay-129
 
-For a relay reached through a proxy, `peers service status` MUST write one line `relay <name>: reached through proxy <host:port>` below the Relays table, naming the proxy's host and port.
+For a relay reached through a proxy, `peers-broker status` MUST write one line `relay <name>: reached through proxy <host:port>` below the Relays table, naming the proxy's host and port.
 
-- **Acceptance**: With `HTTPS_PROXY` naming a proxy, `peers service status` writes `relay <name>: reached through proxy <host:port>` for each relay reached through it, in table order.
+- **Acceptance**: With `HTTPS_PROXY` naming a proxy, `peers-broker status` writes `relay <name>: reached through proxy <host:port>` for each relay reached through it, in table order.
 - **Status**: Implemented
 - **E2E test**: The "registration, relayed link and messages" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` checks the line; the position and order are covered by `TestWriteStatusRelays` in `internal/mcpserver/termcmd/format_test.go`
 
 ### REQ-relay-130
 
-With `--json`, each item of `relays` in the `peers service status` document MUST give `proxy`, the `host:port` of the proxy through which that relay is reached, when the environment selects one. The member is additive within format 1.
+With `--json`, each item of `relays` in the `peers-broker status` document MUST give `proxy`, the `host:port` of the proxy through which that relay is reached, when the environment selects one. The member is additive within format 1.
 
-- **Acceptance**: `peers service status --json` parses as one object with `format` 1; each relay reached through a proxy gives `proxy` as that proxy's host and port, and a relay reached directly omits it.
+- **Acceptance**: `peers-broker status --json` parses as one object with `format` 1; each relay reached through a proxy gives `proxy` as that proxy's host and port, and a relay reached directly omits it.
 - **Status**: Implemented
 - **E2E test**: The "registration, relayed link and messages" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` checks that the document parses as one object with `format` 1 and that its relay carries `proxy` with the proxy's host:port, and its "NO_PROXY bypass" case checks that the proxied relay carries it and the directly reached relay omits it
 
 ### REQ-relay-131
 
-No output MUST name the proxy's user or password: not `peers service status`, its `--json` document, the `relays` item of `list_brokers`, a pairing failure, or the run log.
+No output MUST name the proxy's user or password: not `peers-broker status`, its `--json` document, the `relays` item of `list_brokers`, a pairing failure, or the run log.
 
 - **Acceptance**: The proxy's password occurs in no standard output, tool result or run-log line.
 - **Status**: Implemented
-- **E2E test**: The "407 authentication required" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` checks `peers service status`, `list_brokers` and the run log for the password, and its "pairing failure carries the proxy reason" case checks a pairing failure's reason for it; the texts are also covered by `TestProxyCredentialsNeverReachTexts`, `TestProxyInfoLineNamesProxy` and `TestProxyUnusableValue` in `internal/relayclient/proxy_test.go`
+- **E2E test**: The "407 authentication required" case of `test/e2e/relay_proxy_test.go` `TestRelayThroughHTTPProxy` checks `peers-broker status`, `list_brokers` and the run log for the password, and its "pairing failure carries the proxy reason" case checks a pairing failure's reason for it; the texts are also covered by `TestProxyCredentialsNeverReachTexts`, `TestProxyInfoLineNamesProxy` and `TestProxyUnusableValue` in `internal/relayclient/proxy_test.go`
 
 ### REQ-relay-132
 

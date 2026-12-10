@@ -10,7 +10,7 @@ The protocol will change within its version and a later version will replace it.
 
 ### Keep the relay logic in the product program
 
-The program that serves `peers service run --relay` holds the protocol, the limits and the forwarding.
+The program that serves `peers-relay run` holds the protocol, the limits and the forwarding.
 
 **Rejected**: a test or a tool could run a relay only by writing the product's files and installing the service, the program would own protocol logic that has nothing to do with files, and no program outside this module could embed a relay.
 
