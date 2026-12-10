@@ -480,7 +480,7 @@ The extension points reserved in the design are below, with the rules in the own
 | [adapter](modules/design-adapter.md) | Implemented |
 | [sdk](modules/design-sdk.md) | Partially implemented |
 | [localclient](modules/design-localclient.md) | Implemented |
-| [envelope](modules/design-envelope.md) | Partially implemented |
+| [envelope](modules/design-envelope.md) | Implemented |
 | [mcpserver](modules/design-mcpserver.md) | Partially implemented |
 | [inbox](modules/design-inbox.md) | Implemented |
 | [chat](modules/design-chat.md) | Partially implemented |

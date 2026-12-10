@@ -2,25 +2,16 @@ package topic
 
 import (
 	"crypto/sha256"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 // ValidateName reports whether name is a legal topic name: nil or ErrInvalidTopic.
 // A name is 1 to 256 bytes long, valid UTF-8, and free of control characters.
 func ValidateName(name string) error {
-	if len(name) == 0 || len(name) > 256 {
+	if !envelope.ValidTopicName(name) {
 		return ErrInvalidTopic
-	}
-	if !utf8.ValidString(name) {
-		return ErrInvalidTopic
-	}
-	for _, r := range name {
-		if unicode.IsControl(r) {
-			return ErrInvalidTopic
-		}
 	}
 	return nil
 }

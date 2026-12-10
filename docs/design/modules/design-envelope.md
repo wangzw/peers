@@ -28,6 +28,9 @@ Every function is pure and safe for concurrent use. The package is unstable: an 
 // publishes in a roster or accepts from a peer.
 const MaxNameBytes = 128
 
+// MaxTopicNameBytes is the longest topic name, in bytes, that a Broker accepts.
+const MaxTopicNameBytes = 256
+
 // MaxFrameBytes is the largest encoded size of a message and its signature that
 // a Broker sends.
 const MaxFrameBytes = 1_000_000
@@ -135,4 +138,4 @@ A topic name is legal when it is non-empty, valid UTF-8, at most 256 bytes long,
 | Body escaping | Implemented | `pkg/peers/envelope/frame.go` `EscapeBody` |
 | Envelope composition | Implemented | `pkg/peers/envelope/frame.go` `Wrap` |
 | Frame size | Implemented | `pkg/peers/envelope/frame.go` `FrameSize`, `MaxFrameBytes` |
-| Topic-name rule | Not implemented | — |
+| Topic-name rule | Implemented | `pkg/peers/envelope/topicname.go` `ValidTopicName`, `MaxTopicNameBytes` |
