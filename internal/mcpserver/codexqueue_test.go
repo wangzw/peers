@@ -337,6 +337,52 @@ func TestCodexQueueControlSocketAccepted(t *testing.T) {
 	}
 }
 
+// TestCodexQueueControlSocketWaitsForReply checks that Write reports accepted
+// only after the daemon has answered thread/queue/add: the fake handler holds
+// its reply on a channel, Write stays parked, and releasing the reply lets Write
+// return accepted.
+func TestCodexQueueControlSocketWaitsForReply(t *testing.T) {
+	release := make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(free)
+
+	server, home := startFakeCodexSocket(t, func(msg map[string]any) any {
+		switch msg["id"] {
+		case "initialize":
+			return rpcResult("initialize", map[string]any{})
+		case float64(1):
+			<-release
+			return rpcResult(float64(1), map[string]any{"queuedSubmission": map[string]any{"id": "sub-1"}})
+		}
+		return nil
+	})
+	log, logs := testLogger(t)
+	w := newTestCodexQueueWriter(t, home, &codexWarnings{}, log)
+	ctx := codexTestContext(t)
+	done := make(chan adapter.Outcome, 1)
+	go func() { done <- w.Write(ctx, codexTestDelivery()) }()
+	select {
+	case <-server.queueAddReceived():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the fake daemon never received thread/queue/add")
+	}
+	select {
+	case out := <-done:
+		t.Fatalf("Write returned %v before the daemon answered thread/queue/add", out)
+	case <-time.After(200 * time.Millisecond):
+	}
+	free()
+	select {
+	case out := <-done:
+		if out != adapter.Accepted {
+			t.Fatalf("Write = %v, want accepted after the daemon answered; log: %s", out, logs.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Write did not return after the daemon answered")
+	}
+}
+
 // TestCodexQueueControlSocketInitializeFields pins the initialize request's
 // capabilities and client identity to the captured Codex client, so a later
 // change that drops the experimentalApi declaration or misnames the client is

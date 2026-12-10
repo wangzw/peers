@@ -2,7 +2,7 @@
 
 ## Problem Statement
 
-A Claude Code session takes part in peers only through a [Broker](../../glossary.md) that runs on its host as a service or that its user started. Some sessions run where no Broker is installed and installing or starting one is not possible or not wanted, such as on a shared host, a CI runner, a container or a short-lived machine, and several of them may run at once under one account on one host. Such a session needs a Broker of its own that lives and ends with it, accepts no inbound connection and leaves nothing behind on the host.
+A session of an agent program served by the MCP adapter takes part in peers only through a [Broker](../../glossary.md) that runs on its host as a service or that its user started. Some sessions run where no Broker is installed and installing or starting one is not possible or not wanted, such as on a shared host, a CI runner, a container or a short-lived machine, and several of them may run at once under one account on one host. Such a session needs a Broker of its own that lives and ends with it, accepts no inbound connection and leaves nothing behind on the host.
 
 ## Scope
 
@@ -215,7 +215,7 @@ The MCP adapter MUST run an embedded Broker for a session of the Codex agent typ
 
 - **Acceptance**: A Codex session whose MCP server registration runs `peers mcp --agent-type codex --embedded-broker --relay <spec>` pairs through the relay with a Broker on another host, and an agent there sends to the session's agent: the message reaches the session's model.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: Not implemented: the container end-to-end harness does not yet carry an agent type or stage an agent program's fake into a container.
 
 ### REQ-embedded-broker-025
 

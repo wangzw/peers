@@ -569,7 +569,7 @@ A send call MUST return success only after the target agent's adapter has report
 
 `peers mcp` started without `--agent-type` MUST fail with an error that names the parameter and the supported values.
 
-- **Acceptance**: Run `peers mcp` without `--agent-type`: it exits with a nonzero status, and its error names `--agent-type` and `claude-code`. Start a Claude Code session whose MCP server registration runs `peers mcp` without the parameter, in a workspace whose default topic another agent is in: that agent's list does not contain the session.
+- **Acceptance**: Run `peers mcp` without `--agent-type`: it exits with a nonzero status, and its error names `--agent-type`, `claude-code` and `codex`. Start a Claude Code session whose MCP server registration runs `peers mcp` without the parameter, in a workspace whose default topic another agent is in: that agent's list does not contain the session.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/registration_test.go` `TestLocalRegistration/REQ-agent-messaging-067 missing agent type`
 
@@ -577,7 +577,7 @@ A send call MUST return success only after the target agent's adapter has report
 
 `peers mcp` started with an `--agent-type` value it does not support MUST refuse to start with an error that states the value received and the supported values.
 
-- **Acceptance**: Run `peers mcp --agent-type opencode`: it exits with a nonzero status, and its error states `opencode` and `claude-code`.
+- **Acceptance**: Run `peers mcp --agent-type gemini`: it exits with a nonzero status, and its error states `gemini`, `claude-code` and `codex`.
 - **Status**: Implemented
 - **E2E test**: `cmd/peers/mcp_cmd_test.go` `TestMCPUnsupportedAgentType`
 
@@ -898,24 +898,24 @@ When the link with the target's Broker is established and that Broker's roster f
 When the agent program of a session tells the MCP adapter which session it serves only inside a tool call, the system MUST register the session as an agent on its first call of any of this system's tools, without extra user action.
 
 - **Acceptance**: Start a Codex session with the tools enabled, in a workspace whose default topic another agent is in. The session calls `get_config`: the other agent's next list contains the session's agent.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-108 registers on the first tool call`
 
 ### REQ-agent-messaging-109
 
 Before its first call of this system's tools, a session of the kind `REQ-agent-messaging-108` describes MUST NOT appear in any agent's list and MUST NOT be a send target.
 
 - **Acceptance**: Start a Codex session with the tools enabled, in a workspace whose default topic another agent is in, and let it call none of this system's tools: the other agent's list does not contain it, and a send to the name it would register under fails with `not_found`. After the session calls `get_config`, the same send succeeds.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-109 invisible before the first call`
 
 ### REQ-agent-messaging-110
 
 The first tool call of a session of the kind `REQ-agent-messaging-108` describes that needs the agent identity MUST wait for the registration that call starts, and MUST NOT fail because the registration has not completed while the account's Broker is available.
 
 - **Acceptance**: With the account's Broker running, start a Codex session with the tools enabled whose first call of this system's tools is `list_agents`: the call succeeds, and its result contains the session's own display address and unique address. Stop the Broker and start another Codex session whose first call is `list_agents`: the call returns an error stating that there is no available Broker and how to start one.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexRegistrationFirstCallNoBroker/REQ-agent-messaging-110 the first call waits for registration` and `TestCodexRegistrationFirstCallNoBroker/REQ-agent-messaging-110 no Broker`
 
 ### REQ-agent-messaging-111
 
@@ -930,8 +930,8 @@ The agent identity of a session of the Codex agent type MUST be derived from the
 The name of an agent of the Codex agent type MUST be the base name of the session's working directory normalized by the rules of `REQ-agent-messaging-003`, or `codex` when that result is unusable as `REQ-agent-messaging-030` defines.
 
 - **Acceptance**: A Codex session started in a directory named `API Service` registers as `api-service`; one started in a directory named `a@b` registers as `codex`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-112 name from the working directory`
 
 ### REQ-agent-messaging-113
 
@@ -955,15 +955,15 @@ A message the system delivers to an agent of the Codex agent type MUST reach its
 
 - **Acceptance**: The only agent named `api-worker` on A, whose Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`, sends a message to a Codex session's agent on B: the model receives `<cross-session-message from-name="api-worker@hostA#1a2b3c4d5e6f">`, the body and the closing tag. A body containing the envelope's start and end tags in mixed case reaches the model with those tags escaped. The Codex session's model replies with `send_message` to the `from-name` copied verbatim, and the reply reaches `api-worker`.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-115 envelope as recorded` asserts the recorded envelope's `from-name`, body and escaping; the model's receipt and reply are real-program scenarios.
 
 ### REQ-agent-messaging-116
 
 A send call to an agent of the Codex agent type MUST return success only after Codex has reported that it queued the message for the session's thread, on the control-socket route or on the fallback. Success does not mean that the model has read the message.
 
 - **Acceptance**: With the control socket available, make its `thread/queue/add` request reply 3 seconds after it is sent: the send call does not return before that reply and then returns success. With the control socket absent, make `codex queue` report the queued message 3 seconds after it starts: the same result.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-116 success after codex reports the queue` asserts the delayed success on the fallback; `TestCodexQueueControlSocketWaitsForReply` in `internal/mcpserver/codexqueue_test.go` asserts that the socket route returns accepted only after the daemon answers `thread/queue/add`.
 
 ### REQ-agent-messaging-117
 
@@ -971,23 +971,23 @@ When Codex reports that the Codex home the MCP adapter uses holds no thread of t
 
 - **Acceptance**: Configure the sender Broker's send time limit to 10 seconds. Start a Codex session whose MCP server configuration names, in `CODEX_HOME`, a Codex home other than the session's, and send to its agent: with the control socket available and with it absent, the call returns an error starting with `Not sent` within 10 seconds, and the message never reaches the session's model. Start a session whose control socket is absent and whose MCP server's `PATH` contains no `codex`, and send: the same result.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-117 not delivered` asserts the `Not sent` result and its bound on the fallback with the missing thread and with no `codex` on `PATH`; never reaching the model is a real-program scenario.
 
 ### REQ-agent-messaging-118
 
 When delivery to an agent of the Codex agent type uses the fallback, a message whose envelope exceeds 131 071 bytes MUST fail with a not delivered error without `codex queue` being run. The control-socket route accepts a message up to the size peers already limits messages to.
 
 - **Acceptance**: With the control socket absent, send to a Codex session's agent a message whose envelope is 131 072 bytes: the call returns an error starting with `Not sent`, and `codex queue` is not run; a message whose envelope is 131 071 bytes is delivered. With the control socket available, a message whose envelope is 200 000 bytes is delivered.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-118 message size limit` asserts the fallback limit end to end, and `TestCodexQueueMessageSizeLimit` in `internal/mcpserver/codexqueue_test.go` asserts it at the writer; `TestCodexQueueControlSocketLargeMessage` in the same file asserts the 200 000-byte socket delivery.
 
 ### REQ-agent-messaging-119
 
 When the MCP adapter of the Codex agent type cannot determine whether Codex queued the message, the send call MUST return a result different from not delivered and state that the message may already have been delivered.
 
 - **Acceptance**: Make the control socket accept the `thread/queue/add` request and withhold its reply past the delivery's time limit: the send call returns a result starting with `Delivery unknown`, and the adapter does not fall back to `codex queue`. Make `codex queue` exit with status 1 and an error other than the missing thread of `REQ-agent-messaging-117`, then make it run past the delivery's time limit: both send calls return a result starting with `Delivery unknown`.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-119 uncertain delivery` asserts the two fallback results; `TestCodexQueueControlSocketTimeoutAfterSend` and `TestCodexQueueOtherFailureIsUncertain` in `internal/mcpserver/codexqueue_test.go` assert the withheld-reply and other-failure outcomes at the writer.
 
 ### REQ-agent-messaging-120
 
@@ -995,7 +995,7 @@ The MCP adapter of the Codex agent type MUST deliver each message into the Codex
 
 - **Acceptance**: Start a Codex session with `CODEX_HOME` set to a directory D, its MCP server configuration setting `CODEX_HOME` to D in `[mcp_servers.<name>.env]`: a message sent to its agent reaches the model. Start a Codex session without `CODEX_HOME`, its MCP server configuration setting none: a message sent to its agent reaches the model.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-120 codex home` asserts the `CODEX_HOME` the delivery carries; the model's receipt is a real-program scenario.
 
 ### REQ-agent-messaging-121
 
@@ -1003,7 +1003,7 @@ A Codex agent MUST stay in the local list and in the lists of connected peers af
 
 - **Acceptance**: A Codex session's agent shares a topic with an agent on the same Broker and an agent on a connected peer. Quit Codex with `/quit`: after 30 seconds the agent is in both lists and the session's MCP server process still runs. Send it a message, then resume the session with `codex resume`: the send succeeds and the model receives the message. Stop Codex's app-server daemon: without further action, the agent disappears from both lists.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-121 agent removed when the process ends` asserts that the agent is removed once its MCP server process ends; quitting Codex and the daemon's unload are real-program scenarios.
 
 ### REQ-agent-messaging-122
 
@@ -1019,7 +1019,7 @@ The MCP adapter MUST accept `codex` as the value of `--agent-type` for a Codex C
 
 - **Acceptance**: A Codex session whose MCP server registration runs `peers mcp --agent-type codex` calls one of this system's tools and is then listed by another agent in a shared topic, receives that agent's message and the agent receives the session's reply.
 - **Status**: Not implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-123 accepted value and delivery` asserts that the value is accepted, the session registers on its first call, another agent lists it in a shared topic and the message reaches `codex`; the session's reply is a real-program scenario.
 
 ### REQ-agent-messaging-124
 
