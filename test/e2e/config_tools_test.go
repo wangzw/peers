@@ -117,7 +117,7 @@ func TestConfigTools(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "config-read"})
 		listen := host.FreeAddr(t)
 		start := ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 		})
 		listen = start.Address(listen)
 
@@ -159,11 +159,11 @@ func TestConfigTools(t *testing.T) {
 		a := harness.NewLocalHost(t, harness.LocalOptions{Name: "config-alias-a"})
 		addrB := b.FreeAddr(t)
 		startB := ctStartBroker(t, b, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  alias: config-alias-b\n  listen: " + addrB + "\n"),
+			ConfigYAML: ctConfig("broker:\n  alias: config-alias-b\n  listen: " + yamlString(addrB) + "\n"),
 		})
 		addrB = startB.Address(addrB)
 		ctStartBroker(t, a, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  alias: config-alias-a\n  listen: " + a.FreeAddr(t) + "\n"),
+			ConfigYAML: ctConfig("broker:\n  alias: config-alias-a\n  listen: " + yamlString(a.FreeAddr(t)) + "\n"),
 		})
 
 		opB := ctOperator(t, b)
@@ -231,7 +231,7 @@ func TestConfigTools(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "config-alias-long"})
 		listen := host.FreeAddr(t)
 		ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 		})
 		op := ctOperator(t, host)
 		defer op.End(t)
@@ -261,7 +261,7 @@ func TestConfigTools(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "config-audit-cmd"})
 		listen := host.FreeAddr(t)
 		ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 		})
 		op := ctOperator(t, host)
 		defer op.End(t)
@@ -309,7 +309,7 @@ func TestConfigTools(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "config-reload"})
 		listen := host.FreeAddr(t)
 		start := ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 		})
 		listen = start.Address(listen)
 
@@ -317,7 +317,7 @@ func TestConfigTools(t *testing.T) {
 		failuresBefore := ctGetConfig(t, host, "pairing.max_failures")
 		since := time.Now()
 		host.WriteConfig(t, ctConfig(
-			"broker:\n  listen: "+listen+"\n  alias: reloaded\n",
+			"broker:\n  listen: "+yamlString(listen)+"\n  alias: reloaded\n",
 			"pairing:\n  max_failures: -1\n",
 		))
 		ctWaitConfigValue(t, host, "broker.alias", "reloaded", ctReloadBound)
@@ -357,11 +357,11 @@ func TestConfigTools(t *testing.T) {
 		p2 := listenHost.FreeAddr(t)
 		listenStart := ctStartBroker(t, listenHost, harness.BrokerSpec{
 			Args:       []string{"--listen", p1},
-			ConfigYAML: ctConfig("broker:\n  listen: " + p1 + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(p1) + "\n"),
 		})
 		p1 = listenStart.Address(p1)
 		listenSince := time.Now()
-		listenHost.WriteConfig(t, ctConfig("broker:\n  listen: "+p2+"\n  alias: after\n"))
+		listenHost.WriteConfig(t, ctConfig("broker:\n  listen: "+yamlString(p2)+"\n  alias: after\n"))
 		ctWaitConfigValue(t, listenHost, "broker.alias", "after", ctReloadBound)
 		if got := ctGetConfig(t, listenHost, "broker.listen"); got != p1 {
 			t.Fatalf("get_config broker.listen = %q, want the --listen value %q", got, p1)
@@ -387,14 +387,14 @@ func TestConfigTools(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "config-file-combination"})
 		listen := host.FreeAddr(t)
 		start := ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 		})
 		listen = start.Address(listen)
 
 		advertiseBefore := ctGetConfig(t, host, "broker.advertise")
 		since := time.Now()
 		host.WriteConfig(t, ctConfig(
-			"broker:\n  listen: "+listen+"\n  advertise: \":18443\"\n  alias: combination\n",
+			"broker:\n  listen: "+yamlString(listen)+"\n  advertise: \":18443\"\n  alias: combination\n",
 		))
 		ctWaitConfigValue(t, host, "broker.alias", "combination", ctReloadBound)
 		if got := ctGetConfig(t, host, "broker.advertise"); got != advertiseBefore {
@@ -471,7 +471,7 @@ func TestConfigTools(t *testing.T) {
 		}
 		start := ctStartBroker(t, host, harness.BrokerSpec{
 			ConfigYAML: ctConfig(
-				"broker:\n  listen: " + listen + "\n  advertise_extra: [" + strings.Join(seven, ", ") + "]\n",
+				"broker:\n  listen: " + yamlString(listen) + "\n  advertise_extra: [" + strings.Join(seven, ", ") + "]\n",
 			),
 		})
 		listen = start.Address(listen)
@@ -480,7 +480,7 @@ func TestConfigTools(t *testing.T) {
 		since := time.Now()
 		eight := append(append([]string(nil), seven...), "a8.example")
 		host.WriteConfig(t, ctConfig(
-			"broker:\n  listen: "+listen+"\n  advertise_extra: ["+strings.Join(eight, ", ")+"]\n  alias: overflow\n",
+			"broker:\n  listen: "+yamlString(listen)+"\n  advertise_extra: ["+strings.Join(eight, ", ")+"]\n  alias: overflow\n",
 		))
 		ctWaitConfigValue(t, host, "broker.alias", "overflow", ctReloadBound)
 		if got := ctGetConfig(t, host, "broker.advertise_extra"); got != extraBefore {
@@ -502,12 +502,12 @@ func TestConfigTools(t *testing.T) {
 		p2 := host.FreeAddr(t)
 		start := ctStartBroker(t, host, harness.BrokerSpec{
 			Args:       []string{"--listen", p1},
-			ConfigYAML: ctConfig("broker:\n  listen: " + p1 + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(p1) + "\n"),
 		})
 		p1 = start.Address(p1)
 		// A later start reads the configuration as written, so write back the
 		// address the Broker actually used.
-		config := ctConfig("broker:\n  listen: " + p1 + "\n")
+		config := ctConfig("broker:\n  listen: " + yamlString(p1) + "\n")
 		op := ctOperator(t, host)
 		defer op.End(t)
 
@@ -551,7 +551,7 @@ func TestConfigTools(t *testing.T) {
 		defer func() { _ = occupied.Close() }()
 
 		start := ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + p1 + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(p1) + "\n"),
 		})
 		// p2 is held by this test and never appears in the file, so the FreeAddr
 		// retry never moves it.
@@ -570,7 +570,7 @@ func TestConfigTools(t *testing.T) {
 		ctMustDial(t, p1, "the original listener after the refused tool change")
 
 		since := time.Now()
-		host.WriteConfig(t, ctConfig("broker:\n  listen: "+p2+"\n  alias: moved\n"))
+		host.WriteConfig(t, ctConfig("broker:\n  listen: "+yamlString(p2)+"\n  alias: moved\n"))
 		ctWaitConfigValue(t, host, "broker.alias", "moved", ctReloadBound)
 		if got := ctGetConfig(t, host, "broker.listen"); got != p1 {
 			t.Fatalf("the file change moved the listener to %q, want %q", got, p1)
@@ -596,7 +596,7 @@ func TestConfigTools(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "config-address-rules"})
 		listen := host.FreeAddr(t)
 		ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 		})
 		op := ctOperator(t, host)
 		defer op.End(t)
@@ -615,7 +615,7 @@ func TestConfigTools(t *testing.T) {
 		}
 		ctStartBroker(t, extraHost, harness.BrokerSpec{
 			ConfigYAML: ctConfig(
-				"broker:\n  listen: " + extraListen + "\n  advertise_extra: [" + strings.Join(seven, ", ") + "]\n",
+				"broker:\n  listen: " + yamlString(extraListen) + "\n  advertise_extra: [" + strings.Join(seven, ", ") + "]\n",
 			),
 		})
 		extraOp := ctOperator(t, extraHost)
@@ -635,7 +635,7 @@ func TestConfigTools(t *testing.T) {
 		listen := host.FreeAddr(t)
 		ctStartBroker(t, host, harness.BrokerSpec{
 			ConfigYAML: ctConfig(
-				"broker:\n  listen: "+listen+"\n",
+				"broker:\n  listen: "+yamlString(listen)+"\n",
 				fmt.Sprintf("pairing:\n  static_key: %q\n", ctStaticKeyOne),
 			),
 		})
@@ -685,7 +685,7 @@ func TestConfigTools(t *testing.T) {
 		addrAlpha := host.FreeAddr(t)
 		addrBeta := host.FreeAddr(t)
 		ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 			RelaysYAML: ctRelaysYAML([]ctRelaySpec{
 				{name: "alpha", address: addrAlpha, apiKey: ctRelayKeyOne, trustSelfSigned: true},
 				{name: "beta", address: addrBeta, apiKey: ctRelayKeyTwo, register: ctBool(false)},
@@ -750,7 +750,7 @@ func TestConfigTools(t *testing.T) {
 		listen := host.FreeAddr(t)
 		addr := host.FreeAddr(t)
 		ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 			RelaysYAML: ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
 		})
 		op := ctOperator(t, host)
@@ -806,7 +806,7 @@ func TestConfigTools(t *testing.T) {
 		listen := host.FreeAddr(t)
 		addr := host.FreeAddr(t)
 		ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 			RelaysYAML: ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
 		})
 		if got := ctGetConfig(t, host, "relays.alpha.api_key"); got != "(set)" {
@@ -815,7 +815,7 @@ func TestConfigTools(t *testing.T) {
 
 		since := time.Now()
 		host.WriteRelays(t, ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyTwo}}))
-		host.WriteConfig(t, ctConfig("broker:\n  listen: "+listen+"\n  alias: key-replaced\n"))
+		host.WriteConfig(t, ctConfig("broker:\n  listen: "+yamlString(listen)+"\n  alias: key-replaced\n"))
 		ctWaitConfigValue(t, host, "broker.alias", "key-replaced", ctReloadBound)
 
 		var records []*localpb.AuditEvent
@@ -849,7 +849,7 @@ func TestConfigTools(t *testing.T) {
 		listenStart := startHost.FreeAddr(t)
 		addrStart := startHost.FreeAddr(t)
 		start := startHost.StartBroker(t, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listenStart + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listenStart) + "\n"),
 			RelaysYAML: ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addrStart}}),
 		})
 		if start.Running {
@@ -869,13 +869,13 @@ func TestConfigTools(t *testing.T) {
 		listen := host.FreeAddr(t)
 		addr := host.FreeAddr(t)
 		ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 			RelaysYAML: ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
 		})
 
 		since := time.Now()
 		host.WriteRelays(t, ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr}}))
-		host.WriteConfig(t, ctConfig("broker:\n  listen: "+listen+"\n  alias: key-removed\n"))
+		host.WriteConfig(t, ctConfig("broker:\n  listen: "+yamlString(listen)+"\n  alias: key-removed\n"))
 		ctWaitConfigValue(t, host, "broker.alias", "key-removed", ctReloadBound)
 
 		if got := ctGetConfig(t, host, "relays.alpha.address"); got != addr {
@@ -911,7 +911,7 @@ func TestConfigTools(t *testing.T) {
 			}
 		}
 		start := fiveHost.StartBroker(t, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + fiveHost.FreeAddr(t) + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(fiveHost.FreeAddr(t)) + "\n"),
 			RelaysYAML: ctRelaysYAML(entriesFive),
 		})
 		if start.Running {
@@ -938,7 +938,7 @@ func TestConfigTools(t *testing.T) {
 		}
 		entries[4].register = ctBool(false)
 		ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 			RelaysYAML: ctRelaysYAML(entries),
 		})
 		if got := ctGetConfig(t, host, "relays.r5.register"); got != "false" {
@@ -952,7 +952,7 @@ func TestConfigTools(t *testing.T) {
 		})
 		six[4].register = nil
 		host.WriteRelays(t, ctRelaysYAML(six))
-		host.WriteConfig(t, ctConfig("broker:\n  listen: "+listen+"\n  alias: six-relays\n"))
+		host.WriteConfig(t, ctConfig("broker:\n  listen: "+yamlString(listen)+"\n  alias: six-relays\n"))
 		ctWaitConfigValue(t, host, "broker.alias", "six-relays", ctReloadBound)
 		if got := ctGetConfig(t, host, "relays.r5.register"); got != "false" {
 			t.Fatalf("the refused sixth relay changed relays.r5.register to %q, want false", got)
@@ -1021,7 +1021,7 @@ func TestConfigTools(t *testing.T) {
 		listen := host.FreeAddr(t)
 		addr := host.FreeAddr(t)
 		ctStartBroker(t, host, harness.BrokerSpec{
-			ConfigYAML: ctConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 			RelaysYAML: ctRelaysYAML([]ctRelaySpec{{name: "alpha", address: addr, apiKey: ctRelayKeyOne}}),
 		})
 		bin := ctBinary(t)

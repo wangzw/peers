@@ -29,7 +29,7 @@ const (
 // before success, an invisible target and a refused delivery.
 func TestAdapterDelivery(t *testing.T) {
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "adapter-delivery"})
-	adStartBroker(t, host, adConfig("broker:\n  listen: "+host.FreeAddr(t)))
+	adStartBroker(t, host, adConfig("broker:\n  listen: "+yamlString(host.FreeAddr(t))))
 
 	t.Run("REQ-agent-messaging-058 local delivery to an adapter", func(t *testing.T) {
 		sender, _ := adSender(t, host, "sender")

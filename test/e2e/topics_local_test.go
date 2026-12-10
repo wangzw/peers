@@ -327,7 +327,7 @@ func TestLocalTopics(t *testing.T) {
 }
 
 func topicsConfig(listen string, autoJoin bool) string {
-	parts := []string{"broker:\n  listen: " + listen}
+	parts := []string{"broker:\n  listen: " + yamlString(listen)}
 	if !autoJoin {
 		parts = append(parts, "topics:\n  auto_join: false")
 	}

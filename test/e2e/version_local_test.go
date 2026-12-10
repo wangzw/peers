@@ -93,7 +93,7 @@ func versionLocalSetup(t *testing.T) (*harness.Node, harness.BrokerStart, *harne
 	t.Helper()
 
 	n := harness.NewLocalHost(t, harness.LocalOptions{Name: "v"})
-	n.WriteConfig(t, "broker:\n  listen: "+n.FreeAddr(t)+"\n")
+	n.WriteConfig(t, "broker:\n  listen: "+yamlString(n.FreeAddr(t))+"\n")
 	st := n.StartBroker(t, harness.BrokerSpec{})
 	if !st.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", st.ExitCode, strings.TrimSpace(st.StderrLast))

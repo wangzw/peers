@@ -26,7 +26,7 @@ const tlRefillWait = 1100 * time.Millisecond
 func TestTopicRosterBounds(t *testing.T) {
 	node := harness.NewLocalHost(t, harness.LocalOptions{Name: "topics-roster-bounds"})
 	addr := node.FreeAddr(t)
-	config := harness.ConfigYAML(harness.FastTimers, "broker:\n  listen: "+addr+"\n  advertise: "+addr)
+	config := harness.ConfigYAML(harness.FastTimers, "broker:\n  listen: "+yamlString(addr)+"\n  advertise: "+yamlString(addr))
 	start := node.StartBroker(t, harness.BrokerSpec{ConfigYAML: config})
 	if !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))

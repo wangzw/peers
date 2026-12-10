@@ -24,7 +24,7 @@ import (
 // Broker and the identities the Broker gives them.
 func TestAdapterRegistration(t *testing.T) {
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "adapter-registration"})
-	registrationStartBroker(t, host, harness.ConfigYAML("broker:\n  listen: "+host.FreeAddr(t)))
+	registrationStartBroker(t, host, harness.ConfigYAML("broker:\n  listen: "+yamlString(host.FreeAddr(t))))
 
 	t.Run("REQ-agent-messaging-054 register and join", func(t *testing.T) {
 		observer := registrationSession(t, host, "reg-observer", arPlain(t))
@@ -430,7 +430,7 @@ func TestAdapterRegistration(t *testing.T) {
 func TestAdapterTopicsAfterBrokerRestart(t *testing.T) {
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "adapter-restart"})
 	listen := host.FreeAddr(t)
-	config := harness.ConfigYAML("broker:\n  listen: " + listen)
+	config := harness.ConfigYAML("broker:\n  listen: " + yamlString(listen))
 	registrationStartBroker(t, host, config)
 
 	adapter := arStartAdapter(t, host)

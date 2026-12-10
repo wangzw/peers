@@ -249,7 +249,7 @@ func TestREQBrokerConfig138_AuditRotation(t *testing.T) {
 // auditRotationConfig is the user Broker configuration the scenarios start
 // with: a 4 KiB audit limit under the testenv scale and two kept generations.
 func auditRotationConfig(listen string) string {
-	return ctConfig(fmt.Sprintf("broker:\n  alias: audit-rotation\n  listen: %s\nlog:\n  audit_max_mib: %d\n  audit_keep: 2", listen, auditRotationLimitKiB))
+	return ctConfig(fmt.Sprintf("broker:\n  alias: audit-rotation\n  listen: %s\nlog:\n  audit_max_mib: %d\n  audit_keep: 2", yamlString(listen), auditRotationLimitKiB))
 }
 
 // auditRotationAlias is the broker.alias value of change i.

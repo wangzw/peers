@@ -91,9 +91,9 @@ func discCluster(t *testing.T, names ...string) map[string]*discNode {
 }
 
 func discConfig(addr, alias string, public bool, extra string) string {
-	broker := "broker:\n  listen: " + discYAMLString(addr) + "\n  alias: " + alias
+	broker := "broker:\n  listen: " + yamlString(addr) + "\n  alias: " + yamlString(alias)
 	if addr != "" {
-		broker += "\n  advertise: " + discYAMLString(addr)
+		broker += "\n  advertise: " + yamlString(addr)
 	}
 	parts := []string{
 		harness.FastTimers,
@@ -107,13 +107,6 @@ func discConfig(addr, alias string, public bool, extra string) string {
 		parts = append(parts, extra)
 	}
 	return harness.ConfigYAML(parts...)
-}
-
-func discYAMLString(addr string) string {
-	if addr == "" {
-		return `""`
-	}
-	return addr
 }
 
 // start starts the Broker; when the one retry moves the listen address because

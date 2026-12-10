@@ -32,9 +32,9 @@ const (
 func TestLocalSessionChanges(t *testing.T) {
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "lifecycle"})
 	listen := host.FreeAddr(t)
-	brokerConfig := harness.ConfigYAML("broker:\n  listen: " + listen)
+	brokerConfig := harness.ConfigYAML("broker:\n  listen: " + yamlString(listen))
 	listen = lifecycleStartBroker(t, host, brokerConfig, listen)
-	brokerConfig = harness.ConfigYAML("broker:\n  listen: " + listen)
+	brokerConfig = harness.ConfigYAML("broker:\n  listen: " + yamlString(listen))
 	workspace := lifecycleWorkspace(t)
 
 	t.Run("REQ-agent-messaging-005 rename", func(t *testing.T) {

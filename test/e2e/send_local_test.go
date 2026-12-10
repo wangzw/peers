@@ -506,7 +506,7 @@ func TestLocalSend(t *testing.T) {
 
 func slConfig(listen string) string {
 	return harness.ConfigYAML(
-		"broker:\n  listen: "+listen,
+		"broker:\n  listen: "+yamlString(listen),
 		"send:\n  request_timeout: "+slRequestTimeout.String(),
 	)
 }

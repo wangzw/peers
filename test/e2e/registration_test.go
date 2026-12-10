@@ -22,7 +22,7 @@ import (
 // with a real Broker process and real MCP server processes.
 func TestLocalRegistration(t *testing.T) {
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "registration"})
-	registrationStartBroker(t, host, harness.ConfigYAML("broker:\n  listen: "+host.FreeAddr(t)))
+	registrationStartBroker(t, host, harness.ConfigYAML("broker:\n  listen: "+yamlString(host.FreeAddr(t))))
 	workspace := registrationWorkspace(t)
 
 	t.Run("REQ-agent-messaging-001 self address in list", func(t *testing.T) {

@@ -438,7 +438,7 @@ func chatFindRow(rows []chatListRow, name string) (chatListRow, bool) {
 func chatConfig(alias, listen string) string {
 	return harness.ConfigYAML(
 		harness.FastTimers,
-		"broker:\n  alias: "+alias+"\n  listen: "+listen,
+		"broker:\n  alias: "+yamlString(alias)+"\n  listen: "+yamlString(listen),
 	)
 }
 

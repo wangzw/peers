@@ -48,7 +48,7 @@ func TestBrokerProcessLocal(t *testing.T) {
 	t.Run("REQ-broker-config-038 no Broker until started", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "nobroker"})
 		listen := host.FreeAddr(t)
-		host.WriteConfig(t, "broker:\n  listen: "+listen+"\n")
+		host.WriteConfig(t, "broker:\n  listen: "+yamlString(listen)+"\n")
 
 		session := host.StartSession(t, harness.SessionSpec{Name: "solo", StartMCP: true})
 
@@ -104,7 +104,7 @@ func TestBrokerProcessLocal(t *testing.T) {
 	t.Run("REQ-broker-config-013 single instance", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "single"})
 		listen := host.FreeAddr(t)
-		host.WriteConfig(t, "broker:\n  listen: "+listen+"\n")
+		host.WriteConfig(t, "broker:\n  listen: "+yamlString(listen)+"\n")
 
 		bin := harness.BuildBinary(t, runtime.GOOS, runtime.GOARCH, "peers_testenv")
 		out := t.TempDir()
@@ -203,7 +203,7 @@ func TestBrokerProcessLocal(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "listen"})
 		configured := host.FreeAddr(t)
 		override := host.FreeAddr(t)
-		host.WriteConfig(t, "broker:\n  listen: "+configured+"\n")
+		host.WriteConfig(t, "broker:\n  listen: "+yamlString(configured)+"\n")
 		before := host.ReadConfig(t)
 
 		start := host.StartBroker(t, harness.BrokerSpec{Args: []string{"--listen", override}})
@@ -658,7 +658,7 @@ func bpCheckStructuredLog(t *testing.T, data []byte, forbidden string) {
 // is back.
 func TestLocalOracleReconnectsAfterBrokerRestart(t *testing.T) {
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "oracle-restart"})
-	host.WriteConfig(t, "broker:\n  listen: "+host.FreeAddr(t)+"\n")
+	host.WriteConfig(t, "broker:\n  listen: "+yamlString(host.FreeAddr(t))+"\n")
 	if start := host.StartBroker(t, harness.BrokerSpec{}); !start.Running {
 		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
 	}

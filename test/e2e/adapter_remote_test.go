@@ -289,7 +289,7 @@ func TestAdapterRemoteSendFaults(t *testing.T) {
 // taBrokerConfig builds a configuration naming the Broker's alias and listen
 // address on top of the fast timers.
 func taBrokerConfig(alias, listen string) string {
-	return srConfig(fmt.Sprintf("broker:\n  alias: %s\n  listen: %s\n", alias, listen))
+	return srConfig(fmt.Sprintf("broker:\n  alias: %s\n  listen: %s\n", yamlString(alias), yamlString(listen)))
 }
 
 // taOpenRegistered opens one handle, waits for it to register and joins topic.

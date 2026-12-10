@@ -33,7 +33,7 @@ func cxNewThread(t *testing.T) string {
 func cxHost(t *testing.T, name string) *harness.Node {
 	t.Helper()
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: name})
-	registrationStartBroker(t, host, harness.ConfigYAML("broker:\n  listen: "+host.FreeAddr(t)))
+	registrationStartBroker(t, host, harness.ConfigYAML("broker:\n  listen: "+yamlString(host.FreeAddr(t))))
 	return host
 }
 

@@ -24,7 +24,7 @@ import (
 func TestREQAgentMessaging074_UserBrokerWritesFromSessionMCP(t *testing.T) {
 	host := harness.NewLocalHost(t, harness.LocalOptions{Name: "inbox-writer"})
 	listen := host.FreeAddr(t)
-	host.WriteConfig(t, "broker:\n  listen: "+listen+"\n")
+	host.WriteConfig(t, "broker:\n  listen: "+yamlString(listen)+"\n")
 	start := host.StartBroker(t, harness.BrokerSpec{})
 	if !start.Running {
 		t.Fatalf("the user Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))

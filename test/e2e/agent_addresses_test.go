@@ -462,7 +462,7 @@ func TestAgentAddresses(t *testing.T) {
 		vrStartBroker(t, aNode, vrConfig())
 		vrStartBroker(t, bNode, vrConfig())
 		vrStartBroker(t, cNode, vrConfig())
-		vrStartBroker(t, dNode, vrConfig("broker:\n  alias: "+firstPrefix))
+		vrStartBroker(t, dNode, vrConfig("broker:\n  alias: "+yamlString(firstPrefix)))
 		opA, opB, opC, opD := vrOperator(t, aNode), vrOperator(t, bNode), vrOperator(t, cNode), vrOperator(t, dNode)
 
 		keyB := vrCreateKey(t, opB)
@@ -776,7 +776,7 @@ func TestAgentAddresses(t *testing.T) {
 		})
 		prefix := peer.Fingerprint[:12]
 
-		vrStartBroker(t, cNode, vrConfig("broker:\n  alias: "+prefix))
+		vrStartBroker(t, cNode, vrConfig("broker:\n  alias: "+yamlString(prefix)))
 		opC := vrOperator(t, cNode)
 		keyC := vrCreateKey(t, opC)
 		vrConnect(t, opA, aaShownAddress(t, c, "hostC", keyC.Addresses), keyC.Key).MustOK(t)

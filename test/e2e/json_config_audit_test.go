@@ -183,7 +183,7 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "json-config-list"})
 		listen := host.FreeAddr(t)
 		jcaStartBroker(t, host, jcaConfig(
-			"broker:\n  listen: "+listen+"\n  alias: json-box\n",
+			"broker:\n  listen: "+yamlString(listen)+"\n  alias: json-box\n",
 			"pairing:\n  static_key: "+jcaStaticKey+"\n",
 			"link:\n  direct_probe_interval: 10m\n",
 		))
@@ -233,7 +233,7 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 	t.Run("ServiceAudit", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "json-audit"})
 		listen := host.FreeAddr(t)
-		jcaStartBroker(t, host, jcaConfig("broker:\n  listen: "+listen+"\n"))
+		jcaStartBroker(t, host, jcaConfig("broker:\n  listen: "+yamlString(listen)+"\n"))
 		for _, alias := range []string{"json-one", "json-two", "json-three"} {
 			if res := jcaRun(t, host, "config", "set", "broker.alias", alias); res.ExitCode != 0 {
 				t.Fatalf("peers-broker config set broker.alias %s exited %d: %s", alias, res.ExitCode, strings.TrimSpace(res.Stderr))
@@ -307,7 +307,7 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "json-audit-truncated"})
 		listen := host.FreeAddr(t)
 		start := host.StartBroker(t, harness.BrokerSpec{
-			ConfigYAML: jcaConfig("broker:\n  listen: " + listen + "\n"),
+			ConfigYAML: jcaConfig("broker:\n  listen: " + yamlString(listen) + "\n"),
 			Env:        map[string]string{"PEERS_TEST_AUDIT_FAIL_AFTER": "1"},
 		})
 		if !start.Running {
@@ -349,7 +349,7 @@ func TestJSONOutputConfigAndAudit(t *testing.T) {
 	t.Run("ConfigRelayList", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "json-relay-list"})
 		listen := host.FreeAddr(t)
-		host.WriteConfig(t, jcaConfig("broker:\n  listen: "+listen+"\n"))
+		host.WriteConfig(t, jcaConfig("broker:\n  listen: "+yamlString(listen)+"\n"))
 		host.WriteRelays(t, "relays:\n  home:\n    address: relay.example.test:443\n    api_key: "+jcaRelayKey+"\n"+
 			"  old:\n    address: legacy.example.test:17444\n    api_key: "+jcaRelayKey+"\n    fingerprint: abc\n")
 		relaysFile := filepath.Join(host.AccountHome(), ".peers", "relays.yaml")
