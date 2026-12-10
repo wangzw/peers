@@ -9,8 +9,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // maxStableIDBytes is the longest stable identifier string a registration

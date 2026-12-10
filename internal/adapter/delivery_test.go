@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // TestDispatcherReportsEachOutcome checks that each outcome a handler returns

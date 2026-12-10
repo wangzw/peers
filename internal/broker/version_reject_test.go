@@ -12,7 +12,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 func callTestListAgents(t *testing.T, client localpb.LocalClient, agentID ...string) (*localpb.ListAgentsResponse, error) {

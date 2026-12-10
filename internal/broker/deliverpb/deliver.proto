@@ -5,7 +5,7 @@ package internal.broker.deliverpb;
 option go_package = "github.com/wangzw/peers/internal/broker/deliverpb;deliverpb";
 
 import "google/protobuf/duration.proto";
-import "internal/broker/localpb/local.proto";
+import "pkg/peers/localpb/local.proto";
 
 message DeliverRequest {
   string message_id = 1;

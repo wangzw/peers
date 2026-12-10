@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // GetConfig forwards get_config to the Broker and renders every value as text;

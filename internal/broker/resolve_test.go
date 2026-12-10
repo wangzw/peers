@@ -3,7 +3,7 @@ package broker
 import (
 	"context"
 	"fmt"
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 	"reflect"
 	"strings"
 	"testing"

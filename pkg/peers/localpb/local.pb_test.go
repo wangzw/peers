@@ -12,7 +12,7 @@ import (
 // presence, the DeliveryOutcome values, and the method's streaming signature.
 // The design fixes these names and numbers, so any change must fail here.
 func TestRegistrationStreamDescriptor(t *testing.T) {
-	file := File_internal_broker_localpb_local_proto
+	file := File_pkg_peers_localpb_local_proto
 
 	t.Run("messages", func(t *testing.T) {
 		type field struct {
@@ -220,7 +220,7 @@ func TestRegistrationStreamDescriptor(t *testing.T) {
 // false when the field is absent from the wire.
 func TestServiceLevelEmbeddedAndBrokerInfoEphemeral(t *testing.T) {
 	t.Run("service_level", func(t *testing.T) {
-		ed := File_internal_broker_localpb_local_proto.Enums().ByName("ServiceLevel")
+		ed := File_pkg_peers_localpb_local_proto.Enums().ByName("ServiceLevel")
 		if ed == nil {
 			t.Fatal("enum ServiceLevel not found")
 		}

@@ -14,9 +14,9 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/progname"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 

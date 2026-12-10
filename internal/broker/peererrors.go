@@ -6,9 +6,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // connectError maps the error a pairing attempt returns to the local interface

@@ -21,7 +21,7 @@ func TestFullTableRules(t *testing.T) {
 		"third_party/**":                                 "third_party/x/y.go",
 		".github/workflows/**":                           ".github/workflows/ci.yml",
 		".github/actions/**":                             ".github/actions/x/action.yml",
-		"**/*.proto":                                     "internal/broker/localpb/local.proto",
+		"**/*.proto":                                     "pkg/peers/localpb/local.proto",
 		"test/e2e/harness/**":                            "test/e2e/harness/x.go",
 		"test/e2e/node/**":                               "test/e2e/node/x.go",
 		"test/e2e/syscontainer/**":                       "test/e2e/syscontainer/x.go",

@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // RelayEntryStatus is one relay entry and its Broker state, as ReadRelayStatus

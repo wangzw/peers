@@ -4,9 +4,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 const sharedTopicHint = "agents are visible only to agents they share a topic with"

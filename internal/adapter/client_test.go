@@ -9,9 +9,9 @@ import (
 
 	"google.golang.org/grpc/connectivity"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 const testTimeout = 5 * time.Second

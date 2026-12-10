@@ -8,8 +8,8 @@ import (
 
 	"google.golang.org/protobuf/types/known/durationpb"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/mcpserver/pairingprompt"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // Texts added to a create_pairing_key result or error.

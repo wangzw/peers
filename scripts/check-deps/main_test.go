@@ -18,7 +18,8 @@ func TestNodeOf(t *testing.T) {
 		want       string
 		wantOK     bool
 	}{
-		{"localpb is its own node", project("internal/broker/localpb"), "localpb", true},
+		{"localpb is its own node at its pkg path", project("pkg/peers/localpb"), "localpb", true},
+		{"the old localpb path now belongs to broker", project("internal/broker/localpb"), "broker", true},
 		{"deliverpb is its own node", project("internal/broker/deliverpb"), "deliverpb", true},
 		{"broker itself is broker", project("internal/broker"), "broker", true},
 		{"another package under broker is broker", project("internal/broker/internalstate"), "broker", true},
@@ -70,7 +71,7 @@ func TestCheckEdge(t *testing.T) {
 	}{
 		{
 			name: "mcpserver may import localpb",
-			from: project("internal/mcpserver"), to: project("internal/broker/localpb"),
+			from: project("internal/mcpserver"), to: project("pkg/peers/localpb"),
 		},
 		{
 			name: "mcpserver may import netdial",
@@ -90,7 +91,7 @@ func TestCheckEdge(t *testing.T) {
 		},
 		{
 			name: "broker may import localpb",
-			from: project("internal/broker"), to: project("internal/broker/localpb"),
+			from: project("internal/broker"), to: project("pkg/peers/localpb"),
 		},
 		{
 			name: "broker may import deliverpb",
@@ -113,7 +114,7 @@ func TestCheckEdge(t *testing.T) {
 		{
 			name:    "cmd may not import localpb",
 			from:    project("cmd/peers"),
-			to:      project("internal/broker/localpb"),
+			to:      project("pkg/peers/localpb"),
 			wantErr: true,
 		},
 		{
@@ -145,7 +146,7 @@ func TestCheckEdge(t *testing.T) {
 		{
 			name:    "service may not import localpb",
 			from:    project("internal/service"),
-			to:      project("internal/broker/localpb"),
+			to:      project("pkg/peers/localpb"),
 			wantErr: true,
 		},
 		{
@@ -174,7 +175,7 @@ func TestCheckEdge(t *testing.T) {
 		},
 		{
 			name: "deliverpb may import localpb",
-			from: project("internal/broker/deliverpb"), to: project("internal/broker/localpb"),
+			from: project("internal/broker/deliverpb"), to: project("pkg/peers/localpb"),
 		},
 		{
 			name:    "config may not import inbox",
@@ -402,8 +403,8 @@ func TestCheckPackage(t *testing.T) {
 	t.Run("test imports may use testkit and project edges", func(t *testing.T) {
 		pkg := packageInfo{
 			ImportPath:   project("internal/mcpserver"),
-			Imports:      []string{project("internal/broker/localpb")},
-			TestImports:  []string{project("internal/testkit"), project("internal/broker/localpb")},
+			Imports:      []string{project("pkg/peers/localpb")},
+			TestImports:  []string{project("internal/testkit"), project("pkg/peers/localpb")},
 			XTestImports: []string{project("internal/testkit")},
 		}
 		if violations := checkPackage(pkg); len(violations) != 0 {
@@ -600,7 +601,7 @@ func TestParsePackages(t *testing.T) {
 	t.Run("imports are split per list", func(t *testing.T) {
 		line := strings.Join([]string{
 			project("internal/broker"),
-			project("internal/broker/localpb") + " fmt",
+			project("pkg/peers/localpb") + " fmt",
 			project("internal/testkit"),
 			project("internal/broker/deliverpb"),
 		}, "|")
@@ -615,7 +616,7 @@ func TestParsePackages(t *testing.T) {
 		if got.ImportPath != project("internal/broker") {
 			t.Fatalf("ImportPath = %q", got.ImportPath)
 		}
-		if len(got.Imports) != 2 || got.Imports[0] != project("internal/broker/localpb") || got.Imports[1] != "fmt" {
+		if len(got.Imports) != 2 || got.Imports[0] != project("pkg/peers/localpb") || got.Imports[1] != "fmt" {
 			t.Fatalf("Imports = %v", got.Imports)
 		}
 		if len(got.TestImports) != 1 || got.TestImports[0] != project("internal/testkit") {

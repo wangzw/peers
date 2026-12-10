@@ -6,8 +6,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 func (b *Broker) peerInfos() []*localpb.BrokerInfo {

@@ -7,7 +7,7 @@
 package deliverpb
 
 import (
-	localpb "github.com/wangzw/peers/internal/broker/localpb"
+	localpb "github.com/wangzw/peers/pkg/peers/localpb"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	durationpb "google.golang.org/protobuf/types/known/durationpb"
@@ -415,7 +415,7 @@ var File_internal_broker_deliverpb_deliver_proto protoreflect.FileDescriptor
 
 const file_internal_broker_deliverpb_deliver_proto_rawDesc = "" +
 	"\n" +
-	"'internal/broker/deliverpb/deliver.proto\x12\x19internal.broker.deliverpb\x1a\x1egoogle/protobuf/duration.proto\x1a#internal/broker/localpb/local.proto\"\xad\x02\n" +
+	"'internal/broker/deliverpb/deliver.proto\x12\x19internal.broker.deliverpb\x1a\x1egoogle/protobuf/duration.proto\x1a\x1dpkg/peers/localpb/local.proto\"\xad\x02\n" +
 	"\x0eDeliverRequest\x12\x1d\n" +
 	"\n" +
 	"message_id\x18\x01 \x01(\tR\tmessageId\x12\x1f\n" +

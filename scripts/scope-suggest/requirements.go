@@ -119,6 +119,26 @@ func moduleDirs(rows []moduleRow, byDir map[string]*pkgInfo) map[string]string {
 	return out
 }
 
+// moduleDirAliases maps a package directory to the module whose design document
+// covers it when that directory is not the module's main package directory.
+// localpb is the Broker's local interface contract at its reusable pkg/ path.
+var moduleDirAliases = map[string]string{
+	"pkg/peers/localpb": "broker",
+}
+
+// moduleDirsByPackage returns the module of each package directory, the alias
+// directories included.
+func moduleDirsByPackage(rows []moduleRow, byDir map[string]*pkgInfo) map[string]string {
+	out := map[string]string{}
+	for name, dir := range moduleDirs(rows, byDir) {
+		out[dir] = name
+	}
+	for dir, name := range moduleDirAliases {
+		out[dir] = name
+	}
+	return out
+}
+
 // moduleRequirementIDs returns the requirement ids each module's design
 // document cites, with "through" and "to" ranges expanded.
 func moduleRequirementIDs(tree string, rows []moduleRow) (map[string][]string, error) {
@@ -229,11 +249,7 @@ func addRequirements(in *inputs, s *Suggestion, dirs map[string]bool) error {
 	if err != nil {
 		return err
 	}
-	moduleDir := moduleDirs(rows, in.byDir)
-	moduleByDir := map[string]string{}
-	for name, dir := range moduleDir {
-		moduleByDir[dir] = name
-	}
+	moduleByDir := moduleDirsByPackage(rows, in.byDir)
 	reqIDs, err := moduleRequirementIDs(in.tree, rows)
 	if err != nil {
 		return err

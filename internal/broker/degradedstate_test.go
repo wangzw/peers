@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // TestDegradedFixHints checks the repair hint for each listen and data failure,

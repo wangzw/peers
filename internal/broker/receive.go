@@ -5,9 +5,9 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/broker/deliverpb"
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // EvDeliver is the runtime log event recorded for every delivery request this

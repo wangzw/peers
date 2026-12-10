@@ -4,8 +4,8 @@ import (
 	"context"
 	"sync"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // adapterReg is one open RegisterAgent stream: the caller's account, the agent

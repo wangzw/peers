@@ -5,7 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/wangzw/peers/internal/broker/helper"
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 	"golang.org/x/sys/unix"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"

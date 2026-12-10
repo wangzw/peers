@@ -27,13 +27,13 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/wangzw/peers/internal/broker/deliverpb"
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/directory/directorypb"
 	"github.com/wangzw/peers/internal/link"
 	"github.com/wangzw/peers/internal/link/linkpb"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/topic/topicpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 const commandTimeout = 10 * time.Second

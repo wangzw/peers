@@ -360,3 +360,47 @@ func TestModuleRowsResolveInProject(t *testing.T) {
 		}
 	}
 }
+
+// TestModuleAliasMapsBrokerLocalpb checks that pkg/peers/localpb, the Broker's
+// local interface contract at its reusable pkg/ path, maps to broker though
+// broker's main package directory is internal/broker.
+func TestModuleAliasMapsBrokerLocalpb(t *testing.T) {
+	rows := []moduleRow{{name: "broker", doc: "docs/design/modules/design-broker.md"}}
+	byDir := map[string]*pkgInfo{
+		"internal/broker":   {ImportPath: "example.com/m/internal/broker", Dir: "internal/broker", Name: "broker"},
+		"pkg/peers":         {ImportPath: "example.com/m/pkg/peers", Dir: "pkg/peers", Name: "peers"},
+		"pkg/peers/localpb": {ImportPath: "example.com/m/pkg/peers/localpb", Dir: "pkg/peers/localpb", Name: "localpb"},
+	}
+	byPkg := moduleDirsByPackage(rows, byDir)
+	if got := byPkg["pkg/peers/localpb"]; got != "broker" {
+		t.Fatalf("pkg/peers/localpb maps to %q, want broker", got)
+	}
+	if got := moduleOfDir("pkg/peers/localpb", byPkg); got != "broker" {
+		t.Fatalf("moduleOfDir(pkg/peers/localpb) = %q, want broker", got)
+	}
+}
+
+// TestRequirementChainMapsLocalpbToBroker checks that addRequirements resolves
+// a changed pkg/peers/localpb through the alias, so the change reaches broker's
+// requirements instead of the sdk module that owns its pkg/peers parent.
+func TestRequirementChainMapsLocalpbToBroker(t *testing.T) {
+	in := requirementsInputs(t, writeTree(t, requirementsTree()))
+	in.byDir["pkg/peers/localpb"] = &pkgInfo{ImportPath: "example.com/m/pkg/peers/localpb", Dir: "pkg/peers/localpb", Name: "localpb"}
+	s := newSuggestion("a", "b")
+	if err := addRequirements(in, s, map[string]bool{"pkg/peers/localpb": true}); err != nil {
+		t.Fatalf("addRequirements: %v", err)
+	}
+	got := s.Format()
+	for _, want := range []string{
+		"e2e ./test/e2e TestREQBrokerConfig039_X",
+		"unit ./internal/broker TestUnitBroker",
+		"module broker, changed package pkg/peers/localpb",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "no module maps pkg/peers/localpb") {
+		t.Errorf("localpb mapped to no module:\n%s", got)
+	}
+}

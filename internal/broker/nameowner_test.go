@@ -14,9 +14,9 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/accountdb"
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/runlog"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 type nameOwnerTest struct {

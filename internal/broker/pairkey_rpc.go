@@ -8,8 +8,8 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // CreatePairingKey generates a one-time pairing key valid for the requested

@@ -14,10 +14,11 @@
 // reusable packages go under pkg/.
 //
 // A package under internal/<module>/<pb> counts as part of <module>, because
-// the generated protobuf packages live in such subdirectories. The exceptions
-// are nodes of their own: localpb and deliverpb under internal/broker, because
-// mcpserver may only reach the local interface and deliverpb itself depends on
-// localpb.
+// the generated protobuf packages live in such subdirectories. deliverpb under
+// internal/broker is a node of its own, because it depends on localpb. The
+// local interface's proto package, localpb, is reusable and sits under pkg/ at
+// pkg/peers/localpb as the node localpb; mcpserver and other callers reach it
+// there without importing the broker package.
 package main
 
 import (
@@ -80,6 +81,7 @@ var pkgNodes = []struct {
 	{"relay/relayaddr", "relayaddr"},
 	{"relay/relayproto", "relayproto"},
 	{"relay/relayws", "relayws"},
+	{"peers/localpb", "localpb"},
 }
 
 // packageInfo holds the imports of one package as reported by go list.
@@ -319,8 +321,6 @@ func nodeOf(importPath string) (string, bool) {
 		}
 		if parts[1] == "broker" && len(parts) >= 3 {
 			switch parts[2] {
-			case "localpb":
-				return "localpb", true
 			case "deliverpb":
 				return "deliverpb", true
 			}

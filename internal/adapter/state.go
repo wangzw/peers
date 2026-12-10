@@ -3,8 +3,8 @@ package adapter
 import (
 	"google.golang.org/protobuf/proto"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/localclient"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // Phase is the phase of one registration handle.

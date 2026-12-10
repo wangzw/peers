@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Verify that the generated protobuf code committed under internal/ is exactly
-# what `buf generate` produces from the .proto files.
+# Verify that the generated protobuf code committed under internal/ and pkg/ is
+# exactly what `buf generate` produces from the .proto files.
 #
 # Generation goes to the empty directory GEN_CHECK_DIR names, which
 # `make gen-check` creates under scripts/tempdir-run, so the working tree is
@@ -97,18 +97,24 @@ fail() {
 	status=1
 }
 
-generated_root="$tmp/internal"
-worktree_root="$repo_root/internal"
+# Generated code lives under two roots: internal/ and pkg/ (the local
+# interface's protos are reusable and sit at pkg/peers/localpb). Both are
+# compared in both directions below.
 generated_list="$tmp/generated.paths"
+worktree_list="$tmp/worktree.paths"
+: > "$generated_list"
+: > "$worktree_list"
+generated_count=0
 
 # Every file the generation produced must exist unchanged in the worktree, and
 # its path is recorded for the reverse comparison below.
-if [ ! -d "$generated_root" ]; then
-	fail "'buf generate' produced no output under internal/"
-	: > "$generated_list"
-else
-	: > "$generated_list"
+for root in internal pkg; do
+	generated_root="$tmp/$root"
+	if [ ! -d "$generated_root" ]; then
+		continue
+	fi
 	while IFS= read -r -d '' generated; do
+		generated_count=$((generated_count + 1))
 		rel="${generated#"$tmp"/}"
 		printf '%s\n' "$rel" >> "$generated_list"
 		target="$repo_root/$rel"
@@ -118,26 +124,31 @@ else
 			fail "out-of-date generated file: $rel (differs from what 'buf generate' produces)"
 		fi
 	done < <(find "$generated_root" -type f -print0)
+done
+if [ "$generated_count" -eq 0 ]; then
+	fail "'buf generate' produced no output under internal/ or pkg/"
 fi
 
 # Every generated Go file in the worktree must be one this run produced. A
 # handwritten .go file has neither suffix and is ignored.
-if [ -d "$worktree_root" ]; then
-	worktree_list="$tmp/worktree.paths"
-	: > "$worktree_list"
+for root in internal pkg; do
+	worktree_root="$repo_root/$root"
+	if [ ! -d "$worktree_root" ]; then
+		continue
+	fi
 	while IFS= read -r -d '' found; do
 		printf '%s\n' "${found#"$repo_root"/}" >> "$worktree_list"
 	done < <(find "$worktree_root" -type f \( -name '*.pb.go' -o -name '*_grpc.pb.go' \) -print0)
+done
 
-	# comm needs both inputs sorted under the same collation.
-	LC_ALL=C sort -o "$generated_list" "$generated_list"
-	LC_ALL=C sort -o "$worktree_list" "$worktree_list"
-	stale_list="$tmp/stale.paths"
-	LC_ALL=C comm -13 "$generated_list" "$worktree_list" > "$stale_list"
-	while IFS= read -r stale; do
-		fail "stale generated file: $stale (present in the worktree but not produced by 'buf generate')"
-	done < "$stale_list"
-fi
+# comm needs both inputs sorted under the same collation.
+LC_ALL=C sort -o "$generated_list" "$generated_list"
+LC_ALL=C sort -o "$worktree_list" "$worktree_list"
+stale_list="$tmp/stale.paths"
+LC_ALL=C comm -13 "$generated_list" "$worktree_list" > "$stale_list"
+while IFS= read -r stale; do
+	fail "stale generated file: $stale (present in the worktree but not produced by 'buf generate')"
+done < "$stale_list"
 
 if [ "$status" -ne 0 ]; then
 	exit "$status"
@@ -152,4 +163,4 @@ if ! bash "$script_dir/gen-man.sh" --check; then
 	exit 1
 fi
 
-printf '%s\n' "gen-check: generated code matches the protos under internal/"
+printf '%s\n' "gen-check: generated code matches the protos under internal/ and pkg/"

@@ -3,7 +3,7 @@ package mcpserver
 import (
 	"context"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // brokerUpdateStatus builds the update hint's source on the connection rule of a

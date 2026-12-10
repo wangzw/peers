@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/update"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 func updateCheckCalls() (func(context.Context, *http.Client, string) (update.Release, error), <-chan struct{}) {

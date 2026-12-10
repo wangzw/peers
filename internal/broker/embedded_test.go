@@ -17,8 +17,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 const embeddedWait = 5 * time.Second

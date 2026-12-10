@@ -10,8 +10,8 @@ import (
 
 	"google.golang.org/grpc/status"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 const rpcTestMsgID = "8d7c6b5a-4f3e-4d2c-9b1a-0f9e8d7c6b5a"

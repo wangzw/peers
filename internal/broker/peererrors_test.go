@@ -10,9 +10,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // TestConnectErrorMapping checks that each pairing error maps to the expected local error code and message.

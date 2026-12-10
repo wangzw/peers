@@ -5,7 +5,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // registerRefusalText tells the operator of an MCP server from an earlier

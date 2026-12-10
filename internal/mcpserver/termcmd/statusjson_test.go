@@ -8,7 +8,7 @@ import (
 	"testing"
 	"unicode"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // statusFingerprint is a Broker fingerprint of 32 bytes 0x00 to 0x1f, whose hex

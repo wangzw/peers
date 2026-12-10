@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/pairing"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // Send serves the Local Send RPC. The caller must be a registered Agent of its

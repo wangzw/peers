@@ -10,9 +10,9 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/peer"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 const adapterTestMsgID = "3f2a1c4e-5b6d-4e8f-9a0b-1c2d3e4f5a6b"

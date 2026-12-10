@@ -9,8 +9,8 @@ import (
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	"github.com/wangzw/peers/internal/broker/deliverpb"
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/link"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 type deliverRequest struct {

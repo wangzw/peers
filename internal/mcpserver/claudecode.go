@@ -5,8 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 // claudeCodeSpec is the agent type that serves a Claude Code session.

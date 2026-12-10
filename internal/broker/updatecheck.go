@@ -7,9 +7,9 @@ import (
 
 	"golang.org/x/mod/semver"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/update"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 const updateCheckRequestTimeout = 30 * time.Second

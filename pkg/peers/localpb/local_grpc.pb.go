@@ -2,7 +2,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             (unknown)
-// source: internal/broker/localpb/local.proto
+// source: pkg/peers/localpb/local.proto
 
 package localpb
 
@@ -719,5 +719,5 @@ var Local_ServiceDesc = grpc.ServiceDesc{
 			ServerStreams: true,
 		},
 	},
-	Metadata: "internal/broker/localpb/local.proto",
+	Metadata: "pkg/peers/localpb/local.proto",
 }

@@ -218,7 +218,7 @@ A new agent program served through MCP is added as an agent type of [mcpserver](
 
 | Capability | Status | Code |
 |---|---|---|
-| `RegisterAgent` messages on the local interface | Implemented | `internal/broker/localpb/local.proto` (`RegisterAgent`, `AgentUp`, `AgentDown`) |
+| `RegisterAgent` messages on the local interface | Implemented | `pkg/peers/localpb/local.proto` (`RegisterAgent`, `AgentUp`, `AgentDown`) |
 | Refusing the earlier `Register` call with the reconnect text | Implemented | `internal/broker/register.go` |
 | Default topic of a working directory | Implemented | `internal/adapter/defaulttopic.go` `DefaultTopics`, `gitOrigin`; `internal/adapter/project.go` `findProjectConfig`, `checkProjectConfigOwner` |
 | Repository address normalization | Implemented | `internal/adapter/remote.go` `normalizeRemote` |

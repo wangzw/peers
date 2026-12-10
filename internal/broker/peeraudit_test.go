@@ -11,10 +11,10 @@ import (
 
 	"google.golang.org/grpc/peer"
 
-	"github.com/wangzw/peers/internal/broker/localpb"
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/pairing"
 	"github.com/wangzw/peers/internal/relayclient"
+	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
 func auditCallerContext(uid uint32, username string) context.Context {
