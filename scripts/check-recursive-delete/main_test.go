@@ -863,6 +863,7 @@ func TestSkipDirectoriesAreNotScanned(t *testing.T) {
 	files := map[string]string{
 		"docs/x.sh":                           "rm -rf \"$x\"\n",
 		"scripts/check-recursive-delete/y.sh": "rm -rf \"$x\"\n",
+		".tmp/tmp.123/TestSomething/001/z.sh": "rm -rf \"$x\"\n",
 		"keep.sh":                             "rm -rf \"$x\"\n",
 	}
 	for rel, body := range files {
