@@ -5,12 +5,12 @@ import (
 	"testing"
 )
 
-// TestSupportedAgentTypes checks that the values are claude-code and codex, in
-// that order, and that a caller's change to the returned slice does not reach
-// the next call.
+// TestSupportedAgentTypes checks that the values are claude-code, codex and
+// opencode, in that order, and that a caller's change to the returned slice
+// does not reach the next call.
 func TestSupportedAgentTypes(t *testing.T) {
 	got := SupportedAgentTypes()
-	if want := []string{AgentTypeClaudeCode, AgentTypeCodex}; !slices.Equal(got, want) {
+	if want := []string{AgentTypeClaudeCode, AgentTypeCodex, opencodeAgentType}; !slices.Equal(got, want) {
 		t.Fatalf("SupportedAgentTypes() = %q, want %q", got, want)
 	}
 

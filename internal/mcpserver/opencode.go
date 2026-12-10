@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,6 +23,63 @@ import (
 
 // opencodeAgentType is the --agent-type value for an opencode session.
 const opencodeAgentType = "opencode"
+
+// opencodeSpec is the agent type that serves an opencode session. It learns
+// which sessions it serves from the session id each tool call's _meta carries,
+// and holds one registration per session id.
+var opencodeSpec = agentTypeSpec{
+	name:               opencodeAgentType,
+	timing:             registerOnFirstToolCall,
+	sessionScope:       sessionPerIdentity,
+	instructions:       instructionsForOpencode,
+	identityFromCall:   opencodeIdentityFromCall,
+	checkReachability:  opencodeCheckReachability,
+	newWriter:          opencodeNewWriter,
+	noCallIdentityText: textOpencodeNoCallIdentity,
+}
+
+// opencodeLookups holds one session lookup per service record path, so the
+// process asks the background service once per session id, while a test's own
+// state directory gets its own answers.
+var opencodeLookups struct {
+	mu     sync.Mutex
+	byPath map[string]*opencodeSessionLookup
+}
+
+// opencodeLookupFor returns the process's session lookup for env's state
+// directory.
+func opencodeLookupFor(env typeEnv) *opencodeSessionLookup {
+	path := opencodeServiceRecordPath(env)
+	opencodeLookups.mu.Lock()
+	defer opencodeLookups.mu.Unlock()
+	lookup := opencodeLookups.byPath[path]
+	if lookup == nil {
+		lookup = newOpencodeSessionLookup(env)
+		if opencodeLookups.byPath == nil {
+			opencodeLookups.byPath = make(map[string]*opencodeSessionLookup)
+		}
+		opencodeLookups.byPath[path] = lookup
+	}
+	return lookup
+}
+
+// opencodeCheckReachability is the seam's reachability check for an opencode
+// session. The session lookup loads the service record and asks the background
+// service once per session id; its failure becomes the not_registered text the
+// tool call shows, which names the reason.
+func opencodeCheckReachability(env typeEnv, id identity) error {
+	err := opencodeLookupFor(env).sessionCheck(opencodeSessionID(id.stableID))()
+	if err == nil {
+		return nil
+	}
+	return errors.New(opencodeLookupText(err))
+}
+
+// opencodeNewWriter returns the synthetic writer for one opencode session.
+func opencodeNewWriter(env typeEnv, id identity, log *slog.Logger) deliveryWriter {
+	return newSyntheticWriter(newOpencodeServiceRecordSource(env),
+		opencodeSessionID(id.stableID), newOpencodeHTTPClient(), log)
+}
 
 // opencodeSessionMetaKey is the _meta member by which an opencode tool call
 // names the session it belongs to.

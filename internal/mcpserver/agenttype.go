@@ -113,7 +113,7 @@ type agentTypeSpec struct {
 
 // agentTypeSpecs is the single place that knows which agent types exist, in the
 // order the command's error texts list them.
-var agentTypeSpecs = []agentTypeSpec{claudeCodeSpec, codexSpec}
+var agentTypeSpecs = []agentTypeSpec{claudeCodeSpec, codexSpec, opencodeSpec}
 
 // agentTypeFor returns the spec for an --agent-type value, and whether one
 // exists.
