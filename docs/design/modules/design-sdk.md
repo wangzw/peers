@@ -309,6 +309,6 @@ A program supplies its own `Handler` and, when it wants persistence, its own `St
 | Local checks before registration | Implemented | `pkg/peers/client.go` `Register`, `checkStableID` |
 | Empty topic name refused locally in `Join`, `JoinIf` and `Leave` (`REQ-sdk-008`) | Implemented | `pkg/peers/agent.go` `Join`, `JoinIf`, `Leave`; `pkg/peers/errors.go` `noTopicNameError` |
 | Typed operations and results: `Send`, `SendTopic`, `ListAgents`, `ListTopics` | Not implemented | — |
-| Sending to a Topic | Not implemented | — |
+| Sending to a Topic | Implemented | `pkg/peers/send.go` `Send`, `SendTopic`, `sendError` |
 | Store and records | Not implemented | — |
 | `peerstest` | Implemented | `pkg/peers/peerstest` |
