@@ -45,6 +45,20 @@ The `E2E test` line of every requirement under `docs/prd/features` is checked ag
 
 `make third-party-check` compares every vendored library under `third_party/` with the upstream module version `third_party/UPSTREAM` records, and `make vulncheck` scans the module graph for known vulnerabilities on both supported platforms. Both reach the network, so neither is part of `make check`; run them when a change touches the vendored source or the module graph.
 
+## Merge Train
+
+The merge train runs its checks on the host that runs the train, not in CI: CI's runners cannot carry a run for every segment. Train branches stay local and are not pushed.
+
+A train run is `make check`. The train raises the job counts on its own command line to what the host fits (`JOBS`, `TEST_JOBS`, `E2E_JOBS`, `E2E_SHARD_JOBS`); their defaults stay at what CI's runners hold.
+
+A segment whose work branches change only files under `docs/`, the website included, and no code, test, script, `Makefile`, workflow or configuration, runs instead, in this order:
+
+1. `make docs-check`
+2. `make site-check`, when the segment changes a file under `docs/site/`
+3. the checks that read the changed files: for a page under `docs/site/content/{en,zh}/docs/reference/`, the reference-page tests of the package that compares it (`## Checks` names them); for a file under `docs/prd/features/`, `go run ./scripts/check-requirement-tests`, `go run ./scripts/check-test-privilege` and the end-to-end tests that read that requirement; for `docs/design/architecture.md`, `go run ./scripts/check-deps`
+
+CI's macOS jobs are a check the train cannot run. A unit that changes code built for macOS starts them on its draft pull request when it is sent for review; an approved unit boards while they run, and its segment lands only after they pass on the tree that boarded.
+
 ## Releases
 
 A release is an annotated tag `vX.Y.Z` on a commit of main, checked by `make release-check VERSION=vX.Y.Z`, which is not part of `make check`. Load the `release` skill before preparing a release change, running `make release-check` or creating a release tag; it holds the steps and what the check verifies.
