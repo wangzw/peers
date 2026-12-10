@@ -128,6 +128,9 @@ type checkedScope struct {
 	// round's build sees. Planning uses it to report a same-name test of another
 	// package an invocation will also run.
 	unitPlain map[string]map[string]bool
+
+	// e2eDeclared is, per e2e package in scope, its top-level test names.
+	e2eDeclared map[string]map[string]bool
 }
 
 // parseScope splits data into entries and returns every syntax error, each
@@ -227,6 +230,7 @@ func checkScope(file string, data []byte, l lister) (*checkedScope, []string) {
 		testenvNamed:      map[string][]string{},
 		e2eNamed:          map[string][]string{},
 		unitPlain:         map[string]map[string]bool{},
+		e2eDeclared:       map[string]map[string]bool{},
 	}
 	fail := func(line int, format string, args ...any) {
 		errs = append(errs, fmt.Sprintf("%s:%d: %s", file, line, fmt.Sprintf(format, args...)))
@@ -339,6 +343,7 @@ func checkScope(file string, data []byte, l lister) (*checkedScope, []string) {
 			if valid {
 				e2eLines = append(e2eLines, pkgNames{pkg: e.pkg, names: e.names})
 			}
+			cs.e2eDeclared[e.pkg] = tests
 		}
 	}
 	if len(errs) > 0 {
