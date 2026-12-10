@@ -1886,6 +1886,12 @@ func TestChatTopicsAndLineMode(t *testing.T) {
 		chatAwait(t, resumed, harness.EventTimeout, "the dropped-topic warning", func(ev chatEvent) bool {
 			return ev.Type == "warning" && ev.Message == want
 		})
+		// The program rewrites the session file before it writes the no-topic
+		// notice and writes nothing once the run ends, so the file alone does not
+		// say the notice is out; wait for the notice before stopping the session.
+		chatAwait(t, resumed, harness.EventTimeout, "the no-topic notice after the dropped topic", func(ev chatEvent) bool {
+			return ev.Type == "no_topic"
+		})
 
 		harness.Eventually(t, harness.EventTimeout, "session.json no longer lists the refused topic", func() (bool, string) {
 			var after struct {
