@@ -118,6 +118,7 @@ graph TD
     mcpserver --> localpb
     mcpserver --> relayaddr
     mcpserver --> netdial
+    mcpserver --> procsig
     chat --> sdk
     chat --> adapter
     chat --> localclient

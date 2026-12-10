@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/envelope"
 )
 
@@ -24,6 +25,57 @@ func TestCodexSpec(t *testing.T) {
 	checkSpecHooks(t, codexSpec)
 	if slices.Contains(SupportedAgentTypes(), AgentTypeCodex) {
 		t.Fatalf("SupportedAgentTypes() offers %q before the agent type is accepted", AgentTypeCodex)
+	}
+}
+
+// TestCodexSpecNewWriter checks that the spec builds the queue writer for a
+// registered Codex identity, sharing the process's warning state, and that a
+// delivery reaches the daemon's control socket.
+func TestCodexSpecNewWriter(t *testing.T) {
+	server, home := startFakeCodexSocket(t, func(msg map[string]any) any {
+		switch msg["id"] {
+		case "initialize":
+			return rpcResult("initialize", map[string]any{"userAgent": "fake"})
+		case float64(1):
+			return rpcResult(float64(1), map[string]any{"queuedSubmission": map[string]any{"id": "sub-1"}})
+		}
+		return nil
+	})
+	log, _ := testLogger(t)
+	env := typeEnv{
+		getenv: func(name string) string {
+			if name == "CODEX_HOME" {
+				return home
+			}
+			return ""
+		},
+		workDir: "/work/billing",
+	}
+	id, ok := codexSpec.identityFromCall(map[string]any{"threadId": testCodexThreadID}, env)
+	if !ok {
+		t.Fatalf("identityFromCall(%q) did not find an identity", testCodexThreadID)
+	}
+	if codexSpec.newWriter == nil {
+		t.Fatal("codexSpec has no newWriter, so a registered Codex identity has no delivery writer")
+	}
+	writer := codexSpec.newWriter(env, id, log)
+	if writer == nil {
+		t.Fatal("codexSpec.newWriter built a nil writer")
+	}
+	w, ok := writer.(*codexQueueWriter)
+	if !ok {
+		t.Fatalf("spec writer is %T, want *codexQueueWriter", writer)
+	}
+	if w.warnings != &codexProcessWarnings {
+		t.Fatal("the spec writer does not share the process's warning state")
+	}
+	if out := writer.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+		t.Fatalf("delivery outcome = %v, want Accepted", out)
+	}
+	select {
+	case <-server.queueAddReceived():
+	default:
+		t.Fatal("the delivery did not reach the queue writer's control socket")
 	}
 }
 

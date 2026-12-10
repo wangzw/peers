@@ -74,6 +74,19 @@ func TestAgentTypeSpecsMatchTiming(t *testing.T) {
 	}
 }
 
+// TestAgentTypeSpecsDeliverToAWriter checks that every agent type builds a
+// writer for a registered identity. A spec without one would register an agent
+// whose deliveries dereference a nil writer.
+func TestAgentTypeSpecsDeliverToAWriter(t *testing.T) {
+	specs := append([]agentTypeSpec(nil), agentTypeSpecs...)
+	specs = append(specs, codexSpec)
+	for _, spec := range specs {
+		if spec.newWriter == nil {
+			t.Errorf("%s: no newWriter, so a delivery would dereference a nil writer", spec.name)
+		}
+	}
+}
+
 func checkSpecHooks(t *testing.T, spec agentTypeSpec) {
 	t.Helper()
 	switch spec.timing {
