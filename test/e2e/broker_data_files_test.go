@@ -54,12 +54,6 @@ func bdMakeDir(t *testing.T, node *harness.Node, path string) {
 	}
 }
 
-// bdIsRegularFile reports whether path is a regular file as the node's account.
-func bdIsRegularFile(t *testing.T, node *harness.Node, path string) bool {
-	t.Helper()
-	return node.Exec(t, []string{"sh", "-c", "test -f " + bdQuotePath(path)}, nil).ExitCode == 0
-}
-
 // bdListNames returns the sorted entries of dir, hidden ones included, as the
 // node's account.
 func bdListNames(t *testing.T, node *harness.Node, dir string) []string {
@@ -73,6 +67,26 @@ func bdListNames(t *testing.T, node *harness.Node, dir string) []string {
 		if line = strings.TrimSpace(line); line != "" && line != "." && line != ".." {
 			names = append(names, line)
 		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// bdListRegularNames returns the sorted regular-file entries of dir from one
+// listing, as the node's account; a directory entry is left out.
+func bdListRegularNames(t *testing.T, node *harness.Node, dir string) []string {
+	t.Helper()
+	res := node.Exec(t, []string{"sh", "-c", "ls -1ap " + bdQuotePath(dir)}, nil)
+	if res.ExitCode != 0 {
+		t.Fatalf("listing %s: exit %d: %s", dir, res.ExitCode, res.Stderr)
+	}
+	var names []string
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasSuffix(line, "/") {
+			continue
+		}
+		names = append(names, line)
 	}
 	sort.Strings(names)
 	return names
@@ -150,43 +164,46 @@ func TestBrokerKeepsThreeNewestNameOwnerSetAsides(t *testing.T) {
 	session := host.StartSession(t, harness.SessionSpec{Name: "owner", StartMCP: true})
 	defer session.End(t)
 
-	var setAsides []string
-	harness.EventuallyPoll(t, brokerDataFilesWait, "three set-asides remain", func(time.Time) (bool, string) {
-		setAsides = setAsides[:0]
-		for _, name := range bdListNames(t, host, dir) {
-			if !strings.HasPrefix(name, "name-owners.json.corrupt-") {
-				continue
-			}
-			if bdIsRegularFile(t, host, filepath.Join(dir, name)) {
+	harness.EventuallyPoll(t, brokerDataFilesWait, "the corrupt table is set aside and pruned", func(time.Time) (bool, string) {
+		// name-owners.json is the flush's last write: a valid file means the
+		// rename and the prune before it are done, so one listing is stable.
+		data, ok := bdReadMaybe(t, host, filepath.Join(dir, "name-owners.json"))
+		if !ok || !json.Valid(data) {
+			return false, "name-owners.json is not valid JSON yet"
+		}
+		var setAsides []string
+		for _, name := range bdListRegularNames(t, host, dir) {
+			if strings.HasPrefix(name, "name-owners.json.corrupt-") {
 				setAsides = append(setAsides, name)
 			}
 		}
 		if len(setAsides) != 3 {
 			return false, fmt.Sprintf("set-asides = %v", setAsides)
 		}
+		for _, name := range older[:2] {
+			if bdHasName(setAsides, name) {
+				return false, fmt.Sprintf("the older set-aside %s remains: %v", name, setAsides)
+			}
+		}
+		for _, name := range older[2:] {
+			if !bdHasName(setAsides, name) {
+				return false, fmt.Sprintf("the planted set-aside %s is gone: %v", name, setAsides)
+			}
+		}
+		fresh := 0
+		for _, name := range setAsides {
+			if !bdHasName(older, name) {
+				fresh++
+			}
+		}
+		if fresh != 1 {
+			return false, fmt.Sprintf("%d new set-asides written, want 1: %v", fresh, setAsides)
+		}
 		return true, ""
 	})
 
 	if res := host.Exec(t, []string{"sh", "-c", "test -d " + bdQuotePath(dirAsSetAside)}, nil); res.ExitCode != 0 {
 		t.Errorf("the start removed the matching directory %s", dirAsSetAside)
-	}
-
-	if bdHasName(setAsides, older[0]) || bdHasName(setAsides, older[1]) {
-		t.Errorf("the two oldest set-asides remain: %v", setAsides)
-	}
-	for _, keep := range older[2:] {
-		if !bdHasName(setAsides, keep) {
-			t.Errorf("a planted set-aside within the three newest is gone: %v", setAsides)
-		}
-	}
-	fresh := false
-	for _, name := range setAsides {
-		if !bdHasName(older, name) {
-			fresh = true
-		}
-	}
-	if !fresh {
-		t.Errorf("no new set-aside was written: %v", setAsides)
 	}
 }
 
