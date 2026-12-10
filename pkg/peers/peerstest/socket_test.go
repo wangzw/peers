@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -197,6 +198,74 @@ func TestSocketDirSupportsConcurrentCalls(t *testing.T) {
 	}
 }
 
+// TestShortTempRootUsesTMPDIRWhenItFits checks that shortTempRoot creates its
+// root under a TMPDIR whose socket directory fits rather than under the short
+// fallback.
+func TestShortTempRootUsesTMPDIRWhenItFits(t *testing.T) {
+	fixed := fixedTempRoot(t, 40)
+	t.Setenv("TMPDIR", fixed)
+
+	base := shortTempRoot(t)
+	if !strings.HasPrefix(base, fixed+string(filepath.Separator)) {
+		t.Fatalf("shortTempRoot() = %q, want a root under the fitting TMPDIR %q", base, fixed)
+	}
+	t.Setenv("TMPDIR", base)
+	dir := SocketDir(t)
+	if got := filepath.Dir(dir); got != base {
+		t.Fatalf("SocketDir() = %q, want a directory directly under the short root %q", dir, base)
+	}
+}
+
+// TestShortTempRootRefusesA50ByteTMPDIR checks that shortTempRoot rejects a
+// 50-byte TMPDIR whose socket directory would exceed MaxSocketPath and returns
+// a root under the short fallback.
+func TestShortTempRootRefusesA50ByteTMPDIR(t *testing.T) {
+	fixed := fixedTempRoot(t, 50)
+	t.Setenv("TMPDIR", fixed)
+
+	base := shortTempRoot(t)
+	if strings.HasPrefix(base, fixed+string(filepath.Separator)) {
+		t.Fatalf("shortTempRoot() = %q, want it to reject the 50-byte TMPDIR %q", base, fixed)
+	}
+	t.Setenv("TMPDIR", base)
+	dir := SocketDir(t)
+	if got := filepath.Dir(dir); got != base {
+		t.Fatalf("SocketDir() = %q, want a directory directly under the short root %q", dir, base)
+	}
+}
+
+// shortRootFatalCaseEnv carries the case the child process of
+// TestShortTempRootFailsWhenTMPDIRCannotBeCreated runs.
+const shortRootFatalCaseEnv = "PEERSTEST_SHORT_ROOT_FATAL_CASE"
+
+// TestShortTempRootFailsWhenTMPDIRCannotBeCreated checks that shortTempRoot is
+// fatal, without falling back, when TMPDIR names no directory.
+func TestShortTempRootFailsWhenTMPDIRCannotBeCreated(t *testing.T) {
+	if os.Getenv(shortRootFatalCaseEnv) == "create" {
+		shortTempRoot(t)
+		t.Fatal("shortTempRoot succeeded under a TMPDIR that is not a directory")
+	}
+	file := filepath.Join(fixedTempRoot(t, 45), "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatalf("writing the stand-in TMPDIR: %v", err)
+	}
+	if got := len(file); got != 50 {
+		t.Fatalf("stand-in TMPDIR %q is %d bytes, want 50", file, got)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestShortTempRootFailsWhenTMPDIRCannotBeCreated$", "-test.count=1")
+	cmd.Env = append(os.Environ(), shortRootFatalCaseEnv+"=create", "TMPDIR="+file)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("the child succeeded, want a fatal failure:\n%s", out)
+	}
+	if want := "creating a short temporary directory under " + file; !strings.Contains(string(out), want) {
+		t.Fatalf("the child failed without naming the creation failure %q:\n%s", want, out)
+	}
+	if strings.Contains(string(out), "no temporary root") {
+		t.Fatalf("shortTempRoot fell back after a creation failure:\n%s", out)
+	}
+}
+
 // runPathFatalChild runs TestSocketFileRejectsBadNames in a fresh process of
 // this test binary with name as the case, and returns its combined output. A
 // fatal call cannot be observed in the calling process, so the child must fail.
@@ -211,29 +280,90 @@ func runPathFatalChild(t *testing.T, name string) string {
 	return string(out)
 }
 
-// shortTempRoot returns a directory under /tmp removed at cleanup. Tests use it
-// as TMPDIR so they do not depend on the host's TMPDIR, which CI may set to a
-// long path.
+// shortBase is the directory a test root falls back to when TMPDIR's path
+// would leave no room for the socket directory.
+const shortBase = "/tmp"
+
+// tempSuffixLen is the longest random suffix os.MkdirTemp appends: a uint32 in
+// decimal.
+const tempSuffixLen = 10
+
+// socketDirUnder returns the directory SocketDir creates under root, with the
+// longest suffix MkdirTemp can append.
+func socketDirUnder(root string) string {
+	return filepath.Join(root, "peerstest-"+strings.Repeat("0", tempSuffixLen))
+}
+
+// fixedTempRoot returns a directory of exactly size bytes, created under the
+// system temporary directory outside any git repository, or under the short
+// fallback when that path is too long to hold it, and removed at cleanup.
+func fixedTempRoot(t *testing.T, size int) string {
+	t.Helper()
+	system := os.Getenv("PEERS_TEST_SYSTEM_TMPDIR")
+	if system == "" {
+		system = os.TempDir()
+	}
+	for _, base := range []string{system, shortBase} {
+		//tmp:allow the short fallback when TMPDIR's socket path is too long
+		dir, err := os.MkdirTemp(base, "st-")
+		if err != nil {
+			if errors.Is(err, syscall.ENAMETOOLONG) {
+				continue
+			}
+			t.Fatalf("creating a base under %s: %v", base, err)
+		}
+		if len(dir)+1 >= size {
+			_ = os.RemoveAll(dir)
+			continue
+		}
+		fixed := filepath.Join(dir, strings.Repeat("x", size-len(dir)-1))
+		if err := os.Mkdir(fixed, 0o700); err != nil {
+			t.Fatalf("creating the %d-byte directory: %v", size, err)
+		}
+		if len(fixed) != size {
+			t.Fatalf("%q is %d bytes, want %d", fixed, len(fixed), size)
+		}
+		t.Cleanup(func() {
+			_ = os.Remove(fixed)
+			_ = os.Remove(dir)
+		})
+		return fixed
+	}
+	t.Fatalf("no temporary root holds a %d-byte directory", size)
+	return ""
+}
+
+// shortTempRoot returns a directory under TMPDIR, or under the short fallback
+// when the directory SocketDir creates under it would not fit the socket path,
+// and removes it at cleanup. A creation failure other than a path too long is
+// fatal.
 func shortTempRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "st-") //tmp:allow a short TMPDIR independent of the host's, which CI may set long
-	if err != nil {
-		t.Fatalf("creating a short temporary directory: %v", err)
+	for _, base := range []string{os.TempDir(), shortBase} {
+		//tmp:allow the short fallback when TMPDIR's socket path is too long
+		dir, err := os.MkdirTemp(base, "st-")
+		if err != nil {
+			if errors.Is(err, syscall.ENAMETOOLONG) {
+				continue
+			}
+			t.Fatalf("creating a short temporary directory under %s: %v", base, err)
+		}
+		if !fits(socketDirUnder(dir)) {
+			_ = os.RemoveAll(dir)
+			continue
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(dir) })
+		return dir
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	t.Fatalf("no temporary root leaves room for a socket directory under it")
+	return ""
 }
 
 // longTempRoot returns an existing directory whose absolute path alone exceeds
-// maxDirLen, inside a unique temporary root under /tmp, so a directory created
-// within it cannot fit a socket path.
+// maxDirLen, so a directory created within it cannot fit a socket path.
 func longTempRoot(t *testing.T, fill string) string {
 	t.Helper()
-	parent, err := os.MkdirTemp("/tmp", "lt-") //tmp:allow the unique parent of a path that must exceed the socket limit
-	if err != nil {
-		t.Fatalf("creating the long temporary root: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	parent := t.TempDir()
 	dir := filepath.Join(parent, strings.Repeat(fill, maxDirLen))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatalf("creating a long temporary directory: %v", err)
