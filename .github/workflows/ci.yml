@@ -206,19 +206,23 @@ jobs:
           cache: true
       # Linux sun_path holds 108 bytes including the trailing NUL, so a TMPDIR
       # deep enough to push a test's socket path past that limit exposes sites
-      # that build it by hand.
+      # that build it by hand. The Makefile runs the tests under
+      # $(CURDIR)/.tmp, which is longer than the old $RUNNER_TEMP root, so the
+      # suffix is shorter to keep TMPDIR at about the 81 bytes it had before.
       - name: Run the tests
         shell: bash
         run: |
-          deep="$RUNNER_TEMP/deep-tmpdir-for-socket-paths-over-sun-path-linux-test-run"
-          if [ "${#deep}" -lt 80 ]; then
-            echo "::error::TMPDIR $deep is ${#deep} bytes, want at least 80" >&2
+          suffix=deep-tmpdir-socket-paths-linux
+          # The run directory adds ".tmp/" and a "tmp." name of up to ten
+          # random digits to the checkout path, so this is a lower bound on
+          # the TMPDIR the gate exports.
+          shortest="$GITHUB_WORKSPACE/.tmp/tmp.xxxxxxxxxx/$suffix"
+          if [ "${#shortest}" -lt 80 ]; then
+            echo "::error::TMPDIR $shortest is ${#shortest} bytes, want at least 80" >&2
             exit 1
           fi
-          mkdir -p "$deep"
-          echo "TMPDIR is ${#deep} bytes: $deep"
-          export TMPDIR="$deep"
-          make test JOBS=4 COVER_DIR="${{ runner.temp }}/cover"
+          echo "gate TMPDIR is at least ${#shortest} bytes: $shortest"
+          make test JOBS=4 COVER_DIR="${{ runner.temp }}/cover" GATE_TMP_SUFFIX="$suffix"
       # The coverage job merges these counters with the end-to-end ones. Both
       # test rounds sit below one artifact, so the download names them
       # coverage-test/unit and coverage-test/testenv.
