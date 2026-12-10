@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -1274,4 +1275,171 @@ func repoFilePath(t *testing.T, rel string) string {
 		}
 		dir = parent
 	}
+}
+
+// TestToolsCallResultType checks the members a tools/call result carries for
+// each client kind. opencode 2.5.0's private-server client rejects a result
+// without resultType when the request carries the 2026-07-28 protocol envelope:
+// it initializes with 2025-11-25 and then sends the modern envelope on
+// tools/call, so the server must mark the result by the request's envelope, not
+// by the version the session negotiated. Legacy clients (Claude Code and Codex
+// initialize with a pre-2026 version and send no envelope on a call) accept a
+// result without resultType, and must not start receiving a member they do not
+// know.
+func TestToolsCallResultType(t *testing.T) {
+	const callID = "call"
+	envelope := map[string]any{
+		mcp.MetaKeyProtocolVersion:    "2026-07-28",
+		mcp.MetaKeyClientInfo:         map[string]any{"name": "opencode", "version": "2.5.0"},
+		mcp.MetaKeyClientCapabilities: map[string]any{},
+		"ai.opencode/sessionID":       "ses_test",
+		"progressToken":               1,
+	}
+	tests := []struct {
+		name            string
+		protocolVersion string
+		meta            map[string]any
+		wantResultType  string // "" means the member must be absent
+	}{
+		{
+			name:            "opencode private server",
+			protocolVersion: "2025-11-25",
+			meta:            envelope,
+			wantResultType:  "complete",
+		},
+		{
+			name:            "claude-code",
+			protocolVersion: "2025-11-25",
+			meta:            map[string]any{"progressToken": 0},
+		},
+		{
+			name:            "codex",
+			protocolVersion: "2025-06-18",
+			meta:            map[string]any{"progressToken": 0},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newWireClient(t)
+			c.send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      "init",
+				"method":  "initialize",
+				"params": map[string]any{
+					"protocolVersion": tc.protocolVersion,
+					"capabilities":    map[string]any{},
+					"clientInfo":      map[string]any{"name": tc.name, "version": "test"},
+				},
+			})
+			c.response("init")
+			c.send(map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+			c.send(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      callID,
+				"method":  "tools/call",
+				"params": map[string]any{
+					"name":      "list_topics",
+					"arguments": map[string]any{},
+					"_meta":     tc.meta,
+				},
+			})
+			result := c.response(callID)
+
+			raw, ok := result["resultType"]
+			if tc.wantResultType == "" {
+				if ok {
+					t.Fatalf("resultType = %s, want the member absent for a legacy client", raw)
+				}
+				return
+			}
+			if !ok {
+				t.Fatalf("the tools/call result has no resultType, want %q", tc.wantResultType)
+			}
+			var got string
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("decode resultType %s: %v", raw, err)
+			}
+			if got != tc.wantResultType {
+				t.Fatalf("resultType = %q, want %q", got, tc.wantResultType)
+			}
+		})
+	}
+}
+
+// wireClient speaks newline-delimited JSON-RPC to newMCPServer over an
+// mcp.IOTransport, the transport the server uses on standard input and output,
+// so a test can send the exact wire sequence a client sends.
+type wireClient struct {
+	t       *testing.T
+	w       io.WriteCloser
+	scanner *bufio.Scanner
+}
+
+// newWireClient starts newMCPServer on one end of a pair of pipes and returns
+// the client end.
+func newWireClient(t *testing.T) *wireClient {
+	t.Helper()
+	srvR, cliW := io.Pipe()
+	cliR, srvW := io.Pipe()
+	server := newMCPServer("test-version", &stubToolSet{}, slog.New(slog.NewTextHandler(io.Discard, nil)), instructions)
+	ss, err := server.Connect(context.Background(), &mcp.IOTransport{Reader: srvR, Writer: srvW}, nil)
+	if err != nil {
+		t.Fatalf("server connect: %v", err)
+	}
+	scanner := bufio.NewScanner(cliR)
+	scanner.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	t.Cleanup(func() {
+		_ = cliW.Close()
+		_ = cliR.Close()
+		_ = ss.Wait()
+	})
+	return &wireClient{t: t, w: cliW, scanner: scanner}
+}
+
+func (c *wireClient) send(msg any) {
+	c.t.Helper()
+	data, err := json.Marshal(msg)
+	if err != nil {
+		c.t.Fatalf("marshal request: %v", err)
+	}
+	data = append(data, '\n')
+	if _, err := c.w.Write(data); err != nil {
+		c.t.Fatalf("write request: %v", err)
+	}
+}
+
+// response reads messages until the response with the given id, fails on a
+// JSON-RPC error, and returns the result object's members.
+func (c *wireClient) response(id string) map[string]json.RawMessage {
+	c.t.Helper()
+	for c.scanner.Scan() {
+		line := c.scanner.Bytes()
+		var msg map[string]json.RawMessage
+		if err := json.Unmarshal(line, &msg); err != nil {
+			c.t.Fatalf("decode message %q: %v", line, err)
+		}
+		var gotID string
+		if raw, ok := msg["id"]; ok {
+			if err := json.Unmarshal(raw, &gotID); err != nil {
+				continue
+			}
+		}
+		if gotID != id {
+			continue
+		}
+		if raw, ok := msg["error"]; ok && string(raw) != "null" {
+			c.t.Fatalf("request %q failed: %s", id, raw)
+		}
+		res, ok := msg["result"]
+		if !ok {
+			c.t.Fatalf("response %q has no result: %s", id, line)
+		}
+		var result map[string]json.RawMessage
+		if err := json.Unmarshal(res, &result); err != nil {
+			c.t.Fatalf("decode result %q: %v", res, err)
+		}
+		return result
+	}
+	c.t.Fatalf("no response for %q: %v", id, c.scanner.Err())
+	return nil
 }

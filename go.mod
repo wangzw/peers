@@ -5,7 +5,7 @@ go 1.27
 require (
 	github.com/PeterSR/claude-code-socket-transport v0.1.1
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/spf13/cobra v1.10.2
 	golang.org/x/mod v0.41.0
 	golang.org/x/net v0.62.0
