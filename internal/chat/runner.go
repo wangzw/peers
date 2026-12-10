@@ -10,6 +10,7 @@ import (
 
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/pkg/peers"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
@@ -431,7 +432,16 @@ func (s *session) openRegistration(topics []Topic) *peers.Agent {
 		OnDropped:    s.onDropped,
 	}, s)
 	if err != nil {
-		s.warn(err.Error())
+		var nameErr *envelope.NameError
+		var pe *peers.Error
+		switch {
+		case errors.As(err, &nameErr):
+			s.onState(peers.State{Phase: peers.Refused, Err: &peers.Error{Code: peers.CodeInvalidArgument, Message: nameErr.Error()}})
+		case errors.As(err, &pe) && pe.Code == peers.CodeInvalidArgument:
+			s.onState(peers.State{Phase: peers.Refused, Err: pe})
+		default:
+			s.warn(err.Error())
+		}
 		return nil
 	}
 	s.regMu.Lock()

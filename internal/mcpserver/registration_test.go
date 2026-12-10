@@ -1125,6 +1125,31 @@ func waitToolError(t *testing.T, cs *mcp.ClientSession, tool, want string) {
 	t.Fatalf("%s never reported %q", tool, want)
 }
 
+// TestOpenRegistrationLocalRefusalIsBrokerRefusal checks that a stored
+// statement the SDK refuses locally is reported as the Broker's refusal, not as
+// an unavailable Broker.
+func TestOpenRegistrationLocalRefusalIsBrokerRefusal(t *testing.T) {
+	connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: filepath.Join(t.TempDir(), "unused.sock"), Kind: localclient.KindUser},
+	})
+	ctrl := &registrationController{
+		log:    runTestLogger(),
+		client: peers.NewClient(peers.ClientOptions{Connector: connector, Logger: runTestLogger()}),
+		st:     &statusStore{},
+	}
+	ctrl.openRegistration(identity{name: "bot", stableID: ""})
+	st := ctrl.st.Get()
+	if st.Phase != PhaseBrokerRejected || st.RejectCode != localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT {
+		t.Fatalf("status = %+v, want PhaseBrokerRejected with invalid_argument", st)
+	}
+	ctrl.mu.Lock()
+	opening := ctrl.opening
+	ctrl.mu.Unlock()
+	if opening {
+		t.Fatal("opening is still set after a refused statement")
+	}
+}
+
 // TestRegistrationStateReplayOrder checks that attaching a handle never
 // publishes a state older than the last one State recorded: 10,000 concurrent
 // attachments race 10,000 state deliveries, and the final store state is the

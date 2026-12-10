@@ -1417,6 +1417,50 @@ func TestRefusedRegistrationReopens(t *testing.T) {
 	})
 }
 
+// TestLocalRefusalIsShownAsRefused checks that a stored statement the SDK
+// refuses locally is shown as a refusal and enters the reopen loop, not as a
+// warning.
+func TestLocalRefusalIsShownAsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stored Session
+		reason string
+	}{
+		{"bad name", Session{Name: "Bad Name", ID: "id-1"}, "the name contains whitespace"},
+		{"empty stable id", Session{Name: "bot"}, "the stable identifier string must be 1 to 512 bytes of UTF-8 without control or format characters"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connector := localclient.NewConnectorWith(localclient.ConnectorOptions{
+				Target: &localclient.Target{Path: filepath.Join(t.TempDir(), "unused.sock"), Kind: localclient.KindUser},
+			})
+			front := &fakeFrontend{}
+			s := &session{
+				stored:       tc.stored,
+				client:       peers.NewClient(peers.ClientOptions{Connector: connector}),
+				frontend:     front,
+				refusedCh:    make(chan struct{}, 1),
+				doneCh:       make(chan struct{}),
+				registeredCh: make(chan struct{}),
+			}
+			if reg := s.openRegistration(nil); reg != nil {
+				t.Fatalf("openRegistration = %v, want nil for a locally refused statement", reg)
+			}
+			states := front.snapshotStates()
+			if len(states) != 1 || !states[0].Refused {
+				t.Fatalf("states = %+v, want one refused state", states)
+			}
+			if states[0].Reason != tc.reason {
+				t.Fatalf("refusal reason = %q, want %q", states[0].Reason, tc.reason)
+			}
+			select {
+			case <-s.refusedCh:
+			default:
+				t.Fatal("the local refusal did not enter the reopen loop")
+			}
+		})
+	}
+}
+
 // TestStopClosesRegistrationAndReleasesLock checks the end of a run.
 func TestStopClosesRegistrationAndReleasesLock(t *testing.T) {
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})

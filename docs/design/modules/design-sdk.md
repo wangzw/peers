@@ -304,6 +304,7 @@ A program supplies its own `Handler` and, when it wants persistence, its own `St
 | State, `WaitRegistered` and version mismatch reporting | Implemented | `pkg/peers/state.go` `State`, `Phase`, `mismatchError`, `waitingError`; `pkg/peers/agent.go` `State`, `WaitRegistered` |
 | Public API: `Client`, `Agent`, `Handler`, `State`, `Status`, `Topic` | Implemented | `pkg/peers/client.go`, `agent.go`, `state.go`, `status.go`, `topics.go` |
 | Errors: `Code`, `Error`, the sentinels | Implemented | `pkg/peers/errors.go` |
+| Local checks before registration | Implemented | `pkg/peers/client.go` `Register`, `checkStableID` |
 | Empty topic name refused locally in `Join`, `JoinIf` and `Leave` (`REQ-sdk-008`) | Not implemented | — |
 | Typed operations and results: `Send`, `SendTopic`, `ListAgents`, `ListTopics` | Not implemented | — |
 | Sending to a Topic | Not implemented | — |

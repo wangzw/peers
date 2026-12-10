@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/pkg/peers"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
@@ -261,22 +262,32 @@ func (a *TestAdapter) Open(spec AdapterAgentSpec) (string, error) {
 	a.next++
 	id := fmt.Sprintf("handle-%d", a.next)
 	h := &testAdapterHandle{
-		mode:   spec.Mode,
-		notify: make(chan struct{}),
+		mode:    spec.Mode,
+		notify:  make(chan struct{}),
+		rawDone: make(chan struct{}),
 	}
 	a.mu.Unlock()
 
 	// Set the registration before the handle enters the map: a concurrent stop
 	// collects the handles under a.mu and closes them, and must never see one
 	// whose registration is not set yet.
-	h.reg, err = a.client.Register(peers.AgentOptions{
+	reg, err := a.client.Register(peers.AgentOptions{
 		Name:     spec.Name,
 		StableID: spec.StableID,
 		Status:   registrationStatusOf(status),
 		OnState:  h.onState,
 	}, h)
 	if err != nil {
-		return "", err
+		// A statement Register refuses locally is sent on a raw RegisterAgent
+		// stream, so the Broker's own refusal stays tested.
+		var nameErr *envelope.NameError
+		var pe *peers.Error
+		if !errors.As(err, &nameErr) && (!errors.As(err, &pe) || pe.Code != peers.CodeInvalidArgument) {
+			return "", err
+		}
+		h.startRaw(a.conn, spec, status)
+	} else {
+		h.reg = reg
 	}
 
 	a.mu.Lock()
@@ -522,6 +533,10 @@ func (a *TestAdapter) handle(id string) (*testAdapterHandle, error) {
 
 type testAdapterHandle struct {
 	reg *peers.Agent
+	// rawCancel ends a registration sent on a raw stream because Register
+	// refused the statement locally; rawDone closes when that stream ends.
+	rawCancel context.CancelFunc
+	rawDone   chan struct{}
 
 	mu         sync.Mutex
 	closed     bool
@@ -618,9 +633,16 @@ func (h *testAdapterHandle) close() {
 		return
 	}
 	h.closed = true
+	cancel := h.rawCancel
 	h.notifyLocked()
 	h.mu.Unlock()
-	h.reg.Close()
+	if h.reg != nil {
+		h.reg.Close()
+	}
+	if cancel != nil {
+		cancel()
+		<-h.rawDone
+	}
 }
 
 func (h *testAdapterHandle) local() (string, localpb.LocalClient) {
@@ -632,6 +654,137 @@ func (h *testAdapterHandle) local() (string, localpb.LocalClient) {
 		return "", nil
 	}
 	return st.AgentID, h.reg.Local()
+}
+
+// startRaw sends a statement Register refused locally over a raw RegisterAgent
+// stream, so the Broker's own refusal is what the handle reports.
+func (h *testAdapterHandle) startRaw(connector *localclient.Connector, spec AdapterAgentSpec, status *localpb.AgentStatus) {
+	ctx, cancel := context.WithCancel(context.Background())
+	h.mu.Lock()
+	h.rawCancel = cancel
+	h.mu.Unlock()
+
+	go func() {
+		defer close(h.rawDone)
+		conn, err := connector.Connect(ctx)
+		if err != nil {
+			h.recordRawConnError(err)
+			return
+		}
+		defer func() { _ = conn.CC.Close() }()
+		stream, err := conn.Client.RegisterAgent(ctx)
+		if err != nil {
+			h.recordRawConnError(err)
+			return
+		}
+		first := &localpb.AgentUp{Event: &localpb.AgentUp_Registration{Registration: &localpb.Registration{
+			Name:     spec.Name,
+			StableId: spec.StableID,
+			Status:   status,
+		}}}
+		if err := stream.Send(first); err != nil {
+			h.recordRawConnError(err)
+			return
+		}
+		for {
+			down, err := stream.Recv()
+			if err != nil {
+				h.recordRawStreamError(err)
+				return
+			}
+			switch evt := down.Event.(type) {
+			case *localpb.AgentDown_RegistrationComplete:
+				h.recordRawComplete(evt.RegistrationComplete)
+			case *localpb.AgentDown_NotRegistered:
+				h.recordRawProblem(evt.NotRegistered)
+			case *localpb.AgentDown_AgentChanged:
+				h.recordRawChanged(evt.AgentChanged)
+			case *localpb.AgentDown_Delivery:
+				if dl := evt.Delivery; dl != nil {
+					_ = stream.Send(&localpb.AgentUp{Event: &localpb.AgentUp_DeliveryReport{DeliveryReport: &localpb.DeliveryReport{
+						DeliveryId: dl.GetDeliveryId(),
+						Outcome:    localpb.DeliveryOutcome_DELIVERY_OUTCOME_NOT_ACCEPTED,
+						Detail:     "closing",
+					}}})
+				}
+			}
+		}
+	}()
+}
+
+func (h *testAdapterHandle) recordRawStreamError(err error) {
+	if st, ok := status.FromError(err); ok && st != nil {
+		for _, d := range st.Details() {
+			if detail, ok := d.(*localpb.ErrorDetail); ok {
+				h.recordRawRefusal(detail)
+				return
+			}
+		}
+	}
+	h.recordRawConnError(err)
+}
+
+func (h *testAdapterHandle) recordRawRefusal(d *localpb.ErrorDetail) {
+	h.mu.Lock()
+	h.changes++
+	h.state = AdapterState{
+		Phase:          "refused",
+		RefusalCode:    errorCodeName(d.GetCode()),
+		RefusalMessage: d.GetMessage(),
+		Changes:        h.changes,
+	}
+	h.notifyLocked()
+	h.mu.Unlock()
+}
+
+func (h *testAdapterHandle) recordRawConnError(err error) {
+	h.mu.Lock()
+	h.changes++
+	h.state = AdapterState{
+		Phase:       "connecting",
+		Unavailable: err.Error(),
+		Changes:     h.changes,
+	}
+	h.notifyLocked()
+	h.mu.Unlock()
+}
+
+func (h *testAdapterHandle) recordRawComplete(ev *localpb.RegistrationComplete) {
+	h.mu.Lock()
+	h.changes++
+	h.state = AdapterState{
+		Phase:    "registered",
+		AgentID:  ev.GetAgentId(),
+		Address:  ev.GetAgentAddress(),
+		AutoJoin: ev.GetAutoJoin(),
+		Changes:  h.changes,
+	}
+	h.notifyLocked()
+	h.mu.Unlock()
+}
+
+func (h *testAdapterHandle) recordRawProblem(p *localpb.RegistrationProblem) {
+	h.mu.Lock()
+	h.changes++
+	h.state = AdapterState{
+		Phase:         "waiting",
+		ProblemReason: p.GetReason().String(),
+		ProblemDetail: p.GetDetail(),
+		Changes:       h.changes,
+	}
+	h.notifyLocked()
+	h.mu.Unlock()
+}
+
+func (h *testAdapterHandle) recordRawChanged(ev *localpb.AgentChangedEvent) {
+	h.mu.Lock()
+	if h.state.Phase == "registered" {
+		h.changes++
+		h.state.Address = ev.GetAgentAddress()
+		h.state.Changes = h.changes
+		h.notifyLocked()
+	}
+	h.mu.Unlock()
 }
 
 func (h *testAdapterHandle) notifyLocked() {

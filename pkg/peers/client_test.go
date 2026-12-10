@@ -12,6 +12,7 @@ import (
 
 	"google.golang.org/grpc/connectivity"
 
+	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
@@ -436,6 +437,54 @@ func TestRegisterCloseCyclesKeepOneConnection(t *testing.T) {
 		}
 		r.Close()
 	}
+}
+
+// TestRegisterRefusesABadStatementLocally checks that Register refuses a name or
+// stable identifier the Broker would reject, without opening a stream.
+func TestRegisterRefusesABadStatementLocally(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+
+	t.Run("name", func(t *testing.T) {
+		_, err := c.Register(AgentOptions{Name: "Bad Name", StableID: "room-7"}, &testHandler{})
+		var nameErr *envelope.NameError
+		if !errors.As(err, &nameErr) {
+			t.Fatalf("Register = %v, want *envelope.NameError", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		id   string
+	}{
+		{"empty", ""},
+		{"too long", strings.Repeat("a", 513)},
+		{"invalid UTF-8", "a\xffb"},
+		{"control character", "a\x01b"},
+		{"format character", "a" + string(rune(0x200b)) + "b"},
+	} {
+		t.Run("stable id "+tc.name, func(t *testing.T) {
+			_, err := c.Register(AgentOptions{Name: "bot", StableID: tc.id}, &testHandler{})
+			var e *Error
+			if !errors.As(err, &e) || e.Code != CodeInvalidArgument {
+				t.Fatalf("Register = %v, want an invalid_argument *Error", err)
+			}
+		})
+	}
+	expectNoAgent(t, s)
+}
+
+// TestRegisterAcceptsTheLimits checks that a 128-byte name and a 512-byte
+// stable identifier are accepted.
+func TestRegisterAcceptsTheLimits(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+
+	a := register(t, c, AgentOptions{Name: strings.Repeat("a", envelope.MaxNameBytes), StableID: strings.Repeat("b", 512)}, &testHandler{})
+	t.Cleanup(a.Close)
+	nextAgent(t, s)
 }
 
 // TestClientCloseClosesAgents checks that Client.Close closes every agent and

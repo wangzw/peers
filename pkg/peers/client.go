@@ -6,12 +6,16 @@ import (
 	"net"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
+	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
 const (
 	maxStreamsPerConn = 64
+	maxStableIDBytes  = 512
 )
 
 // ClientOptions configures a Client.
@@ -82,8 +86,18 @@ func NewClient(o ClientOptions) *Client {
 	return &Client{conn: conn, log: log, agents: make(map[*Agent]struct{}), gate: make(chan struct{}, 1)}
 }
 
-// Register starts one agent and returns it without waiting for the Broker.
+// Register starts one agent and returns it without waiting for the Broker. It
+// returns an error, and starts nothing, for a local check the Broker would
+// refuse: a name envelope.CheckName refuses, or a stable identifier string
+// outside 1 to 512 bytes of UTF-8 without control or format characters.
 func (c *Client) Register(o AgentOptions, h Handler) (*Agent, error) {
+	if err := envelope.CheckName(o.Name); err != nil {
+		return nil, err
+	}
+	if err := checkStableID(o.StableID); err != nil {
+		return nil, err
+	}
+
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -130,6 +144,21 @@ func (c *Client) forgetAgent(a *Agent) {
 	delete(c.agents, a)
 	c.mu.Unlock()
 }
+
+// checkStableID enforces the stable identifier string's rule.
+func checkStableID(id string) error {
+	if len(id) == 0 || len(id) > maxStableIDBytes || !utf8.ValidString(id) {
+		return newLocalError(CodeInvalidArgument, stableIDRuleText)
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return newLocalError(CodeInvalidArgument, stableIDRuleText)
+		}
+	}
+	return nil
+}
+
+const stableIDRuleText = "the stable identifier string must be 1 to 512 bytes of UTF-8 without control or format characters"
 
 // acquire places one stream on a live connection with room, or opens a further
 // connection when none has room. Opening and closing streams serialize on c.mu;

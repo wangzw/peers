@@ -281,13 +281,19 @@ func (c *registrationController) openRegistration(id identity) {
 	opts.OnState = h.onState
 	reg, err := c.client.Register(opts, h)
 	if err != nil {
+		c.mu.Lock()
+		c.opening = false
+		c.mu.Unlock()
 		var nameErr *envelope.NameError
-		if errors.As(err, &nameErr) {
+		var pe *peers.Error
+		switch {
+		case errors.As(err, &nameErr):
 			c.setUnusable(PhaseNameUnusable, nameErr.Rule)
-		} else {
-			c.mu.Lock()
-			c.opening = false
-			c.mu.Unlock()
+		case errors.As(err, &pe) && pe.Code == peers.CodeInvalidArgument:
+			// A stored statement the local rule refuses is reported as the
+			// Broker's refusal would be, so a tool call shows the reason.
+			c.publishRefusal(pe)
+		default:
 			c.setUnusable(PhaseUnavailable, err.Error())
 		}
 		return
