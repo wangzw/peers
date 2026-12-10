@@ -396,9 +396,10 @@ func RelayFilesFor(mode Mode) (RelayFiles, error) {
 			RelaysFile: filepath.Join(dir, "relays.yaml"),
 		}, nil
 	case ModeSystem:
+		paths := fixedSystemPaths()
 		return RelayFiles{
-			ConfigFile: "/etc/peers/config.yaml",
-			RelaysFile: "/etc/peers/relays.yaml",
+			ConfigFile: paths.ConfigFile,
+			RelaysFile: paths.RelaysFile,
 		}, nil
 	default:
 		return RelayFiles{}, fmt.Errorf("unknown deployment mode %d", mode)
@@ -599,7 +600,7 @@ func syncEditorDir(dir string) error {
 // editorDirMode returns the directory mode the Broker's own first write uses for
 // path.
 func editorDirMode(path string) os.FileMode {
-	if filepath.Clean(path) == "/etc/peers/relays.yaml" {
+	if filepath.Clean(path) == filepath.Clean(fixedSystemPaths().RelaysFile) {
 		return configFileDirMode(ModeSystem)
 	}
 	return configFileDirMode(ModeUser)

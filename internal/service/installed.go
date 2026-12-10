@@ -31,11 +31,25 @@ func Installed(opts Options) (bool, error) {
 
 	switch opts.GOOS {
 	case "linux":
+		if !systemManagerVisible(opts.Level) {
+			return false, nil
+		}
 		return systemctlReportsInstalled(opts), nil
 	case "darwin":
+		if !systemManagerVisible(opts.Level) {
+			return false, nil
+		}
 		return launchctlDomainLoaded(opts, serviceDomain(opts.Level == LevelSystem, opts.UID)), nil
 	}
 	return false, nil
+}
+
+// systemManagerVisible reports whether the service manager a level's unit would
+// be registered with is the host's own. A peers_testenv build that resolves the
+// system level under a test root reads a tree no service manager owns, so the
+// host's manager says nothing about it.
+func systemManagerVisible(level Level) bool {
+	return level != LevelSystem || systemRoot() == ""
 }
 
 func serviceFileExists(opts Options, path string) (bool, error) {

@@ -259,7 +259,7 @@ The system relay unit runs the process as the relay account (`REQ-broker-config-
 
 ### State at a Glance
 
-The state of a service slot is computed on demand from the definition file and the service manager; this module stores none.
+The state of a service slot is computed on demand from the definition file and the service manager; this module stores none. The system level's definition lives under `/etc/systemd/system` or `/Library/LaunchDaemons` and the user level's under the account's configuration directory. In a `peers_testenv` build with `PEERS_TEST_SYSTEM_ROOT` non-empty the system level resolves its definition under that root and the host's service manager is not asked about it, so a test host sees no system installation of the developer's; a release build contains none of this code. That root covers only the definition file and the installed check: the paths a system-level installation or uninstallation writes stay absolute, namely the configuration file and log directory, the removal paths of `/etc/peers` and `/var/lib/peers`, the administration-group and relay-account records under `/var/lib/peers`, the relay's `/etc/peers/relay.yaml` and `/var/lib/peers-relay`, and `uninstall`'s kept paths. A test of a system-level installation or uninstallation therefore runs in a container, not on the test host.
 
 | State | What it means | What the service manager is doing | Mental image |
 |---|---|---|---|

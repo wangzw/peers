@@ -83,6 +83,97 @@ func TestTestLogSizeScaleRotatesAtTheKiBLimit(t *testing.T) {
 	}
 }
 
+// TestTestSystemRootRedirectsSystemPaths checks that PEERS_TEST_SYSTEM_ROOT
+// places the system level's configuration file, relay entries file, data
+// directory and audit log under the named root, keeping their relative layout,
+// and that a root without a configuration file yields no system configuration.
+func TestTestSystemRootRedirectsSystemPaths(t *testing.T) {
+	root := t.TempDir()
+	configFile := filepath.Join(root, "etc", "peers", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(configFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configFile, []byte("broker:\n  alias: test-system\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PEERS_TEST_SYSTEM_ROOT", root)
+
+	c := newLoadTestCore(t, t.TempDir(), nil)
+	c.mode = ModeSystem
+	paths, err := c.resolvePaths()
+	if err != nil {
+		t.Fatalf("resolvePaths: %v", err)
+	}
+	for name, tc := range map[string]struct{ got, want string }{
+		"ConfigFile": {paths.ConfigFile, filepath.Join(root, "etc", "peers", "config.yaml")},
+		"RelaysFile": {paths.RelaysFile, filepath.Join(root, "etc", "peers", "relays.yaml")},
+		"DataDir":    {paths.DataDir, filepath.Join(root, "var", "lib", "peers")},
+		"AuditLog":   {paths.AuditLog, filepath.Join(root, "var", "log", "peers", "audit.log")},
+	} {
+		if tc.got != tc.want {
+			t.Fatalf("%s = %q, want %q; PEERS_TEST_SYSTEM_ROOT is not in effect", name, tc.got, tc.want)
+		}
+	}
+
+	system, _, err := BrokerDataDirs()
+	if err != nil {
+		t.Fatalf("BrokerDataDirs: %v", err)
+	}
+	if want := filepath.Join(root, "var", "lib", "peers"); system != want {
+		t.Errorf("BrokerDataDirs() system = %q, want %q", system, want)
+	}
+	files, err := RelayFilesFor(ModeSystem)
+	if err != nil {
+		t.Fatalf("RelayFilesFor(ModeSystem): %v", err)
+	}
+	wantFiles := RelayFiles{
+		ConfigFile: filepath.Join(root, "etc", "peers", "config.yaml"),
+		RelaysFile: filepath.Join(root, "etc", "peers", "relays.yaml"),
+	}
+	if files != wantFiles {
+		t.Errorf("RelayFilesFor(ModeSystem) = %+v, want %+v", files, wantFiles)
+	}
+
+	if err := c.load(ModeSystem, ""); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got := c.values["broker.alias"].String; got != "test-system" {
+		t.Errorf("broker.alias = %q, want the alias from the root's system configuration", got)
+	}
+
+	empty := t.TempDir()
+	t.Setenv("PEERS_TEST_SYSTEM_ROOT", empty)
+	emptyCore := newLoadTestCore(t, t.TempDir(), nil)
+	emptyCore.mode = ModeSystem
+	emptyPaths, err := emptyCore.resolvePaths()
+	if err != nil {
+		t.Fatalf("resolvePaths under an empty root: %v", err)
+	}
+	if want := filepath.Join(empty, "etc", "peers", "config.yaml"); emptyPaths.ConfigFile != want {
+		t.Fatalf("ConfigFile under an empty root = %q, want %q", emptyPaths.ConfigFile, want)
+	}
+	if err := emptyCore.load(ModeSystem, ""); err != nil {
+		t.Fatalf("load under an empty root: %v", err)
+	}
+	if got := emptyCore.values["broker.alias"].String; got != "hostA" {
+		t.Errorf("broker.alias = %q, want the default hostA; an empty root holds no system configuration", got)
+	}
+}
+
+// TestTestSystemRootMustBeAbsolute checks that a relative PEERS_TEST_SYSTEM_ROOT
+// is refused.
+func TestTestSystemRootMustBeAbsolute(t *testing.T) {
+	t.Setenv("PEERS_TEST_SYSTEM_ROOT", "relative/root")
+	defer func() {
+		if recover() == nil {
+			t.Error("a relative PEERS_TEST_SYSTEM_ROOT was accepted")
+		}
+	}()
+	c := newLoadTestCore(t, t.TempDir(), nil)
+	c.mode = ModeSystem
+	_, _ = c.resolvePaths()
+}
+
 // TestTestEnvHooksInstalled checks that the environment hooks redirect the
 // runtime directory and home directory when the selectors are set.
 func TestTestEnvHooksInstalled(t *testing.T) {

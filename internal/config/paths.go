@@ -57,14 +57,10 @@ func (c *core) resolvePaths() (PathSet, error) {
 		if c.systemPaths != nil {
 			return c.systemPaths(), nil
 		}
-		return PathSet{
-			RuntimeDir:         runtimeDir,
-			RuntimeDirFallback: choice.fallback,
-			ConfigFile:         "/etc/peers/config.yaml",
-			RelaysFile:         "/etc/peers/relays.yaml",
-			DataDir:            "/var/lib/peers",
-			AuditLog:           "/var/log/peers/audit.log",
-		}, nil
+		paths := fixedSystemPaths()
+		paths.RuntimeDir = runtimeDir
+		paths.RuntimeDirFallback = choice.fallback
+		return paths, nil
 	default:
 		return PathSet{}, fmt.Errorf("unknown deployment mode %d", c.mode)
 	}
@@ -75,9 +71,10 @@ func (c *core) resolvePaths() (PathSet, error) {
 // would resolve them, without Load. When the home directory cannot be
 // determined, err is the error Load's user form fails with, user is empty and
 // system is still returned. In a peers_testenv build PEERS_TEST_HOME replaces
-// the home directory.
+// the home directory and PEERS_TEST_SYSTEM_ROOT moves the system data
+// directory under that root.
 func BrokerDataDirs() (system, user string, err error) {
-	const systemDataDir = "/var/lib/peers"
+	systemDataDir := fixedSystemPaths().DataDir
 	home, err := userHomeDir(homeDirSource)
 	if err != nil {
 		return systemDataDir, "", err

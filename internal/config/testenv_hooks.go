@@ -41,6 +41,21 @@ func init() {
 		}
 		homeDirSource = func() (string, error) { return home, nil }
 	}
+	if root := os.Getenv("PEERS_TEST_SYSTEM_ROOT"); root != "" && !filepath.IsAbs(root) {
+		panic("PEERS_TEST_SYSTEM_ROOT must be absolute")
+	}
+	// The variable is read on each resolution, so a test can point the system
+	// level at another root after init.
+	systemPathRoot = func() string {
+		root := os.Getenv("PEERS_TEST_SYSTEM_ROOT")
+		if root == "" {
+			return ""
+		}
+		if !filepath.IsAbs(root) {
+			panic("PEERS_TEST_SYSTEM_ROOT must be absolute")
+		}
+		return root
+	}
 }
 
 // SetHomeDirSourceForTest replaces the home directory source for a test and

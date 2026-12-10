@@ -438,11 +438,11 @@ func unitPath(opts Options) (string, error) {
 	case opts.GOOS == "linux" && opts.Level != LevelSystem:
 		return filepath.Join(configHome(opts), "systemd", "user", name), nil
 	case opts.GOOS == "linux" && opts.Level == LevelSystem:
-		return filepath.Join(systemdUnitDir, name), nil
+		return systemPath(filepath.Join(systemdUnitDir, name)), nil
 	case opts.GOOS == "darwin" && opts.Level != LevelSystem:
 		return filepath.Join(opts.Home, "Library", "LaunchAgents", name+".plist"), nil
 	case opts.GOOS == "darwin" && opts.Level == LevelSystem:
-		return filepath.Join(launchDaemonDir, name+".plist"), nil
+		return systemPath(filepath.Join(launchDaemonDir, name+".plist")), nil
 	default:
 		return "", fmt.Errorf("cannot find the unit path on platform %q", opts.GOOS)
 	}
