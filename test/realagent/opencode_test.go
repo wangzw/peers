@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,32 +14,6 @@ import (
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/test/realagent/driver"
 )
-
-// dependencyVersion returns the version of a module this test binary was built
-// with.
-func dependencyVersion(path string) string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return ""
-	}
-	for _, dep := range info.Deps {
-		if dep.Path == path {
-			return dep.Version
-		}
-	}
-	return ""
-}
-
-// sdkMarksEveryResult reports whether the MCP SDK marks every tools/call result
-// with its resultType. opencode 2.5.0's private-server client requires it;
-// go-sdk v1.8.0 omits it there, and v1.9.0 is the first release that adds it.
-func sdkMarksEveryResult() bool {
-	var major, minor int
-	if _, err := fmt.Sscanf(dependencyVersion("github.com/modelcontextprotocol/go-sdk"), "v%d.%d", &major, &minor); err != nil {
-		return false
-	}
-	return major > 1 || (major == 1 && minor >= 9)
-}
 
 // waitPeerMCP waits until the background service runs the project's peers MCP
 // server, so a Code Mode call finds its tools.
@@ -330,13 +303,11 @@ func TestOpencodeDecodeListAgentsNewestResult(t *testing.T) {
 	}
 }
 
-// register sends a marker prompt whose scripted Code Mode call lists the
-// agents, and returns the session's own list_agents result. It retries while
-// the background service is still connecting the peers MCP server, which the
-// session reports as an unknown tool.
-func (h *opencodeHarness) register(session, marker string) mcpserver.ListAgentsOut {
+// sendToolResult types marker into a session and returns the model request
+// whose newest message is the tool result. It retries while the peers MCP
+// server is still connecting, which the session reports as an unknown tool.
+func (h *opencodeHarness) sendToolResult(session, marker string) map[string]any {
 	h.t.Helper()
-	h.waitPeerMCP(60 * time.Second)
 	deadline := time.Now().Add(opencodeTimeout)
 	for {
 		body := h.sendUntilChat(session, marker, opencodeTimeout, func(body map[string]any) bool {
@@ -347,13 +318,21 @@ func (h *opencodeHarness) register(session, marker string) mcpserver.ListAgentsO
 		newest := chatNewestToolText(body)
 		if strings.Contains(newest, "Unknown tool") {
 			if time.Now().After(deadline) {
-				h.t.Fatalf("the peers MCP server never answered the list_agents call; newest tool result: %.2000q", newest)
+				h.t.Fatalf("the peers MCP server never answered the %s call; newest tool result: %.2000q", marker, newest)
 			}
 			time.Sleep(2 * time.Second)
 			continue
 		}
-		return decodeListAgents(h.t, body)
+		return body
 	}
+}
+
+// register sends a marker prompt whose scripted Code Mode call lists the
+// agents, and returns the session's own list_agents result.
+func (h *opencodeHarness) register(session, marker string) mcpserver.ListAgentsOut {
+	h.t.Helper()
+	h.waitPeerMCP(60 * time.Second)
+	return decodeListAgents(h.t, h.sendToolResult(session, marker))
 }
 
 // listAgentsInTopic lists the agents a sender sees in a topic.
@@ -560,33 +539,50 @@ func TestOpencodeTwoSessionsOneDirectory(t *testing.T) {
 	}
 }
 
-// TestOpencodeStandaloneNotRegistered covers REQ-agent-messaging-127: a
-// --standalone session registers nothing, its tool call names --standalone, and
-// a send to the name it would register under is not found.
+// TestOpencodeStandaloneNotRegistered covers REQ-agent-messaging-127: a session
+// served by a private server registers nothing, its tool call names the three
+// start modes that make a server private, and a send to the name it would
+// register under is not found.
 func TestOpencodeStandaloneNotRegistered(t *testing.T) {
-	if !sdkMarksEveryResult() {
-		t.Skip("REQ-agent-messaging-127's --standalone clause waits for go-sdk v1.9.0: with v1.8.0 the peers MCP server omits resultType on tools/call results, which opencode 2.5.0's private-server client rejects, so the session sees a protocol error instead of the not_reachable text")
-	}
 	h := newOpencodeHarness(t)
 	h.startBroker()
 	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
 		execRule("STANDALONE-LIST", listAgentsProgram()),
+		execRule("PRIVATE-LIST", listAgentsProgram()),
 	))
-	h.StartTUI("sa", "--standalone")
-	h.waitPeerMCP(60 * time.Second)
-	body := h.sendUntilChat("sa", "STANDALONE-LIST", opencodeTimeout, func(body map[string]any) bool {
-		return chatNewestRole(body) == "tool"
-	})
-	answer := chatNewestToolText(body)
-	if !strings.Contains(answer, "--standalone") {
-		t.Fatalf("the standalone session's tool call answered %.500q, want an error naming --standalone", answer)
+	// A normal session brings the account's background service up and leaves its
+	// record in place. It calls no peers tool, so it registers nothing.
+	h.StartTUI("bg")
+	h.WaitServiceRecord(60 * time.Second)
+
+	options := []string{"--standalone", "opencode serve without --service", "--server"}
+	checkAnswer := func(t *testing.T, answer, mode string) {
+		t.Helper()
+		for _, option := range options {
+			if !strings.Contains(answer, option) {
+				t.Fatalf("the %s session's tool call answered %.500q, want an error naming %q", mode, answer, option)
+			}
+		}
 	}
+
+	t.Run("--standalone", func(t *testing.T) {
+		hs := h.withT(t)
+		hs.StartTUI("sa", "--standalone")
+		checkAnswer(t, chatNewestToolText(hs.sendToolResult("sa", "STANDALONE-LIST")), "standalone")
+	})
+
+	t.Run("a private server reached through --server", func(t *testing.T) {
+		hs := h.withT(t)
+		url, password := hs.startPrivateServer()
+		hs.StartTUIEnv("private", []string{"OPENCODE_PASSWORD=" + password}, "--server", url)
+		checkAnswer(t, chatNewestToolText(hs.sendToolResult("private", "PRIVATE-LIST")), "private-server")
+	})
 
 	s := h.startOpencodeSender("api-worker")
 	s.waitRegistered(30 * time.Second)
 	joinOnSender(t, s, opencodeDefaultTopic)
 	if agents := agentsNamed(listAgentsInTopic(t, s, opencodeDefaultTopic), opencodeAgentName); len(agents) != 0 {
-		t.Fatalf("the sender lists %d agents of the standalone session", len(agents))
+		t.Fatalf("the sender lists %d agents of the private sessions", len(agents))
 	}
 	address := opencodeAgentName + "@" + brokerAlias(t, s)
 	res, err := s.call("send_message", map[string]any{"to": address, "message": "x"})

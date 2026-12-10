@@ -258,9 +258,15 @@ func (h *opencodeHarness) env(extra ...string) []string {
 
 // StartTUI starts opencode in a tmux session and waits until it accepts input.
 func (h *opencodeHarness) StartTUI(session string, args ...string) {
+	h.StartTUIEnv(session, nil, args...)
+}
+
+// StartTUIEnv starts opencode with extra environment variables, such as a
+// private server's OPENCODE_PASSWORD, and waits until it accepts input.
+func (h *opencodeHarness) StartTUIEnv(session string, extraEnv []string, args ...string) {
 	h.t.Helper()
 	command := append([]string{opencodeBin}, args...)
-	if err := h.c.NewSession(session, h.c.Path("work"), h.env(), command...); err != nil {
+	if err := h.c.NewSession(session, h.c.Path("work"), h.env(extraEnv...), command...); err != nil {
 		h.t.Fatalf("starting opencode: %v", err)
 	}
 	h.WaitScreen(session, opencodeReadyMarker, 120*time.Second)
@@ -281,14 +287,26 @@ func (h *opencodeHarness) Run(args ...string) (string, error) {
 	return h.c.Exec(h.env(), opencodeBin, args...)
 }
 
-// Screen returns the session's captured screen.
+// Screen returns the session's captured screen. When the session is gone, the
+// failure carries the container's tmux sessions and the program's log tail.
 func (h *opencodeHarness) Screen(session string) string {
 	h.t.Helper()
 	screen, err := h.c.Capture(session)
 	if err != nil {
-		h.t.Fatalf("capturing %s: %v", session, err)
+		sessions, _ := h.c.Sessions()
+		log, _ := os.ReadFile(h.c.HostPath("data/opencode/log/opencode.log"))
+		h.t.Fatalf("capturing %s: %v; tmux sessions %v; opencode log tail:\n%s", session, err, sessions, tailText(string(log)))
 	}
 	return screen
+}
+
+// tailText returns the last lines of text, for a failure message.
+func tailText(text string) string {
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) > 20 {
+		lines = lines[len(lines)-20:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 // WaitScreen waits for a session's screen to contain want, and reports the last
@@ -493,6 +511,38 @@ func (h *opencodeHarness) waitSingleSession(t *testing.T, timeout time.Duration)
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
+}
+
+// startPrivateServer starts `opencode serve` without --service and returns the
+// URL and password it reports. A TUI attaches to it with --server and the
+// password in OPENCODE_PASSWORD. Its sessions' MCP server processes are not
+// children of the account's background service, so the session is served by a
+// private server.
+func (h *opencodeHarness) startPrivateServer() (url, password string) {
+	h.t.Helper()
+	if err := os.MkdirAll(h.c.HostPath("private"), 0o755); err != nil {
+		h.t.Fatalf("creating the private server directory: %v", err)
+	}
+	if err := h.c.StartDaemon(h.env(), "private/serve.log", opencodeBin, "serve", "--port", "0"); err != nil {
+		h.t.Fatalf("starting a private opencode server: %v", err)
+	}
+	driver.WaitFor(h.t, 60*time.Second, "the private opencode server's URL and password", func() (bool, error) {
+		data, err := os.ReadFile(h.c.HostPath("private/serve.log"))
+		if err != nil {
+			return false, nil
+		}
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if rest, ok := strings.CutPrefix(line, "server listening on "); ok {
+				url = rest
+			}
+			if rest, ok := strings.CutPrefix(line, "server password "); ok {
+				password = rest
+			}
+		}
+		return url != "" && password != "", nil
+	})
+	return url, password
 }
 
 // startBrokerWithRelays writes the account home's relay entries and starts the

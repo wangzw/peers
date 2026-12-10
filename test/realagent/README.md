@@ -232,10 +232,14 @@ from the stub log, and read the session's terminal with `capture-pane`. Two
 program behaviours shape them. The Code Mode runtime has no `setTimeout`, so the
 eight-second tool call of `REQ-agent-messaging-130` uses opencode's own `shell`
 tool running `sleep 8`, which keeps the background service free while the tool
-runs. The `--standalone` scenario of `REQ-agent-messaging-127` skips while the
-module's MCP SDK is below v1.9.0: opencode 2.5.0's private-server client rejects
-the server's `tools/call` results for a missing `resultType`, which v1.9.0
-supplies.
+runs. The `REQ-agent-messaging-127` scenario starts one session with
+`--standalone` and another on a private `opencode serve` that a TUI reaches
+through `--server`; `startPrivateServer` starts the server on an OS-chosen port
+and reads the URL and password it reports, and the TUI takes the password in
+`OPENCODE_PASSWORD`. Both sessions are served by a private server,
+whose MCP server process is not a child of the recorded background service, so
+neither registers and each `list_agents` call names the three start modes that
+make a server private.
 
 ## Container rules
 
