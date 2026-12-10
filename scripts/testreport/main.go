@@ -50,6 +50,44 @@ type testKey struct {
 	test string
 }
 
+// expectation is one test the run must have started: a named top-level test, or
+// a whole package (test empty) that must have run at least one.
+type expectation struct {
+	pkg  string
+	test string
+}
+
+// parseExpectations reads one expectation per line: an import path for a whole
+// package, or an import path and a top-level test name.
+func parseExpectations(data []byte) ([]expectation, error) {
+	var expects []expectation
+	for i, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		switch len(fields) {
+		case 1:
+			expects = append(expects, expectation{pkg: fields[0]})
+		case 2:
+			expects = append(expects, expectation{pkg: fields[0], test: fields[1]})
+		default:
+			return nil, fmt.Errorf("line %d: want \"<package> [<test>]\", got %q", i+1, line)
+		}
+	}
+	return expects, nil
+}
+
+// tally is the count the scope runner sums over its invocations. Packages is a
+// set, so summing several invocations counts a package named in more than one
+// only once.
+type tally struct {
+	Named    int      `json:"named"`
+	Packages []string `json:"packages"`
+	Ran      int      `json:"ran"`
+}
+
 type reporter struct {
 	out      io.Writer
 	label    string
@@ -67,6 +105,8 @@ type reporter struct {
 	pkgOutput      map[string][]string
 	buildOutput    map[string][]string
 	testElapsed    map[testKey]float64
+	ran            map[testKey]bool
+	expects        []expectation
 }
 
 func newReporter(out io.Writer, label string, progress bool) *reporter {
@@ -81,16 +121,33 @@ func newReporter(out io.Writer, label string, progress bool) *reporter {
 		pkgOutput:      make(map[string][]string),
 		buildOutput:    make(map[string][]string),
 		testElapsed:    make(map[testKey]float64),
+		ran:            make(map[testKey]bool),
 	}
 }
 
 func main() {
 	label := flag.String("label", "test", "prefix for every report line")
 	progress := flag.Bool("progress", false, "print each test when it starts")
+	expectPath := flag.String("expect", "", "file of expected tests, one per line; each expected test that ran nothing fails the run")
+	tallyPath := flag.String("tally", "", "file to write the run's tally to as JSON")
 	flag.Parse()
 	if flag.NArg() != 1 {
-		fmt.Fprintf(os.Stderr, "usage: testreport [-label name] [-progress] <go-test-json-file|->\n")
+		fmt.Fprintf(os.Stderr, "usage: testreport [-label name] [-progress] [-expect file] [-tally file] <go-test-json-file|->\n")
 		os.Exit(2)
+	}
+
+	var expects []expectation
+	if *expectPath != "" {
+		data, err := os.ReadFile(*expectPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "testreport: %v\n", err)
+			os.Exit(2)
+		}
+		expects, err = parseExpectations(data)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "testreport: %s: %v\n", *expectPath, err)
+			os.Exit(2)
+		}
 	}
 
 	var rd io.Reader
@@ -120,15 +177,34 @@ func main() {
 	}()
 
 	r := newReporter(os.Stdout, *label, *progress)
+	r.expects = expects
 	err := r.read(rd)
 	r.summary()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "testreport: reading %s: %v\n", source, err)
 		os.Exit(2)
 	}
+	if *tallyPath != "" {
+		if err := writeTally(*tallyPath, r.tally()); err != nil {
+			fmt.Fprintf(os.Stderr, "testreport: %v\n", err)
+			os.Exit(2)
+		}
+	}
 	if code := r.exitCode(); code != 0 {
 		os.Exit(code)
 	}
+}
+
+// writeTally writes the run's tally to path as one JSON object.
+func writeTally(path string, t tally) error {
+	data, err := json.Marshal(t)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+		return fmt.Errorf("writing %s: %w", path, err)
+	}
+	return nil
 }
 
 // read consumes one JSON event per line until the stream ends. ReadString has
@@ -185,8 +261,11 @@ func (r *reporter) handle(e event) {
 		}
 
 	case "run":
-		if r.progress && e.Test != "" {
-			r.printf("running %s %s\n", e.Package, e.Test)
+		if e.Test != "" {
+			r.ran[testKey{e.Package, e.Test}] = true
+			if r.progress {
+				r.printf("running %s %s\n", e.Package, e.Test)
+			}
 		}
 
 	case "pass":
@@ -280,6 +359,65 @@ func (r *reporter) summary() {
 	r.printf("%s\n", summary)
 	r.printSlowestTests()
 	r.printCached()
+	r.printUnmet()
+}
+
+// printUnmet names every expected test that ran nothing.
+func (r *reporter) printUnmet() {
+	for _, msg := range r.unmet() {
+		r.printf("%s\n", msg)
+	}
+}
+
+// unmet returns one message per expectation that saw no run event.
+func (r *reporter) unmet() []string {
+	var missing []string
+	for _, e := range r.expects {
+		if e.test == "" {
+			if !r.ranAnyIn(e.pkg) {
+				missing = append(missing, fmt.Sprintf("expected tests in %s, but none ran", e.pkg))
+			}
+			continue
+		}
+		if !r.ran[testKey(e)] {
+			missing = append(missing, fmt.Sprintf("expected %s %s, but it did not run", e.pkg, e.test))
+		}
+	}
+	return missing
+}
+
+// ranAnyIn reports whether any top-level test of pkg started.
+func (r *reporter) ranAnyIn(pkg string) bool {
+	for k := range r.ran {
+		if k.pkg == pkg && !strings.Contains(k.test, "/") {
+			return true
+		}
+	}
+	return false
+}
+
+// tally counts what the scope runner sums: the named tests the stream expected,
+// the packages they name as a set, and the top-level tests that ran.
+func (r *reporter) tally() tally {
+	var t tally
+	pkgs := map[string]bool{}
+	for _, e := range r.expects {
+		if e.test != "" {
+			t.Named++
+			pkgs[e.pkg] = true
+		}
+	}
+	t.Packages = make([]string, 0, len(pkgs))
+	for p := range pkgs {
+		t.Packages = append(t.Packages, p)
+	}
+	slices.Sort(t.Packages)
+	for k := range r.ran {
+		if !strings.Contains(k.test, "/") {
+			t.Ran++
+		}
+	}
+	return t
 }
 
 // printCached names every package whose result came from the test cache. The
@@ -300,10 +438,11 @@ func (r *reporter) printCached() {
 	r.printf("%d %s came from the test cache: %s\n", len(pkgs), noun, strings.Join(pkgs, ", "))
 }
 
-// exitCode is nonzero when a cached result was seen. The caller exits with it
-// so a pipeline that keeps go test's status still fails the gate.
+// exitCode is nonzero when a cached result was seen or an expectation went
+// unmet. The caller exits with it so a pipeline that keeps go test's status
+// still fails the gate.
 func (r *reporter) exitCode() int {
-	if len(r.cachedPackages) > 0 {
+	if len(r.cachedPackages) > 0 || len(r.unmet()) > 0 {
 		return 1
 	}
 	return 0

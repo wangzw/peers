@@ -45,6 +45,117 @@ func runWithProgress(t *testing.T, input string, progress bool) string {
 	return out.String()
 }
 
+// runExpect reads input with expects set and returns the report and exit code.
+func runExpect(t *testing.T, input string, expects []expectation) (string, int) {
+	t.Helper()
+	var out bytes.Buffer
+	r := newReporter(&out, "test", false)
+	r.expects = expects
+	if err := r.read(strings.NewReader(input)); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	r.summary()
+	return out.String(), r.exitCode()
+}
+
+func TestParseExpectations(t *testing.T) {
+	got, err := parseExpectations([]byte("# c\nexample.com/p\nexample.com/p TestA\n"))
+	if err != nil {
+		t.Fatalf("parseExpectations: %v", err)
+	}
+	want := []expectation{{pkg: "example.com/p"}, {pkg: "example.com/p", test: "TestA"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("expectations = %+v, want %+v", got, want)
+	}
+}
+
+func TestExpectationNamesATestThatDidNotRun(t *testing.T) {
+	input := stream(t,
+		event{Action: "run", Package: "p", Test: "TestA"},
+		event{Action: "pass", Package: "p", Test: "TestA"},
+		event{Action: "pass", Package: "p"},
+	)
+	out, code := runExpect(t, input, []expectation{{pkg: "p", test: "TestB"}})
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if !strings.Contains(out, "test: expected p TestB, but it did not run") {
+		t.Errorf("report does not name the unmet expectation:\n%s", out)
+	}
+}
+
+func TestExpectationWholePackageWithNoTestFails(t *testing.T) {
+	input := stream(t,
+		event{Action: "output", Package: "p", Output: "testing: warning: no tests to run\n"},
+		event{Action: "pass", Package: "p"},
+	)
+	out, code := runExpect(t, input, []expectation{{pkg: "p"}})
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if !strings.Contains(out, "test: expected tests in p, but none ran") {
+		t.Errorf("report does not name the empty package:\n%s", out)
+	}
+}
+
+func TestExpectationWholePackageMetByAnyTopLevelTest(t *testing.T) {
+	input := stream(t,
+		event{Action: "run", Package: "p", Test: "TestA"},
+		event{Action: "pass", Package: "p", Test: "TestA"},
+		event{Action: "pass", Package: "p"},
+	)
+	out, code := runExpect(t, input, []expectation{{pkg: "p"}})
+	if code != 0 {
+		t.Errorf("exit code = %d, want 0:\n%s", code, out)
+	}
+}
+
+func TestExpectationsMetKeepTheExitCode(t *testing.T) {
+	input := stream(t,
+		event{Action: "run", Package: "p", Test: "TestA"},
+		event{Action: "pass", Package: "p", Test: "TestA"},
+		event{Action: "pass", Package: "p"},
+	)
+	if _, code := runExpect(t, input, []expectation{{pkg: "p", test: "TestA"}}); code != 0 {
+		t.Errorf("exit code = %d, want 0", code)
+	}
+}
+
+func TestTallyCountsOnlyTopLevelTests(t *testing.T) {
+	input := stream(t,
+		event{Action: "run", Package: "p", Test: "TestA"},
+		event{Action: "run", Package: "p", Test: "TestA/sub"},
+		event{Action: "run", Package: "p", Test: "TestB"},
+		event{Action: "run", Package: "q", Test: "TestC"},
+	)
+	var out bytes.Buffer
+	r := newReporter(&out, "test", false)
+	r.expects = []expectation{{pkg: "p", test: "TestA"}, {pkg: "q", test: "TestC"}}
+	if err := r.read(strings.NewReader(input)); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	got := r.tally()
+	want := tally{Named: 2, Packages: []string{"p", "q"}, Ran: 3}
+	if got.Named != want.Named || got.Ran != want.Ran || !slices.Equal(got.Packages, want.Packages) {
+		t.Errorf("tally = %+v, want %+v", got, want)
+	}
+}
+
+func TestTallyCountsASkippedTestAsRun(t *testing.T) {
+	input := stream(t,
+		event{Action: "run", Package: "p", Test: "TestSkip"},
+		event{Action: "skip", Package: "p", Test: "TestSkip"},
+	)
+	var out bytes.Buffer
+	r := newReporter(&out, "test", false)
+	if err := r.read(strings.NewReader(input)); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if got := r.tally().Ran; got != 1 {
+		t.Errorf("ran = %d, want 1 for a skipped test", got)
+	}
+}
+
 func TestReportListsSkippedTestsWithReasons(t *testing.T) {
 	input := stream(t,
 		event{Action: "run", Package: "p", Test: "TestPass"},
