@@ -558,7 +558,7 @@ func TestCodexRegistrationFirstCallNoBroker(t *testing.T) {
 		if !r.IsError {
 			t.Fatalf("list_agents without a Broker succeeded: %q", r.Text)
 		}
-		for _, want := range []string{"no Broker is available", "peers service"} {
+		for _, want := range []string{"no Broker is available", "peers-broker install"} {
 			if !strings.Contains(r.Text, want) {
 				t.Errorf("the no-Broker error %q does not name %q", r.Text, want)
 			}
