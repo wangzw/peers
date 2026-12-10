@@ -43,7 +43,7 @@ Each account has one answer to "which Broker", shared by its terminal commands a
 - While an account's user Broker is stopped, its commands reach the system Broker, which a user may not expect; the output of the state-changing commands names the level they acted on.
 - Scripts and documentation that pass `--system` or `--user` to `peers service` fail with a usage error, and definitions that pass a level to `service run` fail at start until the install script rewrites them.
 - Root has no user level of its own: every command run as root acts on the system level.
-- The relay account is the system level of the relay; `peers relay` run as that account acts on the system level and cannot change its files.
+- The relay account is the system level of the relay; `peers-relay` run as that account acts on the system level and cannot change its files.
 
 ## Invalidation Conditions
 

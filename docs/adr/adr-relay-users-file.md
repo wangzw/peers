@@ -36,19 +36,19 @@ The system-level relay's files belong to root and the admin group with mode 0660
 
 ### A YAML file administered by write permission, watched by the relay
 
-Users, notes and key hashes live in a YAML file on the relay host. `peers relay` edits it under a file lock; the administrator may also edit it directly for changes that issue no key; the relay watches it and applies every change. Whoever can write the file administers the relay.
+Users, notes and key hashes live in a YAML file on the relay host. `peers-relay` edits it under a file lock; the administrator may also edit it directly for changes that issue no key; the relay watches it and applies every change. Whoever can write the file administers the relay.
 
 **Adopted**; see Decision.
 
 ## Decision
 
-Adopt a users and keys file on the relay host as the only administration path: no administration socket and no network administration interface. Write permission on the file decides who administers. The relay checks the owner and mode of its configuration file and users and keys file at start and before adopting a change, and keeps the content it adopted before when a changed file fails the check (`REQ-relay-103`). At system level the file belongs to root and the relay group with mode 0640; at user level it belongs to the account whose relay it is. `peers relay` acts on the system-level file when run as root or as the relay account, which can only read it, and on the account's own user-level file otherwise, and states which file it changed. The relay applies changes to the file without restarting.
+Adopt a users and keys file on the relay host as the only administration path: no administration socket and no network administration interface. Write permission on the file decides who administers. The relay checks the owner and mode of its configuration file and users and keys file at start and before adopting a change, and keeps the content it adopted before when a changed file fails the check (`REQ-relay-103`). At system level the file belongs to root and the relay group with mode 0640; at user level it belongs to the account whose relay it is. `peers-relay` acts on the system-level file when run as root or as the relay account, which can only read it, and on the account's own user-level file otherwise, and states which file it changed. The relay applies changes to the file without restarting.
 
-`peers relay` replaces the file atomically: under an exclusive `flock` on the file, after checking that the path still names the locked file, it writes the new content to a temporary file in the same directory with the replaced file's owner, group and mode, renames it over the file and syncs the directory. Every command that issues or revokes a key, or disables, enables or removes a user, waits until the running relay reports that it has adopted the written content, within one bound of 10 seconds, and fails when the adoption is not confirmed. Besides watching the file, the relay compares its digest with the adopted content once a minute, and every 2 seconds while the watch has failed, which it shows in its status.
+`peers-relay` replaces the file atomically: under an exclusive `flock` on the file, after checking that the path still names the locked file, it writes the new content to a temporary file in the same directory with the replaced file's owner, group and mode, renames it over the file and syncs the directory. Every command that issues or revokes a key, or disables, enables or removes a user, waits until the running relay reports that it has adopted the written content, within one bound of 10 seconds, and fails when the adoption is not confirmed. Besides watching the file, the relay compares its digest with the adopted content once a minute, and every 2 seconds while the watch has failed, which it shows in its status.
 
 ## Consequences
 
-Administration is local to the relay host and follows the operating system's file permissions with nothing else to configure. Hand edits and command edits go through the same file and take effect the same way. Readers never see a partial file written by `peers relay`, and a change reaches the relay within the bound whether or not the watch works. The relay's process exposes nothing but the relay protocol.
+Administration is local to the relay host and follows the operating system's file permissions with nothing else to configure. Hand edits and command edits go through the same file and take effect the same way. Readers never see a partial file written by `peers-relay`, and a change reaches the relay within the bound whether or not the watch works. The relay's process exposes nothing but the relay protocol.
 
 **Costs accepted:**
 
