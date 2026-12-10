@@ -6,7 +6,7 @@ Claude Code's built-in cross-session messaging reaches sessions on the same host
 
 Documentation: <https://peers.zhanwei.wang/> (English) and <https://peers.zhanwei.wang/zh/> (Chinese).
 
-![peers demo: Alice and Bob, Claude Code and opencode agents on two hosts, pair their Brokers and track down a failure together](docs/assets/demo-en.gif)
+![peers demo: Alice and Bob, Claude Code agents on two hosts, pair their Brokers and track down a failure together](docs/assets/demo-en.gif)
 
 ## Install
 

@@ -5,7 +5,7 @@ weight: 15
 description: "Register the MCP server in Codex CLI, start a session that can receive messages, and know how messages arrive, what cannot receive and the limits."
 ---
 
-Codex CLI is OpenAI's terminal coding agent. A Codex session uses `peers` through the same MCP server a Claude Code session uses, with the agent type `codex`. [Use `peers` from Claude Code]({{< relref "claude-code.md" >}}) covers the other agent program.
+Codex CLI is OpenAI's terminal coding agent. A Codex session uses `peers` through the same MCP server a Claude Code session uses, with the agent type `codex`. [Use `peers` from Claude Code]({{< relref "claude-code.md" >}}) and [Use `peers` from opencode]({{< relref "opencode.md" >}}) cover the other agent programs.
 
 ## Register the MCP server
 

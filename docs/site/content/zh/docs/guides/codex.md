@@ -5,7 +5,7 @@ weight: 15
 description: "在 Codex CLI 里注册 MCP 服务，启动一个能收到消息的会话，并了解消息怎样到达、哪些会话收不到以及各项限制。"
 ---
 
-Codex CLI 是 OpenAI 的终端编码 agent。Codex 会话经与 Claude Code 会话相同的 MCP 服务、以 agent 类型 `codex` 使用 `peers`。[在 Claude Code 里使用 `peers`]({{< relref "claude-code.md" >}})介绍另一种 agent 程序。
+Codex CLI 是 OpenAI 的终端编码 agent。Codex 会话经与 Claude Code 会话相同的 MCP 服务、以 agent 类型 `codex` 使用 `peers`。[在 Claude Code 里使用 `peers`]({{< relref "claude-code.md" >}})和[在 opencode 里使用 `peers`]({{< relref "opencode.md" >}})介绍另外两种 agent 程序。
 
 ## 注册 MCP 服务
 

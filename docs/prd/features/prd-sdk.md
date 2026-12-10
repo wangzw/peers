@@ -2,7 +2,7 @@
 
 ## Problem Statement
 
-A program other than a supported agent program, such as Claude Code or opencode, and the [command-line client](../../glossary.md) has no supported way to become an [adapter](../../glossary.md). A tool that wants its own agents to take part in peers, an [IM adapter](../../glossary.md) for example, can reach the [Broker](../../glossary.md) only by reimplementing the [local interface](../../glossary.md) and the adapter's runtime: registration, re-registration, delivery reports and topic restoration. The [SDK](../../glossary.md) is the supported way for such a program to take part.
+A program other than a supported agent program, such as Claude Code, Codex or opencode, and the [command-line client](../../glossary.md) has no supported way to become an [adapter](../../glossary.md). A tool that wants its own agents to take part in peers, an [IM adapter](../../glossary.md) for example, can reach the [Broker](../../glossary.md) only by reimplementing the [local interface](../../glossary.md) and the adapter's runtime: registration, re-registration, delivery reports and topic restoration. The [SDK](../../glossary.md) is the supported way for such a program to take part.
 
 ## Scope
 

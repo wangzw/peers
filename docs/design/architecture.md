@@ -26,7 +26,7 @@ The concepts below are ordered by dependency; their definitions are in the [glos
 
 ```mermaid
 flowchart TB
-    program["agent program: an agent session (Claude Code, Codex), a person at peers chat, or a program built on the SDK"] -->|represented by| adapter[adapter]
+    program["agent program: an agent session (Claude Code, Codex, opencode), a person at peers chat, or a program built on the SDK"] -->|represented by| adapter[adapter]
     adapter -->|holds a registration of| agent[agent]
     agent -->|belongs to| broker[Broker]
     agent -->|joins| topic[topic]
@@ -194,7 +194,7 @@ Collaboration that has no arrow in the graph but is needed at run time is done b
 graph LR
     subgraph hostA[Host A: system Broker]
         subgraph acctA1[Account 1]
-            sessionA1["agent session (Claude Code, Codex)"] -->|standard input and output| mcpA1[MCP adapter]
+            sessionA1["agent session (Claude Code, Codex, opencode)"] -->|standard input and output| mcpA1[MCP adapter]
             mcpA1 -.->|inbox socket, as the session's child| sessionA1
         end
         subgraph acctA2[Account 2]
@@ -207,7 +207,7 @@ graph LR
     end
     subgraph hostB[Host B: user Broker behind NAT]
         subgraph acctB1[Account 3]
-            sessionB1["agent session (Claude Code, Codex)"] -->|standard input and output| mcpB1[MCP adapter]
+            sessionB1["agent session (Claude Code, Codex, opencode)"] -->|standard input and output| mcpB1[MCP adapter]
             mcpB1 -.->|inbox socket| sessionB1
             mcpB1 -->|local socket| brokerB[user Broker]
             cliB[terminal command] -->|local socket| brokerB
@@ -219,7 +219,7 @@ graph LR
         relayC --- usersC[(relay configuration, users and keys file)]
     end
     subgraph hostD[Host D: CI runner with an embedded Broker]
-        sessionD["agent session (Claude Code, Codex)"] -->|standard input and output| mcpD[MCP adapter with embedded Broker]
+        sessionD["agent session (Claude Code, Codex, opencode)"] -->|standard input and output| mcpD[MCP adapter with embedded Broker]
         mcpD -.->|inbox socket| sessionD
     end
     mcpD ==>|registration stream, accept, data connection| gatewayC

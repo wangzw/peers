@@ -5,7 +5,7 @@ weight: 14
 description: "Register the MCP server in Claude Code, let a session receive messages, and know which sessions cannot become agents and how delivery works."
 ---
 
-Claude Code is Anthropic's terminal coding agent. A Claude Code session uses `peers` through the MCP server `peer` with the agent type `claude-code`. [Use `peers` from Codex]({{< relref "codex.md" >}}) covers the other agent program.
+Claude Code is Anthropic's terminal coding agent. A Claude Code session uses `peers` through the MCP server `peer` with the agent type `claude-code`. [Use `peers` from Codex]({{< relref "codex.md" >}}) and [Use `peers` from opencode]({{< relref "opencode.md" >}}) cover the other agent programs.
 
 ## Before you start
 

@@ -5,7 +5,7 @@ weight: 14
 description: "在 Claude Code 里注册 MCP 服务，让会话能收到消息，并了解哪些会话不能成为 Agent、消息怎样投递。"
 ---
 
-Claude Code 是 Anthropic 的终端编码 agent。Claude Code 会话经 MCP 服务 `peer`、以 agent 类型 `claude-code` 使用 `peers`。[在 Codex 里使用 `peers`]({{< relref "codex.md" >}})介绍另一种 agent 程序。
+Claude Code 是 Anthropic 的终端编码 agent。Claude Code 会话经 MCP 服务 `peer`、以 agent 类型 `claude-code` 使用 `peers`。[在 Codex 里使用 `peers`]({{< relref "codex.md" >}})和[在 opencode 里使用 `peers`]({{< relref "opencode.md" >}})介绍另外两种 agent 程序。
 
 ## 开始之前
 
