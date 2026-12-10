@@ -118,7 +118,7 @@ func ocsSenderIsRoot(t *testing.T, fromName, rootAddr string) bool {
 // the agent of its root session, and that a message to that agent reaches the
 // root session.
 func TestOpencodeSubagentParent(t *testing.T) {
-	t.Run("REQ-agent-messaging-127 a subagent's call acts as its root session", func(t *testing.T) {
+	t.Run("REQ-agent-messaging-142 a subagent's call acts as its root session", func(t *testing.T) {
 		e := ocsEnv(t)
 
 		// The child calls before the root has called anything: its own address is
@@ -141,14 +141,14 @@ func TestOpencodeSubagentParent(t *testing.T) {
 		}
 	})
 
-	t.Run("REQ-agent-messaging-127 a subagent sends and receives as the root session", func(t *testing.T) {
+	t.Run("REQ-agent-messaging-142 a subagent sends and receives as the root session", func(t *testing.T) {
 		e := ocsEnv(t)
 		rootAddr := e.selfAddress(t, "")
 
 		// A send from the child reaches the second agent signed by the root's
 		// agent.
 		secondAddr := e.secondAddress(t)
-		marker := vrMark("ocs-req127-")
+		marker := vrMark("ocs-req142-")
 		e.session.Call(t, "send_message", map[string]any{"to": secondAddr, "message": marker}).MustOK(t)
 		frame := e.second.WaitFrame(t, harness.EventTimeout)
 		if body := vrEnvelopeBody(t, frame.Content); body != marker {
@@ -160,7 +160,7 @@ func TestOpencodeSubagentParent(t *testing.T) {
 
 		// A message to the agent is handed to the root session, not to the child
 		// or grandchild the calls were made under.
-		back := vrMark("ocs-req127-back-")
+		back := vrMark("ocs-req142-back-")
 		e.second.Call(t, "send_message", map[string]any{"to": rootAddr, "message": back}).MustOK(t)
 		harness.Eventually(t, harness.EventTimeout, "the message reaches the root session", func() (bool, string) {
 			for _, request := range e.fx.requests(t, e.node) {
@@ -176,7 +176,7 @@ func TestOpencodeSubagentParent(t *testing.T) {
 		})
 	})
 
-	t.Run("REQ-agent-messaging-127 a failed root lookup refuses the call and later succeeds", func(t *testing.T) {
+	t.Run("REQ-agent-messaging-142 a failed root lookup refuses the call and later succeeds", func(t *testing.T) {
 		e := ocsEnv(t)
 		// The first walk's request for the child succeeds and names the root; the
 		// request for the root then fails once, so the call is refused.
