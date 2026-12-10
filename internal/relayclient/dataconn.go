@@ -215,6 +215,16 @@ func (c *dataConn) closeAfterFrame(send func()) error {
 	case <-done:
 	case <-timer.C:
 	}
+	return c.closeTransport()
+}
+
+// closeTransport ends the connection beneath TLS. tls.Conn.Close sends
+// close_notify under a five-second write deadline when no write is in flight,
+// so a full send buffer would hold Close far past closeFrameWait.
+func (c *dataConn) closeTransport() error {
+	if tlsConn, ok := c.tcp.(*tls.Conn); ok {
+		return tlsConn.NetConn().Close()
+	}
 	return c.tcp.Close()
 }
 

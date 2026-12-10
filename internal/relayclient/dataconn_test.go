@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -765,6 +767,213 @@ func TestDataConnShutdownBoundedBehindStuckWrite(t *testing.T) {
 		}
 	case <-time.After(closeBoundBehindStuckWrite):
 		t.Fatal("the stuck Write did not return")
+	}
+}
+
+// fullSendBufferConn is a net.Conn whose writes pass through to a pipe until it
+// is armed. After that it accepts one write, the close frame, and then blocks
+// every later write until the write deadline passes, like a socket whose send
+// buffer is full. Reads pass through, so the peer is the one that never reads.
+type fullSendBufferConn struct {
+	nc net.Conn
+
+	mu       sync.Mutex
+	armed    bool
+	accepted bool
+	deadline time.Time
+	changed  chan struct{}
+	closed   chan struct{}
+}
+
+func newFullSendBufferConn(nc net.Conn) *fullSendBufferConn {
+	return &fullSendBufferConn{nc: nc, changed: make(chan struct{}), closed: make(chan struct{})}
+}
+
+// arm makes the next write fill the buffer and every later write block.
+func (c *fullSendBufferConn) arm() {
+	c.mu.Lock()
+	c.armed = true
+	c.mu.Unlock()
+}
+
+// writeAccepted reports whether the one write after arm was taken.
+func (c *fullSendBufferConn) writeAccepted() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.accepted
+}
+
+func (c *fullSendBufferConn) Write(p []byte) (int, error) {
+	c.mu.Lock()
+	if !c.armed {
+		c.mu.Unlock()
+		return c.nc.Write(p)
+	}
+	if !c.accepted {
+		c.accepted = true
+		c.mu.Unlock()
+		return len(p), nil
+	}
+	for {
+		deadline, changed := c.deadline, c.changed
+		c.mu.Unlock()
+		if err := waitUntilFullBufferAllowsWrite(c.closed, changed, deadline); err != nil {
+			return 0, err
+		}
+		c.mu.Lock()
+	}
+}
+
+// waitUntilFullBufferAllowsWrite blocks until deadline passes, the deadline
+// changes, or the connection closes. A zero deadline means no limit.
+func waitUntilFullBufferAllowsWrite(closed, changed <-chan struct{}, deadline time.Time) error {
+	if deadline.IsZero() {
+		select {
+		case <-changed:
+			return nil
+		case <-closed:
+			return net.ErrClosed
+		}
+	}
+	wait := time.Until(deadline)
+	if wait <= 0 {
+		return os.ErrDeadlineExceeded
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return os.ErrDeadlineExceeded
+	case <-changed:
+		return nil
+	case <-closed:
+		return net.ErrClosed
+	}
+}
+
+func (c *fullSendBufferConn) Read(p []byte) (int, error) { return c.nc.Read(p) }
+
+func (c *fullSendBufferConn) SetDeadline(t time.Time) error {
+	if err := c.nc.SetDeadline(t); err != nil {
+		return err
+	}
+	return c.SetWriteDeadline(t)
+}
+
+func (c *fullSendBufferConn) SetReadDeadline(t time.Time) error { return c.nc.SetReadDeadline(t) }
+
+func (c *fullSendBufferConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.deadline = t
+	close(c.changed)
+	c.changed = make(chan struct{})
+	c.mu.Unlock()
+	return c.nc.SetWriteDeadline(t)
+}
+
+func (c *fullSendBufferConn) Close() error {
+	c.mu.Lock()
+	select {
+	case <-c.closed:
+	default:
+		close(c.closed)
+	}
+	c.mu.Unlock()
+	return c.nc.Close()
+}
+
+func (c *fullSendBufferConn) LocalAddr() net.Addr  { return c.nc.LocalAddr() }
+func (c *fullSendBufferConn) RemoteAddr() net.Addr { return c.nc.RemoteAddr() }
+
+// serveCloseFrameUpgrade answers the opening handshake over TLS, sends one close
+// frame to the client, and then stops reading until release closes.
+func serveCloseFrameUpgrade(nc net.Conn, release <-chan struct{}) {
+	defer func() { _ = nc.Close() }()
+	br := bufio.NewReader(nc)
+	key := ""
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			return
+		}
+		if line == "\r\n" {
+			break
+		}
+		name, value, ok := strings.Cut(line, ":")
+		if ok && strings.EqualFold(strings.TrimSpace(name), "Sec-WebSocket-Key") {
+			key = strings.TrimSpace(value)
+		}
+	}
+	if _, err := fmt.Fprintf(nc, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\nSec-WebSocket-Protocol: %s\r\n\r\n",
+		websocketAcceptKey(key), relayproto.Subprotocol); err != nil {
+		return
+	}
+	writeRawFrame(nc, 0x88, []byte{0x03, 0xe8})
+	<-release
+}
+
+// startFullSendBufferDataConn returns a data connection whose TLS send buffer
+// accepts the close frame and then fills, over a pipe whose peer never reads.
+func startFullSendBufferDataConn(t testing.TB) (*dataConn, *fullSendBufferConn) {
+	t.Helper()
+	ca := newVerifyCA(t)
+	cert := ca.leafWithKey(t, []net.IP{net.ParseIP("127.0.0.1")})
+	serverRaw, clientRaw := net.Pipe()
+	buffered := newFullSendBufferConn(clientRaw)
+	release := make(chan struct{})
+	t.Cleanup(func() {
+		close(release)
+		_ = buffered.Close()
+		_ = serverRaw.Close()
+	})
+	go func() {
+		server := tls.Server(serverRaw, &tls.Config{Certificates: []tls.Certificate{cert}})
+		defer func() { _ = server.Close() }()
+		if err := server.Handshake(); err != nil {
+			return
+		}
+		serveCloseFrameUpgrade(server, release)
+	}()
+	tlsConn := tls.Client(buffered, &tls.Config{RootCAs: ca.roots, ServerName: "127.0.0.1"})
+	target := &url.URL{Scheme: "wss", Host: "relay.test", Path: relayproto.PathConnect}
+	ws, resp, err := relayws.Client(context.Background(), tlsConn, relayws.ClientRequest{
+		URL:         target,
+		Subprotocol: relayproto.Subprotocol,
+	})
+	if err != nil {
+		t.Fatalf("opening the WebSocket over TLS: %v", err)
+	}
+	if resp == nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("opening the WebSocket over TLS: response %v", resp)
+	}
+	buffered.arm()
+	return &dataConn{
+		ws:      ws,
+		tcp:     tlsConn,
+		addr:    Addr{Relay: "relay.test"},
+		readBuf: make([]byte, relayws.MaxMessage),
+	}, buffered
+}
+
+// TestDataConnCloseBoundedWithFullSendBuffer checks that Close returns within
+// its bound when no write is in flight and the send buffer is full, so the TLS
+// close_notify alert cannot be written.
+func TestDataConnCloseBoundedWithFullSendBuffer(t *testing.T) {
+	conn, buffered := startFullSendBufferDataConn(t)
+	start := time.Now()
+	err := conn.Close()
+	elapsed := time.Since(start)
+	if !buffered.writeAccepted() {
+		t.Fatal("the close frame was not written into the send buffer")
+	}
+	// The bound sits above the one-second close-frame wait and well below the
+	// five-second deadline tls.Conn.Close sets for close_notify.
+	const bound = 2 * closeFrameWait
+	if elapsed > bound {
+		t.Fatalf("Close took %v with a full send buffer, want at most %v (Close returned %v)", elapsed, bound, err)
+	}
+	if err != nil {
+		t.Fatalf("Close: %v", err)
 	}
 }
 
