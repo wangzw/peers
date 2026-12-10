@@ -18,6 +18,7 @@ import (
 	"github.com/wangzw/peers/internal/mcpserver"
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
+	"github.com/wangzw/peers/internal/testkit/socktest"
 	"github.com/wangzw/peers/test/realagent/driver"
 )
 
@@ -389,10 +390,14 @@ func startSenderIn(t *testing.T, c *driver.Container, homeRel, configRel, name s
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("creating the sender directory: %v", err)
 	}
+	socketPath := filepath.Join(dir, "inbox.sock")
+	if len(socketPath) > socktest.MaxPath {
+		t.Fatalf("the inbox socket path %q is %d bytes, over the %d-byte limit; scenarioSocketRel must cover it", socketPath, len(socketPath), socktest.MaxPath)
+	}
 	fake := fakesession.New(t, fakesession.Options{
 		ConfigDir:  dir,
 		Name:       name,
-		SocketPath: filepath.Join(dir, "inbox.sock"),
+		SocketPath: socketPath,
 		Extra:      map[string]any{"messagingSocketPath": c.Path(configRel + "/inbox.sock")},
 	})
 

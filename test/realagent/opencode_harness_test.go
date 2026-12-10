@@ -66,15 +66,7 @@ func (h *opencodeHarness) withT(t *testing.T) *opencodeHarness {
 
 func newOpencodeHarnessWith(t *testing.T, opts opencodeOptions) *opencodeHarness {
 	t.Helper()
-	root, err := os.MkdirTemp("", "realagent")
-	if err != nil {
-		t.Fatalf("creating the scenario directory: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := os.RemoveAll(root); err != nil {
-			t.Errorf("removing the scenario directory %s: %v", root, err)
-		}
-	})
+	root := scenarioRoot(t)
 	for _, dir := range []string{"work", "home", "config/opencode", "data", "state", "cache", "stub", "tmux", "bin"} {
 		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
 			t.Fatalf("creating %s: %v", dir, err)
