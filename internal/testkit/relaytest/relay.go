@@ -478,10 +478,19 @@ func (r *Relay) HoldNextDialAnswer() func() {
 // HoldNextAnswer holds the next answer to the route template path until the
 // returned function is called.
 func (r *Relay) HoldNextAnswer(path string) func() {
-	release := make(chan struct{})
-	r.srv.pushScript(path, &script{holdDialAnswer: release})
+	release, _ := r.HoldNextAnswerTaken(path)
+	return release
+}
+
+// HoldNextAnswerTaken holds the next answer to the route template path until
+// the returned function is called, and closes the returned channel once a
+// request has taken the hold and its answer is withheld.
+func (r *Relay) HoldNextAnswerTaken(path string) (release func(), taken <-chan struct{}) {
+	releaseCh := make(chan struct{})
+	takenCh := make(chan struct{})
+	r.srv.pushScript(path, &script{holdDialAnswer: releaseCh, taken: takenCh})
 	var once sync.Once
-	return func() { once.Do(func() { close(release) }) }
+	return func() { once.Do(func() { close(releaseCh) }) }, takenCh
 }
 
 // HoldNextKeepaliveAnswer holds the answer to the next keepalive until the

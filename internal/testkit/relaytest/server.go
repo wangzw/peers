@@ -516,6 +516,9 @@ func (s *relayServer) serveScripted(w http.ResponseWriter, r *http.Request, sc *
 		engine.ServeHTTP(recorder, r)
 	}()
 	if sc.holdDialAnswer != nil {
+		if sc.taken != nil {
+			close(sc.taken)
+		}
 		<-sc.holdDialAnswer
 	}
 	<-done
@@ -747,6 +750,7 @@ type script struct {
 	oversizeLine    int
 	stallStream     bool
 	holdDialAnswer  <-chan struct{}
+	taken           chan struct{}
 }
 
 // fieldValue is one field of a stream event a script rewrites.
