@@ -111,6 +111,14 @@ RUN chmod 0755 /usr/local/bin/claude \
  && ln -sf /usr/local/bin/claude /usr/bin/claude \
  && install -d -o root -g root -m 0777 /var/lib/peers-claude-state
 
+# The fake codex every system test shares. /usr/local/bin is on the account
+# PATH the install script resolves through the target account's login shell,
+# and the state directory is world-writable without the sticky bit so every
+# account can replace what another account wrote.
+COPY codex /usr/local/bin/codex
+RUN chmod 0755 /usr/local/bin/codex \
+ && install -d -o root -g root -m 0777 /var/lib/peers-codex-state
+
 # The coverage drop-in keeps GOCOVERDIR across sudo. sudo ignores a file not
 # owned by uid 0, and visudo checks the content at build time.
 RUN printf 'Defaults env_keep += "GOCOVERDIR"\n' > /etc/sudoers.d/e2e-cover \

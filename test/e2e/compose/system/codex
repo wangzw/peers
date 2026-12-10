@@ -1,0 +1,178 @@
+#!/bin/sh
+# The fake codex the system end-to-end tests run. It keeps one MCP server
+# registration per host in the parts of `codex mcp` the install and uninstall
+# tests use: get (plain and --json), add and remove. The registration lives in
+# the state directory as one file per server, and every call is appended to the
+# invocation log. umask 000 and a world-writable state directory let every
+# account read, replace and append what another account wrote.
+#
+# The get behavior follows Codex CLI 0.175.0: a missing server exits 1 with
+# `Error: No MCP server named '<name>' found.`, and a registered one prints the
+# command and args the install and uninstall code reads.
+set -u
+umask 000
+
+state=${PEERS_FAKE_CODEX_STATE:-/var/lib/peers-codex-state}
+log="$state/invocations"
+
+{
+	printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+		"$(id -u)" "$(id -un)" "${USER:-}" "${HOME:-}" "${SUDO_USER:-}" "$*"
+} >> "$log" 2>/dev/null || true
+
+if [ "$#" -ge 2 ] && [ "$1" = mcp ] && [ "$2" = get ]; then
+	shift 2
+	name=
+	as_json=0
+	for argument in "$@"; do
+		case "$argument" in
+		--json) as_json=1 ;;
+		-*) ;;
+		*)
+			if [ -z "$name" ]; then
+				name=$argument
+			fi
+			;;
+		esac
+	done
+	if [ -z "$name" ]; then
+		printf 'fake codex: mcp get needs a name\n' >&2
+		exit 2
+	fi
+	command_file="$state/$name.command"
+	args_file="$state/$name.args"
+	env_file="$state/$name.env"
+	if [ ! -f "$command_file" ]; then
+		printf "Error: No MCP server named '%s' found.\n" "$name" >&2
+		exit 1
+	fi
+	command=$(cat "$command_file")
+	args=$(cat "$args_file" 2>/dev/null)
+	if [ "$as_json" = 1 ]; then
+		env_json=null
+		if [ -f "$env_file" ]; then
+			env_json=
+			while IFS= read -r line; do
+				[ -z "$line" ] && continue
+				env_json="${env_json:+$env_json,}\"${line%%=*}\":\"${line#*=}\""
+			done < "$env_file"
+			env_json="{$env_json}"
+		fi
+		printf '{"name":"%s","enabled":true,"transport":{"type":"stdio","command":"%s","args":[' "$name" "$command"
+		separator=
+		for word in $args; do
+			printf '%s"%s"' "$separator" "$word"
+			separator=,
+		done
+		printf '],"env":%s,"env_vars":[],"cwd":null}}\n' "$env_json"
+		exit 0
+	fi
+	printf '%s\n  enabled: true\n  transport: stdio\n  command: %s\n  args: %s\n  cwd: -\n' \
+		"$name" "$command" "$args"
+	if [ -f "$env_file" ]; then
+		masked=
+		while IFS= read -r line; do
+			[ -z "$line" ] && continue
+			masked="${masked:+$masked }${line%%=*}=*****"
+		done < "$env_file"
+		printf '  env: %s\n' "$masked"
+	else
+		printf '  env: -\n'
+	fi
+	printf '  remove: codex mcp remove %s\n' "$name"
+	exit 0
+fi
+
+if [ "$#" -ge 2 ] && [ "$1" = mcp ] && [ "$2" = add ]; then
+	shift 2
+	name=
+	command=
+	args=
+	envs=
+	after_separator=0
+	while [ "$#" -gt 0 ]; do
+		if [ "$after_separator" -eq 1 ]; then
+			if [ -z "$command" ]; then
+				command=$1
+			elif [ -z "$args" ]; then
+				args=$1
+			else
+				args="$args $1"
+			fi
+		else
+			case "$1" in
+			--env)
+				shift
+				if [ "$#" -gt 0 ]; then
+					envs="${envs:+$envs
+}$1"
+				fi
+				;;
+			--env=*)
+				envs="${envs:+$envs
+}${1#--env=}"
+				;;
+			--)
+				after_separator=1
+				;;
+			-*)
+				;;
+			*)
+				if [ -z "$name" ]; then
+					name=$1
+				fi
+				;;
+			esac
+		fi
+		shift
+	done
+	if [ -z "$name" ] || [ -z "$command" ]; then
+		printf 'fake codex: mcp add without a name or command\n' >&2
+		exit 2
+	fi
+	# A test that wants the install to see a failed registration creates this
+	# marker first; the fake then writes nothing and exits with a failure, as a
+	# real codex that cannot write its configuration does.
+	if [ -f "$state/fail-add" ]; then
+		printf 'fake codex: cannot write the MCP server configuration\n' >&2
+		exit 1
+	fi
+	printf '%s\n' "$command" > "$state/$name.command"
+	printf '%s\n' "$args" > "$state/$name.args"
+	if [ -n "$envs" ]; then
+		printf '%s\n' "$envs" > "$state/$name.env"
+	elif [ -f "$state/$name.env" ]; then
+		rm -f "$state/$name.env"
+	fi
+	printf "Added global MCP server '%s'.\n" "$name"
+	exit 0
+fi
+
+if [ "$#" -ge 2 ] && [ "$1" = mcp ] && [ "$2" = remove ]; then
+	shift 2
+	name=
+	for argument in "$@"; do
+		case "$argument" in
+		-*) ;;
+		*)
+			if [ -z "$name" ]; then
+				name=$argument
+			fi
+			;;
+		esac
+	done
+	if [ -z "$name" ]; then
+		printf 'fake codex: mcp remove needs a name\n' >&2
+		exit 2
+	fi
+	if [ ! -f "$state/$name.command" ]; then
+		printf "No MCP server named '%s' found.\n" "$name"
+		exit 0
+	fi
+	rm -f "$state/$name.command" "$state/$name.args" "$state/$name.env"
+	printf "Removed global MCP server '%s'.\n" "$name"
+	exit 0
+fi
+
+printf 'fake codex: unsupported command: %s\n' "$*" >&2
+exit 2

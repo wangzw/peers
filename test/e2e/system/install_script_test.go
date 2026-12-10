@@ -125,6 +125,7 @@ func TestREQBrokerConfig041_SystemInstallScript(t *testing.T) {
 
 	assertInstallImageHasNoFish(t)
 	installFakeClaude(t)
+	installFakeCodex(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
 
@@ -1070,16 +1071,24 @@ func assertInstallScriptRefusesRoot(t *testing.T, archive string) {
 		}
 	}
 
-	invocations := filepath.Join(imageClaudeState, "invocations")
-	data, err := os.ReadFile(invocations)
-	if err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			if strings.Contains(line, "\tmcp add") {
-				t.Errorf("a refused install registered the MCP server: %q", line)
+	for _, program := range []struct {
+		name string
+		dir  string
+	}{
+		{"claude", imageClaudeState},
+		{"codex", imageCodexState},
+	} {
+		invocations := filepath.Join(program.dir, "invocations")
+		data, err := os.ReadFile(invocations)
+		if err == nil {
+			for _, line := range strings.Split(string(data), "\n") {
+				if strings.Contains(line, "\tmcp add") {
+					t.Errorf("a refused install registered the MCP server with %s: %q", program.name, line)
+				}
 			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("reading the fake %s's invocation log %s: %v", program.name, invocations, err)
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("reading the fake claude's invocation log %s: %v", invocations, err)
 	}
 }
 
@@ -1641,4 +1650,461 @@ func installClaudeLog(t *testing.T) string {
 			call.UID, call.User, call.Home, call.SudoUser, call.Args)
 	}
 	return b.String()
+}
+
+// TestREQBrokerConfig160_UserInstallRegistersCodex checks that a user
+// installation registers the MCP adapter with Codex CLI, that a rerun leaves
+// that one registration, that a removed registration is written again, that a
+// missing codex is reported with the command to register later, that a user
+// installation whose environment sets CODEX_HOME records it, and that --no-mcp
+// registers with neither program.
+func TestREQBrokerConfig160_UserInstallRegistersCodex(t *testing.T) {
+	if !syscontainer.InContainer() {
+		stageInstallArchive(t)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsUser("2100:2100"))
+		return
+	}
+
+	installFakeClaude(t)
+	installFakeCodex(t)
+	archive := prepareInstallArchive(t)
+	startInstallUserManager(t)
+
+	t.Run("REQ-broker-config-160 user install registers the adapter with Codex CLI", func(t *testing.T) {
+		runUserInstallScript(t, archive)
+		assertInstallCodexRegistration(t, installAccount, installUserEnv(), installUserPrefix)
+		assertCodexInstallMCPAdd(t, 1, installUserPrefix, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-160 a rerun leaves the one registration", func(t *testing.T) {
+		runUserInstallScript(t, archive)
+		assertInstallCodexRegistration(t, installAccount, installUserEnv(), installUserPrefix)
+		assertCodexInstallMCPAdd(t, 1, installUserPrefix, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-160 a removed registration is written again", func(t *testing.T) {
+		res := runWithEnv(t, installAccount, installUserEnv(), imageCodexBinary, "mcp", "remove", "peer")
+		if res.ExitCode != 0 {
+			t.Fatalf("codex mcp remove as %s: exit %d\nstdout: %s\nstderr: %s",
+				installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		runUserInstallScript(t, archive)
+		assertInstallCodexRegistration(t, installAccount, installUserEnv(), installUserPrefix)
+		assertCodexInstallMCPAdd(t, 2, installUserPrefix, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-160 without codex it says how to register later", func(t *testing.T) {
+		resetImageClaudeState(t)
+		resetImageCodexState(t)
+		// A PATH without /usr/local/bin hides the fake codex but keeps claude,
+		// the image's /usr/bin/claude link, so only codex is missing.
+		uid := strconv.FormatUint(uint64(installUID), 10)
+		env := []string{
+			"PATH=/usr/bin:/bin:/usr/sbin:/sbin",
+			"XDG_RUNTIME_DIR=/run/user/" + uid,
+			"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/" + uid + "/bus",
+		}
+		res := runInstallScriptAs(t, installAccount, env, archive, "sh", "./install.sh", "--user")
+		if res.ExitCode != 0 {
+			t.Fatalf("sh ./install.sh --user without codex: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		output := res.Stdout + res.Stderr
+		for _, want := range []string{
+			"codex was not found",
+			"codex mcp add peer -- " + installUserPrefix + " mcp --agent-type codex",
+		} {
+			if !strings.Contains(output, want) {
+				t.Errorf("output does not contain %q:\n%s", want, output)
+			}
+		}
+		if calls := installCodexMCPAddCalls(t); len(calls) != 0 {
+			t.Errorf("the install registered with Codex CLI although codex was not found: %v", calls)
+		}
+	})
+
+	t.Run("REQ-broker-config-160 a user install passes CODEX_HOME", func(t *testing.T) {
+		resetImageCodexState(t)
+		const codexHome = "/home/diruser/.codex-alt"
+		env := append(installUserEnv(), "CODEX_HOME="+codexHome)
+		runInstallScriptAs(t, installAccount, env, archive, "sh", "./install.sh", "--user")
+		calls := installCodexMCPAddCalls(t)
+		if len(calls) != 1 {
+			t.Fatalf("fake codex saw %d mcp add calls, want 1; invocations:\n%s", len(calls), installCodexLog(t))
+		}
+		if want := "--env CODEX_HOME=" + codexHome + " -- " + installUserPrefix + " mcp --agent-type codex"; !strings.HasSuffix(calls[0].Args, want) {
+			t.Errorf("mcp add call %q does not end with %q", calls[0].Args, want)
+		}
+	})
+
+	t.Run("REQ-broker-config-160 an existing registration for another command is kept", func(t *testing.T) {
+		resetImageClaudeState(t)
+		resetImageCodexState(t)
+		const foreign = "/opt/other/peers"
+		writeImageCodexRegistration(t, foreign, "mcp", "--agent-type", "codex")
+
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh", "--user")
+		if res.ExitCode != 0 {
+			t.Fatalf("sh ./install.sh --user with a foreign Codex registration: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		output := res.Stdout + res.Stderr
+		for _, want := range []string{
+			"already registered with Codex CLI as " + foreign,
+			"leaving it unchanged",
+		} {
+			if !strings.Contains(output, want) {
+				t.Errorf("output does not contain %q:\n%s", want, output)
+			}
+		}
+		command, args, ok := readImageCodexRegistration(t)
+		if !ok {
+			t.Fatalf("the install removed the existing Codex registration")
+		}
+		if command != foreign {
+			t.Errorf("registration command = %q, want %q", command, foreign)
+		}
+		if want := "mcp --agent-type codex"; args != want {
+			t.Errorf("registration args = %q, want %q", args, want)
+		}
+		if calls := installCodexMCPAddCalls(t); len(calls) != 0 {
+			t.Errorf("the install registered with Codex CLI although a registration existed: %v", calls)
+		}
+	})
+
+	t.Run("REQ-broker-config-160 a failed registration stops the install", func(t *testing.T) {
+		resetImageClaudeState(t)
+		resetImageCodexState(t)
+		writeImageCodexFailAdd(t)
+
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh", "--user")
+		if res.ExitCode != 1 {
+			t.Fatalf("sh ./install.sh --user with a failing codex mcp add: exit %d, want 1\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		output := res.Stdout + res.Stderr
+		if want := "cannot register the MCP server with Codex CLI"; !strings.Contains(output, want) {
+			t.Errorf("output does not contain %q:\n%s", want, output)
+		}
+		// The failure comes after the service and the Claude Code registration,
+		// as Claude Code's own add failure does.
+		assertInstallMCPAdd(t, 1, installUserPrefix, installUID, installHome)
+		assertUserInstall(t)
+		if _, err := os.Stat(filepath.Join(imageCodexState, "peer.command")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the failed registration left a Codex registration: %v", err)
+		}
+	})
+
+	t.Run("REQ-broker-config-160 --no-mcp registers with neither program", func(t *testing.T) {
+		resetImageClaudeState(t)
+		resetImageCodexState(t)
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh", "--user", "--no-mcp")
+		if res.ExitCode != 0 {
+			t.Fatalf("sh ./install.sh --user --no-mcp: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		if calls := installMCPAddCalls(t); len(calls) != 0 {
+			t.Errorf("--no-mcp registered with Claude Code: %v", calls)
+		}
+		if calls := installCodexMCPAddCalls(t); len(calls) != 0 {
+			t.Errorf("--no-mcp registered with Codex CLI: %v", calls)
+		}
+	})
+}
+
+// TestREQBrokerConfig160_SystemInstallRegistersCodex checks the same for a
+// system installation, which registers for the account that ran sudo.
+func TestREQBrokerConfig160_SystemInstallRegistersCodex(t *testing.T) {
+	if !syscontainer.InContainer() {
+		stageInstallArchive(t)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
+		return
+	}
+
+	installFakeClaude(t)
+	installFakeCodex(t)
+	archive := prepareInstallArchive(t)
+	removePreinstalledSystemBinary(t)
+
+	t.Run("REQ-broker-config-160 system install registers the adapter with Codex CLI", func(t *testing.T) {
+		runSystemInstallScript(t, archive)
+		assertInstallCodexRegistration(t, installAccount, installUserEnv(), installSystemPrefix)
+		assertCodexInstallMCPAdd(t, 1, installSystemPrefix, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-160 a rerun leaves the one registration", func(t *testing.T) {
+		runSystemInstallScript(t, archive)
+		assertInstallCodexRegistration(t, installAccount, installUserEnv(), installSystemPrefix)
+		assertCodexInstallMCPAdd(t, 1, installSystemPrefix, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-160 a removed registration is written again", func(t *testing.T) {
+		res := runWithEnv(t, installAccount, installUserEnv(), imageCodexBinary, "mcp", "remove", "peer")
+		if res.ExitCode != 0 {
+			t.Fatalf("codex mcp remove as %s: exit %d\nstdout: %s\nstderr: %s",
+				installAccount, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		runSystemInstallScript(t, archive)
+		assertInstallCodexRegistration(t, installAccount, installUserEnv(), installSystemPrefix)
+		assertCodexInstallMCPAdd(t, 2, installSystemPrefix, installUID, installHome)
+	})
+
+	t.Run("REQ-broker-config-160 a failed registration stops the system install", func(t *testing.T) {
+		resetImageClaudeState(t)
+		resetImageCodexState(t)
+		writeImageCodexFailAdd(t)
+
+		// The ordinary account makes the script re-exec through sudo itself, so
+		// the inner failure maps to status 4 and the outer run reports it as 1.
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh", "--system")
+		if res.ExitCode != 1 {
+			t.Fatalf("sh ./install.sh --system with a failing codex mcp add: exit %d, want 1\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		output := res.Stdout + res.Stderr
+		for _, want := range []string{
+			"cannot register the MCP server with Codex CLI for " + installAccount,
+			"the system installation did not complete",
+		} {
+			if !strings.Contains(output, want) {
+				t.Errorf("output does not contain %q:\n%s", want, output)
+			}
+		}
+		// The service and the Claude Code registration were made before the
+		// failed step.
+		assertInstallMCPAdd(t, 1, installSystemPrefix, installUID, installHome)
+		assertSystemInstall(t)
+		if _, err := os.Stat(filepath.Join(imageCodexState, "peer.command")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the failed registration left a Codex registration: %v", err)
+		}
+	})
+
+	t.Run("REQ-broker-config-160 root without an account skips both programs alike", func(t *testing.T) {
+		resetImageClaudeState(t)
+		resetImageCodexState(t)
+
+		// A root run without sudo has no SUDO_USER, so there is no account to
+		// register for; Claude Code and Codex CLI must skip it for the same
+		// reason and print their manual commands.
+		res := runInstallScriptAs(t, "root", nil, archive, "sh", "./install.sh", "--system")
+		if res.ExitCode != 0 {
+			t.Fatalf("root system install without an account: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+		}
+		output := res.Stdout + res.Stderr
+		if got := strings.Count(output, "skipped (no account to register for)"); got != 2 {
+			t.Errorf("output states %q %d times, want once for each program:\n%s",
+				"skipped (no account to register for)", got, output)
+		}
+		for _, want := range []string{
+			"claude mcp add --scope user peer -- " + installSystemPrefix + " mcp --agent-type claude-code",
+			"codex mcp add peer -- " + installSystemPrefix + " mcp --agent-type codex",
+		} {
+			if !strings.Contains(output, want) {
+				t.Errorf("output does not contain the manual command %q:\n%s", want, output)
+			}
+		}
+		if calls := installMCPAddCalls(t); len(calls) != 0 {
+			t.Errorf("the install registered with Claude Code without an account: %v", calls)
+		}
+		if calls := installCodexMCPAddCalls(t); len(calls) != 0 {
+			t.Errorf("the install registered with Codex CLI without an account: %v", calls)
+		}
+	})
+}
+
+// installCodexCall is one call the image's fake codex recorded.
+type installCodexCall struct {
+	UID  uint32
+	Home string
+	Args string
+}
+
+func installFakeCodex(t *testing.T) {
+	t.Helper()
+
+	resetImageCodexState(t)
+}
+
+// resetImageCodexState deletes the fake codex's recorded calls and
+// registrations but keeps the state directory, whose parent belongs to root.
+func resetImageCodexState(t *testing.T) {
+	t.Helper()
+
+	entries, err := os.ReadDir(imageCodexState)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("reading the fake codex's state directory %s: %v", imageCodexState, err)
+	}
+	for _, entry := range entries {
+		if err := os.RemoveAll(filepath.Join(imageCodexState, entry.Name())); err != nil {
+			t.Fatalf("removing %s from the fake codex's state directory: %v", entry.Name(), err)
+		}
+	}
+}
+
+// installCodexCalls returns every call the image's fake codex recorded, or nil
+// when it has run none.
+func installCodexCalls(t *testing.T) []installCodexCall {
+	t.Helper()
+
+	path := filepath.Join(imageCodexState, "invocations")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("reading the fake codex's invocation log %s: %v", path, err)
+	}
+	var calls []installCodexCall
+	for i, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) != 6 {
+			t.Fatalf("invocation %d has %d fields, want 6: %q", i+1, len(fields), line)
+		}
+		uid, err := strconv.ParseUint(fields[0], 10, 32)
+		if err != nil {
+			t.Fatalf("invocation %d has a non-numeric uid %q: %v", i+1, fields[0], err)
+		}
+		calls = append(calls, installCodexCall{UID: uint32(uid), Home: fields[3], Args: fields[5]})
+	}
+	return calls
+}
+
+func installCodexMCPAddCalls(t *testing.T) []installCodexCall {
+	t.Helper()
+
+	var matching []installCodexCall
+	for _, call := range installCodexCalls(t) {
+		if strings.HasPrefix(call.Args, "mcp add peer ") {
+			matching = append(matching, call)
+		}
+	}
+	return matching
+}
+
+// assertCodexInstallMCPAdd checks that the fake codex received exactly want mcp
+// add calls, all as wantUID with wantHome, each naming binary with
+// mcp --agent-type codex.
+func assertCodexInstallMCPAdd(t *testing.T, want int, binary string, wantUID uint32, wantHome string) {
+	t.Helper()
+
+	wantSuffix := "-- " + binary + " mcp --agent-type codex"
+	calls := installCodexMCPAddCalls(t)
+	if len(calls) != want {
+		t.Fatalf("fake codex saw %d mcp add calls, want %d; invocations:\n%s",
+			len(calls), want, installCodexLog(t))
+	}
+	for _, call := range calls {
+		if !strings.HasSuffix(call.Args, wantSuffix) {
+			t.Errorf("mcp add call %q does not end with %q", call.Args, wantSuffix)
+		}
+		if call.UID != wantUID {
+			t.Errorf("%q ran as uid %d, want %d", call.Args, call.UID, wantUID)
+		}
+		if call.Home != wantHome {
+			t.Errorf("%q ran with HOME %q, want %q", call.Args, call.Home, wantHome)
+		}
+	}
+}
+
+// assertInstallCodexRegistration checks the registration codex mcp get peer
+// reports for account: binary followed by mcp --agent-type codex.
+func assertInstallCodexRegistration(t *testing.T, account string, env []string, binary string) {
+	t.Helper()
+
+	res := runWithEnv(t, account, env, imageCodexBinary, "mcp", "get", "peer")
+	if res.ExitCode != 0 {
+		t.Fatalf("codex mcp get peer as %s: exit %d\nstdout: %s\nstderr: %s",
+			account, res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
+	}
+	command, args := installCodexRegistration(t, res.Stdout)
+	if command != binary {
+		t.Errorf("registration command = %q, want %q", command, binary)
+	}
+	if want := "mcp --agent-type codex"; args != want {
+		t.Errorf("registration args = %q, want %q", args, want)
+	}
+}
+
+// installCodexRegistration returns the command and args lines of codex mcp get
+// output.
+func installCodexRegistration(t *testing.T, output string) (command, args string) {
+	t.Helper()
+
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "command:"):
+			command = strings.TrimSpace(strings.TrimPrefix(line, "command:"))
+		case strings.HasPrefix(line, "args:"):
+			args = strings.TrimSpace(strings.TrimPrefix(line, "args:"))
+		}
+	}
+	return command, args
+}
+
+func installCodexLog(t *testing.T) string {
+	t.Helper()
+
+	calls := installCodexCalls(t)
+	var b strings.Builder
+	for _, call := range calls {
+		fmt.Fprintf(&b, "uid=%d home=%q args=%q\n", call.UID, call.Home, call.Args)
+	}
+	return b.String()
+}
+
+// writeImageCodexRegistration plants the peer registration the image's fake
+// codex reports, as an earlier mcp add would have left it.
+func writeImageCodexRegistration(t *testing.T, command string, args ...string) {
+	t.Helper()
+
+	writeImageCodexFile(t, "peer.command", command+"\n")
+	writeImageCodexFile(t, "peer.args", strings.Join(args, " ")+"\n")
+}
+
+// writeImageCodexFile writes one file of the fake codex's state directory,
+// world-writable so root and the accounts can replace it.
+func writeImageCodexFile(t *testing.T, name, content string) {
+	t.Helper()
+
+	path := filepath.Join(imageCodexState, name)
+	if err := os.WriteFile(path, []byte(content), 0o666); err != nil {
+		t.Fatalf("writing %s: %v", path, err)
+	}
+	if err := os.Chmod(path, 0o666); err != nil {
+		t.Fatalf("chmod %s: %v", path, err)
+	}
+}
+
+// readImageCodexRegistration reads the command and args the fake codex holds
+// for peer; ok is false when there is no registration.
+func readImageCodexRegistration(t *testing.T) (command, args string, ok bool) {
+	t.Helper()
+
+	commandData, err := os.ReadFile(filepath.Join(imageCodexState, "peer.command"))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", "", false
+	}
+	if err != nil {
+		t.Fatalf("reading the fake codex's registration: %v", err)
+	}
+	argsData, err := os.ReadFile(filepath.Join(imageCodexState, "peer.args"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("reading the fake codex's registration args: %v", err)
+	}
+	return strings.TrimSpace(string(commandData)), strings.TrimSpace(string(argsData)), true
+}
+
+// writeImageCodexFailAdd makes the fake codex fail every `mcp add`.
+func writeImageCodexFailAdd(t *testing.T) {
+	t.Helper()
+
+	writeImageCodexFile(t, "fail-add", "fail\n")
 }

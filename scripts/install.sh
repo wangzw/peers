@@ -24,7 +24,7 @@
 #                   into the directory of the binary that service runs.
 #   --no-service    do not install the Broker service; the configuration file
 #                   is still written.
-#   --no-mcp        do not register the MCP server with Claude Code.
+#   --no-mcp        do not register the MCP server with any agent program.
 #   --admin-group <name>
 #                   manage the system Broker through <name> instead of
 #                   the default peers group; passed to
@@ -226,7 +226,7 @@ Install peers from the extracted release archive.
                   the binary that service runs.
   --no-service    do not install the Broker service; the configuration file
                   is still written
-  --no-mcp        do not register the MCP server with Claude Code
+  --no-mcp        do not register the MCP server with any agent program
   --admin-group <name>
                   manage the system Broker through <name> instead of
                   the default peers group; passed to
@@ -1379,6 +1379,89 @@ if [ "$install_mcp" -eq 1 ]; then
 	fi
 fi
 
+# Register the MCP server with Codex CLI. It follows the Claude Code block
+# above: a system install registers it for the account that ran sudo, a run
+# directly as root has no account to register for, and an existing registration
+# is left unchanged. The account is decided exactly as it is for Claude Code, so
+# both programs register for the same account or skip it for the same reason.
+# The registration names the installed binary and runs it with
+# "mcp --agent-type codex".
+_codex_mcp_state="skipped (--no-mcp)"
+if [ "$install_mcp" -eq 1 ]; then
+	_find_codex=0
+	if [ "$system" -eq 1 ]; then
+		if [ -z "$_target_user" ] || [ "$_target_user" = "root" ]; then
+			_codex_mcp_state="skipped (no account to register for)"
+			printf 'install.sh: register the peer MCP server with Codex CLI for your account manually:\n'
+			printf '  codex mcp add peer -- %s mcp --agent-type codex\n' "$prefix/peers"
+		else
+			_find_codex=1
+		fi
+	else
+		_find_codex=1
+	fi
+
+	if [ "$_find_codex" -eq 1 ]; then
+		if [ "$system" -eq 1 ]; then
+			# Resolve codex through the target account's own login shell, as for
+			# claude: the account may configure PATH in a profile a plain sh does
+			# not read.
+			_codex_shell=
+			if command -v getent >/dev/null 2>&1; then
+				_codex_shell=$(getent passwd "$_target_user" 2>/dev/null | cut -d: -f7)
+			elif command -v dscl >/dev/null 2>&1; then
+				_codex_shell=$(dscl . -read "/Users/$_target_user" UserShell 2>/dev/null | sed -n 's/^UserShell: //p')
+			fi
+			[ -n "$_codex_shell" ] || _codex_shell=/bin/sh
+			_codex_path=$(sudo -u "$_target_user" -H "$_codex_shell" -lc 'command -v codex' 2>/dev/null) || _codex_path=
+		else
+			_codex_path=$(command -v codex 2>/dev/null) || _codex_path=
+		fi
+
+		if [ -z "$_codex_path" ]; then
+			_codex_mcp_state="skipped (codex not found)"
+			printf 'install.sh: codex was not found; register the MCP server later with: codex mcp add peer -- %s mcp --agent-type codex\n' "$prefix/peers"
+		else
+			if [ "$system" -eq 1 ]; then
+				_get_output=$(sudo -u "$_target_user" -H "$_codex_path" mcp get peer 2>&1) && _get_status=0 || _get_status=$?
+			else
+				_get_output=$("$_codex_path" mcp get peer 2>&1) && _get_status=0 || _get_status=$?
+			fi
+
+			if [ "$_get_status" -eq 0 ]; then
+				_existing=$(printf '%s\n' "$_get_output" | sed -n 's/^[[:space:]]*command:[[:space:]]*//p' | head -n 1)
+				if [ -n "$_existing" ] && [ "$_existing" != "$prefix/peers" ] \
+					&& { [ "${_existing##*/}" != peers ] || ! same_directory "$(dirname "$_existing")" "$prefix"; }; then
+					_codex_mcp_state="already registered with a different command; left unchanged"
+					printf 'install.sh: the peer MCP server is already registered with Codex CLI as %s; leaving it unchanged.\n' "$_existing"
+				else
+					_codex_mcp_state="already registered"
+					printf 'install.sh: the peer MCP server is already registered with Codex CLI; leaving it unchanged.\n'
+				fi
+			else
+				if [ "$system" -eq 1 ]; then
+					if ! sudo -u "$_target_user" -H "$_codex_path" mcp add peer -- "$prefix/peers" mcp --agent-type codex; then
+						fail "cannot register the MCP server with Codex CLI for $_target_user"
+					fi
+				elif [ -n "${CODEX_HOME:-}" ]; then
+					# A Codex session does not pass its CODEX_HOME to the MCP server
+					# it starts, so a user installation whose environment sets it
+					# records it in the registration.
+					if ! "$_codex_path" mcp add peer --env "CODEX_HOME=$CODEX_HOME" -- "$prefix/peers" mcp --agent-type codex; then
+						fail "cannot register the MCP server with Codex CLI"
+					fi
+				else
+					if ! "$_codex_path" mcp add peer -- "$prefix/peers" mcp --agent-type codex; then
+						fail "cannot register the MCP server with Codex CLI"
+					fi
+				fi
+				_codex_mcp_state="registered"
+				printf 'install.sh: registered the peer MCP server with Codex CLI.\n'
+			fi
+		fi
+	fi
+fi
+
 # 7. A user prefix is often outside PATH. Say so instead of leaving the
 # caller with "peers: command not found" in the next terminal. A PATH entry
 # spelled through a symbolic link still names the prefix's directory.
@@ -1418,6 +1501,7 @@ if [ "$install_service" -eq 0 ]; then
 	printf '  %-12s%s\n' 'start:' "${_start_sudo}$prefix/peers service run"
 fi
 printf '  %-12s%s\n' 'MCP:' "$_mcp_state"
+printf '  %-12s%s\n' 'Codex:' "$_codex_mcp_state"
 if [ -n "$_admin_group_user" ]; then
 	printf "\n%s was added to the %s group; log in again or run \`newgrp %s\` to manage the Broker without sudo.\n" \
 		"$_admin_group_user" "$admin_group" "$admin_group"

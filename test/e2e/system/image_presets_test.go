@@ -20,6 +20,13 @@ const (
 	imageClaudeLink   = "/usr/bin/claude"
 	// imageClaudeState is the state directory every account may write.
 	imageClaudeState = "/var/lib/peers-claude-state"
+	// imageCodexBinary is the fake codex the image installs. It sits in
+	// /usr/local/bin, which the login shell PATH the install script resolves
+	// through contains.
+	imageCodexBinary = "/usr/local/bin/codex"
+	// imageCodexState is the fake codex's state directory, which every account
+	// may write.
+	imageCodexState = "/var/lib/peers-codex-state"
 	// imageCoverSudoers is the drop-in that keeps GOCOVERDIR across sudo.
 	imageCoverSudoers = "/etc/sudoers.d/e2e-cover"
 	// imageSudoers is the drop-in that gives diruser passwordless sudo with the
@@ -101,6 +108,17 @@ func imagePresetsHostA(t *testing.T) {
 		}
 	})
 
+	t.Run("codex is on the login shell PATH", func(t *testing.T) {
+		res := runCommandAs(t, "peer", "sh", "-lc", "command -v codex")
+		if res.ExitCode != 0 {
+			t.Fatalf("command -v codex as peer in a login shell: exit %d\nstderr: %s",
+				res.ExitCode, strings.TrimSpace(res.Stderr))
+		}
+		if got := strings.TrimSpace(res.Stdout); got != imageCodexBinary {
+			t.Errorf("command -v codex as peer = %q, want %q", got, imageCodexBinary)
+		}
+	})
+
 	t.Run("claude keeps one registration per host", func(t *testing.T) {
 		defer syscontainer.PairGuard(t)()
 
@@ -158,6 +176,8 @@ func imagePresetsHostA(t *testing.T) {
 		}{
 			{imageClaudeBinary, 0, 0, 0o755},
 			{imageClaudeState, 0, 0, 0o777},
+			{imageCodexBinary, 0, 0, 0o755},
+			{imageCodexState, 0, 0, 0o777},
 			{imageCoverSudoers, 0, 0, 0o440},
 			{imageSudoers, 0, 0, 0o440},
 			{imageUserManagerRestart, 0, 0, 0o644},
@@ -179,12 +199,14 @@ func imagePresetsHostA(t *testing.T) {
 		}
 		// The state directory is world-writable without the sticky bit so one
 		// account can replace what another wrote.
-		state, err := os.Stat(imageClaudeState)
-		if err != nil {
-			t.Fatalf("stat %s: %v", imageClaudeState, err)
-		}
-		if state.Mode()&os.ModeSticky != 0 {
-			t.Errorf("%s carries the sticky bit", imageClaudeState)
+		for _, dir := range []string{imageClaudeState, imageCodexState} {
+			state, err := os.Stat(dir)
+			if err != nil {
+				t.Fatalf("stat %s: %v", dir, err)
+			}
+			if state.Mode()&os.ModeSticky != 0 {
+				t.Errorf("%s carries the sticky bit", dir)
+			}
 		}
 
 		link, err := os.Readlink(imageClaudeLink)
