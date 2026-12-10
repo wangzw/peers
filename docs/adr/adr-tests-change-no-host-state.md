@@ -54,6 +54,7 @@ Adopt the following rules, for every test of the project together with the harne
 
 - No test changes network configuration on the machine that runs it or inside a container, such as an `iptables`, `ip6tables`, `nft`, `tc` or `sysctl` change, a change through `ip route`, `ip addr` or `ip link`, or `ss -K`.
 - No test captures packets.
+- A systemd image that a test boots masks every unit that writes kernel-wide or host state on the host's kernel: the sysctl, binfmt_misc, kernel-module, udev, system-clock and hardware-database units. The units a scenario needs, such as logind, user managers, journald and dbus, stay unmasked.
 - A test assumes neither that sudo is available nor which account runs it. An ordinary test needs no privilege and passes under any account, root included; a test whose behaviour can only be observed from an unprivileged account skips with a stated reason when run as root; no test picks its account from how it was started.
 - No test, helper or harness code calls `sudo`, `su`, `doas`, `runuser`, `pkexec`, `setpriv`, `gosu`, `su-exec` or `nsenter`. A test that needs root on the machine that runs it runs only when a privileged account starts it from outside, and otherwise skips its whole package before any setup with one line that says how to start it; its steps that must run as an ordinary account drop privileges to an account the run names.
 - Root, started from outside or inside a container the test starts, is used only to exercise behaviour that a requirement in the [requirements documentation](../prd/README.md) explicitly says runs as root, and every such use names that requirement. Root inside a container the test starts is not privilege on the machine that runs the test. The test process of a system container, which runs as root and drops to the accounts the system Broker under test serves, counts as behaviour a requirement says runs as root. A requirement says so only when its statement says, not negated, that the behaviour runs as root; a statement that names root only to exclude it, such as "non-root" or "without root", does not.
@@ -66,7 +67,7 @@ The rules are enforced by checks in `make lint`, in which a call of a sudo-famil
 
 ## Consequences
 
-An end-to-end scenario that needs a fault, recorded bytes or a given address view takes it from a test tool, a product injection point or a mock. Whoever starts a run decides its privilege: a run by an ordinary account skips the root suites and says how to start them, and a run started as root executes them.
+An end-to-end scenario that needs a fault, recorded bytes or a given address view takes it from a test tool, a product injection point or a mock. Whoever starts a run decides its privilege: a run by an ordinary account skips the root suites and says how to start them, and a run started as root executes them. A systemd image that a test boots masks the units that write kernel-wide or host state, and `TestSystemdImageHostStateUnitsMasked` and `TestSystemdImageHostStateUnitsInactive` in `test/e2e/system` check the image and its boot.
 
 **Costs accepted:**
 
@@ -79,6 +80,7 @@ An end-to-end scenario that needs a fault, recorded bytes or a given address vie
 - A root test cannot be added before a requirement says the behaviour it exercises runs as root.
 - The unit and testenv suites run twice in CI, once as root, and the root run adds nothing to the coverage figures.
 - A file that uses root under a directory exemption names the requirement it exercises, and a requirement whose behaviour runs as root says so in the words "run as root", "runs as root" or "running as root".
+- A systemd image must mask each host-affecting unit a later base image adds, or the image writes host state again.
 
 ## Invalidation Conditions
 

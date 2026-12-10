@@ -29,6 +29,25 @@ RUN apt-get update \
         curl \
  && rm -rf /var/lib/apt/lists
 
+# These units write state the host kernel shares with every process on the
+# machine: sysctls, binfmt_misc registrations, kernel modules, udev's devices
+# and rules, the system clock and the hardware database. Masking them keeps a
+# container from changing the host (CLAUDE.md, "Tests"), while logind, the user
+# managers, journald and dbus stay available to the scenarios.
+RUN systemctl mask -- \
+        systemd-sysctl.service \
+        systemd-binfmt.service \
+        proc-sys-fs-binfmt_misc.automount \
+        proc-sys-fs-binfmt_misc.mount \
+        systemd-modules-load.service \
+        systemd-udevd.service \
+        systemd-udevd-control.socket \
+        systemd-udevd-kernel.socket \
+        systemd-udev-trigger.service \
+        systemd-udev-settle.service \
+        systemd-timesyncd.service \
+        systemd-hwdb-update.service
+
 RUN groupadd --gid 2001 peers-users \
  && groupadd --gid 2002 peers-admins \
  && usermod -aG peers-users peer
