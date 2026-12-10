@@ -4,7 +4,7 @@
 
 An update rewrites the service definitions of a level ([ADR-post-update-contract](adr-post-update-contract.md)), and on macOS launchd keeps running a job with the plist it loaded until the job is unloaded and loaded again. The definitions of a level may belong to a running service, which the update restarts onto the new version, or to a stopped one, which an update must not start (`REQ-update-030`) and which must run the new definition when next started (`REQ-update-009`).
 
-Every peers plist sets `RunAtLoad` and `KeepAlive`, so loading a plist into launchd starts its job. On macOS `peers service stop` unloads the job (`launchctl bootout`), so a stopped service has no loaded definition at all. `peers update` runs in a terminal, outside every launchd job of peers, and is still running after the restarted services come up.
+Every peers plist sets `RunAtLoad` and `KeepAlive`, so loading a plist into launchd starts its job. On macOS `peers-broker stop` or `peers-relay stop` unloads the job (`launchctl bootout`), so a stopped service has no loaded definition at all. `peers update` runs in a terminal, outside every launchd job of peers, and is still running after the restarted services come up.
 
 ## Options Considered
 
@@ -34,13 +34,13 @@ The step that rewrites the plist starts a helper outside the job, which waits fo
 
 ### The updating process restarts running services by `bootout` and `bootstrap`; stopped services load at their next start
 
-The post-update step only writes the plists. `peers update` restarts each service that was running by `launchctl bootout`, waiting until launchd reports the job unloaded, `launchctl enable` and `launchctl bootstrap`, which loads the rewritten plist. A stopped service's plist stays on disk unloaded and is loaded by its next `peers service start`.
+The post-update step only writes the plists. `peers update` restarts each service that was running by `launchctl bootout`, waiting until launchd reports the job unloaded, `launchctl enable` and `launchctl bootstrap`, which loads the rewritten plist. A stopped service's plist stays on disk unloaded and is loaded by its next `peers-broker start` or `peers-relay start`.
 
 **Adopted**; see Decision.
 
 ## Decision
 
-Adopt loading a rewritten plist only by restarting its service, from the process that runs `peers update`. A running service is restarted by `bootout` and `bootstrap`; a stopped service is not loaded and runs the new definition when `peers service start` bootstraps it. A failed `bootstrap` during the update is a failure of the update and is rolled back, and the rollback loads the restored plist the same way.
+Adopt loading a rewritten plist only by restarting its service, from the process that runs `peers update`. A running service is restarted by `bootout` and `bootstrap`; a stopped service is not loaded and runs the new definition when `peers-broker start` or `peers-relay start` bootstraps it. A failed `bootstrap` during the update is a failure of the update and is rolled back, and the rollback loads the restored plist the same way.
 
 ## Consequences
 

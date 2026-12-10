@@ -38,7 +38,7 @@ At startup, ask the service manager for the service's main process PID and degra
 
 ## Decision
 
-`peers service run` gains the flag `--allow-degraded`. With it, a listen bind failure after the account lock is taken does not make the process exit: the Broker provides all local features but does not provide pairing-key generation. When the data directory or audit log is unavailable, the local socket offers diagnostics only. Both degrees report the failed step, the reason and how to fix it, and retry at once when the configuration file changes; diagnostics only also retries once a minute, and the listen bind retries with backoff, recovering after success without a restart. When the configuration file cannot be read, fails to parse or has an invalid value, `broker.local_socket_group` points at a group that does not exist, or assembly or component startup fails for a reason unrelated to the data directory, the process still exits even with the flag. A failure before the account lock is taken also still exits. The service definition written by `service install` carries this flag, and a foreground run does not carry it by default.
+`peers-broker run` gains the flag `--allow-degraded`. With it, a listen bind failure after the account lock is taken does not make the process exit: the Broker provides all local features but does not provide pairing-key generation. When the data directory or audit log is unavailable, the local socket offers diagnostics only. Both degrees report the failed step, the reason and how to fix it, and retry at once when the configuration file changes; diagnostics only also retries once a minute, and the listen bind retries with backoff, recovering after success without a restart. When the configuration file cannot be read, fails to parse or has an invalid value, `broker.local_socket_group` points at a group that does not exist, or assembly or component startup fails for a reason unrelated to the data directory, the process still exits even with the flag. A failure before the account lock is taken also still exits. The service definition written by `service install` carries this flag, and a foreground run does not carry it by default.
 
 ## Consequences
 
@@ -46,7 +46,7 @@ A Broker running as a service no longer restarts repeatedly because the listen a
 
 **Costs accepted:**
 
-- A Broker in a degraded run looks healthy to the service manager, so monitoring that only watches the service state cannot find the fault; it must watch `peers service status` or the run log.
+- A Broker in a degraded run looks healthy to the service manager, so monitoring that only watches the service state cannot find the fault; it must watch `peers-broker status` or the run log.
 - One binary has two startup semantics, separated by the flag; foreground and service startup failures each need their own tests.
 - Recovery re-runs the startup steps within the process, so component startup and teardown must be repeatable in one process.
 - A service installed before the flag was added is not rewritten with it on upgrade; the installation must be run again to carry the flag, and until then its behavior is unchanged.

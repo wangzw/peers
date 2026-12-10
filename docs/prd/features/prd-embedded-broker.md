@@ -29,7 +29,7 @@ This document covers the [embedded Broker](../../glossary.md): selecting it, wha
 
 The MCP adapter MUST run an embedded Broker inside its own process when its startup parameters select one, with no Broker installed or running on the host.
 
-- **Acceptance**: On a host where no Broker is installed or running, start a session whose MCP server configuration selects an embedded Broker: its tool calls do not report that no Broker is available, and `get_config` returns the embedded Broker's configuration. On a host whose account runs a user Broker, a session selecting an embedded Broker registers its agent on the embedded Broker only, and the user Broker's `peers service status` does not list that agent.
+- **Acceptance**: On a host where no Broker is installed or running, start a session whose MCP server configuration selects an embedded Broker: its tool calls do not report that no Broker is available, and `get_config` returns the embedded Broker's configuration. On a host whose account runs a user Broker, a session selecting an embedded Broker registers its agent on the embedded Broker only, and the user Broker's `peers-broker status` does not list that agent.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/embedded_broker_test.go` `TestEmbeddedBroker/REQ-embedded-broker-001 runs inside the MCP process`
 
@@ -37,7 +37,7 @@ The MCP adapter MUST run an embedded Broker inside its own process when its star
 
 An embedded Broker MUST NOT accept a registration or a call from any process other than the MCP adapter that runs it.
 
-- **Acceptance**: While a session's embedded Broker runs, it has no local socket: another process of the same account, including `peers service status` and `peers broker list`, cannot reach it, and an agent another session registers never appears on it.
+- **Acceptance**: While a session's embedded Broker runs, it has no local socket: another process of the same account, including `peers-broker status` and `peers broker list`, cannot reach it, and an agent another session registers never appears on it.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/embedded_broker_test.go` `TestEmbeddedBroker/REQ-embedded-broker-002 no other process reaches it`
 
