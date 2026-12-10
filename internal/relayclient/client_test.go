@@ -1060,7 +1060,7 @@ func TestLegSelfSignedRefusedWithoutTheControl(t *testing.T) {
 		return len(states) == 1 && strings.Contains(states[0].Detail, "relay certificate could not be verified")
 	})
 	detail := c.States()[0].Detail
-	if !strings.Contains(detail, "peers config relay change home --trust-self-signed") {
+	if !strings.Contains(detail, "peers relay change home --trust-self-signed") {
 		t.Errorf("detail = %q, want the --trust-self-signed remedy", detail)
 	}
 	if !strings.Contains(detail, "relays.home.trust_self_signed") {

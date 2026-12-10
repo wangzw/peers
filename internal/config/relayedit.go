@@ -80,7 +80,7 @@ type relayEntryExistsError struct {
 }
 
 func (e *relayEntryExistsError) Error() string {
-	return fmt.Sprintf("relay entry %q already exists in %s; change it with peers config relay change %s", e.name, e.path, e.name)
+	return fmt.Sprintf("relay entry %q already exists in %s; change it with peers relay change %s", e.name, e.path, e.name)
 }
 
 func (e *relayEntryExistsError) Unwrap() error { return ErrRelayEntryExists }
@@ -144,7 +144,7 @@ func readEditorBytes(f *os.File) ([]byte, error) {
 }
 
 func symlinkRefusal(path string) error {
-	return fmt.Errorf("%s is a symbolic link; peers config relay changes only a regular file", path)
+	return fmt.Errorf("%s is a symbolic link; peers relay changes only a regular file", path)
 }
 
 // EditRelayEntries applies edit to the relay entries of f.RelaysFile and

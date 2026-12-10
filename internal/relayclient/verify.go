@@ -65,7 +65,7 @@ func selfSignedRefusalSentence(name string, source EntrySource) string {
 	if source == EntryFromStartupOption {
 		return "the relay presents a self-signed certificate; if this relay is yours, add trust_self_signed=true to its --relay option in the session's MCP server configuration and restart the session" + replacementEnd
 	}
-	return "the relay presents a self-signed certificate; if this relay is yours, trust it with peers config relay change " + name + " --trust-self-signed, or set relays." + name + ".trust_self_signed: true in relays.yaml"
+	return "the relay presents a self-signed certificate; if this relay is yours, trust it with peers relay change " + name + " --trust-self-signed, or set relays." + name + ".trust_self_signed: true in relays.yaml"
 }
 
 // verifyChain verifies the chain against the roots for host, taking the

@@ -221,8 +221,8 @@ func TestSetConfigSecretRejectedBeforeParse(t *testing.T) {
 // config.Set before the current value is read or the value parsed, so the
 // refusal is config's and the result does not depend on the value.
 func TestSetConfigRelayKeysRejected(t *testing.T) {
-	const changeText = "relay entries cannot be changed through set_config or peers config set; change this entry with peers config relay change home or remove it with peers config relay remove home at a terminal, or edit the relay entries file /fake/relays.yaml"
-	const addText = "relay entries cannot be added through set_config or peers config set; add one with peers config relay add home at a terminal, or in the relay entries file /fake/relays.yaml"
+	const changeText = "relay entries cannot be changed through set_config or peers-broker config set; change this entry with peers relay change home or remove it with peers relay remove home at a terminal, or edit the relay entries file /fake/relays.yaml"
+	const addText = "relay entries cannot be added through set_config or peers-broker config set; add one with peers relay add home at a terminal, or in the relay entries file /fake/relays.yaml"
 	cases := []struct {
 		name string
 		key  string
