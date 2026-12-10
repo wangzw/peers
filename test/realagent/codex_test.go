@@ -497,7 +497,7 @@ func TestCodexLifecycleAfterQuit(t *testing.T) {
 		peer.waitRegistered(30 * time.Second)
 		peer.callOK("join_topic", map[string]any{"name": testTopic})
 
-		pair := h.waitPairingKey(peer)
+		pair := peer.waitPairingKey()
 		address := relayAddress(pair.Addresses)
 		h.SetControl(scenarioControl(
 			toolRule("CONNECT_CODEX", "connect_broker", "call_connect", map[string]any{"address": address, "key": pair.Key}),
@@ -625,7 +625,7 @@ func TestCodexEmbeddedBroker(t *testing.T) {
 
 	// The peer's pairing key must carry a relay address, which is present once
 	// its Broker has registered at the relay.
-	pair := h.waitPairingKey(s)
+	pair := s.waitPairingKey()
 	address := relayAddress(pair.Addresses)
 
 	// The Codex session pairs with the peer through the relay.
@@ -776,10 +776,10 @@ func pairingKeyToolResult(out mcpserver.CreatePairingKeyOut) *mcp.CallToolResult
 }
 
 // waitPairingKey creates a pairing key on s until the key's addresses carry a
-// relay address, which appears once s's Broker has registered at the relay.
-// Until then the embedded Broker refuses the request, which the wait retries.
-func (h *harness) waitPairingKey(s *sender) mcpserver.CreatePairingKeyOut {
-	h.t.Helper()
+// relay address, which appears once s's Broker has registered at the relay. The
+// Codex and opencode scenarios share this wait so both read one decision.
+func (s *sender) waitPairingKey() mcpserver.CreatePairingKeyOut {
+	s.t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	var last string
 	for {
@@ -789,11 +789,11 @@ func (h *harness) waitPairingKey(s *sender) mcpserver.CreatePairingKeyOut {
 		case pairingKeyReady:
 			return pair
 		case pairingKeyFatal:
-			h.t.Fatalf("the pairing key request failed: %s", detail)
+			s.t.Fatalf("the pairing key request failed: %s", detail)
 		}
 		last = detail
 		if time.Now().After(deadline) {
-			h.t.Fatalf("no pairing key with a relay address within 60s: %s", last)
+			s.t.Fatalf("no pairing key with a relay address within 60s: %s", last)
 		}
 		time.Sleep(time.Second)
 	}
