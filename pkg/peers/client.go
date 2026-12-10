@@ -2,6 +2,7 @@ package peers
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"sync"
@@ -88,14 +89,38 @@ func NewClient(o ClientOptions) *Client {
 
 // Register starts one agent and returns it without waiting for the Broker. It
 // returns an error, and starts nothing, for a local check the Broker would
-// refuse: a name envelope.CheckName refuses, or a stable identifier string
-// outside 1 to 512 bytes of UTF-8 without control or format characters.
+// refuse: a name envelope.CheckName refuses, a stable identifier string outside
+// 1 to 512 bytes of UTF-8 without control or format characters, or a failed
+// Store.LoadTopics. When the agent has a Store, its topics are the loaded ones
+// followed by each AgentOptions.Topics entry whose name the loaded topics do
+// not hold, and that merge is saved once when it adds an entry.
 func (c *Client) Register(o AgentOptions, h Handler) (*Agent, error) {
 	if err := envelope.CheckName(o.Name); err != nil {
 		return nil, err
 	}
 	if err := checkStableID(o.StableID); err != nil {
 		return nil, err
+	}
+
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil, errClientClosed
+	}
+	c.mu.Unlock()
+
+	if o.Store != nil {
+		loaded, err := o.Store.LoadTopics(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("loading the agent's topics: %w", err)
+		}
+		topics, added := mergeTopics(loaded, o.Topics)
+		o.Topics = topics
+		if added {
+			if err := o.Store.SaveTopics(context.Background(), topics); err != nil {
+				c.log.Warn("adapter: saving the agent's topics failed", "error", err)
+			}
+		}
 	}
 
 	c.mu.Lock()
