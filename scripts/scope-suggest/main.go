@@ -4,9 +4,10 @@
 // It writes an I1 scope file for the changes in git diff base..head of the
 // repository it runs in, reading the tree at head. The file is the header line,
 // then unit and e2e entries each with the reason it was suggested, then comment
-// lines. A changed package that no rule maps gets a comment for the engineer's
-// judgement; a path no rule covers gets "no rule maps <path>". Every changed
-// path ends in a reason or a comment.
+// lines. A change that forces no full and reaches no test is the header, a none
+// line and the comment lines. A changed package that no rule maps gets a comment
+// for the engineer's judgement; a path no rule covers gets "no rule maps
+// <path>". Every changed path ends in a reason or a comment.
 //
 // The rules:
 //
@@ -36,8 +37,10 @@
 //     guide or install script contributes the tests that read it.
 //
 // The tree at head is exported with git archive into a temporary directory,
-// which is removed on every exit path. The tool runs local git and go list with
-// GOPROXY=off, so a missing module is an error, never a download; it changes
+// which is removed on every exit path. The forced-full decision is made before
+// any go list, so a forced-full change is reported even when the module cache
+// cannot satisfy it; otherwise the tool runs local git and go list with
+// GOPROXY=off, so a missing module is an error, never a download. It changes
 // nothing in the repository.
 //
 // Exit status is 0 when a scope or a full line was written, and 2 on a usage,
