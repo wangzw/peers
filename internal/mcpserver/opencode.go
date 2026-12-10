@@ -26,7 +26,7 @@ const opencodeAgentType = "opencode"
 
 // opencodeSpec is the agent type that serves an opencode session. It learns
 // which sessions it serves from the session id each tool call's _meta carries,
-// and holds one registration per session id.
+// and holds one registration per root session.
 var opencodeSpec = agentTypeSpec{
 	name:               opencodeAgentType,
 	timing:             registerOnFirstToolCall,
