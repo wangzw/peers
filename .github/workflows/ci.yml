@@ -1,7 +1,12 @@
 name: CI
 
-# Every commit is tested once: a push to main, a pull request through
-# pull_request, and any other branch on demand through workflow_dispatch.
+# A push to main, a pull request through pull_request, and any other branch on
+# demand through workflow_dispatch start a run. The concurrency block below
+# keeps one run per branch or pull request: a newer push to the same branch or
+# pull request cancels a run of the older push that is still in progress, since
+# the newer run tests a tree that contains the older commits. The newest push
+# of each branch is always tested; an older push may be left with a cancelled
+# run.
 on:
   push:
     branches: [main]
@@ -10,6 +15,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 # Every timeout-minutes below is sized to cover a cold-cache run plus one
 # stalled action download (about 282 s as measured). Size any change to a limit

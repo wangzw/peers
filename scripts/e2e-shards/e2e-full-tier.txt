@@ -1,7 +1,8 @@
 # e2e-full-tier.txt lists the end-to-end tests make check skips.
 #
 # The tests stay assigned to their CI shards in e2e-shards.txt, so CI runs them
-# on every push to main and on every pull request, and so does a plain make e2e.
+# for the newest push to main and to every pull request, and so does a plain
+# make e2e.
 # make check runs the gate tier and skips every name here through the -skip
 # regex that "go run ./scripts/e2e-shards -print skip" prints.
 #
