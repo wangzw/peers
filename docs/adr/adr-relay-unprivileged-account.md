@@ -52,7 +52,7 @@ The account has a user id other than 0, no password and a login shell that refus
 
 Installation records what it created in `/var/lib/peers/relay-account`, owned by root with mode `0600`, as one line `account <name>` and one line `group <name>`, each present only when a peers installation created it. A later installation adds a line and never removes one. `peers uninstall --purge` run as root reads the record before removing `/var/lib/peers`, then removes `/var/lib/peers-relay/` and, on Linux, `/run/peers-relay/`, and only then the account and the group the record names, printing `removed account peers-relay` and `removed group peers-relay`. A deletion that fails prints a kept entry and the command to run by hand, and the purge continues. A data directory that `relay.data_dir` names outside the paths the purge removes is kept, and the purge names it. An account and a group that existed before the installation stay, and `peers service remove --relay` and `peers uninstall` without `--purge` keep both.
 
-Administration at the system level needs root: `peers relay` run as the relay account acts on the system level and can list, but its changes fail for lack of write permission.
+Administration at the system level needs root: `peers-relay` run as the relay account acts on the system level and can list, but its changes fail for lack of write permission.
 
 ## Consequences
 
@@ -60,9 +60,9 @@ The relay process no longer holds root, so a defect in it reaches neither root's
 
 **Costs accepted:**
 
-- System-level administration needs root. An administrator cannot change the relay's users and keys file as the relay account; running `peers relay` with `sudo` is the supported path.
+- System-level administration needs root. An administrator cannot change the relay's users and keys file as the relay account; running `peers-relay` with `sudo` is the supported path.
 - A member added to the relay group reads the relay's configuration and key hashes. Membership is therefore not a way to delegate relay administration, and no member should be added.
-- `peers relay` replaces the users and keys file with a new one that keeps the owner, group and mode, but an ACL on the file it replaces is not carried, so an authorization that rests on an ACL of that file does not survive a change.
+- `peers-relay` replaces the users and keys file with a new one that keeps the owner, group and mode, but an ACL on the file it replaces is not carried, so an authorization that rests on an ACL of that file does not survive a change.
 
 ## Invalidation Conditions
 

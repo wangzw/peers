@@ -26,10 +26,10 @@ The engine's listener is one value the program hands over. The program binds `re
 
 - Does not implement relay protocol version 2, admission, limits, tokens or forwarding; those are [relayserver](design-relayserver.md)'s, with [relayproto](design-relayproto.md) and [relayws](design-relayws.md).
 - Does not terminate, inspect or alter a link's TLS, and stores no message content, agent name, topic or pairing material.
-- Does not install, start, stop or supervise itself, and `peers relay` offers no command that does; the service module does that (`REQ-relay-045`).
+- Does not install, start, stop or supervise itself, and `peers-relay` offers no command that does; the service module does that (`REQ-relay-045`).
 - Does not generate a certificate for a deployment behind a gateway, and obtains no certificate from a certificate authority.
 - Exposes no administration interface to the network and no local administration socket; the users and keys file is the only administration path ([ADR-relay-users-file](../../adr/adr-relay-users-file.md)).
-- Is not read or changed through `peers config` or any tool; its configuration is changed by editing its file.
+- Is not read or changed through `peers-broker config` or an MCP tool; its configuration is changed by editing its file or with `peers-relay config set` (`REQ-relay-116`).
 - Reads no Broker file and imports no Broker package.
 
 ## Glossary
@@ -43,7 +43,7 @@ The engine's listener is one value the program hands over. The program binds `re
 
 ## External Interface Contract
 
-The relay is used by Brokers through the engine; by `cmd/peers`, through `Run` and `peers relay`; by the service module, through the paths, the templates and the readers that `cmd/peers` hands it and that [service](design-service.md) holds; and by the relay administrator, through the configuration file, the users and keys file and `peers relay`. Each is described here.
+The relay is used by Brokers through the engine; by `cmd/peers`, through `Run` and `peers-relay`; by the service module, through the paths, the templates and the readers that `cmd/peers` hands it and that [service](design-service.md) holds; and by the relay administrator, through the configuration file, the users and keys file and `peers-relay`. Each is described here.
 
 ### Running the Relay
 
@@ -268,7 +268,7 @@ users:
 
 - A user name matches `[a-z0-9][a-z0-9_-]{0,31}`, so it is usable as the `<user>` segment of `user_limits.<user>.<limit>`. Names are unique.
 - `disabled` defaults to false; `note` is optional single-line text of at most 200 characters with no control characters, for a user and for a key.
-- A relay API key is `prk_` followed by 52 lowercase Crockford Base32 characters encoding 256 bits from the operating system's random source. Only `peers relay key issue` creates keys; no command accepts a key chosen by a person.
+- A relay API key is `prk_` followed by 52 lowercase Crockford Base32 characters encoding 256 bits from the operating system's random source. Only `peers-relay key issue` creates keys; no command accepts a key chosen by a person.
 - `hash` is `sha256:` and the lowercase hexadecimal SHA-256 of the whole key text, `prk_` included ([ADR-relay-api-key-plain-hash](../../adr/adr-relay-api-key-plain-hash.md)). The file never holds a key (`REQ-relay-023`).
 - `id` is 8 random lowercase Crockford Base32 characters, unique in the file; it names a key in listings, in `revoke` and in the connection log. Key hashes are unique in the file.
 - `created` is the issue time in RFC 3339 UTC.
@@ -277,7 +277,7 @@ users:
 
 A file that does not parse or validate (no `users` mapping, a bad name, a duplicate id or hash, a malformed hash, an unknown key) is not adopted. An empty file is invalid, not an empty set of users.
 
-### `peers relay`
+### `peers-relay`
 
 Each command edits the users and keys file of one level and talks to no process: run as root or as the relay account it acts on the system-level file, which only root can change; run as any other account on that account's user-level file (`REQ-relay-064`). No command takes a level parameter. The commands appear in the `Relay:` help group. The running relay picks the change up by watching the file.
 
@@ -289,18 +289,18 @@ A key given a file is written before the users file is replaced: the key is gene
 
 | Command | Effect |
 |---|---|
-| `peers relay user add <user> [--note <text>] [--issue-key [--key-note <text>] [--key-file <path>]]` | create an enabled user, optionally with one issued key |
-| `peers relay user list [--json]` | list users: NAME, STATE (`enabled` or `disabled`), KEYS (the number of keys that are not revoked), REGISTRATIONS, CONNECTIONS, SENT, QUOTA, NOTE |
-| `peers relay user disable <user>` | set `disabled: true` |
-| `peers relay user enable <user>` | set `disabled: false` |
-| `peers relay user remove <user>` | delete the user and its keys |
-| `peers relay key issue <user> [--note <text>] [--key-file <path>]` | generate a key, store its hash and print the key once, or write it to a file |
-| `peers relay key list [<user>] [--json]` | list keys: ID, USER, STATE (`active` or `revoked <RFC 3339 UTC>`), NOTE, CREATED |
-| `peers relay key revoke <key id>` | mark the key revoked |
+| `peers-relay user add <user> [--note <text>] [--issue-key [--key-note <text>] [--key-file <path>]]` | create an enabled user, optionally with one issued key |
+| `peers-relay user list [--json]` | list users: NAME, STATE (`enabled` or `disabled`), KEYS (the number of keys that are not revoked), REGISTRATIONS, CONNECTIONS, SENT, QUOTA, NOTE |
+| `peers-relay user disable <user>` | set `disabled: true` |
+| `peers-relay user enable <user>` | set `disabled: false` |
+| `peers-relay user remove <user>` | delete the user and its keys |
+| `peers-relay key issue <user> [--note <text>] [--key-file <path>]` | generate a key, store its hash and print the key once, or write it to a file |
+| `peers-relay key list [<user>] [--json]` | list keys: ID, USER, STATE (`active` or `revoked <RFC 3339 UTC>`), NOTE, CREATED |
+| `peers-relay key revoke <key id>` | mark the key revoked |
 
-`peers relay user list` reads each relay user's usage from the status record of a running relay whose `pid` is alive, or, when no relay runs or the record is missing, from the usage file in the directory its configuration file names through `relay.data_dir`, or the level's data directory when the key is unset; it never writes or renames either file and reads them with the checks of the status record and usage readers. While the relay runs, REGISTRATIONS, CONNECTIONS and SENT come from the user's `usage` record, and a relay user the record does not list shows `-` in all three; while it does not run, REGISTRATIONS and CONNECTIONS are `-`, SENT comes from the usage file, and a relay user the file does not hold or a relay with no saved usage shows `0 B`. QUOTA is `-` in every case in this release. The first line names the users file and, while the relay does not run, whether the usage was saved at an RFC 3339 UTC time, no usage was saved yet, or the usage is not shown and why; an unreadable status record, usage file or configuration file, or an invalid `relay.data_dir`, leaves the usage columns `-` and does not fail the command. `peers service status --relay` shows `bytes forwarded:` and `memory:` lines and a `Usage` section for a running relay.
+`peers-relay user list` reads each relay user's usage from the status record of a running relay whose `pid` is alive, or, when no relay runs or the record is missing, from the usage file in the directory its configuration file names through `relay.data_dir`, or the level's data directory when the key is unset; it never writes or renames either file and reads them with the checks of the status record and usage readers. While the relay runs, REGISTRATIONS, CONNECTIONS and SENT come from the user's `usage` record, and a relay user the record does not list shows `-` in all three; while it does not run, REGISTRATIONS and CONNECTIONS are `-`, SENT comes from the usage file, and a relay user the file does not hold or a relay with no saved usage shows `0 B`. QUOTA is `-` in every case in this release. The first line names the users file and, while the relay does not run, whether the usage was saved at an RFC 3339 UTC time, no usage was saved yet, or the usage is not shown and why; an unreadable status record, usage file or configuration file, or an invalid `relay.data_dir`, leaves the usage columns `-` and does not fail the command. `peers service status --relay` shows `bytes forwarded:` and `memory:` lines and a `Usage` section for a running relay.
 
-With `--json`, `peers relay user list` writes `level`, `users_file`, `usage` and `users` (REQ-relay-113). `usage` gives `source` (`running`, `saved`, `none_saved` or `unavailable`) and, for `saved`, `saved_at`, and, for `unavailable`, `reason`. `users` lists each relay user sorted by name, giving `name`, `state` (`enabled` or `disabled`), `keys`, `note`, `registrations`, `relayed_connections` and `bytes_sent`; a count the source does not give is left out rather than written as 0, except that while the relay does not run a user absent from saved usage gives `bytes_sent` 0 and leaves out `registrations` and `relayed_connections`. With `--json`, `peers relay key list` writes `level`, `users_file`, `user` when an argument names one, and `keys`, each giving `id`, `user`, `state` (`active` or `revoked`), `revoked_at` when the key is revoked, `note` and `created_at`, the times in RFC 3339 UTC (REQ-relay-114). Neither document carries a relay API key or a key hash.
+With `--json`, `peers-relay user list` writes `level`, `users_file`, `usage` and `users` (REQ-relay-113). `usage` gives `source` (`running`, `saved`, `none_saved` or `unavailable`) and, for `saved`, `saved_at`, and, for `unavailable`, `reason`. `users` lists each relay user sorted by name, giving `name`, `state` (`enabled` or `disabled`), `keys`, `note`, `registrations`, `relayed_connections` and `bytes_sent`; a count the source does not give is left out rather than written as 0, except that while the relay does not run a user absent from saved usage gives `bytes_sent` 0 and leaves out `registrations` and `relayed_connections`. With `--json`, `peers-relay key list` writes `level`, `users_file`, `user` when an argument names one, and `keys`, each giving `id`, `user`, `state` (`active` or `revoked`), `revoked_at` when the key is revoked, `note` and `created_at`, the times in RFC 3339 UTC (REQ-relay-114). Neither document carries a relay API key or a key hash.
 
 Output of a changing command, on standard output:
 
@@ -428,7 +428,7 @@ relay.address is not set in <path>, so the relay serves nothing: set it to the h
 
 The two correction items are left out when they do not apply. Each `<error>` is the text a start with `relay.address` set would give for a key, naming the key, or both keys for a cross-key rule, and the reason; the errors are collected in file order. `<check text>` is the text of the failed group or mode check, naming the file, its owner, group and mode and the required ones. At the user level the check is the 0600 mode rule, so the item appears when the file does not satisfy it. At the system level the check accepts root's with mode 0600, the state the installation adopts, and root with the relay group and mode 0640; the item appears only for another state and names the file's owner, group and mode and the state to reach. When the relay group exists that state is the full rule's root, relay group and mode 0640. When it does not, it is root's with mode 0600, which the installation then adopts and gives the relay group and mode 0640, and the relay group is named only as what the installation creates and gives the file. `<sudo >` is `sudo ` at the system level and empty at the user level. The warning also names every key that fails validation, whatever its kind.
 
-`WaitAdopted` treats a record that names a live process and carries the warning `address_not_set` as no relay running, so a `peers relay` change made while the relay holds reports that it takes effect when the relay starts and does not wait.
+`WaitAdopted` treats a record that names a live process and carries the warning `address_not_set` as no relay running, so a `peers-relay` change made while the relay holds reports that it takes effect when the relay starts and does not wait.
 
 ## Dependencies
 
@@ -512,7 +512,7 @@ The program keeps four pieces of state besides the engine's: the adopted configu
 
 ### Worked Example
 
-`alice`, an ordinary account, runs `peers service install --relay`. The installer creates `~/.peers/relay.yaml` from the template and `~/.peers/relay-users.yaml`, finds that the configuration sets no `relay.address`, registers the service definition disabled, and prints that the relay service was not started and that `relay.address` must be set. She sets `relay.address: relay.example.test:17444` in the file and runs `peers service start --relay`. She creates relay user `bob` and issues key `k1` with `peers relay user add bob --issue-key`; the command finds no running relay and states that the change takes effect when one starts.
+`alice`, an ordinary account, runs `peers service install --relay`. The installer creates `~/.peers/relay.yaml` from the template and `~/.peers/relay-users.yaml`, finds that the configuration sets no `relay.address`, registers the service definition disabled, and prints that the relay service was not started and that `relay.address` must be set. She sets `relay.address: relay.example.test:17444` in the file and runs `peers service start --relay`. She creates relay user `bob` and issues key `k1` with `peers-relay user add bob --issue-key`; the command finds no running relay and states that the change takes effect when one starts.
 
 | Step | Event | Program state after the step |
 |---|---|---|
@@ -521,7 +521,7 @@ The program keeps four pieces of state besides the engine's: the adopted configu
 | 3 | In `self_signed` mode it finds no pair under `tls/`, generates one naming `relay.example.test`, and logs `relay: self-signed certificate generated`. | certificate and key at `<data dir>/tls/`; `self_signed_not_after` set. |
 | 4 | It binds `:17444`, creates the engine with the limits from the file and the user source from the users file, calls `SetUsers` and records `users_digest`, then writes the first status record. | serving: `listen` is the bound address, `users` 1, `keys` 1, `registrations` 0. |
 | 5 | Broker B, configured with `k1` and set to register, opens a registration stream. The engine refuses nothing: `bob` holds one registration. | `registrations` 1; the record's bytes and connection counters stay otherwise unchanged. |
-| 6 | The operator revokes `k1` with `peers relay key revoke`. The users watch reads the file, the program adopts the new source, the engine closes the registration, and the command sees the new digest. | `keys` 0; `registrations` 0. |
+| 6 | The operator revokes `k1` with `peers-relay key revoke`. The users watch reads the file, the program adopts the new source, the engine closes the registration, and the command sees the new digest. | `keys` 0; `registrations` 0. |
 
 ### Adopting the Users and Keys File
 
@@ -567,7 +567,7 @@ A restart of the relay service, including the one `peers update` performs, drops
 
 The engine runs each accepted connection on its own goroutine, and the program adds one goroutine per watch, one for the version check, one for the daily certificate check and one for the status writer. The adopted configuration and the adopted users file are each an atomic pointer, so a reader never sees a partly applied value.
 
-An adoption calls the engine's `SetUsers` outside the program's own locks and then records the digest, so a status record that carries a digest proves the engine already holds that content. The engine calls the event sink outside its locks, and the sink writes one record per event without adding state of its own. The status writer reads the engine's snapshot and the program's counters under the program's own mutexes, then writes the record outside them. A certificate rotation swaps the pair atomically, and a handshake reads the pair current at its start. `peers relay` replaces the users file under an exclusive lock and a rename, and the relay reads the file without a lock, so a reader sees the old or the new content in full.
+An adoption calls the engine's `SetUsers` outside the program's own locks and then records the digest, so a status record that carries a digest proves the engine already holds that content. The engine calls the event sink outside its locks, and the sink writes one record per event without adding state of its own. The status writer reads the engine's snapshot and the program's counters under the program's own mutexes, then writes the record outside them. A certificate rotation swaps the pair atomically, and a handshake reads the pair current at its start. `peers-relay` replaces the users file under an exclusive lock and a rename, and the relay reads the file without a lock, so a reader sees the old or the new content in full.
 
 ## Implementation Status
 
@@ -588,6 +588,6 @@ An adoption calls the engine's `SetUsers` outside the program's own locks and th
 | Keeping the three newest usage set-aside files | Implemented | `internal/relay/usage.go` `pruneSetAsideUsage`; `internal/relay/usagestore.go` `(*usageStore).Load` |
 | Usage in the status record and the user list | Implemented | `internal/relay/status.go` `Status.Usage`, `UserUsage`, `ReadUsage`, `UsageForListing`; `internal/relay/bytes.go` `FormatBytes`; `cmd/peers/relay_cmd.go` `relayUsageCells`, `relayUserListFirstLine` |
 | Memory check | Implemented | `internal/relay/memcheck.go` `memoryCheck`, `requiredMemory`, `suggestedCap`; `internal/relay/memory.go` `availableMemory`; `internal/relay/status.go` `Status.Memory`, `Memory` |
-| `peers relay` commands | Implemented | `cmd/peers/relay_cmd.go`; `internal/relay/relayusers/edit.go`, `internal/relay/relayusers/replace.go`; `internal/relay/adoption.go` `WaitAdopted` |
+| `peers-relay` commands | Implemented | `cmd/peers/relay_cmd.go`; `internal/relay/relayusers/edit.go`, `internal/relay/relayusers/replace.go`; `internal/relay/adoption.go` `WaitAdopted` |
 | `peers-relay config list`, `get` and `set` | Implemented | `internal/relay/configedit.go` `ListConfigValues`, `GetConfigValue`, `SetConfigValue`; `cmd/peers/relay_config_cmd.go`; `cmd/peers/wire.go` `relayPathsForLevel` |
-| `--json` for `peers relay user list` and `peers relay key list` | Implemented | `cmd/peers/relay_cmd.go` `newRelayUserListDocument`, `newRelayKeyListDocument` |
+| `--json` for `peers-relay user list` and `peers-relay key list` | Implemented | `cmd/peers/relay_cmd.go` `newRelayUserListDocument`, `newRelayKeyListDocument` |
