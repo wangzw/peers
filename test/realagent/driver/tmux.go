@@ -92,3 +92,13 @@ func (c *Container) HasSession(session string) (bool, error) {
 	_, err := c.tmux("has-session", "-t", session)
 	return err == nil, nil
 }
+
+// EndSession ends a session's terminal the way closing its window does, so the
+// program inside it exits as it would when the user quits.
+func (c *Container) EndSession(session string) error {
+	out, err := c.tmux("kill-session", "-t", session)
+	if err != nil {
+		return fmt.Errorf("tmux kill-session %s: %w: %s", session, err, strings.TrimSpace(out))
+	}
+	return nil
+}

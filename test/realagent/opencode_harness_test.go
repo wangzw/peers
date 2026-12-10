@@ -33,15 +33,37 @@ const opencodeModelMarker = "Stub Model"
 // workspace. Each scenario gets its own isolated XDG directories and HOME, so
 // nothing touches the running account's opencode state.
 type opencodeHarness struct {
-	t *testing.T
-	c *driver.Container
+	t    *testing.T
+	c    *driver.Container
+	opts opencodeOptions
 
 	stubPort    int
 	controlPath string
 	stubLogPath string
 }
 
+// opencodeOptions changes how the harness registers the peers MCP server.
+type opencodeOptions struct {
+	// mcpArgs follow the mcp subcommand, such as --embedded-broker and --relay.
+	mcpArgs []string
+	// mcpEnv adds environment variables to the MCP server, such as a relay key.
+	mcpEnv map[string]string
+}
+
 func newOpencodeHarness(t *testing.T) *opencodeHarness {
+	t.Helper()
+	return newOpencodeHarnessWith(t, opencodeOptions{})
+}
+
+// withT returns a copy of the harness that reports through t, so a subtest's
+// helper calls fail the subtest rather than the parent.
+func (h *opencodeHarness) withT(t *testing.T) *opencodeHarness {
+	hs := *h
+	hs.t = t
+	return &hs
+}
+
+func newOpencodeHarnessWith(t *testing.T, opts opencodeOptions) *opencodeHarness {
 	t.Helper()
 	root, err := os.MkdirTemp("", "realagent")
 	if err != nil {
@@ -67,12 +89,19 @@ func newOpencodeHarness(t *testing.T) *opencodeHarness {
 		"commit", "-q", "--allow-empty", "-m", "scenario project").CombinedOutput(); err != nil {
 		t.Fatalf("committing the project repository: %v\n%s", err, strings.TrimSpace(string(out)))
 	}
+	// A remote origin gives the project a default topic, which a registered
+	// opencode session joins automatically.
+	if out, err := exec.Command("git", "-C", filepath.Join(root, "work"),
+		"remote", "add", "origin", "https://github.com/org/repo").CombinedOutput(); err != nil {
+		t.Fatalf("adding the project origin: %v\n%s", err, strings.TrimSpace(string(out)))
+	}
 
 	image := driver.BuildImage(t, "opencode.Dockerfile")
 	c := driver.Start(t, image, root)
 	h := &opencodeHarness{
 		t:           t,
 		c:           c,
+		opts:        opts,
 		controlPath: filepath.Join(root, "stub", "control.json"),
 		stubLogPath: filepath.Join(root, "stub", "requests.jsonl"),
 	}
@@ -126,6 +155,14 @@ func startStubModel(t *testing.T, c *driver.Container) int {
 // without a permission prompt, so no permission block is needed.
 func (h *opencodeHarness) writeConfig() {
 	h.t.Helper()
+	peer := map[string]any{
+		"type":    "local",
+		"command": append([]string{h.c.Path("bin/peers"), "mcp", "--agent-type", "opencode"}, h.opts.mcpArgs...),
+		"enabled": true,
+	}
+	if len(h.opts.mcpEnv) > 0 {
+		peer["environment"] = h.opts.mcpEnv
+	}
 	config := map[string]any{
 		"$schema":     "https://opencode.ai/config.json",
 		"model":       "stub/stub-model",
@@ -154,13 +191,7 @@ func (h *opencodeHarness) writeConfig() {
 			},
 		},
 		"mcp": map[string]any{
-			"servers": map[string]any{
-				"peer": map[string]any{
-					"type":    "local",
-					"command": []string{h.c.Path("bin/peers"), "mcp", "--agent-type", "opencode"},
-					"enabled": true,
-				},
-			},
+			"servers": map[string]any{"peer": peer},
 		},
 	}
 	data, err := json.MarshalIndent(config, "", "  ")
@@ -351,6 +382,107 @@ func (h *opencodeHarness) WaitServiceRecord(timeout time.Duration) {
 		_, err := os.Stat(h.ServiceRecordPath())
 		return err == nil, nil
 	})
+}
+
+// opencodeServiceRecord is the record the background service writes: its URL,
+// its Basic authentication password and its pid.
+type opencodeServiceRecord struct {
+	URL      string `json:"url"`
+	Password string `json:"password"`
+	PID      int    `json:"pid"`
+}
+
+// readServiceRecord reads the background service's record.
+func (h *opencodeHarness) readServiceRecord() (opencodeServiceRecord, error) {
+	var rec opencodeServiceRecord
+	data, err := os.ReadFile(h.ServiceRecordPath())
+	if err != nil {
+		return rec, err
+	}
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return rec, fmt.Errorf("parsing %s: %w", h.ServiceRecordPath(), err)
+	}
+	if rec.URL == "" || rec.Password == "" {
+		return rec, fmt.Errorf("%s names no url or password", h.ServiceRecordPath())
+	}
+	return rec, nil
+}
+
+// serviceAPIGet calls a GET route of the background service with the record's
+// credentials. The password is never logged.
+func (h *opencodeHarness) serviceAPIGet(t *testing.T, path string) string {
+	t.Helper()
+	rec, err := h.readServiceRecord()
+	if err != nil {
+		t.Fatalf("reading the service record: %v", err)
+	}
+	out, err := h.c.Exec(nil, "curl", "-sS", "--max-time", "10",
+		"-u", "opencode:"+rec.Password, strings.TrimRight(rec.URL, "/")+path)
+	if err != nil {
+		t.Fatalf("GET %s on the opencode service: %v\n%s", path, err, out)
+	}
+	return out
+}
+
+// opencodeSessionInfo is one session the background service reports.
+type opencodeSessionInfo struct {
+	ID       string `json:"id"`
+	ParentID string `json:"parentID"`
+}
+
+// sessions lists the background service's sessions.
+func (h *opencodeHarness) sessions(t *testing.T) []opencodeSessionInfo {
+	t.Helper()
+	out := h.serviceAPIGet(t, "/api/session")
+	var list struct {
+		Data []opencodeSessionInfo `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		t.Fatalf("decoding the session list %.300q: %v", out, err)
+	}
+	return list.Data
+}
+
+// waitNewSession waits until the service reports a session whose id is not in
+// known, and returns it.
+func (h *opencodeHarness) waitNewSession(t *testing.T, known map[string]bool, timeout time.Duration) opencodeSessionInfo {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, session := range h.sessions(t) {
+			if !known[session.ID] {
+				return session
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the opencode service reported no new session within %s", timeout)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// waitSingleSession waits until the service reports exactly one session and
+// returns its id.
+func (h *opencodeHarness) waitSingleSession(t *testing.T, timeout time.Duration) string {
+	t.Helper()
+	return h.waitNewSession(t, nil, timeout).ID
+}
+
+// startBrokerWithRelays writes the account home's relay entries and starts the
+// Broker, so a scenario pairs it through a relay.
+func (h *opencodeHarness) startBrokerWithRelays(relaysYAML string) {
+	h.t.Helper()
+	peers := h.c.HostPath("home/.peers")
+	if err := os.MkdirAll(peers, 0o700); err != nil {
+		h.t.Fatalf("creating the account peers directory: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(peers, "relays.yaml"), []byte(relaysYAML), 0o600); err != nil {
+		h.t.Fatalf("writing the account relays.yaml: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(peers, "config.yaml"), nil, 0o600); err != nil {
+		h.t.Fatalf("writing the account config.yaml: %v", err)
+	}
+	h.startBroker()
 }
 
 // readJSONLines reads a JSON-lines log, skipping a last line without its

@@ -375,51 +375,58 @@ func (h *harness) startPeerSender(homeRel, configRel, name, relayKey string) *se
 func (h *harness) startSenderProcess(homeRel, configRel, name string, extraArgs []string, extraEnv map[string]string) *sender {
 	h.t.Helper()
 	h.buildPeers()
-	if err := os.MkdirAll(h.c.HostPath(homeRel), 0o755); err != nil {
-		h.t.Fatalf("creating the sender home: %v", err)
+	return startSenderIn(h.t, h.c, homeRel, configRel, name, extraArgs, extraEnv)
+}
+
+// startSenderIn starts a sender on container c: a fake Claude Code session
+// record and inbox, and a peers MCP server speaking stdio.
+func startSenderIn(t *testing.T, c *driver.Container, homeRel, configRel, name string, extraArgs []string, extraEnv map[string]string) *sender {
+	t.Helper()
+	if err := os.MkdirAll(c.HostPath(homeRel), 0o755); err != nil {
+		t.Fatalf("creating the sender home: %v", err)
 	}
-	dir := h.c.HostPath(configRel)
+	dir := c.HostPath(configRel)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		h.t.Fatalf("creating the sender directory: %v", err)
+		t.Fatalf("creating the sender directory: %v", err)
 	}
-	fake := fakesession.New(h.t, fakesession.Options{
+	fake := fakesession.New(t, fakesession.Options{
 		ConfigDir:  dir,
 		Name:       name,
 		SocketPath: filepath.Join(dir, "inbox.sock"),
-		Extra:      map[string]any{"messagingSocketPath": h.c.Path(configRel + "/inbox.sock")},
+		Extra:      map[string]any{"messagingSocketPath": c.Path(configRel + "/inbox.sock")},
 	})
 
 	logFile, err := os.Create(filepath.Join(dir, "mcp.log"))
 	if err != nil {
-		h.t.Fatalf("creating the sender log: %v", err)
+		t.Fatalf("creating the sender log: %v", err)
 	}
 	dockerArgs := []string{"exec", "-i",
 		"-u", strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid()),
-		"-e", "HOME=" + h.c.Path(homeRel),
-		"-e", "CLAUDE_CONFIG_DIR=" + h.c.Path(configRel),
-		"-e", "CLAUDE_CODE_MESSAGING_SOCKET=" + h.c.Path(configRel+"/inbox.sock"),
+		"-e", "HOME=" + c.Path(homeRel),
+		"-e", "CLAUDE_CONFIG_DIR=" + c.Path(configRel),
+		"-e", "CLAUDE_CODE_MESSAGING_SOCKET=" + c.Path(configRel+"/inbox.sock"),
 	}
 	for key, value := range extraEnv {
 		dockerArgs = append(dockerArgs, "-e", key+"="+value)
 	}
-	dockerArgs = append(dockerArgs, "-w", h.c.Path("work"), h.c.Name,
-		h.c.Path("bin/peers"), "mcp", "--agent-type", "claude-code")
+	dockerArgs = append(dockerArgs, "-w", c.Path("work"), c.Name,
+		c.Path("bin/peers"), "mcp", "--agent-type", "claude-code")
 	dockerArgs = append(dockerArgs, extraArgs...)
 	cmd := exec.Command("docker", dockerArgs...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		h.t.Fatalf("the sender's stdin: %v", err)
+		t.Fatalf("the sender's stdin: %v", err)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		h.t.Fatalf("the sender's stdout: %v", err)
+		t.Fatalf("the sender's stdout: %v", err)
 	}
 	cmd.Stderr = logFile
 	if err := cmd.Start(); err != nil {
-		h.t.Fatalf("starting the sender's MCP server: %v", err)
+		t.Fatalf("starting the sender's MCP server: %v", err)
 	}
-	s := &sender{t: h.t, fake: fake, cmd: cmd, ctx: context.Background()}
-	h.t.Cleanup(func() {
+	s := &sender{t: t, fake: fake, cmd: cmd, ctx: context.Background()}
+	t.Cleanup(func() {
 		if s.session != nil {
 			_ = s.session.Close()
 		}
@@ -431,7 +438,7 @@ func (h *harness) startSenderProcess(homeRel, configRel, name string, extraArgs 
 	client := mcp.NewClient(&mcp.Implementation{Name: "realagent", Version: "0"}, nil)
 	session, err := client.Connect(s.ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
 	if err != nil {
-		h.t.Fatalf("connecting to the sender's MCP server: %v", err)
+		t.Fatalf("connecting to the sender's MCP server: %v", err)
 	}
 	s.session = session
 	return s
@@ -523,40 +530,47 @@ const relayListen = "127.0.0.1:17444"
 func (h *harness) startRelay() string {
 	h.t.Helper()
 	h.buildPeers()
-	dir := h.c.HostPath("relayhome/.peers")
+	return startRelayIn(h.t, h.c)
+}
+
+// startRelayIn runs the scenario's relay in container c and returns a relay API
+// key.
+func startRelayIn(t *testing.T, c *driver.Container) string {
+	t.Helper()
+	dir := c.HostPath("relayhome/.peers")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		h.t.Fatalf("creating the relay home: %v", err)
+		t.Fatalf("creating the relay home: %v", err)
 	}
 	config := "relay:\n  address: \"" + relayListen + "\"\n  tls: self_signed\n  listen: \"" + relayListen + "\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "relay.yaml"), []byte(config), 0o600); err != nil {
-		h.t.Fatalf("writing the relay configuration: %v", err)
+		t.Fatalf("writing the relay configuration: %v", err)
 	}
 	// The relay reads its users file at startup and refuses a missing one, as
 	// peers-relay install writes the template.
 	if err := os.WriteFile(filepath.Join(dir, "relay-users.yaml"), relayusers.Template(), 0o600); err != nil {
-		h.t.Fatalf("writing the relay users file: %v", err)
+		t.Fatalf("writing the relay users file: %v", err)
 	}
-	if err := h.c.StartDaemon([]string{"HOME=" + h.c.Path("relayhome")}, "relay.log", h.c.Path("bin/peers-relay"), "run"); err != nil {
-		h.t.Fatalf("starting the relay: %v", err)
+	if err := c.StartDaemon([]string{"HOME=" + c.Path("relayhome")}, "relay.log", c.Path("bin/peers-relay"), "run"); err != nil {
+		t.Fatalf("starting the relay: %v", err)
 	}
 	status := fmt.Sprintf("/tmp/peers-%d/relay-status.json", os.Getuid())
-	driver.WaitFor(h.t, 60*time.Second, "the relay's status file", func() (bool, error) {
-		_, err := h.c.Exec(nil, "test", "-e", status)
+	driver.WaitFor(t, 60*time.Second, "the relay's status file", func() (bool, error) {
+		_, err := c.Exec(nil, "test", "-e", status)
 		return err == nil, nil
 	})
-	if data, err := os.ReadFile(h.c.HostPath("relay.log")); err == nil && strings.Contains(string(data), "startup_failed") {
-		h.t.Fatalf("the relay failed to start:\n%s", data)
+	if data, err := os.ReadFile(c.HostPath("relay.log")); err == nil && strings.Contains(string(data), "startup_failed") {
+		t.Fatalf("the relay failed to start:\n%s", data)
 	}
-	out, err := h.c.Exec([]string{"HOME=" + h.c.Path("relayhome")}, h.c.Path("bin/peers-relay"), "user", "add", "alice", "--issue-key")
+	out, err := c.Exec([]string{"HOME=" + c.Path("relayhome")}, c.Path("bin/peers-relay"), "user", "add", "alice", "--issue-key")
 	if err != nil {
-		h.t.Fatalf("creating the relay user: %v\n%s", err, out)
+		t.Fatalf("creating the relay user: %v\n%s", err, out)
 	}
 	for _, line := range strings.Split(out, "\n") {
 		if key := strings.TrimSpace(line); strings.HasPrefix(key, "prk_") {
 			return key
 		}
 	}
-	h.t.Fatalf("the relay user command printed no API key:\n%s", out)
+	t.Fatalf("the relay user command printed no API key:\n%s", out)
 	return ""
 }
 
@@ -571,29 +585,36 @@ func relaysFile(key string, register bool) string {
 func (h *harness) startStandaloneBroker(homeRel, relaysYAML string) {
 	h.t.Helper()
 	h.buildPeers()
-	peers := h.c.HostPath(homeRel + "/.peers")
+	startStandaloneBrokerIn(h.t, h.c, homeRel, relaysYAML)
+}
+
+// startStandaloneBrokerIn runs a Broker in container c, in its own home, with
+// the given relays.yaml.
+func startStandaloneBrokerIn(t *testing.T, c *driver.Container, homeRel, relaysYAML string) {
+	t.Helper()
+	peers := c.HostPath(homeRel + "/.peers")
 	if err := os.MkdirAll(peers, 0o700); err != nil {
-		h.t.Fatalf("creating %s: %v", homeRel, err)
+		t.Fatalf("creating %s: %v", homeRel, err)
 	}
 	if err := os.WriteFile(filepath.Join(peers, "relays.yaml"), []byte(relaysYAML), 0o600); err != nil {
-		h.t.Fatalf("writing %s/relays.yaml: %v", homeRel, err)
+		t.Fatalf("writing %s/relays.yaml: %v", homeRel, err)
 	}
 	// The pairing tools write the Broker's configuration file, so it exists and
 	// is writable before the Broker starts.
 	if err := os.WriteFile(filepath.Join(peers, "config.yaml"), nil, 0o600); err != nil {
-		h.t.Fatalf("writing %s/config.yaml: %v", homeRel, err)
+		t.Fatalf("writing %s/config.yaml: %v", homeRel, err)
 	}
 	logName := "broker-" + strings.ReplaceAll(homeRel, "/", "-") + ".log"
-	if err := h.c.StartDaemon([]string{"HOME=" + h.c.Path(homeRel)}, logName, h.c.Path("bin/peers-broker"), "run"); err != nil {
-		h.t.Fatalf("starting the Broker in %s: %v", homeRel, err)
+	if err := c.StartDaemon([]string{"HOME=" + c.Path(homeRel)}, logName, c.Path("bin/peers-broker"), "run"); err != nil {
+		t.Fatalf("starting the Broker in %s: %v", homeRel, err)
 	}
 	socket := fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())
-	driver.WaitFor(h.t, 30*time.Second, "the "+homeRel+" Broker's local socket", func() (bool, error) {
-		_, err := h.c.Exec(nil, "test", "-S", socket)
+	driver.WaitFor(t, 30*time.Second, "the "+homeRel+" Broker's local socket", func() (bool, error) {
+		_, err := c.Exec(nil, "test", "-S", socket)
 		return err == nil, nil
 	})
-	if data, err := os.ReadFile(h.c.HostPath(logName)); err == nil && strings.Contains(string(data), "startup_failed") {
-		h.t.Fatalf("the Broker in %s failed to start:\n%s", homeRel, data)
+	if data, err := os.ReadFile(c.HostPath(logName)); err == nil && strings.Contains(string(data), "startup_failed") {
+		t.Fatalf("the Broker in %s failed to start:\n%s", homeRel, data)
 	}
 }
 
