@@ -117,6 +117,29 @@ func TestDecideScriptedToolCall(t *testing.T) {
 	}
 }
 
+// TestDecidePrefersExactToolName checks that a rule naming send_message picks
+// the offered send_message over an earlier offered tool whose longer name
+// contains it, such as an agent program's send_message_to_thread.
+func TestDecidePrefersExactToolName(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "CALL_SEND", "tool": {"match_name": "send_message"}}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	tools := []any{
+		map[string]any{"type": "namespace", "name": "agent", "tools": []any{
+			map[string]any{"type": "function", "name": "send_message_to_thread"},
+		}},
+		map[string]any{"type": "namespace", "name": "peers", "tools": []any{
+			map[string]any{"type": "function", "name": "send_message"},
+		}},
+	}
+	d := c.Decide(responsesRequest(t, "please CALL_SEND now", tools))
+	if !d.Tool || d.Namespace != "peers" || d.Name != "send_message" {
+		t.Fatalf("decision = %+v, want the peers send_message", d)
+	}
+}
+
 func TestDecideToolNotOffered(t *testing.T) {
 	path := writeControl(t, `{"rules": [{"when": "CALL_RECORD", "tool": {"match_name": "record"}}]}`)
 	c, err := LoadControl(path)

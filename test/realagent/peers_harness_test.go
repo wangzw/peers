@@ -1,0 +1,570 @@
+//go:build realagent
+
+package realagent
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/wangzw/peers/internal/mcpserver"
+	"github.com/wangzw/peers/internal/relay/relayusers"
+	"github.com/wangzw/peers/internal/testkit/fakesession"
+	"github.com/wangzw/peers/test/realagent/driver"
+)
+
+func (h *harness) buildPeers() {
+	h.t.Helper()
+	driver.BuildProgram(h.t, "./cmd/peers", h.c.HostPath("bin/peers"))
+}
+
+// startBroker runs the account's Broker in the container and waits for its
+// local socket. The scenarios that register agents need it.
+func (h *harness) startBroker() {
+	h.t.Helper()
+	h.buildPeers()
+	env := []string{"HOME=" + h.c.Path("home")}
+	if err := h.c.StartDaemon(env, "broker.log", h.c.Path("bin/peers"), "service", "run"); err != nil {
+		h.t.Fatalf("starting the Broker: %v", err)
+	}
+	socket := fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())
+	driver.WaitFor(h.t, 30*time.Second, "the Broker's local socket", func() (bool, error) {
+		_, err := h.c.Exec(nil, "test", "-S", socket)
+		return err == nil, nil
+	})
+	if data, err := os.ReadFile(h.c.HostPath("broker.log")); err == nil && strings.Contains(string(data), "startup_failed") {
+		h.t.Fatalf("the Broker failed to start:\n%s", data)
+	}
+}
+
+// startCodexHomeOnly writes a Codex home that starts no MCP server, for a
+// scenario that needs a daemon on a home the session does not use.
+func (h *harness) startCodexHomeOnly(homeRel string) {
+	h.t.Helper()
+	home := h.c.HostPath(homeRel)
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		h.t.Fatalf("creating %s: %v", homeRel, err)
+	}
+	config := fmt.Sprintf("model = \"stub-model\"\nmodel_provider = \"stub\"\n\n[projects.\"/ra/work\"]\ntrust_level = \"trusted\"\n\n[model_providers.stub]\nname = \"Stub\"\nbase_url = \"http://127.0.0.1:%d/v1\"\nwire_api = \"responses\"\nrequires_openai_auth = false\n", h.stubPort)
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o644); err != nil {
+		h.t.Fatalf("writing the auxiliary Codex home: %v", err)
+	}
+}
+
+// controlJSON builds a control file body from rule objects.
+func controlJSON(rules ...string) string {
+	return `{"default_text":"STUB-REPLY-OK","after_tool_text":"STUB-REPLY-AFTER-TOOL","rules":[` + strings.Join(rules, ",") + `]}`
+}
+
+// toolRule builds one rule that answers the marker prompt with a tool call.
+func toolRule(when, match, callID string, args map[string]any) string {
+	rule := map[string]any{
+		"when": when,
+		"tool": map[string]any{"match_name": match, "call_id": callID},
+	}
+	if args != nil {
+		rule["tool"].(map[string]any)["arguments"] = args
+	}
+	data, err := json.Marshal(rule)
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
+}
+
+// holdToolRule builds one rule that answers the marker prompt with a tool call
+// after holdMS milliseconds, so a scenario can hold a turn and still make the
+// same turn send another request when the call's result returns.
+func holdToolRule(when, match, callID string, holdMS int) string {
+	var rule map[string]any
+	if err := json.Unmarshal([]byte(toolRule(when, match, callID, nil)), &rule); err != nil {
+		panic(err)
+	}
+	rule["hold_ms"] = holdMS
+	data, err := json.Marshal(rule)
+	if err != nil {
+		panic(err)
+	}
+	return string(data)
+}
+
+// requestEntry is one logged model request.
+type requestEntry struct {
+	body     map[string]any
+	threadID string
+	turnID   string
+}
+
+// requests returns every logged model request.
+func (h *harness) requests() []requestEntry {
+	h.t.Helper()
+	var out []requestEntry
+	for _, entry := range h.readJSONLines(h.stubLogPath) {
+		if entry["kind"] != "request" {
+			continue
+		}
+		body, ok := entry["body"].(map[string]any)
+		if !ok {
+			continue
+		}
+		var threadID, turnID string
+		if meta, ok := body["client_metadata"].(map[string]any); ok {
+			threadID, _ = meta["thread_id"].(string)
+			turnID, _ = meta["turn_id"].(string)
+		}
+		out = append(out, requestEntry{body: body, threadID: threadID, turnID: turnID})
+	}
+	return out
+}
+
+func (h *harness) requestsForThread(threadID string) []requestEntry {
+	var out []requestEntry
+	for _, entry := range h.requests() {
+		if entry.threadID == threadID {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// toolOutput returns the output string of the function call with callID, and
+// the thread the request naming it belongs to. The stub's scripted tool call
+// carries the call id a scenario picks, so a scenario finds its own answer.
+func (h *harness) toolOutput(callID string) (output, threadID string, ok bool) {
+	h.t.Helper()
+	for _, entry := range h.requests() {
+		items, _ := entry.body["input"].([]any)
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			kind, _ := m["type"].(string)
+			if kind != "function_call_output" && kind != "mcp_tool_call_output" && kind != "custom_tool_call_output" {
+				continue
+			}
+			if got, _ := m["call_id"].(string); got != callID {
+				continue
+			}
+			text, _ := m["output"].(string)
+			return text, entry.threadID, true
+		}
+	}
+	return "", "", false
+}
+
+// waitToolOutput waits for the tool call's output and returns it with the
+// thread id of the request that carried it.
+func (h *harness) waitToolOutput(callID string, timeout time.Duration) (output, threadID string) {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if output, threadID, ok := h.toolOutput(callID); ok {
+			return output, threadID
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("the tool call %q produced no output within %s; stub log:\n%s", callID, timeout, h.stubTail())
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// requestWithToolOutput returns the request whose input carries the output of
+// the tool call callID.
+func (h *harness) requestWithToolOutput(callID string) (requestEntry, bool) {
+	for _, entry := range h.requests() {
+		items, _ := entry.body["input"].([]any)
+		for _, item := range items {
+			m, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			switch m["type"] {
+			case "function_call_output", "mcp_tool_call_output", "custom_tool_call_output":
+				if got, _ := m["call_id"].(string); got == callID {
+					return entry, true
+				}
+			}
+		}
+	}
+	return requestEntry{}, false
+}
+
+// waitToolOutputRequest waits until a request carries the output of the tool
+// call callID.
+func (h *harness) waitToolOutputRequest(callID string, timeout time.Duration) requestEntry {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		if entry, ok := h.requestWithToolOutput(callID); ok {
+			return entry
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("no request carried the output of tool call %q within %s; stub log:\n%s", callID, timeout, h.stubTail())
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// requestTurnID returns the turn id a model request carries, failing the test
+// when the request carries none.
+func requestTurnID(t *testing.T, entry requestEntry) string {
+	t.Helper()
+	if entry.turnID == "" {
+		t.Fatalf("the model request carries no turn id; client metadata: %v", entry.body["client_metadata"])
+	}
+	return entry.turnID
+}
+
+// requestHasText reports whether a model request's body contains text.
+func requestHasText(entry requestEntry, text string) bool {
+	return strings.Contains(fmtRequest(entry), text)
+}
+
+// waitControlSocket fails unless the Codex home has an app-server control
+// socket, so a scenario that names a foreign home proves the home is usable and
+// the failure is about the thread rather than the socket.
+func (h *harness) waitControlSocket(home string) {
+	h.t.Helper()
+	socket := home + "/app-server-control/app-server-control.sock"
+	driver.WaitFor(h.t, 30*time.Second, "the control socket "+socket, func() (bool, error) {
+		_, err := h.c.Exec(nil, "test", "-S", socket)
+		return err == nil, nil
+	})
+}
+
+// toolOutputJSON returns the JSON object the tool printed, skipping Codex's
+// "Wall time" line before it.
+func toolOutputJSON(t *testing.T, output string) json.RawMessage {
+	t.Helper()
+	start := strings.IndexByte(output, '{')
+	if start < 0 {
+		t.Fatalf("the tool output carries no JSON object: %.200q", output)
+	}
+	return json.RawMessage(output[start:])
+}
+
+// stubTail returns the last request-log lines, for a failure message.
+func (h *harness) stubTail() string {
+	data, err := os.ReadFile(h.stubLogPath)
+	if err != nil {
+		return err.Error()
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(lines) > 6 {
+		lines = lines[len(lines)-6:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// findScreenLine returns the index of the first line containing text, or -1.
+func findScreenLine(screen, text string) int {
+	for i, line := range strings.Split(screen, "\n") {
+		if strings.Contains(line, text) {
+			return i
+		}
+	}
+	return -1
+}
+
+// waitScreenAfter waits until the screen shows first and then second on a later
+// line. It reports the last screen when it does not.
+func (h *harness) waitScreenAfter(session, first, second string, timeout time.Duration) {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	var screen string
+	for {
+		screen = h.Screen(session)
+		i := findScreenLine(screen, first)
+		if i >= 0 {
+			for _, line := range strings.Split(screen, "\n")[i+1:] {
+				if strings.Contains(line, second) {
+					return
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("the screen of %s did not show %q followed by %q within %s; last screen:\n%s", session, first, second, timeout, screen)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// processList returns the container's process table.
+func (h *harness) processList() string {
+	out, _ := h.c.Exec(nil, "ps", "-eo", "pid,args")
+	return out
+}
+
+// peersMCPProcesses returns the pids of the container's peers MCP servers.
+func (h *harness) peersMCPProcesses() []string {
+	var pids []string
+	for _, line := range strings.Split(h.processList(), "\n") {
+		if !strings.Contains(line, "mcp --agent-type codex") {
+			continue
+		}
+		if fields := strings.Fields(line); len(fields) > 0 {
+			pids = append(pids, fields[0])
+		}
+	}
+	return pids
+}
+
+// appServerProcesses returns the container's app-server daemon processes.
+func (h *harness) appServerProcesses() []string {
+	var pids []string
+	for _, line := range strings.Split(h.processList(), "\n") {
+		if !strings.Contains(line, "app-server --listen") {
+			continue
+		}
+		if fields := strings.Fields(line); len(fields) > 0 {
+			pids = append(pids, fields[0])
+		}
+	}
+	return pids
+}
+
+// sender is a Claude Code session served by a real peers MCP server: a fake
+// session registry record and inbox socket, and an MCP client speaking stdio.
+type sender struct {
+	t       *testing.T
+	fake    *fakesession.Fake
+	cmd     *exec.Cmd
+	session *mcp.ClientSession
+	ctx     context.Context
+}
+
+// startSender starts a Claude Code agent named name on the harness's Broker.
+func (h *harness) startSender(name string) *sender {
+	return h.startSenderOn("home", "sender", name)
+}
+
+// startSenderOn starts a Claude Code agent named name on the Broker that the
+// given home runs, with its session files under configRel.
+func (h *harness) startSenderOn(homeRel, configRel, name string) *sender {
+	h.t.Helper()
+	h.buildPeers()
+	dir := h.c.HostPath(configRel)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		h.t.Fatalf("creating the sender directory: %v", err)
+	}
+	fake := fakesession.New(h.t, fakesession.Options{
+		ConfigDir:  dir,
+		Name:       name,
+		SocketPath: filepath.Join(dir, "inbox.sock"),
+		Extra:      map[string]any{"messagingSocketPath": h.c.Path(configRel + "/inbox.sock")},
+	})
+
+	logFile, err := os.Create(filepath.Join(dir, "mcp.log"))
+	if err != nil {
+		h.t.Fatalf("creating the sender log: %v", err)
+	}
+	cmd := exec.Command("docker", "exec", "-i",
+		"-u", strconv.Itoa(os.Getuid())+":"+strconv.Itoa(os.Getgid()),
+		"-e", "HOME="+h.c.Path(homeRel),
+		"-e", "CLAUDE_CONFIG_DIR="+h.c.Path(configRel),
+		"-e", "CLAUDE_CODE_MESSAGING_SOCKET="+h.c.Path(configRel+"/inbox.sock"),
+		"-w", h.c.Path("work"),
+		h.c.Name, h.c.Path("bin/peers"), "mcp", "--agent-type", "claude-code")
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		h.t.Fatalf("the sender's stdin: %v", err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		h.t.Fatalf("the sender's stdout: %v", err)
+	}
+	cmd.Stderr = logFile
+	if err := cmd.Start(); err != nil {
+		h.t.Fatalf("starting the sender's MCP server: %v", err)
+	}
+	s := &sender{t: h.t, fake: fake, cmd: cmd, ctx: context.Background()}
+	h.t.Cleanup(func() {
+		if s.session != nil {
+			_ = s.session.Close()
+		}
+		_ = stdin.Close()
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		_ = logFile.Close()
+	})
+	client := mcp.NewClient(&mcp.Implementation{Name: "realagent", Version: "0"}, nil)
+	session, err := client.Connect(s.ctx, &mcp.IOTransport{Reader: stdout, Writer: stdin}, nil)
+	if err != nil {
+		h.t.Fatalf("connecting to the sender's MCP server: %v", err)
+	}
+	s.session = session
+	return s
+}
+
+// call runs one tool and returns its result.
+func (s *sender) call(tool string, args map[string]any) (*mcp.CallToolResult, error) {
+	ctx, cancel := context.WithTimeout(s.ctx, 60*time.Second)
+	defer cancel()
+	return s.session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+}
+
+// callOK runs one tool and fails the test when it reports an error.
+func (s *sender) callOK(tool string, args map[string]any) *mcp.CallToolResult {
+	s.t.Helper()
+	res, err := s.call(tool, args)
+	if err != nil {
+		s.t.Fatalf("%s: %v", tool, err)
+	}
+	if res.IsError {
+		s.t.Fatalf("%s returned an error: %s", tool, resultText(res))
+	}
+	return res
+}
+
+// structured decodes a tool's structured content into v.
+func (s *sender) structured(res *mcp.CallToolResult, v any) {
+	s.t.Helper()
+	data, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		s.t.Fatalf("encoding the tool result: %v", err)
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		s.t.Fatalf("decoding the tool result %s: %v", data, err)
+	}
+}
+
+// waitRegistered waits until the sender is registered, and returns its own
+// addresses.
+func (s *sender) waitRegistered(timeout time.Duration) mcpserver.ListAgentsOut {
+	s.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		res, err := s.call("list_agents", nil)
+		if err == nil && !res.IsError {
+			var out mcpserver.ListAgentsOut
+			s.structured(res, &out)
+			if out.Self != "" {
+				return out
+			}
+		}
+		if time.Now().After(deadline) {
+			s.t.Fatalf("the sender did not register within %s", timeout)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+// send calls send_message and returns its text, whether it was an error, and
+// how long it took.
+func (s *sender) send(to, message string) (text string, isError bool, elapsed time.Duration) {
+	s.t.Helper()
+	start := time.Now()
+	res, err := s.call("send_message", map[string]any{"to": to, "message": message})
+	elapsed = time.Since(start)
+	if err != nil {
+		s.t.Fatalf("send_message: %v", err)
+	}
+	return resultText(res), res.IsError, elapsed
+}
+
+// resultText joins a tool result's text content.
+func resultText(res *mcp.CallToolResult) string {
+	var texts []string
+	for _, content := range res.Content {
+		if text, ok := content.(*mcp.TextContent); ok {
+			texts = append(texts, text.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// relayListen is the address the scenario's own relay listens on inside the
+// container, whose network namespace is its own.
+const relayListen = "127.0.0.1:17444"
+
+// startRelay runs a self-signed user-level relay and creates one relay user
+// with a key. It returns the API key both Brokers' entries use.
+func (h *harness) startRelay() string {
+	h.t.Helper()
+	h.buildPeers()
+	dir := h.c.HostPath("relayhome/.peers")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		h.t.Fatalf("creating the relay home: %v", err)
+	}
+	config := "relay:\n  address: \"" + relayListen + "\"\n  tls: self_signed\n  listen: \"" + relayListen + "\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "relay.yaml"), []byte(config), 0o600); err != nil {
+		h.t.Fatalf("writing the relay configuration: %v", err)
+	}
+	// The relay reads its users file at startup and refuses a missing one, as
+	// the service install writes the template.
+	if err := os.WriteFile(filepath.Join(dir, "relay-users.yaml"), relayusers.Template(), 0o600); err != nil {
+		h.t.Fatalf("writing the relay users file: %v", err)
+	}
+	if err := h.c.StartDaemon([]string{"HOME=" + h.c.Path("relayhome")}, "relay.log", h.c.Path("bin/peers"), "service", "run", "--relay"); err != nil {
+		h.t.Fatalf("starting the relay: %v", err)
+	}
+	status := fmt.Sprintf("/tmp/peers-%d/relay-status.json", os.Getuid())
+	driver.WaitFor(h.t, 60*time.Second, "the relay's status file", func() (bool, error) {
+		_, err := h.c.Exec(nil, "test", "-e", status)
+		return err == nil, nil
+	})
+	if data, err := os.ReadFile(h.c.HostPath("relay.log")); err == nil && strings.Contains(string(data), "startup_failed") {
+		h.t.Fatalf("the relay failed to start:\n%s", data)
+	}
+	out, err := h.c.Exec([]string{"HOME=" + h.c.Path("relayhome")}, h.c.Path("bin/peers"), "relay", "user", "add", "alice", "--issue-key")
+	if err != nil {
+		h.t.Fatalf("creating the relay user: %v\n%s", err, out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if key := strings.TrimSpace(line); strings.HasPrefix(key, "prk_") {
+			return key
+		}
+	}
+	h.t.Fatalf("the relay user command printed no API key:\n%s", out)
+	return ""
+}
+
+// startStandaloneBroker runs a Broker in its own home with the given
+// relays.yaml and waits for its local socket.
+func (h *harness) startStandaloneBroker(homeRel, relaysYAML string) {
+	h.t.Helper()
+	h.buildPeers()
+	peers := h.c.HostPath(homeRel + "/.peers")
+	if err := os.MkdirAll(peers, 0o700); err != nil {
+		h.t.Fatalf("creating %s: %v", homeRel, err)
+	}
+	if err := os.WriteFile(filepath.Join(peers, "relays.yaml"), []byte(relaysYAML), 0o600); err != nil {
+		h.t.Fatalf("writing %s/relays.yaml: %v", homeRel, err)
+	}
+	// The pairing tools write the Broker's configuration file, so it exists and
+	// is writable before the Broker starts.
+	if err := os.WriteFile(filepath.Join(peers, "config.yaml"), nil, 0o600); err != nil {
+		h.t.Fatalf("writing %s/config.yaml: %v", homeRel, err)
+	}
+	logName := "broker-" + strings.ReplaceAll(homeRel, "/", "-") + ".log"
+	if err := h.c.StartDaemon([]string{"HOME=" + h.c.Path(homeRel)}, logName, h.c.Path("bin/peers"), "service", "run"); err != nil {
+		h.t.Fatalf("starting the Broker in %s: %v", homeRel, err)
+	}
+	socket := fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())
+	driver.WaitFor(h.t, 30*time.Second, "the "+homeRel+" Broker's local socket", func() (bool, error) {
+		_, err := h.c.Exec(nil, "test", "-S", socket)
+		return err == nil, nil
+	})
+	if data, err := os.ReadFile(h.c.HostPath(logName)); err == nil && strings.Contains(string(data), "startup_failed") {
+		h.t.Fatalf("the Broker in %s failed to start:\n%s", homeRel, data)
+	}
+}
+
+// findAgent returns the agent named name from a list_agents result.
+func findAgent(out mcpserver.ListAgentsOut, name string) (mcpserver.AgentOut, bool) {
+	for _, agent := range out.Agents {
+		if strings.HasPrefix(agent.Address, name+"@") || strings.HasPrefix(agent.Address, name+" [") {
+			return agent, true
+		}
+	}
+	return mcpserver.AgentOut{}, false
+}

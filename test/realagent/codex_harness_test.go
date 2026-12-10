@@ -31,6 +31,24 @@ type harnessOptions struct {
 	// env table, the setup REQ-agent-messaging-120 requires for a non-default
 	// home.
 	queueWithHome bool
+	// approvalNever runs the TUI without an approval prompt for tool calls, so a
+	// scenario exercises delivery rather than the approval policy.
+	approvalNever bool
+	// broker starts the account's Broker in the container.
+	broker bool
+	// codexMCP registers `peers mcp --agent-type codex` as the session's MCP
+	// server, with the session's CODEX_HOME in its env table.
+	codexMCP bool
+	// codexMCPArgs follow the mcp subcommand of the peers MCP server.
+	codexMCPArgs []string
+	// codexMCPEnv adds environment variables to the peers MCP server's env table.
+	codexMCPEnv map[string]string
+	// mcpCodexHome overrides the CODEX_HOME the peers MCP server receives; empty
+	// passes the session's home. A scenario tests a home the session does not use.
+	mcpCodexHome string
+	// defaultCodexHome starts the TUI with Codex's default home, $HOME/.codex,
+	// and no CODEX_HOME in the environment.
+	defaultCodexHome bool
 }
 
 // harness is one container with a stub model, a Codex home and a workspace.
@@ -57,13 +75,20 @@ func newHarness(t *testing.T, opts harnessOptions) *harness {
 	image := driver.BuildImage(t, "codex.Dockerfile")
 	c := driver.Start(t, image, root)
 
+	codexHome := filepath.Join(root, "codexhome")
+	if opts.defaultCodexHome {
+		codexHome = filepath.Join(root, "home", ".codex")
+		if err := os.MkdirAll(codexHome, 0o755); err != nil {
+			t.Fatalf("creating the default Codex home: %v", err)
+		}
+	}
 	h := &harness{
 		t:           t,
 		c:           c,
 		opts:        opts,
 		controlPath: filepath.Join(root, "stub", "control.json"),
 		stubLogPath: filepath.Join(root, "stub", "requests.jsonl"),
-		codexHome:   filepath.Join(root, "codexhome"),
+		codexHome:   codexHome,
 	}
 
 	stubBinary := c.HostPath("stub/stubmodel")
@@ -106,7 +131,12 @@ func newHarness(t *testing.T, opts harnessOptions) *harness {
 func (h *harness) writeConfig() {
 	var b strings.Builder
 	b.WriteString("model = \"stub-model\"\n")
-	b.WriteString("model_provider = \"stub\"\n\n")
+	b.WriteString("model_provider = \"stub\"\n")
+	if h.opts.approvalNever {
+		b.WriteString("approval_policy = \"never\"\n")
+		b.WriteString("sandbox_mode = \"danger-full-access\"\n")
+	}
+	b.WriteString("\n")
 	b.WriteString("[projects.\"/ra/work\"]\ntrust_level = \"trusted\"\n\n")
 	if h.opts.recorder {
 		b.WriteString("[mcp_servers.recorder]\n")
@@ -119,7 +149,34 @@ func (h *harness) writeConfig() {
 			b.WriteString("RECORDER_QUEUE_MARKER = \"RECORDER-QUEUED\"\n")
 		}
 		if h.opts.queueWithHome {
-			fmt.Fprintf(&b, "CODEX_HOME = \"%s\"\n", h.c.Path("codexhome"))
+			fmt.Fprintf(&b, "CODEX_HOME = \"%s\"\n", h.codexHomeContainer())
+		}
+		b.WriteString("\n")
+	}
+	if h.opts.codexMCP {
+		b.WriteString("[mcp_servers.peers]\n")
+		b.WriteString("command = \"" + h.c.Path("bin/peers") + "\"\n")
+		b.WriteString("args = [\"mcp\", \"--agent-type\", \"codex\"")
+		for _, arg := range h.opts.codexMCPArgs {
+			fmt.Fprintf(&b, ", %q", arg)
+		}
+		b.WriteString("]\n")
+		b.WriteString("startup_timeout_sec = 30\n\n")
+		b.WriteString("[mcp_servers.peers.env]\n")
+		mcpHome := h.codexHomeContainer()
+		if h.opts.defaultCodexHome {
+			// A default-home scenario sets none, so the adapter uses Codex's
+			// default home.
+			mcpHome = ""
+		}
+		if h.opts.mcpCodexHome != "" {
+			mcpHome = h.opts.mcpCodexHome
+		}
+		if mcpHome != "" {
+			fmt.Fprintf(&b, "CODEX_HOME = \"%s\"\n", mcpHome)
+		}
+		for key, value := range h.opts.codexMCPEnv {
+			fmt.Fprintf(&b, "%s = %q\n", key, value)
 		}
 		b.WriteString("\n")
 	}
@@ -146,17 +203,50 @@ func (h *harness) SetControl(body string) {
 	}
 }
 
+// codexHomeContainer returns the container path of the Codex home.
+func (h *harness) codexHomeContainer() string {
+	if h.opts.defaultCodexHome {
+		return h.c.Path("home/.codex")
+	}
+	return h.c.Path("codexhome")
+}
+
+// tuiOptions overrides how one TUI starts.
+type tuiOptions struct {
+	// codexHome is the container path of the Codex home; empty uses the
+	// harness's own.
+	codexHome string
+	// args follow the codex program, such as "resume <thread id>".
+	args []string
+}
+
 // StartTUI starts codex in a tmux session and waits for its prompt.
 func (h *harness) StartTUI(session string) {
 	h.t.Helper()
+	h.StartTUIWith(session, tuiOptions{})
+}
+
+// StartTUIWith starts codex with overrides and waits for its prompt.
+func (h *harness) StartTUIWith(session string, opts tuiOptions) {
+	h.t.Helper()
 	env := []string{
 		"HOME=" + h.c.Path("home"),
-		"CODEX_HOME=" + h.c.Path("codexhome"),
 		"TERM=xterm-256color",
 		"LANG=C.UTF-8",
 		"PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
 	}
-	if err := h.c.NewSession(session, h.c.Path("work"), env, "/usr/local/bin/codex"); err != nil {
+	home := ""
+	if !h.opts.defaultCodexHome {
+		home = h.c.Path("codexhome")
+	}
+	if opts.codexHome != "" {
+		home = opts.codexHome
+	}
+	if home != "" {
+		env = append(env, "CODEX_HOME="+home)
+	}
+	command := append([]string{"/usr/local/bin/codex"}, opts.args...)
+	if err := h.c.NewSession(session, h.c.Path("work"), env, command...); err != nil {
 		h.t.Fatalf("starting Codex: %v", err)
 	}
 	h.waitReady(session)

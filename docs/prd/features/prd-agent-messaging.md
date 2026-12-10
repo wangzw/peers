@@ -922,8 +922,8 @@ The first tool call of a session of the kind `REQ-agent-messaging-108` describes
 The agent identity of a session of the Codex agent type MUST be derived from the Codex thread its tool calls name, so that the thread resumed with `codex resume` registers as the same agent.
 
 - **Acceptance**: A Codex session calls `list_agents`, and its own unique address is noted. Exit the session, run `codex resume` with its thread id and call `list_agents` again: the unique address is the same. A second Codex session started in the same directory lists a different unique address.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/realagent/codex_test.go` `TestCodexThreadIdentity`
 
 ### REQ-agent-messaging-112
 
@@ -938,24 +938,24 @@ The name of an agent of the Codex agent type MUST be the base name of the sessio
 A message the system delivers to an idle session of the Codex agent type MUST reach the session's model as a new turn, without user input.
 
 - **Acceptance**: With the session idle, another agent sends it a message: the model receives the message in a new turn, and the session's terminal shows it as a user message followed by the model's answer.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/realagent/codex_test.go` `TestCodexIdleDelivery`
 
 ### REQ-agent-messaging-114
 
 A message the system delivers to a session of the Codex agent type while a turn is running MUST reach the session's model when that turn ends.
 
 - **Acceptance**: Hold the session's running turn for 12 seconds and send it a message during the turn: the send returns success before the turn ends; no model request of the running turn contains the message, and the first model request after the turn ends does.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/realagent/codex_test.go` `TestCodexHeldTurnDelivery`
 
 ### REQ-agent-messaging-115
 
 A message the system delivers to an agent of the Codex agent type MUST reach its model in the envelope a Claude Code session receives, with the sender field of `REQ-agent-messaging-022` in its `from-name` attribute and the envelope tags in the body escaped as `REQ-agent-messaging-023` requires.
 
 - **Acceptance**: The only agent named `api-worker` on A, whose Broker has the alias `hostA` and a fingerprint that begins `1a2b3c4d5e6f`, sends a message to a Codex session's agent on B: the model receives `<cross-session-message from-name="api-worker@hostA#1a2b3c4d5e6f">`, the body and the closing tag. A body containing the envelope's start and end tags in mixed case reaches the model with those tags escaped. The Codex session's model replies with `send_message` to the `from-name` copied verbatim, and the reply reaches `api-worker`.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-115 envelope as recorded` asserts the recorded envelope's `from-name`, body and escaping; the model's receipt and reply are real-program scenarios.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-115 envelope as recorded` asserts the recorded envelope's `from-name`, body and escaping; `test/realagent/codex_test.go` `TestCodexEnvelopeAndReply` asserts the model's receipt of the envelope and its escaped body, and that the model's `send_message` reply to the `from-name` reaches the sender.
 
 ### REQ-agent-messaging-116
 
@@ -970,8 +970,8 @@ A send call to an agent of the Codex agent type MUST return success only after C
 When Codex reports that the Codex home the MCP adapter uses holds no thread of the session's id, on either route, or the fallback cannot start `codex queue`, the send call MUST return a not delivered error within the send time limit, and the message MUST NOT reach the session at any later time.
 
 - **Acceptance**: Configure the sender Broker's send time limit to 10 seconds. Start a Codex session whose MCP server configuration names, in `CODEX_HOME`, a Codex home other than the session's, and send to its agent: with the control socket available and with it absent, the call returns an error starting with `Not sent` within 10 seconds, and the message never reaches the session's model. Start a session whose control socket is absent and whose MCP server's `PATH` contains no `codex`, and send: the same result.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-117 not delivered` asserts the `Not sent` result and its bound on the fallback with the missing thread and with no `codex` on `PATH`; never reaching the model is a real-program scenario.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-117 not delivered` asserts the `Not sent` result and its bound on the fallback with the missing thread and with no `codex` on `PATH`; `test/realagent/codex_test.go` `TestCodexNotDelivered` asserts the result within the 10-second limit on the control-socket and fallback routes and that the message never reaches the model.
 
 ### REQ-agent-messaging-118
 
@@ -994,16 +994,16 @@ When the MCP adapter of the Codex agent type cannot determine whether Codex queu
 The MCP adapter of the Codex agent type MUST deliver each message into the Codex home that `CODEX_HOME` names in its own environment, and into Codex's default home when that variable is unset or empty. A session whose Codex home is not the default MUST have `CODEX_HOME` set to it in the `[mcp_servers.<name>.env]` table of its MCP server configuration.
 
 - **Acceptance**: Start a Codex session with `CODEX_HOME` set to a directory D, its MCP server configuration setting `CODEX_HOME` to D in `[mcp_servers.<name>.env]`: a message sent to its agent reaches the model. Start a Codex session without `CODEX_HOME`, its MCP server configuration setting none: a message sent to its agent reaches the model.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-120 codex home` asserts the `CODEX_HOME` the delivery carries; the model's receipt is a real-program scenario.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-120 codex home` asserts the `CODEX_HOME` the delivery carries; `test/realagent/codex_test.go` `TestCodexDefaultHome` asserts that a session without `CODEX_HOME`, whose MCP configuration sets none, receives a message in Codex's default home, and `TestCodexIdleDelivery` asserts receipt by a session whose MCP configuration sets a non-default home.
 
 ### REQ-agent-messaging-121
 
 A Codex agent MUST stay in the local list and in the lists of connected peers after the user quits Codex, until Codex's app-server daemon ends the session's MCP server process. A message delivered in the meantime MUST be queued on the thread and reach the model when the session is resumed, and once the daemon ends the process the agent MUST be removed from both lists without any action.
 
-- **Acceptance**: A Codex session's agent shares a topic with an agent on the same Broker and an agent on a connected peer. Quit Codex with `/quit`: after 30 seconds the agent is in both lists and the session's MCP server process still runs. Send it a message, then resume the session with `codex resume`: the send succeeds and the model receives the message. Stop Codex's app-server daemon: without further action, the agent disappears from both lists.
+- **Acceptance**: A Codex session's agent shares a topic with an agent on the same Broker and an agent on a connected peer. Quit Codex with `/quit`: after 30 seconds the agent is in both lists and the session's MCP server process still runs. Send it a message, then resume the session with `codex resume`: the send succeeds and the model receives the message. Stop Codex's app-server daemon: without further action, the agent disappears from both lists. Without stopping the daemon, the daemon unloads the idle thread about a minute after the quit, which ends the session's MCP server process, and the agent disappears from both lists within 3 minutes without any action.
 - **Status**: Not implemented
-- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-121 agent removed when the process ends` asserts that the agent is removed once its MCP server process ends; quitting Codex and the daemon's unload are real-program scenarios.
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-121 agent removed when the process ends` asserts that the agent is removed once its MCP server process ends; `test/realagent/codex_test.go` `TestCodexLifecycleAfterQuit` asserts that the agent stays listed while an MCP process lives after `/quit`, that a message sent while it is gone reaches the model after `codex resume`, and that the daemon's unload of the idle thread removes the agent within 3 minutes while the daemon keeps running; the clause about a connected peer's list is not asserted.
 
 ### REQ-agent-messaging-122
 
@@ -1018,8 +1018,8 @@ The MCP instructions given to a session of an agent type whose agent program has
 The MCP adapter MUST accept `codex` as the value of `--agent-type` for a Codex CLI session.
 
 - **Acceptance**: A Codex session whose MCP server registration runs `peers mcp --agent-type codex` calls one of this system's tools and is then listed by another agent in a shared topic, receives that agent's message and the agent receives the session's reply.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-123 accepted value and delivery` asserts that the value is accepted, the session registers on its first call, another agent lists it in a shared topic and the message reaches `codex`; the session's reply is a real-program scenario.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/codex_test.go` `TestCodexAgentType/REQ-agent-messaging-123 accepted value and delivery` asserts that the value is accepted, the session registers on its first call, another agent lists it in a shared topic and the message reaches `codex`; `test/realagent/codex_test.go` `TestCodexAcceptedValueAndReply` asserts the model's receipt of the message and that the agent receives the session's reply.
 
 ### REQ-agent-messaging-124
 

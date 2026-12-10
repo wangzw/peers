@@ -214,8 +214,8 @@ An embedded Broker without a persistence directory MUST write each audit record 
 The MCP adapter MUST run an embedded Broker for a session of the Codex agent type as it does for a Claude Code session.
 
 - **Acceptance**: A Codex session whose MCP server registration runs `peers mcp --agent-type codex --embedded-broker --relay <spec>` pairs through the relay with a Broker on another host, and an agent there sends to the session's agent: the message reaches the session's model.
-- **Status**: Not implemented
-- **E2E test**: Not implemented: the container end-to-end harness does not yet carry an agent type or stage an agent program's fake into a container.
+- **Status**: Implemented
+- **E2E test**: `test/realagent/codex_test.go` `TestCodexEmbeddedBroker` asserts that the session's embedded Broker pairs through a relay with a second Broker and that an agent on that Broker reaches the session's model; the second Broker runs in the same container, network-isolated with it, and the link is relayed.
 
 ### REQ-embedded-broker-025
 

@@ -99,8 +99,11 @@ the stub exit.
 - A tool rule's `match_name` is a substring of a tool name the request offers,
   not a full name, so the control file does not depend on how the agent program
   namespaces an MCP server's tools. The stub answers with the offered name and
-  namespace, `arguments` verbatim, and `call_id` (default `call_stub_1`). When
-  no offered tool matches, the stub answers with text naming the missing tool.
+  namespace, `arguments` verbatim, and `call_id` (default `call_stub_1`). An
+  offered name equal to `match_name` wins over a longer name containing it, so a
+  rule naming `send_message` picks it rather than the agent program's own
+  `send_message_to_thread`. When no offered tool matches, the stub answers with
+  text naming the missing tool.
 
 ### Request log line (I12)
 

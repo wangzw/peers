@@ -229,11 +229,45 @@ func contentText(v any) string {
 	return ""
 }
 
-// findTool searches the request's offered tools for the first name containing
-// match and returns the name and its namespace, when the tool is nested in a
-// namespace object.
+// findTool searches the request's offered tools for a name containing match and
+// returns the name and its namespace, when the tool is nested in a namespace
+// object. An offered name equal to match wins over a longer name containing it,
+// so a rule naming send_message picks send_message rather than an agent
+// program's send_message_to_thread.
 func findTool(match string, tools []any) (namespace, name string, ok bool) {
+	if namespace, name, ok := findToolExact(match, tools, ""); ok {
+		return namespace, name, true
+	}
 	return findToolIn(match, tools, "")
+}
+
+// findToolExact returns the offered tool whose name equals match.
+func findToolExact(match string, tools []any, namespace string) (string, string, bool) {
+	for _, tool := range tools {
+		m, ok := tool.(map[string]any)
+		if !ok {
+			continue
+		}
+		if kind, _ := m["type"].(string); kind == "namespace" {
+			ns, _ := m["name"].(string)
+			if nested, ok := m["tools"].([]any); ok {
+				if gotNS, gotName, found := findToolExact(match, nested, ns); found {
+					return gotNS, gotName, true
+				}
+			}
+			continue
+		}
+		name, _ := m["name"].(string)
+		if name == "" {
+			if fn, ok := m["function"].(map[string]any); ok {
+				name, _ = fn["name"].(string)
+			}
+		}
+		if name == match {
+			return namespace, name, true
+		}
+	}
+	return "", "", false
 }
 
 func findToolIn(match string, tools []any, namespace string) (string, string, bool) {
