@@ -3,6 +3,7 @@ package peers
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -28,19 +29,26 @@ type SendResult struct {
 // call that ends without the Broker's answer matches ErrDeliveryUnknown
 // because the message may already have been delivered.
 func (a *Agent) Send(ctx context.Context, to, text string) error {
+	at := time.Now().UTC()
 	agentID, local, ok := a.registered()
 	if !ok {
-		return notRegisteredSDKError()
+		err := notRegisteredSDKError()
+		a.recordOutgoing(ctx, at, to, text, err)
+		return err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("the send was not made: %w", ctxErr)
+		err := fmt.Errorf("the send was not made: %w", ctxErr)
+		a.recordOutgoing(ctx, at, to, text, err)
+		return err
 	}
 	_, err := local.Send(ctx, &localpb.SendRequest{
 		AgentId:   agentID,
 		ToAddress: to,
 		Message:   text,
 	})
-	return sendError(ctx, err)
+	err = sendError(ctx, err)
+	a.recordOutgoing(ctx, at, to, text, err)
+	return err
 }
 
 // SendTopic sends text to every agent visible to the sender in topic, one

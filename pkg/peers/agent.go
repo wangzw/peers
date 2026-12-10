@@ -37,6 +37,9 @@ type AgentOptions struct {
 	// InboxSocketPath is the inbox socket the agent receives on, empty for the
 	// plain form.
 	InboxSocketPath string
+	// Store persists the agent's topics and message records; nil persists
+	// nothing.
+	Store Store
 	// OnState receives every state change except Closed.
 	OnState func(State)
 	// OnRegistered runs after each completion's restoring round has taken its
@@ -71,6 +74,9 @@ type Agent struct {
 	h      Handler
 	log    *slog.Logger
 	memory *topicMemory
+	store  Store
+	// storeMu serializes the Store calls of this agent.
+	storeMu sync.Mutex
 
 	stop       context.Context
 	stopCancel context.CancelFunc
@@ -117,7 +123,7 @@ func newAgent(c *Client, o AgentOptions, h Handler) *Agent {
 		opts:        o,
 		h:           h,
 		log:         c.log,
-		memory:      newTopicMemory(o.Topics, o.OnMembership, o.OnDropped, c.log),
+		store:       o.Store,
 		stop:        stop,
 		stopCancel:  cancel,
 		stateCh:     make(chan State),
@@ -129,6 +135,7 @@ func newAgent(c *Client, o AgentOptions, h Handler) *Agent {
 		// run goroutine records its first state.
 		state: State{Phase: Connecting},
 	}
+	a.memory = newTopicMemory(o.Topics, a.membershipChanged, o.OnDropped, c.log)
 	return a
 }
 
@@ -620,8 +627,9 @@ func (a *Agent) serveStream(cc *clientConn) streamResult {
 		writeStream(s, stream)
 	}()
 
-	d := newDispatcher(
+	d := newDispatcherWithAccepted(
 		func(ctx context.Context, m Message) Outcome { return a.h.Deliver(ctx, m) },
+		a.recordIncoming,
 		s.reportDelivery,
 		a.log,
 	)

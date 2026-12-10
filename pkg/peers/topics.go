@@ -38,7 +38,7 @@ type topicMemory struct {
 	ops     chan struct{}
 	opsOnce sync.Once
 
-	onMembership func([]Topic)
+	onMembership func(context.Context, []Topic)
 	onDropped    func(string, error)
 	log          *slog.Logger
 
@@ -49,7 +49,7 @@ type topicMemory struct {
 	wait func(ctx context.Context, d time.Duration) error
 }
 
-func newTopicMemory(initial []Topic, onMembership func([]Topic), onDropped func(string, error), log *slog.Logger) *topicMemory {
+func newTopicMemory(initial []Topic, onMembership func(context.Context, []Topic), onDropped func(string, error), log *slog.Logger) *topicMemory {
 	return &topicMemory{
 		topics:       topicCopy(initial),
 		onMembership: onMembership,
@@ -100,7 +100,7 @@ func (m *topicMemory) get(name string) (Topic, bool) {
 	return Topic{}, false
 }
 
-func (m *topicMemory) remember(t Topic) {
+func (m *topicMemory) remember(ctx context.Context, t Topic) {
 	m.mu.Lock()
 	found := false
 	for i := range m.topics {
@@ -115,10 +115,10 @@ func (m *topicMemory) remember(t Topic) {
 	}
 	snapshot := topicCopy(m.topics)
 	m.mu.Unlock()
-	m.notify(snapshot)
+	m.notify(ctx, snapshot)
 }
 
-func (m *topicMemory) forget(name string) {
+func (m *topicMemory) forget(ctx context.Context, name string) {
 	m.mu.Lock()
 	removed := false
 	for i, t := range m.topics {
@@ -131,13 +131,13 @@ func (m *topicMemory) forget(name string) {
 	snapshot := topicCopy(m.topics)
 	m.mu.Unlock()
 	if removed {
-		m.notify(snapshot)
+		m.notify(ctx, snapshot)
 	}
 }
 
-func (m *topicMemory) notify(topics []Topic) {
+func (m *topicMemory) notify(ctx context.Context, topics []Topic) {
 	if m.onMembership != nil {
-		m.onMembership(topics)
+		m.onMembership(ctx, topics)
 	}
 }
 
@@ -178,7 +178,7 @@ func (m *topicMemory) joinIf(ctx context.Context, c localpb.LocalClient, agentID
 	if err != nil {
 		return nil, false, err
 	}
-	m.remember(Topic{Name: name, Public: public, Description: description})
+	m.remember(ctx, Topic{Name: name, Public: public, Description: description})
 	return resp.GetTopics(), true, nil
 }
 
@@ -196,7 +196,7 @@ func (m *topicMemory) leave(ctx context.Context, c localpb.LocalClient, agentID,
 	if err != nil {
 		return nil, err
 	}
-	m.forget(name)
+	m.forget(ctx, name)
 	return resp.GetTopics(), nil
 }
 
@@ -225,7 +225,7 @@ func (m *topicMemory) leaveJoined(ctx context.Context, c localpb.LocalClient, ag
 		if err != nil {
 			return nil, err
 		}
-		m.forget(name)
+		m.forget(ctx, name)
 		topics = resp.GetTopics()
 		left = true
 	}
@@ -325,14 +325,14 @@ func (m *topicMemory) attempt(ctx context.Context, c localpb.LocalClient, agentI
 	}
 	if !t.Public {
 		m.dropped(t.Name, err)
-		m.forget(t.Name)
+		m.forget(ctx, t.Name)
 		m.warnDropped(t.Name, err)
 		return topicRestoreFinished, err
 	}
 	t.Public = false
 	err = m.joinOnce(ctx, c, agentID, t)
 	if err == nil {
-		m.remember(t)
+		m.remember(ctx, t)
 		return topicRestoreFinished, nil
 	}
 	d = topicErrorDetail(err)
@@ -340,14 +340,14 @@ func (m *topicMemory) attempt(ctx context.Context, c localpb.LocalClient, agentI
 		return topicRestoreStop, err
 	}
 	if topicQuota(d) {
-		m.remember(t)
+		m.remember(ctx, t)
 		return topicRestoreQuota, err
 	}
 	if topicRegistrationGone(d) {
 		return topicRestoreStop, err
 	}
 	m.dropped(t.Name, err)
-	m.forget(t.Name)
+	m.forget(ctx, t.Name)
 	m.warnDropped(t.Name, err)
 	return topicRestoreFinished, err
 }

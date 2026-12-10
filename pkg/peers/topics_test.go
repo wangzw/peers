@@ -135,7 +135,7 @@ func TestTopicJoinAndLeave(t *testing.T) {
 	client := topicsTestClient(t, sock)
 
 	var snapshots [][]Topic
-	m := newTopicMemory(nil, func(topics []Topic) {
+	m := newTopicMemory(nil, func(_ context.Context, topics []Topic) {
 		snapshots = append(snapshots, topics)
 	}, nil, nil)
 
@@ -196,7 +196,7 @@ func TestTopicJoinIfCondition(t *testing.T) {
 	client := topicsTestClient(t, sock)
 
 	var snapshots [][]Topic
-	m := newTopicMemory([]Topic{{Name: "a"}}, func(topics []Topic) {
+	m := newTopicMemory([]Topic{{Name: "a"}}, func(_ context.Context, topics []Topic) {
 		snapshots = append(snapshots, topics)
 	}, nil, nil)
 
@@ -323,7 +323,7 @@ func TestTopicJoinLeaveFailureNotRemembered(t *testing.T) {
 	client := topicsTestClient(t, sock)
 
 	notified := false
-	m := newTopicMemory([]Topic{{Name: "a"}}, func([]Topic) { notified = true }, nil, nil)
+	m := newTopicMemory([]Topic{{Name: "a"}}, func(context.Context, []Topic) { notified = true }, nil, nil)
 
 	if _, err := m.join(context.Background(), client, "agent-1", "b", false, ""); err == nil {
 		t.Fatal("join with a refused Broker call returned nil error")
@@ -424,7 +424,7 @@ func TestTopicRestoreDropsPublicDeclaration(t *testing.T) {
 	client := topicsTestClient(t, sock)
 
 	var snapshots [][]Topic
-	m := newTopicMemory([]Topic{{Name: "a", Public: true, Description: "d"}}, func(topics []Topic) {
+	m := newTopicMemory([]Topic{{Name: "a", Public: true, Description: "d"}}, func(_ context.Context, topics []Topic) {
 		snapshots = append(snapshots, topics)
 	}, nil, nil)
 	m.restore(context.Background(), client, "agent-1", topicNames(m.list()))
@@ -763,7 +763,7 @@ func TestTopicRestoreOnDroppedReport(t *testing.T) {
 
 	var events, dropped []string
 	m := newTopicMemory([]Topic{{Name: "t1"}, {Name: "t2"}},
-		func(topics []Topic) {
+		func(_ context.Context, topics []Topic) {
 			events = append(events, "membership:"+strings.Join(topicNames(topics), ","))
 		},
 		func(name string, err error) {
@@ -809,7 +809,7 @@ func TestTopicRestoreOnDroppedSecondRefusal(t *testing.T) {
 	var events []string
 	var droppedErr error
 	m := newTopicMemory([]Topic{{Name: "a", Public: true, Description: "d"}},
-		func(topics []Topic) {
+		func(_ context.Context, topics []Topic) {
 			events = append(events, "membership:"+strings.Join(topicNames(topics), ","))
 		},
 		func(name string, err error) {
@@ -998,7 +998,7 @@ func TestTopicLeaveJoinedSkipsUnheldAndSortsWhenEmpty(t *testing.T) {
 	client := topicsTestClient(t, sock)
 
 	var snapshots [][]Topic
-	m := newTopicMemory([]Topic{{Name: "b"}, {Name: "a"}}, func(topics []Topic) {
+	m := newTopicMemory([]Topic{{Name: "b"}, {Name: "a"}}, func(_ context.Context, topics []Topic) {
 		snapshots = append(snapshots, topics)
 	}, nil, nil)
 
@@ -1052,7 +1052,7 @@ func TestTopicLeaveJoinedRefusedKeepsMemory(t *testing.T) {
 	client := topicsTestClient(t, sock)
 
 	notified := false
-	m := newTopicMemory([]Topic{{Name: "a"}}, func([]Topic) { notified = true }, nil, nil)
+	m := newTopicMemory([]Topic{{Name: "a"}}, func(context.Context, []Topic) { notified = true }, nil, nil)
 
 	_, err := m.leaveJoined(context.Background(), client, "agent-1", []string{"a"})
 	if status.Code(err) != codes.FailedPrecondition {
@@ -1082,7 +1082,7 @@ func TestTopicLeaveJoinedFailureKeepsEarlierLeaves(t *testing.T) {
 	client := topicsTestClient(t, sock)
 
 	var snapshots [][]Topic
-	m := newTopicMemory([]Topic{{Name: "a"}, {Name: "b"}}, func(topics []Topic) {
+	m := newTopicMemory([]Topic{{Name: "a"}, {Name: "b"}}, func(_ context.Context, topics []Topic) {
 		snapshots = append(snapshots, topics)
 	}, nil, nil)
 

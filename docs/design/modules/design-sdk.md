@@ -247,7 +247,7 @@ The dispatcher hands the deliveries of one registration to the handler one at a 
 
 ### Keeping State Through the Store
 
-The store calls are the ones the External Interface Contract lists. A program that keeps a topic alive must implement all three: `LoadTopics` for the topics a restart restores, `SaveTopics` for each membership change, and `AppendRecord` for the messages. A program that wants only an in-memory agent passes no store. Because the SDK serializes all Store calls of one agent, an implementation need not be safe for concurrent calls; the SDK may still call it from different goroutines over the agent's life, one call at a time.
+The store calls are the ones the External Interface Contract lists. A Store implements all three methods, an unused one as a no-op, and it must not call back into the `Agent` or the `Client`. A program that keeps a topic alive implements `LoadTopics` for the topics a restart restores, `SaveTopics` for each membership change, and `AppendRecord` for the messages. A program that wants only an in-memory agent passes no store. Because the SDK serializes all Store calls of one agent, an implementation need not be safe for concurrent calls; the SDK may still call it from different goroutines over the agent's life, one call at a time.
 
 ## Error and Failure Semantics
 
@@ -310,5 +310,5 @@ A program supplies its own `Handler` and, when it wants persistence, its own `St
 | Empty topic name refused locally in `Join`, `JoinIf` and `Leave` (`REQ-sdk-008`) | Implemented | `pkg/peers/agent.go` `Join`, `JoinIf`, `Leave`; `pkg/peers/errors.go` `noTopicNameError` |
 | Typed operations and results: `Send`, `SendTopic`, `ListAgents`, `ListTopics` | Implemented | `pkg/peers/send.go` `Send`, `SendTopic`, `SendResult`; `pkg/peers/list.go` `ListAgents`, `ListTopics`, `AgentFilter`, `AgentList`, `AgentInfo`, `TopicList`, `PublicTopic` |
 | Sending to a Topic | Implemented | `pkg/peers/send.go` `Send`, `SendTopic`, `sendError` |
-| Store and records | Not implemented | — |
+| Store and records | Implemented | `pkg/peers/store.go` `Store`, `Record`, `Direction`, `mergeTopics`; `pkg/peers/client.go` `Register`; `pkg/peers/delivery.go` `dispatcher` |
 | `peerstest` | Implemented | `pkg/peers/peerstest` |
