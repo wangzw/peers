@@ -24,6 +24,13 @@ import (
 func (h *harness) buildPeers() {
 	h.t.Helper()
 	driver.BuildProgram(h.t, "./cmd/peers", h.c.HostPath("bin/peers"))
+	// The install script creates the program-name links beside the binary; the
+	// Broker and the relay start under them.
+	for _, prog := range []string{"peers-broker", "peers-relay"} {
+		if err := os.Symlink("peers", h.c.HostPath(filepath.Join("bin", prog))); err != nil && !os.IsExist(err) {
+			h.t.Fatalf("creating the %s link: %v", prog, err)
+		}
+	}
 }
 
 // startBroker runs the account's Broker in the container and waits for its
@@ -32,7 +39,7 @@ func (h *harness) startBroker() {
 	h.t.Helper()
 	h.buildPeers()
 	env := []string{"HOME=" + h.c.Path("home")}
-	if err := h.c.StartDaemon(env, "broker.log", h.c.Path("bin/peers"), "service", "run"); err != nil {
+	if err := h.c.StartDaemon(env, "broker.log", h.c.Path("bin/peers-broker"), "run"); err != nil {
 		h.t.Fatalf("starting the Broker: %v", err)
 	}
 	socket := fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())
@@ -525,11 +532,11 @@ func (h *harness) startRelay() string {
 		h.t.Fatalf("writing the relay configuration: %v", err)
 	}
 	// The relay reads its users file at startup and refuses a missing one, as
-	// the service install writes the template.
+	// peers-relay install writes the template.
 	if err := os.WriteFile(filepath.Join(dir, "relay-users.yaml"), relayusers.Template(), 0o600); err != nil {
 		h.t.Fatalf("writing the relay users file: %v", err)
 	}
-	if err := h.c.StartDaemon([]string{"HOME=" + h.c.Path("relayhome")}, "relay.log", h.c.Path("bin/peers"), "service", "run", "--relay"); err != nil {
+	if err := h.c.StartDaemon([]string{"HOME=" + h.c.Path("relayhome")}, "relay.log", h.c.Path("bin/peers-relay"), "run"); err != nil {
 		h.t.Fatalf("starting the relay: %v", err)
 	}
 	status := fmt.Sprintf("/tmp/peers-%d/relay-status.json", os.Getuid())
@@ -540,7 +547,7 @@ func (h *harness) startRelay() string {
 	if data, err := os.ReadFile(h.c.HostPath("relay.log")); err == nil && strings.Contains(string(data), "startup_failed") {
 		h.t.Fatalf("the relay failed to start:\n%s", data)
 	}
-	out, err := h.c.Exec([]string{"HOME=" + h.c.Path("relayhome")}, h.c.Path("bin/peers"), "relay", "user", "add", "alice", "--issue-key")
+	out, err := h.c.Exec([]string{"HOME=" + h.c.Path("relayhome")}, h.c.Path("bin/peers-relay"), "user", "add", "alice", "--issue-key")
 	if err != nil {
 		h.t.Fatalf("creating the relay user: %v\n%s", err, out)
 	}
@@ -577,7 +584,7 @@ func (h *harness) startStandaloneBroker(homeRel, relaysYAML string) {
 		h.t.Fatalf("writing %s/config.yaml: %v", homeRel, err)
 	}
 	logName := "broker-" + strings.ReplaceAll(homeRel, "/", "-") + ".log"
-	if err := h.c.StartDaemon([]string{"HOME=" + h.c.Path(homeRel)}, logName, h.c.Path("bin/peers"), "service", "run"); err != nil {
+	if err := h.c.StartDaemon([]string{"HOME=" + h.c.Path(homeRel)}, logName, h.c.Path("bin/peers-broker"), "run"); err != nil {
 		h.t.Fatalf("starting the Broker in %s: %v", homeRel, err)
 	}
 	socket := fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())

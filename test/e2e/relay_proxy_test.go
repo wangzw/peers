@@ -65,7 +65,7 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 
 		// The --json document gives the relay's proxy member as the proxy's
 		// host:port (REQ-relay-130).
-		res := hostA.Exec(t, []string{"/usr/local/bin/peers", "service", "status", "--json"}, nil)
+		res := hostA.ExecProgram(t, []string{"/usr/local/bin/peers", "status", "--json"}, progname.Broker, nil)
 		doc := jsonStatusDoc(t, res, 0)
 		var items []map[string]json.RawMessage
 		if err := json.Unmarshal(doc["relays"], &items); err != nil {
@@ -174,7 +174,7 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 
 		// The --json document gives the proxied relay its proxy and omits the
 		// member for the directly reached relay (REQ-relay-130).
-		res := hostA.Exec(t, []string{"/usr/local/bin/peers", "service", "status", "--json"}, nil)
+		res := hostA.ExecProgram(t, []string{"/usr/local/bin/peers", "status", "--json"}, progname.Broker, nil)
 		doc := jsonStatusDoc(t, res, 0)
 		var items []map[string]json.RawMessage
 		if err := json.Unmarshal(doc["relays"], &items); err != nil {
@@ -239,7 +239,7 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 		}
 		// The --json document gives the relay's proxy member as the proxy's
 		// host:port, never the credentials.
-		jsonRes := hostA.Exec(t, []string{"/usr/local/bin/peers", "service", "status", "--json"}, nil)
+		jsonRes := hostA.ExecProgram(t, []string{"/usr/local/bin/peers", "status", "--json"}, progname.Broker, nil)
 		jsonDoc := jsonStatusDoc(t, jsonRes, 0)
 		var jsonItems []map[string]json.RawMessage
 		if err := json.Unmarshal(jsonDoc["relays"], &jsonItems); err != nil {
@@ -257,7 +257,7 @@ func TestRelayThroughHTTPProxy(t *testing.T) {
 			t.Errorf("the relay's proxy = %q, want %q", gotProxy, proxy.Addr())
 		}
 		if strings.Contains(jsonRes.Stdout, wrong) || strings.Contains(jsonRes.Stdout, password) {
-			t.Fatal("peers service status --json contains the proxy password")
+			t.Fatal("peers-broker status --json contains the proxy password")
 		}
 
 		// list_brokers carries the same failure in its relays item, with the
