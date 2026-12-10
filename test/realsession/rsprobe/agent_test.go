@@ -17,6 +17,8 @@ import (
 
 	ccsock "github.com/PeterSR/claude-code-socket-transport"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 const (
@@ -76,21 +78,12 @@ type testAgent struct {
 	runErr   error
 }
 
-// maxSocketPathBytes is the largest socket path the tests bind, kept below
-// macOS's 104-byte sun_path limit.
-const maxSocketPathBytes = 100
-
 func testSocketDir(t *testing.T, base, socketName string) string {
 	t.Helper()
-	if len(filepath.Join(base, socketName)) <= maxSocketPathBytes {
+	if len(filepath.Join(base, socketName)) <= socktest.MaxPath {
 		return base
 	}
-	dir, err := os.MkdirTemp("/tmp", "rs-")
-	if err != nil {
-		t.Fatalf("creating a short socket directory: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
+	return socktest.DirRel(t, "rs-", socketName)
 }
 
 func startTestAgent(t *testing.T) *testAgent {
@@ -156,11 +149,7 @@ func startTestAgent(t *testing.T) *testAgent {
 // TestTestSocketDirKeepsAShortBase checks that a base path that fits is
 // returned unchanged.
 func TestTestSocketDirKeepsAShortBase(t *testing.T) {
-	base, err := os.MkdirTemp("/tmp", "rs-test-")
-	if err != nil {
-		t.Fatalf("creating a short base directory: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	base := socktest.Dir(t)
 
 	if got := testSocketDir(t, base, "1234.inbox.sock"); got != base {
 		t.Errorf("testSocketDir = %q, want the short base %q", got, base)
@@ -168,10 +157,10 @@ func TestTestSocketDirKeepsAShortBase(t *testing.T) {
 }
 
 // TestTestSocketDirFallsBackWhenThePathIsLong checks that an over-long base
-// path falls back to a directory under /tmp.
+// path falls back to a short directory.
 func TestTestSocketDirFallsBackWhenThePathIsLong(t *testing.T) {
 	base := t.TempDir()
-	for len(filepath.Join(base, "1234.inbox.sock")) <= maxSocketPathBytes {
+	for len(filepath.Join(base, "1234.inbox.sock")) <= socktest.MaxPath {
 		base = filepath.Join(base, strings.Repeat("d", 20))
 		if err := os.Mkdir(base, 0o755); err != nil {
 			t.Fatalf("creating the long base: %v", err)
@@ -182,8 +171,8 @@ func TestTestSocketDirFallsBackWhenThePathIsLong(t *testing.T) {
 	if dir == base {
 		t.Errorf("testSocketDir = %q, want a fallback outside the long base", dir)
 	}
-	if socket := filepath.Join(dir, "1234.inbox.sock"); len(socket) > maxSocketPathBytes {
-		t.Errorf("socket path %q is %d bytes, want at most %d", socket, len(socket), maxSocketPathBytes)
+	if socket := filepath.Join(dir, "1234.inbox.sock"); len(socket) > socktest.MaxPath {
+		t.Errorf("socket path %q is %d bytes, want at most %d", socket, len(socket), socktest.MaxPath)
 	}
 }
 
@@ -419,12 +408,8 @@ func TestPeerPIDReportsThePeerProcess(t *testing.T) {
 		t.Skipf("peer credentials are not implemented on %s", runtime.GOOS)
 	}
 	// Darwin sizes sun_path at 104 bytes, and t.TempDir keeps the test name in
-	// the path; a short directory under /tmp keeps the socket path below it.
-	dir, err := os.MkdirTemp("/tmp", "rspeer-")
-	if err != nil {
-		t.Fatalf("creating the socket directory: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	// the path; a short socket directory keeps the socket path below it.
+	dir := socktest.Dir(t)
 	sock := filepath.Join(dir, "peer.sock")
 	listener, err := net.Listen("unix", sock)
 	if err != nil {

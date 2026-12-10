@@ -455,7 +455,8 @@ func TestEnvLsofPIDsParsesTheHolderScan(t *testing.T) {
 }
 
 // TestEnvSameExecutableResolvesSymlinks checks that executables are compared
-// after resolving symlinks, including /tmp against /private/tmp.
+// after resolving symlinks, including a symlinked root and a temporary root
+// against its canonical path.
 func TestEnvSameExecutableResolvesSymlinks(t *testing.T) {
 	root := t.TempDir()
 	exe := filepath.Join(root, "peers")
@@ -481,13 +482,9 @@ func TestEnvSameExecutableResolvesSymlinks(t *testing.T) {
 		t.Errorf("envSameExecutable matched an empty path")
 	}
 
-	// The probe root under /tmp and its canonical path under /private/tmp are
-	// the same executable.
-	tmpRoot, err := os.MkdirTemp("/tmp", "rsprobe-exe-")
-	if err != nil {
-		t.Fatalf("creating the /tmp root: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(tmpRoot) })
+	// The temporary root's canonical path may resolve symlinks such as /var on
+	// macOS; both name the same executable.
+	tmpRoot := t.TempDir()
 	tmpExe := filepath.Join(tmpRoot, "peers")
 	if err := os.WriteFile(tmpExe, nil, 0o755); err != nil {
 		t.Fatalf("creating %s: %v", tmpExe, err)
