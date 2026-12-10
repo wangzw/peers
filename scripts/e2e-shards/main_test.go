@@ -282,6 +282,7 @@ var makeEnvDrop = map[string]bool{
 	"E2E_RUN":        true,
 	"JOBS":           true,
 	"COVER_DIR":      true,
+	"SCOPE":          true,
 }
 
 // makeDryRun runs make -n at the module root and returns its combined output.

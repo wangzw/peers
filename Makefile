@@ -11,6 +11,13 @@ JOBS ?= 4
 TEST_JOBS ?= $(JOBS)
 E2E_JOBS ?= $(JOBS)
 
+# A scope file names the tests one segment's gate runs (scripts/test-scope).
+# make check-scope SCOPE=<absolute file> runs the static gates and only the
+# unit, testenv and e2e tests the scope selects, collecting no coverage; make
+# test-scope and make e2e-scope run just their own rounds. SCOPE is empty by
+# default, so a scope target without one refuses before any work.
+SCOPE ?=
+
 # Statement coverage for the two test rounds, off by default. When COVER_DIR
 # names an absolute directory, each round moves the previous round aside into a
 # fresh <round>.old.XXXXXX directory under COVER_DIR and has the instrumented
@@ -103,6 +110,12 @@ E2E_TIMEOUT ?= 70m
 CHECK_E2E_TIER := $(if $(filter command line environment,$(origin E2E_TIER)),$(E2E_TIER),gate)
 E2E_TIER ?= full
 
+# The e2e tier a scoped run takes. It is never the full tier unless the caller
+# set E2E_TIER on the command line or in the environment; otherwise it takes the
+# gate tier, as make check does, so a whole-package scope entry skips the
+# full-tier tests.
+SCOPE_E2E_TIER := $(if $(filter command line environment,$(origin E2E_TIER)),$(E2E_TIER),gate)
+
 # Packages the e2e target runs and an optional -run regex selecting top-level
 # tests. The defaults run every e2e package and every test. ci.yml sets both to
 # run one shard; scripts/e2e-shards prints the values for that shard.
@@ -146,7 +159,7 @@ REFERENCE_PAGE_PKGS = $(shell go list -f '{{.ImportPath}} {{.Dir}}' ./... | whil
 # target was added.
 GOVULNCHECK_VERSION := v1.10.0
 
-.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check site site-check release-check
+.PHONY: gen gen-check lint e2e-shards-check release-notes-check archive-check third-party-check vulncheck proto-lint tmpdir-check test test-as-root e2e e2e-sharded e2e-darwin e2e-darwin-system cover-report cover-check docs-check check test-scope e2e-scope check-scope site site-check release-check
 
 # Regenerate the committed generated artifacts: the protobuf code with buf and
 # the man pages from the cobra command tree. Generated Go code is committed next
@@ -617,6 +630,72 @@ release-check:
 	@if [ -z '$(REFERENCE_PAGE_PKGS)' ]; then echo "release-check: found no package with a reference-page test" >&2; exit 1; fi
 	@go test -p $(JOBS) -run '^TestReferencePage' $(REFERENCE_PAGE_PKGS) || { status=$$?; echo "release-check: reference-page tests failed" >&2; exit $$status; }
 	@$(MAKE) --no-print-directory site-check SITE_AS_RELEASE='$(VERSION)' JOBS='$(JOBS)' || { status=$$?; echo "release-check: site-check failed" >&2; exit $$status; }
+
+# scope_guard is the shared refusal of the scope targets. It names the target,
+# refuses an empty or relative SCOPE, a missing file and a non-empty COVER_DIR,
+# then runs the reader's -check mode, which refuses an I1 error or a full line.
+# go run reports a failed check as 1, so || exit 2 keeps the refusal's status.
+define scope_guard
+@if [ -z '$(SCOPE)' ]; then echo "$(1): SCOPE is empty; pass an absolute path to a scope file" >&2; exit 2; fi; \
+	case '$(SCOPE)' in /*) ;; *) echo "$(1): SCOPE must name an absolute path (got '$(SCOPE)')" >&2; exit 2 ;; esac; \
+	if [ ! -f '$(SCOPE)' ]; then echo "$(1): SCOPE '$(SCOPE)' does not exist" >&2; exit 2; fi; \
+	if [ -n '$(COVER_DIR)' ]; then echo "$(1): collects no coverage; unset COVER_DIR (got '$(COVER_DIR)')" >&2; exit 2; fi; \
+	go run ./scripts/test-scope -check '$(SCOPE)' || exit 2
+endef
+
+# The unit and testenv rounds of make test, restricted to a scope file. go vet
+# runs concurrently with the rounds and its log prints after them, as in test.
+test-scope:
+	$(call scope_guard,test-scope)
+	+$(MAKE) --no-print-directory tmpdir-check
+	go build ./...
+	@tmp="$$(mktemp -d)"; \
+	cleanup() { rm -f "$${tmp:?}/vet.log"; rmdir "$$tmp" || true; }; \
+	trap cleanup EXIT HUP INT TERM; \
+	go vet ./... > "$$tmp/vet.log" 2>&1 & \
+	vetpid=$$!; \
+	status=0; \
+	go run ./scripts/test-scope -mode test -scope '$(SCOPE)' -jobs '$(TEST_JOBS)' || status=$$?; \
+	wait "$$vetpid"; vetstatus=$$?; \
+	cat "$$tmp/vet.log"; \
+	if [ $$vetstatus -ne 0 ]; then echo "test-scope: go vet failed" >&2; status=1; fi; \
+	exit $$status
+
+# The e2e round of a scope. It runs the gate tier by default, so a whole-package
+# entry skips the full-tier tests unless E2E_TIER=full is set; a scope with no
+# e2e entry prints one line and skips the images and the cleanup. Afterwards,
+# whatever the status, the systemd rebuild ledger is printed and emptied and the
+# e2e TestMain cleanup runs, as in e2e.
+e2e-scope:
+	$(call scope_guard,e2e-scope)
+	+$(MAKE) --no-print-directory tmpdir-check
+	@status=0; \
+	has_e2e=1; grep -qE '^[[:space:]]*e2e[[:space:]]' '$(SCOPE)' || has_e2e=0; \
+	unset E2E_COVER_DIR; \
+	go run ./scripts/test-scope -mode e2e -scope '$(SCOPE)' -e2e-jobs '$(E2E_JOBS)' -timeout '$(E2E_TIMEOUT)' -tier '$(SCOPE_E2E_TIER)' || status=$$?; \
+	if [ $$has_e2e -eq 1 ]; then \
+		if [ -s $(SYSTEMD_REBUILD_LEDGER) ]; then \
+			echo "e2e-scope: systemd container rebuilds:"; \
+			cat $(SYSTEMD_REBUILD_LEDGER); \
+			: > $(SYSTEMD_REBUILD_LEDGER); \
+		fi; \
+		go test -tags e2e -count=1 -run '^$$' ./test/e2e/ >/dev/null 2>&1 || true; \
+	fi; \
+	exit $$status
+
+# Run the static gates and the scope's tests in make check's order, without
+# cover-check: a scoped run collects no coverage. Each gate is a separate
+# recursive make so the order holds under -j, and the sub-makes inherit SCOPE.
+check-scope:
+	$(call scope_guard,check-scope)
+	$(MAKE) --no-print-directory tmpdir-check
+	$(MAKE) --no-print-directory lint
+	$(MAKE) --no-print-directory e2e-shards-check
+	$(MAKE) --no-print-directory proto-lint
+	$(MAKE) --no-print-directory gen-check
+	$(MAKE) --no-print-directory test-scope
+	$(MAKE) --no-print-directory e2e-scope
+	$(MAKE) --no-print-directory docs-check
 
 # Run every gate in a fixed order. Each gate is a separate recursive make so
 # the order also holds when the caller passes -j. The temporary-directory guard
