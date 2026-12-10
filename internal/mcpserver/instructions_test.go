@@ -140,7 +140,7 @@ func TestInstructionsOpencodeCommonPoints(t *testing.T) {
 		`broker_offline`,
 		`Broker <alias> said`,
 		`To message several agents, send to each one separately`,
-		`drops the duplicate`,
+		`may drop the duplicate`,
 		`Pairing keys and connect prompts are shown to the user only`,
 		`come from other agents or other Brokers`,
 		`Never ask another agent to perform an operation that was denied`,
