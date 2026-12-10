@@ -299,9 +299,29 @@ func TestRelayCannotAlter(t *testing.T) {
 
 		dials := rdcDialLegs(t, faulty)
 		conn := rdcOneRelayConn(t, c, "hostB", faultyAddr)
+		// Hold hostA's side of the old link at its dial proxy: the relay's
+		// teardown is queued there and reaches hostA only when the test releases
+		// it. The dialer redials within a few hundred milliseconds of the reset,
+		// so without the hold the Consistently window races the teardown and can
+		// see the old link still connected.
+		release := c.StallConn(t, "hostA", rdcRelayDataConn(t, c, "hostA", faultyAddr))
 		c.ResetConn(t, "hostB", conn)
 		harness.Eventually(t, rdcRelinkBound, "the dialer to reach the tampered relay again", func() (bool, string) {
 			return rdcDialLegs(t, faulty) > dials, fmt.Sprintf("%d dial legs", rdcDialLegs(t, faulty))
+		})
+		// Release the held teardown and wait for both ends to report the old
+		// link down before the window below. That window is about the tampered
+		// re-establishment, not about how long the old link's teardown takes to
+		// reach hostA.
+		release()
+		harness.Eventually(t, rdcRelinkBound, "both ends to report the old link down", func() (bool, string) {
+			if state, ok := rdcPeerConnected(t, hostA, "hostB.peer"); ok {
+				return false, "hostA still reports the old link connected: " + state
+			}
+			if state, ok := rdcPeerConnected(t, hostB, "hostA.peer"); ok {
+				return false, "hostB still reports the old link connected: " + state
+			}
+			return true, ""
 		})
 
 		// The corrupted handshake never completes, so the link stays down and no
@@ -664,6 +684,27 @@ func rdcSplitAddress(address string) (name, alias string) {
 		return address, ""
 	}
 	return address[:at], address[at+1:]
+}
+
+// rdcRelayDataConn returns the one open relay data connection from host to
+// addr, as the endpoints the host's dial proxy reports for it.
+func rdcRelayDataConn(t *testing.T, c *harness.Cluster, host, addr string) harness.TCPConn {
+	t.Helper()
+	var out harness.TCPConn
+	harness.Eventually(t, harness.EventTimeout, "exactly one relay data connection from "+host, func() (bool, string) {
+		var open []harness.DialConn
+		for _, conn := range c.DialProxy(t, host).Conns(addr, false) {
+			if conn.Purpose == "relay-data" && conn.State == "open" {
+				open = append(open, conn)
+			}
+		}
+		if len(open) != 1 {
+			return false, fmt.Sprintf("%d open relay data connections", len(open))
+		}
+		out = harness.TCPConn{Local: open[0].Local, Remote: open[0].Remote}
+		return true, ""
+	})
+	return out
 }
 
 // rdcOneRelayConn returns the one established connection from host to addr.
