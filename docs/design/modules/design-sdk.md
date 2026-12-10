@@ -300,7 +300,8 @@ A program supplies its own `Handler` and, when it wants persistence, its own `St
 | Runtime: name and status reports | Implemented | `internal/adapter/registration.go` `ReportName`, `ReportStatus` |
 | Topic memory and restoration after registration | Implemented | `internal/adapter/topics.go` `topicMemory`, `newTopicMemory`, `join`, `joinIf`, `leave`, `restore`; `internal/adapter/registration.go` `Options.OnDropped` |
 | Public API: `Client`, `Agent`, `Handler`, `State` | Not implemented | — |
-| Typed operations and errors: `Send`, `ListAgents`, `ListTopics`, `*Error`, sentinels | Not implemented | — |
+| Errors: `Code`, `Error`, the sentinels | Implemented | `pkg/peers/errors.go` |
+| Typed operations: `Send`, `ListAgents`, `ListTopics` | Not implemented | — |
 | Sending to a Topic | Not implemented | — |
 | Store and records | Not implemented | — |
 | `peerstest` | Implemented | `pkg/peers/peerstest` |
