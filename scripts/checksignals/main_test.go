@@ -36,6 +36,17 @@ func TestWorkflowDirectoryIsSkipped(t *testing.T) {
 	}
 }
 
+// .tmp holds the gate's temporary directories, so a signal call a test's
+// scratch copy carries is not reported.
+func TestTmpDirectoryIsSkipped(t *testing.T) {
+	root := t.TempDir()
+	writeGo(t, root, ".tmp/tmp.123/TestSomething/001/x.go", killSrc)
+
+	if err := run(root); err != nil {
+		t.Fatalf("run saw a signal call under .tmp: %v", err)
+	}
+}
+
 // TestViolationOutsideWorkflowIsReported keeps the skip narrow: a direct call
 // anywhere else is still reported.
 func TestViolationOutsideWorkflowIsReported(t *testing.T) {
