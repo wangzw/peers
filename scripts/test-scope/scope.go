@@ -101,6 +101,9 @@ type lister interface {
 	e2ePackages() ([]string, error)
 	// e2eTests returns pkg's top-level test names built with the e2e tag.
 	e2eTests(pkg string) ([]string, error)
+	// importPath returns the import path a "./"-relative package spelling names,
+	// which is what go test reports in its events.
+	importPath(spelling string) (string, error)
 }
 
 // checkedScope is a scope file that passed every check, merged into the set the
@@ -131,6 +134,19 @@ type checkedScope struct {
 
 	// e2eDeclared is, per e2e package in scope, its top-level test names.
 	e2eDeclared map[string]map[string]bool
+
+	// importOf maps a scope package spelling to the import path go test reports
+	// in its events, which is what a testreport expectation must name.
+	importOf map[string]string
+}
+
+// importPath returns the import path of a scope package for an expectation. A
+// scope built without the map (a unit test fixture) falls back to the spelling.
+func (cs *checkedScope) importPath(pkg string) string {
+	if ip, ok := cs.importOf[pkg]; ok {
+		return ip
+	}
+	return pkg
 }
 
 // parseScope splits data into entries and returns every syntax error, each
@@ -231,6 +247,7 @@ func checkScope(file string, data []byte, l lister) (*checkedScope, []string) {
 		e2eNamed:          map[string][]string{},
 		unitPlain:         map[string]map[string]bool{},
 		e2eDeclared:       map[string]map[string]bool{},
+		importOf:          map[string]string{},
 	}
 	fail := func(line int, format string, args ...any) {
 		errs = append(errs, fmt.Sprintf("%s:%d: %s", file, line, fmt.Sprintf(format, args...)))
@@ -322,6 +339,17 @@ func checkScope(file string, data []byte, l lister) (*checkedScope, []string) {
 				}
 			}
 			if valid {
+				if _, ok := cs.importOf[e.pkg]; !ok {
+					ip, err := l.importPath(e.pkg)
+					if err != nil {
+						errs = append(errs, fmt.Sprintf("%s: %v", file, err))
+						valid = false
+					} else {
+						cs.importOf[e.pkg] = ip
+					}
+				}
+			}
+			if valid {
 				unitLines = append(unitLines, pkgNames{pkg: e.pkg, names: e.names})
 			}
 		case RoundE2E:
@@ -341,9 +369,20 @@ func checkScope(file string, data []byte, l lister) (*checkedScope, []string) {
 				}
 			}
 			if valid {
-				e2eLines = append(e2eLines, pkgNames{pkg: e.pkg, names: e.names})
+				if _, ok := cs.importOf[e.pkg]; !ok {
+					ip, err := l.importPath(e.pkg)
+					if err != nil {
+						errs = append(errs, fmt.Sprintf("%s: %v", file, err))
+						valid = false
+					} else {
+						cs.importOf[e.pkg] = ip
+					}
+				}
 			}
 			cs.e2eDeclared[e.pkg] = tests
+			if valid {
+				e2eLines = append(e2eLines, pkgNames{pkg: e.pkg, names: e.names})
+			}
 		}
 	}
 	if len(errs) > 0 {

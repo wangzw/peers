@@ -73,7 +73,7 @@ func planUnit(cs *checkedScope, opts planOptions) roundPlan {
 		}
 		for _, pkg := range cs.unitWhole {
 			if cs.unitWholeHasPlain[pkg] {
-				inv.Expectations = append(inv.Expectations, expectation{pkg: pkg})
+				inv.Expectations = append(inv.Expectations, expectation{pkg: cs.importPath(pkg)})
 			}
 		}
 		sortExpectations(inv.Expectations)
@@ -103,12 +103,12 @@ func planTestenv(cs *checkedScope, opts planOptions) roundPlan {
 	}
 	for _, pkg := range cs.unitWhole {
 		if !cs.unitWholeHasPlain[pkg] {
-			inv.Expectations = append(inv.Expectations, expectation{pkg: pkg})
+			inv.Expectations = append(inv.Expectations, expectation{pkg: cs.importPath(pkg)})
 		}
 	}
 	for pkg, names := range cs.testenvNamed {
 		for _, name := range names {
-			inv.Expectations = append(inv.Expectations, expectation{pkg: pkg, test: name})
+			inv.Expectations = append(inv.Expectations, expectation{pkg: cs.importPath(pkg), test: name})
 		}
 	}
 	sortExpectations(inv.Expectations)
@@ -137,9 +137,9 @@ func planE2E(cs *checkedScope, opts planOptions) roundPlan {
 			Args:     e2eArgs(opts.E2EJobs, opts.E2ETimeout, "", skip, cs.e2eWhole),
 		}
 		for _, pkg := range cs.e2eWhole {
-			inv.Expectations = append(inv.Expectations, expectation{pkg: pkg})
+			inv.Expectations = append(inv.Expectations, expectation{pkg: cs.importPath(pkg)})
 			for _, name := range cs.e2eNamed[pkg] {
-				inv.Expectations = append(inv.Expectations, expectation{pkg: pkg, test: name})
+				inv.Expectations = append(inv.Expectations, expectation{pkg: cs.importPath(pkg), test: name})
 			}
 		}
 		sortExpectations(inv.Expectations)
@@ -233,7 +233,7 @@ func namedInvocation(round Round, chunk []namedPair, cs *checkedScope, opts plan
 	for _, p := range chunk {
 		pkgsSet[p.pkg] = true
 		namesSet[p.name] = true
-		inv.Expectations = append(inv.Expectations, expectation{pkg: p.pkg, test: p.name})
+		inv.Expectations = append(inv.Expectations, expectation{pkg: cs.importPath(p.pkg), test: p.name})
 	}
 	sortExpectations(inv.Expectations)
 	inv.Packages = sortedKeys(pkgsSet)
