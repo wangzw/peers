@@ -162,6 +162,14 @@ GATE_SYSTEM_TMPDIR := $(if $(strip $(TMPDIR)),$(TMPDIR),/tmp)
 # interrupted run is worth unsetting.
 export GIT_CEILING_DIRECTORIES = $(TMPDIR)
 
+# testing.TempDir creates its directory under GOTMPDIR when that is set, so
+# GOTMPDIR must name the run's directory as well. GATE_TMP_ENTER builds the
+# wrapper's own go run with GOTMPDIR at GATE_TMP_ROOT, and this line gives every
+# nested make the run's TMPDIR as GOTMPDIR; without it a test's temporary
+# directory would stay at GATE_TMP_ROOT, outside the run directory and outside
+# the git ceiling above.
+export GOTMPDIR = $(TMPDIR)
+
 # Hugo version for the website. The site workflow reads this line, so the
 # version is written once.
 HUGO_VERSION := 0.170.1
@@ -267,6 +275,7 @@ _lint:
 	go run ./scripts/check-workflows
 	go run ./scripts/check-test-privilege
 	go run ./scripts/check-recursive-delete
+	go run ./scripts/check-tmp-writes
 	go run ./scripts/check-test-layout
 
 # Check that the shard table covers every end-to-end package and top-level test

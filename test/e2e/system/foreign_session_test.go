@@ -243,6 +243,7 @@ func copyTestBinary(t *testing.T) string {
 	}
 	defer func() { _ = in.Close() }()
 
+	//tmp:allow the client binary another account executes inside the container
 	out, err := os.OpenFile(registerAgentCopiedPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
 		t.Fatalf("creating %s: %v", registerAgentCopiedPath, err)

@@ -540,6 +540,7 @@ func shortTmpdir(t *testing.T, want int) string {
 			token = token[len(token)-room:]
 		}
 		dir := filepath.Join(root, strings.Repeat("x", room-len(token))+token)
+		//tmp:allow the short fallback when TMPDIR's control-socket path is too long
 		if err := os.Mkdir(dir, 0o755); err != nil {
 			continue
 		}

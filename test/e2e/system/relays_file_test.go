@@ -56,6 +56,7 @@ func TestREQBrokerConfig154_SystemRelaysFile(t *testing.T) {
 		t.Fatalf("removing relays.yaml: %v", err)
 	}
 	const keyPath = "/tmp/relay-key-154"
+	//tmp:allow a key file the CLI reads inside the container
 	if err := os.WriteFile(keyPath, []byte(unissuedRelayKey()+"\n"), 0o600); err != nil {
 		t.Fatalf("writing the key file: %v", err)
 	}

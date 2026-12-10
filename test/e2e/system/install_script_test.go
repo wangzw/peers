@@ -1404,6 +1404,7 @@ func prepareInstallArchive(t *testing.T) string {
 	if err := os.RemoveAll(installArchiveDir); err != nil {
 		t.Fatalf("clearing the archive directory %s: %v", installArchiveDir, err)
 	}
+	//tmp:allow a container path the root and account runs share
 	if err := os.MkdirAll(installArchiveDir, 0o755); err != nil {
 		t.Fatalf("creating the archive directory %s: %v", installArchiveDir, err)
 	}
@@ -1437,6 +1438,7 @@ func copyInstallFile(src, dst string, mode os.FileMode) error {
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", src, err)
 	}
+	//tmp:allow a container path the root and account runs share
 	if err := os.WriteFile(dst, data, mode); err != nil {
 		return fmt.Errorf("writing %s: %w", dst, err)
 	}

@@ -502,10 +502,10 @@ func (s subnetStore) releaseFile(name string, o owner) {
 }
 
 func (s subnetStore) lock() (func(), error) {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil { //tmp:allow host-wide subnet reservations shared by concurrent checkouts
 		return nil, err
 	}
-	f, err := os.OpenFile(filepath.Join(s.dir, subnetLockName), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := os.OpenFile(filepath.Join(s.dir, subnetLockName), os.O_CREATE|os.O_RDWR, 0o600) //tmp:allow host-wide subnet reservations shared by concurrent checkouts
 	if err != nil {
 		return nil, err
 	}

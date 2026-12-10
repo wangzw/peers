@@ -1007,6 +1007,7 @@ func (c *container) recreateSystemd(ctx context.Context, service string) {
 // concurrent suites from losing each other's lines.
 func (c *container) recordRebuild(service, reason string) {
 	line := fmt.Sprintf("%s %s %s %s\n", time.Now().UTC().Format(time.RFC3339), c.project, service, reason)
+	//tmp:allow a host-wide rebuild ledger shared by concurrent checkouts
 	f, err := os.OpenFile(systemdRebuildLedger, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		c.t.Logf("syscontainer: recording the rebuild: %v", err)

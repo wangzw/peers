@@ -518,6 +518,38 @@ func TestMakeCheckPlanExportsGateTmpRoot(t *testing.T) {
 	}
 }
 
+// TestMakeExportsGotmpdirAsTmpdir checks that make exports GOTMPDIR as the
+// run's TMPDIR. testing.TempDir creates its directory under GOTMPDIR, so
+// without this a test's temporary directory stays at GATE_TMP_ROOT, outside
+// the git ceiling, and git discovers the checkout above a test that needs a
+// directory outside every repository.
+func TestMakeExportsGotmpdirAsTmpdir(t *testing.T) {
+	makePath := makeBinary(t)
+	root := moduleRoot(t)
+	run := t.TempDir()
+	// GNU make before 4.0, which macOS ships as /usr/bin/make, has no --eval;
+	// a second makefile that adds the probe target works in both versions.
+	probe := filepath.Join(t.TempDir(), "print-gotmpdir.mk")
+	content := ".PHONY: print-gotmpdir\nprint-gotmpdir:\n\t@echo 'GOTMPDIR=$(GOTMPDIR) TMPDIR=$(TMPDIR)'\n"
+	if err := os.WriteFile(probe, []byte(content), 0o644); err != nil {
+		t.Fatalf("writing the probe makefile: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	out, err := makeRun(ctx, t, makePath, root, run,
+		"--no-print-directory",
+		"-f", filepath.Join(root, "Makefile"),
+		"-f", probe,
+		"print-gotmpdir").CombinedOutput()
+	if err != nil {
+		t.Fatalf("make print-gotmpdir: %v\n%s", err, out)
+	}
+	want := "GOTMPDIR=" + run + " TMPDIR=" + run
+	if !strings.Contains(string(out), want) {
+		t.Fatalf("make printed %q, want it to hold %q", strings.TrimSpace(string(out)), want)
+	}
+}
+
 // checkPlanTargets is the order make -n check plans the gates in: the guard
 // first in check and in each gate it guards. The gate wrapper and body are
 // filtered out, so each gate shows as its public name followed by its guard.

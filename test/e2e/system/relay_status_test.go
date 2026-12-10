@@ -583,6 +583,7 @@ func relayStatusStartRelayAt(t *testing.T, exe string, env []string, extraConfig
 	}
 	paths := relay.PathsFor(level, home, runtimeDir)
 
+	//tmp:allow the product's default runtime directory inside the container
 	if err := os.MkdirAll(runtimeDir, 0o700); err != nil {
 		t.Fatalf("creating %s: %v", runtimeDir, err)
 	}

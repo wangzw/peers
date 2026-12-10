@@ -216,7 +216,7 @@ func runPathFatalChild(t *testing.T, name string) string {
 // long path.
 func shortTempRoot(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "st-")
+	dir, err := os.MkdirTemp("/tmp", "st-") //tmp:allow a short TMPDIR independent of the host's, which CI may set long
 	if err != nil {
 		t.Fatalf("creating a short temporary directory: %v", err)
 	}
@@ -229,7 +229,7 @@ func shortTempRoot(t *testing.T) string {
 // within it cannot fit a socket path.
 func longTempRoot(t *testing.T, fill string) string {
 	t.Helper()
-	parent, err := os.MkdirTemp("/tmp", "lt-")
+	parent, err := os.MkdirTemp("/tmp", "lt-") //tmp:allow the unique parent of a path that must exceed the socket limit
 	if err != nil {
 		t.Fatalf("creating the long temporary root: %v", err)
 	}

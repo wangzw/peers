@@ -176,6 +176,7 @@ func copyTestAdapterBinary(src, dst string) (string, error) {
 	}
 	defer func() { _ = in.Close() }()
 
+	//tmp:allow the adapter binary another account executes inside the container
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
 	if err != nil {
 		return "", fmt.Errorf("creating %s: %w", dst, err)

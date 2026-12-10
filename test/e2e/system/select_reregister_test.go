@@ -386,6 +386,7 @@ func TestStartUserBrokerWaitsForTheAccountLock(t *testing.T) {
 	// Broker holds it.
 	syscontainer.StartUserBroker(t, "peer", "--listen", ":17444").Stop(t)
 	lockPath := filepath.Join("/tmp/peers-"+strconv.FormatUint(uint64(syscontainer.AccountUID(t, "peer")), 10), "broker.lock")
+	//tmp:allow the product's default runtime directory inside the container
 	f, err := os.OpenFile(lockPath, os.O_RDWR, 0)
 	if err != nil {
 		t.Fatalf("opening the account lock %s: %v", lockPath, err)

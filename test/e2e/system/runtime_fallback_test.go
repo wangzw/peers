@@ -113,6 +113,7 @@ func runtimeFallbackHostB(t *testing.T) {
 
 	// other takes the preferred path; a plain directory is detected as taken
 	// only by its owner.
+	//tmp:allow the product's default runtime directory inside the container
 	if err := os.Mkdir(preferred, 0o700); err != nil {
 		t.Fatalf("creating %s: %v", preferred, err)
 	}
