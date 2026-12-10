@@ -118,7 +118,7 @@ peers <latest> is available (this Broker runs <installed>). To update, the user 
 ## set_config 的限制
 
 - `pairing.static_key` 是密钥类键，只能在配置文件里设置，`set_config` 会拒绝。
-- relay 条目的任何键 `relays.<name>.*` 都不能修改。条目已存在时，调用失败并返回 `relay entries cannot be changed through set_config or peers-broker config set; change this entry with peers relay change <name> or remove it with peers relay remove <name> at a terminal, or edit the relay entries file <path>`；名称没有条目时，返回 `relay entries cannot be added through set_config or peers-broker config set; add one with peers relay add <name> at a terminal, or in the relay entries file <path>`。relay 条目要在终端用 [`peers config relay`]({{< relref "/docs/reference/cli" >}}#peers-config-relay-add) 修改，或直接改 `relays.yaml`；两段文字里的 `<path>` 都是 `relays.yaml`。
+- relay 条目的任何键 `relays.<name>.*` 都不能修改。条目已存在时，调用失败并返回 `relay entries cannot be changed through set_config or peers-broker config set; change this entry with peers relay change <name> or remove it with peers relay remove <name> at a terminal, or edit the relay entries file <path>`；名称没有条目时，返回 `relay entries cannot be added through set_config or peers-broker config set; add one with peers relay add <name> at a terminal, or in the relay entries file <path>`。relay 条目要在终端用 [`peers relay`]({{< relref "/docs/reference/cli" >}}#peers-relay-add) 修改，或直接改 `relays.yaml`；两段文字里的 `<path>` 都是 `relays.yaml`。
 - Broker 以 `--listen` 运行时，`broker.listen` 不能修改，因为本次运行的监听地址由命令行固定。
 - 值的类型必须与键相符。被拒绝的值不会改动配置。[配置键]({{< relref "docs/reference/configuration" >}})列出每个键及其约束。
 
