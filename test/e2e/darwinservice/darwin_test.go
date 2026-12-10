@@ -159,14 +159,12 @@ func TestUserServiceRestoresLinkAfterRelogin(t *testing.T) {
 	}
 
 	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
-	bootout(domain)
 	switch mutation {
 	case "skip-bootstrap":
+		bootout(domain)
 		t.Logf("mutation skip-bootstrap: the plist was not bootstrapped")
 	default:
-		if err := exec.Command("launchctl", "bootstrap", domain, plist).Run(); err != nil {
-			t.Fatalf("launchctl bootstrap %s %s: %v", domain, plist, err)
-		}
+		dsutil.BootstrapAfterBootout(t, runLaunchctl, dsutil.LaunchctlPrint, domain, serviceLabel, plist, serviceStopBound)
 	}
 
 	afterPID := waitForNewPID(t, domain, beforePID, reloginRecoveryBound)
