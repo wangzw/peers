@@ -8,13 +8,13 @@ On first reading, take Core Concepts, Responsibilities, the command contract in 
 
 An update replaces one file, the binary, that several processes run: the Broker service and the relay service of a level, and possibly services of another level whose definitions start the same file. Replacing the file changes no running process; each keeps its code until it restarts, and a service reports the version it actually runs. An update therefore has two halves: putting the new binary and definitions on disk, and moving the running services of the level onto them. The first half is atomic per file; the second can fail late, after a service has already come up on the new version. To keep the services of a level on one version, the procedure keeps a copy of everything it changes until the last restarted service reports the new version, and restores all of it when any step after the replacement fails (`REQ-update-011`, `REQ-update-035`, `REQ-update-036`).
 
-The procedure acts on exactly one level, the level of the account that runs it: root updates the system level, any other account its own user level (`REQ-update-038`, [ADR-level-from-account](../../adr/adr-level-from-account.md)). It never stops, restarts or rewrites a service of the other level, also when that service runs the same binary file; such a service keeps running the old code until it next restarts (`REQ-update-031`).
+The procedure acts on exactly one level, the level of the account that runs it: root updates the system level, any other account its own user level (`REQ-update-038`, [ADR-level-from-account](../../adr/adr-level-from-account.md)). It never stops, restarts or rewrites a service of the other level, also when that service runs the same binary file; such a service keeps running the old code until it next restarts (`REQ-update-031`). A service whose definition still starts the program through `peers service run`, the 0.10.0 path, fails at its next restart, until that account runs `peers-broker install` or `peers-relay install`.
 
 ## Responsibilities
 
 - Look up the latest official release of `wangzw/peers` on GitHub and compare versions, excluding prereleases, drafts and non-release builds (`REQ-update-001`, `REQ-update-012`).
 - Run the version check periodically inside the Broker and inside the relay, keeping the available version in memory for the hint; a failed check affects nothing else (`REQ-update-001`, `REQ-update-012`, `REQ-update-032` through `REQ-update-034`).
-- Compose the update hint shown by `peers service status`, `peers service status --relay` and a session's first tool result (`REQ-update-002`, `REQ-update-003`, `REQ-update-013`).
+- Compose the update hint shown by `peers-broker status`, `peers-relay status` and a session's first tool result (`REQ-update-002`, `REQ-update-003`, `REQ-update-013`).
 - Run `peers update [--yes]` in the command's own process: refuse a non-release build, refuse the system-level installation unless run as root and a binary the account cannot write, all before any download; show both versions and ask; download, verify and stage the release; replace the binary; have the new binary create the program-name links and rewrite the definitions of the level, a relay's in full only while its configuration sets `relay.address` and only its start command otherwise; restart the services of the level that were running; wait up to 60 seconds until each reports the new version (`REQ-update-004` through `REQ-update-006`, `REQ-update-009`, `REQ-update-014`, `REQ-update-028` through `REQ-update-031`, `REQ-update-035`, `REQ-update-038`, `REQ-update-039`, `REQ-update-042`, `REQ-update-044`).
 - Restore the old binary and the old definitions and bring the services that were running back on the old version when any step after the replacement fails, and report a failed rollback with the actual state (`REQ-update-011`, `REQ-update-036`, `REQ-update-037`, `REQ-update-040`, `REQ-update-041`).
 - Allow one update of a level at a time.
@@ -102,7 +102,7 @@ The Broker keeps the checker's result for `UpdateStatus` and `Status.available_v
 
 | Where | Text |
 |---|---|
-| `peers service status`, `peers service status --relay` | `Update: <available> available (running <current>); run [sudo ]peers update` |
+| `peers-broker status`, `peers-relay status` | `Update: <available> available (running <current>); run [sudo ]peers update` |
 | First tool result of a session, once per available version ([mcpserver](design-mcpserver.md)) | ``peers <available> is available (this Broker runs <current>). To update, the user runs `[sudo ]peers update` in a terminal.`` |
 
 `sudo ` is written when the service is at the system level. An embedded Broker never reports the system level, so the hint a session shows with it names `peers update` without `sudo`. Neither text names a tool (`REQ-update-003`).
@@ -295,7 +295,7 @@ The reason printed names the step, the service, and the error the service manage
 
 ## Concurrency and Transaction Boundaries
 
-One update of a level runs at a time: the lock is an exclusive `flock` on the level's `update.lock`, released by the kernel when the process exits, so a killed command leaves no stale lock. Updates of the two levels do not exclude each other, and `peers service` commands do not take the lock. The transaction boundary is the level: the binary file and every definition of the level change together or are restored together, and no service of the other level is part of it. The checker's result is guarded by a mutex; a reader sees the previous complete result or the new one.
+One update of a level runs at a time: the lock is an exclusive `flock` on the level's `update.lock`, released by the kernel when the process exits, so a killed command leaves no stale lock. Updates of the two levels do not exclude each other, and `peers-broker` and `peers-relay` commands do not take the lock. The transaction boundary is the level: the binary file and every definition of the level change together or are restored together, and no service of the other level is part of it. The checker's result is guarded by a mutex; a reader sees the previous complete result or the new one.
 
 ## Implementation Status
 

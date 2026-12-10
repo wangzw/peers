@@ -22,7 +22,7 @@ The new binary, once the service manager starts it, rewrites the definition it w
 
 **Rejected**: a stopped service is never started by an update, so its definition would stay in the old format, and the next start would run the new binary with an old start command it may refuse. A manually started process would reach the same logic, and a failure would come after the restart, when the caller can no longer roll back cleanly.
 
-### The old binary runs `peers service install` of the new binary
+### The old binary runs the new binary's install command
 
 After replacing the binary, the update runs the new binary's install command for each installed kind.
 

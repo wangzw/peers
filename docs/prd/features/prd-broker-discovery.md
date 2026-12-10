@@ -6,14 +6,14 @@ When a user wants to connect to a [Broker](../../glossary.md), they need to know
 
 ## Scope
 
-This document covers a Broker being public or not, the propagation and expiry of cards within the connected network, and the listing and status of known Brokers: whether `list_brokers` shows a peer's link as direct or relayed and through which [relay](../../glossary.md), the [relay state](../../glossary.md) and the detail of each configured relay that `list_brokers` and the Relays table of `peers service status` show, what `peers broker list` shows about other Brokers, the status detail `list_brokers` and `peers broker list` show for a peer whose re-establishment attempt a relay joined to another endpoint or refused because of a limit, or whose advertised address list this Broker refused, when a Broker counts as connectable through a [relay address](../../glossary.md), when a card counts as invalid because of the number of its addresses, the audit record of such a card, and the machine-readable `--json` output of `peers broker list`.
+This document covers a Broker being public or not, the propagation and expiry of cards within the connected network, and the listing and status of known Brokers: whether `list_brokers` shows a peer's link as direct or relayed and through which [relay](../../glossary.md), the [relay state](../../glossary.md) and the detail of each configured relay that `list_brokers` and the Relays table of `peers-broker status` show, what `peers broker list` shows about other Brokers, the status detail `list_brokers` and `peers broker list` show for a peer whose re-establishment attempt a relay joined to another endpoint or refused because of a limit, or whose advertised address list this Broker refused, when a Broker counts as connectable through a [relay address](../../glossary.md), when a card counts as invalid because of the number of its addresses, the audit record of such a card, and the machine-readable `--json` output of `peers broker list`.
 
 ### Out of Scope
 
 - Propagation of agents and rosters, which [Topic](prd-topics.md) specifies.
 - Actively probing whether a Broker is reachable to decide its status under `REQ-broker-discovery-013`. The direct probe of a [relayed link](../../glossary.md) (`REQ-relay-015`) does not affect that status.
 - Automatically initiating pairing based on discovery results.
-- Showing configured relays and their relay states in `peers broker list`; the Relays table of `peers service status` shows them (`REQ-broker-discovery-020`).
+- Showing configured relays and their relay states in `peers broker list`; the Relays table of `peers-broker status` shows them (`REQ-broker-discovery-020`).
 
 ## Actors
 
@@ -179,9 +179,9 @@ For each connected peer, `list_brokers` MUST show whether the link is direct or 
 
 ### REQ-broker-discovery-020
 
-`list_brokers`, in the `relays` item of its result, and `peers service status`, in its Relays table, MUST show the relay state of each relay configured on this Broker as exactly one of registered, registering, registration failed and registration off.
+`list_brokers`, in the `relays` item of its result, and `peers-broker status`, in its Relays table, MUST show the relay state of each relay configured on this Broker as exactly one of registered, registering, registration failed and registration off.
 
-- **Acceptance**: Configure five relays on one Broker, R1 to R4 set to register and R5 with registration off (`REQ-broker-config-073`): R1 reachable and accepting the Broker's [relay API key](../../glossary.md), R2 unreachable, R3 rejecting the key, and R4 a test relay that ends the [relay registration](../../glossary.md) the Broker currently uses and states that it was superseded. The `relays` item of `list_brokers` and the Relays table of `peers service status` show R1 as registered, R2 as registering, R3 as registration failed, R4 as registration failed and R5 as registration off, and no other relay state value appears in either. Restart the Broker with R2 still unreachable: R2 is shown as registering.
+- **Acceptance**: Configure five relays on one Broker, R1 to R4 set to register and R5 with registration off (`REQ-broker-config-073`): R1 reachable and accepting the Broker's [relay API key](../../glossary.md), R2 unreachable, R3 rejecting the key, and R4 a test relay that ends the [relay registration](../../glossary.md) the Broker currently uses and states that it was superseded. The `relays` item of `list_brokers` and the Relays table of `peers-broker status` show R1 as registered, R2 as registering, R3 as registration failed, R4 as registration failed and R5 as registration off, and no other relay state value appears in either. Restart the Broker with R2 still unreachable: R2 is shown as registering.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_states_test.go` `TestRelayStatesShown`
 
@@ -195,7 +195,7 @@ A relay address MUST count as a usable advertised address under `REQ-broker-disc
 
 ### REQ-broker-discovery-022
 
-For a relay whose relay state is registering or registration failed, `list_brokers` in the `relays` item and `peers service status` in the Relays table MUST show, in a detail separate from the relay state, the reason for the latest failure of the relay registration, naming the limit for a limit refusal and the cause for a key refusal, and, while the Broker waits before its next attempt, until when it waits.
+For a relay whose relay state is registering or registration failed, `list_brokers` in the `relays` item and `peers-broker status` in the Relays table MUST show, in a detail separate from the relay state, the reason for the latest failure of the relay registration, naming the limit for a limit refusal and the cause for a key refusal, and, while the Broker waits before its next attempt, until when it waits.
 
 - **Acceptance**: Build one case per reason, each with relay R set to register: R unreachable; R not speaking relay protocol version 2; R presenting a certificate the Broker cannot verify (`REQ-relay-006`); R presenting a self-signed certificate with the trust control off; R not knowing the key; R holding the key as revoked; R's relay user of the key disabled; R refusing the registration because the relay user's limit on registrations is exceeded (`REQ-relay-024`); R ending the registration the Broker currently uses and stating that it was superseded by another registration under the same identity, with R a test relay; R naming itself by a canonical address other than the entry's address (`REQ-relay-080`); R sending a value of a form the Broker does not accept (`REQ-relay-107`). The relay state of R is registering for the first four cases, the limit case and the value case, and registration failed for the three key cases, the superseded case and the address case. In each case the detail states that case's reason, distinguishable from every other case; the limit case names the limit and its value, the self-signed case names `peers config relay change <name> --trust-self-signed`, the address case names both addresses, and while the Broker waits the detail states until when. The detail is text for people; the check is that each reason is stated, not that the text matches a fixed string.
 - **Status**: Implemented
@@ -203,9 +203,9 @@ For a relay whose relay state is registering or registration failed, `list_broke
 
 ### REQ-broker-discovery-023
 
-For a relay whose relay state is registration off, `list_brokers` in the `relays` item and `peers service status` in the Relays table MUST show in its detail the reason for the latest failure of dialing through that relay, until a dial through that relay succeeds or that relay's entry in the configuration changes.
+For a relay whose relay state is registration off, `list_brokers` in the `relays` item and `peers-broker status` in the Relays table MUST show in its detail the reason for the latest failure of dialing through that relay, until a dial through that relay succeeds or that relay's entry in the configuration changes.
 
-- **Acceptance**: Relay R has registration off, and the direct path from this Broker to a peer whose advertised address list has a relay address at R is blocked. While R is unreachable, the dial through R fails, and the detail of R in the `relays` item of `list_brokers` and in the Relays table of `peers service status` states that R is unreachable. Make R reachable: once a dial through R succeeds, the detail of R is empty. Make R unreachable again until the detail states the failure, then change R's entry in the configuration file while keeping registration off: the detail of R is empty.
+- **Acceptance**: Relay R has registration off, and the direct path from this Broker to a peer whose advertised address list has a relay address at R is blocked. While R is unreachable, the dial through R fails, and the detail of R in the `relays` item of `list_brokers` and in the Relays table of `peers-broker status` states that R is unreachable. Make R reachable: once a dial through R succeeds, the detail of R is empty. Make R unreachable again until the detail states the failure, then change R's entry in the configuration file while keeping registration off: the detail of R is empty.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_stopped_test.go` `TestRelayDialDetails`
 
@@ -219,9 +219,9 @@ When the dialer's latest attempt to re-establish the link with a peer through a 
 
 ### REQ-broker-discovery-025
 
-For a relay with registration off through which the Broker has stopped dialing (`REQ-relay-034`), `list_brokers` in the `relays` item and `peers service status` in the Relays table MUST state in the relay's detail that dialing through that relay has stopped because the relay rejected the API key.
+For a relay with registration off through which the Broker has stopped dialing (`REQ-relay-034`), `list_brokers` in the `relays` item and `peers-broker status` in the Relays table MUST state in the relay's detail that dialing through that relay has stopped because the relay rejected the API key.
 
-- **Acceptance**: Relay R has registration off and rejects the Broker's relay API key, and the direct path from the Broker to a peer whose advertised address list has a relay address at R is blocked. After a dial through R is refused, the relay state of R in the `relays` item of `list_brokers` and in the Relays table of `peers service status` is registration off (`REQ-relay-034`), and the detail of R in both states that dialing through R has stopped and that R rejected the API key. Change R's entry in relays.yaml to an API key R accepts, keeping registration off: the detail of R is empty.
+- **Acceptance**: Relay R has registration off and rejects the Broker's relay API key, and the direct path from the Broker to a peer whose advertised address list has a relay address at R is blocked. After a dial through R is refused, the relay state of R in the `relays` item of `list_brokers` and in the Relays table of `peers-broker status` is registration off (`REQ-relay-034`), and the detail of R in both states that dialing through R has stopped and that R rejected the API key. Change R's entry in relays.yaml to an API key R accepts, keeping registration off: the detail of R is empty.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relay_stopped_test.go` `TestRelayDialDetails`
 
@@ -291,9 +291,9 @@ For each connected peer, `peers broker list` MUST show whether the link is direc
 
 ### REQ-broker-discovery-034
 
-`peers service status` MUST show its Relays table in full to every account that can use the Broker, also to an account without read permission on the Broker's configuration file or relays.yaml.
+`peers-broker status` MUST show its Relays table in full to every account that can use the Broker, also to an account without read permission on the Broker's configuration file or relays.yaml.
 
-- **Acceptance**: On a system Broker with relays R1 and R2 configured, an account without read permission on the Broker's configuration file or relays.yaml runs `peers service status`: the Relays table lists R1 and R2 with the same relay state and detail as the output of `peers service status` run by an account with read permission. Neither output contains the relay API key of R1 or R2 (`REQ-broker-config-076`).
+- **Acceptance**: On a system Broker with relays R1 and R2 configured, an account without read permission on the Broker's configuration file or relays.yaml runs `peers-broker status`: the Relays table lists R1 and R2 with the same relay state and detail as the output of `peers-broker status` run by an account with read permission. Neither output contains the relay API key of R1 or R2 (`REQ-broker-config-076`).
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_status_test.go` `TestREQBrokerDiscovery034_SystemBrokerRelays`
 

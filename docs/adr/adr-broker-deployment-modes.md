@@ -28,7 +28,7 @@ When a session finds no usable Broker, that session's MCP server process starts 
 
 ### Start a user Broker in the background from the session's own environment
 
-The job or shell that starts the session first starts a user Broker in the background with `peers service run`, and the session connects to it as usual.
+The job or shell that starts the session first starts a user Broker in the background with `peers-broker run`, and the session connects to it as usual.
 
 **Rejected**: the account lock admits one user Broker per account, so the second of two concurrent sessions under one account cannot start its own; they would share one Broker, one identity and one set of peers. The Broker writes the account's configuration and data directories, which keep its identity and peers on the host after the session ends, and every process of the account can register agents on its local socket.
 
