@@ -410,25 +410,6 @@ func (h *opencodeHarness) startOpencodeSender(name string) *sender {
 	return startSenderIn(h.t, h.c, "home", "sender", name, nil, nil)
 }
 
-// waitRelayPairingKey creates a pairing key on s until it carries a relay
-// address, which appears once s's Broker has registered at the relay.
-func waitRelayPairingKey(t *testing.T, s *sender) mcpserver.CreatePairingKeyOut {
-	t.Helper()
-	var pair mcpserver.CreatePairingKeyOut
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		res := s.callOK("create_pairing_key", nil)
-		s.structured(res, &pair)
-		if relayAddress(pair.Addresses) != "" {
-			return pair
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the sender's pairing key carried no relay address within 60s: %v", pair.Addresses)
-		}
-		time.Sleep(time.Second)
-	}
-}
-
 // brokerAlias returns the Broker's alias through a sender's get_config.
 func brokerAlias(t *testing.T, s *sender) string {
 	t.Helper()
@@ -874,7 +855,7 @@ func TestOpencodeServiceStopRemovesAgents(t *testing.T) {
 	peer.waitRegistered(30 * time.Second)
 	joinOnSender(t, peer, testTopic)
 
-	pair := waitRelayPairingKey(t, peer)
+	pair := peer.waitPairingKey()
 	address := relayAddress(pair.Addresses)
 	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
 		execRule("CONNECT-ONE", connectBrokerProgram(address, pair.Key)),
@@ -942,7 +923,7 @@ func TestOpencodeEmbeddedBroker(t *testing.T) {
 	s := startSenderIn(t, h.c, "homeB", "senderB", "api-worker", nil, nil)
 	s.waitRegistered(30 * time.Second)
 	joinOnSender(t, s, testTopic)
-	pair := waitRelayPairingKey(t, s)
+	pair := s.waitPairingKey()
 	address := relayAddress(pair.Addresses)
 
 	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
