@@ -4,11 +4,14 @@ package realagent
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/mcpserver"
@@ -648,20 +651,149 @@ func TestCodexEmbeddedBroker(t *testing.T) {
 	h.waitThreadRequestContains(threadID, "EMBEDDED-BROKER", deliveryTimeout)
 }
 
+// pairingKeyOutcome is what one create_pairing_key attempt means to the wait.
+type pairingKeyOutcome int
+
+const (
+	// pairingKeyReady means the key carries a relay address.
+	pairingKeyReady pairingKeyOutcome = iota
+	// pairingKeyWait means the attempt came too early and the wait retries it.
+	pairingKeyWait
+	// pairingKeyFatal means the attempt failed for a reason the wait cannot fix.
+	pairingKeyFatal
+)
+
+// decidePairingKey classifies one create_pairing_key attempt. A key whose
+// addresses carry a relay address is ready. The embedded Broker's refusal to
+// issue a key before it has registered at the relay means the attempt came too
+// early, so the caller retries. Any other error is fatal. detail describes the
+// attempt, ending up in the deadline failure.
+func decidePairingKey(err error, res *mcp.CallToolResult) (out mcpserver.CreatePairingKeyOut, outcome pairingKeyOutcome, detail string) {
+	if err != nil {
+		return out, pairingKeyFatal, err.Error()
+	}
+	if res == nil {
+		return out, pairingKeyFatal, "the tool returned no result"
+	}
+	if res.IsError {
+		text := resultText(res)
+		if isNoRelayRegistration(text) {
+			return out, pairingKeyWait, text
+		}
+		return out, pairingKeyFatal, text
+	}
+	data, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		return out, pairingKeyFatal, "encoding the result: " + err.Error()
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return out, pairingKeyFatal, "decoding the result: " + err.Error()
+	}
+	if relayAddress(out.Addresses) == "" {
+		return out, pairingKeyWait, "the key's addresses were " + strings.Join(out.Addresses, ", ")
+	}
+	return out, pairingKeyReady, ""
+}
+
+// TestDecidePairingKey exercises the wait's decision without running a real
+// program: the embedded Broker's no-registration refusal keeps the wait going,
+// any other error ends it, and only a key carrying a relay address completes it.
+func TestDecidePairingKey(t *testing.T) {
+	cases := []struct {
+		name    string
+		err     error
+		res     *mcp.CallToolResult
+		want    pairingKeyOutcome
+		wantKey string
+	}{
+		{
+			name: "the embedded Broker's no-registration refusal keeps waiting",
+			res:  toolErrorResult("create_pairing_key failed: this embedded Broker holds no relay registration, so the other Broker cannot reach it (code: invalid_argument)"),
+			want: pairingKeyWait,
+		},
+		{
+			name: "an unrelated tool error is fatal",
+			res:  toolErrorResult("create_pairing_key failed: the Broker is unavailable (code: internal)"),
+			want: pairingKeyFatal,
+		},
+		{
+			name: "a transport error is fatal",
+			err:  errors.New("the MCP connection closed"),
+			want: pairingKeyFatal,
+		},
+		{
+			name: "the standalone Broker's refusal is not the retried state",
+			res:  toolErrorResult("create_pairing_key failed: this Broker neither listens (broker.listen is empty) nor holds a relay registration, so the other Broker cannot reach it (code: invalid_argument)"),
+			want: pairingKeyFatal,
+		},
+		{
+			name:    "a key with a relay address completes the wait",
+			res:     pairingKeyToolResult(mcpserver.CreatePairingKeyOut{Key: "key-1", Addresses: []string{"hostname(example)#abcd relay://127.0.0.1:17444"}}),
+			want:    pairingKeyReady,
+			wantKey: "key-1",
+		},
+		{
+			name: "a key without a relay address keeps waiting",
+			res:  pairingKeyToolResult(mcpserver.CreatePairingKeyOut{Key: "key-1", Addresses: []string{"hostname(example)#abcd"}}),
+			want: pairingKeyWait,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pair, outcome, detail := decidePairingKey(tc.err, tc.res)
+			if outcome != tc.want {
+				t.Fatalf("outcome = %v, want %v (detail %q)", outcome, tc.want, detail)
+			}
+			if tc.wantKey != "" && pair.Key != tc.wantKey {
+				t.Fatalf("key = %q, want %q", pair.Key, tc.wantKey)
+			}
+			if outcome == pairingKeyFatal && detail == "" {
+				t.Fatal("a fatal outcome carries no detail")
+			}
+		})
+	}
+}
+
+// toolErrorResult builds a tool result that reports an error with text.
+func toolErrorResult(text string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{&mcp.TextContent{Text: text}},
+	}
+}
+
+// isNoRelayRegistration reports whether text is the embedded Broker's refusal
+// to issue a pairing key before it has registered at the relay. The wait
+// retries that state, which clears once registration finishes.
+func isNoRelayRegistration(text string) bool {
+	return strings.Contains(text, "holds no relay registration") &&
+		strings.Contains(text, "(code: invalid_argument")
+}
+
+// pairingKeyToolResult builds a successful create_pairing_key result.
+func pairingKeyToolResult(out mcpserver.CreatePairingKeyOut) *mcp.CallToolResult {
+	return &mcp.CallToolResult{StructuredContent: out}
+}
+
 // waitPairingKey creates a pairing key on s until the key's addresses carry a
 // relay address, which appears once s's Broker has registered at the relay.
+// Until then the embedded Broker refuses the request, which the wait retries.
 func (h *harness) waitPairingKey(s *sender) mcpserver.CreatePairingKeyOut {
 	h.t.Helper()
-	var pair mcpserver.CreatePairingKeyOut
 	deadline := time.Now().Add(60 * time.Second)
+	var last string
 	for {
-		res := s.callOK("create_pairing_key", nil)
-		s.structured(res, &pair)
-		if relayAddress(pair.Addresses) != "" {
+		res, err := s.call("create_pairing_key", nil)
+		pair, outcome, detail := decidePairingKey(err, res)
+		switch outcome {
+		case pairingKeyReady:
 			return pair
+		case pairingKeyFatal:
+			h.t.Fatalf("the pairing key request failed: %s", detail)
 		}
+		last = detail
 		if time.Now().After(deadline) {
-			h.t.Fatalf("the sender's pairing key carried no relay address within 60s: %v", pair.Addresses)
+			h.t.Fatalf("no pairing key with a relay address within 60s: %s", last)
 		}
 		time.Sleep(time.Second)
 	}
