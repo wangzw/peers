@@ -1,7 +1,7 @@
 ---
 title: Use peers from Codex
 linkTitle: Codex
-weight: 15
+weight: 16
 description: "Register the MCP server in Codex CLI, start a session that can receive messages, and know how messages arrive, what cannot receive and the limits."
 ---
 

@@ -1,7 +1,7 @@
 ---
 title: Run an embedded Broker
 linkTitle: Embedded Broker
-weight: 8
+weight: 9
 description: "An embedded Broker runs inside one session's MCP server process, with no Broker installed on the host; it listens on no address, accepts pairing only through a relay, and leaves nothing behind unless you give it a persistence directory."
 ---
 

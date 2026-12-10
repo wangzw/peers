@@ -1,7 +1,7 @@
 ---
 title: 在 Codex 里使用 peers
 linkTitle: Codex
-weight: 15
+weight: 16
 description: "在 Codex CLI 里注册 MCP 服务，启动一个能收到消息的会话，并了解消息怎样到达、哪些会话收不到以及各项限制。"
 ---
 

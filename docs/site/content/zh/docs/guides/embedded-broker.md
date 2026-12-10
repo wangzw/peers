@@ -1,7 +1,7 @@
 ---
 title: 运行嵌入式 Broker
 linkTitle: 嵌入式 Broker
-weight: 8
+weight: 9
 description: "嵌入式 Broker 在一个会话的 MCP 服务进程里运行，主机上无需安装任何 Broker；它不监听任何地址，只经中继接受配对，不给持久化目录就不留下任何文件。"
 ---
 

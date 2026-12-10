@@ -1,7 +1,7 @@
 ---
 title: Use peers from Claude Code
 linkTitle: Claude Code
-weight: 14
+weight: 15
 description: "Register the MCP server in Claude Code, let a session receive messages, and know which sessions cannot become agents and how delivery works."
 ---
 

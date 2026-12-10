@@ -1,7 +1,7 @@
 ---
 title: 在 opencode 里使用 peers
 linkTitle: opencode
-weight: 16
+weight: 17
 description: "在 opencode 里注册 MCP 服务，让会话能收到消息，并了解消息怎样到达、哪些会话收不到以及各项限制。"
 ---
 

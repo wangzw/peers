@@ -1,7 +1,7 @@
 ---
 title: 卸载
 linkTitle: 卸载
-weight: 13
+weight: 14
 description: "peers uninstall 移除用户级或系统级安装，询问是否保留数据；只移除服务由 peers-broker remove 与 peers-relay remove 完成。"
 ---
 

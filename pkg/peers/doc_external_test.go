@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/wangzw/peers/pkg/peers"
@@ -290,4 +293,44 @@ func ExampleStore() {
 	// Output:
 	// saved topics: 1
 	// records: 1, last result sent
+}
+
+// Example_serve registers an agent, joins a topic and serves messages until
+// the program receives SIGINT or SIGTERM.
+func Example_serve() {
+	client := peers.NewClient(peers.ClientOptions{Program: "mybot"})
+	defer func() { _ = client.Close() }()
+
+	agent, err := client.Register(peers.AgentOptions{
+		Name:     "bot",
+		StableID: "mybot-1",
+	}, peers.HandlerFunc(func(_ context.Context, m peers.Message) peers.Outcome {
+		fmt.Printf("received from %s: %s\n", m.From, m.Text)
+		return peers.Accepted
+	}))
+	if err != nil {
+		log.Printf("register: %v", err)
+		return
+	}
+	defer agent.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := agent.WaitRegistered(ctx); err != nil {
+		log.Printf("wait for registration: %v; %v", err, agent.State().Err)
+		return
+	}
+	if _, err := agent.Join(ctx, peers.Topic{Name: "ops"}); err != nil {
+		log.Printf("join: %v", err)
+		return
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := agent.Send(sendCtx, "alice@workstation", "hello from mybot"); err != nil {
+		log.Printf("send: %v", err)
+	}
+
+	<-ctx.Done()
 }

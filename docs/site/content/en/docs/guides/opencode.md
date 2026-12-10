@@ -1,7 +1,7 @@
 ---
 title: Use peers from opencode
 linkTitle: opencode
-weight: 16
+weight: 17
 description: "Register the MCP server in opencode, start a session that can receive messages, and know how messages arrive, what cannot receive and the limits."
 ---
 

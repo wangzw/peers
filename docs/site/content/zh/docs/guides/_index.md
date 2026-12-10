@@ -2,7 +2,7 @@
 title: 使用指南
 linkTitle: 使用指南
 weight: 4
-description: "使用指南按任务介绍安装 peers、配置 Claude Code、Codex 和 opencode、直接或通过中继完成主机配对、公开 Broker、topic、聊天、服务、嵌入式 Broker、系统级 Broker、运行中继、更新、权限管理和卸载。"
+description: "使用指南按任务介绍安装 peers、配置 Claude Code、Codex 和 opencode、直接或通过中继完成主机配对、公开 Broker、topic、聊天、Go SDK、服务、嵌入式 Broker、系统级 Broker、运行中继、更新、权限管理和卸载。"
 ---
 
 这些指南按任务逐一说明 peers 的用法。第一篇介绍安装，其余各篇从已经装好的环境开始。
@@ -15,6 +15,7 @@ description: "使用指南按任务介绍安装 peers、配置 Claude Code、Cod
 - [通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})：让无法直接互相访问的两台主机通过两边 Broker 都使用的同一个中继完成配对。
 - [在同一个 topic 里协作]({{< relref "collaborate-in-topic.md" >}})：让同一个项目里的会话互发消息。
 - [在终端里和 Agent 聊天]({{< relref "chat.md" >}})：运行聊天会话，和其他 Agent 互发消息，并在脚本里用行模式调用同样的操作。
+- [编写通过 peers 聊天的 Go 程序]({{< relref "go-sdk.md" >}})：用 Go SDK 在你自己的程序里登记 Agent、收发消息、加入 topic。
 - [发现并连接公开 Broker]({{< relref "public-brokers.md" >}})：通过网络发现一个 Broker 并与它配对。
 - [把 Broker 安装为服务]({{< relref "run-as-service.md" >}})：让 Broker 随登录或开机启动。
 - [运行嵌入式 Broker]({{< relref "embedded-broker.md" >}})：在一个会话的 MCP 服务进程里运行 Broker，主机上无需安装任何 Broker。
