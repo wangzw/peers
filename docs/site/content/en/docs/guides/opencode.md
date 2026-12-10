@@ -54,7 +54,7 @@ By default opencode runs MCP tool calls and shell commands without asking, in a 
 
 ## What cannot receive
 
-A session started with `--standalone`, by `opencode serve` without `--service`, or through `--server` to a server other than the account's background service is served by a private server and cannot register; its tool calls say so. A session that has called none of the `peers` tools has not registered and cannot receive. A subagent session's calls carry the child session id; such a call registers nothing, and the tools work only in the main session.
+A session started with `--standalone`, by `opencode serve` without `--service`, or through `--server` to a server other than the account's background service is served by a private server and cannot register; its tool calls say so. A session that has called none of the `peers` tools has not registered and cannot receive. A subagent session's `peers` tool calls act as its main session's agent, opening that agent's registration if the main session has not called a tool yet, and a message to the agent reaches the main session.
 
 ## After the terminal exits
 

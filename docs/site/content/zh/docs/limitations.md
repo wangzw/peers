@@ -27,7 +27,6 @@ description: "peers 只发送纯文本消息，不为未运行的会话保留消
 - **把 Codex 控制套接字或 `codex queue` 当作稳定接口。** 控制套接字的请求标注为实验性，两个接口都没有公开的兼容承诺，所以 Codex CLI 升级可能破坏登记或投递。Codex 支持基于 Codex CLI 0.175.0。
 - **在终端退出时结束 opencode Agent。** MCP 服务进程由 opencode 的后台服务启动，并不随终端结束。Agent 一直保留登记，直到这个 MCP 服务进程或后台服务结束；这段时间里投递的消息会加入会话，并由后台服务起一轮，重新打开会话时就能看到。`opencode service stop` 会结束这些登记。见[在 opencode 里使用 `peers`]({{< relref "guides/opencode.md" >}})。
 - **联系私有服务器上的 opencode 会话。** 用 `--standalone` 启动的会话、`opencode serve` 不带 `--service` 的会话，以及经 `--server` 连到本账户后台服务之外服务器的会话，都不能登记。这道检查只阻止登记：私有服务器与后台服务共用会话库，所以知道私有会话 id 的同账户本机进程仍能让后台服务接受发给它的消息。
-- **在 opencode 子代理会话里使用 peers 工具。** 子代理的调用携带子会话 id，这样的调用不登记任何 Agent；结果会说明 peers 工具只在主会话里可用。把子代理的调用挂到父会话的登记上目前不受支持。
 - **联系没有调用过任何工具的 opencode 会话。** opencode 会话只在第一次调用 `peers` 的任一工具时登记；在那之前它不出现在任何列表里，也收不到消息。opencode 2.5.0 之前的会话也不能登记。
 - **在终端里看到 opencode 消息的正文。** 终端只显示 `◈ peers: message from <sender>` 这个标签；正文交给模型，不在终端显示。
 - **给 opencode Agent 一个状态。** opencode Agent 不上报状态，所以即使正在工作，也总被列为空闲。
