@@ -1,6 +1,6 @@
 # peers requirements documentation
 
-This documentation set describes the behavior peers must have as seen from outside: how agents on different hosts (Claude Code sessions, and people through the human channel) discover each other and exchange messages, and how the Broker that carries these communications pairs directly or through a relay, discovers and is configured.
+This documentation set describes the behavior peers must have as seen from outside: how agents on different hosts (sessions of coding agent programs such as Claude Code and Codex, and people through the human channel) discover each other and exchange messages, and how the Broker that carries these communications pairs directly or through a relay, discovers and is configured.
 
 ## Index
 

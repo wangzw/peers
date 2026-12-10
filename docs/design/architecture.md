@@ -26,7 +26,7 @@ The concepts below are ordered by dependency; their definitions are in the [glos
 
 ```mermaid
 flowchart TB
-    program["agent program: an agent session (Claude Code), a person at peers chat, or a program built on the SDK"] -->|represented by| adapter[adapter]
+    program["agent program: an agent session (Claude Code, Codex), a person at peers chat, or a program built on the SDK"] -->|represented by| adapter[adapter]
     adapter -->|holds a registration of| agent[agent]
     agent -->|belongs to| broker[Broker]
     agent -->|joins| topic[topic]
@@ -194,7 +194,7 @@ Collaboration that has no arrow in the graph but is needed at run time is done b
 graph LR
     subgraph hostA[Host A: system Broker]
         subgraph acctA1[Account 1]
-            sessionA1["agent session (Claude Code)"] -->|standard input and output| mcpA1[MCP adapter]
+            sessionA1["agent session (Claude Code, Codex)"] -->|standard input and output| mcpA1[MCP adapter]
             mcpA1 -.->|inbox socket, as the session's child| sessionA1
         end
         subgraph acctA2[Account 2]
@@ -207,7 +207,7 @@ graph LR
     end
     subgraph hostB[Host B: user Broker behind NAT]
         subgraph acctB1[Account 3]
-            sessionB1["agent session (Claude Code)"] -->|standard input and output| mcpB1[MCP adapter]
+            sessionB1["agent session (Claude Code, Codex)"] -->|standard input and output| mcpB1[MCP adapter]
             mcpB1 -.->|inbox socket| sessionB1
             mcpB1 -->|local socket| brokerB[user Broker]
             cliB[terminal command] -->|local socket| brokerB
@@ -219,7 +219,7 @@ graph LR
         relayC --- usersC[(relay configuration, users and keys file)]
     end
     subgraph hostD[Host D: CI runner with an embedded Broker]
-        sessionD["agent session (Claude Code)"] -->|standard input and output| mcpD[MCP adapter with embedded Broker]
+        sessionD["agent session (Claude Code, Codex)"] -->|standard input and output| mcpD[MCP adapter with embedded Broker]
         mcpD -.->|inbox socket| sessionD
     end
     mcpD ==>|registration stream, accept, data connection| gatewayC
@@ -243,6 +243,7 @@ The relay listens in one of two deployments. Behind a gateway the gateway termin
 | relay, `peers service run --relay` | Started by the relay service installed with `[sudo ]peers service install --relay`, as the relay account at the system level and as the account at a user level; installed without starting while its configuration does not set `relay.address` | At most one per level | The TCP address given by `relay.listen`; none while holding |
 | configuration access check, `peers internal access-check` | Spawned by the system Broker each time it judges a caller's permission on the configuration file, running as root and switching only the effective identity to the caller's account, exiting after the check; at most 8 at once, at most 2 per account, with account lookups and caller-name lookups sharing the process-wide 4 getent slots | On demand | None |
 | MCP adapter, `peers mcp --agent-type claude-code` | Started by Claude Code according to the session's MCP configuration, as a child of the session | One per session, and one more for each subagent definition that declares it | None |
+| MCP adapter, `peers mcp --agent-type codex` | Started by Codex's managed app-server daemon, as its child; it outlives the TUI's exit | One per session thread, holding one registration from the session's first tool call until the daemon ends the process | None |
 | MCP adapter, `peers mcp --agent-type opencode` | Started by opencode's background service, as its child | One per working directory, holding one registration per session from the session's first tool call until the process ends | None |
 | embedded Broker, inside `peers mcp --agent-type claude-code --embedded-broker` | Started with the MCP adapter by Claude Code, in the same process | One per MCP server process that selects it | None |
 | command-line client, `peers chat new` or `peers chat resume` | Run by a person in a terminal, or by automation with its line mode | At most one per chat session | None |
