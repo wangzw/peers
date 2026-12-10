@@ -109,6 +109,9 @@ func newOpencodeHarnessWith(t *testing.T, opts opencodeOptions) *opencodeHarness
 	h.buildPeers()
 	h.stubPort = startStubModel(t, c)
 	h.writeConfig()
+	// Registered last, so this cleanup runs first, while the container and the
+	// scenario directory still exist.
+	t.Cleanup(func() { copyFailureArtifacts(t, h.c, h.stubLogPath) })
 	return h
 }
 
