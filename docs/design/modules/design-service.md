@@ -547,4 +547,4 @@ The module keeps no state between commands; concurrent commands on the same slot
 | Start-command-only rewrite of the relay definition when `relay.address` is unset | Implemented | `internal/service/postupdate.go` `RewriteDefinitions`, `rewriteRelayStartCommand` |
 | `start` and `restart` failing before any service-manager command when a definition starts a missing or non-link program name | Implemented | `internal/service/control.go` `checkProgramNameLink`, `definitionStartLink` |
 | Service commands under `peers-broker` and `peers-relay` | Implemented | `cmd/peers/groups.go` `addBrokerCommands` and `addRelayCommands`, `cmd/peers/service_cmd.go` `serviceInstallCommand`, `serviceRemoveCommand`, `serviceControlCommand`, `cmd/peers/relay_cmd.go` `newRelayUserCommand`, `newRelayKeyCommand` |
-| Reading other accounts' user-level definitions on a removed command path (REQ-update-047) | Not implemented | — |
+| Reading other accounts' user-level definitions on a removed command path (REQ-update-047) | Implemented | `internal/service/removedpath.go` `FindRemovedPathDefinitions` |

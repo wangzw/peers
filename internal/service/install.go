@@ -91,6 +91,7 @@ type Options struct {
 	GroupGID             func(name string) (gid int, exists bool, err error)         // group id lookup; nil queries the platform through Run
 	GroupMembers         func(name string) ([]string, error)                         // group member list; nil queries the platform through Run
 	PrimaryGroupAccounts func(gid int) ([]string, error)                             // accounts whose primary group is gid; nil queries the platform through Run
+	ListAccounts         func(ctx context.Context) ([]Account, error)                // accounts to check for user-level definitions; nil lists them with getent passwd or dscl
 	Owner                func(path string) (uid uint32, mode fs.FileMode, err error) // owner and permission bits, not following symlinks
 	Chown                func(path string, uid, gid int) error                       // ownership setter for the configuration file; nil uses os.Chown in production
 	Chmod                func(path string, mode fs.FileMode) error                   // permission setter for the configuration file; nil uses os.Chmod
