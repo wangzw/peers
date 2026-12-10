@@ -20,6 +20,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/progname"
 )
 
 const accessCheckIdentityBound = processTimeout
@@ -53,7 +55,7 @@ func TestAccessCheckChildKeepsRootRealIdentity(t *testing.T) {
 		}
 	})
 
-	pid := waitForAccessCheckChild(t, exe)
+	pid := waitForAccessCheckChild(t)
 	ids := waitForAccountIdentity(t, pid, acct)
 
 	t.Logf("account %s (uid %d gid %d groups %v): child uid %d/%d/%d gid %d/%d/%d groups %v",
@@ -197,9 +199,9 @@ func copyFile(src, dst string, mode os.FileMode) error {
 	return os.Chmod(dst, mode)
 }
 
-func waitForAccessCheckChild(t *testing.T, exe string) int {
+func waitForAccessCheckChild(t *testing.T) int {
 	t.Helper()
-	want := []string{exe, "internal", "access-check"}
+	want := []string{progname.Client, "internal", "access-check"}
 
 	deadline := time.Now().Add(accessCheckIdentityBound)
 	for {
