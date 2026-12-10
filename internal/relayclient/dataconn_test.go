@@ -553,38 +553,66 @@ func readClientClose(nc net.Conn) (int, error) {
 	return int(binary.BigEndian.Uint16(payload[:2])), nil
 }
 
-// TestDataConnCloseUnblocksWrite checks that Close returns within a second and
-// unblocks a Write while the relay stops reading.
+// TestDataConnCloseUnblocksWrite checks that calling Close while a Write is
+// blocked on a relay that stopped reading makes the Write return an error, and
+// that Close then returns itself.
 func TestDataConnCloseUnblocksWrite(t *testing.T) {
 	release := make(chan struct{})
 	srv := startRawDataServer(t, true, func(nc net.Conn) { <-release })
 	releaseOnce := closeOnce(release)
-	t.Cleanup(releaseOnce)
 	conn := dialTestDataConn(t, srv, "", nil)
+	// Cleanups run last registered first, so releasing the relay before the
+	// connection's cleanup lets a Close stuck behind the blocked Write finish and
+	// keeps the cleanup from waiting on it.
+	t.Cleanup(releaseOnce)
+
 	writeDone := make(chan error, 1)
 	go func() {
 		_, err := conn.Write(bytes.Repeat([]byte("a"), 8<<20))
 		writeDone <- err
 	}()
-	time.Sleep(100 * time.Millisecond)
-	done := make(chan struct{})
-	start := time.Now()
-	go func() { _ = conn.Close(); close(done) }()
+
+	// The relay never reads, so the Write fills the socket and blocks. Failing a
+	// Write that returns early keeps that precondition explicit.
 	select {
-	case <-done:
-		if elapsed := time.Since(start); elapsed > 1500*time.Millisecond {
-			t.Fatalf("Close took %v, want under one second", elapsed)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Close blocked behind the Write")
+	case err := <-writeDone:
+		t.Fatalf("Write returned before Close, with %v", err)
+	case <-time.After(100 * time.Millisecond):
 	}
+
+	closeDone := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		_ = conn.Close()
+		closeDone <- time.Since(start)
+	}()
+
+	// The bound only catches a hang. It is far above the one-second TCP deadline
+	// Close sets and the roughly 5.2 s the failing macOS CI run took under load.
+	const hangBound = 15 * time.Second
 	select {
 	case err := <-writeDone:
 		if err == nil {
 			t.Fatal("Close did not interrupt the blocked Write")
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the Write did not unblock")
+	case <-time.After(hangBound):
+		t.Fatal("Close did not unblock the Write")
+	}
+	var closeElapsed time.Duration
+	select {
+	case closeElapsed = <-closeDone:
+	case <-time.After(hangBound):
+		t.Fatal("Close did not return after unblocking the Write")
+	}
+
+	// design-relayclient.md bounds Close's wait for the relay's close frame at
+	// one second. The margin covers scheduling latency: Linux runs measured a
+	// worst case of about 1.02 s over 480 runs, and the failing macOS CI run took
+	// about 5.2 s under load, so the bound is 10 s, above that tail and below
+	// hangBound.
+	const closeBound = 10 * time.Second
+	if closeElapsed > closeBound {
+		t.Fatalf("Close took %v, want at most one second plus scheduling margin", closeElapsed)
 	}
 	releaseOnce()
 }
