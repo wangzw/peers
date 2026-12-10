@@ -218,7 +218,7 @@ func (r *record) applyDialFailure(id string, e *Error) {
 	case string(relayproto.CodeQuotaExhausted):
 		if !e.ResetsAt.IsZero() {
 			until := e.ResetsAt
-			if capped := now.Add(relayWaitCap); until.After(capped) {
+			if capped := now.Add(relayWaitCap()); until.After(capped) {
 				until = capped
 			}
 			if until.After(now) {

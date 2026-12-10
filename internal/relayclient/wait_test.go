@@ -191,7 +191,7 @@ func TestWaitStatedCapped(t *testing.T) {
 		Stated:   24 * time.Hour,
 		Min:      waitTestMin, Max: waitTestMax, Grace: waitTestGrace, Now: waitTestNow,
 	}, waitTestRand())
-	checkWaitOffset(t, out, waitTestNow, relayWaitCap)
+	checkWaitOffset(t, out, waitTestNow, relayWaitCap())
 	if !out.RelayAsked.Equal(waitTestNow.Add(24 * time.Hour)) {
 		t.Errorf("RelayAsked = %v, want %v", out.RelayAsked, waitTestNow.Add(24*time.Hour))
 	}

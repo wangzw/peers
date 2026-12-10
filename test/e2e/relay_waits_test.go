@@ -12,20 +12,31 @@ import (
 	"github.com/wangzw/peers/test/e2e/harness"
 )
 
-// The cap is ten minutes, so a one-day retry wait becomes a ten-minute one.
+// The release cap is ten minutes, so a one-day retry wait becomes a ten-minute
+// one. The end-to-end Brokers run with the cap shortened through
+// PEERS_TEST_RELAY_CLIENT_WAIT_CAP, so the same clauses are asserted with a
+// wait of a few seconds.
 const (
-	// rwcWaitCap is the longest wait a stated retry time may impose, REQ-relay-106.
-	rwcWaitCap = 10 * time.Minute
+	// rwcWaitCap is the longest wait a stated retry time may impose, REQ-relay-106,
+	// as the Brokers' test-build cap shortens it; rwcWaitCapEnv carries it. It is
+	// well above the seconds the setup between a refusal and reading the detail
+	// takes, so the detail names the refusal of its own cycle rather than a later
+	// one.
+	rwcWaitCap = 10 * time.Second
+	// rwcWaitCapEnv is the peers_testenv variable that shortens the Broker's wait
+	// cap to rwcWaitCap.
+	rwcWaitCapEnv = "PEERS_TEST_RELAY_CLIENT_WAIT_CAP"
 	// rwcOffset bounds the jitter added to a wait: an offset drawn from
 	// [0, base/2), and the base is the cap when a relay asked for a longer wait.
 	rwcOffset = rwcWaitCap / 2
 	// rwcEarlyTolerance is how much before the cap the next attempt may arrive.
-	rwcEarlyTolerance = 5 * time.Second
+	rwcEarlyTolerance = time.Second
 	// rwcTimeTolerance covers the difference between the relay's clock and the
 	// Broker's when the two times are compared.
-	rwcTimeTolerance = 5 * time.Second
+	rwcTimeTolerance = time.Second
 	// rwcReconnectMax is the link reconnect backoff the relink case sets, so the
-	// 1.5 x reconnect_max allowance stays short.
+	// 1.5 x reconnect_max allowance stays short. It is below rwcWaitCap, so the
+	// capped stated wait and not the backoff governs the next attempt.
 	rwcReconnectMax = 3 * time.Second
 	// rwcReconnectGrace lets the dialer re-establish a broken link inside the
 	// test rather than after the default grace.
@@ -36,9 +47,10 @@ const (
 
 // TestRelayWaitCapped checks REQ-relay-106, with the one-day cases of
 // REQ-relay-032 and REQ-relay-053: a test relay that refuses a registration or a
-// relink and states a wait of one day is reached again no later than ten minutes
+// relink and states a wait of one day is reached again no later than the cap
 // after the refusal, while the detail states until when the Broker waits. The
-// two subtests run in parallel, each on its own cluster.
+// Brokers run with the cap shortened to rwcWaitCap; the two subtests run in
+// parallel, each on its own cluster.
 func TestRelayWaitCapped(t *testing.T) {
 	t.Parallel()
 	t.Run("registration", func(t *testing.T) {
@@ -49,6 +61,20 @@ func TestRelayWaitCapped(t *testing.T) {
 		t.Parallel()
 		rwcRelinkWaitCap(t)
 	})
+}
+
+// rwcStartBroker starts a Broker with the shortened wait cap the test asserts.
+func rwcStartBroker(t *testing.T, host *harness.Node, config string, relays ...string) harness.BrokerStart {
+	t.Helper()
+	start := host.StartBroker(t, harness.BrokerSpec{
+		ConfigYAML: config,
+		RelaysYAML: strings.Join(relays, ""),
+		Env:        map[string]string{rwcWaitCapEnv: rwcWaitCap.String()},
+	})
+	if !start.Running {
+		t.Fatalf("the Broker did not start: exit code %d: %s", start.ExitCode, strings.TrimSpace(start.StderrLast))
+	}
+	return start
 }
 
 // rwcRegistrationWaitCap covers the registration half of REQ-relay-106.
@@ -65,7 +91,7 @@ func rwcRegistrationWaitCap(t *testing.T) {
 	})
 
 	hostA := c.Node("hostA")
-	rpfStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
+	rwcStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers), harness.RelayEntriesYAML(
 		harness.RelayEntry{Name: rwcRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true},
 	))
 	op := rpfOperator(t, hostA)
@@ -106,10 +132,10 @@ func rwcRelinkWaitCap(t *testing.T) {
 
 	hostA, hostB := c.Node("hostA"), c.Node("hostB")
 	// A does not listen, so B's only candidate is A's relay address.
-	rstStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers,
+	rwcStartBroker(t, hostA, harness.ConfigYAML(harness.FastTimers,
 		"broker:\n  listen: \"\"\n"),
 		harness.RelayEntriesYAML(harness.RelayEntry{Name: rwcRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("a"), Register: true}))
-	rstStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers,
+	rwcStartBroker(t, hostB, harness.ConfigYAML(harness.FastTimers,
 		fmt.Sprintf("link:\n  reconnect_max: %s\n  reconnect_grace: %s\n", rwcReconnectMax, rwcReconnectGrace)),
 		harness.RelayEntriesYAML(harness.RelayEntry{Name: rwcRelayName, Address: faulty.Addr(), APIKey: relayKeyOf("b"), Register: false}))
 
@@ -179,8 +205,9 @@ func rwcWaitRegistrationDetail(t *testing.T, session *harness.Session, host *har
 		}
 		return strings.Contains(detail, "the relay asked to wait until ") && strings.Contains(detail, "; next attempt at "), "detail is " + detail
 	})
-	if !strings.Contains(detail, "capped at 10 minutes") {
-		t.Fatalf("the detail %q does not say the relay's asked wait is capped at 10 minutes", detail)
+	capNote := "capped at " + rwcWaitCap.String()
+	if !strings.Contains(detail, capNote) {
+		t.Fatalf("the detail %q does not say the relay's asked wait is capped at %s", detail, rwcWaitCap)
 	}
 	relays, err := rsStatusRelays(t, host)
 	if err != nil {

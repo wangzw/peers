@@ -7,10 +7,6 @@ import (
 	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
 
-// relayWaitCap is the most a wait the relay states may delay the Broker. It
-// serves registration, probe and dial waits alike.
-const relayWaitCap = 10 * time.Minute
-
 // waitInput is one registration wait computation.
 type waitInput struct {
 	// Failures is the number of consecutive failed attempts recorded so far.
@@ -97,7 +93,7 @@ func (o waitOutcome) text() string {
 	text := "; the relay asked to wait until " + o.RelayAsked.UTC().Format(time.RFC3339) +
 		"; next attempt at " + next
 	if o.Capped {
-		text += " (the wait the relay asked for is capped at 10 minutes)"
+		text += " (the wait the relay asked for is capped at " + relayWaitCapText() + ")"
 	}
 	return text
 }
@@ -139,10 +135,11 @@ func waitsMax(f *Error) bool {
 	return false
 }
 
-// cappedWait returns d capped at relayWaitCap.
+// cappedWait returns d capped at the relay's wait cap.
 func cappedWait(d time.Duration) time.Duration {
-	if d > relayWaitCap {
-		return relayWaitCap
+	limit := relayWaitCap()
+	if d > limit {
+		return limit
 	}
 	return d
 }
