@@ -512,7 +512,7 @@ func TestInstructions(t *testing.T) {
 		`- To start a conversation with an agent whose session appears in Claude Code's built-in session list, send with Claude Code's built-in session tools, even if the agent is also registered with peers. Use send_message instead when the user names the agent by its agent address, such as name@alias, when the user explicitly asks to send with peers, or when the agent's session is not in that list, such as another account's agent on this host or an agent on another host that the list does not show.`,
 		`- When Claude Code's built-in session tools report that the other session held your message for approval, denied it or let it expire, do not send the same message with send_message on your own: tell the user what happened, and use send_message for it only if the user asks.`,
 		`If this session has no built-in session tools and the user asks to message every agent, everyone, or broadcast without mentioning peers, do not fall back to peers: tell the user and add the same peers hint.`,
-		`- A successful send_message only means that the target agent's adapter accepted the message; for a Claude Code session, that the message reached the session; for a Codex session, that Codex queued it, and the session reads it when its current turn ends. It does not mean the other agent read it or agreed; its session may hold the message for user approval, and it may not reply.`,
+		`- A successful send_message only means that the target agent's adapter accepted the message; for a Claude Code session, that the message reached the session; for a Codex session, that Codex queued it, and the session reads it when its current turn ends; for an opencode session, that opencode added it to the session, which reads it at its next model request. It does not mean the other agent read it or agreed; its session may hold the message for user approval, and it may not reply.`,
 		"Delivery unknown",
 		"deliver it twice",
 		"To message several agents, send to each one separately, once per agent, with the tool the rules above choose for it. Do not reply just to thank or acknowledge.",
@@ -583,6 +583,25 @@ func TestInstructions(t *testing.T) {
 	} {
 		if !strings.Contains(codex, want) {
 			t.Errorf("codex instructions do not state the broadcast rule, missing %q", want)
+		}
+	}
+
+	const successPoint = "A successful send_message only means that the target agent's adapter accepted the message; " +
+		"for a Claude Code session, that the message reached the session; " +
+		"for a Codex session, that Codex queued it, and the session reads it when its current turn ends; " +
+		"for an opencode session, that opencode added it to the session, which reads it at its next model request. " +
+		"It does not mean the other agent read it or agreed; its session may hold the message for user approval, and it may not reply."
+	const oldSuccessPoint = "for a Claude Code session, that the message reached the session. It does not mean"
+	for name, text := range map[string]string{
+		"claude-code": instructionsFor(claudeCodeSpec, false),
+		"codex":       codex,
+		"opencode":    instructionsForOpencode(false),
+	} {
+		if !strings.Contains(text, successPoint) {
+			t.Errorf("%s instructions do not carry the success point naming both receiving agent types", name)
+		}
+		if strings.Contains(text, oldSuccessPoint) {
+			t.Errorf("%s instructions keep the old success point", name)
 		}
 	}
 
