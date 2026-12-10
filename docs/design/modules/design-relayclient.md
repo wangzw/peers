@@ -343,7 +343,7 @@ sequenceDiagram
     participant T as Broker T, key k1
     participant D as Broker D
     Note over D,T: relayed link spliced, T's registration stream open under k1
-    A->>R: peers relay key revoke k1, users file replaced
+    A->>R: peers-relay key revoke k1, users file replaced
     R->>R: adopt file, collect streams, dials and data connections that recorded k1
     R-->>T: event key_invalid, code key_revoked, then stream closed
     R-->>T: WebSocket close 4002 key_invalid

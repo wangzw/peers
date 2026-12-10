@@ -6,7 +6,7 @@ Two [Brokers](../../glossary.md) that cannot connect to each other directly, for
 
 ## Scope
 
-This document covers the [relay](../../glossary.md): its [relay users](../../glossary.md) and [relay API keys](../../glossary.md) and their administration, [relay registrations](../../glossary.md) and how a Broker retries them, [rendezvous ids](../../glossary.md), the [relay address](../../glossary.md), the relay control plane and data plane, relay tokens, admission before authentication, the bounds on authenticated connections, the relay-wide limits, memory, usage and the traffic quota, the relay account of a system-level relay, how a Broker dials and verifies the other end through a relay, falling back to a [relayed link](../../glossary.md) and returning from it to a direct connection, the failure reasons a user sees when pairing through a relay, pairing through a relay the Broker has stopped using, the relay's limits and log, the relay's TLS, canonical address and listen port, who owns the relay's files and which files `peers relay` acts on, how the relay is provided, reaching a relay through an HTTP proxy named by environment variables, and the machine-readable `--json` output of `peers relay user list` and `peers relay key list`. A relay is not a Broker. Relay configuration on the Broker, and installing and controlling the relay service as a [peers service](../../glossary.md), are specified in [Broker configuration, audit and operation](prd-broker-config.md), updating the relay service in [Automatic updates](prd-update.md), pairing through a relay in [Broker pairing and connection](prd-broker-pairing.md), and what listings show about relays in [Broker discovery](prd-broker-discovery.md).
+This document covers the [relay](../../glossary.md): its [relay users](../../glossary.md) and [relay API keys](../../glossary.md) and their administration, [relay registrations](../../glossary.md) and how a Broker retries them, [rendezvous ids](../../glossary.md), the [relay address](../../glossary.md), the relay control plane and data plane, relay tokens, admission before authentication, the bounds on authenticated connections, the relay-wide limits, memory, usage and the traffic quota, the relay account of a system-level relay, how a Broker dials and verifies the other end through a relay, falling back to a [relayed link](../../glossary.md) and returning from it to a direct connection, the failure reasons a user sees when pairing through a relay, pairing through a relay the Broker has stopped using, the relay's limits and log, the relay's TLS, canonical address and listen port, who owns the relay's files and which files `peers-relay` acts on, how the relay is provided, reaching a relay through an HTTP proxy named by environment variables, and the machine-readable `--json` output of `peers-relay user list` and `peers-relay key list`. A relay is not a Broker. Relay configuration on the Broker, and installing and controlling the relay service as a [peers service](../../glossary.md), are specified in [Broker configuration, audit and operation](prd-broker-config.md), updating the relay service in [Automatic updates](prd-update.md), pairing through a relay in [Broker pairing and connection](prd-broker-pairing.md), and what listings show about relays in [Broker discovery](prd-broker-discovery.md).
 
 ### Out of Scope
 
@@ -19,20 +19,20 @@ This document covers the [relay](../../glossary.md): its [relay users](../../glo
 - Self-registration of relay users, invite codes and limits on self-registration attempts.
 - A relay user managing its own relay API keys.
 - An administration interface the relay exposes to the network, and an administrator account or password of the relay's own. The relay control plane serves Brokers only and offers no administration.
-- A local administration socket of the relay. Who administers relay users and relay API keys through `peers relay` is decided by write permission on the users and keys file (`REQ-relay-042`).
+- A local administration socket of the relay. Who administers relay users and relay API keys through `peers-relay` is decided by write permission on the users and keys file (`REQ-relay-042`).
 - A cap on the number of relay API keys a relay user holds, and expiry of relay API keys.
 - Obtaining a certificate for the relay from a certificate authority; a deployment that wants one puts a gateway in front of the relay.
 - Pinning the relay's certificate, a certificate authority file per relay, and trust on first use.
 - A raw TCP data plane.
 - Interoperation with a relay or a Broker that speaks relay protocol version 1.
-- Reading or modifying the relay's configuration through `peers config` or a tool, and modifying it through `peers relay`. The relay's configuration is changed by editing the relay's configuration file.
+- Reading or changing the relay's configuration through `peers-broker config` or an MCP tool. The relay's configuration is changed by editing the relay's configuration file or with `peers-relay config set` (`REQ-relay-116`).
 - An admin group for the relay. Access to the relay's files is decided by their owner and mode (`REQ-relay-062`, `REQ-relay-063`).
 
 ## Actors
 
 | Actor | Authority |
 |---|---|
-| Relay administrator | An operating-system account that can log in to the relay host: root for the system-level relay, the owning account for a user-level relay (`REQ-relay-064`). With write permission on the relay's users and keys file, creates, lists, disables, enables and removes relay users and issues, lists and revokes relay API keys through `peers relay`, and may edit that file directly for a change that issues no key. With write permission on the relay's configuration file, changes the relay's configuration by editing that file. Installs and controls the relay service through `peers service`, at the level that follows from the account running the command (`REQ-broker-config-088`), and updates a system-level installation as root through `peers update` (`REQ-update-028`). |
+| Relay administrator | An operating-system account that can log in to the relay host: root for the system-level relay, the owning account for a user-level relay (`REQ-relay-064`). With write permission on the relay's users and keys file, creates, lists, disables, enables and removes relay users and issues, lists and revokes relay API keys through `peers-relay`, and may edit that file directly for a change that issues no key. With write permission on the relay's configuration file, changes the relay's configuration by editing that file or with `peers-relay config set` (`REQ-relay-116`). Installs and controls the relay service through `peers service`, at the level that follows from the account running the command (`REQ-broker-config-088`), and updates a system-level installation as root through `peers update` (`REQ-update-028`). |
 | relay user | Holds relay API keys issued by the relay administrator and configures a key into a Broker. |
 | Broker | Authenticates to a relay with a relay API key, keeps a relay registration at each relay it is set to register at, and dials [peers](../../glossary.md) through a relay. |
 | relay | Joins two authenticated Brokers and copies the bytes between them. It is not trusted: it cannot read or alter content or impersonate a Broker, and it sees connection metadata. |
@@ -162,7 +162,7 @@ When a pairing through a relay fails for one of the following reasons, the resul
 
 ### REQ-relay-017
 
-The relay administrator MUST be able to create a relay user and issue a relay API key through `peers relay` on the relay host.
+The relay administrator MUST be able to create a relay user and issue a relay API key through `peers-relay` on the relay host.
 
 - **Acceptance**: As the relay administrator, create a user and issue a key: a Broker configured with that key registers at the relay.
 - **Status**: Implemented
@@ -172,7 +172,7 @@ The relay administrator MUST be able to create a relay user and issue a relay AP
 
 Revoking a relay API key MUST end the relay registrations authenticated with it, close every relayed connection in which it was the dialer's key, the key of the registration the dial reached or the key that accepted the dial, and make every relay token issued under it unusable.
 
-- **Acceptance**: A Broker holds a relay registration and a relayed link under key K, and a test client holds a relay token obtained under K for a dial whose data connection it has not opened. Revoke K through `peers relay key revoke`: when the command returns, the registration stream has received a statement that the key is no longer valid and is closed, the link is closed, the test client's data connection with its token is refused, and reconnecting with K is refused with "relay rejected the API key", stating that the key was revoked (`REQ-relay-016`). Separately, a test client of relay user V holds keys K1 and K2, registers with K1 and accepts a dial with K2, and the relayed connection carries data; revoke K2: the relayed connection closes on both sides.
+- **Acceptance**: A Broker holds a relay registration and a relayed link under key K, and a test client holds a relay token obtained under K for a dial whose data connection it has not opened. Revoke K through `peers-relay key revoke`: when the command returns, the registration stream has received a statement that the key is no longer valid and is closed, the link is closed, the test client's data connection with its token is refused, and reconnecting with K is refused with "relay rejected the API key", stating that the key was revoked (`REQ-relay-016`). Separately, a test client of relay user V holds keys K1 and K2, registers with K1 and accepts a dial with K2, and the relayed connection carries data; revoke K2: the relayed connection closes on both sides.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/revoke_test.go` `TestREQRelay018_RevokingKeyClosesRegistrationAndLink`, `TestREQRelay018_AcceptingKeyRevoked`
 
@@ -290,7 +290,7 @@ When a dialer re-establishing a link with a peer through a relay reaches an endp
 
 ### REQ-relay-038
 
-The relay administrator MUST be able, through `peers relay` on the relay host, to list, disable, enable and remove relay users and to list and revoke relay API keys.
+The relay administrator MUST be able, through `peers-relay` on the relay host, to list, disable, enable and remove relay users and to list and revoke relay API keys.
 
 - **Acceptance**: As the relay administrator: listing users shows every relay user created; disabling a user makes the relay refuse its keys, and enabling it again lets a Broker configured with one of its keys register; removing a user drops it from the user list and makes the relay refuse its keys; listing a user's keys shows each key with its note and state; revoking a key shows it as revoked in the key list and makes the relay refuse it.
 - **Status**: Implemented
@@ -298,15 +298,15 @@ The relay administrator MUST be able, through `peers relay` on the relay host, t
 
 ### REQ-relay-039
 
-A change to relay users or relay API keys MUST take effect without restarting the relay, whether it is made through `peers relay` or by editing the users and keys file. A `peers relay` command that issues or revokes a relay API key, or creates a relay user with a key, disables, enables or removes a relay user, MUST return successfully only after the running relay of the same level has adopted the change, and MUST fail, stating that the adoption was not confirmed, when it is not confirmed within 10 seconds. The same bound holds while the relay's watch of the users and keys file has failed.
+A change to relay users or relay API keys MUST take effect without restarting the relay, whether it is made through `peers-relay` or by editing the users and keys file. A `peers-relay` command that issues or revokes a relay API key, or creates a relay user with a key, disables, enables or removes a relay user, MUST return successfully only after the running relay of the same level has adopted the change, and MUST fail, stating that the adoption was not confirmed, when it is not confirmed within 10 seconds. The same bound holds while the relay's watch of the users and keys file has failed.
 
-- **Acceptance**: While the relay runs, disable a relay user by editing the users and keys file: that user's relay registrations and relayed connections close and its keys are refused, and the relay's process id is unchanged. While the relay runs, run each of `key issue`, `user add` with the parameter that issues a key, `key revoke`, `user disable`, `user enable` and `user remove`: as soon as each returns successfully, its effect holds at the relay (an issued key is accepted, a revoked key and the keys of a disabled or removed user are refused, the keys of an enabled user are accepted), and the relay's process id is unchanged. Make the relay's file watch fail through the `peers_testenv` injection point and run `peers relay key revoke`: it returns successfully within 10 seconds, and the key is refused. Pause the relay process with a stop signal and run `peers relay key revoke`: the command exits 1 within 15 seconds, stating that the running relay has not confirmed the change, and the users and keys file holds the change. With no relay running, each command succeeds and states that no relay is running.
+- **Acceptance**: While the relay runs, disable a relay user by editing the users and keys file: that user's relay registrations and relayed connections close and its keys are refused, and the relay's process id is unchanged. While the relay runs, run each of `key issue`, `user add` with the parameter that issues a key, `key revoke`, `user disable`, `user enable` and `user remove`: as soon as each returns successfully, its effect holds at the relay (an issued key is accepted, a revoked key and the keys of a disabled or removed user are refused, the keys of an enabled user are accepted), and the relay's process id is unchanged. Make the relay's file watch fail through the `peers_testenv` injection point and run `peers-relay key revoke`: it returns successfully within 10 seconds, and the key is refused. Pause the relay process with a stop signal and run `peers-relay key revoke`: the command exits 1 within 15 seconds, stating that the running relay has not confirmed the change, and the users and keys file holds the change. With no relay running, each command succeeds and states that no relay is running.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay039_UsersFileEditDisablesWithoutRestart`, `TestREQRelay039_ChangesWaitForAdoption`, `TestREQRelay039_AdoptionNotConfirmed`
 
 ### REQ-relay-040
 
-A relay API key's value MUST appear in the output of the `peers relay` command that issues it, or, when that command is given a file to write the key to, in that file only, created with mode 0600.
+A relay API key's value MUST appear in the output of the `peers-relay` command that issues it, or, when that command is given a file to write the key to, in that file only, created with mode 0600.
 
 - **Acceptance**: Issue a key: the command's output shows its value, and a Broker configured with that value registers at the relay. Issue a key with `--key-file <path>`: the output does not contain the value, the file holds it, is owned by the account that ran the command and has mode 0600, and a Broker configured with it registers. Issue a key with `--key-file` naming an existing file: the command fails, issues no key and leaves the file unchanged.
 - **Status**: Implemented
@@ -322,9 +322,9 @@ A relay user MUST be able to hold several relay API keys at once, each with an o
 
 ### REQ-relay-042
 
-An account without write permission on the relay's users and keys file MUST NOT be able to change relay users or relay API keys through `peers relay`.
+An account without write permission on the relay's users and keys file MUST NOT be able to change relay users or relay API keys through `peers-relay`.
 
-- **Acceptance**: As an account without write permission on the users and keys file, creating a user, issuing a key, disabling, enabling or removing a user and revoking a key through `peers relay` are each refused, and the users and keys are unchanged afterward.
+- **Acceptance**: As an account without write permission on the users and keys file, creating a user, issuing a key, disabling, enabling or removing a user and revoking a key through `peers-relay` are each refused, and the users and keys are unchanged afterward.
 - **Status**: Implemented
 - **E2E test**: `cmd/peers/relay_cmd_test.go` `TestRelayWirePermissionDenied`
 
@@ -338,17 +338,17 @@ A Broker's rendezvous id at a relay MUST stay the same across Broker restarts th
 
 ### REQ-relay-044
 
-A relay API key's value MUST NOT appear in the relay's log or in any output of `peers relay` other than that of the command that issues it without writing it to a file. No relay token or nonce the relay issues may appear in the relay's log.
+A relay API key's value MUST NOT appear in the relay's log or in any output of `peers-relay` other than that of the command that issues it without writing it to a file. No relay token or nonce the relay issues may appear in the relay's log.
 
-- **Acceptance**: Issue a key. Run every `peers relay` command that lists users or keys, let a Broker register with the key and relay a link, then revoke the key: the key's value appears in none of these outputs and nowhere in the relay's log, and none of the relay tokens and nonces the test client recorded during these steps appears in the relay's log, at log level `debug` as well.
+- **Acceptance**: Issue a key. Run every `peers-relay` command that lists users or keys, let a Broker register with the key and relay a link, then revoke the key: the key's value appears in none of these outputs and nowhere in the relay's log, and none of the relay tokens and nonces the test client recorded during these steps appears in the relay's log, at log level `debug` as well.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/keyondisk_test.go` `TestREQRelay044_KeyNeverListed`
 
 ### REQ-relay-045
 
-`peers relay` MUST NOT offer a command that starts, stops or supervises the relay; the relay service is installed and controlled through `peers service` (`REQ-broker-config-080`, `REQ-broker-config-081`).
+`peers-relay` MUST NOT offer a command that starts, stops or supervises the relay; the relay service is installed and controlled through `peers service` (`REQ-broker-config-080`, `REQ-broker-config-081`).
 
-- **Acceptance**: `peers relay --help` and the help of each of its subcommands list the relay's administration commands and no command that starts, stops or supervises the relay.
+- **Acceptance**: `peers-relay --help` and the help of each of its subcommands list the relay's administration commands and no command that starts, stops or supervises the relay.
 - **Status**: Implemented
 - **E2E test**: `cmd/peers/relay_cmd_test.go` `TestRelayCommandTreeAndHelp`
 
@@ -452,7 +452,7 @@ A relay whose configuration does not set `relay.address` MUST keep running while
 
 A system-level relay's configuration file and users and keys file MUST be owned by root, with the relay account's group as their group, writable by root only and readable by that group and by no other account (mode 0640), and its data directory MUST be owned by the relay account and accessible by it only (mode 0700).
 
-- **Acceptance**: After `sudo peers service install` with the parameter that selects the relay service, both files are owned by root with the relay account's group and mode 0640, and the data directory is owned by the relay account with mode 0700. After `sudo peers relay user add` and `sudo peers relay key issue`, the users and keys file keeps that owner, group and mode. A process running as the relay account reads both files and can write neither. On a host where the Broker's admin group exists, a member of that group who is not root can neither read nor write either file.
+- **Acceptance**: After `sudo peers service install` with the parameter that selects the relay service, both files are owned by root with the relay account's group and mode 0640, and the data directory is owned by the relay account with mode 0700. After `sudo peers-relay user add` and `sudo peers-relay key issue`, the users and keys file keeps that owner, group and mode. A process running as the relay account reads both files and can write neither. On a host where the Broker's admin group exists, a member of that group who is not root can neither read nor write either file.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallSystemLevel/REQ-relay-062`; `test/e2e/system/relay_file_permissions_test.go` `TestRelayUsersFileReplacedSystemLevel`
 
@@ -466,15 +466,15 @@ A user-level relay's configuration file and users and keys file MUST be owned by
 
 ### REQ-relay-064
 
-`peers relay` MUST act on the system-level relay's users and keys file when run as root or as the relay account (`REQ-broker-config-089`) and, run as any other account, on that account's user-level relay's users and keys file.
+`peers-relay` MUST act on the system-level relay's users and keys file when run as root or as the relay account (`REQ-broker-config-089`) and, run as any other account, on that account's user-level relay's users and keys file.
 
-- **Acceptance**: On a host with a system-level relay and account A's user-level relay, root creates relay user U1 and A creates relay user U2 through `peers relay`. Listing users as root shows U1 and not U2; listing as A shows U2 and not U1. A key issued to U1 registers a Broker at the system-level relay and is refused at A's relay with "relay rejected the API key" (`REQ-relay-016`), and a key issued to U2 the other way round. An account in the Broker's admin group that is not root and has no user-level relay changes nothing at the system-level relay through `peers relay`. Run as the relay account, `peers relay` lists U1 and not U2, and a change through it fails on write permission (`REQ-relay-042`).
+- **Acceptance**: On a host with a system-level relay and account A's user-level relay, root creates relay user U1 and A creates relay user U2 through `peers-relay`. Listing users as root shows U1 and not U2; listing as A shows U2 and not U1. A key issued to U1 registers a Broker at the system-level relay and is refused at A's relay with "relay rejected the API key" (`REQ-relay-016`), and a key issued to U2 the other way round. An account in the Broker's admin group that is not root and has no user-level relay changes nothing at the system-level relay through `peers-relay`. Run as the relay account, `peers-relay` lists U1 and not U2, and a change through it fails on write permission (`REQ-relay-042`).
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_service_admin_test.go` `TestRelayAdminByLevel/REQ-relay-064`
 
 ### REQ-relay-065
 
-Every `peers relay` command that changes relay users or relay API keys MUST state in its output the level of the relay it acted on and the path of the file it changed.
+Every `peers-relay` command that changes relay users or relay API keys MUST state in its output the level of the relay it acted on and the path of the file it changed.
 
 - **Acceptance**: Run each command that creates, disables, enables or removes a relay user and each that issues or revokes a relay API key, once as root and once as an ordinary account with a user-level relay: each output names the level, system or user, and the path of the users and keys file whose content changed.
 - **Status**: Implemented
@@ -530,9 +530,9 @@ At start and whenever its connection caps change, a relay MUST compare the memor
 
 ### REQ-relay-097
 
-A relay MUST show, for each relay user, the bytes it has sent through the relay since the relay user was created and its current relayed connections, in `peers service status` with the parameter that selects the relay service and in `peers relay user list`, and MUST write one usage line per relay user with traffic to its log every `relay.usage_log_interval`.
+A relay MUST show, for each relay user, the bytes it has sent through the relay since the relay user was created and its current relayed connections, in `peers service status` with the parameter that selects the relay service and in `peers-relay user list`, and MUST write one usage line per relay user with traffic to its log every `relay.usage_log_interval`.
 
-- **Acceptance**: A Broker of relay user U sends N payload bytes over a relayed link: both outputs show for U at least N bytes sent and one relayed connection, and for relay user V without traffic zero and zero. Within one `relay.usage_log_interval` the log has a line for U giving the bytes sent in the interval, the cumulative bytes and the current relayed connections, and no line for V. With no relay running, `peers relay user list` shows the cumulative bytes and no current connections.
+- **Acceptance**: A Broker of relay user U sends N payload bytes over a relayed link: both outputs show for U at least N bytes sent and one relayed connection, and for relay user V without traffic zero and zero. Within one `relay.usage_log_interval` the log has a line for U giving the bytes sent in the interval, the cumulative bytes and the current relayed connections, and no line for V. With no relay running, `peers-relay user list` shows the cumulative bytes and no current connections.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/usage_test.go` `TestREQRelay097_UsageVisible`; `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay097_UsageInServiceStatus`
 
@@ -540,7 +540,7 @@ A relay MUST show, for each relay user, the bytes it has sent through the relay 
 
 A relay MUST keep each relay user's cumulative bytes sent across restarts, losing at most the counts of the last minute when it does not stop normally.
 
-- **Acceptance**: After U's Broker sends N bytes, stop the relay with `peers service stop` and start it: `peers relay user list` shows at least N for U. Send M more bytes, wait two minutes without traffic, and kill the relay process with SIGKILL: after a start, U shows at least N + M.
+- **Acceptance**: After U's Broker sends N bytes, stop the relay with `peers service stop` and start it: `peers-relay user list` shows at least N for U. Send M more bytes, wait two minutes without traffic, and kill the relay process with SIGKILL: after a start, U shows at least N + M.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/system/relay_service_scenarios_test.go` `TestREQRelay098_UsageSurvivesRestart`
 
@@ -570,17 +570,17 @@ Besides watching its users and keys file, a relay MUST compare that file's diges
 
 ### REQ-relay-102
 
-`peers relay` MUST replace the users and keys file atomically, so that the relay and every other reader see either the old or the new content in full, and MUST keep the file's owner, group and mode.
+`peers-relay` MUST replace the users and keys file atomically, so that the relay and every other reader see either the old or the new content in full, and MUST keep the file's owner, group and mode.
 
-- **Acceptance**: Run 200 `peers relay` changes in a loop while a Broker registers again and again with a key present throughout: the key is never refused, and the relay's log has no failure to read the file. After these changes the file keeps its owner, group and mode, at user level and at system level (`REQ-relay-062`).
+- **Acceptance**: Run 200 `peers-relay` changes in a loop while a Broker registers again and again with a key present throughout: the key is never refused, and the relay's log has no failure to read the file. After these changes the file keeps its owner, group and mode, at user level and at system level (`REQ-relay-062`).
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/administer_test.go` `TestREQRelay102_ReplacementUnderLoad` (user level), `test/e2e/system/relay_file_permissions_test.go` `TestRelayUsersFileReplacedSystemLevel` (system level)
 
 ### REQ-relay-105
 
-`peers relay user add` MUST be able to issue a relay API key to the new relay user in the same step, under the rules of `peers relay key issue`.
+`peers-relay user add` MUST be able to issue a relay API key to the new relay user in the same step, under the rules of `peers-relay key issue`.
 
-- **Acceptance**: `peers relay user add alice --issue-key --key-note laptop` creates relay user alice, prints one key, waits until the running relay has adopted it as `REQ-relay-039` specifies, and a Broker configured with the key registers. With `--issue-key --key-file <path>` the key is written to the file as `REQ-relay-040` specifies and not printed.
+- **Acceptance**: `peers-relay user add alice --issue-key --key-note laptop` creates relay user alice, prints one key, waits until the running relay has adopted it as `REQ-relay-039` specifies, and a Broker configured with the key registers. With `--issue-key --key-file <path>` the key is written to the file as `REQ-relay-040` specifies and not printed.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/admin_test.go` `TestREQRelay105_UserAddIssuesKey`
 
@@ -834,9 +834,9 @@ A relay whose configuration file sets `relay.tls_cert_file` or `relay.tls_key_fi
 
 ### REQ-relay-108
 
-A relay's configuration file MAY name the relay's data directory with `relay.data_dir`, an absolute path that applies at the next start; while the key is not set the data directory is `~/.peers/relay/` at user level and `/var/lib/peers-relay/` at system level. A relay MUST keep its dialer tag key, its usage file and its backup, and in `self_signed` mode its certificate and key, in the data directory in use, MUST neither read nor create them in the default directory while `relay.data_dir` names another one, and MUST NOT move files from a directory it used before. `peers relay user list` MUST read the saved usage of a relay that does not run from the directory its configuration file names.
+A relay's configuration file MAY name the relay's data directory with `relay.data_dir`, an absolute path that applies at the next start; while the key is not set the data directory is `~/.peers/relay/` at user level and `/var/lib/peers-relay/` at system level. A relay MUST keep its dialer tag key, its usage file and its backup, and in `self_signed` mode its certificate and key, in the data directory in use, MUST neither read nor create them in the default directory while `relay.data_dir` names another one, and MUST NOT move files from a directory it used before. `peers-relay user list` MUST read the saved usage of a relay that does not run from the directory its configuration file names.
 
-- **Acceptance**: At user level, create a directory D owned by the account with mode 0700 and set `relay.data_dir` to D, with `relay.address` set and `relay.tls` `self_signed`, before the relay's first start; start the relay: D holds `dialer-tag.key`, `tls/cert.pem` and `tls/key.pem`, the default data directory does not exist, and the status record names D as the data directory. After relay user U's Broker sends N bytes, restart the relay: `peers relay user list` shows at least N for U. Stop the relay: D holds `usage.json`, and `peers relay user list` shows at least N for U. Start it and change `relay.data_dir` while it runs: it keeps using D and lists `relay.data_dir` among the keys pending a restart.
+- **Acceptance**: At user level, create a directory D owned by the account with mode 0700 and set `relay.data_dir` to D, with `relay.address` set and `relay.tls` `self_signed`, before the relay's first start; start the relay: D holds `dialer-tag.key`, `tls/cert.pem` and `tls/key.pem`, the default data directory does not exist, and the status record names D as the data directory. After relay user U's Broker sends N bytes, restart the relay: `peers-relay user list` shows at least N for U. Stop the relay: D holds `usage.json`, and `peers-relay user list` shows at least N for U. Start it and change `relay.data_dir` while it runs: it keeps using D and lists `relay.data_dir` among the keys pending a restart.
 - **Status**: Implemented
 - **E2E test**: `test/e2e/relayreg/datadir_test.go` `TestREQRelay108_NamedDataDirectory`
 
@@ -858,7 +858,7 @@ When the relay sets aside `usage.json` or `usage.json.bak` as `<name>.unreadable
 
 ### REQ-relay-113
 
-`peers relay user list --json` MUST write one document giving `level`, `users_file`, `usage` and `users`. `usage` gives `source`, one of `running`, `saved`, `none_saved` and `unavailable`, and, for `saved`, `saved_at`, and, for `unavailable`, `reason`. `users` lists each relay user sorted by name, giving `name`, `state` (`enabled` or `disabled`), `keys`, `note`, `registrations`, `relayed_connections` and `bytes_sent`. `keys`, `registrations`, `relayed_connections` and `bytes_sent` are integers, `keys` counting the user's keys that are not revoked, and the document gives no `quota`, which the text shows as `-` in every case. A count the source does not give MUST be left out, never written as 0, except that while the relay does not run a user absent from saved usage gives `bytes_sent` 0 and leaves out `registrations` and `relayed_connections`. The document MUST NOT carry a relay API key or a key hash.
+`peers-relay user list --json` MUST write one document giving `level`, `users_file`, `usage` and `users`. `usage` gives `source`, one of `running`, `saved`, `none_saved` and `unavailable`, and, for `saved`, `saved_at`, and, for `unavailable`, `reason`. `users` lists each relay user sorted by name, giving `name`, `state` (`enabled` or `disabled`), `keys`, `note`, `registrations`, `relayed_connections` and `bytes_sent`. `keys`, `registrations`, `relayed_connections` and `bytes_sent` are integers, `keys` counting the user's keys that are not revoked, and the document gives no `quota`, which the text shows as `-` in every case. A count the source does not give MUST be left out, never written as 0, except that while the relay does not run a user absent from saved usage gives `bytes_sent` 0 and leaves out `registrations` and `relayed_connections`. The document MUST NOT carry a relay API key or a key hash.
 
 - **Acceptance**: Cover each usage source: `running`, `saved`, `none_saved` and `unavailable`, the last with its `reason`. A count the source does not give is absent. `keys` is an integer, and no document gives `quota`. While the relay does not run, a user absent from saved usage reads `bytes_sent` 0 with `registrations` and `relayed_connections` absent. Standard output contains no `prk_` and no hash taken from the users file.
 - **Status**: Implemented
@@ -866,7 +866,7 @@ When the relay sets aside `usage.json` or `usage.json.bak` as `<name>.unreadable
 
 ### REQ-relay-114
 
-`peers relay key list --json` MUST write one document giving `level`, `users_file`, `user` when an argument names one, and `keys`, each key giving `id`, `user`, `state` (`active` or `revoked`), `revoked_at` when the key is revoked, `note` and `created_at`, the times in RFC 3339 UTC. The document MUST NOT carry a relay API key or a key hash.
+`peers-relay key list --json` MUST write one document giving `level`, `users_file`, `user` when an argument names one, and `keys`, each key giving `id`, `user`, `state` (`active` or `revoked`), `revoked_at` when the key is revoked, `note` and `created_at`, the times in RFC 3339 UTC. The document MUST NOT carry a relay API key or a key hash.
 
 - **Acceptance**: With an argument and without one, the document gives the expected `keys` and, in the first case, `user`. A revoked key reads `state` `revoked` and gives its `revoked_at`. An unknown user exits 1 with empty standard output. Standard output contains no `prk_` and no hash taken from the users file.
 - **Status**: Implemented
@@ -1018,7 +1018,7 @@ When a relay is reached through a proxy, the run log MUST record that relay entr
 
 ## Data Requirements
 
-A relay keeps relay registrations, nonces, dials and relay tokens in memory only, so after a restart it holds none until Brokers register again. It stores no message content. It stores its relay users and a hash of each relay API key (`REQ-relay-023`), with each key's note, in its users and keys file; write permission on that file decides who administers relay users and keys (`REQ-relay-042`). The users and keys file keeps a revoked key's hash, marked revoked. The users and keys file, the relay's configuration file and its data directory belong to the relay service and are apart from the Broker's (`REQ-broker-config-090`). At system level the configuration file and the users and keys file are root's alone (`REQ-relay-062`); at user level they belong to the account whose relay it is (`REQ-relay-063`). Write permission on the relay's configuration file decides who changes the relay's configuration, which is done by editing that file. In its data directory the relay keeps the certificate and key it generates in `self_signed` mode and the secret from which it computes dialer tags. Its log holds one line per relayed connection (`REQ-relay-027`). A Broker keeps the fact that it has stopped connecting to a relay (`REQ-relay-034`) only in memory; a restart clears it.
+A relay keeps relay registrations, nonces, dials and relay tokens in memory only, so after a restart it holds none until Brokers register again. It stores no message content. It stores its relay users and a hash of each relay API key (`REQ-relay-023`), with each key's note, in its users and keys file; write permission on that file decides who administers relay users and keys (`REQ-relay-042`). The users and keys file keeps a revoked key's hash, marked revoked. The users and keys file, the relay's configuration file and its data directory belong to the relay service and are apart from the Broker's (`REQ-broker-config-090`). At system level the configuration file and the users and keys file are root's alone (`REQ-relay-062`); at user level they belong to the account whose relay it is (`REQ-relay-063`). Write permission on the relay's configuration file decides who changes the relay's configuration, which is done by editing that file or with `peers-relay config set` (`REQ-relay-116`). In its data directory the relay keeps the certificate and key it generates in `self_signed` mode and the secret from which it computes dialer tags. Its log holds one line per relayed connection (`REQ-relay-027`). A Broker keeps the fact that it has stopped connecting to a relay (`REQ-relay-034`) only in memory; a restart clears it.
 
 ## External Interface Requirements
 

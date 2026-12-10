@@ -28,7 +28,7 @@
 - Does not bind the listen address; [link](design-link.md) owns that, and `broker` owns handling a bind failure.
 - Does not store the peer table or the identity key; [pairing](design-pairing.md) owns those. Does not store the directory; [directory](design-directory.md) owns that.
 - Does not read the project configuration file `.peers.yaml`; `mcpserver` owns that.
-- Does not hold the relay service's configuration or its users and keys file; those are the relay's own files, which only editing the file changes ([relay](design-relay.md)). This package's keys are the Broker's alone.
+- Does not hold the relay service's configuration or its users and keys file; those are the relay's own files, changed by editing the file or with `peers-relay config set` ([relay](design-relay.md), `REQ-relay-116`). This package's keys are the Broker's alone.
 - Does not keep relay state, register at relays or judge whether a relay answers; the relay client owns those ([relayclient](design-relayclient.md)), reading the entries from here.
 - Does not read or write chat sessions; it only names the directory that holds them, and the command-line client owns their content ([chat](design-chat.md)).
 - Does not know whether a key's value is feasible in another package's view. Such checks are registered by [broker](design-broker.md) as validation functions.
