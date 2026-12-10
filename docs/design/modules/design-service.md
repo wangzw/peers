@@ -23,6 +23,7 @@ A definition names the binary it starts, and the binary's format decides what a 
 - Show the relay service's own condition from the service manager and the relay's status record (`REQ-broker-config-108`, `REQ-broker-config-113`, `REQ-broker-config-114`, `REQ-update-013`, `REQ-update-019`).
 - Rewrite, as the post-update step of the new binary, the definitions installed at the caller's level in this binary's format: the Broker's, and the relay's while the level's relay configuration sets `relay.address`, or only the relay's start command while it does not; keep what the user added, and restore them when the step fails (`REQ-update-009`, `REQ-update-010`, `REQ-update-042`, `REQ-update-044`).
 - Save and restore the definitions of a level byte for byte for the update procedure's rollback, and report on Linux whether the service manager has loaded the definitions on disk (`REQ-update-011`).
+- For a system-level update, list the host's accounts and read, without changing anything, each account's user-level definitions, reporting those that start a given binary with the command group of v0.5.0 to v0.10.0 (`REQ-update-047`).
 - Uninstall a level with `peers uninstall`: remove both services, the binaries their definitions start, the caller's MCP registration, completions, man pages and the runtime directory, and on request the data of both kinds, the account's chat sessions included at the user level; touch no account's peers data directory at the system level (`REQ-broker-config-051` through `REQ-broker-config-054`, `REQ-broker-config-092`, `REQ-broker-config-093`, `REQ-broker-config-125` through `REQ-broker-config-128`).
 
 ### Non-Responsibilities
@@ -161,12 +162,15 @@ func SaveDefinitions(Options) (Saved, error) // bytes and mode of every installe
 func (Saved) Restore() error               // write them back atomically, then reload on Linux
 func RewriteDefinitions(Options) error     // the post-update step's work; Options.Exe names this binary
 func DefinitionsLoaded(Options) error      // Linux: every installed unit is loaded as its file and drop-ins declare
+func FindRemovedPathDefinitions(ctx context.Context, o Options, target string) (defs []RemovedPathDefinition, problems []RemovedPathProblem) // system-level update: other accounts' definitions that start target with a command group this release no longer accepts
 
 // Uninstallation support.
 func PurgeData(Level, Options) (removed []string, err error)
 ```
 
 The module promises its callers the paths, names and definition contents under Core Data Structures, the command output above and the post-update contract below. Everything else is internal. `DefinitionBinary` returns the program-name link a definition starts, and its callers resolve it to the client binary with `progname.ClientBinary`.
+
+`FindRemovedPathDefinitions` takes the system level's `Options` and the target path and returns each qualifying definition — the account, the kind, the definition path, the binary the definition names and the program whose `install` reinstalls it — together with the problems it met: the account list, or a definition with its path and reason. `Options` gains the seam that lists the accounts, which runs the platform command when it is nil.
 
 ### The post-update contract
 
@@ -450,6 +454,16 @@ With `--json`, `peers-relay status` writes one document in place of this text, w
 
 `DefinitionsLoaded` asks systemd, for each installed unit of the level, `systemctl [--user] show <unit> -p ExecStart -p Environment`, and fails unless the loaded `ExecStart` and `Environment` equal those the unit file and its drop-ins declare, naming the unit and the values it saw when they differ. systemd reports `NeedDaemonReload=no` both for an invalid `ExecStart` and for an unknown key, so the loaded values are compared with the files rather than a pending-reload flag. On macOS it returns success; the caller's restart is the load.
 
+### Other Accounts' Definitions on a Removed Command Path
+
+A system-level `peers update` asks for this after it succeeds or finds the installation up to date. The function lists the accounts with `getent passwd` on Linux, which yields what the NSS configuration enumerates, and with `dscl . -list /Users NFSHomeDirectory` on macOS, reading standard output only and stopping the command after 5 seconds. It skips root, an account whose home is empty, not absolute or `/`, and an account whose home an earlier account already had.
+
+For each account it looks at the user-level slots of both kinds as this module writes them, with `~/.config` standing for `XDG_CONFIG_HOME`, which root cannot know for another account: `<home>/.config/systemd/user/peers.service` and `peers-relay.service` on Linux, `<home>/Library/LaunchAgents/io.github.wangzw.peers.plist` and `io.github.wangzw.peers.relay.plist` on macOS. A path that does not exist or cannot be reached (permission denied, not a directory) is skipped without a word. An existing definition is read only when it is a regular file: opened without following a symbolic link and without blocking, checked with `fstat`, and read up to 64 KiB. Anything else, and a definition that cannot be read or parsed, is a problem reported with its path and reason.
+
+The start command is read as the loaded check reads a unit (the first `ExecStart=` of `[Service]`, its prefix characters dropped, split with systemd's quoting and `%%` and `$$` unescaped) or as the `<string>` items of the `ProgramArguments` array. A definition qualifies when its first word names the same file as the target, compared by device and inode so that a symbolic link to the target qualifies, and its second word is `service`, the command group with which releases v0.5.0 to v0.10.0 start a service (`service run --allow-degraded`, `service run --relay`) and which the client tree no longer has. The update procedure prints the binary a definition names, its first word, with a tab, a line break, a line separator or a paragraph separator printed as a space and every other control or Unicode format character, and invalid UTF-8, escaped by code point, so a definition another account writes cannot forge an output line (`REQ-update-047`). The slot gives the kind and the program its account runs: `peers-broker install` for the Broker slot, `peers-relay install` for the relay slot.
+
+The function writes nothing, changes no owner or mode and runs no `systemctl` or `launchctl` command. It stops when the caller's context ends; accounts not reached are not checked. Its limits are those of its sources: an NSS source that does not enumerate hides its accounts, an automounted home is mounted by the look, and a unit kept under another `XDG_CONFIG_HOME` is not found.
+
 ### Uninstallation
 
 `peers uninstall [--purge] [--yes]` acts on the caller's level and prints `Removing the <level>-level installation.` first; a data-only purge, which removes no installation, prints no such line. Every step after the first prints its result, and a failed step stops the command with the step, path and reason, exit 1, without undoing earlier steps; running it again continues (`REQ-broker-config-049`).
@@ -533,3 +547,4 @@ The module keeps no state between commands; concurrent commands on the same slot
 | Start-command-only rewrite of the relay definition when `relay.address` is unset | Implemented | `internal/service/postupdate.go` `RewriteDefinitions`, `rewriteRelayStartCommand` |
 | `start` and `restart` failing before any service-manager command when a definition starts a missing or non-link program name | Implemented | `internal/service/control.go` `checkProgramNameLink`, `definitionStartLink` |
 | Service commands under `peers-broker` and `peers-relay` | Implemented | `cmd/peers/groups.go` `addBrokerCommands` and `addRelayCommands`, `cmd/peers/service_cmd.go` `serviceInstallCommand`, `serviceRemoveCommand`, `serviceControlCommand`, `cmd/peers/relay_cmd.go` `newRelayUserCommand`, `newRelayKeyCommand` |
+| Reading other accounts' user-level definitions on a removed command path (REQ-update-047) | Not implemented | — |
