@@ -1,4 +1,4 @@
-package adapter
+package peers
 
 import (
 	"bytes"
@@ -30,7 +30,7 @@ func TestDispatcherReportsEachOutcome(t *testing.T) {
 			entered := make(chan struct{}, 1)
 			reports := make(chan *localpb.DeliveryReport, 8)
 			d := newDispatcher(
-				func(context.Context, Delivery) Outcome {
+				func(context.Context, Message) Outcome {
 					entered <- struct{}{}
 					return tc.outcome
 				},
@@ -73,7 +73,7 @@ func TestDispatcherReportsUncertainAtTimeLimit(t *testing.T) {
 	delivered := make(chan struct{}, 1)
 	reports := make(chan *localpb.DeliveryReport, 8)
 	d := newDispatcher(
-		func(context.Context, Delivery) Outcome {
+		func(context.Context, Message) Outcome {
 			delivered <- struct{}{}
 			<-release
 			return Accepted
@@ -117,7 +117,7 @@ func TestDispatcherEndsHandlerContextAtTimeLimit(t *testing.T) {
 	release := make(chan struct{})
 	reports := make(chan *localpb.DeliveryReport, 8)
 	d := newDispatcher(
-		func(ctx context.Context, _ Delivery) Outcome {
+		func(ctx context.Context, _ Message) Outcome {
 			start := time.Now()
 			<-ctx.Done()
 			elapsed <- time.Since(start)
@@ -157,7 +157,7 @@ func TestDispatcherReportsPanicWithLog(t *testing.T) {
 	panicked := make(chan struct{})
 	reports := make(chan *localpb.DeliveryReport, 8)
 	d := newDispatcher(
-		func(context.Context, Delivery) Outcome {
+		func(context.Context, Message) Outcome {
 			close(panicked)
 			panic("boom-marker")
 		},
@@ -205,7 +205,7 @@ func TestDispatcherReportsDeliveryAfterClose(t *testing.T) {
 	called := false
 	reports := make(chan *localpb.DeliveryReport, 8)
 	d := newDispatcher(
-		func(context.Context, Delivery) Outcome { called = true; return Accepted },
+		func(context.Context, Message) Outcome { called = true; return Accepted },
 		func(r *localpb.DeliveryReport) { reports <- r },
 		slog.New(slog.DiscardHandler),
 	)
@@ -237,7 +237,7 @@ func TestDispatcherCloseWaitsForPendingDeliveries(t *testing.T) {
 	release := make(chan struct{})
 	reports := make(chan *localpb.DeliveryReport, 8)
 	d := newDispatcher(
-		func(context.Context, Delivery) Outcome {
+		func(context.Context, Message) Outcome {
 			close(started)
 			<-release
 			return Accepted
@@ -281,10 +281,10 @@ func TestDispatcherDeliversInDispatchOrder(t *testing.T) {
 	const rounds = 200
 	for round := 0; round < rounds; round++ {
 		gate := make(chan struct{})
-		entered := make(chan uint64, 2)
+		entered := make(chan string, 2)
 		reports := make(chan *localpb.DeliveryReport, 2)
 		d := newDispatcher(
-			func(_ context.Context, dl Delivery) Outcome {
+			func(_ context.Context, dl Message) Outcome {
 				<-gate
 				entered <- dl.ID
 				return Accepted
@@ -292,11 +292,11 @@ func TestDispatcherDeliversInDispatchOrder(t *testing.T) {
 			func(r *localpb.DeliveryReport) { reports <- r },
 			slog.New(slog.DiscardHandler),
 		)
-		d.dispatch(&localpb.Delivery{DeliveryId: 1, TimeLimitMs: 5000})
-		d.dispatch(&localpb.Delivery{DeliveryId: 2, TimeLimitMs: 5000})
+		d.dispatch(&localpb.Delivery{DeliveryId: 1, MessageId: "1", TimeLimitMs: 5000})
+		d.dispatch(&localpb.Delivery{DeliveryId: 2, MessageId: "2", TimeLimitMs: 5000})
 		close(gate)
 
-		got := make([]uint64, 0, 2)
+		got := make([]string, 0, 2)
 		for len(got) < 2 {
 			select {
 			case id := <-entered:
@@ -305,7 +305,7 @@ func TestDispatcherDeliversInDispatchOrder(t *testing.T) {
 				t.Fatalf("round %d: only %v reached the handler", round, got)
 			}
 		}
-		if got[0] != 1 || got[1] != 2 {
+		if got[0] != "1" || got[1] != "2" {
 			t.Fatalf("round %d: handler order = %v, want [1 2]", round, got)
 		}
 		for want := uint64(1); want <= 2; want++ {
@@ -329,7 +329,7 @@ func TestDispatcherDispatchDoesNotBlock(t *testing.T) {
 	release := make(chan struct{})
 	reports := make(chan *localpb.DeliveryReport, 2)
 	d := newDispatcher(
-		func(context.Context, Delivery) Outcome {
+		func(context.Context, Message) Outcome {
 			close(started)
 			<-release
 			return Accepted
@@ -370,8 +370,8 @@ func TestDispatcherNotAcceptedPastTimeLimitWhileQueued(t *testing.T) {
 	secondCalled := make(chan struct{}, 1)
 	reports := make(chan *localpb.DeliveryReport, 2)
 	d := newDispatcher(
-		func(_ context.Context, dl Delivery) Outcome {
-			if dl.ID == 1 {
+		func(_ context.Context, dl Message) Outcome {
+			if dl.ID == "1" {
 				close(firstStarted)
 				<-releaseFirst
 				return Accepted
@@ -382,7 +382,7 @@ func TestDispatcherNotAcceptedPastTimeLimitWhileQueued(t *testing.T) {
 		func(r *localpb.DeliveryReport) { reports <- r },
 		slog.New(slog.DiscardHandler),
 	)
-	d.dispatch(&localpb.Delivery{DeliveryId: 1, TimeLimitMs: 5000})
+	d.dispatch(&localpb.Delivery{DeliveryId: 1, MessageId: "1", TimeLimitMs: 5000})
 	select {
 	case <-firstStarted:
 	case <-time.After(2 * time.Second):
@@ -390,7 +390,7 @@ func TestDispatcherNotAcceptedPastTimeLimitWhileQueued(t *testing.T) {
 	}
 
 	queuedAt := time.Now()
-	d.dispatch(&localpb.Delivery{DeliveryId: 2, TimeLimitMs: uint32(limit / time.Millisecond)})
+	d.dispatch(&localpb.Delivery{DeliveryId: 2, MessageId: "2", TimeLimitMs: uint32(limit / time.Millisecond)})
 	// Wait until the second delivery's time limit has certainly passed; this
 	// waits on the limit itself, not for the code to catch up.
 	<-time.After(time.Until(queuedAt.Add(limit + 50*time.Millisecond)))
@@ -435,7 +435,7 @@ func TestDispatcherNotAcceptedPastTimeLimitWhileQueued(t *testing.T) {
 func TestDispatcherReportsNotAcceptedBeforeDeadline(t *testing.T) {
 	reports := make(chan *localpb.DeliveryReport, 1)
 	d := newDispatcher(
-		func(context.Context, Delivery) Outcome { return NotAccepted },
+		func(context.Context, Message) Outcome { return NotAccepted },
 		func(r *localpb.DeliveryReport) { reports <- r },
 		slog.New(slog.DiscardHandler),
 	)
@@ -460,12 +460,12 @@ func TestDispatcherReportsNotAcceptedBeforeDeadline(t *testing.T) {
 func TestDispatcherCloseSettlesQueuedWithoutCallingHandler(t *testing.T) {
 	firstStarted := make(chan struct{})
 	releaseFirst := make(chan struct{})
-	called := make(chan uint64, 4)
+	called := make(chan string, 4)
 	reports := make(chan *localpb.DeliveryReport, 4)
 	d := newDispatcher(
-		func(_ context.Context, dl Delivery) Outcome {
+		func(_ context.Context, dl Message) Outcome {
 			called <- dl.ID
-			if dl.ID == 1 {
+			if dl.ID == "1" {
 				close(firstStarted)
 				<-releaseFirst
 			}
@@ -474,13 +474,13 @@ func TestDispatcherCloseSettlesQueuedWithoutCallingHandler(t *testing.T) {
 		func(r *localpb.DeliveryReport) { reports <- r },
 		slog.New(slog.DiscardHandler),
 	)
-	d.dispatch(&localpb.Delivery{DeliveryId: 1, TimeLimitMs: 5000})
+	d.dispatch(&localpb.Delivery{DeliveryId: 1, MessageId: "1", TimeLimitMs: 5000})
 	select {
 	case <-firstStarted:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the first handler did not start")
 	}
-	d.dispatch(&localpb.Delivery{DeliveryId: 2, TimeLimitMs: 5000})
+	d.dispatch(&localpb.Delivery{DeliveryId: 2, MessageId: "2", TimeLimitMs: 5000})
 
 	closed := make(chan struct{})
 	go func() {
@@ -526,7 +526,7 @@ func TestDispatcherCloseSettlesQueuedWithoutCallingHandler(t *testing.T) {
 		t.Errorf("delivery 2 detail = %q, want %q", second.Detail, "closing")
 	}
 	for len(called) > 0 {
-		if id := <-called; id == 2 {
+		if id := <-called; id == "2" {
 			t.Error("the handler was called for a delivery settled by close")
 		}
 	}
@@ -537,8 +537,8 @@ func TestDispatcherCloseSettlesQueuedWithoutCallingHandler(t *testing.T) {
 func TestDispatcherPanicDoesNotStopQueue(t *testing.T) {
 	reports := make(chan *localpb.DeliveryReport, 2)
 	d := newDispatcher(
-		func(_ context.Context, dl Delivery) Outcome {
-			if dl.ID == 1 {
+		func(_ context.Context, dl Message) Outcome {
+			if dl.ID == "1" {
 				panic("queue-panic-marker")
 			}
 			return Accepted
@@ -546,8 +546,8 @@ func TestDispatcherPanicDoesNotStopQueue(t *testing.T) {
 		func(r *localpb.DeliveryReport) { reports <- r },
 		slog.New(slog.DiscardHandler),
 	)
-	d.dispatch(&localpb.Delivery{DeliveryId: 1, TimeLimitMs: 5000})
-	d.dispatch(&localpb.Delivery{DeliveryId: 2, TimeLimitMs: 5000})
+	d.dispatch(&localpb.Delivery{DeliveryId: 1, MessageId: "1", TimeLimitMs: 5000})
+	d.dispatch(&localpb.Delivery{DeliveryId: 2, MessageId: "2", TimeLimitMs: 5000})
 
 	got := map[uint64]*localpb.DeliveryReport{}
 	for len(got) < 2 {
@@ -584,7 +584,7 @@ func TestDispatcherManyDeliveriesEachReportedOnce(t *testing.T) {
 	const n = 200
 	reports := make(chan *localpb.DeliveryReport, n)
 	d := newDispatcher(
-		func(context.Context, Delivery) Outcome { return Accepted },
+		func(context.Context, Message) Outcome { return Accepted },
 		func(r *localpb.DeliveryReport) { reports <- r },
 		slog.New(slog.DiscardHandler),
 	)
@@ -624,7 +624,7 @@ func TestDispatcherNeverLogsBody(t *testing.T) {
 	panicked := make(chan struct{})
 	reports := make(chan *localpb.DeliveryReport, 8)
 	d := newDispatcher(
-		func(context.Context, Delivery) Outcome {
+		func(context.Context, Message) Outcome {
 			close(panicked)
 			panic("panic-marker")
 		},

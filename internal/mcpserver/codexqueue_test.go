@@ -23,9 +23,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/procsig"
 	"github.com/wangzw/peers/internal/testkit/socktest"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
@@ -60,8 +60,8 @@ func newTestCodexQueueWriter(t *testing.T, home string, warnings *codexWarnings,
 	return w
 }
 
-func codexTestDelivery() adapter.Delivery {
-	return adapter.Delivery{ID: 7, MessageID: codexTestMessage, Sender: "worker@hostA#1a2b3c4d5e6f", Text: codexTestLogMark}
+func codexTestDelivery() peers.Message {
+	return peers.Message{ID: codexTestMessage, From: "worker@hostA#1a2b3c4d5e6f", Text: codexTestLogMark}
 }
 
 func codexTestContext(t *testing.T) context.Context {
@@ -303,7 +303,7 @@ func TestCodexQueueControlSocketAccepted(t *testing.T) {
 		return 0, nil, nil, nil
 	}
 	d := codexTestDelivery()
-	if out := w.Write(codexTestContext(t), d); out != adapter.Accepted {
+	if out := w.Write(codexTestContext(t), d); out != peers.Accepted {
 		t.Fatalf("Write = %v, want accepted; log: %s", out, logs.String())
 	}
 	if ran {
@@ -326,7 +326,7 @@ func TestCodexQueueControlSocketAccepted(t *testing.T) {
 		t.Fatalf("input = %#v, want one text item", params["input"])
 	}
 	item, _ := input[0].(map[string]any)
-	if want := envelope.Wrap(d.Sender, d.Text); item["text"] != want {
+	if want := envelope.Wrap(d.From, d.Text); item["text"] != want {
 		t.Fatalf("queued text = %q, want the envelope %q", item["text"], want)
 	}
 	if strings.Contains(logs.String(), codexTestLogMark) {
@@ -360,7 +360,7 @@ func TestCodexQueueControlSocketWaitsForReply(t *testing.T) {
 	log, logs := testLogger(t)
 	w := newTestCodexQueueWriter(t, home, &codexWarnings{}, log)
 	ctx := codexTestContext(t)
-	done := make(chan adapter.Outcome, 1)
+	done := make(chan peers.Outcome, 1)
 	go func() { done <- w.Write(ctx, codexTestDelivery()) }()
 	select {
 	case <-server.queueAddReceived():
@@ -375,7 +375,7 @@ func TestCodexQueueControlSocketWaitsForReply(t *testing.T) {
 	free()
 	select {
 	case out := <-done:
-		if out != adapter.Accepted {
+		if out != peers.Accepted {
 			t.Fatalf("Write = %v, want accepted after the daemon answered; log: %s", out, logs.String())
 		}
 	case <-time.After(5 * time.Second):
@@ -401,7 +401,7 @@ func TestCodexQueueControlSocketInitializeFields(t *testing.T) {
 	})
 	log, logs := testLogger(t)
 	w := newTestCodexQueueWriter(t, home, &codexWarnings{}, log)
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Accepted {
 		t.Fatalf("Write = %v, want accepted; log: %s", out, logs.String())
 	}
 	if initMsg == nil {
@@ -478,7 +478,7 @@ func TestCodexQueueControlSocketUnknownThread(t *testing.T) {
 		ran = true
 		return 0, nil, nil, nil
 	}
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.NotAccepted {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.NotAccepted {
 		t.Fatalf("Write = %v, want not accepted", out)
 	}
 	if !server.sawMethod("thread/queue/add") {
@@ -551,7 +551,7 @@ func TestCodexQueueControlSocketFallsBack(t *testing.T) {
 				}
 				return 0, nil, nil, nil
 			}
-			if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+			if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Accepted {
 				t.Fatalf("Write = %v, want the fallback route's accepted; log: %s", out, logs.String())
 			}
 			if calls != 1 {
@@ -586,7 +586,7 @@ func TestCodexQueueControlSocketAbsentFallsBack(t *testing.T) {
 		calls++
 		return 0, nil, nil, nil
 	}
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Accepted {
 		t.Fatalf("Write = %v, want the fallback route's accepted", out)
 	}
 	if calls != 1 {
@@ -604,7 +604,7 @@ func TestCodexQueueWarningOncePerProcess(t *testing.T) {
 	first := newTestCodexQueueWriter(t, home, warnings, log)
 	second := newTestCodexQueueWriter(t, home, warnings, log)
 	for _, w := range []*codexQueueWriter{first, second} {
-		if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+		if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Accepted {
 			t.Fatalf("Write = %v, want accepted", out)
 		}
 	}
@@ -621,7 +621,7 @@ func TestCodexQueueWarningOncePerProcessDefault(t *testing.T) {
 		// A different home each time, so the one warning shows the state is
 		// shared per process, not per home.
 		w := newTestCodexQueueWriter(t, socktest.Dir(t), nil, log)
-		if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+		if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Accepted {
 			t.Fatalf("Write = %v, want accepted", out)
 		}
 	}
@@ -656,7 +656,7 @@ func TestCodexQueueControlSocketUncertainAfterSend(t *testing.T) {
 				ran = true
 				return 0, nil, nil, nil
 			}
-			if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Uncertain {
+			if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Uncertain {
 				t.Fatalf("Write = %v, want uncertain after the request was sent; log: %s", out, logs.String())
 			}
 			if ran {
@@ -691,7 +691,7 @@ func TestCodexQueueControlSocketErrorTextNotLogged(t *testing.T) {
 	w.run = func(context.Context, string, []string, []string, string) (int, []byte, []byte, error) {
 		return 0, nil, nil, nil
 	}
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Accepted {
 		t.Fatalf("Write = %v, want the fallback route's accepted", out)
 	}
 	logged := logs.String()
@@ -732,7 +732,7 @@ func TestCodexQueueControlSocketLongHomeResolvesLink(t *testing.T) {
 		ran = true
 		return 0, nil, nil, nil
 	}
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Accepted {
 		t.Fatalf("Write = %v, want accepted over the linked control socket; log: %s", out, logs.String())
 	}
 	if ran {
@@ -783,7 +783,7 @@ func TestCodexQueueFakeSocketFitsLongTMPDIR(t *testing.T) {
 	}
 	log, logs := testLogger(t)
 	w := newTestCodexQueueWriter(t, home, &codexWarnings{}, log)
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Accepted {
 		t.Fatalf("Write = %v, want accepted over the short listening socket; log: %s", out, logs.String())
 	}
 	if !server.sawMethod("thread/queue/add") {
@@ -807,7 +807,7 @@ func TestCodexQueueControlSocketTimeoutAfterSend(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan adapter.Outcome, 1)
+	done := make(chan peers.Outcome, 1)
 	go func() { done <- w.Write(ctx, codexTestDelivery()) }()
 	select {
 	case <-server.queueAddReceived():
@@ -817,7 +817,7 @@ func TestCodexQueueControlSocketTimeoutAfterSend(t *testing.T) {
 	cancel()
 	select {
 	case out := <-done:
-		if out != adapter.Uncertain {
+		if out != peers.Uncertain {
 			t.Fatalf("Write = %v, want uncertain after the request was sent", out)
 		}
 	case <-time.After(5 * time.Second):
@@ -895,7 +895,7 @@ func TestCodexQueueFallbackAfterSendHonorsDeadline(t *testing.T) {
 		ran++
 		return 0, nil, nil, c.Err()
 	}
-	if out := w.Write(ctx, codexTestDelivery()); out != adapter.Uncertain {
+	if out := w.Write(ctx, codexTestDelivery()); out != peers.Uncertain {
 		t.Fatalf("Write = %v, want uncertain: the request was sent before the time limit passed; log: %s", out, buf.String())
 	}
 	if ran != 0 {
@@ -944,7 +944,7 @@ func TestCodexQueueControlSocketErrorReplyNotAccepted(t *testing.T) {
 				ran = true
 				return 0, nil, nil, nil
 			}
-			if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.NotAccepted {
+			if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.NotAccepted {
 				t.Fatalf("Write = %v, want not accepted for a %d error reply after the request was sent; log: %s", out, tc.code, logs.String())
 			}
 			if !server.sawMethod("thread/queue/add") {
@@ -990,7 +990,7 @@ func TestCodexQueueDeadlineExpiredBeforeSend(t *testing.T) {
 		ran = true
 		return 0, nil, nil, nil
 	}
-	if out := w.Write(ctx, codexTestDelivery()); out != adapter.NotAccepted {
+	if out := w.Write(ctx, codexTestDelivery()); out != peers.NotAccepted {
 		t.Fatalf("Write = %v, want not accepted: the time limit passed before the request was written; log: %s", out, logs.String())
 	}
 	if ran {
@@ -1021,7 +1021,7 @@ func TestCodexQueueExpiredSocketAttemptLogsNoWarning(t *testing.T) {
 		ran = true
 		return 0, nil, nil, nil
 	}
-	if out := w.Write(ctx, codexTestDelivery()); out != adapter.NotAccepted {
+	if out := w.Write(ctx, codexTestDelivery()); out != peers.NotAccepted {
 		t.Fatalf("Write = %v, want not accepted when the time limit passed before the fallback; log: %s", out, logs.String())
 	}
 	if ran {
@@ -1054,7 +1054,7 @@ func TestCodexQueueControlSocketLargeMessage(t *testing.T) {
 	}
 	d := codexTestDelivery()
 	d.Text = strings.Repeat("a", 200_000)
-	if out := w.Write(codexTestContext(t), d); out != adapter.Accepted {
+	if out := w.Write(codexTestContext(t), d); out != peers.Accepted {
 		t.Fatalf("Write = %v, want accepted: the socket route takes a message over the fallback limit; log: %s", out, logs.String())
 	}
 	if ran {
@@ -1077,7 +1077,7 @@ func TestCodexQueueNoCodexHomeFallsBack(t *testing.T) {
 		calls++
 		return 0, nil, nil, nil
 	}
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Accepted {
 		t.Fatalf("Write = %v, want the fallback route's accepted; log: %s", out, logs.String())
 	}
 	if calls != 1 {
@@ -1443,11 +1443,11 @@ func TestCodexQueueRunsCodexWithTheDelivery(t *testing.T) {
 	workDir := t.TempDir()
 	w, logs := newRealCodexQueueWriter(t, home, workDir)
 	d := codexTestDelivery()
-	if out := w.Write(codexTestContext(t), d); out != adapter.Accepted {
+	if out := w.Write(codexTestContext(t), d); out != peers.Accepted {
 		t.Fatalf("Write = %v, want accepted; log: %s", out, logs.String())
 	}
 	got := readFakeCodexRecord(t, record)
-	wantText := envelope.Wrap(d.Sender, d.Text)
+	wantText := envelope.Wrap(d.From, d.Text)
 	wantArgs := []string{"queue", "--thread", codexTestThread, "--message", wantText, "-C", workDir}
 	if !slices.Equal(got.Args, wantArgs) {
 		t.Fatalf("codex args = %q, want %q", got.Args, wantArgs)
@@ -1471,7 +1471,7 @@ func TestCodexQueueEmptyCodexHomePassesNone(t *testing.T) {
 	record := installFakeCodex(t)
 	t.Setenv("CODEX_HOME", "/parent/elsewhere")
 	w, _ := newRealCodexQueueWriter(t, "", t.TempDir())
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Accepted {
 		t.Fatalf("Write = %v, want accepted", out)
 	}
 	if got := readFakeCodexRecord(t, record); got.CodexHomeEntries != 0 {
@@ -1483,7 +1483,7 @@ func TestCodexQueueMissingThreadIsNotAccepted(t *testing.T) {
 	record := installFakeCodex(t)
 	t.Setenv(fakeCodexModeEnv, "missing-thread")
 	w, _ := newRealCodexQueueWriter(t, socktest.Dir(t), t.TempDir())
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.NotAccepted {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.NotAccepted {
 		t.Fatalf("Write = %v, want not accepted", out)
 	}
 	readFakeCodexRecord(t, record)
@@ -1493,7 +1493,7 @@ func TestCodexQueueOtherFailureIsUncertain(t *testing.T) {
 	record := installFakeCodex(t)
 	t.Setenv(fakeCodexModeEnv, "other-error")
 	w, logs := newRealCodexQueueWriter(t, socktest.Dir(t), t.TempDir())
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Uncertain {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Uncertain {
 		t.Fatalf("Write = %v, want uncertain", out)
 	}
 	readFakeCodexRecord(t, record)
@@ -1511,7 +1511,7 @@ func TestCodexQueueNotOnPathIsNotAccepted(t *testing.T) {
 	record := filepath.Join(t.TempDir(), "record.json")
 	t.Setenv(fakeCodexRecordEnv, record)
 	w, _ := newRealCodexQueueWriter(t, socktest.Dir(t), t.TempDir())
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.NotAccepted {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.NotAccepted {
 		t.Fatalf("Write = %v, want not accepted without codex on PATH", out)
 	}
 	if _, err := os.Stat(record); !os.IsNotExist(err) {
@@ -1520,7 +1520,7 @@ func TestCodexQueueNotOnPathIsNotAccepted(t *testing.T) {
 }
 
 func TestCodexQueueMessageSizeLimit(t *testing.T) {
-	sender := codexTestDelivery().Sender
+	sender := codexTestDelivery().From
 	overhead := len(envelope.Wrap(sender, ""))
 	atLimit := strings.Repeat("a", codexMaxMessageBytes-overhead)
 	if got := len(envelope.Wrap(sender, atLimit)); got != codexMaxMessageBytes {
@@ -1532,7 +1532,7 @@ func TestCodexQueueMessageSizeLimit(t *testing.T) {
 		w, _ := newRealCodexQueueWriter(t, socktest.Dir(t), t.TempDir())
 		d := codexTestDelivery()
 		d.Text = atLimit
-		if out := w.Write(codexTestContext(t), d); out != adapter.Accepted {
+		if out := w.Write(codexTestContext(t), d); out != peers.Accepted {
 			t.Fatalf("Write = %v, want accepted at the limit", out)
 		}
 		got := readFakeCodexRecord(t, record)
@@ -1551,7 +1551,7 @@ func TestCodexQueueMessageSizeLimit(t *testing.T) {
 		}
 		d := codexTestDelivery()
 		d.Text = atLimit + "a"
-		if out := w.Write(codexTestContext(t), d); out != adapter.NotAccepted {
+		if out := w.Write(codexTestContext(t), d); out != peers.NotAccepted {
 			t.Fatalf("Write = %v, want not accepted over the limit", out)
 		}
 		if calls != 0 {
@@ -1609,13 +1609,13 @@ func TestCodexQueueDeadlineKillsTheProcessGroup(t *testing.T) {
 	w, _ := newRealCodexQueueWriter(t, socktest.Dir(t), t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan adapter.Outcome, 1)
+	done := make(chan peers.Outcome, 1)
 	go func() { done <- w.Write(ctx, codexTestDelivery()) }()
 	pids := waitFakeCodexPids(t, pidsPath)
 	cancel()
 	select {
 	case out := <-done:
-		if out != adapter.Uncertain {
+		if out != peers.Uncertain {
 			t.Fatalf("Write = %v, want uncertain at the deadline", out)
 		}
 	case <-time.After(5 * time.Second):
@@ -1637,7 +1637,7 @@ func TestCodexQueueDeadlineBoundsWaitAfterKill(t *testing.T) {
 	w, logs := newRealCodexQueueWriter(t, socktest.Dir(t), t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	done := make(chan adapter.Outcome, 1)
+	done := make(chan peers.Outcome, 1)
 	go func() { done <- w.Write(ctx, codexTestDelivery()) }()
 	pids := waitFakeCodexPids(t, pidsPath)
 	stopPIDOnCleanup(t, pids.Child)
@@ -1645,7 +1645,7 @@ func TestCodexQueueDeadlineBoundsWaitAfterKill(t *testing.T) {
 	start := time.Now()
 	select {
 	case out := <-done:
-		if out != adapter.Uncertain {
+		if out != peers.Uncertain {
 			t.Fatalf("Write = %v, want uncertain at the deadline; log: %s", out, logs.String())
 		}
 		if elapsed := time.Since(start); elapsed > 4*time.Second {
@@ -1667,7 +1667,7 @@ func TestCodexQueueSuccessWithLingeringDescendant(t *testing.T) {
 	stopProcessOnCleanup(t, escapePidPath)
 	w, logs := newRealCodexQueueWriter(t, socktest.Dir(t), t.TempDir())
 	start := time.Now()
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.Accepted {
 		t.Fatalf("Write = %v, want accepted after a zero exit; log: %s", out, logs.String())
 	}
 	if elapsed := time.Since(start); elapsed > 4*time.Second {
@@ -1686,16 +1686,16 @@ func TestCodexQueueMissingThreadWithLingeringDescendant(t *testing.T) {
 	t.Setenv(fakeCodexEscapePidEnv, escapePidPath)
 	stopProcessOnCleanup(t, escapePidPath)
 	w, logs := newRealCodexQueueWriter(t, socktest.Dir(t), t.TempDir())
-	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != adapter.NotAccepted {
+	if out := w.Write(codexTestContext(t), codexTestDelivery()); out != peers.NotAccepted {
 		t.Fatalf("Write = %v, want not accepted for a missing thread whose stdout a descendant holds; log: %s", out, logs.String())
 	}
 }
 
 func TestCodexQueueExpiredFallbackOutcome(t *testing.T) {
-	if out := codexExpiredFallbackOutcome(true); out != adapter.Uncertain {
+	if out := codexExpiredFallbackOutcome(true); out != peers.Uncertain {
 		t.Fatalf("a sent request past its time limit = %v, want uncertain", out)
 	}
-	if out := codexExpiredFallbackOutcome(false); out != adapter.NotAccepted {
+	if out := codexExpiredFallbackOutcome(false); out != peers.NotAccepted {
 		t.Fatalf("an unsent request past its time limit = %v, want not accepted", out)
 	}
 }
@@ -1708,15 +1708,15 @@ func TestCodexQueueDeliveriesRunOneAtATimeInOrder(t *testing.T) {
 	w, _ := newRealCodexQueueWriter(t, socktest.Dir(t), t.TempDir())
 
 	first := codexTestDelivery()
-	first.ID = 1
+	first.ID = "1"
 	first.Text = "first"
 	second := codexTestDelivery()
-	second.ID = 2
+	second.ID = "2"
 	second.Text = "second"
 
 	ctx1, cancel1 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel1()
-	done := make(chan adapter.Outcome, 2)
+	done := make(chan peers.Outcome, 2)
 	go func() { done <- w.Write(ctx1, first) }()
 	waitForFakeCodexOrder(t, orderPath, "start first")
 
@@ -1725,7 +1725,7 @@ func TestCodexQueueDeliveriesRunOneAtATimeInOrder(t *testing.T) {
 	go func() { done <- w.Write(ctx2, second) }()
 
 	for i := 0; i < 2; i++ {
-		if out := <-done; out != adapter.Accepted {
+		if out := <-done; out != peers.Accepted {
 			t.Fatalf("Write = %v, want accepted", out)
 		}
 	}
@@ -1743,24 +1743,24 @@ func TestCodexQueueWaitingDeliveryTimesOut(t *testing.T) {
 	w, _ := newRealCodexQueueWriter(t, socktest.Dir(t), t.TempDir())
 
 	first := codexTestDelivery()
-	first.ID = 1
+	first.ID = "1"
 	first.Text = "first"
 	second := codexTestDelivery()
-	second.ID = 2
+	second.ID = "2"
 	second.Text = "second"
 
 	ctx1, cancel1 := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel1()
-	done := make(chan adapter.Outcome, 1)
+	done := make(chan peers.Outcome, 1)
 	go func() { done <- w.Write(ctx1, first) }()
 	waitForFakeCodexOrder(t, orderPath, "start first")
 
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel2()
-	if out := w.Write(ctx2, second); out != adapter.NotAccepted {
+	if out := w.Write(ctx2, second); out != peers.NotAccepted {
 		t.Fatalf("Write = %v, want not accepted when the time limit passes while waiting", out)
 	}
-	if out := <-done; out != adapter.Accepted {
+	if out := <-done; out != peers.Accepted {
 		t.Fatalf("the first Write = %v, want accepted", out)
 	}
 	want := []string{"start first", "end first"}

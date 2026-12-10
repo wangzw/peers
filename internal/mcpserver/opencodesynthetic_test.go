@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
@@ -133,7 +133,7 @@ func TestSyntheticWriterNonLoopbackDialIsNotAccepted(t *testing.T) {
 	if err == nil || !errors.Is(err, errOpencodeNotLoopback) {
 		t.Fatalf("client error = %v, want the loopback refusal", err)
 	}
-	if got := writer.classifyClientError(opencodeTestDelivery("hello"), err, false); got != adapter.NotAccepted {
+	if got := writer.classifyClientError(opencodeTestDelivery("hello"), err, false); got != peers.NotAccepted {
 		t.Fatalf("outcome = %v, want not accepted", got)
 	}
 	if got := countSessionLogMessage(t, logs, "refusing to deliver to a non-loopback opencode service"); got != 1 {
@@ -190,12 +190,11 @@ func newSyntheticTestWriter(t *testing.T, url string) (*syntheticWriter, string)
 }
 
 // opencodeTestDelivery is one delivery to the test session.
-func opencodeTestDelivery(text string) adapter.Delivery {
-	return adapter.Delivery{
-		ID:        1,
-		MessageID: testOpencodeMessageID,
-		Sender:    testOpencodeSender,
-		Text:      text,
+func opencodeTestDelivery(text string) peers.Message {
+	return peers.Message{
+		ID:   testOpencodeMessageID,
+		From: testOpencodeSender,
+		Text: text,
 	}
 }
 
@@ -252,7 +251,7 @@ func TestSyntheticWriterRequestShape(t *testing.T) {
 	writer, _ := newSyntheticTestWriter(t, server.URL)
 	ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 	defer cancel()
-	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.Accepted {
+	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != peers.Accepted {
 		t.Fatalf("outcome = %v, want accepted", got)
 	}
 
@@ -330,8 +329,7 @@ func TestSyntheticWriterRetryKeepsID(t *testing.T) {
 	for i := 0; i < 2; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 		d := opencodeTestDelivery("hello")
-		d.ID = uint64(i + 1)
-		if got := writer.Write(ctx, d); got != adapter.Accepted {
+		if got := writer.Write(ctx, d); got != peers.Accepted {
 			cancel()
 			t.Fatalf("delivery %d outcome = %v, want accepted", i+1, got)
 		}
@@ -350,23 +348,23 @@ func TestSyntheticWriterOutcomes(t *testing.T) {
 		name     string
 		status   int
 		body     string
-		want     adapter.Outcome
+		want     peers.Outcome
 		wantErr  string // a log message expected once
 		wantNote bool
 	}{
-		{name: "item", status: http.StatusOK, body: `{"data":{"id":"ID","sessionID":"SID"}}`, want: adapter.Accepted},
-		{name: "item without text", status: http.StatusOK, body: `{"data":{"id":"ID","sessionID":"SID","type":"synthetic"}}`, want: adapter.Accepted},
-		{name: "html page", status: http.StatusOK, body: `<html>not the route</html>`, want: adapter.Uncertain},
-		{name: "json without data", status: http.StatusOK, body: `{}`, want: adapter.Uncertain},
-		{name: "item of another id", status: http.StatusOK, body: `{"data":{"id":"msg_other","sessionID":"SID"}}`, want: adapter.Uncertain},
-		{name: "unauthorized", status: http.StatusUnauthorized, want: adapter.NotAccepted, wantErr: "opencode_unauthorized", wantNote: true},
-		{name: "unknown session", status: http.StatusNotFound, want: adapter.NotAccepted},
-		{name: "conflict", status: http.StatusConflict, want: adapter.NotAccepted, wantErr: "the opencode service holds the message id in another session"},
-		{name: "bad request", status: http.StatusBadRequest, want: adapter.NotAccepted},
-		{name: "unprocessable", status: http.StatusUnprocessableEntity, want: adapter.NotAccepted},
-		{name: "payload too large", status: http.StatusRequestEntityTooLarge, want: adapter.NotAccepted},
-		{name: "redirect", status: http.StatusFound, want: adapter.Uncertain},
-		{name: "server error", status: http.StatusInternalServerError, want: adapter.Uncertain},
+		{name: "item", status: http.StatusOK, body: `{"data":{"id":"ID","sessionID":"SID"}}`, want: peers.Accepted},
+		{name: "item without text", status: http.StatusOK, body: `{"data":{"id":"ID","sessionID":"SID","type":"synthetic"}}`, want: peers.Accepted},
+		{name: "html page", status: http.StatusOK, body: `<html>not the route</html>`, want: peers.Uncertain},
+		{name: "json without data", status: http.StatusOK, body: `{}`, want: peers.Uncertain},
+		{name: "item of another id", status: http.StatusOK, body: `{"data":{"id":"msg_other","sessionID":"SID"}}`, want: peers.Uncertain},
+		{name: "unauthorized", status: http.StatusUnauthorized, want: peers.NotAccepted, wantErr: "opencode_unauthorized", wantNote: true},
+		{name: "unknown session", status: http.StatusNotFound, want: peers.NotAccepted},
+		{name: "conflict", status: http.StatusConflict, want: peers.NotAccepted, wantErr: "the opencode service holds the message id in another session"},
+		{name: "bad request", status: http.StatusBadRequest, want: peers.NotAccepted},
+		{name: "unprocessable", status: http.StatusUnprocessableEntity, want: peers.NotAccepted},
+		{name: "payload too large", status: http.StatusRequestEntityTooLarge, want: peers.NotAccepted},
+		{name: "redirect", status: http.StatusFound, want: peers.Uncertain},
+		{name: "server error", status: http.StatusInternalServerError, want: peers.Uncertain},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -392,7 +390,7 @@ func TestSyntheticWriterOutcomes(t *testing.T) {
 			// generous limit; an uncertain one retries to the deadline, so a short
 			// limit keeps the test quick.
 			limit := 3 * time.Second
-			if tc.want == adapter.Uncertain {
+			if tc.want == peers.Uncertain {
 				limit = 400 * time.Millisecond
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), limit)
@@ -443,7 +441,7 @@ func TestSyntheticWriterRetriesAfterServerError(t *testing.T) {
 	writer, _ := newSyntheticTestWriter(t, server.URL)
 	ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 	defer cancel()
-	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.Accepted {
+	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != peers.Accepted {
 		t.Fatalf("outcome = %v, want accepted", got)
 	}
 	mu.Lock()
@@ -487,7 +485,7 @@ func TestSyntheticWriterDroppedConnectionRetried(t *testing.T) {
 	writer, _ := newSyntheticTestWriter(t, server.URL)
 	ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 	defer cancel()
-	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.Accepted {
+	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != peers.Accepted {
 		t.Fatalf("outcome = %v, want accepted", got)
 	}
 	mu.Lock()
@@ -514,7 +512,7 @@ func TestSyntheticWriterUncertainThenRefusalIsUncertain(t *testing.T) {
 	writer, _ := newSyntheticTestWriter(t, server.URL)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.Uncertain {
+	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != peers.Uncertain {
 		t.Fatalf("outcome = %v, want uncertain", got)
 	}
 }
@@ -539,7 +537,7 @@ func TestSyntheticWriterRetryBackoffDoublesToCap(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
-	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.Uncertain {
+	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != peers.Uncertain {
 		t.Fatalf("outcome = %v, want uncertain", got)
 	}
 	want := []time.Duration{
@@ -611,7 +609,7 @@ func TestSyntheticWriterRereadsRecordEachAttempt(t *testing.T) {
 	defer server.Close()
 
 	writer, path := newSyntheticTestWriter(t, server.URL)
-	done := make(chan adapter.Outcome, 1)
+	done := make(chan peers.Outcome, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 		defer cancel()
@@ -623,7 +621,7 @@ func TestSyntheticWriterRereadsRecordEachAttempt(t *testing.T) {
 	writeOpencodeRecord(t, path, rotated)
 	close(proceed)
 
-	if got := <-done; got != adapter.Accepted {
+	if got := <-done; got != peers.Accepted {
 		t.Fatalf("outcome = %v, want accepted", got)
 	}
 	mu.Lock()
@@ -646,7 +644,7 @@ func TestSyntheticWriterAttemptTimeoutIsUncertain(t *testing.T) {
 	writer, _ := newSyntheticTestWriter(t, server.URL)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.Uncertain {
+	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != peers.Uncertain {
 		t.Fatalf("outcome = %v, want uncertain", got)
 	}
 }
@@ -668,7 +666,7 @@ func TestSyntheticWriterZeroAttemptTimeoutUsesProductionBound(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), opencodeAttemptTimeout+10*time.Second)
 	defer cancel()
-	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.NotAccepted {
+	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != peers.NotAccepted {
 		t.Fatalf("outcome = %v, want not accepted", got)
 	}
 	if remaining <= opencodeAttemptTimeout/2 || remaining > opencodeAttemptTimeout {
@@ -704,7 +702,7 @@ func TestSyntheticWriterClosedListenerIsNotAccepted(t *testing.T) {
 	writer, _ := newSyntheticTestWriter(t, "http://"+address)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.NotAccepted {
+	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != peers.NotAccepted {
 		t.Fatalf("outcome = %v, want not accepted", got)
 	}
 }
@@ -726,7 +724,7 @@ func TestSyntheticWriterDialEndedByTheAttemptContextIsNotAccepted(t *testing.T) 
 	writer.client = client
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.NotAccepted {
+	if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != peers.NotAccepted {
 		t.Fatalf("outcome = %v, want not accepted", got)
 	}
 }
@@ -749,7 +747,7 @@ func TestSyntheticWriterRecordFailures(t *testing.T) {
 			writer := newSyntheticWriter(opencodeTestSource(path, testOpencodeRecordPID), testOpencodeSessionID, newOpencodeHTTPClient(), log).(*syntheticWriter)
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != adapter.NotAccepted {
+			if got := writer.Write(ctx, opencodeTestDelivery("hello")); got != peers.NotAccepted {
 				t.Fatalf("outcome = %v, want not accepted", got)
 			}
 			if got := countSessionLogMessage(t, logs, "opencode_service_record"); got != 1 {
@@ -773,10 +771,10 @@ func TestSyntheticWriterBadSignature(t *testing.T) {
 
 	writer, _ := newSyntheticTestWriter(t, server.URL)
 	d := opencodeTestDelivery("hello")
-	d.Sender = "evil <script>"
+	d.From = "evil <script>"
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	if got := writer.Write(ctx, d); got != adapter.NotAccepted {
+	if got := writer.Write(ctx, d); got != peers.NotAccepted {
 		t.Fatalf("outcome = %v, want not accepted", got)
 	}
 	if got := requests.Load(); got != 0 {
@@ -826,20 +824,20 @@ func TestSyntheticWriterSerializesDeliveries(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 	defer cancel()
 
-	var outcomes [2]adapter.Outcome
+	var outcomes [2]peers.Outcome
 	var wg sync.WaitGroup
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		d := opencodeTestDelivery("first")
-		d.ID, d.MessageID = 1, "11111111-1111-4111-8111-111111111111"
+		d.ID = "11111111-1111-4111-8111-111111111111"
 		outcomes[0] = writer.Write(ctx, d)
 	}()
 	<-firstArrived
 	go func() {
 		defer wg.Done()
 		d := opencodeTestDelivery("second")
-		d.ID, d.MessageID = 2, "22222222-2222-4222-8222-222222222222"
+		d.ID = "22222222-2222-4222-8222-222222222222"
 		outcomes[1] = writer.Write(ctx, d)
 	}()
 	select {
@@ -850,7 +848,7 @@ func TestSyntheticWriterSerializesDeliveries(t *testing.T) {
 	close(releaseFirst)
 	wg.Wait()
 
-	if outcomes[0] != adapter.Accepted || outcomes[1] != adapter.Accepted {
+	if outcomes[0] != peers.Accepted || outcomes[1] != peers.Accepted {
 		t.Fatalf("outcomes = %v, want both accepted", outcomes)
 	}
 	mu.Lock()
@@ -880,7 +878,7 @@ func TestSyntheticWriterWaitingDeliveryExpires(t *testing.T) {
 	defer server.Close()
 
 	writer, _ := newSyntheticTestWriter(t, server.URL)
-	firstDone := make(chan adapter.Outcome, 1)
+	firstDone := make(chan peers.Outcome, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), syntheticTestDeliveryLimit)
 		defer cancel()
@@ -890,11 +888,11 @@ func TestSyntheticWriterWaitingDeliveryExpires(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
 	defer cancel()
-	if got := writer.Write(ctx, opencodeTestDelivery("second")); got != adapter.NotAccepted {
+	if got := writer.Write(ctx, opencodeTestDelivery("second")); got != peers.NotAccepted {
 		t.Fatalf("waiting delivery outcome = %v, want not accepted", got)
 	}
 	close(releaseFirst)
-	if got := <-firstDone; got != adapter.Accepted {
+	if got := <-firstDone; got != peers.Accepted {
 		t.Fatalf("first delivery outcome = %v, want accepted", got)
 	}
 	if got := requests.Load(); got != 1 {
@@ -929,7 +927,7 @@ func TestSyntheticWriterCarriesLargeText(t *testing.T) {
 	defer server.Close()
 
 	writer, _ := newSyntheticTestWriter(t, server.URL)
-	if got := writer.Write(t.Context(), opencodeTestDelivery(text)); got != adapter.Accepted {
+	if got := writer.Write(t.Context(), opencodeTestDelivery(text)); got != peers.Accepted {
 		t.Fatalf("outcome = %v, want accepted", got)
 	}
 	mu.Lock()
@@ -955,7 +953,7 @@ func TestSyntheticWriterLogsNoTextOrPassword(t *testing.T) {
 	writer := newSyntheticWriter(opencodeTestSource(path, testOpencodeRecordPID), testOpencodeSessionID, newOpencodeHTTPClient(), log).(*syntheticWriter)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	if got := writer.Write(ctx, opencodeTestDelivery(secret)); got != adapter.NotAccepted {
+	if got := writer.Write(ctx, opencodeTestDelivery(secret)); got != peers.NotAccepted {
 		t.Fatalf("outcome = %v, want not accepted", got)
 	}
 	logged := logs.String()

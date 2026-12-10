@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -10,7 +11,7 @@ import (
 
 	"google.golang.org/grpc/status"
 
-	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
@@ -29,7 +30,7 @@ type TestAdapterSpec struct {
 }
 
 // TestAdapters is the set of test adapters one process runs; each is one
-// adapter.Client. Every method is safe for concurrent use.
+// peers.Client. Every method is safe for concurrent use.
 type TestAdapters struct {
 	defaults TestAdapterSpec
 	log      *slog.Logger
@@ -109,11 +110,12 @@ func (s *TestAdapters) Close() {
 	}
 }
 
-// TestAdapter is one adapter.Client that opens registration handles on
+// TestAdapter is one peers.Client that opens registration handles on
 // request. Every method is safe for concurrent use.
 type TestAdapter struct {
 	id     string
-	client *adapter.Client
+	client *peers.Client
+	conn   *localclient.Connector
 
 	mu      sync.Mutex
 	closed  bool
@@ -136,7 +138,8 @@ func newTestAdapter(id string, spec TestAdapterSpec, log *slog.Logger) *TestAdap
 	}
 	return &TestAdapter{
 		id:      id,
-		client:  adapter.NewClient(conn, log),
+		client:  peers.NewClient(peers.ClientOptions{Connector: conn, Logger: log}),
+		conn:    conn,
 		handles: make(map[string]*testAdapterHandle),
 	}
 }
@@ -266,11 +269,15 @@ func (a *TestAdapter) Open(spec AdapterAgentSpec) (string, error) {
 	// Set the registration before the handle enters the map: a concurrent stop
 	// collects the handles under a.mu and closes them, and must never see one
 	// whose registration is not set yet.
-	h.reg = a.client.Open(adapter.Statement{
+	h.reg, err = a.client.Register(peers.AgentOptions{
 		Name:     spec.Name,
 		StableID: spec.StableID,
-		Status:   status,
-	}, h, adapter.Options{})
+		Status:   registrationStatusOf(status),
+		OnState:  h.onState,
+	}, h)
+	if err != nil {
+		return "", err
+	}
 
 	a.mu.Lock()
 	if a.closed {
@@ -385,7 +392,10 @@ func (a *TestAdapter) ReportName(handle, name string) error {
 	if err != nil {
 		return err
 	}
-	return h.reg.ReportName(name)
+	if h.reg == nil {
+		return fmt.Errorf("the handle has no registration")
+	}
+	return h.reg.Rename(name)
 }
 
 // ReportStatus reports a new status on the handle's stream.
@@ -401,7 +411,10 @@ func (a *TestAdapter) ReportStatus(handle, status string) error {
 	if err != nil {
 		return err
 	}
-	return h.reg.ReportStatus(*st)
+	if h.reg == nil {
+		return fmt.Errorf("the handle has no registration")
+	}
+	return h.reg.SetStatus(peersStatusOf(*st))
 }
 
 // Join joins one topic through the handle's registration.
@@ -410,12 +423,12 @@ func (a *TestAdapter) Join(handle, topic string, public bool, description string
 	if err != nil {
 		return AdapterCallResult{}, err
 	}
-	if _, ok := h.reg.AgentID(); !ok {
+	if h.reg == nil || h.reg.State().Phase != peers.Registered {
 		return notRegisteredResult(), nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
-	topics, err := h.reg.Join(ctx, topic, public, description)
+	topics, err := h.reg.Join(ctx, peers.Topic{Name: topic, Public: public, Description: description})
 	if err != nil {
 		return callError(err)
 	}
@@ -428,7 +441,7 @@ func (a *TestAdapter) Leave(handle, topic string) (AdapterCallResult, error) {
 	if err != nil {
 		return AdapterCallResult{}, err
 	}
-	if _, ok := h.reg.AgentID(); !ok {
+	if h.reg == nil || h.reg.State().Phase != peers.Registered {
 		return notRegisteredResult(), nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
@@ -508,7 +521,7 @@ func (a *TestAdapter) handle(id string) (*testAdapterHandle, error) {
 }
 
 type testAdapterHandle struct {
-	reg *adapter.Registration
+	reg *peers.Agent
 
 	mu         sync.Mutex
 	closed     bool
@@ -517,6 +530,9 @@ type testAdapterHandle struct {
 	changes    int
 	notify     chan struct{}
 	deliveries []*testAdapterDelivery
+	// deliveriesSeen numbers the deliveries this handle received, from 1, in
+	// arrival order; Message carries no per-stream delivery number.
+	deliveriesSeen uint64
 }
 
 type testAdapterDelivery struct {
@@ -528,18 +544,18 @@ type testAdapterDelivery struct {
 
 // Deliver records the delivery and answers it by the mode in force when it
 // arrived.
-func (h *testAdapterHandle) Deliver(ctx context.Context, d adapter.Delivery) adapter.Outcome {
+func (h *testAdapterHandle) Deliver(ctx context.Context, m peers.Message) peers.Outcome {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	}
 	mode := h.mode
 	rec := &testAdapterDelivery{AdapterDelivery: AdapterDelivery{
-		ID:        d.ID,
-		MessageID: d.MessageID,
-		Sender:    d.Sender,
-		Text:      d.Text,
+		ID:        h.nextDeliveryLocked(),
+		MessageID: m.ID,
+		Sender:    m.From,
+		Text:      m.Text,
 	}}
 	if mode.Hold {
 		rec.release = make(chan struct{})
@@ -558,8 +574,17 @@ func (h *testAdapterHandle) Deliver(ctx context.Context, d adapter.Delivery) ada
 	return outcome
 }
 
-// State records the runtime's report of the handle.
-func (h *testAdapterHandle) State(s adapter.State) {
+// nextDeliveryLocked returns the next delivery number; the caller holds h.mu.
+func (h *testAdapterHandle) nextDeliveryLocked() uint64 {
+	h.deliveriesSeen++
+	return h.deliveriesSeen
+}
+
+// onState records the runtime's report of the handle, ignoring Closed.
+func (h *testAdapterHandle) onState(s peers.State) {
+	if s.Phase == peers.Closed {
+		return
+	}
 	h.mu.Lock()
 	h.changes++
 	h.state = adapterStateFrom(s, h.changes)
@@ -599,11 +624,14 @@ func (h *testAdapterHandle) close() {
 }
 
 func (h *testAdapterHandle) local() (string, localpb.LocalClient) {
-	id, ok := h.reg.AgentID()
-	if !ok {
+	if h.reg == nil {
 		return "", nil
 	}
-	return id, h.reg.Local()
+	st := h.reg.State()
+	if st.Phase != peers.Registered {
+		return "", nil
+	}
+	return st.AgentID, h.reg.Local()
 }
 
 func (h *testAdapterHandle) notifyLocked() {
@@ -619,14 +647,14 @@ func (h *testAdapterHandle) snapshotDeliveriesLocked() []AdapterDelivery {
 	return out
 }
 
-func answerDelivery(ctx context.Context, mode DeliveryMode, rec *testAdapterDelivery) (adapter.Outcome, string) {
+func answerDelivery(ctx context.Context, mode DeliveryMode, rec *testAdapterDelivery) (peers.Outcome, string) {
 	if mode.DelayMS > 0 {
 		timer := time.NewTimer(time.Duration(mode.DelayMS) * time.Millisecond)
 		select {
 		case <-timer.C:
 		case <-ctx.Done():
 			timer.Stop()
-			return adapter.Uncertain, "time_limit"
+			return peers.Uncertain, "time_limit"
 		}
 		timer.Stop()
 	}
@@ -634,18 +662,18 @@ func answerDelivery(ctx context.Context, mode DeliveryMode, rec *testAdapterDeli
 		select {
 		case <-rec.release:
 		case <-ctx.Done():
-			return adapter.Uncertain, "time_limit"
+			return peers.Uncertain, "time_limit"
 		}
 	}
 	switch mode.Outcome {
 	case "", "accepted":
-		return adapter.Accepted, "accepted"
+		return peers.Accepted, "accepted"
 	case "not_accepted":
-		return adapter.NotAccepted, "not_accepted"
+		return peers.NotAccepted, "not_accepted"
 	case "uncertain":
-		return adapter.Uncertain, "uncertain"
+		return peers.Uncertain, "uncertain"
 	}
-	return adapter.Uncertain, "uncertain"
+	return peers.Uncertain, "uncertain"
 }
 
 func waitNotify(ch <-chan struct{}, d time.Duration) {
@@ -667,7 +695,7 @@ func stateMatches(state AdapterState, want AdapterStateMatch) bool {
 	return true
 }
 
-func adapterStateFrom(s adapter.State, changes int) AdapterState {
+func adapterStateFrom(s peers.State, changes int) AdapterState {
 	out := AdapterState{
 		Phase:    phaseName(s.Phase),
 		AgentID:  s.AgentID,
@@ -675,32 +703,71 @@ func adapterStateFrom(s adapter.State, changes int) AdapterState {
 		AutoJoin: s.AutoJoin,
 		Changes:  changes,
 	}
-	if s.Unavailable != nil {
-		out.Unavailable = s.Unavailable.Error()
+	var u *localclient.Unavailable
+	if errors.As(s.Err, &u) {
+		out.Unavailable = u.Error()
 	}
-	if s.Refusal != nil {
-		out.RefusalCode = errorCodeName(s.Refusal.GetCode())
-		out.RefusalMessage = s.Refusal.GetMessage()
-	}
-	if s.Problem != nil {
-		out.ProblemReason = s.Problem.GetReason().String()
-		out.ProblemDetail = s.Problem.GetDetail()
+	var pe *peers.Error
+	if errors.As(s.Err, &pe) {
+		if s.Phase == peers.Waiting {
+			out.ProblemReason = notRegisteredReasonName(pe.Reason)
+			out.ProblemDetail = pe.Message
+		} else {
+			out.RefusalCode = pe.Code.String()
+			out.RefusalMessage = pe.Message
+		}
 	}
 	return out
 }
 
-func phaseName(p adapter.Phase) string {
+// notRegisteredReasonName returns the enum name of a reason name carried by
+// State.Err.
+func notRegisteredReasonName(name string) string {
+	if name == "" {
+		return localpb.NotRegisteredReason_NOT_REGISTERED_REASON_UNSPECIFIED.String()
+	}
+	if v, ok := localpb.NotRegisteredReason_value["NOT_REGISTERED_REASON_"+strings.ToUpper(name)]; ok {
+		return localpb.NotRegisteredReason(v).String()
+	}
+	return localpb.NotRegisteredReason_NOT_REGISTERED_REASON_UNSPECIFIED.String()
+}
+
+func phaseName(p peers.Phase) string {
 	switch p {
-	case adapter.Connecting:
+	case peers.Connecting:
 		return "connecting"
-	case adapter.Waiting:
+	case peers.Waiting:
 		return "waiting"
-	case adapter.Registered:
+	case peers.Registered:
 		return "registered"
-	case adapter.Refused:
+	case peers.Refused:
 		return "refused"
 	default:
 		return ""
+	}
+}
+
+// registrationStatusOf converts a stated status; nil states none.
+func registrationStatusOf(s *localpb.AgentStatus) peers.Status {
+	if s == nil {
+		return peers.StatusUnset
+	}
+	return peersStatusOf(*s)
+}
+
+// peersStatusOf converts a wire status to the SDK's status.
+func peersStatusOf(s localpb.AgentStatus) peers.Status {
+	switch s {
+	case localpb.AgentStatus_AGENT_STATUS_IDLE:
+		return peers.StatusIdle
+	case localpb.AgentStatus_AGENT_STATUS_BUSY:
+		return peers.StatusBusy
+	case localpb.AgentStatus_AGENT_STATUS_WAITING:
+		return peers.StatusWaiting
+	case localpb.AgentStatus_AGENT_STATUS_SHELL:
+		return peers.StatusShell
+	default:
+		return peers.StatusUnknown
 	}
 }
 

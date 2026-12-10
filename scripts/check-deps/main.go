@@ -53,8 +53,9 @@ const peerstestNode = "peerstest"
 // import. A package absent from this map may import no project package at all.
 var allowed = map[string][]string{
 	"cmd":         {"broker", "mcpserver", "localclient", "chat", "config", "service", "update", "relay", "relayaddr", "progname"},
-	"mcpserver":   {"localpb", "localclient", "adapter", "inbox", "envelope", "relayaddr", "netdial", "procsig"},
-	"adapter":     {"localclient", "localpb", "envelope"},
+	"mcpserver":   {"localpb", "localclient", "sdk", "adapter", "inbox", "envelope", "relayaddr", "netdial", "procsig"},
+	"sdk":         {"localpb", "localclient", "envelope"},
+	"adapter":     nil,
 	"broker":      {"topic", "directory", "link", "pairing", "config", "accountdb", "localpb", "deliverpb", "procsig", "envelope", "update", "runlog", "relayclient", "relayproto", "relayaddr", "progname"},
 	"deliverpb":   {"localpb"},
 	"topic":       {"link", "envelope"},
@@ -67,7 +68,7 @@ var allowed = map[string][]string{
 	"update":      {"service", "config", "procsig", "progname"},
 	"runlog":      nil,
 	"inbox":       {"envelope"},
-	"chat":        {"envelope", "adapter", "localclient", "localpb", "config"},
+	"chat":        {"envelope", "adapter", "sdk", "localclient", "localpb", "config"},
 	"accountdb":   nil,
 	"procsig":     nil,
 	"netdial":     nil,
@@ -94,6 +95,7 @@ var pkgNodes = []struct {
 	{"relay/relayaddr", "relayaddr"},
 	{"relay/relayproto", "relayproto"},
 	{"relay/relayws", "relayws"},
+	{"peers", "sdk"},
 	{"peers/localpb", "localpb"},
 	{"peers/envelope", "envelope"},
 	{"peers/peerstest", "peerstest"},

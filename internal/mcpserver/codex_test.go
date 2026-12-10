@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
@@ -69,7 +69,7 @@ func TestCodexSpecNewWriter(t *testing.T) {
 	if w.warnings != &codexProcessWarnings {
 		t.Fatal("the spec writer does not share the process's warning state")
 	}
-	if out := writer.Write(codexTestContext(t), codexTestDelivery()); out != adapter.Accepted {
+	if out := writer.Write(codexTestContext(t), codexTestDelivery()); out != peers.Accepted {
 		t.Fatalf("delivery outcome = %v, want Accepted", out)
 	}
 	select {

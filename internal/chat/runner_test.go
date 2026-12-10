@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
@@ -581,24 +582,24 @@ func TestRunStateFor(t *testing.T) {
 	unavail := &localclient.Unavailable{Detail: "no Broker", Remedy: "start one"}
 	tests := []struct {
 		name string
-		in   adapter.State
+		in   peers.State
 		want runState
 	}{
-		{"connecting without a reason", adapter.State{Phase: adapter.Connecting},
+		{"connecting without a reason", peers.State{Phase: peers.Connecting},
 			runState{Reason: "connecting to the Broker"}},
-		{"connecting unavailable", adapter.State{Phase: adapter.Connecting, Unavailable: unavail},
+		{"connecting unavailable", peers.State{Phase: peers.Connecting, Err: unavail},
 			runState{Reason: unavail.Error()}},
-		{"connecting refused", adapter.State{Phase: adapter.Connecting, Refusal: &localpb.ErrorDetail{Message: "older Broker"}},
+		{"connecting refused", peers.State{Phase: peers.Connecting, Err: &peers.Error{Message: "older Broker"}},
 			runState{Reason: "older Broker"}},
-		{"waiting with detail", adapter.State{Phase: adapter.Waiting, Problem: &localpb.RegistrationProblem{Detail: "diagnostics only"}},
+		{"waiting with detail", peers.State{Phase: peers.Waiting, Err: &peers.Error{Code: peers.CodeNotRegistered, Message: "diagnostics only"}},
 			runState{Reason: "diagnostics only"}},
-		{"waiting without detail", adapter.State{Phase: adapter.Waiting, Problem: &localpb.RegistrationProblem{}},
+		{"waiting without detail", peers.State{Phase: peers.Waiting, Err: &peers.Error{Code: peers.CodeNotRegistered}},
 			runState{Reason: "the Broker runs with diagnostics only"}},
-		{"waiting without a problem", adapter.State{Phase: adapter.Waiting},
+		{"waiting without a problem", peers.State{Phase: peers.Waiting},
 			runState{Reason: "the Broker runs with diagnostics only"}},
-		{"refused", adapter.State{Phase: adapter.Refused, Refusal: &localpb.ErrorDetail{Message: "bad name"}},
+		{"refused", peers.State{Phase: peers.Refused, Err: &peers.Error{Message: "bad name"}},
 			runState{Reason: "bad name", Refused: true}},
-		{"registered", adapter.State{Phase: adapter.Registered, Address: "alice@hostA"},
+		{"registered", peers.State{Phase: peers.Registered, Address: "alice@hostA"},
 			runState{Registered: true, Address: "alice@hostA"}},
 	}
 	for _, tc := range tests {
@@ -618,10 +619,10 @@ func TestStateDoesNotRepeat(t *testing.T) {
 	front := &fakeFrontend{}
 	s := newSession(running, nil, front, true, adapter.DefaultTopicsResult{})
 
-	s.State(adapter.State{Phase: adapter.Connecting})
-	s.State(adapter.State{Phase: adapter.Connecting})
-	s.State(adapter.State{Phase: adapter.Registered, Address: "alice@hostA"})
-	s.State(adapter.State{Phase: adapter.Registered, Address: "alice@hostA"})
+	s.onState(peers.State{Phase: peers.Connecting})
+	s.onState(peers.State{Phase: peers.Connecting})
+	s.onState(peers.State{Phase: peers.Registered, Address: "alice@hostA"})
+	s.onState(peers.State{Phase: peers.Registered, Address: "alice@hostA"})
 
 	states := front.snapshotStates()
 	want := []runState{{Reason: "connecting to the Broker"}, {Registered: true, Address: "alice@hostA"}}
@@ -636,8 +637,8 @@ func TestDeliverShowsRecordsAndAccepts(t *testing.T) {
 	ts := setupTestSession(t, true, nil, adapter.DefaultTopicsResult{}, &scriptedBroker{})
 	registerSession(t, ts)
 
-	outcome := ts.s.Deliver(context.Background(), adapter.Delivery{Sender: "w@hostB", Text: "hi"})
-	if outcome != adapter.Accepted {
+	outcome := ts.s.Deliver(context.Background(), peers.Message{From: "w@hostB", Text: "hi"})
+	if outcome != peers.Accepted {
 		t.Fatalf("outcome = %v, want Accepted", outcome)
 	}
 	messages := ts.front.snapshotMessages()
@@ -663,10 +664,10 @@ func TestDeliverWriteFailure(t *testing.T) {
 	tests := []struct {
 		name  string
 		wrote bool
-		want  adapter.Outcome
+		want  peers.Outcome
 	}{
-		{"before any byte", false, adapter.NotAccepted},
-		{"after part of the line", true, adapter.Uncertain},
+		{"before any byte", false, peers.NotAccepted},
+		{"after part of the line", true, peers.Uncertain},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -678,7 +679,7 @@ func TestDeliverWriteFailure(t *testing.T) {
 			}
 			ts.front.mu.Unlock()
 
-			if got := ts.s.Deliver(context.Background(), adapter.Delivery{Sender: "w@h", Text: "hi"}); got != tc.want {
+			if got := ts.s.Deliver(context.Background(), peers.Message{From: "w@h", Text: "hi"}); got != tc.want {
 				t.Fatalf("outcome = %v, want %v", got, tc.want)
 			}
 			select {
@@ -700,7 +701,7 @@ func TestDeliverAppendFailureStillAccepts(t *testing.T) {
 		t.Fatalf("blocking the message record: %v", err)
 	}
 
-	if got := ts.s.Deliver(context.Background(), adapter.Delivery{Sender: "w@h", Text: "hi"}); got != adapter.Accepted {
+	if got := ts.s.Deliver(context.Background(), peers.Message{From: "w@h", Text: "hi"}); got != peers.Accepted {
 		t.Fatalf("outcome = %v, want Accepted", got)
 	}
 	warnings := ts.front.snapshotWarnings()
@@ -724,7 +725,7 @@ func TestDeliverAppendWarningFailureEndsRun(t *testing.T) {
 	ts.front.warnErr = warningFailure
 	ts.front.mu.Unlock()
 
-	if got := ts.s.Deliver(context.Background(), adapter.Delivery{Sender: "w@h", Text: "hi"}); got != adapter.Accepted {
+	if got := ts.s.Deliver(context.Background(), peers.Message{From: "w@h", Text: "hi"}); got != peers.Accepted {
 		t.Fatalf("outcome = %v, want Accepted", got)
 	}
 	select {
@@ -803,7 +804,7 @@ func TestWarnFailureEndsRunWhenMembershipCannotBeStored(t *testing.T) {
 	ts.front.warnErr = warningFailure
 	ts.front.mu.Unlock()
 
-	ts.s.onMembership([]adapter.Topic{{Name: "t1"}})
+	ts.s.onMembership([]peers.Topic{{Name: "t1"}})
 
 	expectWarningFailureEndedRun(t, ts, warningFailure)
 }
@@ -1145,7 +1146,7 @@ func TestMembershipSaveFailureWarns(t *testing.T) {
 		t.Fatalf("blocking the session file: %v", err)
 	}
 
-	ts.s.onMembership([]adapter.Topic{{Name: "t1"}})
+	ts.s.onMembership([]peers.Topic{{Name: "t1"}})
 	warnings := ts.front.snapshotWarnings()
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "cannot store the topics of chat session") {
 		t.Fatalf("warnings = %v", warnings)
@@ -1445,7 +1446,7 @@ func TestOutputCallsDoNotOverlap(t *testing.T) {
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			ts.s.Deliver(context.Background(), adapter.Delivery{Sender: "w@h", Text: "hi"})
+			ts.s.Deliver(context.Background(), peers.Message{From: "w@h", Text: "hi"})
 		}()
 		go func() {
 			defer wg.Done()
@@ -1827,7 +1828,7 @@ func TestNoTopicNotice(t *testing.T) {
 		running := mustCreate(t, store, "alice", nil)
 		front := &fakeFrontend{}
 		s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
-		s.State(adapter.State{Phase: adapter.Registered, Address: "alice@hostA"})
+		s.onState(peers.State{Phase: peers.Registered, Address: "alice@hostA"})
 		// The first completion's OnComplete callback never ran, so the next
 		// completion, which the adapter reports with first=false, is the first
 		// callback of the run and must still write the notice.
@@ -1844,7 +1845,7 @@ func TestNoTopicNotice(t *testing.T) {
 			}
 			front := &fakeFrontend{}
 			s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
-			s.State(adapter.State{Phase: adapter.Registered, Address: "alice@hostA"})
+			s.onState(peers.State{Phase: peers.Registered, Address: "alice@hostA"})
 			if order == "hook before the check" {
 				s.onMembership(nil)
 				waitForSession(t, "the notice", func() bool { return len(front.snapshotNoTopics()) == 1 })
@@ -1868,7 +1869,7 @@ func TestNoTopicNotice(t *testing.T) {
 		}
 		front := &fakeFrontend{}
 		s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
-		s.State(adapter.State{Phase: adapter.Registered, Address: "alice@hostA"})
+		s.onState(peers.State{Phase: peers.Registered, Address: "alice@hostA"})
 		path := filepath.Join(store.dir, running.Session().ID, "session.json")
 		if err := os.Remove(path); err != nil {
 			t.Fatalf("removing the session file: %v", err)
@@ -1952,7 +1953,7 @@ func TestNoTopicNoticeWaitsForRegisteredLine(t *testing.T) {
 		}
 		runtime.Gosched()
 	}
-	s.State(adapter.State{Phase: adapter.Registered, Address: "alice@hostA"})
+	s.onState(peers.State{Phase: peers.Registered, Address: "alice@hostA"})
 	select {
 	case <-done:
 	case <-time.After(sessionTestTimeout):
@@ -2046,7 +2047,7 @@ func TestNoTopicHookWriteFailureEndsTheRun(t *testing.T) {
 	}
 	front := &fakeFrontend{}
 	s, _ := startFrontSession(t, running, true, adapter.DefaultTopicsResult{}, &scriptedBroker{}, front)
-	s.State(adapter.State{Phase: adapter.Registered, Address: "alice@hostA"})
+	s.onState(peers.State{Phase: peers.Registered, Address: "alice@hostA"})
 	front.mu.Lock()
 	front.noTopicErr = failure
 	front.mu.Unlock()

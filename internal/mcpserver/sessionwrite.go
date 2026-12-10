@@ -6,8 +6,8 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/pkg/peers"
 )
 
 type deliverFunc func(ctx context.Context, socketPath, sig, text, msgID, token string, timeout time.Duration) error
@@ -27,13 +27,13 @@ func newSessionWriter(socketPath, token string, deliver deliverFunc, log *slog.L
 }
 
 // Write answers one delivery; it satisfies deliveryWriter.
-func (w *sessionWriter) Write(ctx context.Context, d adapter.Delivery) adapter.Outcome {
+func (w *sessionWriter) Write(ctx context.Context, d peers.Message) peers.Outcome {
 	return w.write(ctx, d)
 }
 
-func (w *sessionWriter) write(ctx context.Context, d adapter.Delivery) adapter.Outcome {
+func (w *sessionWriter) write(ctx context.Context, d peers.Message) peers.Outcome {
 	if ctx.Err() != nil {
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	}
 
 	var timeout time.Duration
@@ -44,16 +44,16 @@ func (w *sessionWriter) write(ctx context.Context, d adapter.Delivery) adapter.O
 		}
 	}
 
-	err := w.deliver(ctx, w.socketPath, d.Sender, d.Text, d.MessageID, w.token, timeout)
+	err := w.deliver(ctx, w.socketPath, d.From, d.Text, d.ID, w.token, timeout)
 	switch {
 	case err == nil:
-		return adapter.Accepted
+		return peers.Accepted
 	case errors.Is(err, inbox.ErrNotWritten):
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	case errors.Is(err, inbox.ErrBadSignature):
-		w.log.Error("a delivery signature would be altered by the receiver", "delivery_id", d.ID, "message_id", d.MessageID)
-		return adapter.NotAccepted
+		w.log.Error("a delivery signature would be altered by the receiver", "message_id", d.ID)
+		return peers.NotAccepted
 	default:
-		return adapter.Uncertain
+		return peers.Uncertain
 	}
 }

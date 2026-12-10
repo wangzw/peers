@@ -1,4 +1,4 @@
-package adapter
+package peers
 
 import (
 	"context"
@@ -9,26 +9,25 @@ import (
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
-// Delivery is one message a Broker hands to an adapter over its registration
+// Message is one message a Broker hands to a Handler over a registration
 // stream.
-type Delivery struct {
-	// ID is the Broker's identifier of the delivery within its stream.
-	ID uint64
-	// MessageID is the message's canonical UUID.
-	MessageID string
-	// Sender is the sender's agent address as the receiving Broker sees it.
-	Sender string
+type Message struct {
+	// ID is the message's canonical UUID.
+	ID string
+	// From is the sender's address, name@alias#<fingerprint prefix>.
+	From string
 	// Text is the message body as sent.
 	Text string
 }
 
-// Outcome is an adapter's answer about one delivery.
+// Outcome is a Handler's answer about one message.
 type Outcome int
 
 const (
-	// Accepted means the adapter handed the message on and is answerable for it.
+	// Accepted means the program took responsibility for the message.
 	Accepted Outcome = iota + 1
-	// NotAccepted means the message certainly was not handed on.
+	// NotAccepted means the message certainly went nowhere, so the Broker may
+	// hand it again.
 	NotAccepted
 	// Uncertain means anything else; the sender's result is Delivery unknown.
 	Uncertain
@@ -41,10 +40,10 @@ const (
 	detailHandlerPanicked     = "handler panicked"
 )
 
-// dispatcher hands one registration's deliveries to its handler one at a time,
-// in the order dispatch was called.
+// dispatcher hands one agent's messages to its handler one at a time, in the
+// order dispatch was called.
 type dispatcher struct {
-	deliver func(ctx context.Context, d Delivery) Outcome
+	deliver func(ctx context.Context, m Message) Outcome
 	report  func(*localpb.DeliveryReport)
 	log     *slog.Logger
 
@@ -65,9 +64,9 @@ type queuedDelivery struct {
 	deadline time.Time
 }
 
-func newDispatcher(deliver func(ctx context.Context, d Delivery) Outcome, report func(*localpb.DeliveryReport), log *slog.Logger) *dispatcher {
+func newDispatcher(deliver func(ctx context.Context, m Message) Outcome, report func(*localpb.DeliveryReport), log *slog.Logger) *dispatcher {
 	if log == nil {
-		log = slog.Default()
+		log = slog.New(slog.DiscardHandler)
 	}
 	d := &dispatcher{
 		deliver:    deliver,
@@ -132,7 +131,7 @@ func (d *dispatcher) run() {
 // deadline when the handler has not returned by then.
 func (d *dispatcher) handOff(q *queuedDelivery) {
 	ev := q.ev
-	dl := Delivery{ID: ev.DeliveryId, MessageID: ev.MessageId, Sender: ev.Sender, Text: ev.Text}
+	m := Message{ID: ev.MessageId, From: ev.Sender, Text: ev.Text}
 	ctx, cancel := context.WithDeadline(context.Background(), q.deadline)
 	defer cancel()
 
@@ -140,11 +139,11 @@ func (d *dispatcher) handOff(q *queuedDelivery) {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				d.log.Error("delivery handler panicked", "delivery_id", ev.DeliveryId, "panic", r)
+				d.log.Error("delivery handler panicked", "message_id", ev.MessageId, "panic", r)
 				done <- deliveryResult{outcome: Uncertain, detail: detailHandlerPanicked}
 			}
 		}()
-		done <- deliveryResult{outcome: d.deliver(ctx, dl)}
+		done <- deliveryResult{outcome: d.deliver(ctx, m)}
 	}()
 
 	select {

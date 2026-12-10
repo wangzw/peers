@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/inbox"
+	"github.com/wangzw/peers/pkg/peers"
 )
 
 func writerTestLogger() *slog.Logger {
@@ -81,8 +81,8 @@ func TestSessionWriterPassesDeliveryArguments(t *testing.T) {
 			defer cancel()
 			remaining := time.Until(deadline)
 
-			got := w.write(ctx, adapter.Delivery{ID: 9, MessageID: msgID, Sender: sender, Text: text})
-			if got != adapter.Accepted {
+			got := w.write(ctx, peers.Message{ID: msgID, From: sender, Text: text})
+			if got != peers.Accepted {
 				t.Fatalf("write returned %v, want Accepted", got)
 			}
 
@@ -116,8 +116,8 @@ func TestSessionWriterPassesDeliveryArguments(t *testing.T) {
 		rec := &deliverRecorder{}
 		w := newSessionWriter(socketPath, "", rec.deliver, writerTestLogger())
 
-		got := w.write(context.Background(), adapter.Delivery{ID: 1, MessageID: msgID, Sender: sender, Text: text})
-		if got != adapter.Accepted {
+		got := w.write(context.Background(), peers.Message{ID: msgID, From: sender, Text: text})
+		if got != peers.Accepted {
 			t.Fatalf("write returned %v, want Accepted", got)
 		}
 		calls := rec.snapshot()
@@ -137,19 +137,19 @@ func TestSessionWriterMapsOutcomes(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		err  error
-		want adapter.Outcome
+		want peers.Outcome
 	}{
-		{name: "written", err: nil, want: adapter.Accepted},
-		{name: "not written", err: inbox.ErrNotWritten, want: adapter.NotAccepted},
-		{name: "bad signature", err: inbox.ErrBadSignature, want: adapter.NotAccepted},
-		{name: "uncertain", err: inbox.ErrUncertain, want: adapter.Uncertain},
-		{name: "unclassified", err: errors.New("a transport failure"), want: adapter.Uncertain},
+		{name: "written", err: nil, want: peers.Accepted},
+		{name: "not written", err: inbox.ErrNotWritten, want: peers.NotAccepted},
+		{name: "bad signature", err: inbox.ErrBadSignature, want: peers.NotAccepted},
+		{name: "uncertain", err: inbox.ErrUncertain, want: peers.Uncertain},
+		{name: "unclassified", err: errors.New("a transport failure"), want: peers.Uncertain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &deliverRecorder{result: func(deliverCall) error { return tc.err }}
 			w := newSessionWriter("/tmp/sock", "", rec.deliver, writerTestLogger())
 
-			got := w.write(context.Background(), adapter.Delivery{ID: 3, MessageID: "msg-3", Sender: "a@b", Text: "body"})
+			got := w.write(context.Background(), peers.Message{ID: "msg-3", From: "a@b", Text: "body"})
 			if got != tc.want {
 				t.Fatalf("write returned %v, want %v", got, tc.want)
 			}
@@ -161,20 +161,19 @@ func TestSessionWriterMapsOutcomes(t *testing.T) {
 }
 
 // TestSessionWriterLogsBadSignature checks that a bad signature is logged once
-// at Error with the delivery and message identifiers.
+// at Error with the message identifier.
 func TestSessionWriterLogsBadSignature(t *testing.T) {
 	const (
-		msgID      = "0f4c8a2b-2222-4c3d-8e5f-abcdef012345"
-		deliveryID = 42
-		sender     = "sender-marker-6a"
-		body       = "body-marker-2b"
+		msgID  = "0f4c8a2b-2222-4c3d-8e5f-abcdef012345"
+		sender = "sender-marker-6a"
+		body   = "body-marker-2b"
 	)
 	var logs bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	rec := &deliverRecorder{result: func(deliverCall) error { return inbox.ErrBadSignature }}
 	w := newSessionWriter("/tmp/sock", "", rec.deliver, logger)
 
-	if got := w.write(context.Background(), adapter.Delivery{ID: deliveryID, MessageID: msgID, Sender: sender, Text: body}); got != adapter.NotAccepted {
+	if got := w.write(context.Background(), peers.Message{ID: msgID, From: sender, Text: body}); got != peers.NotAccepted {
 		t.Fatalf("write returned %v, want NotAccepted", got)
 	}
 
@@ -187,9 +186,6 @@ func TestSessionWriterLogsBadSignature(t *testing.T) {
 	}
 	if len(errorRecords) != 1 {
 		t.Fatalf("got %d Error records, want 1: %s", len(errorRecords), logs.String())
-	}
-	if got := errorRecords[0]["delivery_id"]; got != float64(deliveryID) {
-		t.Errorf("delivery_id = %v, want %d", got, deliveryID)
 	}
 	if got := errorRecords[0]["message_id"]; got != msgID {
 		t.Errorf("message_id = %v, want %q", got, msgID)
@@ -224,7 +220,7 @@ func TestSessionWriterEndedContextSkipsDelivery(t *testing.T) {
 
 			ctx, cancel := tc.ctx()
 			defer cancel()
-			if got := w.write(ctx, adapter.Delivery{ID: 1, MessageID: "msg", Sender: "a@b", Text: "body"}); got != adapter.NotAccepted {
+			if got := w.write(ctx, peers.Message{ID: "msg", From: "a@b", Text: "body"}); got != peers.NotAccepted {
 				t.Fatalf("write returned %v, want NotAccepted", got)
 			}
 			if calls := rec.snapshot(); len(calls) != 0 {
@@ -239,10 +235,10 @@ func TestSessionWriterEndedContextSkipsDelivery(t *testing.T) {
 func TestSessionWriterConcurrentWrites(t *testing.T) {
 	const workers = 64
 
-	outcomes := map[string]adapter.Outcome{
-		"accepted":    adapter.Accepted,
-		"notaccepted": adapter.NotAccepted,
-		"uncertain":   adapter.Uncertain,
+	outcomes := map[string]peers.Outcome{
+		"accepted":    peers.Accepted,
+		"notaccepted": peers.NotAccepted,
+		"uncertain":   peers.Uncertain,
 	}
 	errs := map[string]error{
 		"accepted":    nil,
@@ -253,17 +249,16 @@ func TestSessionWriterConcurrentWrites(t *testing.T) {
 	w := newSessionWriter("/tmp/sock", "token", rec.deliver, writerTestLogger())
 
 	var wg sync.WaitGroup
-	got := make([]adapter.Outcome, workers)
+	got := make([]peers.Outcome, workers)
 	for i := 0; i < workers; i++ {
 		kind := []string{"accepted", "notaccepted", "uncertain"}[i%3]
 		wg.Add(1)
 		go func(i int, kind string) {
 			defer wg.Done()
-			got[i] = w.write(context.Background(), adapter.Delivery{
-				ID:        uint64(i),
-				MessageID: "msg-" + kind,
-				Sender:    "a@b",
-				Text:      kind,
+			got[i] = w.write(context.Background(), peers.Message{
+				ID:   "msg-" + kind,
+				From: "a@b",
+				Text: kind,
 			})
 		}(i, kind)
 	}
@@ -296,7 +291,7 @@ func TestSessionWriterNeverLogsSensitiveData(t *testing.T) {
 	for _, err := range []error{nil, inbox.ErrNotWritten, inbox.ErrBadSignature, inbox.ErrUncertain, errors.New("unclassified")} {
 		rec := &deliverRecorder{result: func(deliverCall) error { return err }}
 		w := newSessionWriter("/tmp/sock", token, rec.deliver, logger)
-		w.write(context.Background(), adapter.Delivery{ID: 7, MessageID: "msg-7", Sender: sender, Text: body})
+		w.write(context.Background(), peers.Message{ID: "msg-7", From: sender, Text: body})
 	}
 
 	out := logs.String()

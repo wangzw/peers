@@ -14,6 +14,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
@@ -40,7 +41,7 @@ func newTestRegistrationSet(t *testing.T, srv *peerstest.Server, spec agentTypeS
 		Target: &localclient.Target{Path: srv.Path(), Kind: localclient.KindUser},
 	})
 	log := runTestLogger()
-	set := newRegistrationSet(spec, log, adapter.NewClient(connector, log),
+	set := newRegistrationSet(spec, log, peers.NewClient(peers.ClientOptions{Connector: connector, Logger: log}),
 		&sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Settled: true}
 		}},
@@ -244,11 +245,11 @@ type recordingWriter struct {
 	text []string
 }
 
-func (w *recordingWriter) Write(_ context.Context, d adapter.Delivery) adapter.Outcome {
+func (w *recordingWriter) Write(_ context.Context, d peers.Message) peers.Outcome {
 	w.mu.Lock()
 	w.text = append(w.text, d.Text)
 	w.mu.Unlock()
-	return adapter.Accepted
+	return peers.Accepted
 }
 
 func (w *recordingWriter) texts() []string {

@@ -192,7 +192,7 @@ sequenceDiagram
 
 ## Core Data Structures
 
-`State` is the agent's observable state: the phase, the reason carried while the phase has one, the agent's identifier and addresses from the registration, and whether automatic joining is on. `Err` is an `error` whose dynamic type is one of the reasons the SDK produces: a `*localclient.Unavailable` while the Broker cannot be reached, or a `*peers.Error` for a Broker refusal and while the Broker runs with diagnostics only. While the agent is Waiting, that `*peers.Error` carries the Broker's `not_registered` reason in `Reason`, with code `CodeBrokerDegraded` when the reason is `broker_degraded` and `CodeNotRegistered` otherwise; `Reason` is empty for every other error. `Status` has the zero value `StatusUnset`, meaning the program declared no status, apart from `StatusUnknown`, an explicit unspecified status. `Topic` is one membership entry, with the public declaration and description given at join time. `SendResult` is one recipient's result, its `To` the recipient's unique address.
+`State` is the agent's observable state: the phase, the reason carried while the phase has one, the agent's identifier and addresses from the registration, and whether automatic joining is on. `Err` is an `error` whose dynamic type is one of the reasons the SDK produces: a `*localclient.Unavailable` while the Broker cannot be reached, or a `*peers.Error` for a Broker refusal and while the Broker runs with diagnostics only. A local interface version mismatch takes one of two shapes that both match `ErrVersionMismatch` with `errors.Is`: a reason wrapping the Connector's `*localclient.Unavailable` when the Broker speaks another local protocol version, or a `*peers.Error` of code `version_mismatch` when the Broker answers `RegisterAgent` as unimplemented. While the agent is Waiting, that `*peers.Error` carries the Broker's `not_registered` reason in `Reason`, with code `CodeBrokerDegraded` when the reason is `broker_degraded` and `CodeNotRegistered` otherwise; `Reason` is empty for every other error. `Status` has the zero value `StatusUnset`, meaning the program declared no status, apart from `StatusUnknown`, an explicit unspecified status. `Topic` is one membership entry, with the public declaration and description given at join time. `SendResult` is one recipient's result, its `To` the recipient's unique address.
 
 ### State at a Glance
 
@@ -204,7 +204,7 @@ The actor is the SDK, acting for one agent.
 | waiting | The Broker runs with diagnostics only and holds the stream open | Waiting for `registration_complete`; `State.Err` is a `*peers.Error` carrying the `not_registered` reason in `Reason`, with code `CodeBrokerDegraded` when the reason is `broker_degraded` and `CodeNotRegistered` otherwise | The office is closed for repairs; the tenant waits in the lobby |
 | registered | `registration_complete` arrived; the agent exists | Dispatching deliveries and their reports, sending name and status reports, restoring and changing topic membership | The tenant has the keys and the mailbox |
 | refused | The Broker rejected this statement as invalid or as another account's | Nothing until the program renames the agent or closes it | The application was turned down; it needs different papers |
-| closed | `Close` was called | Closing the stream, after which the Broker removes the agent if this was its last registration | The tenant has left the building |
+| closed | `Close` was called | Closing the stream, after which the Broker removes the agent if this was its last registration; `OnState` is not called with this phase | The tenant has left the building |
 
 ## Core Algorithms and Flows
 
@@ -275,11 +275,13 @@ A send that ends without the Broker's answer, whether because the connection was
 
 A local interface version mismatch leaves the agent `Connecting` with `State.Err` matching `ErrVersionMismatch`, and `WaitRegistered` returns it; the SDK does not exit the program. A Broker that answers `RegisterAgent` as unimplemented is reported the same way, as an earlier release.
 
+`WaitRegistered` returns nil once the agent is `Registered`, the reason carried in `Refused`, the version-mismatch error just described, `ErrNotRegistered` after `Close`, and the context's error when the context ends first. `Close` does not call `OnState`, so `Closed` appears only in `State`.
+
 A store error never changes an outcome: `SaveTopics` and `AppendRecord` failures are logged at Warn, and the membership, the send result and the delivery report stand as they were.
 
 ## Concurrency and Transaction Boundaries
 
-`Client` and `Agent` are safe for concurrent use. The deliveries of one registration are dispatched one at a time, at most 64 unreported deliveries per registration. The callbacks `OnState`, `OnRegistered`, `OnMembership` and `OnDropped` are serialized per agent and must not block; `OnMembership` and `OnDropped` run under the same lock that orders the topic calls, so they must not call `Join`, `JoinIf` or `Leave` on the same agent. Topic calls of one agent, including the restoring round, are serialized by a per-agent lock, so a program's `Leave` cannot race the restoring round into rejoining the topic. Store calls of one agent are serialized, so a delivery's `AppendRecord` waits for another delivery's `AppendRecord` to finish rather than running beside it.
+`Client` and `Agent` are safe for concurrent use. The deliveries of one registration are dispatched one at a time, at most 64 unreported deliveries per registration. `OnState` runs on its own goroutine, and successive `OnRegistered` calls never overlap, but `OnState` may run beside `OnRegistered`; none of the callbacks may block, and `OnState` is never called with `Closed`. `OnMembership` and `OnDropped` run under the same lock that orders the topic calls, so they must not call `Join`, `JoinIf` or `Leave` on the same agent. Topic calls of one agent, including the restoring round, are serialized by a per-agent lock, so a program's `Leave` cannot race the restoring round into rejoining the topic. Store calls of one agent are serialized, so a delivery's `AppendRecord` waits for another delivery's `AppendRecord` to finish rather than running beside it.
 
 ## Extension Points
 
@@ -295,13 +297,15 @@ A program supplies its own `Handler` and, when it wants persistence, its own `St
 
 | Capability | Status | Code |
 |---|---|---|
-| Runtime: registrations, re-registration and backoff | Implemented | `internal/adapter/client.go` `Client`, `acquire`, `release`; `internal/adapter/registration.go` `Registration`, `Open`, `run`, `serveStream`, `nextRegistrationBackoff` |
-| Runtime: delivery dispatch and reports | Implemented | `internal/adapter/delivery.go` `Delivery`, `Outcome`, `dispatcher`; `internal/adapter/registration.go` `streamState.reportDelivery` |
-| Runtime: name and status reports | Implemented | `internal/adapter/registration.go` `ReportName`, `ReportStatus` |
-| Topic memory and restoration after registration | Implemented | `internal/adapter/topics.go` `topicMemory`, `newTopicMemory`, `join`, `joinIf`, `leave`, `restore`; `internal/adapter/registration.go` `Options.OnDropped` |
-| Public API: `Client`, `Agent`, `Handler`, `State` | Not implemented | — |
+| Runtime: registrations, re-registration and backoff | Implemented | `pkg/peers/client.go` `Client`, `acquire`, `release`; `pkg/peers/agent.go` `Agent`, `Register`, `run`, `serveStream`, `nextRegistrationBackoff` |
+| Runtime: delivery dispatch and reports | Implemented | `pkg/peers/delivery.go` `Message`, `Outcome`, `dispatcher`; `pkg/peers/agent.go` `streamState.reportDelivery` |
+| Runtime: name and status reports | Implemented | `pkg/peers/agent.go` `Rename`, `SetStatus`; `pkg/peers/status.go` |
+| Topic memory and restoration after registration | Implemented | `pkg/peers/topics.go` `topicMemory`, `newTopicMemory`, `join`, `joinIf`, `leave`, `restore`; `pkg/peers/agent.go` `AgentOptions.OnDropped` |
+| State, `WaitRegistered` and version mismatch reporting | Implemented | `pkg/peers/state.go` `State`, `Phase`, `mismatchError`, `waitingError`; `pkg/peers/agent.go` `State`, `WaitRegistered` |
+| Public API: `Client`, `Agent`, `Handler`, `State`, `Status`, `Topic` | Implemented | `pkg/peers/client.go`, `agent.go`, `state.go`, `status.go`, `topics.go` |
 | Errors: `Code`, `Error`, the sentinels | Implemented | `pkg/peers/errors.go` |
-| Typed operations: `Send`, `ListAgents`, `ListTopics` | Not implemented | — |
+| Empty topic name refused locally in `Join`, `JoinIf` and `Leave` (`REQ-sdk-008`) | Not implemented | — |
+| Typed operations and results: `Send`, `SendTopic`, `ListAgents`, `ListTopics` | Not implemented | — |
 | Sending to a Topic | Not implemented | — |
 | Store and records | Not implemented | — |
 | `peerstest` | Implemented | `pkg/peers/peerstest` |

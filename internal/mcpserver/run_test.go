@@ -27,6 +27,7 @@ import (
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
 	"github.com/wangzw/peers/internal/testkit/socktest"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
@@ -481,11 +482,11 @@ func TestRunShowsReceiverNoticeOnceInAToolResult(t *testing.T) {
 
 	const remedy = "the remedy: run opencode service restart"
 	writer := <-writers
-	writer.write = func(context.Context, adapter.Delivery) adapter.Outcome {
+	writer.write = func(context.Context, peers.Message) peers.Outcome {
 		if writer.set != nil {
 			writer.set(remedy)
 		}
-		return adapter.Accepted
+		return peers.Accepted
 	}
 	if err := conn.Deliver(&localpb.Delivery{
 		DeliveryId: 1, MessageId: "11111111-1111-4111-8111-111111111111",

@@ -1,19 +1,34 @@
-package adapter
+package peers
 
 import (
 	"context"
 	"log/slog"
+	"net"
 	"sync"
 	"time"
 
 	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
-const maxStreamsPerConn = 64
+const (
+	maxStreamsPerConn = 64
+)
 
-// Client holds every registration one adapter process keeps with one Broker.
-// It places each new stream on a live connection with room for it and opens a
-// further connection only when none has room.
+// ClientOptions configures a Client.
+type ClientOptions struct {
+	// Program names the program in error texts; "" means "this program".
+	Program string
+	// Dial reaches the embedded Broker; nil selects this account's Broker.
+	Dial func(ctx context.Context) (net.Conn, error)
+	// Connector, when set, is used as is and Program and Dial are ignored.
+	Connector *localclient.Connector
+	// Logger receives the SDK's warnings; nil discards them.
+	Logger *slog.Logger
+}
+
+// Client holds every registration one program keeps with one Broker. It places
+// each new stream on a live connection with room for it and opens a further
+// connection only when none has room.
 type Client struct {
 	conn *localclient.Connector
 	log  *slog.Logger
@@ -21,8 +36,10 @@ type Client struct {
 	// wait pauses between registration attempts; nil sleeps on a real timer.
 	wait func(ctx context.Context, d time.Duration) error
 
-	mu    sync.Mutex
-	conns []*clientConn
+	mu     sync.Mutex
+	closed bool
+	conns  []*clientConn
+	agents map[*Agent]struct{}
 
 	// gate serializes the Connector calls. A call such as the version-mismatch
 	// wait can last until the Broker goes away, so a second handle waits for the
@@ -31,6 +48,10 @@ type Client struct {
 	// onGateWait, when set, runs just before a caller waits for the gate; tests
 	// use it to know the wait has begun.
 	onGateWait func()
+	// beforeStart, when set, runs just before a registration's agent goroutines
+	// start; tests use it to check that the client lock is held then. It is nil
+	// in production.
+	beforeStart func()
 }
 
 type clientConn struct {
@@ -41,13 +62,73 @@ type clientConn struct {
 	dead bool
 }
 
-// NewClient returns a Client that registers through conn. A nil log uses
-// slog.Default().
-func NewClient(conn *localclient.Connector, log *slog.Logger) *Client {
-	if log == nil {
-		log = slog.Default()
+// NewClient returns a Client configured by o.
+func NewClient(o ClientOptions) *Client {
+	conn := o.Connector
+	if conn == nil {
+		caller := o.Program
+		if caller == "" {
+			caller = "this program"
+		}
+		conn = localclient.NewConnectorWith(localclient.ConnectorOptions{
+			Caller:       caller,
+			EmbeddedDial: o.Dial,
+		})
 	}
-	return &Client{conn: conn, log: log, gate: make(chan struct{}, 1)}
+	log := o.Logger
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
+	return &Client{conn: conn, log: log, agents: make(map[*Agent]struct{}), gate: make(chan struct{}, 1)}
+}
+
+// Register starts one agent and returns it without waiting for the Broker.
+func (c *Client) Register(o AgentOptions, h Handler) (*Agent, error) {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil, errClientClosed
+	}
+	a := newAgent(c, o, h)
+	c.agents[a] = struct{}{}
+	// Start the agent under the lock, so a concurrent Close that has already
+	// marked the client closed cannot return before the agent's goroutines start.
+	if c.beforeStart != nil {
+		c.beforeStart()
+	}
+	a.start()
+	c.mu.Unlock()
+
+	return a, nil
+}
+
+// Close closes every agent registered through the client and makes a later
+// Register fail. It is idempotent.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	agents := make([]*Agent, 0, len(c.agents))
+	for a := range c.agents {
+		agents = append(agents, a)
+	}
+	c.agents = nil
+	c.mu.Unlock()
+
+	for _, a := range agents {
+		a.Close()
+	}
+	return nil
+}
+
+// forgetAgent drops a closed agent from the set Client.Close walks.
+func (c *Client) forgetAgent(a *Agent) {
+	c.mu.Lock()
+	delete(c.agents, a)
+	c.mu.Unlock()
 }
 
 // acquire places one stream on a live connection with room, or opens a further

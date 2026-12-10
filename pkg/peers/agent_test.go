@@ -1,4 +1,4 @@
-package adapter
+package peers
 
 import (
 	"context"
@@ -31,6 +31,13 @@ func quotaRefusal() error {
 	return detailStatus(codes.ResourceExhausted, localpb.ErrorCode_ERROR_CODE_QUOTA_EXCEEDED, "too many agents")
 }
 
+// hasUnavailable reports whether err is the Connector's *localclient.Unavailable
+// reason, as a state carrying a lost connection is.
+func hasUnavailable(err error) bool {
+	var u *localclient.Unavailable
+	return errors.As(err, &u)
+}
+
 func wantDetailCode(t *testing.T, err error, want localpb.ErrorCode) {
 	t.Helper()
 	if err == nil {
@@ -59,16 +66,18 @@ func TestStateConnectingWithoutBroker(t *testing.T) {
 	rec := &waitRecorder{}
 	c := newFakeClient(t, path, rec.record)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	st := wantLastState(t, h, func(s State) bool {
-		return s.Phase == Connecting && s.Unavailable != nil
+		var u *localclient.Unavailable
+		return s.Phase == Connecting && errors.As(s.Err, &u)
 	}, "the no-Broker state")
-	if st.Unavailable.Phase != localclient.PhaseNoBroker {
-		t.Fatalf("unavailable phase = %v, want PhaseNoBroker (%+v)", st.Unavailable.Phase, st.Unavailable)
+	u := unavailableOf(t, st)
+	if u.Phase != localclient.PhaseNoBroker {
+		t.Fatalf("unavailable phase = %v, want PhaseNoBroker (%+v)", u.Phase, u)
 	}
-	if st.Refusal != nil || st.Problem != nil {
+	if _, ok := st.Err.(*localclient.Unavailable); !ok {
 		t.Errorf("state carries another reason: %+v", st)
 	}
 	waitUntil(t, "the first backoff", func() bool { return len(rec.snapshot()) >= 1 })
@@ -88,14 +97,14 @@ func TestStateVersionMismatchFromHello(t *testing.T) {
 	})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	st := wantLastState(t, h, func(s State) bool {
-		return s.Phase == Connecting && s.Unavailable != nil && s.Unavailable.Phase == localclient.PhaseVersionMismatch
+		return s.Phase == Connecting && errors.Is(s.Err, ErrVersionMismatch)
 	}, "the version-mismatch state")
-	if st.Unavailable == nil {
-		t.Fatal("no Unavailable in the version-mismatch state")
+	if u := unavailableOf(t, st); u.Phase != localclient.PhaseVersionMismatch {
+		t.Fatalf("unavailable phase = %v, want PhaseVersionMismatch", u.Phase)
 	}
 }
 
@@ -107,16 +116,19 @@ func TestStateUnimplementedRefusal(t *testing.T) {
 	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	nextAgent(t, s).Refuse(codes.Unimplemented, nil)
-	st := wantLastState(t, h, func(s State) bool { return s.Phase == Connecting && s.Refusal != nil }, "the version-mismatch refusal")
-	if got := st.Refusal.GetCode(); got != localpb.ErrorCode_ERROR_CODE_VERSION_MISMATCH {
-		t.Fatalf("refusal code = %v, want version_mismatch", got)
+	st := wantLastState(t, h, func(s State) bool {
+		return s.Phase == Connecting && errors.Is(s.Err, ErrVersionMismatch)
+	}, "the version-mismatch refusal")
+	e := peerErrorOf(t, st)
+	if e.Code != CodeVersionMismatch {
+		t.Fatalf("refusal code = %v, want version_mismatch", e.Code)
 	}
-	if got := st.Refusal.GetMessage(); got != "the running Broker is an older peers than this adapter; restart it with the installed peers" {
-		t.Fatalf("refusal message = %q", got)
+	if e.Message != "the running Broker is an older peers than this adapter; restart it with the installed peers" {
+		t.Fatalf("refusal message = %q", e.Message)
 	}
 }
 
@@ -127,7 +139,7 @@ func TestStateWaitingThenRegistered(t *testing.T) {
 	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	conn := nextAgent(t, s)
@@ -135,8 +147,8 @@ func TestStateWaitingThenRegistered(t *testing.T) {
 		t.Fatalf("NotRegistered: %v", err)
 	}
 	st := wantLastState(t, h, func(s State) bool { return s.Phase == Waiting }, "the waiting state")
-	if st.Problem.GetReason() != localpb.NotRegisteredReason_NOT_REGISTERED_REASON_BROKER_DEGRADED || st.Problem.GetDetail() != "repairing" {
-		t.Fatalf("problem = %+v", st.Problem)
+	if e := peerErrorOf(t, st); e.Code != CodeBrokerDegraded || e.Reason != "broker_degraded" || e.Message != "repairing" {
+		t.Fatalf("waiting error = %+v", e)
 	}
 
 	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
@@ -146,8 +158,8 @@ func TestStateWaitingThenRegistered(t *testing.T) {
 	if st.AgentID != "agent-1" || st.Address != "bot@hostB" || !st.AutoJoin {
 		t.Fatalf("registered state = %+v", st)
 	}
-	if id, ok := r.AgentID(); !ok || id != "agent-1" {
-		t.Errorf("AgentID = %q, %v, want agent-1, true", id, ok)
+	if st := r.State(); st.Phase != Registered || st.AgentID != "agent-1" {
+		t.Errorf("State = %+v, want Registered with agent-1", st)
 	}
 	if r.Local() == nil {
 		t.Error("Local = nil while registered")
@@ -170,13 +182,15 @@ func TestStateQuotaAndInternalRetried(t *testing.T) {
 			s := peerstest.Start(t, path, peerstest.Handlers{})
 			c := newFakeClient(t, path, fastWait)
 			h := &testHandler{}
-			r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+			r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 			t.Cleanup(r.Close)
 
 			nextAgent(t, s).Refuse(codes.FailedPrecondition, &localpb.ErrorDetail{Code: tc.code, Message: "refused"})
-			st := wantLastState(t, h, func(s State) bool { return s.Phase == Connecting && s.Refusal != nil }, "the refusal state")
-			if st.Refusal.GetCode() != tc.code {
-				t.Fatalf("refusal code = %v, want %v", st.Refusal.GetCode(), tc.code)
+			st := wantLastState(t, h, func(s State) bool {
+				return s.Phase == Connecting && s.Err != nil
+			}, "the refusal state")
+			if e := peerErrorOf(t, st); e.Code != Code(tc.code) {
+				t.Fatalf("refusal code = %v, want %v", e.Code, tc.code)
 			}
 			// The retry opens a second stream.
 			nextAgent(t, s)
@@ -202,22 +216,22 @@ func TestStateRefusedUntilAnotherName(t *testing.T) {
 			s := peerstest.Start(t, path, peerstest.Handlers{})
 			c := newFakeClient(t, path, fastWait)
 			h := &testHandler{}
-			r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+			r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 			t.Cleanup(r.Close)
 
 			nextAgent(t, s).Refuse(tc.grpc, &localpb.ErrorDetail{Code: tc.code, Message: "refused"})
 			st := wantLastState(t, h, func(s State) bool { return s.Phase == Refused }, "the refused state")
-			if st.Refusal.GetCode() != tc.code {
-				t.Fatalf("refusal code = %v, want %v", st.Refusal.GetCode(), tc.code)
+			if e := peerErrorOf(t, st); e.Code != Code(tc.code) {
+				t.Fatalf("refusal code = %v, want %v", e.Code, tc.code)
 			}
 
 			expectNoAgent(t, s)
-			if err := r.ReportName("bot"); err != nil {
+			if err := r.Rename("bot"); err != nil {
 				t.Fatalf("ReportName with the same name: %v", err)
 			}
 			expectNoAgent(t, s)
 
-			if err := r.ReportName("bot2"); err != nil {
+			if err := r.Rename("bot2"); err != nil {
 				t.Fatalf("ReportName: %v", err)
 			}
 			conn := nextAgent(t, s)
@@ -235,7 +249,7 @@ func TestBackoffSequence(t *testing.T) {
 	s := peerstest.Start(t, path, peerstest.Handlers{})
 	rec := &waitRecorder{}
 	c := newFakeClient(t, path, rec.record)
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, &testHandler{})
 	t.Cleanup(r.Close)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -272,7 +286,7 @@ func TestBackoffResetsOnCompletion(t *testing.T) {
 	s := peerstest.Start(t, path, peerstest.Handlers{})
 	rec := &waitRecorder{}
 	c := newFakeClient(t, path, rec.record)
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, &testHandler{})
 	t.Cleanup(r.Close)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -333,12 +347,14 @@ func TestWorkedExampleBrokerRestart(t *testing.T) {
 
 	completions := make(chan completeCall, 4)
 	c := newFakeClient(t, path, fastWait)
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{
-		Topics: []Topic{{Name: "t1"}},
-		OnComplete: func(_ context.Context, _ *Registration, first bool, autoJoin bool) {
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Topics:   []Topic{{Name: "t1"}},
+		OnRegistered: func(_ context.Context, _ *Agent, first bool, autoJoin bool) {
 			completions <- completeCall{first: first, autoJoin: autoJoin}
 		},
-	})
+	}, &testHandler{})
 	t.Cleanup(r.Close)
 
 	first := nextAgent(t, s)
@@ -404,11 +420,13 @@ func TestOnCompleteSerialized(t *testing.T) {
 	secondStarted := make(chan struct{})
 	allDone := make(chan struct{}, 4)
 
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{
-		OnComplete: func(ctx context.Context, _ *Registration, first bool, _ bool) {
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		OnRegistered: func(ctx context.Context, _ *Agent, first bool, _ bool) {
 			atomic.AddInt32(&calls, 1)
 			if atomic.AddInt32(&active, 1) > 1 {
-				t.Error("two OnComplete calls overlapped")
+				t.Error("two OnRegistered calls overlapped")
 			}
 			if first {
 				close(firstStarted)
@@ -420,7 +438,7 @@ func TestOnCompleteSerialized(t *testing.T) {
 			atomic.AddInt32(&active, -1)
 			allDone <- struct{}{}
 		},
-	})
+	}, &testHandler{})
 	t.Cleanup(r.Close)
 
 	conn := nextAgent(t, s)
@@ -505,22 +523,23 @@ func TestRestoreKeepsTheMemoryOfTheCompletion(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	r := &Registration{
-		opts: Options{
-			OnComplete: func(ctx context.Context, reg *Registration, first, autoJoin bool) {
+	r := &Agent{
+		opts: AgentOptions{
+			OnRegistered: func(ctx context.Context, reg *Agent, first, autoJoin bool) {
 				if !first || !autoJoin {
 					return
 				}
-				if _, err := reg.Join(ctx, "t1", false, ""); err != nil {
+				if _, err := reg.Join(ctx, Topic{Name: "t1"}); err != nil {
 					t.Errorf("Join: %v", err)
 				}
 			},
 		},
-		log:     slog.New(slog.DiscardHandler),
-		stop:    stop,
-		stateCh: make(chan State, 8),
-		name:    "bot",
-		local:   client,
+		log:         slog.New(slog.DiscardHandler),
+		stop:        stop,
+		stateCh:     make(chan State, 8),
+		stateChange: make(chan struct{}),
+		name:        "bot",
+		local:       client,
 	}
 	r.memory = newTopicMemory(nil, nil, nil, r.log)
 
@@ -542,14 +561,14 @@ func TestReportNameAndStatusInEachPhase(t *testing.T) {
 		path := peerstest.SocketPath(t)
 		c := newFakeClient(t, path, fastWait)
 		h := &testHandler{}
-		r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+		r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 		t.Cleanup(r.Close)
 
-		wantLastState(t, h, func(s State) bool { return s.Phase == Connecting && s.Unavailable != nil }, "the connecting state")
-		if err := r.ReportName("bot2"); err != nil {
+		wantLastState(t, h, func(s State) bool { return s.Phase == Connecting && hasUnavailable(s.Err) }, "the connecting state")
+		if err := r.Rename("bot2"); err != nil {
 			t.Fatalf("ReportName: %v", err)
 		}
-		if err := r.ReportStatus(localpb.AgentStatus_AGENT_STATUS_BUSY); err != nil {
+		if err := r.SetStatus(StatusBusy); err != nil {
 			t.Fatalf("ReportStatus: %v", err)
 		}
 		s := peerstest.Start(t, path, peerstest.Handlers{})
@@ -567,7 +586,7 @@ func TestReportNameAndStatusInEachPhase(t *testing.T) {
 		s := peerstest.Start(t, path, peerstest.Handlers{})
 		c := newFakeClient(t, path, fastWait)
 		h := &testHandler{}
-		r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+		r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 		t.Cleanup(r.Close)
 
 		conn := nextAgent(t, s)
@@ -575,10 +594,10 @@ func TestReportNameAndStatusInEachPhase(t *testing.T) {
 			t.Fatalf("NotRegistered: %v", err)
 		}
 		wantLastState(t, h, func(s State) bool { return s.Phase == Waiting }, "the waiting state")
-		if err := r.ReportName("bot2"); err != nil {
+		if err := r.Rename("bot2"); err != nil {
 			t.Fatalf("ReportName: %v", err)
 		}
-		if err := r.ReportStatus(localpb.AgentStatus_AGENT_STATUS_WAITING); err != nil {
+		if err := r.SetStatus(StatusWaiting); err != nil {
 			t.Fatalf("ReportStatus: %v", err)
 		}
 		if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
@@ -606,7 +625,7 @@ func TestReportNameAndStatusInEachPhase(t *testing.T) {
 		s := peerstest.Start(t, path, peerstest.Handlers{})
 		c := newFakeClient(t, path, fastWait)
 		h := &testHandler{}
-		r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+		r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 		t.Cleanup(r.Close)
 
 		conn := nextAgent(t, s)
@@ -616,13 +635,13 @@ func TestReportNameAndStatusInEachPhase(t *testing.T) {
 		wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
 
 		var nameErr *envelope.NameError
-		if err := r.ReportName("Bad Name"); !errors.As(err, &nameErr) {
+		if err := r.Rename("Bad Name"); !errors.As(err, &nameErr) {
 			t.Fatalf("ReportName(non-compliant) = %v, want *envelope.NameError", err)
 		}
-		if err := r.ReportStatus(localpb.AgentStatus_AGENT_STATUS_BUSY); err != nil {
+		if err := r.SetStatus(StatusBusy); err != nil {
 			t.Fatalf("ReportStatus: %v", err)
 		}
-		if err := r.ReportName("bot2"); err != nil {
+		if err := r.Rename("bot2"); err != nil {
 			t.Fatalf("ReportName: %v", err)
 		}
 		if got := recvUp(t, conn).GetStatusReport().GetStatus(); got != localpb.AgentStatus_AGENT_STATUS_BUSY {
@@ -638,17 +657,17 @@ func TestReportNameAndStatusInEachPhase(t *testing.T) {
 		s := peerstest.Start(t, path, peerstest.Handlers{})
 		c := newFakeClient(t, path, fastWait)
 		h := &testHandler{}
-		r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+		r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 		t.Cleanup(r.Close)
 
 		nextAgent(t, s).Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
 			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "refused",
 		})
 		wantLastState(t, h, func(s State) bool { return s.Phase == Refused }, "the refused state")
-		if err := r.ReportStatus(localpb.AgentStatus_AGENT_STATUS_BUSY); err != nil {
+		if err := r.SetStatus(StatusBusy); err != nil {
 			t.Fatalf("ReportStatus: %v", err)
 		}
-		if err := r.ReportName("bot"); err != nil {
+		if err := r.Rename("bot"); err != nil {
 			t.Fatalf("ReportName with the same name: %v", err)
 		}
 		expectNoAgent(t, s)
@@ -673,12 +692,12 @@ func TestJoinLeaveOutsideRegistered(t *testing.T) {
 	})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	conn := nextAgent(t, s)
 
-	_, err := r.Join(context.Background(), "t1", false, "")
+	_, err := r.Join(context.Background(), Topic{Name: "t1"})
 	wantDetailCode(t, err, localpb.ErrorCode_ERROR_CODE_NOT_REGISTERED)
 	if st, ok := status.FromError(err); !ok || st.Code() != codes.FailedPrecondition {
 		t.Fatalf("Join error code = %v, want FailedPrecondition", err)
@@ -695,7 +714,7 @@ func TestJoinLeaveOutsideRegistered(t *testing.T) {
 		t.Fatalf("Complete: %v", err)
 	}
 	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
-	if _, err := r.Join(context.Background(), "t1", false, ""); err != nil {
+	if _, err := r.Join(context.Background(), Topic{Name: "t1"}); err != nil {
 		t.Fatalf("Join while registered: %v", err)
 	}
 }
@@ -710,12 +729,12 @@ func TestJoinIfOutsideRegistered(t *testing.T) {
 		},
 	})
 	c := newFakeClient(t, path, fastWait)
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, &testHandler{})
 	t.Cleanup(r.Close)
 	_ = nextAgent(t, s)
 
 	conditionRan := false
-	joined, err := r.JoinIf(context.Background(), "t1", false, "", func() bool {
+	joined, err := r.JoinIf(context.Background(), Topic{Name: "t1"}, func() bool {
 		conditionRan = true
 		return true
 	})
@@ -753,9 +772,11 @@ func TestJoinLeaveUpdateMemory(t *testing.T) {
 	memberships := make(chan []Topic, 8)
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{
+	r := register(t, c, AgentOptions{
+		Name:         "bot",
+		StableID:     "room-7",
 		OnMembership: func(topics []Topic) { memberships <- topics },
-	})
+	}, h)
 	t.Cleanup(r.Close)
 
 	conn := nextAgent(t, s)
@@ -764,7 +785,7 @@ func TestJoinLeaveUpdateMemory(t *testing.T) {
 	}
 	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
 
-	topics, err := r.Join(context.Background(), "t1", true, "team backend")
+	topics, err := r.Join(context.Background(), Topic{Name: "t1", Public: true, Description: "team backend"})
 	if err != nil {
 		t.Fatalf("Join: %v", err)
 	}
@@ -802,7 +823,7 @@ func TestJoinLeaveUpdateMemory(t *testing.T) {
 	}
 
 	joinErr = quotaRefusal()
-	if _, err := r.Join(context.Background(), "t2", false, ""); err == nil {
+	if _, err := r.Join(context.Background(), Topic{Name: "t2"}); err == nil {
 		t.Fatal("Join succeeded against a refusing Broker")
 	}
 	select {
@@ -819,7 +840,7 @@ func TestDeliveriesReportedOnArrivedStream(t *testing.T) {
 	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	conn := nextAgent(t, s)
@@ -850,7 +871,7 @@ func TestAgentChangedUpdatesAddress(t *testing.T) {
 	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	conn := nextAgent(t, s)
@@ -876,15 +897,15 @@ func TestStreamLostWithoutDetailClassifiedByLost(t *testing.T) {
 	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	nextAgent(t, s).End()
 	st := wantLastState(t, h, func(s State) bool {
-		return s.Phase == Connecting && s.Unavailable != nil
+		return s.Phase == Connecting && s.Err != nil
 	}, "the lost-connection state")
-	if st.Unavailable.Phase != localclient.PhaseUnavailable {
-		t.Fatalf("phase = %v, want PhaseUnavailable", st.Unavailable.Phase)
+	if u := unavailableOf(t, st); u.Phase != localclient.PhaseUnavailable {
+		t.Fatalf("phase = %v, want PhaseUnavailable", u.Phase)
 	}
 }
 
@@ -897,8 +918,8 @@ func TestConnectionDeadAfterLost(t *testing.T) {
 	c := newFakeClient(t, path, fastWait)
 
 	ha := &testHandler{}
-	a := c.Open(Statement{Name: "alpha", StableID: "s-alpha"}, ha, Options{})
-	b := c.Open(Statement{Name: "beta", StableID: "s-beta"}, &testHandler{}, Options{})
+	a := register(t, c, AgentOptions{Name: "alpha", StableID: "s-alpha"}, ha)
+	b := register(t, c, AgentOptions{Name: "beta", StableID: "s-beta"}, &testHandler{})
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
 
@@ -918,9 +939,9 @@ func TestConnectionDeadAfterLost(t *testing.T) {
 		t.Fatalf("the two streams are on different connections (%d, %d)", connA.ConnID(), connB.ConnID())
 	}
 	connA.End()
-	wantLastState(t, ha, func(st State) bool { return st.Phase == Connecting && st.Unavailable != nil }, "the lost-connection state")
+	wantLastState(t, ha, func(st State) bool { return st.Phase == Connecting && hasUnavailable(st.Err) }, "the lost-connection state")
 
-	cc := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{})
+	cc := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, &testHandler{})
 	t.Cleanup(cc.Close)
 	if got := nextAgent(t, s).ConnID(); got == connA.ConnID() {
 		t.Fatalf("the new stream is on the dead connection %d", got)
@@ -936,15 +957,15 @@ func TestCloseDuringDelivery(t *testing.T) {
 	c := newFakeClient(t, path, fastWait)
 	started := make(chan struct{})
 	h := &testHandler{}
-	h.deliver = func(_ context.Context, d Delivery) Outcome {
-		if d.ID == 1 {
+	h.deliver = func(_ context.Context, d Message) Outcome {
+		if d.ID == "m-1" {
 			close(started)
 			time.Sleep(700 * time.Millisecond)
 			return Accepted
 		}
 		return Accepted
 	}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 
 	conn := nextAgent(t, s)
 	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
@@ -1033,7 +1054,7 @@ func TestCloseIdempotentAndClearsState(t *testing.T) {
 	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 
 	conn := nextAgent(t, s)
 	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
@@ -1047,16 +1068,16 @@ func TestCloseIdempotentAndClearsState(t *testing.T) {
 	go func() { defer wg.Done(); r.Close() }()
 	wg.Wait()
 
-	if id, ok := r.AgentID(); ok {
-		t.Errorf("AgentID = %q, true after Close", id)
+	if st := r.State(); st.Phase != Closed || st.AgentID != "" {
+		t.Errorf("State after Close = %+v, want Closed with no agent ID", st)
 	}
 	if r.Local() != nil {
 		t.Errorf("Local = %v, want nil after Close", r.Local())
 	}
-	if err := r.ReportName("bot2"); err != nil {
+	if err := r.Rename("bot2"); err != nil {
 		t.Errorf("ReportName after Close: %v", err)
 	}
-	if err := r.ReportStatus(localpb.AgentStatus_AGENT_STATUS_BUSY); err != nil {
+	if err := r.SetStatus(StatusBusy); err != nil {
 		t.Errorf("ReportStatus after Close: %v", err)
 	}
 }
@@ -1070,7 +1091,7 @@ func TestCloseBeforeStreamOpens(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, &testHandler{}, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, &testHandler{})
 	done := make(chan struct{})
 	go func() {
 		r.Close()
@@ -1089,11 +1110,11 @@ func TestReportNameRejectsNonCompliant(t *testing.T) {
 	path := peerstest.SocketPath(t)
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	var nameErr *envelope.NameError
-	if err := r.ReportName(strings.Repeat("a", envelope.MaxNameBytes+1)); !errors.As(err, &nameErr) {
+	if err := r.Rename(strings.Repeat("a", envelope.MaxNameBytes+1)); !errors.As(err, &nameErr) {
 		t.Fatalf("ReportName = %v, want *envelope.NameError", err)
 	}
 }
@@ -1106,14 +1127,14 @@ func TestRefusedRetriesNameChangedWhileConnecting(t *testing.T) {
 	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	first := nextAgent(t, s)
 	if got := first.First.GetRegistration().GetName(); got != "bot" {
 		t.Fatalf("the first stream states %q, want bot", got)
 	}
-	if err := r.ReportName("bot2"); err != nil {
+	if err := r.Rename("bot2"); err != nil {
 		t.Fatalf("ReportName: %v", err)
 	}
 	first.Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
@@ -1136,7 +1157,7 @@ func TestRefusedSeesNameReportedAtStateStore(t *testing.T) {
 	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	first := nextAgent(t, s)
@@ -1147,7 +1168,7 @@ func TestRefusedSeesNameReportedAtStateStore(t *testing.T) {
 	// Report another name exactly between the refused decision and the state
 	// store, where a concurrent ReportName would land in the race.
 	r.beforeRefuseState = func() {
-		if err := r.ReportName("bot2"); err != nil {
+		if err := r.Rename("bot2"); err != nil {
 			t.Errorf("ReportName: %v", err)
 		}
 	}
@@ -1169,7 +1190,7 @@ func TestLeavingRefusedReportsConnecting(t *testing.T) {
 	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	nextAgent(t, s).Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
@@ -1178,12 +1199,12 @@ func TestLeavingRefusedReportsConnecting(t *testing.T) {
 	})
 	wantLastState(t, h, func(st State) bool { return st.Phase == Refused }, "the refused state")
 
-	if err := r.ReportName("bot2"); err != nil {
+	if err := r.Rename("bot2"); err != nil {
 		t.Fatalf("ReportName: %v", err)
 	}
 	nextAgent(t, s)
 	st := wantLastState(t, h, func(st State) bool { return st.Phase == Connecting }, "the connecting state after leaving Refused")
-	if st.Refusal != nil || st.Unavailable != nil {
+	if st.Err != nil {
 		t.Fatalf("state after leaving Refused = %+v, want no reason", st)
 	}
 }
@@ -1193,10 +1214,10 @@ func TestLeavingRefusedReportsConnecting(t *testing.T) {
 type blockingStateHandler struct {
 	entered chan struct{}
 	gate    chan struct{}
-	hit     chan Delivery
+	hit     chan Message
 }
 
-func (h *blockingStateHandler) State(State) {
+func (h *blockingStateHandler) state(State) {
 	select {
 	case h.entered <- struct{}{}:
 	default:
@@ -1204,7 +1225,7 @@ func (h *blockingStateHandler) State(State) {
 	<-h.gate
 }
 
-func (h *blockingStateHandler) Deliver(_ context.Context, d Delivery) Outcome {
+func (h *blockingStateHandler) Deliver(_ context.Context, d Message) Outcome {
 	h.hit <- d
 	return Accepted
 }
@@ -1218,14 +1239,14 @@ func TestCloseDoesNotDispatchQueuedDeliveries(t *testing.T) {
 	h := &blockingStateHandler{
 		entered: make(chan struct{}, 1),
 		gate:    make(chan struct{}),
-		hit:     make(chan Delivery, 8),
+		hit:     make(chan Message, 8),
 	}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7", OnState: h.state}, h)
 
 	select {
 	case <-h.entered:
 	case <-time.After(testTimeout):
-		t.Fatal("the first State call did not start")
+		t.Fatal("the first state callback did not start")
 	}
 
 	conn := nextAgent(t, s)
@@ -1260,7 +1281,7 @@ func TestCloseDoesNotDispatchQueuedDeliveries(t *testing.T) {
 	}
 	select {
 	case d := <-h.hit:
-		t.Fatalf("handler called for delivery %d after Close began", d.ID)
+		t.Fatalf("handler called for message %s after Close began", d.ID)
 	default:
 	}
 }
@@ -1287,10 +1308,10 @@ func drainableStream(t *testing.T, deliveries ...*localpb.Delivery) *streamState
 // while the stream is being closed is reported not accepted, never handed to
 // the handler.
 func TestShutdownStreamMarksClosingBeforeDraining(t *testing.T) {
-	hit := make(chan Delivery, 4)
+	hit := make(chan Message, 4)
 	reports := make(chan *localpb.DeliveryReport, 4)
 	d := newDispatcher(
-		func(_ context.Context, dl Delivery) Outcome {
+		func(_ context.Context, dl Message) Outcome {
 			hit <- dl
 			return Accepted
 		},
@@ -1303,12 +1324,12 @@ func TestShutdownStreamMarksClosingBeforeDraining(t *testing.T) {
 		{DeliveryId: 3, TimeLimitMs: 1000},
 		{DeliveryId: 4, TimeLimitMs: 1000},
 	}
-	r := &Registration{log: slog.New(slog.DiscardHandler)}
+	r := &Agent{log: slog.New(slog.DiscardHandler)}
 	r.shutdownStream(drainableStream(t, deliveries...), d)
 
 	select {
 	case dl := <-hit:
-		t.Fatalf("handler called for delivery %d after Close began", dl.ID)
+		t.Fatalf("handler called for message %q after Close began", dl.ID)
 	default:
 	}
 	got := drainReports(reports)
@@ -1333,12 +1354,12 @@ func TestCloseWaitsForDeliveriesOnLostStreams(t *testing.T) {
 
 	started := make(chan struct{})
 	h := &testHandler{}
-	h.deliver = func(ctx context.Context, _ Delivery) Outcome {
+	h.deliver = func(ctx context.Context, _ Message) Outcome {
 		close(started)
 		<-ctx.Done()
 		return Uncertain
 	}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 
 	conn := nextAgent(t, s)
 	if err := conn.Complete("agent-1", "bot@hostB", true); err != nil {
@@ -1357,7 +1378,7 @@ func TestCloseWaitsForDeliveriesOnLostStreams(t *testing.T) {
 
 	conn.End()
 	wantLastState(t, h, func(st State) bool {
-		return st.Phase == Connecting && st.Unavailable != nil
+		return st.Phase == Connecting && hasUnavailable(st.Err)
 	}, "the lost-stream state")
 
 	r.Close()
@@ -1381,12 +1402,12 @@ func TestLostStreamReconnectsWhileDeliveriesRun(t *testing.T) {
 
 	started := make(chan struct{})
 	h := &testHandler{}
-	h.deliver = func(ctx context.Context, _ Delivery) Outcome {
+	h.deliver = func(ctx context.Context, _ Message) Outcome {
 		close(started)
 		<-ctx.Done()
 		return Uncertain
 	}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	conn := nextAgent(t, s)
@@ -1418,7 +1439,7 @@ func TestLostStreamReconnectsWhileDeliveriesRun(t *testing.T) {
 
 	reconnectDeadline := time.Now().Add(500 * time.Millisecond)
 	for {
-		if st, ok := h.last(); ok && st.Phase == Connecting && st.Unavailable != nil {
+		if st, ok := h.last(); ok && st.Phase == Connecting && hasUnavailable(st.Err) {
 			break
 		}
 		if time.Now().After(reconnectDeadline) {
@@ -1465,7 +1486,7 @@ func TestEndedStreamDispatchersAreRetired(t *testing.T) {
 	s := peerstest.Start(t, path, peerstest.Handlers{})
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{})
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
 	t.Cleanup(r.Close)
 
 	for range 100 {
@@ -1484,11 +1505,11 @@ func TestEndedStreamDispatchersAreRetired(t *testing.T) {
 // it cancels the handle's context.
 func TestCloseMarksDispatchersBeforeCancel(t *testing.T) {
 	report := func(*localpb.DeliveryReport) {}
-	deliver := func(context.Context, Delivery) Outcome { return Accepted }
+	deliver := func(context.Context, Message) Outcome { return Accepted }
 	d1 := newDispatcher(deliver, report, slog.New(slog.DiscardHandler))
 	d2 := newDispatcher(deliver, report, slog.New(slog.DiscardHandler))
 
-	r := &Registration{dispatchers: []*dispatcher{d1, d2}}
+	r := &Agent{dispatchers: []*dispatcher{d1, d2}, stateCh: make(chan State, 8), stateChange: make(chan struct{})}
 	stop, cancel := context.WithCancel(context.Background())
 	r.stop = stop
 	r.stopCancel = func() {
@@ -1508,7 +1529,7 @@ func TestCloseMarksDispatchersBeforeCancel(t *testing.T) {
 	r.Close()
 
 	// A dispatcher added once the handle is closed is marked at once.
-	r2 := &Registration{closed: true}
+	r2 := &Agent{closed: true}
 	d3 := newDispatcher(deliver, report, slog.New(slog.DiscardHandler))
 	r2.addDispatcher(d3)
 	d3.mu.Lock()
@@ -1531,11 +1552,11 @@ func TestCloseReturnsWhileAnotherHandleWaitsForVersionMismatch(t *testing.T) {
 	})
 	c := newFakeClient(t, path, fastWait)
 	h1 := &testHandler{}
-	r1 := c.Open(Statement{Name: "one", StableID: "s-1"}, h1, Options{})
+	r1 := register(t, c, AgentOptions{Name: "one", StableID: "s-1"}, h1)
 	t.Cleanup(r1.Close)
 
 	wantLastState(t, h1, func(st State) bool {
-		return st.Phase == Connecting && st.Unavailable != nil && st.Unavailable.Phase == localclient.PhaseVersionMismatch
+		return st.Phase == Connecting && errors.Is(st.Err, ErrVersionMismatch)
 	}, "the first handle's version mismatch")
 	// Wait until the first handle holds the gate in its mismatch wait, so the
 	// second handle is certain to wait for it rather than take it first.
@@ -1548,7 +1569,7 @@ func TestCloseReturnsWhileAnotherHandleWaitsForVersionMismatch(t *testing.T) {
 		default:
 		}
 	}
-	r2 := c.Open(Statement{Name: "two", StableID: "s-2"}, &testHandler{}, Options{})
+	r2 := register(t, c, AgentOptions{Name: "two", StableID: "s-2"}, &testHandler{})
 	select {
 	case <-gateWait:
 	case <-time.After(testTimeout):
@@ -1582,8 +1603,10 @@ func TestRegistrationOnDroppedBeforeOnMembership(t *testing.T) {
 	var droppedErr error
 	c := newFakeClient(t, path, fastWait)
 	h := &testHandler{}
-	r := c.Open(Statement{Name: "bot", StableID: "room-7"}, h, Options{
-		Topics: []Topic{{Name: "t1"}},
+	r := register(t, c, AgentOptions{
+		Name:     "bot",
+		StableID: "room-7",
+		Topics:   []Topic{{Name: "t1"}},
 		OnDropped: func(name string, err error) {
 			mu.Lock()
 			events = append(events, "dropped:"+name)
@@ -1595,7 +1618,7 @@ func TestRegistrationOnDroppedBeforeOnMembership(t *testing.T) {
 			events = append(events, fmt.Sprintf("membership:%d", len(topics)))
 			mu.Unlock()
 		},
-	})
+	}, h)
 	t.Cleanup(r.Close)
 
 	conn := nextAgent(t, s)
@@ -1618,5 +1641,230 @@ func TestRegistrationOnDroppedBeforeOnMembership(t *testing.T) {
 	}
 	if d := topicErrorDetail(err); d == nil || d.GetMessage() != "unknown topic" {
 		t.Fatalf("OnDropped error = %v, want the Broker's detail", err)
+	}
+}
+
+// TestWaitRegistered checks every outcome WaitRegistered reports.
+func TestWaitRegistered(t *testing.T) {
+	t.Run("registered", func(t *testing.T) {
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
+		c := newFakeClient(t, path, fastWait)
+		h := &testHandler{}
+		a := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
+		t.Cleanup(a.Close)
+
+		_ = nextAgent(t, s).Complete("agent-1", "bot@hostB", true)
+		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+		defer cancel()
+		if err := a.WaitRegistered(ctx); err != nil {
+			t.Fatalf("WaitRegistered = %v, want nil", err)
+		}
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		path := peerstest.SocketPath(t)
+		s := peerstest.Start(t, path, peerstest.Handlers{})
+		c := newFakeClient(t, path, fastWait)
+		h := &testHandler{}
+		a := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
+		t.Cleanup(a.Close)
+
+		nextAgent(t, s).Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+			Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "refused",
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+		defer cancel()
+		err := a.WaitRegistered(ctx)
+		var e *Error
+		if !errors.As(err, &e) || e.Code != CodeInvalidArgument {
+			t.Fatalf("WaitRegistered = %v, want the invalid_argument refusal", err)
+		}
+	})
+
+	t.Run("version mismatch", func(t *testing.T) {
+		path := peerstest.SocketPath(t)
+		peerstest.Start(t, path, peerstest.Handlers{
+			Hello: func(context.Context, *localpb.HelloRequest) (*localpb.HelloResponse, error) {
+				return &localpb.HelloResponse{ProtocolVersion: localpb.ProtocolVersion + 1}, nil
+			},
+		})
+		c := newFakeClient(t, path, fastWait)
+		h := &testHandler{}
+		a := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
+		t.Cleanup(a.Close)
+
+		ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
+		defer cancel()
+		if err := a.WaitRegistered(ctx); !errors.Is(err, ErrVersionMismatch) {
+			t.Fatalf("WaitRegistered = %v, want ErrVersionMismatch", err)
+		}
+	})
+
+	t.Run("context ends", func(t *testing.T) {
+		path := peerstest.SocketPath(t)
+		srv := peerstest.Start(t, path, peerstest.Handlers{})
+		c := newFakeClient(t, path, func(ctx context.Context, _ time.Duration) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		h := &testHandler{}
+		a := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
+		t.Cleanup(a.Close)
+		nextAgent(t, srv)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		if err := a.WaitRegistered(ctx); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("WaitRegistered = %v, want the context error", err)
+		}
+	})
+
+	t.Run("after close", func(t *testing.T) {
+		path := peerstest.SocketPath(t)
+		peerstest.Start(t, path, peerstest.Handlers{})
+		c := newFakeClient(t, path, fastWait)
+		h := &testHandler{}
+		a := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
+		a.Close()
+		if err := a.WaitRegistered(context.Background()); !errors.Is(err, ErrNotRegistered) {
+			t.Fatalf("WaitRegistered after Close = %v, want ErrNotRegistered", err)
+		}
+		if st := a.State(); st.Phase != Closed {
+			t.Fatalf("State after Close = %+v, want Closed", st)
+		}
+	})
+}
+
+// TestUniqueAddressFollowsCompletionAndChanges checks that the agent's unique
+// address comes from registration_complete and is replaced by each
+// agent_changed that carries one.
+func TestUniqueAddressFollowsCompletionAndChanges(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+	a := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
+	t.Cleanup(a.Close)
+
+	conn := nextAgent(t, s)
+	if err := conn.Send(&localpb.AgentDown{Event: &localpb.AgentDown_RegistrationComplete{
+		RegistrationComplete: &localpb.RegistrationComplete{
+			AgentId:            "agent-1",
+			AgentAddress:       "bot@hostB",
+			AgentUniqueAddress: "bot[1]@fp",
+			AutoJoin:           true,
+		},
+	}}); err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	wantLastState(t, h, func(s State) bool { return s.Phase == Registered }, "the registered state")
+	if got := a.State().UniqueAddress; got != "bot[1]@fp" {
+		t.Fatalf("UniqueAddress = %q, want bot[1]@fp", got)
+	}
+
+	if err := conn.Changed(&localpb.AgentChangedEvent{AgentAddress: "renamed@hostB", AgentUniqueAddress: "renamed[2]@fp"}); err != nil {
+		t.Fatalf("Changed: %v", err)
+	}
+	waitUntil(t, "the changed unique address", func() bool {
+		return a.State().UniqueAddress == "renamed[2]@fp"
+	})
+
+	if err := conn.Changed(&localpb.AgentChangedEvent{AgentAddress: "renamed@hostB"}); err != nil {
+		t.Fatalf("Changed without a unique address: %v", err)
+	}
+	waitUntil(t, "the address update without a unique address", func() bool {
+		st := a.State()
+		return st.Address == "renamed@hostB" && st.UniqueAddress == "renamed[2]@fp"
+	})
+}
+
+// TestHandlerFunc checks that HandlerFunc satisfies Handler.
+func TestHandlerFunc(t *testing.T) {
+	var got Message
+	h := HandlerFunc(func(_ context.Context, m Message) Outcome {
+		got = m
+		return Accepted
+	})
+	out := h.Deliver(context.Background(), Message{ID: "id-1", From: "a@b", Text: "hi"})
+	if out != Accepted || got.ID != "id-1" || got.From != "a@b" || got.Text != "hi" {
+		t.Fatalf("Deliver = %v with message %+v", out, got)
+	}
+}
+
+// TestCloseBeforeRefusalKeepsClosed checks that a refusal that finishes after
+// Close does not overwrite Closed, so WaitRegistered still reports
+// ErrNotRegistered.
+func TestCloseBeforeRefusalKeepsClosed(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	s := peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	h := &testHandler{}
+
+	r := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, h)
+	t.Cleanup(r.Close)
+
+	atSeam := make(chan struct{})
+	release := make(chan struct{})
+	r.mu.Lock()
+	r.beforeRefuseState = func() {
+		close(atSeam)
+		<-release
+	}
+	r.mu.Unlock()
+
+	nextAgent(t, s).Refuse(codes.InvalidArgument, &localpb.ErrorDetail{
+		Code: localpb.ErrorCode_ERROR_CODE_INVALID_ARGUMENT, Message: "refused",
+	})
+	select {
+	case <-atSeam:
+	case <-time.After(testTimeout):
+		t.Fatal("the refusal did not reach the seam")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		r.Close()
+		close(closed)
+	}()
+	waitUntil(t, "the closed state", func() bool { return r.State().Phase == Closed })
+	close(release)
+	select {
+	case <-closed:
+	case <-time.After(testTimeout):
+		t.Fatal("Close did not return")
+	}
+
+	if st := r.State(); st.Phase != Closed {
+		t.Fatalf("state after the refusal = %+v, want Closed", st)
+	}
+	if err := r.WaitRegistered(context.Background()); !errors.Is(err, ErrNotRegistered) {
+		t.Fatalf("WaitRegistered = %v, want ErrNotRegistered", err)
+	}
+}
+
+// TestSetRefusedAfterCloseKeepsClosed checks that a refusal recorded after Close
+// does not overwrite Closed.
+func TestSetRefusedAfterCloseKeepsClosed(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.Handlers{})
+	c := newFakeClient(t, path, fastWait)
+	a := register(t, c, AgentOptions{Name: "bot", StableID: "room-7"}, &testHandler{})
+	a.Close()
+
+	// Make the refusal name the statement the last attempt sent, so the rename
+	// check does not return before the state is stored.
+	a.mu.Lock()
+	a.refusedName = a.name
+	a.mu.Unlock()
+
+	if renamed := a.setRefusedOrRenamed(nil, &Error{Code: CodeInvalidArgument, Message: "refused"}); renamed {
+		t.Fatal("setRefusedOrRenamed reported a rename after Close")
+	}
+	if st := a.State(); st.Phase != Closed {
+		t.Fatalf("state = %+v, want Closed", st)
+	}
+	if err := a.WaitRegistered(context.Background()); !errors.Is(err, ErrNotRegistered) {
+		t.Fatalf("WaitRegistered = %v, want ErrNotRegistered", err)
 	}
 }

@@ -10,7 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
@@ -43,22 +43,22 @@ func (s *session) runOperation(ctx context.Context, op operation) (opResult, *Re
 
 // agent returns the current registration, its agent ID and local client, and
 // whether the session holds a registration.
-func (s *session) agent() (*adapter.Registration, string, localpb.LocalClient, bool) {
+func (s *session) agent() (*peers.Agent, string, localpb.LocalClient, bool) {
 	s.regMu.Lock()
 	reg := s.reg
 	s.regMu.Unlock()
 	if reg == nil {
 		return nil, "", nil, false
 	}
-	id, ok := reg.AgentID()
-	if !ok {
+	st := reg.State()
+	if st.Phase != peers.Registered {
 		return reg, "", nil, false
 	}
 	local := reg.Local()
 	if local == nil {
 		return reg, "", nil, false
 	}
-	return reg, id, local, true
+	return reg, st.AgentID, local, true
 }
 
 func (s *session) send(ctx context.Context, op operation) (opResult, *Record) {
@@ -108,7 +108,7 @@ func (s *session) join(ctx context.Context, op operation) (opResult, *Record) {
 	defer cancel()
 	var topics []string
 	for _, name := range names {
-		joined, err := reg.Join(cctx, name, op.Public, op.Description)
+		joined, err := reg.Join(cctx, peers.Topic{Name: name, Public: op.Public, Description: op.Description})
 		if err != nil {
 			return s.operationFailed(op, err), nil
 		}
@@ -216,7 +216,7 @@ func (s *session) unregistered(op operation) opResult {
 	s.stateMu.Unlock()
 
 	leading := leadingPhrase(op.Kind)
-	if st.Phase == adapter.Waiting {
+	if st.Phase == peers.Waiting {
 		code := codeBrokerDegraded
 		return failedResult(op, code, renderError(leading, waitingReason(st), code))
 	}

@@ -2,12 +2,14 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
 	"time"
 
 	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
@@ -137,7 +139,7 @@ type frontend interface {
 type session struct {
 	running  *Running
 	stored   Session
-	client   *adapter.Client
+	client   *peers.Client
 	frontend frontend
 	first    bool
 	defaults adapter.DefaultTopicsResult
@@ -147,7 +149,7 @@ type session struct {
 
 	outputMu sync.Mutex
 	stateMu  sync.Mutex
-	state    adapter.State
+	state    peers.State
 
 	haveState bool
 	lastState runState
@@ -182,7 +184,7 @@ type session struct {
 	membershipOps int
 
 	regMu   sync.Mutex
-	reg     *adapter.Registration
+	reg     *peers.Agent
 	stopped bool
 
 	// registeredCh is closed when the run's first registered state has been
@@ -199,7 +201,7 @@ type session struct {
 	runErr error
 }
 
-var _ adapter.Handler = (*session)(nil)
+var _ peers.Handler = (*session)(nil)
 
 // newSession returns a session that will run running through connector. first
 // reports that this run created the session; defaults is the creation-time
@@ -217,7 +219,7 @@ func newSession(r *Running, connector *localclient.Connector, f frontend, first 
 		running:         r,
 		stored:          stored,
 		mem:             stored.Topics,
-		client:          adapter.NewClient(connector, slog.New(slog.DiscardHandler)),
+		client:          peers.NewClient(peers.ClientOptions{Connector: connector, Logger: slog.New(slog.DiscardHandler)}),
 		frontend:        f,
 		first:           first,
 		defaults:        defaults,
@@ -355,8 +357,12 @@ func (s *session) fail(err error) {
 	})
 }
 
-// State reports one registration state change.
-func (s *session) State(st adapter.State) {
+// onState reports one registration state change. A Closed state is ignored, so
+// the run's output gains no line when the session ends.
+func (s *session) onState(st peers.State) {
+	if st.Phase == peers.Closed {
+		return
+	}
 	s.stateMu.Lock()
 	s.state = st
 	s.stateMu.Unlock()
@@ -377,11 +383,11 @@ func (s *session) State(st adapter.State) {
 		s.fail(err)
 	}
 
-	if st.Phase == adapter.Registered {
+	if st.Phase == peers.Registered {
 		s.registeredOnce.Do(func() { close(s.registeredCh) })
 	}
 
-	if st.Phase == adapter.Refused {
+	if st.Phase == peers.Refused {
 		select {
 		case s.refusedCh <- struct{}{}:
 		default:
@@ -390,41 +396,44 @@ func (s *session) State(st adapter.State) {
 }
 
 // Deliver shows one arriving message, records it and reports its outcome.
-func (s *session) Deliver(_ context.Context, d adapter.Delivery) adapter.Outcome {
+func (s *session) Deliver(_ context.Context, m peers.Message) peers.Outcome {
 	at := time.Now().UTC().Truncate(time.Millisecond)
 	s.outputMu.Lock()
-	wrote, err := s.frontend.message(d.Sender, d.Text, at)
+	wrote, err := s.frontend.message(m.From, m.Text, at)
 	if err != nil {
 		s.outputMu.Unlock()
 		s.fail(err)
 		if wrote {
-			return adapter.Uncertain
+			return peers.Uncertain
 		}
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	}
-	if appendErr := s.running.Append(Record{At: at, Dir: DirIn, Peer: d.Sender, Text: d.Text}); appendErr != nil {
+	if appendErr := s.running.Append(Record{At: at, Dir: DirIn, Peer: m.From, Text: m.Text}); appendErr != nil {
 		if warnErr := s.frontend.warning(appendErr.Error()); warnErr != nil {
 			s.outputMu.Unlock()
 			s.fail(warnErr)
-			return adapter.Accepted
+			return peers.Accepted
 		}
 	}
 	s.outputMu.Unlock()
-	return adapter.Accepted
+	return peers.Accepted
 }
 
 // openRegistration opens a registration handle and makes it the current one.
-func (s *session) openRegistration(topics []Topic) *adapter.Registration {
-	reg := s.client.Open(
-		adapter.Statement{Name: s.stored.Name, StableID: s.stored.ID},
-		s,
-		adapter.Options{
-			Topics:       adapterTopics(topics),
-			OnComplete:   s.onComplete,
-			OnMembership: s.onMembership,
-			OnDropped:    s.onDropped,
-		},
-	)
+func (s *session) openRegistration(topics []Topic) *peers.Agent {
+	reg, err := s.client.Register(peers.AgentOptions{
+		Name:         s.stored.Name,
+		StableID:     s.stored.ID,
+		Topics:       adapterTopics(topics),
+		OnState:      s.onState,
+		OnRegistered: s.onComplete,
+		OnMembership: s.onMembership,
+		OnDropped:    s.onDropped,
+	}, s)
+	if err != nil {
+		s.warn(err.Error())
+		return nil
+	}
 	s.regMu.Lock()
 	if s.stopped {
 		s.regMu.Unlock()
@@ -477,7 +486,7 @@ func (s *session) reopen() {
 // then checks for the no-topic notice. Each join is conditional on the topic
 // still being pending inside the adapter's topic-operation lock, so a join or
 // leave that ran earlier is not undone.
-func (s *session) onComplete(ctx context.Context, r *adapter.Registration, first bool, autoJoin bool) {
+func (s *session) onComplete(ctx context.Context, r *peers.Agent, first bool, autoJoin bool) {
 	s.completeMu.Lock()
 	runFirst := first && !s.anyCompletion
 	s.anyCompletion = true
@@ -485,7 +494,7 @@ func (s *session) onComplete(ctx context.Context, r *adapter.Registration, first
 
 	if s.first && runFirst {
 		for _, name := range s.defaults.Automatic(autoJoin) {
-			joined, err := r.JoinIf(ctx, name, false, "", func() bool { return s.defaultJoinWanted(name) })
+			joined, err := r.JoinIf(ctx, peers.Topic{Name: name}, func() bool { return s.defaultJoinWanted(name) })
 			if err != nil {
 				s.warn(renderError(leadingPhrase(opJoin), errorExplanation(err), errorCodeNameOf(err)))
 				continue
@@ -500,7 +509,7 @@ func (s *session) onComplete(ctx context.Context, r *adapter.Registration, first
 
 // onMembership stores every topic-memory change in the session file and
 // follows the memory for the no-topic notice.
-func (s *session) onMembership(topics []adapter.Topic) {
+func (s *session) onMembership(topics []peers.Topic) {
 	select {
 	case <-s.doneCh:
 		return
@@ -716,15 +725,15 @@ func (s *session) warn(text string) {
 	}
 }
 
-func runStateFor(st adapter.State) runState {
+func runStateFor(st peers.State) runState {
 	switch st.Phase {
-	case adapter.Registered:
+	case peers.Registered:
 		return runState{Registered: true, Address: st.Address}
-	case adapter.Waiting:
+	case peers.Waiting:
 		return runState{Reason: waitingReason(st)}
-	case adapter.Connecting:
+	case peers.Connecting:
 		return runState{Reason: connectingReason(st)}
-	case adapter.Refused:
+	case peers.Refused:
 		return runState{Reason: refusalReason(st), Refused: true}
 	}
 	return runState{}
@@ -734,9 +743,10 @@ func runStateFor(st adapter.State) runState {
 // has no more specific text.
 const connectingFallback = "connecting to the Broker"
 
-func connectingReason(st adapter.State) string {
-	if st.Unavailable != nil {
-		return st.Unavailable.Error()
+func connectingReason(st peers.State) string {
+	var u *localclient.Unavailable
+	if errors.As(st.Err, &u) {
+		return u.Error()
 	}
 	if reason := refusalReason(st); reason != "" {
 		return reason
@@ -744,34 +754,34 @@ func connectingReason(st adapter.State) string {
 	return connectingFallback
 }
 
-func refusalReason(st adapter.State) string {
-	if st.Refusal != nil {
-		return st.Refusal.GetMessage()
+func refusalReason(st peers.State) string {
+	var e *peers.Error
+	if errors.As(st.Err, &e) {
+		return e.Message
 	}
 	return ""
 }
 
-func waitingReason(st adapter.State) string {
-	if st.Problem != nil {
-		if detail := st.Problem.GetDetail(); detail != "" {
-			return detail
-		}
+func waitingReason(st peers.State) string {
+	var e *peers.Error
+	if errors.As(st.Err, &e) && e.Message != "" {
+		return e.Message
 	}
 	return "the Broker runs with diagnostics only"
 }
 
-func adapterTopics(topics []Topic) []adapter.Topic {
+func adapterTopics(topics []Topic) []peers.Topic {
 	if topics == nil {
 		return nil
 	}
-	out := make([]adapter.Topic, len(topics))
+	out := make([]peers.Topic, len(topics))
 	for i, t := range topics {
-		out[i] = adapter.Topic(t)
+		out[i] = peers.Topic(t)
 	}
 	return out
 }
 
-func chatTopics(topics []adapter.Topic) []Topic {
+func chatTopics(topics []peers.Topic) []Topic {
 	if topics == nil {
 		return nil
 	}

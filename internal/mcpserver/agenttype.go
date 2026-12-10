@@ -4,7 +4,7 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
@@ -38,7 +38,7 @@ type identity struct {
 
 // deliveryWriter writes one delivery into the agent program.
 type deliveryWriter interface {
-	Write(ctx context.Context, d adapter.Delivery) adapter.Outcome
+	Write(ctx context.Context, d peers.Message) peers.Outcome
 }
 
 // identityEventKind names what happened to the agent identity.

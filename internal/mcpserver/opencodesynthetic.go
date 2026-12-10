@@ -15,8 +15,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/netdial"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
@@ -169,18 +169,18 @@ func (w *syntheticWriter) setNotice(fn func(string)) {
 }
 
 // Write answers one delivery; it satisfies deliveryWriter.
-func (w *syntheticWriter) Write(ctx context.Context, d adapter.Delivery) adapter.Outcome {
+func (w *syntheticWriter) Write(ctx context.Context, d peers.Message) peers.Outcome {
 	if ctx.Err() != nil {
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	}
-	if !envelope.SignatureIntact(d.Sender) {
-		w.log.Error("a delivery signature would be altered by the receiver", "delivery_id", d.ID, "message_id", d.MessageID)
-		return adapter.NotAccepted
+	if !envelope.SignatureIntact(d.From) {
+		w.log.Error("a delivery signature would be altered by the receiver", "message_id", d.ID)
+		return peers.NotAccepted
 	}
 	request := opencodeSyntheticDelivery{
-		ID:          syntheticID(d.MessageID),
-		Text:        envelope.Wrap(d.Sender, d.Text),
-		Description: syntheticLabel(d.Sender),
+		ID:          syntheticID(d.ID),
+		Text:        envelope.Wrap(d.From, d.Text),
+		Description: syntheticLabel(d.From),
 		Delivery:    opencodeDeliverySteer,
 		Resume:      true,
 	}
@@ -192,10 +192,10 @@ func (w *syntheticWriter) Write(ctx context.Context, d adapter.Delivery) adapter
 	case w.sem <- struct{}{}:
 		defer func() { <-w.sem }()
 	case <-ctx.Done():
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	}
 	if ctx.Err() != nil {
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	}
 	return w.deliverWithRetries(ctx, d, request)
 }
@@ -203,22 +203,22 @@ func (w *syntheticWriter) Write(ctx context.Context, d adapter.Delivery) adapter
 // deliverWithRetries repeats an uncertain attempt with the same body while the
 // delivery's time limit allows. A refusal after an uncertain attempt leaves
 // the delivery uncertain, because the earlier attempt may have added it.
-func (w *syntheticWriter) deliverWithRetries(ctx context.Context, d adapter.Delivery, request opencodeSyntheticDelivery) adapter.Outcome {
+func (w *syntheticWriter) deliverWithRetries(ctx context.Context, d peers.Message, request opencodeSyntheticDelivery) peers.Outcome {
 	uncertain := false
 	backoff := opencodeRetryBackoff
 	for {
 		switch outcome := w.attempt(ctx, d, request); outcome {
-		case adapter.Accepted:
-			return adapter.Accepted
-		case adapter.NotAccepted:
+		case peers.Accepted:
+			return peers.Accepted
+		case peers.NotAccepted:
 			if uncertain {
-				return adapter.Uncertain
+				return peers.Uncertain
 			}
-			return adapter.NotAccepted
+			return peers.NotAccepted
 		}
 		uncertain = true
 		if !w.waitBeforeRetry(ctx, backoff) {
-			return adapter.Uncertain
+			return peers.Uncertain
 		}
 		backoff = min(2*backoff, opencodeMaxBackoff)
 	}
@@ -257,17 +257,17 @@ func waitContext(ctx context.Context, d time.Duration) bool {
 
 // attempt loads the record and sends one request. The record is read at every
 // attempt, so a restarted service's new password is picked up.
-func (w *syntheticWriter) attempt(ctx context.Context, d adapter.Delivery, request opencodeSyntheticDelivery) adapter.Outcome {
+func (w *syntheticWriter) attempt(ctx context.Context, d peers.Message, request opencodeSyntheticDelivery) peers.Outcome {
 	svc, err := w.src.load()
 	if err != nil {
-		w.log.Error("opencode_service_record", "delivery_id", d.ID, "path", w.src.path, "reason", err)
-		return adapter.NotAccepted
+		w.log.Error("opencode_service_record", "message_id", d.ID, "path", w.src.path, "reason", err)
+		return peers.NotAccepted
 	}
 	body, err := json.Marshal(request)
 	if err != nil {
 		// The body holds only strings and a bool, so json.Marshal cannot fail.
-		w.log.Error("opencode service request body", "delivery_id", d.ID, "error", err)
-		return adapter.NotAccepted
+		w.log.Error("opencode service request body", "message_id", d.ID, "error", err)
+		return peers.NotAccepted
 	}
 	endpoint := strings.TrimRight(svc.URL, "/") + "/api/session/" + url.PathEscape(w.sessionID) + "/synthetic"
 
@@ -285,8 +285,8 @@ func (w *syntheticWriter) attempt(ctx context.Context, d adapter.Delivery, reque
 	attemptCtx = context.WithValue(attemptCtx, dialAttemptKey{}, dialed)
 	req, err := http.NewRequestWithContext(attemptCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		w.log.Error("opencode service request", "delivery_id", d.ID, "error", err)
-		return adapter.NotAccepted
+		w.log.Error("opencode service request", "message_id", d.ID, "error", err)
+		return peers.NotAccepted
 	}
 	req.SetBasicAuth(opencodeBasicUser, svc.Password)
 	req.Header.Set("Content-Type", "application/json")
@@ -302,61 +302,61 @@ func (w *syntheticWriter) attempt(ctx context.Context, d adapter.Delivery, reque
 // classifyClientError maps a request that got no answer. opened reports whether
 // the client opened a connection: without one nothing was sent, and with one the
 // request may have reached the service.
-func (w *syntheticWriter) classifyClientError(d adapter.Delivery, err error, opened bool) adapter.Outcome {
+func (w *syntheticWriter) classifyClientError(d peers.Message, err error, opened bool) peers.Outcome {
 	// The client refused the dial itself; log the rule it enforced, though the
 	// missing connection already settles the outcome.
 	if errors.Is(err, errOpencodeNotLoopback) {
-		w.log.Debug("refusing to deliver to a non-loopback opencode service", "delivery_id", d.ID, "error", err)
-		return adapter.NotAccepted
+		w.log.Debug("refusing to deliver to a non-loopback opencode service", "message_id", d.ID, "error", err)
+		return peers.NotAccepted
 	}
 	if !opened {
-		w.log.Debug("the opencode service could not be reached", "delivery_id", d.ID, "error", err)
-		return adapter.NotAccepted
+		w.log.Debug("the opencode service could not be reached", "message_id", d.ID, "error", err)
+		return peers.NotAccepted
 	}
-	w.log.Warn("an opencode delivery may not have reached the service", "delivery_id", d.ID, "error", err)
-	return adapter.Uncertain
+	w.log.Warn("an opencode delivery may not have reached the service", "message_id", d.ID, "error", err)
+	return peers.Uncertain
 }
 
 // classifyResponse maps the service's answer onto an outcome.
-func (w *syntheticWriter) classifyResponse(d adapter.Delivery, request opencodeSyntheticDelivery, resp *http.Response) adapter.Outcome {
+func (w *syntheticWriter) classifyResponse(d peers.Message, request opencodeSyntheticDelivery, resp *http.Response) peers.Outcome {
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return w.classifyItem(d, request, resp)
 	case http.StatusUnauthorized:
 		remedy := opencodeUnauthorizedRemedy(w.src.path)
-		w.log.Error("opencode_unauthorized", "delivery_id", d.ID, "remedy", remedy)
+		w.log.Error("opencode_unauthorized", "message_id", d.ID, "remedy", remedy)
 		if w.notice != nil {
 			w.notice(remedy)
 		}
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	case http.StatusNotFound, http.StatusConflict, http.StatusBadRequest,
 		http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 		if resp.StatusCode == http.StatusConflict {
-			w.log.Error("the opencode service holds the message id in another session", "delivery_id", d.ID)
+			w.log.Error("the opencode service holds the message id in another session", "message_id", d.ID)
 		}
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	default:
-		w.log.Debug("the opencode service answered unexpectedly", "delivery_id", d.ID, "status", resp.StatusCode)
-		return adapter.Uncertain
+		w.log.Debug("the opencode service answered unexpectedly", "message_id", d.ID, "status", resp.StatusCode)
+		return peers.Uncertain
 	}
 }
 
 // classifyItem accepts a 200 only when its body is the added item with the
 // sent id and this session's id.
-func (w *syntheticWriter) classifyItem(d adapter.Delivery, request opencodeSyntheticDelivery, resp *http.Response) adapter.Outcome {
+func (w *syntheticWriter) classifyItem(d peers.Message, request opencodeSyntheticDelivery, resp *http.Response) peers.Outcome {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, opencodeReplyMaxBytes+1))
 	if err != nil || len(body) > opencodeReplyMaxBytes {
-		return adapter.Uncertain
+		return peers.Uncertain
 	}
 	var reply opencodeSyntheticReply
 	if err := json.Unmarshal(body, &reply); err != nil {
-		return adapter.Uncertain
+		return peers.Uncertain
 	}
 	if reply.Data.ID != request.ID || reply.Data.SessionID != w.sessionID {
-		return adapter.Uncertain
+		return peers.Uncertain
 	}
-	w.log.Debug("opencode accepted the message", "delivery_id", d.ID, "status", resp.StatusCode, "id", request.ID)
-	return adapter.Accepted
+	w.log.Debug("opencode accepted the message", "message_id", d.ID, "status", resp.StatusCode, "id", request.ID)
+	return peers.Accepted
 }
 
 // syntheticID is the id the route carries: "msg_peers_" followed by the 32 hex

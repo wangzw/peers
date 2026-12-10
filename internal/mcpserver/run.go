@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 )
 
@@ -126,7 +127,7 @@ func Run(ctx context.Context, opts Options) error {
 		ProtocolVersion: opts.LocalProtocolVersion,
 		EmbeddedDial:    opts.EmbeddedDial,
 	})
-	set := newRegistrationSet(spec, log, adapter.NewClient(connector, log), sessionTopics,
+	set := newRegistrationSet(spec, log, peers.NewClient(peers.ClientOptions{Connector: connector, Logger: log}), sessionTopics,
 		&onDemandConn{connector: connector}, env, opts.topicWait)
 
 	h := &handlers{

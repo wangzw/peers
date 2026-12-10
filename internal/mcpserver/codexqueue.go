@@ -22,7 +22,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
@@ -96,15 +96,15 @@ func newCodexQueueWriter(env typeEnv, id identity, log *slog.Logger, warnings *c
 }
 
 // Write answers one delivery; it satisfies deliveryWriter.
-func (w *codexQueueWriter) Write(ctx context.Context, d adapter.Delivery) adapter.Outcome {
+func (w *codexQueueWriter) Write(ctx context.Context, d peers.Message) peers.Outcome {
 	if ctx.Err() != nil {
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	}
-	if !envelope.SignatureIntact(d.Sender) {
-		w.log.Error("a delivery signature would be altered by the receiver", "delivery_id", d.ID, "message_id", d.MessageID)
-		return adapter.NotAccepted
+	if !envelope.SignatureIntact(d.From) {
+		w.log.Error("a delivery signature would be altered by the receiver", "message_id", d.ID)
+		return peers.NotAccepted
 	}
-	text := envelope.Wrap(d.Sender, d.Text)
+	text := envelope.Wrap(d.From, d.Text)
 
 	// Deliveries run one at a time in the order they arrived, so messages reach
 	// the thread's queue in that order. A channel send queues waiters in arrival
@@ -113,25 +113,25 @@ func (w *codexQueueWriter) Write(ctx context.Context, d adapter.Delivery) adapte
 	case w.sem <- struct{}{}:
 		defer func() { <-w.sem }()
 	case <-ctx.Done():
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	}
 
-	switch attempt := w.deliverViaSocket(ctx, d.MessageID, text); attempt.outcome {
+	switch attempt := w.deliverViaSocket(ctx, d.ID, text); attempt.outcome {
 	case codexSocketQueued:
 		if attempt.itemID != "" {
-			w.log.Debug("the Codex daemon queued the message", "delivery_id", d.ID, "item_id", attempt.itemID)
+			w.log.Debug("the Codex daemon queued the message", "message_id", d.ID, "item_id", attempt.itemID)
 		}
-		return adapter.Accepted
+		return peers.Accepted
 	case codexSocketNoThread:
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	case codexSocketRejected:
-		w.log.Warn("the Codex control socket rejected the request", "delivery_id", d.ID, "code", attempt.code)
-		return adapter.NotAccepted
+		w.log.Warn("the Codex control socket rejected the request", "message_id", d.ID, "code", attempt.code)
+		return peers.NotAccepted
 	case codexSocketExpired:
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	case codexSocketUncertain:
-		w.log.Warn("the Codex control socket delivery is uncertain; the message may already have been delivered", "delivery_id", d.ID)
-		return adapter.Uncertain
+		w.log.Warn("the Codex control socket delivery is uncertain; the message may already have been delivered", "message_id", d.ID)
+		return peers.Uncertain
 	default:
 		if ctx.Err() != nil {
 			return codexExpiredFallbackOutcome(attempt.sent)
@@ -144,11 +144,11 @@ func (w *codexQueueWriter) Write(ctx context.Context, d adapter.Delivery) adapte
 // codexExpiredFallbackOutcome is what a delivery reports when its time limit
 // has passed before the queue fallback could start: a sent request may already
 // be queued, and an unsent one was never delivered.
-func codexExpiredFallbackOutcome(sent bool) adapter.Outcome {
+func codexExpiredFallbackOutcome(sent bool) peers.Outcome {
 	if sent {
-		return adapter.Uncertain
+		return peers.Uncertain
 	}
-	return adapter.NotAccepted
+	return peers.NotAccepted
 }
 
 // codexSocketOutcome is what a control-socket attempt settled.
@@ -377,18 +377,18 @@ func isMissingThread(text string) bool {
 // control-socket request had already been written, so a time limit that has
 // passed by the time the fallback starts leaves a sent request UNCERTAIN and an
 // unsent one NOT_ACCEPTED.
-func (w *codexQueueWriter) deliverViaQueue(ctx context.Context, d adapter.Delivery, text string, sent bool) adapter.Outcome {
+func (w *codexQueueWriter) deliverViaQueue(ctx context.Context, d peers.Message, text string, sent bool) peers.Outcome {
 	if ctx.Err() != nil {
 		return codexExpiredFallbackOutcome(sent)
 	}
 	if len(text) > codexMaxMessageBytes {
-		w.log.Error("codex_message_too_long", "delivery_id", d.ID, "size", len(text), "limit", codexMaxMessageBytes)
-		return adapter.NotAccepted
+		w.log.Error("codex_message_too_long", "message_id", d.ID, "size", len(text), "limit", codexMaxMessageBytes)
+		return peers.NotAccepted
 	}
 	path, err := w.lookPath("codex")
 	if err != nil {
-		w.log.Debug("the codex command is not on PATH", "delivery_id", d.ID)
-		return adapter.NotAccepted
+		w.log.Debug("the codex command is not on PATH", "message_id", d.ID)
+		return peers.NotAccepted
 	}
 	args := []string{"queue", "--thread", w.threadID, "--message", text}
 	if w.workDir != "" {
@@ -398,18 +398,18 @@ func (w *codexQueueWriter) deliverViaQueue(ctx context.Context, d adapter.Delive
 	switch {
 	case err != nil:
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
-			return adapter.Uncertain
+			return peers.Uncertain
 		}
-		w.log.Debug("cannot start the codex command", "delivery_id", d.ID, "error", err)
-		return adapter.NotAccepted
+		w.log.Debug("cannot start the codex command", "message_id", d.ID, "error", err)
+		return peers.NotAccepted
 	case exit == 0:
-		w.log.Debug("codex queued the message", "delivery_id", d.ID, "stdout", lastLine(stdout))
-		return adapter.Accepted
+		w.log.Debug("codex queued the message", "message_id", d.ID, "stdout", lastLine(stdout))
+		return peers.Accepted
 	case bytes.Contains(stderr, []byte("no rollout found for thread id")):
-		return adapter.NotAccepted
+		return peers.NotAccepted
 	default:
-		w.log.Warn("codex queue failed", "delivery_id", d.ID, "exit", exit, "stderr", lastLine(stderr))
-		return adapter.Uncertain
+		w.log.Warn("codex queue failed", "message_id", d.ID, "exit", exit, "stderr", lastLine(stderr))
+		return peers.Uncertain
 	}
 }
 

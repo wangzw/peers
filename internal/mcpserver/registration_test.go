@@ -18,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/wangzw/peers/internal/adapter"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
@@ -43,8 +44,8 @@ func waitConnDone(t *testing.T, conn *peerstest.AgentConn, what string) {
 // as the synthetic writer does for a 401's remedy.
 type noticeWriter struct{ set func(string) }
 
-func (w *noticeWriter) Write(context.Context, adapter.Delivery) adapter.Outcome {
-	return adapter.NotAccepted
+func (w *noticeWriter) Write(context.Context, peers.Message) peers.Outcome {
+	return peers.NotAccepted
 }
 
 func (w *noticeWriter) setNotice(fn func(string)) { w.set = fn }
@@ -90,13 +91,13 @@ func (s *manualIdentitySource) unusable(phase Phase, detail string) {
 // noticeTestWriter is a delivery writer whose Write a test provides. It
 // records every write on wrote, so a test can wait until a notice is raised.
 type noticeTestWriter struct {
-	write func(context.Context, adapter.Delivery) adapter.Outcome
+	write func(context.Context, peers.Message) peers.Outcome
 	wrote chan struct{}
 	set   func(string)
 }
 
-func (w *noticeTestWriter) Write(ctx context.Context, d adapter.Delivery) adapter.Outcome {
-	outcome := adapter.Accepted
+func (w *noticeTestWriter) Write(ctx context.Context, d peers.Message) peers.Outcome {
+	outcome := peers.Accepted
 	if w.write != nil {
 		outcome = w.write(ctx, d)
 	}
@@ -155,7 +156,7 @@ func TestCloseRegistrationClearsANoticeRaisedDuringClose(t *testing.T) {
 	spec := noticeTestSpec(sources, writers)
 	ctrl := &registrationController{
 		log:    runTestLogger(),
-		client: adapter.NewClient(connector, runTestLogger()),
+		client: peers.NewClient(peers.ClientOptions{Connector: connector, Logger: runTestLogger()}),
 		st:     &statusStore{},
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Settled: true}
@@ -174,11 +175,11 @@ func TestCloseRegistrationClearsANoticeRaisedDuringClose(t *testing.T) {
 	writer := <-writers
 	started := make(chan struct{})
 	release := make(chan struct{})
-	writer.write = func(context.Context, adapter.Delivery) adapter.Outcome {
+	writer.write = func(context.Context, peers.Message) peers.Outcome {
 		close(started)
 		<-release
 		writer.set("the remedy")
-		return adapter.Accepted
+		return peers.Accepted
 	}
 	if err := conn.Deliver(&localpb.Delivery{
 		DeliveryId: 1, MessageId: "11111111-1111-4111-8111-111111111111",
@@ -1129,12 +1130,12 @@ func waitToolError(t *testing.T, cs *mcp.ClientSession, tool, want string) {
 // attachments race 10,000 state deliveries, and the final store state is the
 // state State delivered.
 func TestRegistrationStateReplayOrder(t *testing.T) {
-	old := adapter.State{Phase: adapter.Connecting}
-	last := adapter.State{Phase: adapter.Connecting, Unavailable: &localclient.Unavailable{Phase: localclient.PhaseNoBroker}}
+	old := peers.State{Phase: peers.Connecting}
+	last := peers.State{Phase: peers.Connecting, Err: &localclient.Unavailable{Phase: localclient.PhaseNoBroker}}
 
 	st := &statusStore{}
 	ctrl := &registrationController{st: st}
-	reg := &adapter.Registration{}
+	reg := &peers.Agent{}
 	ctrl.reg = reg
 	h := &registrationHandler{ctrl: ctrl, state: old, haveState: true}
 
@@ -1158,7 +1159,7 @@ func TestRegistrationStateReplayOrder(t *testing.T) {
 		runtime.Gosched()
 		go func() {
 			defer wg.Done()
-			h.State(last)
+			h.onState(last)
 		}()
 		runtime.Gosched()
 		st.mu.Unlock()
@@ -1185,7 +1186,7 @@ func TestRegistrationOnCompleteBeforeHandle(t *testing.T) {
 	})
 	ctrl := &registrationController{
 		log:    runTestLogger(),
-		client: adapter.NewClient(connector, runTestLogger()),
+		client: peers.NewClient(peers.ClientOptions{Connector: connector, Logger: runTestLogger()}),
 		st:     &statusStore{},
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
@@ -1200,11 +1201,11 @@ func TestRegistrationOnCompleteBeforeHandle(t *testing.T) {
 	ctrl.mu.Lock()
 	ctrl.opening = true
 	ctrl.mu.Unlock()
-	ctrl.onComplete(context.Background(), &adapter.Registration{}, true, true)
+	ctrl.onComplete(context.Background(), &peers.Agent{}, true, true)
 
 	status := localpb.AgentStatus_AGENT_STATUS_IDLE
 	ctrl.openRegistration(identity{
-		name:            "API Worker",
+		name:            "api-worker",
 		stableID:        filepath.Clean(sock),
 		inboxSocketPath: filepath.Clean(sock),
 		status:          &status,
@@ -1234,7 +1235,7 @@ func TestRegistrationPendingJoinSurvivesAttachAttempt(t *testing.T) {
 	})
 	ctrl := &registrationController{
 		log:    runTestLogger(),
-		client: adapter.NewClient(connector, runTestLogger()),
+		client: peers.NewClient(peers.ClientOptions{Connector: connector, Logger: runTestLogger()}),
 		st:     &statusStore{},
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
@@ -1249,7 +1250,7 @@ func TestRegistrationPendingJoinSurvivesAttachAttempt(t *testing.T) {
 	ctrl.mu.Lock()
 	ctrl.opening = true
 	ctrl.mu.Unlock()
-	ctrl.onComplete(context.Background(), &adapter.Registration{}, true, true)
+	ctrl.onComplete(context.Background(), &peers.Agent{}, true, true)
 
 	// Park the attach goroutine once its join has ended as not_registered, so a
 	// completion arrives in the window a lost join would open.
@@ -1264,7 +1265,7 @@ func TestRegistrationPendingJoinSurvivesAttachAttempt(t *testing.T) {
 
 	status := localpb.AgentStatus_AGENT_STATUS_IDLE
 	ctrl.openRegistration(identity{
-		name:            "API Worker",
+		name:            "api-worker",
 		stableID:        filepath.Clean(sock),
 		inboxSocketPath: filepath.Clean(sock),
 		status:          &status,
@@ -1319,7 +1320,7 @@ func TestRegistrationPendingJoinIsNotRepeatedAfterLeave(t *testing.T) {
 	var parkOnce sync.Once
 	ctrl := &registrationController{
 		log:    runTestLogger(),
-		client: adapter.NewClient(connector, runTestLogger()),
+		client: peers.NewClient(peers.ClientOptions{Connector: connector, Logger: runTestLogger()}),
 		st:     &statusStore{},
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
@@ -1342,21 +1343,22 @@ func TestRegistrationPendingJoinIsNotRepeatedAfterLeave(t *testing.T) {
 	// with the default topic a completion in that window would have recorded.
 	// The attach goroutine's join therefore reaches a registered handle.
 	cleaned := filepath.Clean(sock)
-	reg := ctrl.client.Open(adapter.Statement{
-		Name:            "API Worker",
+	reg, err := ctrl.client.Register(peers.AgentOptions{
+		Name:            "api-worker",
 		StableID:        cleaned,
 		InboxSocketPath: cleaned,
-	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+		OnMembership:    ctrl.setMembership,
+	}, &registrationHandler{ctrl: ctrl})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
 	t.Cleanup(reg.Close)
 	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	deadline := time.Now().Add(eventTimeout)
-	for {
-		if _, ok := reg.AgentID(); ok {
-			break
-		}
+	for reg.State().AgentID == "" {
 		if time.Now().After(deadline) {
 			t.Fatal("the registration never completed")
 		}
@@ -1401,7 +1403,7 @@ func TestRegistrationPendingJoinIsNotRepeatedAfterLeave(t *testing.T) {
 		t.Errorf("the attach goroutine sent %d JoinTopic calls after the user left the topic", after-before)
 	}
 	ctrl.mu.Lock()
-	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	membership := append([]peers.Topic(nil), ctrl.membership...)
 	ctrl.mu.Unlock()
 	for _, topic := range membership {
 		if topic.Name == "team" {
@@ -1430,7 +1432,7 @@ func TestRegistrationPendingJoinAfterLeaveInWindow(t *testing.T) {
 	})
 	ctrl := &registrationController{
 		log:    runTestLogger(),
-		client: adapter.NewClient(connector, runTestLogger()),
+		client: peers.NewClient(peers.ClientOptions{Connector: connector, Logger: runTestLogger()}),
 		st:     &statusStore{},
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
@@ -1441,21 +1443,22 @@ func TestRegistrationPendingJoinAfterLeaveInWindow(t *testing.T) {
 	t.Cleanup(ctrl.stop)
 
 	cleaned := filepath.Clean(sock)
-	reg := ctrl.client.Open(adapter.Statement{
-		Name:            "API Worker",
+	reg, err := ctrl.client.Register(peers.AgentOptions{
+		Name:            "api-worker",
 		StableID:        cleaned,
 		InboxSocketPath: cleaned,
-	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+		OnMembership:    ctrl.setMembership,
+	}, &registrationHandler{ctrl: ctrl})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
 	t.Cleanup(reg.Close)
 	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	deadline := time.Now().Add(eventTimeout)
-	for {
-		if _, ok := reg.AgentID(); ok {
-			break
-		}
+	for reg.State().AgentID == "" {
 		if time.Now().After(deadline) {
 			t.Fatal("the registration never completed")
 		}
@@ -1522,7 +1525,7 @@ func TestRegistrationPendingJoinAfterLeaveInWindow(t *testing.T) {
 		t.Errorf("the attach goroutine sent %d JoinTopic calls after the user left the topic", after-before)
 	}
 	ctrl.mu.Lock()
-	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	membership := append([]peers.Topic(nil), ctrl.membership...)
 	ctrl.mu.Unlock()
 	for _, topic := range membership {
 		if topic.Name == "team" {
@@ -1549,7 +1552,7 @@ func TestRegistrationPendingJoinAfterLeftBeforeForget(t *testing.T) {
 	})
 	ctrl := &registrationController{
 		log:    runTestLogger(),
-		client: adapter.NewClient(connector, runTestLogger()),
+		client: peers.NewClient(peers.ClientOptions{Connector: connector, Logger: runTestLogger()}),
 		st:     &statusStore{},
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
@@ -1560,21 +1563,22 @@ func TestRegistrationPendingJoinAfterLeftBeforeForget(t *testing.T) {
 	t.Cleanup(ctrl.stop)
 
 	cleaned := filepath.Clean(sock)
-	reg := ctrl.client.Open(adapter.Statement{
-		Name:            "API Worker",
+	reg, err := ctrl.client.Register(peers.AgentOptions{
+		Name:            "api-worker",
 		StableID:        cleaned,
 		InboxSocketPath: cleaned,
-	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+		OnMembership:    ctrl.setMembership,
+	}, &registrationHandler{ctrl: ctrl})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
 	t.Cleanup(reg.Close)
 	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	deadline := time.Now().Add(eventTimeout)
-	for {
-		if _, ok := reg.AgentID(); ok {
-			break
-		}
+	for reg.State().AgentID == "" {
 		if time.Now().After(deadline) {
 			t.Fatal("the registration never completed")
 		}
@@ -1662,7 +1666,7 @@ func TestRegistrationPendingJoinAfterLeftBeforeForget(t *testing.T) {
 		t.Errorf("path A sent %d JoinTopic calls after the user left the topic", after-before)
 	}
 	ctrl.mu.Lock()
-	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	membership := append([]peers.Topic(nil), ctrl.membership...)
 	ctrl.mu.Unlock()
 	for _, topic := range membership {
 		if topic.Name == "team" {
@@ -1694,7 +1698,7 @@ func TestRegistrationFailedLeaveDropsPending(t *testing.T) {
 	})
 	ctrl := &registrationController{
 		log:    runTestLogger(),
-		client: adapter.NewClient(connector, runTestLogger()),
+		client: peers.NewClient(peers.ClientOptions{Connector: connector, Logger: runTestLogger()}),
 		st:     &statusStore{},
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
@@ -1705,21 +1709,22 @@ func TestRegistrationFailedLeaveDropsPending(t *testing.T) {
 	t.Cleanup(ctrl.stop)
 
 	cleaned := filepath.Clean(sock)
-	reg := ctrl.client.Open(adapter.Statement{
-		Name:            "API Worker",
+	reg, err := ctrl.client.Register(peers.AgentOptions{
+		Name:            "api-worker",
 		StableID:        cleaned,
 		InboxSocketPath: cleaned,
-	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+		OnMembership:    ctrl.setMembership,
+	}, &registrationHandler{ctrl: ctrl})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
 	t.Cleanup(reg.Close)
 	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	deadline := time.Now().Add(eventTimeout)
-	for {
-		if _, ok := reg.AgentID(); ok {
-			break
-		}
+	for reg.State().AgentID == "" {
 		if time.Now().After(deadline) {
 			t.Fatal("the registration never completed")
 		}
@@ -1741,7 +1746,7 @@ func TestRegistrationFailedLeaveDropsPending(t *testing.T) {
 		t.Errorf("a pending join sent %d JoinTopic calls after a refused leave", got)
 	}
 	ctrl.mu.Lock()
-	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	membership := append([]peers.Topic(nil), ctrl.membership...)
 	ctrl.mu.Unlock()
 	for _, topic := range membership {
 		if topic.Name == "team" {
@@ -1771,7 +1776,7 @@ func TestRegistrationDefaultLookupDoesNotRejoinUserLeftTopic(t *testing.T) {
 	var lookupEnterOnce, lookupReleaseOnce sync.Once
 	ctrl := &registrationController{
 		log:    runTestLogger(),
-		client: adapter.NewClient(connector, runTestLogger()),
+		client: peers.NewClient(peers.ClientOptions{Connector: connector, Logger: runTestLogger()}),
 		st:     &statusStore{},
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			lookupEnterOnce.Do(func() { close(lookupEntered) })
@@ -1784,21 +1789,22 @@ func TestRegistrationDefaultLookupDoesNotRejoinUserLeftTopic(t *testing.T) {
 	t.Cleanup(ctrl.stop)
 
 	cleaned := filepath.Clean(sock)
-	reg := ctrl.client.Open(adapter.Statement{
-		Name:            "API Worker",
+	reg, err := ctrl.client.Register(peers.AgentOptions{
+		Name:            "api-worker",
 		StableID:        cleaned,
 		InboxSocketPath: cleaned,
-	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+		OnMembership:    ctrl.setMembership,
+	}, &registrationHandler{ctrl: ctrl})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
 	t.Cleanup(reg.Close)
 	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	deadline := time.Now().Add(eventTimeout)
-	for {
-		if _, ok := reg.AgentID(); ok {
-			break
-		}
+	for reg.State().AgentID == "" {
 		if time.Now().After(deadline) {
 			t.Fatal("the registration never completed")
 		}
@@ -1848,7 +1854,7 @@ func TestRegistrationDefaultLookupDoesNotRejoinUserLeftTopic(t *testing.T) {
 		t.Errorf("the default lookup sent %d JoinTopic calls for a topic the user left", after-before)
 	}
 	ctrl.mu.Lock()
-	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	membership := append([]peers.Topic(nil), ctrl.membership...)
 	ctrl.mu.Unlock()
 	for _, topic := range membership {
 		if topic.Name == "team" {
@@ -1875,7 +1881,7 @@ func TestRegistrationPendingDefaultJoinKeepsUserDeclaration(t *testing.T) {
 	var enterOnce, releaseOnce sync.Once
 	ctrl := &registrationController{
 		log:    runTestLogger(),
-		client: adapter.NewClient(connector, runTestLogger()),
+		client: peers.NewClient(peers.ClientOptions{Connector: connector, Logger: runTestLogger()}),
 		st:     &statusStore{},
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			return adapter.DefaultTopicsResult{Topics: []string{"team"}, Settled: true}
@@ -1890,21 +1896,22 @@ func TestRegistrationPendingDefaultJoinKeepsUserDeclaration(t *testing.T) {
 	t.Cleanup(ctrl.stop)
 
 	cleaned := filepath.Clean(sock)
-	reg := ctrl.client.Open(adapter.Statement{
-		Name:            "API Worker",
+	reg, err := ctrl.client.Register(peers.AgentOptions{
+		Name:            "api-worker",
 		StableID:        cleaned,
 		InboxSocketPath: cleaned,
-	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+		OnMembership:    ctrl.setMembership,
+	}, &registrationHandler{ctrl: ctrl})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
 	t.Cleanup(reg.Close)
 	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	deadline := time.Now().Add(eventTimeout)
-	for {
-		if _, ok := reg.AgentID(); ok {
-			break
-		}
+	for reg.State().AgentID == "" {
 		if time.Now().After(deadline) {
 			t.Fatal("the registration never completed")
 		}
@@ -1952,9 +1959,9 @@ func TestRegistrationPendingDefaultJoinKeepsUserDeclaration(t *testing.T) {
 		t.Errorf("the default join sent %d JoinTopic calls after the user joined the topic", after-before)
 	}
 	ctrl.mu.Lock()
-	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	membership := append([]peers.Topic(nil), ctrl.membership...)
 	ctrl.mu.Unlock()
-	var found *adapter.Topic
+	var found *peers.Topic
 	for i := range membership {
 		if membership[i].Name == "team" {
 			found = &membership[i]
@@ -1988,7 +1995,7 @@ func TestRegistrationLateDefaultDoesNotRejoinUserLeftTopic(t *testing.T) {
 	var lookups atomic.Int32
 	ctrl := &registrationController{
 		log:    runTestLogger(),
-		client: adapter.NewClient(connector, runTestLogger()),
+		client: peers.NewClient(peers.ClientOptions{Connector: connector, Logger: runTestLogger()}),
 		st:     &statusStore{},
 		topics: &sessionTopicList{compute: func(context.Context) adapter.DefaultTopicsResult {
 			if lookups.Add(1) == 1 {
@@ -2002,21 +2009,22 @@ func TestRegistrationLateDefaultDoesNotRejoinUserLeftTopic(t *testing.T) {
 	t.Cleanup(ctrl.stop)
 
 	cleaned := filepath.Clean(sock)
-	reg := ctrl.client.Open(adapter.Statement{
-		Name:            "API Worker",
+	reg, err := ctrl.client.Register(peers.AgentOptions{
+		Name:            "api-worker",
 		StableID:        cleaned,
 		InboxSocketPath: cleaned,
-	}, &registrationHandler{ctrl: ctrl}, adapter.Options{OnMembership: ctrl.setMembership})
+		OnMembership:    ctrl.setMembership,
+	}, &registrationHandler{ctrl: ctrl})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
 	t.Cleanup(reg.Close)
 	conn := runNextAgent(t, srv)
 	if err := conn.Complete("agent-1", "api-worker@hostA", true); err != nil {
 		t.Fatalf("Complete: %v", err)
 	}
 	deadline := time.Now().Add(eventTimeout)
-	for {
-		if _, ok := reg.AgentID(); ok {
-			break
-		}
+	for reg.State().AgentID == "" {
 		if time.Now().After(deadline) {
 			t.Fatal("the registration never completed")
 		}
@@ -2051,7 +2059,7 @@ func TestRegistrationLateDefaultDoesNotRejoinUserLeftTopic(t *testing.T) {
 		t.Errorf("the settled default sent %d JoinTopic calls for a topic the user left", after-before)
 	}
 	ctrl.mu.Lock()
-	membership := append([]adapter.Topic(nil), ctrl.membership...)
+	membership := append([]peers.Topic(nil), ctrl.membership...)
 	ctrl.mu.Unlock()
 	for _, topic := range membership {
 		if topic.Name == "team" {

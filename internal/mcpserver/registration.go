@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/envelope"
 	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
@@ -35,7 +36,7 @@ const (
 // onEvent.
 type registrationController struct {
 	log      *slog.Logger
-	client   *adapter.Client
+	client   *peers.Client
 	st       *statusStore
 	topics   *sessionTopicList
 	onDemand *onDemandConn
@@ -47,11 +48,11 @@ type registrationController struct {
 
 	mu              sync.Mutex
 	source          identitySource
-	reg             *adapter.Registration
+	reg             *peers.Agent
 	opening         bool
 	regName         string
 	regStatus       localpb.AgentStatus
-	membership      []adapter.Topic
+	membership      []peers.Topic
 	pending         []string
 	defaultsSettled bool
 	// notice is I18's pending receiver notice: the middleware that appends the
@@ -227,7 +228,7 @@ func (c *registrationController) handleIdentity(id identity) {
 	}
 
 	if id.name != regName {
-		if err := reg.ReportName(id.name); err != nil {
+		if err := reg.Rename(id.name); err != nil {
 			var nameErr *envelope.NameError
 			if errors.As(err, &nameErr) {
 				c.setUnusable(PhaseNameUnusable, nameErr.Rule)
@@ -239,7 +240,7 @@ func (c *registrationController) handleIdentity(id identity) {
 		c.mu.Unlock()
 	}
 	if status := identityStatus(id); status != regStatus {
-		_ = reg.ReportStatus(status)
+		_ = reg.SetStatus(peersStatus(status))
 		c.mu.Lock()
 		c.regStatus = status
 		c.mu.Unlock()
@@ -257,7 +258,7 @@ func (c *registrationController) openRegistration(id identity) {
 	c.opening = true
 	c.regName = id.name
 	c.regStatus = identityStatus(id)
-	topics := append([]adapter.Topic(nil), c.membership...)
+	topics := append([]peers.Topic(nil), c.membership...)
 	c.mu.Unlock()
 
 	c.st.Update(func(st *Status) { *st = Status{Phase: PhaseStarting} })
@@ -267,18 +268,30 @@ func (c *registrationController) openRegistration(id identity) {
 		writer = c.spec.newWriter(c.env, id, c.log)
 		c.connectNotice(writer)
 	}
-	statement := adapter.Statement{
+	opts := peers.AgentOptions{
 		Name:            id.name,
 		StableID:        id.stableID,
 		InboxSocketPath: id.inboxSocketPath,
-		Status:          id.status,
+		Status:          peersRegistrationStatus(id.status),
+		Topics:          topics,
+		OnRegistered:    c.onComplete,
+		OnMembership:    c.setMembership,
 	}
 	h := &registrationHandler{writer: writer, ctrl: c}
-	reg := c.client.Open(statement, h, adapter.Options{
-		Topics:       topics,
-		OnComplete:   c.onComplete,
-		OnMembership: c.setMembership,
-	})
+	opts.OnState = h.onState
+	reg, err := c.client.Register(opts, h)
+	if err != nil {
+		var nameErr *envelope.NameError
+		if errors.As(err, &nameErr) {
+			c.setUnusable(PhaseNameUnusable, nameErr.Rule)
+		} else {
+			c.mu.Lock()
+			c.opening = false
+			c.mu.Unlock()
+			c.setUnusable(PhaseUnavailable, err.Error())
+		}
+		return
+	}
 	c.mu.Lock()
 	cancelled := c.ended || c.stopped || !c.opening
 	c.opening = false
@@ -349,8 +362,8 @@ func (c *registrationController) closeRegistration() {
 
 // setMembership keeps the latest topic membership the runtime reports, so a
 // later registration in this process restores it.
-func (c *registrationController) setMembership(topics []adapter.Topic) {
-	copied := append([]adapter.Topic(nil), topics...)
+func (c *registrationController) setMembership(topics []peers.Topic) {
+	copied := append([]peers.Topic(nil), topics...)
 	c.mu.Lock()
 	c.membership = copied
 	c.mu.Unlock()
@@ -358,14 +371,14 @@ func (c *registrationController) setMembership(topics []adapter.Topic) {
 
 // setState publishes one runtime state, ignoring a callback from a registration
 // this controller no longer holds.
-func (c *registrationController) setState(reg *adapter.Registration, s adapter.State) {
+func (c *registrationController) setState(reg *peers.Agent, s peers.State) {
 	c.mu.Lock()
 	current := c.reg
 	c.mu.Unlock()
 	if reg == nil {
 		// A state before the handle was assigned: only the first Connecting can
 		// be shown, and setRegistration replays the rest.
-		if s.Phase != adapter.Connecting {
+		if s.Phase != peers.Connecting {
 			return
 		}
 	} else if current != reg {
@@ -374,24 +387,26 @@ func (c *registrationController) setState(reg *adapter.Registration, s adapter.S
 	c.publishState(reg, s)
 }
 
-func (c *registrationController) publishState(reg *adapter.Registration, s adapter.State) {
+func (c *registrationController) publishState(reg *peers.Agent, s peers.State) {
 	if reg == nil {
 		c.st.Update(func(st *Status) { *st = Status{Phase: PhaseStarting} })
 		return
 	}
 	switch s.Phase {
-	case adapter.Connecting:
+	case peers.Connecting:
+		var u *localclient.Unavailable
+		var e *peers.Error
 		switch {
-		case s.Unavailable != nil:
-			c.publishUnavailable(s.Unavailable)
-		case s.Refusal != nil:
-			c.publishRefusal(s.Refusal)
+		case errors.As(s.Err, &u):
+			c.publishUnavailable(u)
+		case errors.As(s.Err, &e):
+			c.publishRefusal(e)
 		default:
 			c.st.Update(func(st *Status) { *st = Status{Phase: PhaseStarting} })
 		}
-	case adapter.Waiting:
-		c.publishWaiting(reg, s.Problem)
-	case adapter.Registered:
+	case peers.Waiting:
+		c.publishWaiting(reg, s.Err)
+	case peers.Registered:
 		local := reg.Local()
 		c.st.Update(func(st *Status) {
 			*st = Status{
@@ -404,8 +419,10 @@ func (c *registrationController) publishState(reg *adapter.Registration, s adapt
 		if local != nil {
 			c.onDemand.release()
 		}
-	case adapter.Refused:
-		c.publishRefusal(s.Refusal)
+	case peers.Refused:
+		var e *peers.Error
+		errors.As(s.Err, &e)
+		c.publishRefusal(e)
 	}
 }
 
@@ -429,24 +446,25 @@ func (c *registrationController) publishUnavailable(u *localclient.Unavailable) 
 	})
 }
 
-func (c *registrationController) publishRefusal(d *localpb.ErrorDetail) {
+func (c *registrationController) publishRefusal(e *peers.Error) {
 	code := localpb.ErrorCode_ERROR_CODE_INTERNAL
 	detail := ""
-	if d != nil {
-		code = d.GetCode()
-		detail = d.GetMessage()
+	if e != nil {
+		code = localpb.ErrorCode(e.Code)
+		detail = e.Message
 	}
 	c.st.Update(func(st *Status) {
 		*st = Status{Phase: PhaseBrokerRejected, Detail: detail, RejectCode: code}
 	})
 }
 
-func (c *registrationController) publishWaiting(reg *adapter.Registration, problem *localpb.RegistrationProblem) {
+func (c *registrationController) publishWaiting(reg *peers.Agent, err error) {
 	reason := localpb.NotRegisteredReason_NOT_REGISTERED_REASON_UNSPECIFIED
 	detail := ""
-	if problem != nil {
-		reason = problem.GetReason()
-		detail = problem.GetDetail()
+	var e *peers.Error
+	if errors.As(err, &e) {
+		reason = notRegisteredReasonValue(e.Reason)
+		detail = e.Message
 	}
 	local := reg.Local()
 	c.st.Update(func(st *Status) {
@@ -466,7 +484,7 @@ func (c *registrationController) publishWaiting(reg *adapter.Registration, probl
 // setting and the project file allow it, retrying a quota refusal while the
 // completion lasts. A default topic left pending is joined at the next
 // completion or when the next handle is attached.
-func (c *registrationController) onComplete(ctx context.Context, reg *adapter.Registration, first bool, autoJoin bool) {
+func (c *registrationController) onComplete(ctx context.Context, reg *peers.Agent, first bool, autoJoin bool) {
 	c.mu.Lock()
 	ended := c.ended || c.stopped
 	current := c.reg
@@ -519,7 +537,7 @@ func (c *registrationController) onComplete(ctx context.Context, reg *adapter.Re
 // joinPending joins pending default topics through reg, forgetting each one
 // once it is joined or dropped. A topic whose join ends before it succeeds
 // stays pending for the next completion or the next handle's attach.
-func (c *registrationController) joinPending(ctx context.Context, reg *adapter.Registration, pending []string) {
+func (c *registrationController) joinPending(ctx context.Context, reg *peers.Agent, pending []string) {
 	for _, name := range pending {
 		if ctx.Err() != nil {
 			return
@@ -547,7 +565,7 @@ const (
 	defaultEnded
 )
 
-func (c *registrationController) joinDefault(ctx context.Context, reg *adapter.Registration, name string) defaultJoinOutcome {
+func (c *registrationController) joinDefault(ctx context.Context, reg *peers.Agent, name string) defaultJoinOutcome {
 	backoff := defaultTopicBackoffInitial
 	stillPending := func() bool { return c.pendingStillHolds(name) }
 	for {
@@ -560,7 +578,7 @@ func (c *registrationController) joinDefault(ctx context.Context, reg *adapter.R
 		if c.beforePendingJoin != nil {
 			c.beforePendingJoin()
 		}
-		_, err := reg.JoinIf(ctx, name, false, "", stillPending)
+		_, err := reg.JoinIf(ctx, peers.Topic{Name: name}, stillPending)
 		if err == nil {
 			return defaultJoined
 		}
@@ -744,7 +762,7 @@ func (c *registrationController) Join(ctx context.Context, name string, public b
 	if reg == nil {
 		return nil, registrationNotRegisteredError()
 	}
-	return reg.Join(ctx, name, public, description)
+	return reg.Join(ctx, peers.Topic{Name: name, Public: public, Description: description})
 }
 
 func (c *registrationController) Leave(ctx context.Context, name string) ([]string, error) {
@@ -768,18 +786,18 @@ type registrationHandler struct {
 	ctrl   *registrationController
 
 	mu        sync.Mutex
-	reg       *adapter.Registration
-	state     adapter.State
+	reg       *peers.Agent
+	state     peers.State
 	haveState bool
 }
 
-var _ adapter.Handler = (*registrationHandler)(nil)
+var _ peers.Handler = (*registrationHandler)(nil)
 
-func (h *registrationHandler) Deliver(ctx context.Context, d adapter.Delivery) adapter.Outcome {
-	return h.writer.Write(ctx, d)
+func (h *registrationHandler) Deliver(ctx context.Context, m peers.Message) peers.Outcome {
+	return h.writer.Write(ctx, m)
 }
 
-func (h *registrationHandler) State(s adapter.State) {
+func (h *registrationHandler) onState(s peers.State) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.state = s
@@ -787,11 +805,11 @@ func (h *registrationHandler) State(s adapter.State) {
 	h.ctrl.setState(h.reg, s)
 }
 
-// setRegistration attaches the handle and replays the last state, so a state
-// delivered before Open returned is not lost. The state is recorded and
+// setRegistration attaches the agent and replays the last state, so a state
+// delivered before Register returned is not lost. The state is recorded and
 // published under the same lock, so the replay cannot publish a state older
-// than one State already delivered.
-func (h *registrationHandler) setRegistration(reg *adapter.Registration) {
+// than one state callback already delivered.
+func (h *registrationHandler) setRegistration(reg *peers.Agent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.reg = reg
@@ -979,6 +997,43 @@ func (c *onDemandClient) UpdateStatus(ctx context.Context, in *localpb.UpdateSta
 	}
 	defer c.end()
 	return c.LocalClient.UpdateStatus(ctx, in, opts...)
+}
+
+// peersStatus converts a wire status to the SDK's status.
+func peersStatus(s localpb.AgentStatus) peers.Status {
+	switch s {
+	case localpb.AgentStatus_AGENT_STATUS_IDLE:
+		return peers.StatusIdle
+	case localpb.AgentStatus_AGENT_STATUS_BUSY:
+		return peers.StatusBusy
+	case localpb.AgentStatus_AGENT_STATUS_WAITING:
+		return peers.StatusWaiting
+	case localpb.AgentStatus_AGENT_STATUS_SHELL:
+		return peers.StatusShell
+	default:
+		return peers.StatusUnknown
+	}
+}
+
+// peersRegistrationStatus converts a status stated at registration; nil states
+// none.
+func peersRegistrationStatus(s *localpb.AgentStatus) peers.Status {
+	if s == nil {
+		return peers.StatusUnset
+	}
+	return peersStatus(*s)
+}
+
+// notRegisteredReasonValue converts a reason name from State.Err back to the
+// wire enum.
+func notRegisteredReasonValue(name string) localpb.NotRegisteredReason {
+	if name == "" {
+		return localpb.NotRegisteredReason_NOT_REGISTERED_REASON_UNSPECIFIED
+	}
+	if v, ok := localpb.NotRegisteredReason_value["NOT_REGISTERED_REASON_"+strings.ToUpper(name)]; ok {
+		return localpb.NotRegisteredReason(v)
+	}
+	return localpb.NotRegisteredReason_NOT_REGISTERED_REASON_UNSPECIFIED
 }
 
 func registrationNotRegisteredError() error {

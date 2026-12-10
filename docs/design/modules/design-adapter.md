@@ -154,7 +154,7 @@ The rule behind `DefaultTopics` and the meaning of an unsettled result are in "D
 
 ## Dependencies
 
-`adapter` reads the repository through the system's `git` command and today references `localclient`, `localpb` and `envelope`, as the dependency graph shows. The registration-stream and default-topic rules it states are enforced by [broker](design-broker.md) and [envelope](design-envelope.md), which run in other packages, and the runtime that carries the stream is [sdk](design-sdk.md). The MCP adapter and the command-line client depend on this package for the default-topic rules and on the SDK for the runtime; the adapter's references to the three packages go when the runtime moves to the SDK ([sdk](design-sdk.md)).
+`adapter` reads the repository through the system's `git` command and references no package of this project, as the dependency graph shows. The registration-stream and default-topic rules it states are enforced by [broker](design-broker.md) and [envelope](design-envelope.md), which run in other packages, and the runtime that carries the stream is [sdk](design-sdk.md). The MCP adapter and the command-line client depend on this package for the default-topic rules and on the SDK for the runtime.
 
 ## Core Data Structures
 

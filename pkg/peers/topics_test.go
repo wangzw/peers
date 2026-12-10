@@ -1,4 +1,4 @@
-package adapter
+package peers
 
 import (
 	"context"
@@ -13,23 +13,22 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/wangzw/peers/internal/testkit/fakelocal"
+	"github.com/wangzw/peers/pkg/peers/localclient"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 	"github.com/wangzw/peers/pkg/peers/peerstest"
 )
 
 func topicsTestClient(t *testing.T, sock string) localpb.LocalClient {
 	t.Helper()
-	_, dial, err := fakelocal.Selector(sock)(context.Background())
-	if err != nil {
-		t.Fatalf("selecting the fake Broker: %v", err)
-	}
-	cc, client, err := dial()
+	conn := localclient.NewConnectorWith(localclient.ConnectorOptions{
+		Target: &localclient.Target{Path: sock, Kind: localclient.KindUser},
+	})
+	cc, err := conn.Connect(context.Background())
 	if err != nil {
 		t.Fatalf("dialing the fake Broker: %v", err)
 	}
-	t.Cleanup(func() { _ = cc.Close() })
-	return client
+	t.Cleanup(func() { _ = cc.CC.Close() })
+	return cc.Client
 }
 
 func topicsJoinRequests(srv *peerstest.Server) []*localpb.JoinTopicRequest {

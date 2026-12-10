@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wangzw/peers/internal/adapter"
+	"github.com/wangzw/peers/pkg/peers"
 	"github.com/wangzw/peers/pkg/peers/localpb"
 )
 
@@ -16,7 +16,7 @@ import (
 type registrationSet struct {
 	spec     agentTypeSpec
 	log      *slog.Logger
-	client   *adapter.Client
+	client   *peers.Client
 	topics   *sessionTopicList
 	onDemand *onDemandConn
 	env      typeEnv
@@ -33,7 +33,7 @@ type registrationSet struct {
 	all    []*registrationController
 }
 
-func newRegistrationSet(spec agentTypeSpec, log *slog.Logger, client *adapter.Client, topics *sessionTopicList,
+func newRegistrationSet(spec agentTypeSpec, log *slog.Logger, client *peers.Client, topics *sessionTopicList,
 	onDemand *onDemandConn, env typeEnv, wait func(context.Context, time.Duration) error) *registrationSet {
 	return &registrationSet{
 		spec:     spec,
