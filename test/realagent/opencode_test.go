@@ -811,6 +811,73 @@ func TestOpencodeEnvelopeAndReply(t *testing.T) {
 	}
 }
 
+// TestOpencodeSubagentActsAsRoot covers REQ-agent-messaging-142: a subagent of a
+// main session that has called nothing acts as the main session's agent, its
+// call opens that agent for other agents, and a message to the agent reaches
+// the main session's model.
+func TestOpencodeSubagentActsAsRoot(t *testing.T) {
+	h := newOpencodeHarness(t)
+	h.startBroker()
+	h.SetControl(controlWithDefault(stubDefaultText, stubDefaultText,
+		toolRule("SUBAGENT-MAIN", "subagent", "call_subagent", map[string]any{
+			"agent":       "general",
+			"description": "SUBAGENT-MAIN probe",
+			"prompt":      "SUBAGENT-CHILD list the agents",
+		}),
+		execRule("SUBAGENT-CHILD", listAgentsProgram()),
+	))
+	h.StartTUI("one")
+	h.WaitServiceRecord(60 * time.Second)
+	h.waitPeerMCP(60 * time.Second)
+
+	// The main session calls no peers tool itself, so only its subagent's call
+	// opens a registration, and that registration is the main session's. The
+	// subagent's call is the first peers call, so it retries like sendToolResult
+	// while the MCP server is still connecting, and the prompt is typed through
+	// sendUntilChat so a dropped prompt is typed again.
+	const childMarker = "You are a subagent spawned by another session"
+	deadline := time.Now().Add(opencodeTimeout)
+	var child mcpserver.ListAgentsOut
+	for {
+		body := h.sendUntilChat("one", "SUBAGENT-MAIN please", opencodeTimeout, func(body map[string]any) bool {
+			return requestContains(body, childMarker) && chatNewestRole(body) == "tool"
+		})
+		if newest := chatNewestToolText(body); strings.Contains(newest, "Unknown tool") {
+			if time.Now().After(deadline) {
+				h.t.Fatalf("the peers MCP server never answered the subagent's list_agents call; newest tool result: %.2000q", newest)
+			}
+			time.Sleep(2 * time.Second)
+			continue
+		}
+		child = decodeListAgents(t, body)
+		break
+	}
+
+	s := h.startOpencodeSender("api-worker")
+	s.waitRegistered(30 * time.Second)
+	joinOnSender(t, s, opencodeDefaultTopic)
+	agents := waitAgentCount(t, s, opencodeDefaultTopic, opencodeAgentName, 1, 60*time.Second)
+	if agents[0].UniqueAddress != child.SelfUniqueAddress {
+		t.Fatalf("the subagent acted as %q, the sender lists %q", child.SelfUniqueAddress, agents[0].UniqueAddress)
+	}
+
+	// A message to the agent reaches the main session's model, not the
+	// subagent's.
+	h.SetControl(controlWithDefault("SUBAGENT-ANSWER", "SUBAGENT-AFTER-TOOL"))
+	if text, isError, _ := s.send(child.SelfUniqueAddress, "SUBAGENT-DELIVERY hello"); isError {
+		t.Fatalf("the send to the subagent's agent failed: %s", text)
+	}
+	delivered := h.waitChat("the main session's delivery", opencodeTimeout, func(body map[string]any) bool {
+		return requestContains(body, "SUBAGENT-DELIVERY") && !requestContains(body, childMarker)
+	})
+	if envelope := chatNewestUserText(delivered); !strings.HasPrefix(envelope, `<cross-session-message from-name="api-worker@`) ||
+		!strings.Contains(envelope, "SUBAGENT-DELIVERY") {
+		t.Fatalf("the main session's model request carries %.300q, want the envelope", envelope)
+	}
+	h.WaitScreen("one", "◈ peers: message from api-worker@", opencodeTimeout)
+	h.WaitScreen("one", "SUBAGENT-ANSWER", opencodeTimeout)
+}
+
 // TestOpencodeServiceStopRemovesAgents covers REQ-agent-messaging-137: two
 // sessions' agents stay listed after one terminal exits, a message sent then
 // starts a turn the model answers, reopening the session shows it, and
