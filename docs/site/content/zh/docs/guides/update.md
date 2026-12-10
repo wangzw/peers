@@ -84,6 +84,14 @@ sudo peers update
 
 执行者不是 root，而二进制正是系统级服务定义启动的文件时，命令会拒绝，给出 `the system-level installation is updated as root; run sudo peers update`，这发生在提问之前、任何下载之前。正在运行的系统级 Broker 服务会重启到新版本；已停止的服务保持停止。更新不会改动用户级的任何服务，即使那个服务启动的是同一个二进制。
 
+以 root 运行时，更新还会读取其他每个账户的用户级 Broker 服务与中继服务定义，但不改动其中任何一个。凡是定义以本发行版不再接受的命令路径启动系统级安装的二进制，更新就为它输出一行，位置在成功那几行之后；安装已经是最新时，则在 `up to date` 那一行之后：
+
+```text
+The user-level <kind> service of account <account> starts <binary> with a command path the installed release no longer accepts; it fails at its next start until <account> runs <program> install.
+```
+
+`<kind>` 是 `Broker` 或 `relay`，`<binary>` 是定义里写的路径，`<program>` 是 `peers-broker` 或 `peers-relay`。没有符合条件的定义时不出任何行。账户列表或某个定义读不了不会让更新失败：它在标准错误上加一行 `peers update: …` 说明，结果与退出码都和没有这项检查时一样。这项检查不写任何文件，不改所有者或权限，也不运行服务管理器命令，最多运行 10 秒；没有检查到的账户就不检查。
+
 下载使用运行 `peers update` 的进程的代理环境变量。
 
 ### 更新中继服务
@@ -114,6 +122,8 @@ Warnings:
 从 v0.7.0 到 v0.10.0 的版本只安装一个二进制，服务定义直接启动它，没有 `peers-broker` 与 `peers-relay` 这两个链接。更新这样的安装无需额外步骤：更新会在二进制旁边创建这两个链接，并把该级别的每个服务定义重写成经各自的链接启动程序，Broker 的定义启动 `<dir>/peers-broker run --allow-degraded`，中继的定义启动 `<dir>/peers-relay run`。原来在运行的服务会经重写后的定义重启到新发行版并继续运行；已停止的服务保持停止，下次启动时运行新发行版。配置没有设置 `relay.address` 的中继只重写启动命令，所以重启后它照常持守、不提供任何服务，直到设置 `relay.address`，如[更新中继服务](#更新中继服务)所述。更新会完成，不触发回滚，也不需要用户操作。
 
 用户级服务的定义如果启动的是系统级安装的二进制，系统级更新不会重写它，因为更新只改一个级别：它继续运行旧版本，直到重启；重启后会失败，因为新二进制不再接受旧的命令路径。该账户用 `peers-broker install`（Broker 服务）或 `peers-relay install`（中继服务）重新安装它，之后它就会经程序名链接运行新版本。
+
+由 v0.10.0 或本版本之前的任何发行版执行的更新不会输出提示，因为运行的是那个发行版自己的更新过程。它完成后再运行一次 `sudo peers update`：这一次运行的是已经安装的发行版，会报告系统级安装已是最新，并列出每个仍把用户级服务留在已移除命令路径上的账户，以及该账户重新安装服务所运行的 `peers-broker install` 或 `peers-relay install`。
 
 中继条目在本版本中也移到 `relays.yaml`。配置文件里遗留的 `relays` 段会被忽略，Broker 会在运行日志里给出点名 `relays.yaml` 的警告；更新不会把这些条目搬过去。请手工把每个条目移进 `relays.yaml`，或者用 `peers relay add` 重新创建。条目进入 `relays.yaml` 之前，Broker 不会使用旧段里的任何中继。
 
