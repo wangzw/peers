@@ -108,7 +108,8 @@ func exerciseRelayService(t *testing.T) {
 	}
 
 	fingerprint := ""
-	setRelayConfigV2(t, "127.0.0.1:17444")
+	relayAddr := dsutil.FreeLoopbackAddr(t)
+	setRelayConfigV2(t, relayAddr)
 
 	started := runRelayUser(t, "service", "start", "--relay")
 	if started.ExitCode != 0 {
@@ -123,13 +124,13 @@ func exerciseRelayService(t *testing.T) {
 	if status.Level != level {
 		t.Errorf("the relay status record names level %q, want %q", status.Level, level)
 	}
-	if !strings.Contains(status.Listen, "17444") {
-		t.Errorf("the relay listens on %q, want the default port 17444", status.Listen)
+	if status.Listen != relayAddr {
+		t.Errorf("the relay listens on %q, want the configured %q", status.Listen, relayAddr)
 	}
 	relayBeforeBroker := relayPID(domain)
 	assertRelayStatusRunning(t, level, relayBeforeBroker, version)
 
-	dsutil.WriteUserConfig(t, "127.0.0.1:"+controlUserPort)
+	dsutil.WriteUserConfig(t, dsutil.FreeLoopbackAddr(t))
 	if res := dsutil.Run(t, installedBinary, "service", "install"); res.ExitCode != 0 {
 		t.Fatalf("installing the %s-level Broker service: exit %d\nstdout: %s\nstderr: %s",
 			level, res.ExitCode, res.Stdout, res.Stderr)
@@ -291,11 +292,11 @@ func relayDisabled(t *testing.T, domain string) bool {
 }
 
 // setRelayConfigV2 writes a version 2 relay configuration: the address Brokers
-// use and the self-signed TLS mode, for which the relay generates its
-// certificate in its data directory.
+// use, the same address as the relay's listener, and the self-signed TLS mode,
+// for which the relay generates its certificate in its data directory.
 func setRelayConfigV2(t *testing.T, address string) {
 	t.Helper()
-	content := fmt.Sprintf("relay:\n  address: %q\n  tls: self_signed\n", address)
+	content := fmt.Sprintf("relay:\n  address: %q\n  tls: self_signed\n  listen: %q\n", address, address)
 	path := relayConfigPath()
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("writing %s: %v", path, err)
