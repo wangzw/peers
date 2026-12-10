@@ -258,13 +258,13 @@ var (
 	// exceed MaxRelayAdvertised.
 	ErrTooManyRelayAddresses = errors.New("too many relay entries set to register")
 	// ErrUnknownRelay reports a relay key whose entry does not exist; the
-	// message names the configuration file and peers config relay add.
+	// message names the configuration file and peers relay add.
 	ErrUnknownRelay = errors.New("unknown relay entry")
 	// ErrRelayEntryExists reports Add of a name an entry already has.
 	ErrRelayEntryExists = errors.New("relay entry already exists")
 	// ErrRelayEntryReadOnly reports a Set of a relay entry key that cannot be
 	// changed through Set.
-	ErrRelayEntryReadOnly = errors.New("a relay entry key cannot be changed through set_config or peers config set")
+	ErrRelayEntryReadOnly = errors.New("a relay entry key cannot be changed through set_config or peers-broker config set")
 	ErrFileWrite          = errors.New("cannot write the configuration file")
 	// ErrLowPortDenied reports that a system Broker refused a listen port
 	// below 1024 because the caller is not root or another account can write

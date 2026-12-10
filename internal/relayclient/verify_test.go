@@ -180,7 +180,7 @@ func tamperSignature(t testing.TB, leaf *x509.Certificate) *x509.Certificate {
 }
 
 func selfSignedSentence(name string) string {
-	return fmt.Sprintf("the relay presents a self-signed certificate; if this relay is yours, trust it with peers config relay change %s --trust-self-signed, or set relays.%s.trust_self_signed: true in relays.yaml", name, name)
+	return fmt.Sprintf("the relay presents a self-signed certificate; if this relay is yours, trust it with peers relay change %s --trust-self-signed, or set relays.%s.trust_self_signed: true in relays.yaml", name, name)
 }
 
 // TestVerifyRelayCertificateSentences checks every row of the fixed-sentence
@@ -301,7 +301,7 @@ func TestVerifyRelayCertificateSelfSignedSentence(t *testing.T) {
 				t.Errorf("sentence = %q, want %q", got, tt.want)
 			}
 			if tt.source == EntryFromStartupOption {
-				for _, forbidden := range []string{"peers config relay", "relays.", "configuration file"} {
+				for _, forbidden := range []string{"peers relay", "relays.", "configuration file"} {
 					if strings.Contains(err.Error(), forbidden) {
 						t.Errorf("startup-option sentence %q contains %q", err.Error(), forbidden)
 					}
