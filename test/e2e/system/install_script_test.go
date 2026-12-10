@@ -250,6 +250,50 @@ const (
 	opencodeNewSessionLine = "New opencode sessions get peers without restarting the background service."
 )
 
+// installProgram is one agent program the install script registers the peer MCP
+// server with, together with the lines the script prints for it.
+type installProgram struct {
+	name string
+	// unchanged is the exact notice printed when the program already holds the
+	// registration the run would write.
+	unchanged string
+	// skipNoAccount is the state reported when the script runs as root with no
+	// account to register for.
+	skipNoAccount string
+	// manualCommand returns the command printed for the account to register by
+	// hand.
+	manualCommand func(prefix string) string
+}
+
+// installPrograms lists every agent program the install script registers, so a
+// program the script learns to register is added here once.
+var installPrograms = []installProgram{
+	{
+		name:          "Claude Code",
+		unchanged:     "install.sh: the peer MCP server is already registered; leaving it unchanged.",
+		skipNoAccount: "skipped (no account to register for)",
+		manualCommand: func(prefix string) string {
+			return "claude mcp add --scope user peer -- " + prefix + " mcp --agent-type claude-code"
+		},
+	},
+	{
+		name:          "Codex CLI",
+		unchanged:     "install.sh: the peer MCP server is already registered with Codex CLI; leaving it unchanged.",
+		skipNoAccount: "skipped (no account to register for)",
+		manualCommand: func(prefix string) string {
+			return "codex mcp add peer -- " + prefix + " mcp --agent-type codex"
+		},
+	},
+	{
+		name:          "opencode",
+		unchanged:     "install.sh: the peer MCP server is already registered with opencode; leaving it unchanged.",
+		skipNoAccount: "skipped (no account to register for)",
+		manualCommand: func(prefix string) string {
+			return "opencode mcp add --global peer -- " + prefix + " mcp --agent-type opencode"
+		},
+	},
+}
+
 // TestREQBrokerConfig162_UserInstallRegistersOpencode checks that a user
 // installation registers the peer server in the account's global opencode
 // configuration, leaves an existing entry unchanged, notes a different command,
@@ -901,22 +945,28 @@ func TestREQBrokerConfig070_ReinstallKeepsPrefixDirectory(t *testing.T) {
 		}
 		assertInstallMCPAdd(t, 1, installPrefixBinary, installUID, installHome)
 
-		// Both programs report an existing registration they leave alone. Claude
-		// Code's notice appends no command; Codex CLI's adds its own name. A
-		// notice that appends a command names a different binary, which means
-		// this run tried to register one.
+		// Every program reports an existing registration it leaves alone, each
+		// with its own notice. A notice that appends a command names a different
+		// binary, which means this run tried to register one.
 		output := res.Stdout + res.Stderr
-		const (
-			claudeUnchanged = "install.sh: the peer MCP server is already registered; leaving it unchanged."
-			codexUnchanged  = "install.sh: the peer MCP server is already registered with Codex CLI; leaving it unchanged."
-		)
-		for _, want := range []string{claudeUnchanged, codexUnchanged} {
-			if !strings.Contains(output, want) {
-				t.Errorf("the second run's output does not contain %q:\n%s", want, output)
+		for _, program := range installPrograms {
+			if !strings.Contains(output, program.unchanged) {
+				t.Errorf("the second run's output does not contain %s's notice %q:\n%s",
+					program.name, program.unchanged, output)
 			}
 		}
 		for _, line := range strings.Split(output, "\n") {
-			if strings.Contains(line, "already registered with ") && line != codexUnchanged {
+			if !strings.Contains(line, "already registered with ") {
+				continue
+			}
+			known := false
+			for _, program := range installPrograms {
+				if line == program.unchanged {
+					known = true
+					break
+				}
+			}
+			if !known {
 				t.Errorf("the second run's output has %q, want the registration left as it was:\n%s", line, output)
 			}
 		}
@@ -2032,7 +2082,7 @@ func installClaudeLog(t *testing.T) string {
 // that one registration, that a removed registration is written again, that a
 // missing codex is reported with the command to register later, that a user
 // installation whose environment sets CODEX_HOME records it, and that --no-mcp
-// registers with neither program.
+// registers with neither Claude Code nor Codex CLI.
 func TestREQBrokerConfig160_UserInstallRegistersCodex(t *testing.T) {
 	if !syscontainer.InContainer() {
 		stageInstallArchive(t)
@@ -2170,7 +2220,7 @@ func TestREQBrokerConfig160_UserInstallRegistersCodex(t *testing.T) {
 		}
 	})
 
-	t.Run("REQ-broker-config-160 --no-mcp registers with neither program", func(t *testing.T) {
+	t.Run("REQ-broker-config-160 --no-mcp registers with neither Claude Code nor Codex CLI", func(t *testing.T) {
 		resetImageClaudeState(t)
 		resetImageCodexState(t)
 		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh", "--user", "--no-mcp")
@@ -2254,29 +2304,34 @@ func TestREQBrokerConfig160_SystemInstallRegistersCodex(t *testing.T) {
 		}
 	})
 
-	t.Run("REQ-broker-config-160 root without an account skips both programs alike", func(t *testing.T) {
+	t.Run("REQ-broker-config-160 root without an account skips every program alike", func(t *testing.T) {
 		resetImageClaudeState(t)
 		resetImageCodexState(t)
 
 		// A root run without sudo has no SUDO_USER, so there is no account to
-		// register for; Claude Code and Codex CLI must skip it for the same
-		// reason and print their manual commands.
+		// register for; every program must skip it for the same reason and print
+		// its manual command.
 		res := runInstallScriptAs(t, "root", nil, archive, "sh", "./install.sh", "--system")
 		if res.ExitCode != 0 {
 			t.Fatalf("root system install without an account: exit %d\nstdout: %s\nstderr: %s",
 				res.ExitCode, strings.TrimSpace(res.Stdout), strings.TrimSpace(res.Stderr))
 		}
 		output := res.Stdout + res.Stderr
-		if got := strings.Count(output, "skipped (no account to register for)"); got != 2 {
-			t.Errorf("output states %q %d times, want once for each program:\n%s",
-				"skipped (no account to register for)", got, output)
+		wantSkips := map[string]int{}
+		for _, program := range installPrograms {
+			wantSkips[program.skipNoAccount]++
 		}
-		for _, want := range []string{
-			"claude mcp add --scope user peer -- " + installSystemPrefix + " mcp --agent-type claude-code",
-			"codex mcp add peer -- " + installSystemPrefix + " mcp --agent-type codex",
-		} {
+		for skip, want := range wantSkips {
+			if got := strings.Count(output, skip); got != want {
+				t.Errorf("output states %q %d times, want once for each of %d programs:\n%s",
+					skip, got, want, output)
+			}
+		}
+		for _, program := range installPrograms {
+			want := program.manualCommand(installSystemPrefix)
 			if !strings.Contains(output, want) {
-				t.Errorf("output does not contain the manual command %q:\n%s", want, output)
+				t.Errorf("output does not contain %s's manual command %q:\n%s",
+					program.name, want, output)
 			}
 		}
 		if calls := installMCPAddCalls(t); len(calls) != 0 {
