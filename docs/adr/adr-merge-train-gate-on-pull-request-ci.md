@@ -4,7 +4,7 @@
 
 Local gates run in parallel on one host and contend with each other and with other work there. A local run uses the developer's environment, which differs from CI's, and its macOS checks need a separate draft pull request.
 
-CI runs on GitHub-hosted runners and on self-hosted ones beside them, Linux pods and macOS virtual machines, selected by repository variables. GitHub-hosted runners cannot carry a CI run for every segment the train must land.
+CI runs on GitHub-hosted runners and on self-hosted ones beside them, Linux pods and macOS virtual machines, selected by repository variables.
 
 ## Options Considered
 
