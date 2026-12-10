@@ -43,9 +43,10 @@ const (
 // dispatcher hands one agent's messages to its handler one at a time, in the
 // order dispatch was called.
 type dispatcher struct {
-	deliver func(ctx context.Context, m Message) Outcome
-	report  func(*localpb.DeliveryReport)
-	log     *slog.Logger
+	deliver  func(ctx context.Context, m Message) Outcome
+	accepted func(ctx context.Context, m Message)
+	report   func(*localpb.DeliveryReport)
+	log      *slog.Logger
 
 	mu      sync.Mutex
 	closing bool
@@ -65,11 +66,18 @@ type queuedDelivery struct {
 }
 
 func newDispatcher(deliver func(ctx context.Context, m Message) Outcome, report func(*localpb.DeliveryReport), log *slog.Logger) *dispatcher {
+	return newDispatcherWithAccepted(deliver, nil, report, log)
+}
+
+// newDispatcherWithAccepted builds a dispatcher that also calls accepted for
+// each delivery it reports Accepted, before the report is sent.
+func newDispatcherWithAccepted(deliver func(ctx context.Context, m Message) Outcome, accepted func(ctx context.Context, m Message), report func(*localpb.DeliveryReport), log *slog.Logger) *dispatcher {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
 	d := &dispatcher{
 		deliver:    deliver,
+		accepted:   accepted,
 		report:     report,
 		log:        log,
 		wake:       make(chan struct{}, 1),
@@ -148,17 +156,26 @@ func (d *dispatcher) handOff(q *queuedDelivery) {
 
 	select {
 	case r := <-done:
-		d.settle(ev.DeliveryId, protoOutcome(r.outcome), r.detail)
+		d.reportOutcome(ctx, m, ev, r)
 	case <-ctx.Done():
 		// A handler that returned as the deadline passed still has its own
 		// outcome reported.
 		select {
 		case r := <-done:
-			d.settle(ev.DeliveryId, protoOutcome(r.outcome), r.detail)
+			d.reportOutcome(ctx, m, ev, r)
 		default:
 			d.settle(ev.DeliveryId, localpb.DeliveryOutcome_DELIVERY_OUTCOME_UNCERTAIN, detailTimeLimitReached)
 		}
 	}
+}
+
+// reportOutcome records an accepted message before its report is sent and then
+// reports the handler's own outcome.
+func (d *dispatcher) reportOutcome(ctx context.Context, m Message, ev *localpb.Delivery, r deliveryResult) {
+	if r.outcome == Accepted && d.accepted != nil {
+		d.accepted(ctx, m)
+	}
+	d.settle(ev.DeliveryId, protoOutcome(r.outcome), r.detail)
 }
 
 func (d *dispatcher) signal() {
