@@ -57,7 +57,7 @@ func TestRegistrationSetSecondIdentityKeepsFirst(t *testing.T) {
 	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{})
 	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec(testSetNoIdentityText))
 
-	c1, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"}, nil, false)
+	c1, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"})
 	if err != nil {
 		t.Fatalf("resolve s1: %v", err)
 	}
@@ -69,7 +69,7 @@ func TestRegistrationSetSecondIdentityKeepsFirst(t *testing.T) {
 		t.Fatalf("Complete: %v", err)
 	}
 
-	same, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"}, nil, false)
+	same, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"})
 	if err != nil {
 		t.Fatalf("resolve the same identity: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestRegistrationSetSecondIdentityKeepsFirst(t *testing.T) {
 		t.Fatal("the same identity opened a second registration")
 	}
 
-	c2, err := set.resolve(identity{name: "test-agent", stableID: "test:s2"}, nil, false)
+	c2, err := set.resolve(identity{name: "test-agent", stableID: "test:s2"})
 	if err != nil {
 		t.Fatalf("resolve s2: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestRegistrationSetConcurrentFirstCallsOpenOnce(t *testing.T) {
 	}
 	first := make(chan result, 1)
 	go func() {
-		c, err := set.resolve(id, nil, false)
+		c, err := set.resolve(id)
 		first <- result{c: c, err: err}
 	}()
 	select {
@@ -138,7 +138,7 @@ func TestRegistrationSetConcurrentFirstCallsOpenOnce(t *testing.T) {
 
 	second := make(chan result, 1)
 	go func() {
-		c, err := set.resolve(id, nil, false)
+		c, err := set.resolve(id)
 		second <- result{c: c, err: err}
 	}()
 	var r2 result
@@ -185,14 +185,14 @@ func TestRegistrationSetOnlyIsAmbiguousWithTwo(t *testing.T) {
 	if _, ok := set.only(); ok {
 		t.Fatal("only() returned a registration before any opened")
 	}
-	c1, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"}, nil, false)
+	c1, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"})
 	if err != nil {
 		t.Fatalf("resolve s1: %v", err)
 	}
 	if only, ok := set.only(); !ok || only != c1 {
 		t.Fatal("only() did not return the single registration")
 	}
-	if _, err := set.resolve(identity{name: "test-agent", stableID: "test:s2"}, nil, false); err != nil {
+	if _, err := set.resolve(identity{name: "test-agent", stableID: "test:s2"}); err != nil {
 		t.Fatalf("resolve s2: %v", err)
 	}
 	if _, ok := set.only(); ok {
@@ -218,43 +218,17 @@ func TestRegistrationSetNoIdentityAccess(t *testing.T) {
 	}
 }
 
-// TestRegistrationSetCheckFailureOpensNothing checks that a failing
-// reachability check opens no registration and leaves other identities alone.
-func TestRegistrationSetCheckFailureOpensNothing(t *testing.T) {
-	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{})
-	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec(testSetNoIdentityText))
-
-	wantErr := errors.New("this session is not reachable")
-	_, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"}, func() error { return wantErr }, false)
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("resolve error = %v, want %v", err, wantErr)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-	defer cancel()
-	if _, err := srv.NextAgent(ctx); err == nil {
-		t.Fatal("a failing check opened a registration")
-	}
-
-	if _, err := set.resolve(identity{name: "test-agent", stableID: "test:s2"}, nil, false); err != nil {
-		t.Fatalf("resolve s2: %v", err)
-	}
-	conn := runNextAgent(t, srv)
-	if got := registrationOf(conn.First).GetStableId(); got != "test:s2" {
-		t.Fatalf("stable id = %q, want test:s2", got)
-	}
-}
-
 // TestRegistrationSetStopClosesEveryRegistration checks that every
 // registration ends with the process.
 func TestRegistrationSetStopClosesEveryRegistration(t *testing.T) {
 	srv := fakelocal.Start(t, fakelocal.SocketPath(t), fakelocal.Handlers{})
 	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec(testSetNoIdentityText))
 
-	if _, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"}, nil, false); err != nil {
+	if _, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"}); err != nil {
 		t.Fatalf("resolve s1: %v", err)
 	}
 	conn1 := runNextAgent(t, srv)
-	if _, err := set.resolve(identity{name: "test-agent", stableID: "test:s2"}, nil, false); err != nil {
+	if _, err := set.resolve(identity{name: "test-agent", stableID: "test:s2"}); err != nil {
 		t.Fatalf("resolve s2: %v", err)
 	}
 	conn2 := runNextAgent(t, srv)

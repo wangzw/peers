@@ -2561,7 +2561,7 @@ func TestRegistrationAwaitRegistration(t *testing.T) {
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
 	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec("test sent no session id with this tool call"))
 
-	ctrl, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"}, nil, false)
+	ctrl, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
@@ -2590,7 +2590,7 @@ func TestRegistrationAwaitRegistrationCancelled(t *testing.T) {
 	srv := fakelocal.Start(t, sock, fakelocal.Handlers{})
 	set := newTestRegistrationSet(t, srv, callIdentityControllerSpec("test sent no session id with this tool call"))
 
-	ctrl, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"}, nil, false)
+	ctrl, err := set.resolve(identity{name: "test-agent", stableID: "test:s1"})
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}

@@ -83,29 +83,16 @@ func (s *registrationSet) newControllerLocked() *registrationController {
 	return c
 }
 
-// resolve returns the registration for id, opening it when check (the agent
-// type's reachability check, nil for none) passes. needsAgent says whether the
-// call needs the agent identity: a call that does runs the check again on
-// every later call as well, so a session that became unreachable answers that
-// call and keeps its open registration; a call that does not runs the check
-// only on the first call, which opens the registration.
-func (s *registrationSet) resolve(id identity, check func() error, needsAgent bool) (*registrationController, error) {
+// resolve returns the registration for id, opening it when none is open yet.
+// The acting identity the call runs under was already decided by the agent
+// type's hook, so a call whose identity another session's registration holds
+// reuses that registration here.
+func (s *registrationSet) resolve(id identity) (*registrationController, error) {
 	s.mu.Lock()
 	c := s.byID[id.stableID]
 	s.mu.Unlock()
 	if c != nil {
-		if needsAgent && check != nil {
-			if err := check(); err != nil {
-				return nil, err
-			}
-		}
 		return c, nil
-	}
-
-	if check != nil {
-		if err := check(); err != nil {
-			return nil, err
-		}
 	}
 
 	if s.beforeOpen != nil {

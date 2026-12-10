@@ -256,7 +256,7 @@ func TestListBrokersLinkPath(t *testing.T) {
 	}
 }
 
-// TestListBrokersReachability checks the reachability fields the model reads
+// TestListBrokersReachability verifies the reachability fields the model reads
 // for each peer: the state name and, for reconnecting and unreachable, the
 // time the state began in RFC 3339 UTC to the second. A non-peer and a peer
 // with no state carry neither field.

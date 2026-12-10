@@ -59,7 +59,7 @@ func (c *callIdentity) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 			}
 			id = acted
 		}
-		ctrl, err := c.set.resolve(id, nil, toolNeedsAgent[name])
+		ctrl, err := c.set.resolve(id)
 		if err != nil {
 			return toolResultError(name, err), nil
 		}
