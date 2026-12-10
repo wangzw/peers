@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -14,7 +15,7 @@ import (
 	"github.com/wangzw/peers/internal/mcpserver"
 )
 
-const mcpUsage = "usage: peers mcp --agent-type claude-code [--embedded-broker [--persist-dir <absolute path>] [--relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]]...]"
+const mcpUsage = "usage: peers mcp --agent-type <claude-code|codex> [--embedded-broker [--persist-dir <absolute path>] [--relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]]...]"
 
 // The name cannot change and the command must not appear in the help listing,
 // because Claude Code starts the MCP server with "peers mcp".
@@ -73,13 +74,14 @@ func (a *app) mcpCmd(ctx context.Context, args []string) int {
 		return exitUsage
 	}
 
-	supported := strings.Join(mcpserver.SupportedAgentTypes(), ", ")
+	supported := mcpserver.SupportedAgentTypes()
+	supportedList := strings.Join(supported, ", ")
 	if !agentType.set {
-		_, _ = fmt.Fprintf(a.stderr, "peers mcp: --agent-type is required; supported values: %s\n", supported)
+		_, _ = fmt.Fprintf(a.stderr, "peers mcp: --agent-type is required; supported values: %s\n", supportedList)
 		return exitUsage
 	}
-	if agentType.value != mcpserver.AgentTypeClaudeCode {
-		_, _ = fmt.Fprintf(a.stderr, "peers mcp: unsupported --agent-type %q; supported values: %s\n", agentType.value, supported)
+	if !slices.Contains(supported, agentType.value) {
+		_, _ = fmt.Fprintf(a.stderr, "peers mcp: unsupported --agent-type %q; supported values: %s\n", agentType.value, supportedList)
 		return exitUsage
 	}
 	local, link := a.deps.protocolVersions()

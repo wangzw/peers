@@ -26,7 +26,7 @@ import (
 // mcpUsageLine is the usage line the command prints for peers mcp. The tests
 // spell it
 // out instead of reading mcpUsage so that a wrong usage line fails them.
-const mcpUsageLine = "usage: peers mcp --agent-type claude-code [--embedded-broker [--persist-dir <absolute path>] [--relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]]...]"
+const mcpUsageLine = "usage: peers mcp --agent-type <claude-code|codex> [--embedded-broker [--persist-dir <absolute path>] [--relay <name>=<address>[,register=<true|false>][,trust_self_signed=<true|false>]]...]"
 
 type lineResult struct {
 	line string
@@ -185,15 +185,15 @@ func (p *mcpProc) killIfRunning() {
 }
 
 // TestMCPUnsupportedAgentType checks that an unsupported --agent-type makes the
-// process exit 2 with an error naming the value and the supported values.
+// process exit 2 with an error naming the value and both supported values.
 func TestMCPUnsupportedAgentType(t *testing.T) {
 	t.Parallel()
 
-	res := runCLI(t, newSandbox(t), processTimeout, "mcp", "--agent-type", "opencode")
+	res := runCLI(t, newSandbox(t), processTimeout, "mcp", "--agent-type", "gemini")
 	if res.code != exitUsage {
 		t.Fatalf("exit code = %d, want %d (stderr %q)", res.code, exitUsage, res.stderr)
 	}
-	for _, want := range []string{"opencode", "claude-code"} {
+	for _, want := range []string{"gemini", "claude-code", "codex"} {
 		if !strings.Contains(res.stderr, want) {
 			t.Fatalf("stderr = %q, want it to name %q", res.stderr, want)
 		}
@@ -478,12 +478,14 @@ func TestMCPHelp(t *testing.T) {
 	}
 }
 
-// TestMCPAcceptsAgentType checks that the space and equals forms of
-// --agent-type claude-code both start the server.
+// TestMCPAcceptsAgentType checks that the space and equals forms of an accepted
+// --agent-type value start the server.
 func TestMCPAcceptsAgentType(t *testing.T) {
 	for _, args := range [][]string{
 		{"--agent-type", "claude-code"},
 		{"--agent-type=claude-code"},
+		{"--agent-type", "codex"},
+		{"--agent-type=codex"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			stub := &stubDeps{}
@@ -510,7 +512,7 @@ func TestMCPRequiresAgentType(t *testing.T) {
 	if got := a.mcpCmd(context.Background(), nil); got != exitUsage {
 		t.Fatalf("mcpCmd(nil) returned %d, want %d", got, exitUsage)
 	}
-	if want := "peers mcp: --agent-type is required; supported values: claude-code\n"; stderr.String() != want {
+	if want := "peers mcp: --agent-type is required; supported values: claude-code, codex\n"; stderr.String() != want {
 		t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 	}
 	if stdout.Len() != 0 {
@@ -524,7 +526,7 @@ func TestMCPRequiresAgentType(t *testing.T) {
 // TestMCPRejectsUnsupportedAgentType checks the refusal for an unknown or
 // differently cased value.
 func TestMCPRejectsUnsupportedAgentType(t *testing.T) {
-	for _, value := range []string{"opencode", "Claude-Code"} {
+	for _, value := range []string{"gemini", "Claude-Code"} {
 		t.Run(value, func(t *testing.T) {
 			stub := &stubDeps{}
 			a, stdout, stderr := newMCPApp(stub)
@@ -532,7 +534,7 @@ func TestMCPRejectsUnsupportedAgentType(t *testing.T) {
 			if got := a.mcpCmd(context.Background(), []string{"--agent-type", value}); got != exitUsage {
 				t.Fatalf("mcpCmd(%q) returned %d, want %d", value, got, exitUsage)
 			}
-			if want := fmt.Sprintf("peers mcp: unsupported --agent-type %q; supported values: claude-code\n", value); stderr.String() != want {
+			if want := fmt.Sprintf("peers mcp: unsupported --agent-type %q; supported values: claude-code, codex\n", value); stderr.String() != want {
 				t.Fatalf("stderr = %q, want %q", stderr.String(), want)
 			}
 			if stdout.Len() != 0 {

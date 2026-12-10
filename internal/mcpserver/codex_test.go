@@ -23,8 +23,8 @@ func TestCodexSpec(t *testing.T) {
 		t.Fatalf("spec timing = %v, want registerOnFirstToolCall", codexSpec.timing)
 	}
 	checkSpecHooks(t, codexSpec)
-	if slices.Contains(SupportedAgentTypes(), AgentTypeCodex) {
-		t.Fatalf("SupportedAgentTypes() offers %q before the agent type is accepted", AgentTypeCodex)
+	if !slices.Contains(SupportedAgentTypes(), AgentTypeCodex) {
+		t.Fatalf("SupportedAgentTypes() does not offer %q", AgentTypeCodex)
 	}
 }
 
