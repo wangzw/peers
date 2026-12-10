@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -797,7 +798,7 @@ func releaseCheckPackages(t *testing.T, root string, known map[string]string) ma
 	t.Helper()
 	cmd := exec.Command("make", "-n", "release-check", "VERSION=v9.9.9")
 	cmd.Dir = root
-	cmd.Env = withoutMakeflags(os.Environ())
+	cmd.Env = withoutMakeflags(os.Environ(), makefileVariables(t, root))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("make -n release-check: %v\n%s", err, out)
@@ -829,14 +830,54 @@ func releaseCheckPackages(t *testing.T, root string, known map[string]string) ma
 	return nil
 }
 
+// makefileVariables returns the names of the variables the Makefile in dir
+// assigns at the top level. A calling make exports its command-line overrides of
+// these into every recipe, and a nested make reads them again, so a test that
+// starts a nested make must drop them. An assignment is a name with =, :=, ::=,
+// ?=, += or !=, optionally after leading spaces and the export, private or
+// override word, or a define of a name. A line that starts with a tab is a
+// recipe line and is skipped.
+func makefileVariables(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "Makefile"))
+	if err != nil {
+		t.Fatalf("reading the Makefile: %v", err)
+	}
+	assign := regexp.MustCompile(`^ *(?:(?:export|private|override) +)*([A-Za-z_][A-Za-z0-9_]*) *(?:!=|\?=|\+=|::=|:=|=)`)
+	define := regexp.MustCompile(`^ *(?:(?:export|private|override) +)*define +([A-Za-z_][A-Za-z0-9_]*)`)
+	vars := make(map[string]bool)
+	inDefine := false
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if inDefine {
+			if strings.TrimSpace(line) == "endef" {
+				inDefine = false
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "\t") {
+			continue
+		}
+		if m := define.FindStringSubmatch(line); m != nil {
+			vars[m[1]] = true
+			inDefine = true
+			continue
+		}
+		if m := assign.FindStringSubmatch(line); m != nil {
+			vars[m[1]] = true
+		}
+	}
+	return vars
+}
+
 // withoutMakeflags drops the variables that would carry this make run's flags
-// and jobserver into the nested make, which cannot use them.
-func withoutMakeflags(env []string) []string {
+// and jobserver into the nested make, which cannot use them, and every variable
+// the root Makefile assigns, which a calling make exports from its command line.
+func withoutMakeflags(env []string, makeVars map[string]bool) []string {
 	kept := make([]string, 0, len(env))
 	for _, entry := range env {
 		name, _, _ := strings.Cut(entry, "=")
-		switch name {
-		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL":
+		if name == "MAKEFLAGS" || name == "MFLAGS" || name == "MAKELEVEL" || makeVars[name] {
 			continue
 		}
 		kept = append(kept, entry)

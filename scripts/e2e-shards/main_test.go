@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -236,6 +237,89 @@ func TestRunNamesForSplitPackage(t *testing.T) {
 	}
 }
 
+// makefileVariables returns the names of the variables the Makefile in dir
+// assigns at the top level. A calling make exports its command-line overrides of
+// these into every recipe, and a nested make reads them again, so a test that
+// starts a nested make must drop them. An assignment is a name with =, :=, ::=,
+// ?=, += or !=, optionally after leading spaces and the export, private or
+// override word, or a define of a name. A line that starts with a tab is a
+// recipe line and is skipped.
+func makefileVariables(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "Makefile"))
+	if err != nil {
+		t.Fatalf("reading the Makefile: %v", err)
+	}
+	assign := regexp.MustCompile(`^ *(?:(?:export|private|override) +)*([A-Za-z_][A-Za-z0-9_]*) *(?:!=|\?=|\+=|::=|:=|=)`)
+	define := regexp.MustCompile(`^ *(?:(?:export|private|override) +)*define +([A-Za-z_][A-Za-z0-9_]*)`)
+	vars := make(map[string]bool)
+	inDefine := false
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if inDefine {
+			if strings.TrimSpace(line) == "endef" {
+				inDefine = false
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "\t") {
+			continue
+		}
+		if m := define.FindStringSubmatch(line); m != nil {
+			vars[m[1]] = true
+			inDefine = true
+			continue
+		}
+		if m := assign.FindStringSubmatch(line); m != nil {
+			vars[m[1]] = true
+		}
+	}
+	return vars
+}
+
+// TestMakefileVariablesRecognizesAssignmentForms covers the forms the Makefile
+// does not use today: leading spaces, the export, private and override words,
+// !=, and define. It reads the fixture without running make, which keeps the
+// forms the reader accepts independent of the make version the test runs under.
+func TestMakefileVariablesRecognizesAssignmentForms(t *testing.T) {
+	dir := t.TempDir()
+	const makefile = `plain = 1
+colon := 2
+double ::= 3
+question ?= 4
+plus += 5
+shell != echo six
+  spaced = 7
+export exported = 8
+override overridden = 9
+private privatevar = 10
+define defined
+inner = 11
+endef
+override define overdefined
+inner2 = 12
+endef
+REST = 13
+`
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefile), 0o644); err != nil {
+		t.Fatalf("writing the fixture Makefile: %v", err)
+	}
+	vars := makefileVariables(t, dir)
+	for _, name := range []string{
+		"plain", "colon", "double", "question", "plus", "shell", "spaced",
+		"exported", "overridden", "privatevar", "defined", "overdefined", "REST",
+	} {
+		if !vars[name] {
+			t.Errorf("makefileVariables misses %q", name)
+		}
+	}
+	for _, name := range []string{"inner", "inner2"} {
+		if vars[name] {
+			t.Errorf("makefileVariables reports %q, a line inside a define body", name)
+		}
+	}
+}
+
 // makeEnv returns extraEnv layered over the test process's environment, with
 // the make variables a nested make would otherwise inherit dropped: GNU make
 // exports its command line into every recipe, and ?= yields to the environment.
@@ -258,31 +342,16 @@ func makeEnv(t *testing.T, extraEnv []string) []string {
 		name, _, _ := strings.Cut(kv, "=")
 		overridden[name] = true
 	}
+	makeVars := makefileVariables(t, moduleRoot(t))
 	env := make([]string, 0, len(os.Environ())+len(extraEnv))
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		if makeEnvDrop[name] || overridden[name] {
+		if overridden[name] || name == "MAKEFLAGS" || name == "MFLAGS" || name == "MAKELEVEL" || makeVars[name] {
 			continue
 		}
 		env = append(env, kv)
 	}
 	return append(env, extraEnv...)
-}
-
-var makeEnvDrop = map[string]bool{
-	"MAKEFLAGS":      true,
-	"MFLAGS":         true,
-	"MAKELEVEL":      true,
-	"TEST_JOBS":      true,
-	"E2E_JOBS":       true,
-	"E2E_TIER":       true,
-	"E2E_SHARD_JOBS": true,
-	"E2E_SHARD":      true,
-	"E2E_PKGS":       true,
-	"E2E_RUN":        true,
-	"JOBS":           true,
-	"COVER_DIR":      true,
-	"SCOPE":          true,
 }
 
 // makeDryRun runs make -n at the module root and returns its combined output.
@@ -797,25 +866,16 @@ func TestEmbeddedFullTierList(t *testing.T) {
 	}
 }
 
-// makeDropEnv removes variables that would change a dry run, so each test sees
-// the defaults and the values it passes.
-var makeDropEnv = map[string]bool{
-	"MAKEFLAGS": true,
-	"MAKELEVEL": true,
-	"E2E_TIER":  true,
-	"COVER_DIR": true,
-	"E2E_PKGS":  true,
-	"E2E_RUN":   true,
-}
-
 // runMake runs make in dir and returns its combined output and exit code. A
 // non-zero exit is returned as a code, not a test failure, so a test can assert
-// the guard's exit 2.
+// the guard's exit 2. The make variables the root Makefile assigns are dropped
+// so the run sees its defaults and the values each test passes.
 func runMake(t *testing.T, dir string, extra map[string]string, args ...string) (string, int) {
 	t.Helper()
+	makeVars := makefileVariables(t, dir)
 	var env []string
 	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); makeDropEnv[k] {
+		if k, _, _ := strings.Cut(kv, "="); k == "MAKEFLAGS" || k == "MFLAGS" || k == "MAKELEVEL" || makeVars[k] {
 			continue
 		}
 		env = append(env, kv)

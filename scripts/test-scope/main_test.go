@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -19,19 +20,54 @@ func moduleRoot(t *testing.T) string {
 	return root
 }
 
+// makefileVariables returns the names of the variables the Makefile in dir
+// assigns at the top level. A calling make exports its command-line overrides of
+// these into every recipe, and a nested make reads them again, so a test that
+// starts a nested make must drop them. An assignment is a name with =, :=, ::=,
+// ?=, += or !=, optionally after leading spaces and the export, private or
+// override word, or a define of a name. A line that starts with a tab is a
+// recipe line and is skipped.
+func makefileVariables(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "Makefile"))
+	if err != nil {
+		t.Fatalf("reading the Makefile: %v", err)
+	}
+	assign := regexp.MustCompile(`^ *(?:(?:export|private|override) +)*([A-Za-z_][A-Za-z0-9_]*) *(?:!=|\?=|\+=|::=|:=|=)`)
+	define := regexp.MustCompile(`^ *(?:(?:export|private|override) +)*define +([A-Za-z_][A-Za-z0-9_]*)`)
+	vars := make(map[string]bool)
+	inDefine := false
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if inDefine {
+			if strings.TrimSpace(line) == "endef" {
+				inDefine = false
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "\t") {
+			continue
+		}
+		if m := define.FindStringSubmatch(line); m != nil {
+			vars[m[1]] = true
+			inDefine = true
+			continue
+		}
+		if m := assign.FindStringSubmatch(line); m != nil {
+			vars[m[1]] = true
+		}
+	}
+	return vars
+}
+
 // makeEnv drops the make variables a nested make would inherit and points the
 // systemd ledger at a fresh file, as the e2e-shards tests do.
 func makeEnv(t *testing.T) []string {
 	t.Helper()
-	drop := map[string]bool{
-		"MAKEFLAGS": true, "MFLAGS": true, "MAKELEVEL": true,
-		"JOBS": true, "TEST_JOBS": true, "E2E_JOBS": true, "E2E_TIER": true,
-		"COVER_DIR": true, "SCOPE": true, "E2E_SHARD_JOBS": true, "E2E_SHARD": true,
-		"E2E_PKGS": true, "E2E_RUN": true,
-	}
+	makeVars := makefileVariables(t, moduleRoot(t))
 	var env []string
 	for _, kv := range os.Environ() {
-		if name, _, _ := strings.Cut(kv, "="); drop[name] {
+		if name, _, _ := strings.Cut(kv, "="); name == "MAKEFLAGS" || name == "MFLAGS" || name == "MAKELEVEL" || makeVars[name] {
 			continue
 		}
 		env = append(env, kv)

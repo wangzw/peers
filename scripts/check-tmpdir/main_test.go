@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -153,17 +155,150 @@ func moduleRoot(t *testing.T) string {
 	}
 }
 
-// withoutCallerMakeVars drops the make flags and jobserver and the variables a
-// calling make exports from its command line, which would otherwise change
-// what the started make plans.
-func withoutCallerMakeVars(env []string) []string {
+// makefileVariables returns the names of the variables the Makefile in dir
+// assigns at the top level. A calling make exports its command-line overrides of
+// these into every recipe, and a nested make reads them again, so a test that
+// starts a nested make must drop them. An assignment is a name with =, :=, ::=,
+// ?=, += or !=, optionally after leading spaces and the export, private or
+// override word, or a define of a name. A line that starts with a tab is a
+// recipe line and is skipped.
+func makefileVariables(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(dir, "Makefile"))
+	if err != nil {
+		t.Fatalf("reading the Makefile: %v", err)
+	}
+	assign := regexp.MustCompile(`^ *(?:(?:export|private|override) +)*([A-Za-z_][A-Za-z0-9_]*) *(?:!=|\?=|\+=|::=|:=|=)`)
+	define := regexp.MustCompile(`^ *(?:(?:export|private|override) +)*define +([A-Za-z_][A-Za-z0-9_]*)`)
+	vars := make(map[string]bool)
+	inDefine := false
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if inDefine {
+			if strings.TrimSpace(line) == "endef" {
+				inDefine = false
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "\t") {
+			continue
+		}
+		if m := define.FindStringSubmatch(line); m != nil {
+			vars[m[1]] = true
+			inDefine = true
+			continue
+		}
+		if m := assign.FindStringSubmatch(line); m != nil {
+			vars[m[1]] = true
+		}
+	}
+	return vars
+}
+
+// makeDatabaseVariables returns the names of the variables make itself reports
+// for the Makefile in dir. The database also lists the variables make defines on
+// its own, so the names of an empty Makefile in a fresh directory are
+// subtracted. make runs with only PATH set, because a calling make exports its
+// own variables and a name such as MAKELEVEL would then appear as a difference.
+func makeDatabaseVariables(t *testing.T, dir string) map[string]bool {
+	t.Helper()
+	makePath := makeBinary(t)
+	reported := makeDatabaseNames(t, makePath, dir)
+	empty := t.TempDir()
+	if err := os.WriteFile(filepath.Join(empty, "Makefile"), nil, 0o644); err != nil {
+		t.Fatalf("writing the empty Makefile: %v", err)
+	}
+	for name := range makeDatabaseNames(t, makePath, empty) {
+		delete(reported, name)
+	}
+	return reported
+}
+
+// makeDatabaseNames returns the variable names in the Variables section of the
+// database make -p prints for the Makefile in dir. A bogus goal keeps make from
+// planning a real target, and -n keeps a catch-all rule from running it.
+func makeDatabaseNames(t *testing.T, makePath, dir string) map[string]bool {
+	t.Helper()
+	cmd := exec.Command(makePath, "-p", "-n", "--no-print-directory", "-f", "Makefile", "__check_tmpdir_variables__")
+	cmd.Dir = dir
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	out, err := cmd.Output()
+	if err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			t.Fatalf("running make -p in %s: %v", dir, err)
+		}
+	}
+	names, ok := databaseVariableNames(out)
+	if !ok {
+		t.Fatalf("make -p in %s printed no # Variables section:\n%s", dir, out)
+	}
+	return names
+}
+
+// databaseVariableNames returns the variable names in the Variables section of a
+// make -p database, and whether that section was found. The section ends at the
+// next section header. An entry is a name with an assignment operator, or a
+// define whose name stands alone and whose body is skipped to endef.
+func databaseVariableNames(out []byte) (map[string]bool, bool) {
+	assign := regexp.MustCompile(`^([^ \t=#][^ \t=]*) *(?:!=|\?=|\+=|::=|:=|=)`)
+	names := make(map[string]bool)
+	inSection := false
+	inDefine := false
+	for _, line := range strings.Split(string(out), "\n") {
+		if !inSection {
+			if line == "# Variables" {
+				inSection = true
+			}
+			continue
+		}
+		if line == "# Pattern-specific Variable Values" || line == "# Directories" ||
+			line == "# Implicit Rules" || line == "# Files" {
+			break
+		}
+		if inDefine {
+			if line == "endef" {
+				inDefine = false
+			}
+			continue
+		}
+		if name, ok := strings.CutPrefix(line, "define "); ok {
+			names[strings.TrimSpace(name)] = true
+			inDefine = true
+			continue
+		}
+		if m := assign.FindStringSubmatch(line); m != nil {
+			names[m[1]] = true
+		}
+	}
+	return names, inSection
+}
+
+// planDifference returns the first line where got differs from want, with both
+// lines, so a failing plan comparison names the change rather than dumping both
+// whole plans.
+func planDifference(want, got []byte) string {
+	w := strings.Split(string(want), "\n")
+	g := strings.Split(string(got), "\n")
+	for i := 0; i < len(w) && i < len(g); i++ {
+		if w[i] != g[i] {
+			return fmt.Sprintf("line %d:\n got: %s\nwant: %s", i+1, g[i], w[i])
+		}
+	}
+	if len(w) != len(g) {
+		return fmt.Sprintf("got %d lines, want %d", len(g), len(w))
+	}
+	return "the outputs differ only in trailing bytes"
+}
+
+// withoutCallerMakeVars drops the make flags and jobserver and every variable
+// the root Makefile assigns, which a calling make exports from its command line
+// and which would otherwise change what the started make plans.
+func withoutCallerMakeVars(env []string, makeVars map[string]bool) []string {
 	kept := make([]string, 0, len(env))
 	for _, entry := range env {
 		name, _, _ := strings.Cut(entry, "=")
-		switch name {
-		case "MAKEFLAGS", "MFLAGS", "MAKELEVEL",
-			"COVER_DIR", "COVER_TOTAL", "COVER_PACKAGE", "COVER_INPUTS", "COVER_FORMAT",
-			"E2E_TIER", "E2E_PKGS", "E2E_RUN", "JOBS":
+		if name == "MAKEFLAGS" || name == "MFLAGS" || name == "MAKELEVEL" || makeVars[name] {
 			continue
 		}
 		kept = append(kept, entry)
@@ -176,7 +311,7 @@ func makeRun(ctx context.Context, t *testing.T, makePath, dir, tmpdir string, ar
 	t.Helper()
 	cmd := exec.CommandContext(ctx, makePath, args...)
 	cmd.Dir = dir
-	cmd.Env = append(withoutCallerMakeVars(os.Environ()), "TMPDIR="+tmpdir)
+	cmd.Env = append(withoutCallerMakeVars(os.Environ(), makefileVariables(t, dir)), "TMPDIR="+tmpdir)
 	return cmd
 }
 
@@ -339,6 +474,107 @@ func TestMakeCheckPlanIgnoresCallerCoverDir(t *testing.T) {
 	}
 	if got := planTargets(out); !reflect.DeepEqual(got, checkPlanTargets) {
 		t.Fatalf("make -n check plans %v, want %v:\n%s", got, checkPlanTargets, out)
+	}
+}
+
+// TestMakeCheckPlanIgnoresCallerMakeVars checks that the plan a nested make
+// prints does not change when the calling make exported any variable the root
+// Makefile assigns at the top level, as make check TEST_JOBS=12 E2E_JOBS=6
+// E2E_SHARD_JOBS=2 does. The names come from the Makefile, so a variable added
+// later is covered without editing a list.
+func TestMakeCheckPlanIgnoresCallerMakeVars(t *testing.T) {
+	makePath := makeBinary(t)
+	root := moduleRoot(t)
+	tmp := t.TempDir()
+	vars := makefileVariables(t, root)
+	for _, name := range []string{"JOBS", "TEST_JOBS", "E2E_JOBS", "E2E_SHARD_JOBS", "SCOPE"} {
+		if !vars[name] {
+			t.Fatalf("the Makefile reader found no top-level %s; the plan test would not cover it", name)
+		}
+	}
+	baseline, err := makeRun(t.Context(), t, makePath, root, tmp, "-n", "check").CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n check: %v\n%s", err, baseline)
+	}
+	for name := range vars {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "551")
+			out, err := makeRun(t.Context(), t, makePath, root, tmp, "-n", "check").CombinedOutput()
+			if err != nil {
+				t.Fatalf("make -n check with %s=551 exported: %v\n%s", name, err, out)
+			}
+			if !bytes.Equal(out, baseline) {
+				t.Errorf("a nested make inherited %s=551 from the caller's environment and planned differently:\n%s", name, planDifference(baseline, out))
+			}
+		})
+	}
+}
+
+// TestMakefileVariablesMatchMakeDatabase checks the Makefile reader against make
+// itself: every variable make reports as assigned by the Makefile must be
+// recognized, so a new assignment written in a form the reader does not know
+// fails here rather than leaving a leak the plan tests miss. The known names
+// fail the test when make reports nothing, which would make the comparison pass
+// without checking anything.
+func TestMakefileVariablesMatchMakeDatabase(t *testing.T) {
+	root := moduleRoot(t)
+	vars := makefileVariables(t, root)
+	reported := makeDatabaseVariables(t, root)
+	for _, name := range []string{"JOBS", "TEST_JOBS", "E2E_JOBS", "E2E_SHARD_JOBS", "SCOPE", "scope_guard"} {
+		if !reported[name] {
+			t.Fatalf("make reports no top-level %s; the comparison would pass without checking anything", name)
+		}
+	}
+	for name := range reported {
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		if !vars[name] {
+			t.Errorf("makefileVariables misses %q, which make reports as assigned by the Makefile", name)
+		}
+	}
+}
+
+// TestMakefileVariablesRecognizesAssignmentForms covers the forms the Makefile
+// does not use today: leading spaces, the export, private and override words,
+// !=, and define. It reads the fixture without running make, which keeps the
+// forms the reader accepts independent of the make version the test runs under.
+func TestMakefileVariablesRecognizesAssignmentForms(t *testing.T) {
+	dir := t.TempDir()
+	const makefile = `plain = 1
+colon := 2
+double ::= 3
+question ?= 4
+plus += 5
+shell != echo six
+  spaced = 7
+export exported = 8
+override overridden = 9
+private privatevar = 10
+define defined
+inner = 11
+endef
+override define overdefined
+inner2 = 12
+endef
+REST = 13
+`
+	if err := os.WriteFile(filepath.Join(dir, "Makefile"), []byte(makefile), 0o644); err != nil {
+		t.Fatalf("writing the fixture Makefile: %v", err)
+	}
+	vars := makefileVariables(t, dir)
+	for _, name := range []string{
+		"plain", "colon", "double", "question", "plus", "shell", "spaced",
+		"exported", "overridden", "privatevar", "defined", "overdefined", "REST",
+	} {
+		if !vars[name] {
+			t.Errorf("makefileVariables misses %q", name)
+		}
+	}
+	for _, name := range []string{"inner", "inner2"} {
+		if vars[name] {
+			t.Errorf("makefileVariables reports %q, a line inside a define body", name)
+		}
 	}
 }
 
