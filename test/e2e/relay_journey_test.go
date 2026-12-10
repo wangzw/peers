@@ -209,11 +209,14 @@ func TestJourneyPairThroughRelay(t *testing.T) {
 		r.MustOK(t)
 		rjWaitRelayed(t, opB, "hostA.peer", relay.Address())
 
-		// Capture the relayed connection before blocking the relay: a block that
-		// drops the link first leaves nothing to reset.
-		relayed := rstOneConn(t, c, "hostB", relay.Address())
+		// Block the relay first so no redial slips past, then reset every open
+		// connection to it. The block's reset_on_data rule may already have
+		// dropped the link, and the dialler's pooled relay-request connection
+		// stays open for about 30 s beside the data one, so
+		// reset by the relay address instead of one captured connection that the
+		// strict ResetConn would fail to find once the block has closed it.
 		undo := c.Block(t, "hostB", c.Addr("relay1", "net"))
-		c.ResetConn(t, "hostB", relayed)
+		c.ResetConnsTo(t, "hostB", relay.Address())
 		rweWaitNotConnected(t, hostB, "hostA.peer")
 		undo()
 		// Both users see the link connected and relayed through R again.
