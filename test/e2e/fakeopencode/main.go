@@ -25,15 +25,18 @@
 //	PEERS_FAKE_OPENCODE_SCRIPT   a JSON object {"pid": N, "answers": [...]}
 //	                             whose pid, when set, is written to the record
 //	                             instead of this process's, and whose answers
-//	                             apply to the synthetic requests in order, one
-//	                             entry per request; a request after the last entry
-//	                             gets the default answer
+//	                             apply to the requests in the order they arrive
+//	                             for each request method, one entry per request;
+//	                             a request after the last matching entry gets the
+//	                             default answer
 //
-// One answer entry is {"status": N, "body": "...", "delay_ms": N,
-// "close_after_add": true, "pid": N}: a nonzero status is answered instead of
-// adding the message, body replaces the answer body, delay_ms waits before
-// answering, close_after_add adds the message and then closes the connection
-// without answering, and a nonzero pid rewrites the record's pid.
+// One answer entry is {"method": "...", "status": N, "body": "...", "delay_ms":
+// N, "close_after_add": true, "pid": N}. An empty method means POST, the
+// synthetic route; GET applies to GET /api/session/{id}. A nonzero status is
+// answered instead of the route's own answer, body replaces the answer body,
+// delay_ms waits before answering, close_after_add adds the message and then
+// closes the connection without answering, and a nonzero pid rewrites the
+// record's pid.
 package main
 
 import (
@@ -50,6 +53,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -67,11 +71,23 @@ const (
 )
 
 type answer struct {
+	// Method is the request method the answer applies to; empty means POST, the
+	// synthetic route. GET applies to GET /api/session/{id}.
+	Method        string `json:"method,omitempty"`
 	Status        int    `json:"status,omitempty"`
 	Body          string `json:"body,omitempty"`
 	DelayMS       int64  `json:"delay_ms,omitempty"`
 	CloseAfterAdd bool   `json:"close_after_add,omitempty"`
 	PID           int    `json:"pid,omitempty"`
+}
+
+// matches reports whether the answer applies to a request with method. An
+// answer that names no method applies to the synthetic POST alone.
+func (a answer) matches(method string) bool {
+	if a.Method == "" {
+		return method == http.MethodPost
+	}
+	return a.Method == method
 }
 
 type script struct {
@@ -268,7 +284,7 @@ type fake struct {
 	sessions map[string]string // session id -> parent id ("" for a main session)
 	items    map[string]map[string]item
 	owner    map[string]string // message id -> session id
-	answered int
+	consumed []bool            // per answer, whether a request of its method took it
 
 	script script
 	log    *os.File
@@ -405,7 +421,7 @@ func (f *fake) synthetic(w http.ResponseWriter, r *http.Request, body []byte) {
 
 	f.mu.Lock()
 	_, known := f.sessions[session]
-	answer, hasAnswer := f.nextAnswerLocked()
+	answer, hasAnswer := f.nextAnswerLocked(http.MethodPost)
 	f.mu.Unlock()
 
 	if !known {
@@ -460,29 +476,41 @@ func (f *fake) synthetic(w http.ResponseWriter, r *http.Request, body []byte) {
 	writeItem(w, session, added)
 }
 
-// nextAnswerLocked returns the script's answer for this synthetic request. A
+// nextAnswerLocked returns the script's next answer for a request with method:
+// the first unconsumed answer that names no method (POST) or that method. A
 // test writes or replaces the script while the service runs, so it is read
-// again for each request; a script that cannot be read leaves the previous
-// answers in place. The caller holds f.mu.
-func (f *fake) nextAnswerLocked() (answer, bool) {
+// again for each request, and replacing it resets which answers are consumed; a
+// script that cannot be read leaves the previous answers in place. The caller
+// holds f.mu.
+func (f *fake) nextAnswerLocked(method string) (answer, bool) {
 	if f.scriptPath != "" {
 		if sc, err := loadScript(); err == nil {
-			f.script = sc
+			if !slices.Equal(sc.Answers, f.script.Answers) {
+				f.script = sc
+				f.consumed = nil
+			} else {
+				f.script.PID = sc.PID
+			}
 		}
 	}
-	if f.answered >= len(f.script.Answers) {
-		f.answered++
-		return answer{}, false
+	if len(f.consumed) != len(f.script.Answers) {
+		f.consumed = make([]bool, len(f.script.Answers))
 	}
-	a := f.script.Answers[f.answered]
-	f.answered++
-	return a, true
+	for i, a := range f.script.Answers {
+		if f.consumed[i] || !a.matches(method) {
+			continue
+		}
+		f.consumed[i] = true
+		return a, true
+	}
+	return answer{}, false
 }
 
 func (f *fake) session(w http.ResponseWriter, r *http.Request) {
 	session := sessionIDFromPath(r.URL.Path)
 	f.mu.Lock()
 	parent, ok := f.sessions[session]
+	answer, hasAnswer := f.nextAnswerLocked(http.MethodGet)
 	f.mu.Unlock()
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{
@@ -490,6 +518,19 @@ func (f *fake) session(w http.ResponseWriter, r *http.Request) {
 			"message": "Session not found: " + session,
 		})
 		return
+	}
+	if hasAnswer {
+		if answer.PID != 0 {
+			if err := f.writeRecord(answer.PID); err != nil {
+				writeInvalidRequest(w, err.Error(), "Payload")
+				return
+			}
+		}
+		if answer.Status != 0 {
+			delay(answer.DelayMS)
+			writeRaw(w, answer.Status, answer.Body)
+			return
+		}
 	}
 	data := map[string]any{"id": session}
 	if parent != "" {

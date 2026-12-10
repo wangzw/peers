@@ -494,7 +494,7 @@ func TestOpencodeAgentType(t *testing.T) {
 		ocWaitNamed(t, sender, "opencode", 1)
 	})
 
-	t.Run("REQ-agent-messaging-127 unreachable and subagent sessions register nothing", func(t *testing.T) {
+	t.Run("REQ-agent-messaging-127 an unreachable session registers nothing", func(t *testing.T) {
 		t.Run("the record names another process", func(t *testing.T) {
 			c := harness.Up(t, harness.TopoFlat(2))
 			node := c.Node("hostA")
@@ -522,23 +522,6 @@ func TestOpencodeAgentType(t *testing.T) {
 			}
 			send := sender.Call(t, "send_message", map[string]any{"to": "work@hostA.peer", "message": "x"})
 			send.MustCode(t, "not_found")
-		})
-
-		t.Run("the service reports a parent session id", func(t *testing.T) {
-			c := harness.Up(t, harness.TopoFlat(2))
-			node := c.Node("hostA")
-			vrStartBroker(t, node, vrConfig())
-			fx := ocNewFixture(t, node, "subagent")
-			parent := "ses_" + vrRandom()
-			child := "ses_" + vrRandom()
-			fx.writeSessions(t, node, map[string]string{"id": parent}, map[string]string{"id": child, "parentID": parent})
-			session := ocStart(t, node, fx, "opencode", "", []string{child})
-			r := session.Call(t, "list_agents", nil)
-			if !r.IsError || !strings.Contains(r.Text, "subagent") {
-				t.Fatalf("list_agents = %q, want the subagent text", r.Text)
-			}
-			main := session.CallAs(t, parent, "list_agents", nil)
-			main.MustOK(t)
 		})
 	})
 

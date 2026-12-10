@@ -55,6 +55,38 @@ type OpencodeSpec struct {
 	// SessionIDs are the opencode session ids the session works as. The first
 	// is the default for a call that names none.
 	SessionIDs []string `json:"session_ids,omitempty"`
+	// Parents maps a session id of SessionIDs to the parent id the fake
+	// background service reports for it; an id absent from the map is a main
+	// session. When it is non-empty, the node writes the fake's sessions file
+	// from SessionIDs and Parents before starting the process, so every id in a
+	// parent chain, root included, must be in SessionIDs. Nil leaves the file
+	// the test wrote alone.
+	Parents map[string]string `json:"parents,omitempty"`
+}
+
+// writeOpencodeSessions writes the fake service's sessions file from spec's
+// opencode session ids and their parents.
+func writeOpencodeSessions(spec SessionSpec) error {
+	path := spec.Env["PEERS_FAKE_OPENCODE_SESSIONS"]
+	if path == "" {
+		return fmt.Errorf("node: session %q declares opencode parents but names no sessions file", spec.Name)
+	}
+	type record struct {
+		ID       string `json:"id"`
+		ParentID string `json:"parentID,omitempty"`
+	}
+	records := make([]record, 0, len(spec.Opencode.SessionIDs))
+	for _, id := range spec.Opencode.SessionIDs {
+		records = append(records, record{ID: id, ParentID: spec.Opencode.Parents[id]})
+	}
+	data, err := json.Marshal(records)
+	if err != nil {
+		return fmt.Errorf("node: encoding the opencode sessions file: %w", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		return fmt.Errorf("node: writing the opencode sessions file %s: %w", path, err)
+	}
+	return nil
 }
 
 // SessionSpec describes one simulated Claude Code session: a fakesession
@@ -224,6 +256,14 @@ func StartSession(ctx context.Context, tb testing.TB, env BaseEnv, mcpCommand MC
 		workdir:   workdir,
 	}
 	tb.Cleanup(func() { _ = s.End() })
+
+	if spec.Opencode != nil && len(spec.Opencode.Parents) > 0 {
+		if err := writeOpencodeSessions(spec); err != nil {
+			fake.RemoveRecord()
+			fake.Close()
+			return nil, err
+		}
+	}
 
 	if spec.StartMCP {
 		proc, err := s.startMCP(ctx)
