@@ -3,6 +3,7 @@ package driver
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // TmuxSocket names the tmux server every session of one container uses, so
@@ -48,6 +49,17 @@ func (c *Container) SendText(session, text string) error {
 		return fmt.Errorf("tmux send-keys %s: %w: %s", session, err, strings.TrimSpace(out))
 	}
 	return nil
+}
+
+// SendLine types text into a session, pauses so the program registers it, and
+// presses Enter. The pause matches how a person types then submits, and keeps a
+// prompt-based terminal from reading the Enter before the text.
+func (c *Container) SendLine(session, text string) error {
+	if err := c.SendText(session, text); err != nil {
+		return err
+	}
+	time.Sleep(300 * time.Millisecond)
+	return c.SendKey(session, "Enter")
 }
 
 // SendKey presses one named key, such as Enter, Escape or C-c.

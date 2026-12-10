@@ -15,6 +15,10 @@ const DefaultText = "STUB-REPLY-OK"
 // result, so a scripted tool call cannot repeat forever.
 const DefaultAfterToolText = "STUB-REPLY-AFTER-TOOL"
 
+// codeModeTool is the name opencode gives its Code Mode tool, which runs a
+// JavaScript program that reaches MCP servers as `tools.<server>.<tool>`.
+const codeModeTool = "execute"
+
 // Control is the stub's script, re-read before every model request.
 type Control struct {
 	// DefaultText answers a request no rule matches.
@@ -28,15 +32,18 @@ type Control struct {
 }
 
 // Rule answers a request whose newest user text contains When; an empty When
-// matches every user text. A rule with Tool answers with a tool call, one
-// without with Text.
+// matches every user text. A rule sets at most one of Text, Tool and Exec.
 type Rule struct {
 	When string `json:"when"`
 	Text string `json:"text"`
 	// HoldMS overrides Control.HoldMS when set.
 	HoldMS *int `json:"hold_ms,omitempty"`
-	// Tool turns the answer into a tool call.
+	// Tool turns the answer into a tool call to an offered tool.
 	Tool *ToolRule `json:"tool,omitempty"`
+	// Exec turns the answer into a call to opencode's Code Mode tool, named
+	// "execute", whose single argument is this JavaScript program under "code".
+	// It scripts `tools.<server>.<tool>` calls, as the probe's CALL_EXEC did.
+	Exec string `json:"exec,omitempty"`
 }
 
 // ToolRule names the tool to call. MatchName is a substring of a tool name the
@@ -75,8 +82,18 @@ func LoadControl(path string) (*Control, error) {
 		return nil, fmt.Errorf("control file %s: hold_ms is negative", path)
 	}
 	for i, rule := range c.Rules {
-		if rule.Text != "" && rule.Tool != nil {
-			return nil, fmt.Errorf("control file %s: rules[%d] sets both text and tool; set at most one", path, i)
+		answers := 0
+		if rule.Text != "" {
+			answers++
+		}
+		if rule.Tool != nil {
+			answers++
+		}
+		if rule.Exec != "" {
+			answers++
+		}
+		if answers > 1 {
+			return nil, fmt.Errorf("control file %s: rules[%d] sets more than one of text, tool and exec; set at most one", path, i)
 		}
 		if rule.Tool != nil && rule.Tool.MatchName == "" {
 			return nil, fmt.Errorf("control file %s: rules[%d].tool.match_name is empty", path, i)
@@ -128,6 +145,18 @@ func (c *Control) Decide(req *Request) Decision {
 		}
 		if d.Text == "" {
 			d.Text = c.DefaultText
+		}
+		if rule.Exec != "" {
+			args, err := json.Marshal(map[string]string{"code": rule.Exec})
+			if err != nil {
+				// A string always marshals; keep the answer well formed anyway.
+				args = []byte(`{"code":""}`)
+			}
+			d.Tool = true
+			d.Name = codeModeTool
+			d.CallID = "call_stub_1"
+			d.Arguments = string(args)
+			return d
 		}
 		if rule.Tool == nil {
 			return d

@@ -66,6 +66,8 @@ func TestLoadControlRejectsBadFiles(t *testing.T) {
 		"negative hold":      `{"hold_ms": -1}`,
 		"rule without name":  `{"rules": [{"when": "X", "tool": {"arguments": {}}}]}`,
 		"rule text and tool": `{"rules": [{"when": "X", "text": "hi", "tool": {"match_name": "record"}}]}`,
+		"rule text and exec": `{"rules": [{"when": "X", "text": "hi", "exec": "return 1"}]}`,
+		"rule tool and exec": `{"rules": [{"when": "X", "exec": "return 1", "tool": {"match_name": "record"}}]}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -137,6 +139,37 @@ func TestDecidePrefersExactToolName(t *testing.T) {
 	d := c.Decide(responsesRequest(t, "please CALL_SEND now", tools))
 	if !d.Tool || d.Namespace != "peers" || d.Name != "send_message" {
 		t.Fatalf("decision = %+v, want the peers send_message", d)
+	}
+}
+
+// TestLoadControlParsesExecRule checks that a rule's exec program survives
+// parsing (I22), so a scenario can script a Code Mode call.
+func TestLoadControlParsesExecRule(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "CALL_PEER", "exec": "return await tools.peer.get_config({})"}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	if len(c.Rules) != 1 || c.Rules[0].Exec != "return await tools.peer.get_config({})" {
+		t.Fatalf("rules = %+v, want the exec program", c.Rules)
+	}
+}
+
+// TestDecideExecProgram checks that an exec rule answers with opencode's Code
+// Mode tool ("execute") whose code argument is the program, without needing the
+// request to offer the tool.
+func TestDecideExecProgram(t *testing.T) {
+	path := writeControl(t, `{"rules": [{"when": "CALL_PEER", "exec": "return await tools.peer.get_config({})"}]}`)
+	c, err := LoadControl(path)
+	if err != nil {
+		t.Fatalf("LoadControl: %v", err)
+	}
+	d := c.Decide(responsesRequest(t, "please CALL_PEER now", nil))
+	if !d.Tool || d.Name != codeModeTool || d.CallID != "call_stub_1" {
+		t.Fatalf("decision = %+v, want an execute tool call", d)
+	}
+	if d.Arguments != `{"code":"return await tools.peer.get_config({})"}` {
+		t.Fatalf("arguments = %q", d.Arguments)
 	}
 }
 

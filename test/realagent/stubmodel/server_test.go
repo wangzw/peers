@@ -192,6 +192,34 @@ func TestChatCompletionsToolCall(t *testing.T) {
 	}
 }
 
+// TestChatCompletionsExecScript checks that the chat-completions route answers
+// an exec rule with opencode's Code Mode tool carrying the program (I22), so the
+// route and the script entry are both exercised.
+func TestChatCompletionsExecScript(t *testing.T) {
+	program := "return await tools.peer.get_config({})"
+	stub := startStub(t, `{"rules": [{"when": "CALL_PEER", "exec": "`+program+`"}]}`)
+	body := map[string]any{
+		"model":    "stub-model",
+		"stream":   true,
+		"messages": []any{map[string]any{"role": "user", "content": "please CALL_PEER now"}},
+		"tools":    []any{map[string]any{"type": "function", "function": map[string]any{"name": codeModeTool}}},
+	}
+	status, out := stub.post(t, "/v1/chat/completions", body)
+	if status != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", status, out)
+	}
+	if !strings.Contains(out, `"name":"`+codeModeTool+`"`) || !strings.Contains(out, `"finish_reason":"tool_calls"`) {
+		t.Fatalf("chat stream has no execute tool call:\n%s", out)
+	}
+	if !strings.Contains(out, `\"code\":\"`+program+`\"`) {
+		t.Fatalf("chat stream does not carry the program:\n%s", out)
+	}
+	counts := countKinds(t, stub.logPath, "request")
+	if counts["request"] != 1 {
+		t.Fatalf("request lines = %d, want one", counts["request"])
+	}
+}
+
 func TestControlErrorIsLoggedAndAnswers500(t *testing.T) {
 	stub := startStub(t, "")
 	if err := os.WriteFile(stub.control, []byte("{"), 0o644); err != nil {

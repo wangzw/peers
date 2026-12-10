@@ -1,0 +1,386 @@
+//go:build realagent
+
+package realagent
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wangzw/peers/test/realagent/driver"
+)
+
+// opencodeBin is where opencode.Dockerfile installs the program.
+const opencodeBin = "/usr/local/bin/opencode"
+
+// opencodeReadyMarker is text the opencode TUI shows once it accepts input.
+const opencodeReadyMarker = "Ask anything"
+
+// opencodeModelMarker is text the TUI's footer shows once it has resolved the
+// configured model. Submitting a prompt before this appears opens the provider
+// connection dialog instead of sending, so the harness waits for it.
+const opencodeModelMarker = "Stub Model"
+
+// opencodeHarness is one container with a stub model, an opencode home and a
+// workspace. Each scenario gets its own isolated XDG directories and HOME, so
+// nothing touches the running account's opencode state.
+type opencodeHarness struct {
+	t *testing.T
+	c *driver.Container
+
+	stubPort    int
+	controlPath string
+	stubLogPath string
+}
+
+func newOpencodeHarness(t *testing.T) *opencodeHarness {
+	t.Helper()
+	root, err := os.MkdirTemp("", "realagent")
+	if err != nil {
+		t.Fatalf("creating the scenario directory: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Errorf("removing the scenario directory %s: %v", root, err)
+		}
+	})
+	for _, dir := range []string{"work", "home", "config/opencode", "data", "state", "cache", "stub", "tmux", "bin"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatalf("creating %s: %v", dir, err)
+		}
+	}
+	// The project is its own small repository and the configuration sets
+	// snapshot:false, so opencode never snapshots an enclosing worktree.
+	if out, err := exec.Command("git", "-C", filepath.Join(root, "work"), "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("initializing the project repository: %v\n%s", err, strings.TrimSpace(string(out)))
+	}
+	if out, err := exec.Command("git", "-C", filepath.Join(root, "work"),
+		"-c", "user.name=realagent", "-c", "user.email=realagent@localhost",
+		"commit", "-q", "--allow-empty", "-m", "scenario project").CombinedOutput(); err != nil {
+		t.Fatalf("committing the project repository: %v\n%s", err, strings.TrimSpace(string(out)))
+	}
+
+	image := driver.BuildImage(t, "opencode.Dockerfile")
+	c := driver.Start(t, image, root)
+	h := &opencodeHarness{
+		t:           t,
+		c:           c,
+		controlPath: filepath.Join(root, "stub", "control.json"),
+		stubLogPath: filepath.Join(root, "stub", "requests.jsonl"),
+	}
+	h.buildPeers()
+	h.stubPort = startStubModel(t, c)
+	h.writeConfig()
+	return h
+}
+
+// buildPeers cross-builds this module's peers binary into the mounted
+// directory, so opencode's configuration can run `peers mcp --agent-type
+// opencode`.
+func (h *opencodeHarness) buildPeers() {
+	h.t.Helper()
+	driver.BuildProgram(h.t, "./cmd/peers", h.c.HostPath("bin/peers"))
+}
+
+// startStubModel starts the stub model and returns its port.
+func startStubModel(t *testing.T, c *driver.Container) int {
+	t.Helper()
+	driver.BuildProgram(t, "./test/realagent/stubmodel", c.HostPath("stub/stubmodel"))
+	if err := c.StartDaemon(nil, "stub/stdout.log", c.Path("stub/stubmodel"),
+		"-listen", "127.0.0.1:0",
+		"-control", c.Path("stub/control.json"),
+		"-log", c.Path("stub/requests.jsonl"),
+		"-port-file", c.Path("stub/port"),
+	); err != nil {
+		t.Fatalf("starting the stub model: %v", err)
+	}
+	portFile := c.HostPath("stub/port")
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		data, err := os.ReadFile(portFile)
+		if err == nil {
+			var port int
+			if _, err := fmt.Sscanf(strings.TrimSpace(string(data)), "%d", &port); err == nil {
+				return port
+			}
+		}
+		if time.Now().After(deadline) {
+			diag, _ := c.Exec(nil, "sh", "-c", "cat /ra/stub/stdout.log 2>&1; echo ---; ps -eo pid,ppid,args")
+			t.Fatalf("the stub model wrote no port file within 30s: %v\ncontainer state:\n%s", err, diag)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// writeConfig writes the isolated opencode configuration: the stub as a custom
+// OpenAI-compatible provider, and `peers mcp --agent-type opencode` registered
+// as `peer`. The default `build` agent allows the stub-driven tool calls
+// without a permission prompt, so no permission block is needed.
+func (h *opencodeHarness) writeConfig() {
+	h.t.Helper()
+	config := map[string]any{
+		"$schema":     "https://opencode.ai/config.json",
+		"model":       "stub/stub-model",
+		"small_model": "stub/stub-model",
+		"autoupdate":  false,
+		"share":       "disabled",
+		"snapshot":    false,
+		"provider": map[string]any{
+			"stub": map[string]any{
+				"npm":  "@ai-sdk/openai-compatible",
+				"name": "Stub",
+				"options": map[string]any{
+					"baseURL": fmt.Sprintf("http://127.0.0.1:%d/v1", h.stubPort),
+					"apiKey":  "local-stub",
+				},
+				"models": map[string]any{
+					"stub-model": map[string]any{
+						"name":        "Stub Model",
+						"attachment":  false,
+						"reasoning":   false,
+						"temperature": false,
+						"tool_call":   true,
+						"limit":       map[string]any{"context": 32768, "output": 4096},
+					},
+				},
+			},
+		},
+		"mcp": map[string]any{
+			"servers": map[string]any{
+				"peer": map[string]any{
+					"type":    "local",
+					"command": []string{h.c.Path("bin/peers"), "mcp", "--agent-type", "opencode"},
+					"enabled": true,
+				},
+			},
+		},
+	}
+	data, err := json.MarshalIndent(config, "", "  ")
+	if err != nil {
+		h.t.Fatalf("encoding the opencode configuration: %v", err)
+	}
+	if err := os.WriteFile(h.c.HostPath("config/opencode/opencode.json"), append(data, '\n'), 0o644); err != nil {
+		h.t.Fatalf("writing the opencode configuration: %v", err)
+	}
+}
+
+// env is the environment of opencode, its background service and its MCP
+// servers: the isolated XDG directories and HOME, and no network fetch.
+func (h *opencodeHarness) env(extra ...string) []string {
+	env := []string{
+		"HOME=" + h.c.Path("home"),
+		"XDG_CONFIG_HOME=" + h.c.Path("config"),
+		"XDG_DATA_HOME=" + h.c.Path("data"),
+		"XDG_STATE_HOME=" + h.c.Path("state"),
+		"XDG_CACHE_HOME=" + h.c.Path("cache"),
+		"TERM=xterm-256color",
+		"LANG=C.UTF-8",
+		"PATH=/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"OPENCODE_DISABLE_AUTOUPDATE=1",
+		"OPENCODE_DISABLE_MODELS_FETCH=1",
+	}
+	return append(env, extra...)
+}
+
+// StartTUI starts opencode in a tmux session and waits until it accepts input.
+func (h *opencodeHarness) StartTUI(session string, args ...string) {
+	h.t.Helper()
+	command := append([]string{opencodeBin}, args...)
+	if err := h.c.NewSession(session, h.c.Path("work"), h.env(), command...); err != nil {
+		h.t.Fatalf("starting opencode: %v", err)
+	}
+	h.WaitScreen(session, opencodeReadyMarker, 120*time.Second)
+	h.WaitScreen(session, opencodeModelMarker, 120*time.Second)
+}
+
+// Send types one prompt and presses Enter.
+func (h *opencodeHarness) Send(session, text string) {
+	h.t.Helper()
+	if err := h.c.SendLine(session, text); err != nil {
+		h.t.Fatalf("typing into %s: %v", session, err)
+	}
+}
+
+// Run runs an opencode subcommand with the scenario's environment, such as
+// `service restart` or `service stop`.
+func (h *opencodeHarness) Run(args ...string) (string, error) {
+	return h.c.Exec(h.env(), opencodeBin, args...)
+}
+
+// Screen returns the session's captured screen.
+func (h *opencodeHarness) Screen(session string) string {
+	h.t.Helper()
+	screen, err := h.c.Capture(session)
+	if err != nil {
+		h.t.Fatalf("capturing %s: %v", session, err)
+	}
+	return screen
+}
+
+// WaitScreen waits for a session's screen to contain want, and reports the last
+// screen when it does not.
+func (h *opencodeHarness) WaitScreen(session, want string, timeout time.Duration) {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		screen := h.Screen(session)
+		if strings.Contains(screen, want) {
+			return
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("screen %s did not show %q within %s; last screen:\n%s", session, want, timeout, screen)
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// SetControl replaces the stub's script in one rename, because the stub
+// re-reads it while requests are in flight.
+func (h *opencodeHarness) SetControl(body string) {
+	h.t.Helper()
+	tmp := h.controlPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(body), 0o644); err != nil {
+		h.t.Fatalf("writing the control file: %v", err)
+	}
+	if err := os.Rename(tmp, h.controlPath); err != nil {
+		h.t.Fatalf("replacing the control file: %v", err)
+	}
+}
+
+// WaitStubContains waits for the stub's request log to contain text.
+func (h *opencodeHarness) WaitStubContains(text string, timeout time.Duration) {
+	h.t.Helper()
+	driver.WaitFor(h.t, timeout, "the stub's request log to contain "+text, func() (bool, error) {
+		data, err := os.ReadFile(h.stubLogPath)
+		return err == nil && strings.Contains(string(data), text), nil
+	})
+}
+
+// toolMessages returns the content of every chat tool-result message in the
+// stub's log, across all logged requests.
+func (h *opencodeHarness) toolMessages() []string {
+	h.t.Helper()
+	var out []string
+	for _, entry := range readJSONLines(h.t, h.stubLogPath) {
+		if entry["kind"] != "request" {
+			continue
+		}
+		body, ok := entry["body"].(map[string]any)
+		if !ok {
+			continue
+		}
+		messages, _ := body["messages"].([]any)
+		for _, raw := range messages {
+			message, ok := raw.(map[string]any)
+			if !ok || message["role"] != "tool" {
+				continue
+			}
+			if text, ok := message["content"].(string); ok {
+				out = append(out, text)
+			}
+		}
+	}
+	return out
+}
+
+// WaitToolMessageContains waits until a chat tool-result message contains text,
+// which proves the tool call reached the program that answered it.
+func (h *opencodeHarness) WaitToolMessageContains(text string, timeout time.Duration) {
+	h.t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		for _, message := range h.toolMessages() {
+			if strings.Contains(message, text) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("no tool result contained %q within %s; stub log tail:\n%s", text, timeout, h.stubTail())
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+}
+
+// stubTail returns the last request-log lines, for a failure message.
+func (h *opencodeHarness) stubTail() string {
+	data, err := os.ReadFile(h.stubLogPath)
+	if err != nil {
+		return err.Error()
+	}
+	lines := strings.Split(strings.TrimRight(string(data), "\n"), "\n")
+	if len(lines) > 6 {
+		lines = lines[len(lines)-6:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// startBroker runs the account's Broker in the container and waits for its
+// local socket, so `peers mcp` tools such as get_config can answer.
+func (h *opencodeHarness) startBroker() {
+	h.t.Helper()
+	if err := h.c.StartDaemon([]string{"HOME=" + h.c.Path("home")}, "broker.log", h.c.Path("bin/peers"), "service", "run"); err != nil {
+		h.t.Fatalf("starting the Broker: %v", err)
+	}
+	socket := fmt.Sprintf("/tmp/peers-%d/broker.sock", os.Getuid())
+	driver.WaitFor(h.t, 30*time.Second, "the Broker's local socket", func() (bool, error) {
+		_, err := h.c.Exec(nil, "test", "-S", socket)
+		return err == nil, nil
+	})
+	if data, err := os.ReadFile(h.c.HostPath("broker.log")); err == nil && strings.Contains(string(data), "startup_failed") {
+		h.t.Fatalf("the Broker failed to start:\n%s", data)
+	}
+}
+
+// ServiceRecordPath returns the host path of the background service's record.
+func (h *opencodeHarness) ServiceRecordPath() string {
+	return h.c.HostPath("state/opencode/service.json")
+}
+
+// WaitServiceRecord waits for the background service to write its record.
+func (h *opencodeHarness) WaitServiceRecord(timeout time.Duration) {
+	h.t.Helper()
+	driver.WaitFor(h.t, timeout, "the opencode service record", func() (bool, error) {
+		_, err := os.Stat(h.ServiceRecordPath())
+		return err == nil, nil
+	})
+}
+
+// readJSONLines reads a JSON-lines log, skipping a last line without its
+// newline because it is a write in progress.
+func readJSONLines(t *testing.T, path string) []map[string]any {
+	t.Helper()
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		t.Fatalf("opening %s: %v", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	var out []map[string]any
+	reader := bufio.NewReader(f)
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				t.Fatalf("reading %s: %v", path, err)
+			}
+			return out
+		}
+		if line = strings.TrimSpace(line); line != "" {
+			var entry map[string]any
+			if jsonErr := json.Unmarshal([]byte(line), &entry); jsonErr != nil {
+				t.Fatalf("log line in %s is not JSON: %v\n%s", path, jsonErr, line)
+			}
+			out = append(out, entry)
+		}
+	}
+}
