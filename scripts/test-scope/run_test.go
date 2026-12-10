@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -359,23 +360,45 @@ func TestRunPlanDrainsAnUnreadStream(t *testing.T) {
 	}
 }
 
-// TestScopeSignalsIncludeSIGHUP checks that the signals main notifies on include
-// SIGHUP, so a hangup sent to the runner alone reaches the test binary.
-func TestScopeSignalsIncludeSIGHUP(t *testing.T) {
-	found := false
+// TestScopeSignalsIncludeTerminalSignals checks that the runner relays every
+// signal a terminal sends the runner: interrupt, quit, hangup and terminate. The
+// invocation runs in its own process group, so none of them reaches the test
+// binary unless it is relayed.
+func TestScopeSignalsIncludeTerminalSignals(t *testing.T) {
+	have := map[os.Signal]bool{}
 	for _, s := range scopeSignals {
-		if s == syscall.SIGHUP {
-			found = true
+		have[s] = true
+	}
+	for _, want := range []os.Signal{os.Interrupt, syscall.SIGQUIT, syscall.SIGHUP, syscall.SIGTERM} {
+		if !have[want] {
+			t.Errorf("scopeSignals = %v, missing %v", scopeSignals, want)
 		}
 	}
-	if !found {
-		t.Errorf("scopeSignals = %v, want SIGHUP", scopeSignals)
+}
+
+// groupOf returns the process group id pidBox records, 0 when none.
+func groupOf(box *pidBox) int {
+	box.mu.Lock()
+	defer box.mu.Unlock()
+	return box.pgid
+}
+
+// waitForStop waits until relay has recorded a stop request.
+func waitForStop(t *testing.T, relay *sigRelay) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !relay.stopRequested() {
+		if time.Now().After(deadline) {
+			t.Fatal("the relay did not record the stop request")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
 // signalExec sends one signal during its first invocation and waits until the
 // relay has recorded the stop, so the test does not race the relay goroutine.
 type signalExec struct {
+	t     *testing.T
 	relay *sigRelay
 	sigs  chan os.Signal
 	calls int
@@ -385,7 +408,7 @@ func (s *signalExec) start(Invocation, *pidBox) (io.Reader, func() error, error)
 	s.calls++
 	if s.calls == 1 {
 		s.sigs <- syscall.SIGTERM
-		<-s.relay.stopped
+		waitForStop(s.t, s.relay)
 	}
 	return strings.NewReader("{}"), func() error { return nil }, nil
 }
@@ -403,7 +426,7 @@ func TestRunPlanStopsAfterCurrentInvocationOnSignal(t *testing.T) {
 		{Round: RoundUnit, Packages: []string{"./a"}, Args: unitArgs(4, "", []string{"./a"})},
 		{Round: RoundUnit, Packages: []string{"./b"}, Args: unitArgs(4, "", []string{"./b"})},
 	}}
-	ex := &signalExec{relay: relay, sigs: sigs}
+	ex := &signalExec{t: t, relay: relay, sigs: sigs}
 	rep := &fakeReport{tallies: []tally{{Ran: 1}, {Ran: 1}}}
 	var out bytes.Buffer
 
@@ -452,6 +475,34 @@ func TestRunPrintsNoUnitEntryLine(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), "scope: named") {
 		t.Errorf("output carries a zero summary line:\n%s", stdout.String())
+	}
+}
+
+// TestRunNonePrintsNoTestLine checks that a none scope makes the runner of both
+// test-scope and e2e-scope say in one line that the scope names no test, run
+// nothing and print no zero summary.
+func TestRunNonePrintsNoTestLine(t *testing.T) {
+	const want = "scope: none; the scope names no test"
+	path := writeScope(t, "none\n")
+	for _, mode := range []string{"test", "e2e"} {
+		t.Run(mode, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"-mode", mode, "-scope", path}, &stdout, &stderr, newFakeLister())
+			if code != 0 {
+				t.Fatalf("exit = %d, want 0; stderr:\n%s", code, stderr.String())
+			}
+			if got := strings.Count(stdout.String(), want); got != 1 {
+				t.Errorf("the none line appears %d times, want 1:\n%s", got, stdout.String())
+			}
+			if strings.Contains(stdout.String(), "scope: named") {
+				t.Errorf("output carries a zero summary line:\n%s", stdout.String())
+			}
+			for _, other := range []string{"scope: no unit entries", "scope: no e2e entries"} {
+				if strings.Contains(stdout.String(), other) {
+					t.Errorf("output carries %q instead of the none line:\n%s", other, stdout.String())
+				}
+			}
+		})
 	}
 }
 
@@ -516,6 +567,155 @@ func waitForFile(t *testing.T, path string) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("%s did not appear", path)
+}
+
+// TestStartingRefusesAfterAStopRequest checks that a signal recorded between one
+// invocation ending and the next starting is not lost: the next start sees the
+// recorded stop and refuses to begin a child.
+func TestStartingRefusesAfterAStopRequest(t *testing.T) {
+	sigs := make(chan os.Signal)
+	relay := newSigRelay(sigs)
+	relay.start()
+	defer relay.stop()
+
+	sigs <- syscall.SIGTERM
+	waitForStop(t, relay)
+
+	started := false
+	if _, err := relay.box.starting(func() (int, error) { started = true; return 1234, nil }); err == nil {
+		t.Error("starting returned no error after a stop request")
+	}
+	if started {
+		t.Error("starting ran the start function after a stop request")
+	}
+}
+
+// TestRealExecerStartsTheChildInItsOwnGroup checks that an invocation begins in
+// a new process group and that pidBox records that group, so a relayed signal
+// reaches the test binary the child starts and not only go itself.
+func TestRealExecerStartsTheChildInItsOwnGroup(t *testing.T) {
+	box := &pidBox{}
+	e := realExecer{Dir: moduleRoot(t)}
+	stream, wait, err := e.start(Invocation{Args: []string{"-run", "^$", "-count=1", "sort"}}, box)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	pgid := groupOf(box)
+	if pgid == 0 {
+		t.Fatal("pidBox recorded no group")
+	}
+	if got, err := syscall.Getpgid(pgid); err != nil || got != pgid {
+		t.Errorf("Getpgid(%d) = %d, %v; the child does not lead its own group", pgid, got, err)
+	}
+	_, _ = io.Copy(io.Discard, stream)
+	if err := wait(); err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+	if got := groupOf(box); got != 0 {
+		t.Errorf("pidBox kept group %d after the child was waited for", got)
+	}
+}
+
+// TestRealExecerClearsTheGroupBeforeTheLeaderIsReaped checks that the leader is
+// not reaped while pidBox still records its group: a signal in that window
+// would target a group id the kernel may already have reused. The test holds the
+// box's lock so the leader's state stays observable after it exits.
+func TestRealExecerClearsTheGroupBeforeTheLeaderIsReaped(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the check reads the leader's state from /proc")
+	}
+	box := &pidBox{}
+	e := realExecer{Dir: moduleRoot(t)}
+	stream, wait, err := e.start(Invocation{Args: []string{"-run", "^$", "-count=1", "sort"}}, box)
+	if err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	go func() { _, _ = io.Copy(io.Discard, stream) }()
+	pid := groupOf(box)
+	if pid == 0 {
+		t.Fatal("pidBox recorded no group")
+	}
+
+	box.mu.Lock()
+	done := make(chan error, 1)
+	go func() { done <- wait() }()
+
+	deadline := time.Now().Add(60 * time.Second)
+	state := processState(pid)
+	for state != "" && state != "Z" {
+		if time.Now().After(deadline) {
+			box.mu.Unlock()
+			t.Fatalf("the leader did not exit; its state is %q", state)
+		}
+		time.Sleep(5 * time.Millisecond)
+		state = processState(pid)
+	}
+	time.Sleep(50 * time.Millisecond)
+	state = processState(pid)
+	box.mu.Unlock()
+
+	if err := <-done; err != nil {
+		t.Fatalf("wait: %v", err)
+	}
+	if state != "Z" {
+		t.Errorf("the leader's state was %q while pidBox still held its group; it was reaped before the group was cleared", state)
+	}
+	if got := groupOf(box); got != 0 {
+		t.Errorf("pidBox kept group %d after wait returned", got)
+	}
+}
+
+// processState returns the state letter Linux lists for pid in /proc, or "" when
+// the process is gone.
+func processState(pid int) string {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return ""
+	}
+	// The command field in parentheses may hold spaces and parentheses, so the
+	// state follows the last ')'.
+	i := strings.LastIndexByte(string(data), ')')
+	if i < 0 || i+2 >= len(data) {
+		return ""
+	}
+	return string(data[i+2])
+}
+
+// TestRealReporterBoundsAStuckReport checks that a report whose stream never
+// ends is killed and its pipes released, instead of holding the run. The stream
+// is an os.File because exec copies from any other reader in a goroutine that
+// WaitDelay cannot unblock (os/exec, Cmd.Stdin).
+func TestRealReporterBoundsAStuckReport(t *testing.T) {
+	root := moduleRoot(t)
+	// Build testreport before the timed part. A cold-cache build inside the
+	// report would spend the timeout compiling, and the test would pass without
+	// the WaitDelay it means to exercise.
+	build := exec.Command("go", "build", "-o", filepath.Join(t.TempDir(), "testreport"), "./scripts/testreport")
+	build.Dir = root
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build testreport: %v\n%s", err, out)
+	}
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer func() { _ = pr.Close() }()
+	defer func() { _ = pw.Close() }()
+	r := realReporter{Dir: root, Timeout: 5 * time.Second}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := r.report(io.Discard, "test", false, pr, nil)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Error("a report whose stream never ends returned no error")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the stuck report held the run")
+	}
 }
 
 // TestSendGroupSignalReachesTheChildGroup checks that sendGroupSignal reaches a

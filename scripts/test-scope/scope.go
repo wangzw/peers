@@ -7,6 +7,7 @@
 // " #" on an entry line is a comment too. The entries are:
 //
 //	full                                  # reasons
+//	none                                  # no test needed
 //	unit <package> [<TestName> ...]
 //	e2e <package> [<TestName> ...]
 //
@@ -20,7 +21,10 @@
 // it runs even when the full tier lists it.
 //
 // "full" alone refuses the file: a segment that needs the full suite runs
-// make check instead.
+// make check instead. "none" alone, comments aside, means the segment needs no
+// unit or e2e test beyond the static gates: the runner says so in one line and
+// runs nothing. Combining "none" with any other entry, "full" included, is an
+// error.
 package main
 
 import (
@@ -61,6 +65,7 @@ var testNamePattern = regexp.MustCompile(`^Test[A-Za-z0-9_]*$`)
 type entry struct {
 	line  int
 	full  bool
+	none  bool
 	round Round
 	pkg   string
 	names []string
@@ -110,6 +115,10 @@ type lister interface {
 // unit, testenv and e2e rounds run.
 type checkedScope struct {
 	file string
+
+	// none means the file's only entry is none: the segment needs no unit or
+	// e2e test beyond the static gates.
+	none bool
 
 	unitAll   bool
 	unitWhole []string            // packages run whole in the unit round
@@ -174,6 +183,12 @@ func parseScope(file string, data []byte) ([]entry, []string) {
 				continue
 			}
 			entries = append(entries, entry{line: line, full: true})
+		case "none":
+			if len(fields) != 1 {
+				fail(line, "none takes no arguments (got %q)", trimmed)
+				continue
+			}
+			entries = append(entries, entry{line: line, none: true})
 		case "unit", "e2e":
 			round := RoundUnit
 			if fields[0] == "e2e" {
@@ -207,6 +222,19 @@ func parseScope(file string, data []byte) ([]entry, []string) {
 			fail(line, "unknown keyword %q", fields[0])
 		}
 	}
+	if len(entries) > 1 {
+		for _, e := range entries {
+			if !e.none {
+				continue
+			}
+			other := entries[0]
+			if other.none {
+				other = entries[1]
+			}
+			fail(e.line, "none must be the only entry in the scope file; line %d holds another entry", other.line)
+			break
+		}
+	}
 	if len(entries) == 0 && len(errs) == 0 {
 		errs = append(errs, fmt.Sprintf("%s:1: empty scope file: no entry", file))
 	}
@@ -230,6 +258,20 @@ func validPackage(round Round, pkg string, fail func(int, string, ...any), line 
 	return true
 }
 
+// newCheckedScope returns an empty checked scope with its maps ready.
+func newCheckedScope(file string) *checkedScope {
+	return &checkedScope{
+		file:              file,
+		unitNamed:         map[string][]string{},
+		unitWholeHasPlain: map[string]bool{},
+		testenvNamed:      map[string][]string{},
+		e2eNamed:          map[string][]string{},
+		unitPlain:         map[string]map[string]bool{},
+		e2eDeclared:       map[string]map[string]bool{},
+		importOf:          map[string]string{},
+	}
+}
+
 // checkScope parses data and resolves every package and test name through l. It
 // returns the merged scope, or every error joined in one slice, each written as
 // "file:line: message". A "full" entry is refused with its line.
@@ -239,15 +281,10 @@ func checkScope(file string, data []byte, l lister) (*checkedScope, []string) {
 		return nil, errs
 	}
 
-	cs := &checkedScope{
-		file:              file,
-		unitNamed:         map[string][]string{},
-		unitWholeHasPlain: map[string]bool{},
-		testenvNamed:      map[string][]string{},
-		e2eNamed:          map[string][]string{},
-		unitPlain:         map[string]map[string]bool{},
-		e2eDeclared:       map[string]map[string]bool{},
-		importOf:          map[string]string{},
+	cs := newCheckedScope(file)
+	if len(entries) == 1 && entries[0].none {
+		cs.none = true
+		return cs, nil
 	}
 	fail := func(line int, format string, args ...any) {
 		errs = append(errs, fmt.Sprintf("%s:%d: %s", file, line, fmt.Sprintf(format, args...)))

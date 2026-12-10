@@ -7,10 +7,20 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 )
+
+// noneScopeLine is what the runner prints for a scope whose only entry is
+// none: both test-scope and e2e-scope say in one line that it names no test.
+const noneScopeLine = "scope: none; the scope names no test"
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, realLister{}))
+}
+
+// runNone reports that a none scope names no test and runs nothing.
+func runNone(scopeText string, out io.Writer) int {
+	return runPlan(scopeText, []roundSpec{{noEntries: noneScopeLine}}, realExecer{}.start, realReporter{}.report, out, nil)
 }
 
 // run is the whole command. It returns the process exit status so a test can
@@ -77,6 +87,9 @@ func run(args []string, stdout, stderr io.Writer, l lister) int {
 	opts := planOptions{UnitJobs: *jobs, E2EJobs: *e2eJobs, E2ETimeout: *timeout, Tier: *tier}
 	switch *mode {
 	case "test", "":
+		if cs.none {
+			return runNone(string(data), stdout)
+		}
 		if opts.UnitJobs <= 0 {
 			opts.UnitJobs = 4
 		}
@@ -96,6 +109,9 @@ func run(args []string, stdout, stderr io.Writer, l lister) int {
 		}
 		return runPlan(string(data), specs, realExecer{}.start, realReporter{}.report, stdout, relay)
 	case "e2e":
+		if cs.none {
+			return runNone(string(data), stdout)
+		}
 		if opts.E2EJobs <= 0 {
 			opts.E2EJobs = 4
 		}
@@ -104,6 +120,13 @@ func run(args []string, stdout, stderr io.Writer, l lister) int {
 		}
 		if opts.Tier == "" {
 			opts.Tier = "gate"
+		}
+		// The report process must outlast the go test child, which -timeout
+		// stops, so its bound follows E2E_TIMEOUT rather than a fixed default.
+		e2eTimeout, err := time.ParseDuration(opts.E2ETimeout)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "test-scope: -timeout %q: %v\n", opts.E2ETimeout, err)
+			return 2
 		}
 		if opts.Tier != "full" && opts.Tier != "gate" {
 			_, _ = fmt.Fprintf(stderr, "test-scope: -tier must be gate or full, not %q\n", opts.Tier)
@@ -125,7 +148,8 @@ func run(args []string, stdout, stderr io.Writer, l lister) int {
 			progress:  true,
 			noEntries: "scope: no e2e entries; nothing to run",
 		}}
-		return runPlan(string(data), specs, realExecer{}.start, realReporter{}.report, stdout, relay)
+		reporter := realReporter{Timeout: e2eReportTimeout(e2eTimeout)}
+		return runPlan(string(data), specs, realExecer{}.start, reporter.report, stdout, relay)
 	default:
 		_, _ = fmt.Fprintf(stderr, "test-scope: -mode must be test or e2e, not %q\n", *mode)
 		return 2

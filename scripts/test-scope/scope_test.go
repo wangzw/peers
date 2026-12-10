@@ -159,6 +159,10 @@ func TestCheckRejectsEachError(t *testing.T) {
 		{"unknown e2e name", "e2e ./test/e2e TestMissing\n", "scope.txt:1: test TestMissing is not a top-level test of ./test/e2e"},
 		{"empty file", "# only a comment\n\n", "scope.txt:1: empty scope file"},
 		{"full", "full\n", "scope.txt:1: full scope"},
+		{"none with an entry", "none\nunit ./a\n", "scope.txt:1: none must be the only entry"},
+		{"none with full", "full\nnone\n", "scope.txt:2: none must be the only entry"},
+		{"none with arguments", "none ./a\n", "scope.txt:1: none takes no arguments"},
+		{"none twice", "none\nnone\n", "scope.txt:1: none must be the only entry"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := writeScope(t, tc.content)
@@ -179,6 +183,34 @@ func TestCheckReportsAllErrorsTogether(t *testing.T) {
 	_, errs := checkFake(t, newFakeLister(), "unit ./missing1\nunit ./missing2\n")
 	if len(errs) != 2 {
 		t.Fatalf("errors = %d, want 2: %v", len(errs), errs)
+	}
+}
+
+// TestNoneScopeSelectsNothing checks that a none file yields a scope that names
+// no package or test of any round and is marked none.
+func TestNoneScopeSelectsNothing(t *testing.T) {
+	cs, errs := checkFake(t, newFakeLister(), "none\n")
+	if len(errs) != 0 {
+		t.Fatalf("errors: %v", errs)
+	}
+	if !cs.none {
+		t.Error("none is false")
+	}
+	if hasUnitEntry(cs) {
+		t.Error("a none scope reports a unit entry")
+	}
+	if len(cs.unitWhole)+len(cs.unitNamed)+len(cs.testenvNamed)+len(cs.e2eWhole)+len(cs.e2eNamed) != 0 {
+		t.Errorf("a none scope selects packages or tests: %+v", cs)
+	}
+}
+
+// TestCheckAcceptsNoneScope checks that none alone, comments aside, passes the
+// reader's checks.
+func TestCheckAcceptsNoneScope(t *testing.T) {
+	path := writeScope(t, "# a docs-only segment\n\nnone   # no test\n")
+	var stderr bytes.Buffer
+	if code := run([]string{"-check", path}, &bytes.Buffer{}, &stderr, newFakeLister()); code != 0 {
+		t.Fatalf("run -check exit = %d, want 0; stderr:\n%s", code, stderr.String())
 	}
 }
 

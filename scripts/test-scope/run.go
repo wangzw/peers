@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,11 +14,13 @@ import (
 	"time"
 )
 
-// scopeSignals are the signals the runner relays to a running go test. SIGHUP
-// is included so a hangup sent to the runner alone reaches the test binary.
-// Because each invocation runs in its own process group, the terminal's SIGINT
-// no longer reaches it either, so all three are relayed.
-var scopeSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP}
+// scopeSignals are the signals the runner relays to a running go test. Each
+// invocation runs in its own process group, so the terminal delivers these to
+// the runner alone; relaying them stops the test binary with the runner.
+var scopeSignals = []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT}
+
+// errStopRequested refuses a start once a signal has asked the plan to stop.
+var errStopRequested = errors.New("stop requested before the invocation started")
 
 // tally is the count one invocation reports and the runner sums. Packages is a
 // set, so the summed "in <m> packages" counts a package only once even when the
@@ -28,21 +31,32 @@ type tally struct {
 	Ran      int      `json:"ran"`
 }
 
-// pidBox holds the process group of the running invocation. It serializes the
-// group's id with signal delivery, so a signal that arrives while the child is
-// starting waits until its group is recorded and one that arrives as it ends
-// finds no group to signal.
+// pidBox holds the process group of the running invocation and the stop
+// request. It serializes the group's id with signal delivery, so a signal that
+// arrives while the child is starting waits until its group is recorded and one
+// that arrives as it ends finds no group to signal.
 type pidBox struct {
-	mu   sync.Mutex
-	pgid int
+	mu      sync.Mutex
+	pgid    int
+	stopped chan struct{}
+	once    sync.Once
+}
+
+func newPidBox() *pidBox {
+	return &pidBox{stopped: make(chan struct{})}
 }
 
 // starting runs start with the box held, so a signal cannot slip between the
-// child starting and its process group being recorded. A failed start records
-// no group.
+// child starting and its process group being recorded. A stop request recorded
+// before this point refuses the start: the signal that recorded it found no
+// group, and a child started afterwards would run with no signal to stop it. A
+// failed start records no group.
 func (b *pidBox) starting(start func() (int, error)) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.stopRequested() {
+		return 0, errStopRequested
+	}
 	pgid, err := start()
 	if err != nil {
 		b.pgid = 0
@@ -52,21 +66,43 @@ func (b *pidBox) starting(start func() (int, error)) (int, error) {
 	return pgid, nil
 }
 
-// finish clears the group after the child was waited for, under the lock, so a
-// signal arriving as the child ends either reaches the group before it is
-// cleared or finds none.
+// finish clears the group under the lock once the invocation's leader has
+// exited, before it is reaped. Until the leader is reaped its pid, which is
+// also the group id, cannot be reused, so a signal that arrives before this
+// runs reaches only this group and one that arrives afterwards finds none.
 func (b *pidBox) finish() {
 	b.mu.Lock()
 	b.pgid = 0
 	b.mu.Unlock()
 }
 
-// signal sends sig to the running child's process group, or does nothing when
-// none is recorded.
+// signal records a stop request and sends sig to the running child's process
+// group, or sends nothing when none is recorded. Both happen under the lock, so
+// a start that follows refuses and a start already in progress records its
+// group before the signal is sent.
 func (b *pidBox) signal(sig syscall.Signal) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.once.Do(func() { close(b.stopped) })
 	sendGroupSignal(b.pgid, sig)
+}
+
+// requestStop records a stop request for a signal that is not a syscall.Signal.
+func (b *pidBox) requestStop() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.once.Do(func() { close(b.stopped) })
+}
+
+// stopRequested reports whether a stop has been requested. Reading a closed
+// channel is safe without the lock.
+func (b *pidBox) stopRequested() bool {
+	select {
+	case <-b.stopped:
+		return true
+	default:
+		return false
+	}
 }
 
 // sendGroupSignal sends sig to the process group led by pgid, so go run, the
@@ -82,23 +118,16 @@ func sendGroupSignal(pgid int, sig syscall.Signal) {
 }
 
 // sigRelay forwards a signal to the running invocation's process group and
-// records that a stop was requested. It reads the signals main notified on until
-// stop closes quit. A nil relay never stops the plan.
+// records in the box that a stop was requested. It reads the signals main
+// notified on until stop closes quit. A nil relay never stops the plan.
 type sigRelay struct {
-	sigs    <-chan os.Signal
-	box     *pidBox
-	stopped chan struct{}
-	quit    chan struct{}
-	once    sync.Once
+	sigs <-chan os.Signal
+	box  *pidBox
+	quit chan struct{}
 }
 
 func newSigRelay(sigs <-chan os.Signal) *sigRelay {
-	return &sigRelay{
-		sigs:    sigs,
-		box:     &pidBox{},
-		stopped: make(chan struct{}),
-		quit:    make(chan struct{}),
-	}
+	return &sigRelay{sigs: sigs, box: newPidBox(), quit: make(chan struct{})}
 }
 
 // start runs the relay in the background.
@@ -118,27 +147,23 @@ func (r *sigRelay) loop() {
 	}
 }
 
-// handle forwards sig to the invocation's group and closes stopped on the first
-// signal, so the plan ends after the current invocation and realReporter can
-// remove its temporary directory.
+// handle forwards sig to the invocation's group and records the stop, so the
+// plan ends after the current invocation and realReporter can remove its
+// temporary directory.
 func (r *sigRelay) handle(sig os.Signal) {
 	if s, ok := sig.(syscall.Signal); ok {
 		r.box.signal(s)
+		return
 	}
-	r.once.Do(func() { close(r.stopped) })
+	r.box.requestStop()
 }
 
-// stopRequested reports whether a signal has closed stopped.
+// stopRequested reports whether a signal has recorded a stop request.
 func (r *sigRelay) stopRequested() bool {
 	if r == nil {
 		return false
 	}
-	select {
-	case <-r.stopped:
-		return true
-	default:
-		return false
-	}
+	return r.box.stopRequested()
 }
 
 // execFunc starts one planned go test invocation. It begins the child in its own
@@ -170,14 +195,14 @@ func hasUnitEntry(cs *checkedScope) bool {
 // scope summary line. It runs every invocation even after one fails, as make
 // test runs both rounds, and returns nonzero when any of them failed or a
 // signal stopped it. A signal on relay stops the run after the current
-// invocation; a nil relay wants no signal handling.
+// invocation and refuses the next one; a nil relay wants no signal handling.
 func runPlan(scopeText string, specs []roundSpec, start execFunc, report reportFunc, out io.Writer, relay *sigRelay) int {
 	if !strings.HasSuffix(scopeText, "\n") {
 		scopeText += "\n"
 	}
 	_, _ = fmt.Fprint(out, scopeText)
 
-	box := &pidBox{}
+	box := newPidBox()
 	if relay != nil {
 		box = relay.box
 	}
@@ -291,19 +316,57 @@ func (e realExecer) start(inv Invocation, box *pidBox) (io.Reader, func() error,
 		return nil, nil, err
 	}
 	wait := func() error {
-		werr := cmd.Wait()
+		// Wait until the leader has exited without reaping it, so its pid,
+		// which is also the group id, cannot be reused while the box still
+		// records it; then clear the group under the lock and only then reap
+		// the leader.
+		aerr := awaitExit(cmd.Process.Pid, stream)
 		box.finish()
+		werr := cmd.Wait()
+		if aerr != nil && werr == nil {
+			return aerr
+		}
 		return werr
 	}
 	return stream, wait, nil
 }
 
+// report timing: the report process is bounded so a stuck testreport cannot
+// hold the run, and its pipes are bounded so a stuck reader cannot hold Wait.
+const (
+	// defaultReportTimeout bounds the report process of the unit and testenv
+	// rounds, whose go test keeps its ten-minute default timeout. The e2e round
+	// derives its bound from the run's -timeout instead, because E2E_TIMEOUT may
+	// exceed any fixed default.
+	defaultReportTimeout = 2 * time.Hour
+	// reportTimeoutMargin is added to an invocation's go test -timeout to bound
+	// its report process, so testreport outlives the child go test the -timeout
+	// stops and prints the summary before it is killed.
+	reportTimeoutMargin = 10 * time.Minute
+	// reportWaitDelay bounds the time Wait spends on the report's pipes after
+	// the process exits or is killed.
+	reportWaitDelay = 10 * time.Second
+)
+
+// e2eReportTimeout returns the report process bound for an e2e go test stopped by
+// -timeout goTimeout. It must outlast the child, so a raised E2E_TIMEOUT does not
+// kill testreport mid-run. A zero goTimeout means go test has no timeout; the
+// report keeps the default bound rather than shrinking below it.
+func e2eReportTimeout(goTimeout time.Duration) time.Duration {
+	if goTimeout <= 0 {
+		return defaultReportTimeout
+	}
+	return goTimeout + reportTimeoutMargin
+}
+
 // realReporter runs scripts/testreport over the stream, giving it the
-// invocation's expectations and collecting its tally. Timeout, when set, bounds
-// the report process so a stuck testreport cannot hold the run.
+// invocation's expectations and collecting its tally. Timeout bounds the report
+// process; zero uses defaultReportTimeout. WaitDelay bounds the wait for the
+// report's pipes; zero uses reportWaitDelay.
 type realReporter struct {
-	Dir     string
-	Timeout time.Duration
+	Dir       string
+	Timeout   time.Duration
+	WaitDelay time.Duration
 }
 
 func (r realReporter) report(w io.Writer, label string, progress bool, stream io.Reader, expects []expectation) (tally, error) {
@@ -324,17 +387,22 @@ func (r realReporter) report(w io.Writer, label string, progress bool, stream io
 		args = append(args, "-progress")
 	}
 	args = append(args, "-")
-	ctx := context.Background()
-	if r.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, r.Timeout)
-		defer cancel()
+	timeout := r.Timeout
+	if timeout <= 0 {
+		timeout = defaultReportTimeout
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = r.Dir
 	cmd.Stdin = stream
 	cmd.Stdout = w
 	cmd.Stderr = os.Stderr
+	waitDelay := r.WaitDelay
+	if waitDelay <= 0 {
+		waitDelay = reportWaitDelay
+	}
+	cmd.WaitDelay = min(waitDelay, timeout)
 	runErr := cmd.Run()
 
 	t := tally{}

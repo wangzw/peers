@@ -175,6 +175,29 @@ func goWrapper(t *testing.T) string {
 	return logPath
 }
 
+// TestMakeE2EScopeNoneRunsNothing checks that a none scope makes e2e-scope say
+// in one line that the scope names no test and start no go test with the e2e
+// tag.
+func TestMakeE2EScopeNoneRunsNothing(t *testing.T) {
+	logPath := goWrapper(t)
+	out, code := makeRun(t, "e2e-scope", "SCOPE="+writeScope(t, "none\n"))
+	if code != 0 {
+		t.Fatalf("make e2e-scope exit = %d, want 0:\n%s", code, out)
+	}
+	if !strings.Contains(out, "scope: none; the scope names no test") {
+		t.Errorf("output lacks the none line:\n%s", out)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read the go log: %v", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.Contains(line, "-tags e2e") {
+			t.Errorf("make e2e-scope invoked go with -tags e2e: %q", line)
+		}
+	}
+}
+
 // TestMakeE2EScopeWithoutEntriesRunsNothing checks that a scope without an e2e
 // entry prints one line and starts no go test with the e2e tag.
 func TestMakeE2EScopeWithoutEntriesRunsNothing(t *testing.T) {
