@@ -157,6 +157,13 @@ type heldConn struct {
 
 var autoPID atomic.Int64
 
+// recordNow and recordChtimes are the fake's clock and its modification-time
+// step; a test replaces them to model a filesystem that stores coarser times.
+var (
+	recordNow     = time.Now
+	recordChtimes = os.Chtimes
+)
+
 func nextPID() int {
 	return int(autoPID.Add(1)) + 99999
 }
@@ -324,7 +331,7 @@ func (f *Fake) SetRecordModTime(mod time.Time) {
 	f.lastMod = mod
 	var err error
 	if f.recordPresent {
-		err = os.Chtimes(f.recordPath, mod, mod)
+		err = recordChtimes(f.recordPath, mod, mod)
 	}
 	f.mu.Unlock()
 	if err != nil {
@@ -560,17 +567,54 @@ func (f *Fake) writeRecordBytesLocked(data []byte) error {
 	if err := file.Close(); err != nil {
 		return err
 	}
+	return f.advanceModTimeLocked()
+}
+
+// advanceModTimeLocked sets the record's modification time after the last one
+// the filesystem stored and remembers the stored value. A filesystem with
+// coarse times truncates the request, so it retries a whole second further
+// until the stored time has moved past. The caller holds f.mu.
+func (f *Fake) advanceModTimeLocked() error {
 	mod := f.nextModTimeLocked()
-	if err := os.Chtimes(f.recordPath, mod, mod); err != nil {
-		return err
+	for range modTimeAttempts {
+		if err := recordChtimes(f.recordPath, mod, mod); err != nil {
+			return err
+		}
+		stored, err := storedModTime(f.recordPath)
+		if err != nil {
+			return err
+		}
+		if stored.After(f.lastMod) {
+			f.lastMod = stored
+			return nil
+		}
+		mod = mod.Add(modTimeStep)
 	}
-	f.lastMod = mod
-	return nil
+	return fmt.Errorf("record modification time at %s did not advance past %v after %d attempts",
+		f.recordPath, f.lastMod, modTimeAttempts)
+}
+
+const (
+	// modTimeStep is how far the fake moves a request when the filesystem stores
+	// the same time for it.
+	modTimeStep = time.Second
+
+	// modTimeAttempts bounds the retries a coarse filesystem needs.
+	modTimeAttempts = 60
+)
+
+// storedModTime returns the modification time the filesystem stored for path.
+func storedModTime(path string) (time.Time, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return info.ModTime(), nil
 }
 
 // The caller holds f.mu.
 func (f *Fake) nextModTimeLocked() time.Time {
-	now := time.Now()
+	now := recordNow()
 	if !now.After(f.lastMod) {
 		now = f.lastMod.Add(time.Millisecond)
 	}

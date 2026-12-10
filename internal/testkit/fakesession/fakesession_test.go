@@ -147,6 +147,38 @@ func TestRecordModTimeAdvances(t *testing.T) {
 	}
 }
 
+// TestRecordModTimeAdvancesOnCoarseFilesystem checks that three writes within
+// one second still leave three increasing stored modification times on a
+// filesystem that stores whole seconds.
+func TestRecordModTimeAdvancesOnCoarseFilesystem(t *testing.T) {
+	fixed := time.Unix(1700000000, 500_000_000)
+	chtimes := recordChtimes
+	recordNow = func() time.Time { return fixed }
+	recordChtimes = func(path string, atime, mtime time.Time) error {
+		return chtimes(path, atime.Truncate(time.Second), mtime.Truncate(time.Second))
+	}
+	t.Cleanup(func() {
+		recordNow = time.Now
+		recordChtimes = chtimes
+	})
+
+	f := New(t, Options{PID: 6125, Name: "first"})
+	first := mustModTime(t, f.RecordPath())
+
+	f.SetName("second")
+	second := mustModTime(t, f.RecordPath())
+
+	f.SetName("third")
+	third := mustModTime(t, f.RecordPath())
+
+	if !second.After(first) {
+		t.Fatalf("second stored modification time %v is not after %v on a whole-second filesystem", second, first)
+	}
+	if !third.After(second) {
+		t.Fatalf("third stored modification time %v is not after %v on a whole-second filesystem", third, second)
+	}
+}
+
 // TestSetRecordModTime checks that SetRecordModTime sets the time and later
 // writes still advance past it.
 func TestSetRecordModTime(t *testing.T) {
