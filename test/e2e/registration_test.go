@@ -444,7 +444,7 @@ func registrationRefusesWithoutAgentType(t *testing.T, res harness.ExecResult) {
 	if res.ExitCode == 0 {
 		t.Fatalf("peers mcp without --agent-type exited 0; stdout:\n%s", res.Stdout)
 	}
-	for _, want := range []string{"--agent-type", "claude-code", "codex"} {
+	for _, want := range []string{"--agent-type", "claude-code", "codex", "opencode"} {
 		if !strings.Contains(res.Stderr, want) {
 			t.Fatalf("the error %q does not name %q", res.Stderr, want)
 		}

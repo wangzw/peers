@@ -625,6 +625,8 @@ var boundGuardExpectedSkips = []boundGuardSkipRecord{
 	boundGuardSkipAt("peer_reachability_list_test.go", "TestPeerReachabilityListed", "srWaitConnected", 1, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("peer_reachability_list_test.go", "TestPeerReachabilityListed", "srWaitConnected", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("repeated_aliases_test.go", "TestRepeatedAliases", "raWaitPeerAliases", 20, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("opencode_test.go", "TestOpencodeAgentType", "vrWaitConnected", 1, "the callback polls no statically resolvable tool"),
+	boundGuardSkipAt("opencode_test.go", "TestOpencodeAgentType", "vrWaitConnected", 2, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 5, "the callback polls no statically resolvable tool"),
 	boundGuardSkipAt("visibility_remote_test.go", "TestRemoteVisibility", "vrWaitConnected", 6, "the callback polls no statically resolvable tool"),
 	// The Broker data-file scenario waits for the set-aside files the name-owner
