@@ -206,7 +206,7 @@ Adds, changes, removes and lists the Broker's relay entries in `relays.yaml`, th
 peers relay add <name> --address <host[:port]> --key-file <path> [flags]
 ```
 
-Adds a relay entry to `relays.yaml`, the Broker's relay entries file beside its configuration file, and waits for the running Broker to adopt it. It edits the file of the level the running Broker reports, or, with no Broker running, the system-level file when run as root and the account's own user-level file otherwise. The command selects the Broker as `peers-broker config` does. The relay entry commands read and write only `relays.yaml`; a `relays` section left in the configuration file is ignored and never read.
+Adds a relay entry to `relays.yaml`, the Broker's relay entries file beside its configuration file, and waits for the running Broker to adopt it. It edits the file of the level the running Broker reports, or, with no Broker running, the system-level file when run as root; otherwise the account's own user-level file when a user-level Broker service is installed for the account, the system-level file when a system-level Broker service is installed instead, and the account's own user-level file when neither is installed. The command selects the Broker as `peers-broker config` does. The relay entry commands read and write only `relays.yaml`; a `relays` section left in the configuration file is ignored and never read.
 
 - `--address <host[:port]>` is required; a missing port means 443. The address is stored in canonical form, with its port.
 - `--key-file <path>` is required and names a file, or `-` reads standard input; no option takes the key itself. When standard input is a terminal the command writes `Relay API key: ` to standard error and reads one line without echo. A named file must be a regular file that other accounts can neither read nor write, and standard input that is a regular file follows the same rule; restrict it with `chmod 600 <path>`. A named file other accounts can read or write fails with `<path> can be read or written by other accounts; restrict it with chmod 600 <path> and run the command again`, and such a standard input fails with `standard input can be read or written by other accounts; restrict the file it reads with chmod 600 and run the command again`. At most 1 KiB is read, surrounding whitespace is ignored, and the rest must be one relay API key, `prk_` followed by 52 characters, or the command fails.
@@ -223,7 +223,7 @@ Requires write permission on `relays.yaml`, and the file's owner, group and mode
 peers relay change <name> [flags]
 ```
 
-Changes the named relay entry and waits for adoption as `add` does. It takes any of these:
+Changes the named relay entry and waits for adoption as `add` does. Which file is used with no Broker running is as for `peers relay add`. It takes any of these:
 
 - `--address <host[:port]>` changes the address, a missing port meaning 443, stored in canonical form with its port.
 - `--key-file <path>` changes the key, read as in `add`.
@@ -238,7 +238,7 @@ A field not given keeps its value. With none of the four it is accepted only for
 peers relay remove <name>
 ```
 
-Removes the named relay entry and waits for the Broker to adopt the change. It prints `Removed relay entry <name> (<address>) from the <level>-level Broker's relay entries file <path>.` and then `No Broker is running; the change applies when the Broker starts.` with no Broker, or, after the Broker adopts it, `The Broker adopted it.` It takes no flag, and a name with no entry fails. On `SIGINT` or `SIGTERM` while it waits it stops within a second and writes `peers relay remove: interrupted while waiting for the Broker; the change stays in the file, and peers-broker status shows the outcome` to standard error. A usage error exits with code 2; any failure exits with code 1.
+Removes the named relay entry and waits for the Broker to adopt the change. Which file is used with no Broker running is as for `peers relay add`. It prints `Removed relay entry <name> (<address>) from the <level>-level Broker's relay entries file <path>.` and then `No Broker is running; the change applies when the Broker starts.` with no Broker, or, after the Broker adopts it, `The Broker adopted it.` It takes no flag, and a name with no entry fails. On `SIGINT` or `SIGTERM` while it waits it stops within a second and writes `peers relay remove: interrupted while waiting for the Broker; the change stays in the file, and peers-broker status shows the outcome` to standard error. A usage error exits with code 2; any failure exits with code 1.
 
 ## peers relay list
 
@@ -246,7 +246,7 @@ Removes the named relay entry and waits for the Broker to adopt the change. It p
 peers relay list [flags]
 ```
 
-Prints one row per entry in file order with the columns NAME, ADDRESS, REGISTER, TRUST-SELF-SIGNED, API-KEY, STATE, USER, CONNECTIONS and DETAIL. REGISTER and TRUST-SELF-SIGNED are `true` or `false`, and API-KEY is always `set`. STATE, USER, CONNECTIONS and DETAIL come from the running Broker's relay of the same name and address and are `-` when no Broker runs or no such relay exists; CONNECTIONS is its relayed connections as used/limit, an empty state or detail is `-`, and the USER and CONNECTIONS cells are the ones the Relays table of `peers-broker status` prints. Below the table it prints one line per obsolete field, `ignored: relays.<name>.fingerprint is no longer used; remove it with peers relay change <name>`. A file with no entry prints `No relay entry in <path>.`
+Prints one row per entry in file order with the columns NAME, ADDRESS, REGISTER, TRUST-SELF-SIGNED, API-KEY, STATE, USER, CONNECTIONS and DETAIL. REGISTER and TRUST-SELF-SIGNED are `true` or `false`, and API-KEY is always `set`. STATE, USER, CONNECTIONS and DETAIL come from the running Broker's relay of the same name and address and are `-` when no Broker runs or no such relay exists; CONNECTIONS is its relayed connections as used/limit, an empty state or detail is `-`, and the USER and CONNECTIONS cells are the ones the Relays table of `peers-broker status` prints. Below the table it prints one line per obsolete field, `ignored: relays.<name>.fingerprint is no longer used; remove it with peers relay change <name>`. A file with no entry prints `No relay entry in <path>.` Which file is used with no Broker running is as for `peers relay add`.
 
 An account without read permission on `relays.yaml` sees only the live columns, NAME, ADDRESS, STATE, USER, CONNECTIONS and DETAIL, read from the running Broker, with the registration, trust and key columns and the `ignored:` lines left out, and the line `Cannot read <path>: permission denied; showing the running Broker's relays only.`; the command exits 0. With no Broker running, an account with read permission gets the file's entries with every live column `-` and the line `No Broker is running; the relay entries are shown with no state.`, and an account without that permission fails as `peers broker list` does with no Broker. No relay API key is printed.
 

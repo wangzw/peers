@@ -16,6 +16,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/pkg/relay/relayaddr"
 )
 
@@ -126,7 +127,8 @@ func (a *app) newConfigRelayListCommand() *cobra.Command {
 
 // relayTarget resolves the Broker and the configuration file. requireLevel makes
 // a Broker that reports no level a refusal, which the changing commands need
-// before they write; list falls back to the account's own file.
+// before they write; list falls back to the file of the level chosen without a
+// Broker.
 func (a *app) relayTarget(ctx context.Context, requireLevel bool) (relayTarget, error) {
 	status, err := a.deps.relayStatus(ctx)
 	if err == nil {
@@ -154,10 +156,9 @@ func (a *app) relayTarget(ctx context.Context, requireLevel bool) (relayTarget, 
 }
 
 func (a *app) relayTargetAt(status termcmd.RelayStatus, running bool) (relayTarget, error) {
-	mode := config.ModeUser
-	switch {
-	case status.Level == "system", status.Level == "" && a.deps.euid() == 0:
-		mode = config.ModeSystem
+	mode, err := a.relayMode(status, running)
+	if err != nil {
+		return relayTarget{}, err
 	}
 	files, err := a.deps.relayFiles(mode)
 	if err != nil {
@@ -168,6 +169,42 @@ func (a *app) relayTargetAt(status termcmd.RelayStatus, running bool) (relayTarg
 		level = "system"
 	}
 	return relayTarget{status: status, running: running, level: level, mode: mode, files: files}, nil
+}
+
+// relayMode returns the mode whose relay entries file a relay entry command
+// acts on.
+func (a *app) relayMode(status termcmd.RelayStatus, running bool) (config.Mode, error) {
+	if !running {
+		return a.relayModeWithoutBroker()
+	}
+	if status.Level == "system" || status.Level == "" && a.deps.euid() == 0 {
+		return config.ModeSystem, nil
+	}
+	return config.ModeUser, nil
+}
+
+// relayModeWithoutBroker returns the mode a relay entry command acts on when no
+// Broker runs. A user-level Broker service takes precedence over a system-level
+// one.
+func (a *app) relayModeWithoutBroker() (config.Mode, error) {
+	if a.deps.euid() == 0 {
+		return config.ModeSystem, nil
+	}
+	installed, err := a.deps.serviceInstalled(service.LevelUser)
+	if err != nil {
+		return config.ModeUser, err
+	}
+	if installed {
+		return config.ModeUser, nil
+	}
+	installed, err = a.deps.serviceInstalled(service.LevelSystem)
+	if err != nil {
+		return config.ModeUser, err
+	}
+	if installed {
+		return config.ModeSystem, nil
+	}
+	return config.ModeUser, nil
 }
 
 func (a *app) runConfigRelayAdd(ctx context.Context, name, address, keyFile string, register, trust bool) error {
