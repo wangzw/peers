@@ -256,6 +256,7 @@ func TestAuthwitnessAuthResults(t *testing.T) {
 	}
 	token := authwitnessTestToken
 	pid := startAuthwitnessHolder(t, &token)
+	waitAuthwitnessEnviron(t, pid)
 	socket := "/tmp/authwitness-probe.sock"
 	marker := "AUTHWITNESS-MARKER"
 	auth := authwitnessAuthLine(authwitnessTestToken) + "\n"
@@ -329,6 +330,7 @@ func TestAuthwitnessInterleavedThreads(t *testing.T) {
 	}
 	token := authwitnessTestToken
 	pid := startAuthwitnessHolder(t, &token)
+	waitAuthwitnessEnviron(t, pid)
 	socket := "/tmp/authwitness-interleaved.sock"
 	marker := "INTERLEAVED-MARKER"
 	auth := authwitnessAuthLine(authwitnessTestToken) + "\n"
@@ -384,6 +386,7 @@ func TestAuthwitnessScan(t *testing.T) {
 	}
 	token := authwitnessTestToken
 	pid := startAuthwitnessHolder(t, &token)
+	waitAuthwitnessEnviron(t, pid)
 	socket := "/tmp/authwitness-scan.sock"
 	marker := "SCAN-MARKER"
 	frame := authwitnessFrameLine(marker) + "\n"
