@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/netdial"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 // opencodeAgentType is the --agent-type value for an opencode session.

@@ -339,7 +339,7 @@ func TestModuleRowsResolveInProject(t *testing.T) {
 	}
 	dirs := moduleDirs(rows, byDir)
 	for _, row := range rows {
-		candidates := []string{"internal/" + row.name, "pkg/" + row.name, "pkg/relay/" + row.name}
+		candidates := []string{"internal/" + row.name, "pkg/" + row.name, "pkg/relay/" + row.name, "pkg/peers/" + row.name}
 		if row.name == "relayserver" {
 			candidates = []string{"pkg/relay"}
 		}
@@ -402,5 +402,27 @@ func TestRequirementChainMapsLocalpbToBroker(t *testing.T) {
 	}
 	if strings.Contains(got, "no module maps pkg/peers/localpb") {
 		t.Errorf("localpb mapped to no module:\n%s", got)
+	}
+}
+
+// TestModuleDirsResolveReusablePackages checks that envelope and localclient
+// resolve to their packages under pkg/peers.
+func TestModuleDirsResolveReusablePackages(t *testing.T) {
+	rows := []moduleRow{
+		{name: "envelope", doc: "docs/design/modules/design-envelope.md"},
+		{name: "localclient", doc: "docs/design/modules/design-localclient.md"},
+	}
+	byDir := map[string]*pkgInfo{
+		"pkg/peers/envelope":    {ImportPath: "example.com/m/pkg/peers/envelope", Dir: "pkg/peers/envelope", Name: "envelope"},
+		"pkg/peers/localclient": {ImportPath: "example.com/m/pkg/peers/localclient", Dir: "pkg/peers/localclient", Name: "localclient"},
+	}
+	dirs := moduleDirs(rows, byDir)
+	for name, want := range map[string]string{
+		"envelope":    "pkg/peers/envelope",
+		"localclient": "pkg/peers/localclient",
+	} {
+		if got := dirs[name]; got != want {
+			t.Errorf("%s -> %q, want %q", name, got, want)
+		}
 	}
 }

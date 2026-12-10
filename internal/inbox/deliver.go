@@ -9,7 +9,7 @@ import (
 
 	ccsock "github.com/PeterSR/claude-code-socket-transport"
 
-	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 // Deliver writes one signed message to the inbox socket at socketPath. A

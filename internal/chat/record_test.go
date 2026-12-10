@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 // TestRecordMarshalJSON checks the exact record line for a received message and

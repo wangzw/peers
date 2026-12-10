@@ -127,13 +127,12 @@ A topic name is legal when it is non-empty, valid UTF-8, at most 256 bytes long,
 
 | Capability | Status | Code |
 |---|---|---|
-| Standard-library-only package `internal/envelope` holding these rules | Implemented | `internal/envelope` |
-| Package `pkg/peers/envelope` | Not implemented | — |
-| Name normalization | Implemented | `internal/envelope/name.go` `NormalizeName`, `MaxNameBytes` |
-| Name compliance check with the first failing rule | Implemented | `internal/envelope/name.go` `CheckName`, `NameError` |
-| Signature cleaning | Implemented | `internal/envelope/signature.go` `CleanSignature` |
-| Intact-signature check | Implemented | `internal/envelope/signature.go` `SignatureIntact` |
-| Body escaping | Implemented | `internal/envelope/frame.go` `EscapeBody` |
-| Envelope composition | Implemented | `internal/envelope/frame.go` `Wrap` |
-| Frame size | Implemented | `internal/envelope/frame.go` `FrameSize`, `MaxFrameBytes` |
+| Package `pkg/peers/envelope` | Implemented | `pkg/peers/envelope` |
+| Name normalization | Implemented | `pkg/peers/envelope/name.go` `NormalizeName`, `MaxNameBytes` |
+| Name compliance check with the first failing rule | Implemented | `pkg/peers/envelope/name.go` `CheckName`, `NameError` |
+| Signature cleaning | Implemented | `pkg/peers/envelope/signature.go` `CleanSignature` |
+| Intact-signature check | Implemented | `pkg/peers/envelope/signature.go` `SignatureIntact` |
+| Body escaping | Implemented | `pkg/peers/envelope/frame.go` `EscapeBody` |
+| Envelope composition | Implemented | `pkg/peers/envelope/frame.go` `Wrap` |
+| Frame size | Implemented | `pkg/peers/envelope/frame.go` `FrameSize`, `MaxFrameBytes` |
 | Topic-name rule | Not implemented | — |

@@ -16,8 +16,8 @@ import (
 	"time"
 
 	ccsock "github.com/PeterSR/claude-code-socket-transport"
-	"github.com/wangzw/peers/internal/envelope"
 	"github.com/wangzw/peers/internal/testkit/fakesession"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 const (

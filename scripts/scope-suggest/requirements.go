@@ -102,7 +102,7 @@ func moduleDirs(rows []moduleRow, byDir map[string]*pkgInfo) map[string]string {
 		case "sdk":
 			candidates = []string{"pkg/peers"}
 		default:
-			candidates = []string{"internal/" + row.name, "pkg/" + row.name, "pkg/relay/" + row.name}
+			candidates = []string{"internal/" + row.name, "pkg/" + row.name, "pkg/relay/" + row.name, "pkg/peers/" + row.name}
 		}
 		for _, dir := range candidates {
 			info := byDir[dir]

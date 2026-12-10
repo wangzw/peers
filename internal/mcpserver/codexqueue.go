@@ -23,7 +23,7 @@ import (
 	"time"
 
 	"github.com/wangzw/peers/internal/adapter"
-	"github.com/wangzw/peers/internal/envelope"
+	"github.com/wangzw/peers/pkg/peers/envelope"
 )
 
 // codexMaxMessageBytes is Linux's MAX_ARG_STRLEN at 4 KiB pages less the
