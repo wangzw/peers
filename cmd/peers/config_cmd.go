@@ -68,23 +68,18 @@ func (a *app) newConfigSetCommand() *cobra.Command {
 }
 
 func completeConfigKey(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	return completeConfigCandidates(args, toComplete, true)
+	return completeConfigCandidates(args, toComplete)
 }
 
-// completeConfigSetKey offers only the fixed keys, since peers-broker config set refuses
-// every key that begins with relays.
 func completeConfigSetKey(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
-	return completeConfigCandidates(args, toComplete, false)
+	return completeConfigCandidates(args, toComplete)
 }
 
-func completeConfigCandidates(args []string, toComplete string, relayPatterns bool) ([]string, cobra.ShellCompDirective) {
+func completeConfigCandidates(args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 	if len(args) > 0 {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
-	candidates := append([]string(nil), broker.ConfigKeys()...)
-	if relayPatterns {
-		candidates = append(candidates, broker.ConfigKeyPatterns()...)
-	}
+	candidates := broker.ConfigKeys()
 	matches := make([]string, 0, len(candidates))
 	for _, name := range candidates {
 		if strings.HasPrefix(name, toComplete) {

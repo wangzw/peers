@@ -23,6 +23,7 @@ import (
 	"github.com/wangzw/peers/internal/config"
 	"github.com/wangzw/peers/internal/localclient"
 	"github.com/wangzw/peers/internal/mcpserver/termcmd"
+	"github.com/wangzw/peers/internal/service"
 	"github.com/wangzw/peers/internal/testkit/ptytest"
 )
 
@@ -107,45 +108,63 @@ func relayCmdDigest(data []byte) string {
 }
 
 type relayCmdEnv struct {
-	app            *app
-	stdout, stderr *bytes.Buffer
-	path           string
-	configPath     string
-	status         func(call int) (termcmd.RelayStatus, error)
-	statusCalls    int
-	now            time.Time
-	sleeps         int
-	euid           int
-	stdin          io.Reader
-	terminal       bool
-	mode           config.Mode
-	modeCalls      int
+	app              *app
+	stdout, stderr   *bytes.Buffer
+	path             string
+	configPath       string
+	systemPath       string
+	systemConfigPath string
+	status           func(call int) (termcmd.RelayStatus, error)
+	statusCalls      int
+	now              time.Time
+	sleeps           int
+	euid             int
+	stdin            io.Reader
+	terminal         bool
+	mode             config.Mode
+	modeCalls        int
+	installed        map[service.Level]bool
+	installErr       error
+	installCalls     []service.Level
 }
 
 // newRelayCmdEnv builds an app whose relay entry commands use the real config
 // editor and reader over a temporary file. status answers the Broker queries;
-// nil means no Broker is running.
+// nil means no Broker is running. The user and system levels have separate
+// files, and the body is written to both.
 func newRelayCmdEnv(t *testing.T, body string, status func(call int) (termcmd.RelayStatus, error)) *relayCmdEnv {
 	t.Helper()
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config.yaml")
-	if err := os.WriteFile(configPath, []byte("broker:\n  alias: box\n"), 0o600); err != nil {
-		t.Fatalf("write configuration file: %v", err)
+	configPath := filepath.Join(dir, "user", "config.yaml")
+	systemConfigPath := filepath.Join(dir, "system", "config.yaml")
+	for _, path := range []string{configPath, systemConfigPath} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatalf("create the configuration directory: %v", err)
+		}
+		if err := os.WriteFile(path, []byte("broker:\n  alias: box\n"), 0o600); err != nil {
+			t.Fatalf("write configuration file: %v", err)
+		}
 	}
-	path := filepath.Join(dir, "relays.yaml")
+	path := filepath.Join(dir, "user", "relays.yaml")
+	systemPath := filepath.Join(dir, "system", "relays.yaml")
 	if body != "" {
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatalf("write relays file: %v", err)
+		for _, path := range []string{path, systemPath} {
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatalf("write relays file: %v", err)
+			}
 		}
 	}
 	env := &relayCmdEnv{
-		stdout:     new(bytes.Buffer),
-		stderr:     new(bytes.Buffer),
-		path:       path,
-		configPath: configPath,
-		status:     status,
-		now:        relayCmdStart,
-		euid:       1000,
+		stdout:           new(bytes.Buffer),
+		stderr:           new(bytes.Buffer),
+		path:             path,
+		configPath:       configPath,
+		systemPath:       systemPath,
+		systemConfigPath: systemConfigPath,
+		status:           status,
+		now:              relayCmdStart,
+		euid:             1000,
+		installed:        map[service.Level]bool{},
 	}
 	env.stdin = strings.NewReader("")
 	env.app = &app{
@@ -166,7 +185,17 @@ func newRelayCmdEnv(t *testing.T, body string, status func(call int) (termcmd.Re
 			relayFiles: func(mode config.Mode) (config.RelayFiles, error) {
 				env.mode = mode
 				env.modeCalls++
-				return config.RelayFiles{ConfigFile: configPath, RelaysFile: path}, nil
+				if mode == config.ModeSystem {
+					return config.RelayFiles{ConfigFile: env.systemConfigPath, RelaysFile: env.systemPath}, nil
+				}
+				return config.RelayFiles{ConfigFile: env.configPath, RelaysFile: env.path}, nil
+			},
+			serviceInstalled: func(level service.Level) (bool, error) {
+				env.installCalls = append(env.installCalls, level)
+				if env.installErr != nil {
+					return false, env.installErr
+				}
+				return env.installed[level], nil
 			},
 			now:           func() time.Time { return env.now },
 			sleep:         func(d time.Duration) { env.sleeps++; env.now = env.now.Add(d) },
@@ -284,7 +313,7 @@ func TestConfigRelayAddNoBroker(t *testing.T) {
 		t.Errorf("mode = %v (%v), want 0600", info.Mode().Perm(), err)
 	}
 	if env.mode != config.ModeUser || env.modeCalls != 1 {
-		t.Errorf("configFilePath calls = %d mode %v, want one user-level call", env.modeCalls, env.mode)
+		t.Errorf("relayFiles calls = %d mode %v, want one user-level call", env.modeCalls, env.mode)
 	}
 }
 
@@ -1034,9 +1063,12 @@ func TestConfigRelayAddNoBrokerAsRoot(t *testing.T) {
 	if code := env.run("add", "office", "--address", "office.example.net:17447", "--key-file", "-"); code != exitOK {
 		t.Fatalf("add returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
 	}
-	requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Added relay entry office (office.example.net:17447) to the system-level Broker's relay entries file %s.", env.path))
+	requireRelayCmdLine(t, env.stdout.String(), fmt.Sprintf("Added relay entry office (office.example.net:17447) to the system-level Broker's relay entries file %s.", env.systemPath))
 	if env.mode != config.ModeSystem {
 		t.Errorf("mode = %v, want system", env.mode)
+	}
+	if len(env.installCalls) != 0 {
+		t.Errorf("service checks = %v, want none for root", env.installCalls)
 	}
 }
 
@@ -1326,7 +1358,7 @@ func TestConfigRelayListUnreadableFile(t *testing.T) {
 			},
 		}, nil
 	}
-	if err := os.Chmod(env.path, 0o000); err != nil {
+	if err := os.Chmod(env.systemPath, 0o000); err != nil {
 		t.Fatalf("remove read permission from the relays file: %v", err)
 	}
 
@@ -1347,7 +1379,7 @@ func TestConfigRelayListUnreadableFile(t *testing.T) {
 			t.Errorf("the live table does not carry %q:\n%s", want, out)
 		}
 	}
-	requireRelayCmdLine(t, out, "Cannot read "+env.path+": permission denied; showing the running Broker's relays only.")
+	requireRelayCmdLine(t, out, "Cannot read "+env.systemPath+": permission denied; showing the running Broker's relays only.")
 	if strings.Contains(out, "ignored:") {
 		t.Errorf("the list printed an ignored line without reading the file:\n%s", out)
 	}
@@ -1395,7 +1427,7 @@ func TestConfigRelayListJSONUnreadableFile(t *testing.T) {
 			},
 		}, nil
 	}
-	if err := os.Chmod(env.path, 0o000); err != nil {
+	if err := os.Chmod(env.systemPath, 0o000); err != nil {
 		t.Fatalf("remove read permission from the relays file: %v", err)
 	}
 
@@ -1410,8 +1442,8 @@ func TestConfigRelayListJSONUnreadableFile(t *testing.T) {
 	if err := json.Unmarshal(env.stdout.Bytes(), &doc); err != nil {
 		t.Fatalf("decode document: %v\n%s", err, env.stdout.String())
 	}
-	if doc.Level != "system" || doc.File != env.path {
-		t.Errorf("document level or file = %q, %q, want system and %q", doc.Level, doc.File, env.path)
+	if doc.Level != "system" || doc.File != env.systemPath {
+		t.Errorf("document level or file = %q, %q, want system and %q", doc.Level, doc.File, env.systemPath)
 	}
 	if len(doc.Entries) != 1 {
 		t.Fatalf("entries = %+v, want one", doc.Entries)
@@ -1669,7 +1701,7 @@ func TestConfigRelayListJSONRunningBroker(t *testing.T) {
 		t.Fatalf("list --json returned %d, want %d (stderr %q)", code, exitOK, env.stderr.String())
 	}
 	want := fmt.Sprintf(`{"format":1,"level":"system","file":%q,"entries":[`+
-		`{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"state":"registered","detail":""}]}`+"\n", env.path)
+		`{"name":"home","address":"relay.example.net:17444","register":true,"trust_self_signed":false,"api_key_set":true,"state":"registered","detail":""}]}`+"\n", env.systemPath)
 	if got := env.stdout.String(); got != want {
 		t.Errorf("document = %s\nwant %s", got, want)
 	}

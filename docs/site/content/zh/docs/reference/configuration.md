@@ -59,9 +59,9 @@ pairing:
 
 把每一行开头的 `# ` 去掉，就得到一个条目；实际使用前要先填入真实地址与 API 密钥。四个条目键见下方[配置键](#配置键)表。
 
-Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改或经 `peers config relay` 做出的合法改动在 Broker 运行期间生效；文件不合法时保留全部现有条目，并向运行日志写入一条错误。
+Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改或经 `peers relay` 做出的合法改动在 Broker 运行期间生效；文件不合法时保留全部现有条目，并向运行日志写入一条错误。
 
-配置文件里遗留的 `relays` 段会被忽略：Broker 既不读取也不校验它，所以它不会导致启动失败，而且原样留在文件里。运行日志会给出一条点出 `relays.yaml` 的警告，`peers service status` 会打印一行 `ignored:`，写出配置文件与中继条目文件。中继条目命令从不读取这个段。要手工迁移条目，就在配置文件旁创建 `relays.yaml`，沿用该文件的属主、属组与权限，把 `relays` 段原样搬进去，再从配置文件里删掉这个段。运行中的系统级或用户级 Broker 会采纳这两处改动，嵌入式 Broker 在下次启动时读取。
+配置文件里遗留的 `relays` 段会被忽略：Broker 既不读取也不校验它，所以它不会导致启动失败，而且原样留在文件里。运行日志会给出一条点出 `relays.yaml` 的警告，`peers-broker status` 会打印一行 `ignored:`，写出配置文件与中继条目文件。中继条目命令从不读取这个段。要手工迁移条目，就在配置文件旁创建 `relays.yaml`，沿用该文件的属主、属组与权限，把 `relays` 段原样搬进去，再从配置文件里删掉这个段。运行中的系统级或用户级 Broker 会采纳这两处改动，嵌入式 Broker 在下次启动时读取。
 
 嵌入式 Broker 只从 `P/relays.yaml` 读取条目；`--relay` 选项会替换条目并写到那里，`P/config.yaml` 里的 `relays` 段同样会被忽略并给出警告。
 
@@ -82,10 +82,10 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 | `pairing.static_key` | 字符串（密钥） | 空 | 预置静态密钥，16 至 128 个字符。有值即生效。可用 `openssl rand -hex 32` 生成，输出 64 个十六进制字符。 | 不可以，只能改文件 |
 | `pairing.max_failures` | 整数 | `5` | 一次性配对密钥作废前允许的验证失败次数。 | 可以 |
 | `pairing.max_attempts_per_minute` | 整数 | `10` | 每个来源每分钟允许的、没有匹配上任何配对密钥的配对请求数。来源按一个 IPv4 地址或一个 IPv6 的 /64 划分；经中继到达的请求，按中继及中继为拨号的中继用户给出的拨号方标签划分。经同一个中继的请求合计不超过它的 4 倍，全部来源合计不超过它的 10 倍，两个倍数都固定。匹配上预置静态密钥的请求不计入，经中继到达的除外。 | 可以 |
-| `relays.<name>.address` | 字符串 | 必填 | 中继的 `host` 或 `host:port`，省略端口即为 443。规范化后地址相同的两个条目不合法。 | 不可以，用 `peers config relay`，改 `relays.yaml` |
-| `relays.<name>.api_key` | 字符串（密钥） | 必填 | 本 Broker 每次连接中继时向它出示的中继 API 密钥：`prk_` 后跟 52 个字符。缺少这个键或密钥形式不对的条目不合法。 | 不可以，用 `peers config relay`，改 `relays.yaml` |
-| `relays.<name>.register` | 布尔 | `true` | 本 Broker 是否在中继上保留中继注册并对外发布其中继地址；最多 4 个条目可以为 `true`。经中继拨号不依赖此项。 | 不可以，用 `peers config relay`，改 `relays.yaml` |
-| `relays.<name>.trust_self_signed` | 布尔 | `false` | 中继的自签名证书写明中继的主机且在有效期内时，本 Broker 是否接受它。为 `false` 时，证书无法按公共证书颁发机构验证的中继会被拒绝。配置文件里遗留的 `relays.<name>.fingerprint` 已不再使用，会被忽略并给出警告。 | 不可以，用 `peers config relay`，改 `relays.yaml` |
+| `relays.<name>.address` | 字符串 | 必填 | 中继的 `host` 或 `host:port`，省略端口即为 443。规范化后地址相同的两个条目不合法。 | 不可以，用 `peers relay`，改 `relays.yaml` |
+| `relays.<name>.api_key` | 字符串（密钥） | 必填 | 本 Broker 每次连接中继时向它出示的中继 API 密钥：`prk_` 后跟 52 个字符。缺少这个键或密钥形式不对的条目不合法。 | 不可以，用 `peers relay`，改 `relays.yaml` |
+| `relays.<name>.register` | 布尔 | `true` | 本 Broker 是否在中继上保留中继注册并对外发布其中继地址；最多 4 个条目可以为 `true`。经中继拨号不依赖此项。 | 不可以，用 `peers relay`，改 `relays.yaml` |
+| `relays.<name>.trust_self_signed` | 布尔 | `false` | 中继的自签名证书写明中继的主机且在有效期内时，本 Broker 是否接受它。为 `false` 时，证书无法按公共证书颁发机构验证的中继会被拒绝。配置文件里遗留的 `relays.<name>.fingerprint` 已不再使用，会被忽略并给出警告。 | 不可以，用 `peers relay`，改 `relays.yaml` |
 | `topics.auto_join` | 布尔 | `true` | 会话是否自动加入默认 topic。 | 可以 |
 | `directory.reconcile_interval` | 时长 | `10m` | 对端之间对账名录的间隔。 | 可以 |
 | `directory.max_records` | 整数 | `1000` | 名录记录总数的上限。 | 可以 |
@@ -146,6 +146,6 @@ Broker 监视 `relays.yaml` 的方式与监视配置文件相同。手工修改�
 
 ## 修改配置
 
-`set_config` 以文本接收新值，返回旧值与新值。`peers config set` 在终端做同样的事，规则相同。两者修改模板中写成注释的键时，都在注释所在位置取消注释并写入新值，文件其余内容不变。文件不存在时，新建的文件只写这一项。两者都不能修改 `pairing.static_key`，在 Broker 以 `--listen` 运行时也都不能修改 `broker.listen`。`set_config` 与 `peers config set` 都不能修改中继条目：条目要用 [`peers config relay add`、`change` 与 `remove`]({{< relref "/docs/reference/cli" >}}#peers-config-relay-add) 增删改，或直接编辑 `relays.yaml`。修改 `update.check_interval` 不会中断当前检查周期，新值从下一个周期起生效。把 `update.check` 设为 `false` 会停止检查，并清除已报告的可用版本。手工编辑文件时，Broker 采纳其中合法的改动；某个键的值不合法时，该键保留旧值，Broker 向日志写入一条错误。
+`set_config` 以文本接收新值，返回旧值与新值。`peers config set` 在终端做同样的事，规则相同。两者修改模板中写成注释的键时，都在注释所在位置取消注释并写入新值，文件其余内容不变。文件不存在时，新建的文件只写这一项。两者都不能修改 `pairing.static_key`，在 Broker 以 `--listen` 运行时也都不能修改 `broker.listen`。`set_config` 与 `peers config set` 都不能修改中继条目：条目要用 [`peers relay add`、`change` 与 `remove`]({{< relref "/docs/reference/cli" >}}#peers-relay-add) 增删改，或直接编辑 `relays.yaml`。修改 `update.check_interval` 不会中断当前检查周期，新值从下一个周期起生效。把 `update.check` 设为 `false` 会停止检查，并清除已报告的可用版本。手工编辑文件时，Broker 采纳其中合法的改动；某个键的值不合法时，该键保留旧值，Broker 向日志写入一条错误。
 
 文件位置与权限见[文件与路径]({{< relref "docs/reference/files" >}})。会话默认加入哪些 topic 见[项目配置文件]({{< relref "docs/reference/project-config" >}})。

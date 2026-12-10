@@ -89,8 +89,8 @@ func Set(actor Actor, key string, v Value) (old Value, err error)
 
 // KeyPatterns returns the key names with a variable part, written with <name> for
 // the relay entry's name: relays.<name>.address, relays.<name>.api_key,
-// relays.<name>.register, relays.<name>.trust_self_signed. Completion and the
-// reference page test use it beside the fixed key names.
+// relays.<name>.register, relays.<name>.trust_self_signed. The reference page
+// test uses it beside the fixed key names.
 func KeyPatterns() []string
 
 // Secret returns the value of the pre-provisioned static key, empty when unset; it

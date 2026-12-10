@@ -27,16 +27,6 @@ func TestConfigKeyCompletion(t *testing.T) {
 	if !slices.Contains(all, "log.level") {
 		t.Fatalf("broker.ConfigKeys does not contain log.level: %v", all)
 	}
-	patterns := broker.ConfigKeyPatterns()
-	wantPatterns := []string{
-		"relays.<name>.address",
-		"relays.<name>.api_key",
-		"relays.<name>.register",
-		"relays.<name>.trust_self_signed",
-	}
-	if !slices.Equal(patterns, wantPatterns) {
-		t.Fatalf("broker.ConfigKeyPatterns() = %v, want %v", patterns, wantPatterns)
-	}
 	prefix := all[0][:strings.IndexByte(all[0], '.')+1]
 	var prefixed []string
 	for _, name := range all {
@@ -63,9 +53,9 @@ func TestConfigKeyCompletion(t *testing.T) {
 		toComplete string
 		want       []string
 	}{
-		{"get offers every key", getCmd.ValidArgsFunction, nil, "", slices.Concat(all, patterns)},
+		{"get offers every key", getCmd.ValidArgsFunction, nil, "", all},
 		{"get offers a typed prefix", getCmd.ValidArgsFunction, nil, prefix, prefixed},
-		{"get offers relay patterns", getCmd.ValidArgsFunction, nil, "relays.", patterns},
+		{"get offers no relay pattern", getCmd.ValidArgsFunction, nil, "relays.", nil},
 		{"get offers a known key", getCmd.ValidArgsFunction, nil, "log.level", []string{"log.level"}},
 		{"get after the key", getCmd.ValidArgsFunction, []string{all[0]}, "", nil},
 		{"set offers every fixed key", setCmd.ValidArgsFunction, nil, "", all},
@@ -381,6 +371,42 @@ func TestConfigUsageErrors(t *testing.T) {
 				t.Fatalf("stderr = %q, want the config usage", stderr.String())
 			}
 		})
+	}
+}
+
+// TestRelayEntriesNotUnderConfig checks that no program's config command
+// carries a relay subcommand and that the old relay entry paths fail as
+// unknown commands everywhere: relay entries are managed by peers relay.
+func TestRelayEntriesNotUnderConfig(t *testing.T) {
+	for _, prog := range []string{progname.Client, progname.Broker, progname.Relay} {
+		a, _, _ := newTermcmdApp(&termcmdStub{})
+		root := a.newRootCommandFor(prog)
+		configCmd, _, err := root.Find([]string{"config"})
+		if err != nil || configCmd.Name() != "config" {
+			continue
+		}
+		for _, sub := range configCmd.Commands() {
+			if sub.Name() == "relay" {
+				t.Errorf("%s config carries a relay subcommand, want none", prog)
+			}
+		}
+	}
+
+	cases := [][]string{
+		{progname.Client, "config", "relay", "list"},
+		{progname.Client, "config", "relay", "add"},
+		{progname.Broker, "config", "relay", "add"},
+	}
+	for _, tc := range cases {
+		prog, args := tc[0], tc[1:]
+		a, stdout, stderr, stub := newDispatchApp("dev")
+		if got := a.run(context.Background(), prog, args); got != exitUsage {
+			t.Errorf("%s %s exit = %d, want %d (stderr %q)", prog, strings.Join(args, " "), got, exitUsage, stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("%s %s stdout = %q, want empty", prog, strings.Join(args, " "), stdout.String())
+		}
+		stub.assertNoCalls(t)
 	}
 }
 
