@@ -289,7 +289,7 @@ A store error never changes an outcome: `SaveTopics` and `AppendRecord` failures
 
 ### Testing Support
 
-`pkg/peers/peerstest` is the public fake Local server a program uses to test its adapter without a Broker: it answers `Hello`, `RegisterAgent` and the other calls the SDK makes, lets a test script the registration outcome and the deliveries, and includes a short socket-directory helper so a test binds the local socket under a path short enough for a Unix socket. `peerstest` is a test-only package: any package's test files may import it, and no non-test file may, as for the internal testkit; the internal testkit is itself imported only by test files, so its own files may import `peerstest`. The test adapter built on it numbers deliveries itself, because `Message` carries no per-stream delivery number, and sends invalid-name declarations on a raw `RegisterAgent` stream so that the Broker's own refusal stays tested (`REQ-agent-messaging-069`).
+`pkg/peers/peerstest` is the public fake Local server a program uses to test its adapter without a Broker: it answers `Hello`, `RegisterAgent` and the other calls the SDK makes, lets a test script the registration outcome and the deliveries, and includes a short socket-directory helper so a test binds the local socket under a path short enough for a Unix socket. A test starts it with `Start`, and an example, which has no `testing.TB`, with `Listen`. `peerstest` is a test-only package: any package's test files may import it, and no non-test file may, as for the internal testkit; the internal testkit is itself imported only by test files, so its own files may import `peerstest`. The test adapter built on it numbers deliveries itself, because `Message` carries no per-stream delivery number, and sends invalid-name declarations on a raw `RegisterAgent` stream so that the Broker's own refusal stays tested (`REQ-agent-messaging-069`).
 
 ### Handlers and Stores
 
@@ -311,4 +311,5 @@ A program supplies its own `Handler` and, when it wants persistence, its own `St
 | Typed operations and results: `Send`, `SendTopic`, `ListAgents`, `ListTopics` | Implemented | `pkg/peers/send.go` `Send`, `SendTopic`, `SendResult`; `pkg/peers/list.go` `ListAgents`, `ListTopics`, `AgentFilter`, `AgentList`, `AgentInfo`, `TopicList`, `PublicTopic` |
 | Sending to a Topic | Implemented | `pkg/peers/send.go` `Send`, `SendTopic`, `sendError` |
 | Store and records | Implemented | `pkg/peers/store.go` `Store`, `Record`, `Direction`, `mergeTopics`; `pkg/peers/client.go` `Register`; `pkg/peers/delivery.go` `dispatcher` |
+| Package documentation and runnable examples | Implemented | `pkg/peers/doc.go`; `pkg/peers/doc_external_test.go` |
 | `peerstest` | Implemented | `pkg/peers/peerstest` |

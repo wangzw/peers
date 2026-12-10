@@ -216,3 +216,29 @@ func TestCallsRecordUnaryRequestsInOrder(t *testing.T) {
 		t.Fatalf("Calls[1] = %v, want the Send request", calls[1])
 	}
 }
+
+// TestListenServesWithoutTesting checks that a server built by Listen answers
+// calls and stops without a testing.TB.
+func TestListenServesWithoutTesting(t *testing.T) {
+	path := SocketPath(t)
+	s, err := Listen(path, Handlers{
+		ListTopics: func(context.Context, *localpb.ListTopicsRequest) (*localpb.ListTopicsResponse, error) {
+			return &localpb.ListTopicsResponse{JoinedTopics: []string{"t1"}}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	t.Cleanup(s.Stop)
+
+	client := localpb.NewLocalClient(dial(t, path))
+	ctx, cancel := waitContext(t)
+	defer cancel()
+	resp, err := client.ListTopics(ctx, &localpb.ListTopicsRequest{})
+	if err != nil {
+		t.Fatalf("ListTopics: %v", err)
+	}
+	if len(resp.GetJoinedTopics()) != 1 || resp.GetJoinedTopics()[0] != "t1" {
+		t.Fatalf("joined topics = %v, want [t1]", resp.GetJoinedTopics())
+	}
+}
