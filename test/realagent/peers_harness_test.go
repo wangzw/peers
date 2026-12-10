@@ -627,3 +627,50 @@ func findAgent(out mcpserver.ListAgentsOut, name string) (mcpserver.AgentOut, bo
 	}
 	return mcpserver.AgentOut{}, false
 }
+
+// artifactDirEnv names the directory a failing scenario copies its diagnostics
+// into, so a CI run can upload them. Unset means no copy.
+const artifactDirEnv = "REALAGENT_ARTIFACTS"
+
+// copyFailureArtifacts copies a failing scenario's stub request log, stub output
+// and each tmux screen into the directory REALAGENT_ARTIFACTS names, so a CI run
+// can upload them. A scenario registers it as a cleanup, which must run before
+// the container and the scenario directory are removed.
+func copyFailureArtifacts(t *testing.T, c *driver.Container, stubLogPath string) {
+	dir := os.Getenv(artifactDirEnv)
+	if dir == "" || !t.Failed() {
+		return
+	}
+	out := filepath.Join(dir, strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()))
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		t.Logf("writing artifacts: %v", err)
+		return
+	}
+	files := map[string]string{
+		"requests.jsonl":  stubLogPath,
+		"stub-stdout.log": c.HostPath("stub/stdout.log"),
+	}
+	for name, path := range files {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(out, name), data, 0o644); err != nil {
+			t.Logf("writing artifact %s: %v", name, err)
+		}
+	}
+	sessions, err := c.Sessions()
+	if err != nil {
+		t.Logf("listing tmux sessions for artifacts: %v", err)
+		return
+	}
+	for _, session := range sessions {
+		screen, err := c.Capture(session)
+		if err != nil {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(out, session+".screen"), []byte(screen), 0o644); err != nil {
+			t.Logf("writing the screen of %s: %v", session, err)
+		}
+	}
+}
