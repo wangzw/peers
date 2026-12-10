@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1096,6 +1097,24 @@ func (p *protoPeer) getAsync(path string) <-chan error {
 	return ch
 }
 
+type delayFirstRequest struct {
+	next  http.RoundTripper
+	delay time.Duration
+	mu    sync.Mutex
+	used  bool
+}
+
+func (d *delayFirstRequest) RoundTrip(req *http.Request) (*http.Response, error) {
+	d.mu.Lock()
+	first := !d.used
+	d.used = true
+	d.mu.Unlock()
+	if first {
+		time.Sleep(d.delay)
+	}
+	return d.next.RoundTrip(req)
+}
+
 // TestHoldNextAnswerActsOnce checks that HoldNextAnswer on a route other than
 // the dials holds only the next matching request: one made while the first is
 // still held answers on its own.
@@ -1103,13 +1122,14 @@ func TestHoldNextAnswerActsOnce(t *testing.T) {
 	t.Parallel()
 	r := New(t, Options{})
 	p := newProtoPeer(t, r, protoKey("a"))
-	release := r.HoldNextAnswer(relayproto.PathMe)
+	p.client.Transport = &delayFirstRequest{next: p.client.Transport, delay: 2 * dialHoldTimeout}
+	release, taken := r.HoldNextAnswerTaken(relayproto.PathMe)
 	t.Cleanup(release)
 	first := p.getAsync(relayproto.PathMe)
 	select {
-	case err := <-first:
-		t.Fatalf("the first answer arrived while held: %v", err)
-	case <-time.After(dialHoldTimeout):
+	case <-taken:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the first request did not take the hold")
 	}
 	second := p.getAsync(relayproto.PathMe)
 	select {
@@ -1117,8 +1137,13 @@ func TestHoldNextAnswerActsOnce(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the second answer: %v", err)
 		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("the second answer was held")
+	case <-time.After(30 * time.Second):
+		t.Fatal("the second answer did not arrive while the first was held")
+	}
+	select {
+	case err := <-first:
+		t.Fatalf("the first answer arrived while held: %v", err)
+	default:
 	}
 	release()
 	select {
@@ -1126,7 +1151,7 @@ func TestHoldNextAnswerActsOnce(t *testing.T) {
 		if err != nil {
 			t.Fatalf("the held answer: %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(30 * time.Second):
 		t.Fatal("the held answer did not arrive after the release")
 	}
 }
