@@ -423,6 +423,268 @@ func TestUsersWatchRuntimeErrorFallsBack(t *testing.T) {
 	run.stop(t)
 }
 
+// TestUsersWatchPermissionErrorKeepsWatch checks that a permission error the
+// watcher reports does not fail the watch: the next event still adopts the
+// change, no failure line is written, and the watch stays ok.
+func TestUsersWatchPermissionErrorKeepsWatch(t *testing.T) {
+	const (
+		failureLine = "relay: users file watch failed; reading the file every 2 seconds"
+		keptLine    = "relay: users file watch reported a permission error; keeping the watch"
+	)
+
+	dir := t.TempDir()
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	var buf syncBuffer
+	fake := newFakeUsersFileWatcher()
+	installUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(&buf)})
+	client := newV2Client(t, run.addr, "off")
+
+	// The error carries the backend's wrapping, the way a file in the watched
+	// directory the account cannot open is reported.
+	permissionErr := &os.PathError{Op: "open", Path: "/etc/peers/relay-users.yaml", Err: os.ErrPermission}
+	go func() { fake.errs <- permissionErr }()
+	waitFor(t, 5*time.Second, "the permission error to reach the watch", func() bool {
+		lines := decodedLines([]byte(buf.String()))
+		return countLines(lines, keptLine, map[string]string{"path": usersPath}) == 1 ||
+			countLines(lines, failureLine, nil) == 1
+	})
+	if got := countLines(decodedLines([]byte(buf.String())), failureLine, nil); got != 0 {
+		t.Errorf("failure warnings = %d, want none while a permission error keeps the watch:\n%s", got, buf.String())
+	}
+	if got := readStatusNoFail(paths.StatusFile).UsersWatch; strings.HasPrefix(got, "failed: ") {
+		t.Errorf("users_watch = %q, want the watch kept", got)
+	}
+
+	// The event still adopts the change.
+	if err := os.WriteFile(usersPath, []byte("users: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		select {
+		case fake.events <- fsnotify.Event{Name: usersPath, Op: fsnotify.Write}:
+		case <-time.After(5 * time.Second):
+		}
+	}()
+	waitFor(t, 2*time.Second, "the event to adopt the revocation", func() bool {
+		status, _ := client.me(aliceKey)
+		return status == 401
+	})
+	run.stop(t)
+}
+
+// TestUsersWatchPermissionErrorRereads checks that a permission error alone,
+// with no event, schedules the debounced reread.
+func TestUsersWatchPermissionErrorRereads(t *testing.T) {
+	dir := t.TempDir()
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	fake := newFakeUsersFileWatcher()
+	installUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
+	run := startTestRun(t, Options{Paths: paths})
+	client := newV2Client(t, run.addr, "off")
+
+	// The change is on disk before the error, and the watch reports no event
+	// for it.
+	if err := os.WriteFile(usersPath, []byte("users: {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	permissionErr := &os.PathError{Op: "open", Path: "/etc/peers/relay-users.yaml", Err: os.ErrPermission}
+	go func() { fake.errs <- permissionErr }()
+	waitFor(t, 2*time.Second, "the permission error to schedule the reread", func() bool {
+		status, _ := client.me(aliceKey)
+		return status == 401
+	})
+	run.stop(t)
+}
+
+// recoveringUsersFileWatcher is a users file watcher that reports a permission
+// error and then stops delivering the users file's events until the file is
+// added again, the way the kqueue backend stops tracking a file it could not
+// open and reports no event for it.
+type recoveringUsersFileWatcher struct {
+	events chan fsnotify.Event
+	errs   chan error
+
+	mu       sync.Mutex
+	broken   bool
+	adds     []string
+	failPath string
+	failErr  error
+}
+
+func newRecoveringUsersFileWatcher() *recoveringUsersFileWatcher {
+	return &recoveringUsersFileWatcher{events: make(chan fsnotify.Event), errs: make(chan error)}
+}
+
+func (f *recoveringUsersFileWatcher) Add(path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.adds = append(f.adds, path)
+	if path == f.failPath {
+		return f.failErr
+	}
+	f.broken = false
+	return nil
+}
+
+func (f *recoveringUsersFileWatcher) Close() error                  { return nil }
+func (f *recoveringUsersFileWatcher) Events() <-chan fsnotify.Event { return f.events }
+func (f *recoveringUsersFileWatcher) Errors() <-chan error          { return f.errs }
+
+// addCount returns how many times Add was called with path.
+func (f *recoveringUsersFileWatcher) addCount(path string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	n := 0
+	for _, p := range f.adds {
+		if p == path {
+			n++
+		}
+	}
+	return n
+}
+
+// sendPermissionError reports a permission error and stops delivering the users
+// file's events until the file is added again.
+func (f *recoveringUsersFileWatcher) sendPermissionError(err error) {
+	f.mu.Lock()
+	f.broken = true
+	f.mu.Unlock()
+	f.errs <- err
+}
+
+// deliver sends an event for name. While the watcher is broken, an event
+// naming the users file is dropped, as the backend would not report it.
+func (f *recoveringUsersFileWatcher) deliver(name, usersPath string, op fsnotify.Op) {
+	f.mu.Lock()
+	drop := f.broken && name == usersPath
+	f.mu.Unlock()
+	if drop {
+		return
+	}
+	f.events <- fsnotify.Event{Name: name, Op: op}
+}
+
+// TestUsersWatchPermissionErrorRestoresFileWatch checks that a permission error
+// for a file in the watched directory makes the debounced reread add the users
+// file's own watch again: no failure line is written, events resume, and both a
+// valid and an invalid change are handled afterwards.
+func TestUsersWatchPermissionErrorRestoresFileWatch(t *testing.T) {
+	const (
+		failureLine = "relay: users file watch failed; reading the file every 2 seconds"
+		keptLine    = "relay: users file watch reported a permission error; keeping the watch"
+	)
+
+	dir := t.TempDir()
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	fake := newRecoveringUsersFileWatcher()
+	installUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
+	var buf syncBuffer
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(&buf)})
+	client := newV2Client(t, run.addr, "off")
+
+	if got := fake.addCount(usersPath); got != 0 {
+		t.Fatalf("Add(%q) before any error = %d, want 0", usersPath, got)
+	}
+
+	permissionErr := &os.PathError{Op: "open", Path: "/etc/peers/relay-users.yaml", Err: os.ErrPermission}
+	go fake.sendPermissionError(permissionErr)
+	waitFor(t, 5*time.Second, "the permission error to keep the watch", func() bool {
+		lines := decodedLines([]byte(buf.String()))
+		return countLines(lines, keptLine, map[string]string{"path": usersPath}) == 1
+	})
+	if got := countLines(decodedLines([]byte(buf.String())), failureLine, nil); got != 0 {
+		t.Errorf("failure warnings = %d, want none while the watch is restored:\n%s", got, buf.String())
+	}
+
+	fake.deliver(usersPath, usersPath, fsnotify.Write)
+	waitFor(t, 5*time.Second, "the users file watch to be added again", func() bool {
+		return fake.addCount(usersPath) >= 1
+	})
+
+	// A valid change is adopted once events flow again.
+	body := fmt.Sprintf(`users:
+  alice:
+    keys:
+      - id: %s
+        hash: "%s"
+  bob:
+    keys:
+      - id: %s
+        hash: "%s"
+`, aliceKeyID, relayusers.HashKey(aliceKey), bobKeyID, relayusers.HashKey(bobKey))
+	if err := os.WriteFile(usersPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake.deliver(usersPath, usersPath, fsnotify.Write)
+	waitFor(t, 2*time.Second, "the event to adopt the added user", func() bool {
+		status, _ := client.me(bobKey)
+		return status == 200
+	})
+
+	// An invalid change is logged after the same recovery.
+	if err := os.WriteFile(usersPath, []byte("users: hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fake.deliver(usersPath, usersPath, fsnotify.Write)
+	waitFor(t, 2*time.Second, "the invalid change to set users_error", func() bool {
+		return readStatusNoFail(paths.StatusFile).UsersError != ""
+	})
+	run.stop(t)
+}
+
+// TestUsersWatchPermissionErrorAddFailureFallsBack checks that when adding the
+// users file again fails, the watch fails and the 2-second reading adopts a
+// change instead of staying silent.
+func TestUsersWatchPermissionErrorAddFailureFallsBack(t *testing.T) {
+	const failureLine = "relay: users file watch failed; reading the file every 2 seconds"
+
+	dir := t.TempDir()
+	usersPath := usersFileWith(t, dir, false)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	fake := newRecoveringUsersFileWatcher()
+	fake.failPath = usersPath
+	fake.failErr = errors.New("injected add failure")
+	seams := installUsersWatchSeams(t, func() (usersFileWatcher, error) { return fake, nil })
+	var buf syncBuffer
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(&buf)})
+	client := newV2Client(t, run.addr, "off")
+
+	permissionErr := &os.PathError{Op: "open", Path: "/etc/peers/relay-users.yaml", Err: os.ErrPermission}
+	go fake.sendPermissionError(permissionErr)
+	waitFor(t, 5*time.Second, "the failed re-add to fail the watch", func() bool {
+		return countLines(decodedLines([]byte(buf.String())), failureLine, nil) == 1
+	})
+
+	body := fmt.Sprintf(`users:
+  alice:
+    keys:
+      - id: %s
+        hash: "%s"
+  bob:
+    keys:
+      - id: %s
+        hash: "%s"
+`, aliceKeyID, relayusers.HashKey(aliceKey), bobKeyID, relayusers.HashKey(bobKey))
+	if err := os.WriteFile(usersPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// The failure ticker is the second ticker run creates for the users watch.
+	seams.failure <- time.Now()
+	waitFor(t, 5*time.Second, "the 2-second read to adopt the change", func() bool {
+		status, _ := client.me(bobKey)
+		return status == 200
+	})
+	run.stop(t)
+}
+
 // TestUsersWatchAddFailureFallsBack checks that failing to add the directory
 // fails the watch with that reason.
 func TestUsersWatchAddFailureFallsBack(t *testing.T) {

@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"sync"
@@ -158,6 +159,10 @@ func (w *usersWatcher) run() {
 	defer retryTicker.Stop()
 	deb := newRelayDebounce()
 	failed := w.fsw == nil && !w.silent
+	// restore asks the next debounced reread to add the users file's own watch
+	// again. kqueue stops tracking a file it could not open and adding the
+	// watched directory again does not scan it again.
+	restore := false
 	for {
 		var events <-chan fsnotify.Event
 		var errs <-chan error
@@ -190,15 +195,32 @@ func (w *usersWatcher) run() {
 				continue
 			}
 			if samePath(ev.Name, w.paths.UsersFile) {
+				restore = true
 				deb.arm()
 			}
 		case <-deb.c:
 			deb.fired()
+			if restore && w.fsw != nil {
+				restore = false
+				if err := w.fsw.Add(w.paths.UsersFile); err != nil {
+					w.fail(err)
+					failed = true
+				}
+			}
 			w.reload()
 		case err, ok := <-errs:
 			if !ok {
 				w.fail(errors.New("the users file watcher stopped"))
 				failed = true
+				continue
+			}
+			// The backend can report a file in the watched directory it cannot
+			// open. It then stops tracking that file and reports no event for it,
+			// so the error also schedules the reread an event would.
+			if errors.Is(err, fs.ErrPermission) {
+				w.log.Warn("relay: users file watch reported a permission error; keeping the watch", "path", w.paths.UsersFile, "error", err)
+				restore = true
+				deb.arm()
 				continue
 			}
 			w.fail(err)

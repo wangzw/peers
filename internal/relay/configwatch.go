@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -186,6 +187,10 @@ func (w *configWatcher) run() {
 	defer retryTicker.Stop()
 	deb := newRelayDebounce()
 	failed := w.fsw == nil
+	// restore asks the next debounced reread to add the configuration file's
+	// own watch again. kqueue stops tracking a file it could not open and
+	// adding the watched directory again does not scan it again.
+	restore := false
 	for {
 		var events <-chan fsnotify.Event
 		var errs <-chan error
@@ -218,15 +223,33 @@ func (w *configWatcher) run() {
 				continue
 			}
 			if samePath(ev.Name, w.paths.ConfigFile) {
+				restore = true
 				deb.arm()
 			}
 		case <-deb.c:
 			deb.fired()
+			if restore && w.fsw != nil {
+				restore = false
+				if err := w.fsw.Add(w.paths.ConfigFile); err != nil {
+					w.fail(err)
+					failed = true
+				}
+			}
 			w.applyConfig()
 		case err, ok := <-errs:
 			if !ok {
 				w.fail(errors.New("the configuration file watcher stopped"))
 				failed = true
+				continue
+			}
+			// The backend can report a file in the watched directory it cannot
+			// open, such as the Broker's file when the relay account may not read
+			// it. It then stops tracking that file and reports no event for it,
+			// so the error also schedules the reread an event would.
+			if errors.Is(err, fs.ErrPermission) {
+				w.log.Warn("relay: configuration file watch reported a permission error; keeping the watch", "file", w.paths.ConfigFile, "error", err)
+				restore = true
+				deb.arm()
 				continue
 			}
 			w.fail(err)

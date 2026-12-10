@@ -308,6 +308,274 @@ func TestConfigWatchFailureFallsBack(t *testing.T) {
 	run.stop(t)
 }
 
+// TestConfigWatchRuntimeErrorFallsBack checks that an error the watcher reports
+// while running that is not a permission error fails the watch, and the next
+// 2-second reading adopts a change.
+func TestConfigWatchRuntimeErrorFallsBack(t *testing.T) {
+	const failureLine = "relay: configuration file watch failed; reading the file every 2 seconds"
+
+	seams := installConfigWatchSeams(t)
+	watcher := newQuietConfigWatcher()
+	seams.setWatcher(func() (configFileWatcher, error) { return watcher, nil })
+	run, configPath, paths, buf := startConfigWatchRelay(t, seams)
+
+	go func() { watcher.errs <- errors.New("injected runtime failure") }()
+	waitFor(t, 5*time.Second, "the failed watch warning", func() bool {
+		return countLines(decodedLines([]byte(buf.String())), failureLine, nil) == 1
+	})
+
+	if err := os.WriteFile(configPath, []byte(relayConfig("self_signed", "127.0.0.1:0", "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seams.failure <- time.Now()
+
+	waitFor(t, 5*time.Second, "the 2-second read to adopt the change", func() bool {
+		return contains(readStatusNoFail(paths.StatusFile).PendingRestart, "relay.tls")
+	})
+	if got := countLines(decodedLines([]byte(buf.String())), failureLine, nil); got != 1 {
+		t.Errorf("failure warnings = %d, want 1:\n%s", got, buf.String())
+	}
+	run.stop(t)
+}
+
+// TestConfigWatchPermissionErrorKeepsWatch checks that a permission error the
+// watcher reports does not fail the watch: the next event still adopts the
+// change, no failure line is written, and the digest comparison keeps its role.
+func TestConfigWatchPermissionErrorKeepsWatch(t *testing.T) {
+	const (
+		failureLine = "relay: configuration file watch failed; reading the file every 2 seconds"
+		keptLine    = "relay: configuration file watch reported a permission error; keeping the watch"
+	)
+
+	seams := installConfigWatchSeams(t)
+	watcher := newQuietConfigWatcher()
+	seams.setWatcher(func() (configFileWatcher, error) { return watcher, nil })
+	run, configPath, paths, buf := startConfigWatchRelay(t, seams)
+
+	// The error carries the backend's wrapping, the way a file in the watched
+	// directory the account cannot open is reported.
+	permissionErr := &os.PathError{Op: "open", Path: "/etc/peers/config.yaml", Err: os.ErrPermission}
+	go func() { watcher.errs <- permissionErr }()
+	waitFor(t, 5*time.Second, "the permission error to reach the watch", func() bool {
+		lines := decodedLines([]byte(buf.String()))
+		return countLines(lines, keptLine, map[string]string{"file": configPath}) == 1 ||
+			countLines(lines, failureLine, nil) == 1
+	})
+	if got := countLines(decodedLines([]byte(buf.String())), failureLine, nil); got != 0 {
+		t.Errorf("failure warnings = %d, want none while a permission error keeps the watch:\n%s", got, buf.String())
+	}
+
+	// The event still adopts the change.
+	if err := os.WriteFile(configPath, []byte(relayConfig("self_signed", "127.0.0.1:0", "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		select {
+		case watcher.events <- fsnotify.Event{Name: configPath, Op: fsnotify.Write}:
+		case <-time.After(5 * time.Second):
+		}
+	}()
+	waitFor(t, 2*time.Second, "the event to adopt the change", func() bool {
+		return contains(readStatusNoFail(paths.StatusFile).PendingRestart, "relay.tls")
+	})
+
+	// The digest comparison keeps its role.
+	if err := os.WriteFile(configPath, []byte(relayConfig("off", "127.0.0.1:0", "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seams.digest <- time.Now()
+	waitFor(t, 5*time.Second, "the digest comparison to adopt the change", func() bool {
+		return !contains(readStatusNoFail(paths.StatusFile).PendingRestart, "relay.tls")
+	})
+	if got := countLines(decodedLines([]byte(buf.String())), "relay: configuration file change found by the digest check", map[string]string{"file": configPath}); got != 1 {
+		t.Errorf("digest-check warnings = %d, want 1:\n%s", got, buf.String())
+	}
+	run.stop(t)
+}
+
+// TestConfigWatchPermissionErrorRereads checks that a permission error alone,
+// with no event, schedules the debounced reread. kqueue stops tracking a file
+// in the watched directory it could not open, so no event for it ever comes.
+func TestConfigWatchPermissionErrorRereads(t *testing.T) {
+	seams := installConfigWatchSeams(t)
+	watcher := newQuietConfigWatcher()
+	seams.setWatcher(func() (configFileWatcher, error) { return watcher, nil })
+	run, configPath, paths, buf := startConfigWatchRelay(t, seams)
+
+	// The change is on disk before the error, and the watch reports no event
+	// for it.
+	if err := os.WriteFile(configPath, []byte(relayConfig("self_signed", "127.0.0.1:0", "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	permissionErr := &os.PathError{Op: "open", Path: "/etc/peers/config.yaml", Err: os.ErrPermission}
+	go func() { watcher.errs <- permissionErr }()
+	waitFor(t, 2*time.Second, "the permission error to schedule the reread", func() bool {
+		return contains(readStatusNoFail(paths.StatusFile).PendingRestart, "relay.tls")
+	})
+	if got := countLines(decodedLines([]byte(buf.String())), "relay: configuration file change found by the digest check", map[string]string{"file": configPath}); got != 0 {
+		t.Errorf("digest-check warnings = %d, want none: the reread comes from the permission error:\n%s", got, buf.String())
+	}
+	run.stop(t)
+}
+
+// recoveringConfigWatcher is a configuration file watcher that reports a
+// permission error and then stops delivering the configuration file's events
+// until the file is added again, the way the kqueue backend stops tracking a
+// file it could not open and reports no event for it.
+type recoveringConfigWatcher struct {
+	events chan fsnotify.Event
+	errs   chan error
+
+	mu       sync.Mutex
+	broken   bool
+	adds     []string
+	failPath string
+	failErr  error
+	dropped  int
+}
+
+func newRecoveringConfigWatcher() *recoveringConfigWatcher {
+	return &recoveringConfigWatcher{events: make(chan fsnotify.Event), errs: make(chan error)}
+}
+
+func (w *recoveringConfigWatcher) Add(path string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.adds = append(w.adds, path)
+	if path == w.failPath {
+		return w.failErr
+	}
+	w.broken = false
+	return nil
+}
+
+func (w *recoveringConfigWatcher) Close() error                  { return nil }
+func (w *recoveringConfigWatcher) Events() <-chan fsnotify.Event { return w.events }
+func (w *recoveringConfigWatcher) Errors() <-chan error          { return w.errs }
+
+// addCount returns how many times Add was called with path.
+func (w *recoveringConfigWatcher) addCount(path string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, p := range w.adds {
+		if p == path {
+			n++
+		}
+	}
+	return n
+}
+
+// sendPermissionError reports a permission error and stops delivering the
+// configuration file's events until the file is added again.
+func (w *recoveringConfigWatcher) sendPermissionError(err error) {
+	w.mu.Lock()
+	w.broken = true
+	w.mu.Unlock()
+	w.errs <- err
+}
+
+// deliver sends an event for name. While the watcher is broken, an event
+// naming the configuration file is dropped, as the backend would not report it.
+func (w *recoveringConfigWatcher) deliver(name, configPath string, op fsnotify.Op) {
+	w.mu.Lock()
+	drop := w.broken && name == configPath
+	if drop {
+		w.dropped++
+	}
+	w.mu.Unlock()
+	if drop {
+		return
+	}
+	w.events <- fsnotify.Event{Name: name, Op: op}
+}
+
+// TestConfigWatchPermissionErrorRestoresFileWatch checks that a permission
+// error for a file in the watched directory makes the debounced reread add the
+// configuration file's own watch again: no failure line is written, events
+// resume, and both a valid and an invalid change are handled afterwards.
+func TestConfigWatchPermissionErrorRestoresFileWatch(t *testing.T) {
+	const (
+		failureLine = "relay: configuration file watch failed; reading the file every 2 seconds"
+		keptLine    = "relay: configuration file watch reported a permission error; keeping the watch"
+	)
+
+	seams := installConfigWatchSeams(t)
+	watcher := newRecoveringConfigWatcher()
+	seams.setWatcher(func() (configFileWatcher, error) { return watcher, nil })
+	run, configPath, paths, buf := startConfigWatchRelay(t, seams)
+
+	if got := watcher.addCount(configPath); got != 0 {
+		t.Fatalf("Add(%q) before any error = %d, want 0", configPath, got)
+	}
+
+	permissionErr := &os.PathError{Op: "open", Path: "/etc/peers/config.yaml", Err: os.ErrPermission}
+	go watcher.sendPermissionError(permissionErr)
+	waitFor(t, 5*time.Second, "the permission error to keep the watch", func() bool {
+		return countLines(decodedLines([]byte(buf.String())), keptLine, map[string]string{"file": configPath}) == 1
+	})
+	if got := countLines(decodedLines([]byte(buf.String())), failureLine, nil); got != 0 {
+		t.Errorf("failure warnings = %d, want none while the watch is restored:\n%s", got, buf.String())
+	}
+
+	// An event the backend no longer delivers would arrive here; the file's
+	// watch is added again at the debounced reread.
+	watcher.deliver(configPath, configPath, fsnotify.Write)
+	waitFor(t, 5*time.Second, "the configuration file watch to be added again", func() bool {
+		return watcher.addCount(configPath) >= 1
+	})
+
+	// A valid change is adopted once events flow again.
+	if err := os.WriteFile(configPath, []byte(relayConfig("self_signed", "127.0.0.1:0", "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	watcher.deliver(configPath, configPath, fsnotify.Write)
+	waitFor(t, 2*time.Second, "the event to adopt the valid change", func() bool {
+		return contains(readStatusNoFail(paths.StatusFile).PendingRestart, "relay.tls")
+	})
+
+	// An invalid change is logged after the same recovery.
+	if err := os.WriteFile(configPath, []byte(relayConfig("off", "127.0.0.1:0", "")+"  unknown_648: 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	watcher.deliver(configPath, configPath, fsnotify.Write)
+	waitFor(t, 2*time.Second, "the invalid change to be logged", func() bool {
+		return strings.Contains(buf.String(), "unknown_648")
+	})
+	run.stop(t)
+}
+
+// TestConfigWatchPermissionErrorAddFailureFallsBack checks that when adding the
+// configuration file again fails, the watch fails and the 2-second reading
+// adopts a change instead of staying silent.
+func TestConfigWatchPermissionErrorAddFailureFallsBack(t *testing.T) {
+	const failureLine = "relay: configuration file watch failed; reading the file every 2 seconds"
+
+	seams := installConfigWatchSeams(t)
+	watcher := newRecoveringConfigWatcher()
+	seams.setWatcher(func() (configFileWatcher, error) { return watcher, nil })
+	run, configPath, paths, buf := startConfigWatchRelay(t, seams)
+	watcher.mu.Lock()
+	watcher.failPath = configPath
+	watcher.failErr = errors.New("injected add failure")
+	watcher.mu.Unlock()
+
+	permissionErr := &os.PathError{Op: "open", Path: "/etc/peers/config.yaml", Err: os.ErrPermission}
+	go watcher.sendPermissionError(permissionErr)
+	waitFor(t, 5*time.Second, "the failed re-add to fail the watch", func() bool {
+		return countLines(decodedLines([]byte(buf.String())), failureLine, nil) == 1
+	})
+
+	if err := os.WriteFile(configPath, []byte(relayConfig("self_signed", "127.0.0.1:0", "")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seams.failure <- time.Now()
+	waitFor(t, 5*time.Second, "the 2-second read to adopt the change", func() bool {
+		return contains(readStatusNoFail(paths.StatusFile).PendingRestart, "relay.tls")
+	})
+	run.stop(t)
+}
+
 // configStatusAtLog is the configuration status read at the moment one run-log
 // line was written.
 type configStatusAtLog struct {
