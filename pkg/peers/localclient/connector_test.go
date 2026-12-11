@@ -1394,20 +1394,24 @@ func TestConnectorEmbeddedUsesOnlyTheDialer(t *testing.T) {
 	}
 }
 
-// TestConnectorEmbeddedStillStarting checks that a dialer still blocked at the
-// Hello bound yields the still-starting text, and a later Connect succeeds once
-// the dialer returns a connection.
+// TestConnectorEmbeddedStillStarting checks that every Connect made while the
+// test holds the embedded Broker's startup yields the still-starting text, and
+// that a Connect succeeds once the test lets the dialer return a connection.
 func TestConnectorEmbeddedStillStarting(t *testing.T) {
 	path := peerstest.SocketPath(t)
 	peerstest.Start(t, path, peerstest.Handlers{})
-	var calls atomic.Int32
+	// release holds the embedded Broker's startup until the test opens it, so
+	// the Connects before that observe the starting state instead of racing the
+	// Broker's own progress.
+	release := make(chan struct{})
 	c := NewConnectorWith(ConnectorOptions{EmbeddedDial: func(ctx context.Context) (net.Conn, error) {
-		if calls.Add(1) == 1 {
-			<-ctx.Done()
+		select {
+		case <-release:
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", path)
+		case <-ctx.Done():
 			return nil, ctx.Err()
 		}
-		var d net.Dialer
-		return d.DialContext(ctx, "unix", path)
 	}})
 	c.helloBound = 50 * time.Millisecond
 	failOnSelection(t, c)
@@ -1419,9 +1423,16 @@ func TestConnectorEmbeddedStillStarting(t *testing.T) {
 	}
 	wantUnavailable(t, err, PhaseUnavailable, textEmbeddedStarting, "")
 
+	_, err = c.Connect(context.Background())
+	wantUnavailable(t, err, PhaseUnavailable, textEmbeddedStarting, "")
+
+	// Let the embedded Broker finish starting; the next Connect must succeed
+	// without racing the handshake against the Hello bound.
+	close(release)
+	c.helloBound = helloTimeout
 	conn, err := c.Connect(context.Background())
 	if err != nil {
-		t.Fatalf("second Connect after the dialer returned: %v", err)
+		t.Fatalf("Connect after the embedded Broker started: %v", err)
 	}
 	closeConn(t, conn)
 }
