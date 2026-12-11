@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/test/e2e/darwinservice/dsutil"
 )
 
 // dumpRelayDiagnostics prints what the macOS side knows when the relay fails to
@@ -36,13 +38,13 @@ func dumpRelayDiagnostics(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
 		cancel()
-		t.Logf("diagnostics: %s: %v\n%s", strings.Join(argv, " "), err, out)
+		t.Logf("diagnostics: %s:\n%s", strings.Join(argv, " "), dsutil.DiagnosticOutput(out, err))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	out, err := exec.CommandContext(ctx, "log", "show", "--last", "5m", "--style", "compact",
 		"--predicate", `process == "xpcproxy" OR (process == "launchd" AND (eventMessage CONTAINS "`+relayServiceLabel+`" OR eventMessage CONTAINS[c] "spawn")) OR eventMessage CONTAINS "relay.log"`).CombinedOutput()
 	cancel()
-	t.Logf("diagnostics: launchd and xpcproxy's unified log: %v\n%s", err, out)
+	t.Logf("diagnostics: launchd and xpcproxy's unified log:\n%s", dsutil.DiagnosticOutput(out, err))
 }
 
 // readIfPresent returns the file's content, or the read error, for the
