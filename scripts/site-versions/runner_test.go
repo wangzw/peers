@@ -1239,6 +1239,200 @@ func TestMissingCommitIsNotCloned(t *testing.T) {
 	}
 }
 
+// writePage writes a page's HTML and the Markdown rendition the index.md check
+// requires.
+func writePage(t *testing.T, dest, rel, body string) {
+	t.Helper()
+	dir := filepath.Join(dest, filepath.FromSlash(rel))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("create %s: %v", rel, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(body), 0o644); err != nil {
+		t.Fatalf("write %s: %v", rel, err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.md"), []byte("page\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", rel, err)
+	}
+}
+
+// versionLinksExec returns a fake Hugo that writes extra pages into each build
+// whose work directory name starts with one of the map's keys.
+func versionLinksExec(t *testing.T, pages map[string]map[string]string) *fakeExec {
+	t.Helper()
+	return &fakeExec{hugo: func(c call) ([]byte, error) {
+		dest := flagValue(c.Args, "--destination")
+		if err := writeMarkdown(dest); err != nil {
+			return nil, err
+		}
+		id := filepath.Base(dest)
+		for prefix, files := range pages {
+			if !strings.HasPrefix(id, prefix) {
+				continue
+			}
+			for rel, body := range files {
+				writePage(t, dest, rel, body)
+			}
+		}
+		return nil, nil
+	}}
+}
+
+// TestVersionLinksRewrittenWhenTargetMissing checks that a link naming a
+// version whose build lacks the page points at that version's home, and that a
+// valid, external or relative link is untouched.
+func TestVersionLinksRewrittenWhenTargetMissing(t *testing.T) {
+	repo, site, commit := newFixture(t)
+	cfg := testConfig(t, repo, site)
+	page := `<html><body>
+<a href="/v0.5.0/docs/guides/run-relay/">root-relative</a>
+<a href="https://example.test/v0.5.0/docs/guides/run-relay/">absolute</a>
+<a href="/v0.5.0/docs/guides/install/">existing</a>
+<a href="https://other.test/v0.5.0/docs/guides/run-relay/">external</a>
+<a href="docs/guides/install/">relative</a>
+</body></html>`
+	fake := versionLinksExec(t, map[string]map[string]string{
+		"00": {"docs/guides/run-relay": page},
+		"02": {"docs/guides/install": "<html><body>page</body></html>"},
+	})
+
+	if err := Run(context.Background(), cfg, testBuilds(commit), Deps{Exec: fake}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(cfg.Public, "docs", "guides", "run-relay", "index.html"))
+	if err != nil {
+		t.Fatalf("read page: %v", err)
+	}
+	rewritten := string(data)
+	for _, want := range []string{
+		`href="/v0.5.0/"`,
+		`href="https://example.test/v0.5.0/"`,
+		`href="/v0.5.0/docs/guides/install/"`,
+		`href="https://other.test/v0.5.0/docs/guides/run-relay/"`,
+		`href="docs/guides/install/"`,
+	} {
+		if !strings.Contains(rewritten, want) {
+			t.Errorf("page lacks %q:\n%s", want, rewritten)
+		}
+	}
+	for _, stale := range []string{`href="/v0.5.0/docs/guides/run-relay/"`, `href="https://example.test/v0.5.0/docs/guides/run-relay/"`} {
+		if strings.Contains(rewritten, stale) {
+			t.Errorf("missing target kept %q:\n%s", stale, rewritten)
+		}
+	}
+}
+
+// TestVersionLinksKeepLanguage checks that a rewritten link keeps the language
+// prefix of the page it names.
+func TestVersionLinksKeepLanguage(t *testing.T) {
+	repo, site, commit := newFixture(t)
+	writeFiles(t, repo, map[string]string{
+		"docs/site/hugo.yaml": "baseURL: https://example.test/\nlanguages:\n  en:\n    weight: 1\n  zh:\n    weight: 2\n",
+	})
+	cfg := testConfig(t, repo, site)
+	page := `<html><body>
+<a href="https://example.test/v0.5.0/zh/docs/guides/run-relay/">missing</a>
+<a href="/v0.5.0/zh/docs/guides/install/">existing</a>
+</body></html>`
+	fake := versionLinksExec(t, map[string]map[string]string{
+		"00": {"zh/docs/guides/run-relay": page},
+		"02": {
+			"zh":                     "<html><body>zh home</body></html>",
+			"zh/docs/guides/install": "<html><body>page</body></html>",
+		},
+	})
+
+	if err := Run(context.Background(), cfg, testBuilds(commit), Deps{Exec: fake}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(cfg.Public, "zh", "docs", "guides", "run-relay", "index.html"))
+	if err != nil {
+		t.Fatalf("read page: %v", err)
+	}
+	rewritten := string(data)
+	for _, want := range []string{
+		`href="https://example.test/v0.5.0/zh/"`,
+		`href="/v0.5.0/zh/docs/guides/install/"`,
+	} {
+		if !strings.Contains(rewritten, want) {
+			t.Errorf("page lacks %q:\n%s", want, rewritten)
+		}
+	}
+}
+
+// TestVersionLinksFallBackToVersionHome checks that a version without the
+// link's language is pointed at its root home instead.
+func TestVersionLinksFallBackToVersionHome(t *testing.T) {
+	repo, site, commit := newFixture(t)
+	writeFiles(t, repo, map[string]string{
+		"docs/site/hugo.yaml": "baseURL: https://example.test/\nlanguages:\n  en:\n    weight: 1\n  zh:\n    weight: 2\n",
+	})
+	cfg := testConfig(t, repo, site)
+	page := `<html><body><a href="/v0.5.0/zh/docs/guides/run-relay/">missing</a></body></html>`
+	fake := versionLinksExec(t, map[string]map[string]string{
+		"00": {"docs/guides/run-relay": page},
+	})
+
+	if err := Run(context.Background(), cfg, testBuilds(commit), Deps{Exec: fake}); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	data, err := os.ReadFile(filepath.Join(cfg.Public, "docs", "guides", "run-relay", "index.html"))
+	if err != nil {
+		t.Fatalf("read page: %v", err)
+	}
+	if want := `href="/v0.5.0/"`; !strings.Contains(string(data), want) {
+		t.Errorf("page lacks %q:\n%s", want, data)
+	}
+}
+
+// TestVersionedLinkCheckReportsMissingVersion checks that an internal link to
+// a version the assembly does not build fails the assembled link check.
+func TestVersionedLinkCheckReportsMissingVersion(t *testing.T) {
+	repo, site, commit := newFixture(t)
+	cfg := testConfig(t, repo, site)
+	page := `<html><body><a href="/v0.4.0/docs/guides/run-relay/">older</a></body></html>`
+	fake := versionLinksExec(t, map[string]map[string]string{
+		"00": {"docs/guides/run-relay": page},
+	})
+
+	err := Run(context.Background(), cfg, testBuilds(commit), Deps{Exec: fake})
+	var check *CheckError
+	if !errors.As(err, &check) || check.Check != "versioned links" {
+		t.Fatalf("error = %v, want a versioned links failure", err)
+	}
+	if check.Version != "assembled site" {
+		t.Errorf("version = %q", check.Version)
+	}
+	if !strings.Contains(check.Output, "/v0.4.0/docs/guides/run-relay/") {
+		t.Errorf("output = %q, want it to name the link", check.Output)
+	}
+}
+
+// TestLanguagePrefixes checks which languages are served under a prefix.
+func TestLanguagePrefixes(t *testing.T) {
+	site := t.TempDir()
+	writeFiles(t, site, map[string]string{
+		"hugo.yaml": "defaultContentLanguage: en\nlanguages:\n  en:\n  zh:\n",
+	})
+	got, err := languagePrefixes(site)
+	if err != nil {
+		t.Fatalf("language prefixes: %v", err)
+	}
+	if want := []string{"zh/"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("prefixes = %v, want %v", got, want)
+	}
+
+	writeFiles(t, site, map[string]string{
+		"hugo.yaml": "defaultContentLanguage: en\ndefaultContentLanguageInSubdir: true\nlanguages:\n  en:\n  zh:\n",
+	})
+	got, err = languagePrefixes(site)
+	if err != nil {
+		t.Fatalf("language prefixes: %v", err)
+	}
+	if want := []string{"en/", "zh/"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("prefixes = %v, want %v", got, want)
+	}
+}
+
 // contains reports whether values holds want.
 func contains(values []string, want string) bool {
 	for _, value := range values {
