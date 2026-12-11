@@ -606,3 +606,4 @@ The forwarder's termination state and its count of directions waiting for tokens
 | Admission | Implemented | `pkg/relay/admission.go` `newAdmission` |
 | Forwarder and meter | Implemented | `pkg/relay/forward.go` `forward`, `pkg/relay/meter.go` `newMeter` |
 | Control plane | Implemented | `pkg/relay/server.go` `New` |
+| Traffic quota (REQ-relay-099) | Not implemented | — |

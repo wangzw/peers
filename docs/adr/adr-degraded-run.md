@@ -49,6 +49,6 @@ A Broker running as a service no longer restarts repeatedly because the listen a
 - A Broker in a degraded run looks healthy to the service manager, so monitoring that only watches the service state cannot find the fault; it must watch `peers-broker status` or the run log.
 - One binary has two startup semantics, separated by the flag; foreground and service startup failures each need their own tests.
 - Recovery re-runs the startup steps within the process, so component startup and teardown must be repeatable in one process.
-- A service installed before the flag was added is not rewritten with it on upgrade; the installation must be run again to carry the flag, and until then its behavior is unchanged.
+- A service whose definition predates the flag gets it when `peers update` or a rerun of the install script rewrites the definition; replacing the binary by other means leaves the definition, and the behavior, unchanged.
 - In local only, peers for which this side is the acceptor cannot connect in, and sends to them fail after waiting within the budget; the user must check the status to learn why.
 - When the configuration file cannot be read or fails to parse, the process still exits and the service manager restarts it repeatedly, so the fault can be seen only in the service log and on standard error; this is the price of not letting an untrusted configuration decide the diagnostics service.

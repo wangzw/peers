@@ -249,7 +249,7 @@ In `self_signed` mode the relay keeps one key pair and certificate at `<data dir
 ### Users and Keys File
 
 ```yaml
-# Relay users and the hashes of their API keys. Managed by `peers relay`;
+# Relay users and the hashes of their API keys. Managed by `peers-relay`;
 # edit by hand only for changes that issue no key.
 users:
   alice:
@@ -591,3 +591,4 @@ An adoption calls the engine's `SetUsers` outside the program's own locks and th
 | `peers-relay` commands | Implemented | `cmd/peers/relay_cmd.go`; `internal/relay/relayusers/edit.go`, `internal/relay/relayusers/replace.go`; `internal/relay/adoption.go` `WaitAdopted` |
 | `peers-relay config list`, `get` and `set` | Implemented | `internal/relay/configedit.go` `ListConfigValues`, `GetConfigValue`, `SetConfigValue`; `cmd/peers/relay_config_cmd.go`; `cmd/peers/wire.go` `relayPathsForLevel` |
 | `--json` for `peers-relay user list` and `peers-relay key list` | Implemented | `cmd/peers/relay_cmd.go` `newRelayUserListDocument`, `newRelayKeyListDocument` |
+| Traffic quota (REQ-relay-099) | Not implemented | — |

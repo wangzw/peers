@@ -496,29 +496,29 @@ A new agent program served through MCP becomes a new value of `--agent-type`. An
 | `--agent-type` and its refusals | Implemented | `cmd/peers/mcp_cmd.go` `mcpCmd`; `internal/mcpserver/agenttype.go` `SupportedAgentTypes` |
 | `--embedded-broker`, `--persist-dir` and `--relay`, and the relay API key variables | Implemented | `cmd/peers/mcp_cmd.go` `mcpCmd`, `cmd/peers/mcp_embedded.go` and `cmd/peers/wire.go` `realDeps` |
 | Embedded Broker failed state | Implemented | `internal/mcpserver/run.go` `Options.EmbeddedDial`; `internal/mcpserver/registration.go` `publishUnavailable`; `internal/mcpserver/state.go` |
-| `ephemeral` field of `list_brokers` | Implemented | `internal/mcpserver/handlers_brokers.go` `brokerOut`; `internal/mcpserver/tools.go` `BrokerOut` |
+| `ephemeral` field of `list_brokers` | Implemented | `internal/mcpserver/handlers_brokers.go` `BrokerOutOf`; `internal/mcpserver/tools.go` `BrokerOut` |
 | `--relay` sentence after the pairing-key hint on an embedded Broker | Implemented | `internal/mcpserver/handlers_brokers.go` `CreatePairingKey` |
-| Client `peers relay list` in `termcmd`, with live relay state | Not implemented | — |
+| Client `peers relay list` with live relay state | Implemented | `cmd/peers/relay_entry_cmd.go` `runConfigRelayList`, `writeRelayLiveList`; `internal/mcpserver/termcmd/relaystatus.go` `ReadRelayStatus` |
 | Single-prompt usage instructions with `--embedded-broker` | Implemented | `internal/mcpserver/instructions.go` `instructionsFor` |
-| Tool declarations | Partially implemented | `internal/mcpserver/tools.go` `newMCPServer`, `toolSet` |
-| Usage instructions | Partially implemented | `internal/mcpserver/instructions.go` `instructions` |
+| Tool declarations | Implemented | `internal/mcpserver/tools.go` `newMCPServer`, `toolSet` |
+| Usage instructions | Implemented | `internal/mcpserver/instructions.go` `instructionsFor`, `instructionsForClaudeCode`, `instructionsForCodex`, `instructionsForOpencode` |
 | Pairing connection prompt | Implemented | `internal/mcpserver/pairingprompt` `ConnectPrompt`; `internal/mcpserver/handlers_brokers.go` `CreatePairingKey` |
 | MCP handshake before any Broker | Implemented | `internal/mcpserver/run.go` `Run` |
 | Reading and watching the session's own record | Implemented | `internal/mcpserver/sessionrecord.go` `watchSession`, `Refresh`; `internal/inbox` `Lookup`, `Reread`, `Watch` |
-| Registration through the SDK | Not implemented | — |
-| Registration through the adapter runtime with name and status reports | Implemented | `internal/mcpserver/registration.go` `registrationController`, `openRegistration`, `handleRecord`; `internal/adapter` `Client.Open`, `Registration` |
+| Registration through the SDK | Implemented | `internal/mcpserver/registration.go` `registrationController`; `pkg/peers` `Client.Register`, `Agent` |
+| Registration through the adapter runtime with name and status reports | Implemented | `internal/mcpserver/registration.go` `registrationController`, `openRegistration`, `handleIdentity`, `setState` |
 | Ending the registration on record deletion | Implemented | `internal/mcpserver/registration.go` `endSession`; `internal/mcpserver/sessionrecord.go` `watchSession` |
 | Ending the registration on SIGINT, SIGTERM and transport end | Implemented | `internal/mcpserver/run.go` `Run`; `cmd/peers/app.go` `newSignalContext` |
 | Writing deliveries into the session with the token rule | Implemented | `internal/mcpserver/sessionwrite.go` `sessionWriter.write`; `internal/mcpserver/registration.go` `registrationHandler.Deliver`; `internal/inbox/deliver.go` `Deliver` |
 | Default topics and calls without a name | Implemented | `internal/adapter/defaulttopic.go` `DefaultTopics`; `internal/mcpserver/registration.go` `onComplete`; `internal/mcpserver/sessiontopics.go` `sessionTopicList`; `internal/mcpserver/handlers_topics.go` `joinDefaultTopics`, `leaveDefaultTopics` |
 | Tool call forwarding and error text | Implemented | `internal/mcpserver/handlers_messaging.go`, `handlers_topics.go`, `handlers_brokers.go`, `handlers_config.go`; `internal/mcpserver/errtext.go` `rpcError`, `codeName` |
-| Relay fields of `list_brokers` | Implemented | `internal/mcpserver/handlers_brokers.go` `ListBrokers`, `brokerOut`; `internal/mcpserver/tools.go` `BrokerOut`, `ListBrokersOut`, `RelayOut` |
-| Reachability fields of `list_brokers` | Implemented | `internal/mcpserver/handlers_brokers.go` `brokerOut`; `internal/mcpserver/tools.go` `BrokerOut` |
-| Update hint | Partially implemented | `internal/mcpserver/updatehint.go` `updateHint`, `middleware`, `take`, `query`, `hintText`; `internal/mcpserver/update_status.go` `queryUpdateStatus`, `brokerUpdateStatus`; `internal/mcpserver/run.go` (the middleware registration) |
-| Tool call timeouts | Partially implemented | `internal/mcpserver/state.go` `withRPCTimeout`, `handlerRPCTimeout`; `internal/mcpserver/handlers_messaging.go` `sendMessageRPCTimeout`; `internal/mcpserver/handlers_brokers.go` `connectBrokerRPCTimeout` |
+| Relay fields of `list_brokers` | Implemented | `internal/mcpserver/handlers_brokers.go` `ListBrokers`, `BrokerOutOf`; `internal/mcpserver/tools.go` `BrokerOut`, `ListBrokersOut`, `RelayOut` |
+| Reachability fields of `list_brokers` | Implemented | `internal/mcpserver/handlers_brokers.go` `BrokerOutOf`; `internal/mcpserver/tools.go` `BrokerOut` |
+| Update hint | Implemented | `internal/mcpserver/updatehint.go` `updateHint`, `middleware`, `take`, `query`, `hintText`; `internal/mcpserver/update_status.go` `queryUpdateStatus`, `brokerUpdateStatus`; `internal/mcpserver/run.go` (the middleware registration) |
+| Tool call timeouts | Implemented | `internal/mcpserver/state.go` `withRPCTimeout`, `handlerRPCTimeout`; `internal/mcpserver/handlers_messaging.go` `sendMessageRPCTimeout`; `internal/mcpserver/handlers_topics.go` `topicRPCTimeout`; `internal/mcpserver/handlers_brokers.go` `connectBrokerRPCTimeout` |
 | `set_broker_online` | Implemented | `internal/mcpserver/handlers_config.go` `SetBrokerOnline`; `internal/mcpserver/tools.go` `SetBrokerOnlineIn`, `SetBrokerOnlineOut` |
 | `--json` writer for the terminal commands | Implemented | `internal/mcpserver/termcmd/json.go` `WriteJSON`, `EncodeJSONValue` |
-| Agent-type seam | Not implemented | — |
+| Agent-type seam | Implemented | `internal/mcpserver/agenttype.go` `agentTypeSpec`, `agentTypeSpecs`, `registrationTiming`, `deliveryWriter` |
 | Registration on the first tool call | Implemented | `internal/mcpserver/callidentity.go` `callIdentity.middleware`, `firstCallRegisterWait`; `internal/mcpserver/registrationset.go` `registrationSet.resolve`; `internal/mcpserver/run.go` `Run` (the middleware registration); `internal/mcpserver/state.go` `preflight` |
 | Codex identity and name | Implemented | `internal/mcpserver/codex.go` `codexSpec`, `codexIdentityFromCall`, `codexName`; `internal/mcpserver/instructions.go` `instructionsForCodex` |
 | Codex delivery through the control socket and `codex queue` | Implemented | `internal/mcpserver/codexqueue.go` `newCodexQueueWriter`, `codexQueueWriter.Write`, `deliverViaSocket`, `deliverViaQueue`, `classifyQueueAddReply`, `runCodexCommand` |

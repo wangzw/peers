@@ -182,7 +182,7 @@ Collaboration that has no arrow in the graph but is needed at run time is done b
 
 `cmd/peers` assembles the embedded Broker inside `peers mcp` and hands `mcpserver` an injected in-process dialer, which `mcpserver` passes to `localclient` through the SDK's `ClientOptions.Dial`, so `mcpserver` still references no part of `broker` and the graph gains no arrow for it; the relay entries the embedded Broker takes are `config` values that `cmd/peers` builds over its existing arrow to `config`, which `peers relay` and the command wiring already use ([broker](modules/design-broker.md), [mcpserver](modules/design-mcpserver.md)).
 
-`cmd/peers` is the assembly entry point and has no design document of its own. It is one binary with three program names chosen by the base name of argv[0]: `peers` runs the client tree, `peers-broker` the Broker service's administration tree and `peers-relay` the relay service's, and any other base name runs the client tree ([ADR-program-names](../adr/adr-program-names.md)). Shell completion and man pages are generated per program name; the pages of `peers-broker` and `peers-relay`, every subcommand included, are in man section 8 and the client's pages in section 1, so a client page and a program page that share a command path are different files, and the generator fails on a duplicate page name within a section. The commands are specified where their behaviour is: `peers-broker run`, the Broker-facing terminal commands and their exit codes in [broker](modules/design-broker.md), service installation and control and `peers uninstall` in [service](modules/design-service.md), `peers update` in [update](modules/design-update.md), `peers-relay` in [relay](modules/design-relay.md), the client's `peers relay` in [broker](modules/design-broker.md), `peers chat` in [chat](modules/design-chat.md) and `peers mcp` in [mcpserver](modules/design-mcpserver.md). The `service status` and `service audit` clients live in `termcmd`, a subpackage of `mcpserver` that selects the Broker through `localclient`, and `pairingprompt`, which generates the pairing connection prompt, is also its subpackage, without changing the dependency graph. The terminal commands write each `--json` document through `termcmd.WriteJSON`, the single writer, and `termcmd` imports its parent `mcpserver` for the `BrokerOut` shape that `broker list` reuses; both sit inside one module node, so the graph gains no arrow, and `mcpserver` does not import `termcmd`. The command line is built with cobra, which generates the command tree, help groups, usage and shell completion ([ADR-cli-framework](../adr/adr-cli-framework.md)); cobra is an external dependency of `cmd/peers` and does not appear in the project package dependency graph.
+`cmd/peers` is the assembly entry point and has no design document of its own. It is one binary with three program names chosen by the base name of argv[0]: `peers` runs the client tree, `peers-broker` the Broker service's administration tree and `peers-relay` the relay service's, and any other base name runs the client tree ([ADR-program-names](../adr/adr-program-names.md)). Shell completion and man pages are generated per program name; the pages of `peers-broker` and `peers-relay`, every subcommand included, are in man section 8 and the client's pages in section 1, so a client page and a program page that share a command path are different files, and the generator fails on a duplicate page name within a section. The commands are specified where their behaviour is: `peers-broker run`, the Broker-facing terminal commands and their exit codes in [broker](modules/design-broker.md), service installation and control and `peers uninstall` in [service](modules/design-service.md), `peers update` in [update](modules/design-update.md), `peers-relay` in [relay](modules/design-relay.md), the client's `peers relay` in [broker](modules/design-broker.md), `peers chat` in [chat](modules/design-chat.md) and `peers mcp` in [mcpserver](modules/design-mcpserver.md). The `peers-broker status` and `peers-broker audit` clients live in `termcmd`, a subpackage of `mcpserver` that selects the Broker through `localclient`, and `pairingprompt`, which generates the pairing connection prompt, is also its subpackage, without changing the dependency graph. The terminal commands write each `--json` document through `termcmd.WriteJSON`, the single writer, and `termcmd` imports its parent `mcpserver` for the `BrokerOut` shape that `broker list` reuses; both sit inside one module node, so the graph gains no arrow, and `mcpserver` does not import `termcmd`. The command line is built with cobra, which generates the command tree, help groups, usage and shell completion ([ADR-cli-framework](../adr/adr-cli-framework.md)); cobra is an external dependency of `cmd/peers` and does not appear in the project package dependency graph.
 
 ## Logical Deployment Architecture
 
@@ -472,15 +472,15 @@ The extension points reserved in the design are below, with the rules in the own
 
 | Module | Status |
 |---|---|
-| [broker](modules/design-broker.md) | Partially implemented |
+| [broker](modules/design-broker.md) | Implemented |
 | [adapter](modules/design-adapter.md) | Implemented |
-| [sdk](modules/design-sdk.md) | Partially implemented |
+| [sdk](modules/design-sdk.md) | Implemented |
 | [localclient](modules/design-localclient.md) | Implemented |
 | [envelope](modules/design-envelope.md) | Implemented |
-| [mcpserver](modules/design-mcpserver.md) | Partially implemented |
+| [mcpserver](modules/design-mcpserver.md) | Implemented |
 | [inbox](modules/design-inbox.md) | Implemented |
-| [chat](modules/design-chat.md) | Partially implemented |
-| [topic](modules/design-topic.md) | Partially implemented |
+| [chat](modules/design-chat.md) | Implemented |
+| [topic](modules/design-topic.md) | Implemented |
 | [link](modules/design-link.md) | Implemented |
 | [pairing](modules/design-pairing.md) | Implemented |
 | [directory](modules/design-directory.md) | Implemented |
@@ -489,7 +489,7 @@ The extension points reserved in the design are below, with the rules in the own
 | [relayproto](modules/design-relayproto.md) | Implemented |
 | [relayws](modules/design-relayws.md) | Implemented |
 | [relayclient](modules/design-relayclient.md) | Implemented |
-| [relayserver](modules/design-relayserver.md) | Implemented |
+| [relayserver](modules/design-relayserver.md) | Partially implemented |
 | [relay](modules/design-relay.md) | Partially implemented |
-| [service](modules/design-service.md) | Partially implemented |
-| [update](modules/design-update.md) | Partially implemented |
+| [service](modules/design-service.md) | Implemented |
+| [update](modules/design-update.md) | Implemented |

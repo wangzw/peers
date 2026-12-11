@@ -311,7 +311,7 @@ One update of a level runs at a time: the lock is an exclusive `flock` on the le
 | Download, verification, staging and replacement | Implemented | `internal/update/apply.go` `Stage`, `Commit` |
 | Periodic version check | Implemented | `internal/update/checker.go` `Checker`, `NewChecker`, `internal/broker/updatecheck.go` `startUpdateChecks`, `internal/relay/versioncheck.go` `startVersionCheck` |
 | Version check and hint of an embedded Broker | Implemented | `internal/broker/embedded.go` `StartEmbedded`; `internal/mcpserver/updatehint.go` `hintText` |
-| Hint texts naming `peers update` only | Partially implemented | `internal/mcpserver/termcmd/format.go` (`WriteStatus`), `internal/mcpserver/updatehint.go` `hintText` |
+| Hint texts naming `peers update` only | Implemented | `internal/mcpserver/termcmd/format.go` (`WriteStatus`), `internal/mcpserver/updatehint.go` `hintText`, `cmd/peers/relay_status_cmd.go` (`relayServiceStatus`) |
 | Question and `--yes` | Implemented | `cmd/peers/update_cmd.go`, `internal/update/run.go` |
 | Write permission check before any download | Implemented | `internal/update/run.go` (the identity step) |
 | Root required for the system level | Implemented | `internal/update/run.go` (the identity step) |
@@ -320,6 +320,6 @@ One update of a level runs at a time: the lock is an exclusive `flock` on the le
 | Rollback of binary and definitions after any later failure | Implemented | `internal/update/run.go` `Run` |
 | Rollback failure report, signals, update lock | Implemented | `internal/update/run.go` `Run` |
 | Removing the leftover rollback links and stale update files after a successful update | Implemented | `internal/update/run.go` `Run` (`noteLeftovers`, `removeLeftovers`, `reportLeftoversLeftInPlace`), `internal/update/postupdate.go` `leftoverFiles`, `isRollbackLink`, `removeIfPresent` |
-| Post-update step with the program names: the links created and argv[0] fixed to `peers` | Partially implemented | `internal/update/run.go` `postUpdateStep` (argv[0] only; the links are #467) |
-| Start-command-only rewrite of the relay definition when `relay.address` is unset | Not implemented | — |
+| Post-update step with the program names: the links created and argv[0] fixed to `peers` | Implemented | `internal/service/postupdate.go` `RewriteDefinitions`, `internal/progname/links.go` `EnsureLinks`, `internal/update/run.go` `postUpdateStep` |
+| Start-command-only rewrite of the relay definition when `relay.address` is unset | Implemented | `internal/service/postupdate.go` `rewriteRelayStartCommand`, `rewriteUnitExecStart`, `rewritePlistProgramArguments` |
 | Naming other accounts' user-level services left on a removed command path (REQ-update-047) | Implemented | `internal/update/run.go` `reportRemovedPathServices`, `cmd/peers/update_cmd.go` `updateCmd` |
