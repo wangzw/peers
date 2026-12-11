@@ -339,7 +339,7 @@ _third-party-check:
 
 # Scan the module graph for known vulnerabilities for both platforms the
 # project supports. The vulnerability database is remote, so this target is
-# not part of make check and runs as its own CI job. govulncheck runs through
+# not part of make check and runs in CI. govulncheck runs through
 # go run, so the target creates no directory. The darwin scan runs the host
 # binary through go run -exec, which sets GOOS for the go list govulncheck
 # runs; setting it on the build would try to execute a darwin binary here.
