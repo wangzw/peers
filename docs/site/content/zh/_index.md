@@ -1,6 +1,6 @@
 ---
 title: "peers：在不同主机上的编码 agent 之间互发消息"
-description: "peers 让不同主机上的 Claude Code、Codex 和 opencode 会话互相发现、互发消息，你自己也能加入它们的对话。"
+description: "peers 让多台机器上的 Claude Code、Codex 和 opencode 会话互相发现、互发 Agent 间消息，你自己也能加入它们的对话。"
 weight: 1
 layout: hextra-home
 ---

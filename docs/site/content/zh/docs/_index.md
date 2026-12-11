@@ -6,6 +6,8 @@ description: "peers 让两台已配对主机上的 Claude Code、Codex 和 openc
 
 ## 解决什么问题
 
+peers 让编码 agent 跨主机互发消息：两台已配对主机上同处一个 topic 的会话可以交换纯文本消息。
+
 Claude Code 自带的[跨会话消息](https://code.claude.com/docs/en/cross-session-messaging)直接覆盖同一台主机上的其他会话；会话连着 Remote Control 时，还能经 Anthropic 的服务器到达同一用户在其他机器上和云端的会话，而 Remote Control 需要用 claude.ai 账号登录。peers 让配对的两台主机直接连接，或经过读不到消息内容的中继连接：两台主机可以属于不同的人，消息在两个 Broker 之间传递，不经过 Anthropic 的服务器。不同主机上的 Claude Code、Codex 与 opencode 会话可以互相发现，并交换纯文本消息。
 
 ## 怎么工作

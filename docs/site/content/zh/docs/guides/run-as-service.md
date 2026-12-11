@@ -2,7 +2,7 @@
 title: 把 Broker 安装为服务
 linkTitle: 把 Broker 安装为服务
 weight: 8
-description: "把 Broker 安装为用户级或系统级服务，让它随登录或开机启动、持续运行并在重启后恢复，还可以启动、停止和移除。"
+description: "把 Broker 安装为用户级或系统级服务：Linux 上是 systemd 单元，macOS 上是 launchd 服务，随登录或开机启动、持续运行并在重启后恢复，还可以启动、停止和移除。"
 ---
 
 agent 程序的会话只连接 Broker，不启动服务。启动 Broker 有三种办法：安装为服务，在终端里运行，或者让会话在自己的 MCP 服务进程里运行一个嵌入式 Broker，主机上不用安装任何东西（见[运行嵌入式 Broker]({{< relref "embedded-broker.md" >}})）。安装为服务后，它立刻启动，此后随登录或开机启动，持续运行，机器重启后也会恢复。

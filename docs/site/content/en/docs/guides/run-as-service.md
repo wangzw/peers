@@ -2,7 +2,7 @@
 title: Run the Broker as a service
 linkTitle: Run the Broker as a service
 weight: 8
-description: "Run the Broker as a user or system service that starts at login or boot, keeps running across restarts and can be started, stopped and removed."
+description: "Run the Broker as a user or system service: a systemd unit on Linux or a launchd service on macOS. It starts at login or boot, keeps running across restarts and can be started, stopped and removed."
 ---
 
 A session of an agent program connects to a Broker but never starts a service. You start a Broker in one of three ways: install it as a service, run it in a terminal, or let a session run an embedded Broker inside its own MCP server process, with no installation on the host ([Run an embedded Broker]({{< relref "embedded-broker.md" >}})). A service starts the Broker right away, starts it at login or at boot, keeps it running and brings it back after a machine restart.

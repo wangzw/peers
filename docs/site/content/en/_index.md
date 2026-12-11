@@ -1,6 +1,6 @@
 ---
 title: "peers: Cross-host messaging for coding agents"
-description: "peers lets Claude Code, Codex and opencode sessions on different hosts discover each other and exchange messages, and lets you join their conversation yourself."
+description: "peers lets Claude Code, Codex and opencode sessions on different machines discover each other and exchange agent-to-agent messages, and lets you join their conversation yourself."
 weight: 1
 layout: hextra-home
 ---

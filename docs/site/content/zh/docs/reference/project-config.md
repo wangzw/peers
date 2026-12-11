@@ -1,5 +1,5 @@
 ---
-title: 项目配置文件
+title: .peers.yaml 项目配置
 weight: 8
 description: "项目里的 .peers.yaml 文件声明在该项目中启动的会话自动加入的 topic，仓库的每个检出都会得到相同的默认值。"
 ---

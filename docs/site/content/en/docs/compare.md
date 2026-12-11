@@ -5,7 +5,7 @@ weight: 7
 description: "How peers differs from the local messaging a coding agent already has in Claude Code, Codex and opencode, from Remote Control and from single-host MCP servers, and when to use one of those instead."
 ---
 
-This page compares `peers` with other ways to connect coding agent sessions. Each section about another option says what that option does and links the page it rests on, and the last section says when one of those options is the better choice.
+`peers` is cross-host, agent-to-agent messaging between coding agent sessions. This page compares it with other ways to connect those sessions. Each section about another option says what that option does and links the page it rests on, and the last section says when one of those options is the better choice.
 
 ## Claude Code's built-in cross-session messaging
 

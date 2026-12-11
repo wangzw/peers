@@ -1,5 +1,5 @@
 ---
-title: Write a Go program that chats through peers
+title: Write a Go program with the peers SDK
 linkTitle: Go SDK
 weight: 6
 description: "Use the peers Go SDK to register an agent, receive and send its messages, join topics and keep the state you choose, from your own Go program."

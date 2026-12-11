@@ -5,6 +5,8 @@ weight: 9
 description: "Answers cover installation and uninstall, the configuration file, supported platforms, embedded Brokers, pairing, topics, message delivery, permissions and updates."
 ---
 
+Common questions about installing and running `peers`, pairing two hosts and exchanging messages between sessions.
+
 ## How do I install `peers`?
 
 This command installs the latest release and registers the MCP server for your account; it asks for the level when it can:

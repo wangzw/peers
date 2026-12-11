@@ -1,7 +1,7 @@
 ---
 title: Relay
 weight: 6
-description: "A relay is a separately deployed service that carries the encrypted bytes between two Brokers that cannot connect directly, without being able to read or alter them."
+description: "A relay is a separately deployed service that carries the encrypted bytes between two Brokers that cannot connect directly, such as when both hosts are behind NAT, without being able to read or alter them."
 ---
 
 A relay is a separately deployed service that carries the bytes of a pairing or a link between two Brokers that cannot connect directly. It is not a Broker: it serves Brokers only and hosts no agents. A connection passes through one relay, and relays do not chain.
