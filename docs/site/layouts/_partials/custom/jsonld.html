@@ -1,55 +1,93 @@
 {{- /*
   JSON-LD for the site, generated from the page rather than written into the
-  Markdown. The home page gets a SoftwareApplication naming the release the
-  build documents and linking to it, a page marked `faq: true` gets a FAQPage
-  built from its own headings and answers, and every docs page gets a
+  Markdown. The home page gets one @graph with three nodes: a WebSite and a
+  SoftwareApplication at fixed @ids under the site root, and the author Person
+  at https://zhanwei.wang/#person, the same @id zhanwei.wang uses. The
+  application names the release the build documents, links to it, and
+  references the site and the author by @id. A page marked `faq: true` gets a
+  FAQPage built from its own headings and answers, and every docs page gets a
   BreadcrumbList. The FAQ page is also a docs page, so it gets both.
 
-  The author is the same Person as on zhanwei.wang (same @id), named and
-  linked in the page's language from params.projectAuthor in hugo.yaml.
-
-  The SoftwareApplication url and the BreadcrumbList items are the page's
-  canonical URL. In class latest-copy that is the same path under
-  canonicalBaseURL, so structured data points at the root copy, not at the
-  /vX.Y.Z/ copy.
+  A home page's WebSite and SoftwareApplication urls are the canonical root
+  URL of the page's language, not the /vX.Y.Z/ or /dev/ copy, so English and
+  Chinese pages share the @ids and differ only in name, url and inLanguage.
+  The BreadcrumbList items are the page's canonical URL; in class latest-copy
+  that is the same path under canonicalBaseURL, so structured data points at
+  the root copy.
 */ -}}
 {{- $version := partial "version/context.html" . -}}
 {{- $lang := .Site.Language.Locale | default .Site.Language.Lang -}}
 {{- $canonical := .Store.Get "canonical" | default .Permalink -}}
 
 {{- if .IsHome -}}
+  {{- /* The canonical root URL of the page's language, without the version. */ -}}
+  {{- $root := $version.latestBaseURL -}}
+  {{- $sitePath := (urls.Parse site.BaseURL).Path -}}
+  {{- $homePath := (urls.Parse site.Home.Permalink).Path -}}
+  {{- $langPath := strings.TrimPrefix $sitePath $homePath -}}
+  {{- $langRoot := printf "%s%s" $root $langPath -}}
+  {{- $websiteID := printf "%s#website" $root -}}
+  {{- $softwareID := printf "%s#software" $root -}}
+  {{- $personID := "https://zhanwei.wang/#person" -}}
   {{- $downloadURL := printf "https://github.com/wangzw/peers/releases/tag/v%s" $version.release -}}
   {{- if eq $version.class "dev" -}}
     {{- $downloadURL = printf "https://github.com/wangzw/peers/releases/tag/%s" $version.latestName -}}
   {{- end -}}
-  {{- $app := dict
-    "@context" "https://schema.org"
+  {{- /* Alternates from every language, so both pages carry the same list. */ -}}
+  {{- $alternateNames := slice -}}
+  {{- range hugo.Sites -}}
+    {{- range .Params.projectAuthor.alternateName -}}
+      {{- if not (in $alternateNames .) -}}
+        {{- $alternateNames = $alternateNames | append . -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+  {{- $website := dict
+    "@type" "WebSite"
+    "@id" $websiteID
+    "url" $langRoot
+    "name" "peers"
+    "inLanguage" $lang
+    "author" (dict "@id" $personID)
+  -}}
+  {{- $software := dict
     "@type" "SoftwareApplication"
+    "@id" $softwareID
     "name" "peers"
     "description" .Site.Params.description
-    "url" $canonical
+    "url" $langRoot
     "applicationCategory" "DeveloperApplication"
     "operatingSystem" "Linux, macOS"
+    "installUrl" (printf "%sdocs/getting-started/" $root)
+    "softwareHelp" (printf "%sdocs/" $root)
     "license" "https://www.apache.org/licenses/LICENSE-2.0"
     "downloadUrl" $downloadURL
     "offers" (dict "@type" "Offer" "price" "0" "priceCurrency" "USD")
-    "sameAs" "https://github.com/wangzw/peers"
-    "inLanguage" $lang
-    "author" (dict
-      "@type" "Person"
-      "@id" "https://zhanwei.wang/#person"
-      "name" .Site.Params.projectAuthor.name
-      "alternateName" .Site.Params.projectAuthor.alternateName
-      "url" .Site.Params.projectAuthor.url
-      "sameAs" (slice "https://github.com/wangzw" "https://www.linkedin.com/in/wangzw/"))
+    "author" (dict "@id" $personID)
+    "isPartOf" (dict "@id" $websiteID)
+    "sameAs" (slice "https://github.com/wangzw/peers" "https://pkg.go.dev/github.com/wangzw/peers")
   -}}
   {{- if ne $version.class "dev" -}}
-    {{- $app = merge $app (dict "softwareVersion" $version.release) -}}
+    {{- $software = merge $software (dict "softwareVersion" $version.release) -}}
   {{- end -}}
   {{- if not .Lastmod.IsZero -}}
-    {{- $app = merge $app (dict "dateModified" (.Lastmod.Format "2006-01-02T15:04:05-07:00")) -}}
+    {{- $software = merge $software (dict "dateModified" (.Lastmod.Format "2006-01-02T15:04:05-07:00")) -}}
   {{- end -}}
-  <script type="application/ld+json">{{ $app | jsonify | safeJS }}</script>
+  {{- $person := dict
+    "@type" "Person"
+    "@id" $personID
+    "name" .Site.Params.projectAuthor.name
+    "url" .Site.Params.projectAuthor.url
+    "sameAs" (slice "https://github.com/wangzw" "https://www.linkedin.com/in/wangzw/")
+  -}}
+  {{- with $alternateNames -}}
+    {{- $person = merge $person (dict "alternateName" .) -}}
+  {{- end -}}
+  {{- $graph := dict
+    "@context" "https://schema.org"
+    "@graph" (slice $website $software $person)
+  -}}
+  <script type="application/ld+json">{{ $graph | jsonify | safeJS }}</script>
 {{- end -}}
 
 {{- if eq .Section "docs" -}}

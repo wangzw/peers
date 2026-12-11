@@ -5,10 +5,11 @@
 // the robots, canonical, og:url and hreflang signals, that the html lang
 // attribute equals the page's own hreflang, the version selector and banner,
 // the Markdown and llms Version lines, and the presence of a sitemap.
-// Every home page carries a SoftwareApplication JSON-LD object with a
-// softwareVersion that a dev build omits and an author whose url is in the
-// page's language and whose name on the Chinese page is the Chinese author's,
-// every JSON-LD block is valid JSON,
+// Every home page carries a JSON-LD @graph with a WebSite, a
+// SoftwareApplication and the author Person; the application references the
+// author and the site by @id, and a dev build omits its softwareVersion. The
+// Chinese page names the Chinese author and links the author's page in the
+// page's language. Every JSON-LD block is valid JSON,
 // the robots meta and canonical link appear once, each home directory has an
 // llms.txt and an llms-full.txt, and every llms-full.txt has at least one
 // Source block. Given -links and the build's -base, every internal link to a
@@ -667,12 +668,13 @@ func checkPage(pp *parsedPage, cls class, canonicalBase, rel, englishName string
 			problems = append(problems, "JSON-LD block is not valid JSON")
 			continue
 		}
-		for _, obj := range decodeJSONLD(raw) {
+		nodes := decodeJSONLD(raw)
+		for _, obj := range nodes {
 			if typ, _ := obj["@type"].(string); typ != "SoftwareApplication" {
 				continue
 			}
 			appFound = true
-			problems = append(problems, checkAuthor(obj, rel, englishName)...)
+			problems = append(problems, checkAuthor(authorNode(obj, nodes), rel, englishName)...)
 			version, hasVersion := obj["softwareVersion"]
 			if cls == classDev {
 				if hasVersion {
@@ -689,14 +691,31 @@ func checkPage(pp *parsedPage, cls class, canonicalBase, rel, englishName string
 	return problems, appFound
 }
 
-// checkAuthor reports a SoftwareApplication whose author has no name or url,
-// whose author url leads to the author's page in another language than the
-// page's own, or whose name on the Chinese page is not the Chinese author's.
-// The Chinese home page is under zh/, every other one is English. A name equal
-// to the English page's or the account handle "wangzw" names the English
-// author on the Chinese page.
-func checkAuthor(app map[string]any, rel, englishName string) []string {
+// authorNode returns the object that carries the application's author name and
+// url: an inline author, or the graph node whose @id the author references.
+func authorNode(app map[string]any, nodes []map[string]any) map[string]any {
 	author, _ := app["author"].(map[string]any)
+	if name, _ := author["name"].(string); strings.TrimSpace(name) != "" {
+		return author
+	}
+	id, _ := author["@id"].(string)
+	if id == "" {
+		return author
+	}
+	for _, n := range nodes {
+		if nid, _ := n["@id"].(string); nid == id {
+			return n
+		}
+	}
+	return author
+}
+
+// checkAuthor reports an application author without a name or url, whose url
+// leads to the author's page in another language than the page's own, or whose
+// name on the Chinese page is not the Chinese author's. The Chinese home page
+// is under zh/, every other one is English. A name equal to the English page's
+// or the account handle "wangzw" names the English author on the Chinese page.
+func checkAuthor(author map[string]any, rel, englishName string) []string {
 	name, _ := author["name"].(string)
 	link, _ := author["url"].(string)
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(link) == "" {
@@ -741,11 +760,12 @@ func englishHomeAuthorName(publicDir string, pages []string) (string, error) {
 			if !json.Valid([]byte(raw)) {
 				continue
 			}
-			for _, obj := range decodeJSONLD(raw) {
+			nodes := decodeJSONLD(raw)
+			for _, obj := range nodes {
 				if typ, _ := obj["@type"].(string); typ != "SoftwareApplication" {
 					continue
 				}
-				author, _ := obj["author"].(map[string]any)
+				author := authorNode(obj, nodes)
 				name, _ := author["name"].(string)
 				return strings.TrimSpace(name), nil
 			}
@@ -765,20 +785,31 @@ func expectedCanonical(pp *parsedPage, cls class, canonicalBase, rel string) (st
 	return strings.TrimSuffix(pp.mdAlt, "index.md"), true
 }
 
+// decodeJSONLD returns the objects a JSON-LD block holds. An object that
+// carries an @graph contributes that graph's nodes.
 func decodeJSONLD(raw string) []map[string]any {
 	var v any
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		return nil
 	}
+	return jsonLDNodes(v)
+}
+
+func jsonLDNodes(v any) []map[string]any {
 	switch t := v.(type) {
 	case map[string]any:
+		if graph, ok := t["@graph"].([]any); ok {
+			var objs []map[string]any
+			for _, e := range graph {
+				objs = append(objs, jsonLDNodes(e)...)
+			}
+			return objs
+		}
 		return []map[string]any{t}
 	case []any:
 		var objs []map[string]any
 		for _, e := range t {
-			if obj, ok := e.(map[string]any); ok {
-				objs = append(objs, obj)
-			}
+			objs = append(objs, jsonLDNodes(e)...)
 		}
 		return objs
 	}
