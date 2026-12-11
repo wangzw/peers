@@ -299,9 +299,10 @@ func (a *app) newRelayUserDisableCommand(disable bool) *cobra.Command {
 		kind, holds = relay.ChangeUserEnabled, relayFileUserEnabled
 	}
 	return &cobra.Command{
-		Use:   verb + " <user>",
-		Short: short,
-		Args:  cobra.ExactArgs(1),
+		Use:               verb + " <user>",
+		Short:             short,
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: a.completeRelayUser,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := refuseRelayKeyAsUser(args[0]); err != nil {
 				return err
@@ -340,9 +341,10 @@ func (a *app) newRelayUserDisableCommand(disable bool) *cobra.Command {
 
 func (a *app) newRelayUserRemoveCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "remove <user>",
-		Short: "Remove a relay user and its relay API keys",
-		Args:  cobra.ExactArgs(1),
+		Use:               "remove <user>",
+		Short:             "Remove a relay user and its relay API keys",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: a.completeRelayUser,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := refuseRelayKeyAsUser(args[0]); err != nil {
 				return err
@@ -402,9 +404,10 @@ func (a *app) newRelayKeyCommand() *cobra.Command {
 func (a *app) newRelayKeyIssueCommand() *cobra.Command {
 	var note, keyFile string
 	cmd := &cobra.Command{
-		Use:   "issue <user>",
-		Short: "Issue a relay API key to a relay user",
-		Args:  cobra.ExactArgs(1),
+		Use:               "issue <user>",
+		Short:             "Issue a relay API key to a relay user",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: a.completeRelayUser,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := refuseRelayKeyAsUser(args[0]); err != nil {
 				return err
@@ -736,9 +739,10 @@ func relayAdoptionError(lvl relay.Level, pid int, id, reason string) error {
 func (a *app) newRelayKeyListCommand() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
-		Use:   "list [<user>]",
-		Short: "List relay API keys",
-		Args:  cobra.MaximumNArgs(1),
+		Use:               "list [<user>]",
+		Short:             "List relay API keys",
+		Args:              cobra.MaximumNArgs(1),
+		ValidArgsFunction: a.completeRelayUser,
 		RunE: func(_ *cobra.Command, args []string) error {
 			if len(args) == 1 {
 				if err := refuseRelayKeyAsUser(args[0]); err != nil {
@@ -858,9 +862,10 @@ func newRelayKeyListDocument(lvl relay.Level, path, user string, keys []relayKey
 
 func (a *app) newRelayKeyRevokeCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "revoke <key id>",
-		Short: "Revoke a relay API key",
-		Args:  cobra.ExactArgs(1),
+		Use:               "revoke <key id>",
+		Short:             "Revoke a relay API key",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: a.completeRelayActiveKey,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			id := strings.ToLower(args[0])
 			if looksLikeRelayKey(id) {
@@ -999,4 +1004,45 @@ func writeRelayTable(w io.Writer, header []string, rows [][]string) error {
 		}
 	}
 	return tw.Flush()
+}
+
+// completeRelayUser offers the relay user names of the level's users and keys
+// file to the arguments that name an existing user.
+func (a *app) completeRelayUser(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	return completeRelayNames(args, toComplete, func() ([]string, error) {
+		_, path, err := a.deps.relayUsersFile(a.deps.euid())
+		if err != nil {
+			return nil, err
+		}
+		users, _, err := a.deps.relayList(path)
+		if err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(users))
+		for _, user := range users {
+			names = append(names, user.Name)
+		}
+		return names, nil
+	})
+}
+
+// completeRelayActiveKey offers the ids of the keys that are not revoked.
+func (a *app) completeRelayActiveKey(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	return completeRelayNames(args, toComplete, func() ([]string, error) {
+		_, path, err := a.deps.relayUsersFile(a.deps.euid())
+		if err != nil {
+			return nil, err
+		}
+		_, keys, err := a.deps.relayList(path)
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(keys))
+		for _, key := range keys {
+			if key.Revoked.IsZero() {
+				ids = append(ids, key.ID)
+			}
+		}
+		return ids, nil
+	})
 }

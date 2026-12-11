@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -3157,5 +3158,74 @@ func TestRelayAdminCommandsRejectLevelFlags(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestRelayUserAndKeyCompletion checks that the user and key commands offer
+// the user names and the active key ids of the level's users and keys file,
+// filtered by the typed word, and nothing when the file cannot be read.
+func TestRelayUserAndKeyCompletion(t *testing.T) {
+	users := []relayUserRow{{Name: "alice"}, {Name: "bob", Disabled: true}}
+	keys := []relayKeyRow{
+		{ID: "k1", User: "alice"},
+		{ID: "k2", User: "alice", Revoked: time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)},
+		{ID: "k3", User: "bob"},
+	}
+	listErr := error(nil)
+	a, _, _ := newRelayTestApp(1000, func(d *deps) {
+		d.relayUsersFile = func(int) (relay.Level, string, error) {
+			return relay.LevelUser, userUsersFile, nil
+		}
+		d.relayList = func(string) ([]relayUserRow, []relayKeyRow, error) {
+			return users, keys, listErr
+		}
+	})
+	root := newRelayRoot(a)
+	complete := func(t *testing.T, path []string, args []string, prefix string) []string {
+		t.Helper()
+		cmd, _, err := root.Find(path)
+		if err != nil {
+			t.Fatalf("find %v: %v", path, err)
+		}
+		if cmd.ValidArgsFunction == nil {
+			t.Fatalf("%v has no completion", path)
+		}
+		got, directive := cmd.ValidArgsFunction(cmd, args, prefix)
+		if directive != cobra.ShellCompDirectiveNoFileComp {
+			t.Fatalf("%v directive = %v, want %v", path, directive, cobra.ShellCompDirectiveNoFileComp)
+		}
+		return got
+	}
+
+	cases := []struct {
+		name   string
+		path   []string
+		args   []string
+		prefix string
+		want   []string
+	}{
+		{"disable offers the users", []string{"user", "disable"}, nil, "", []string{"alice", "bob"}},
+		{"enable filters by the typed word", []string{"user", "enable"}, nil, "b", []string{"bob"}},
+		{"remove offers nothing after the user", []string{"user", "remove"}, []string{"alice"}, "", nil},
+		{"key issue offers the users", []string{"key", "issue"}, nil, "", []string{"alice", "bob"}},
+		{"key list offers the users", []string{"key", "list"}, nil, "", []string{"alice", "bob"}},
+		{"key revoke offers the active ids", []string{"key", "revoke"}, nil, "", []string{"k1", "k3"}},
+		{"key revoke filters by the typed word", []string{"key", "revoke"}, nil, "k3", []string{"k3"}},
+		{"key revoke offers nothing after the id", []string{"key", "revoke"}, []string{"k1"}, "", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := complete(t, tc.path, tc.args, tc.prefix); !slices.Equal(got, tc.want) {
+				t.Fatalf("completion = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	listErr = fs.ErrPermission
+	if got := complete(t, []string{"user", "remove"}, nil, ""); got != nil {
+		t.Errorf("an unreadable file offered %v, want nothing", got)
+	}
+	if got := complete(t, []string{"key", "revoke"}, nil, ""); got != nil {
+		t.Errorf("an unreadable file offered %v, want nothing", got)
 	}
 }

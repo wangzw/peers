@@ -51,6 +51,8 @@ peers-relay [command]
 
 命令有 `user add`、`user list`、`user disable`、`user enable`、`user remove`、`key issue`、`key list` 与 `key revoke`。其中没有任何命令启动、停止或监督中继，这些由 `peers-relay run`、`install`、`remove`、`start`、`stop`、`restart` 与 `status` 负责。
 
+部分参数支持动态补全：`user disable`、`user enable`、`user remove`、`key issue` 与 `key list` 给出中继用户名，`key revoke` 给出未吊销密钥的 id，`config get` 与 `config set` 给出固定配置键。用户与密钥相关的补全读取命令本身读取的同一个用户及密钥文件；文件不存在或读不了时不给任何候选。
+
 用户与密钥文件不存在时失败，输出 `no <level>-level relay is installed for this account: <path> does not exist; install one with peers-relay install`，系统级的命令在 `peers-relay` 前带 `sudo`。列表命令读不了文件时输出 `cannot read <path>: permission denied`；修改命令写不了文件时输出 `cannot change <path>: permission denied`，且文件保持不变。修改命令发现文件是符号链接时输出 `cannot change <path>: the file is a symbolic link to <target>; peers-relay replaces only a regular file`。替换时保不住文件的属主、属组或模式时输出 `cannot change <path>: cannot give the new file the owner <owner>, group <group> and mode <mode> of the file it replaces: <cause>`；创建不了临时文件时输出 `cannot change <path>: cannot create a file in <directory>: <cause>`；另一个写者连续三次替换了文件时输出 `cannot change <path>: another writer kept replacing it; try again`。修改命令用新文件替换旧文件，新文件保留属主、属组与模式，不携带 ACL。其余失败各自打印自己的错误文本：未知用户或密钥 id、名称已存在，或者名称、备注不符合用户与密钥文件的规则。
 
 本页有多个命令接受 `--json`。带上它时，命令向标准输出写一份紧凑的单行 JSON 文档，标准输出上别无他物，文档的第一个成员是值为 1 的 `format`。在同一 format 之内，版本只会新增成员、枚举词和状态值；删除或重命名成员、改变成员的类型、单位或含义、或省略一个一直存在的成员，都是破坏性变更。标准错误和退出码与不带 `--json` 的同一运行一致，不写错误对象。命令以退出码 0 结束时文档是完整的；`peers-relay status` 所述的退出码 1 状态里也完整。字符串按原样写出，不做文本输出那样的清洗：`\n`、`\r`、`\t`、`\b`、`\f` 保留短转义，其余控制字符或格式字符写成 `\uXXXX`，U+FFFF 以上的字符写成代理对。中继 API 密钥及其哈希都不会写出。下面各小节说明各命令的选项与文档。
@@ -298,7 +300,7 @@ peers-relay run [flags]
 peers-relay install [flags]
 ```
 
-写入并启用中继服务定义，然后立即启动中继。它按中继模块的模板生成中继配置文件与用户及密钥文件，属主为执行安装的账户，权限 `0600`；已存在的文件不改动。中继没有管理组：`peers-relay install` 不定义 `--admin-group` 选项，给出它就是未知选项 `unknown flag: --admin-group`，以退出码 2 结束。命令安装执行者所在级别的服务：root 安装系统级中继，其他账户安装自己的用户级中继。没有选项选择级别。
+写入并启用中继服务定义，然后立即启动中继。它会等中继报告就绪，最多等 20 秒；超时会使安装失败，给出服务日志的位置，并附上该日志中最后一条 `startup_failed` 记录的原因。它按中继模块的模板生成中继配置文件与用户及密钥文件，属主为执行安装的账户，权限 `0600`；已存在的文件不改动。中继没有管理组：`peers-relay install` 不定义 `--admin-group` 选项，给出它就是未知选项 `unknown flag: --admin-group`，以退出码 2 结束。命令安装执行者所在级别的服务：root 安装系统级中继，其他账户安装自己的用户级中继。没有选项选择级别。
 
 中继服务的汇总如下：
 
@@ -357,6 +359,8 @@ peers-relay restart [flags]
 命令作用于执行者所在级别：root 选系统级中继，其他账户选自己的用户级中继。没有选项选择级别。
 
 成功时输出 `The <level>-level relay service has started.`、`The <level>-level relay service has stopped.` 或 `The <level>-level relay service has restarted.`，`<level>` 为 `user` 或 `system`。
+
+`start` 与 `restart` 会等中继报告就绪，最多等 20 秒；超时会使命令失败，给出服务日志的位置，并附上该日志中最后一条 `startup_failed` 记录的原因。
 
 在 Linux 上，`start` 先启用服务再启动它，所以被先前一次失败禁用的服务会重新在下次开机或登录时启动。`stop` 不禁用服务，下次登录或开机时仍会启动。该级别没有安装中继服务时，命令以退出码 1 结束，输出 `no relay service is installed at the <level> level; install it with [sudo ]peers-relay install`。只有系统级中继服务的账户则输出 `no relay service is installed at the user level, but one is installed at the system level; run it with sudo: sudo peers-relay <command>`。
 

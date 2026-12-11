@@ -78,9 +78,10 @@ func (a *app) newConfigRelayAddCommand() *cobra.Command {
 
 func (a *app) newConfigRelayChangeCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "change <name>",
-		Short: "Change a relay entry",
-		Args:  cobra.ExactArgs(1),
+		Use:               "change <name>",
+		Short:             "Change a relay entry",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: a.completeRelayEntry,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			address, _ := cmd.Flags().GetString("address")
 			keyFile, _ := cmd.Flags().GetString("key-file")
@@ -102,9 +103,10 @@ func (a *app) newConfigRelayChangeCommand() *cobra.Command {
 
 func (a *app) newConfigRelayRemoveCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "remove <name>",
-		Short: "Remove a relay entry",
-		Args:  cobra.ExactArgs(1),
+		Use:               "remove <name>",
+		Short:             "Remove a relay entry",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: a.completeRelayEntry,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.runConfigRelayRemove(cmd.Context(), args[0])
 		},
@@ -771,6 +773,30 @@ func writeRelayEntryTable(w io.Writer, entries []config.RelayEntry, target relay
 		}
 	}
 	return tw.Flush()
+}
+
+// completeRelayEntry offers the relay entry names of the file the command acts
+// on, resolved through the same target the command uses.
+func (a *app) completeRelayEntry(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+	return completeRelayNames(args, toComplete, func() ([]string, error) {
+		ctx := context.Background()
+		if cmd != nil {
+			ctx = cmd.Context()
+		}
+		target, err := a.relayTarget(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		entries, err := a.deps.relayRead(target.files)
+		if err != nil {
+			return nil, err
+		}
+		names := make([]string, 0, len(entries.Entries()))
+		for _, entry := range entries.Entries() {
+			names = append(names, entry.Name)
+		}
+		return names, nil
+	})
 }
 
 // writeRelayLiveTable writes the list's table when the account may not read

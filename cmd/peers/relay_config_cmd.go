@@ -220,3 +220,25 @@ func completeRelayConfigKey(_ *cobra.Command, args []string, toComplete string) 
 	}
 	return matches, cobra.ShellCompDirectiveNoFileComp
 }
+
+// completeRelayNames offers the names one command's argument accepts, sorted
+// and filtered by the typed word, and offers nothing once the command has its
+// argument. A source that fails, such as a missing or unreadable file,
+// completes nothing rather than failing.
+func completeRelayNames(args []string, toComplete string, names func() ([]string, error)) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	all, err := names()
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	sort.Strings(all)
+	matches := make([]string, 0, len(all))
+	for _, name := range all {
+		if strings.HasPrefix(name, toComplete) {
+			matches = append(matches, name)
+		}
+	}
+	return matches, cobra.ShellCompDirectiveNoFileComp
+}

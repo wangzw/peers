@@ -9,15 +9,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
 	"github.com/wangzw/peers/internal/config"
@@ -2047,5 +2050,58 @@ func TestConfigRelayReadTerminalKeyCanceledContext(t *testing.T) {
 			t.Fatal("the terminal state, echo included, changed after the canceled read")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// TestRelayEntryCompletion checks that relay change and remove offer the entry
+// names of the file they act on, filtered by the typed word, and nothing when
+// the file cannot be read.
+func TestRelayEntryCompletion(t *testing.T) {
+	body := "relays:\n  home:\n    address: relay.example.net:17444\n    api_key: " + relayCmdSecret +
+		"\n  office:\n    address: office.example.net:443\n    api_key: " + relayCmdSecret + "\n"
+	env := newRelayCmdEnv(t, body, nil)
+	root := newClientRoot(env.app)
+	for _, verb := range []string{"change", "remove"} {
+		cmd, _, err := root.Find([]string{"relay", verb})
+		if err != nil {
+			t.Fatalf("find relay %s: %v", verb, err)
+		}
+		if cmd.ValidArgsFunction == nil {
+			t.Fatalf("relay %s has no completion", verb)
+		}
+		cases := []struct {
+			name   string
+			args   []string
+			prefix string
+			want   []string
+		}{
+			{"offers every entry", nil, "", []string{"home", "office"}},
+			{"filters by the typed word", nil, "o", []string{"office"}},
+			{"offers nothing after the entry", []string{"home"}, "", nil},
+		}
+		for _, tc := range cases {
+			t.Run(verb+"/"+tc.name, func(t *testing.T) {
+				got, directive := cmd.ValidArgsFunction(cmd, tc.args, tc.prefix)
+				if !slices.Equal(got, tc.want) {
+					t.Fatalf("completion(%q) = %v, want %v", tc.prefix, got, tc.want)
+				}
+				if directive != cobra.ShellCompDirectiveNoFileComp {
+					t.Fatalf("directive = %v, want %v", directive, cobra.ShellCompDirectiveNoFileComp)
+				}
+			})
+		}
+	}
+
+	env.app.deps.relayRead = func(config.RelayFiles) (*config.RelayEntries, error) {
+		return nil, fs.ErrNotExist
+	}
+	for _, verb := range []string{"change", "remove"} {
+		cmd, _, err := root.Find([]string{"relay", verb})
+		if err != nil {
+			t.Fatalf("find relay %s: %v", verb, err)
+		}
+		if got, _ := cmd.ValidArgsFunction(cmd, nil, ""); got != nil {
+			t.Errorf("relay %s offered %v for a missing file, want nothing", verb, got)
+		}
 	}
 }
