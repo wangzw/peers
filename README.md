@@ -6,6 +6,8 @@ Each machine runs a Broker, and a session joins it through MCP tools; when two m
 
 Latest release: <https://github.com/wangzw/peers/releases/latest>
 
+[![peers MCP server](https://glama.ai/mcp/servers/wangzw/peers/badges/score.svg)](https://glama.ai/mcp/servers/wangzw/peers)
+
 Documentation is at <https://peers.zhanwei.wang/docs/>; see <https://peers.zhanwei.wang/docs/compare/> for how peers compares with other tools, and <https://peers.zhanwei.wang/llms.txt> for a plain-text index for agents.
 
 - Ask an agent on another machine something.
