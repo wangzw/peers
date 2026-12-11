@@ -61,7 +61,7 @@ These commands follow the output conventions of `peers-broker status`: an empty 
 peers-broker config list [flags]
 ```
 
-Prints every configuration item of a running Broker, one per line as `<key> = <value>`, sorted by `key`.
+Prints every configuration item of a running Broker, sorted by `key`. Each item is its `<key> = <value>` line followed, when the key has a description, by that description indented four spaces; a key without one, such as a relay entry's key, writes the value line only.
 
 `pairing.static_key` is printed as `set` or `unset`, never by value. A duration is printed in Go's form, for example `10m0s`; `get_config` trims it to `10m`.
 
@@ -90,7 +90,7 @@ Requires read permission on the Broker's configuration file; on a user Broker th
 peers-broker config get <key> [flags]
 ```
 
-Prints the named configuration item as `<key> = <value>`. Only one key is read; to print every item, use `peers-broker config list`.
+Prints the named configuration item as its `<key> = <value>` line and, when the key has a description, that description indented four spaces. Only one key is read; to print every item, use `peers-broker config list`.
 
 `pairing.static_key` is printed as `set` or `unset`, never by value. A duration is printed in Go's form (`10m0s`), as in `peers-broker config list`, unlike `get_config` (`10m`). An unknown key fails. The shell completion offers the configuration keys.
 

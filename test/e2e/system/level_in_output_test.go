@@ -174,9 +174,15 @@ func levelOutExpectLine(t *testing.T, what string, res syscontainer.Result, want
 func levelOutExpectConfig(t *testing.T, account, key, want string) {
 	t.Helper()
 	res := levelOutBroker(t, account, "config", "get", key)
-	if got, want := strings.TrimSpace(res.Stdout), key+" = "+want; got != want {
-		t.Errorf("config get %s as %s = %q, want %q", key, account, got, want)
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if value, ok := strings.CutPrefix(line, key+" = "); ok {
+			if value != want {
+				t.Errorf("config get %s as %s = %q, want %q", key, account, value, want)
+			}
+			return
+		}
 	}
+	t.Errorf("config get %s as %s printed no line for the key:\n%s", key, account, res.Stdout)
 }
 
 // levelOutKeyCreate runs key create as account, checks its first line names

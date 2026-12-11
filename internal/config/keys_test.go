@@ -153,6 +153,19 @@ func TestKeyNamesListsTheWholeTable(t *testing.T) {
 	}
 }
 
+// TestKeyDocReturnsTheKeySentence checks that KeyDoc gives the table's
+// description for a known key and the empty string for an unknown one.
+func TestKeyDocReturnsTheKeySentence(t *testing.T) {
+	if got, want := KeyDoc("broker.public"), "Whether this Broker is public."; got != want {
+		t.Errorf("KeyDoc(broker.public) = %q, want %q", got, want)
+	}
+	for _, key := range []string{"unknown.key", "relays.R.address"} {
+		if got := KeyDoc(key); got != "" {
+			t.Errorf("KeyDoc(%q) = %q, want empty", key, got)
+		}
+	}
+}
+
 // TestValidateValueBoundaries checks the accepted and rejected values at each
 // key's boundaries.
 func TestValidateValueBoundaries(t *testing.T) {

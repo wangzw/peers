@@ -61,7 +61,7 @@ Broker 按执行命令的账户判定每个命令的权限，规则与对应的�
 peers-broker config list [flags]
 ```
 
-打印正在运行的 Broker 的全部配置项，每项一行，写成 `<key> = <value>`，按 `key` 排序。
+打印正在运行的 Broker 的全部配置项，按 `key` 排序。每项先打印 `<key> = <value>` 行；键有描述时，再打印缩进四格的描述。没有描述的键，例如 relay 条目的键，只打印取值行。
 
 `pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。时长按 Go 的形式打印，例如 `10m0s`；`get_config` 会把它缩成 `10m`。
 
@@ -90,7 +90,7 @@ peers-broker config list [flags]
 peers-broker config get <key> [flags]
 ```
 
-打印指定的配置项，写成 `<key> = <value>`。只读取一个键；要打印全部，用 `peers-broker config list`。
+打印指定的配置项：`<key> = <value>` 行，键有描述时，再打印缩进四格的描述。只读取一个键；要打印全部，用 `peers-broker config list`。
 
 `pairing.static_key` 只打印 `set` 或 `unset`，不打印取值。时长按 Go 的形式打印（`10m0s`），与 `peers-broker config list` 相同；`get_config` 会把它缩成 `10m`。未知的键会失败。shell 补全会给出配置键。
 

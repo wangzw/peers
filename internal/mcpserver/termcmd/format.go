@@ -324,9 +324,11 @@ func WriteAuditEvent(w io.Writer, ev *localpb.AuditEvent) error {
 	return err
 }
 
-// WriteConfigEntries writes one line per configuration entry, sorted by key,
-// as "<key> = <value>". A secret entry shows only whether it is set.
-func WriteConfigEntries(w io.Writer, entries []*localpb.ConfigEntry) error {
+// WriteConfigEntries writes one entry per configuration item, sorted by key, as
+// its "<key> = <value>" line followed by the key's description indented four
+// spaces when doc returns one; a key with no description writes its value line
+// only. A secret entry shows only whether it is set.
+func WriteConfigEntries(w io.Writer, entries []*localpb.ConfigEntry, doc KeyDoc) error {
 	sorted := append([]*localpb.ConfigEntry(nil), entries...)
 	sort.SliceStable(sorted, func(i, j int) bool {
 		return sorted[i].GetKey() < sorted[j].GetKey()
@@ -334,6 +336,14 @@ func WriteConfigEntries(w io.Writer, entries []*localpb.ConfigEntry) error {
 	for _, e := range sorted {
 		if _, err := fmt.Fprintf(w, "%s = %s\n", e.GetKey(), configValueText(e.GetValue())); err != nil {
 			return err
+		}
+		if doc == nil {
+			continue
+		}
+		if description := doc(e.GetKey()); description != "" {
+			if _, err := fmt.Fprintf(w, "    %s\n", description); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

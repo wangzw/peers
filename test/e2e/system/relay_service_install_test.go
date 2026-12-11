@@ -1015,13 +1015,16 @@ func TestRelayDefaultPortSystemLevel(t *testing.T) {
 func relayDefaultPortConfigGet(t *testing.T, account string, env []string, key string) string {
 	t.Helper()
 
-	// peers-broker config get prints one "<key> = <value>" line per key.
-	line := strings.TrimSpace(mustRun(t, account, env, releaseBroker, "config", "get", key).Stdout)
-	_, value, found := strings.Cut(line, " = ")
-	if !found {
-		t.Fatalf("config get %s output = %q, want a key = value line", key, line)
+	// A relay entry's key has no description, so config get prints its value line
+	// only.
+	out := mustRun(t, account, env, releaseBroker, "config", "get", key).Stdout
+	for _, line := range strings.Split(out, "\n") {
+		if value, ok := strings.CutPrefix(line, key+" = "); ok {
+			return value
+		}
 	}
-	return value
+	t.Fatalf("config get %s output = %q, want a key = value line", key, out)
+	return ""
 }
 
 // relayDefaultPortAdvertised returns the relay address advertised through the

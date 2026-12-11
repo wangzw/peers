@@ -776,8 +776,9 @@ func TestWriteAuditEventRefusalKinds(t *testing.T) {
 	}
 }
 
-// TestWriteConfigEntries checks that entries are sorted by key, a secret shows
-// "set" and an unset value shows "-".
+// TestWriteConfigEntries checks that entries are sorted by key, a description
+// follows its value line indented four spaces, a key without one writes its
+// value line only, a secret shows "set" and an unset value shows "-".
 func TestWriteConfigEntries(t *testing.T) {
 	entries := []*localpb.ConfigEntry{
 		{Key: "topics.auto_join", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_BoolValue{BoolValue: true}}},
@@ -785,30 +786,41 @@ func TestWriteConfigEntries(t *testing.T) {
 		{Key: "broker.advertise"},
 		{Key: "broker.alias", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_StringValue{StringValue: "hostA"}}},
 	}
+	doc := func(key string) string {
+		switch key {
+		case "broker.alias":
+			return "Alias this Broker reports."
+		case "topics.auto_join":
+			return "Whether to join the default topic automatically."
+		}
+		return ""
+	}
 
 	var buf bytes.Buffer
-	if err := WriteConfigEntries(&buf, entries); err != nil {
+	if err := WriteConfigEntries(&buf, entries, doc); err != nil {
 		t.Fatalf("WriteConfigEntries: %v", err)
 	}
 
 	want := "broker.advertise = -\n" +
 		"broker.alias = hostA\n" +
+		"    Alias this Broker reports.\n" +
 		"pairing.static_key = set\n" +
-		"topics.auto_join = true\n"
+		"topics.auto_join = true\n" +
+		"    Whether to join the default topic automatically.\n"
 	if got := buf.String(); got != want {
 		t.Errorf("WriteConfigEntries output = %q, want %q", got, want)
 	}
 }
 
 // TestWriteConfigEntriesSecretUnset checks that an unset secret is written as
-// "unset".
+// "unset"; a nil doc adds no description line.
 func TestWriteConfigEntriesSecretUnset(t *testing.T) {
 	entries := []*localpb.ConfigEntry{
 		{Key: "pairing.static_key", Value: &localpb.ConfigValue{Value: &localpb.ConfigValue_SecretIsSet{SecretIsSet: false}}},
 	}
 
 	var buf bytes.Buffer
-	if err := WriteConfigEntries(&buf, entries); err != nil {
+	if err := WriteConfigEntries(&buf, entries, nil); err != nil {
 		t.Fatalf("WriteConfigEntries: %v", err)
 	}
 	if got, want := buf.String(), "pairing.static_key = unset\n"; got != want {
@@ -819,7 +831,7 @@ func TestWriteConfigEntriesSecretUnset(t *testing.T) {
 // TestWriteConfigEntriesEmpty checks that no entries write nothing.
 func TestWriteConfigEntriesEmpty(t *testing.T) {
 	var buf bytes.Buffer
-	if err := WriteConfigEntries(&buf, nil); err != nil {
+	if err := WriteConfigEntries(&buf, nil, nil); err != nil {
 		t.Fatalf("WriteConfigEntries: %v", err)
 	}
 	if buf.Len() != 0 {
@@ -1729,7 +1741,9 @@ func TestWriteErrorsArePropagated(t *testing.T) {
 			return WriteDegraded(w, localpb.DegradedLevel_DEGRADED_LEVEL_LOCAL_ONLY, "r", "f")
 		}},
 		{"WriteAuditEvent", func(w io.Writer) error { return WriteAuditEvent(w, auditEvent) }},
-		{"WriteConfigEntries", func(w io.Writer) error { return WriteConfigEntries(w, configEntries) }},
+		{"WriteConfigEntries", func(w io.Writer) error {
+			return WriteConfigEntries(w, configEntries, func(string) string { return "description" })
+		}},
 		{"WriteConfigChange", func(w io.Writer) error {
 			return WriteConfigChange(w, localpb.ServiceLevel_SERVICE_LEVEL_USER, "k", configEntries[0].GetValue(), configEntries[1].GetValue())
 		}},

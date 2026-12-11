@@ -335,6 +335,17 @@ func lookupKey(name string) (*keySpec, bool) {
 	return spec, ok
 }
 
+// KeyDoc returns the one-sentence description of a configuration key, or the
+// empty string for a key that has none, such as a relay entry's key. It reads
+// only the key table, so it works before Load and without a Broker.
+func KeyDoc(key string) string {
+	spec, ok := lookupKey(key)
+	if !ok {
+		return ""
+	}
+	return spec.Doc
+}
+
 func allKeyNames() []string {
 	names := make([]string, 0, len(keyTable))
 	for name := range keyTable {

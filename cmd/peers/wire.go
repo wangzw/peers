@@ -102,7 +102,7 @@ func realDeps(version string) deps {
 			return termcmd.RunAudit(ctx, findBroker, limit, stdout, asJSON)
 		},
 		runConfigGet: func(ctx context.Context, key string, stdout io.Writer, asJSON bool) error {
-			return termcmd.RunConfigGet(ctx, findBroker, key, stdout, asJSON)
+			return termcmd.RunConfigGet(ctx, findBroker, key, stdout, asJSON, config.KeyDoc)
 		},
 		runConfigSet: func(ctx context.Context, key, value string, stdout io.Writer) error {
 			return termcmd.RunConfigSet(ctx, findBroker, key, value, stdout)

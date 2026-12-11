@@ -527,17 +527,23 @@ func TestRunConfigGetAll(t *testing.T) {
 		},
 	})
 
+	doc := func(key string) string {
+		if key == "broker.alias" {
+			return "Alias this Broker reports."
+		}
+		return ""
+	}
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got, false); err != nil {
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got, false, doc); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 
-	var want bytes.Buffer
-	if err := WriteConfigEntries(&want, resp.GetEntries()); err != nil {
-		t.Fatalf("WriteConfigEntries: %v", err)
-	}
-	if got.String() != want.String() {
-		t.Errorf("RunConfigGet output = %q, want %q", got.String(), want.String())
+	want := "broker.alias = hostA\n" +
+		"    Alias this Broker reports.\n" +
+		"pairing.static_key = set\n" +
+		"topics.auto_join = true\n"
+	if got.String() != want {
+		t.Errorf("RunConfigGet output = %q, want %q", got.String(), want)
 	}
 	if !strings.Contains(got.String(), "pairing.static_key = set") {
 		t.Errorf("RunConfigGet output = %q, want the secret entry marked set", got.String())
@@ -560,11 +566,12 @@ func TestRunConfigGetOneKey(t *testing.T) {
 		},
 	})
 
+	doc := func(string) string { return "Alias this Broker reports." }
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "broker.alias", &got, false); err != nil {
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "broker.alias", &got, false, doc); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
-	if want := "broker.alias = hostA\n"; got.String() != want {
+	if want := "broker.alias = hostA\n    Alias this Broker reports.\n"; got.String() != want {
 		t.Errorf("RunConfigGet output = %q, want %q", got.String(), want)
 	}
 	if req := requestOf[*localpb.GetConfigRequest](t, srv, "GetConfig"); req.GetKey() != "broker.alias" {
@@ -582,7 +589,7 @@ func TestRunConfigGetEmpty(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got, false); err != nil {
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got, false, func(string) string { return "description" }); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 	if got.Len() != 0 {
@@ -605,7 +612,8 @@ func TestRunConfigGetJSON(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got, true); err != nil {
+	doc := func(string) string { return "ignored by the JSON path" }
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got, true, doc); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 	want := `{"format":1,"entries":[` +
@@ -631,7 +639,8 @@ func TestRunConfigGetJSONOneKey(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "broker.alias", &got, true); err != nil {
+	doc := func(string) string { return "ignored by the JSON path" }
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "broker.alias", &got, true, doc); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 	want := `{"format":1,"entries":[{"key":"broker.alias","type":"string","value":"hostA"}]}` + "\n"
@@ -654,7 +663,8 @@ func TestRunConfigGetJSONEmptyReply(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got, true); err != nil {
+	doc := func(string) string { return "ignored by the JSON path" }
+	if err := RunConfigGet(t.Context(), fixedSelector(path), "", &got, true, doc); err != nil {
 		t.Fatalf("RunConfigGet: %v", err)
 	}
 	if want := `{"format":1,"entries":[]}` + "\n"; got.String() != want {
@@ -676,7 +686,7 @@ func TestRunConfigGetJSONErrorWritesNothing(t *testing.T) {
 	})
 
 	var got bytes.Buffer
-	err := RunConfigGet(t.Context(), fixedSelector(path), "unknown.key", &got, true)
+	err := RunConfigGet(t.Context(), fixedSelector(path), "unknown.key", &got, true, func(string) string { return "ignored by the JSON path" })
 	if err == nil {
 		t.Fatal("RunConfigGet returned nil, want an error")
 	}
@@ -2064,7 +2074,7 @@ func TestRunCommandsReturnBrokerErrorsWithoutOutput(t *testing.T) {
 				}}
 			},
 			run: func(ctx context.Context, sel Selector, w io.Writer) error {
-				return RunConfigGet(ctx, sel, "directory.max_records", w, false)
+				return RunConfigGet(ctx, sel, "directory.max_records", w, false, nil)
 			},
 		},
 		{
@@ -2202,7 +2212,7 @@ func TestRunCommandsSelectorError(t *testing.T) {
 	}{
 		{"RunStatus", func(w *bytes.Buffer) error { return RunStatus(t.Context(), sel, w, false) }},
 		{"RunAudit", func(w *bytes.Buffer) error { return RunAudit(t.Context(), sel, 0, w, false) }},
-		{"RunConfigGet", func(w *bytes.Buffer) error { return RunConfigGet(t.Context(), sel, "k", w, false) }},
+		{"RunConfigGet", func(w *bytes.Buffer) error { return RunConfigGet(t.Context(), sel, "k", w, false, nil) }},
 		{"RunConfigSet", func(w *bytes.Buffer) error { return RunConfigSet(t.Context(), sel, "k", "v", w) }},
 		{"RunSetOnline", func(w *bytes.Buffer) error { return RunSetOnline(t.Context(), sel, true, w) }},
 		{"RunPairingKeyCreate", func(w *bytes.Buffer) error { return RunPairingKeyCreate(t.Context(), sel, 0, w, false) }},

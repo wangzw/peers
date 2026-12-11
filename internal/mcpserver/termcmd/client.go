@@ -42,6 +42,11 @@ type Dialer = func() (*grpc.ClientConn, localpb.LocalClient, error)
 // that opens a connection to it. It never starts a Broker.
 type Selector func(ctx context.Context) (socketPath string, dial Dialer, err error)
 
+// KeyDoc returns the one-sentence description of a configuration key, or the
+// empty string for a key that has none. The terminal commands take it from
+// their caller because this package does not depend on the config package.
+type KeyDoc func(key string) string
+
 // RunStatus connects to the selected Broker, checks that both ends speak the
 // same local protocol version and writes the Broker status to w: the text lines
 // by default, or one JSON document when asJSON is set. It returns
@@ -109,9 +114,10 @@ func RunAudit(ctx context.Context, sel Selector, limit uint32, w io.Writer, asJS
 }
 
 // RunConfigGet connects to the selected Broker and writes the requested
-// configuration entries to w. An empty key asks for every entry. With asJSON it
-// writes one JSON document of the entries sorted by key.
-func RunConfigGet(ctx context.Context, sel Selector, key string, w io.Writer, asJSON bool) error {
+// configuration entries to w: the text form by default, with each key's
+// description taken from doc, or with asJSON one JSON document of the entries
+// sorted by key. An empty key asks for every entry.
+func RunConfigGet(ctx context.Context, sel Selector, key string, w io.Writer, asJSON bool, doc KeyDoc) error {
 	client, _, closeConn, err := dial(ctx, sel)
 	if err != nil {
 		return err
@@ -128,7 +134,7 @@ func RunConfigGet(ctx context.Context, sel Selector, key string, w io.Writer, as
 	if asJSON {
 		return WriteJSON(w, configDocumentOf(resp.GetEntries()))
 	}
-	return WriteConfigEntries(w, resp.GetEntries())
+	return WriteConfigEntries(w, resp.GetEntries(), doc)
 }
 
 // RunConfigSet connects to the selected Broker, sets one configuration value

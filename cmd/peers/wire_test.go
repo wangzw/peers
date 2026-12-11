@@ -446,6 +446,34 @@ func TestOfflineUsesTheAccountSelector(t *testing.T) {
 	assertAccountRouting(t, a, progname.Broker, hits, []string{"offline"}, "SetConfig", stderr)
 }
 
+// TestConfigListWritesKeyDescriptions checks that peers-broker config list
+// writes each item's value line followed by the key's description indented four
+// spaces.
+func TestConfigListWritesKeyDescriptions(t *testing.T) {
+	path := peerstest.SocketPath(t)
+	peerstest.Start(t, path, peerstest.AdminHandlers())
+
+	previous := findBroker
+	findBroker = fakelocal.Selector(path)
+	t.Cleanup(func() { findBroker = previous })
+
+	stdout := new(bytes.Buffer)
+	a := &app{
+		stdin:  strings.NewReader(""),
+		stdout: stdout,
+		stderr: new(bytes.Buffer),
+		deps:   realDeps("v0.0.0-test"),
+	}
+	if got := a.run(context.Background(), progname.Broker, []string{"config", "list"}); got != exitOK {
+		t.Fatalf("config list = %d, want %d (stderr %q)", got, exitOK, a.stderr)
+	}
+	want := "broker.alias = hostA\n" +
+		"    Alias this Broker reports: 1 to 24 characters from letters, digits, '.', '-' and '_'.\n"
+	if got := stdout.String(); got != want {
+		t.Errorf("config list output = %q, want %q", got, want)
+	}
+}
+
 // TestRealDepsPeerNames checks that the completion dep returns the paired
 // Broker's alias through PeerNames.
 func TestRealDepsPeerNames(t *testing.T) {
