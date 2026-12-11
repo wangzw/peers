@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"strings"
 
 	"golang.org/x/net/html"
+	"gopkg.in/yaml.v3"
 
 	"github.com/wangzw/peers/scripts/site-versions/gitenv"
 )
@@ -195,7 +197,17 @@ func Run(ctx context.Context, cfg Config, builds []Build, deps Deps) error {
 	if err := assemble(cfg.Public, builds, buildDirs); err != nil {
 		return err
 	}
+	languages, err := languagePrefixes(cfg.Site)
+	if err != nil {
+		return fmt.Errorf("read the site's languages: %w", err)
+	}
+	if err := rewriteVersionLinks(cfg.Public, builds, languages); err != nil {
+		return fmt.Errorf("rewrite version links: %w", err)
+	}
 	if err := checkCanonicalBases(cfg.Public, builds); err != nil {
+		return err
+	}
+	if err := checkVersionedLinks(cfg.Public, builds); err != nil {
 		return err
 	}
 	if output, err := deps.Exec.Run(ctx, lycheeOptions(cfg)); err != nil {
@@ -710,6 +722,269 @@ func canonicalURL(path string) (string, error) {
 	}
 	walk(doc)
 	return canonical, nil
+}
+
+// languagePrefixes returns the URL prefix of every language served under a
+// subdirectory. Each version build overlays the working tree's hugo.yaml, so
+// the site's own language list describes them all.
+func languagePrefixes(site string) ([]string, error) {
+	path := filepath.Join(site, "hugo.yaml")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var cfg struct {
+		DefaultContentLanguage         string         `yaml:"defaultContentLanguage"`
+		DefaultContentLanguageInSubdir bool           `yaml:"defaultContentLanguageInSubdir"`
+		Languages                      map[string]any `yaml:"languages"`
+	}
+	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	defaultLanguage := cfg.DefaultContentLanguage
+	if defaultLanguage == "" {
+		defaultLanguage = "en"
+	}
+	var prefixes []string
+	for code := range cfg.Languages {
+		if code == defaultLanguage && !cfg.DefaultContentLanguageInSubdir {
+			continue
+		}
+		prefixes = append(prefixes, code+"/")
+	}
+	sort.Strings(prefixes)
+	return prefixes, nil
+}
+
+func siteHost(builds []Build) string {
+	for _, build := range builds {
+		if build.Class != ClassLatest {
+			continue
+		}
+		if u, err := url.Parse(build.BaseURL); err == nil {
+			return u.Host
+		}
+	}
+	return ""
+}
+
+func versionDirectories(builds []Build) []string {
+	var dirs []string
+	for _, build := range builds {
+		if build.Output != "" {
+			dirs = append(dirs, strings.TrimSuffix(build.Output, "/"))
+		}
+	}
+	return dirs
+}
+
+// rewriteVersionLinks points an anchor that names a version directory and a
+// page that version's build lacks at the version's home, keeping the language.
+// A target that exists keeps its deep link.
+func rewriteVersionLinks(public string, builds []Build, languages []string) error {
+	host, versions := siteHost(builds), versionDirectories(builds)
+	return walkHTML(public, func(_ string, doc *html.Node) (bool, error) {
+		changed := false
+		forEachAnchor(doc, func(href *string) {
+			if home, ok := versionHome(*href, host, public, versions, languages); ok {
+				*href = home
+				changed = true
+			}
+		})
+		return changed, nil
+	})
+}
+
+// versionHome returns the link that replaces href, and false when the link is
+// external or relative, names no known version, already points at a file, or
+// names a version whose home the assembly lacks.
+func versionHome(href, host, public string, versions, languages []string) (string, bool) {
+	path, prefix, ok := internalPath(href, host)
+	if !ok {
+		return "", false
+	}
+	version, rest, ok := splitVersion(path, versions)
+	if !ok || targetExists(public, path) {
+		return "", false
+	}
+	for _, language := range languages {
+		if rest != strings.TrimSuffix(language, "/") && !strings.HasPrefix(rest, language) {
+			continue
+		}
+		if home := "/" + version + "/" + language; targetExists(public, home) {
+			return prefix + home, true
+		}
+		break
+	}
+	home := "/" + version + "/"
+	if !targetExists(public, home) {
+		return "", false
+	}
+	return prefix + home, true
+}
+
+// checkVersionedLinks reports every internal anchor that names a version and a
+// page the assembled tree does not have. Lychee's offline mode skips absolute
+// URLs, and the version selector writes them, so the ordinary link check
+// cannot see these.
+func checkVersionedLinks(public string, builds []Build) error {
+	host := siteHost(builds)
+	var problems []string
+	err := walkHTML(public, func(path string, doc *html.Node) (bool, error) {
+		source, relErr := filepath.Rel(public, path)
+		if relErr != nil {
+			source = path
+		}
+		forEachAnchor(doc, func(href *string) {
+			link, _, ok := internalPath(*href, host)
+			if !ok {
+				return
+			}
+			segment, _, _ := strings.Cut(strings.TrimPrefix(link, "/"), "/")
+			if !versionShaped(segment) || targetExists(public, link) {
+				return
+			}
+			problems = append(problems, fmt.Sprintf("%s: %s", filepath.ToSlash(source), *href))
+		})
+		return false, nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(problems) == 0 {
+		return nil
+	}
+	sort.Strings(problems)
+	return &CheckError{Check: "versioned links", Version: "assembled site", Output: strings.Join(problems, "\n")}
+}
+
+// internalPath returns the path of a link this site serves and the prefix that
+// restores the URL's scheme and host, or false for a relative or external
+// link.
+func internalPath(href, host string) (path, prefix string, ok bool) {
+	u, err := url.Parse(href)
+	if err != nil {
+		return "", "", false
+	}
+	switch {
+	case u.Scheme == "":
+		if !strings.HasPrefix(href, "/") || strings.HasPrefix(href, "//") {
+			return "", "", false
+		}
+	case u.Scheme == "http" || u.Scheme == "https":
+		if host == "" || !strings.EqualFold(u.Host, host) {
+			return "", "", false
+		}
+		prefix = u.Scheme + "://" + u.Host
+	default:
+		return "", "", false
+	}
+	return u.Path, prefix, true
+}
+
+// splitVersion returns the version directory path names and the path below it.
+func splitVersion(path string, versions []string) (version, rest string, ok bool) {
+	segment, rest, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
+	for _, version := range versions {
+		if segment == version {
+			return version, rest, true
+		}
+	}
+	return "", "", false
+}
+
+// targetExists reports whether path names a file in the assembled tree. A path
+// with a trailing slash, or a directory without one, names its index.html.
+func targetExists(public, path string) bool {
+	file := filepath.Join(public, filepath.FromSlash(strings.TrimPrefix(path, "/")))
+	if strings.HasSuffix(path, "/") {
+		file = filepath.Join(file, "index.html")
+	}
+	if !insidePath(public, file) {
+		return false
+	}
+	info, err := os.Stat(file)
+	if err == nil && info.IsDir() {
+		info, err = os.Stat(filepath.Join(file, "index.html"))
+	}
+	return err == nil && info.Mode().IsRegular()
+}
+
+// versionShaped reports whether segment names a version directory: dev or
+// vX.Y.Z.
+func versionShaped(segment string) bool {
+	if segment == "dev" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(segment, "v")
+	if !ok {
+		return false
+	}
+	parts := strings.Split(rest, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		for _, r := range part {
+			if r < '0' || r > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// walkHTML parses every HTML file below root and writes it back when visit
+// reports a change.
+func walkHTML(root string, visit func(string, *html.Node) (bool, error)) error {
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".html") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		doc, err := html.Parse(bytes.NewReader(data))
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", path, err)
+		}
+		changed, err := visit(path, doc)
+		if err != nil || !changed {
+			return err
+		}
+		var out bytes.Buffer
+		if err := html.Render(&out, doc); err != nil {
+			return fmt.Errorf("render %s: %w", path, err)
+		}
+		return os.WriteFile(path, out.Bytes(), 0o644)
+	})
+}
+
+// forEachAnchor calls visit with each href of an a or area element. Canonical,
+// alternate and stylesheet links are left out: they name the page in another
+// representation rather than a page a reader navigates to.
+func forEachAnchor(doc *html.Node, visit func(*string)) {
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode && (n.Data == "a" || n.Data == "area") {
+			for i := range n.Attr {
+				if n.Attr[i].Key == "href" {
+					visit(&n.Attr[i].Val)
+				}
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	walk(doc)
 }
 
 func hugoOptions(cfg Config, siteDir, configPath, dest string) ExecOptions {
