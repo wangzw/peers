@@ -566,3 +566,37 @@
     padding: 0.375rem;
   }
 }
+
+/* Wide screens. The theme keeps the page at 80rem: a 16rem sidebar, a 16rem
+   table of contents and a 48rem text column, centred, so a wide monitor
+   shows the page in a narrow band between two large blank margins. On a
+   screen that is wide and not high-density, such as a 2560px monitor, the
+   page, both navigation columns and the text column widen and the margins
+   shrink. The font size, the navigation bar and every other size stay as
+   the theme sets them. A laptop's high-density screen keeps the theme's
+   layout at every scaling. */
+@media (min-width: 1800px) and (max-resolution: 1.5dppx) {
+  :root {
+    --hextra-max-page-width: 100rem;
+    --hextra-max-navbar-width: 100rem;
+    --hextra-max-footer-width: 100rem;
+  }
+
+  .hextra-sidebar-container,
+  .hextra-toc {
+    width: 18rem;
+  }
+}
+
+@media (min-width: 2400px) and (max-resolution: 1.5dppx) {
+  :root {
+    --hextra-max-page-width: 112rem;
+    --hextra-max-navbar-width: 112rem;
+    --hextra-max-footer-width: 112rem;
+  }
+
+  .hextra-sidebar-container,
+  .hextra-toc {
+    width: 20rem;
+  }
+}
