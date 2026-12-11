@@ -287,7 +287,7 @@ type blockingBackend struct {
 	brokerDump string
 }
 
-func (b *blockingBackend) callErrWithin(bound time.Duration, _, tool string, args map[string]any, _ bool) (Result, error) {
+func (b *blockingBackend) callErrWithin(bound time.Duration, _ time.Time, _, tool string, args map[string]any, _ bool) (Result, error) {
 	b.mu.Lock()
 	b.calls++
 	b.mu.Unlock()
@@ -439,7 +439,7 @@ type startupBackend struct {
 	transportErr  error
 }
 
-func (b *startupBackend) callErrWithin(_ time.Duration, _, tool string, args map[string]any, _ bool) (Result, error) {
+func (b *startupBackend) callErrWithin(_ time.Duration, _ time.Time, _, tool string, args map[string]any, _ bool) (Result, error) {
 	b.calls = append(b.calls, tool)
 	if b.transportErr != nil {
 		return Result{}, b.transportErr

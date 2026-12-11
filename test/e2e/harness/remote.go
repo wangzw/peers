@@ -391,7 +391,7 @@ type remoteSession struct {
 	proxy  *remoteFake
 }
 
-func (s *remoteSession) callErrWithin(bound time.Duration, opencodeSession, tool string, args map[string]any, _ bool) (Result, error) {
+func (s *remoteSession) callErrWithin(bound time.Duration, _ time.Time, opencodeSession, tool string, args map[string]any, _ bool) (Result, error) {
 	ctx := context.Background()
 	var timeoutMS int64
 	if bound > 0 {

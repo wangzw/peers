@@ -557,15 +557,15 @@ type localSession struct {
 // callErrWithin runs one tool call. armStall arms the stall watchdog for it;
 // only a call whose stall already fails the test is armed (a single
 // Session.Call and a ConsistentlyPoll sample), never one that a later poll can
-// absorb.
-func (s *localSession) callErrWithin(bound time.Duration, opencodeSession, tool string, args map[string]any, armStall bool) (Result, error) {
+// absorb. dumpDeadline bounds the watchdog's dump when armStall is set.
+func (s *localSession) callErrWithin(bound time.Duration, dumpDeadline time.Time, opencodeSession, tool string, args map[string]any, armStall bool) (Result, error) {
 	ctx := context.Background()
 	if bound > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, bound)
 		defer cancel()
 	}
-	stopWatch := s.armStallWatch(bound, armStall)
+	stopWatch := s.armStallWatch(bound, dumpDeadline, armStall)
 	var result node.ToolResult
 	var err error
 	if opencodeSession == "" {
@@ -599,8 +599,9 @@ func stallWatchdogDelay(bound time.Duration) time.Duration {
 // armStallWatch starts the stall watchdog for one call, when armStall is set,
 // and returns a function that stops it and reports whether it fired. That
 // function waits for the dump to finish logging, so the test cannot end under a
-// late Logf.
-func (s *localSession) armStallWatch(bound time.Duration, armStall bool) func() bool {
+// late Logf. dumpDeadline bounds how long the dump may take, which is the
+// sample window's deadline when the call runs inside a ConsistentlyPoll sample.
+func (s *localSession) armStallWatch(bound time.Duration, dumpDeadline time.Time, armStall bool) func() bool {
 	if !armStall {
 		return func() bool { return false }
 	}
@@ -616,7 +617,7 @@ func (s *localSession) armStallWatch(bound time.Duration, armStall bool) func() 
 		defer running.Done()
 		runStallWatch(delay, done, func() {
 			fired.Store(true)
-			s.dumpStall()
+			s.dumpStall(dumpDeadline)
 		})
 	}()
 	return func() bool {
@@ -643,8 +644,9 @@ func runStallWatch(delay time.Duration, done <-chan struct{}, dump func()) bool 
 // dumpStall writes the MCP server's /proc state and its goroutine dump to the
 // test log. The /proc read comes before SIGQUIT, which ends the process. One
 // dump is taken per MCP server process, so concurrent stalled calls do not send
-// a second signal to a pid that may no longer be the server.
-func (s *localSession) dumpStall() {
+// a second signal to a pid that may no longer be the server. dumpDeadline
+// bounds the dump, so a slow host that writes it late is still reported.
+func (s *localSession) dumpStall(dumpDeadline time.Time) {
 	pid := s.session.MCPPID()
 	if pid <= 0 {
 		s.tb.Logf("harness: session %s: stall watchdog: the session has no MCP server process", s.name)
@@ -665,7 +667,7 @@ func (s *localSession) dumpStall() {
 	if states != "" {
 		s.tb.Logf("harness: session %s: MCP server process %d state at the stall:\n%s", s.name, pid, states)
 	}
-	stack := s.session.MCPStack()
+	stack := s.session.MCPStackUntil(dumpDeadline)
 	s.tb.Logf("harness: session %s: MCP server dump after SIGQUIT (GOTRACEBACK=crash):\n%s", s.name, quitDumpAll([]byte(stack)))
 }
 

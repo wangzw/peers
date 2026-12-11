@@ -1,6 +1,7 @@
 package node
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,11 +33,23 @@ const (
 	mcpInterruptWait = 100 * time.Millisecond
 	mcpTerminateWait = 400 * time.Millisecond
 	mcpKillWait      = 10 * time.Second
-	// mcpStackWait bounds the exit after SIGQUIT. A server started with
-	// GOTRACEBACK=crash relays the signal to every thread, and the runtime gives
-	// the relay up after 10s, so the bound must exceed that before the dump is
-	// declared missing.
+	// mcpStackWait is the shortest wait for the dump after SIGQUIT. A server
+	// started with GOTRACEBACK=crash relays the signal to every thread, and the
+	// runtime gives the relay up after 10s, so the bound must exceed that before
+	// the dump is declared missing.
 	mcpStackWait = 15 * time.Second
+	// mcpStackMaxWait caps a wait extended to the caller's deadline, so a
+	// session that never writes a dump cannot hold a test for its whole window.
+	mcpStackMaxWait = 60 * time.Second
+	// mcpStackPollInterval is how often the dump wait reads the server's log.
+	mcpStackPollInterval = 100 * time.Millisecond
+	// mcpStackQuietReads is how many reads of unchanged content count as the
+	// dump having stopped, so a slow host's pauses between writes do not cut it
+	// short.
+	mcpStackQuietReads = 3
+	// mcpStackDumpMarker starts every goroutine dump the runtime writes on
+	// SIGQUIT.
+	mcpStackDumpMarker = "SIGQUIT: quit"
 )
 
 // MCPCommand names the MCP server program and its arguments. It is normally
@@ -458,14 +471,19 @@ func (s *Session) MCPLogTail(lines int) (string, bool) {
 // so this is evidence collection for a failing or stalled run only. A session
 // with no process, or one whose process already exited, returns a note instead
 // of a dump, because there is no stack left to collect.
-func (s *Session) MCPStack() string {
+func (s *Session) MCPStack() string { return s.MCPStackUntil(time.Time{}) }
+
+// MCPStackUntil is MCPStack with the dump wait extended to deadline, so a dump a
+// slow host writes after the base wait is still collected within a test's
+// window.
+func (s *Session) MCPStackUntil(deadline time.Time) string {
 	s.mu.Lock()
 	proc := s.proc
 	s.mu.Unlock()
 	if proc == nil {
 		return fmt.Sprintf("session %q has no MCP server process; no stack was collected", s.spec.Name)
 	}
-	return proc.Stack()
+	return proc.StackUntil(deadline)
 }
 
 func (s *Session) currentProc() (*MCPProc, error) {
@@ -677,13 +695,24 @@ func (p *MCPProc) logTail(lines int) string {
 }
 
 // Stack sends SIGQUIT through procsig and returns the standard error the
-// process wrote before exiting, including its goroutine dump. It checks the
-// wait channel first and sends nothing once the process has been waited for;
-// the check and the send are not atomic, so a process reaped between them could
-// in principle have its pid reused, a window this diagnostic narrows but does
-// not close. It reports why no dump was collected when the process had exited
-// on its own or the signal could not be delivered.
-func (p *MCPProc) Stack() string {
+// process wrote before exiting, including its goroutine dump.
+func (p *MCPProc) Stack() string { return p.StackUntil(time.Time{}) }
+
+// StackUntil is Stack with the dump wait extended to a caller's deadline, so a
+// dump a slow host writes after the base wait is still collected within a
+// test's window.
+//
+// It checks the wait channel first and sends nothing once the process has been
+// waited for; the check and the send are not atomic, so a process reaped
+// between them could in principle have its pid reused, a window this diagnostic
+// narrows but does not close. It reports why no dump was collected when the
+// process had exited on its own, the signal could not be delivered, or no dump
+// reached the log within the wait.
+//
+// A slow host can write the dump after the process exits and after the base
+// wait, so the log is read until it holds a complete dump or the wait ends; the
+// process's exit does not end the wait.
+func (p *MCPProc) StackUntil(deadline time.Time) string {
 	select {
 	case <-p.done:
 		return fmt.Sprintf("MCP server process %d had already exited; no stack was collected", p.pid)
@@ -692,20 +721,70 @@ func (p *MCPProc) Stack() string {
 	if err := procsig.SendSignal(p.pid, syscall.SIGQUIT); err != nil {
 		return fmt.Sprintf("sending SIGQUIT to MCP server process %d: %v", p.pid, err)
 	}
-	// The runtime writes the dump before exiting, so wait for the exit before
-	// reading the log. crash mode relays SIGQUIT to every thread, so allow more
-	// time than a single-thread dump needs.
-	if !p.exited(mcpStackWait) {
-		return fmt.Sprintf("MCP server process %d did not exit within %s of SIGQUIT; no stack was collected", p.pid, mcpStackWait)
-	}
 	if p.log == nil {
+		if !p.exited(mcpStackWait) {
+			return fmt.Sprintf("MCP server process %d did not exit within %s of SIGQUIT; no stack was collected", p.pid, mcpStackWait)
+		}
 		return fmt.Sprintf("MCP server process %d has no standard error log; no stack was collected", p.pid)
 	}
-	data, err := os.ReadFile(p.log.Name())
-	if err != nil {
-		return fmt.Sprintf("reading the MCP server log %s: %v", p.log.Name(), err)
+	wait := p.stackWait(deadline)
+	data, err := p.waitDump(wait)
+	if !bytes.Contains(data, []byte(mcpStackDumpMarker)) {
+		if err != nil {
+			return fmt.Sprintf("reading the MCP server log %s: %v", p.log.Name(), err)
+		}
+		return fmt.Sprintf("MCP server process %d wrote no stack within %s of SIGQUIT; no stack was collected", p.pid, wait)
 	}
 	return string(data)
+}
+
+// stackWait returns how long the log is read for a dump: the base wait, extended
+// to a later deadline by one poll interval less, so the wait ends inside the
+// caller's deadline, and capped at mcpStackMaxWait.
+func (p *MCPProc) stackWait(deadline time.Time) time.Duration {
+	wait := mcpStackWait
+	if !deadline.IsZero() {
+		if remaining := time.Until(deadline) - mcpStackPollInterval; remaining > wait {
+			wait = remaining
+		}
+	}
+	if wait > mcpStackMaxWait {
+		wait = mcpStackMaxWait
+	}
+	return wait
+}
+
+// waitDump reads the log until it holds a dump whose content has stopped
+// changing, and returns the last content and read error either way. Reading the
+// log rather than the process's exit catches a dump written after the exit and
+// a dump still in flight when the base wait ends.
+func (p *MCPProc) waitDump(wait time.Duration) ([]byte, error) {
+	end := time.Now().Add(wait)
+	var last []byte
+	var lastErr error
+	quiet := 0
+	for {
+		data, err := os.ReadFile(p.log.Name())
+		if err != nil {
+			data = last
+			lastErr = err
+		} else {
+			lastErr = nil
+		}
+		if bytes.Equal(data, last) {
+			quiet++
+		} else {
+			quiet = 0
+		}
+		if quiet >= mcpStackQuietReads && bytes.Contains(data, []byte(mcpStackDumpMarker)) {
+			return data, lastErr
+		}
+		last = data
+		if !time.Now().Before(end) {
+			return data, lastErr
+		}
+		time.Sleep(mcpStackPollInterval)
+	}
 }
 
 func tailLines(text string, n int) string {

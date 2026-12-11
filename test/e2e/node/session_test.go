@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -311,6 +313,75 @@ func readSignalLog(t *testing.T, path string) []string {
 		t.Fatalf("reading the signal log: %v", err)
 	}
 	return strings.Fields(string(data))
+}
+
+// TestMCPStackWaitsForALateDump checks that a dump which reaches the server's
+// log after the process exited, and later than any wait for the exit, is still
+// collected. A slow, race-instrumented host writes the dump that late, and the
+// harness must report it rather than read an empty log.
+func TestMCPStackWaitsForALateDump(t *testing.T) {
+	logFile, err := os.CreateTemp(t.TempDir(), "mcp-*.log")
+	if err != nil {
+		t.Fatalf("creating the MCP log: %v", err)
+	}
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("creating the stdin pipe: %v", err)
+	}
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("creating the stderr pipe: %v", err)
+	}
+	cmd := exec.Command(sessionTestExe(t))
+	cmd.Env = append(os.Environ(), "E2E_NODE_STUB=mcp", "GORACE=atexit_sleep_ms=0")
+	cmd.Stdin = stdinR
+	cmd.Stderr = stderrW
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting the MCP stub: %v", err)
+	}
+	_ = stdinR.Close()
+	_ = stderrW.Close()
+	proc := newMCPProc(cmd, nil, logFile)
+	t.Cleanup(func() {
+		_ = stdinW.Close()
+		_ = cmd.Process.Kill()
+		<-proc.done
+		_ = logFile.Close()
+	})
+
+	const lateDump = 500 * time.Millisecond
+	go func() {
+		data, _ := io.ReadAll(stderrR)
+		_ = stderrR.Close()
+		time.Sleep(lateDump)
+		_, _ = logFile.Write(data)
+	}()
+
+	// The runtime installs its SIGQUIT handler during startup.
+	time.Sleep(100 * time.Millisecond)
+	dump := proc.Stack()
+	if !strings.Contains(dump, "SIGQUIT: quit") || !strings.Contains(dump, "goroutine ") {
+		t.Fatalf("Stack returned no dump written %s after the process exited: %q", lateDump, dump)
+	}
+}
+
+// TestMCPStackWaitExtendsToADeadline checks the bounds of the dump wait: the
+// base wait without a deadline, a later deadline inside the cap, and the cap
+// itself.
+func TestMCPStackWaitExtendsToADeadline(t *testing.T) {
+	p := &MCPProc{}
+	if got := p.stackWait(time.Time{}); got != mcpStackWait {
+		t.Errorf("stackWait with no deadline = %s, want %s", got, mcpStackWait)
+	}
+	if got := p.stackWait(time.Now().Add(-time.Second)); got != mcpStackWait {
+		t.Errorf("stackWait with an expired deadline = %s, want %s", got, mcpStackWait)
+	}
+	if got := p.stackWait(time.Now().Add(30 * time.Second)); got <= mcpStackWait || got > 30*time.Second {
+		t.Errorf("stackWait with a 30s deadline = %s, want more than %s and at most 30s", got, mcpStackWait)
+	}
+	if got := p.stackWait(time.Now().Add(time.Hour)); got != mcpStackMaxWait {
+		t.Errorf("stackWait with an hour deadline = %s, want the cap %s", got, mcpStackMaxWait)
+	}
 }
 
 // TestMCPStackIsAGoroutineDump checks that MCPStack sends SIGQUIT to a blocked

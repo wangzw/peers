@@ -67,7 +67,7 @@ type armRecordingBackend struct {
 	lastArm bool
 }
 
-func (b *armRecordingBackend) callErrWithin(_ time.Duration, _, _ string, _ map[string]any, arm bool) (Result, error) {
+func (b *armRecordingBackend) callErrWithin(_ time.Duration, _ time.Time, _, _ string, _ map[string]any, arm bool) (Result, error) {
 	b.lastArm = arm
 	return Result{}, nil
 }
