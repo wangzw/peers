@@ -434,13 +434,15 @@ jobs:
           DOCS_CHECK_PUPPETEER_CONFIG: ${{ runner.temp }}/puppeteer.json
         run: make docs-check
 
-  # The macOS unit tests run as two jobs, one per part of the macos partition
-  # in scripts/test-split/test-split.txt, so the serial scripts/installscript
-  # package no longer sets the job's length. Both jobs run the same make test
-  # target; the part selects the unit round's packages and, through the
-  # peers_testenv round's discovery, the hook packages the job runs. The
-  # darwin kqueue round runs in part 2 only, which leaves the two parts about
-  # the same length.
+  # The macOS unit tests run as three jobs, one per part of the macos partition
+  # in scripts/test-split/test-split.txt, so neither the serial
+  # scripts/installscript package nor the longest end-to-end package sets a
+  # job's length, even on a host that runs about 1.8 times slower than usual.
+  # All three jobs run the same make test target; the part selects the unit
+  # round's packages and, through the peers_testenv round's discovery, the hook
+  # packages the job runs. The darwin kqueue round runs in part 3 only, and its
+  # packages are the shortest of the three long ones, which leaves the parts
+  # about the same length.
   macos-test-part-1:
     name: test (macOS, part 1)
     runs-on: ${{ needs.runners.outputs.macos }}
@@ -454,6 +456,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # The macOS host is sometimes about 1.8 times slower than usual while
+      # reporting the same image. Printing what the runner is makes such a run
+      # explainable from its log instead of its timings alone.
+      - name: Describe the runner
+        run: |
+          uname -mrs || true
+          sw_vers || true
+          system_profiler SPHardwareDataType || true
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.27.5"
@@ -477,7 +487,7 @@ jobs:
           restore-keys: |
             go-macos-test-part-1-
       - name: Run the tests
-        # Part 2 runs the darwin kqueue round; it is not a package of this
+        # Part 3 runs the darwin kqueue round; it is not a package of this
         # module, so the part table cannot select it.
         run: make test JOBS=4 TEST_KQUEUE=0 TEST_PKGS="$(go run ./scripts/test-split -platform macos -part 1)"
 
@@ -493,6 +503,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Describe the runner
+        run: |
+          uname -mrs || true
+          sw_vers || true
+          system_profiler SPHardwareDataType || true
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: "1.27.5"
@@ -510,9 +525,45 @@ jobs:
           restore-keys: |
             go-macos-test-part-2-
       - name: Run the tests
-        # TEST_KQUEUE defaults to 1, so this part also runs the darwin kqueue
-        # round.
-        run: make test JOBS=4 TEST_PKGS="$(go run ./scripts/test-split -platform macos -part 2)"
+        # The darwin kqueue round runs in part 3, so this part skips it.
+        run: make test JOBS=4 TEST_KQUEUE=0 TEST_PKGS="$(go run ./scripts/test-split -platform macos -part 2)"
+
+  macos-test-part-3:
+    name: test (macOS, part 3)
+    runs-on: ${{ needs.runners.outputs.macos }}
+    needs: runners
+    if: needs.runners.outputs.docs_only != 'true'
+    # Sized like the other parts: the limits come from the unsplit job, which
+    # bounded every package this part runs.
+    timeout-minutes: ${{ fromJSON(needs.runners.outputs.macos_test_timeout) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Describe the runner
+        run: |
+          uname -mrs || true
+          sw_vers || true
+          system_profiler SPHardwareDataType || true
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Locate the Go caches
+        run: |
+          echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
+          echo "GOCACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-macos-test-part-3-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+          restore-keys: |
+            go-macos-test-part-3-
+      - name: Run the tests
+        # TEST_KQUEUE defaults to 1, so this part runs the darwin kqueue round.
+        run: make test JOBS=4 TEST_PKGS="$(go run ./scripts/test-split -platform macos -part 3)"
 
   macos-service:
     name: service end-to-end

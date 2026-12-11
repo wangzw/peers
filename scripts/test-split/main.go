@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -30,7 +31,7 @@ type part struct {
 type table map[string][]part
 
 func main() {
-	name := flag.String("part", "", "part to print, 1 or 2")
+	name := flag.String("part", "", "part to print, numbered from 1")
 	platform := flag.String("platform", "", "platform whose part to print: linux or macos")
 	check := flag.Bool("check", false, "check that the table covers every package exactly once on each platform")
 	list := flag.Bool("list", false, "list every platform's parts and their packages")
@@ -100,17 +101,16 @@ func fail(err error) {
 
 // parseTable parses the part table. Each non-comment line is
 // "part <platform> <name> <package>...", where the platform is linux or macos
-// and the name is 1 or 2; a line may end in a # comment. A package may be
-// listed once per platform, but it may sit in different parts on the two
-// platforms.
+// and the name is a positive integer; a line may end in a # comment. A
+// platform's parts must be numbered 1 to N without a gap, and a platform must
+// have at least two parts. A package may be listed once per platform, but it
+// may sit in different parts on the two platforms.
 func parseTable(text string) (table, error) {
 	t := table{}
-	index := map[string]map[string]int{}
 	owner := map[string]map[string]string{}
 	known := map[string]bool{}
 	for _, p := range platforms {
 		known[p] = true
-		index[p] = map[string]int{}
 		owner[p] = map[string]string{}
 	}
 	for i, line := range strings.Split(text, "\n") {
@@ -129,14 +129,19 @@ func parseTable(text string) (table, error) {
 		if !known[platform] {
 			return nil, fmt.Errorf("line %d: platform %q must be one of %s", i+1, platform, strings.Join(platforms, ", "))
 		}
-		if name != "1" && name != "2" {
-			return nil, fmt.Errorf("line %d: part name %q must be 1 or 2", i+1, name)
+		if n, err := strconv.Atoi(name); err != nil || n < 1 || strconv.Itoa(n) != name {
+			return nil, fmt.Errorf("line %d: part name %q must be a positive integer", i+1, name)
 		}
-		at, ok := index[platform][name]
-		if !ok {
+		at := -1
+		for j, p := range t[platform] {
+			if p.name == name {
+				at = j
+				break
+			}
+		}
+		if at < 0 {
 			t[platform] = append(t[platform], part{name: name})
 			at = len(t[platform]) - 1
-			index[platform][name] = at
 		}
 		for _, pkg := range fields[3:] {
 			if prev, ok := owner[platform][pkg]; ok {
@@ -148,11 +153,18 @@ func parseTable(text string) (table, error) {
 	}
 	for _, p := range platforms {
 		parts := t[p]
-		if len(parts) != 2 {
-			return nil, fmt.Errorf("the table must define parts 1 and 2 of platform %s, found %d part(s)", p, len(parts))
+		if len(parts) < 2 {
+			return nil, fmt.Errorf("platform %s must define at least 2 parts, found %d", p, len(parts))
 		}
-		sort.Slice(parts, func(i, j int) bool { return parts[i].name < parts[j].name })
-		for _, part := range parts {
+		sort.Slice(parts, func(i, j int) bool {
+			a, _ := strconv.Atoi(parts[i].name)
+			b, _ := strconv.Atoi(parts[j].name)
+			return a < b
+		})
+		for i, part := range parts {
+			if want := strconv.Itoa(i + 1); part.name != want {
+				return nil, fmt.Errorf("the parts of platform %s must be numbered 1 to %d without a gap, found %s", p, len(parts), part.name)
+			}
 			if len(part.packages) == 0 {
 				return nil, fmt.Errorf("part %s of platform %s lists no packages", part.name, p)
 			}

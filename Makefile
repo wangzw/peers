@@ -22,7 +22,7 @@ TEST_PKGS ?= ./...
 
 # Whether the darwin kqueue round of test runs. The third_party/fsnotify tests
 # are not packages of this module, so the part table cannot select them: one
-# macOS part runs the round and the other passes TEST_KQUEUE=0. Linux prints
+# macOS part runs the round and the others pass TEST_KQUEUE=0. Linux prints
 # the GOOS skip line when it is 1.
 TEST_KQUEUE ?= 1
 

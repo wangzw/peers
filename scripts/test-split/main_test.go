@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -15,14 +16,20 @@ part linux 1 example.com/peers/internal/broker example.com/peers/internal/link  
 part linux 2 example.com/peers/test/e2e/node
 part macos 1 example.com/peers/test/e2e/node
 part macos 2 example.com/peers/internal/broker example.com/peers/internal/link
+part macos 3 example.com/peers/internal/chat
 `)
 	if err != nil {
 		t.Fatalf("parseTable: %v", err)
 	}
-	for _, platform := range platforms {
+	for platform, want := range map[string]int{"linux": 2, "macos": 3} {
 		parts, ok := tbl[platform]
-		if !ok || len(parts) != 2 || parts[0].name != "1" || parts[1].name != "2" {
-			t.Fatalf("%s parts = %+v, want parts 1 and 2", platform, parts)
+		if !ok || len(parts) != want {
+			t.Fatalf("%s parts = %+v, want %d parts", platform, parts, want)
+		}
+		for i, part := range parts {
+			if name := strconv.Itoa(i + 1); part.name != name {
+				t.Errorf("%s part %d is named %q, want %q", platform, i+1, part.name, name)
+			}
 		}
 	}
 	if got, want := strings.Join(tbl["linux"][0].packages, " "), "example.com/peers/internal/broker example.com/peers/internal/link"; got != want {
@@ -34,6 +41,9 @@ part macos 2 example.com/peers/internal/broker example.com/peers/internal/link
 	if got, want := strings.Join(tbl["macos"][1].packages, " "), "example.com/peers/internal/broker example.com/peers/internal/link"; got != want {
 		t.Errorf("macos part 2 packages = %q, want %q", got, want)
 	}
+	if got, want := strings.Join(tbl["macos"][2].packages, " "), "example.com/peers/internal/chat"; got != want {
+		t.Errorf("macos part 3 packages = %q, want %q", got, want)
+	}
 }
 
 func TestParseTableRejects(t *testing.T) {
@@ -42,7 +52,8 @@ func TestParseTableRejects(t *testing.T) {
 		"no macos parts":        "part linux 1 example.com/a\npart linux 2 example.com/b",
 		"part with no packages": "part linux 1 example.com/a\npart linux 2\npart macos 1 example.com/a\npart macos 2 example.com/b",
 		"unknown platform":      "part windows 1 example.com/a\npart macos 1 example.com/a\npart macos 2 example.com/b",
-		"unknown part":          "part linux 1 example.com/a\npart linux 3 example.com/b\npart macos 1 example.com/a\npart macos 2 example.com/b",
+		"gap in parts":          "part linux 1 example.com/a\npart linux 3 example.com/b\npart macos 1 example.com/a\npart macos 2 example.com/b",
+		"leading zero part":     "part linux 01 example.com/a\npart linux 2 example.com/b\npart macos 1 example.com/a\npart macos 2 example.com/b",
 		"package in both parts": "part linux 1 example.com/a\npart linux 2 example.com/a\npart macos 1 example.com/a\npart macos 2 example.com/b",
 		"package twice":         "part linux 1 example.com/a example.com/a\npart linux 2 example.com/b\npart macos 1 example.com/a\npart macos 2 example.com/b",
 		"not a part line":       "part linux 1 example.com/a\nshard linux 2 example.com/b\npart macos 1 example.com/a\npart macos 2 example.com/b",

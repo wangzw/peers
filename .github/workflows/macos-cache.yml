@@ -2,10 +2,12 @@ name: macOS Go cache
 
 # A pull request's CI run restores the caches of its base branch, so the macOS
 # jobs of ci.yml are warm only when a job on main saved the keys they use. This
-# workflow compiles the packages and the tests of both unit-test parts and the
-# binaries and tests of the service end-to-end job on every push to main, and
-# saves those caches. It runs no test, it is not part of the merge train's gate,
-# and it is not a required check.
+# workflow compiles the packages and the tests of the three unit-test parts and
+# the service end-to-end job's binaries and tests on every push to main, in one
+# job, and saves those caches. The job holds one macOS runner, so a warm-up
+# overlapping the next segment's pull request run still stays within the hosted
+# limit. It runs no test, it is not part of the merge train's gate, and it is
+# not a required check.
 
 on:
   push:
@@ -41,9 +43,9 @@ jobs:
         run: |
           echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
           echo "GOCACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
-      # The keys are the ones the two macOS unit-test jobs use in ci.yml. The
-      # cache action saves at the end of the job, because neither key exists on
-      # main before this job runs the first time; a later push restores it and
+      # The keys are the ones the three macOS unit-test jobs use in ci.yml. The
+      # cache action saves at the end of the job, because no key exists on main
+      # before this job runs the first time; a later push restores it and
       # refreshes it when go.sum changed, since the restore key matches the
       # previous cache.
       - name: Restore and save the Go cache of part 1
@@ -64,6 +66,27 @@ jobs:
           key: go-macos-test-part-2-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
           restore-keys: |
             go-macos-test-part-2-
+      - name: Restore and save the Go cache of part 3
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-macos-test-part-3-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+          restore-keys: |
+            go-macos-test-part-3-
+      # The key and paths are the ones the service end-to-end job uses in
+      # ci.yml. A pull request's run restores its base branch's cache, so a new
+      # pull request branch starts warm only when a job on main saved this key.
+      - name: Restore and save the Go cache of the service job
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.GOMODCACHE }}
+            ${{ env.GOCACHE }}
+          key: go-macos-service-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
+          restore-keys: |
+            go-macos-service-
       # -run '^$' compiles each package's test binary and runs no test. The
       # peers_testenv round and the darwin kqueue round of make test compile
       # other binaries, so those are compiled here too.
@@ -77,46 +100,10 @@ jobs:
           part2="$(go run ./scripts/test-split -platform macos -part 2)"
           # shellcheck disable=SC2086 # the selector prints the package list to split.
           go test -run '^$' $part2
+          part3="$(go run ./scripts/test-split -platform macos -part 3)"
+          # shellcheck disable=SC2086 # the selector prints the package list to split.
+          go test -run '^$' $part3
           go -C third_party/fsnotify test -run '^$' ./
-
-  # The service end-to-end job of ci.yml keeps its own key, and this job is its
-  # only writer. It runs after the test warm-up so the two jobs never restore
-  # into the same Go cache directories on one self-hosted runner at the same
-  # time, and each key has exactly one job saving it in a run.
-  warm-service:
-    name: warm the service end-to-end Go cache
-    needs: warm
-    runs-on: ${{ vars.CI_MACOS_RUNNER || 'macos-latest' }}
-    # The job compiles the service suites and builds the binaries they install.
-    # It runs no test, so a cold run stays far below the limit, which leaves
-    # room for a slow action download.
-    timeout-minutes: 30
-    steps:
-      - name: Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version: "1.27.5"
-          cache: false
-      - name: Locate the Go caches
-        run: |
-          echo "GOMODCACHE=$(go env GOMODCACHE)" >> "$GITHUB_ENV"
-          echo "GOCACHE=$(go env GOCACHE)" >> "$GITHUB_ENV"
-      # The key and paths are the ones the service end-to-end job uses in
-      # ci.yml. A pull request's run restores its base branch's cache, so a new
-      # pull request branch starts warm only when a job on main saved this key.
-      - name: Restore and save the Go cache of the service job
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ${{ env.GOMODCACHE }}
-            ${{ env.GOCACHE }}
-          key: go-macos-service-${{ hashFiles('go.sum', 'third_party/fsnotify/go.sum') }}
-          restore-keys: |
-            go-macos-service-
       # -run '^$' compiles each package's test binary and runs no test. The
       # user-level suite's TestMain also builds ./cmd/peers, and the fixture
       # builder builds the other binaries the suites install, so these are the
