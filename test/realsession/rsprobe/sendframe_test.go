@@ -10,12 +10,14 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wangzw/peers/internal/testkit/socktest"
 )
 
 // sendframeListener binds a Unix socket and returns one connection's bytes.
 func sendframeListener(t *testing.T) (string, <-chan string) {
 	t.Helper()
-	socket := filepath.Join(t.TempDir(), "inbox.sock")
+	socket := filepath.Join(socktest.DirRel(t, "rsprobe-", "inbox.sock"), "inbox.sock")
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatalf("listening on %s: %v", socket, err)
@@ -155,7 +157,7 @@ func TestSendframeWritesThePidFile(t *testing.T) {
 func TestSendframeWritesThePidFileBeforeAnEmptyToken(t *testing.T) {
 	pidFile := filepath.Join(t.TempDir(), "writer.pid")
 	err := runSendframe([]string{
-		"--socket", filepath.Join(t.TempDir(), "nobody.sock"),
+		"--socket", filepath.Join(socktest.DirRel(t, "rsprobe-", "nobody.sock"), "nobody.sock"),
 		"--body", "empty-token-marker",
 		"--token-env", "RS_PROBE_ABSENT_TOKEN",
 		"--pid-file", pidFile,
