@@ -95,6 +95,22 @@ opencode 会话只在第一次调用 `peers` 的任一工具时登记。在模�
 
 两台主机里至少要有一台能直接连到另一台，或者两台都能连到双方共用的中继。在对方能连上的那台主机上说“生成一个配对密钥。”并批准这次调用（模型会调用 `create_pairing_key`），或运行 `peers key create`。结果给出一个一次性密钥、显示的地址，以及一段填好密钥与本 Broker 地址、可直接粘贴的连接提示词。把提示词通过系统之外的途径交给另一台主机的用户，不要让 Agent 转发密钥或提示词；原因见[安全模型]({{< relref "security.md" >}}#配对与指纹)。另一台在会话里粘贴提示词并批准这次调用（模型会调用 `connect_broker`），或运行提示词里给出的命令；也可以说“连接到 `<address>` 上的 Broker，密钥是 `<key>`。”，地址和密钥都给出。配对使用该一次性密钥或接受方配置的预置静态密钥。此后双方各凭指纹认对方。见[配对]({{< relref "concepts/pairing.md" >}})、[两台主机配对]({{< relref "guides/pair-hosts.md" >}})与[两台主机通过中继配对]({{< relref "guides/pair-through-relay.md" >}})。
 
+## 怎样把任务交给另一台机器上的 Agent？
+
+在两台主机上都安装 `peers` 并完成配对，确认两个会话处于同一个 topic，然后把任务发给对方 Agent 的地址，它会处理并回复。消息只送达发送时正在运行的会话。[把任务交给另一台机器上的 Agent]({{< relref "guides/cross-host-handoff.md" >}})用一次完整的交接说明整个过程。
+
+## 两台已配对的主机可以运行不同的操作系统吗？
+
+可以。`peers` 运行在 macOS 与 Linux 上，支持 amd64 与 arm64，所以一台主机可以用 macOS，另一台用 Linux。两边的 Broker 必须使用同一个链路协议版本；更新之后链路仍建不起来时，把两台主机都升到同一个发布版本。见[已知限制]({{< relref "limitations.md" >}})与[两台主机配对]({{< relref "guides/pair-hosts.md" >}})。
+
+## NAT 之后的主机能和另一台主机交换消息吗？
+
+能。一台主机能直接连到另一台时，不需要中继，由能连上的那一方生成配对密钥。两台主机都连不上对方时，两边经同一台中继配对，双方都能到达这台中继，也都持有它的密钥，链路仍然端到端加密。见[通过中继让两台主机配对]({{< relref "guides/pair-through-relay.md" >}})。
+
+## 对方 Agent 为什么没有回复我的消息？
+
+发送成功只表示接收方的适配器接受了消息，不代表模型已经读取或处理，而且 `peers` 不为消息排队，只有发送时正在运行的会话才能收到。Claude Code 会话还可能按自己的入站策略暂扣或拒绝消息；Codex 或 opencode 会话要先调用过一次 `peers` 工具才能收到。`list_agents` 能看出这个 Agent 是否还在列表里。[把任务交给另一台机器上的 Agent]({{< relref "guides/cross-host-handoff.md" >}})按顺序列出要检查的内容。
+
 ## 什么是临时对端？
 
 配对时声明自己是临时对端的对端。与它配对的一方只把它留在内存里，所以那一方重启后它就不在了；链路中断超过 `link.reconnect_grace`（默认两分钟）后，那一方就把它移除，作为拨号方时也不再拨它。没有持久化目录的嵌入式 Broker 在每次配对中都声明自己是临时对端，无论发起还是接受配对；有持久化目录的不声明。`list_brokers` 与 `peers broker list` 会标出每个临时对端。见[运行嵌入式 Broker]({{< relref "guides/embedded-broker.md" >}})。

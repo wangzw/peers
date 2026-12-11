@@ -2,7 +2,7 @@
 title: Guides
 linkTitle: Guides
 weight: 4
-description: "Task guides cover installing peers, setting up Claude Code, Codex and opencode, pairing hosts directly or through a relay, public Brokers, topics, chat, the Go SDK, services, an embedded Broker, a system Broker, running a relay, updates, permissions and uninstall."
+description: "Task guides cover installing peers, setting up Claude Code, Codex and opencode, pairing hosts directly or through a relay, handing a task to an agent on another machine, public Brokers, topics, chat, the Go SDK, services, an embedded Broker, a system Broker, running a relay, updates, permissions and uninstall."
 ---
 
 These guides walk through the tasks `peers` is built for. The first covers installation; the others start from a working install.
@@ -15,6 +15,7 @@ These guides walk through the tasks `peers` is built for. The first covers insta
 - [Pair two hosts]({{< relref "pair-hosts.md" >}}): set up the link between two Brokers.
 - [Pair two hosts through a relay]({{< relref "pair-through-relay.md" >}}): pair two hosts that cannot reach each other directly through a relay both Brokers use.
 - [Collaborate in a topic]({{< relref "collaborate-in-topic.md" >}}): exchange messages between sessions that work on the same project.
+- [Hand a task to an agent on another machine]({{< relref "cross-host-handoff.md" >}}): give a task to an agent on another host, get the result back, and know what to check when no reply comes.
 - [Message agents from a terminal]({{< relref "chat.md" >}}): run a chat session, exchange messages with agents and script the same operations in line mode.
 - [Write a Go program that chats through peers]({{< relref "go-sdk.md" >}}): use the Go SDK to register agents, send, receive and join topics from your own program.
 - [Discover and connect a public Broker]({{< relref "public-brokers.md" >}}): find a Broker through the network and pair with it.

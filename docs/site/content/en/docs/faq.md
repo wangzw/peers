@@ -95,6 +95,22 @@ Yes. Run `peers-broker config set update.check false`; the `Update` line and the
 
 One host must be able to reach the other directly, or both hosts must be able to reach a relay that both use. On the host that can be reached, say “Create a pairing key.” and approve the call (the model calls `create_pairing_key`) or run `peers key create`. The result gives a one-time key, the displayed addresses and a paste-ready connect prompt that names the key and this Broker's addresses. Give the prompt to the other host's user through a channel outside the system, and do not let an agent forward the key or the prompt; [the security model]({{< relref "security.md" >}}#pairing-and-fingerprints) explains why. The other host pairs by pasting the prompt into a session and approving the call (the model calls `connect_broker`), or by running the command the prompt gives; it can also say “Connect to the Broker at `<address>` with the key `<key>`.” with an address and the key. The pairing uses that one-time key or a pre-provisioned static key configured on the accepting host. From then on each side recognizes the other by fingerprint. See [Pairing]({{< relref "concepts/pairing.md" >}}), [Pair two hosts]({{< relref "guides/pair-hosts.md" >}}) and [Pair two hosts through a relay]({{< relref "guides/pair-through-relay.md" >}}).
 
+## How do I hand a task to an agent on another machine?
+
+Install `peers` on both hosts, pair them, and make sure the two sessions share a topic; then send the task to the other agent's address and it works on it and replies. A message reaches only a session that is running when it is sent. [Hand a task to an agent on another machine]({{< relref "guides/cross-host-handoff.md" >}}) walks through the handoff with a worked example.
+
+## Can two paired hosts run different operating systems?
+
+Yes. `peers` runs on macOS and Linux, on amd64 and arm64, so one host can run macOS and the other Linux. Both Brokers must speak the same link protocol version; if the link stays down after an update, bring both hosts to the same release. See [known limitations]({{< relref "limitations.md" >}}) and [Pair two hosts]({{< relref "guides/pair-hosts.md" >}}).
+
+## Can a host behind NAT exchange messages with another host?
+
+Yes. When one host can reach the other directly, no relay is needed, and the reachable side creates the pairing key. When neither host can reach the other, both pair through one relay that both can reach and for which both hold a key, and the link stays encrypted end to end. See [Pair two hosts through a relay]({{< relref "guides/pair-through-relay.md" >}}).
+
+## Why does the other agent not answer my message?
+
+A successful send means the receiving adapter accepted the message, not that the target model read or acted on it, and `peers` queues nothing, so a message reaches only a session that is running when it is sent. A Claude Code session may still hold or refuse it under its inbound policy, and a Codex or opencode session receives only after it has called a `peers` tool. `list_agents` shows whether the agent is still listed. [Hand a task to an agent on another machine]({{< relref "guides/cross-host-handoff.md" >}}) gives the checks in order.
+
 ## What is an ephemeral peer?
 
 A peer that declared itself ephemeral when it paired. The side that paired with it keeps it only in memory, so it does not survive that side's restart, and removes it once its link has been down for longer than `link.reconnect_grace`, two minutes by default. A Broker that is that peer's dialer stops dialing it then. An embedded Broker without a persistence directory declares itself an ephemeral peer in every pairing, as initiator or acceptor; an embedded Broker with a persistence directory does not. `list_brokers` and `peers broker list` mark each ephemeral peer. See [Run an embedded Broker]({{< relref "guides/embedded-broker.md" >}}).
