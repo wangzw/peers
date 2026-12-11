@@ -267,7 +267,7 @@ Update: <latest> available (running <current_version>); run [sudo ]peers update
   While a Broker answers the document is:
 
   ```json
-  {"format":1,"service":"broker","level":"user","state":"running","version":"{{< release >}}","alias":"host-a","fingerprint":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","advertised_addresses":[{"kind":"direct","addr":"host-a.example:17443"}],"offline":false,"agents":[],"relays":[],"obsolete_keys":[],"available_version":"0.11.0"}
+  {"format":1,"service":"broker","level":"user","state":"running","version":"{{< release >}}","alias":"host-a","fingerprint":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","advertised_addresses":[{"kind":"direct","addr":"host-a.example:17443"}],"offline":false,"agents":[],"relays":[],"obsolete_keys":[],"available_version":"0.12.0"}
   ```
 
   | Member | Type | When present | Meaning |
@@ -359,7 +359,7 @@ peers-broker audit [flags]
 
 Prints the audit log from a running Broker, one line per event, in time order, then exits. It does not start a Broker and does not follow new events while it runs. It reads the kept rotated generations beside the audit file as well as the current file, so the output continues across a rotation until a generation is removed.
 
-Each line holds the event time as RFC 3339 in UTC, the event name, then the non-empty fields `actor`, `account`, `peer`, `key`, `old`, `new`, `count` and `detail`, in that order; an empty field is left out. `peer` is `<alias>(<fingerprint>)` when the alias is known and the fingerprint otherwise. A value that contains a space, a quote or an equals sign is quoted. The event names are `config_set`, `config_file_changed`, `pairing_key_created`, `pairing_succeeded`, `pairing_failed`, `link_up`, `link_down`, `unpaired`, `connection_rejected`, `rejected_by_peer`, `config_rejected`, `address_list_refused` and `card_invalid`. `update_applied`, `update_failed` and `local_alias_assigned` appear only in audit logs written by older versions: this version reads them and writes none.
+Each line holds the event time as RFC 3339 in UTC, the event name, then the non-empty fields `actor`, `account`, `peer`, `key`, `old`, `new`, `count` and `detail`, in that order; an empty field is left out. `peer` is `<alias>(<fingerprint>)` when the alias is known and the fingerprint otherwise. `actor` is the initiating agent's unique address, and it is empty when no agent initiated the event. A value that contains a space, a quote or an equals sign is quoted. The event names are `config_set`, `config_file_changed`, `pairing_key_created`, `pairing_succeeded`, `pairing_failed`, `link_up`, `link_down`, `unpaired`, `connection_rejected`, `rejected_by_peer`, `config_rejected`, `address_list_refused` and `card_invalid`. `update_applied`, `update_failed` and `local_alias_assigned` appear only in audit logs written by older versions: this version reads them and writes none.
 
 The command talks to the Broker the account selector chooses, with no option to select a level: this account's running user Broker first, then the system Broker this account may use.
 
@@ -367,7 +367,7 @@ The command talks to the Broker the account selector chooses, with no option to 
 - `--json` prints the log as one JSON document instead of the lines: `{"format":1,"events":[...]}`, `format` first and the events oldest first. Each event has a `time` (RFC 3339 in UTC), an `event` with the same name the text output uses, and only the non-empty members among `actor`, `account`, `peer` (`alias` and `fingerprint`), `key`, `old_value`, `new_value`, `count` and `detail`. `old_value` and `new_value` are typed configuration values without a key, `{"type":...,"value":...}`, or `{"type":"secret","set":true|false}` for a secret. `--limit` applies as without `--json`. The document is streamed as the events arrive and holds no event list. For example:
 
 ```json
-{"format":1,"events":[{"time":"2026-11-18T10:00:00Z","event":"config_set","actor":"root","account":"wangzw","key":"broker.alias","old_value":{"type":"string","value":"hostA"},"new_value":{"type":"string","value":"hostB"}}]}
+{"format":1,"events":[{"time":"2026-11-18T10:00:00Z","event":"config_set","actor":"alice [a1b2c3]@000102030405","account":"wangzw","key":"broker.alias","old_value":{"type":"string","value":"hostA"},"new_value":{"type":"string","value":"hostB"}}]}
 ```
 
 | Member | Type | When present | Meaning |

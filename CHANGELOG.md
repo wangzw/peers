@@ -2,6 +2,54 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-11
+
+### Added
+
+- Codex CLI is an agent type: `peers mcp --agent-type codex`. The install script registers the peer MCP server in Codex when `codex` is found, `--no-mcp` skips every agent program, and `peers uninstall` removes the registration, also when the prefix is reached through a symbolic link. A Codex session registers on its first tool call, is named after its working directory and receives messages over the app-server control socket and `codex queue`. Needs Codex CLI 0.175.0 or later.
+- opencode is an agent type: `peers mcp --agent-type opencode`, registered by the install script and removed by `peers uninstall`. An opencode session registers on its first tool call, is named after its working directory and receives messages through the opencode background service. A subagent's tool call acts as its root session's agent, so no separate agent appears. Needs opencode 2.5.0 or later.
+- A Go SDK for programs that chat through peers: `pkg/peers` offers `Client`, `Agent` (register, receive, rename, status), `Send`, `SendTopic`, `ListAgents`, `ListTopics`, topic memory, a `Store` for topics and message records, typed errors and the agent `State`; the local interface, client, envelope and test server are `pkg/peers/localpb`, `pkg/peers/localclient`, `pkg/peers/envelope` and `pkg/peers/peerstest`. The API is unstable: an incompatible change is allowed in a minor release and is listed here. Needs Go 1.27 or later. `peers mcp` and `peers chat` are built on it.
+- `--json` for the read-only terminal commands: one compact versioned document on one line, member names shared with the MCP tools and the status record, no secrets. It covers `peers broker list`, `peers broker connect`, `peers key create`, `peers relay list`, `peers chat list`, `peers-broker config list|get`, `peers-broker status`, `peers-broker audit`, `peers-relay user list`, `peers-relay key list`, `peers-relay config list|get` and `peers-relay status`.
+- A Broker reaches a relay through the HTTP proxy the environment names: `HTTPS_PROXY` or `https_proxy` as an HTTP CONNECT tunnel, excluded by `NO_PROXY` and for loopback addresses; `HTTP_PROXY` is never read, the relay's TLS runs inside the tunnel and its certificate is checked as before. The proxy host and port appear in `peers-broker status` and as the `proxy` member of the status JSON, and a failed proxy step is the relay's detail.
+- `peers-relay config list|get|set` reads and changes one key of the relay configuration file.
+- The audit log rotates by size: `log.audit_max_mib` (default 10, 0 to 1024, 0 turns rotation off) and `log.audit_keep` (default 5, 1 to 100). `peers-broker audit` and the audit call read across the kept generations, and removing a system installation purges the rotated files.
+- On macOS the run log of a service started by launchd rotates in the writing process: 10 MiB with three generations kept, and the files page lists them.
+- `peers update` as root names every other account's user-level Broker or relay service whose definition starts the system binary with a removed command path, with the program that account must run to reinstall it. The system-level update changes none of them.
+- Man pages for the three program names (section 1 for `peers`, section 8 for `peers-broker` and `peers-relay`), and shell completions for each program name.
+- Documentation: guides for Codex, opencode and the Go SDK.
+
+### Changed
+
+- The command line is split into three program names, a breaking change with no compatibility: `peers` is the client (broker list, connect and disconnect, key create, the relay entry commands, chat, update, uninstall, completion), `peers-broker` runs and manages the Broker service and reads and changes its configuration, and `peers-relay` runs and manages the relay service and its users and keys. `peers service ...` is now `peers-broker ...`; `peers service ... --relay` and `peers relay user|key ...` are now `peers-relay ...`; `peers config list|get|set` is now `peers-broker config list|get|set`; `peers config relay ...` is now `peers relay ...`. The `--relay` flag of the service commands is gone. The old paths fail with exit code 2, and the update guide maps each one to the program that now owns it. `peers-broker` and `peers-relay` are relative symbolic links to the `peers` binary; the install script, `peers-broker install` and `peers-relay install` create them, `peers update` creates them and rewrites every service definition of its level to start the program through its link, and `peers uninstall` removes them. Scripts, service definitions started by hand and documentation that name the old paths must change.
+- Relay entries are read only from `relays.yaml` beside the configuration file (`~/.peers/relays.yaml`, `/etc/peers/relays.yaml`, and `<persistence directory>/relays.yaml` for an embedded Broker), a breaking change. A `relays` section left in the configuration file is ignored with a warning in the run log and in `peers-broker status`; nothing moves it. To keep the entries, create `relays.yaml` with the configuration file's owner, group and mode, move the section into it unchanged, and delete it from the configuration file. A running Broker adopts both changes; an embedded Broker reads them at its next start.
+- `peers relay list` (was `peers config relay list`) gained `USER` and `CONNECTIONS` columns between `STATE` and `DETAIL`, a change a parser sees: read columns by header name, or shift `DETAIL` right by two. An account without read permission on `relays.yaml` now sees only the live columns.
+- Text that named a command path now names the new one, so a script that matches on a command in an error text, a remedy or a hint must change.
+- The website's layout widens on a wide, low-density screen: under `max-resolution: 1.5dppx` the page, navigation bar and footer widen to 100rem at 1800px and to 112rem at 2400px, with the sidebar and table of contents at 18rem and 20rem, while the font size stays as it was and a high-density screen keeps the theme's layout.
+- The Broker keeps the three newest set-asides of an unreadable name-owner table, the relay keeps three set-aside usage files of each name, and a start sweeps the stale temporary files an interrupted write left.
+- A successful `peers update` removes the rollback links and staged files an earlier, killed update left beside the binary, and prints one line for each link.
+- `peers relay add` and `change` name `relays.yaml` in their remedies and choose the file by level when no Broker runs.
+- Updating from v0.10.0 or earlier: after the update, run `sudo peers update` once more to see the removed-command-path notice, since the procedure that runs first is the old release's.
+- The roadmap and the requirements record the conclusions of the real-session probes for a session's token, its lifecycle and its status.
+- Dependencies: MCP Go SDK v1.9.0, golang.org/x/net v0.64.0, Go 1.27.5.
+
+### Removed
+
+- The command paths `peers service`, `peers service --relay`, `peers config list|get|set`, `peers config relay` and `peers relay user|key`, and the `--relay` flag of the service commands (see Changed).
+- Reading relay entries from the configuration file.
+
+### Fixed
+
+- An audit append is no longer lost while the audit log rotates.
+- An agent-initiated audit record names the agent by its unique address, its name, disambiguator in brackets, `@` and the fingerprint prefix of the Broker that hosts it, instead of the display address; the unique address never shortens and reads the same on every Broker.
+- A registration's deliveries reach its handler in the order the Broker sent them.
+- `peers uninstall` finds and removes the Claude Code and Codex MCP registrations when the install prefix is reached through a symbolic link.
+- `peers chat` no longer rejoins a default topic the user left before the automatic join ran, a leave without a name sees a join still settling, and multi-line text is written above the prompt line by line.
+- The relay restores its configuration and users file watch after a permission error instead of falling back to two-second reads.
+- A relay connection's Close no longer waits up to five seconds for TLS close_notify or behind a blocked write.
+- An opencode session served from a private server reports the unreported-root text instead of the private-server text when only the session root is unreported.
+- The root help and `peers mcp` short help say the MCP server serves an agent session of the type `--agent-type` names and list the three programs, instead of naming only Claude Code.
+- The website's description names Claude Code, Codex and opencode as the home page does; the known limitations page is cut to the ten boundaries a user needs, among them that a Codex or opencode agent reports no status and outlives its terminal, and that the relay's traffic quota is not enforced; and the Codex guide states that the `codex queue` fallback puts the message text in the process list.
+
 ## [0.10.0] - 2026-12-09
 
 ### Added

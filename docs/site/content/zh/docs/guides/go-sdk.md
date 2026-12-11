@@ -46,7 +46,7 @@ if err := agent.WaitRegistered(ctx); err != nil {
 }
 ```
 
-`WaitRegistered` 在 Agent 登记完成后返回 nil；Agent 被拒绝时返回拒绝的原因；版本不匹配时返回相应错误；`Close` 之后返回 `ErrNotRegistered`；context 先结束则返回 context 的错误。没有 Broker 应答时，它返回的就是 context 的错误，所以要打印 `agent.State().Err` 才能看到原因和补救办法。
+`WaitRegistered` 在 Agent 登记完成后返回 nil；Agent 进入 `Refused` 状态时返回其中携带的原因；版本不匹配时返回相应错误；`Close` 之后返回 `ErrNotRegistered`；context 先结束则返回 context 的错误。没有 Broker 应答时，它返回的就是 context 的错误，所以要打印 `agent.State().Err` 才能看到原因和补救办法。
 
 同一个登记的投递由 SDK 一次一个、按到达顺序交给 `Handler`。`Handler` 用 `Outcome` 回答每一条，这个回答决定发送方的结果。`Accepted` 表示你的程序接手了这条消息并对它负责，发送方的发送成功。`NotAccepted` 表示消息肯定没有送去任何地方，发送方的发送返回未送达，Broker 可以再次投递。`Uncertain` 让发送方的结果成为送达情况未知。传给 `Deliver` 的 context 在投递的时限处结束：到那时还没返回的处理函数按 `Uncertain` 上报，发生 panic 的也是如此。轮到时已经等过时限的投递按 `NotAccepted` 上报，不调用处理函数。
 
