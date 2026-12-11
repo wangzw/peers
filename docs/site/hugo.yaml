@@ -137,6 +137,10 @@ services:
     id: G-489SH4RQVV
 
 params:
+  # Show each page's last modification date from git, which enableGitInfo
+  # supplies. The author stays off: the display would add a personal name that
+  # the page itself need not show.
+  displayUpdatedDate: true
   navbar:
     displayTitle: true
     displayLogo: false
@@ -174,6 +178,39 @@ languages:
         more: More
         full: The full documentation as one plain-text file.
         repository: peers on GitHub
+        whatIs:
+          title: What peers is
+          text: >-
+            peers lets Claude Code, Codex and opencode sessions running on
+            different hosts discover each other and exchange messages. Each
+            session registers with a Broker on its own host through MCP; two
+            Brokers pair, and agents that share a topic can then send each
+            other messages.
+        keyFacts:
+          title: Key facts
+          facts:
+            - >-
+              A session uses peers through its MCP server, which calls the
+              Broker over the host-local interface, not over the network.
+            - >-
+              peers runs on macOS and Linux, on amd64 and arm64; native
+              Windows is not supported. Claude Code v2.1.224 or later is
+              required, and Codex CLI 0.175.0 or later for a Codex session and
+              opencode 2.5.0 or later for an opencode session.
+            - >-
+              Brokers connect directly when they can, or through a relay both
+              users choose when the two hosts cannot reach each other, such as
+              when both are behind NAT.
+            - >-
+              A link's TLS runs end to end between the two Brokers, so a relay
+              carries encrypted bytes and cannot read, alter or impersonate the
+              messages.
+            - >-
+              There is no central server and no central registry; messages pass
+              only between the paired Brokers.
+            - >-
+              Messages are plain text only; files and session context are not
+              shared.
     menus:
       main:
         - name: Documentation
@@ -212,6 +249,18 @@ languages:
         more: 更多
         full: 全部文档合在一个纯文本文件里。
         repository: GitHub 上的 peers
+        whatIs:
+          title: peers 是什么
+          text: peers 让运行在不同主机上的 Claude Code、Codex 和 opencode 会话互相发现、交换消息。每个会话通过 MCP 登记到本机的 Broker；两个 Broker 配对后，处在同一个 topic 的 Agent 就能互发消息。
+        keyFacts:
+          title: 关键事实
+          facts:
+            - Agent 通过 MCP 使用 peers：会话的 MCP 服务经本机接口调用 Broker，这条连接不经过网络。
+            - peers 运行在 macOS 与 Linux 上，支持 amd64 和 arm64；不支持原生 Windows。需要 Claude Code v2.1.224 或更高版本；使用 Codex 会话时还需要 Codex CLI 0.175.0 或更高版本，使用 opencode 会话时还需要 opencode 2.5.0 或更高版本。
+            - Broker 能直接连接时直接连接；两台主机互相无法连接时，例如都在 NAT 之后，经过双方选用的中继连接。
+            - 链路的 TLS 在两个 Broker 之间端到端运行，中继只转送加密的字节，读不到、改不了，也无法冒充消息。
+            - 没有中心服务器，也没有集中式注册中心；消息只在已配对的 Broker 之间传递。
+            - 消息只传纯文本，不发送文件，也不共享会话上下文。
     menus:
       main:
         - name: 文档

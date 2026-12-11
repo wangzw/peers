@@ -1,7 +1,7 @@
 {{- /*
   Returns a documentation page as Markdown: its title, a Source line naming its
-  absolute URL, a Version line, then its body. It is the page's index.md and
-  its block in llms-full.txt.
+  absolute URL, a Version line, the page's last updated date from git, then its
+  body. It is the page's index.md and its block in llms-full.txt.
 
   RenderShortcodes expands the relref shortcodes while keeping the rest of the
   body as Markdown, so code blocks survive and no shortcode syntax is left
@@ -27,4 +27,8 @@
 {{- else -}}
   {{- $line = printf "Version: development (unreleased; latest release %s at %s)" $version.latestName $latest -}}
 {{- end -}}
-{{- return (printf "# %s\n\nSource: %s\n%s\n\n%s" .Title .Permalink $line ($body | strings.TrimSpace)) -}}
+{{- $updated := "" -}}
+{{- with .Lastmod -}}
+  {{- $updated = printf "\n%s %s" (T "lastUpdated") (time.Format (site.Params.dateFormat | default ":date_long") .) -}}
+{{- end -}}
+{{- return (printf "# %s\n\nSource: %s\n%s%s\n\n%s" .Title .Permalink $line $updated ($body | strings.TrimSpace)) -}}

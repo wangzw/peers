@@ -3,9 +3,11 @@
   following https://llmstxt.org/: the body of llms.txt and of the home page's
   index.md.
 
-  After the summary it carries a Version line. A latest build also ends with an
-  Other versions section linking each other version's llms.txt in this
-  language.
+  After the summary it carries a Version line and the page's last updated date.
+  Then come the "What peers is" paragraph and the "Key facts" list, whose text
+  comes from params.llms in hugo.yaml so both languages state the same facts.
+  A latest build also ends with an Other versions section linking each other
+  version's llms.txt in this language.
 
   The page list is generated from the documentation section, so a new page
   appears here without editing this file. Groups follow the sidebar order:
@@ -67,6 +69,19 @@
 {{- $out = $out | append (printf "# %s" site.Title) -}}
 {{- $out = $out | append (printf "> %s" site.Params.description) -}}
 {{- $out = $out | append $line -}}
+{{- with $page.Lastmod -}}
+  {{- $out = $out | append (printf "%s %s" (T "lastUpdated") (time.Format (site.Params.dateFormat | default ":date_long") .)) -}}
+{{- end -}}
+{{- with index $labels "whatIs" -}}
+  {{- $out = $out | append (printf "## %s\n\n%s" .title .text) -}}
+{{- end -}}
+{{- with index $labels "keyFacts" -}}
+  {{- $facts := slice -}}
+  {{- range .facts -}}
+    {{- $facts = $facts | append (printf "- %s" .) -}}
+  {{- end -}}
+  {{- $out = $out | append (printf "## %s\n\n%s" .title (delimit $facts "\n")) -}}
+{{- end -}}
 {{- range $groups -}}
   {{- $lines := slice -}}
   {{- range .pages -}}
