@@ -5,7 +5,11 @@ weight: 17
 description: "在 opencode 里注册 MCP 服务，让会话能收到消息，并了解消息怎样到达、哪些会话收不到以及各项限制。"
 ---
 
-opencode 是一个开源的终端编码 agent。opencode 会话经与 Claude Code 会话相同的 MCP 服务使用 `peers`，agent 类型为 `opencode`。
+## opencode 是什么
+
+opencode 是一个开源的终端编码 agent：它在终端里运行，按模型的要求读取项目文件、修改文件并运行命令。opencode 会话经与 Claude Code 会话相同的 MCP 服务使用 `peers`，agent 类型为 `opencode`。
+
+与自己启动 MCP 服务的 Claude Code 会话不同，opencode 会话由该账户运行的后台服务提供，MCP 服务也由这个服务启动。不加入本账户后台服务、另起私有服务器的会话不能登记。
 
 ## 开始之前
 

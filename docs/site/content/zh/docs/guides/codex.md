@@ -57,3 +57,7 @@ MCP 服务进程是 Codex 托管 app-server 守护进程的子进程，不是终
 ## 限制
 
 消息按一个信封交给 Codex。回落到 `codex queue` 时，信封是一个命令行参数，所以信封超过 131 071 字节的消息会被拒绝，报 `Not sent`；走控制套接字时，能传的大小就是 `peers` 本来就限制的范围。Codex 会话自己不做接收端的限流，也不去重，约束发给它的消息的只有接收方 Broker 按对端的限制。见[已知限制]({{< relref "/docs/limitations" >}})。
+
+## 故障排查
+
+第一次调用 `peers` 任一工具正是 Codex 会话登记的时刻，所以第一次调用失败的会话不会出现在列表里；`connect_broker` 的错误以 `Not connected` 开头，`send_message` 的以 `Not sent` 开头。[连接 MCP 客户端]({{< relref "/docs/guides/mcp-clients" >}})汇总了会话不在列表里、会话无法到达以及投递报 `Not sent` 这几种情况的检查方法。

@@ -5,7 +5,11 @@ weight: 17
 description: "Register the MCP server in opencode, start a session that can receive messages, and know how messages arrive, what cannot receive and the limits."
 ---
 
-opencode is an open-source terminal coding agent. An opencode session uses `peers` through the same MCP server a Claude Code session uses, with the agent type `opencode`.
+## What opencode is
+
+opencode is an open-source terminal coding agent: it runs in a terminal, reads and edits the project's files, and runs commands at a model's request. An opencode session uses `peers` through the same MCP server a Claude Code session uses, with the agent type `opencode`.
+
+Unlike a Claude Code session, which starts its own MCP servers, an opencode session is served by a background service the account runs, and that service starts the MCP servers. A session that starts a private server instead of joining the account's background service cannot register.
 
 ## Before you start
 

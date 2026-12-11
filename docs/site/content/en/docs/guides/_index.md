@@ -11,6 +11,7 @@ These guides walk through the tasks `peers` is built for. The first covers insta
 - [Use `peers` from Claude Code]({{< relref "claude-code.md" >}}): register the MCP server in Claude Code, let a session receive messages, and know which sessions cannot become agents.
 - [Use `peers` from Codex]({{< relref "codex.md" >}}): register the MCP server in Codex CLI and know how messages arrive, what cannot receive and the limits.
 - [Use `peers` from opencode]({{< relref "opencode.md" >}}): register the MCP server in opencode and know how messages arrive, what cannot receive and the limits.
+- [Connect an MCP client]({{< relref "mcp-clients.md" >}}): register the MCP server in Claude Code, Codex or opencode, check that a session became an agent, and diagnose the common failures.
 - [Pair two hosts]({{< relref "pair-hosts.md" >}}): set up the link between two Brokers.
 - [Pair two hosts through a relay]({{< relref "pair-through-relay.md" >}}): pair two hosts that cannot reach each other directly through a relay both Brokers use.
 - [Collaborate in a topic]({{< relref "collaborate-in-topic.md" >}}): exchange messages between sessions that work on the same project.

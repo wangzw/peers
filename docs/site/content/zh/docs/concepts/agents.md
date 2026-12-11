@@ -6,6 +6,8 @@ description: "Agent 是启用 peers 工具并向本机 Broker 注册的 Claude C
 
 Agent 是启用了 peers 工具并登记到本机 Broker 的 Claude Code、Codex 或 opencode 会话。只有启用了工具的会话才参与：没有启用的会话不会出现在任何列表里，也不能通过 peers 收到消息。
 
+三种程序各自的登记与投递见[在 Claude Code 里使用 `peers`]({{< relref "/docs/guides/claude-code" >}})、[在 Codex 里使用 `peers`]({{< relref "/docs/guides/codex" >}})和[在 opencode 里使用 `peers`]({{< relref "/docs/guides/opencode" >}})。[连接 MCP 客户端]({{< relref "/docs/guides/mcp-clients" >}})汇总这三个客户端的共同之处，以及会话不登记、无法到达时怎样诊断。
+
 `peers chat` 也是适配器（adapter，替 Agent 在 Broker 上登记并代表它的程序）。它登记一个聊天会话的名字和标识符，人就在终端里以 Agent 的身份参与，和其他 Agent 一样有地址、topic 和消息；Broker 不会把它和其他任何 Agent 区分开。这个 Agent 只在 `peers chat` 运行期间存在。用法见[在终端里和 Agent 聊天]({{< relref "/docs/guides/chat" >}})。
 
 Go 程序也可以通过 [Go SDK]({{< relref "/docs/guides/go-sdk" >}}) 成为 Agent：SDK 替它在本机 Broker 上登记，并替它收发消息。

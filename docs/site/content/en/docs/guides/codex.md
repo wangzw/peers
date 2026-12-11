@@ -57,3 +57,7 @@ The MCP server process is a child of Codex's managed app-server daemon, not of t
 ## Limits
 
 A message is handed to Codex as one envelope. On the `codex queue` fallback the envelope is one command-line argument, so a message whose envelope exceeds 131 071 bytes is refused with `Not sent`; the control-socket route takes the size `peers` already limits messages to. A Codex session applies no receiver-side rate limit and no duplicate rule of its own, so only the receiving Broker's limit per peer constrains messages to it. See [Known limitations]({{< relref "/docs/limitations" >}}).
+
+## Troubleshooting
+
+The first call of any `peers` tool is what registers a Codex session, so a first call that fails leaves the session out of the list; `connect_broker` then reports an error beginning `Not connected`, and `send_message` one beginning `Not sent`. [Connect an MCP client]({{< relref "/docs/guides/mcp-clients" >}}) gathers the checks for a session that is missing from the list, one that cannot be reached and a delivery that reports `Not sent`.

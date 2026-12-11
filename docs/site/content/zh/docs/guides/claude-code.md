@@ -38,3 +38,7 @@ MCP 服务把消息写进 inbox socket 后，发送就算成功；这不表示�
 ## 同一台主机上的多个会话
 
 同一台主机上的会话也可以登记在同一个 Broker 上。对方会话出现在 Claude Code 内置的会话列表里时（同一账户的另一个会话就是这样），模型改用 Claude Code 内置的会话工具与它发起对话，而不经过 `peers`，除非你用它的 Agent 地址指定它，或要求经 `peers` 发送。带发送方字段的消息仍然通过 `peers` 回复，逐字照抄该字段。
+
+## 故障排查
+
+列表里没有某个会话时，通常是它没有启用工具，或者没有 inbox socket；[连接 MCP 客户端]({{< relref "/docs/guides/mcp-clients" >}})用“列出 Agent。”走一遍检查，并说明其他几种故障。发给这个会话的消息以 `Not sent` 失败时，末尾的代码给出原因：两个 Agent 不在同一个 topic 时是 `not_found`，触发 Broker 按对端的限制时是 `quota_exceeded`。

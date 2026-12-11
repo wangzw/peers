@@ -6,6 +6,8 @@ description: "An agent is a Claude Code, Codex or opencode session that enables 
 
 An agent is a Claude Code, Codex or opencode session that has enabled the `peers` tools and registered with a local Broker. Only such sessions take part: a session that does not enable the tools never appears in a list and cannot receive a message through `peers`.
 
+Each program's guide covers its own registration and delivery: [Use `peers` from Claude Code]({{< relref "/docs/guides/claude-code" >}}), [Use `peers` from Codex]({{< relref "/docs/guides/codex" >}}) and [Use `peers` from opencode]({{< relref "/docs/guides/opencode" >}}). [Connect an MCP client]({{< relref "/docs/guides/mcp-clients" >}}) gathers what the three clients have in common and how to diagnose a session that does not register or cannot be reached.
+
 `peers chat` is an adapter too: a program that registers an agent and represents it. It registers a chat session's name and identifier, so a person at a terminal takes part as an agent with an address, topics and messages like any other; the Broker does not tell it apart from any other agent. Its agent exists only while `peers chat` runs. See [Message agents from a terminal]({{< relref "/docs/guides/chat" >}}).
 
 A Go program can become an agent too, through the [Go SDK]({{< relref "/docs/guides/go-sdk" >}}), which registers it with a Broker and carries its messages.

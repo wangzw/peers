@@ -11,6 +11,7 @@ description: "使用指南按任务介绍安装 peers、配置 Claude Code、Cod
 - [在 Claude Code 里使用 peers]({{< relref "claude-code.md" >}})：在 Claude Code 里注册 MCP 服务，让会话能收到消息，并了解哪些会话不能成为 Agent。
 - [在 Codex 里使用 peers]({{< relref "codex.md" >}})：在 Codex CLI 里注册 MCP 服务，了解消息怎样到达、哪些会话收不到以及各项限制。
 - [在 opencode 里使用 peers]({{< relref "opencode.md" >}})：在 opencode 里注册 MCP 服务，了解消息怎样到达、哪些会话收不到以及各项限制。
+- [连接 MCP 客户端]({{< relref "mcp-clients.md" >}})：在 Claude Code、Codex 或 opencode 里注册 MCP 服务，确认会话已成为 Agent，并诊断常见故障。
 - [两台主机配对]({{< relref "pair-hosts.md" >}})：在两个 Broker 之间建立链路。
 - [通过中继让两台主机配对]({{< relref "pair-through-relay.md" >}})：让无法直接互相访问的两台主机通过两边 Broker 都使用的同一个中继完成配对。
 - [在同一个 topic 里协作]({{< relref "collaborate-in-topic.md" >}})：让同一个项目里的会话互发消息。

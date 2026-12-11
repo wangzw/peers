@@ -38,3 +38,7 @@ A session that binds no inbox socket cannot become an agent, and neither can one
 ## Several sessions on one host
 
 Sessions on one host can register on one Broker too. When another session appears in Claude Code's built-in session list, as another session of the same account does, the model starts a conversation with it through Claude Code's built-in session tools rather than through `peers`, unless you name it by its agent address or ask for `peers`. A message that arrives with a sender field is still answered through `peers` by copying it.
+
+## Troubleshooting
+
+A session that does not appear in the list usually has not enabled the tools or has no inbox socket, and [Connect an MCP client]({{< relref "/docs/guides/mcp-clients" >}}) walks through the check with “List the agents.” and the other failures. A send to this session that fails with `Not sent` names its cause in the code: `not_found` when the two agents share no topic, or `quota_exceeded` when the Broker's limit per peer applies.
