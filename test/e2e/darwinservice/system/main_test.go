@@ -95,6 +95,7 @@ func installFixtures() error {
 		sysfixture.FailingNextRelease,
 		sysfixture.RelayNextRelease,
 		sysfixture.RelayFailingNextRelease,
+		sysfixture.RelaySlowNextRelease,
 	} {
 		if _, err := sysfixture.Path(name); err != nil {
 			return fmt.Errorf("the fixture %s: %w; run make e2e-darwin-system to build the suite's binaries", name, err)

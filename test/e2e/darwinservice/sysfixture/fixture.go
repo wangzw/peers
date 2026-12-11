@@ -41,6 +41,9 @@ const (
 	// RelayFailingNextRelease is RelayNextRelease with a failing post-update
 	// command.
 	RelayFailingNextRelease = "peers-relay-failing-next"
+	// RelaySlowNextRelease is RelayNextRelease with a relay that delays its
+	// status record past a shortened update wait.
+	RelaySlowNextRelease = "peers-relay-slow-next"
 )
 
 // Values the tests assert and the release builds embed.
@@ -132,6 +135,18 @@ var (
 		original:    "\t\t<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers-relay/relay.log</string>\n",
 		replacement: "\t\t<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers-relay/relay.log</string>\n" + plistEnvironmentEntry(RelayNextEnvName, RelayNextEnvValue),
 	}
+	// relaySlowStatusEdit delays the next release's relay before it writes its
+	// status record, so a shortened update wait runs out.
+	relaySlowStatusEdit = sourceEdit{
+		path:     "internal/relay/run.go",
+		original: "func Run(ctx context.Context, opts Options) error {\n",
+		replacement: "func Run(ctx context.Context, opts Options) error {\n" +
+			"\tselect {\n" +
+			"\tcase <-ctx.Done():\n" +
+			"\t\treturn ctx.Err()\n" +
+			"\tcase <-time.After(40 * time.Second):\n" +
+			"\t}\n",
+	}
 )
 
 // fixtures are the binaries Build produces, in build order.
@@ -151,6 +166,7 @@ var fixtures = []fixtureSpec{
 	}},
 	{name: RelayNextRelease, pkg: "./cmd/peers", version: NewVersion, edits: []sourceEdit{brokerDaemonMarkerEdit, relayMarkerEdit}},
 	{name: RelayFailingNextRelease, pkg: "./cmd/peers", version: NewVersion, edits: []sourceEdit{brokerDaemonMarkerEdit, relayMarkerEdit, postUpdateFailureEdit}},
+	{name: RelaySlowNextRelease, pkg: "./cmd/peers", version: NewVersion, edits: []sourceEdit{brokerDaemonMarkerEdit, relayMarkerEdit, relaySlowStatusEdit}},
 }
 
 // Path returns the fixture name's path under BinDirEnv. It errors when the

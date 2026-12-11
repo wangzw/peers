@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -29,6 +30,11 @@ const (
 	updateNextEnvName  = "PEERS_E2E_POST_UPDATE"
 	updateNextEnvValue = "next-format"
 
+	// updateKeptEnvName is an environment entry the test adds to the installed
+	// LaunchAgent; a rewrite must keep it.
+	updateKeptEnvName  = "PEERS_E2E_USER_ENV"
+	updateKeptEnvValue = "kept"
+
 	// updateRestartBound follows launchd's default 10-second ThrottleInterval
 	// plus the Broker's startup and readiness, matching restartBound.
 	updateRestartBound = 30 * time.Second
@@ -40,8 +46,8 @@ const (
 )
 
 // TestREQUpdate009_UserLaunchAgentRestarted checks that a user update rewrites
-// the LaunchAgent in the next release's format and restarts the Broker in the
-// runner's graphical session.
+// the LaunchAgent in the next release's format, keeps the environment entry the
+// user added, and restarts the Broker in the runner's graphical session.
 func TestREQUpdate009_UserLaunchAgentRestarted(t *testing.T) {
 	resetUserService(t)
 
@@ -58,7 +64,8 @@ func TestREQUpdate009_UserLaunchAgentRestarted(t *testing.T) {
 	pid := waitForPID(t, domain, serviceStartBound)
 	waitForUserVersion(t, socket, updateOldVersion)
 
-	plist := filepath.Join(os.Getenv("HOME"), "Library", "LaunchAgents", serviceLabel+".plist")
+	plist := userBrokerPlistPath()
+	addUserAgentEnvironment(t, plist, updateKeptEnvName, updateKeptEnvValue)
 	before := updateReadFile(t, plist)
 
 	res := dsutil.RunWithinEnv(t, updateCommandBound, []string{updateAPIEnv(fake)}, userBinary, "update", "--yes")
@@ -82,13 +89,32 @@ func TestREQUpdate009_UserLaunchAgentRestarted(t *testing.T) {
 	waitForUserVersion(t, socket, updateNewVersion)
 	waitForLaunchdArguments(t, domain, []string{progname.Path(userBinary, progname.Broker), "run", "--allow-degraded"})
 	waitForLaunchdEnvironment(t, domain, updateNextEnvName, updateNextEnvValue)
+	waitForLaunchdEnvironment(t, domain, updateKeptEnvName, updateKeptEnvValue)
 
 	after := updateReadFile(t, plist)
 	if after == before {
 		t.Errorf("the plist %s was not rewritten", plist)
 	}
-	if !strings.Contains(after, updateNextEnvName) {
-		t.Errorf("the rewritten plist %s does not carry %q:\n%s", plist, updateNextEnvName, after)
+	for _, want := range []string{updateNextEnvName, updateKeptEnvName} {
+		if !strings.Contains(after, want) {
+			t.Errorf("the rewritten plist %s does not carry %q:\n%s", plist, want, after)
+		}
+	}
+}
+
+// addUserAgentEnvironment adds an environment entry to the account's LaunchAgent
+// with PlistBuddy, as the user who owns it.
+func addUserAgentEnvironment(t *testing.T, path, key, value string) {
+	t.Helper()
+
+	const plistBuddy = "/usr/libexec/PlistBuddy"
+	if err := exec.Command(plistBuddy, "-c", "Print :EnvironmentVariables", path).Run(); err != nil {
+		if out, err := exec.Command(plistBuddy, "-c", "Add :EnvironmentVariables dict", path).CombinedOutput(); err != nil {
+			t.Fatalf("adding EnvironmentVariables to %s: %v: %s", path, err, out)
+		}
+	}
+	if out, err := exec.Command(plistBuddy, "-c", "Add :EnvironmentVariables:"+key+" string "+value, path).CombinedOutput(); err != nil {
+		t.Fatalf("adding %s to %s: %v: %s", key, path, err, out)
 	}
 }
 
@@ -169,28 +195,52 @@ type updateSourceEdit struct {
 	replacement string
 }
 
+// nextReleaseEdits makes the next release's LaunchAgent templates carry
+// updateNextEnvName, which only the next release writes: the Broker's agent, the
+// relay's agent and, for completeness, the Broker's daemon.
+var nextReleaseEdits = []updateSourceEdit{
+	{
+		path:        "internal/service/units.go",
+		original:    "\t\t<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers/broker.log</string>\n",
+		replacement: "\t\t<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers/broker.log</string>\n" + updatePlistEnvironmentEntry(updateNextEnvName, updateNextEnvValue),
+	},
+	{
+		path: "internal/service/units.go",
+		original: "\t<key>Umask</key>\n\t<integer>63</integer>\n" +
+			"\t<key>StandardOutPath</key>\n\t<string>%s</string>\n" +
+			"\t<key>StandardErrorPath</key>\n\t<string>%s</string>\n" +
+			"\t<key>EnvironmentVariables</key>\n\t<dict>\n",
+		replacement: "\t<key>Umask</key>\n\t<integer>63</integer>\n" +
+			"\t<key>StandardOutPath</key>\n\t<string>%s</string>\n" +
+			"\t<key>StandardErrorPath</key>\n\t<string>%s</string>\n" +
+			"\t<key>EnvironmentVariables</key>\n\t<dict>\n" + updatePlistEnvironmentEntry(updateNextEnvName, updateNextEnvValue),
+	},
+	relayAgentMarkerEdit,
+}
+
+// relayAgentMarkerEdit adds updateNextEnvName to the user relay LaunchAgent
+// template; its HardResourceLimits block precedes the log paths only there.
+var relayAgentMarkerEdit = updateSourceEdit{
+	path: "internal/service/units.go",
+	original: "\t<key>HardResourceLimits</key>\n\t<dict>\n" +
+		"\t\t<key>NumberOfFiles</key>\n\t\t<integer>65536</integer>\n" +
+		"\t</dict>\n" +
+		"\t<key>StandardOutPath</key>\n\t<string>%s</string>\n" +
+		"\t<key>StandardErrorPath</key>\n\t<string>%s</string>\n" +
+		"\t<key>EnvironmentVariables</key>\n\t<dict>\n",
+	replacement: "\t<key>HardResourceLimits</key>\n\t<dict>\n" +
+		"\t\t<key>NumberOfFiles</key>\n\t\t<integer>65536</integer>\n" +
+		"\t</dict>\n" +
+		"\t<key>StandardOutPath</key>\n\t<string>%s</string>\n" +
+		"\t<key>StandardErrorPath</key>\n\t<string>%s</string>\n" +
+		"\t<key>EnvironmentVariables</key>\n\t<dict>\n" + updatePlistEnvironmentEntry(updateNextEnvName, updateNextEnvValue),
+}
+
 // buildNextRelease builds version from this tree with plist templates that carry
 // updateNextEnvName, which only the next release writes.
 func buildNextRelease(t *testing.T, version string) string {
 	t.Helper()
-	return updateBuildOverlay(t, version,
-		updateSourceEdit{
-			path:        "internal/service/units.go",
-			original:    "\t\t<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers/broker.log</string>\n",
-			replacement: "\t\t<key>PEERS_RUN_LOG</key>\n\t\t<string>/var/log/peers/broker.log</string>\n" + updatePlistEnvironmentEntry(updateNextEnvName, updateNextEnvValue),
-		},
-		updateSourceEdit{
-			path: "internal/service/units.go",
-			original: "\t<key>Umask</key>\n\t<integer>63</integer>\n" +
-				"\t<key>StandardOutPath</key>\n\t<string>%s</string>\n" +
-				"\t<key>StandardErrorPath</key>\n\t<string>%s</string>\n" +
-				"\t<key>EnvironmentVariables</key>\n\t<dict>\n",
-			replacement: "\t<key>Umask</key>\n\t<integer>63</integer>\n" +
-				"\t<key>StandardOutPath</key>\n\t<string>%s</string>\n" +
-				"\t<key>StandardErrorPath</key>\n\t<string>%s</string>\n" +
-				"\t<key>EnvironmentVariables</key>\n\t<dict>\n" + updatePlistEnvironmentEntry(updateNextEnvName, updateNextEnvValue),
-		},
-	)
+	return updateBuildOverlay(t, version, nextReleaseEdits...)
 }
 
 func updatePlistEnvironmentEntry(name, value string) string {
