@@ -130,6 +130,12 @@ markup:
   highlight:
     noClasses: false
 
+# GA4. Hextra's analytics partial emits gtag for this measurement ID in the
+# production build only; a local `hugo server` build leaves it out.
+services:
+  googleAnalytics:
+    id: G-489SH4RQVV
+
 params:
   navbar:
     displayTitle: true
