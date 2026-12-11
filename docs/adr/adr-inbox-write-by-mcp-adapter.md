@@ -50,7 +50,7 @@ When no inbound policy is set, every message peers delivers reaches the session 
 **Costs accepted:**
 
 - Messages from other agents, on other hosts included, reach a session as its own child's would when no policy is set; a user who wants them held must set `hold` or `refuse` for that session.
-- The child token is a capability: whoever holds it can post into the session as its child. The MCP adapter keeps it in memory only, removes it from its own environment so no process it starts inherits it, never sends it to the Broker and never logs it (`REQ-agent-messaging-063`).
+- The child token is presented by the adapter, and the receiver also checks that the writer descends from the session process: on Linux by process evidence with an ancestor bound near 12 levels, on macOS at least to 35 (probe runs 48725627927 and 48725886955). A writer outside the session's process tree is held back with or without the token, so the token is not a capability on its own. The MCP adapter keeps it in memory only, removes it from its own environment so no process it starts inherits it, never sends it to the Broker and never logs it (`REQ-agent-messaging-063`).
 - The transport library presents a published token by default, so the call site must set either the child token or the option for no auth line on every write; omitting both breaks this decision without an error.
 - A native Windows inbox requires the auth line on every connection, and peers does not run on native Windows.
 
