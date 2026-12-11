@@ -1118,6 +1118,7 @@ github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig144_StatusRelayJSON 1
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig144_UserLevelSystemRelayJSON 13.59
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig150_Links 7.19
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig152_Uninstall 5.43
+github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig153_Completions 58.95
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig154_SystemRelaysFile 4.03
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig160_SystemInstallRegistersCodex 9.46
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig160_UserInstallRegistersCodex 6.73
@@ -1158,6 +1159,7 @@ github.com/wangzw/peers/test/e2e/system TestREQUpdate011_PostUpdateTimeoutRollsB
 github.com/wangzw/peers/test/e2e/system TestREQUpdate011_UnloadedDefinitionRollsBack 10.85
 github.com/wangzw/peers/test/e2e/system TestREQUpdate012_RelayLearnsNewRelease 27.43
 github.com/wangzw/peers/test/e2e/system TestREQUpdate014_SystemUpdateRestartsBrokerService 6.70
+github.com/wangzw/peers/test/e2e/system TestREQUpdate026_ClaudeRegistrationsUnchanged 71.27
 github.com/wangzw/peers/test/e2e/system TestREQUpdate028_NonRootRefusedOnSystemInstallation 10.40
 github.com/wangzw/peers/test/e2e/system TestREQUpdate029_CommandDownloadsNotTheService 6.50
 github.com/wangzw/peers/test/e2e/system TestREQUpdate031_OtherLevelUntouched 10.93

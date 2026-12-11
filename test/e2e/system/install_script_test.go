@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/wangzw/peers/internal/progname"
 	"github.com/wangzw/peers/test/e2e/harness"
 	"github.com/wangzw/peers/test/e2e/syscontainer"
 )
@@ -65,11 +66,8 @@ const (
 	installUserUnitPath    = installHome + "/.config/systemd/user/peers.service"
 	installSystemUnitPath  = "/etc/systemd/system/peers.service"
 
-	installUserBashCompletion   = installHome + "/.local/share/bash-completion/completions/peers"
-	installUserFishCompletion   = installHome + "/.config/fish/completions/peers.fish"
 	installSystemBashCompletion = "/usr/local/share/bash-completion/completions/peers"
 	installSystemZshCompletion  = "/usr/local/share/zsh/site-functions/_peers"
-	installSystemFishCompletion = "/usr/local/share/fish/vendor_completions.d/peers.fish"
 	installSystemManPage        = "/usr/local/share/man/man1/peers.1"
 	installSystemUpdateManPage  = "/usr/local/share/man/man1/peers-update.1"
 
@@ -94,7 +92,7 @@ func TestREQBrokerConfig041_UserInstallScript(t *testing.T) {
 		return
 	}
 
-	assertInstallImageHasNoFish(t)
+	assertInstallImageHasShells(t)
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	startInstallUserManager(t)
@@ -126,7 +124,7 @@ func TestREQBrokerConfig041_SystemInstallScript(t *testing.T) {
 		return
 	}
 
-	assertInstallImageHasNoFish(t)
+	assertInstallImageHasShells(t)
 	installFakeClaude(t)
 	installFakeCodex(t)
 	archive := prepareInstallArchive(t)
@@ -656,7 +654,7 @@ func TestREQBrokerConfig041_SystemInstallIntoAccountOwnedDirectory(t *testing.T)
 		return
 	}
 
-	assertInstallImageHasNoFish(t)
+	assertInstallImageHasShells(t)
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
@@ -696,7 +694,7 @@ func TestREQBrokerConfig041_SystemInstallCreatesMissingDirectory(t *testing.T) {
 		return
 	}
 
-	assertInstallImageHasNoFish(t)
+	assertInstallImageHasShells(t)
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
@@ -736,7 +734,7 @@ func TestREQBrokerConfig041_SystemInstallWritesIntoForeignCompletionDirectory(t 
 		return
 	}
 
-	assertInstallImageHasNoFish(t)
+	assertInstallImageHasShells(t)
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
@@ -798,7 +796,7 @@ func TestREQBrokerConfig041_SystemInstallWritesIntoTheSudoUsersDirectory(t *test
 		return
 	}
 
-	assertInstallImageHasNoFish(t)
+	assertInstallImageHasShells(t)
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	removePreinstalledSystemBinary(t)
@@ -835,7 +833,7 @@ func TestREQBrokerConfig041_InstallScriptFilesRemovedByUninstall(t *testing.T) {
 		return
 	}
 
-	assertInstallImageHasNoFish(t)
+	assertInstallImageHasShells(t)
 	installFakeClaude(t)
 	archive := prepareInstallArchive(t)
 	startInstallUserManager(t)
@@ -861,6 +859,65 @@ func TestREQBrokerConfig041_InstallScriptFilesRemovedByUninstall(t *testing.T) {
 		removePreinstalledSystemBinary(t)
 		runSystemInstallScript(t, archive)
 		assertSystemInstallCompletionsAndMan(t)
+
+		res := runInstallScriptAs(t, "root", nil, "/", installSystemPrefix, "uninstall", "--purge", "--yes")
+		if res.ExitCode != 0 {
+			t.Fatalf("system uninstall: exit %d\nstdout:\n%s\nstderr:\n%s",
+				res.ExitCode, res.Stdout, res.Stderr)
+		}
+		assertSystemInstallCompletionsAndManRemoved(t)
+	})
+}
+
+// TestREQBrokerConfig153_Completions checks that the install script writes a
+// completion for each of peers, peers-broker and peers-relay for every shell it
+// supports, that each completion completes its own program's tree, and that
+// peers uninstall removes them.
+//
+// The image has bash, zsh and fish. A user installation writes bash and fish
+// completions and no zsh one, because a user file becomes active only after the
+// account adds it to fpath; a system installation writes all three.
+func TestREQBrokerConfig153_Completions(t *testing.T) {
+	if !syscontainer.InContainer() {
+		stageInstallArchive(t)
+		syscontainer.Run(t, syscontainer.Systemd, syscontainer.AsRoot("REQ-broker-config-096"))
+		return
+	}
+
+	assertInstallImageHasShells(t)
+	installFakeClaude(t)
+	archive := prepareInstallArchive(t)
+	startInstallUserManager(t)
+
+	t.Run("REQ-broker-config-153 user installation", func(t *testing.T) {
+		res := runInstallScriptAs(t, installAccount, installUserEnv(), archive, "sh", "./install.sh", "--user")
+		if res.ExitCode != 0 {
+			t.Fatalf("user install: exit %d\nstdout:\n%s\nstderr:\n%s",
+				res.ExitCode, res.Stdout, res.Stderr)
+		}
+		assertUserInstallCompletions(t, res.Stdout+res.Stderr)
+		for _, file := range installUserCompletionFiles() {
+			assertCompletionIsForProgram(t, file.path, file.shell, file.program)
+		}
+		assertCompletionCandidates(t, installAccount, installUserEnv(), installHome+"/.local/bin")
+
+		env := append(installUserEnv(), "PATH="+installHome+"/.local/bin:"+installPath)
+		res = runInstallScriptAs(t, installAccount, env, "/", installUserPrefix, "uninstall", "--yes")
+		if res.ExitCode != 0 {
+			t.Fatalf("user uninstall: exit %d\nstdout:\n%s\nstderr:\n%s",
+				res.ExitCode, res.Stdout, res.Stderr)
+		}
+		assertUserInstallCompletionsRemoved(t)
+	})
+
+	t.Run("REQ-broker-config-153 system installation", func(t *testing.T) {
+		removePreinstalledSystemBinary(t)
+		runSystemInstallScript(t, archive)
+		assertSystemInstallCompletionsAndMan(t)
+		for _, file := range installSystemCompletionFiles() {
+			assertCompletionIsForProgram(t, file.path, file.shell, file.program)
+		}
+		assertCompletionCandidates(t, "root", nil, "/usr/local/bin")
 
 		res := runInstallScriptAs(t, "root", nil, "/", installSystemPrefix, "uninstall", "--purge", "--yes")
 		if res.ExitCode != 0 {
@@ -1612,28 +1669,187 @@ func installShellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }
 
-// assertInstallImageHasNoFish fails if the image starts carrying fish, which would
-// let the completion absence checks pass without exercising the skip.
-func assertInstallImageHasNoFish(t *testing.T) {
+// assertInstallImageHasShells fails unless the image carries the shells the
+// completion acceptance names, so each level's completions can be checked.
+func assertInstallImageHasShells(t *testing.T) {
 	t.Helper()
-	if path, err := exec.LookPath("fish"); err == nil {
-		t.Fatalf("the e2e image now has fish at %s; the completion assertions must cover both cases", path)
+	for _, shell := range []string{"bash", "zsh", "fish"} {
+		if _, err := exec.LookPath(shell); err != nil {
+			t.Fatalf("the e2e image has no %s (%v); the completion assertions need bash, zsh and fish", shell, err)
+		}
 	}
+}
+
+// installCompletionPrograms are the program names the install script writes a
+// completion for.
+var installCompletionPrograms = []string{progname.Client, progname.Broker, progname.Relay}
+
+// installCompletionFile is one completion the install script writes: its
+// shell, the program whose tree it completes, and its path.
+type installCompletionFile struct {
+	shell   string
+	program string
+	path    string
+}
+
+// installUserCompletionFiles lists the completions a user installation writes:
+// bash and fish for each program name. It writes no zsh completion, because a
+// user file becomes active only after the account adds it to fpath, which the
+// script tells the account how to do.
+func installUserCompletionFiles() []installCompletionFile {
+	files := make([]installCompletionFile, 0, 2*len(installCompletionPrograms))
+	for _, program := range installCompletionPrograms {
+		files = append(files,
+			installCompletionFile{shell: "bash", program: program,
+				path: filepath.Join(installHome, ".local", "share", "bash-completion", "completions", program)},
+			installCompletionFile{shell: "fish", program: program,
+				path: filepath.Join(installHome, ".config", "fish", "completions", program+".fish")})
+	}
+	return files
+}
+
+// installSystemCompletionFiles lists the completions a system installation
+// writes: bash, zsh and fish for each program name.
+func installSystemCompletionFiles() []installCompletionFile {
+	files := make([]installCompletionFile, 0, 3*len(installCompletionPrograms))
+	for _, program := range installCompletionPrograms {
+		files = append(files,
+			installCompletionFile{shell: "bash", program: program,
+				path: filepath.Join("/usr/local/share/bash-completion/completions", program)},
+			installCompletionFile{shell: "zsh", program: program,
+				path: filepath.Join("/usr/local/share/zsh/site-functions", "_"+program)},
+			installCompletionFile{shell: "fish", program: program,
+				path: filepath.Join("/usr/local/share/fish/vendor_completions.d", program+".fish")})
+	}
+	return files
+}
+
+// installUserZshCompletionPaths lists the zsh completions a user installation
+// must not write.
+func installUserZshCompletionPaths() []string {
+	paths := make([]string, 0, len(installCompletionPrograms))
+	for _, program := range installCompletionPrograms {
+		paths = append(paths, filepath.Join(installHome, ".local", "share", "zsh", "site-functions", "_"+program))
+	}
+	return paths
+}
+
+// completionPaths returns the paths of files.
+func completionPaths(files []installCompletionFile) []string {
+	paths := make([]string, 0, len(files))
+	for _, file := range files {
+		paths = append(paths, file.path)
+	}
+	return paths
+}
+
+// completionHeader is the first line each shell's generated script starts with,
+// which names the program the tree belongs to.
+func completionHeader(shell, program string) string {
+	switch shell {
+	case "zsh":
+		return "#compdef " + program + "\n"
+	case "fish":
+		return fmt.Sprintf("# fish completion for %-36s", program)
+	}
+	return fmt.Sprintf("# bash completion V2 for %-36s", program)
+}
+
+// assertCompletionIsForProgram fails unless the completion at path is the one
+// the named program generated for shell: its header names that program and no
+// other program's header appears in it.
+func assertCompletionIsForProgram(t *testing.T, path, shell, program string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Errorf("reading the %s completion %s: %v", shell, path, err)
+		return
+	}
+	content := string(data)
+	if want := completionHeader(shell, program); !strings.Contains(content, want) {
+		t.Errorf("%s is not the %s completion of %s: it does not contain %q", path, shell, program, want)
+	}
+	for _, other := range installCompletionPrograms {
+		if other == program {
+			continue
+		}
+		if unwanted := completionHeader(shell, other); strings.Contains(content, unwanted) {
+			t.Errorf("%s is the %s completion of %s: it contains %s's header %q", path, shell, program, other, unwanted)
+		}
+	}
+}
+
+// assertCompletionCandidates runs each program name in dir with the hidden
+// __complete command and fails unless it offers its own tree and none of the
+// other programs' commands.
+func assertCompletionCandidates(t *testing.T, account string, env []string, dir string) {
+	t.Helper()
+	cases := []struct {
+		program string
+		own     []string
+		foreign []string
+	}{
+		{
+			program: progname.Client,
+			own:     []string{"broker", "chat", "key", "relay", "uninstall", "update"},
+			foreign: []string{"audit", "config", "install", "offline", "online", "remove", "restart", "run", "start", "status", "stop", "user"},
+		},
+		{
+			program: progname.Broker,
+			own:     []string{"audit", "config", "install", "offline", "online", "remove", "restart", "run", "start", "status", "stop"},
+			foreign: []string{"broker", "chat", "key", "relay", "uninstall", "update", "user"},
+		},
+		{
+			program: progname.Relay,
+			own:     []string{"config", "install", "key", "remove", "restart", "run", "start", "status", "stop", "user"},
+			foreign: []string{"audit", "broker", "chat", "offline", "online", "uninstall", "update"},
+		},
+	}
+	for _, tc := range cases {
+		candidates := completionCandidates(t, account, env, filepath.Join(dir, tc.program))
+		for _, want := range tc.own {
+			if !candidates[want] {
+				t.Errorf("%s __complete does not offer its own command %q", tc.program, want)
+			}
+		}
+		for _, unwanted := range tc.foreign {
+			if candidates[unwanted] {
+				t.Errorf("%s __complete offers %q, which belongs to another program's tree", tc.program, unwanted)
+			}
+		}
+	}
+}
+
+// completionCandidates returns the command names the program at path offers for
+// an empty completion request, skipping cobra's trailing directive line.
+func completionCandidates(t *testing.T, account string, env []string, path string) map[string]bool {
+	t.Helper()
+	res := runWithEnv(t, account, env, path, "__complete", "")
+	if res.ExitCode != 0 {
+		t.Fatalf("%s __complete exited %d\nstdout: %s\nstderr: %s", path, res.ExitCode, res.Stdout, res.Stderr)
+	}
+	candidates := map[string]bool{}
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		name, _, _ := strings.Cut(line, "\t")
+		candidates[name] = true
+	}
+	return candidates
 }
 
 func assertUserInstallCompletions(t *testing.T, output string) {
 	t.Helper()
-	if _, err := os.Stat(installUserBashCompletion); err != nil {
-		t.Errorf("the user completion %s is missing: %v", installUserBashCompletion, err)
+	for _, file := range installUserCompletionFiles() {
+		if _, err := os.Stat(file.path); err != nil {
+			t.Errorf("the user %s completion %s is missing: %v", file.shell, file.path, err)
+		}
 	}
-	if _, err := os.Stat(installUserFishCompletion); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the user install wrote the fish completion %s although the image has no fish: %v", installUserFishCompletion, err)
-	}
-	if _, err := os.Stat(filepath.Join(installHome, ".config", "fish")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the user install created the fish configuration directory although the image has no fish: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(installHome, ".local", "share", "zsh", "site-functions", "_peers")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the user install wrote the zsh completion: %v", err)
+	for _, path := range installUserZshCompletionPaths() {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the user install wrote the zsh completion %s: %v", path, err)
+		}
 	}
 	if output != "" {
 		for _, want := range []string{"the zsh completion was not installed", "completion zsh"} {
@@ -1646,51 +1862,31 @@ func assertUserInstallCompletions(t *testing.T, output string) {
 
 func assertSystemInstallCompletionsAndMan(t *testing.T) {
 	t.Helper()
-	for _, path := range []string{
-		installSystemBashCompletion,
-		installSystemZshCompletion,
-		installSystemManPage,
-		installSystemUpdateManPage,
-	} {
+	paths := append(completionPaths(installSystemCompletionFiles()), installSystemManPage, installSystemUpdateManPage)
+	for _, path := range paths {
 		if _, err := os.Stat(path); err != nil {
 			t.Errorf("the system installation file %s is missing: %v", path, err)
 		}
-	}
-	if _, err := os.Stat(installSystemFishCompletion); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the system install wrote the fish completion %s although the image has no fish: %v", installSystemFishCompletion, err)
-	}
-	if _, err := os.Stat("/usr/local/share/fish"); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the system install created the fish configuration directory although the image has no fish: %v", err)
 	}
 }
 
 func assertUserInstallCompletionsRemoved(t *testing.T) {
 	t.Helper()
-	for _, path := range []string{installUserBashCompletion, installUserFishCompletion} {
+	paths := append(completionPaths(installUserCompletionFiles()), installUserZshCompletionPaths()...)
+	for _, path := range paths {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("the user completion %s still exists: %v", path, err)
 		}
-	}
-	if _, err := os.Stat(filepath.Join(installHome, ".config", "fish")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the fish configuration directory remains after the user uninstall: %v", err)
 	}
 }
 
 func assertSystemInstallCompletionsAndManRemoved(t *testing.T) {
 	t.Helper()
-	for _, path := range []string{
-		installSystemBashCompletion,
-		installSystemZshCompletion,
-		installSystemFishCompletion,
-		installSystemManPage,
-		installSystemUpdateManPage,
-	} {
+	paths := append(completionPaths(installSystemCompletionFiles()), installSystemManPage, installSystemUpdateManPage)
+	for _, path := range paths {
 		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("the system installation file %s still exists: %v", path, err)
 		}
-	}
-	if _, err := os.Stat("/usr/local/share/fish"); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the fish configuration directory remains after the system uninstall: %v", err)
 	}
 }
 

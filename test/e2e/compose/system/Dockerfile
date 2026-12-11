@@ -32,6 +32,8 @@ RUN apt-get update \
         sudo \
         strace \
         curl \
+        fish \
+        zsh \
  && rm -rf /var/lib/apt/lists
 
 # These units write state the host kernel shares with every process on the
