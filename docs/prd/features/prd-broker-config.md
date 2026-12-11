@@ -1048,8 +1048,8 @@ The output of `peers-broker install`, `start` and `restart` MUST NOT state wheth
 The start command in a service definition that peers writes MUST carry no parameter that selects the level. The kind of service, Broker or relay, is not a level parameter.
 
 - **Acceptance**: As an ordinary account and with sudo, run `peers-broker install` and `peers-relay install`, on Linux and on macOS: the start command of each service definition the service manager loaded contains neither `--system` nor `--user`, each service runs at the level of the account that installed it, and the relay service's start command names the `peers-relay` link.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-120` (the Linux Broker half), `test/e2e/darwinservice/system/darwin_test.go` `TestSystemService` and `test/e2e/darwinservice/darwin_test.go` `TestUserService` (the macOS Broker half, which assert `ProgramArguments`), `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel` (the Linux relay half), `test/e2e/darwinservice/relay_test.go` `TestRelayServiceUserLaunchAgent`, `test/e2e/darwinservice/system/relay_test.go` `TestRelayServiceLaunchDaemon` (the macOS relay half). The implementation and the tests on both platforms exist, but no macOS service test has run yet, which is the part keeping the status at Not implemented.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-120` (the Linux Broker half), `test/e2e/darwinservice/system/darwin_test.go` `TestSystemService` and `test/e2e/darwinservice/darwin_test.go` `TestUserService` (the macOS Broker half, which assert `ProgramArguments`), `test/e2e/system/relay_service_install_test.go` `TestRelayServiceInstallUserLevel`, `TestRelayServiceInstallSystemLevel` (the Linux relay half), `test/e2e/darwinservice/relay_test.go` `TestRelayServiceUserLaunchAgent`, `test/e2e/darwinservice/system/relay_test.go` `TestRelayServiceLaunchDaemon` (the macOS relay half).
 
 ### REQ-broker-config-148
 
@@ -1096,8 +1096,8 @@ A service definition that peers writes MUST start the Broker service as `peers-b
 For each shell the install script supports, it MUST install a completion for each of `peers`, `peers-broker` and `peers-relay` that completes that program's command tree, and `peers uninstall` MUST remove all three.
 
 - **Acceptance**: Install on a host with bash, zsh and fish: for each shell, the completion of each program name exists and completes only that program's tree, so `peers-broker <TAB>` offers its own commands and none of the client's. Run `peers uninstall`: all three completions are gone.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/install_script_test.go` `TestREQBrokerConfig153_Completions` (bash, zsh and fish on a host that has all three: at each level the script writes the shell's completion, every program name's file holds that program's own header, `__complete` offers that program's commands and none of another's, and `peers uninstall` removes all of them; a user installation writes no zsh completion by design, and the script tells the account the command that installs one)
 
 ### REQ-broker-config-121
 
@@ -1280,8 +1280,8 @@ A change of relays.yaml while the Broker runs MUST be adopted as `REQ-broker-con
 An embedded Broker MUST take its proxy variables from the environment of the MCP server process, which inherits the session's environment.
 
 - **Acceptance**: An embedded Broker started with `HTTPS_PROXY` in the session's environment reaches its relay through the proxy.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Status**: Implemented
+- **E2E test**: `test/e2e/embedded_broker_test.go` `TestEmbeddedBroker` (the `REQ-broker-config-159 reaches the relay through HTTPS_PROXY` subtest: the relay is unreachable directly, the proxy sees the CONNECT, and the embedded Broker registers)
 
 ### REQ-broker-config-160
 
