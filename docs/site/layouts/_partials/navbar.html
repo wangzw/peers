@@ -1,9 +1,10 @@
 {{- /*
-  Mirrors the Hextra v0.13.0 navbar partial. The change is the version
+  Mirrors the Hextra v0.13.0 navbar partial. The changes are the version
   selector before the hamburger button: one plain link per element of
   params.versions, the current version marked with aria-current, opened by a
   native details element so it works without JavaScript. Its summary names the
-  current version, so the version is visible while the list is closed.
+  current version, so the version is visible while the list is closed. A menu
+  item resolved from pageRef keeps the trailing slash of the page URL it names.
   Everything else is kept byte for byte so the override stays easy to compare
   with the theme.
 */ -}}
@@ -37,6 +38,7 @@
         {{- with .PageRef -}}
           {{- if hasPrefix . "/" -}}
             {{- $link = relLangURL (strings.TrimPrefix "/" .) -}}
+            {{- $link = printf "%s/" (strings.TrimSuffix "/" $link) -}}
           {{- end -}}
         {{- end -}}
 

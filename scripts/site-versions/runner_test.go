@@ -576,8 +576,10 @@ func TestHugoArguments(t *testing.T) {
 	}
 }
 
-// TestSiteMetaArguments checks the -class and -canonical-base vectors per
-// class.
+// TestSiteMetaArguments checks the -class, -canonical-base and page-link
+// vectors per class. The page-link check runs only for a build whose content
+// is the working tree, so that a released version's frozen content is not
+// checked against the current link rule.
 func TestSiteMetaArguments(t *testing.T) {
 	repo, site, commit := newFixture(t)
 	cfg := testConfig(t, repo, site)
@@ -608,6 +610,18 @@ func TestSiteMetaArguments(t *testing.T) {
 			}
 		} else if canonical != "" {
 			t.Errorf("%s passed -canonical-base %q", wantClass[i], canonical)
+		}
+		links := contains(c.Args, "-links")
+		base := flagValue(c.Args, "-base")
+		if wantClass[i] == ClassDev {
+			if !links {
+				t.Errorf("dev build did not pass -links")
+			}
+			if base != "https://example.test/dev/" {
+				t.Errorf("dev build base = %q, want its build base", base)
+			}
+		} else if links || base != "" {
+			t.Errorf("%s passed the page-link check: -links=%v -base=%q", wantClass[i], links, base)
 		}
 		if c.Dir != repo {
 			t.Errorf("site-meta ran in %q, want the repository root", c.Dir)

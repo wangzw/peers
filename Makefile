@@ -760,10 +760,12 @@ site:
 # names a valid tag. scripts/site-versions then builds every vX.Y.Z tag from
 # the oldest docs/site/versions.yaml names, each from its own content and the
 # working tree's site files, plus the working tree as /dev/, checks every
-# version strictly (Markdown renditions and page metadata), assembles
-# $(SITE_DIR)/public as the site is deployed and checks the internal links of
-# the assembled tree. The checkouts go to the git-ignored .site-build and keep
-# their full history, so the repository needs its history and tags.
+# version strictly (Markdown renditions and page metadata), checks the working
+# tree's build for an internal page link that omits the page URL's trailing
+# slash, assembles $(SITE_DIR)/public as the site is deployed and checks the
+# internal links of the assembled tree. The checkouts go to the git-ignored
+# .site-build and keep their full history, so the repository needs its history
+# and tags.
 # SITE_AS_RELEASE builds the working tree as that release, which must be higher
 # than every other version; SITE_RELEASES takes the version set from a GitHub
 # releases JSON file instead of the tags, keeping only the published releases.

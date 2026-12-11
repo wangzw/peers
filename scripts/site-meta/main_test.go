@@ -257,11 +257,18 @@ func writeTree(t *testing.T, files map[string]string) string {
 	return root
 }
 
-// checkSite writes a generated tree into a temporary directory and runs check.
+// checkSite writes a generated tree into a temporary directory and runs check
+// with the page-link check over a root base.
 func checkSite(t *testing.T, cls class, files map[string]string) []string {
 	t.Helper()
+	return checkSiteWithBase(t, cls, files, linkBase{prefix: "/"})
+}
+
+// checkSiteWithBase runs check over a tree with the page-link check over base.
+func checkSiteWithBase(t *testing.T, cls class, files map[string]string, base linkBase) []string {
+	t.Helper()
 	root := writeTree(t, files)
-	problems, err := check(root, cls, canonicalBaseFor(cls))
+	problems, err := check(root, cls, canonicalBaseFor(cls), &base)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -302,6 +309,97 @@ func TestValidSitePassesEachClass(t *testing.T) {
 		t.Run(string(cls), func(t *testing.T) {
 			wantProblems(t, checkSite(t, cls, validFiles(cls)))
 		})
+	}
+}
+
+// withLink appends one anchor per href to a rendered page's body.
+func withLink(page string, hrefs ...string) string {
+	var b strings.Builder
+	for _, href := range hrefs {
+		fmt.Fprintf(&b, `<a href="%s">link</a>`, href)
+	}
+	return strings.Replace(page, "</body>", b.String()+"</body>", 1)
+}
+
+// TestPageLinkWithoutTrailingSlash checks that an internal link to a page
+// that exists is reported when it lacks the page URL's trailing slash.
+func TestPageLinkWithoutTrailingSlash(t *testing.T) {
+	files := validFiles(classLatest)
+	files["index.html"] = withLink(files["index.html"], "docs/quickstart")
+	wantProblems(t, checkSite(t, classLatest, files),
+		`link "docs/quickstart" targets the page docs/quickstart/ without its trailing slash`)
+}
+
+// TestPageLinkFragmentWithoutTrailingSlash checks a page link with a fragment
+// on a page's own URL path.
+func TestPageLinkFragmentWithoutTrailingSlash(t *testing.T) {
+	files := validFiles(classLatest)
+	files["index.html"] = withLink(files["index.html"], "docs/quickstart#install")
+	wantProblems(t, checkSite(t, classLatest, files),
+		`link "docs/quickstart#install" targets the page docs/quickstart/ without its trailing slash`)
+}
+
+// TestRelativePageLinkWithoutTrailingSlash checks that a relative link is
+// resolved against the linking page's own directory.
+func TestRelativePageLinkWithoutTrailingSlash(t *testing.T) {
+	files := validFiles(classLatest)
+	files["docs/quickstart/index.html"] = withLink(files["docs/quickstart/index.html"], "../../zh")
+	wantProblems(t, checkSite(t, classLatest, files),
+		`link "../../zh" targets the page zh/ without its trailing slash`)
+}
+
+// TestPageLinksWithTrailingSlashPass checks that parsed page links that carry
+// the slash are accepted, relative, root-relative and with a fragment.
+func TestPageLinksWithTrailingSlashPass(t *testing.T) {
+	files := validFiles(classLatest)
+	files["index.html"] = withLink(files["index.html"],
+		"docs/quickstart/", "docs/quickstart/#install", "/docs/quickstart/", "zh/docs/quickstart/", "/")
+	wantProblems(t, checkSite(t, classLatest, files))
+}
+
+// TestFileAndExternalLinksPass checks that links to files, anchors on the page
+// and other hosts are not page links.
+func TestFileAndExternalLinksPass(t *testing.T) {
+	files := validFiles(classLatest)
+	files["index.html"] = withLink(files["index.html"],
+		"https://example.com/docs/quickstart", "//example.com/docs/quickstart",
+		"mailto:someone@example.com", "demo/demo-en.mp4", "docs/quickstart/index.md",
+		"#main", "?view=print")
+	wantProblems(t, checkSite(t, classLatest, files))
+}
+
+// TestPageLinkOutsideBuildBaseIsSkipped checks that a root-relative link that
+// leaves the build's path prefix is not resolved inside the build.
+func TestPageLinkOutsideBuildBaseIsSkipped(t *testing.T) {
+	files := validFiles(classDev)
+	files["index.html"] = withLink(files["index.html"], "/docs/quickstart", "/dev/docs/quickstart")
+	wantProblems(t, checkSiteWithBase(t, classDev, files, linkBase{prefix: "/dev/"}),
+		`link "/dev/docs/quickstart" targets the page docs/quickstart/ without its trailing slash`)
+}
+
+// TestSameHostPageLinkWithoutTrailingSlash checks that an absolute link to the
+// build's own host is checked while one to another host is not.
+func TestSameHostPageLinkWithoutTrailingSlash(t *testing.T) {
+	files := validFiles(classDev)
+	files["index.html"] = withLink(files["index.html"],
+		"https://peers.zhanwei.wang/dev/docs/quickstart",
+		"https://other.example/dev/docs/quickstart")
+	wantProblems(t, checkSiteWithBase(t, classDev, files, linkBase{host: "peers.zhanwei.wang", prefix: "/dev/"}),
+		`link "https://peers.zhanwei.wang/dev/docs/quickstart" targets the page docs/quickstart/ without its trailing slash`)
+}
+
+// TestRunPageLinkWithoutTrailingSlash checks that -links turns the planted
+// link into a failed run.
+func TestRunPageLinkWithoutTrailingSlash(t *testing.T) {
+	files := validFiles(classLatest)
+	files["index.html"] = withLink(files["index.html"], "docs/quickstart")
+	root := writeTree(t, files)
+	var stderr bytes.Buffer
+	if code := run([]string{"-public", root, "-links"}, &stderr); code != 1 {
+		t.Fatalf("run() = %d, want 1; stderr:\n%s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "without its trailing slash") {
+		t.Errorf("stderr does not report the planted link:\n%s", stderr.String())
 	}
 }
 
@@ -778,6 +876,9 @@ func TestBadFlagsExitTwo(t *testing.T) {
 		{"canonical base missing for latest-copy", []string{"-public", dir, "-class", "latest-copy"}},
 		{"canonical base given for older", []string{"-public", dir, "-class", "older", "-canonical-base", rootBase}},
 		{"unknown class", []string{"-public", dir, "-class", "beta"}},
+		{"base without links", []string{"-public", dir, "-base", "/dev/"}},
+		{"base without trailing slash", []string{"-public", dir, "-links", "-base", "https://example.test/dev"}},
+		{"base that is not a path", []string{"-public", dir, "-links", "-base", "dev/"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

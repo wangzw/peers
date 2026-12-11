@@ -1025,6 +1025,9 @@ func isHugoVariable(key string) bool {
 
 func siteMetaOptions(cfg Config, build Build, dest string) ExecOptions {
 	args := []string{"run", "-p", strconv.Itoa(cfg.Jobs), "./scripts/site-meta", "-public", dest, "-class", build.Class}
+	if build.Source.WorkingTree {
+		args = append(args, "-links", "-base", build.BaseURL)
+	}
 	if build.Class == ClassLatestCopy {
 		args = append(args, "-canonical-base", build.CanonicalBase)
 	}

@@ -11,7 +11,8 @@
 // every JSON-LD block is valid JSON,
 // the robots meta and canonical link appear once, each home directory has an
 // llms.txt and an llms-full.txt, and every llms-full.txt has at least one
-// Source block.
+// Source block. Given -links and the build's -base, every internal link to a
+// page or section carries the trailing slash that page's URL has.
 package main
 
 import (
@@ -74,6 +75,8 @@ func run(args []string, stderr io.Writer) int {
 	publicDir := flags.String("public", "docs/site/public", "generated website root")
 	className := flags.String("class", string(classLatest), "version class of the build: latest, latest-copy, older or dev")
 	canonicalBase := flags.String("canonical-base", "", "root base URL with a trailing slash; required for latest-copy and rejected otherwise")
+	links := flags.Bool("links", false, "check that every internal page link carries its page URL's trailing slash")
+	base := flags.String("base", "", "the build's base URL or path with a trailing slash; used by -links")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -92,8 +95,20 @@ func run(args []string, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "site-meta: -canonical-base is only valid for -class latest-copy")
 		return 2
 	}
+	var linkBase *linkBase
+	if *links {
+		parsed, err := parseLinkBase(*base)
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "site-meta: %v\n", err)
+			return 2
+		}
+		linkBase = &parsed
+	} else if *base != "" {
+		_, _ = fmt.Fprintln(stderr, "site-meta: -base is only valid with -links")
+		return 2
+	}
 
-	problems, err := check(*publicDir, cls, *canonicalBase)
+	problems, err := check(*publicDir, cls, *canonicalBase, linkBase)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "site-meta: %v\n", err)
 		return 2
@@ -107,8 +122,10 @@ func run(args []string, stderr io.Writer) int {
 	return 0
 }
 
-// check walks the generated tree and returns one message per problem.
-func check(publicDir string, cls class, canonicalBase string) ([]string, error) {
+// check walks the generated tree and returns one message per problem. When
+// links is non-nil, it also checks every internal page link for the trailing
+// slash its page URL carries.
+func check(publicDir string, cls class, canonicalBase string, links *linkBase) ([]string, error) {
 	var pages, sitemaps, markdowns, llms []string
 	err := filepath.WalkDir(publicDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -165,6 +182,11 @@ func check(publicDir string, cls class, canonicalBase string) ([]string, error) 
 		}
 		if pp.redirect {
 			continue
+		}
+		if links != nil {
+			for _, problem := range linkProblems(publicDir, *links, rel, pp.links) {
+				problems = append(problems, rel+": "+problem)
+			}
 		}
 		dir := pageDirKey(rel)
 		if !homes[dir] {
@@ -253,6 +275,91 @@ func pageDirKey(rel string) string {
 	return strings.TrimSuffix(pageDir(rel), "/")
 }
 
+// linkBase locates the build root: the path prefix its URLs carry and the host
+// of the build's base URL, empty when the base is a bare path. Relative links
+// resolve inside the build root.
+type linkBase struct {
+	host   string
+	prefix string
+}
+
+// parseLinkBase parses a build base URL or absolute path. An empty base is the
+// root, "/". Anything else must end in a slash, because it names the prefix
+// the build's pages are served under.
+func parseLinkBase(raw string) (linkBase, error) {
+	if raw == "" {
+		return linkBase{prefix: "/"}, nil
+	}
+	if !strings.Contains(raw, "://") {
+		if !strings.HasPrefix(raw, "/") || !strings.HasSuffix(raw, "/") {
+			return linkBase{}, fmt.Errorf("base %q is not a URL or an absolute path with a trailing slash", raw)
+		}
+		return linkBase{prefix: raw}, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return linkBase{}, fmt.Errorf("base %q: %v", raw, err)
+	}
+	prefix := u.Path
+	if prefix == "" {
+		prefix = "/"
+	}
+	if !strings.HasPrefix(prefix, "/") || !strings.HasSuffix(prefix, "/") {
+		return linkBase{}, fmt.Errorf("base %q has no trailing slash", raw)
+	}
+	return linkBase{host: u.Host, prefix: prefix}, nil
+}
+
+// linkProblems returns one message per anchor that targets a page or section
+// of this build through a URL without the trailing slash that page's URL
+// carries. Links to files, anchors on the page itself and other hosts are not
+// page links.
+func linkProblems(publicDir string, base linkBase, rel string, hrefs []string) []string {
+	page := pageDir(rel)
+	var problems []string
+	for _, href := range hrefs {
+		u, err := url.Parse(href)
+		if err != nil {
+			continue
+		}
+		if u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https" {
+			continue
+		}
+		if u.Host != "" && (base.host == "" || !strings.EqualFold(u.Host, base.host)) {
+			continue
+		}
+		p := u.Path
+		if p == "" {
+			continue
+		}
+		var target string
+		if strings.HasPrefix(p, "/") {
+			rest, ok := strings.CutPrefix(p, base.prefix)
+			if !ok {
+				continue
+			}
+			target = rest
+		} else {
+			target = path.Clean(page + p)
+			if target == "." {
+				continue
+			}
+		}
+		target = strings.TrimSuffix(target, "/")
+		if target == "" {
+			continue
+		}
+		pageIndex := filepath.Join(publicDir, filepath.FromSlash(target), "index.html")
+		if info, err := os.Stat(pageIndex); err != nil || info.IsDir() {
+			continue
+		}
+		if !strings.HasSuffix(p, "/") {
+			problems = append(problems, fmt.Sprintf("link %q targets the page %s/ without its trailing slash", href, target))
+		}
+	}
+	return problems
+}
+
 // homeDirs returns the directories whose index.md is a home page's Markdown
 // rendition. That file starts with the "> " summary and carries no Source
 // line; every other index.md is a documentation page.
@@ -313,6 +420,7 @@ type parsedPage struct {
 	banner             bool
 	redirect           bool
 	jsonLD             []string
+	links              []string
 }
 
 // parsePage reads one generated page into its metadata and version markup.
@@ -355,6 +463,10 @@ func parsePage(p string) (*parsedPage, error) {
 			case "script":
 				if attr(n, "type") == "application/ld+json" {
 					pp.jsonLD = append(pp.jsonLD, textContent(n))
+				}
+			case "a":
+				if href := attr(n, "href"); href != "" {
+					pp.links = append(pp.links, href)
 				}
 			}
 		}
