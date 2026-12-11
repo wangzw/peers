@@ -45,7 +45,7 @@ peers update
 
 你确认之后，命令在旧二进制旁保存一个硬链接，并保存该级别每个已安装定义的字节与权限模式。它下载适用于本平台与架构的发布包，与 `checksums.txt` 比对，再运行新二进制确认它报出的版本符合预期。然后它替换二进制，并运行新二进制里隐藏的 post-update 步骤，由这一步把该级别的每个已安装定义按新格式重写；中继服务的定义只在它的配置设置了 `relay.address` 时整体重写，没有设置时只重写它的启动命令。systemd 的 drop-in 与 macOS plist 里的 `EnvironmentVariables` 都保留。已停止服务的定义也会重写，服务仍然停止：下次启动它时才运行新版本。Linux 上，命令随后检查服务管理器已加载重写后的定义。最后它重启开始时正在运行的每个服务，并最多等 60 秒，让每个服务报出新版本。确认的提问写到标准错误。
 
-如果服务定义是更早的版本写下的，启动命令里会带一个级别参数，而本版本的 `peers-broker run` 不接受它，因此这些定义启动失败。这样的安装要重跑安装脚本，系统级安装用 `sudo`，而不是运行 `peers update`：脚本会装上本版本并重写这些定义。手工替换二进制不行。本版本之前做出的 MCP 注册也不带 `--agent-type`，脚本会保留它，所以先用 `claude mcp remove -s user peer` 删除，再执行一次脚本，然后用 `/mcp` 重新连接服务。步骤见[从发布包安装]({{< relref "install.md" >}}#从发布包安装)。
+如果服务定义的启动命令里带有一个级别参数，而 `peers-broker run` 不接受它，这些定义就会启动失败。这样的安装要重跑安装脚本，系统级安装用 `sudo`，而不是运行 `peers update`：脚本会装上新的发行版并重写这些定义。手工替换二进制不行。不带 `--agent-type` 的 MCP 注册同样会失败；安装脚本会保留它，所以先用 `claude mcp remove -s user peer` 删除，再执行一次脚本，然后用 `/mcp` 重新连接服务。步骤见[从发布包安装]({{< relref "install.md" >}}#从发布包安装)。
 
 输出如下：
 
@@ -120,6 +120,16 @@ Warnings:
 ### 从引入程序名之前的版本更新
 
 从 v0.7.0 到 v0.10.0 的版本只安装一个二进制，服务定义直接启动它，没有 `peers-broker` 与 `peers-relay` 这两个链接。更新这样的安装无需额外步骤：更新会在二进制旁边创建这两个链接，并把该级别的每个服务定义重写成经各自的链接启动程序，Broker 的定义启动 `<dir>/peers-broker run --allow-degraded`，中继的定义启动 `<dir>/peers-relay run`。原来在运行的服务会经重写后的定义重启到新发行版并继续运行；已停止的服务保持停止，下次启动时运行新发行版。配置没有设置 `relay.address` 的中继只重写启动命令，所以重启后它照常持守、不提供任何服务，直到设置 `relay.address`，如[更新中继服务](#更新中继服务)所述。更新会完成，不触发回滚，也不需要用户操作。
+
+这些发行版移除的每个命令路径都对应到如今负责它的程序。已移除的路径不是别名：运行它们会以退出码 2 结束。
+
+| 已移除的命令 | 新命令 |
+|---|---|
+| `peers service <cmd>` | `peers-broker <cmd>` |
+| `peers service <cmd> --relay` | `peers-relay <cmd>` |
+| `peers config list`、`peers config get`、`peers config set` | `peers-broker config list`、`peers-broker config get`、`peers-broker config set` |
+| `peers config relay ...` | `peers relay ...` |
+| `peers relay user ...`、`peers relay key ...` | `peers-relay user ...`、`peers-relay key ...` |
 
 用户级服务的定义如果启动的是系统级安装的二进制，系统级更新不会重写它，因为更新只改一个级别：它继续运行旧版本，直到重启；重启后会失败，因为新二进制不再接受旧的命令路径。该账户用 `peers-broker install`（Broker 服务）或 `peers-relay install`（中继服务）重新安装它，之后它就会经程序名链接运行新版本。
 

@@ -13,6 +13,7 @@ description: "peers 只发送纯文本消息，不为未运行的会话保留消
 - **发现复制到另一台主机的持久化目录。** 阻止两个嵌入式 Broker 共用同一个持久化目录的锁只管一台主机；目录被复制到别处，例如经 CI 缓存，不会被发现：两个嵌入式 Broker 共用一个身份，两边同时注册的中继只保留较晚的那次注册。
 - **串联多个中继（relay）。** 一个连接只经过一个中继，中继不会串联。
 - **混用中继协议版本。** 中继与使用它的 Broker 必须使用同一个中继协议版本；这个版本只提供版本 2。
+- **给中继用户设置流量配额。** 按用户计的流量配额只有设计，中继并不执行：中继会拒绝在 `limits.quota` 或 `limits.quota_period` 中设置配额的配置，`user_limits.<user>` 下的同名键也一样；`peers-relay user list` 的 `QUOTA` 一列始终显示 `-`。见[运行中继]({{< relref "guides/run-relay.md" >}})。
 - **在原生 Windows 上运行。** peers 运行在 macOS 与 Linux 上，支持 amd64 与 arm64。见[安全模型]({{< relref "security.md" >}})。
 - **与其他 A2A agent 对话。** Broker 之间的消息使用 A2A 的 Message 格式，但 peers 不处理 A2A 的任务、流式传输与回调，所以不能与外部 A2A agent 交换消息。
 - **覆盖每一个 Claude Code 会话。** 没有绑定 inbox socket 的会话、Claude Code 没有为其保留会话注册表记录的会话（包括从另一个会话的命令行启动的交互式会话），以及名字不可用的会话，都不能成为 Agent。见[Agent]({{< relref "concepts/agents.md" >}})与[安全模型]({{< relref "security.md" >}})。

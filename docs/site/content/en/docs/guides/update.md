@@ -45,7 +45,7 @@ The command performs the update in its own process. It first refuses, before dow
 
 After you confirm, the command saves a hard link to the old binary and the bytes and mode of every installed definition of the level. It downloads the archive for this platform and architecture, checks it against `checksums.txt`, and runs the new binary to confirm that it reports the expected version. It then replaces the binary and runs the new binary's hidden post-update step, which rewrites every installed definition of the level in the new format; it rewrites the relay's only when the relay's configuration sets `relay.address`, and otherwise only its start command. A systemd drop-in and a macOS plist's `EnvironmentVariables` are kept. A definition of a stopped service is rewritten too, and the service stays stopped: it runs the new version when you next start it. On Linux the command then checks that the service manager loaded the rewritten definitions. Finally it restarts every service that was running at the start and waits up to 60 seconds for each one to report the new version. The question is written to standard error.
 
-An installation whose service definitions were written by an earlier release carries a level option in its start command, which this release's `peers-broker run` does not accept, so those definitions fail to start. For such an installation, rerun the install script, with `sudo` for a system installation, instead of running `peers update`: the script installs this release and rewrites the definitions. Replacing the binary by hand does not. An MCP registration made before this release also lacks `--agent-type`; the script keeps it, so remove it with `claude mcp remove -s user peer`, rerun the script and reconnect the server with `/mcp`. [Install from the release archive]({{< relref "install.md" >}}#install-from-the-release-archive) gives the steps.
+An installation whose service definitions carry a level option in their start command, which `peers-broker run` does not accept, fails to start. For such an installation, rerun the install script, with `sudo` for a system installation, instead of running `peers update`: the script installs the new release and rewrites the definitions. Replacing the binary by hand does not. An MCP registration that passes no `--agent-type` fails as well; the install script keeps it, so remove it with `claude mcp remove -s user peer`, rerun the script and reconnect the server with `/mcp`. [Install from the release archive]({{< relref "install.md" >}}#install-from-the-release-archive) gives the steps.
 
 The output looks like this:
 
@@ -120,6 +120,16 @@ The relay service's line in the output is `Restarted the <level>-level relay ser
 ### Update from a release before the program names
 
 v0.7.0 through v0.10.0 install one binary and service definitions that start it directly, with no `peers-broker` or `peers-relay` link. Updating such an installation needs no extra step: the update creates both links beside the binary and rewrites every service definition of the level to start its program through its link, so the Broker definition starts `<dir>/peers-broker run --allow-degraded` and the relay definition starts `<dir>/peers-relay run`. A service that was running is restarted onto the new release through its rewritten definition and keeps running; a stopped service stays stopped and runs the new release when it is next started. A relay whose configuration does not set `relay.address` has only its start command rewritten, so it holds without serving once restarted until `relay.address` is set, as [Update the relay service](#update-the-relay-service) describes. The update completes without a rollback and without action by the user.
+
+Each command path these releases removed maps to the program that now owns it. The removed paths are not aliases: running one exits with code 2.
+
+| Removed command | New command |
+|---|---|
+| `peers service <cmd>` | `peers-broker <cmd>` |
+| `peers service <cmd> --relay` | `peers-relay <cmd>` |
+| `peers config list`, `peers config get`, `peers config set` | `peers-broker config list`, `peers-broker config get`, `peers-broker config set` |
+| `peers config relay ...` | `peers relay ...` |
+| `peers relay user ...`, `peers relay key ...` | `peers-relay user ...`, `peers-relay key ...` |
 
 A user-level service whose definition starts the system installation's binary is not rewritten by a system-level update, which changes one level only: it keeps running the old version until it restarts, and then it fails, because the new binary no longer accepts the old command path. Reinstall it as that account with `peers-broker install` for the Broker service, or `peers-relay install` for the relay service, and it then runs the new version through the program-name link.
 

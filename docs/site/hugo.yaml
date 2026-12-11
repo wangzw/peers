@@ -155,7 +155,7 @@ languages:
     weight: 1
     title: peers
     params:
-      description: peers lets Claude Code sessions running on different hosts discover each other and exchange text messages.
+      description: peers lets Claude Code, Codex and opencode sessions running on different hosts discover each other and exchange text messages.
       projectAuthor:
         name: Zhanwei Wang
         url: https://zhanwei.wang/en/
@@ -193,7 +193,7 @@ languages:
     weight: 2
     title: peers
     params:
-      description: peers 让运行在不同主机上的 Claude Code 会话互相发现，并交换文本消息。
+      description: peers 让运行在不同主机上的 Claude Code、Codex 和 opencode 会话互相发现，并交换文本消息。
       projectAuthor:
         name: 王占伟
         url: https://zhanwei.wang/zh/
