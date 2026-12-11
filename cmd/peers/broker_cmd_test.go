@@ -379,6 +379,40 @@ func TestRelayExitCodes(t *testing.T) {
 	}
 }
 
+// TestRelayRunFailureExitCodes checks that a relay startup failure exits with
+// the code for its cause, without changing the message, and that any other
+// failure exits 1.
+func TestRelayRunFailureExitCodes(t *testing.T) {
+	cases := []struct {
+		name  string
+		class error
+		msg   string
+		want  int
+	}{
+		{"lock held", relay.ErrAlreadyRunning, "relay lock /run/relay.lock is held by another relay of this level", exitAlreadyRunning},
+		{"listen unavailable", relay.ErrListenUnavailable, "relay.listen 127.0.0.1:17444: bind: address already in use", exitListenUnavailable},
+		{"invalid configuration", relay.ErrInvalidConfig, "/etc/peers/relay.yaml: relay.bogus at line 3: unknown key", exitInvalidConfig},
+		{"data directory", relay.ErrRuntimeDir, "relay.data_dir /srv/relay does not exist", exitRuntimeDir},
+		{"other", nil, "cannot load the self-signed certificate", exitFailure},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := errors.New(tc.msg)
+			if tc.class != nil {
+				err = relay.WithStartFailure(tc.class, err)
+			}
+			stub := &stubDeps{relayErr: err}
+			a, _, stderr := newBrokerCmdApp(stub)
+			if code := runRelayServiceRun(a); code != tc.want {
+				t.Fatalf("peers-relay run returned %d, want %d", code, tc.want)
+			}
+			if !strings.Contains(stderr.String(), tc.msg) {
+				t.Errorf("stderr = %q, want it to carry the unchanged message %q", stderr.String(), tc.msg)
+			}
+		})
+	}
+}
+
 // TestRelayRunPaths checks the paths the relay service runs with: under the
 // account's home and runtime directory, and without a home lookup for root.
 func TestRelayRunPaths(t *testing.T) {

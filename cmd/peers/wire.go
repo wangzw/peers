@@ -75,7 +75,7 @@ func realDeps(version string) deps {
 		classifyBrokerErr: classifyBrokerErr,
 		runRelay: func(ctx context.Context, version string) error {
 			if err := service.CheckRuntimeDir(); err != nil {
-				return err
+				return relay.WithStartFailure(relay.ErrRuntimeDir, err)
 			}
 			paths, err := relayRunPaths(os.Geteuid())
 			if err != nil {
@@ -357,6 +357,23 @@ func classifyBrokerErr(err error) startFailure {
 		return failRuntimeDir
 	case errors.Is(err, broker.ErrInvalidListen):
 		return failInvalidListen
+	default:
+		return failOther
+	}
+}
+
+// classifyRelayErr maps a relay startup error to its exit-code family. Run
+// wraps every sentinel with its cause, so the checks must use errors.Is.
+func classifyRelayErr(err error) startFailure {
+	switch {
+	case errors.Is(err, relay.ErrAlreadyRunning):
+		return failAlreadyRunning
+	case errors.Is(err, relay.ErrListenUnavailable):
+		return failListenUnavailable
+	case errors.Is(err, relay.ErrInvalidConfig):
+		return failInvalidConfig
+	case errors.Is(err, relay.ErrRuntimeDir):
+		return failRuntimeDir
 	default:
 		return failOther
 	}

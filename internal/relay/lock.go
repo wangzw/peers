@@ -21,14 +21,14 @@ type relayLock struct {
 func acquireRelayLock(path string) (*relayLock, error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("cannot open relay lock %s: %w", path, err)
+		return nil, WithStartFailure(ErrRuntimeDir, fmt.Errorf("cannot open relay lock %s: %w", path, err))
 	}
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		_ = f.Close()
 		if errors.Is(err, unix.EWOULDBLOCK) {
-			return nil, fmt.Errorf("relay lock %s is held by another relay of this level", path)
+			return nil, WithStartFailure(ErrAlreadyRunning, fmt.Errorf("relay lock %s is held by another relay of this level", path))
 		}
-		return nil, fmt.Errorf("cannot lock relay lock %s: %w", path, err)
+		return nil, WithStartFailure(ErrRuntimeDir, fmt.Errorf("cannot lock relay lock %s: %w", path, err))
 	}
 	return &relayLock{file: f}, nil
 }

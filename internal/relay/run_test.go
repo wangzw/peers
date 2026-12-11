@@ -456,6 +456,89 @@ func TestRunStartErrors(t *testing.T) {
 	})
 }
 
+// TestRunStartFailureClasses checks that each start failure carries the class
+// its exit code is chosen from, and that another failure carries none of them.
+func TestRunStartFailureClasses(t *testing.T) {
+	requireUserLevel(t)
+	stubRelayMemory(t)
+	t.Run("invalid configuration", func(t *testing.T) {
+		dir := t.TempDir()
+		usersPath := writeTestUsers(t, dir)
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.test:17444\"\n  bogus: 1\n")
+		expectFailureClass(t, testPaths(dir, configPath, usersPath), ErrInvalidConfig)
+	})
+	t.Run("missing configuration file", func(t *testing.T) {
+		dir := t.TempDir()
+		usersPath := writeTestUsers(t, dir)
+		expectFailureClass(t, testPaths(dir, filepath.Join(dir, "nope.yaml"), usersPath), ErrInvalidConfig)
+	})
+	t.Run("invalid address", func(t *testing.T) {
+		dir := t.TempDir()
+		usersPath := writeTestUsers(t, dir)
+		configPath := writeRelayFile(t, dir, "relay.yaml", "relay:\n  address: \"relay.example.test:0\"\n")
+		expectFailureClass(t, testPaths(dir, configPath, usersPath), ErrInvalidConfig)
+	})
+	t.Run("address in use", func(t *testing.T) {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = listener.Close() }()
+		dir := t.TempDir()
+		usersPath := writeTestUsers(t, dir)
+		configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", listener.Addr().String(), ""))
+		expectFailureClass(t, testPaths(dir, configPath, usersPath), ErrListenUnavailable)
+	})
+	t.Run("lock held", func(t *testing.T) {
+		dir := t.TempDir()
+		usersPath := writeTestUsers(t, dir)
+		configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+		paths := testPaths(dir, configPath, usersPath)
+		held, err := acquireRelayLock(paths.LockFile)
+		if err != nil {
+			t.Fatalf("acquire the lock: %v", err)
+		}
+		defer held.release()
+		expectFailureClass(t, paths, ErrAlreadyRunning)
+	})
+	t.Run("missing data directory", func(t *testing.T) {
+		dir := t.TempDir()
+		usersPath := writeTestUsers(t, dir)
+		configPath := testDataDirConfig(t, dir, "off", filepath.Join(dir, "missing-data"))
+		expectFailureClass(t, testPaths(dir, configPath, usersPath), ErrRuntimeDir)
+	})
+	t.Run("invalid users file", func(t *testing.T) {
+		dir := t.TempDir()
+		configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+		usersPath := writeRelayFile(t, dir, "relay-users.yaml", "users: hello\n")
+		expectFailureClass(t, testPaths(dir, configPath, usersPath))
+	})
+}
+
+// expectFailureClass runs Run at paths, checks it fails, and checks errors.Is
+// reports exactly the given classes, if any.
+func expectFailureClass(t *testing.T, paths Paths, want ...error) {
+	t.Helper()
+	err := Run(context.Background(), Options{Paths: paths, Logger: testRelayLog(io.Discard)})
+	if err == nil {
+		t.Fatal("Run = nil, want a startup error")
+	}
+	for _, class := range []error{ErrAlreadyRunning, ErrListenUnavailable, ErrInvalidConfig, ErrRuntimeDir} {
+		if got := errors.Is(err, class); got != containsError(want, class) {
+			t.Errorf("errors.Is(%v, %v) = %v, want %v", err, class, got, containsError(want, class))
+		}
+	}
+}
+
+func containsError(errs []error, target error) bool {
+	for _, err := range errs {
+		if err == target {
+			return true
+		}
+	}
+	return false
+}
+
 // TestRunStatusWriteFailure checks that a first status write into a missing
 // directory fails the run, names the file, logs startup_failed once, and
 // releases the listen address.

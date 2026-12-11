@@ -292,7 +292,7 @@ peers-relay run [flags]
 
 在前台运行执行者所在级别的中继服务，直到收到 `SIGINT` 或 `SIGTERM`。服务定义以这种方式启动中继。中继账户运行系统级中继，中继配置设置了 `relay.address` 时 root 会被拒绝，并输出 `a system-level relay runs as account peers-relay; start the service with sudo peers-relay start, or run it in the foreground with sudo -u peers-relay peers-relay run`，其他账户运行自己的用户级中继。它的配置文件、用户与密钥文件、数据目录、锁文件和状态记录见[文件与路径]({{< relref "docs/reference/files" >}})。
 
-启动失败以退出码 1 结束并写明出错的配置项或文件，正常停止以退出码 0 结束。用法错误以退出码 2 结束。
+启动失败按原因使用对应的退出码，并写明出错的配置项或文件：本级别已有另一个中继在运行并持有它的锁时为 3，监听地址不可用时为 4，配置无效时为 5，运行时目录或数据目录不可用时为 8。其余失败以退出码 1 结束，正常停止以退出码 0 结束。用法错误以退出码 2 结束。中继不做降级运行，启动失败即结束。
 
 ## peers-relay install
 

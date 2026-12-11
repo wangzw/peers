@@ -292,7 +292,7 @@ peers-relay run [flags]
 
 Runs the relay service of the caller's level in the foreground until it receives `SIGINT` or `SIGTERM`. The service definition starts the relay this way. The relay account runs the system-level relay, root is refused with `a system-level relay runs as account peers-relay; start the service with sudo peers-relay start, or run it in the foreground with sudo -u peers-relay peers-relay run` while the relay's configuration sets `relay.address`, and every other account runs its own user-level relay. Its configuration file, users and keys file, data directory, lock file and status record are those listed under [Files and paths]({{< relref "docs/reference/files" >}}).
 
-A startup failure exits with code 1 and names the configuration item or file at fault, and an orderly stop exits with code 0. A usage error exits with code 2.
+A startup failure exits with the code for its cause and names the configuration item or file at fault: 3 when another relay of the level already runs and holds its lock, 4 when the listen address is unavailable, 5 when the configuration is invalid and 8 when the runtime or data directory is not usable. Any other failure exits with code 1, and an orderly stop exits with code 0. A usage error exits with code 2. The relay has no degraded mode: a startup failure ends it.
 
 ## peers-relay install
 

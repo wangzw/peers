@@ -27,6 +27,38 @@ import (
 // module's 20-second stop bound.
 const shutdownTimeout = 10 * time.Second
 
+// The startup failures a caller tells apart to pick an exit code. Each is
+// attached with WithStartFailure, which keeps the refusal's text.
+var (
+	ErrAlreadyRunning    = errors.New("another relay of this level is already running")
+	ErrListenUnavailable = errors.New("the listen address is unavailable")
+	ErrInvalidConfig     = errors.New("the configuration is invalid")
+	ErrRuntimeDir        = errors.New("the runtime or data directory is not usable")
+)
+
+// WithStartFailure tags err with class, one of the Err values above, without
+// changing its text: error.Error returns err's message, and errors.Is reports
+// both the class and err's causes.
+func WithStartFailure(class, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &startFailureError{class: class, err: err}
+}
+
+type startFailureError struct {
+	class error
+	err   error
+}
+
+func (e *startFailureError) Error() string { return e.err.Error() }
+
+func (e *startFailureError) Unwrap() error { return e.err }
+
+func (e *startFailureError) Is(target error) bool {
+	return errors.Is(e.class, target) || errors.Is(e.err, target)
+}
+
 // afterShutdown, when set by a package test, runs after the engine's Shutdown
 // returns and before the watchers stop and the status record is removed.
 // Production code never sets it.
@@ -266,7 +298,7 @@ func Run(ctx context.Context, opts Options) error {
 
 	sc, err := prepareConfig(opts.Paths, levelVar)
 	if err != nil {
-		return failStart(log, err)
+		return failStart(log, WithStartFailure(ErrInvalidConfig, err))
 	}
 	// A system-level relay serves as the relay account, never as root; only a
 	// relay that holds without relay.address may run as root.
@@ -277,7 +309,7 @@ func Run(ctx context.Context, opts Options) error {
 		return runHolding(ctx, opts, sc, log)
 	}
 	if len(sc.errs) > 0 {
-		return failStart(log, sc.errs[0])
+		return failStart(log, WithStartFailure(ErrInvalidConfig, sc.errs[0]))
 	}
 
 	prog, listener, err := startProgram(opts, sc.cfg, log)
@@ -298,7 +330,7 @@ func Run(ctx context.Context, opts Options) error {
 	if err != nil {
 		shutdownEngine(prog.server)
 		prog.releaseLock()
-		return failStart(log, err)
+		return failStart(log, WithStartFailure(ErrRuntimeDir, err))
 	}
 
 	serveErr := make(chan error, 1)
@@ -416,7 +448,7 @@ func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Lis
 	}
 	if level == LevelSystem {
 		if err := ensureRuntimeDir(paths); err != nil {
-			return nil, nil, err
+			return nil, nil, WithStartFailure(ErrRuntimeDir, err)
 		}
 	}
 
@@ -497,9 +529,9 @@ func startProgram(opts Options, cfg Config, log *slog.Logger) (*program, net.Lis
 	if err != nil {
 		lock.release()
 		if needsLowPortRemedy(level, cfg.Listen(), err) {
-			return nil, nil, fmt.Errorf("relay.listen %s: %w; %s", cfg.Listen(), err, lowPortRemedy)
+			return nil, nil, WithStartFailure(ErrListenUnavailable, fmt.Errorf("relay.listen %s: %w; %s", cfg.Listen(), err, lowPortRemedy))
 		}
-		return nil, nil, fmt.Errorf("relay.listen %s: %w", cfg.Listen(), err)
+		return nil, nil, WithStartFailure(ErrListenUnavailable, fmt.Errorf("relay.listen %s: %w", cfg.Listen(), err))
 	}
 	prog.listen = listener.Addr().String()
 
@@ -559,7 +591,7 @@ func runHolding(ctx context.Context, opts Options, sc startConfig, log *slog.Log
 	}
 	w, err := startHoldingStatus(ctx, statusPath, opts.Version, levelName(level), sc.cfg.obsolete, warnings, log)
 	if err != nil {
-		return failStart(log, err)
+		return failStart(log, WithStartFailure(ErrRuntimeDir, err))
 	}
 	defer w.stop()
 
@@ -636,6 +668,9 @@ func checkPaths(fileRule fileRule, dirRule dirRule, paths Paths, namedDataDir bo
 	for _, path := range []string{paths.ConfigFile, paths.UsersFile} {
 		f, err := openAndCheck(path, fileRule)
 		if err != nil {
+			if path == paths.ConfigFile {
+				return WithStartFailure(ErrInvalidConfig, err)
+			}
 			return err
 		}
 		_ = f.Close()
@@ -644,12 +679,12 @@ func checkPaths(fileRule fileRule, dirRule dirRule, paths Paths, namedDataDir bo
 		// relay.data_dir names a directory the operator made; the relay never
 		// creates it, so a missing one stops the start with the fix.
 		if _, err := os.Lstat(paths.DataDir); errors.Is(err, os.ErrNotExist) {
-			return errors.New(dataDirMissingText(paths.DataDir, dirRule))
+			return WithStartFailure(ErrRuntimeDir, errors.New(dataDirMissingText(paths.DataDir, dirRule)))
 		}
 	} else if err := ensureDataDir(paths.DataDir); err != nil {
-		return err
+		return WithStartFailure(ErrRuntimeDir, err)
 	}
-	return checkDataDir(paths.DataDir, dirRule)
+	return WithStartFailure(ErrRuntimeDir, checkDataDir(paths.DataDir, dirRule))
 }
 
 // ensureRuntimeDir creates the system-level runtime directory on macOS, which

@@ -46,10 +46,12 @@ func (a *app) serviceRunRelayCommand() *cobra.Command {
 		Long:  "run starts the relay service of the caller's level in the foreground. The service definition starts the relay this way.",
 		Args:  noPositionalArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := a.deps.runRelay(cmd.Context(), a.version); err != nil {
-				return &exitError{code: exitFailure, err: err}
+			err := a.deps.runRelay(cmd.Context(), a.version)
+			if err == nil {
+				return nil
 			}
-			return nil
+			failure := classifyRelayErr(err)
+			return &exitError{code: exitCodeFor(failure), err: err}
 		},
 	}
 }
