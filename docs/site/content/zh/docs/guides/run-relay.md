@@ -22,7 +22,7 @@ description: "运行一台中继，把两个无法直接到达的 Broker 连接�
 peers-relay install
 ```
 
-用户级安装写入 `~/.peers/relay.yaml` 和 `~/.peers/relay-users.yaml`（属主为该账户，权限 `0600`），并创建 `~/.peers/relay/`（权限 `0700`）。系统级安装写入 `/etc/peers/relay.yaml` 和 `/etc/peers/relay-users.yaml`（属主为 root，属组为中继账户的组 `peers-relay`，权限 `0640`），并创建 `/var/lib/peers-relay/`（属主为中继账户，权限 `0700`）。安装会创建中继账户及其组 `peers-relay`（macOS 上为 `_peers-relay`），除非它们已经存在；已有账户只有在它的用户 id 不为 0、且中继组是它的主组时才会被复用，已有组只有在除该账户外没有其他成员时才会被复用。中继以该账户运行；在 Linux 上只拥有绑定 1024 以下端口的能力。系统级下用 `peers-relay` 管理需要 `sudo`。不要向中继组添加成员，因为组内成员能读到中继的配置与密钥哈希。系统级安装还会接管已存在、属主为 root 且权限为 `0600` 的配置文件与用户和密钥文件，例如从 v0.8.0 升级上来的中继留下的文件：安装把它交给中继组，权限设为 `0640`。
+用户级安装写入 `~/.peers/relay.yaml` 和 `~/.peers/relay-users.yaml`（属主为该账户，权限 `0600`），并创建 `~/.peers/relay/`（权限 `0700`）。系统级安装写入 `/etc/peers/relay.yaml` 和 `/etc/peers/relay-users.yaml`（属主为 root，属组为中继账户的组 `peers-relay`，权限 `0640`），并创建 `/var/lib/peers-relay/`（属主为中继账户，权限 `0700`）。安装会创建中继账户及其组 `peers-relay`（macOS 上为 `_peers-relay`），除非它们已经存在；已有账户只有在它的用户 id 不为 0、且中继组是它的主组时才会被复用，已有组只有在除该账户外没有其他成员时才会被复用。中继以该账户运行；在 Linux 上只拥有绑定 1024 以下端口的能力。系统级下用 `peers-relay` 管理需要 `sudo`。不要向中继组添加成员，因为组内成员能读到中继的配置与密钥哈希。系统级安装还会接管已存在、属主为 root 且权限为 `0600` 的配置文件与用户和密钥文件，例如从 v0.8.0 升级上来的中继留下的文件：安装把它交给中继组，权限设为 `0640`。安装会等中继报告就绪，最多等 20 秒；超时则安装失败，给出服务日志的位置，并附上该日志中最后一条 `startup_failed` 记录的原因。
 
 中继的配置文件没有设置 `relay.address` 时，安装只注册服务，不会启动它，并在安装汇总的最后打印：
 
@@ -41,6 +41,8 @@ Set relay.address there to the host:port Brokers use to reach this relay, then r
 peers-relay start
 ```
 
+`start` 与 `restart` 会等中继报告就绪，最多等 20 秒；超时则命令失败，并同样给出服务日志的位置和最后一条 `startup_failed` 记录的原因。
+
 没有设置 `relay.address` 就启动的中继会继续运行，但不提供任何服务。它输出一条 `warn` 级别的 `relay: warning` 记录，其中 `message` 字段是：
 
 ```text
@@ -51,7 +53,7 @@ relay.address is not set in /home/alice/.peers/relay.yaml, so the relay serves n
 
 ## 修改中继配置
 
-`peers-relay config list` 和 `peers-relay config get <key>` 读取中继的配置文件，需要对该文件的读权限；`peers-relay config set <key> <value>` 修改一个键，需要写权限，系统级下只有 root 拥有写权限。`set` 在写入前用中继自己的加载器校验改动后的整份配置，所以中继会拒绝的取值不会写进文件；随后以原子方式写入，保留文件的属主、属组和权限，并编辑 YAML 节点，使文件里的注释和键的顺序保持不变。只在下次启动时生效的键会如实标注；正在运行的中继像采用任何一次编辑那样采用这次改动。`list` 和 `get` 显示的地址是带端口的规范写法；文件不存在时以提示运行 `peers-relay install` 结束。[中继配置]({{< relref "/docs/reference/relay-configuration" >}})列出全部键及其默认值。
+`peers-relay config list` 和 `peers-relay config get <key>` 读取中继的配置文件，需要对该文件的读权限，并在取值行下面打印每个键的描述；`peers-relay config set <key> <value>` 修改一个键，需要写权限，系统级下只有 root 拥有写权限。`set` 在写入前用中继自己的加载器校验改动后的整份配置，所以中继会拒绝的取值不会写进文件；随后以原子方式写入，保留文件的属主、属组和权限，并编辑 YAML 节点，使文件里的注释和键的顺序保持不变。改动会改变实际监听地址时，命令先像安装那样绑定并关闭该地址来探测它，绑定不了就按安装的措辞拒绝，文件保持不变；地址没有改变就不探测，所以正在运行的中继占着端口也不会让命令失败。只在下次启动时生效的键会如实标注，命令随即返回。其余每个键在中继运行期间生效：写入后，命令最多等 10 秒，直到正在运行的中继采用该文件，返回时改动已经生效；中继在 10 秒内没有确认时，命令以退出码 1 结束，失败文本与 `user` 和 `key` 命令的相同。`list` 和 `get` 显示的地址是带端口的规范写法；文件不存在时以提示运行 `peers-relay install` 结束。[中继配置]({{< relref "/docs/reference/relay-configuration" >}})列出全部键及其默认值。
 
 ## 选择部署方式
 
@@ -212,7 +214,7 @@ Usage (<n>):
 
 配置里没有设置 `relay.address` 时，中继运行但不提供任何服务：`state` 显示 `running (pid <pid>), not serving`，一条警告指出该键、中继一旦设置该键就会拒绝的其他键，以及应当运行的命令，命令以退出码 1 结束。状态记录存在但读不出来时，`state` 显示 `running (pid <pid>); its status record cannot be read: <reason>`，给出记录的路径和失败的情形，命令以退出码 1 结束。服务管理器报告的进程与状态记录一致时，`state` 为 `running (pid <pid>)`；记录尚未出现时为 `starting`；该级别的服务已停止或未启用时为 `not running; start it with ... peers-relay start`。这个级别没有中继服务时，命令会直接说明。
 
-中继为每条中继连接在关闭时写一行 `relay: relayed connection closed`，写明两侧的中继用户与密钥 id、拨号 id、会合标识、客户端地址、双方各自发送的字节数、持续时间、等待带宽的时间和关闭原因。从未进入转发的拨号写 `relay: dial failed`，目标拒绝时带上拒绝原因；结束的注册写 `relay: registration closed`；已知中继用户被拒的请求写 `relay: request refused`，每个中继用户每分钟最多十条，其余在这一分钟结束时汇总为 `relay: request refusals suppressed`。有流量的中继用户按 `relay.usage_log_interval` 各写一行 `relay: usage`，整台中继写一行 `relay: relay usage`。日志里不会出现中继 API 密钥、中继令牌、nonce，也不会出现中继连接承载的任何内容。
+中继为每条中继连接在关闭时写一行 `relay: relayed connection closed`，写明两侧的中继用户与密钥 id、拨号 id、会合标识、客户端地址、双方各自发送的字节数、持续时间、等待带宽的时间和关闭原因。从未进入转发的拨号写 `relay: dial failed`，目标拒绝时带上拒绝原因；结束的注册写 `relay: registration closed`；已知中继用户被拒的请求写 `relay: request refused`，每个中继用户每分钟最多十条，其余在这一分钟结束时汇总为 `relay: request refusals suppressed`。有流量的中继用户按 `relay.usage_log_interval` 各写一行 `relay: usage`，整台中继写一行 `relay: relay usage`。采纳配置文件时写一行 `relay: configuration changed`，写明每个改动键的旧值和新值；采纳用户与密钥文件时写一行 `relay: users changed`，写明新增、删除、停用和启用的用户，以及签发和吊销的密钥 id。两条日志都不写操作者。日志里不会出现中继 API 密钥、中继令牌、nonce，也不会出现中继连接承载的任何内容。
 
 对于没有出示有效密钥或令牌就关闭的连接，中继每分钟为每个来源写一行 `relay: unauthenticated connections`，写明 `source` 和 `count`，并为每个不为零的原因写一个计数。来源写成前缀，例如 `203.0.113.9/32`；来源太多时写 `other` 并用 `sources` 给出汇总的来源数。`count` 统计该来源所有没有有效密钥或令牌就关闭的连接，所以各原因的计数加起来不超过 `count`。
 

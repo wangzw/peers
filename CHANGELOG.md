@@ -2,6 +2,35 @@
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-12
+
+### Added
+
+- `peers-broker config list` and `peers-broker config get` print each key's one-sentence description on the line below its `<key> = <value>` line, indented four spaces; a key without a description, such as a relay entry's key, writes the value line only. The value line and the `--json` document are unchanged.
+- `peers-relay config list` and `peers-relay config get` print each key's description on the line below its value line, indented four spaces, taken from the configuration template; a per-user limit key says that it overrides the matching limit for one user. The value line and the `--json` document are unchanged.
+- `peers-relay status --json` gives in `record` the members `obsolete_keys`, `config_error`, `users_error` and `config_digest`: the obsolete keys the adopted configuration sets, `[]` when it sets none; why the configuration file or the users and keys file on disk is not adopted, empty while it is; and the digest of the adopted configuration file, in the form `users_digest` uses. The text output is unchanged, and an earlier release's record gives the empty list and strings and no `config_digest`.
+- `peers-relay install`, `start` and `restart` wait up to 20 seconds for the relay to report itself ready; a timeout fails the command, says where the service logs go and includes the reason from the last `startup_failed` entry in that log.
+- Shell completion for the relay commands: `peers-relay user disable`, `user enable`, `user remove`, `key issue` and `key list` offer the relay user names, `key revoke` offers the ids of keys that are not revoked, and `peers-relay config get` and `config set` offer the configuration keys; the user and key completions read the file the command reads and offer nothing when it is missing or unreadable. `peers relay change` and `peers relay remove` offer the relay entry names, read from the file the command acts on.
+- Documentation: the guide "Connect an MCP client" gathers registration, the agent check and the common client-side failures for Claude Code, Codex and opencode, and the three host guides link to it; the guide "Hand a task to an agent on another machine" walks through a cross-host handoff.
+
+### Changed
+
+- `peers-relay run` exits with the code for its startup failure, a change a parser sees: 3 when another relay of the level already runs and holds its lock, 4 when the listen address is unavailable, 5 when the configuration is invalid and 8 when the runtime or data directory is not usable. Any other failure exits 1 and an orderly stop exits 0, and the refusals keep their messages.
+- `peers-relay config set` probes a changed effective listen address before writing, binding and closing it as the install does, and refuses an address it cannot bind with the installation's wording, leaving the file unchanged; an unchanged address is not probed, so a running relay holding its port does not make the command fail. After it writes a key that applies while the relay runs, it waits up to 10 seconds for the running relay's status record to report adopting the new file and returns when the change is in effect; a key that applies only at the next start, no running relay and a relay that is not serving return without waiting. When the relay does not confirm within 10 seconds the command exits 1 with the failure text the user and key commands use.
+- The relay's run log records each adopted change: an Info line `relay: configuration changed` names every changed key with its old and new value, an unset value as `-` and a secret value only as changed, and an Info line `relay: users changed` names the users added, removed, disabled and enabled and the keys issued and revoked by id, a key removed from the file counting as revoked. Neither line names an operator, because the relay does not know who changed the file, and neither contains a key, a key hash or a token.
+- The comparison page and the FAQ ask the question a reader searches for and answer it before the detail, and the comparison opens with a table against the alternatives it discusses.
+- The website's page titles and descriptions name the concepts a search uses; its `llms.txt` and Markdown renditions carry a "What peers is" paragraph and a "Key facts" list, and the HTML page, its Markdown rendition and `llms.txt` each show a last modification date from git. The Go SDK guide links its API reference to the package's pkg.go.dev page.
+- The home page's JSON-LD is one `@graph` with stable `@id`s for the site, the application and the author, the author Person at the `@id` zhanwei.wang uses, and the English and Chinese pages share them.
+- The README is a shorter front door: it opens with cross-host messaging for coding agents, links the documentation, the comparison page and the plain-text index for agents, carries the Glama listing badge and a short "Learn more" list, and condenses the development notes.
+- The website loads its Google Analytics 4 data stream in production builds.
+
+### Fixed
+
+- Version selector links to a page a version does not contain point at that version's home page instead of a page that does not exist.
+- Internal links that redirected to their trailing-slash form now write the slash, among them the home page's buttons, steps and cards and the menu entries.
+- The site's `html` `lang` attribute writes the language's locale (`zh-CN`) to match the `hreflang` links, instead of the content language key (`zh`).
+- Mermaid is pinned to version 12.3.0 and its bundle is loaded only when a diagram nears the viewport, so a reader who never scrolls to a diagram downloads nothing and a diagram page no longer fetches `mermaid@latest`; a page without JavaScript shows the diagram source as before.
+
 ## [0.11.0] - 2026-12-11
 
 ### Added

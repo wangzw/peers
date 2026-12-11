@@ -523,7 +523,7 @@ peers completion [command]
 
 安装脚本会按安装的级别写入补全文件：bash 两个级别都装，zsh 只在系统级装，主机装有 fish 时才装 fish。[安装 peers]({{< relref "/docs/guides/install" >}}#补全与-man-页)说明安装脚本写入哪些文件，[文件与路径]({{< relref "/docs/reference/files" >}}#补全与-man-页)列出路径。
 
-部分参数支持动态补全：`broker disconnect` 只在恰好一个已配对 Broker 上报某个别名时给出该别名，并给出每个已配对 Broker 的完整指纹；`peers-broker config get` 与 `peers-broker config set` 给出配置键，`completion` 给出 shell 名。
+部分参数支持动态补全：`broker disconnect` 只在恰好一个已配对 Broker 上报某个别名时给出该别名，并给出每个已配对 Broker 的完整指纹；`peers-broker config get` 与 `peers-broker config set` 给出配置键，`peers relay change` 与 `peers relay remove` 给出它们所操作文件中的中继条目名，`completion` 给出 shell 名。中继条目补全读取命令所操作的那个文件，文件不存在或读不了时不给任何候选。
 
 ## peers mcp
 

@@ -523,7 +523,7 @@ Prints the autocompletion script for the named shell to standard output. The she
 
 The install script writes the completion files for the level it installs: bash in both installations, zsh in the system installation and fish when the host has fish. [Install `peers`]({{< relref "/docs/guides/install" >}}#shell-completions-and-man-pages) describes what the install script writes, and [Files and paths]({{< relref "/docs/reference/files" >}}#shell-completions-and-man-pages) lists the paths.
 
-Some arguments complete dynamically: `broker disconnect` offers an alias only when exactly one paired Broker reports it, and every paired Broker's full fingerprint; `peers-broker config get` and `peers-broker config set` offer the configuration keys and `completion` offers the shell names.
+Some arguments complete dynamically: `broker disconnect` offers an alias only when exactly one paired Broker reports it, and every paired Broker's full fingerprint; `peers-broker config get` and `peers-broker config set` offer the configuration keys, `peers relay change` and `peers relay remove` offer the names of the relay entries in the file they act on, and `completion` offers the shell names. The relay entry completion reads the file the command acts on and offers nothing when it is missing or unreadable.
 
 ## peers mcp
 
