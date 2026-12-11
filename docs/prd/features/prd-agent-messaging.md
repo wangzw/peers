@@ -482,8 +482,8 @@ An agent MUST take the name its adapter states when it registers the agent.
 When an adapter's registration of an agent ends, the system MUST remove that agent from the local list and from the lists of connected peers.
 
 - **Acceptance**: A test adapter's agent shares a topic with an agent on the same Broker and with an agent on a connected peer. End the registration; without further action, the agent disappears from the list called locally and from the list called on the peer. A Claude Code session's agent shares the same topics; kill its MCP adapter while the session keeps running: without further action, the session's agent disappears from both lists.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-056 adapter gone from both lists`; `test/e2e/adapter_remote_test.go` `TestAdapterAcrossHosts/REQ-agent-messaging-056 registration end removes the agent`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/visibility_remote_test.go` `TestRemoteVisibility/REQ-agent-messaging-056 adapter gone from both lists`; `test/e2e/adapter_remote_test.go` `TestAdapterAcrossHosts/REQ-agent-messaging-056 registration end removes the agent`; `test/realsession/probes/mcp-adapter-lifecycle.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-lifecycle`)
 
 ### REQ-agent-messaging-057
 
@@ -498,8 +498,8 @@ One adapter process MUST be able to hold several registrations at once, each a s
 The Broker MUST deliver a message for a local agent by handing it to the adapter that holds the agent's registration.
 
 - **Acceptance**: Send to a test adapter's agent; the test adapter receives the message over its registration. Send to the agent of a Claude Code session; the session's MCP adapter receives the message over its registration before the message appears in the session.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-058 and 063 token in auth line`; `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-058 local delivery to an adapter`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-058 and 063 token in auth line`; `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-058 local delivery to an adapter`; `test/realsession/probes/mcp-adapter-delivery.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-delivery` and `probe-macos/mcp-adapter-delivery`)
 
 ### REQ-agent-messaging-059
 
@@ -746,8 +746,8 @@ A Broker MUST NOT read the session registry of any account.
 When the target agent's adapter reports that it did not accept the message, or the adapter holding the target agent is gone, the send call MUST return a not delivered error within the send time limit.
 
 - **Acceptance**: Configure the sender Broker's send time limit to 10 seconds. A test adapter holds the target agent and reports each message as not accepted; a send to that agent returns an error starting with `Not sent` within 10 seconds. Kill the MCP adapter of a Claude Code session while the session keeps running, then send to that session's agent; the call returns an error starting with `Not sent` within 10 seconds, and the message does not appear in the session.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-089 adapter gone`; `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-089 not accepted`
+- **Status**: Implemented
+- **E2E test**: `test/e2e/send_local_test.go` `TestLocalSend/REQ-agent-messaging-089 adapter gone`; `test/e2e/adapter_delivery_test.go` `TestAdapterDelivery/REQ-agent-messaging-089 not accepted`; `test/realsession/probes/mcp-adapter-lifecycle.sh` (run through `.github/workflows/real-session.yml` pushing `probe/mcp-adapter-lifecycle`)
 
 ### REQ-agent-messaging-090
 
