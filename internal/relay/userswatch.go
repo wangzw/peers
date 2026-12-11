@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -280,6 +281,97 @@ func (w *usersWatcher) reload() {
 
 // adopt installs a valid file and clears users_error.
 func (w *usersWatcher) adopt(f *relayusers.File) {
+	if changes := usersChanges(w.prog.users.Load(), f); len(changes) > 0 {
+		w.log.Info("relay: users changed", "path", w.paths.UsersFile, "changes", changes)
+	}
 	adoptUsersFile(f, w.prog)
 	w.prog.setUsersError("")
+}
+
+// usersChanges returns the users added, removed, disabled and enabled and the
+// keys issued and revoked between old and now, sorted by user and key id. A key
+// absent from now counts as revoked, and a key counts only by id, never by its
+// hash.
+func usersChanges(old, now *relayusers.File) []string {
+	oldUsers := usersByName(old)
+	nowUsers := usersByName(now)
+	var changes []string
+	for _, name := range unionNames(oldUsers, nowUsers) {
+		before, hadBefore := oldUsers[name]
+		after, hasAfter := nowUsers[name]
+		switch {
+		case hadBefore && !hasAfter:
+			changes = append(changes, "user removed: "+name)
+		case !hadBefore && hasAfter:
+			changes = append(changes, "user added: "+name)
+			changes = append(changes, keyChanges(name, relayusers.User{}, after)...)
+		case hadBefore && hasAfter:
+			if !before.Disabled && after.Disabled {
+				changes = append(changes, "user disabled: "+name)
+			}
+			if before.Disabled && !after.Disabled {
+				changes = append(changes, "user enabled: "+name)
+			}
+			changes = append(changes, keyChanges(name, before, after)...)
+		}
+	}
+	return changes
+}
+
+// keyChanges returns the keys of one user that were issued or revoked.
+func keyChanges(user string, before, after relayusers.User) []string {
+	oldKeys := keysByID(before)
+	newKeys := keysByID(after)
+	var changes []string
+	for _, id := range unionNames(oldKeys, newKeys) {
+		oldKey, hadOld := oldKeys[id]
+		newKey, hasNew := newKeys[id]
+		switch {
+		case !hadOld && hasNew:
+			changes = append(changes, "key issued: "+id+" ("+user+")")
+		case hadOld && !hasNew:
+			changes = append(changes, "key revoked: "+id+" ("+user+")")
+		case hadOld && hasNew && oldKey.Revoked.IsZero() && !newKey.Revoked.IsZero():
+			changes = append(changes, "key revoked: "+id+" ("+user+")")
+		}
+	}
+	return changes
+}
+
+// usersByName indexes a users file by user name; a nil file holds no user.
+func usersByName(f *relayusers.File) map[string]relayusers.User {
+	users := make(map[string]relayusers.User)
+	if f == nil {
+		return users
+	}
+	for _, user := range f.Users {
+		users[user.Name] = user
+	}
+	return users
+}
+
+// keysByID indexes one user's keys by id.
+func keysByID(user relayusers.User) map[string]relayusers.Key {
+	keys := make(map[string]relayusers.Key, len(user.Keys))
+	for _, key := range user.Keys {
+		keys[key.ID] = key
+	}
+	return keys
+}
+
+// unionNames returns the names of both maps, sorted.
+func unionNames[V any](a, b map[string]V) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	names := make([]string, 0, len(a)+len(b))
+	for _, m := range []map[string]V{a, b} {
+		for name := range m {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }

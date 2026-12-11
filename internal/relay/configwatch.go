@@ -8,6 +8,9 @@ import (
 	"io/fs"
 	"log/slog"
 	"path/filepath"
+	"reflect"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -350,6 +353,7 @@ func (w *configWatcher) adopt(cfg Config, digest string) {
 		return
 	}
 
+	logConfigChanges(w.log, w.paths.ConfigFile, *old, cfg)
 	if cfg.logLevel != old.logLevel {
 		w.level.Set(logLevelValue(cfg.logLevel))
 	}
@@ -375,6 +379,129 @@ func (w *configWatcher) adopt(cfg Config, digest string) {
 	}
 	w.adoptedDigest = digest
 	w.firstAdopt = false
+}
+
+// configChange is one changed key of the adopted configuration.
+type configChange struct {
+	key    string
+	old    any
+	new    any
+	secret bool
+}
+
+// logConfigChanges writes one Info line naming every key whose value differs
+// between old and now. A key that holds a secret shows only that it changed.
+func logConfigChanges(log *slog.Logger, path string, old, now Config) {
+	changes := configChanges(old, now)
+	if len(changes) == 0 {
+		return
+	}
+	texts := make([]string, len(changes))
+	for i, change := range changes {
+		texts[i] = configChangeText(change)
+	}
+	log.Info("relay: configuration changed", "file", path, "changes", texts)
+}
+
+// configChanges returns the changed fixed keys and per-user limits, sorted by
+// key. A per-user limit counts only when its override changed, and then reports
+// the effective values.
+func configChanges(old, now Config) []configChange {
+	var changes []configChange
+	for i := range configKeyTable {
+		spec := &configKeyTable[i]
+		if _, perUser := userLimitLeaf(spec.name); perUser {
+			continue
+		}
+		oldValue := configChangeValue(old, spec)
+		newValue := configChangeValue(now, spec)
+		if reflect.DeepEqual(oldValue, newValue) {
+			continue
+		}
+		changes = append(changes, configChange{key: spec.name, old: oldValue, new: newValue, secret: spec.secret})
+	}
+	for _, user := range sortedLimitUsers(old, now) {
+		for i := range configKeyTable {
+			leaf, ok := userLimitLeaf(configKeyTable[i].name)
+			if !ok || limitField(old.userLimits[user], leaf) == limitField(now.userLimits[user], leaf) {
+				continue
+			}
+			changes = append(changes, configChange{
+				key: "user_limits." + user + "." + leaf,
+				old: userLimitValue(old, user, leaf),
+				new: userLimitValue(now, user, leaf),
+			})
+		}
+	}
+	sort.SliceStable(changes, func(i, j int) bool { return changes[i].key < changes[j].key })
+	return changes
+}
+
+// configChangeValue returns the value key holds in cfg for the change line. An
+// unset relay.listen or relay.data_dir reads as unset rather than as the value
+// in force.
+func configChangeValue(cfg Config, spec *configKey) any {
+	switch spec.name {
+	case "relay.listen":
+		if !cfg.listenSet {
+			return nil
+		}
+		return cfg.listen
+	case "relay.data_dir":
+		if !cfg.dataDirSet {
+			return nil
+		}
+		return cfg.dataDir
+	}
+	return configValue(cfg, spec, "")
+}
+
+// sortedLimitUsers returns the users named in either configuration's per-user
+// limits, sorted.
+func sortedLimitUsers(old, now Config) []string {
+	seen := make(map[string]bool, len(old.userLimits)+len(now.userLimits))
+	users := make([]string, 0, len(old.userLimits)+len(now.userLimits))
+	for _, limits := range []map[string]limitSet{old.userLimits, now.userLimits} {
+		for name := range limits {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			users = append(users, name)
+		}
+	}
+	sort.Strings(users)
+	return users
+}
+
+// configChangeText renders one change for the run log.
+func configChangeText(change configChange) string {
+	if change.secret {
+		return change.key + ": changed"
+	}
+	return change.key + ": " + changeValueText(change.old) + " -> " + changeValueText(change.new)
+}
+
+// changeValueText renders a configuration value as peers-relay config list
+// does, with an unset value as "-".
+func changeValueText(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return "-"
+	case string:
+		if v == "" {
+			return "-"
+		}
+		return v
+	case bool:
+		return strconv.FormatBool(v)
+	case int64:
+		return strconv.FormatInt(v, 10)
+	case []string:
+		return "[" + strings.Join(v, ", ") + "]"
+	default:
+		return fmt.Sprint(value)
+	}
 }
 
 // nextStartKeys are the keys that apply only at the next start, in the status

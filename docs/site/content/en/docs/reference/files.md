@@ -110,6 +110,8 @@ The relay service keeps its own files, with no path shared with the Broker servi
 
 The lock file allows one relay at a level to run; the running relay holds it and leaves it in place when it exits.
 
+The relay records each adoption of a changed file in its run log. One Info line `relay: configuration changed` names the file and every changed key with its old and new value, an unset value as `-`; a key whose value is a secret appears only as changed. One Info line `relay: users changed` names the file and the users added, removed, disabled and enabled and the keys issued and revoked by id; a key removed from the file counts as revoked. Neither line names an operator, because the relay does not know who made the change, and neither contains a key, a key hash or a token; each carries the time the run log gives every line.
+
 ### Status record file
 
 The relay writes the status record file once its listener is bound and removes it on an orderly stop. Local commands read it and never write it; the running relay is its only writer. The file is one JSON object:

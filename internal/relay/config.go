@@ -95,7 +95,8 @@ const (
 // configKey is one key of the relay configuration file. def is the default as
 // the reference page shows it; empty and derived mark the keys whose default is
 // spelled as a word there. doc is the one-sentence description the text output
-// of config list and config get prints below the key.
+// of config list and config get prints below the key. secret marks a key whose
+// value must not appear in the run log; no key in this release sets it.
 type configKey struct {
 	name    string
 	format  configKeyFormat
@@ -103,6 +104,7 @@ type configKey struct {
 	def     string
 	empty   bool
 	derived bool
+	secret  bool
 	minInt  int64
 	minDur  time.Duration
 	maxDur  time.Duration

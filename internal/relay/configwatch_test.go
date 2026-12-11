@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1034,6 +1035,186 @@ func TestMemoryRecordCarriesConnectionCaps(t *testing.T) {
 		t.Errorf("memory_caps = %v, want none with 4 GiB available", st.Warnings)
 	}
 	run.stop(t)
+}
+
+// TestConfigChanges checks the changed keys a configuration adoption reports:
+// a fixed key, a per-user limit, and a limits block change that leaves a
+// user's override byte for byte the same.
+func TestConfigChanges(t *testing.T) {
+	t.Run("fixed key and per-user limit", func(t *testing.T) {
+		old := defaultConfig()
+		old.maxConns = 2048
+		old.userLimits["alice"] = limitSet{registrations: 10}
+		now := old
+		now.maxConns = 4096
+		now.userLimits = map[string]limitSet{"alice": {registrations: 20}}
+
+		changes := configChanges(old, now)
+		var got []string
+		for _, change := range changes {
+			got = append(got, configChangeText(change))
+		}
+		want := []string{
+			"relay.max_connections: 2048 -> 4096",
+			"user_limits.alice.registrations: 10 -> 20",
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("changes = %v, want %v", got, want)
+		}
+	})
+	t.Run("limits block change only", func(t *testing.T) {
+		old := defaultConfig()
+		old.userLimits["alice"] = limitSet{registrations: 10}
+		now := old
+		now.limits.registrations = 200
+
+		var got []string
+		for _, change := range configChanges(old, now) {
+			got = append(got, configChangeText(change))
+		}
+		want := []string{
+			"limits.control_connections: 256 -> 800",
+			"limits.registrations: 64 -> 200",
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("changes = %v, want %v", got, want)
+		}
+	})
+	t.Run("unset values", func(t *testing.T) {
+		old := defaultConfig()
+		now := old
+		now.listen, now.listenSet = "127.0.0.1:17444", true
+		now.dataDir, now.dataDirSet = "/srv/relay", true
+
+		var got []string
+		for _, change := range configChanges(old, now) {
+			got = append(got, configChangeText(change))
+		}
+		want := []string{
+			"relay.data_dir: - -> /srv/relay",
+			"relay.listen: - -> 127.0.0.1:17444",
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("changes = %v, want %v", got, want)
+		}
+	})
+	t.Run("nothing changed", func(t *testing.T) {
+		cfg := defaultConfig()
+		if changes := configChanges(cfg, cfg); len(changes) != 0 {
+			t.Errorf("changes = %v, want none", changes)
+		}
+	})
+}
+
+// TestConfigChangeText checks the rendered change, including that a secret
+// key's value never appears.
+func TestConfigChangeText(t *testing.T) {
+	cases := []struct {
+		name   string
+		change configChange
+		want   string
+	}{
+		{
+			name:   "integer",
+			change: configChange{key: "relay.max_connections", old: int64(2048), new: int64(4096)},
+			want:   "relay.max_connections: 2048 -> 4096",
+		},
+		{
+			name:   "unset",
+			change: configChange{key: "relay.listen", old: nil, new: "127.0.0.1:17444"},
+			want:   "relay.listen: - -> 127.0.0.1:17444",
+		},
+		{
+			name:   "secret",
+			change: configChange{key: "relay.secret_test", old: "old-secret-4c1d", new: "new-secret-4c1d", secret: true},
+			want:   "relay.secret_test: changed",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := configChangeText(tc.change)
+			if got != tc.want {
+				t.Errorf("configChangeText = %q, want %q", got, tc.want)
+			}
+			if strings.Contains(got, "secret-4c1d") {
+				t.Errorf("the rendered change contains a secret value: %q", got)
+			}
+		})
+	}
+}
+
+// TestConfigWatchLogsConfigurationChange checks that an adopted configuration
+// change writes one Info line naming each changed key with its old and new
+// value, carrying the run log's time and no actor.
+func TestConfigWatchLogsConfigurationChange(t *testing.T) {
+	seams := installConfigWatchSeams(t)
+	run, configPath, _, buf := startConfigWatchRelay(t, seams)
+
+	body := "relay:\n"
+	body += "  address: \"" + testCanonical + "\"\n"
+	body += "  tls: off\n"
+	body += "  listen: \"127.0.0.1:0\"\n"
+	body += "  max_connections: 4096\n"
+	body += "update:\n  check: false\n"
+	if err := os.WriteFile(configPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seams.digest <- time.Now()
+
+	waitFor(t, 5*time.Second, "the configuration-changed line", func() bool {
+		return findLine(decodedLines([]byte(buf.String())), "relay: configuration changed", map[string]string{"file": configPath}) != nil
+	})
+	lines := decodedLines([]byte(buf.String()))
+	if got := countLines(lines, "relay: configuration changed", map[string]string{"file": configPath}); got != 1 {
+		t.Fatalf("configuration-changed lines = %d, want 1:\n%s", got, buf.String())
+	}
+	line := findLine(lines, "relay: configuration changed", map[string]string{"file": configPath})
+	if level, _ := line["level"].(string); level != "INFO" {
+		t.Errorf("level = %q, want INFO", level)
+	}
+	if at, ok := line["time"].(string); !ok || at == "" {
+		t.Errorf("time = %v, want the run log's time", line["time"])
+	}
+	if _, ok := line["actor"]; ok {
+		t.Errorf("the line names an actor: %v", line["actor"])
+	}
+	want := []string{"relay.max_connections: 2048 -> 4096"}
+	if got := lineChanges(line); !slices.Equal(got, want) {
+		t.Errorf("changes = %v, want %v", got, want)
+	}
+	run.stop(t)
+}
+
+// findLine returns the first line whose msg is msg and whose fields match want.
+func findLine(lines []map[string]any, msg string, want map[string]string) map[string]any {
+	for _, line := range lines {
+		if got, _ := line["msg"].(string); got != msg {
+			continue
+		}
+		matched := true
+		for key, value := range want {
+			if got, _ := line[key].(string); got != value {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return line
+		}
+	}
+	return nil
+}
+
+// lineChanges returns the changes array of a decoded run-log line.
+func lineChanges(line map[string]any) []string {
+	raw, _ := line["changes"].([]any)
+	changes := make([]string, 0, len(raw))
+	for _, value := range raw {
+		if text, ok := value.(string); ok {
+			changes = append(changes, text)
+		}
+	}
+	return changes
 }
 
 // decodedLines decodes the JSON run-log lines in data.

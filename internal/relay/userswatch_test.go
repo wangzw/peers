@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,9 @@ import (
 	"github.com/wangzw/peers/internal/relay/relayusers"
 	"github.com/wangzw/peers/pkg/relay/relayproto"
 )
+
+// daveKeyID names the key of the user the change tests remove.
+const daveKeyID = "am5q2b7t"
 
 // usersFileWith writes a users and keys file with alice and bob and returns its
 // path.
@@ -68,6 +72,133 @@ func TestUsersWatchAdoptsChange(t *testing.T) {
 	waitFor(t, 6*time.Second, "the new digest in the status record", func() bool {
 		return readStatusNoFail(paths.StatusFile).UsersDigest != initial
 	})
+	run.stop(t)
+}
+
+// TestUsersChanges checks the users added, removed, disabled and enabled and
+// the keys issued and revoked between two adopted users files.
+func TestUsersChanges(t *testing.T) {
+	revokedAt := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	old := &relayusers.File{Users: []relayusers.User{
+		{Name: "alice", Keys: []relayusers.Key{{ID: aliceKeyID, Hash: relayusers.HashKey(aliceKey)}}},
+		{Name: "carol", Disabled: true, Keys: []relayusers.Key{{ID: carolKeyID, Hash: relayusers.HashKey(carolKey)}}},
+		{Name: "dave", Keys: []relayusers.Key{{ID: daveKeyID, Hash: relayusers.HashKey(strangerKey)}}},
+	}}
+	now := &relayusers.File{Users: []relayusers.User{
+		{Name: "alice", Disabled: true, Keys: []relayusers.Key{{ID: aliceKeyID, Hash: relayusers.HashKey(aliceKey), Revoked: revokedAt}}},
+		{Name: "bob", Keys: []relayusers.Key{{ID: bobKeyID, Hash: relayusers.HashKey(bobKey)}}},
+		{Name: "carol", Keys: []relayusers.Key{{ID: carolKeyID, Hash: relayusers.HashKey(carolKey)}}},
+	}}
+	want := []string{
+		"user disabled: alice",
+		"key revoked: " + aliceKeyID + " (alice)",
+		"user added: bob",
+		"key issued: " + bobKeyID + " (bob)",
+		"user enabled: carol",
+		"user removed: dave",
+	}
+	changes := usersChanges(old, now)
+	if !slices.Equal(changes, want) {
+		t.Errorf("usersChanges = %v, want %v", changes, want)
+	}
+	for _, secret := range []string{
+		relayusers.HashKey(aliceKey), relayusers.HashKey(bobKey),
+		relayusers.HashKey(carolKey), relayusers.HashKey(strangerKey),
+		aliceKey, bobKey, carolKey, strangerKey,
+	} {
+		if strings.Contains(strings.Join(changes, " "), secret) {
+			t.Errorf("usersChanges contains the secret %q: %v", secret, changes)
+		}
+	}
+}
+
+// TestUsersWatchLogsUsersChange checks that adopting a changed users and keys
+// file writes one Info line naming the users and key ids that changed, with no
+// key, hash or actor.
+func TestUsersWatchLogsUsersChange(t *testing.T) {
+	dir := t.TempDir()
+	initial := fmt.Sprintf(`users:
+  alice:
+    keys:
+      - id: %s
+        hash: "%s"
+  carol:
+    disabled: true
+    keys:
+      - id: %s
+        hash: "%s"
+  dave:
+    keys:
+      - id: %s
+        hash: "%s"
+`, aliceKeyID, relayusers.HashKey(aliceKey), carolKeyID, relayusers.HashKey(carolKey),
+		daveKeyID, relayusers.HashKey(strangerKey))
+	usersPath := writeRelayFile(t, dir, "relay-users.yaml", initial)
+	configPath := writeRelayFile(t, dir, "relay.yaml", relayConfig("off", "127.0.0.1:0", ""))
+	paths := testPaths(dir, configPath, usersPath)
+	var buf syncBuffer
+	run := startTestRun(t, Options{Paths: paths, Logger: testRelayLog(&buf)})
+	initialDigest := readStatus(t, paths.StatusFile).UsersDigest
+
+	updated := fmt.Sprintf(`users:
+  alice:
+    disabled: true
+    keys:
+      - id: %s
+        hash: "%s"
+        revoked: 2026-12-11T10:00:00Z
+  bob:
+    keys:
+      - id: %s
+        hash: "%s"
+  carol:
+    keys:
+      - id: %s
+        hash: "%s"
+`, aliceKeyID, relayusers.HashKey(aliceKey), bobKeyID, relayusers.HashKey(bobKey),
+		carolKeyID, relayusers.HashKey(carolKey))
+	if err := os.WriteFile(usersPath, []byte(updated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "the users-changed line", func() bool {
+		return findLine(decodedLines([]byte(buf.String())), "relay: users changed", map[string]string{"path": usersPath}) != nil
+	})
+	waitFor(t, 6*time.Second, "the new digest in the status record", func() bool {
+		return readStatusNoFail(paths.StatusFile).UsersDigest != initialDigest
+	})
+	if got := countLines(decodedLines([]byte(buf.String())), "relay: users changed", map[string]string{"path": usersPath}); got != 1 {
+		t.Fatalf("users-changed lines = %d, want 1:\n%s", got, buf.String())
+	}
+	line := findLine(decodedLines([]byte(buf.String())), "relay: users changed", map[string]string{"path": usersPath})
+	if level, _ := line["level"].(string); level != "INFO" {
+		t.Errorf("level = %q, want INFO", level)
+	}
+	if at, ok := line["time"].(string); !ok || at == "" {
+		t.Errorf("time = %v, want the run log's time", line["time"])
+	}
+	if _, ok := line["actor"]; ok {
+		t.Errorf("the line names an actor: %v", line["actor"])
+	}
+	want := []string{
+		"user disabled: alice",
+		"key revoked: " + aliceKeyID + " (alice)",
+		"user added: bob",
+		"key issued: " + bobKeyID + " (bob)",
+		"user enabled: carol",
+		"user removed: dave",
+	}
+	if got := lineChanges(line); !slices.Equal(got, want) {
+		t.Errorf("changes = %v, want %v", got, want)
+	}
+	for _, secret := range []string{
+		relayusers.HashKey(aliceKey), relayusers.HashKey(bobKey),
+		relayusers.HashKey(carolKey), relayusers.HashKey(strangerKey),
+		aliceKey, bobKey, carolKey, strangerKey,
+	} {
+		if strings.Contains(buf.String(), secret) {
+			t.Errorf("the run log contains the secret %q", secret)
+		}
+	}
 	run.stop(t)
 }
 
