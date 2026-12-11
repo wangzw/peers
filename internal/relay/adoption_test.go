@@ -91,6 +91,91 @@ func TestWaitAdoptedDigest(t *testing.T) {
 	}
 }
 
+// writeConfigAdoptionStatus writes a serving status record carrying the given
+// configuration digest.
+func writeConfigAdoptionStatus(t *testing.T, path string, pid int, digest string) {
+	t.Helper()
+	if err := writeStatusFile(path, Status{PID: pid, Level: "user", Listen: ":17444", ConfigDigest: digest}); err != nil {
+		t.Fatalf("write status record: %v", err)
+	}
+}
+
+// TestWaitAdoptedConfigDigest checks that a record reporting the written
+// configuration digest gives Adopted with the record's pid.
+func TestWaitAdoptedConfigDigest(t *testing.T) {
+	setAdoptionSeams(t, adoptionAliveTrue)
+	statusPath := filepath.Join(t.TempDir(), "relay-status.json")
+	digest := relayusers.Digest([]byte("configuration content"))
+	writeConfigAdoptionStatus(t, statusPath, 100, digest)
+
+	res, err := WaitAdopted(context.Background(), AdoptionRequest{
+		StatusFile: statusPath,
+		Digest:     digest,
+		Bound:      time.Second,
+		Config:     true,
+	})
+	if err != nil {
+		t.Fatalf("WaitAdopted = %v, want nil", err)
+	}
+	if res.Adoption != Adopted || res.PID != 100 {
+		t.Errorf("result = %+v, want Adopted with pid 100", res)
+	}
+}
+
+// TestWaitAdoptedConfigNotServing checks that a record without a listen address
+// belongs to a relay that is not serving, so the wait ends as NotRunning at
+// once.
+func TestWaitAdoptedConfigNotServing(t *testing.T) {
+	setAdoptionSeams(t, adoptionAliveTrue)
+	statusPath := filepath.Join(t.TempDir(), "relay-status.json")
+	if err := writeStatusFile(statusPath, Status{PID: 100, Level: "user", ConfigDigest: relayusers.Digest([]byte("other"))}); err != nil {
+		t.Fatalf("write status record: %v", err)
+	}
+
+	start := time.Now()
+	res, err := WaitAdopted(context.Background(), AdoptionRequest{
+		StatusFile: statusPath,
+		Digest:     relayusers.Digest([]byte("configuration content")),
+		Bound:      time.Second,
+		Config:     true,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("WaitAdopted = %v, want nil", err)
+	}
+	if res.Adoption != NotRunning {
+		t.Errorf("result = %+v, want NotRunning", res)
+	}
+	if elapsed > 250*time.Millisecond {
+		t.Errorf("wait took %v, want an immediate NotRunning", elapsed)
+	}
+}
+
+// TestWaitAdoptedConfigBound checks that a serving record with another digest
+// ends at the bound with the wording the user and key commands carry.
+func TestWaitAdoptedConfigBound(t *testing.T) {
+	setAdoptionSeams(t, adoptionAliveTrue)
+	statusPath := filepath.Join(t.TempDir(), "relay-status.json")
+	writeConfigAdoptionStatus(t, statusPath, 100, relayusers.Digest([]byte("other")))
+
+	_, err := WaitAdopted(context.Background(), AdoptionRequest{
+		StatusFile: statusPath,
+		Digest:     relayusers.Digest([]byte("configuration content")),
+		Bound:      20 * time.Millisecond,
+		Config:     true,
+	})
+	var notAdopted *NotAdoptedError
+	if !errors.As(err, &notAdopted) {
+		t.Fatalf("WaitAdopted = %v, want a *NotAdoptedError", err)
+	}
+	if notAdopted.PID != 100 {
+		t.Errorf("PID = %d, want 100", notAdopted.PID)
+	}
+	if !strings.Contains(notAdopted.Reason, "did not report adopting it within") {
+		t.Errorf("Reason = %q, want the bound wording", notAdopted.Reason)
+	}
+}
+
 // TestWaitAdoptedHoldsPerKind checks that every kind is adopted through its
 // Holds check when the record names an older digest and the file on disk has
 // the change.

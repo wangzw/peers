@@ -373,7 +373,7 @@ func (w *configWatcher) adopt(cfg Config, digest string) {
 	w.log.Debug("relay: configuration reloaded", "file", w.paths.ConfigFile)
 	pending := pendingRestartKeys(w.prog.startCfg, cfg)
 	w.prog.cfg.Store(&cfg)
-	w.prog.setConfigState("", pending, cfg.obsolete)
+	w.prog.setConfigState("", pending, cfg.obsolete, digest)
 	if connectionCapsChanged(*old, cfg) {
 		w.prog.setMemory(memoryCheck(cfg, w.prog.mode, w.log))
 	}
@@ -624,7 +624,7 @@ func (p *program) warnings(memoryCaps string) []Warning {
 	if cfg := p.cfg.Load(); cfg != nil && len(cfg.obsolete) > 0 {
 		out = append(out, Warning{Code: "obsolete_keys", Message: obsoleteKeysMessage(cfg.obsolete, p.configPath)})
 	}
-	if configError, _, _ := p.configStatus(); configError != "" {
+	if configError, _, _, _ := p.configStatus(); configError != "" {
 		out = append(out, Warning{Code: "config_not_adopted", Message: configError + "; the relay keeps the configuration it adopted before"})
 	}
 	if _, _, _, usersError := p.usersWatchStatus(); usersError != "" {

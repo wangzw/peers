@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -14,9 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 	"gopkg.in/yaml.v3"
+
+	"github.com/wangzw/peers/internal/relay/relayusers"
 )
 
 // The kind of a configuration entry's value, as the configuration document
@@ -42,12 +46,15 @@ type ConfigEntry struct {
 
 // ConfigChange reports one change a call to SetConfigValue made, or the change
 // a set already in force does not need. Old and New are typed as ConfigEntry
-// values. NextStart reports whether the key applies only at the next start.
+// values. Digest is the digest of the configuration bytes in force after the
+// call, in the form relayusers.Digest returns. NextStart reports whether the key
+// applies only at the next start.
 type ConfigChange struct {
 	Path      string
 	Key       string
 	Old       any
 	New       any
+	Digest    string
 	NextStart bool
 }
 
@@ -112,9 +119,11 @@ func GetConfigValue(path, defaultDataDir, key string) (ConfigEntry, error) {
 // relay.trusted_gateways a flow sequence such as "[127.0.0.1, 10.0.0.0/8]".
 // The document node is edited, so the file's comments and the order of its keys
 // are kept, and a commented placeholder line of the template is filled in when
-// the key is absent. An invalid key or value writes nothing and names every
-// error. defaultDataDir reports relay.data_dir's old value when the file sets
-// none.
+// the key is absent. A change of the effective listen address is probed by
+// binding it first; one that cannot be bound is refused with the installation's
+// wording and nothing is written. An invalid key or value writes nothing and
+// names every error. defaultDataDir reports relay.data_dir's old value when the
+// file sets none.
 func SetConfigValue(path, defaultDataDir, key, value string) (ConfigChange, error) {
 	ref, err := parseConfigKeyRef(key)
 	if err != nil {
@@ -190,6 +199,15 @@ func SetConfigValue(path, defaultDataDir, key, value string) (ConfigChange, erro
 	}
 	newValue := ref.value(newCfg, defaultDataDir)
 
+	// A changed effective listen address is probed before anything is written,
+	// so a port that cannot be bound is refused with the file untouched. An
+	// unchanged address is not probed, since a running relay holds it.
+	if newCfg.Listen() != oldCfg.Listen() {
+		if err := probeChangedRelayListen(path, newCfg.Listen()); err != nil {
+			return ConfigChange{}, err
+		}
+	}
+
 	chosen := edited
 	if !present {
 		if valueText, err := encodeConfigValueText(valueNode); err == nil {
@@ -202,10 +220,11 @@ func SetConfigValue(path, defaultDataDir, key, value string) (ConfigChange, erro
 		}
 	}
 
+	digest := relayusers.Digest(chosen)
 	if bytes.Equal(chosen, data) {
 		return ConfigChange{
 			Path: path, Key: ref.name, Old: oldValue, New: newValue,
-			NextStart: ref.nextStart(),
+			Digest: digest, NextStart: ref.nextStart(),
 		}, nil
 	}
 
@@ -218,7 +237,7 @@ func SetConfigValue(path, defaultDataDir, key, value string) (ConfigChange, erro
 	}
 	return ConfigChange{
 		Path: path, Key: ref.name, Old: oldValue, New: newValue,
-		NextStart: ref.nextStart(),
+		Digest: digest, NextStart: ref.nextStart(),
 	}, nil
 }
 
@@ -239,6 +258,35 @@ var (
 	configSetSyncDir   = syncDir
 	configSetAfterLock func()
 )
+
+// configSetProbeAddr reports whether addr can be bound; tests replace it to
+// drive the listen probe. Production code never replaces it.
+var configSetProbeAddr = probeListenAddress
+
+// probeListenAddress binds addr and closes the listener, as the installation's
+// probe does. An empty addr binds nothing.
+func probeListenAddress(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	return ln.Close()
+}
+
+// probeChangedRelayListen probes addr before a set writes it and refuses with
+// the installation's wording when it cannot be bound.
+func probeChangedRelayListen(path, addr string) error {
+	if err := configSetProbeAddr(addr); err != nil {
+		if errors.Is(err, syscall.EADDRINUSE) {
+			return fmt.Errorf("cannot use relay.listen %q from %s: the address is already in use; change relay.listen to another port and run peers-relay install again", addr, path)
+		}
+		return fmt.Errorf("cannot bind relay.listen %q from %s: %w; change relay.listen to another port and run peers-relay install again", addr, path, err)
+	}
+	return nil
+}
 
 // configSetAfterLockHook calls the after-lock seam when a test set one.
 func configSetAfterLockHook() {

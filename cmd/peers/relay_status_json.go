@@ -60,6 +60,7 @@ type relayRecordDocument struct {
 	UsersError                string                      `json:"users_error"`
 	Users                     *int                        `json:"users,omitempty"`
 	Keys                      *int                        `json:"keys,omitempty"`
+	ConfigDigest              string                      `json:"config_digest,omitempty"`
 	Connections               *int                        `json:"connections,omitempty"`
 	Unauthenticated           *int                        `json:"unauthenticated,omitempty"`
 	Evictions                 *int                        `json:"evictions,omitempty"`
@@ -175,6 +176,7 @@ func relayRecordDocumentFor(view service.RelayView) relayRecordDocument {
 	doc.PendingRestart = record.PendingRestart
 	doc.Users = intPtr(record.Users)
 	doc.Keys = intPtr(record.Keys)
+	doc.ConfigDigest = record.ConfigDigest
 	doc.Connections = intPtr(record.Connections)
 	doc.Unauthenticated = intPtr(record.Unauthenticated)
 	doc.Evictions = intPtr(record.Evictions)

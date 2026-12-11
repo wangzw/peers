@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sort"
@@ -65,8 +67,8 @@ func (a *app) newRelayConfigSetCommand() *cobra.Command {
 		Short:             "Change one configuration item",
 		Args:              cobra.ExactArgs(2),
 		ValidArgsFunction: completeRelayConfigKey,
-		RunE: func(_ *cobra.Command, args []string) error {
-			return a.runRelayConfigSet(args[0], args[1])
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return a.runRelayConfigSet(cmd.Context(), args[0], args[1])
 		},
 	}
 }
@@ -108,9 +110,11 @@ func (a *app) runRelayConfigGet(key string, asJSON bool) error {
 }
 
 // runRelayConfigSet changes one key of the level's relay configuration file and
-// prints the change, with a second line when the change applies only at the next
-// start.
-func (a *app) runRelayConfigSet(key, value string) error {
+// prints the change. A key that applies while the relay runs is followed by a
+// wait, up to the adoption bound, for the running relay to report adopting the
+// written content; a key that applies only at the next start prints a second
+// line instead and returns without waiting.
+func (a *app) runRelayConfigSet(ctx context.Context, key, value string) error {
 	paths, err := a.deps.relayConfigPaths(a.deps.euid())
 	if err != nil {
 		return err
@@ -124,11 +128,56 @@ func (a *app) runRelayConfigSet(key, value string) error {
 		change.Key, relayLevelName(paths.Level), change.Path, oldText, newText); err != nil {
 		return err
 	}
+	if !change.NextStart && oldText != newText {
+		statusFile, err := a.deps.relayStatusFile(a.deps.euid())
+		if err != nil {
+			return err
+		}
+		if err := a.confirmRelayConfigAdoption(ctx, paths.Level, statusFile, change.Digest); err != nil {
+			return err
+		}
+		return nil
+	}
 	if !change.NextStart || oldText == newText {
 		return nil
 	}
 	_, err = io.WriteString(a.stdout, "The change applies at the next start of the relay service; restart it with peers-relay restart.\n")
 	return err
+}
+
+// confirmRelayConfigAdoption waits for the running relay of the level to report
+// adopting the written configuration, and prints a line when it has. No relay
+// running, or a relay that is not serving, ends the wait at once without a line.
+func (a *app) confirmRelayConfigAdoption(ctx context.Context, level relay.Level, statusFile, digest string) error {
+	result, err := a.deps.relayWaitAdopted(ctx, relay.AdoptionRequest{
+		StatusFile: statusFile,
+		Digest:     digest,
+		Bound:      relay.AdoptionBound,
+		Config:     true,
+	})
+	if err != nil {
+		var notAdopted *relay.NotAdoptedError
+		if errors.As(err, &notAdopted) {
+			return relayConfigAdoptionError(level, notAdopted.PID, notAdopted.Reason)
+		}
+		return err
+	}
+	if result.Adoption != relay.Adopted {
+		return nil
+	}
+	_, err = fmt.Fprintf(a.stdout, "The running %s-level relay (pid %d) has adopted the change.\n",
+		relayLevelName(level), result.PID)
+	return err
+}
+
+// relayConfigAdoptionError renders the failure of a configuration change's
+// wait, using the wording the user and key commands use.
+func relayConfigAdoptionError(level relay.Level, pid int, reason string) error {
+	relayText := fmt.Sprintf("the running %s-level relay", relayLevelName(level))
+	if pid > 0 {
+		relayText = fmt.Sprintf("the running %s-level relay (pid %d)", relayLevelName(level), pid)
+	}
+	return fmt.Errorf("cannot confirm that %s adopted the change: %s", relayText, reason)
 }
 
 func writeRelayConfigEntries(w io.Writer, entries []relay.ConfigEntry) error {

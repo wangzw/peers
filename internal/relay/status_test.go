@@ -64,7 +64,7 @@ func readStatusNoFail(path string) Status {
 var statusRecordKeys = []string{
 	"pid", "version", "level", "started_at", "updated_at", "listen", "address",
 	"tls", "protocol_versions", "users", "keys", "registrations",
-	"relayed_connections", "throttled_connections", "users_digest", "memory",
+	"relayed_connections", "throttled_connections", "users_digest", "config_digest", "memory",
 }
 
 // TestStatusRecordFields checks the first record's fields, mode, JSON keys and
@@ -137,6 +137,15 @@ func TestStatusRecordFields(t *testing.T) {
 	wantDigest := "sha256:" + hex.EncodeToString(sum[:])
 	if st.UsersDigest != wantDigest {
 		t.Errorf("users_digest = %q, want %q", st.UsersDigest, wantDigest)
+	}
+	configData, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configSum := sha256.Sum256(configData)
+	wantConfigDigest := "sha256:" + hex.EncodeToString(configSum[:])
+	if st.ConfigDigest != wantConfigDigest {
+		t.Errorf("config_digest = %q, want %q", st.ConfigDigest, wantConfigDigest)
 	}
 	for _, secret := range []string{aliceKeyID, carolKeyID, relayusers.HashKey(aliceKey)} {
 		if bytes.Contains(data, []byte(secret)) {
@@ -237,7 +246,7 @@ func TestStatusRecordWritesZeroFields(t *testing.T) {
 	for _, key := range []string{
 		"pid", "version", "available_version", "level", "started_at", "updated_at",
 		"listen", "address", "tls", "protocol_versions", "users", "keys",
-		"users_digest", "users_watch", "users_checked_at", "pending_restart",
+		"users_digest", "config_digest", "users_watch", "users_checked_at", "pending_restart",
 		"obsolete_keys", "connections", "unauthenticated", "evictions",
 		"registrations", "pending_dials", "relayed_connections",
 		"max_relayed_connections", "throttled_connections",

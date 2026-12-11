@@ -102,6 +102,7 @@ type RelayStatus struct {
 	UsersError                string           // why the users and keys file on disk is not adopted; empty while it is
 	Users                     int              // relay users
 	Keys                      int              // relay API keys that are not revoked
+	ConfigDigest              string           // the digest of the adopted configuration
 	Connections               int              // open TCP connections
 	Unauthenticated           int              // open connections that have not authenticated
 	Evictions                 int              // connections evicted since start

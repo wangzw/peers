@@ -2,6 +2,7 @@ package relay
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,7 +12,18 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/wangzw/peers/internal/relay/relayusers"
 )
+
+// withoutConfigListenProbe replaces the listen probe with one that always
+// succeeds, for a test whose change reaches the probe without testing it.
+func withoutConfigListenProbe(t *testing.T) {
+	t.Helper()
+	old := configSetProbeAddr
+	configSetProbeAddr = func(string) error { return nil }
+	t.Cleanup(func() { configSetProbeAddr = old })
+}
 
 // configEntriesByKey indexes entries by key and fails on a duplicate.
 func configEntriesByKey(t *testing.T, entries []ConfigEntry) map[string]ConfigEntry {
@@ -243,6 +255,7 @@ func TestGetConfigValue(t *testing.T) {
 // TestSetConfigValueKinds checks that set parses every value kind and writes a
 // file the loader reads back with the new value.
 func TestSetConfigValueKinds(t *testing.T) {
+	withoutConfigListenProbe(t)
 	cases := []struct {
 		key, value string
 		want       any
@@ -347,6 +360,7 @@ func relayKeyLines(content string) []string {
 // keeps every comment line with its original indentation and the order of every
 // key.
 func TestSetConfigValueKeepsTemplate(t *testing.T) {
+	withoutConfigListenProbe(t)
 	path := writeRelayConfig(t, string(ConfigTemplate()))
 	before := string(readRelayTestFile(t, path))
 	if _, err := SetConfigValue(path, "/srv/level-data", "relay.tls", "off"); err != nil {
@@ -365,6 +379,7 @@ func TestSetConfigValueKeepsTemplate(t *testing.T) {
 // TestSetConfigValueFillsPlaceholders checks that a set fills in a commented
 // placeholder line and adds a key where its section or user is absent.
 func TestSetConfigValueFillsPlaceholders(t *testing.T) {
+	withoutConfigListenProbe(t)
 	t.Run("relay.address", func(t *testing.T) {
 		path := writeRelayConfig(t, string(ConfigTemplate()))
 		if _, err := SetConfigValue(path, "/srv/level-data", "relay.address", "relay.example.test:17444"); err != nil {
@@ -492,6 +507,64 @@ func TestSetConfigValueSkipsAnUnchangedWrite(t *testing.T) {
 	}
 }
 
+// TestSetConfigValueProbesAChangedListen checks that a changed effective listen
+// address is probed before the file is replaced, so an address another process
+// holds is refused with the installation's wording and the file stays
+// byte-identical.
+func TestSetConfigValueProbesAChangedListen(t *testing.T) {
+	occupant, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = occupant.Close() }()
+
+	path := writeRelayConfig(t, string(ConfigTemplate()))
+	before := readRelayTestFile(t, path)
+	_, err = SetConfigValue(path, "/srv/level-data", "relay.listen", occupant.Addr().String())
+	if err == nil {
+		t.Fatal("SetConfigValue succeeded on an address another listener holds")
+	}
+	for _, want := range []string{"cannot use relay.listen", occupant.Addr().String(), "the address is already in use", "peers-relay install again"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error = %q, want it to contain %q", err, want)
+		}
+	}
+	if after := readRelayTestFile(t, path); !reflect.DeepEqual(after, before) {
+		t.Errorf("the file changed although the probe failed:\n%s", after)
+	}
+}
+
+// TestSetConfigValueSkipsProbeForAnUnchangedListen checks that a set leaving the
+// effective listen address alone succeeds while another listener holds it, as a
+// running relay holds the port it serves on.
+func TestSetConfigValueSkipsProbeForAnUnchangedListen(t *testing.T) {
+	occupant, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = occupant.Close() }()
+
+	content := strings.Replace(string(ConfigTemplate()), "  # listen: \":17444\"", "  listen: \""+occupant.Addr().String()+"\"", 1)
+	path := writeRelayConfig(t, content)
+	if _, err := SetConfigValue(path, "/srv/level-data", "log.level", "debug"); err != nil {
+		t.Fatalf("SetConfigValue(log.level) = %v, want nil while the listen address is unchanged", err)
+	}
+}
+
+// TestSetConfigValueReturnsTheWrittenDigest checks that a change carries the
+// digest of the bytes the file holds after it.
+func TestSetConfigValueReturnsTheWrittenDigest(t *testing.T) {
+	path := writeRelayConfig(t, string(ConfigTemplate()))
+	change, err := SetConfigValue(path, "/srv/level-data", "log.level", "debug")
+	if err != nil {
+		t.Fatalf("SetConfigValue: %v", err)
+	}
+	want := relayusers.Digest(readRelayTestFile(t, path))
+	if change.Digest != want {
+		t.Errorf("Digest = %q, want %q", change.Digest, want)
+	}
+}
+
 // TestSetConfigValueValidation checks that an invalid value or a broken
 // cross-key rule writes nothing and names the key.
 func TestSetConfigValueValidation(t *testing.T) {
@@ -556,6 +629,7 @@ func TestSetConfigValueInvalidFile(t *testing.T) {
 // that a temporary file already owned by the file's owner and group is not
 // chowned.
 func TestSetConfigValueKeepsMode(t *testing.T) {
+	withoutConfigListenProbe(t)
 	for _, mode := range []os.FileMode{0o640, 0o600} {
 		path := writeRelayConfig(t, string(ConfigTemplate()))
 		if err := os.Chmod(path, mode); err != nil {
@@ -687,6 +761,7 @@ func TestReplaceRelayConfigBytesFchownFailure(t *testing.T) {
 // TestSetConfigValueFchmodFailure checks that a failing fchmod leaves the
 // original file and no temporary file.
 func TestSetConfigValueFchmodFailure(t *testing.T) {
+	withoutConfigListenProbe(t)
 	path := writeRelayConfig(t, string(ConfigTemplate()))
 	before := readRelayTestFile(t, path)
 	original := configSetFchmod
@@ -797,6 +872,7 @@ func TestConfigValuePermissions(t *testing.T) {
 // TestConfigNextStartKeys checks that exactly the four keys apply at the next
 // start and that set reports them.
 func TestConfigNextStartKeys(t *testing.T) {
+	withoutConfigListenProbe(t)
 	want := map[string]bool{
 		"relay.address": true, "relay.tls": true, "relay.listen": true, "relay.data_dir": true,
 	}

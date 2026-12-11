@@ -255,6 +255,53 @@ func TestRelayStatusJSONRoundTripsRecordText(t *testing.T) {
 	}
 }
 
+// TestRelayStatusJSONConfigDigest checks that a serving relay's configuration
+// digest appears in the record object, and that a holding record leaves it out.
+func TestRelayStatusJSONConfigDigest(t *testing.T) {
+	running := relayStatusRecord()
+	running.ConfigDigest = "sha256:0123456789abcdef"
+	holding := relayStatusRecord()
+	holding.Listen = ""
+	holding.ConfigDigest = "sha256:0123456789abcdef"
+
+	for _, tc := range []struct {
+		name     string
+		view     service.RelayView
+		want     string
+		wantCode int
+	}{
+		{
+			name:     "serving",
+			view:     service.RelayView{Condition: service.RelayRunning, PID: 4242, Record: running},
+			want:     "sha256:0123456789abcdef",
+			wantCode: exitOK,
+		},
+		{
+			name:     "holding",
+			view:     service.RelayView{Condition: service.RelayHolding, PID: 4242, Record: holding},
+			wantCode: exitFailure,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stdout, stderr, code := runRelayStatusJSON(t, 1000, tc.view)
+			if code != tc.wantCode {
+				t.Fatalf("run = %d (stderr %q), want %d", code, stderr, tc.wantCode)
+			}
+			var doc struct {
+				Record struct {
+					ConfigDigest string `json:"config_digest"`
+				} `json:"record"`
+			}
+			if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+				t.Fatalf("decode %q: %v", stdout, err)
+			}
+			if doc.Record.ConfigDigest != tc.want {
+				t.Errorf("config_digest = %q, want %q", doc.Record.ConfigDigest, tc.want)
+			}
+		})
+	}
+}
+
 // TestRelayStatusJSONRecordMembersMatchStatusRecordPage checks that every
 // member of the record object is spelled as the status record file page spells
 // the same field.

@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	relayConfigTestFile    = "/etc/peers/relay.yaml"
-	relayConfigTestDataDir = "/var/lib/peers-relay"
+	relayConfigTestFile       = "/etc/peers/relay.yaml"
+	relayConfigTestDataDir    = "/var/lib/peers-relay"
+	relayConfigTestStatusFile = "/run/peers-relay/relay-status.json"
 )
 
 // relayConfigTestEntries holds one entry of every value kind the document
@@ -166,16 +167,19 @@ func TestRelayConfigGetJSON(t *testing.T) {
 	}
 }
 
-// TestRelayConfigSet checks the change line, the next-start line for a
-// next-start key whose value changes, its absence when the value is already in
-// force, and the seam arguments.
+// TestRelayConfigSet checks the change line, the adoption line for a key that
+// applies at once, the next-start line for a next-start key whose value
+// changes, the absence of either when the value is already in force, and the
+// seam arguments.
 func TestRelayConfigSet(t *testing.T) {
 	tests := []struct {
-		name   string
-		key    string
-		value  string
-		change relay.ConfigChange
-		want   string
+		name     string
+		key      string
+		value    string
+		change   relay.ConfigChange
+		adoption relay.AdoptionResult
+		wantWait bool
+		want     string
 	}{
 		{
 			name:  "next-start key",
@@ -197,20 +201,45 @@ func TestRelayConfigSet(t *testing.T) {
 			want: "Changed relay.listen in the system-level relay configuration file /etc/peers/relay.yaml: :17444 -> :17444\n",
 		},
 		{
-			name:  "key applied at once",
+			name:  "key applied at once with no relay running",
 			key:   "log.level",
 			value: "debug",
 			change: relay.ConfigChange{
-				Path: relayConfigTestFile, Key: "log.level", Old: "info", New: "debug", NextStart: false,
+				Path: relayConfigTestFile, Key: "log.level", Old: "info", New: "debug",
 			},
-			want: "Changed log.level in the system-level relay configuration file /etc/peers/relay.yaml: info -> debug\n",
+			adoption: relay.AdoptionResult{Adoption: relay.NotRunning},
+			wantWait: true,
+			want:     "Changed log.level in the system-level relay configuration file /etc/peers/relay.yaml: info -> debug\n",
+		},
+		{
+			name:  "key applied at once and adopted",
+			key:   "log.level",
+			value: "debug",
+			change: relay.ConfigChange{
+				Path: relayConfigTestFile, Key: "log.level", Old: "info", New: "debug", Digest: "sha256:0123456789abcdef",
+			},
+			adoption: relay.AdoptionResult{Adoption: relay.Adopted, PID: 4242},
+			wantWait: true,
+			want: "Changed log.level in the system-level relay configuration file /etc/peers/relay.yaml: info -> debug\n" +
+				"The running system-level relay (pid 4242) has adopted the change.\n",
+		},
+		{
+			name:  "key applied at once already in force",
+			key:   "log.level",
+			value: "debug",
+			change: relay.ConfigChange{
+				Path: relayConfigTestFile, Key: "log.level", Old: "debug", New: "debug",
+			},
+			want: "Changed log.level in the system-level relay configuration file /etc/peers/relay.yaml: debug -> debug\n",
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotKey, gotValue string
+			var waited bool
 			a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
 				d.relayConfigPaths = relayConfigTestPaths(new(int))
+				d.relayStatusFile = func(int) (string, error) { return relayConfigTestStatusFile, nil }
 				d.relayConfigSet = func(path, defaultDataDir, key, value string) (relay.ConfigChange, error) {
 					if path != relayConfigTestFile || defaultDataDir != relayConfigTestDataDir {
 						t.Errorf("relayConfigSet path = (%q, %q), want (%q, %q)",
@@ -218,6 +247,14 @@ func TestRelayConfigSet(t *testing.T) {
 					}
 					gotKey, gotValue = key, value
 					return tc.change, nil
+				}
+				d.relayWaitAdopted = func(_ context.Context, req relay.AdoptionRequest) (relay.AdoptionResult, error) {
+					waited = true
+					if !req.Config || req.StatusFile != relayConfigTestStatusFile || req.Digest != tc.change.Digest {
+						t.Errorf("relayWaitAdopted request = %+v, want the config digest %q from %q",
+							req, tc.change.Digest, relayConfigTestStatusFile)
+					}
+					return tc.adoption, nil
 				}
 			})
 
@@ -227,10 +264,46 @@ func TestRelayConfigSet(t *testing.T) {
 			if gotKey != tc.key || gotValue != tc.value {
 				t.Errorf("relayConfigSet received (%q, %q), want (%q, %q)", gotKey, gotValue, tc.key, tc.value)
 			}
+			if waited != tc.wantWait {
+				t.Errorf("relayWaitAdopted called = %v, want %v", waited, tc.wantWait)
+			}
 			if got := stdout.String(); got != tc.want {
 				t.Errorf("stdout = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestRelayConfigSetUnadoptedTimeout checks that a set of a key applied at once
+// exits 1 with the wording the user and key commands use when the relay does not
+// report adopting the change.
+func TestRelayConfigSetUnadoptedTimeout(t *testing.T) {
+	a, stdout, stderr := newRelayTestApp(0, func(d *deps) {
+		d.relayConfigPaths = relayConfigTestPaths(new(int))
+		d.relayStatusFile = func(int) (string, error) { return relayConfigTestStatusFile, nil }
+		d.relayConfigSet = func(string, string, string, string) (relay.ConfigChange, error) {
+			return relay.ConfigChange{
+				Path: relayConfigTestFile, Key: "log.level", Old: "info", New: "debug", Digest: "sha256:0123456789abcdef",
+			}, nil
+		}
+		d.relayWaitAdopted = func(context.Context, relay.AdoptionRequest) (relay.AdoptionResult, error) {
+			return relay.AdoptionResult{}, &relay.NotAdoptedError{
+				PID:    4242,
+				Reason: "it did not report adopting it within 10s; check the relay's log",
+			}
+		}
+	})
+
+	code := a.runRelay(context.Background(), []string{"config", "set", "log.level", "debug"})
+	if code == exitOK {
+		t.Fatalf("run(relay config set) = %d, want a failure", code)
+	}
+	if got, want := stdout.String(), "Changed log.level in the system-level relay configuration file /etc/peers/relay.yaml: info -> debug\n"; got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+	want := "cannot confirm that the running system-level relay (pid 4242) adopted the change: it did not report adopting it within 10s; check the relay's log"
+	if !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
 	}
 }
 

@@ -278,9 +278,9 @@ peers-relay config get <key> [flags]
 peers-relay config set <key> <value> [flags]
 ```
 
-修改中继配置文件的一个键。命令把 `value` 解析为一个 YAML 值：整数键取整数，时长键取 `15m` 这样的时长，布尔键取 `true` 或 `false`，`relay.trusted_gateways` 取 `[127.0.0.1, 10.0.0.0/8]` 这样的流式序列。它编辑 YAML 文档，因此文件保留注释和键的顺序，模板中注释掉的键会在原位置取消注释。写入前它用中继自己的加载器校验整个结果；加载器拒绝的键或值会失败，列出每一个错误，文件保持不变。它原子地替换文件，保留其属主、属组与权限（用户级为 `0600`，系统级为 root、属组 `peers-relay`、权限 `0640`）。
+修改中继配置文件的一个键。命令把 `value` 解析为一个 YAML 值：整数键取整数，时长键取 `15m` 这样的时长，布尔键取 `true` 或 `false`，`relay.trusted_gateways` 取 `[127.0.0.1, 10.0.0.0/8]` 这样的流式序列。它编辑 YAML 文档，因此文件保留注释和键的顺序，模板中注释掉的键会在原位置取消注释。写入前它用中继自己的加载器校验整个结果；加载器拒绝的键或值会失败，列出每一个错误，文件保持不变。它原子地替换文件，保留其属主、属组与权限（用户级为 `0600`，系统级为 root、属组 `peers-relay`、权限 `0640`）。改动会改变生效的监听地址时，命令先像 `peers-relay install` 那样绑定再关闭以探测该地址，地址无法绑定时按安装命令的措辞拒绝，文件保持不变；地址未变时不探测，所以正持有该端口的中继不会让这次设置失败。
 
-成功时输出 `Changed <key> in the <level>-level relay configuration file <path>: <old> -> <new>`。对于只在下次启动时生效的 `relay.address`、`relay.tls`、`relay.listen` 与 `relay.data_dir`，把值改成不同的值时会再输出一行：`The change applies at the next start of the relay service; restart it with peers-relay restart.` 其余每个键在中继运行期间生效，运行中的中继通过监视文件采纳改动，与采纳手工编辑的文件相同。
+成功时输出 `Changed <key> in the <level>-level relay configuration file <path>: <old> -> <new>`。对于只在下次启动时生效的 `relay.address`、`relay.tls`、`relay.listen` 与 `relay.data_dir`，把值改成不同的值时会再输出一行：`The change applies at the next start of the relay service; restart it with peers-relay restart.` 然后不等待就返回。其余每个键在中继运行期间生效；写入后，命令最多等待 10 秒，直到运行中的中继在状态记录里报告已采用新文件，因此返回时改动已经生效。中继采用改动后，命令再输出一行：`The running <level>-level relay (pid <pid>) has adopted the change.` 没有中继运行，或中继因未设置 `relay.address` 而处于保留状态、不提供服务时，等待立即结束，也不输出这一行。中继在 10 秒内没有确认采用时，命令以退出码 1 结束，失败文本与 `user` 和 `key` 命令的相同。
 
 命令需要对配置文件的写权限：用户级为账户自己的文件，系统级为 root 的文件，所以系统级的 `config set` 以 root 运行。shell 补全会给出固定键。文件不存在时命令失败，并提示 `peers-relay install`；文件是符号链接时命令会拒绝它；无法保留文件的属主、属组或权限时命令失败，且什么都不替换。用法错误以退出码 2 结束，其余失败以退出码 1 结束。
 
@@ -416,7 +416,7 @@ Update: <available> available (running <version>); run [sudo ]peers update
 带 `--json` 时，命令改为写出一个文档，替代上面的文字：标准输出上一行紧凑 JSON，第一个成员为值为 1 的 `format`，遵循上面该标志条目给出的规则：
 
 ```json
-{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","obsolete_keys":[],"config_error":"","users_error":"","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":2048,"relayed_connections_opened":0,"throttled_ms":0}],"warnings":[]}}
+{"format":1,"service":"relay","level":"system","state":"running","pid":4242,"stale":false,"record":{"pid":4242,"version":"{{< release >}}","started_at":"2026-12-09T10:00:00Z","updated_at":"2026-12-09T10:05:00Z","listen":":17444","address":"relay.example.com:17444","tls":"self_signed","self_signed_not_after":"2027-03-03T00:00:00Z","config_digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","obsolete_keys":[],"config_error":"","users_error":"","users":2,"keys":3,"connections":5,"unauthenticated":1,"evictions":0,"registrations":4,"pending_dials":0,"relayed_connections":1,"max_relayed_connections":512,"throttled_connections":0,"relay_throttled_connections":0,"bytes_forwarded":1258291,"memory":{"per_relayed_connection":245760},"usage":[{"user":"alice","registrations":1,"relayed_connections":2,"control_connections":3,"bytes_sent":2048,"relayed_connections_opened":0,"throttled_ms":0}],"warnings":[]}}
 ```
 
 | 成员 | 类型 | 出现时机 | 含义 |
@@ -428,7 +428,7 @@ Update: <available> available (running <version>); run [sudo ]peers update
 | `pid` | 整数 | 该状态带有进程号时 | 中继的进程号：`running`、`holding`、`starting` 与 `record_unreadable`。 |
 | `stale` | 布尔值 | 记录描述该中继时 | 记录是否已超过 30 秒未更新。 |
 | `detail` | 字符串 | `record_unreadable` | 记录读不出来的原因。 |
-| `record` | 对象 | 记录描述该中继时 | 记录中文字会显示的各字段，另加 `obsolete_keys`、`config_error`、`users_error`、`warnings`、`usage` 与 `available_version`，按[状态记录文件]({{< relref "docs/reference/files" >}})的字段名命名；只属于对外提供服务的中继的字段，在中继运行而不提供服务时略去，与文字一致。 |
+| `record` | 对象 | 记录描述该中继时 | 记录中文字会显示的各字段，另加 `obsolete_keys`、`config_error`、`users_error`、`config_digest`、`warnings`、`usage` 与 `available_version`，按[状态记录文件]({{< relref "docs/reference/files" >}})的字段名命名；只属于对外提供服务的中继的字段，在中继运行而不提供服务时略去，与文字一致。 |
 
 `record.usage` 按记录顺序每个中继用户一项，成员名与状态记录文件一致；`record.warnings` 每条警告一项，给出 `code` 与 `message`。`record.obsolete_keys` 总是存在，给出采用的配置文件设置的不再使用的键，没有时写 `[]`；`record.config_error` 与 `record.users_error` 总是存在，给出磁盘上的配置文件或用户与密钥文件未被采用的原因，采用时为空。没有项目的列表写作 `[]`，其余值不适用的成员略去。
 
