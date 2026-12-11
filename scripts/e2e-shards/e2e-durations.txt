@@ -1126,7 +1126,9 @@ github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig162_NoMCPMakesNoRegis
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig162_SystemInstallRegistersOpencode 8.03
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig162_UserInstallRegistersOpencode 8.68
 github.com/wangzw/peers/test/e2e/system TestREQBrokerConfig162_WithoutOpencode 5.21
+github.com/wangzw/peers/test/e2e/system TestREQBrokerDiscovery033_PeerListWithoutConfigRead 23.97
 github.com/wangzw/peers/test/e2e/system TestREQBrokerDiscovery034_SystemBrokerRelays 3.32
+github.com/wangzw/peers/test/e2e/system TestREQBrokerDiscovery039_RelayListByPermission 20.08
 github.com/wangzw/peers/test/e2e/system TestREQBrokerPairing002_DefaultAliasHostAndAccount 4.95
 github.com/wangzw/peers/test/e2e/system TestREQHumanChannel014_ListsSessionsOfTheAccount 3.87
 github.com/wangzw/peers/test/e2e/system TestREQHumanChannel022_RecordReadableOnlyByTheOwner 5.86

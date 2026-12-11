@@ -391,7 +391,7 @@ Setting, changing or deleting the pre-provisioned static key through a terminal 
 
 - **Acceptance**: An account with write permission on the configuration file sets, changes and deletes the pre-provisioned static key through `peers-broker config set`: each attempt exits nonzero with an error stating that this option can only be set in the configuration file; the configuration file content is unchanged, and pairing with the key set before the attempts still succeeds.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/config_tools_test.go` `TestConfigTools` (`StaticKeyThroughTools` and `StaticKeyThroughTerminal`: setting, changing and deleting the key through the tool and the terminal, the file unchanged, and pairing with the earlier key still succeeding)
 
 ### REQ-broker-pairing-052
 

@@ -905,7 +905,7 @@ Reading configuration, through a tool or in the terminal, MUST state of each rel
 
 - **Acceptance**: On a host with a system Broker and account A's user Broker on different ports and with different aliases, A's `peers-broker config get` reads its user Broker's alias, account B without a user Broker reads the system Broker's alias, and `sudo peers-broker config get` reads the system Broker's alias. `peers broker list` and `peers key create` run by A, by B and with sudo select the same Broker as `peers-broker config get` in each case: the Brokers listed and the advertised addresses `peers key create` gives are those of the selected Broker. Stop A's user Broker service, leaving it installed: A's `peers-broker config get` reads the system Broker's alias.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/level_from_account_test.go` `TestLevelFromAccount/REQ-broker-config-098`
 
 ### REQ-broker-config-099
 
@@ -1105,15 +1105,15 @@ Reading and modifying configuration in the terminal MUST cover every option of t
 
 - **Acceptance**: As an account with write permission on the configuration file, for each option the generated configuration file of `REQ-broker-config-040` lists, other than the pre-provisioned static key and the options of `REQ-broker-config-072`, `REQ-broker-config-074` and `REQ-agent-messaging-092`: `peers-broker config get` gives its current value, and `peers-broker config set` with a valid value different from the current one succeeds and the next `peers-broker config get` gives the new value. `peers-broker config list` lists each of these options and states of the pre-provisioned static key only whether it is set.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/config_tools_test.go` `TestConfigTools/EveryTemplateKeyThroughTerminal`
 
 ### REQ-broker-config-122
 
 Reading configuration in the terminal MUST cover the relay list, the direct probe interval and the limit on the agents one account holds (`REQ-broker-config-072`, `REQ-broker-config-074`, `REQ-agent-messaging-092`), stating of a relay API key only whether it is set (`REQ-broker-config-095`). Modifying configuration with `peers-broker config set` MUST cover the direct probe interval and the limit on the agents one account holds, and MUST change no item of a relay entry: relay entries are changed only as `REQ-broker-config-133` allows.
 
 - **Acceptance**: As an account with write permission on the configuration file and relays.yaml, with relay R configured in relays.yaml: `peers-broker config get` gives the direct probe interval and R's address, self-signed trust setting and registration setting, and states of R's relay API key only that it is set. `peers-broker config set` changes the direct probe interval to a valid different value, succeeding, and the next `peers-broker config get` gives the new value. `peers-broker config set` of R's address, self-signed trust setting or registration setting fails, naming `peers relay change R`, `peers relay remove R` and relays.yaml, and R is unchanged. `peers-broker config get` gives the limit on the agents one account holds, and `peers-broker config set` changes it to a valid different value, which the next `peers-broker config get` gives.
-- **Status**: Not implemented
-- **E2E test**: `test/e2e/config_tools_test.go` `TestConfigTools` (`RelayReading` and `RelayTerminal`: the relay list, the refusal of relay entry keys and `link.direct_probe_interval` through the tools and the terminal); `peers-broker config get` and `peers-broker config set` handling the limit on the agents one account holds has no end-to-end test, which is the part keeping the status at Not implemented.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/config_tools_test.go` `TestConfigTools` (`RelayReading` and `RelayTerminal`: the relay list, the refusal of relay entry keys and `link.direct_probe_interval` through the tools and the terminal, and the limit on the agents one account holds through `peers-broker config get` and `set`)
 
 ### REQ-broker-config-123
 

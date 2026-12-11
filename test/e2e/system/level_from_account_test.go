@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -27,7 +28,20 @@ const (
 	levelTestSystemAudit  = "/var/log/peers/audit.log"
 	levelTestSystemListen = "127.0.0.1:17449"
 	levelTestUserListen   = "127.0.0.1:17448"
+	levelTestPeerListen   = "127.0.0.1:17447"
 	levelTestUserAccount  = "peer"
+
+	// The accounts and values REQ-broker-config-098 uses: an account with a
+	// user Broker, one without, and root, with a different alias and advertised
+	// address at each level.
+	levelTestOtherAccount    = "other"
+	levelTestPeerAccount     = "alice"
+	levelTestAdminGroup      = "peers-admins"
+	levelTestSystemAlias098  = "level-098-system"
+	levelTestUserAlias098    = "level-098-user"
+	levelTestPeerAlias098    = "level-098-peer"
+	levelTestSystemAddress98 = "192.0.2.98:17443"
+	levelTestUserAddress98   = "192.0.2.99:17443"
 
 	// levelTestCommandBound bounds one peers invocation, so a build that still
 	// accepts a level flag cannot leave a service run running forever.
@@ -122,6 +136,74 @@ func TestLevelFromAccount(t *testing.T) {
 		if uid := levelTestProcessUID(t, levelTestUserPID(t, userEnv)); uid != peerUID {
 			t.Errorf("the user Broker runs as uid %d, want %d", uid, peerUID)
 		}
+	})
+
+	t.Run("REQ-broker-config-098", func(t *testing.T) {
+		// Make the system configuration readable and writable by the
+		// administration group, so the account without a user Broker and A
+		// after its user Broker stops can use the system Broker.
+		levelTestRequire(t, levelTestRun(t, "root", nil, "chgrp", levelTestAdminGroup, levelTestSystemConfig),
+			"giving the system configuration to "+levelTestAdminGroup)
+		levelTestRequire(t, levelTestRun(t, "root", nil, "chmod", "0660", levelTestSystemConfig),
+			"making the system configuration group writable")
+		for _, account := range []string{levelTestUserAccount, levelTestOtherAccount} {
+			levelTestRequire(t, levelTestRun(t, "root", nil, "usermod", "-aG", levelTestAdminGroup, account),
+				"adding "+account+" to "+levelTestAdminGroup)
+		}
+
+		// Different aliases and advertised addresses at the two levels tell the
+		// two Brokers apart in every output below.
+		levelTestSetConfig(t, "root", nil, "broker.alias", levelTestSystemAlias098)
+		levelTestSetConfig(t, levelTestUserAccount, userEnv, "broker.alias", levelTestUserAlias098)
+		levelTestSetConfig(t, "root", nil, "broker.advertise", levelTestSystemAddress98)
+		levelTestSetConfig(t, levelTestUserAccount, userEnv, "broker.advertise", levelTestUserAddress98)
+
+		// A's user Broker gets one peer of its own, so the peer list shows which
+		// Broker answered: only A's Broker knows this peer.
+		levelTestWriteAs(t, levelTestPeerAccount, "/home/alice/.peers/config.yaml",
+			"broker:\n  listen: \""+levelTestPeerListen+"\"\n  alias: \""+levelTestPeerAlias098+"\"\n"+
+				"link:\n  reconnect_min: 1s\n  reconnect_max: 2s\n  keepalive_interval: 2s\n  keepalive_timeout: 1s\n",
+			0o600, 0o700)
+		syscontainer.StartUserBroker(t, levelTestPeerAccount)
+		key := levelTestPairingKey(t, levelTestUserAccount, userEnv)
+		levelTestRequire(t, levelTestPeers(t, levelTestPeerAccount, nil,
+			"broker", "connect", levelTestUserListen, "--key", key), "broker connect as "+levelTestPeerAccount)
+		levelTestWaitPeerState(t, levelTestUserAccount, userEnv, levelTestPeerAlias098, "connected")
+
+		for _, step := range []struct {
+			account string
+			env     []string
+			alias   string
+		}{
+			{levelTestUserAccount, userEnv, levelTestUserAlias098},
+			{levelTestOtherAccount, nil, levelTestSystemAlias098},
+			{"root", nil, levelTestSystemAlias098},
+		} {
+			levelTestRequireConfigValue(t, step.account, step.env, "broker.alias", step.alias)
+		}
+
+		levelTestRequireBrokerList(t, levelTestUserAccount, userEnv, []string{levelTestPeerAlias098})
+		for _, account := range []string{levelTestOtherAccount, "root"} {
+			levelTestRequireBrokerList(t, account, nil, nil)
+		}
+
+		levelTestRequireKeyAddresses(t, levelTestUserAccount, userEnv, levelTestUserAddress98, levelTestSystemAddress98)
+		for _, account := range []string{levelTestOtherAccount, "root"} {
+			levelTestRequireKeyAddresses(t, account, nil, levelTestSystemAddress98, levelTestUserAddress98)
+		}
+
+		// A's user Broker stops but stays installed, so A now selects the
+		// system Broker.
+		levelTestRequire(t, levelTestBroker(t, levelTestUserAccount, userEnv, "stop"), "service stop as "+levelTestUserAccount)
+		harness.Eventually(t, 15*time.Second, "the user Broker to stop", func() (bool, string) {
+			pid := levelTestUserPID(t, userEnv)
+			return pid == 0, fmt.Sprintf("MainPID = %d", pid)
+		})
+		levelTestRequireConfigValue(t, levelTestUserAccount, userEnv, "broker.alias", levelTestSystemAlias098)
+
+		// Leave the user Broker running for the subtests that follow.
+		levelTestRequire(t, levelTestBroker(t, levelTestUserAccount, userEnv, "start"), "service start as "+levelTestUserAccount)
+		levelTestWaitFor(t, "the user Broker socket", levelTestUserSocket(t))
 	})
 
 	t.Run("REQ-broker-config-104", func(t *testing.T) {
@@ -711,6 +793,120 @@ func levelTestBroker(t *testing.T, account string, env []string, args ...string)
 	}
 	result.ExitCode = exitErr.ExitCode()
 	return result
+}
+
+// levelTestSetConfig sets one configuration key through peers-broker and
+// requires the change the terminal reports.
+func levelTestSetConfig(t *testing.T, account string, env []string, key, value string) {
+	t.Helper()
+	res := levelTestBroker(t, account, env, "config", "set", key, value)
+	levelTestRequire(t, res, "config set "+key+" as "+account)
+	if !strings.Contains(res.Stdout, "Changed "+key+" on the ") {
+		t.Fatalf("config set %s as %s printed %q, want it to state the change", key, account, res.Stdout)
+	}
+}
+
+// levelTestRequireConfigValue requires peers-broker config get to give want.
+func levelTestRequireConfigValue(t *testing.T, account string, env []string, key, want string) {
+	t.Helper()
+	res := levelTestBroker(t, account, env, "config", "get", key)
+	levelTestRequire(t, res, "config get "+key+" as "+account)
+	got := ""
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if value, ok := strings.CutPrefix(line, key+" = "); ok {
+			got = value
+			break
+		}
+	}
+	if got != want {
+		t.Fatalf("config get %s as %s = %q, want %q\nstdout: %s", key, account, got, want, res.Stdout)
+	}
+}
+
+// levelTestPairingKey creates a one-time pairing key on the selected Broker and
+// returns it.
+func levelTestPairingKey(t *testing.T, account string, env []string) string {
+	t.Helper()
+	res := levelTestPeers(t, account, env, "key", "create")
+	levelTestRequire(t, res, "key create as "+account)
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if key := strings.TrimSpace(strings.TrimPrefix(line, "Key: ")); key != line && key != "" {
+			return key
+		}
+	}
+	t.Fatalf("key create as %s printed no key:\n%s", account, res.Stdout)
+	return ""
+}
+
+// levelTestBrokerEntry is the part of a `peers broker list --json` entry these
+// checks read.
+type levelTestBrokerEntry struct {
+	Alias        string `json:"alias"`
+	Reachability string `json:"reachability"`
+}
+
+// levelTestBrokerList returns the peers `peers broker list --json` reports for
+// the Broker the account selects.
+func levelTestBrokerList(t *testing.T, account string, env []string) []levelTestBrokerEntry {
+	t.Helper()
+	res := levelTestPeers(t, account, env, "broker", "list", "--json")
+	levelTestRequire(t, res, "broker list --json as "+account)
+	var doc struct {
+		Brokers []levelTestBrokerEntry `json:"brokers"`
+	}
+	if err := json.Unmarshal([]byte(res.Stdout), &doc); err != nil {
+		t.Fatalf("decoding broker list --json as %s: %v\n%s", account, err, res.Stdout)
+	}
+	return doc.Brokers
+}
+
+// levelTestRequireBrokerList requires the listed peers to carry exactly the
+// wanted aliases, in any order.
+func levelTestRequireBrokerList(t *testing.T, account string, env, want []string) {
+	t.Helper()
+	got := levelTestBrokerList(t, account, env)
+	seen := make(map[string]bool, len(got))
+	for _, entry := range got {
+		seen[entry.Alias] = true
+	}
+	if len(got) != len(want) {
+		t.Fatalf("broker list --json as %s lists %d peers, want %d: %v", account, len(got), len(want), got)
+	}
+	for _, alias := range want {
+		if !seen[alias] {
+			t.Fatalf("broker list --json as %s does not list %s: %v", account, alias, got)
+		}
+	}
+}
+
+// levelTestWaitPeerState waits until the account's Broker lists alias in the
+// reachability state want.
+func levelTestWaitPeerState(t *testing.T, account string, env []string, alias, want string) {
+	t.Helper()
+	harness.Eventually(t, harness.EventTimeout, "peer "+alias+" to be "+want+" for "+account, func() (bool, string) {
+		for _, entry := range levelTestBrokerList(t, account, env) {
+			if entry.Alias == alias {
+				return entry.Reachability == want, "reachability is " + entry.Reachability
+			}
+		}
+		return false, "the peer is not listed"
+	})
+}
+
+// levelTestRequireKeyAddresses requires key create to advertise only want and
+// none of the addresses at the other level.
+func levelTestRequireKeyAddresses(t *testing.T, account string, env []string, want string, unwanted ...string) {
+	t.Helper()
+	res := levelTestPeers(t, account, env, "key", "create")
+	levelTestRequire(t, res, "key create as "+account)
+	if !strings.Contains(res.Stdout, want) {
+		t.Fatalf("key create as %s does not advertise %s:\n%s", account, want, res.Stdout)
+	}
+	for _, address := range unwanted {
+		if strings.Contains(res.Stdout, address) {
+			t.Fatalf("key create as %s advertises %s, which belongs to the other level:\n%s", account, address, res.Stdout)
+		}
+	}
 }
 
 // levelTestRun runs a command as account and returns its output; a command

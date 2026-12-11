@@ -50,6 +50,67 @@ const (
 	ctRelayKeyTwo = "prk_" + "0123456789abcdefghjkmnpqrstvwxyz" + "0123456789abcdefghjm"
 )
 
+// cf121Kind decides how the terminal renders a configuration value, so a check
+// can compare values rather than spellings.
+type cf121Kind int
+
+const (
+	cf121String cf121Kind = iota
+	cf121Bool
+	cf121Int
+	cf121Duration
+	cf121List
+)
+
+// cf121Key is one key REQ-broker-config-121 covers.
+type cf121Key struct {
+	key  string
+	kind cf121Kind
+}
+
+// cf121Keys are the template's keys that the terminal may set, copied from
+// test/e2e/system/config_template_test.go rather than read from the
+// implementation: a key the template gains without this list fails that test's
+// own key check. Excluded are the pre-provisioned static key, the relay list,
+// the direct probe interval and the agent limit (REQ-broker-config-072, -074,
+// -121 and REQ-agent-messaging-092).
+var cf121Keys = []cf121Key{
+	{"broker.alias", cf121String},
+	{"broker.public", cf121Bool},
+	{"broker.listen", cf121String},
+	{"broker.offline", cf121Bool},
+	{"broker.advertise", cf121String},
+	{"broker.advertise_extra", cf121List},
+	{"broker.address_check_interval", cf121Duration},
+	{"broker.local_socket_group", cf121String},
+	{"broker.local_socket_mode", cf121String},
+	{"pairing.max_failures", cf121Int},
+	{"pairing.max_attempts_per_minute", cf121Int},
+	{"topics.auto_join", cf121Bool},
+	{"directory.reconcile_interval", cf121Duration},
+	{"directory.max_records", cf121Int},
+	{"directory.max_records_per_link", cf121Int},
+	{"directory.max_topics_per_publisher", cf121Int},
+	{"send.link_retries", cf121Int},
+	{"send.link_backoff", cf121Duration},
+	{"send.request_timeout", cf121Duration},
+	{"send.inbox_retries", cf121Int},
+	{"send.inbox_backoff", cf121Duration},
+	{"send.inbox_timeout", cf121Duration},
+	{"send.dedupe_window", cf121Duration},
+	{"link.dial_timeout", cf121Duration},
+	{"link.reconnect_min", cf121Duration},
+	{"link.reconnect_max", cf121Duration},
+	{"link.reconnect_grace", cf121Duration},
+	{"link.keepalive_interval", cf121Duration},
+	{"link.keepalive_timeout", cf121Duration},
+	{"log.level", cf121String},
+	{"log.audit_max_mib", cf121Int},
+	{"log.audit_keep", cf121Int},
+	{"update.check", cf121Bool},
+	{"update.check_interval", cf121Duration},
+}
+
 // TestConfigToolAnnotations checks that readOnlyHint is set on exactly the MCP
 // tools with no side effects.
 func TestConfigToolAnnotations(t *testing.T) {
@@ -681,6 +742,50 @@ func TestConfigTools(t *testing.T) {
 		}
 	})
 
+	t.Run("StaticKeyThroughTerminal", func(t *testing.T) {
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "config-static-key-terminal"})
+		listen := host.FreeAddr(t)
+		ctStartBroker(t, host, harness.BrokerSpec{
+			ConfigYAML: ctConfig(
+				"broker:\n  listen: "+yamlString(listen)+"\n",
+				fmt.Sprintf("pairing:\n  static_key: %q\n", ctStaticKeyOne),
+			),
+		})
+		bin := ctBinary(t)
+
+		before := ctConfigHash(t, host)
+		for _, value := range []string{ctStaticKeyTwo, ctStaticKeyThr, ""} {
+			res := host.ExecProgram(t, []string{bin, "config", "set", "pairing.static_key", value}, progname.Broker, nil)
+			if res.ExitCode == 0 {
+				t.Fatalf("peers-broker config set pairing.static_key accepted %q", value)
+			}
+			combined := res.Stdout + res.Stderr
+			if !strings.Contains(combined, "can only be set in the configuration file") {
+				t.Fatalf("the refusal %q does not say the key can only be set in the file", combined)
+			}
+			if value != "" && strings.Contains(combined, value) {
+				t.Fatalf("the refusal %q contains the attempted value", combined)
+			}
+		}
+		if after := ctConfigHash(t, host); after != before {
+			t.Fatalf("a refused static key change rewrote the configuration file: %s -> %s", before, after)
+		}
+		if got := ctConfigGetValue(t, host, "pairing.static_key"); got != "set" {
+			t.Fatalf("pairing.static_key reads %q after the refusals, want set", got)
+		}
+
+		// The key the file set before the attempts still pairs.
+		second := harness.NewLocalHost(t, harness.LocalOptions{Name: "config-static-key-terminal-b"})
+		ctStartBroker(t, second, harness.BrokerSpec{
+			ConfigYAML: ctConfig("broker:\n  listen: " + yamlString(second.FreeAddr(t)) + "\n"),
+		})
+		res := second.ExecProgram(t, []string{bin, "broker", "connect", listen, "--key", ctStaticKeyOne}, progname.Client, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("the static key set before the refusals no longer pairs: exit %d\nstdout: %s\nstderr: %s",
+				res.ExitCode, res.Stdout, res.Stderr)
+		}
+	})
+
 	t.Run("RelayReading", func(t *testing.T) {
 		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "relay-config-read"})
 		listen := host.FreeAddr(t)
@@ -1040,6 +1145,38 @@ func TestConfigTools(t *testing.T) {
 			t.Fatalf("peers-broker config get link.direct_probe_interval = %q, want 1m0s", got)
 		}
 
+		// The limit on the agents one account holds reads and changes through
+		// the terminal, and a value outside its range is refused.
+		if got := ctConfigGetValue(t, host, "broker.max_agents_per_account"); got != "256" {
+			t.Fatalf("peers-broker config get broker.max_agents_per_account = %q, want the default 256", got)
+		}
+		res = host.ExecProgram(t, []string{bin, "config", "set", "broker.max_agents_per_account", "300"}, progname.Broker, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers-broker config set broker.max_agents_per_account 300 exited %d: %s", res.ExitCode, res.Stderr)
+		}
+		if !strings.Contains(res.Stdout, "Changed broker.max_agents_per_account on the user-level Broker: 256 -> 300") {
+			t.Fatalf("peers-broker config set broker.max_agents_per_account printed %q", res.Stdout)
+		}
+		if got := ctConfigGetValue(t, host, "broker.max_agents_per_account"); got != "300" {
+			t.Fatalf("peers-broker config get broker.max_agents_per_account = %q after the change, want 300", got)
+		}
+		beforeLimit := ctConfigHash(t, host)
+		for _, invalid := range []string{"0", "16385"} {
+			res = host.ExecProgram(t, []string{bin, "config", "set", "broker.max_agents_per_account", invalid}, progname.Broker, nil)
+			if res.ExitCode == 0 {
+				t.Fatalf("peers-broker config set broker.max_agents_per_account accepted %s", invalid)
+			}
+			if !strings.Contains(res.Stdout+res.Stderr, "must be between 1 and 16384") {
+				t.Fatalf("the refusal of %s does not state the range: %s%s", invalid, res.Stdout, res.Stderr)
+			}
+		}
+		if after := ctConfigHash(t, host); after != beforeLimit {
+			t.Fatal("a refused agent limit rewrote the configuration file")
+		}
+		if got := ctConfigGetValue(t, host, "broker.max_agents_per_account"); got != "300" {
+			t.Fatalf("broker.max_agents_per_account = %q after the refusals, want 300", got)
+		}
+
 		relaysPath := host.AccountHome() + "/.peers/relays.yaml"
 		newAddr := host.FreeAddr(t)
 		beforeAddress := ctRelaysHash(t, host)
@@ -1148,6 +1285,125 @@ func TestConfigTools(t *testing.T) {
 		ctMustNotLeakRelayKey(t, "the runtime log", string(host.BrokerLog(t)))
 		ctMustNotLeakRelayKey(t, "the audit log", ctAuditLogString(t, host))
 	})
+
+	t.Run("EveryTemplateKeyThroughTerminal", func(t *testing.T) {
+		host := harness.NewLocalHost(t, harness.LocalOptions{Name: "config-every-key"})
+		listen := host.FreeAddr(t)
+		ctStartBroker(t, host, harness.BrokerSpec{
+			ConfigYAML: ctConfig(
+				"broker:\n  listen: "+yamlString(listen)+"\n",
+				fmt.Sprintf("pairing:\n  static_key: %q\n", ctStaticKeyOne),
+			),
+		})
+		bin := ctBinary(t)
+
+		// One value per key that differs from the template's default and
+		// satisfies every cross-key rule, whatever order the loop sets them in.
+		values := map[string]string{
+			"broker.alias":                       "req121-alias",
+			"broker.public":                      "true",
+			"broker.listen":                      host.FreeAddr(t),
+			"broker.offline":                     "true",
+			"broker.advertise":                   "192.0.2.120:17443",
+			"broker.advertise_extra":             "[192.0.2.121:17443]",
+			"broker.address_check_interval":      "2m",
+			"broker.local_socket_group":          "peers",
+			"broker.local_socket_mode":           "0600",
+			"pairing.max_failures":               "6",
+			"pairing.max_attempts_per_minute":    "12",
+			"topics.auto_join":                   "false",
+			"directory.reconcile_interval":       "20m",
+			"directory.max_records":              "2000",
+			"directory.max_records_per_link":     "300",
+			"directory.max_topics_per_publisher": "20",
+			"send.link_retries":                  "6",
+			"send.link_backoff":                  "750ms",
+			"send.request_timeout":               "25s",
+			"send.inbox_retries":                 "3",
+			"send.inbox_backoff":                 "250ms",
+			"send.inbox_timeout":                 "6s",
+			"send.dedupe_window":                 "6m",
+			"link.dial_timeout":                  "7s",
+			"link.reconnect_min":                 "200ms",
+			"link.reconnect_max":                 "30s",
+			"link.reconnect_grace":               "3m",
+			"link.keepalive_interval":            "20s",
+			"link.keepalive_timeout":             "5s",
+			"log.level":                          "debug",
+			"log.audit_max_mib":                  "5",
+			"log.audit_keep":                     "3",
+			"update.check":                       "false",
+			"update.check_interval":              "2h",
+		}
+		for _, item := range cf121Keys {
+			value, ok := values[item.key]
+			if !ok {
+				t.Fatalf("REQ-broker-config-121 covers %s, which has no value in this test", item.key)
+			}
+			want := cf121Render(t, item.kind, value)
+			if before := ctConfigGetValue(t, host, item.key); before == want {
+				t.Fatalf("%s already reads %q, so setting it would not change it", item.key, want)
+			}
+			res := host.ExecProgram(t, []string{bin, "config", "set", item.key, value}, progname.Broker, nil)
+			if res.ExitCode != 0 {
+				t.Fatalf("peers-broker config set %s %s exited %d\nstdout: %s\nstderr: %s",
+					item.key, value, res.ExitCode, res.Stdout, res.Stderr)
+			}
+			if !strings.Contains(res.Stdout, "Changed "+item.key+" on the user-level Broker:") {
+				t.Fatalf("peers-broker config set %s printed %q, want the change", item.key, res.Stdout)
+			}
+			if got := ctConfigGetValue(t, host, item.key); got != want {
+				t.Fatalf("peers-broker config get %s = %q after setting %q, want %q", item.key, got, value, want)
+			}
+		}
+
+		res := host.ExecProgram(t, []string{bin, "config", "list"}, progname.Broker, nil)
+		if res.ExitCode != 0 {
+			t.Fatalf("peers-broker config list exited %d: %s", res.ExitCode, res.Stderr)
+		}
+		for _, item := range cf121Keys {
+			if _, ok := cf121ListValue(res.Stdout, item.key); !ok {
+				t.Fatalf("peers-broker config list has no %s:\n%s", item.key, res.Stdout)
+			}
+		}
+		if got, ok := cf121ListValue(res.Stdout, "pairing.static_key"); !ok || got != "set" {
+			t.Fatalf("peers-broker config list pairing.static_key = %q (present %v), want set", got, ok)
+		}
+		if strings.Contains(res.Stdout, ctStaticKeyOne) {
+			t.Fatal("peers-broker config list shows the static key value")
+		}
+	})
+}
+
+// cf121Render returns the value the terminal prints for one setting.
+func cf121Render(t *testing.T, kind cf121Kind, text string) string {
+	t.Helper()
+	switch kind {
+	case cf121Int:
+		n, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			t.Fatalf("REQ-broker-config-121 test value %q is not an integer: %v", text, err)
+		}
+		return strconv.FormatInt(n, 10)
+	case cf121Duration:
+		d, err := time.ParseDuration(text)
+		if err != nil {
+			t.Fatalf("REQ-broker-config-121 test value %q is not a duration: %v", text, err)
+		}
+		return d.String()
+	default:
+		return text
+	}
+}
+
+// cf121ListValue returns the value peers-broker config list prints for key.
+func cf121ListValue(out, key string) (string, bool) {
+	for _, line := range strings.Split(out, "\n") {
+		if value, ok := strings.CutPrefix(line, key+" = "); ok {
+			return value, true
+		}
+	}
+	return "", false
 }
 
 func ctConfig(parts ...string) string {

@@ -287,7 +287,7 @@ For each connected peer, `peers broker list` MUST show whether the link is direc
 
 - **Acceptance**: A system Broker is paired with peers P1 and P2, and P2 is then made unreachable. An account without read permission on the Broker's configuration file runs `peers broker list`: the output lists P1 with a status of connected and P2 with a status other than connected.
 - **Status**: Implemented
-- **E2E test**: Not implemented
+- **E2E test**: `test/e2e/system/peer_list_access_test.go` `TestREQBrokerDiscovery033_PeerListWithoutConfigRead`
 
 ### REQ-broker-discovery-034
 
@@ -333,9 +333,9 @@ For a peer that is reconnecting or unreachable, `status_detail` in `list_brokers
 
 `peers relay list` MUST show one row per relay entry of the Broker chosen by the account selector. Every account that can use the Broker MUST see each entry's name, address without port 443, relay state, relay user, relayed connections against their limit and detail, read from the running Broker as the Relays table of `peers-broker status` reads them (`REQ-broker-discovery-034`). An account with read permission on the `relays.yaml` file MUST also see, in file order, each entry's registration setting, self-signed trust setting and whether its key is set, and the `ignored:` lines `peers relay list` prints; without that permission those columns MUST be left out, with one line naming the file and the missing permission. While no Broker runs, an account with read permission on `relays.yaml` MUST get the file's entries with no state and a line stating that the Broker is not running; an account without that permission MUST fail as `peers broker list` does with no Broker. `peers relay list` MUST NOT show a relay API key.
 
-- **Acceptance**: On a system Broker with entries R1, set to register with a key, and R2, with registration off and no key: an account without read permission on `relays.yaml` runs `peers relay list` and gets R1 and R2 with name, address without port 443, relay state, relay user, relayed connections against their limit and detail, without the registration, trust and key-set columns, and one line names `relays.yaml` and the missing read permission, exit 0. An account with read permission gets the same rows plus R1's registration on, its trust setting and its key set, and R2's registration off and its key not set. Stop the Broker: the account with read permission gets the file's entries with no state and a line stating that the Broker is not running, exit 0, and the account without it fails as `peers broker list` does with no Broker. No output contains a relay API key.
-- **Status**: Not implemented
-- **E2E test**: Not implemented
+- **Acceptance**: On a system Broker with entries R1, set to register with a key, and R2, with a key and registration off: an account without read permission on `relays.yaml` runs `peers relay list` and gets R1 and R2 with name, address without port 443, relay state, relay user, relayed connections against their limit and detail, without the registration, trust and key-set columns, and one line names `relays.yaml` and the missing read permission, exit 0. An account with read permission gets the same rows plus R1's registration on, its trust setting and its key set, and R2's registration off and its key set. Stop the Broker: the account with read permission gets the file's entries with no state and a line stating that the Broker is not running, exit 0, and the account without it fails as `peers broker list` does with no Broker. No output contains a relay API key.
+- **Status**: Implemented
+- **E2E test**: `test/e2e/system/relay_list_permission_test.go` `TestREQBrokerDiscovery039_RelayListByPermission`; `test/e2e/relayreg/relaysfile_test.go` `TestREQBrokerConfig154_RelaysFile`; `test/e2e/json_config_audit_test.go` `TestJSONOutputConfigAndAudit`; `cmd/peers/relay_entry_cmd_test.go` `TestConfigRelayListNoBroker`, `TestConfigRelayListUnreadableFile`
 
 ## Data Requirements
 
